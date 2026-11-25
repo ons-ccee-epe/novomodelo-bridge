@@ -479,12 +479,16 @@ reads = [
   { file = "dger" },
   { file = "estacao_bombeamento" },
 ]
-summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalidades internas do NEWAVE (manual v30, §3.24) e penalidades de `penalid.dat` convertidas de R$/MWh para o domínio de vazão com as produtibilidades do SIN."
+summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalidades internas do NEWAVE (manual v30, §3.24) e penalidades de `penalid.dat` convertidas de R$/MWh para o domínio de vazão com as produtibilidades do SIN. O maior custo de déficit citado nos campos é o maior custo dos patamares declarados (1 a `numero_patamares_deficit`) dos submercados não fictícios."
 
   [[output.field]]
   path = "bus.deficit_segments[].cost"
-  from = [ { file = "sistema", item = "custo_deficit · custo" } ]
-  how = "Custo do primeiro patamar de déficit do submercado de menor código, em R$/MWh, sem conversão. Um único segmento sem profundidade."
+  from = [
+    { file = "sistema", item = "custo_deficit · custo" },
+    { file = "sistema", item = "numero_patamares_deficit" },
+    { file = "sistema", item = "custo_deficit · ficticio" },
+  ]
+  how = "Custo do primeiro patamar declarado do submercado não fictício de menor código, em R$/MWh, sem conversão. Um único segmento sem profundidade."
 
   [[output.field]]
   path = "bus.deficit_segments[].depth_mw"
@@ -825,18 +829,22 @@ summary = "Uma barra por submercado de `sistema.dat` (fictícios incluídos), co
   [[output.field]]
   path = "buses[].deficit_segments[].cost"
   from = [
+    { file = "sistema", item = "numero_patamares_deficit" },
     { file = "sistema", item = "custo_deficit · custo" },
     { file = "sistema", item = "custo_deficit · patamar_deficit" },
+    { file = "sistema", item = "custo_deficit · ficticio" },
   ]
-  how = "Um segmento por `patamar_deficit` com custo positivo, em ordem de patamar, R$/MWh direto. Submercado sem custo positivo (fictício) recebe um único segmento com o primeiro custo positivo do arquivo."
+  how = "Um segmento por patamar de déficit declarado (de 1 a `numero_patamares_deficit`), em ordem de patamar, R$/MWh direto; patamares além da contagem são ignorados; submercado não fictício sem custo positivo em um patamar declarado interrompe a conversão, assim como custos que não crescem de um patamar para o seguinte; os campos de déficit de um submercado fictício são ignorados, como no NEWAVE, e sua barra recebe um único segmento ilimitado ao maior custo de déficit dos submercados não fictícios, porque o Novomodelo exige uma curva de déficit em toda barra."
 
   [[output.field]]
   path = "buses[].deficit_segments[].depth_mw"
   from = [
     { file = "sistema", item = "custo_deficit · corte" },
-    { file = "sistema", item = "mercado_energia" },
+    { file = "sistema", item = "mercado_energia · valor" },
+    { file = "c_adic", item = "valor" },
+    { file = "dger", item = "considera_carga_adicional" },
   ]
-  how = "Profundidade `corte` do patamar, que o `sistema.dat` dá em p.u. da carga, multiplicada pela carga média da barra nos estágios de estudo (ponderada pelas horas de cada estágio, sem o pós-estudo), porque o Novomodelo aceita uma profundidade fixa em MW por barra. O último segmento de cada barra é sempre nulo (ilimitado). Gera o aviso `deficit-depth-from-mean-load`."
+  how = "Profundidade `corte` do patamar, que o `sistema.dat` dá em p.u. da carga, multiplicada pela carga média da barra nos estágios de estudo: o mercado de `sistema.dat` mais a carga adicional de `c_adic.dat` quando o `dger.dat` a considera, ponderados pelas horas de cada estágio, sem o pós-estudo. É a curva-base que `constraints/penalty_overrides_bus_deficit.parquet` sobrescreve por estágio e patamar de carga. O último segmento de cada barra é sempre nulo (ilimitado), e seu `corte` não é verificado. Um `corte` ausente, negativo ou não finito em um patamar anterior ao último interrompe a conversão."
 
 # =============================================================================
 # system/lines.json
@@ -1283,7 +1291,7 @@ summary = "Limites de geração por (térmica, estágio) seguindo a ordem do sin
 [[output]]
 path = "constraints/penalty_overrides_bus.parquet"
 kind = "parquet"
-when = "somente quando `sistema.dat` marca algum submercado como fictício (`ficticio`) e há custo de déficit positivo"
+when = "somente quando `sistema.dat` marca algum submercado como fictício (`ficticio`)"
 module = "src/novomodelo_bridge/newave/converters/network.py"
 reads = [
   { file = "sistema" },
@@ -1313,8 +1321,12 @@ summary = "Sobrescrita do custo de excesso nas barras fictícias em todo estági
 
   [[output.field]]
   path = "excess_cost"
-  from = [ { file = "sistema", item = "custo_deficit · custo" } ]
-  how = "Primeiro custo de déficit positivo do arquivo, o mesmo que `system/buses.json` atribui às barras fictícias, para que excesso e déficit custem o mesmo ali."
+  from = [
+    { file = "sistema", item = "numero_patamares_deficit" },
+    { file = "sistema", item = "custo_deficit · custo" },
+    { file = "sistema", item = "custo_deficit · ficticio" },
+  ]
+  how = "Maior custo de déficit dos patamares declarados dos submercados não fictícios, o mesmo que `system/buses.json` atribui às barras fictícias, para que excesso e déficit custem o mesmo ali."
 
 # =============================================================================
 # constraints/penalty_overrides_bus_deficit.parquet
@@ -1322,7 +1334,7 @@ summary = "Sobrescrita do custo de excesso nas barras fictícias em todo estági
 [[output]]
 path = "constraints/penalty_overrides_bus_deficit.parquet"
 kind = "parquet"
-when = "somente quando algum submercado não fictício de `sistema.dat` tem dois ou mais patamares de déficit com custo positivo"
+when = "somente quando `sistema.dat` declara dois ou mais patamares de déficit (`numero_patamares_deficit`) e algum submercado não é fictício"
 module = "src/novomodelo_bridge/newave/converters/network.py"
 reads = [
   { file = "sistema" },
@@ -1336,12 +1348,13 @@ summary = "Sobrescreve, por estágio e patamar de carga, a profundidade de cada 
   [[output.field]]
   path = "bus_id"
   from = [
+    { file = "sistema", item = "numero_patamares_deficit" },
     { file = "sistema", item = "custo_deficit · codigo_submercado" },
     { file = "sistema", item = "custo_deficit · ficticio" },
     { file = "sistema", item = "custo_deficit · custo" },
   ]
   status = "derived"
-  how = "Id Novomodelo de cada submercado não fictício com dois ou mais patamares de déficit de custo positivo, em ordem crescente de id."
+  how = "Id Novomodelo de cada submercado não fictício, quando `numero_patamares_deficit` declara dois ou mais patamares de déficit (cada barra tem um segmento por patamar declarado), em ordem crescente de id."
 
   [[output.field]]
   path = "stage_id"
@@ -1362,11 +1375,12 @@ summary = "Sobrescreve, por estágio e patamar de carga, a profundidade de cada 
   [[output.field]]
   path = "segment_index"
   from = [
+    { file = "sistema", item = "numero_patamares_deficit" },
     { file = "sistema", item = "custo_deficit · patamar_deficit" },
     { file = "sistema", item = "custo_deficit · custo" },
   ]
   status = "derived"
-  how = "Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por `patamar_deficit` com custo positivo, em ordem de patamar."
+  how = "Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por patamar de déficit declarado (de 1 a `numero_patamares_deficit`), em ordem de patamar."
 
   [[output.field]]
   path = "depth_mw"
@@ -2911,7 +2925,7 @@ summary = "Restrições genéricas de três famílias concatenadas nesta ordem: 
     { file = "sistema", item = "custo_deficit · custo" },
   ]
   status = "derived"
-  how = "Verdadeiro para a curva de segurança; para restrições elétricas, verdadeiro quando há penalidade ELETRI em `penalid.dat` ou, na falta, custo de déficit positivo em `sistema.dat`; falso para agrupamentos de intercâmbio (limite rígido)."
+  how = "Verdadeiro para a curva de segurança; para restrições elétricas, verdadeiro salvo quando a penalidade ELETRI de `penalid.dat` não é positiva; falso para agrupamentos de intercâmbio (limite rígido)."
 
   [[output.field]]
   path = "constraints[].slack.penalty"
@@ -2921,7 +2935,7 @@ summary = "Restrições genéricas de três famílias concatenadas nesta ordem: 
     { file = "penalid", item = "ELETRI · valor_R$_MWh" },
     { file = "sistema", item = "custo_deficit · custo" },
   ]
-  how = "Curva de segurança: `penalidade` do REE em `curva.dat` (R$/MWh; 1000.0 quando o REE não tem entrada ou o valor declarado não é positivo), cobrada por MWh de violação (`penalty_basis` `per_unit`). Restrição elétrica: valor ELETRI de `penalid.dat` (primeiro patamar de penalidade) ou, na falta, 10 vezes o maior custo de déficit de `sistema.dat`."
+  how = "Curva de segurança: `penalidade` do REE em `curva.dat` (R$/MWh; 1000.0 quando o REE não tem entrada ou o valor declarado não é positivo), cobrada por MWh de violação (`penalty_basis` `per_unit`). Restrição elétrica: valor ELETRI de `penalid.dat` (primeiro patamar de penalidade) ou, na falta, 10 vezes o maior custo de déficit de `sistema.dat` (o maior custo dos patamares declarados dos submercados não fictícios)."
 
   [[output.field]]
   path = "constraints[].slack.penalty_basis"
@@ -3312,11 +3326,6 @@ file = "conft"
 
 [[source]]
 file = "sistema"
-
-  [[source.item]]
-  item = "numero_patamares_deficit"
-  status = "unread"
-  note = "Os segmentos de déficit são derivados das linhas de `custo_deficit` (`patamar_deficit`, `custo`, `corte`); a contagem declarada não é lida."
 
   [[source.item]]
   item = "limites_intercambio · registros com flag 1"

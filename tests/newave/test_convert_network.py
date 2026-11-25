@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +10,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
@@ -19,6 +21,24 @@ from tests.newave.conftest import (
 )
 
 _BUS_LOAD_MW = {0: 2000.0, 1: 1000.0, 2: 0.0}
+_DECKS_DIR = Path(__file__).parents[1] / "decks"
+_FIXTURES_DIR = Path(__file__).parents[1] / "fixtures"
+
+
+def _deficit_rows(*submarkets: tuple[int, str, int, list[float]]) -> pd.DataFrame:
+    """``custo_deficit`` rows from ``(code, name, ficticio, costs by tier)``."""
+    return pd.DataFrame(
+        {
+            "codigo_submercado": code,
+            "nome_submercado": name,
+            "ficticio": ficticio,
+            "patamar_deficit": tier,
+            "custo": cost,
+            "corte": 0.5,
+        }
+        for code, name, ficticio, costs in submarkets
+        for tier, cost in enumerate(costs, start=1)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -72,10 +92,10 @@ class TestConvertBuses:
         result = convert_buses(
             case, self._make_id_map(), reference_load_mw=_BUS_LOAD_MW
         )
-        for b in result["buses"]:
-            assert "deficit_segments" in b
-            assert isinstance(b["deficit_segments"], list)
-            assert len(b["deficit_segments"]) == 2  # 2 patamares
+        southeast, south, fictitious = result["buses"]
+        assert len(southeast["deficit_segments"]) == 2
+        assert len(south["deficit_segments"]) == 2
+        assert fictitious["deficit_segments"] == [{"depth_mw": None, "cost": 1000.0}]
 
     def test_last_deficit_segment_depth_is_null(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_buses
@@ -93,9 +113,7 @@ class TestConvertBuses:
 
         deficit = _make_deficit_df(n_patamares=2)
         deficit.loc[deficit["patamar_deficit"] == 1, "corte"] = 0.05
-        sistema = MagicMock()
-        sistema.custo_deficit = deficit
-        case = make_case(tmp_path, sistema=sistema)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
         result = convert_buses(
             case, self._make_id_map(), reference_load_mw=_BUS_LOAD_MW
         )
@@ -105,42 +123,47 @@ class TestConvertBuses:
         assert depths[0] == pytest.approx(0.05 * 2000.0)
         assert depths[1] == pytest.approx(0.05 * 1000.0)
 
-    def test_depths_scaled_from_the_mean_load_are_one_warning(self, tmp_path) -> None:
+    def test_converting_the_buses_reports_no_finding(self, tmp_path) -> None:
         from novomodelo_bridge.core import diagnostics as dx
-        from novomodelo_bridge.core.diagnostics import Severity
         from novomodelo_bridge.newave.converters.network import convert_buses
 
         deficit = _make_deficit_df(n_patamares=2)
         deficit.loc[deficit["patamar_deficit"] == 1, "corte"] = 0.05
-        sistema = MagicMock()
-        sistema.custo_deficit = deficit
-        case = make_case(tmp_path, sistema=sistema)
-
-        with dx.collect() as collected:
-            convert_buses(case, self._make_id_map(), reference_load_mw=_BUS_LOAD_MW)
-
-        [diag] = collected
-        assert diag.code == "deficit-depth-from-mean-load"
-        assert diag.severity is Severity.WARNING
-        assert diag.table is not None
-        assert diag.table.rows == [
-            [1, "SE", 1, 0.05, 2000.0, pytest.approx(100.0)],
-            [2, "S", 1, 0.05, 1000.0, pytest.approx(50.0)],
-            [99, "FICT", 1, 0.05, 0.0, 0.0],
-        ]
-
-    def test_a_single_unbounded_segment_reports_no_scaled_depth(self, tmp_path) -> None:
-        from novomodelo_bridge.core import diagnostics as dx
-        from novomodelo_bridge.newave.converters.network import convert_buses
-
-        sistema = MagicMock()
-        sistema.custo_deficit = _make_deficit_df(n_patamares=1)
-        case = make_case(tmp_path, sistema=sistema)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
 
         with dx.collect() as collected:
             convert_buses(case, self._make_id_map(), reference_load_mw=_BUS_LOAD_MW)
 
         assert collected == []
+
+    def test_the_fictitious_bus_price_is_logged_once(self, tmp_path, caplog) -> None:
+        from novomodelo_bridge.newave.converters.network import convert_buses
+
+        case = make_case(tmp_path, sistema=_make_sistema_mock())
+
+        with caplog.at_level(
+            "INFO", logger="novomodelo_bridge.newave.converters.network"
+        ):
+            convert_buses(case, self._make_id_map(), reference_load_mw=_BUS_LOAD_MW)
+
+        messages = [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("Fictitious bus ids")
+        ]
+        assert len(messages) == 1
+        assert messages[0].startswith("Fictitious bus ids [2]")
+        assert "1000.00" in messages[0]
+
+
+def _with_tier(
+    deficit: pd.DataFrame, code: int, tier: int, **values: float
+) -> pd.DataFrame:
+    """*deficit* with the given columns of one submarket's tier replaced."""
+    row = (deficit["codigo_submercado"] == code) & (deficit["patamar_deficit"] == tier)
+    for column, value in values.items():
+        deficit.loc[row, column] = value
+    return deficit
 
 
 class TestDeficitCurves:
@@ -150,13 +173,12 @@ class TestDeficitCurves:
             deficit_curves,
         )
 
-        deficit = _make_deficit_df(n_patamares=4)
+        deficit = _make_deficit_df(n_patamares=3)
         deficit["corte"] = deficit["patamar_deficit"] * 0.1
-        deficit.loc[deficit["patamar_deficit"] == 4, "custo"] = 0.0
         deficit = deficit.sort_values(
             ["codigo_submercado", "patamar_deficit"], ascending=[True, False]
         )
-        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=4))
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=3))
 
         southeast = deficit_curves(case).submarkets[0]
 
@@ -166,25 +188,264 @@ class TestDeficitCurves:
             DeficitSegment(cost=1500.0, depth_pu=None),
         )
 
-    @pytest.mark.parametrize("unpriced", [float("nan"), 0.0])
-    def test_a_submarket_without_a_priced_tier_gets_the_fallback_segment(
+    def test_the_declared_count_sets_the_active_tiers(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _make_deficit_df(n_patamares=4)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        real = [c for c in deficit_curves(case).submarkets if not c.fictitious]
+
+        assert [len(c.segments) for c in real] == [2, 2]
+
+    def test_the_maximum_cost_ignores_fictitious_and_undeclared_tiers(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _deficit_rows(
+            (0, "FICT", 1, [9000.0]), (1, "SE", 0, [500.0, 1000.0, 7000.0])
+        )
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        assert deficit_curves(case).max_cost == 1000.0
+
+    def test_a_fictitious_submarket_has_no_segments_of_its_own(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _deficit_rows(
+            (0, "FICT", 1, [0.0, float("nan")]), (1, "SE", 0, [500.0, 1000.0])
+        )
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        fictitious = deficit_curves(case).submarkets[0]
+
+        assert fictitious.fictitious
+        assert fictitious.segments == ()
+
+    @pytest.mark.parametrize("unpriced", [0.0, float("nan"), -1.0])
+    def test_a_declared_tier_without_a_positive_cost_is_refused(
         self, tmp_path, unpriced: float
     ) -> None:
-        from novomodelo_bridge.newave.converters.network import (
-            DeficitSegment,
-            deficit_curves,
-        )
+        from novomodelo_bridge.newave.converters.network import deficit_curves
 
         deficit = _make_deficit_df(n_patamares=2)
-        deficit.loc[deficit["codigo_submercado"] == 99, "custo"] = unpriced
-        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit))
+        deficit.loc[
+            (deficit["codigo_submercado"] == 1) & (deficit["patamar_deficit"] == 2),
+            "custo",
+        ] = unpriced
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
 
-        curves = deficit_curves(case)
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
 
-        assert curves.fallback_cost == 500.0
-        assert curves.submarkets[-1].segments == (
-            DeficitSegment(cost=500.0, depth_pu=None),
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "CUSTO DE DEFICIT POR PATAMAR"
+        assert "submarket 1 SE" in str(refused.value)
+        assert "tier 2" in str(refused.value)
+
+    def test_a_declared_tier_without_a_row_is_refused(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        case = make_case(
+            tmp_path,
+            sistema=_make_sistema_mock(_make_deficit_df(n_patamares=2), n_tiers=3),
         )
+
+        with pytest.raises(FieldParseError, match="no positive cost for tier 3"):
+            deficit_curves(case)
+
+    @pytest.mark.parametrize("second_cost", [500.0, 400.0], ids=["equal", "below"])
+    def test_costs_that_do_not_increase_are_refused(
+        self, tmp_path, second_cost: float
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, 2, custo=second_cost)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "CUSTO DE DEFICIT POR PATAMAR"
+        assert "submarket 1 SE" in str(refused.value)
+        assert "tier 2" in str(refused.value)
+
+    def test_a_missing_depth_before_the_last_tier_is_refused(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, 1, corte=math.nan)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "P.U. CORTE POR PATAMAR"
+        assert "submarket 1 SE no depth for deficit tier 1" in str(refused.value)
+
+    @pytest.mark.parametrize("depth", [-0.1, math.inf])
+    def test_a_negative_or_infinite_depth_before_the_last_tier_is_refused(
+        self, tmp_path, depth: float
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, 1, corte=depth)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "P.U. CORTE POR PATAMAR"
+        assert f"a depth of {depth} for deficit tier 1" in str(refused.value)
+
+    def test_the_cost_order_is_checked_before_the_depths(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _make_deficit_df(n_patamares=2)
+        _with_tier(deficit, 1, 2, custo=400.0)
+        _with_tier(deficit, 1, 1, corte=math.nan)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.field == "CUSTO DE DEFICIT POR PATAMAR"
+
+    @pytest.mark.parametrize("last_depth", [math.nan, -1.0])
+    def test_the_last_tier_depth_is_never_checked(
+        self, tmp_path, last_depth: float
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, 2, corte=last_depth)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        southeast = deficit_curves(case).submarkets[0]
+
+        assert [s.depth_pu for s in southeast.segments] == [1000.0, None]
+
+    def test_a_fictitious_submarket_is_never_checked(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _make_deficit_df(n_patamares=2)
+        _with_tier(deficit, 99, 2, custo=400.0)
+        _with_tier(deficit, 99, 1, corte=math.nan)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        submarkets = {c.code: c for c in deficit_curves(case).submarkets}
+
+        assert submarkets[99].segments == ()
+        assert all(submarkets[code].segments for code in (1, 2))
+
+    @pytest.mark.parametrize("count", [None, 0, True])
+    def test_a_missing_or_invalid_tier_count_is_refused(
+        self, tmp_path, count: object
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        sistema = _make_sistema_mock(_make_deficit_df(n_patamares=2))
+        sistema.numero_patamares_deficit = count
+        case = make_case(tmp_path, sistema=sistema)
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "NUMERO DE PATAMARES DE DEFICIT"
+
+    @pytest.mark.parametrize("block", [None, pd.DataFrame()])
+    def test_a_sistema_without_the_deficit_block_is_refused(
+        self, tmp_path, block: pd.DataFrame | None
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        sistema = _make_sistema_mock()
+        sistema.custo_deficit = block
+        case = make_case(tmp_path, sistema=sistema)
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "CUSTO DO DEFICIT"
+
+    @pytest.mark.parametrize("unreadable", [None, math.nan], ids=["none", "nan"])
+    def test_a_submarket_without_a_readable_code_is_refused(
+        self, tmp_path, unreadable: float | None
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _make_deficit_df(n_patamares=2).astype({"codigo_submercado": object})
+        deficit.loc[deficit["codigo_submercado"] == 2, "codigo_submercado"] = unreadable
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "NUM"
+        assert "submarket named 'S' no readable code" in str(refused.value)
+
+    def test_a_code_the_reader_cannot_parse_is_refused(self, tmp_path) -> None:
+        from inewave.newave import Sistema
+
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        lines = (
+            (_DECKS_DIR / "newave_mini" / "sistema.dat")
+            .read_text(encoding="latin-1")
+            .splitlines(keepends=True)
+        )
+        [row] = [i for i, line in enumerate(lines) if line.startswith(" 2   SUL")]
+        lines[row] = "ab" + lines[row][2:]
+        sistema_dat = tmp_path / "sistema.dat"
+        sistema_dat.write_text("".join(lines), encoding="latin-1")
+        case = make_case(tmp_path, sistema=Sistema.read(str(sistema_dat)))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.field == "NUM"
+        assert "submarket named 'SUL' no readable code" in str(refused.value)
+
+    def test_a_sistema_without_a_real_submarket_is_refused(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _make_deficit_df(n_patamares=2)
+        deficit = deficit[deficit["codigo_submercado"] == 99]
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "CUSTO DE DEFICIT POR PATAMAR"
+
+    @pytest.mark.parametrize(
+        "sistema_dat",
+        [
+            _DECKS_DIR / "newave_mini" / "sistema.dat",
+            _FIXTURES_DIR / "newave_results" / "sistema.dat",
+        ],
+        ids=["mini deck", "results fixture"],
+    )
+    def test_the_maximum_cost_equals_the_first_positive_cost_on_the_committed_decks(
+        self, tmp_path, sistema_dat: Path
+    ) -> None:
+        from inewave.newave import Sistema
+
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        sistema = Sistema.read(str(sistema_dat))
+        case = make_case(tmp_path, sistema=sistema)
+        raw = sistema.custo_deficit
+        assert raw is not None
+        first_positive = next(float(cost) for cost in raw["custo"] if cost > 0)
+
+        assert deficit_curves(case).max_cost == first_positive
 
     def test_the_last_segment_has_no_depth(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import deficit_curves
@@ -193,7 +454,9 @@ class TestDeficitCurves:
         deficit["corte"] = 0.05
         case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=3))
 
-        for curve in deficit_curves(case).submarkets:
+        real = [c for c in deficit_curves(case).submarkets if not c.fictitious]
+        assert real
+        for curve in real:
             assert [s.depth_pu for s in curve.segments] == [0.05, 0.05, None]
 
     def test_submarkets_keep_the_file_order(self, tmp_path) -> None:
@@ -216,7 +479,7 @@ class TestDeficitCurves:
 
 
 class TestConvertBusPenaltyOverrides:
-    def test_excess_cost_equals_the_fallback_deficit_cost(self, tmp_path) -> None:
+    def test_excess_cost_equals_the_maximum_deficit_cost(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import (
             convert_bus_penalty_overrides,
             deficit_curves,
@@ -232,8 +495,8 @@ class TestConvertBusPenaltyOverrides:
         assert table is not None
         assert set(table["bus_id"].to_pylist()) == {id_map.bus_id(99)}
         costs = set(table["excess_cost"].to_pylist())
-        assert costs == {500.0}
-        assert costs == {deficit_curves(case).fallback_cost}
+        assert costs == {1000.0}
+        assert costs == {deficit_curves(case).max_cost}
 
 
 _BUS_DEFICIT_OVERRIDE_FILE = "constraints/penalty_overrides_bus_deficit.parquet"
@@ -360,22 +623,22 @@ class TestConvertBusDeficitOverrides:
         assert set(table["stage_id"].to_pylist()) == {0, 1, 2}
         assert self._depths(table, 0, 2, 0) == pytest.approx([15.0, 7.5])
 
-    def test_fictitious_and_single_segment_buses_get_no_rows(self, tmp_path) -> None:
+    def test_fictitious_buses_get_no_rows(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import (
             convert_bus_deficit_overrides,
         )
 
-        deficit = _make_deficit_df(n_patamares=2)
-        deficit.loc[
-            (deficit["codigo_submercado"] == 2) & (deficit["patamar_deficit"] == 2),
-            "custo",
-        ] = 0.0
-        case = self._make_case(tmp_path, deficit, stages=1, blocks=1)
+        case = self._make_case(
+            tmp_path, _make_deficit_df(n_patamares=2), stages=1, blocks=1
+        )
 
         table = convert_bus_deficit_overrides(case, self._id_map(), {})
 
         assert table is not None
-        assert set(table["bus_id"].to_pylist()) == {self._id_map().bus_id(1)}
+        assert set(table["bus_id"].to_pylist()) == {
+            self._id_map().bus_id(1),
+            self._id_map().bus_id(2),
+        }
 
     def test_no_bus_with_two_segments_returns_none(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import (
@@ -385,12 +648,8 @@ class TestConvertBusDeficitOverrides:
         single = self._make_case(
             tmp_path, _make_deficit_df(n_patamares=1), stages=1, blocks=1, n_tiers=1
         )
-        only_fictitious = _make_deficit_df(n_patamares=2)
-        only_fictitious = only_fictitious[only_fictitious["codigo_submercado"] == 99]
-        fictitious = self._make_case(tmp_path, only_fictitious, stages=1, blocks=1)
 
         assert convert_bus_deficit_overrides(single, self._id_map(), {}) is None
-        assert convert_bus_deficit_overrides(fictitious, self._id_map(), {}) is None
 
     def test_written_schema_is_the_on_disk_contract(self, tmp_path) -> None:
         import pyarrow.parquet as pq
@@ -1050,16 +1309,38 @@ class TestConvertPenalties:
         for key in ("bus", "hydro", "line", "non_controllable_source"):
             assert key in result
 
-    def test_bus_deficit_uses_first_subsystem_first_tier(self, tmp_path) -> None:
+    def test_the_global_deficit_cost_is_the_first_tier_of_the_lowest_code_real_submarket(
+        self, tmp_path
+    ) -> None:
         from novomodelo_bridge.newave.converters.network import convert_penalties
 
-        case = make_case(tmp_path, sistema=_make_sistema_mock())
+        deficit = pd.concat(
+            [_deficit_rows((0, "FICT", 1, [100.0, 100.0])), _make_deficit_df()],
+            ignore_index=True,
+        )
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
         result = convert_penalties(
             case, max_accumulated_productivity=1.0, prod_media_sin=1.0
         )
-        # First subsystem=1, patamar=1: custo = 500.0*1 = 500.0
         seg = result["bus"]["deficit_segments"][0]
         assert seg["cost"] == pytest.approx(500.0)
+
+    def test_tiers_past_the_declared_count_leave_the_penalties_unchanged(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import convert_penalties
+
+        frame = _make_deficit_df(n_patamares=2)
+        past_the_count = _deficit_rows((1, "SE", 0, [500.0, 1000.0, 9999.0])).iloc[[2]]
+        with_tier_3 = pd.concat([frame, past_the_count], ignore_index=True)
+
+        def penalties(deficit: pd.DataFrame) -> dict:
+            case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+            return convert_penalties(
+                case, max_accumulated_productivity=1.0, prod_media_sin=1.0
+            )
+
+        assert penalties(with_tier_3) == penalties(frame)
 
     def test_hydro_has_all_penalty_fields(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_penalties
@@ -1353,6 +1634,35 @@ class TestConvertHydroPenaltyOverrides:
             per_stage_rho_max_acum=[2.0, 2.0],
         )
         assert table is None
+
+    def test_tiers_past_the_declared_count_leave_the_overrides_unchanged(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.core.penalties import hydro_penalty_costs
+        from novomodelo_bridge.newave.converters.network import (
+            convert_hydro_penalty_overrides,
+        )
+
+        frame = _make_deficit_df(n_patamares=2)
+        past_the_count = _deficit_rows((1, "SE", 0, [500.0, 1000.0, 9999.0])).iloc[[2]]
+        with_tier_3 = pd.concat([frame, past_the_count], ignore_index=True)
+        base = hydro_penalty_costs(
+            rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
+        )
+
+        def overrides(deficit: pd.DataFrame) -> pa.Table | None:
+            case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+            return convert_hydro_penalty_overrides(
+                case,
+                hydro_ids=[0, 1],
+                base_hydro_penalties=base,
+                per_stage_rho_avg=[0.5, 0.6, 0.55],
+                per_stage_rho_max_acum=[2.0, 2.0, 2.0],
+            )
+
+        unchanged = overrides(frame)
+        assert unchanged is not None
+        assert overrides(with_tier_3) == unchanged
 
 
 class TestNetworkInputFindings:

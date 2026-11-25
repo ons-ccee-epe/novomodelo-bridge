@@ -16,12 +16,15 @@ from novomodelo_bridge.core.diagnostics import (
     Severity,
     emit,
 )
+from novomodelo_bridge.core.errors import FieldParseError
+from novomodelo_bridge.core.pandas_utils import is_na
 from novomodelo_bridge.newave.case import hydro_plant_table, thermal_plant_table
 from novomodelo_bridge.newave.plants import active_hydro_codes
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
 
+    import pandas as pd
     from inewave.newave import Confhd, Conft, Exph, Ree, Sistema
 
 _LOG = logging.getLogger(__name__)
@@ -117,6 +120,30 @@ class NewaveIdMap:
         return sorted(self._thermal)
 
 
+def deficit_block_codes(deficit_df: pd.DataFrame) -> list[int]:
+    """The submarket code of each row of ``sistema.dat``'s deficit cost block.
+
+    The one reader of that column: the id map and the deficit curves both take
+    their codes from it, so a code the deck leaves unreadable is refused alike
+    by ``check newave`` and ``convert newave``.
+
+    Raises:
+        FieldParseError: a row has a blank code or one that is not a whole number.
+    """
+    codes: list[int] = []
+    for _, row in deficit_df.iterrows():
+        if is_na(row["codigo_submercado"]):
+            raise FieldParseError(
+                "sistema.dat gives the submarket named "
+                f"'{str(row['nome_submercado']).strip()}' no readable code in the "
+                "deficit cost block; every submarket needs a whole-number code.",
+                path="sistema.dat",
+                field="NUM",
+            )
+        codes.append(int(row["codigo_submercado"]))
+    return codes
+
+
 def build_id_map_from_readers(
     confhd: Confhd,
     conft: Conft,
@@ -180,9 +207,7 @@ def build_id_map_from_readers(
     # Subsystem codes from sistema deficit table.
     deficit_df = sistema.custo_deficit
     if deficit_df is not None:
-        subsystem_ids = sorted(
-            {int(r["codigo_submercado"]) for _, r in deficit_df.iterrows()}
-        )
+        subsystem_ids = sorted(set(deficit_block_codes(deficit_df)))
     else:
         subsystem_ids = []
 

@@ -11,6 +11,7 @@ command tree, to the usage-error contract. Tier-1: nothing needs ``novomodelo``.
 from __future__ import annotations
 
 import json
+import shutil
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -36,6 +37,10 @@ def _envelope(result: Any) -> dict[str, Any]:
     document = json.loads(result.stdout)
     assert list(document) == ENVELOPE_KEYS
     return document
+
+
+def _errors(document: dict[str, Any]) -> list[dict[str, Any]]:
+    return [d for d in document["diagnostics"] if d["severity"] == "error"]
 
 
 def _leaf_commands() -> Iterator[list[str]]:
@@ -197,6 +202,57 @@ class TestTwinTrackParity:
             f"check {track}",
             "will-not-convert",
         )
+
+    def test_check_newave_refuses_a_deficit_curve_with_the_convert_code(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(newave_mini_deck, deck)
+        sistema = deck / "sistema.dat"
+        lines = sistema.read_text(encoding="latin-1").splitlines(keepends=True)
+        # A declared count of 2 leaves tier 2, priced 0000.00, unpriced.
+        lines[lines.index(" NUMERO DE PATAMARES DE DEFICIT\n") + 2] = "   2\n"
+        sistema.write_text("".join(lines), encoding="latin-1")
+
+        check = _run(["check", "newave", str(deck), "--json"])
+        convert = _run(
+            ["convert", "newave", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        document = _envelope(check)
+        assert document["status"] == "will-not-convert"
+        [check_error] = _errors(document)
+        [convert_error] = _errors(_envelope(convert))
+        assert check_error["code"] == convert_error["code"] == "source-field-parse"
+
+    def test_check_and_convert_newave_refuse_an_unreadable_submarket_code_alike(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(newave_mini_deck, deck)
+        sistema = deck / "sistema.dat"
+        lines = sistema.read_text(encoding="latin-1").splitlines(keepends=True)
+        [row] = [i for i, line in enumerate(lines) if line.startswith(" 2   SUL")]
+        lines[row] = "ab" + lines[row][2:]
+        sistema.write_text("".join(lines), encoding="latin-1")
+
+        check = _run(["check", "newave", str(deck), "--json"])
+        convert = _run(
+            ["convert", "newave", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        check_document = _envelope(check)
+        assert check_document["status"] == "will-not-convert"
+        assert convert.exit_code == 1
+        convert_document = _envelope(convert)
+        assert convert_document["status"] == "error"
+        [check_error] = _errors(check_document)
+        [convert_error] = _errors(convert_document)
+        assert check_error["code"] == convert_error["code"] == "source-field-parse"
+        assert "no readable code" in check_error["summary"]
+        assert check_error["summary"] == convert_error["summary"]
 
     @pytest.mark.parametrize("track", ["newave", "decomp"])
     def test_compare_unreadable_novomodelo_output_exits_two(

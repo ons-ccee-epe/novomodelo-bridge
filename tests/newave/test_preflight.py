@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import fields
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -27,12 +28,21 @@ _OPTIONAL_FIELDS = [
 ]
 
 
+_MINI_SISTEMA = Path(__file__).parents[1] / "decks" / "newave_mini" / "sistema.dat"
+
+
+def _copy_mini_sistema(tmp_path: Path) -> Path:
+    return Path(shutil.copy(_MINI_SISTEMA, tmp_path / "sistema.dat"))
+
+
 def _all_optionals_present(tmp_path: Path) -> dict[str, Path | None]:
     """Every optional input resolved to a path under *tmp_path* (none absent).
 
     The electrical-constraint file, the one optional input whose contents
-    preflight reads, is written empty.
+    preflight reads, is written empty; ``sistema.dat``, whose deficit curves
+    preflight reads, is the mini deck's.
     """
+    _copy_mini_sistema(tmp_path)
     (tmp_path / "restricao_eletrica.dat").touch()
     return {name: tmp_path / f"{name}.dat" for name in _OPTIONAL_FIELDS}
 
@@ -225,6 +235,7 @@ class TestElectricFileAdvisory:
         text: str,
         switches: DgerSwitches | None = None,
     ) -> PreflightResult:
+        _copy_mini_sistema(tmp_path)
         libs_file = tmp_path / "restricao-eletrica.csv"
         libs_file.write_text(text, encoding="utf-8")
         files = make_nw_files(tmp_path, restricao_eletrica=libs_file)
@@ -294,3 +305,64 @@ class TestElectricFileAdvisory:
         assert readable.passed is False
         assert readable.detail == "restriction 7 is malformed"
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+
+class TestDeficitCurveCheck:
+    """``check newave`` prices the deficit curves as ``convert newave`` does."""
+
+    _LABEL = "Deficit curve of each submarket in sistema.dat"
+
+    def test_the_mini_deck_deficit_curve_passes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
+        monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+
+        result = run_preflight(tmp_path)
+
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is True
+        assert check.detail == "4 submarkets priced"
+
+    def test_a_deck_convert_refuses_for_its_deficit_curve_will_not_convert(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        present = _all_optionals_present(tmp_path)
+        # A declared count of 2 leaves tier 2, priced 0000.00, unpriced.
+        sistema = tmp_path / "sistema.dat"
+        lines = sistema.read_text(encoding="latin-1").splitlines(keepends=True)
+        count_line = lines.index(" NUMERO DE PATAMARES DE DEFICIT\n") + 2
+        lines[count_line] = "   2\n"
+        sistema.write_text("".join(lines), encoding="latin-1")
+        files = make_nw_files(tmp_path, **present)
+        monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+
+        result = run_preflight(tmp_path)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is False
+        assert "source-field-parse" in {d.code for d in result.diagnostics}
+
+    def test_a_submarket_code_the_reader_cannot_parse_will_not_convert(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        present = _all_optionals_present(tmp_path)
+        sistema = tmp_path / "sistema.dat"
+        lines = sistema.read_text(encoding="latin-1").splitlines(keepends=True)
+        [row] = [i for i, line in enumerate(lines) if line.startswith(" 2   SUL")]
+        lines[row] = "ab" + lines[row][2:]
+        sistema.write_text("".join(lines), encoding="latin-1")
+        files = make_nw_files(tmp_path, **present)
+        monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+
+        result = run_preflight(tmp_path)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is False
+        assert check.detail is not None
+        assert "no readable code" in check.detail
+        assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
+            "source-field-parse"
+        ]
