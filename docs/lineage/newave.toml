@@ -1317,6 +1317,70 @@ summary = "Sobrescrita do custo de excesso nas barras fictícias em todo estági
   how = "Primeiro custo de déficit positivo do arquivo, o mesmo que `system/buses.json` atribui às barras fictícias, para que excesso e déficit custem o mesmo ali."
 
 # =============================================================================
+# constraints/penalty_overrides_bus_deficit.parquet
+# =============================================================================
+[[output]]
+path = "constraints/penalty_overrides_bus_deficit.parquet"
+kind = "parquet"
+when = "somente quando algum submercado não fictício de `sistema.dat` tem dois ou mais patamares de déficit com custo positivo"
+module = "src/novomodelo_bridge/newave/converters/network.py"
+reads = [
+  { file = "sistema" },
+  { file = "c_adic" },
+  { file = "dger" },
+  { file = "ree" },
+  { file = "patamar" },
+]
+summary = "Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de déficit de `system/buses.json`, mantidos os custos."
+
+  [[output.field]]
+  path = "bus_id"
+  from = [
+    { file = "sistema", item = "custo_deficit · codigo_submercado" },
+    { file = "sistema", item = "custo_deficit · ficticio" },
+    { file = "sistema", item = "custo_deficit · custo" },
+  ]
+  status = "derived"
+  how = "Id Novomodelo de cada submercado não fictício com dois ou mais patamares de déficit de custo positivo, em ordem crescente de id."
+
+  [[output.field]]
+  path = "stage_id"
+  from = [
+    { file = "dger", item = "mes_inicio_estudo" },
+    { file = "dger", item = "num_anos_estudo" },
+    { file = "dger", item = "num_anos_pos_estudo" },
+  ]
+  status = "derived"
+  how = "Todo estágio do estudo e do pós-estudo, por barra, patamar de carga e segmento."
+
+  [[output.field]]
+  path = "block_id"
+  from = [ { file = "patamar", item = "numero_patamares" } ]
+  status = "derived"
+  how = "Índice do patamar de carga − 1, para cada um dos `numero_patamares` patamares, por barra, estágio e segmento."
+
+  [[output.field]]
+  path = "segment_index"
+  from = [
+    { file = "sistema", item = "custo_deficit · patamar_deficit" },
+    { file = "sistema", item = "custo_deficit · custo" },
+  ]
+  status = "derived"
+  how = "Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por `patamar_deficit` com custo positivo, em ordem de patamar."
+
+  [[output.field]]
+  path = "depth_mw"
+  from = [
+    { file = "sistema", item = "custo_deficit · corte" },
+    { file = "sistema", item = "mercado_energia · valor" },
+    { file = "c_adic", item = "valor" },
+    { file = "dger", item = "considera_carga_adicional" },
+    { file = "patamar", item = "carga_patamares · valor" },
+  ]
+  status = "derived"
+  how = "Profundidade em MW: a fração `corte` do segmento (p.u. da carga) vezes a carga do estágio e do patamar, isto é, o mercado de energia somado às cargas adicionais, vezes o fator do patamar; nula no último segmento de cada barra (ilimitado)."
+
+# =============================================================================
 # constraints/penalty_overrides_hydro.parquet
 # =============================================================================
 [[output]]

@@ -14,6 +14,13 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Changed
+
+- **`convert newave` writes per-stage, per-load-block deficit depths to
+  `constraints/penalty_overrides_bus_deficit.parquet`.** Novomodelo 0.22.0
+  ignores the file silently; later releases apply it, so results change for
+  decks with two or more deficit tiers. Reconvert those NEWAVE cases.
+
 ## [0.22.1] - 2026-11-24
 
 Pairs the bridge with **novomodelo 0.22.0**, as 0.22.0 did; convert NEWAVE and

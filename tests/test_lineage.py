@@ -11,6 +11,7 @@ an output is listed in that output's ``reads``.
 from __future__ import annotations
 
 import json
+import textwrap
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -19,6 +20,49 @@ import pytest
 from scripts.lineage import model, render, trace
 
 _TRACKS = model.TRACKS
+
+_PINNED_TRACED_OUTPUTS: dict[str, frozenset[str]] = {
+    "newave": frozenset(
+        {
+            "config.json",
+            "constraints/line_bounds.parquet",
+            "constraints/penalty_overrides_bus.parquet",
+            "initial_conditions.json",
+            "penalties.json",
+            "scenarios/inflow_history.parquet",
+            "scenarios/load_factors.json",
+            "scenarios/load_seasonal_stats.parquet",
+            "scenarios/non_controllable_factors.json",
+            "scenarios/non_controllable_stats.parquet",
+            "stages.json",
+            "system/buses.json",
+            "system/lines.json",
+            "system/non_controllable_sources.json",
+            "system/pumping_stations.json",
+            "system/thermals.json",
+        }
+    ),
+    "decomp": frozenset(
+        {
+            "config.json",
+            "penalties.json",
+            "post_study_stages.json",
+            "scenarios/external_inflow_scenarios.parquet",
+            "scenarios/external_load_scenarios.parquet",
+            "scenarios/external_ncs_scenarios.parquet",
+            "scenarios/inflow_seasonal_stats.parquet",
+            "scenarios/load_seasonal_stats.parquet",
+            "scenarios/non_controllable_factors.json",
+            "scenarios/non_controllable_stats.parquet",
+            "stages.json",
+            "system/buses.json",
+            "system/energy_contracts.json",
+            "system/non_controllable_sources.json",
+            "system/pumping_stations.json",
+            "system/tailrace_curves.parquet",
+        }
+    ),
+}
 
 
 def _leaf_paths(obj: object, prefix: str = "") -> set[str]:
@@ -151,3 +195,72 @@ def test_code_reads_are_documented(track: str) -> None:
                 f"register {token} is listed as unread but the code reads it"
             )
     assert problems == []
+
+
+@pytest.mark.parametrize("track", _TRACKS)
+def test_the_trace_reaches_the_pinned_outputs(track: str) -> None:
+    """The code-read gate checks only what the trace reaches, so a pipeline
+    change that hides an output from it fails here instead of passing silently."""
+    assert _PINNED_TRACED_OUTPUTS[track] <= set(trace.trace(track))
+
+
+def test_only_frozen_dataclass_fields_are_traced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write of ``<param>.<field>`` is followed through the constructor of a
+    frozen dataclass only: not a tuple-unpacked field, not a mutable dataclass."""
+    package = tmp_path / "novomodelo_bridge" / "newave"
+    package.mkdir(parents=True)
+    (package / "conv.py").write_text(
+        textwrap.dedent(
+            """\
+            def build(case):
+                return case.sistema
+
+
+            def pair(case):
+                return case.dger, case.patamar
+            """
+        ),
+        encoding="utf-8",
+    )
+    (package / "pipeline.py").write_text(
+        textwrap.dedent(
+            """\
+            from dataclasses import dataclass
+
+            from novomodelo_bridge.newave import conv
+
+
+            @dataclass(frozen=True)
+            class _Built:
+                table: object
+                other: object
+
+
+            def _build(case) -> _Built:
+                table = conv.build(case)
+                first, second = conv.pair(case)
+                return _Built(table=table, other=first)
+
+
+            @dataclass
+            class _Open:
+                table: object
+
+
+            def _build_open(case) -> _Open:
+                opened = conv.build(case)
+                return _Open(table=opened)
+
+
+            def _write(writer, built: _Built, open_: _Open) -> None:
+                writer.write_parquet("a.parquet", built.table)
+                writer.write_parquet("b.parquet", built.other)
+                writer.write_parquet("c.parquet", open_.table)
+            """
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(trace, "SRC", tmp_path / "novomodelo_bridge")
+    assert trace.trace("newave") == {"a.parquet": {("sistema", None)}}

@@ -596,10 +596,15 @@ def _make_thermal_dger(mes_inicio: int = 1) -> MagicMock:
     return dger
 
 
-def _make_sistema_mock() -> MagicMock:
+def _make_sistema_mock(
+    deficit: pd.DataFrame | None = None, *, n_tiers: int = 2
+) -> MagicMock:
     """Build the ``Sistema`` reader mock shared by the network tests."""
     mock_sistema = MagicMock()
-    mock_sistema.custo_deficit = _make_deficit_df(n_patamares=2)
+    mock_sistema.custo_deficit = (
+        deficit if deficit is not None else _make_deficit_df(n_patamares=n_tiers)
+    )
+    mock_sistema.numero_patamares_deficit = n_tiers
     mock_sistema.limites_intercambio = _make_intercambio_df()
     return mock_sistema
 

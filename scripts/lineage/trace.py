@@ -6,16 +6,21 @@ it to the converter calls, and collects the ``case.<file>`` attributes (and,
 on the DECOMP track, the ``dadger.<xx>()`` / ``dadgnl.<xx>()`` register calls)
 those converters reach transitively within the track package.
 
-The trace under-approximates on purpose. A value that reaches a write site
-through a tuple unpack or a phase dataclass is left untraced rather than
-attributed the reads of every sibling it was produced with, because the gate
-built on this (``documented ⊇ traced``) must never fail on a read the output
-does not have. Untraced outputs are reported as absent, not empty.
+The trace under-approximates on purpose. A value that reaches a write
+site through a tuple unpack is left untraced rather than attributed the
+reads of every sibling it was produced with, because the gate built on
+this (``documented ⊇ traced``) must never fail on a read the output does
+not have. A write of ``<param>.<field>`` whose parameter is annotated
+with a frozen dataclass the pipeline module defines and constructs once
+follows the ``<field>=`` keyword of that constructor call through the
+constructing function's own assignments. Untraced outputs are reported
+as absent, not empty.
 """
 
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +28,8 @@ from .model import REPO_ROOT, registers
 
 SRC = REPO_ROOT / "src" / "novomodelo_bridge"
 Token = tuple[str, str | None]
+_Producers = dict[str, set[tuple[str, str]] | None]
+_Flows = Callable[[ast.AST, _Producers], set[tuple[str, str]] | None]
 
 # ``NewaveCase`` / ``DecompCase`` properties that are not deck files themselves
 # but derive from them; the tracer expands each to the files it reads.
@@ -39,6 +46,9 @@ _DERIVED: dict[str, dict[str, tuple[Token, ...]]] = {
             ("conft", None),
             ("sistema", None),
         ),
+        "hydro_plants": (("confhd", None),),
+        "thermal_plants": (("conft", None),),
+        "interchange_limits": (("sistema", None),),
         "horizon": (("dger", None),),
         "fpha_enabled": (("dger", None),),
         "switches": (("dger", None),),
@@ -192,6 +202,81 @@ def _key_of(node: ast.AST) -> str | None:
     return None
 
 
+def _record_assignment(node: ast.AST, producers: _Producers, flows: _Flows) -> None:
+    if not (isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None):
+        return
+    value = flows(node.value, producers)
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    for target in targets:
+        if isinstance(target, ast.Tuple):
+            for leaf in target.elts:
+                key = _key_of(leaf)
+                if key:
+                    producers[key] = None
+            continue
+        key = _key_of(target)
+        if key:
+            producers[key] = value
+
+
+def _frozen_dataclass_builders(
+    mod: ast.Module,
+) -> dict[str, tuple[ast.FunctionDef, ast.Call]]:
+    """Per module-level ``@dataclass(frozen=True)`` class that the module's
+    top-level functions construct exactly once: that function and call."""
+    frozen = {
+        node.name
+        for node in mod.body
+        if isinstance(node, ast.ClassDef)
+        for deco in node.decorator_list
+        if isinstance(deco, ast.Call)
+        and isinstance(deco.func, ast.Name)
+        and deco.func.id == "dataclass"
+        and any(
+            kw.arg == "frozen"
+            and isinstance(kw.value, ast.Constant)
+            and kw.value.value is True
+            for kw in deco.keywords
+        )
+    }
+    sites: dict[str, list[tuple[ast.FunctionDef, ast.Call]]] = {}
+    for fn in mod.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        for node in ast.walk(fn):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in frozen
+            ):
+                sites.setdefault(node.func.id, []).append((fn, node))
+    return {name: found[0] for name, found in sites.items() if len(found) == 1}
+
+
+def _through_field(
+    fn: ast.FunctionDef,
+    expr: ast.AST,
+    builders: dict[str, tuple[ast.FunctionDef, ast.Call]],
+    flows: _Flows,
+) -> set[tuple[str, str]] | None:
+    """Converters behind ``<param>.<field>`` when *param* of *fn* is annotated
+    with a class in *builders*; ``None`` when the value cannot be resolved."""
+    if not (isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name)):
+        return None
+    params = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+    annotation = next((p.annotation for p in params if p.arg == expr.value.id), None)
+    if not isinstance(annotation, ast.Name) or annotation.id not in builders:
+        return None
+    builder, call = builders[annotation.id]
+    keyword = next((kw for kw in call.keywords if kw.arg == expr.attr), None)
+    if keyword is None:
+        return None
+    local: _Producers = {}
+    for node in ast.walk(builder):
+        _record_assignment(node, local, flows)
+    return flows(keyword.value, local)
+
+
 def trace(track: str) -> dict[str, set[Token]]:
     """``{output path: tokens}`` for every write site the trace could attribute.
 
@@ -201,9 +286,8 @@ def trace(track: str) -> dict[str, set[Token]]:
     pkg = _load(track)
     pipeline = f"novomodelo_bridge.{track}.pipeline"
     mod = pkg.modules[pipeline]
-    producers: dict[str, set[tuple[str, str]] | None] = {}
 
-    def flows(expr: ast.AST) -> set[tuple[str, str]] | None:
+    def flows(expr: ast.AST, producers: _Producers) -> set[tuple[str, str]] | None:
         """Converter functions whose results reach *expr*; ``None`` when a
         value on the way came out of a tuple unpack and cannot be attributed."""
         found: set[tuple[str, str]] = set()
@@ -220,26 +304,14 @@ def trace(track: str) -> dict[str, set[Token]]:
                 found |= known
         return found
 
+    builders = _frozen_dataclass_builders(mod)
+    producers: _Producers = {}
     writes: dict[str, set[tuple[str, str]] | None] = {}
     for fn in mod.body:
         if not isinstance(fn, ast.FunctionDef):
             continue
         for node in ast.walk(fn):
-            if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
-                value = flows(node.value)
-                targets = (
-                    node.targets if isinstance(node, ast.Assign) else [node.target]
-                )
-                for target in targets:
-                    if isinstance(target, ast.Tuple):
-                        for leaf in target.elts:
-                            key = _key_of(leaf)
-                            if key:
-                                producers[key] = None
-                        continue
-                    key = _key_of(target)
-                    if key:
-                        producers[key] = value
+            _record_assignment(node, producers, flows)
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -247,7 +319,9 @@ def trace(track: str) -> dict[str, set[Token]]:
                 and len(node.args) >= 2
                 and isinstance(node.args[0], ast.Constant)
             ):
-                writes[str(node.args[0].value)] = flows(node.args[1])
+                writes[str(node.args[0].value)] = flows(
+                    node.args[1], producers
+                ) or _through_field(fn, node.args[1], builders, flows)
 
     result: dict[str, set[Token]] = {}
     for path, funcs in writes.items():

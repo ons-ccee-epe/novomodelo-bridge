@@ -143,6 +143,365 @@ class TestConvertBuses:
         assert collected == []
 
 
+class TestDeficitCurves:
+    def test_active_tiers_follow_the_tier_order(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            DeficitSegment,
+            deficit_curves,
+        )
+
+        deficit = _make_deficit_df(n_patamares=4)
+        deficit["corte"] = deficit["patamar_deficit"] * 0.1
+        deficit.loc[deficit["patamar_deficit"] == 4, "custo"] = 0.0
+        deficit = deficit.sort_values(
+            ["codigo_submercado", "patamar_deficit"], ascending=[True, False]
+        )
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=4))
+
+        southeast = deficit_curves(case).submarkets[0]
+
+        assert southeast.segments == (
+            DeficitSegment(cost=500.0, depth_pu=0.1),
+            DeficitSegment(cost=1000.0, depth_pu=0.2),
+            DeficitSegment(cost=1500.0, depth_pu=None),
+        )
+
+    @pytest.mark.parametrize("unpriced", [float("nan"), 0.0])
+    def test_a_submarket_without_a_priced_tier_gets_the_fallback_segment(
+        self, tmp_path, unpriced: float
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            DeficitSegment,
+            deficit_curves,
+        )
+
+        deficit = _make_deficit_df(n_patamares=2)
+        deficit.loc[deficit["codigo_submercado"] == 99, "custo"] = unpriced
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit))
+
+        curves = deficit_curves(case)
+
+        assert curves.fallback_cost == 500.0
+        assert curves.submarkets[-1].segments == (
+            DeficitSegment(cost=500.0, depth_pu=None),
+        )
+
+    def test_the_last_segment_has_no_depth(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _make_deficit_df(n_patamares=3)
+        deficit["corte"] = 0.05
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=3))
+
+        for curve in deficit_curves(case).submarkets:
+            assert [s.depth_pu for s in curve.segments] == [0.05, 0.05, None]
+
+    def test_submarkets_keep_the_file_order(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _make_deficit_df(n_patamares=2)
+        deficit["nome_submercado"] = deficit["nome_submercado"].str.ljust(8)
+        deficit = deficit.sort_values(
+            ["codigo_submercado", "patamar_deficit"], ascending=[False, True]
+        )
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit))
+
+        submarkets = deficit_curves(case).submarkets
+
+        assert [(c.code, c.name, c.fictitious) for c in submarkets] == [
+            (99, "FICT", True),
+            (2, "S", False),
+            (1, "SE", False),
+        ]
+
+
+class TestConvertBusPenaltyOverrides:
+    def test_excess_cost_equals_the_fallback_deficit_cost(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_penalty_overrides,
+            deficit_curves,
+        )
+
+        id_map = NewaveIdMap(subsystem_ids=[1, 2, 99], hydro_codes=[], thermal_codes=[])
+        case = make_case(
+            tmp_path, sistema=_make_sistema_mock(), dger=_make_dger_mock(2024, 1, 1)
+        )
+
+        table = convert_bus_penalty_overrides(case, id_map)
+
+        assert table is not None
+        assert set(table["bus_id"].to_pylist()) == {id_map.bus_id(99)}
+        costs = set(table["excess_cost"].to_pylist())
+        assert costs == {500.0}
+        assert costs == {deficit_curves(case).fallback_cost}
+
+
+_BUS_DEFICIT_OVERRIDE_FILE = "constraints/penalty_overrides_bus_deficit.parquet"
+
+
+class TestConvertBusDeficitOverrides:
+    @staticmethod
+    def _id_map() -> NewaveIdMap:
+        return NewaveIdMap(subsystem_ids=[1, 2, 99], hydro_codes=[], thermal_codes=[])
+
+    @staticmethod
+    def _make_case(
+        tmp_path: Path,
+        deficit: pd.DataFrame,
+        *,
+        stages: int,
+        blocks: int,
+        study_months: int | None = None,
+        n_tiers: int = 2,
+    ) -> NewaveCase:
+        from novomodelo_bridge.newave.horizon import StudyHorizon
+
+        horizon = StudyHorizon(
+            start_year=2024,
+            start_month=1,
+            num_anos=1,
+            num_anos_pos=0,
+            study_months=study_months or stages,
+            total_stages=stages,
+        )
+        return make_case(
+            tmp_path,
+            sistema=_make_sistema_mock(deficit, n_tiers=n_tiers),
+            horizon=horizon,
+            patamar=MagicMock(numero_patamares=blocks),
+        )
+
+    @staticmethod
+    def _depths(
+        table: pa.Table, bus_id: int, stage_id: int, segment_index: int
+    ) -> list[float | None]:
+        return [
+            row["depth_mw"]
+            for row in table.to_pylist()
+            if (row["bus_id"], row["stage_id"], row["segment_index"])
+            == (bus_id, stage_id, segment_index)
+        ]
+
+    def test_depth_is_the_tier_fraction_of_each_block_load(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+
+        deficit = _make_deficit_df(n_patamares=2)
+        deficit.loc[deficit["patamar_deficit"] == 1, "corte"] = 0.05
+        case = self._make_case(tmp_path, deficit, stages=1, blocks=3)
+
+        table = convert_bus_deficit_overrides(
+            case, self._id_map(), {(0, 0): [100.0, 80.0, 60.0]}
+        )
+
+        assert table is not None
+        assert self._depths(table, 0, 0, 0) == pytest.approx([5.0, 4.0, 3.0])
+
+    def test_the_last_segment_depth_is_null(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+
+        deficit = _make_deficit_df(n_patamares=3)
+        deficit["corte"] = 0.05
+        case = self._make_case(tmp_path, deficit, stages=2, blocks=2, n_tiers=3)
+        loads = {(bus, stage): [100.0, 80.0] for bus in (0, 1) for stage in (0, 1)}
+
+        table = convert_bus_deficit_overrides(case, self._id_map(), loads)
+
+        assert table is not None
+        by_segment = {
+            index: [
+                row["depth_mw"]
+                for row in table.to_pylist()
+                if row["segment_index"] == index
+            ]
+            for index in range(3)
+        }
+        assert by_segment[0] == pytest.approx([5.0, 4.0] * 4)
+        assert by_segment[1] == pytest.approx([5.0, 4.0] * 4)
+        assert by_segment[2] == [None] * 8
+
+    def test_an_absent_or_zero_load_gives_depth_zero(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+
+        deficit = _make_deficit_df(n_patamares=2)
+        deficit["corte"] = 0.05
+        case = self._make_case(tmp_path, deficit, stages=2, blocks=2)
+        loads = {(0, 0): [0.0, 0.0]}
+
+        table = convert_bus_deficit_overrides(case, self._id_map(), loads)
+
+        assert table is not None
+        assert [row["depth_mw"] for row in table.to_pylist()] == [0.0, None] * 8
+
+    def test_every_stage_including_post_study_gets_a_curve(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+
+        deficit = _make_deficit_df(n_patamares=2)
+        deficit = deficit[deficit["codigo_submercado"] != 2]
+        deficit["corte"] = 0.05
+        case = self._make_case(
+            tmp_path, deficit, stages=3, study_months=2, blocks=2, n_tiers=2
+        )
+        loads = {
+            (0, stage): [100.0 * (stage + 1), 50.0 * (stage + 1)] for stage in range(3)
+        }
+
+        table = convert_bus_deficit_overrides(case, self._id_map(), loads)
+
+        assert table is not None
+        assert table.num_rows == 3 * 2 * 2
+        assert set(table["stage_id"].to_pylist()) == {0, 1, 2}
+        assert self._depths(table, 0, 2, 0) == pytest.approx([15.0, 7.5])
+
+    def test_fictitious_and_single_segment_buses_get_no_rows(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+
+        deficit = _make_deficit_df(n_patamares=2)
+        deficit.loc[
+            (deficit["codigo_submercado"] == 2) & (deficit["patamar_deficit"] == 2),
+            "custo",
+        ] = 0.0
+        case = self._make_case(tmp_path, deficit, stages=1, blocks=1)
+
+        table = convert_bus_deficit_overrides(case, self._id_map(), {})
+
+        assert table is not None
+        assert set(table["bus_id"].to_pylist()) == {self._id_map().bus_id(1)}
+
+    def test_no_bus_with_two_segments_returns_none(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+
+        single = self._make_case(
+            tmp_path, _make_deficit_df(n_patamares=1), stages=1, blocks=1, n_tiers=1
+        )
+        only_fictitious = _make_deficit_df(n_patamares=2)
+        only_fictitious = only_fictitious[only_fictitious["codigo_submercado"] == 99]
+        fictitious = self._make_case(tmp_path, only_fictitious, stages=1, blocks=1)
+
+        assert convert_bus_deficit_overrides(single, self._id_map(), {}) is None
+        assert convert_bus_deficit_overrides(fictitious, self._id_map(), {}) is None
+
+    def test_written_schema_is_the_on_disk_contract(self, tmp_path) -> None:
+        import pyarrow.parquet as pq
+
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+        from novomodelo_bridge.novomodelo.case_writer import CaseWriter
+
+        case = self._make_case(
+            tmp_path, _make_deficit_df(n_patamares=2), stages=2, blocks=2
+        )
+        table = convert_bus_deficit_overrides(
+            case, self._id_map(), {(0, 0): [1.0, 2.0]}
+        )
+        assert table is not None
+
+        CaseWriter(tmp_path / "case").write_parquet(_BUS_DEFICIT_OVERRIDE_FILE, table)
+
+        literal = pa.schema(
+            [
+                pa.field("bus_id", pa.int32(), nullable=False),
+                pa.field("stage_id", pa.int32(), nullable=False),
+                pa.field("block_id", pa.int32(), nullable=True),
+                pa.field("segment_index", pa.int32(), nullable=False),
+                pa.field("depth_mw", pa.float64(), nullable=True),
+            ]
+        )
+        written = pq.read_schema(tmp_path / "case" / _BUS_DEFICIT_OVERRIDE_FILE)
+        assert written.equals(literal, check_metadata=False)
+
+    def test_two_builds_write_identical_bytes(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+        from novomodelo_bridge.novomodelo.case_writer import CaseWriter
+
+        deficit = _make_deficit_df(n_patamares=3)
+        deficit["corte"] = 0.05
+        loads = {(bus, stage): [100.0, 80.0] for bus in (0, 1) for stage in (0, 1)}
+
+        for name in ("first", "second"):
+            case = self._make_case(tmp_path, deficit, stages=2, blocks=2, n_tiers=3)
+            table = convert_bus_deficit_overrides(case, self._id_map(), loads)
+            assert table is not None
+            CaseWriter(tmp_path / name).write_parquet(_BUS_DEFICIT_OVERRIDE_FILE, table)
+
+        assert (tmp_path / "first" / _BUS_DEFICIT_OVERRIDE_FILE).read_bytes() == (
+            tmp_path / "second" / _BUS_DEFICIT_OVERRIDE_FILE
+        ).read_bytes()
+
+    def test_written_rows_follow_the_key_order(self, tmp_path) -> None:
+        import pyarrow.parquet as pq
+
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+        from novomodelo_bridge.novomodelo.case_writer import CaseWriter
+
+        deficit = _make_deficit_df(n_patamares=3).sort_values(
+            ["codigo_submercado", "patamar_deficit"], ascending=[False, False]
+        )
+        case = self._make_case(tmp_path, deficit, stages=2, blocks=2, n_tiers=3)
+        table = convert_bus_deficit_overrides(case, self._id_map(), {})
+        assert table is not None
+
+        CaseWriter(tmp_path / "case").write_parquet(_BUS_DEFICIT_OVERRIDE_FILE, table)
+        written = pq.read_table(tmp_path / "case" / _BUS_DEFICIT_OVERRIDE_FILE)
+
+        keys = [
+            (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
+            for row in written.to_pylist()
+        ]
+        assert len(keys) == 2 * 2 * 2 * 3
+        assert keys == sorted(keys)
+        assert len(set(keys)) == len(keys)
+        assert all(None not in key for key in keys)
+
+    def test_constant_load_matches_the_base_curve_depth(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+            convert_buses,
+        )
+
+        deficit = _make_deficit_df(n_patamares=3)
+        deficit["corte"] = deficit["patamar_deficit"] * 0.05
+        case = self._make_case(tmp_path, deficit, stages=2, blocks=2, n_tiers=3)
+        id_map = self._id_map()
+        load = 200.0
+        buses = convert_buses(
+            case, id_map, reference_load_mw={0: load, 1: load, 2: load}
+        )["buses"]
+        base = {
+            bus["id"]: [seg["depth_mw"] for seg in bus["deficit_segments"]]
+            for bus in buses
+        }
+        loads = {(bus, stage): [load, load] for bus in (0, 1) for stage in (0, 1)}
+
+        table = convert_bus_deficit_overrides(case, id_map, loads)
+
+        assert table is not None
+        for row in table.to_pylist():
+            expected = base[row["bus_id"]][row["segment_index"]]
+            if expected is None:
+                assert row["depth_mw"] is None
+            else:
+                assert row["depth_mw"] == pytest.approx(expected)
+        assert base[0][:2] == pytest.approx([10.0, 20.0])
+        assert base[0][2] is None
+
+
 class TestMeanBusLoad:
     def test_weights_each_bus_by_stage_hours(self) -> None:
         from novomodelo_bridge.newave.converters.network import mean_bus_load_mw

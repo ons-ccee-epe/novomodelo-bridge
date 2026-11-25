@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from tests.conftest import (
@@ -21,6 +22,23 @@ from tests.conftest import (
 from tests.newave.conftest import _run_with_all_mocks
 
 _LOG = logging.getLogger(__name__)
+
+
+def _two_row_deficit_table() -> pa.Table:
+    from novomodelo_bridge.newave.converters.network import (
+        BUS_DEFICIT_OVERRIDE_SCHEMA,
+    )
+
+    return pa.table(
+        {
+            "bus_id": pa.array([0, 0], type=pa.int32()),
+            "stage_id": pa.array([0, 0], type=pa.int32()),
+            "block_id": pa.array([0, 0], type=pa.int32()),
+            "segment_index": pa.array([0, 1], type=pa.int32()),
+            "depth_mw": pa.array([125.0, None], type=pa.float64()),
+        },
+        schema=BUS_DEFICIT_OVERRIDE_SCHEMA,
+    )
 
 
 class TestConversionReport:
@@ -146,8 +164,6 @@ class TestConvertNewaweCasePipeline:
             assert data is not None, f"Invalid JSON: {json_path}"
 
     def test_parquet_files_are_readable(self, tmp_path: Path) -> None:
-        import pyarrow.parquet as pq
-
         src = _make_fake_newave_dir(tmp_path)
         dst = tmp_path / "novomodelo_case"
 
@@ -277,6 +293,84 @@ class TestConvertNewaweCasePipeline:
         assert report.would_write_paths
         assert str(dst / "config.json") in report.would_write_paths
         assert str(dst / "system" / "hydros.json") in report.would_write_paths
+
+    def test_bus_deficit_overrides_are_written_as_built(self, tmp_path: Path) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+        table = _two_row_deficit_table()
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=table,
+                )
+            )
+            convert_newave_case(src, dst)
+
+        written = pq.read_table(
+            dst / "constraints" / "penalty_overrides_bus_deficit.parquet"
+        )
+        assert written.equals(table)
+
+    def test_no_bus_deficit_override_table_writes_no_file(self, tmp_path: Path) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=None,
+                )
+            )
+            convert_newave_case(src, dst)
+
+        assert not (
+            dst / "constraints" / "penalty_overrides_bus_deficit.parquet"
+        ).exists()
+
+    def test_dry_run_lists_the_bus_deficit_override_file(self, tmp_path: Path) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        with (
+            patch(
+                "novomodelo_bridge.novomodelo.case_writer.pq.write_table"
+            ) as write_table,
+            contextlib.ExitStack() as stack,
+        ):
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=_two_row_deficit_table(),
+                )
+            )
+            report = convert_newave_case(src, dst, dry_run=True)
+
+        assert (
+            str(dst / "constraints" / "penalty_overrides_bus_deficit.parquet")
+            in report.would_write_paths
+        )
+        assert write_table.call_count == 0
 
 
 class TestOptionalLinesAndThermals:
@@ -494,6 +588,100 @@ class TestEmissionCheckWiring:
 
         assert err.value.path == str(modif)
         assert not (dst / "constraints").exists()
+
+    def test_penalty_overrides_are_built_before_the_emission_gate(
+        self, tmp_path: Path
+    ) -> None:
+        """Both penalty-override builders run before the self-checks, so the
+        gate sees every table that will be written."""
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+        calls: list[str] = []
+
+        def record(label: str) -> Callable[..., None]:
+            def _record(*_args: object, **_kwargs: object) -> None:
+                calls.append(label)
+
+            return _record
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.hydro_conv.compute_per_stage_prodt_sin_mean",
+                    return_value=[1.0],
+                )
+            )
+            for target, label in (
+                (
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_penalty_overrides",
+                    "bus override",
+                ),
+                (
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    "bus deficit override",
+                ),
+                (
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_hydro_penalty_overrides",
+                    "hydro override",
+                ),
+                (
+                    "novomodelo_bridge.newave.pipeline.emission_checks.run_and_gate",
+                    "gate",
+                ),
+            ):
+                stack.enter_context(patch(target, side_effect=record(label)))
+            convert_newave_case(src, dst, dry_run=True)
+
+        assert calls == [
+            "bus override",
+            "bus deficit override",
+            "hydro override",
+            "gate",
+        ]
+
+    def test_the_block_loads_are_computed_once_and_shared(self, tmp_path: Path) -> None:
+        """The electric constraints and the deficit-depth override read one
+        load definition, computed once."""
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+        loads: dict[tuple[int, int], list[float]] = {(0, 0): [1.0]}
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            block_loads = stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.stochastic_conv.block_loads",
+                    return_value=loads,
+                )
+            )
+            electric = stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.constraints_conv.convert_electric_constraints",
+                    return_value=None,
+                )
+            )
+            deficit = stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=None,
+                )
+            )
+            convert_newave_case(src, dst, dry_run=True)
+
+        assert block_loads.call_count == 1
+        assert electric.call_args.kwargs["block_loads"] is loads
+        assert deficit.call_args.kwargs["block_loads"] is loads
 
 
 # ---------------------------------------------------------------------------

@@ -169,6 +169,78 @@ def mean_bus_load_mw(load_table: pa.Table, horizon: StudyHorizon) -> dict[int, f
     return {bus_id: totals[bus_id] / hours[bus_id] for bus_id in totals}
 
 
+@dataclass(frozen=True)
+class DeficitSegment:
+    """One deficit segment: *cost* in R$/MWh, *depth_pu* a fraction of load."""
+
+    cost: float
+    depth_pu: float | None
+
+
+@dataclass(frozen=True)
+class SubmarketDeficitCurve:
+    """A submarket's deficit segments in tier order (never empty)."""
+
+    code: int
+    name: str
+    fictitious: bool
+    segments: tuple[DeficitSegment, ...]
+
+
+@dataclass(frozen=True)
+class DeficitCurves:
+    """The deficit curves in ``sistema.dat`` order and the fallback cost in R$/MWh."""
+
+    submarkets: tuple[SubmarketDeficitCurve, ...]
+    fallback_cost: float
+
+
+def deficit_curves(case: NewaveCase) -> DeficitCurves:
+    """Each submarket's deficit segments, the one source of their order."""
+    deficit_df = case.sistema.custo_deficit
+    if deficit_df is None:
+        raise ValueError(
+            "sistema.dat contains no deficit cost data (custo_deficit is None)"
+        )
+
+    rows_by_code: dict[int, list[pd.Series]] = {}
+    for _, row in deficit_df.iterrows():
+        rows_by_code.setdefault(int(row["codigo_submercado"]), []).append(row)
+
+    fallback_cost = next(
+        (float(c) for c in deficit_df["custo"] if not is_na(c) and float(c) > 0),
+        0.0,
+    )
+
+    submarkets: list[SubmarketDeficitCurve] = []
+    for code, rows in rows_by_code.items():
+        priced = sorted(
+            (r for r in rows if not is_na(r["custo"]) and float(r["custo"]) > 0),
+            key=lambda r: int(r["patamar_deficit"]),
+        )
+        last = len(priced) - 1
+        segments = tuple(
+            DeficitSegment(
+                cost=float(r["custo"]),
+                depth_pu=None
+                if i == last or is_na(r.get("corte"))
+                else float(r["corte"]),
+            )
+            for i, r in enumerate(priced)
+        ) or (DeficitSegment(cost=fallback_cost, depth_pu=None),)
+        submarkets.append(
+            SubmarketDeficitCurve(
+                code=code,
+                name=str(rows[0]["nome_submercado"]).strip(),
+                fictitious=any(
+                    not is_na(r["ficticio"]) and bool(r["ficticio"]) for r in rows
+                ),
+                segments=segments,
+            )
+        )
+    return DeficitCurves(submarkets=tuple(submarkets), fallback_cost=fallback_cost)
+
+
 def convert_buses(
     case: NewaveCase,
     id_map: NewaveIdMap,
@@ -191,53 +263,7 @@ def convert_buses(
         Load per bus id (MW) that turns each segment's depth, a fraction of
         load in the source model, into MW.
     """
-    sistema = case.sistema
-    deficit_df = sistema.custo_deficit
-
-    if deficit_df is None:
-        raise ValueError(
-            "sistema.dat contains no deficit cost data (custo_deficit is None)"
-        )
-
-    # Columns: codigo_submercado, nome_submercado, ficticio,
-    # patamar_deficit, custo, corte
-    buses_by_code: dict[int, dict] = {}
-
-    for _, row in deficit_df.iterrows():
-        code = int(row["codigo_submercado"])
-        name = str(row["nome_submercado"]).strip()
-
-        if code not in buses_by_code:
-            buses_by_code[code] = {
-                "newave_code": code,
-                "name": name,
-                "segments": [],
-            }
-
-        corte = row.get("corte")
-        depth_pu: float | None = (
-            float(corte) if corte is not None and not is_na(corte) else None
-        )
-        cost_raw = row["custo"]
-        cost = float(cost_raw) if not is_na(cost_raw) else None
-        buses_by_code[code]["segments"].append(
-            {
-                "patamar": int(row["patamar_deficit"]),
-                "depth_pu": depth_pu,
-                "cost": cost,
-            }
-        )
-
-    # Find the reference deficit cost (first non-NaN, non-zero cost across
-    # all subsystems) to use as a fallback for fictitious subsystems.
-    fallback_cost = 0.0
-    for info in buses_by_code.values():
-        for seg in info["segments"]:
-            if seg["cost"] is not None and seg["cost"] > 0:
-                fallback_cost = seg["cost"]
-                break
-        if fallback_cost > 0:
-            break
+    curves = deficit_curves(case)
 
     # Buses model network subsystems, which have no commissioning date; treat them
     # as in service since the historical record (Novomodelo uses the date only as a
@@ -246,31 +272,26 @@ def convert_buses(
 
     buses: list[dict] = []
     scaled_rows: list[list[object]] = []
-    for code, info in buses_by_code.items():
-        bus_id = id_map.bus_id(code)
-        segs = sorted(info["segments"], key=lambda s: s["patamar"])
-        active_segs = [s for s in segs if s["cost"] is not None and s["cost"] > 0]
-        if not active_segs:
-            active_segs = [{"cost": fallback_cost, "depth_pu": None}]
+    for curve in curves.submarkets:
+        bus_id = id_map.bus_id(curve.code)
 
         deficit_segments: list[dict] = []
-        for i, seg in enumerate(active_segs):
+        for i, seg in enumerate(curve.segments):
             depth_mw: float | None = None
-            depth_pu: float | None = seg["depth_pu"]
-            if i < len(active_segs) - 1 and depth_pu is not None:
+            if seg.depth_pu is not None:
                 # TRACKED NOVOMODELO-GAP (C35): the source model gives
                 # depth as a fraction of load per stage, novomodelo takes one fixed
                 # MW depth per bus. Remove when novomodelo accepts a load-relative depth.
                 load = reference_load_mw[bus_id]
-                depth_mw = depth_pu * load
+                depth_mw = seg.depth_pu * load
                 scaled_rows.append(
-                    [code, info["name"], seg["patamar"], depth_pu, load, depth_mw]
+                    [curve.code, curve.name, i + 1, seg.depth_pu, load, depth_mw]
                 )
-            deficit_segments.append({"depth_mw": depth_mw, "cost": seg["cost"]})
+            deficit_segments.append({"depth_mw": depth_mw, "cost": seg.cost})
 
         bus_entry: dict = {
             "id": bus_id,
-            "name": info["name"],
+            "name": curve.name,
             "operational_start_date": op_date,
             "deficit_segments": deficit_segments,
         }
@@ -337,31 +358,20 @@ def convert_bus_penalty_overrides(
         Columns: ``bus_id`` (INT32), ``stage_id`` (INT32),
         ``excess_cost`` (DOUBLE) — one row per (fictitious bus, stage).
     """
-    sistema = case.sistema
-    deficit_df = sistema.custo_deficit
+    deficit_df = case.sistema.custo_deficit
 
     if deficit_df is None or deficit_df.empty or "ficticio" not in deficit_df.columns:
         return None
 
-    fic_mask = deficit_df["ficticio"].fillna(False).astype(bool)
-    fictitious_codes = {
-        int(code) for code in deficit_df.loc[fic_mask, "codigo_submercado"].unique()
-    }
-    if not fictitious_codes:
+    curves = deficit_curves(case)
+    fictitious_codes = {c.code for c in curves.submarkets if c.fictitious}
+    if not fictitious_codes or curves.fallback_cost <= 0.0:
         return None
 
     # Excess at a fictitious node is penalised at the deficit cost — symmetric
     # with unserved energy, and equal to the deficit_segments cost convert_buses
-    # assigns to these buses. Uses the reference (first non-null, positive)
-    # deficit cost from custo_deficit.
-    deficit_costs = [
-        float(c)
-        for c in deficit_df["custo"].tolist()
-        if c is not None and not is_na(c) and float(c) > 0.0
-    ]
-    if not deficit_costs:
-        return None
-    excess_cost = deficit_costs[0]
+    # assigns to these buses.
+    excess_cost = curves.fallback_cost
 
     total_stages = case.horizon.total_stages
 
@@ -395,6 +405,78 @@ def convert_bus_penalty_overrides(
             "excess_cost": pa.array(costs, type=pa.float64()),
         },
         schema=schema,
+    )
+
+
+BUS_DEFICIT_OVERRIDE_SCHEMA = pa.schema(
+    [
+        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("stage_id", pa.int32(), nullable=False),
+        pa.field("block_id", pa.int32(), nullable=True),
+        pa.field("segment_index", pa.int32(), nullable=False),
+        pa.field("depth_mw", pa.float64(), nullable=True),
+    ]
+)
+
+
+def convert_bus_deficit_overrides(
+    case: NewaveCase,
+    id_map: NewaveIdMap,
+    block_loads: Mapping[tuple[int, int], Sequence[float]],
+) -> pa.Table | None:
+    """Build ``constraints/penalty_overrides_bus_deficit.parquet``.
+
+    The source model gives each deficit tier's depth as a fraction of the load
+    of each stage and load block; one row per (bus, stage, block, segment)
+    carries that depth in MW, the fraction times the block's load in
+    *block_loads* (``(bus_id, stage_id)`` to the MW load of each block; a pair
+    it lacks has load 0). ``segment_index`` is the 0-based position in the
+    bus's ``deficit_segments``, and the last segment's depth is null, as in
+    ``system/buses.json``. Bus, stage and block ids are 0-based. Fictitious
+    buses and buses with a single segment get no rows.
+
+    Returns ``None`` when no bus qualifies.
+    """
+    qualifying = sorted(
+        (
+            (id_map.bus_id(curve.code), curve.segments)
+            for curve in deficit_curves(case).submarkets
+            if not curve.fictitious and len(curve.segments) >= 2
+        ),
+        key=lambda bus: bus[0],
+    )
+    if not qualifying:
+        return None
+
+    num_blocks = case.patamar.numero_patamares or 1
+    bus_ids: list[int] = []
+    stage_ids: list[int] = []
+    block_ids: list[int] = []
+    segment_indices: list[int] = []
+    depths: list[float | None] = []
+    for bus_id, segments in qualifying:
+        for stage_id in range(case.horizon.total_stages):
+            stage_loads = block_loads.get((bus_id, stage_id))
+            for block_id in range(num_blocks):
+                load = 0.0 if stage_loads is None else stage_loads[block_id]
+                for segment_index, segment in enumerate(segments):
+                    bus_ids.append(bus_id)
+                    stage_ids.append(stage_id)
+                    block_ids.append(block_id)
+                    segment_indices.append(segment_index)
+                    depths.append(
+                        None if segment.depth_pu is None else segment.depth_pu * load
+                    )
+
+    return pa.table(
+        {
+            "bus_id": pa.array(bus_ids, type=pa.int32()),
+            "stage_id": pa.array(stage_ids, type=pa.int32()),
+            "block_id": pa.array(block_ids, type=pa.int32()),
+            "segment_index": pa.array(segment_indices, type=pa.int32()),
+            "depth_mw": pa.array(depths, type=pa.float64()),
+        },
+        schema=BUS_DEFICIT_OVERRIDE_SCHEMA,
     )
 
 

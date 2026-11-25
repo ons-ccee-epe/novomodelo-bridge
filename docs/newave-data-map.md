@@ -75,31 +75,31 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 
 ### `constraints/`
 
-| Arquivo do deck | `hydro_bounds.parquet` | `thermal_bounds.parquet` | `line_bounds.parquet` | `pumping_bounds.parquet` | `penalty_overrides_bus.parquet` | `penalty_overrides_hydro.parquet` | `generic_constraints.json` | `generic_constraint_bounds.parquet` | `generic_parameters.json` |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `dger.dat` | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `confhd.dat` | ● |  |  | ● |  | ● | ● | ● | ● |
-| `conft.dat` |  | ● |  |  |  |  | ● |  |  |
-| `sistema.dat` |  |  | ● |  | ● | ● | ● | ● |  |
-| `clast.dat` |  | ● |  |  |  |  |  |  |  |
-| `term.dat` |  | ● |  |  |  |  |  |  |  |
-| `ree.dat` |  |  |  |  | ● |  | ● | ● | ● |
-| `patamar.dat` |  |  | ● | ● |  |  | ● | ● |  |
-| `hidr.dat` | ● |  |  |  |  | ● | ● | ● | ● |
-| `modif.dat` (opcional) | ● |  |  |  |  | ● | ● | ● | ● |
-| `ghmin.dat` (opcional) | ● |  |  |  |  |  |  |  |  |
-| `penalid.dat` (opcional) |  |  |  |  |  | ● | ● | ● |  |
-| `dsvagua.dat` (opcional) | ● |  |  |  |  |  |  |  |  |
-| `curva.dat` (opcional) |  |  |  |  |  |  | ● | ● | ● |
-| `expt.dat` (opcional) |  | ● |  |  |  |  |  |  |  |
-| `exph.dat` (opcional) | ● |  |  |  |  | ● | ● | ● | ● |
-| `manutt.dat` (opcional) |  | ● |  |  |  |  |  |  |  |
-| `c_adic.dat` (opcional) |  |  |  |  |  |  |  | ● |  |
-| `agrint.dat` (opcional) |  |  |  |  |  |  | ● | ● |  |
-| `re.dat` (opcional) |  |  |  |  |  |  | ● | ● |  |
-| `restricao-eletrica.csv` (opcional) |  |  |  |  |  |  | ● | ● |  |
-| `estacao-bombeamento.csv` (opcional) |  |  |  | ● |  |  |  |  |  |
-| `estacao-bombeamento-submercado.csv` (opcional) |  |  |  | ● |  |  |  |  |  |
+| Arquivo do deck | `hydro_bounds.parquet` | `thermal_bounds.parquet` | `line_bounds.parquet` | `pumping_bounds.parquet` | `penalty_overrides_bus.parquet` | `penalty_overrides_hydro.parquet` | `generic_constraints.json` | `generic_constraint_bounds.parquet` | `generic_parameters.json` | `penalty_overrides_bus_deficit.parquet` |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `dger.dat` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| `confhd.dat` | ● |  |  | ● |  | ● | ● | ● | ● |  |
+| `conft.dat` |  | ● |  |  |  |  | ● |  |  |  |
+| `sistema.dat` |  |  | ● |  | ● | ● | ● | ● |  | ● |
+| `clast.dat` |  | ● |  |  |  |  |  |  |  |  |
+| `term.dat` |  | ● |  |  |  |  |  |  |  |  |
+| `ree.dat` |  |  |  |  | ● |  | ● | ● | ● | ● |
+| `patamar.dat` |  |  | ● | ● |  |  | ● | ● |  | ● |
+| `hidr.dat` | ● |  |  |  |  | ● | ● | ● | ● |  |
+| `modif.dat` (opcional) | ● |  |  |  |  | ● | ● | ● | ● |  |
+| `ghmin.dat` (opcional) | ● |  |  |  |  |  |  |  |  |  |
+| `penalid.dat` (opcional) |  |  |  |  |  | ● | ● | ● |  |  |
+| `dsvagua.dat` (opcional) | ● |  |  |  |  |  |  |  |  |  |
+| `curva.dat` (opcional) |  |  |  |  |  |  | ● | ● | ● |  |
+| `expt.dat` (opcional) |  | ● |  |  |  |  |  |  |  |  |
+| `exph.dat` (opcional) | ● |  |  |  |  | ● | ● | ● | ● |  |
+| `manutt.dat` (opcional) |  | ● |  |  |  |  |  |  |  |  |
+| `c_adic.dat` (opcional) |  |  |  |  |  |  |  | ● |  | ● |
+| `agrint.dat` (opcional) |  |  |  |  |  |  | ● | ● |  |  |
+| `re.dat` (opcional) |  |  |  |  |  |  | ● | ● |  |  |
+| `restricao-eletrica.csv` (opcional) |  |  |  |  |  |  | ● | ● |  |  |
+| `estacao-bombeamento.csv` (opcional) |  |  |  | ● |  |  |  |  |  |  |
+| `estacao-bombeamento-submercado.csv` (opcional) |  |  |  | ● |  |  |  |  |  |  |
 
 ## Arquivos gerados
 
@@ -702,13 +702,29 @@ Declara, para toda usina hidráulica ativa, os parâmetros calculados pelo Novom
 | `scalar_parameters[].computed_spec.hydro_id` | `confhd.dat` › `usinas · codigo_usina` *(derivado)* | Id Novomodelo da usina a que o parâmetro se refere. |
 | `scalar_parameters[].values[][]` | `curva.dat` › `curva_seguranca · codigo_ree`, `curva.dat` › `curva_seguranca · valor`, `curva.dat` › `configuracoes_penalizacao`, `dger.dat` › `mes_inicio_estudo` *(condicional: somente nas entradas `per_stage` (`pct_vminop_ree{código}`))* | Pares [estágio, valor] para todos os estágios. `pct_vminop_ree{código}`: `valor` (%) do REE dividido por 100; meses do estudo sem registro repetem o mesmo mês-calendário; no pós-estudo a curva é sazonalizada ou congelada no último valor do estudo, conforme o terceiro campo de penalização de `curva.dat`; 0 nos estágios sem curva. |
 
+### `constraints/penalty_overrides_bus_deficit.parquet`
+
+**Lê:** `sistema.dat`, `c_adic.dat` (opcional), `dger.dat`, `ree.dat`, `patamar.dat`  
+**Quando:** somente quando algum submercado não fictício de `sistema.dat` tem dois ou mais patamares de déficit com custo positivo  
+**Código:** `src/novomodelo_bridge/newave/converters/network.py`
+
+Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de déficit de `system/buses.json`, mantidos os custos.
+
+| Coluna | Origem | Transformação |
+| --- | --- | --- |
+| `bus_id` | `sistema.dat` › `custo_deficit · codigo_submercado`, `sistema.dat` › `custo_deficit · ficticio`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Id Novomodelo de cada submercado não fictício com dois ou mais patamares de déficit de custo positivo, em ordem crescente de id. |
+| `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Todo estágio do estudo e do pós-estudo, por barra, patamar de carga e segmento. |
+| `block_id` | `patamar.dat` › `numero_patamares` *(derivado)* | Índice do patamar de carga − 1, para cada um dos `numero_patamares` patamares, por barra, estágio e segmento. |
+| `segment_index` | `sistema.dat` › `custo_deficit · patamar_deficit`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por `patamar_deficit` com custo positivo, em ordem de patamar. |
+| `depth_mw` | `sistema.dat` › `custo_deficit · corte`, `sistema.dat` › `mercado_energia · valor`, `c_adic.dat` › `valor`, `dger.dat` › `considera_carga_adicional`, `patamar.dat` › `carga_patamares · valor` *(derivado)* | Profundidade em MW: a fração `corte` do segmento (p.u. da carga) vezes a carga do estágio e do patamar, isto é, o mercado de energia somado às cargas adicionais, vezes o fator do patamar; nula no último segmento de cada barra (ilimitado). |
+
 ## Índice por origem
 
 Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o que nele ainda não é convertido.
 
 ### `dger.dat`
 
-**Estado:** convertido em parte. **Lido por:** 26 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 27 arquivos gerados; ver a visão geral.
 
 O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações, CVaR, curva de aversão, simulação final, reamostragem, seleção de cortes, GNL antecipado, FPHA, outros usos, sazonalização de VMAXT/VMINT/CFUGA-CMONT, estados dos cortes). Os demais flags são agrupados abaixo por tema.
 
@@ -806,6 +822,10 @@ O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações
 - `mes_inicio_estudo` → `constraints/penalty_overrides_bus.parquet` › `stage_id`
 - `num_anos_estudo` → `constraints/penalty_overrides_bus.parquet` › `stage_id`
 - `num_anos_pos_estudo` → `constraints/penalty_overrides_bus.parquet` › `stage_id`
+- `mes_inicio_estudo` → `constraints/penalty_overrides_bus_deficit.parquet` › `stage_id`
+- `num_anos_estudo` → `constraints/penalty_overrides_bus_deficit.parquet` › `stage_id`
+- `num_anos_pos_estudo` → `constraints/penalty_overrides_bus_deficit.parquet` › `stage_id`
+- `considera_carga_adicional` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
 - `mes_inicio_estudo` → `constraints/penalty_overrides_hydro.parquet` › `stage_id`
 - `num_anos_estudo` → `constraints/penalty_overrides_hydro.parquet` › `stage_id`
 - `num_anos_pos_estudo` → `constraints/penalty_overrides_hydro.parquet` › `stage_id`
@@ -965,7 +985,7 @@ Entram no caso as usinas em operação e não fictícias — `usina_existente` i
 
 ### `sistema.dat`
 
-**Estado:** convertido em parte. **Lido por:** 15 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 16 arquivos gerados; ver a visão geral.
 
 - `custo_deficit · custo` → `penalties.json` › `bus.deficit_segments[].cost`
 - `custo_deficit · custo` → `penalties.json` › `hydro.turbined_violation_below_cost`
@@ -1014,6 +1034,13 @@ Entram no caso as usinas em operação e não fictícias — `usina_existente` i
 - `custo_deficit · ficticio` → `constraints/penalty_overrides_bus.parquet` › `bus_id`
 - `custo_deficit · codigo_submercado` → `constraints/penalty_overrides_bus.parquet` › `bus_id`
 - `custo_deficit · custo` → `constraints/penalty_overrides_bus.parquet` › `excess_cost`
+- `custo_deficit · codigo_submercado` → `constraints/penalty_overrides_bus_deficit.parquet` › `bus_id`
+- `custo_deficit · ficticio` → `constraints/penalty_overrides_bus_deficit.parquet` › `bus_id`
+- `custo_deficit · custo` → `constraints/penalty_overrides_bus_deficit.parquet` › `bus_id`
+- `custo_deficit · patamar_deficit` → `constraints/penalty_overrides_bus_deficit.parquet` › `segment_index`
+- `custo_deficit · custo` → `constraints/penalty_overrides_bus_deficit.parquet` › `segment_index`
+- `custo_deficit · corte` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
+- `mercado_energia · valor` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
 - `custo_deficit · custo` → `constraints/penalty_overrides_hydro.parquet` › `turbined_violation_below_cost`
 - `custo_deficit · custo` → `constraints/penalty_overrides_hydro.parquet` › `outflow_violation_below_cost`
 - `custo_deficit · custo` → `constraints/penalty_overrides_hydro.parquet` › `outflow_violation_above_cost`
@@ -1077,7 +1104,7 @@ Todas as colunas de `usinas` são lidas (potência, FCMAX, TEIF, IP, GTMIN por m
 
 ### `ree.dat`
 
-**Estado:** convertido em parte. **Lido por:** 13 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 14 arquivos gerados; ver a visão geral.
 
 - `rees · submercado` → `system/buses.json` › `buses[].id`
 - `codigo` → `system/hydros.json` › `hydros[].unit_groups[].bus_id`
@@ -1090,7 +1117,7 @@ Todas as colunas de `usinas` são lidas (potência, FCMAX, TEIF, IP, GTMIN por m
 
 ### `patamar.dat`
 
-**Estado:** convertido. **Lido por:** 9 arquivos gerados; ver a visão geral.
+**Estado:** convertido. **Lido por:** 10 arquivos gerados; ver a visão geral.
 
 - `numero_patamares` → `stages.json` › `stages[].blocks[].id`
 - `numero_patamares` → `stages.json` › `stages[].blocks[].name`
@@ -1099,6 +1126,8 @@ Todas as colunas de `usinas` são lidas (potência, FCMAX, TEIF, IP, GTMIN por m
 - `intercambio_patamares · patamar` → `constraints/line_bounds.parquet` › `block_id`
 - `intercambio_patamares · valor` → `constraints/line_bounds.parquet` › `direct_mw`
 - `intercambio_patamares · valor` → `constraints/line_bounds.parquet` › `reverse_mw`
+- `numero_patamares` → `constraints/penalty_overrides_bus_deficit.parquet` › `block_id`
+- `carga_patamares · valor` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
 - `carga_patamares · codigo_submercado` → `scenarios/load_factors.json` › `load_factors[].bus_id`
 - `carga_patamares · patamar` → `scenarios/load_factors.json` › `load_factors[].block_factors[].block_id`
 - `numero_patamares` → `scenarios/load_factors.json` › `load_factors[].block_factors[].block_id`
@@ -1572,8 +1601,9 @@ Cada linha reduz a potência da usina proporcionalmente aos dias de sobreposiç�
 
 ### `c_adic.dat`
 
-**Estado:** convertido em parte. **Lido por:** `constraints/generic_constraint_bounds.parquet`, `scenarios/load_seasonal_stats.parquet`, `system/buses.json`.
+**Estado:** convertido em parte. **Lido por:** `constraints/generic_constraint_bounds.parquet`, `constraints/penalty_overrides_bus_deficit.parquet`, `scenarios/load_seasonal_stats.parquet`, `system/buses.json`.
 
+- `valor` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
 - `valor` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
 - `data` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
 - `codigo_submercado` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`

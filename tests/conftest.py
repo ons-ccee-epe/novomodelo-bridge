@@ -853,6 +853,14 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
             return_value=_FAKE_NCS_BOUNDS_TABLE,
         ),
         patch(
+            "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_penalty_overrides",
+            return_value=None,
+        ),
+        patch(
+            "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+            return_value=None,
+        ),
+        patch(
             "novomodelo_bridge.newave.pipeline.hydro_conv.convert_production_models",
             return_value={"production_models": []},
         ),

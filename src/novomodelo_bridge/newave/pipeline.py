@@ -186,6 +186,16 @@ class _ConstraintArtifacts:
     hydro_energy_productivity: pa.Table
     tailrace: pa.Table | None
     thermal_bounds: pa.Table | None
+    block_loads: dict[tuple[int, int], list[float]]
+
+
+@dataclass(frozen=True)
+class _PenaltyOverrideArtifacts:
+    """The penalty-override tables the "Converting constraints" step builds."""
+
+    bus: pa.Table | None
+    bus_deficit: pa.Table | None
+    hydro: pa.Table | None
 
 
 def _discover(src: Path) -> tuple[NewaveCase, NewaveIdMap]:
@@ -345,14 +355,13 @@ def _convert_constraints(
         case, id_map, allocator=allocator
     )
 
+    block_loads = stochastic_conv.block_loads(
+        load_stats, load_factors_dict, case.patamar.numero_patamares or 1
+    )
+
     logger.debug("Converting electric constraints")
     electric_result = constraints_conv.convert_electric_constraints(
-        case,
-        id_map,
-        allocator=allocator,
-        block_loads=stochastic_conv.block_loads(
-            load_stats, load_factors_dict, case.patamar.numero_patamares or 1
-        ),
+        case, id_map, allocator=allocator, block_loads=block_loads
     )
 
     logger.debug("Converting AGRINT group constraints")
@@ -399,6 +408,7 @@ def _convert_constraints(
         hydro_energy_productivity=hydro_energy_productivity_table,
         tailrace=tailrace_table,
         thermal_bounds=thermal_bounds_table,
+        block_loads=block_loads,
     )
 
 
@@ -429,6 +439,45 @@ def _resolve_hydro_bounds(
         source_codes={id_map.hydro_id(code): code for code in id_map.all_hydro_codes},
         raise_to_minimum=True,
         deck_file=modif,
+    )
+
+
+def _convert_penalty_overrides(
+    case: NewaveCase,
+    id_map: NewaveIdMap,
+    entities: _EntityArtifacts,
+    block_loads: dict[tuple[int, int], list[float]],
+) -> _PenaltyOverrideArtifacts:
+    """Build the per-bus, per-bus deficit-depth and per-stage hydro penalty
+    overrides."""
+    # Per-bus excess-cost override: forbid energy excess at fictitious
+    # submarkets (pure transshipment nodes) by pricing it prohibitively.
+    bus_penalty_table = network_conv.convert_bus_penalty_overrides(case, id_map)
+
+    bus_deficit_table = network_conv.convert_bus_deficit_overrides(
+        case, id_map, block_loads=block_loads
+    )
+
+    # Per-stage hydro penalty override: PROD_MEDIA_SIN moves with the temporal
+    # (CFUGA/CMONT) productivity overrides, so the ρ_avg-scaled flow-domain hydro
+    # penalties vary by stage. Emitted sparsely (only stages/columns that differ
+    # from penalties.json).
+    hydro_penalty_table = None
+    per_stage_sin = _compute_per_stage_sin_productivities(case)
+    if per_stage_sin is not None:
+        per_stage_rho_avg, per_stage_rho_max_acum = per_stage_sin
+        hydro_ids = [
+            int(h["id"]) for h in entities.hydros.get("hydros", []) if "id" in h
+        ]
+        hydro_penalty_table = network_conv.convert_hydro_penalty_overrides(
+            case,
+            hydro_ids,
+            entities.penalties["hydro"],
+            per_stage_rho_avg,
+            per_stage_rho_max_acum,
+        )
+    return _PenaltyOverrideArtifacts(
+        bus=bus_penalty_table, bus_deficit=bus_deficit_table, hydro=hydro_penalty_table
     )
 
 
@@ -568,41 +617,20 @@ def _write_parquet_outputs(
 
 
 def _write_penalty_overrides(
-    writer: CaseWriter,
-    case: NewaveCase,
-    id_map: NewaveIdMap,
-    entities: _EntityArtifacts,
+    writer: CaseWriter, overrides: _PenaltyOverrideArtifacts
 ) -> None:
-    """Convert and write the per-bus and per-stage hydro penalty overrides."""
-    # Per-bus excess-cost override: forbid energy excess at fictitious
-    # submarkets (pure transshipment nodes) by pricing it prohibitively.
-    bus_penalty_table = network_conv.convert_bus_penalty_overrides(case, id_map)
-    if bus_penalty_table is not None:
+    """Write the per-bus, per-bus deficit-depth and per-stage hydro penalty
+    overrides."""
+    if overrides.bus is not None:
+        writer.write_parquet("constraints/penalty_overrides_bus.parquet", overrides.bus)
+    if overrides.bus_deficit is not None:
         writer.write_parquet(
-            "constraints/penalty_overrides_bus.parquet", bus_penalty_table
+            "constraints/penalty_overrides_bus_deficit.parquet", overrides.bus_deficit
         )
-
-    # Per-stage hydro penalty override: PROD_MEDIA_SIN moves with the temporal
-    # (CFUGA/CMONT) productivity overrides, so the ρ_avg-scaled flow-domain hydro
-    # penalties vary by stage. Emitted sparsely (only stages/columns that differ
-    # from penalties.json).
-    per_stage_sin = _compute_per_stage_sin_productivities(case)
-    if per_stage_sin is not None:
-        per_stage_rho_avg, per_stage_rho_max_acum = per_stage_sin
-        hydro_ids = [
-            int(h["id"]) for h in entities.hydros.get("hydros", []) if "id" in h
-        ]
-        hydro_penalty_table = network_conv.convert_hydro_penalty_overrides(
-            case,
-            hydro_ids,
-            entities.penalties["hydro"],
-            per_stage_rho_avg,
-            per_stage_rho_max_acum,
+    if overrides.hydro is not None:
+        writer.write_parquet(
+            "constraints/penalty_overrides_hydro.parquet", overrides.hydro
         )
-        if hydro_penalty_table is not None:
-            writer.write_parquet(
-                "constraints/penalty_overrides_hydro.parquet", hydro_penalty_table
-            )
 
 
 def _write_generic_constraints(
@@ -754,6 +782,9 @@ def _convert_newave_case_impl(
     hydro_bounds_table = _resolve_hydro_bounds(
         entities.hydros, temporal, id_map, case.files.modif
     )
+    overrides = _convert_penalty_overrides(
+        case, id_map, entities, constraints.block_loads
+    )
     _run_emission_checks(entities, temporal, constraints, hydro_bounds_table)
 
     # Every output path is routed through one ``CaseWriter`` so the
@@ -766,7 +797,7 @@ def _convert_newave_case_impl(
 
     step("Writing Parquet")
     _write_parquet_outputs(writer, entities, temporal, constraints, hydro_bounds_table)
-    _write_penalty_overrides(writer, case, id_map, entities)
+    _write_penalty_overrides(writer, overrides)
     _write_generic_constraints(writer, constraints)
 
     return _build_report(entities, temporal, writer)
