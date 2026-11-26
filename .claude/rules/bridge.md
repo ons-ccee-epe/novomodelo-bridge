@@ -21,8 +21,8 @@ contracts** for the same operations:
 - A behaviour added to one track — a CLI flag, an exit-code rule, an emission
   self-check, a `--force`/rollback rule, a verdict field, a preflight policy —
   lands on **both tracks in the same change**, or the asymmetry is recorded as
-  a finding in the audit registry. Silent one-track divergence is the repo's
-  #1 recorded debt source; never extend it.
+  an entry in the architecture-debt registry. Silent one-track divergence is
+  the repo's #1 recorded debt source; never extend it.
 - **Never import an underscore-private name across the `newave/` ↔ `decomp/`
   track boundary.** When both tracks need it, promote it to `core/` (the
   shared foundation both tracks may import) — enforced by

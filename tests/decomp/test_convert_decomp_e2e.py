@@ -23,6 +23,7 @@ import pytest
 from idecomp.decomp import Dadger, Vazoes
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core import emission_checks
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.case import DecompCase
@@ -360,6 +361,39 @@ def test_decomp_mini_deck_writes_json_floats_at_requested_digits(
     floats = case_json_floats(dst)
     assert floats
     assert all(value == float(f"{value:.{digits}g}") for value in floats)
+
+
+_BUS_DEFICIT_OVERRIDES = "constraints/penalty_overrides_bus_deficit.parquet"
+
+
+def test_decomp_mini_deck_neither_writes_nor_checks_a_bus_deficit_override(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    with (
+        patch.object(
+            emission_checks,
+            "check_bound_row_uniqueness",
+            wraps=emission_checks.check_bound_row_uniqueness,
+        ) as uniqueness,
+        patch.object(
+            emission_checks,
+            "check_bus_deficit_curves",
+            wraps=emission_checks.check_bus_deficit_curves,
+        ) as curves,
+    ):
+        report = convert_decomp_case(decomp_mini_deck, dst)
+
+    written = {
+        Path(path).relative_to(dst).as_posix() for path in report.would_write_paths
+    }
+    assert _BUS_DEFICIT_OVERRIDES not in written
+    assert not (dst / _BUS_DEFICIT_OVERRIDES).exists()
+    [call] = uniqueness.call_args_list
+    labels = {family.label for family in call.args[0]}
+    assert "Hydro" in labels
+    assert "Bus deficit" not in labels
+    curves.assert_not_called()
 
 
 def test_differing_ct_cvus_write_exact_block_cost_rows(
