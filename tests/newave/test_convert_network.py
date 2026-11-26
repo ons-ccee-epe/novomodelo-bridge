@@ -25,8 +25,13 @@ _DECKS_DIR = Path(__file__).parents[1] / "decks"
 _FIXTURES_DIR = Path(__file__).parents[1] / "fixtures"
 
 
-def _deficit_rows(*submarkets: tuple[int, str, int, list[float]]) -> pd.DataFrame:
-    """``custo_deficit`` rows from ``(code, name, ficticio, costs by tier)``."""
+def _deficit_rows(
+    *submarkets: tuple[int | None, str, int, list[float]],
+) -> pd.DataFrame:
+    """``custo_deficit`` rows from ``(code, name, ficticio, costs by tier)``.
+
+    A ``None`` code is a blank one in the deck.
+    """
     return pd.DataFrame(
         {
             "codigo_submercado": code,
@@ -432,7 +437,7 @@ class TestDeficitCurves:
         ],
         ids=["mini deck", "results fixture"],
     )
-    def test_the_maximum_cost_equals_the_first_positive_cost_on_the_committed_decks(
+    def test_the_maximum_cost_is_the_highest_priced_tier_on_the_committed_decks(
         self, tmp_path, sistema_dat: Path
     ) -> None:
         from inewave.newave import Sistema
@@ -443,9 +448,9 @@ class TestDeficitCurves:
         case = make_case(tmp_path, sistema=sistema)
         raw = sistema.custo_deficit
         assert raw is not None
-        first_positive = next(float(cost) for cost in raw["custo"] if cost > 0)
+        highest_priced = max(float(cost) for cost in raw["custo"] if cost > 0)
 
-        assert deficit_curves(case).max_cost == first_positive
+        assert deficit_curves(case).max_cost == highest_priced
 
     def test_the_last_segment_has_no_depth(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import deficit_curves
@@ -894,6 +899,27 @@ class TestConvertLines:
                 assert ln["exchange_cost"] == pytest.approx(expected)
             else:
                 assert "exchange_cost" not in ln
+
+    def test_a_submarket_without_a_readable_code_stops_the_line_conversion(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import convert_lines
+
+        frame = _deficit_rows(
+            (1, "SUDESTE", 0, [3000.0, 8000.0]),
+            (None, "SUL", 0, [3000.0, 8000.0]),
+            (99, "NOFICT1", 1, [0.0, 0.0]),
+        )
+        dger = MagicMock()
+        dger.mes_inicio_estudo = 1
+        dger.ano_inicio_estudo = 2023
+        case = make_case(tmp_path, sistema=_make_sistema_mock(frame), dger=dger)
+
+        with pytest.raises(FieldParseError) as err:
+            convert_lines(case, self._make_id_map())
+
+        assert err.value.field == "NUM"
+        assert err.value.path == "sistema.dat"
 
     def _case_with_rows(self, tmp_path, rows: list[dict]) -> NewaveCase:
         import datetime

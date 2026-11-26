@@ -40,19 +40,21 @@ def _load_compare_context(
     builds the entity alignment.
 
     Exits the process with code 1 via :func:`_fail` (a rendered diagnostic, or
-    under ``--json`` a verdict envelope) if the source model case directory is
-    missing (``FileNotFoundError`` from ``NewaveCase.from_directory``).
+    under ``--json`` a verdict envelope) if the source model case is missing
+    (``FileNotFoundError`` from ``NewaveCase.from_directory``) or refused (a
+    ``BridgeError`` raised while the id-map parses the deck).
     """
     from novomodelo_bridge.comparators.newave.alignment import build_entity_alignment
+    from novomodelo_bridge.core.errors import BridgeError
     from novomodelo_bridge.newave.case import NewaveCase
     from novomodelo_bridge.novomodelo.readers import read_novomodelo_lines
 
     try:
         case = NewaveCase.from_directory(newave_dir)
-    except FileNotFoundError as exc:
+        id_map = case.id_map
+    except (FileNotFoundError, BridgeError) as exc:
         _fail(command, args, exc, 1)
 
-    id_map = case.id_map
     lines_json = read_novomodelo_lines(novomodelo_output_dir)
     alignment = build_entity_alignment(id_map, case, lines_json)
     return case, id_map, alignment, lines_json
@@ -232,7 +234,7 @@ def _run_newave_comparison(args: CompareArgs) -> None:
 
     ``compare newave`` is informational (a descriptive NEWAVE-vs-Novomodelo
     divergence report), so a divergence never changes the exit code (0). Only a
-    failure to compare does: a missing source case (1) or an unreadable
+    failure to compare does: a missing or refused source case (1) or an unreadable
     Novomodelo output (2), both routed through :func:`_fail`.
     """
     args = _resolve_compare_settings(args)

@@ -193,7 +193,8 @@ $ novomodelo-bridge compare decomp [OPTIONS] {decomp_dir} {novomodelo_output_dir
 Compare NEWAVE published results against Novomodelo simulation output.
 
 Informational: divergences never change the exit code. Exits 1 if the source
-case is not found, and 2 if the Novomodelo output cannot be read.
+case is not found or is refused, and 2 if the Novomodelo output cannot be
+read.
 
 **Usage**:
 

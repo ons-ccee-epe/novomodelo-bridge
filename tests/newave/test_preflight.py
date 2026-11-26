@@ -328,11 +328,11 @@ class TestDeficitCurveCheck:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         present = _all_optionals_present(tmp_path)
-        # A declared count of 2 leaves tier 2, priced 0000.00, unpriced.
+        # A declared count of 3 leaves tier 3, priced 0000.00, unpriced.
         sistema = tmp_path / "sistema.dat"
         lines = sistema.read_text(encoding="latin-1").splitlines(keepends=True)
         count_line = lines.index(" NUMERO DE PATAMARES DE DEFICIT\n") + 2
-        lines[count_line] = "   2\n"
+        lines[count_line] = "   3\n"
         sistema.write_text("".join(lines), encoding="latin-1")
         files = make_nw_files(tmp_path, **present)
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)

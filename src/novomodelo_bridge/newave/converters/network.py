@@ -565,7 +565,6 @@ def convert_lines(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     id_map:
         Pre-built ID mapping for bus IDs.
     """
-    sistema = case.sistema
     limites_df = case.interchange_limits
 
     if limites_df is None or limites_df.empty:
@@ -574,20 +573,8 @@ def convert_lines(case: NewaveCase, id_map: NewaveIdMap) -> dict:
             "lines": [],
         }
 
-    # Set of the source model codes flagged as fictitious in sistema.custo_deficit. Used
-    # below to halve the exchange penalty on lines that touch a fictitious bus (see
-    # `_PINT_FICTITIOUS_DISCOUNT`).
-    fictitious_codes: set[int] = set()
-    deficit_df = sistema.custo_deficit
-    if (
-        deficit_df is not None
-        and not deficit_df.empty
-        and "ficticio" in deficit_df.columns
-    ):
-        fic_mask = deficit_df["ficticio"].fillna(False).astype(bool)
-        fictitious_codes = {
-            int(code) for code in deficit_df.loc[fic_mask, "codigo_submercado"].unique()
-        }
+    # Lines touching these get half the exchange penalty (`_PINT_FICTITIOUS_DISCOUNT`).
+    fictitious_codes = {c.code for c in deficit_curves(case).submarkets if c.fictitious}
 
     # Use the study start month from dger.dat as the reference for static
     # capacities.  sistema.dat always contains full calendar years, so

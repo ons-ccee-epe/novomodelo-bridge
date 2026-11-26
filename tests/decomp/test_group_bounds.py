@@ -52,7 +52,7 @@ def _stages(*block_counts: int) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Criterion 1 — schema + one base row per populated (hydro, group, stage)
+# Schema + one base row per populated (hydro, group, stage)
 # ---------------------------------------------------------------------------
 
 
@@ -100,7 +100,7 @@ class TestSingleGroupBaseRows:
 
 
 # ---------------------------------------------------------------------------
-# Criterion 2 — base-plus-sparse-per-block
+# Base-plus-sparse-per-block
 # ---------------------------------------------------------------------------
 
 
@@ -159,8 +159,8 @@ class TestBasePlusSparsePerBlock:
 
 
 # ---------------------------------------------------------------------------
-# Criterion 3 — two groups of one plant do not collide; a real duplicate
-# within one group is still caught
+# Two groups of one plant do not collide; a real duplicate within one
+# group is still caught
 # ---------------------------------------------------------------------------
 
 
@@ -217,7 +217,7 @@ class TestTwoGroupNonCollision:
 
 
 # ---------------------------------------------------------------------------
-# Criterion 4 — the three existing families are unchanged (group_column=None)
+# The three existing families are unchanged (group_column=None)
 # ---------------------------------------------------------------------------
 
 
@@ -275,7 +275,7 @@ class TestExistingFamilyNonRegression:
             "Family",
             "Entity ID",
             "Stage",
-            "block_id",
+            "Block",
             "Declared blocks",
         ]
         assert errors[0].table.rows[0] == ["Line", 1, 1, 2, 2]
@@ -299,7 +299,7 @@ class TestExistingFamilyNonRegression:
 
 
 # ---------------------------------------------------------------------------
-# Criterion 5 — block-id range with group_column set names the offending
+# Block-id range with group_column set names the offending
 # (hydro, group, stage, block_id) row
 # ---------------------------------------------------------------------------
 
@@ -336,7 +336,7 @@ class TestGroupBlockIdRange:
             "Entity ID",
             "Group ID",
             "Stage",
-            "block_id",
+            "Block",
             "Declared blocks",
         ]
         assert diag.table.rows[0] == ["HydroUnitGroup", 5, 1, 1, 2, 2]

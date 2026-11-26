@@ -414,7 +414,8 @@ def _compare_newave(
     """Compare NEWAVE published results against Novomodelo simulation output.
 
     Informational: divergences never change the exit code. Exits 1 if the source
-    case is not found, and 2 if the Novomodelo output cannot be read.
+    case is not found or is refused, and 2 if the Novomodelo output cannot be
+    read.
     """
     _configure_logging(verbose, log_file)
     _run_newave_comparison(

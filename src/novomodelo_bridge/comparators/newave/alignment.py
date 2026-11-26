@@ -17,6 +17,7 @@ from novomodelo_bridge.core.diagnostics import (
     Severity,
     emit,
 )
+from novomodelo_bridge.newave.id_map import deficit_block_codes
 
 if TYPE_CHECKING:
     from novomodelo_bridge.newave.case import NewaveCase
@@ -97,12 +98,11 @@ def read_reference_names(
     # Subsystem names from sistema.dat (deduplicate from custo_deficit rows)
     deficit_df = case.sistema.custo_deficit
     if deficit_df is not None:
-        seen: set[int] = set()
-        for _, row in deficit_df.iterrows():
-            code = int(row["codigo_submercado"])
-            if code not in seen:
-                subsystem_names[code] = str(row["nome_submercado"]).strip()
-                seen.add(code)
+        for code, name in zip(
+            deficit_block_codes(deficit_df), deficit_df["nome_submercado"], strict=True
+        ):
+            if code not in subsystem_names:
+                subsystem_names[code] = str(name).strip()
 
     return hydro_names, thermal_names, subsystem_names
 

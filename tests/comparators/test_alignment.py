@@ -11,12 +11,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from novomodelo_bridge.comparators.newave.alignment import (
     build_entity_alignment,
     read_reference_names,
 )
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case
 
@@ -31,7 +33,7 @@ def _conft_usinas() -> pd.DataFrame:
     return pd.DataFrame({"codigo_usina": [100], "nome_usina": ["THERM A"]})
 
 
-def _custo_deficit(rows: list[tuple[int, str]]) -> pd.DataFrame:
+def _custo_deficit(rows: list[tuple[int | None, str]]) -> pd.DataFrame:
     return pd.DataFrame(
         [{"codigo_submercado": c, "nome_submercado": n} for c, n in rows]
     )
@@ -111,6 +113,22 @@ class TestReadReferenceNames:
         )
         _, _, subsystem_names = read_reference_names(case)
         assert subsystem_names == {}
+
+    def test_a_submarket_without_a_readable_code_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        case = make_case(
+            tmp_path,
+            confhd=_FakeConfhd(_confhd_usinas()),
+            conft=_FakeConft(_conft_usinas()),
+            sistema=_FakeSistema(_custo_deficit([(1, "SUDESTE"), (None, "SUL")])),
+        )
+
+        with pytest.raises(FieldParseError) as err:
+            read_reference_names(case)
+
+        assert err.value.field == "NUM"
+        assert err.value.path == "sistema.dat"
 
 
 class TestBuildEntityAlignment:

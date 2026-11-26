@@ -210,8 +210,8 @@ class TestTwinTrackParity:
         shutil.copytree(newave_mini_deck, deck)
         sistema = deck / "sistema.dat"
         lines = sistema.read_text(encoding="latin-1").splitlines(keepends=True)
-        # A declared count of 2 leaves tier 2, priced 0000.00, unpriced.
-        lines[lines.index(" NUMERO DE PATAMARES DE DEFICIT\n") + 2] = "   2\n"
+        # A declared count of 3 leaves tier 3, priced 0000.00, unpriced.
+        lines[lines.index(" NUMERO DE PATAMARES DE DEFICIT\n") + 2] = "   3\n"
         sistema.write_text("".join(lines), encoding="latin-1")
 
         check = _run(["check", "newave", str(deck), "--json"])

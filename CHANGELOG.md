@@ -14,6 +14,13 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+- **`convert newave` checks the deficit depths it writes to
+  `constraints/penalty_overrides_bus_deficit.parquet`.** A missing or extra
+  tier (`bus-deficit-curve-incomplete`) or a curve Novomodelo rejects
+  (`bus-deficit-curve-invalid`) stops the conversion; report it with the deck.
+
 ### Changed
 
 - **BREAKING: `convert newave` and `check newave` stop with `source-field-parse`
@@ -37,6 +44,9 @@ links are cobre-bridge's.
   submarket's first deficit tier** on decks with two or more tiers.
   Deficit and excess there now cost the highest deficit cost of the real
   submarkets, so results change for those decks; reconvert them.
+- **`compare newave` crashed with a traceback on a deck `convert newave`
+  refuses**, such as one with an unreadable `sistema.dat` submarket code. It
+  now exits 1 with the error, inside the `--json` envelope too.
 
 ## [0.22.1] - 2026-11-24
 

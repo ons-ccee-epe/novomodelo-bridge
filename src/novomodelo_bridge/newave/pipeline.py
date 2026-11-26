@@ -486,12 +486,13 @@ def _run_emission_checks(
     temporal: _TemporalStochasticArtifacts,
     constraints: _ConstraintArtifacts,
     hydro_bounds_table: pa.Table | None,
+    overrides: _PenaltyOverrideArtifacts,
 ) -> None:
     """Gate the write phase on the post-emission self-checks.
 
-    They mirror cheap novomodelo load invariants (rules 43, 41, 36, and the
-    block_id-range rule) over the in-memory artifacts before anything is
-    written. See novomodelo_bridge.core.emission_checks for the rule scope.
+    They mirror cheap novomodelo load invariants over the in-memory artifacts
+    before anything is written. ``novomodelo_bridge.core.emission_checks`` owns
+    the rule list.
     """
     hydros_dict = entities.hydros
     bound_families = [
@@ -500,6 +501,13 @@ def _run_emission_checks(
             "Thermal", "thermal_id", constraints.thermal_bounds
         ),
         emission_checks.BoundFamily("Line", "line_id", constraints.line_bounds),
+        emission_checks.BoundFamily(
+            "Bus deficit",
+            "bus_id",
+            overrides.bus_deficit,
+            group_column="segment_index",
+            key_only=True,
+        ),
     ]
 
     def _run_checks() -> None:
@@ -507,6 +515,7 @@ def _run_emission_checks(
         emission_checks.check_unit_group_envelope(hydros_dict)
         emission_checks.check_bound_row_uniqueness(bound_families)
         emission_checks.check_bound_block_id_range(temporal.stages, bound_families)
+        emission_checks.check_bus_deficit_curves(entities.buses, overrides.bus_deficit)
         emission_checks.check_diversion_has_channel(hydros_dict, hydro_bounds_table)
 
     emission_checks.run_and_gate(_run_checks)
@@ -785,7 +794,7 @@ def _convert_newave_case_impl(
     overrides = _convert_penalty_overrides(
         case, id_map, entities, constraints.block_loads
     )
-    _run_emission_checks(entities, temporal, constraints, hydro_bounds_table)
+    _run_emission_checks(entities, temporal, constraints, hydro_bounds_table, overrides)
 
     # Every output path is routed through one ``CaseWriter`` so the
     # would-write listing, the byte format, and the dry-run gate live in
