@@ -26,11 +26,14 @@ links are cobre-bridge's.
 - **BREAKING: `convert newave` and `check newave` stop with `source-field-parse`
   on a `sistema.dat` deficit curve with an unpriced declared tier, a blank or
   negative depth, or non-increasing costs.** So does an unreadable submarket
-  code. Fix the deck. Tiers past the declared count are ignored; results change.
+  code. Fix the deck.
 - **`convert newave` writes per-stage, per-load-block deficit depths to
   `constraints/penalty_overrides_bus_deficit.parquet`.** Novomodelo 0.22.0
   ignores the file silently; later releases apply it, so results change for
   decks with two or more deficit tiers. Reconvert those NEWAVE cases.
+- **`convert newave` ignores priced `sistema.dat` deficit tiers past the
+  declared count.** Results change for decks that price them; reconvert those
+  NEWAVE cases.
 
 ### Removed
 

@@ -242,6 +242,19 @@ Captured with a novomodelo 0.21.0 build that accepts the `spillage` object, in N
 | --- | --- |
 | Inflow statistics against NEWAVE's `parpvaz.dat` | `convert newave` on a January 2026 case, then `novomodelo run` on the converted case with one training iteration and `exports.stochastic` on. For every plant and calendar month, the mean and standard deviation in `output/stochastic/inflow_seasonal_stats.parquet` equal the first `MEDIA AMOSTRAL DAS VAZOES` and `DESVIO PADRAO AMOSTRAL DAS VAZOES` tables of that plant's section of `parpvaz.dat` within 0.005 m³/s, the print resolution: 159 plants, 1908 plant-months. They include the 91 plant-months NEWAVE holds at a constant, with a standard deviation of 0, among them Xingó in every month, Fontes from June to October and Belo Monte in April at 13900 m³/s; NEWAVE's own forward scenarios hold the same values in every stage. Captured with a novomodelo 0.21.0 build in November 2026. |
 
+### A full NEWAVE case with two deficit tiers, converted and run by Novomodelo with and without its deficit depth file
+
+The deck is a copy of an August 2026 case whose `sistema.dat` is edited to declare two deficit tiers on each real submarket: the first at half the submarket's deficit cost with a depth of 1 % of the load, the second at the full cost. The published case and the copy are converted, then the copy is solved with and without its deficit depth file, each run with one training iteration, one forward pass and 2 simulated scenarios.
+
+| Check | Verified |
+| --- | --- |
+| `convert newave` | The published case and the copy both convert and exit 0. Only the copy writes `constraints/penalty_overrides_bus_deficit.parquet`, with 2712 rows: 4 real buses, 113 stages, 3 blocks and 2 segments. |
+| `novomodelo validate` | The converted copy is valid, with no errors. |
+| Deficit cost with the file | For each of the 226 (scenario, stage) pairs, the `deficit_cost` that `simulation/costs` writes for the stage equals the sum, over buses and blocks, of the block's hours times the bus's piecewise-linear deficit cost at its simulated `deficit_mw`. The curve takes the segment costs of `system/buses.json` and the depths of the file, and the tolerance is 10⁻⁶ relative or 10⁻³ absolute. It holds on the value before discounting, with a worst relative residual of 1.8 × 10⁻¹⁶; divided by `discount_factor` it fails on 2 pairs. The deficit is nonzero in 16 bus cells, on the four real buses in two stages, and 14 of them are discriminating: the file's depths and `system/buses.json`'s price them differently. With `system/buses.json`'s depths in place of the file's, the same output fails on 2 pairs, with a worst relative residual of 0.13. |
+| Deficit cost without the file | The copy with the depth file removed, solved the same way, satisfies the identity on `system/buses.json`'s depths: 226 pairs, worst relative residual 2.2 × 10⁻¹⁶, on the same basis. The two runs' total deficit cost over the 226 pairs is 3.75 × 10⁹ with the file and 3.41 × 10⁹ without it; this comparison describes the runs and is not a check. |
+
+Captured with a novomodelo 0.22.0 build of commit 70944bf6 in November 2026.
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

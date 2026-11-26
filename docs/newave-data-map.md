@@ -1852,6 +1852,12 @@ Entradas de `arquivos.dat` que são resultados de uma execução, não dados do 
 
 Geração térmica mínima por patamar de carga (usina × mês × patamar). O bridge só lê o GTMIN mensal de `expt.dat`; converter exigiria emitir `min_generation_mw` por bloco em `constraints/thermal_bounds.parquet`, que hoje é por estágio.
 
+### `cdefvar.dat`
+
+**Estado:** não lido.
+
+Não consta dos manuais do usuário do NEWAVE nem do `arquivos.dat`, o índice que nomeia os arquivos do caso. O bridge não o lê: a curva de déficit de cada barra vem do bloco de custo de déficit do `sistema.dat`.
+
 ### `itaipu.dat`
 
 **Estado:** não lido.
@@ -1926,6 +1932,7 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 
 - `arquivos de saída do NEWAVE` — *não lido.* Entradas de `arquivos.dat` que são resultados de uma execução, não dados do caso: `pmo.dat`, `parp.dat`, `forward.dat`, `forwardh.dat`, `newdesp.dat`, `cortes.dat`, `cortesh.dat`, `cortes_pos_estudo`, `cortesh_pos_estudo` e `dados_simulacao_final`. A conversão não os consome; o comando de comparação de resultados lê `pmo.dat` e os CSV `MEDIAS-*` apenas para confrontar com a saída do Novomodelo.
 - `gtminpat.dat` — *não lido.* Geração térmica mínima por patamar de carga (usina × mês × patamar). O bridge só lê o GTMIN mensal de `expt.dat`; converter exigiria emitir `min_generation_mw` por bloco em `constraints/thermal_bounds.parquet`, que hoje é por estágio.
+- `cdefvar.dat` — *não lido.* Não consta dos manuais do usuário do NEWAVE nem do `arquivos.dat`, o índice que nomeia os arquivos do caso. O bridge não o lê: a curva de déficit de cada barra vem do bloco de custo de déficit do `sistema.dat`.
 - `itaipu.dat` — *não lido.* Restrições operativas de Itaipu (parcelas 50 Hz/60 Hz e limites de intercâmbio associados). Ativado por `restricao_itaipu` em `dger.dat`; o bridge trata Itaipu como usina comum, sem partição de geração.
 - `perda.dat` — *não lido.* Fatores de perda na rede de transmissão por patamar. Ativado por `perdas_rede_transmissao` em `dger.dat`; o Novomodelo não modela perdas de intercâmbio e o bridge não emite nenhum equivalente.
 - `tecno.dat` — *não lido.* Tecnologia e combustível das classes térmicas (base para emissões e gás). Sem uso: o Novomodelo não distingue tecnologia térmica.

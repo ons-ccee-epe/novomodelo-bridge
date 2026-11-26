@@ -3199,6 +3199,12 @@ status = "unread"
 note = "Geração térmica mínima por patamar de carga (usina × mês × patamar). O bridge só lê o GTMIN mensal de `expt.dat`; converter exigiria emitir `min_generation_mw` por bloco em `constraints/thermal_bounds.parquet`, que hoje é por estágio."
 
 [[source]]
+file = "cdefvar"
+label = "cdefvar.dat"
+status = "unread"
+note = "Não consta dos manuais do usuário do NEWAVE nem do `arquivos.dat`, o índice que nomeia os arquivos do caso. O bridge não o lê: a curva de déficit de cada barra vem do bloco de custo de déficit do `sistema.dat`."
+
+[[source]]
 file = "itaipu"
 label = "itaipu.dat"
 status = "unread"
