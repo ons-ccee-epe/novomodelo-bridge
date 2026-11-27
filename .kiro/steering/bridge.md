@@ -12,8 +12,9 @@ fileMatchPattern: 'src/novomodelo_bridge/**/*.py'
 Repo-specific architectural contracts. Each is a contract, not a style
 preference — a plausible deviation ships wrong numbers, silent divergence
 between the two conversion tracks, or messages a pip-installed user cannot act
-on. The known standing architectural violations have been catalogued and
-remediated; do not introduce new ones.
+on. The known standing architectural violations are recorded in the
+architecture-debt registry, each with the event that removes it; do not
+introduce new ones.
 
 ## 1. Twin-track symmetry (the central contract)
 

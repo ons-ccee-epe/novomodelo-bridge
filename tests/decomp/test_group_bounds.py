@@ -1,10 +1,9 @@
 """Unit tests for ``novomodelo_bridge.decomp.group_bounds`` and the
 ``BoundFamily.group_column`` extension.
 
-``hydro_unit_group_bounds`` is a genuinely new table with no deck fixture to
-read it from yet — every test here works against hand-built, in-memory
-tables, matching ``test_emission_checks.py``'s own style and
-``test_rq_bounds.py``'s synthetic-calendar fixture.
+Every test here works against hand-built, in-memory tables and a synthetic
+operative calendar, in the style of ``test_emission_checks.py`` and
+``test_rq_bounds.py``.
 """
 
 from __future__ import annotations
@@ -33,9 +32,7 @@ from tests.conftest import make_decomp_case
 
 
 def _calendar():
-    """A valid 3-stage operative calendar, 3 blocks per stage — the same
-    fixture shape ``test_decomp_rq_bounds.py`` uses for its own synthetic
-    cases."""
+    """A valid 3-stage operative calendar, 3 blocks per stage."""
     hours = [[15.0, 64.0, 89.0]] * 2 + [[63.0, 280.0, 401.0]]
     return build_operative_calendar(date(2026, 7, 18), hours)
 

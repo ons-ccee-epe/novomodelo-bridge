@@ -1,10 +1,11 @@
-"""End-to-end schema-load gate for the NEWAVE conversion track.
+"""End-to-end tests of the NEWAVE conversion track on the committed mini deck.
 
-Tier-2 (needs the ``novomodelo-python`` wheel, no solver binary): runs the real
-``convert_newave_case`` against the committed ``tests/decks/newave_mini/``
-deck and then the real ``novomodelo.io.validate`` on the produced case, so a
+Each test reads a case the real ``convert_newave_case`` writes from
+``tests/decks/newave_mini/``. The tests marked ``requires_novomodelo_python``
+are tier 2 (they need the ``novomodelo-python`` wheel, no solver binary): they
+also run the real ``novomodelo.io.validate`` on the produced case, so a
 schema-shape regression that makes converted output unloadable fails CI
-instead of passing silently.
+instead of passing silently. The others are tier 1.
 """
 
 from __future__ import annotations

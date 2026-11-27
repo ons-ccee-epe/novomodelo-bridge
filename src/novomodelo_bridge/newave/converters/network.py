@@ -7,7 +7,7 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from itertools import pairwise
 
 import pandas as pd
@@ -418,9 +418,10 @@ def convert_bus_penalty_overrides(
     if not fictitious_codes:
         return None
 
-    # Excess at a fictitious node costs what deficit costs there, the one
-    # segment convert_buses gives these buses, so excess is as dear as unserved
-    # energy.
+    # TRACKED NOVOMODELO-GAP (C46): excess at a fictitious bus costs the price of
+    # the one deficit segment convert_buses gives it, as dear as unserved energy.
+    # When novomodelo accepts a bus without deficit, this price follows whatever
+    # novomodelo then requires there.
     excess_cost = curves.max_cost
 
     total_stages = case.horizon.total_stages
@@ -429,17 +430,11 @@ def convert_bus_penalty_overrides(
     stage_ids: list[int] = []
     costs: list[float] = []
     for code in sorted(fictitious_codes):
-        try:
-            bus_id = id_map.bus_id(code)
-        except KeyError:
-            continue
+        bus_id = id_map.bus_id(code)
         for stage_id in range(total_stages):
             bus_ids.append(bus_id)
             stage_ids.append(stage_id)
             costs.append(excess_cost)
-
-    if not bus_ids:
-        return None
 
     schema = pa.schema(
         [
@@ -579,9 +574,7 @@ def convert_lines(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     # Use the study start month from dger.dat as the reference for static
     # capacities.  sistema.dat always contains full calendar years, so
     # pre-study months (before mes_inicio_estudo) may have NaN values.
-    from datetime import datetime as _dt
-
-    study_start_dt = _dt(*study_start(case.dger), 1)
+    study_start_dt = datetime(*study_start(case.dger), 1)
     first_month = limites_df[limites_df["data"] == study_start_dt]
     if first_month.empty:
         first_month = limites_df.dropna(subset=["valor"])
@@ -624,11 +617,9 @@ def convert_lines(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         caps = pair_map.get((src, tgt), {"direct_mw": 0.0, "reverse_mw": 0.0})
         src_bus = id_map.bus_id(src)
         tgt_bus = id_map.bus_id(tgt)
-        src_name = _subsystem_name_from_id(src)
-        tgt_name = _subsystem_name_from_id(tgt)
         line_entry: dict = {
             "id": line_id,
-            "name": f"{src_name}_{tgt_name}",
+            "name": f"{src}_{tgt}",
             "operational_start_date": op_date,
             "source_bus_id": src_bus,
             "target_bus_id": tgt_bus,
@@ -1713,8 +1704,3 @@ def convert_ncs_stats(
         },
         schema=_NCS_STATS_SCHEMA,
     )
-
-
-def _subsystem_name_from_id(subsystem_code: int) -> str:
-    """Return a short name string for a subsystem code (fallback to str)."""
-    return str(subsystem_code)

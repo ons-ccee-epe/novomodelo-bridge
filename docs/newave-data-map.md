@@ -75,29 +75,29 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 
 ### `constraints/`
 
-| Arquivo do deck | `hydro_bounds.parquet` | `thermal_bounds.parquet` | `line_bounds.parquet` | `pumping_bounds.parquet` | `penalty_overrides_bus.parquet` | `penalty_overrides_hydro.parquet` | `generic_constraints.json` | `generic_constraint_bounds.parquet` | `generic_parameters.json` | `penalty_overrides_bus_deficit.parquet` |
+| Arquivo do deck | `hydro_bounds.parquet` | `thermal_bounds.parquet` | `line_bounds.parquet` | `pumping_bounds.parquet` | `penalty_overrides_bus.parquet` | `penalty_overrides_bus_deficit.parquet` | `penalty_overrides_hydro.parquet` | `generic_constraints.json` | `generic_constraint_bounds.parquet` | `generic_parameters.json` |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
 | `dger.dat` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `confhd.dat` | ● |  |  | ● |  | ● | ● | ● | ● |  |
-| `conft.dat` |  | ● |  |  |  |  | ● |  |  |  |
-| `sistema.dat` |  |  | ● |  | ● | ● | ● | ● |  | ● |
+| `confhd.dat` | ● |  |  | ● |  |  | ● | ● | ● | ● |
+| `conft.dat` |  | ● |  |  |  |  |  | ● |  |  |
+| `sistema.dat` |  |  | ● |  | ● | ● | ● | ● | ● |  |
 | `clast.dat` |  | ● |  |  |  |  |  |  |  |  |
 | `term.dat` |  | ● |  |  |  |  |  |  |  |  |
-| `ree.dat` |  |  |  |  | ● |  | ● | ● | ● | ● |
-| `patamar.dat` |  |  | ● | ● |  |  | ● | ● |  | ● |
-| `hidr.dat` | ● |  |  |  |  | ● | ● | ● | ● |  |
-| `modif.dat` (opcional) | ● |  |  |  |  | ● | ● | ● | ● |  |
+| `ree.dat` |  |  |  |  | ● | ● |  | ● | ● | ● |
+| `patamar.dat` |  |  | ● | ● |  | ● |  | ● | ● |  |
+| `hidr.dat` | ● |  |  |  |  |  | ● | ● | ● | ● |
+| `modif.dat` (opcional) | ● |  |  |  |  |  | ● | ● | ● | ● |
 | `ghmin.dat` (opcional) | ● |  |  |  |  |  |  |  |  |  |
-| `penalid.dat` (opcional) |  |  |  |  |  | ● | ● | ● |  |  |
+| `penalid.dat` (opcional) |  |  |  |  |  |  | ● | ● | ● |  |
 | `dsvagua.dat` (opcional) | ● |  |  |  |  |  |  |  |  |  |
-| `curva.dat` (opcional) |  |  |  |  |  |  | ● | ● | ● |  |
+| `curva.dat` (opcional) |  |  |  |  |  |  |  | ● | ● | ● |
 | `expt.dat` (opcional) |  | ● |  |  |  |  |  |  |  |  |
-| `exph.dat` (opcional) | ● |  |  |  |  | ● | ● | ● | ● |  |
+| `exph.dat` (opcional) | ● |  |  |  |  |  | ● | ● | ● | ● |
 | `manutt.dat` (opcional) |  | ● |  |  |  |  |  |  |  |  |
-| `c_adic.dat` (opcional) |  |  |  |  |  |  |  | ● |  | ● |
-| `agrint.dat` (opcional) |  |  |  |  |  |  | ● | ● |  |  |
-| `re.dat` (opcional) |  |  |  |  |  |  | ● | ● |  |  |
-| `restricao-eletrica.csv` (opcional) |  |  |  |  |  |  | ● | ● |  |  |
+| `c_adic.dat` (opcional) |  |  |  |  |  | ● |  |  | ● |  |
+| `agrint.dat` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
+| `re.dat` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
+| `restricao-eletrica.csv` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
 | `estacao-bombeamento.csv` (opcional) |  |  |  | ● |  |  |  |  |  |  |
 | `estacao-bombeamento-submercado.csv` (opcional) |  |  |  | ● |  |  |  |  |  |  |
 
@@ -627,6 +627,22 @@ Sobrescrita do custo de excesso nas barras fictícias em todo estágio, para pro
 | `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Todo estágio do estudo e do pós-estudo, por barra fictícia. |
 | `excess_cost` | `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · custo`, `sistema.dat` › `custo_deficit · ficticio` | Maior custo de déficit dos patamares declarados dos submercados não fictícios, o mesmo que `system/buses.json` atribui às barras fictícias, para que excesso e déficit custem o mesmo ali. |
 
+### `constraints/penalty_overrides_bus_deficit.parquet`
+
+**Lê:** `sistema.dat`, `c_adic.dat` (opcional), `dger.dat`, `ree.dat`, `patamar.dat`  
+**Quando:** somente quando `sistema.dat` declara dois ou mais patamares de déficit (`numero_patamares_deficit`) e algum submercado não é fictício  
+**Código:** `src/novomodelo_bridge/newave/converters/network.py`
+
+Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de déficit de `system/buses.json`, mantidos os custos.
+
+| Coluna | Origem | Transformação |
+| --- | --- | --- |
+| `bus_id` | `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · codigo_submercado`, `sistema.dat` › `custo_deficit · ficticio`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Id Novomodelo de cada submercado não fictício, quando `numero_patamares_deficit` declara dois ou mais patamares de déficit (cada barra tem um segmento por patamar declarado), em ordem crescente de id. |
+| `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Todo estágio do estudo e do pós-estudo, por barra, patamar de carga e segmento. |
+| `block_id` | `patamar.dat` › `numero_patamares` *(derivado)* | Índice do patamar de carga − 1, para cada um dos `numero_patamares` patamares, por barra, estágio e segmento. |
+| `segment_index` | `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · patamar_deficit`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por patamar de déficit declarado (de 1 a `numero_patamares_deficit`), em ordem de patamar. |
+| `depth_mw` | `sistema.dat` › `custo_deficit · corte`, `sistema.dat` › `mercado_energia · valor`, `c_adic.dat` › `valor`, `dger.dat` › `considera_carga_adicional`, `patamar.dat` › `carga_patamares · valor` *(derivado)* | Profundidade em MW: a fração `corte` do segmento (p.u. da carga) vezes a carga do estágio e do patamar, isto é, o mercado de energia somado às cargas adicionais, vezes o fator do patamar; nula no último segmento de cada barra (ilimitado). |
+
 ### `constraints/penalty_overrides_hydro.parquet`
 
 **Lê:** `sistema.dat`, `penalid.dat` (opcional), `hidr.dat`, `confhd.dat`, `modif.dat` (opcional), `exph.dat` (opcional), `dger.dat`  
@@ -701,22 +717,6 @@ Declara, para toda usina hidráulica ativa, os parâmetros calculados pelo Novom
 | `scalar_parameters[].computed_spec.tag` | — *(constante)* | `equivalent_productivity` (ρ_eq pontual), `accumulated_productivity` (ρ_acum pontual), `integrated_equivalent_productivity_mwh_per_hm3` e `integrated_accumulated_productivity_mwh_per_hm3` (ρ integrado no volume útil em MWh/hm³) `max_stored_energy_mwh` (energia armazenada útil máxima em MWh) e `min_storage`/`max_storage` (faixa de armazenamento da usina em hm³); o Novomodelo calcula o valor a partir da geometria em tempo de solução. |
 | `scalar_parameters[].computed_spec.hydro_id` | `confhd.dat` › `usinas · codigo_usina` *(derivado)* | Id Novomodelo da usina a que o parâmetro se refere. |
 | `scalar_parameters[].values[][]` | `curva.dat` › `curva_seguranca · codigo_ree`, `curva.dat` › `curva_seguranca · valor`, `curva.dat` › `configuracoes_penalizacao`, `dger.dat` › `mes_inicio_estudo` *(condicional: somente nas entradas `per_stage` (`pct_vminop_ree{código}`))* | Pares [estágio, valor] para todos os estágios. `pct_vminop_ree{código}`: `valor` (%) do REE dividido por 100; meses do estudo sem registro repetem o mesmo mês-calendário; no pós-estudo a curva é sazonalizada ou congelada no último valor do estudo, conforme o terceiro campo de penalização de `curva.dat`; 0 nos estágios sem curva. |
-
-### `constraints/penalty_overrides_bus_deficit.parquet`
-
-**Lê:** `sistema.dat`, `c_adic.dat` (opcional), `dger.dat`, `ree.dat`, `patamar.dat`  
-**Quando:** somente quando `sistema.dat` declara dois ou mais patamares de déficit (`numero_patamares_deficit`) e algum submercado não é fictício  
-**Código:** `src/novomodelo_bridge/newave/converters/network.py`
-
-Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de déficit de `system/buses.json`, mantidos os custos.
-
-| Coluna | Origem | Transformação |
-| --- | --- | --- |
-| `bus_id` | `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · codigo_submercado`, `sistema.dat` › `custo_deficit · ficticio`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Id Novomodelo de cada submercado não fictício, quando `numero_patamares_deficit` declara dois ou mais patamares de déficit (cada barra tem um segmento por patamar declarado), em ordem crescente de id. |
-| `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Todo estágio do estudo e do pós-estudo, por barra, patamar de carga e segmento. |
-| `block_id` | `patamar.dat` › `numero_patamares` *(derivado)* | Índice do patamar de carga − 1, para cada um dos `numero_patamares` patamares, por barra, estágio e segmento. |
-| `segment_index` | `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · patamar_deficit`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por patamar de déficit declarado (de 1 a `numero_patamares_deficit`), em ordem de patamar. |
-| `depth_mw` | `sistema.dat` › `custo_deficit · corte`, `sistema.dat` › `mercado_energia · valor`, `c_adic.dat` › `valor`, `dger.dat` › `considera_carga_adicional`, `patamar.dat` › `carga_patamares · valor` *(derivado)* | Profundidade em MW: a fração `corte` do segmento (p.u. da carga) vezes a carga do estágio e do patamar, isto é, o mercado de energia somado às cargas adicionais, vezes o fator do patamar; nula no último segmento de cada barra (ilimitado). |
 
 ## Índice por origem
 

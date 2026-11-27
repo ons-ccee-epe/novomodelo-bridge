@@ -51,6 +51,7 @@ from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.files import NewaveFiles
+from novomodelo_bridge.novomodelo.case_writer import CaseWriter
 
 # Shared skip marker for tier-2 tests that need `novomodelo-python` (`import
 # novomodelo`). It skips them in an environment installed without
@@ -128,15 +129,17 @@ def has_bus_deficit_overrides() -> bool:
     with tempfile.TemporaryDirectory() as tmp:
         variant = Path(tmp) / "case"
         shutil.copytree(_BUS_DEFICIT_OVERRIDE_CASE, variant)
-        overrides = variant / "constraints" / "penalty_overrides_bus_deficit.parquet"
-        table = pq.read_table(overrides)
+        relpath = "constraints/penalty_overrides_bus_deficit.parquet"
+        table = pq.read_table(variant / relpath)
         kept = [
             row
             for row in table.to_pylist()
             if (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
             != (0, 1, 0, 1)
         ]
-        pq.write_table(pa.Table.from_pylist(kept, schema=table.schema), overrides)
+        CaseWriter(variant).write_parquet(
+            relpath, pa.Table.from_pylist(kept, schema=table.schema)
+        )
         return not novomodelo.io.validate(str(variant))["valid"]
 
 

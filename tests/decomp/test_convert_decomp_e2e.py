@@ -1,10 +1,11 @@
-"""End-to-end schema-load gate for the DECOMP conversion track.
+"""End-to-end tests of the DECOMP conversion track on the committed mini deck.
 
-Tier-2 (needs the ``novomodelo-python`` wheel, no solver binary): runs the real
-``convert_decomp_case`` against the committed ``tests/decks/decomp_mini/``
-deck and then the real ``novomodelo.io.validate`` on the produced case, so a
-schema-shape regression that makes converted output unloadable fails CI
-instead of passing silently.
+Each test runs the real ``convert_decomp_case`` on ``tests/decks/decomp_mini/``
+or an edited copy of it. The tests marked ``requires_novomodelo_python`` are
+tier 2 (they need the ``novomodelo-python`` wheel, no solver binary): they also
+run the real ``novomodelo.io.validate`` on the produced case, so a schema-shape
+regression that makes converted output unloadable fails CI instead of passing
+silently. The others are tier 1.
 """
 
 from __future__ import annotations
