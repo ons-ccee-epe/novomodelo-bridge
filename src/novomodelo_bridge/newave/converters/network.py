@@ -367,13 +367,14 @@ def convert_buses(
                 depth_mw = seg.depth_pu * reference_load_mw[bus_id]
             deficit_segments.append({"depth_mw": depth_mw, "cost": seg.cost})
 
-        bus_entry: dict = {
-            "id": bus_id,
-            "name": curve.name,
-            "operational_start_date": op_date,
-            "deficit_segments": deficit_segments,
-        }
-        buses.append(bus_entry)
+        buses.append(
+            {
+                "id": bus_id,
+                "name": curve.name,
+                "operational_start_date": op_date,
+                "deficit_segments": deficit_segments,
+            }
+        )
 
     buses.sort(key=lambda b: b["id"])
 

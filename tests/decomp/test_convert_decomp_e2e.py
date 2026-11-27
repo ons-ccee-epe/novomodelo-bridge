@@ -151,10 +151,7 @@ def test_uh_spillage_ceiling_reaches_hydros_and_validates(
     dst = tmp_path / "converted"
     convert_decomp_case(decomp_mini_deck, dst, force=True)
 
-    hydros = {
-        h["name"]: h
-        for h in json.loads((dst / "system" / "hydros.json").read_text())["hydros"]
-    }
+    hydros = {h["name"]: h for h in _hydros(dst)}
     guarapiranga, lajes = hydros["GUARAPIRANGA"], hydros["LAJES"]
     assert guarapiranga["spillage"] == {
         "min_spillage_m3s": None,
@@ -283,10 +280,7 @@ def test_rhv_volume_tipos_write_stage_level_generic_rows(
     dst = tmp_path / "converted"
     convert_decomp_case(deck, dst, force=True)
 
-    hydros = json.loads((dst / "system" / "hydros.json").read_text(encoding="utf-8"))[
-        "hydros"
-    ]
-    (vermelha,) = [h for h in hydros if h["name"] == "A. VERMELHA"]
+    vermelha = _hydro_named(_hydros(dst), "A. VERMELHA")
     document = json.loads(
         (dst / "constraints" / "generic_constraints.json").read_text(encoding="utf-8")
     )
@@ -319,10 +313,7 @@ def test_itaipu_50hz_generation_is_held_at_or_above_the_ande_load(
     dst = tmp_path / "converted"
     convert_decomp_case(decomp_mini_deck, dst, force=True)
 
-    hydros = json.loads((dst / "system" / "hydros.json").read_text(encoding="utf-8"))[
-        "hydros"
-    ]
-    (itaipu,) = [h for h in hydros if h["name"] == "ITAIPU"]
+    itaipu = _hydro_named(_hydros(dst), "ITAIPU")
     group_50hz_bus = itaipu["unit_groups"][0]["bus_id"]
     document = json.loads(
         (dst / "constraints" / "generic_constraints.json").read_text(encoding="utf-8")

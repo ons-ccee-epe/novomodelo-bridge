@@ -274,7 +274,7 @@ class TestTwinTrackParity:
         )
 
     def test_the_tracks_report_the_same_code_for_the_same_failure(
-        self, missing: Path, empty: Path, tmp_path: Path
+        self, missing: Path, empty: Path
     ) -> None:
         def outcome(track: str) -> tuple[int, str, str]:
             result = _run(["compare", track, str(missing), str(empty), "--json"])

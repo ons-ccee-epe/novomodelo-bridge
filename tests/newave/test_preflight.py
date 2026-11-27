@@ -212,8 +212,7 @@ class TestSwitchAdvisory:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An INFO advisory never turns the verdict."""
-        present = _all_optionals_present(tmp_path)
-        files = make_nw_files(tmp_path, **present)
+        files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
         switches = self._switches(agrupamento_livre=0)
         monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))

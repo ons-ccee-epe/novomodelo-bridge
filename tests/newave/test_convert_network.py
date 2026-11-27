@@ -234,11 +234,7 @@ class TestDeficitCurves:
     ) -> None:
         from novomodelo_bridge.newave.converters.network import deficit_curves
 
-        deficit = _make_deficit_df(n_patamares=2)
-        deficit.loc[
-            (deficit["codigo_submercado"] == 1) & (deficit["patamar_deficit"] == 2),
-            "custo",
-        ] = unpriced
+        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, 2, custo=unpriced)
         case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
 
         with pytest.raises(FieldParseError) as refused:
@@ -614,9 +610,7 @@ class TestConvertBusDeficitOverrides:
         deficit = _make_deficit_df(n_patamares=2)
         deficit = deficit[deficit["codigo_submercado"] != 2]
         deficit["corte"] = 0.05
-        case = self._make_case(
-            tmp_path, deficit, stages=3, study_months=2, blocks=2, n_tiers=2
-        )
+        case = self._make_case(tmp_path, deficit, stages=3, study_months=2, blocks=2)
         loads = {
             (0, stage): [100.0 * (stage + 1), 50.0 * (stage + 1)] for stage in range(3)
         }

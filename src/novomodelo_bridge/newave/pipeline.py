@@ -674,11 +674,10 @@ def _write_generic_constraints(
         }
         writer.write_json("constraints/generic_constraints.json", merged_dict)
 
-        if bounds_tables:
-            merged_bounds = pa.concat_tables(bounds_tables)
-            writer.write_parquet(
-                "constraints/generic_constraint_bounds.parquet", merged_bounds
-            )
+        merged_bounds = pa.concat_tables(bounds_tables)
+        writer.write_parquet(
+            "constraints/generic_constraint_bounds.parquet", merged_bounds
+        )
 
 
 def _build_report(
