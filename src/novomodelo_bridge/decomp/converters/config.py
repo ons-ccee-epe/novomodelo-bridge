@@ -146,11 +146,15 @@ def convert_penalties(
     rho_avg = sum(values) / len(values) if values else 1.0
     rho_max = max(values) if values else rho_avg
     hydro_costs = hydro_penalty_costs(
-        rho_avg=rho_avg,
+        hard_tier_price=10.0 * deficit_cost,
+        flow_slack_rho=rho_avg,
         rho_max_acum=rho_max,
         penalid_costs={},
         max_deficit_cost=deficit_cost,
         flow_micro_costs=penalties.flow_micro_costs(),
+    )
+    hydro_costs["inflow_nonnegativity_cost"] = (
+        hydro_costs["water_withdrawal_violation_cost"] + 1.0
     )
     return {
         "$schema": novomodelo_schemas.schema_url_for("penalties.json"),
