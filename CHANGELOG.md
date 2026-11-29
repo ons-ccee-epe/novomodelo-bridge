@@ -14,6 +14,12 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Changed
+
+- **`convert newave` splits each backward trial point into at most five
+  opening blocks in `config.json`, instead of two:** the backward pass of a run
+  with many workers waits less. Results change; reconvert NEWAVE cases.
+
 ## [0.22.1] - 2026-11-24
 
 Pairs the bridge with **novomodelo 0.22.0**, as 0.22.0 did; convert NEWAVE and

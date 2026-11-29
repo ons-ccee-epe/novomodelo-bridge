@@ -572,8 +572,8 @@ class TestConvertConfig:
         assert rules[0]["type"] == "iteration_limit"
         assert rules[0]["limit"] == 200
 
-    def test_backward_scheduler_by_node_half_openings(self, tmp_path) -> None:
-        # block_size is ceil(num_aberturas / 2): even count halves exactly.
+    def test_backward_scheduler_by_node_five_blocks(self, tmp_path) -> None:
+        # block_size is ceil(num_aberturas / 5): 20 openings give 5 blocks of 4.
         dger = _make_dger_mock(num_aberturas=20)
         case = make_case(tmp_path, dger=dger)
 
@@ -581,10 +581,10 @@ class TestConvertConfig:
 
         result = convert_config(case)
         scheduler = result["training"]["parallelism"]["backward_scheduler"]
-        assert scheduler == {"method": "by_node", "block_size": 10}
+        assert scheduler == {"method": "by_node", "block_size": 4}
 
     def test_backward_scheduler_block_size_rounds_up(self, tmp_path) -> None:
-        # An odd opening count rounds up: ceil(21 / 2) == 11.
+        # A count that 5 does not divide rounds up: ceil(21 / 5) == 5.
         dger = _make_dger_mock(num_aberturas=21)
         case = make_case(tmp_path, dger=dger)
 
@@ -592,7 +592,7 @@ class TestConvertConfig:
 
         result = convert_config(case)
         scheduler = result["training"]["parallelism"]["backward_scheduler"]
-        assert scheduler["block_size"] == 11
+        assert scheduler["block_size"] == 5
 
     def test_backward_scheduler_single_opening(self, tmp_path) -> None:
         # A single backward opening yields block_size 1 (the schema minimum).

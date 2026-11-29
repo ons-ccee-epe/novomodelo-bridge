@@ -195,7 +195,7 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
   path = "training.parallelism.backward_scheduler.block_size"
   from = [ { file = "dger", item = "num_aberturas" } ]
   status = "derived"
-  how = "`ceil(num_aberturas / 2)`; coincide com o padrão do Novomodelo, mas é fixado a partir do deck."
+  how = "`ceil(num_aberturas / 5)`: até cinco blocos de aberturas por ponto de tentativa, em vez dos dois do padrão do Novomodelo (`ceil(num_aberturas / 2)`)."
 
   [[output.field]]
   path = "training.scenario_source.seed"
