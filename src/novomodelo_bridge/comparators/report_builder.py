@@ -54,6 +54,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _enrich_with_percentiles,
     _plant_gap_table,
 )
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.constraints import per_stage_bounds
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
@@ -127,6 +128,7 @@ def build_energy_balance_tab(
     *,
     nw_net_load: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Build per-bus energy balance charts with p10/p90 bands.
 
@@ -266,7 +268,7 @@ def build_energy_balance_tab(
                         "fill": "toself",
                         "fillcolor": _BAND_FILL,
                         "line": {"color": _BAND_LINE},
-                        "name": "Novomodelo P10–P90",
+                        "name": f"{names.candidate} P10–P90",
                         "hoverinfo": "skip",
                         "type": "scatter",
                         "xaxis": xa,
@@ -279,7 +281,7 @@ def build_energy_balance_tab(
                     {
                         "x": all_stages,
                         "y": p50,
-                        "name": "Novomodelo Median",
+                        "name": f"{names.candidate} Median",
                         "type": "scatter",
                         "mode": "lines",
                         "line": {"color": COLOR_NOVOMODELO, "width": 2},
@@ -321,19 +323,21 @@ def build_energy_balance_tab(
     return "\n".join(parts)
 
 
-_HYDRO_VARIABLES = [
-    ("storage_final_hm3", "Storage (hm³)"),
-    ("generation_mw", "Generation (MW)"),
-    ("turbined_m3s", "Turbined (m³/s)"),
-    ("productivity_mw_per_m3s", "Productivity = Gen / Turbined (MW per m³/s)"),
-    ("spillage_m3s", "Spillage (m³/s)"),
-    ("outflow_m3s", "Total Outflow (m³/s)"),
-    ("inflow_m3s", "Incremental Inflow (m³/s)"),
-    ("total_inflow_m3s", "Total Inflow / QAFLUH (m³/s)"),
-    ("evaporation_m3s", "Evaporation (m³/s)"),
-    ("withdrawal_m3s", "Water Withdrawal (m³/s)"),
-    ("water_value_per_hm3", "Water Value (R$/hm³)"),
-]
+def _hydro_variables(names: ChartNames) -> list[tuple[str, str]]:
+    return [
+        ("storage_final_hm3", "Storage (hm³)"),
+        ("generation_mw", "Generation (MW)"),
+        ("turbined_m3s", "Turbined (m³/s)"),
+        ("productivity_mw_per_m3s", "Productivity = Gen / Turbined (MW per m³/s)"),
+        ("spillage_m3s", "Spillage (m³/s)"),
+        ("outflow_m3s", "Total Outflow (m³/s)"),
+        ("inflow_m3s", "Incremental Inflow (m³/s)"),
+        ("total_inflow_m3s", f"{names.total_inflow} (m³/s)"),
+        ("evaporation_m3s", "Evaporation (m³/s)"),
+        ("withdrawal_m3s", "Water Withdrawal (m³/s)"),
+        ("water_value_per_hm3", "Water Value (R$/hm³)"),
+    ]
+
 
 # Novomodelo-only per-plant variables (no per-plant equivalent in the source model).
 #
@@ -528,13 +532,14 @@ def _hydro_plant_entry(
     novomodelo_id: int,
     var_data: _PlantComparisons,
     overlays: _HydroPlantOverlays,
+    variables: list[tuple[str, str]],
 ) -> dict:
     entry: dict = {
         "name": name,
         "code": nw_code,
         "novomodelo_id": novomodelo_id,
     }
-    entry.update(_comparison_series(var_data, _HYDRO_VARIABLES))
+    entry.update(_comparison_series(var_data, variables))
     novomodelo_series = overlays.novomodelo_series.get(novomodelo_id, {})
     entry.update(
         _novomodelo_only_series(
@@ -569,6 +574,8 @@ def build_hydro_detail_tab(
     reference_label: str = "NEWAVE",
     masked_hydro: pl.DataFrame | None = None,
     tolerance: float = DEFAULT_TOLERANCE,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Build interactive per-plant hydro detail with JS dropdown.
 
@@ -611,21 +618,22 @@ def build_hydro_detail_tab(
         per_stage_bounds=_index_by_entity_stage(novomodelo_hydro_per_stage_bounds),
     )
 
+    hydro_vars = _hydro_variables(names)
     js_plants: dict[str, dict] = {}
     for (name, nw_code), var_data in sorted(plants.items()):
         cid = novomodelo_ids.get((name, nw_code), -1)
         js_plants[f"{nw_code}_{name}"] = _hydro_plant_entry(
-            name, nw_code, cid, var_data, overlays
+            name, nw_code, cid, var_data, overlays, hydro_vars
         )
 
-    all_vars = _HYDRO_VARIABLES + _HYDRO_NOVOMODELO_ONLY_VARIABLES
+    all_vars = hydro_vars + _HYDRO_NOVOMODELO_ONLY_VARIABLES
     _enrich_with_percentiles(js_plants, all_vars, pct_df)
 
     if masked_hydro is not None and not masked_hydro.is_empty():
         summary_table = _plant_gap_table(
             analyze.with_masked_hydro_rows(results, masked_hydro),
             "hydro",
-            _HYDRO_VARIABLES,
+            hydro_vars,
             "hydro",
             tolerance,
             reference_label,
@@ -634,10 +642,17 @@ def build_hydro_detail_tab(
                 "are averaged over the points that are not ties (see the "
                 "Productivity tab); the other columns use every point"
             ),
+            names=names,
         )
     else:
         summary_table = _plant_gap_table(
-            results, "hydro", _HYDRO_VARIABLES, "hydro", tolerance, reference_label
+            results,
+            "hydro",
+            hydro_vars,
+            "hydro",
+            tolerance,
+            reference_label,
+            names=names,
         )
     detail_html = _build_interactive_detail_html(
         js_plants,
@@ -645,6 +660,7 @@ def build_hydro_detail_tab(
         "hydro",
         "Hydro Plant",
         reference_label,
+        names=names,
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -656,6 +672,8 @@ def build_thermal_detail_tab(
     pct_df: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
     tolerance: float = DEFAULT_TOLERANCE,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Build interactive per-plant thermal detail with JS dropdown; *tolerance*
     sets the bands of its per-plant gap table."""
@@ -679,7 +697,13 @@ def build_thermal_detail_tab(
     _enrich_with_percentiles(js_plants, thermal_vars, pct_df)
 
     summary_table = _plant_gap_table(
-        results, "thermal", thermal_vars, "thermal", tolerance, reference_label
+        results,
+        "thermal",
+        thermal_vars,
+        "thermal",
+        tolerance,
+        reference_label,
+        names=names,
     )
     detail_html = _build_interactive_detail_html(
         js_plants,
@@ -687,6 +711,7 @@ def build_thermal_detail_tab(
         "thermal",
         "Thermal Plant",
         reference_label,
+        names=names,
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -698,7 +723,11 @@ def _full_width_chart(chart_html: str) -> str:
 
 
 def _build_overview_tab(
-    dataset: ComparisonDataset, summary: ResultsSummary, reference_label: str
+    dataset: ComparisonDataset,
+    summary: ResultsSummary,
+    reference_label: str,
+    *,
+    names: ChartNames,
 ) -> str:
     nw_costs = dataset.render.nw_costs
     novomodelo_costs = dataset.render.novomodelo_costs
@@ -708,12 +737,16 @@ def _build_overview_tab(
     nw_conv = dataset.render.nw_convergence
     cb_conv = dataset.render.novomodelo_convergence
     parts = [
-        overview_metrics(summary, nw_costs, novomodelo_costs, reference_label),
+        overview_metrics(
+            summary, nw_costs, novomodelo_costs, reference_label, names=names
+        ),
         section_title("Cost Breakdown"),
         chart_grid(
             [
                 wrap_chart(
-                    cost_breakdown_chart(nw_costs, novomodelo_costs, reference_label)
+                    cost_breakdown_chart(
+                        nw_costs, novomodelo_costs, reference_label, names=names
+                    )
                 ),
                 wrap_chart(
                     cost_breakdown_table(
@@ -721,6 +754,7 @@ def _build_overview_tab(
                         novomodelo_costs,
                         reference_label,
                         dataset.render.gnl_delivered,
+                        names=names,
                     )
                 ),
             ],
@@ -733,12 +767,20 @@ def _build_overview_tab(
             [
                 wrap_chart(
                     immediate_cost_chart(
-                        nw_sin, novomodelo_stage_costs, nw_offset, reference_label
+                        nw_sin,
+                        novomodelo_stage_costs,
+                        nw_offset,
+                        reference_label,
+                        names=names,
                     )
                 ),
                 wrap_chart(
                     future_cost_chart(
-                        nw_sin, novomodelo_stage_costs, nw_offset, reference_label
+                        nw_sin,
+                        novomodelo_stage_costs,
+                        nw_offset,
+                        reference_label,
+                        names=names,
                     )
                 ),
             ],
@@ -750,28 +792,40 @@ def _build_overview_tab(
             [
                 wrap_chart(
                     thermal_cost_chart(
-                        nw_sin, novomodelo_stage_costs, nw_offset, reference_label
+                        nw_sin,
+                        novomodelo_stage_costs,
+                        nw_offset,
+                        reference_label,
+                        names=names,
                     )
                 ),
                 wrap_chart(
                     other_costs_chart(
-                        nw_sin, novomodelo_stage_costs, nw_offset, reference_label
+                        nw_sin,
+                        novomodelo_stage_costs,
+                        nw_offset,
+                        reference_label,
+                        names=names,
                     )
                 ),
             ],
         ),
         section_title("Convergence"),
-        _full_width_chart(convergence_chart(nw_conv, cb_conv, reference_label)),
+        _full_width_chart(
+            convergence_chart(nw_conv, cb_conv, reference_label, names=names)
+        ),
     ]
     net_table = net_of_penalties_table(
-        nw_conv, cb_conv, nw_costs, novomodelo_costs, reference_label
+        nw_conv, cb_conv, nw_costs, novomodelo_costs, reference_label, names=names
     )
     if net_table:
         parts.append(_full_width_chart(net_table))
     return "\n".join(parts)
 
 
-def _build_system_tab(dataset: ComparisonDataset, reference_label: str) -> str:
+def _build_system_tab(
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+) -> str:
     results = dataset.render.results
     bus_pct = dataset.render.bus
     return "\n".join(
@@ -779,13 +833,23 @@ def _build_system_tab(dataset: ComparisonDataset, reference_label: str) -> str:
             section_title("Spot Price by Bus"),
             _full_width_chart(
                 system_per_bus_chart(
-                    results, "spot_price", "CMO by Bus", bus_pct, reference_label
+                    results,
+                    "spot_price",
+                    f"{names.spot_price_title} by Bus",
+                    bus_pct,
+                    reference_label,
+                    names=names,
                 )
             ),
             section_title("Deficit"),
             _full_width_chart(
                 system_comparison_chart(
-                    results, "deficit_mw", "Deficit", bus_pct, reference_label
+                    results,
+                    "deficit_mw",
+                    "Deficit",
+                    bus_pct,
+                    reference_label,
+                    names=names,
                 )
             ),
             section_title("Net Import by Bus"),
@@ -796,6 +860,7 @@ def _build_system_tab(dataset: ComparisonDataset, reference_label: str) -> str:
                     "Net Import by Bus (MW)",
                     bus_pct,
                     reference_label,
+                    names=names,
                 )
             ),
         ]
@@ -808,6 +873,8 @@ def _system_energy_charts(
     ena_title: str,
     matched_ids: set[int] | None,
     reference_label: str,
+    *,
+    names: ChartNames,
 ) -> list[str]:
     # System-level EARM and ENA (Novomodelo per-hydro aggregate vs the source model SIN). The
     # source model EARMF is in MWmes over NEWAVE's mean month (MEAN_MONTH_HOURS), which
@@ -830,6 +897,7 @@ def _system_energy_charts(
                 nw_offset=nw_offset,
                 matched_ids=matched_ids,
                 reference_label=reference_label,
+                names=names,
             )
         ),
         wrap_chart(
@@ -845,12 +913,15 @@ def _system_energy_charts(
                 nw_offset=nw_offset,
                 matched_ids=matched_ids,
                 reference_label=reference_label,
+                names=names,
             )
         ),
     ]
 
 
-def _build_balance_tab(dataset: ComparisonDataset, reference_label: str) -> str:
+def _build_balance_tab(
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+) -> str:
     balance_html = build_energy_balance_tab(
         dataset.render.nw_market,
         dataset.render.bus_aggregates,
@@ -858,18 +929,26 @@ def _build_balance_tab(dataset: ComparisonDataset, reference_label: str) -> str:
         dataset.render.nw_bus_names,
         nw_net_load=dataset.render.nw_net_load,
         reference_label=reference_label,
+        names=names,
     )
     energy_balance_extra: list[str] = []
     if not dataset.render.novomodelo_hydro_means.is_empty():
-        energy_balance_extra.append(section_title("System Energy (EARM / ENA)"))
+        energy_balance_extra.append(
+            section_title(
+                "System Energy"
+                + names.tag(names.stored_energy_code, names.inflow_energy_code)
+            )
+        )
         energy_balance_extra.append(
             chart_grid(
                 _system_energy_charts(
                     dataset,
-                    "System Stored Energy (EARM)",
-                    "System Natural Inflow Energy (ENA)",
+                    "System Stored Energy" + names.tag(names.stored_energy_code),
+                    "System Natural Inflow Energy"
+                    + names.tag(names.inflow_energy_code),
                     None,
                     reference_label,
+                    names=names,
                 )
             )
         )
@@ -877,7 +956,12 @@ def _build_balance_tab(dataset: ComparisonDataset, reference_label: str) -> str:
     # never carry `entity_type == "ree"` rows).
     results = dataset.render.results
     if any(r.entity_type == "ree" for r in results):
-        energy_balance_extra.append(section_title("REE Energy (ENA / EARM)"))
+        energy_balance_extra.append(
+            section_title(
+                "REE Energy"
+                + names.tag(names.inflow_energy_code, names.stored_energy_code)
+            )
+        )
         energy_balance_extra.append(
             chart_grid(
                 [
@@ -885,16 +969,19 @@ def _build_balance_tab(dataset: ComparisonDataset, reference_label: str) -> str:
                         ree_energy_chart(
                             results,
                             "ena_mwmes",
-                            "REE Natural Inflow Energy (ENA)",
+                            "REE Natural Inflow Energy"
+                            + names.tag(names.inflow_energy_code),
                             reference_label,
+                            names=names,
                         )
                     ),
                     wrap_chart(
                         ree_energy_chart(
                             results,
                             "earm_final_mwmes",
-                            "REE Stored Energy (EARM)",
+                            "REE Stored Energy" + names.tag(names.stored_energy_code),
                             reference_label,
+                            names=names,
                         )
                     ),
                 ]
@@ -903,7 +990,9 @@ def _build_balance_tab(dataset: ComparisonDataset, reference_label: str) -> str:
     return balance_html + "\n" + "\n".join(energy_balance_extra)
 
 
-def _build_network_tab(dataset: ComparisonDataset, reference_label: str) -> str:
+def _build_network_tab(
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+) -> str:
     return "\n".join(
         [
             section_title("Line Net Flow"),
@@ -914,13 +1003,16 @@ def _build_network_tab(dataset: ComparisonDataset, reference_label: str) -> str:
                     dataset.render.line_bounds,
                     dataset.render.line_meta,
                     reference_label,
+                    names=names,
                 )
             ),
         ]
     )
 
 
-def _build_constraints_tab(dataset: ComparisonDataset, reference_label: str) -> str:
+def _build_constraints_tab(
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+) -> str:
     # Both LHS sides and the bound are hours-weighted stage values (see
     # `evaluate_lhs_novomodelo` and `stage_bounds_novomodelo`).
     gc_lhs_nw = dataset.render.gc_lhs_newave
@@ -948,6 +1040,7 @@ def _build_constraints_tab(dataset: ComparisonDataset, reference_label: str) -> 
                     gc_lhs_cb,
                     bound_lookup,
                     reference_label,
+                    names=names,
                 )
             ),
         ]
@@ -955,7 +1048,11 @@ def _build_constraints_tab(dataset: ComparisonDataset, reference_label: str) -> 
 
 
 def _hydro_slack_sections(
-    dataset: ComparisonDataset, matched_ids: set[int] | None, reference_label: str
+    dataset: ComparisonDataset,
+    matched_ids: set[int] | None,
+    reference_label: str,
+    *,
+    names: ChartNames,
 ) -> list[str]:
     # Slack variables: same per-bus + SIN-total treatment as the operational
     # variables above, but driven by the per-(entity_id, stage_id) Novomodelo frame and the
@@ -992,11 +1089,12 @@ def _hydro_slack_sections(
                     dataset.render.novomodelo_bus_meta,
                     matched_ids=matched_ids,
                     reference_label=reference_label,
+                    names=names,
                 )
             )
         )
 
-    parts.append(section_title("Hydro Slacks (SIN)"))
+    parts.append(section_title("Hydro Slacks" + names.tag(names.system_code)))
     slack_sin_charts = [
         wrap_chart(
             hydro_slack_aggregate_chart(
@@ -1007,6 +1105,7 @@ def _hydro_slack_sections(
                 hydro_pct,
                 matched_ids=matched_ids,
                 reference_label=reference_label,
+                names=names,
             )
         )
         for var, slack_title, has_newave in slack_specs
@@ -1015,7 +1114,9 @@ def _hydro_slack_sections(
     return parts
 
 
-def _build_hydro_operation_tab(dataset: ComparisonDataset, reference_label: str) -> str:
+def _build_hydro_operation_tab(
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+) -> str:
     results = dataset.render.results
     hydro_pct = dataset.render.hydro
     matched_ids = {r.novomodelo_id for r in results if r.entity_type == "hydro"} or None
@@ -1040,6 +1141,7 @@ def _build_hydro_operation_tab(dataset: ComparisonDataset, reference_label: str)
                     dataset.render.novomodelo_hydro_meta,
                     dataset.render.novomodelo_bus_meta,
                     reference_label,
+                    names=names,
                 )
             )
         )
@@ -1049,10 +1151,11 @@ def _build_hydro_operation_tab(dataset: ComparisonDataset, reference_label: str)
         chart_grid(
             _system_energy_charts(
                 dataset,
-                "Stored Energy (EARM)",
-                "Natural Inflow Energy (ENA)",
+                "Stored Energy" + names.tag(names.stored_energy_code),
+                "Natural Inflow Energy" + names.tag(names.inflow_energy_code),
                 matched_ids,
                 reference_label,
+                names=names,
             )
         )
     )
@@ -1061,7 +1164,7 @@ def _build_hydro_operation_tab(dataset: ComparisonDataset, reference_label: str)
     # stage and overlays the source model total. Mirrors the per-bus facet section but
     # collapses across buses — useful as a one-glance global view alongside the per-bus
     # disaggregation.
-    hydro_parts.append(section_title("System Totals (SIN)"))
+    hydro_parts.append(section_title("System Totals" + names.tag(names.system_code)))
     aggregate_charts: list[str] = []
     for var, title in [
         ("storage_final_hm3", "Total Storage (hm³)"),
@@ -1073,24 +1176,31 @@ def _build_hydro_operation_tab(dataset: ComparisonDataset, reference_label: str)
     ]:
         aggregate_charts.append(
             wrap_chart(
-                hydro_aggregate_chart(results, var, title, hydro_pct, reference_label)
+                hydro_aggregate_chart(
+                    results, var, title, hydro_pct, reference_label, names=names
+                )
             )
         )
     hydro_parts.append(chart_grid(aggregate_charts))
 
-    hydro_parts.extend(_hydro_slack_sections(dataset, matched_ids, reference_label))
+    hydro_parts.extend(
+        _hydro_slack_sections(dataset, matched_ids, reference_label, names=names)
+    )
     return "\n".join(hydro_parts)
 
 
 def _build_thermal_operation_tab(
-    dataset: ComparisonDataset, reference_label: str
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
 ) -> str:
     return "\n".join(
         [
             section_title("Thermal Generation Comparison"),
             _full_width_chart(
                 thermal_generation_chart(
-                    dataset.render.results, dataset.render.thermal, reference_label
+                    dataset.render.results,
+                    dataset.render.thermal,
+                    reference_label,
+                    names=names,
                 )
             ),
         ]
@@ -1098,7 +1208,7 @@ def _build_thermal_operation_tab(
 
 
 def _productivity_sections(
-    dataset: ComparisonDataset, reference_label: str
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
 ) -> list[str]:
     prod_df = dataset.render.productivity_detail
     per_stage_df = dataset.render.productivity_per_stage
@@ -1150,22 +1260,26 @@ def _productivity_sections(
             '<p style="color:#64748B;margin:-8px 0 12px">Productivity is constant'
             " within a stage but varies across stages, tracking the reservoir"
             f" head reached each stage — pick a reservoir to compare {reference_label}"
-            " vs Novomodelo.</p>"
+            f" vs {names.candidate}.</p>"
         )
         # Reuses the shared per-plant dropdown widget (same as the hydro/thermal
         # detail tabs), so every reservoir is selectable — not a fixed subset.
-        parts.append(productivity_per_stage_chart(per_stage_df, reference_label))
+        parts.append(
+            productivity_per_stage_chart(per_stage_df, reference_label, names=names)
+        )
 
     if not prod_df.is_empty():
         parts.append(section_title("Productivity Building Blocks"))
         parts.append(
-            _full_width_chart(productivity_blocks_table(prod_df, reference_label))
+            _full_width_chart(
+                productivity_blocks_table(prod_df, reference_label, names=names)
+            )
         )
     return parts
 
 
 def _operating_point_sections(
-    dataset: ComparisonDataset, reference_label: str
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
 ) -> list[str]:
     fpha_split = dataset.render.fpha_split
     tie_share = dataset.render.tie_share
@@ -1175,24 +1289,27 @@ def _operating_point_sections(
         parts.append(
             '<p style="color:#64748B;margin:-8px 0 12px">Each row splits the gap'
             " between the two realized productivities of a plant and stage into"
-            " a part from the fitted production functions (Novomodelo's planes against"
+            f" a part from the fitted production functions ({names.candidate}'s planes against"
             f" {reference_label}'s realized generation at {reference_label}'s"
-            " operating points) and a part from where Novomodelo operates. Largest gap"
+            f" operating points) and a part from where {names.candidate} operates. Largest gap"
             " in MW first.</p>"
         )
-        parts.append(fpha_split_table(fpha_split, reference_label))
+        parts.append(fpha_split_table(fpha_split, reference_label, names=names))
     elif not tie_share.is_empty():
         parts.append(section_title("Tie points"))
     if not tie_share.is_empty():
-        parts.append(_full_width_chart(tie_share_table(tie_share, reference_label)))
+        parts.append(
+            _full_width_chart(tie_share_table(tie_share, reference_label, names=names))
+        )
     fpha_slices = dataset.render.fpha_slices
     if not fpha_slices.is_empty():
         parts.append(section_title("Production function at the operating point"))
         parts.append(
             '<p style="color:#64748B;margin:-8px 0 12px">Generation against'
             f" turbined flow at {reference_label}'s mean storage, spill and lateral"
-            f" flow for the stage: {reference_label}'s planes, Novomodelo's planes, the"
-            " exact production function, and Novomodelo's planes at Novomodelo's own mean"
+            f" flow for the stage: {reference_label}'s planes, {names.candidate}'s planes, the"
+            " exact production function, and"
+            f" {names.candidate}'s planes at {names.candidate}'s own mean"
             " storage and spill (dashed); below, each model's planes minus the exact"
             " function. The table lists each model's fit inputs and the head"
             " components at its mean operating point. Pick a plant and stage.</p>"
@@ -1203,13 +1320,14 @@ def _operating_point_sections(
                 dataset.render.fpha_fit_inputs,
                 fpha_split,
                 reference_label,
+                names=names,
             )
         )
     return parts
 
 
 def _fpha_surface_sections(
-    dataset: ComparisonDataset, reference_label: str
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
 ) -> list[str]:
     # Present only when both sides fitted FPHA hyperplanes; compares the production
     # surfaces GH(V, Q) the two solvers fit, on a shared grid (run-of-river plants
@@ -1219,33 +1337,44 @@ def _fpha_surface_sections(
         return []
     return [
         section_title("Fitted production functions (FPHA)"),
-        '<p style="color:#64748B;margin:-8px 0 12px">Both solvers fit the'
+        '<p style="color:#64748B;margin:-8px 0 12px">'
+        f"{names.both_sides} fit the"
         " hydro production surface GH(V, Q, S) as a set of hyperplanes; this"
         " compares the resulting surfaces at the fitting-grid nodes. Use the"
-        f" {reference_label} / Novomodelo / Both / Difference buttons to isolate each"
-        f" surface or their difference (Novomodelo − {reference_label}, MW); they"
+        f" {reference_label} / {names.candidate} / Both / Difference buttons to isolate"
+        f" each surface or their difference ({names.candidate} − {reference_label}, MW);"
+        " they"
         " nearly coincide at S = 0. Spillage (S) is shown separately at the max"
         " V/Q corner. Pick a plant and stage.</p>",
         fpha_detail_chart(
-            dataset.render.fpha_surface, dataset.render.fpha_spill, reference_label
+            dataset.render.fpha_surface,
+            dataset.render.fpha_spill,
+            reference_label,
+            names=names,
         ),
         section_title("FPHA surface fidelity by plant"),
-        _full_width_chart(fpha_metrics_table(fpha_metrics, reference_label)),
+        _full_width_chart(
+            fpha_metrics_table(fpha_metrics, reference_label, names=names)
+        ),
     ]
 
 
-def _build_productivity_tab(dataset: ComparisonDataset, reference_label: str) -> str:
+def _build_productivity_tab(
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+) -> str:
     prod_parts = [
-        *_productivity_sections(dataset, reference_label),
-        *_operating_point_sections(dataset, reference_label),
-        *_fpha_surface_sections(dataset, reference_label),
+        *_productivity_sections(dataset, reference_label, names=names),
+        *_operating_point_sections(dataset, reference_label, names=names),
+        *_fpha_surface_sections(dataset, reference_label, names=names),
     ]
     if not prod_parts:
         prod_parts.append("<p>No productivity data available.</p>")
     return "\n".join(prod_parts)
 
 
-def _build_performance_tab(dataset: ComparisonDataset, reference_label: str) -> str:
+def _build_performance_tab(
+    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+) -> str:
     nw_tim_iters = dataset.render.nw_tim_iterations
     cb_conv_perf = dataset.render.novomodelo_iteration_timing
     return "\n".join(
@@ -1254,15 +1383,18 @@ def _build_performance_tab(dataset: ComparisonDataset, reference_label: str) -> 
                 dataset.render.nw_tim_stages,
                 dataset.render.novomodelo_training_seconds,
                 reference_label,
+                names=names,
             ),
             section_title("Time per Iteration"),
             _full_width_chart(
-                performance_iteration_chart(nw_tim_iters, cb_conv_perf, reference_label)
+                performance_iteration_chart(
+                    nw_tim_iters, cb_conv_perf, reference_label, names=names
+                )
             ),
             section_title("Forward / Backward Split"),
             _full_width_chart(
                 performance_fwd_bwd_split_chart(
-                    nw_tim_iters, cb_conv_perf, reference_label
+                    nw_tim_iters, cb_conv_perf, reference_label, names=names
                 )
             ),
         ]
@@ -1270,7 +1402,10 @@ def _build_performance_tab(dataset: ComparisonDataset, reference_label: str) -> 
 
 
 def build_comparison_tabs(
-    dataset: ComparisonDataset, reference_label: str = "NEWAVE"
+    dataset: ComparisonDataset,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> dict[str, str]:
     """Build the HTML content of every comparison tab, keyed by tab id.
 
@@ -1285,6 +1420,8 @@ def build_comparison_tabs(
         The canonical comparison dataset.
     reference_label:
         Display name for the reference series (trace names, chart titles, prose).
+    names:
+        What the charts call the compared side and the reference series.
 
     Returns
     -------
@@ -1300,12 +1437,16 @@ def build_comparison_tabs(
     tolerance = summary_tolerance(dataset.metadata)
 
     return {
-        "tab-overview": _build_overview_tab(dataset, summary, reference_label),
-        "tab-system": _build_system_tab(dataset, reference_label),
-        "tab-balance": _build_balance_tab(dataset, reference_label),
-        "tab-network": _build_network_tab(dataset, reference_label),
-        "tab-constraints": _build_constraints_tab(dataset, reference_label),
-        "tab-hydro": _build_hydro_operation_tab(dataset, reference_label),
+        "tab-overview": _build_overview_tab(
+            dataset, summary, reference_label, names=names
+        ),
+        "tab-system": _build_system_tab(dataset, reference_label, names=names),
+        "tab-balance": _build_balance_tab(dataset, reference_label, names=names),
+        "tab-network": _build_network_tab(dataset, reference_label, names=names),
+        "tab-constraints": _build_constraints_tab(
+            dataset, reference_label, names=names
+        ),
+        "tab-hydro": _build_hydro_operation_tab(dataset, reference_label, names=names),
         "tab-hydro-detail": build_hydro_detail_tab(
             results,
             dataset.render.hydro,
@@ -1316,13 +1457,20 @@ def build_comparison_tabs(
             reference_label=reference_label,
             masked_hydro=dataset.render.hydro_masked,
             tolerance=tolerance,
+            names=names,
         ),
-        "tab-thermal": _build_thermal_operation_tab(dataset, reference_label),
+        "tab-thermal": _build_thermal_operation_tab(
+            dataset, reference_label, names=names
+        ),
         "tab-thermal-detail": build_thermal_detail_tab(
-            results, dataset.render.thermal, reference_label, tolerance
+            results, dataset.render.thermal, reference_label, tolerance, names=names
         ),
-        "tab-productivity": _build_productivity_tab(dataset, reference_label),
-        "tab-performance": _build_performance_tab(dataset, reference_label),
+        "tab-productivity": _build_productivity_tab(
+            dataset, reference_label, names=names
+        ),
+        "tab-performance": _build_performance_tab(
+            dataset, reference_label, names=names
+        ),
     }
 
 

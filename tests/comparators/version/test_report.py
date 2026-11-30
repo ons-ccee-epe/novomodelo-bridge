@@ -20,6 +20,7 @@ from typing import Any, NamedTuple, cast
 import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.charts.names import ChartNames
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
 from novomodelo_bridge.comparators.html_report import COMPARISON_TABS
 from novomodelo_bridge.comparators.model import PercentileData
@@ -162,7 +163,9 @@ def _gap_text(tab: str) -> str:
 
 @pytest.fixture
 def shared_tabs(monkeypatch: pytest.MonkeyPatch) -> None:
-    def stub(dataset: ComparisonDataset, reference_label: str) -> dict[str, str]:
+    def stub(
+        dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    ) -> dict[str, str]:
         return {tab_id: _marker(tab_id) for tab_id in _TAB_IDS}
 
     monkeypatch.setattr(report, "build_comparison_tabs", stub)
@@ -467,17 +470,12 @@ def _candidate(root: Path, **changes: Any) -> Path:
 
 
 def _shared_tabs(dataset: ComparisonDataset) -> dict[str, str]:
-    """The shared tabs with both sides named by their labels, as the report
-    draws them."""
+    """The shared tabs with both runs and their series named as the report
+    names them."""
     facts = facts_of(dataset)
-    return {
-        tab_id: report._novomodelo_names(content)
-        .replace("Novomodelo", facts.candidate_label)
-        .replace(report._BASELINE_STAND_IN, facts.baseline_label)
-        for tab_id, content in build_comparison_tabs(
-            dataset, report._BASELINE_STAND_IN
-        ).items()
-    }
+    return build_comparison_tabs(
+        dataset, facts.baseline_label, names=report.chart_names(facts)
+    )
 
 
 def _render(root: Path, baseline: Path, candidate: Path) -> _Case:

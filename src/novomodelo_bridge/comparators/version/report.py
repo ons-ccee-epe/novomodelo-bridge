@@ -1,11 +1,12 @@
 """The report of a version comparison: the shared tabs plus what a comparison adds.
 
 The shared builder draws the eleven tabs and knows nothing of versions, so this
-module leaves its tabs as they are and only prepends to them and appends to them,
-reading every fact from the record ``facts_of`` returns: a notice at the top of
-each tab that lost a section, both optimality gaps at the top of the Overview tab
-and the entities found in one output only at its end. Everything here is
-presentation; the strings it prints from the record are printed verbatim.
+module names both runs and their series for it, leaves its tabs as they are and
+only prepends to them and appends to them, reading every fact from the record
+``facts_of`` returns: a notice at the top of each tab that lost a section, both
+optimality gaps at the top of the Overview tab and the entities found in one
+output only at its end. Everything here is presentation; the strings it prints
+from the record are printed verbatim.
 
 Both public functions run inside the caller's ``diagnostics.collect()`` sink,
 because the shared charts emit Diagnostics; this module emits none itself.
@@ -18,6 +19,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import cast
 
+from novomodelo_bridge.comparators.charts.names import ChartNames
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
 from novomodelo_bridge.comparators.html_report import (
     build_comparison_html,
@@ -49,63 +51,33 @@ _BASELINE, _CANDIDATE = SIDES
 
 _OVERVIEW = "tab-overview"
 
-# What the shared charts call the side they compare against the reference.
-_CHART_CANDIDATE = "Novomodelo"
-# Stands in for the baseline label while the shared charts draw, so a baseline
-# label holding ``Novomodelo`` is not replaced; word characters only.
-_BASELINE_STAND_IN = "BASELINE_LABEL_STAND_IN"
 
-_S = _BASELINE_STAND_IN
-_MINUS = ("−", "\\u2212")
-#: The source-model names the shared charts give the reference side, each with
-#: the Novomodelo name the charts give the other side; longest first, applied
-#: before the labels are put in.
-_NOVOMODELO_NAMES: tuple[tuple[str, str], ...] = (
-    *(
-        pair
-        for minus in _MINUS
-        for pair in (
-            (f"{_S} COPER {minus} CTERM", f"{_S} immediate {minus} thermal"),
-            (f"COPER {minus} CTERM", f"immediate {minus} thermal"),
-        )
-    ),
-    *(
-        (f"\u2014 {_S} {name} vs", f"\u2014 {_S} vs")
-        for name in ("COPER", "CUSTO_FUTURO", "CTERM")
-    ),
-    *(
-        (f"\\u2014 {_S} {name} vs", f"\\u2014 {_S} vs")
-        for name in ("COPER", "CUSTO_FUTURO", "CTERM")
-    ),
-    (f"{_S} COPER", f"{_S} immediate_cost"),
-    (f"{_S} CUSTO_FUTURO", f"{_S} future_cost"),
-    (f"{_S} CTERM", f"{_S} thermal (incl. anticipated)"),
-    (f"{_S} ZSUP ITER", f"{_S} Upper"),
-    (f"{_S} ZSUP", f"{_S} Upper (lowest so far)"),
-    (f"{_S} ZINF", f"{_S} Lower"),
-    (f"{_S} SIN", f"{_S} Mean"),
-    (f'"{_S} LHS"', f'"{_S} LHS (mean)"'),
-    (f"zero {_S} CMO", f"zero {_S} spot price"),
-    (f"{_S} Policy Training", f"{_S} Training"),
-    (f"{_S} policy ÷", f"{_S} training ÷"),
-    (f"{_S} policy \\u00f7", f"{_S} training \\u00f7"),
-    ("No COPER/CTERM data available.", "No immediate or thermal cost data available."),
-    ("CMO by Bus", "Spot Price by Bus"),
-    ("Total Inflow / QAFLUH", "Total Inflow"),
-    (" (EARM / ENA)", ""),
-    (" (ENA / EARM)", ""),
-    (" (EARM)", ""),
-    (" (ENA)", ""),
-    (" (SIN)", ""),
-    ("Both solvers fit", "Both runs fit"),
-    ("in either model", "in either run"),
-)
-
-
-def _novomodelo_names(content: str) -> str:
-    for source, novomodelo in _NOVOMODELO_NAMES:
-        content = content.replace(source, novomodelo)
-    return content
+def chart_names(facts: VersionFacts) -> ChartNames:
+    """What the shared charts call the runs of *facts* and their series: the
+    candidate by its label, every series by its Novomodelo name."""
+    return ChartNames(
+        candidate=facts.candidate_label,
+        lower_bound="Lower",
+        upper_bound="Upper",
+        best_upper_bound="Upper (lowest so far)",
+        immediate_cost="immediate_cost",
+        future_cost="future_cost",
+        thermal_cost="thermal (incl. anticipated)",
+        non_thermal_cost="immediate − thermal",
+        immediate_or_thermal_cost="immediate or thermal cost",
+        system_total="Mean",
+        constraint_lhs="LHS (mean)",
+        spot_price="spot price",
+        spot_price_title="Spot Price",
+        training="Training",
+        training_in_speedup="training",
+        total_inflow="Total Inflow",
+        stored_energy_code="",
+        inflow_energy_code="",
+        system_code="",
+        both_sides="Both runs",
+        either_side="either run",
+    )
 
 
 _DASH = "—"
@@ -243,14 +215,9 @@ def version_report_tabs(dataset: ComparisonDataset) -> dict[str, str]:
     """
     facts = facts_of(dataset)
     unavailable = _unavailable_by_tab(facts)
-    tabs = {
-        tab_id: _novomodelo_names(content)
-        .replace(_CHART_CANDIDATE, facts.candidate_label)
-        .replace(_BASELINE_STAND_IN, facts.baseline_label)
-        for tab_id, content in build_comparison_tabs(
-            dataset, _BASELINE_STAND_IN
-        ).items()
-    }
+    tabs = build_comparison_tabs(
+        dataset, facts.baseline_label, names=chart_names(facts)
+    )
     result = {}
     for tab_id, content in tabs.items():
         notice = _notice(unavailable.get(tab_id, []), facts)
