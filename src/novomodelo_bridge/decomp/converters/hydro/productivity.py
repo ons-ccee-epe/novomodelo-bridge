@@ -136,8 +136,8 @@ def convert_energy_productivity(
     back to the full-range mean anchor (``reference_volume_hm3=None``), the
     pre-FPHA-fix behaviour.
 
-    Every operated plant is listed, FPHA included, so :func:`convert_penalties`'
-    system ρ_avg/ρ_max covers the whole fleet; the case parquet is
+    Every operated plant is listed, FPHA included, so the system ρ_max that
+    prices the hard-tier flow slacks covers the whole fleet; the case parquet is
     :func:`convert_hydro_energy_productivity`. The per-stage head variation
     instead feeds :func:`convert_hydro_group_availability`'s own hydraulic
     ceiling.

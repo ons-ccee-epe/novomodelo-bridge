@@ -82,7 +82,7 @@ from novomodelo_bridge.core.stored_energy import (
 )
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.hydro import _apply_permanent_overrides
-from novomodelo_bridge.newave.converters.network import line_ids
+from novomodelo_bridge.newave.converters.network import hard_tier_cost, line_ids
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import active_hydros
 from novomodelo_bridge.newave.switches import switch_off_diagnostic
@@ -1698,9 +1698,8 @@ def _resolve_eletri_penalty(case: NewaveCase) -> float | None:
     # §3.24: ELETRI is energy-domain (R$/MWh) and applies only in individualized
     # periods. When absent in PENALID.DAT, the source model considers the constraint
     # only in the final simulation — novomodelo has no equivalent nuance, so we keep the
-    # slack enabled with a high default (10 × MAX_DEFICIT, matching the source model's
-    # evaporation/FPHA-folga magnitude) so RE_* constraints stay soft but very expensive
-    # to violate.
+    # slack enabled at the source model's hard tier (``hard_tier_cost``) so RE_*
+    # constraints stay soft but very expensive to violate.
     eletri_penalty: float | None = None
     if case.files.penalid is not None:
         try:
@@ -1733,12 +1732,11 @@ def _resolve_eletri_penalty(case: NewaveCase) -> float | None:
             )
 
     if eletri_penalty is None:
-        # Fall back to 10 × MAX_DEFICIT (the source model evaporation-folga convention).
         try:
             _sis = case.sistema
             _def_df = _sis.custo_deficit
             if _def_df is not None and not _def_df.empty:
-                eletri_penalty = 10.0 * float(_def_df["custo"].max())
+                eletri_penalty = hard_tier_cost(float(_def_df["custo"].max()))
         except (OSError, ValueError, KeyError):
             pass  # no default either: None makes the RE_* constraints hard
 
