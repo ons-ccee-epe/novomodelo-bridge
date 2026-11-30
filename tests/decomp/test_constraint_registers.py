@@ -368,7 +368,8 @@ def test_hq_qbom_no_double_emission() -> None:
         census=census,
         pumping_station_ids={},
         effective=effective,
-        big_m=0.0,
+        flow_penalty=0.0,
+        volume_penalty=0.0,
     )
 
     assert result is None
@@ -873,7 +874,8 @@ def test_conflicting_flow_restrictions_emit_two_soft_generic_constraints() -> No
         census=census,
         pumping_station_ids={},
         effective=effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
