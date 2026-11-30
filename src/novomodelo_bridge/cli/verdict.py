@@ -207,13 +207,11 @@ def version_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
     """The ``compare novomodelo`` command's dataset-sourced ``summary`` block.
 
     Returns the headline from :func:`compare_summary`, sourced via
-    :func:`~novomodelo_bridge.comparators.verdict.build_compare_verdict`, PLUS
-    eight keys read unchanged from the dataset's facts record
-    (:func:`~novomodelo_bridge.comparators.version.facts.facts_of`), in this fixed
-    order: ``baseline_version``, ``candidate_version``, ``only_in_baseline``,
-    ``only_in_candidate``, ``upper_bound_comparable``, ``baseline_gap_percent``,
-    ``candidate_gap_percent``, ``gap_delta_pp``. A gap is in percent and
-    ``gap_delta_pp`` in percentage points; each is null when undefined.
+    :func:`~novomodelo_bridge.comparators.verdict.build_compare_verdict`, with keys
+    of the dataset's facts record
+    (:func:`~novomodelo_bridge.comparators.version.facts.facts_of`) appended after
+    it unchanged. A gap is in percent and ``gap_delta_pp`` in percentage points;
+    each is null when undefined.
 
     The ``final_bounds`` rows count in the headline beside the operation
     variables, so ``no-comparable-rows`` means neither kind of row was compared.

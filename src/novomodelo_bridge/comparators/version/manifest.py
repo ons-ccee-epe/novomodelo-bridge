@@ -38,8 +38,8 @@ MANIFEST_VERSION: int = 1
 class VersionComparisonManifest(ProvenanceManifest):
     """Provenance record of one version comparison, one field per JSON key.
 
-    The sixteen fields from ``baseline_output_dir`` to ``gap_delta_pp`` are those
-    of ``VersionFacts``, in its order. None has a default, so
+    The fields from ``baseline_output_dir`` to ``gap_delta_pp`` are those of
+    ``VersionFacts``, in its order. None has a default, so
     :meth:`~novomodelo_bridge.core.provenance.ProvenanceManifest.from_json`
     raises :class:`TypeError` on a file that lacks a key instead of filling it.
     """
