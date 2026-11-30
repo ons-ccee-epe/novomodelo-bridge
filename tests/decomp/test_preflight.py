@@ -224,6 +224,104 @@ class TestDiversionTermCheck:
         assert diagnostic.summary == str(raised.value)
 
 
+_DEFICIT_LABEL = "CD deficit curves are convertible"
+_SUBSYSTEM_1_CD = (
+    b"CD   1    1   1PDEF      1     100   8291.25  100   8291.25  100   8291.25"
+)
+
+
+def _deficit_check_of(result: PreflightResult) -> CheckItem:
+    return next(c for c in result.checks if c.label == _DEFICIT_LABEL)
+
+
+class TestDeficitCheck:
+    def test_the_mini_deck_prices_its_four_subsystems(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        result = run_decomp_preflight(decomp_mini_deck)
+
+        deficit = _deficit_check_of(result)
+        assert (deficit.passed, deficit.detail) == (True, "4 subsystems priced")
+
+    def test_a_zero_cost_fails_as_convert_decomp_refuses_it(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_dadger_record(
+            decomp_mini_deck,
+            tmp_path,
+            _SUBSYSTEM_1_CD,
+            _SUBSYSTEM_1_CD.replace(b"  100   8291.25", b"  100      0.00"),
+        )
+
+        with pytest.raises(FieldParseError) as raised:
+            convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        assert raised.value.field == "CD custo"
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _deficit_check_of(result).passed is False
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert diagnostic.summary == str(raised.value)
+
+    def test_limits_below_the_whole_load_fail_as_convert_decomp_refuses_them(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_dadger_record(
+            decomp_mini_deck,
+            tmp_path,
+            _SUBSYSTEM_1_CD,
+            _SUBSYSTEM_1_CD.replace(b"  100   8291.25", b"   50   8291.25"),
+        )
+
+        with pytest.raises(UnsupportedSourceError) as raised:
+            convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        assert raised.value.field == "CD limite_superior"
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _deficit_check_of(result).passed is False
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-unsupported"]
+        assert diagnostic.summary == str(raised.value)
+
+    def test_a_deck_without_cd_curves_fails_as_convert_decomp_refuses_it(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        lines = dadger.read_bytes().splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith(b"CD   1")]
+        assert len(lines) - len(kept) == 4
+        dadger.write_bytes(b"".join(kept))
+
+        with pytest.raises(UnsupportedSourceError) as raised:
+            convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        assert raised.value.field == "CD codigo_submercado"
+        assert "subsystem 1" in str(raised.value)
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _deficit_check_of(result).passed is False
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-unsupported"]
+        assert diagnostic.summary == str(raised.value)
+
+    def test_a_malformed_calendar_skips_the_deficit_check(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        lines = dadger.read_bytes().splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith(b"DP")]
+        assert len(kept) < len(lines)
+        dadger.write_bytes(b"".join(kept))
+        result = run_decomp_preflight(deck)
+
+        labels = [c.label for c in result.checks]
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _DEFICIT_LABEL not in labels
+
+
 class TestTreeShapeCheck:
     def test_a_trunk_that_branches_fails_as_convert_decomp_refuses_it(
         self, decomp_mini_deck: Path, tmp_path: Path

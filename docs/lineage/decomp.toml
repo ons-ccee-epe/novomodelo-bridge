@@ -281,13 +281,13 @@ summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertime
   [[output.field]]
   path = "bus.deficit_segments[].cost"
   from = [ { file = "dadger", register = "CD", item = "custo" } ]
-  how = "O maior custo de déficit entre os submercados de `CD` (cada submercado deve ter um único custo, uniforme entre patamares e estágios). É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo."
+  how = "O maior custo de déficit entre todas as curvas de `CD` de todos os submercados (cada curva deve ter um único custo, uniforme entre patamares de carga e estágios). Um deck sem nenhum registro `CD` interrompe a conversão, então o custo é sempre positivo. É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo."
 
   [[output.field]]
   path = "bus.deficit_segments[].depth_mw"
   from = []
   status = "null"
-  how = "Sempre nulo: segmento único de profundidade total (`CD` deve declarar `limite_superior` = 100 %)."
+  how = "Sempre nulo: a curva global tem um único segmento, de profundidade ilimitada. As profundidades por curva, dadas pelo `limite_superior` de `CD`, ficam em `system/buses.json`."
 
   [[output.field]]
   path = "bus.excess_cost"
@@ -517,14 +517,17 @@ summary = "Uma barra por submercado de `SB` (inclusive o fictício), mais uma ba
 
   [[output.field]]
   path = "buses[].deficit_segments[].cost"
-  from = [ { file = "dadger", register = "CD", item = "custo" } ]
-  how = "Custo de déficit do submercado em `CD`, exigido único (uma curva, um valor uniforme entre patamares e estágios). Submercados sem `CD` (o fictício, a barra `IV`) omitem o bloco e herdam o padrão global de `penalties.json`."
+  from = [ { file = "dadger", register = "CD", item = "codigo_curva" }, { file = "dadger", register = "CD", item = "custo" } ]
+  how = "Um segmento por curva `CD` do submercado, em ordem crescente de `codigo_curva`, cada um com o custo único da sua curva, em R$/MWh, direto. Uma curva cujo custo varia entre patamares de carga ou estágios interrompe a conversão, assim como um custo não positivo ou que não cresce de uma curva para a seguinte. Um submercado com `CD` mantém seus segmentos mesmo com toda a carga `DP` (demanda do submercado) zerada. Submercados sem `CD` (os fictícios, com toda a carga `DP` zerada, e a barra `IV`) omitem o bloco e herdam a curva global de `penalties.json`. Um submercado com carga `DP` e sem `CD`, e um deck sem nenhum `CD`, interrompem a conversão."
 
   [[output.field]]
   path = "buses[].deficit_segments[].depth_mw"
-  from = []
-  status = "null"
-  how = "Sempre nulo: segmento único de profundidade total; um `limite_superior` diferente de 100 % em `CD` é rejeitado."
+  from = [
+    { file = "dadger", register = "CD", item = "limite_superior" },
+    { file = "dadger", register = "DP", item = "carga" },
+    { file = "dadger", register = "DP", item = "duracao" },
+  ]
+  how = "Profundidade-base do segmento: o `limite_superior` da curva `CD`, em % da carga, vezes a carga `DP` do submercado, em MW, sem a carga da ANDE (a estatal paraguaia de eletricidade) que o `RI` declara para Itaipu. É a média ponderada pelas horas de patamar sobre todos os estágios e patamares de carga do calendário de uma vez, não uma média das médias por estágio. Nulo no último segmento e em um submercado de uma só curva. Os `limite_superior` das curvas de cada patamar de carga devem somar ao menos 100 % da carga, contando o da última curva; uma soma menor interrompe a conversão. Um `limite_superior` ou custo em branco em qualquer curva, ou um `limite_superior` negativo ou não finito antes da última curva, também interrompe a conversão."
 
 # ---------------------------------------------------------------------------
 # system/lines.json

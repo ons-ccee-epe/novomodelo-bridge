@@ -1,29 +1,36 @@
 """Network conversion for DECOMP-like decks (``SB`` + ``CD`` → ``buses.json``,
 ``IA`` → ``lines.json`` and the line bounds).
 
-Declared subsystems become buses with their deficit curves; the implicit
-transhipment node becomes a converter-created zero-load bus with no
-deficit curve of its own (it carries no demand, so no deficit is ever
-priced there).
+Declared subsystems become buses. Each ``CD`` curve of a subsystem becomes one
+deficit segment of its bus, in curve order, and every segment but the last
+takes as its base depth the hours-weighted mean of its depth over every stage
+and block of the calendar. A subsystem without a ``CD`` record and the
+implicit transhipment node, a converter-created zero-load bus, get no segment
+list and inherit the global curve.
 
-The deficit emitters are deliberately gated: the decks in hand carry a
-single 100 %-depth segment with one cost, uniform across blocks and
-stages. Anything richer fails loudly rather than being silently
-approximated (per-block deficit costs and stage-varying deficit costs
-have no Novomodelo encoding today).
+Novomodelo takes one cost per deficit segment (gap C38), so a curve whose cost
+varies across load blocks or stages is refused, as are ``CD`` limits that add
+up to less than 100 % of a load block.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 import pandas as pd
 import pyarrow as pa
 
+from novomodelo_bridge.core.bus_deficit import (
+    BusDeficitCurve,
+    DeficitCurveDefect,
+    bus_deficit_override_table,
+    deficit_curve_violation,
+)
 from novomodelo_bridge.core.diagnostics import counted
-from novomodelo_bridge.core.errors import UnsupportedSourceError
-from novomodelo_bridge.core.pandas_utils import as_frame, as_int
+from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 if TYPE_CHECKING:
@@ -38,6 +45,9 @@ if TYPE_CHECKING:
 _COST_COLUMN = re.compile(r"^custo_(\d+)$")
 _LIMIT_COLUMN = re.compile(r"^limite_superior_(\d+)$")
 _FULL_DEPTH_PERCENT = 100.0
+# One-decimal limits that add to 100 % in the file can sum a few ulps below it
+# in binary; the tolerance is far under the file's 0.1 % resolution.
+_LIMIT_SUM_TOLERANCE = 1e-9
 _DADGER = "dadger.rvN"
 
 
@@ -112,19 +122,393 @@ def bus_deficit_costs(dadger: Dadger) -> dict[int, float]:
     return costs
 
 
+@dataclass(frozen=True)
+class SubsystemDeficitCurve:
+    """One ``CD`` subsystem's deficit curves, each curve one deficit step."""
+
+    code: int
+    costs: tuple[float, ...]
+    """One cost per curve in R$/MWh, in ascending ``codigo_curva``."""
+    limits: tuple[tuple[tuple[float | None, ...], ...], ...]
+    """``limits[stage][block][curve]`` in percent of the load; the last curve's
+    entry is ``None``, as it takes the load the others leave."""
+
+
+@dataclass(frozen=True)
+class DecompDeficitCurves:
+    """The ``CD`` deficit curves, subsystems in ascending code, and ``max_cost``,
+    the highest cost over every curve of every subsystem in R$/MWh."""
+
+    subsystems: tuple[SubsystemDeficitCurve, ...]
+    max_cost: float
+
+
+def _record_in_effect(records: pd.DataFrame, stage_index: int) -> pd.Series:
+    """The latest of a curve's *records* (sorted by ``estagio``) declared at or
+    before the 0-based calendar stage."""
+    return records[records["estagio"] <= stage_index + 1].iloc[-1]
+
+
+def _curve_records(code: int, curve: int, records: pd.DataFrame) -> pd.DataFrame:
+    """A curve's *records* sorted by ``estagio``, refused when the curve has no
+    record at stage 1."""
+    curve_records = records[records["codigo_curva"] == curve].sort_values(
+        "estagio", kind="stable"
+    )
+    first = as_int(curve_records["estagio"].iloc[0])
+    if first > 1:
+        raise UnsupportedSourceError(
+            f"dadger.rvN first declares CD deficit curve {curve} of subsystem "
+            f"{code} at stage {first}. A deficit curve that starts after the "
+            "first stage is not converted yet, so declare every CD curve of "
+            "the subsystem at stage 1.",
+            path=_DADGER,
+            field="CD estagio",
+        )
+    return curve_records
+
+
+def _check_stage_range(code: int, records: pd.DataFrame, stages: int) -> None:
+    """Refuse a record on a stage outside the calendar's *stages*, whichever
+    curve it belongs to."""
+    outside = records[
+        records["codigo_curva"].notna()
+        & ((records["estagio"] < 1) | (records["estagio"] > stages))
+    ]
+    if not outside.empty:
+        row = outside.iloc[0]
+        raise FieldParseError(
+            f"dadger.rvN gives CD deficit curve {as_int(row['codigo_curva'])} of "
+            f"subsystem {code} a record at stage {as_int(row['estagio'])}, "
+            f"outside the study's stages 1 to {stages}.",
+            path=_DADGER,
+            field="CD estagio",
+        )
+
+
+def _curve_pairs(
+    code: int,
+    curve: int,
+    records: pd.DataFrame,
+    calendar: Sequence[OperativeStage],
+) -> list[list[tuple[float, float]]]:
+    """A curve's ``(limit %, cost)`` pairs as ``[stage][block]``, each stage read
+    through its own block count; refused when the record in effect leaves a
+    block's cost or limit blank, which reaches here as NaN or, when no record of
+    the deck is that wide, as a missing column."""
+    pairs: list[list[tuple[float, float]]] = []
+    for stage in calendar:
+        row = _record_in_effect(records, stage.index)
+        stage_pairs: list[tuple[float, float]] = []
+        for block in range(len(stage.block_hours)):
+            cost = row.get(f"custo_{block + 1}")
+            limit = row.get(f"limite_superior_{block + 1}")
+            for what, field, value in (
+                ("cost", "CD custo", cost),
+                ("limit", "CD limite_superior", limit),
+            ):
+                if pd.isna(value):
+                    raise FieldParseError(
+                        f"dadger.rvN gives CD deficit curve {curve} of subsystem "
+                        f"{code} no {what} for load block {block + 1} of stage "
+                        f"{stage.index + 1}; the record in effect must give a "
+                        "cost and a limit for each load block of the stage.",
+                        path=_DADGER,
+                        field=field,
+                    )
+            stage_pairs.append((as_float(limit), as_float(cost)))
+        pairs.append(stage_pairs)
+    return pairs
+
+
+def _single_cost(
+    code: int, curve: int, pairs: Sequence[Sequence[tuple[float, float]]]
+) -> float:
+    costs = {cost for stage in pairs for _, cost in stage}
+    if len(costs) > 1:
+        listed = ", ".join(f"{cost:g}" for cost in sorted(costs))
+        # TRACKED NOVOMODELO-GAP (C38): the source model prices the deficit
+        # per stage and block, novomodelo takes one cost per bus deficit
+        # segment. Remove when novomodelo accepts stage-varying deficit costs.
+        raise UnsupportedSourceError(
+            f"dadger.rvN gives CD deficit curve {curve} of subsystem {code} "
+            f"different costs across load blocks and stages ({listed}). The "
+            "case carries one cost per deficit curve, so give every load "
+            "block and stage of the curve the same cost.",
+            path=_DADGER,
+            field="CD custo",
+        )
+    return costs.pop()
+
+
+def _cell_limits(
+    code: int, stage: int, block: int, limits: tuple[float, ...]
+) -> tuple[float | None, ...]:
+    """A cell's *limits* with the last one open, refused when they sum to under
+    the whole load; the sum takes the last limit before it is discarded."""
+    total = sum(limits)
+    if total < _FULL_DEPTH_PERCENT - _LIMIT_SUM_TOLERANCE:
+        raise UnsupportedSourceError(
+            f"dadger.rvN gives subsystem {code} CD deficit limits that add up "
+            f"to {total:g} % of the load at stage {stage + 1}, load block "
+            f"{block + 1}. The part of the load above them, which DECOMP "
+            "covers only at its maximum deficit cost, is not converted yet, "
+            "so make the CD limits of each load block add up to at least "
+            f"{_FULL_DEPTH_PERCENT:g} %.",
+            path=_DADGER,
+            field="CD limite_superior",
+        )
+    return (*limits[:-1], None)
+
+
+def _check_cell_curve(
+    code: int,
+    curves: Sequence[int],
+    costs: Sequence[float],
+    stage: int,
+    block: int,
+    limits: Sequence[float],
+) -> None:
+    """Refuse a cell's curve that novomodelo rejects, the costs before the
+    limits. *curves* are the deck curve numbers in the order of *costs*; the
+    rule takes *limits* in percent with the last one open."""
+    violation = deficit_curve_violation(costs, (*limits[:-1], None))
+    if violation is None:
+        return
+    subject = (
+        f"dadger.rvN gives CD deficit curve {curves[violation.segment]} of "
+        f"subsystem {code}"
+    )
+    match violation.kind:
+        case DeficitCurveDefect.COST_NOT_POSITIVE:
+            raise FieldParseError(
+                f"{subject} a cost of {violation.value:.2f}; every deficit cost "
+                "must be above 0.",
+                path=_DADGER,
+                field="CD custo",
+            )
+        case DeficitCurveDefect.COST_NOT_INCREASING:
+            raise FieldParseError(
+                f"{subject} a cost of {violation.value:.2f}, not above the "
+                f"{violation.previous:.2f} of curve {curves[violation.segment - 1]}; "
+                "costs must increase from curve to curve.",
+                path=_DADGER,
+                field="CD custo",
+            )
+        case DeficitCurveDefect.DEPTH_NOT_FINITE | DeficitCurveDefect.DEPTH_NEGATIVE:
+            raise FieldParseError(
+                f"{subject} a limit of {violation.value:g} % at stage "
+                f"{stage + 1}, load block {block + 1}; it must be a number of 0 "
+                "or more.",
+                path=_DADGER,
+                field="CD limite_superior",
+            )
+        case DeficitCurveDefect.DEPTH_MISSING | DeficitCurveDefect.DEPTH_ON_LAST:
+            raise AssertionError(f"unreachable deficit-curve defect {violation.kind}")
+
+
+def _subsystem_curve(
+    code: int, records: pd.DataFrame, calendar: Sequence[OperativeStage]
+) -> SubsystemDeficitCurve:
+    _check_stage_range(code, records, len(calendar))
+    curves = [
+        as_int(curve) for curve in sorted(records["codigo_curva"].dropna().unique())
+    ]
+    curve_records = {curve: _curve_records(code, curve, records) for curve in curves}
+    curve_pairs = {
+        curve: _curve_pairs(code, curve, curve_records[curve], calendar)
+        for curve in curves
+    }
+    costs = tuple(
+        _single_cost(code, curve, pairs) for curve, pairs in curve_pairs.items()
+    )
+    cells = [
+        [
+            tuple(pairs[t][block][0] for pairs in curve_pairs.values())
+            for block in range(len(stage.block_hours))
+        ]
+        for t, stage in enumerate(calendar)
+    ]
+    if costs:
+        for t, stage_cells in enumerate(cells):
+            for block, cell in enumerate(stage_cells):
+                _check_cell_curve(code, curves, costs, t, block, cell)
+    limits = tuple(
+        tuple(
+            _cell_limits(code, t, block, cell) for block, cell in enumerate(stage_cells)
+        )
+        for t, stage_cells in enumerate(cells)
+    )
+    return SubsystemDeficitCurve(code=code, costs=costs, limits=limits)
+
+
+def deficit_curves(
+    dadger: Dadger,
+    calendar: Sequence[OperativeStage],
+    dp_loads: Mapping[tuple[int, int], Sequence[float]],
+    id_map: DecompIdMap,
+) -> DecompDeficitCurves:
+    """Each ``CD`` subsystem's deficit curves, the one source of their order.
+
+    A curve's record in effect at a calendar stage is its latest record from
+    that stage or earlier, read for the stage's own load blocks. The refusals
+    come in this order: stage range, a late curve, blank pairs, differing
+    costs, the curve rule, the limit sums, a loaded subsystem with no ``CD``
+    record, then a deck with no ``CD`` record. A subsystem with a ``CD``
+    record is a real bus whatever its load; one without is fictitious when
+    its load is zero at every stage.
+
+    *dp_loads* is ``{(bus_id, stage_index): (MW per block)}`` as
+    :func:`~novomodelo_bridge.decomp.load.dp_block_loads` returns it, where a
+    missing key is zero load.
+
+    Raises
+    ------
+    FieldParseError
+        A record is on a stage outside the calendar, the record in effect
+        leaves a load block's cost or limit blank, costs are not above 0 or do
+        not increase from curve to curve, or a limit that is not the last
+        curve's is negative or not finite.
+    UnsupportedSourceError
+        A curve's first record is after stage 1, its cost differs across the
+        load blocks and stages it uses, a load block's limits add up to less
+        than 100 %, a subsystem with load has no ``CD`` record, or no
+        subsystem has one.
+    """
+    cd = as_frame(dadger.cd(df=True))
+    subsystems = (
+        ()
+        if cd is None or cd.empty
+        else tuple(
+            _subsystem_curve(as_int(code), records, calendar)
+            for code, records in cd.groupby("codigo_submercado")
+        )
+    )
+    priced = {subsystem.code for subsystem in subsystems}
+    for code in sorted(id_map.bus_codes):
+        if code in priced:
+            continue
+        bus_id = id_map.bus_id(code)
+        for t in range(len(calendar)):
+            if any(load > 0.0 for load in dp_loads.get((bus_id, t), ())):
+                raise UnsupportedSourceError(
+                    f"dadger.rvN gives subsystem {code} a DP load at stage "
+                    f"{t + 1} but no CD deficit curve. The DECOMP default "
+                    "deficit cost is not converted yet, so give subsystem "
+                    f"{code} a CD deficit curve.",
+                    path=_DADGER,
+                    field="CD codigo_submercado",
+                )
+    if not subsystems:
+        raise UnsupportedSourceError(
+            "dadger.rvN gives no subsystem a CD deficit curve. The DECOMP "
+            "default deficit cost is not converted yet, so give the "
+            "subsystems CD deficit curves.",
+            path=_DADGER,
+            field="CD codigo_submercado",
+        )
+    return DecompDeficitCurves(
+        subsystems=subsystems,
+        max_cost=max(cost for subsystem in subsystems for cost in subsystem.costs),
+    )
+
+
+def bus_deficit_curves(
+    curves: DecompDeficitCurves,
+    dp_loads: Mapping[tuple[int, int], Sequence[float]],
+    id_map: DecompIdMap,
+    calendar: Sequence[OperativeStage],
+) -> tuple[BusDeficitCurve, ...]:
+    """One curve per ``CD`` subsystem that is a bus, each depth in MW.
+
+    The depth of a curve step is its limit, in percent, of the ``DP`` load of
+    that stage and block: the step's width, not a cumulative depth, and null
+    for the last step. *dp_loads* must be the ``DP``-only mapping of
+    :func:`~novomodelo_bridge.decomp.load.dp_block_loads`; a pair it lacks has
+    load 0 and a load shorter than the stage's block count raises
+    ``IndexError``. A ``CD`` code outside *id_map* gets no curve.
+    """
+    buses = []
+    for subsystem in curves.subsystems:
+        if subsystem.code not in id_map.bus_codes:
+            continue
+        bus_id = id_map.bus_id(subsystem.code)
+        depths_mw = []
+        for t, stage in enumerate(calendar):
+            blocks = len(stage.block_hours)
+            loads = dp_loads.get((bus_id, t), (0.0,) * blocks)
+            depths_mw.append(
+                tuple(
+                    tuple(
+                        None if limit is None else limit / 100.0 * loads[block]
+                        for limit in subsystem.limits[t][block]
+                    )
+                    for block in range(blocks)
+                )
+            )
+        buses.append(BusDeficitCurve(bus_id, subsystem.costs, tuple(depths_mw)))
+    return tuple(buses)
+
+
+def convert_bus_deficit_overrides(
+    curves: DecompDeficitCurves,
+    dp_loads: Mapping[tuple[int, int], Sequence[float]],
+    id_map: DecompIdMap,
+    calendar: Sequence[OperativeStage],
+) -> pa.Table | None:
+    """Build ``constraints/penalty_overrides_bus_deficit.parquet``.
+
+    One row per (bus with 2 or more curves, calendar stage, block, curve), the
+    depths of :func:`bus_deficit_curves`. Returns ``None`` when no bus
+    qualifies.
+    """
+    return bus_deficit_override_table(
+        bus_deficit_curves(curves, dp_loads, id_map, calendar),
+        [len(stage.block_hours) for stage in calendar],
+    )
+
+
+def _base_depths_mw(
+    curve: BusDeficitCurve, calendar: Sequence[OperativeStage]
+) -> list[float]:
+    """The base depth of every segment of *curve* but the last: its MW depths
+    weighted by block hours over every stage and block at once, never a mean of
+    stage means."""
+    cells = [
+        (hours, depths)
+        for stage, stage_depths in zip(calendar, curve.depths_mw, strict=True)
+        for hours, depths in zip(stage.block_hours, stage_depths, strict=True)
+    ]
+    total_hours = sum(hours for hours, _ in cells)
+    return [
+        sum(hours * as_float(depths[segment]) for hours, depths in cells) / total_hours
+        for segment in range(len(curve.costs) - 1)
+    ]
+
+
 def convert_buses(
     case: DecompCase,
     id_map: DecompIdMap,
+    deficit_curves: DecompDeficitCurves,
+    dp_loads: Mapping[tuple[int, int], Sequence[float]],
 ) -> dict:
     """Build the ``buses.json`` dict from ``SB`` + ``CD`` records.
 
     Buses model subsystems, which have no commissioning date; the study
-    start date serves as the canonical-ordering key. Buses without a
-    ``CD`` record (the fictitious subsystem, the transhipment bus) omit
-    ``deficit_segments`` and defer to the global default — they carry no
-    load, so the value is never priced.
+    start date serves as the canonical-ordering key. A subsystem with ``CD``
+    curves gets one deficit segment per curve, whatever its load. Buses
+    without a ``CD`` record (the transhipment bus and any subsystem the deck
+    leaves without one) omit ``deficit_segments`` and defer to the global
+    default; each has zero ``DP`` load at every stage, because
+    :func:`deficit_curves` refuses a subsystem with load and no ``CD`` record.
+
+    *dp_loads* is the ``DP``-only mapping of
+    :func:`~novomodelo_bridge.decomp.load.dp_block_loads`.
     """
-    costs = bus_deficit_costs(case.dadger)
+    curves = {
+        curve.bus_id: curve
+        for curve in bus_deficit_curves(deficit_curves, dp_loads, id_map, case.calendar)
+    }
     op_date = case.start_date.isoformat()
 
     buses: list[dict] = []
@@ -135,8 +519,12 @@ def convert_buses(
             "name": id_map.bus_name(bus_id),
             "operational_start_date": op_date,
         }
-        if code in costs:
-            entry["deficit_segments"] = [{"depth_mw": None, "cost": costs[code]}]
+        if (curve := curves.get(bus_id)) is not None:
+            depths = [*_base_depths_mw(curve, case.calendar), None]
+            entry["deficit_segments"] = [
+                {"depth_mw": depth, "cost": cost}
+                for depth, cost in zip(depths, curve.costs, strict=True)
+            ]
         buses.append(entry)
 
     buses.append(
@@ -154,11 +542,17 @@ def convert_buses(
 
 
 def fictitious_bus_ids(
-    deficit_costs: Mapping[int, float], id_map: DecompIdMap
+    curves: DecompDeficitCurves, id_map: DecompIdMap
 ) -> frozenset[int]:
-    """Bus ids that carry no market: SB subsystems without a CD record, plus the transhipment bus."""
+    """Bus ids that carry no market: SB subsystems without a CD record, plus the transhipment bus.
+
+    :func:`deficit_curves` refuses an SB subsystem with load and no CD record,
+    so every SB bus returned has no CD record and zero load at every stage. A
+    subsystem with a CD record is never returned, whatever its load.
+    """
+    priced = {subsystem.code for subsystem in curves.subsystems}
     return frozenset(
-        id_map.bus_id(code) for code in id_map.bus_codes if code not in deficit_costs
+        id_map.bus_id(code) for code in id_map.bus_codes if code not in priced
     ) | {id_map.transhipment_bus_id}
 
 

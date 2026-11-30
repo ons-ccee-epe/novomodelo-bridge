@@ -159,6 +159,8 @@ class DecompCaseArtifacts:
     line_bounds: pa.Table | None = None
     initial_conditions: dict | None = None
     deficit_cost: float | None = None
+    deficit_curves: network_conv.DecompDeficitCurves | None = None
+    dp_block_loads: Mapping[tuple[int, int], tuple[float, ...]] | None = None
     fpha_codes: set[int] | None = None
     turbine_limits: hydro_conv.TurbineLimits | None = None
     #: `(bus_id, {stage_index: [MW per block]})` of the `RI` ANDE load.
@@ -1376,13 +1378,18 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     productivity_parquet = hydro_conv.convert_hydro_energy_productivity(
         effective, id_map, initial_volumes, fpha_codes
     )
-    deficit_costs = network_conv.bus_deficit_costs(dadger)
-    deficit_cost = max(deficit_costs.values()) if deficit_costs else 0.0
-    artifacts.deficit_cost = deficit_cost
+    artifacts.dp_block_loads = load_conv.dp_block_loads(
+        dadger, id_map, artifacts.calendar
+    )
+    curves = network_conv.deficit_curves(
+        dadger, artifacts.calendar, artifacts.dp_block_loads, id_map
+    )
+    artifacts.deficit_curves = curves
+    artifacts.deficit_cost = curves.max_cost
     writer.write_json(
         "penalties.json",
         config_conv.convert_penalties(
-            deficit_cost,
+            curves.max_cost,
             productivity["equivalent_productivity_mw_per_m3s"].to_pylist(),
         ),
     )
@@ -1407,7 +1414,9 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
         initial_conditions_doc["past_defluences"] = past_defluences
     artifacts.initial_conditions = initial_conditions_doc
 
-    buses_doc = network_conv.convert_buses(case, id_map)
+    buses_doc = network_conv.convert_buses(
+        case, id_map, curves, artifacts.dp_block_loads
+    )
     artifacts.buses_doc = buses_doc
     writer.write_json("system/buses.json", buses_doc)
     artifacts.hydros_dict = hydro_conv.convert_hydros(
@@ -1429,7 +1438,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     # diversion channels follow the resolved diversion bounds.
     lines_doc, line_bounds = _convert_lines_with_itaipu_link(artifacts)
     lines_doc = penalties_conv.with_fictitious_exchange_cost(
-        lines_doc, network_conv.fictitious_bus_ids(deficit_costs, id_map)
+        lines_doc, network_conv.fictitious_bus_ids(curves, id_map)
     )
     artifacts.lines_doc = lines_doc
     artifacts.line_bounds = line_bounds
@@ -1505,13 +1514,17 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
             (ande_bus, stage_index): values
             for stage_index, values in carga_ande.items()
         }
+    dp_loads = artifacts.dp_block_loads
+    assert dp_loads is not None
     load_stats = load_conv.convert_load_stats(
-        case, id_map, extra_bus_loads=extra_bus_loads
+        case, id_map, dp_loads, extra_bus_loads=extra_bus_loads
     )
     writer.write_parquet("scenarios/load_seasonal_stats.parquet", load_stats)
     writer.write_json(
         "scenarios/load_factors.json",
-        load_conv.convert_load_factors(case, id_map, extra_bus_loads=extra_bus_loads),
+        load_conv.convert_load_factors(
+            case, id_map, dp_loads, extra_bus_loads=extra_bus_loads
+        ),
     )
     ncs_stats = ncs_conv.convert_ncs_stats(case, id_map)
     writer.write_parquet("scenarios/non_controllable_stats.parquet", ncs_stats)

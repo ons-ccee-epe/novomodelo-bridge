@@ -23,6 +23,10 @@ links are cobre-bridge's.
 
 ### Changed
 
+- **BREAKING: `convert decomp` and `check decomp` refuse more `dadger.rvN` `CD`
+  curves.** A blank, zero or non-increasing cost or a stage outside the study
+  gives `source-field-parse`; a curve starting after stage 1 or a loaded
+  subsystem with no `CD` gives `source-unsupported`. Fix the deck.
 - **BREAKING: `convert newave` and `check newave` stop with `source-field-parse`
   on a `sistema.dat` deficit curve with an unpriced declared tier, a blank or
   negative depth, or non-increasing costs.** So does an unreadable submarket
@@ -34,6 +38,10 @@ links are cobre-bridge's.
 - **`convert newave` ignores priced `sistema.dat` deficit tiers past the
   declared count.** Results change for decks that price them; reconvert those
   NEWAVE cases.
+- **`convert decomp` converts several `dadger.rvN` `CD` deficit curves per
+  subsystem, and limits below 100 %:** each curve becomes one deficit segment.
+  Limits that add up to less than 100 % of a load block are refused; make them
+  reach 100 %.
 
 ### Removed
 

@@ -40,7 +40,10 @@ from novomodelo_bridge.decomp.converters.libs_electrical import (
     ElectricalRestriction,
     LibsElectricalModel,
 )
-from novomodelo_bridge.decomp.converters.network import _LINE_BOUNDS_SCHEMA
+from novomodelo_bridge.decomp.converters.network import (
+    _LINE_BOUNDS_SCHEMA,
+    DecompDeficitCurves,
+)
 from novomodelo_bridge.decomp.converters.thermal import (
     _THERMAL_COST_SCHEMA,
     ThermalBounds,
@@ -139,7 +142,7 @@ def _calendar():
 
 def _dp_frame() -> pd.DataFrame:
     """One ``DP`` row per calendar stage, all zero load -- ``build_data_context``
-    (Requirement 2) eagerly reads ``DP`` via ``_per_stage_block_loads``
+    (Requirement 2) eagerly reads ``DP`` via ``dp_block_loads``
     regardless of whether a restriction's bucket-B side ever references
     ``demanda``/``demanda_sin``, so a valid (if trivial) frame is required
     even for the pure bucket-A restrictions this module's fixtures use."""
@@ -380,7 +383,9 @@ def _run_libs_pipeline(
             1.0
         ],
         "novomodelo_bridge.decomp.pipeline.config_conv.convert_config": {},
-        "novomodelo_bridge.decomp.pipeline.network_conv.bus_deficit_costs": {},
+        "novomodelo_bridge.decomp.pipeline.network_conv.deficit_curves": (
+            DecompDeficitCurves(subsystems=(), max_cost=0.0)
+        ),
         "novomodelo_bridge.decomp.pipeline"
         ".hydro_conv.convert_energy_productivity": productivity_table,
         "novomodelo_bridge.decomp.pipeline.network_conv.convert_buses": {"buses": []},
@@ -401,6 +406,7 @@ def _run_libs_pipeline(
         ".scenarios_conv.convert_external_inflows": external_inflow_table,
         "novomodelo_bridge.decomp.pipeline"
         ".scenarios_conv.convert_recent_observation_windows": [],
+        "novomodelo_bridge.decomp.pipeline.load_conv.dp_block_loads": {},
         "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_stats": load_stats_table,
         "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_factors": {},
         "novomodelo_bridge.decomp.pipeline.ncs_conv.convert_ncs_stats": ncs_stats_table,

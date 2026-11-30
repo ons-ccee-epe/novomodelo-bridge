@@ -105,7 +105,7 @@ from novomodelo_bridge.decomp.converters.hydro import (
     plant_available_power,
 )
 from novomodelo_bridge.decomp.converters.ncs import pq_block_generation
-from novomodelo_bridge.decomp.load import _per_stage_block_loads
+from novomodelo_bridge.decomp.load import dp_block_loads
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -1119,7 +1119,7 @@ def _resolve_alias_value(
 
 
 def _block_load(
-    demand: Mapping[tuple[int, int], list[float]],
+    demand: Mapping[tuple[int, int], Sequence[float]],
     bus_id: int,
     stage_index: int,
     block_index: int,
@@ -1205,7 +1205,7 @@ def build_data_context(
     cell, so it returns a **factory**: call the returned closure with a cell
     to get back the :data:`DataContext` scoped to it, ready to hand to
     :func:`assemble_bound`/:func:`evaluate_rule`. The submarket-demand map
-    (:func:`~novomodelo_bridge.decomp.load._per_stage_block_loads`) and the
+    (:func:`~novomodelo_bridge.decomp.load.dp_block_loads`) and the
     ``carga_ande`` series (:func:`read_carga_ande`) are each read once and
     captured — along with *model* — in the returned closure, rather than
     re-read per cell.
@@ -1245,7 +1245,7 @@ def build_data_context(
         is not commanded at the cell (:func:`commanded_gnl_generation`).
     """
     calendar = case.calendar
-    demand = _per_stage_block_loads(case.dadger, id_map, calendar)
+    demand = dp_block_loads(case.dadger, id_map, calendar)
     carga_ande_series = read_carga_ande(case.dadger, calendar)
     pq_generation = pq_block_generation(case.dadger, calendar)
     gnl_generation = (

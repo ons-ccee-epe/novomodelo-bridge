@@ -45,7 +45,10 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     ac_overrides_deferred_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.hydro import TurbineLimits
-from novomodelo_bridge.decomp.converters.network import _LINE_BOUNDS_SCHEMA
+from novomodelo_bridge.decomp.converters.network import (
+    _LINE_BOUNDS_SCHEMA,
+    DecompDeficitCurves,
+)
 from novomodelo_bridge.decomp.converters.thermal import (
     _THERMAL_COST_SCHEMA,
     ThermalBounds,
@@ -1513,7 +1516,9 @@ def _run_cadastro_pipeline(
             1.0
         ],
         "novomodelo_bridge.decomp.pipeline.config_conv.convert_config": {},
-        "novomodelo_bridge.decomp.pipeline.network_conv.bus_deficit_costs": {},
+        "novomodelo_bridge.decomp.pipeline.network_conv.deficit_curves": (
+            DecompDeficitCurves(subsystems=(), max_cost=0.0)
+        ),
         "novomodelo_bridge.decomp.pipeline"
         ".hydro_conv.convert_energy_productivity": productivity_table,
         "novomodelo_bridge.decomp.pipeline.network_conv.convert_buses": {"buses": []},
@@ -1534,6 +1539,7 @@ def _run_cadastro_pipeline(
         ".scenarios_conv.convert_external_inflows": external_inflow_table,
         "novomodelo_bridge.decomp.pipeline"
         ".scenarios_conv.convert_recent_observation_windows": [],
+        "novomodelo_bridge.decomp.pipeline.load_conv.dp_block_loads": {},
         "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_stats": load_stats_table,
         "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_factors": {},
         "novomodelo_bridge.decomp.pipeline.ncs_conv.convert_ncs_stats": ncs_stats_table,

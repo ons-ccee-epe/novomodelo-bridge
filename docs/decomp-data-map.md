@@ -231,8 +231,8 @@ Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertimento, turbin
 
 | Campo | Origem | Transformação |
 | --- | --- | --- |
-| `bus.deficit_segments[].cost` | `dadger.rvN` › `CD` › `custo` | O maior custo de déficit entre os submercados de `CD` (cada submercado deve ter um único custo, uniforme entre patamares e estágios). É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo. |
-| `bus.deficit_segments[].depth_mw` | — *(sempre nulo)* | Sempre nulo: segmento único de profundidade total (`CD` deve declarar `limite_superior` = 100 %). |
+| `bus.deficit_segments[].cost` | `dadger.rvN` › `CD` › `custo` | O maior custo de déficit entre todas as curvas de `CD` de todos os submercados (cada curva deve ter um único custo, uniforme entre patamares de carga e estágios). Um deck sem nenhum registro `CD` interrompe a conversão, então o custo é sempre positivo. É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo. |
+| `bus.deficit_segments[].depth_mw` | — *(sempre nulo)* | Sempre nulo: a curva global tem um único segmento, de profundidade ilimitada. As profundidades por curva, dadas pelo `limite_superior` de `CD`, ficam em `system/buses.json`. |
 | `bus.excess_cost` | — *(constante)* | Micro-penalidade fixa `0.000355` R$/MWh (excesso de energia, manual do modelo de origem). |
 | `hydro.spillage_cost` | — *(constante)* | Sempre 0.1 R$/hm³ × 0.0036 = 0.00036 R$/(m³/s·h): vertimento padrão do DECOMP, igual para todas as usinas, com e sem reservatório, sem fator de produtibilidade. |
 | `hydro.turbined_cost` | — *(constante)* | Sempre 0.11 R$/hm³ × 0.0036 = 0.000396 R$/(m³/s·h): turbinamento padrão do DECOMP, igual para todas as usinas, sem fator de produtibilidade. |
@@ -305,8 +305,8 @@ Uma barra por submercado de `SB` (inclusive o fictício), mais uma barra de tran
 | `buses[].id` | `dadger.rvN` › `SB` › `codigo_submercado` *(derivado)* | Id 0-based denso na ordem crescente de `codigo_submercado`; a barra de transbordo `IV` recebe o último id. |
 | `buses[].name` | `dadger.rvN` › `SB` › `nome_submercado` | Nome do submercado sem espaços laterais; `IV` para a barra de transbordo (o nome é reservado e não pode aparecer em `SB`). |
 | `buses[].operational_start_date` | `dadger.rvN` › `DT` › `dia, mes, ano` *(derivado)* | Data de início do estudo; submercados não têm data de entrada, o valor serve apenas à ordenação canônica. |
-| `buses[].deficit_segments[].cost` | `dadger.rvN` › `CD` › `custo` | Custo de déficit do submercado em `CD`, exigido único (uma curva, um valor uniforme entre patamares e estágios). Submercados sem `CD` (o fictício, a barra `IV`) omitem o bloco e herdam o padrão global de `penalties.json`. |
-| `buses[].deficit_segments[].depth_mw` | — *(sempre nulo)* | Sempre nulo: segmento único de profundidade total; um `limite_superior` diferente de 100 % em `CD` é rejeitado. |
+| `buses[].deficit_segments[].cost` | `dadger.rvN` › `CD` › `codigo_curva`, `dadger.rvN` › `CD` › `custo` | Um segmento por curva `CD` do submercado, em ordem crescente de `codigo_curva`, cada um com o custo único da sua curva, em R$/MWh, direto. Uma curva cujo custo varia entre patamares de carga ou estágios interrompe a conversão, assim como um custo não positivo ou que não cresce de uma curva para a seguinte. Um submercado com `CD` mantém seus segmentos mesmo com toda a carga `DP` (demanda do submercado) zerada. Submercados sem `CD` (os fictícios, com toda a carga `DP` zerada, e a barra `IV`) omitem o bloco e herdam a curva global de `penalties.json`. Um submercado com carga `DP` e sem `CD`, e um deck sem nenhum `CD`, interrompem a conversão. |
+| `buses[].deficit_segments[].depth_mw` | `dadger.rvN` › `CD` › `limite_superior`, `dadger.rvN` › `DP` › `carga`, `dadger.rvN` › `DP` › `duracao` | Profundidade-base do segmento: o `limite_superior` da curva `CD`, em % da carga, vezes a carga `DP` do submercado, em MW, sem a carga da ANDE (a estatal paraguaia de eletricidade) que o `RI` declara para Itaipu. É a média ponderada pelas horas de patamar sobre todos os estágios e patamares de carga do calendário de uma vez, não uma média das médias por estágio. Nulo no último segmento e em um submercado de uma só curva. Os `limite_superior` das curvas de cada patamar de carga devem somar ao menos 100 % da carga, contando o da última curva; uma soma menor interrompe a conversão. Um `limite_superior` ou custo em branco em qualquer curva, ou um `limite_superior` negativo ou não finito antes da última curva, também interrompe a conversão. |
 
 ### `system/lines.json`
 
@@ -992,7 +992,9 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `custo` → `penalties.json` › `hydro.evaporation_violation_cost`
 - `custo` → `penalties.json` › `hydro.water_withdrawal_violation_cost`
 - `custo` → `penalties.json` › `hydro.inflow_nonnegativity_cost`
+- `codigo_curva` → `system/buses.json` › `buses[].deficit_segments[].cost`
 - `custo` → `system/buses.json` › `buses[].deficit_segments[].cost`
+- `limite_superior` → `system/buses.json` › `buses[].deficit_segments[].depth_mw`
 - `codigo_submercado` → `system/lines.json` › `lines[].exchange_cost`
 - `custo` → `constraints/generic_constraints.json` › `constraints[].slack.penalty`
 - `nome_curva` — *não lido.* Nome da curva de déficit. Não lido; apenas identificação.
@@ -1149,6 +1151,8 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `duracao` → `initial_conditions.json` › `past_defluences[].start_date`
 - `duracao` → `initial_conditions.json` › `past_defluences[].end_date`
 - `duracao` → `initial_conditions.json` › `past_anticipated_commitments[].end_date`
+- `carga` → `system/buses.json` › `buses[].deficit_segments[].depth_mw`
+- `duracao` → `system/buses.json` › `buses[].deficit_segments[].depth_mw`
 - `duracao` → `system/thermals.json` › `thermals[].cost_per_mwh`
 - `duracao` → `system/thermals.json` › `thermals[].generation.min_mw`
 - `duracao` → `system/thermals.json` › `thermals[].generation.max_mw`
@@ -2372,9 +2376,8 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 
 ### Campos do Novomodelo sem origem no deck
 
-- `penalties.json` › `bus.deficit_segments[].depth_mw` — Sempre nulo: segmento único de profundidade total (`CD` deve declarar `limite_superior` = 100 %).
+- `penalties.json` › `bus.deficit_segments[].depth_mw` — Sempre nulo: a curva global tem um único segmento, de profundidade ilimitada. As profundidades por curva, dadas pelo `limite_superior` de `CD`, ficam em `system/buses.json`.
 - `initial_conditions.json` › `filling_storage` — Sempre lista vazia: o enchimento de volume morto não é convertido.
-- `system/buses.json` › `buses[].deficit_segments[].depth_mw` — Sempre nulo: segmento único de profundidade total; um `limite_superior` diferente de 100 % em `CD` é rejeitado.
 - `system/thermals.json` › `thermals[].entry_stage_id` — Sempre nulo: térmicas GNL estão ativas em todo o horizonte. Térmicas de `CT` omitem o campo.
 - `system/thermals.json` › `thermals[].exit_stage_id` — Sempre nulo: térmicas GNL não saem dentro do horizonte. Térmicas de `CT` omitem o campo.
 - `system/hydros.json` › `hydros[].outflow.max_outflow_m3s` — Sempre nulo: o DECOMP não declara defluência máxima cadastral. Um teto de `QDEF` (RHQ de termo único) vai para `constraints/hydro_bounds.parquet`.

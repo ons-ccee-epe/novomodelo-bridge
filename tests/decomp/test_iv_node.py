@@ -38,7 +38,11 @@ from novomodelo_bridge.decomp.converters.network import (
     convert_lines,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
-from novomodelo_bridge.decomp.load import convert_load_factors, convert_load_stats
+from novomodelo_bridge.decomp.load import (
+    convert_load_factors,
+    convert_load_stats,
+    dp_block_loads,
+)
 from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
 from tests.conftest import make_decomp_case
 
@@ -48,6 +52,12 @@ _ID_MAP_ITAIPU = DecompIdMap(
     bus_codes=(1, 2), bus_names=("SE", "S"), hydro_codes=(_ITAIPU_CODE,)
 )
 _ID_MAP_NO_ITAIPU = DecompIdMap(bus_codes=(1, 2), bus_names=("SE", "S"))
+
+
+def _dp_loads(
+    case: DecompCase, id_map: DecompIdMap
+) -> dict[tuple[int, int], tuple[float, ...]]:
+    return dp_block_loads(case.dadger, id_map, case.calendar)
 
 
 def _calendar() -> list[OperativeStage]:
@@ -350,9 +360,14 @@ class TestItaipuWithRi:
         }
 
         case = _case(dadger, calendar)
-        dp_only = convert_load_stats(case, _ID_MAP_ITAIPU).to_pandas()
+        dp_only = convert_load_stats(
+            case, _ID_MAP_ITAIPU, _dp_loads(case, _ID_MAP_ITAIPU)
+        ).to_pandas()
         with_ande = convert_load_stats(
-            case, _ID_MAP_ITAIPU, extra_bus_loads=extra_bus_loads
+            case,
+            _ID_MAP_ITAIPU,
+            _dp_loads(case, _ID_MAP_ITAIPU),
+            extra_bus_loads=extra_bus_loads,
         ).to_pandas()
 
         dp_se = dp_only[dp_only["bus_id"] == se_bus].set_index("stage_id")["mean_mw"]
@@ -387,8 +402,12 @@ class TestItaipuWithRi:
             (se_bus, stage): values for stage, values in carga_ande.items()
         }
 
+        case = _case(dadger, calendar)
         doc = convert_load_factors(
-            _case(dadger, calendar), _ID_MAP_ITAIPU, extra_bus_loads=extra_bus_loads
+            case,
+            _ID_MAP_ITAIPU,
+            _dp_loads(case, _ID_MAP_ITAIPU),
+            extra_bus_loads=extra_bus_loads,
         )
         se_entries = [e for e in doc["load_factors"] if e["bus_id"] == se_bus]
         assert len(se_entries) == len(calendar)
@@ -443,9 +462,14 @@ class TestItaipuNoRi:
         assert carga_ande == {}  # no RI -> pipeline.py builds no extra_bus_loads
 
         case = _case(dadger, calendar)
-        dp_only = convert_load_stats(case, _ID_MAP_ITAIPU).to_pandas()
+        dp_only = convert_load_stats(
+            case, _ID_MAP_ITAIPU, _dp_loads(case, _ID_MAP_ITAIPU)
+        ).to_pandas()
         with_none = convert_load_stats(
-            case, _ID_MAP_ITAIPU, extra_bus_loads=None
+            case,
+            _ID_MAP_ITAIPU,
+            _dp_loads(case, _ID_MAP_ITAIPU),
+            extra_bus_loads=None,
         ).to_pandas()
         se_bus = _ID_MAP_ITAIPU.bus_id(1)
         pd.testing.assert_frame_equal(
@@ -456,7 +480,9 @@ class TestItaipuNoRi:
         iv_bus = _ID_MAP_ITAIPU.transhipment_bus_id
         assert set(with_none[with_none["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
 
-        doc = convert_load_factors(case, _ID_MAP_ITAIPU, extra_bus_loads=None)
+        doc = convert_load_factors(
+            case, _ID_MAP_ITAIPU, _dp_loads(case, _ID_MAP_ITAIPU), extra_bus_loads=None
+        )
         assert all(e["bus_id"] != iv_bus for e in doc["load_factors"])
 
 
@@ -479,14 +505,21 @@ class TestNoItaipu:
     def test_iv_load_stays_zero(self) -> None:
         calendar = _calendar()
         dadger = _StubDadger(dp=_dp_frame())
+        case = _case(dadger, calendar)
         stats = convert_load_stats(
-            _case(dadger, calendar), _ID_MAP_NO_ITAIPU, extra_bus_loads=None
+            case,
+            _ID_MAP_NO_ITAIPU,
+            _dp_loads(case, _ID_MAP_NO_ITAIPU),
+            extra_bus_loads=None,
         ).to_pandas()
         iv_bus = _ID_MAP_NO_ITAIPU.transhipment_bus_id
         assert set(stats[stats["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
 
         doc = convert_load_factors(
-            _case(dadger, calendar), _ID_MAP_NO_ITAIPU, extra_bus_loads=None
+            case,
+            _ID_MAP_NO_ITAIPU,
+            _dp_loads(case, _ID_MAP_NO_ITAIPU),
+            extra_bus_loads=None,
         )
         assert all(e["bus_id"] != iv_bus for e in doc["load_factors"])
 
