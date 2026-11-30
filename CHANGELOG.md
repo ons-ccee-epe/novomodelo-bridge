@@ -14,12 +14,6 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
-### Added
-
-- **`convert newave` notes a modif.dat VAZMINT it leaves out before a filling
-  plant's reservoir starts filling**, where the river passes untouched and the
-  minimum cannot bind.
-
 ### Changed
 
 - **`convert newave` splits each backward trial point into at most five
@@ -29,9 +23,9 @@ links are cobre-bridge's.
 ### Fixed
 
 - **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
-  until all its machines were in**, and let an expanding plant's exceed its
-  machines in service. Both now hold, within those machines, with a warning.
-  Results change; reconvert NEWAVE cases.
+  until all its machines were in** and let an expanding plant exceed its
+  machines in service. The limits now hold within those machines; a VAZMINT
+  before filling starts is left out with a note. Results change; reconvert.
 
 ## [0.22.1] - 2026-11-24
 
@@ -222,7 +216,7 @@ novomodelo on them, as both releases change the results.
 - **`convert decomp` stops with `source-unsupported` on a deck it cannot
   convert, and with `source-field-parse` on a malformed record**, naming the
   file, field and fix, where it failed with `unexpected-error`. `compare
-decomp` and `export dessem` report them the same way.
+  decomp` and `export dessem` report them the same way.
 - **`convert decomp` leaves out, with a note, `HQ` and `HV` terms whose
   coefficient is zero at every stage**, and a constraint left with no term.
   Such a constraint whose limits exclude zero stops it with
@@ -581,8 +575,8 @@ earlier bridge imported.
     DECOMP's turbined range and twice the largest `mlt.dat` mean inflow, and
     gives a stage with a zero turbined limit zero productivity.
 - **Turbined-flow and generation caps follow the source model.** `convert
-decomp` caps turbined flow stage by stage at DECOMP's own limit. `convert
-newave` caps generation at the plant's available power on every stage.
+  decomp` caps turbined flow stage by stage at DECOMP's own limit. `convert
+  newave` caps generation at the plant's available power on every stage.
 - **The bridge requires idecomp 1.17.1, pandas 3.1 and polars 2.1 or newer**,
   the releases it is tested with.
 - **`convert decomp` lets `centralizado` renewable parks be curtailed**, from
@@ -722,7 +716,7 @@ boundary FCF an earlier bridge imported must be converted again.
   MWh/hm³) and `max_stored_energy_mwh` (`@earm_max_mwh_h{id}`, MWh). VminOP
   bounds useful stored energy,
   `Σ @rho_acum_mwh_h{id} * hydro_useful_volume_final(id) >=
-@pct_vminop_ree{code} * (Σ @earm_max_mwh_h{id})`, with the curve as a
+  @pct_vminop_ree{code} * (Σ @earm_max_mwh_h{id})`, with the curve as a
   per-stage fraction. RHE bounds useful stored energy the same way, the base
   of the source model's `%EAMAX`: a percentage limit is a per-stage fraction
   `@pct_rhe{code}` of the maximum, and an absolute limit is converted from

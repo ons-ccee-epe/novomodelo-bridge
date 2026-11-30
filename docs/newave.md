@@ -96,10 +96,10 @@ the same output.
   enter service. The capacity before each entry is written as a per-stage
   bound, and the plant declares the configuration it ends with. On those
   stages, as on a filling plant's stages before all its machines are in, a
-  `modif.dat` or `ghmin.dat` limit is held to the machines in service, with a
-  warning when a minimum is lowered. When the deck declares no study-start
-  configuration, the converter takes the registry minus the machines still to
-  enter rather than crediting them twice.
+  `modif.dat` turbined-flow limit or a `ghmin.dat` minimum is held to the
+  machines in service, with a warning when a minimum is lowered. When the deck
+  declares no study-start configuration, the converter takes the registry minus
+  the machines still to enter rather than crediting them twice.
 - **Horizon.** The study horizon comes from `dger.dat`: start month and year,
   study years, post-study years. Every per-stage table is sized to it. Data
   NEWAVE provides only for the study years (loads, block factors, some bounds)
@@ -223,10 +223,10 @@ the plants and stages they affect, `conversion_manifest.json` and
 The converter reads pumping station data from LIBS files declared in
 `indices.csv`:
 
-| Index key                        | Content                                 |
-| -------------------------------- | --------------------------------------- |
-| `ESTACAO-BOMBEAMENTO`            | Station definitions and temporal limits |
-| `ESTACAO-BOMBEAMENTO-SUBMERCADO` | Station-to-subsystem mapping            |
+| Index key | Content |
+|-----------|---------|
+| `ESTACAO-BOMBEAMENTO` | Station definitions and temporal limits |
+| `ESTACAO-BOMBEAMENTO-SUBMERCADO` | Station-to-subsystem mapping |
 
 Both keys must be listed for pumping conversion to proceed. Files present
 in the deck directory but not declared in `indices.csv` are ignored and
@@ -236,10 +236,10 @@ listed in the `libs-unindexed-file` note.
 
 The feature respects the `ESTACOES BOMBEAMENTO` register in `dger.dat`:
 
-| Value           | Behavior                                                   |
-| --------------- | ---------------------------------------------------------- |
-| `1` (or absent) | Pumping converted                                          |
-| `0`             | Pumping skipped; `pumping_stations.json` has an empty list |
+| Value | Behavior |
+|-------|----------|
+| `1` (or absent) | Pumping converted |
+| `0` | Pumping skipped; `pumping_stations.json` has an empty list |
 
 When the switch is off but the files are present, a diagnostic notes that
 the input was skipped.
@@ -268,10 +268,10 @@ The converter raises `SourceFileError` when:
 
 ### Output files
 
-| File                                 | When written                         |
-| ------------------------------------ | ------------------------------------ |
-| `system/pumping_stations.json`       | Always (empty list when no stations) |
-| `constraints/pumping_bounds.parquet` | Only when temporal limits exist      |
+| File | When written |
+|------|--------------|
+| `system/pumping_stations.json` | Always (empty list when no stations) |
+| `constraints/pumping_bounds.parquet` | Only when temporal limits exist |
 
 ## Comparing results
 
