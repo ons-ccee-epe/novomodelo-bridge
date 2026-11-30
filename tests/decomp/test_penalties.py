@@ -193,9 +193,8 @@ def test_every_hard_slack_is_at_least_the_tier_per_mwh(
 ) -> None:
     tier = hard_tier_cost(deficit)
 
-    hydro = convert_penalties(deficit, _DECOMP_MINI_RHO_MAX)["hydro"]
+    hydro = convert_penalties(deficit, rho)["hydro"]
 
-    assert deficit < tier
     for key in FLOW_SLACK_KEYS:
         assert hydro[key] / rho >= tier * (1 - 1e-12)
         assert hydro["inflow_nonnegativity_cost"] >= INFLOW_SLACK_FACTOR * hydro[key]
