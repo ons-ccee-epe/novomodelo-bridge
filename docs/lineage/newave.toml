@@ -89,9 +89,10 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
 
   [[output.field]]
   path = "simulation.selection.method"
-  from = []
-  status = "constant"
-  how = "Sempre `sampled`."
+  from = [
+    { file = "dger", item = "tipo_simulacao_final" },
+  ]
+  how = "`replay` na simulação histórica (`tipo_simulacao_final` = 2), que simula uma vez cada ano inicial do `shist.dat`, como o NEWAVE; `sampled` nos demais casos."
 
   [[output.field]]
   path = "simulation.cut_set"
@@ -103,10 +104,9 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
   path = "simulation.selection.num_scenarios"
   from = [
     { file = "dger", item = "num_series_sinteticas" },
-    { file = "shist", item = "anos_inicio_simulacoes" },
-    { file = "shist", item = "ano_inicio_varredura" },
   ]
-  how = "`num_series_sinteticas` (200 quando ausente). Na simulação histórica (`tipo_simulacao_final` = 2) é substituído pelo número de anos iniciais do `shist.dat`, pois cada cenário histórico é um ano de partida."
+  when = "somente quando a simulação final não é histórica"
+  how = "`num_series_sinteticas` (200 quando ausente)."
 
   [[output.field]]
   path = "simulation.scenario_source.seed"

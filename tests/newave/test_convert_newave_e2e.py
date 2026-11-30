@@ -10,6 +10,7 @@ instead of passing silently.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,34 @@ def test_newave_mini_deck_converts_and_validates(
     # Pins the CaseWriter Option-A byte format (a single trailing newline),
     # the one on-disk change from routing NEWAVE writes through the writer.
     assert (dst / "config.json").read_text(encoding="utf-8").endswith("\n")
+
+
+@requires_novomodelo_python
+def test_newave_mini_deck_with_a_historical_final_simulation_validates(
+    newave_mini_deck: Path, tmp_path: Path
+) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    deck = tmp_path / "deck"
+    shutil.copytree(newave_mini_deck, deck)
+    dger = deck / "dger.dat"
+    lines = dger.read_bytes().split(b"\n")
+    (row,) = [
+        i for i, line in enumerate(lines) if line.startswith(b"TIPO SIMUL. FINAL")
+    ]
+    # dger.dat is fixed-width: the final-simulation option sits in column 25.
+    assert lines[row][24:25] == b"1"
+    lines[row] = lines[row][:24] + b"2" + lines[row][25:]
+    dger.write_bytes(b"\n".join(lines))
+
+    dst = tmp_path / "converted"
+    convert_newave_case(deck, dst)
+
+    config = json.loads((dst / "config.json").read_text(encoding="utf-8"))
+    assert config["simulation"]["selection"] == {"method": "replay"}
+    result = novomodelo.io.validate(str(dst))
+    assert result["errors"] == []
+    assert result["valid"] is True
 
 
 @pytest.mark.parametrize(

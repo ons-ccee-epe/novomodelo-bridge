@@ -150,6 +150,10 @@ the same output.
   the historical series, draws no noise and keeps the default without a
   warning. `novomodelo validate` warns about each plant whose seasonal mean
   inflow is zero or negative, which falls back to the normal noise.
+- **Historical final simulation.** A deck whose final simulation runs on the
+  historical series (`tipo_simulacao_final` 2) simulates each start year of
+  that series once, as NEWAVE does; the number of synthetic series in
+  `dger.dat` sets the scenario count of the other final simulations.
 - **Incremental inflows.** NEWAVE records natural inflow per gauging station
   (posto); Novomodelo takes each plant's incremental inflow. The converter
   subtracts, for each plant, the natural inflow of the stations of the plants

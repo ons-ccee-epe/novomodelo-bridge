@@ -568,17 +568,6 @@ def _historical_years_from_shist(
     return {"from": range_from, "to": range_to}
 
 
-def _count_historical_years(
-    historical_years: list[int] | dict[str, int],
-) -> int:
-    """Return how many distinct start-years are covered by a historical_years spec —
-    equivalently the number of simulation scenarios the source model will run."""
-    if isinstance(historical_years, list):
-        return len(historical_years)
-    # Range form: {"from": int, "to": int} — inclusive both ends.
-    return max(0, int(historical_years["to"]) - int(historical_years["from"]) + 1)
-
-
 def _order_selection(consideracao_anual: int | None) -> str | None:
     """Map ``consideracao_media_anual_afluencias`` (dger.dat line 83) to
     ``estimation.order_selection``.
@@ -766,11 +755,17 @@ def _simulation_section(case: NewaveCase, dger: Dger, mode: _RunMode) -> dict:
 
     Priority: tipo_simulacao_final=2 forces "historical"; otherwise
     considera_reamostragem determines the scheme (1=out_of_sample, 0=in_sample).
+    A historical simulation replays each start year once, as the source model
+    does; ``sampled`` with the pool size would draw the years with replacement.
     """
-    num_series: int = dger.num_series_sinteticas or 200
+    selection: dict = (
+        {"method": "replay"}
+        if mode.historical_simulation
+        else {"method": "sampled", "num_scenarios": dger.num_series_sinteticas or 200}
+    )
     simulation_section: dict = {
         "enabled": mode.simulation_enabled,
-        "selection": {"method": "sampled", "num_scenarios": num_series},
+        "selection": selection,
         "cut_set": SIMULATION_CUT_SET,
     }
     if mode.simulation_enabled:
@@ -782,15 +777,7 @@ def _simulation_section(case: NewaveCase, dger: Dger, mode: _RunMode) -> dict:
             inflow_scheme = "in_sample"
         sim_source: dict = {"seed": 42, "inflow": {"scheme": inflow_scheme}}
         if inflow_scheme == "historical":
-            historical_years = _historical_years_from_shist(case, dger)
-            sim_source["historical_years"] = historical_years
-            # In historical mode each scenario is one (start-year, member) tuple; the
-            # number of scenarios is fully determined by the size of the historical
-            # pool.  Override num_series_sinteticas so the novomodelo case doesn't request
-            # more scenarios than the source model generates.
-            simulation_section["selection"]["num_scenarios"] = _count_historical_years(
-                historical_years
-            )
+            sim_source["historical_years"] = _historical_years_from_shist(case, dger)
         simulation_section["scenario_source"] = sim_source
     return simulation_section
 

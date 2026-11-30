@@ -20,6 +20,13 @@ links are cobre-bridge's.
   opening blocks in `config.json`, instead of two:** the backward pass of a run
   with many workers waits less. Results change; reconvert NEWAVE cases.
 
+### Fixed
+
+- **`convert newave` let Novomodelo draw the years of a historical final
+  simulation (`tipo_simulacao_final` 2) at random**, repeating some and leaving
+  others out. Each start year is now simulated once, as in NEWAVE. Results
+  change; reconvert NEWAVE cases.
+
 ## [0.22.1] - 2026-11-24
 
 Pairs the bridge with **novomodelo 0.22.0**, as 0.22.0 did; convert NEWAVE and
