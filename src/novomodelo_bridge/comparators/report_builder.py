@@ -120,6 +120,33 @@ def _results_summary_from_dataset(dataset: ComparisonDataset) -> ResultsSummary:
     )
 
 
+def _ordered_real_buses(
+    bus_meta: dict[int, dict], nw_bus_names: dict[int, str]
+) -> list[tuple[int, int, str]]:
+    """The buses matched by name, as ``(source code, Novomodelo bus id, name)``.
+
+    Real submarkets only, fixed order for a clean 2x2 (fictitious/transhipment
+    buses — NEWAVE NOFICT*, DECOMP FC/IV — are excluded, never faceted).
+    """
+    novomodelo_name_to_id: dict[str, int] = {
+        m["name"].strip().upper(): eid for eid, m in bus_meta.items()
+    }
+    matched: dict[int, tuple[int, str]] = {}
+    for nw_code, raw_name in nw_bus_names.items():
+        nw_name = raw_name.strip().upper()
+        cid = novomodelo_name_to_id.get(nw_name)
+        if cid is not None:
+            matched[nw_code] = (cid, nw_name)
+
+    ordered_buses = []
+    for bname in _REAL_SUBMARKET_ORDER:
+        for nw_code, (cid, name) in matched.items():
+            if name == bname:
+                ordered_buses.append((nw_code, cid, name))
+                break
+    return ordered_buses
+
+
 def build_energy_balance_tab(
     nw_market: pl.DataFrame,
     bus_agg: pl.DataFrame,
@@ -147,30 +174,7 @@ def build_energy_balance_tab(
         if nw_offset == 0:
             nw_offset = as_int(nw_net_load["stage"].min())
 
-    # Build Novomodelo bus_id → name and the source model code → bus_id lookups.
-    novomodelo_name_to_id: dict[str, int] = {
-        m["name"].strip().upper(): eid for eid, m in bus_meta.items()
-    }
-    nw_code_to_name: dict[int, str] = {
-        code: name.strip().upper() for code, name in nw_bus_names.items()
-    }
-
-    # Match the source model bus codes to Novomodelo bus IDs by name.
-    matched: dict[int, tuple[int, str]] = {}  # nw_code → (novomodelo_bus_id, name)
-    for nw_code, nw_name in nw_code_to_name.items():
-        cid = novomodelo_name_to_id.get(nw_name)
-        if cid is not None:
-            matched[nw_code] = (cid, nw_name)
-
-    # Real submarkets only, fixed order for a clean 2x2 (fictitious/transhipment
-    # buses — NEWAVE NOFICT*, DECOMP FC/IV — are excluded, never faceted).
-    ordered_buses = []
-    for bname in _REAL_SUBMARKET_ORDER:
-        for nw_code, (cid, name) in matched.items():
-            if name == bname:
-                ordered_buses.append((nw_code, cid, name))
-                break
-
+    ordered_buses = _ordered_real_buses(bus_meta, nw_bus_names)
     if not ordered_buses:
         return "<p>No matching buses found.</p>"
 
