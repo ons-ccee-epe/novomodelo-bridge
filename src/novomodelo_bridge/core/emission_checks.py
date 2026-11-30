@@ -1687,9 +1687,9 @@ def check_bus_deficit_curves(
 
     The curve is the bus's own ``deficit_segments`` in *buses*. A bus without
     that list, or not declared there, is skipped, although novomodelo resolves
-    the first to the ``penalties.json`` curve: the NEWAVE track writes the list
-    on every bus. A track that writes override rows for a bus without its own
-    list must read that curve here too.
+    the first to the ``penalties.json`` curve: both tracks write override rows
+    only for a bus that lists its own segments. A track that writes override
+    rows for a bus without its own list must read that curve here too.
 
     A key that repeats a segment is :func:`check_bound_row_uniqueness`'s, so it
     is not reported here; a key reported as incomplete is not curve-checked.

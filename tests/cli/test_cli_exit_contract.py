@@ -254,6 +254,37 @@ class TestTwinTrackParity:
         assert "no readable code" in check_error["summary"]
         assert check_error["summary"] == convert_error["summary"]
 
+    def test_check_and_convert_decomp_refuse_a_non_increasing_deficit_cost_alike(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        text = dadger.read_text(encoding="latin-1")
+        record = (
+            "CD   2    1   2PDEF      1     100   8291.25  100   8291.25  100   8291.25"
+        )
+        assert text.count(record) == 1
+        flat = record.replace("8291.25", "4000.00")
+        dadger.write_text(text.replace(record, flat), encoding="latin-1")
+
+        check = _run(["check", "decomp", str(deck), "--json"])
+        convert = _run(
+            ["convert", "decomp", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        check_document = _envelope(check)
+        assert check_document["status"] == "will-not-convert"
+        assert convert.exit_code == 1
+        convert_document = _envelope(convert)
+        assert convert_document["status"] == "error"
+        [check_error] = _errors(check_document)
+        [convert_error] = _errors(convert_document)
+        assert check_error["code"] == convert_error["code"] == "source-field-parse"
+        assert "not above the 4145.63 of curve 1" in check_error["summary"]
+        assert check_error["summary"] == convert_error["summary"]
+
     @pytest.mark.parametrize("track", ["newave", "decomp"])
     def test_compare_unreadable_novomodelo_output_exits_two(
         self,

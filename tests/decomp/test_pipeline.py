@@ -21,6 +21,10 @@ import pytest
 from typer.testing import CliRunner
 
 from novomodelo_bridge.cli import app
+from novomodelo_bridge.core.bus_deficit import (
+    BusDeficitCurve,
+    bus_deficit_override_table,
+)
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, collect
 from novomodelo_bridge.core.errors import (
     EmissionCheckError,
@@ -67,6 +71,7 @@ from novomodelo_bridge.decomp.pipeline import (
     _diversion_channels,
     _keep_soft_conflicts,
     _KeptConflict,
+    _PenaltyOverrideArtifacts,
     _read_constraint_census,
     _released_runofriver_codes,
 )
@@ -90,7 +95,7 @@ from tests.decomp.test_constraint_registers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from idecomp.decomp import Dadger, Vazoes
 
@@ -524,6 +529,7 @@ class TestDecompCaseArtifacts:
             "line_bounds",
             "initial_conditions",
             "deficit_cost",
+            "penalty_overrides",
             "fpha_codes",
         } <= field_names
 
@@ -548,6 +554,7 @@ class TestDecompCaseArtifacts:
         assert artifacts.thermals_dict is None
         assert artifacts.lines_doc is None
         assert artifacts.line_bounds is None
+        assert artifacts.penalty_overrides is None
 
         artifacts.config = {"a": 1}
         artifacts.initial_conditions = {"storage": []}
@@ -564,6 +571,11 @@ class TestDecompCaseArtifacts:
         assert isinstance(artifacts.id_map, DecompIdMap)
         assert isinstance(artifacts.lines_doc, dict)
         assert isinstance(artifacts.line_bounds, pa.Table)
+
+    def test_penalty_override_artifacts_are_frozen(self) -> None:
+        overrides = _PenaltyOverrideArtifacts(bus_deficit=None)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            overrides.bus_deficit = None  # ty: ignore[invalid-assignment] frozen on purpose
 
 
 class TestCVaRRiskMeasureDiagnostic:
@@ -1388,6 +1400,8 @@ def _run_cadastro_pipeline(
     turbine_limits: TurbineLimits | None = None,
     gnl_ct_thermals: list[dict] | None = None,
     ac_frames: Mapping[type, pd.DataFrame] | None = None,
+    buses_doc: dict | None = None,
+    bus_deficit_overrides: pa.Table | None = None,
 ) -> Path:
     """Run ``convert_decomp_case`` against the fully synthetic mock deck
     above, patching every converter not under test to a canned
@@ -1434,6 +1448,8 @@ def _run_cadastro_pipeline(
 
     *turbine_limits* replaces the default flat turbined-flow limits.
     *ac_frames* gives the mock deck the ``AC`` frames of other registers.
+    *buses_doc* replaces the empty ``system/buses.json`` document.
+    *bus_deficit_overrides* patches the table builder; ``None`` leaves it unpatched.
     """
     from novomodelo_bridge.decomp.files import DecompFiles
     from novomodelo_bridge.decomp.pipeline import convert_decomp_case
@@ -1521,7 +1537,9 @@ def _run_cadastro_pipeline(
         ),
         "novomodelo_bridge.decomp.pipeline"
         ".hydro_conv.convert_energy_productivity": productivity_table,
-        "novomodelo_bridge.decomp.pipeline.network_conv.convert_buses": {"buses": []},
+        "novomodelo_bridge.decomp.pipeline.network_conv.convert_buses": (
+            {"buses": []} if buses_doc is None else buses_doc
+        ),
         "novomodelo_bridge.decomp.pipeline.network_conv.convert_lines": (
             {"lines": []},
             _LINE_BOUNDS_SCHEMA.empty_table(),
@@ -1579,6 +1597,11 @@ def _run_cadastro_pipeline(
             libs_electrical
         ),
     }
+    if bus_deficit_overrides is not None:
+        patches[
+            "novomodelo_bridge.decomp.pipeline"
+            ".network_conv.convert_bus_deficit_overrides"
+        ] = bus_deficit_overrides
     if gnl_emission is not None:
         # Route the GNL wiring block through
         # its own patches rather than the empty/absent default above —
@@ -1775,6 +1798,163 @@ class TestGnlWiring:
             "future anticipated deliver" in r.message for r in caplog.records
         )
         assert not any("post-horizon deliver" in r.message for r in caplog.records)
+
+
+def _valid_deficit_table() -> pa.Table:
+    depths = tuple(tuple((100.0, None) for _ in range(3)) for _ in range(3))
+    table = bus_deficit_override_table(
+        [BusDeficitCurve(0, (500.0, 5000.0), depths)], [3, 3, 3]
+    )
+    assert table is not None
+    return table
+
+
+def _two_segment_buses() -> dict:
+    return {
+        "buses": [
+            {
+                "id": 0,
+                "deficit_segments": [
+                    {"depth_mw": 100.0, "cost": 500.0},
+                    {"depth_mw": None, "cost": 5000.0},
+                ],
+            }
+        ]
+    }
+
+
+class TestBusDeficitOverrides:
+    def test_conversion_builds_the_table_from_curves_loads_id_map_and_calendar(
+        self, tmp_path: Path
+    ) -> None:
+        with patch(
+            "novomodelo_bridge.decomp.pipeline.network_conv"
+            ".convert_bus_deficit_overrides",
+            return_value=None,
+        ) as build:
+            _run_cadastro_pipeline(tmp_path, ac_volmax_frame=None)
+
+        build.assert_called_once_with(
+            DecompDeficitCurves(subsystems=(), max_cost=0.0),
+            {},
+            _CADASTRO_ID_MAP,
+            _calendar(),
+        )
+
+    @pytest.mark.parametrize(
+        ("break_table", "code"),
+        [
+            pytest.param(
+                lambda table: pa.concat_tables([table, table.slice(0, 1)]),
+                "bound-row-duplicate",
+                id="duplicate-key",
+            ),
+            pytest.param(
+                lambda table: pa.concat_tables(
+                    [
+                        table,
+                        table.slice(0, 2).set_column(
+                            table.column_names.index("block_id"),
+                            "block_id",
+                            pa.array([3, 3], type=pa.int32()),
+                        ),
+                    ]
+                ),
+                "bound-block-id-out-of-range",
+                id="block-out-of-range",
+            ),
+            pytest.param(
+                lambda table: table.slice(1),
+                "bus-deficit-curve-incomplete",
+                id="incomplete-curve",
+            ),
+            pytest.param(
+                lambda table: table.set_column(
+                    table.column_names.index("depth_mw"),
+                    "depth_mw",
+                    pa.array(
+                        [-1.0, *table["depth_mw"].to_pylist()[1:]], type=pa.float64()
+                    ),
+                ),
+                "bus-deficit-curve-invalid",
+                id="invalid-curve",
+            ),
+        ],
+    )
+    def test_a_defective_table_stops_the_conversion_before_writing(
+        self,
+        tmp_path: Path,
+        break_table: Callable[[pa.Table], pa.Table],
+        code: str,
+    ) -> None:
+        with pytest.raises(EmissionCheckError, match=rf"\({code}\)"):
+            _run_cadastro_pipeline(
+                tmp_path,
+                ac_volmax_frame=None,
+                buses_doc=_two_segment_buses(),
+                bus_deficit_overrides=break_table(_valid_deficit_table()),
+            )
+
+        case = tmp_path / "case"
+        assert not (case / "system" / "buses.json").exists()
+        assert not (case / "constraints").exists()
+
+    def test_a_valid_table_passes_the_gate(self, tmp_path: Path) -> None:
+        dst = _run_cadastro_pipeline(
+            tmp_path,
+            ac_volmax_frame=None,
+            buses_doc=_two_segment_buses(),
+            bus_deficit_overrides=_valid_deficit_table(),
+        )
+
+        assert (dst / "system" / "buses.json").is_file()
+
+    def test_a_valid_table_is_written_as_built(self, tmp_path: Path) -> None:
+        dst = _run_cadastro_pipeline(
+            tmp_path,
+            ac_volmax_frame=None,
+            buses_doc=_two_segment_buses(),
+            bus_deficit_overrides=_valid_deficit_table(),
+        )
+
+        written = pq.read_table(
+            dst / "constraints" / "penalty_overrides_bus_deficit.parquet"
+        )
+        assert written.equals(_valid_deficit_table())
+
+    def test_no_table_writes_no_file(self, tmp_path: Path) -> None:
+        report_out: list[ConversionReport] = []
+        dst = _run_cadastro_pipeline(
+            tmp_path, ac_volmax_frame=None, report_out=report_out
+        )
+
+        target = dst / "constraints" / "penalty_overrides_bus_deficit.parquet"
+        [report] = report_out
+        assert not target.exists()
+        assert str(target) not in report.would_write_paths
+
+    def test_dry_run_lists_the_override_file_and_writes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        report_out: list[ConversionReport] = []
+        with patch(
+            "novomodelo_bridge.novomodelo.case_writer.pq.write_table"
+        ) as write_table:
+            dst = _run_cadastro_pipeline(
+                tmp_path,
+                ac_volmax_frame=None,
+                buses_doc=_two_segment_buses(),
+                bus_deficit_overrides=_valid_deficit_table(),
+                dry_run=True,
+                report_out=report_out,
+            )
+
+        [report] = report_out
+        assert (
+            str(dst / "constraints" / "penalty_overrides_bus_deficit.parquet")
+            in report.would_write_paths
+        )
+        assert write_table.call_count == 0
 
 
 class TestOptionalLinesAndThermals:

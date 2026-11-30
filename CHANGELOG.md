@@ -16,9 +16,9 @@ links are cobre-bridge's.
 
 ### Added
 
-- **`convert newave` checks the deficit depths it writes to
-  `constraints/penalty_overrides_bus_deficit.parquet`.** A missing or extra
-  tier (`bus-deficit-curve-incomplete`) or a curve Novomodelo rejects
+- **`convert newave` and `convert decomp` check the deficit depths they write
+  to `constraints/penalty_overrides_bus_deficit.parquet`.** A missing or extra
+  segment (`bus-deficit-curve-incomplete`) or a curve Novomodelo rejects
   (`bus-deficit-curve-invalid`) stops the conversion; report it with the deck.
 
 ### Changed
@@ -31,10 +31,10 @@ links are cobre-bridge's.
   on a `sistema.dat` deficit curve with an unpriced declared tier, a blank or
   negative depth, or non-increasing costs.** So does an unreadable submarket
   code. Fix the deck.
-- **`convert newave` writes per-stage, per-load-block deficit depths to
-  `constraints/penalty_overrides_bus_deficit.parquet`.** Novomodelo 0.22.0
-  ignores the file silently; later releases apply it, so results change for
-  decks with two or more deficit tiers. Reconvert those NEWAVE cases.
+- **`convert newave` and `convert decomp` write per-stage, per-load-block
+  deficit depths to `constraints/penalty_overrides_bus_deficit.parquet`.**
+  Novomodelo 0.22.0 ignores the file; later releases apply it, so results
+  change for NEWAVE decks with two or more deficit tiers: reconvert them.
 - **`convert newave` ignores priced `sistema.dat` deficit tiers past the
   declared count.** Results change for decks that price them; reconvert those
   NEWAVE cases.

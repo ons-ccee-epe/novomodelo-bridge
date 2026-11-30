@@ -226,7 +226,7 @@ class TestDiversionTermCheck:
 
 _DEFICIT_LABEL = "CD deficit curves are convertible"
 _SUBSYSTEM_1_CD = (
-    b"CD   1    1   1PDEF      1     100   8291.25  100   8291.25  100   8291.25"
+    b"CD   2    1   2PDEF      1     100   8291.25  100   8291.25  100   8291.25"
 )
 
 
@@ -290,8 +290,8 @@ class TestDeficitCheck:
         shutil.copytree(decomp_mini_deck, deck)
         dadger = deck / "dadger.rv2"
         lines = dadger.read_bytes().splitlines(keepends=True)
-        kept = [line for line in lines if not line.startswith(b"CD   1")]
-        assert len(lines) - len(kept) == 4
+        kept = [line for line in lines if not line.startswith(b"CD ")]
+        assert len(lines) - len(kept) == 8
         dadger.write_bytes(b"".join(kept))
 
         with pytest.raises(UnsupportedSourceError) as raised:

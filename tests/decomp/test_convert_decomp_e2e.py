@@ -357,8 +357,29 @@ def test_decomp_mini_deck_writes_json_floats_at_requested_digits(
 
 _BUS_DEFICIT_OVERRIDES = "constraints/penalty_overrides_bus_deficit.parquet"
 
+_TWO_CURVES = (
+    "CD   1    {s}   1PDEF      1       1   4145.63    1   4145.63    1   4145.63\n"
+    "CD   2    {s}   2PDEF      1     100   8291.25  100   8291.25  100   8291.25\n"
+)
+_ONE_CURVE = (
+    "CD   1    {s}   1PDEF      1     100   8291.25  100   8291.25  100   8291.25\n"
+)
 
-def test_decomp_mini_deck_neither_writes_nor_checks_a_bus_deficit_override(
+
+def _single_curve_deck(deck: Path, tmp_path: Path) -> Path:
+    copy = tmp_path / "deck"
+    shutil.copytree(deck, copy)
+    dadger = copy / "dadger.rv2"
+    text = dadger.read_text(encoding="latin-1")
+    for subsystem in (1, 2, 3, 4):
+        two_curves = _TWO_CURVES.format(s=subsystem)
+        assert text.count(two_curves) == 1
+        text = text.replace(two_curves, _ONE_CURVE.format(s=subsystem))
+    dadger.write_text(text, encoding="latin-1")
+    return copy
+
+
+def test_a_one_curve_decomp_deck_gates_but_writes_no_bus_deficit_override(
     decomp_mini_deck: Path, tmp_path: Path
 ) -> None:
     dst = tmp_path / "converted"
@@ -374,7 +395,9 @@ def test_decomp_mini_deck_neither_writes_nor_checks_a_bus_deficit_override(
             wraps=emission_checks.check_bus_deficit_curves,
         ) as curves,
     ):
-        report = convert_decomp_case(decomp_mini_deck, dst)
+        report = convert_decomp_case(
+            _single_curve_deck(decomp_mini_deck, tmp_path), dst
+        )
 
     written = {
         Path(path).relative_to(dst).as_posix() for path in report.would_write_paths
@@ -382,10 +405,102 @@ def test_decomp_mini_deck_neither_writes_nor_checks_a_bus_deficit_override(
     assert _BUS_DEFICIT_OVERRIDES not in written
     assert not (dst / _BUS_DEFICIT_OVERRIDES).exists()
     [call] = uniqueness.call_args_list
-    labels = {family.label for family in call.args[0]}
-    assert "Hydro" in labels
-    assert "Bus deficit" not in labels
-    curves.assert_not_called()
+    [deficit] = [family for family in call.args[0] if family.label == "Bus deficit"]
+    assert deficit.table is None
+    curves.assert_called_once()
+    assert curves.call_args.args[1] is None
+    buses = json.loads((dst / "system" / "buses.json").read_text(encoding="utf-8"))[
+        "buses"
+    ]
+    assert [bus.get("deficit_segments") for bus in buses] == [
+        [{"depth_mw": None, "cost": 8291.25}]
+    ] * 4 + [None, None]
+
+
+def test_decomp_mini_deck_writes_a_deficit_depth_per_curve_bus_stage_block_and_segment(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst)
+    buses = json.loads((dst / "system" / "buses.json").read_text(encoding="utf-8"))[
+        "buses"
+    ]
+    stages = json.loads((dst / "stages.json").read_text(encoding="utf-8"))["stages"]
+    rows = pq.read_table(dst / _BUS_DEFICIT_OVERRIDES).to_pylist()
+    loads = (
+        Dadger.read(str(decomp_mini_deck / "dadger.rv2"))
+        .dp(df=True)
+        .set_index(["estagio", "codigo_submercado"])
+    )
+    hours = {
+        (stage["id"], block["id"]): block["hours"]
+        for stage in stages
+        for block in stage["blocks"]
+    }
+
+    assert len(rows) == 96
+    assert {
+        (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
+        for row in rows
+    } == {
+        (bus_id, stage["id"], block["id"], segment)
+        for bus_id in (0, 1, 2, 3)
+        for stage in stages
+        for block in stage["blocks"]
+        for segment in (0, 1)
+    }
+    for row in rows:
+        if row["segment_index"] == 1:
+            assert row["depth_mw"] is None
+            continue
+        load = loads.loc[
+            (row["stage_id"] + 1, row["bus_id"] + 1), f"carga_{row['block_id'] + 1}"
+        ]
+        assert row["depth_mw"] == pytest.approx(0.01 * load, rel=1e-12)
+    [first] = [
+        row
+        for row in rows
+        if (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
+        == (0, 0, 0, 0)
+    ]
+    assert first["depth_mw"] == pytest.approx(512.59, rel=1e-12)
+    for bus in buses[:4]:
+        segments = bus["deficit_segments"]
+        depths = [
+            (row["depth_mw"], hours[(row["stage_id"], row["block_id"])])
+            for row in rows
+            if row["bus_id"] == bus["id"] and row["segment_index"] == 0
+        ]
+        assert [segment["cost"] for segment in segments] == [4145.63, 8291.25]
+        assert segments[0]["depth_mw"] == pytest.approx(
+            sum(depth * h for depth, h in depths) / sum(h for _, h in depths),
+            rel=1e-12,
+        )
+
+
+def test_decomp_mini_deck_writes_the_same_deficit_depths_on_every_run(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    convert_decomp_case(decomp_mini_deck, first)
+    convert_decomp_case(decomp_mini_deck, second)
+    table = pq.read_table(first / _BUS_DEFICIT_OVERRIDES)
+    stages = json.loads((first / "stages.json").read_text(encoding="utf-8"))["stages"]
+    keys = list(
+        zip(
+            *(
+                table.column(name).to_pylist()
+                for name in ("bus_id", "stage_id", "block_id", "segment_index")
+            ),
+            strict=True,
+        )
+    )
+
+    assert table.equals(pq.read_table(second / _BUS_DEFICIT_OVERRIDES))
+    assert keys == sorted(keys)
+    assert set(table.column("stage_id").to_pylist()) == {
+        stage["id"] for stage in stages
+    }
 
 
 def test_differing_ct_cvus_write_exact_block_cost_rows(

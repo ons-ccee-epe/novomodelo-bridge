@@ -126,6 +126,13 @@ DECOMP_CONVERSION_PHASE_LABELS: tuple[str, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class _PenaltyOverrideArtifacts:
+    """The penalty-override tables the "Converting entities" step builds."""
+
+    bus_deficit: pa.Table | None
+
+
 @dataclass
 class DecompCaseArtifacts:
     """In-memory artifacts threaded across the six conversion phases.
@@ -161,6 +168,7 @@ class DecompCaseArtifacts:
     deficit_cost: float | None = None
     deficit_curves: network_conv.DecompDeficitCurves | None = None
     dp_block_loads: Mapping[tuple[int, int], tuple[float, ...]] | None = None
+    penalty_overrides: _PenaltyOverrideArtifacts | None = None
     fpha_codes: set[int] | None = None
     turbine_limits: hydro_conv.TurbineLimits | None = None
     #: `(bus_id, {stage_index: [MW per block]})` of the `RI` ANDE load.
@@ -1385,6 +1393,11 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
         dadger, artifacts.calendar, artifacts.dp_block_loads, id_map
     )
     artifacts.deficit_curves = curves
+    artifacts.penalty_overrides = _PenaltyOverrideArtifacts(
+        bus_deficit=network_conv.convert_bus_deficit_overrides(
+            curves, artifacts.dp_block_loads, id_map, artifacts.calendar
+        )
+    )
     artifacts.deficit_cost = curves.max_cost
     writer.write_json(
         "penalties.json",
@@ -2380,17 +2393,23 @@ class _BoundTables(NamedTuple):
 
 
 def _run_emission_self_checks(
-    bounds: _BoundTables, *, hydros_dict: dict, thermals_dict: dict, stages_dict: dict
+    bounds: _BoundTables,
+    *,
+    hydros_dict: dict,
+    thermals_dict: dict,
+    stages_dict: dict,
+    overrides: _PenaltyOverrideArtifacts,
+    buses_doc: dict,
 ) -> None:
     """Raise on an ``ERROR``-severity self-check finding, via
-    ``emission_checks.run_and_gate``."""
-    # Post-emission self-checks: mirror cheap novomodelo load invariants (rules 43,
-    # 41, 45, 38, 36, and the block_id-range rule) over the in-memory artifacts
-    # before the constraint tables are written. rule 43 is reachable because
-    # hydro_bounds carries max_turbined_m3s/max_generation_mw whenever a
-    # single-term special constraint (e.g. an RE FU generation ceiling) lowers
-    # to one; it raises when such a bound exceeds the entity's own declared
-    # capacity. See novomodelo_bridge.core.emission_checks for the rule scope.
+    ``emission_checks.run_and_gate``.
+
+    The checks mirror cheap novomodelo load invariants over the in-memory
+    artifacts before the constraint tables are written.
+    ``novomodelo_bridge.core.emission_checks`` owns the rule list.
+    """
+    # A single-term special constraint (e.g. an RE FU generation ceiling) lowers
+    # to a hydro_bounds cap, so one above the plant's declared capacity is reachable.
     bound_families = [
         emission_checks.BoundFamily("Hydro", "hydro_id", bounds.hydro),
         emission_checks.BoundFamily("Thermal", "thermal_id", bounds.thermal),
@@ -2403,6 +2422,13 @@ def _run_emission_self_checks(
         ),
         emission_checks.BoundFamily("Contract", "contract_id", bounds.contract),
         emission_checks.BoundFamily("Pumping", "pumping_station_id", bounds.pumping),
+        emission_checks.BoundFamily(
+            "Bus deficit",
+            "bus_id",
+            overrides.bus_deficit,
+            group_column="segment_index",
+            key_only=True,
+        ),
     ]
 
     def _run_emission_checks() -> None:
@@ -2411,6 +2437,7 @@ def _run_emission_self_checks(
         emission_checks.check_group_bound_envelope(hydros_dict, bounds.group)
         emission_checks.check_bound_row_uniqueness(bound_families)
         emission_checks.check_bound_block_id_range(stages_dict, bound_families)
+        emission_checks.check_bus_deficit_curves(buses_doc, overrides.bus_deficit)
         emission_checks.check_block_id_not_on_anticipated_thermal(
             thermals_dict, bounds.thermal
         )
@@ -2442,6 +2469,17 @@ def _write_bound_tables(
         writer.write_json("system/energy_contracts.json", energy_contracts_doc)
     if bounds.contract.num_rows:
         writer.write_parquet("constraints/contract_bounds.parquet", bounds.contract)
+
+
+def _write_penalty_overrides(
+    writer: CaseWriter, overrides: _PenaltyOverrideArtifacts
+) -> None:
+    """Write the bus deficit-depth penalty overrides when any bus has them."""
+    if overrides.bus_deficit is not None:
+        writer.write_parquet(
+            "constraints/penalty_overrides_bus_deficit.parquet",
+            overrides.bus_deficit,
+        )
 
 
 class _SharedEmitterInputs(NamedTuple):
@@ -2671,11 +2709,11 @@ def _emit_and_write(
 ) -> ConversionReport:
     """The ``step("Writing outputs")`` phase: run the post-emission self-checks
     (``emission_checks.run_and_gate``) before any constraint parquet is
-    written, write the bound parquets, emit the RE -> RHQ/RHV -> RHE ->
-    LIBs-electrical -> RI ANDE generic constraints over one shared
-    :class:`ConstraintIdAllocator`, write the generic-constraint artifacts and
-    scalar parameters, emit the detection diagnostics, and return the
-    :class:`~novomodelo_bridge.core.conversion.ConversionReport` built from
+    written, write the bound parquets and the bus deficit overrides, emit the
+    RE -> RHQ/RHV -> RHE -> LIBs-electrical -> RI ANDE generic constraints over
+    one shared :class:`ConstraintIdAllocator`, write the generic-constraint
+    artifacts and scalar parameters, emit the detection diagnostics, and return
+    the :class:`~novomodelo_bridge.core.conversion.ConversionReport` built from
     ``writer.would_write``.
     """
     case = artifacts.case
@@ -2689,6 +2727,8 @@ def _emit_and_write(
     assert thermals_dict is not None
     buses_doc = artifacts.buses_doc
     assert buses_doc is not None
+    overrides = artifacts.penalty_overrides
+    assert overrides is not None
     lines_doc = artifacts.lines_doc
     assert lines_doc is not None
     stages_dict = artifacts.stages_dict
@@ -2712,10 +2752,13 @@ def _emit_and_write(
         hydros_dict=hydros_dict,
         thermals_dict=thermals_dict,
         stages_dict=stages_dict,
+        overrides=overrides,
+        buses_doc=buses_doc,
     )
     _write_bound_tables(
         writer, bounds, contracts=contracts, energy_contracts_doc=energy_contracts_doc
     )
+    _write_penalty_overrides(writer, overrides)
 
     # Emit every RE/RHQ/RHV/RHE special constraint that did NOT lower to an
     # entity bound (`census.to_generic`, resolved once in `_resolve_bounds`)

@@ -27,6 +27,7 @@ _PINNED_TRACED_OUTPUTS: dict[str, frozenset[str]] = {
             "config.json",
             "constraints/line_bounds.parquet",
             "constraints/penalty_overrides_bus.parquet",
+            "constraints/penalty_overrides_bus_deficit.parquet",
             "initial_conditions.json",
             "penalties.json",
             "scenarios/inflow_history.parquet",
@@ -45,6 +46,7 @@ _PINNED_TRACED_OUTPUTS: dict[str, frozenset[str]] = {
     "decomp": frozenset(
         {
             "config.json",
+            "constraints/penalty_overrides_bus_deficit.parquet",
             "penalties.json",
             "post_study_stages.json",
             "scenarios/external_inflow_scenarios.parquet",
