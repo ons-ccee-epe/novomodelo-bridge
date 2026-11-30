@@ -16,16 +16,15 @@ links are cobre-bridge's.
 
 ### Added
 
-- **`convert decomp` reports a deck whose `vazoes.rvN` carries no inflow
-  observed before the study**, and notes when the boundary cuts price an
-  inflow month before the study that `vazoes.rvN` does not carry.
+- **`convert decomp` notes when the boundary cuts price an inflow month before
+  the study** that `vazoes.rvN` does not carry.
 
 ### Changed
 
 - **BREAKING: `convert decomp` writes the deck's pre-study inflows to
-  `initial_conditions.json` in every case,** negatives as given, which
-  `novomodelo validate` may warn on. Update any reader that adds its own past
-  inflows to that file, such as hpc-model-utils; reconvert DECOMP cases.
+  `initial_conditions.json` in every case** and notes a deck with none.
+  `novomodelo validate` may warn on negative values and a partly observed
+  month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
 
 ## [0.22.1] - 2026-11-24
 
