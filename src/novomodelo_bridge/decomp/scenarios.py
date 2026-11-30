@@ -463,11 +463,8 @@ def inflow_history_absent_diagnostic() -> Diagnostic:
         summary=(
             "The deck's vazoes.rvN carries no monthly or weekly inflow observed "
             "before the study, so initial_conditions.json has no past inflows. "
-            "The converted case's inflow model reads no past inflow, so the "
-            "results do not change, and a case chained to a NEWAVE case takes "
-            "that case's past inflows instead. A month before the study that "
-            "imported boundary cuts price is reported separately, as a priced "
-            "inflow lag month with no observed inflow."
+            "Without imported boundary cuts the converted case reads no past "
+            "inflow, so the results do not change."
         ),
     )
 

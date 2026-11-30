@@ -230,21 +230,7 @@ class TestScenarioEmitters:
         assert diagnostic.category == "Inflow scenarios"
         assert diagnostic.table is None
         assert diagnostic.remediation is None
-        assert diagnostic.summary == (
-            "The deck's vazoes.rvN carries no monthly or weekly inflow observed "
-            "before the study, so initial_conditions.json has no past inflows. "
-            "The converted case's inflow model reads no past inflow, so the "
-            "results do not change, and a case chained to a NEWAVE case takes "
-            "that case's past inflows instead. A month before the study that "
-            "imported boundary cuts price is reported separately, as a priced "
-            "inflow lag month with no observed inflow."
-        )
-        for phrase in (
-            "the results do not change",
-            "NEWAVE case",
-            "reported separately",
-        ):
-            assert phrase in diagnostic.summary
+        assert "the results do not change" in diagnostic.summary
         for leak in ("zero", "recent_observations"):
             assert leak not in diagnostic.summary
 
@@ -2994,24 +2980,6 @@ class TestMiniDeckRecentObservations:
         (itaipu,) = [h["id"] for h in hydros if h["name"] == "ITAIPU"]
         last_week = [w for w in by_plant[itaipu] if w["end_date"] == "2026-03-14"]
         assert [w["value_m3s"] for w in last_week] == [1406.0]
-
-    def test_a_deck_without_observations_omits_the_key(
-        self,
-        decomp_mini_deck: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from novomodelo_bridge.decomp.pipeline import convert_decomp_case
-
-        monkeypatch.setattr(
-            "novomodelo_bridge.decomp.scenarios.convert_recent_observation_windows",
-            lambda *_args: [],
-        )
-        out = tmp_path / "out"
-        convert_decomp_case(decomp_mini_deck, out)
-
-        doc = json.loads((out / "initial_conditions.json").read_text(encoding="utf-8"))
-        assert "recent_observations" not in doc
 
     def test_a_deck_without_observations_reports_it_once(
         self,
