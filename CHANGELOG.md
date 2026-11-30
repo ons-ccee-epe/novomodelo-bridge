@@ -20,6 +20,13 @@ links are cobre-bridge's.
   opening blocks in `config.json`, instead of two:** the backward pass of a run
   with many workers waits less. Results change; reconvert NEWAVE cases.
 
+### Fixed
+
+- **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
+  until all its machines were in** and let an expanding plant exceed its
+  machines in service. The limits now hold within those machines; a VAZMINT
+  before filling starts is left out with a note. Results change; reconvert.
+
 ## [0.22.1] - 2026-11-24
 
 Pairs the bridge with **novomodelo 0.22.0**, as 0.22.0 did; convert NEWAVE and
