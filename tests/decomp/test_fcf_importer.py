@@ -97,7 +97,9 @@ def test_emit_import_diagnostics_reports_family_summary_and_dropped_plants() -> 
     )
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, mapping, names={20: "PLANT 20"})
+        _emit_import_diagnostics(
+            cuts, mapping, summary=summarize_cut_families(cuts), names={20: "PLANT 20"}
+        )
 
     by_code = {diagnostic.code: diagnostic for diagnostic in sink}
     assert set(by_code) == {
@@ -121,7 +123,12 @@ def test_emit_import_diagnostics_without_drops_or_plan_reports_only_the_summary(
     cuts = make_boundary_cuts((1,), (make_cut_record(pi_varm=(1.5,), rhs=10.0),))
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, _storage_only_mapping(), names={})
+        _emit_import_diagnostics(
+            cuts,
+            _storage_only_mapping(),
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     assert [diagnostic.code for diagnostic in sink] == [
         "boundary-fcf-cut-family-summary"
@@ -514,7 +521,11 @@ def test_emit_import_diagnostics_gnl_deviation_reports_the_patamar_spread() -> N
 
     with dx.collect() as sink:
         _emit_import_diagnostics(
-            cuts, _storage_only_mapping(), _june_lag_2_plan(), names={}
+            cuts,
+            _storage_only_mapping(),
+            _june_lag_2_plan(),
+            summary=summarize_cut_families(cuts),
+            names={},
         )
 
     deviation = next(
@@ -544,7 +555,12 @@ def test_emit_import_diagnostics_gnl_deviation_gated_off_without_plan() -> None:
     cuts = _one_submercado_cuts(_gnl_row(6, {1: 0.1}))
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, _storage_only_mapping(), names={})
+        _emit_import_diagnostics(
+            cuts,
+            _storage_only_mapping(),
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     assert [d.code for d in sink] == ["boundary-fcf-cut-family-summary"]
 
@@ -561,7 +577,13 @@ def test_emit_import_diagnostics_gnl_deviation_lists_every_dropped_term() -> Non
     )
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, mapping, _june_lag_2_plan(), names={})
+        _emit_import_diagnostics(
+            cuts,
+            mapping,
+            _june_lag_2_plan(),
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     deviation = next(
         d for d in sink if d.code == "boundary-fcf-gnl-anticipated-deviation"
@@ -591,7 +613,13 @@ def test_emit_import_diagnostics_headline_excludes_near_zero_sum_group() -> None
     )
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, _storage_only_mapping(), plan, names={})
+        _emit_import_diagnostics(
+            cuts,
+            _storage_only_mapping(),
+            plan,
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     deviation = next(
         d for d in sink if d.code == "boundary-fcf-gnl-anticipated-deviation"

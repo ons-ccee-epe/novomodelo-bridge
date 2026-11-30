@@ -381,6 +381,7 @@ def _emit_import_diagnostics(
     mapping: MappingResult,
     gnl_plan: GnlRingPlan | None = None,
     *,
+    summary: CutFamilySummary,
     names: Mapping[int, str],
 ) -> None:
     """Surface the mapping's accepted approximations.
@@ -390,7 +391,6 @@ def _emit_import_diagnostics(
     and ``boundary-fcf-gnl-anticipated-deviation`` when *gnl_plan* is given and
     the cut carries a GNL block.
     """
-    summary = summarize_cut_families(cuts)
     lag_months = max(
         (depth for depth, n in enumerate(summary.lag_nonzero_by_depth, 1) if n),
         default=0,
@@ -803,7 +803,9 @@ def import_boundary_fcf(
         *coupling.cut,
         MEAN_MONTH_HOURS,
     )
-    _emit_import_diagnostics(cuts, mapping, coupling.gnl_plan, names=coupling.names)
+    _emit_import_diagnostics(
+        cuts, mapping, coupling.gnl_plan, summary=summary, names=coupling.names
+    )
     _emit_transit_pricing(mapping, case.id_map.hydro_codes, names=coupling.names)
     _emit_coupling_diagnostics(coupling.resolution, names=coupling.names)
     _emit_unseeded_lag_diagnostic(coupling.unseeded_lag_months)
