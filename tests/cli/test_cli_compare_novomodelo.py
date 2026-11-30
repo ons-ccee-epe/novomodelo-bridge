@@ -44,6 +44,7 @@ from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
     corrupt_file,
+    drop_column,
     drop_partition,
 )
 
@@ -335,7 +336,8 @@ class TestRun:
         assert document["command"] == "compare novomodelo"
         assert document["status"] == "ok"
         assert list(document["summary"]) == _SUMMARY_KEYS
-        assert _finding_codes(document).count("section-unavailable") == 1
+        assert _finding_codes(document).count("section-unavailable") == 0
+        assert document["diagnostics"]
         manifest = _manifest(pair.candidate / ARTIFACTS_DIRNAME)
         assert manifest["diagnostics"] == document["diagnostics"]
 
@@ -666,7 +668,8 @@ class TestSummaryAndStatus:
 
         assert result.exit_code == 0
         assert _TITLE in result.stdout
-        assert "Results unavailable" in result.stderr
+        assert "Comparison notes" in result.stderr
+        assert "Comparison notes" not in result.stdout
 
     def test_chosen_labels_name_the_runs_in_the_terminal_and_the_report(
         self, pair: _Pair, dumb_terminal: None, tmp_path: Path
@@ -873,6 +876,7 @@ class TestPins:
                 upper_bound_kind="exact",
             ),
         )
+        drop_column(candidate, "simulation/exchanges", "net_flow_mw")
 
         returned, document = _invoke(baseline, candidate)
 

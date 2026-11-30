@@ -17,7 +17,7 @@ Their absence is an ordinary case and cannot be required, but a present one that
 lacks its key columns makes the reader raise, so it is declared and fed through
 the same availability rule.
 
-A section absent on both sides is reported once, for ``both``; none is optional.
+A section absent on both sides is reported once, for ``both``.
 The convergence file is not a section: its reader returns an empty frame and
 the comparability classifier reports it as ``bounds-missing``. The functions
 emit no Diagnostic and read no file.

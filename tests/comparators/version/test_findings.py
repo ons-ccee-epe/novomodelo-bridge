@@ -483,6 +483,42 @@ class TestUnavailableSections:
     def test_returns_none_for_no_rows(self) -> None:
         assert unavailable_sections([]) is None
 
+    @pytest.mark.parametrize(
+        "section", ["generic-constraints", "hydro-bounds", "line-limits"]
+    )
+    def test_a_section_of_optional_files_missing_in_both_outputs_is_no_finding(
+        self, section: str
+    ) -> None:
+        assert unavailable_sections([Unavailable(section, None, "both")]) is None
+
+    @pytest.mark.parametrize(
+        "section", ["generic-constraints", "hydro-bounds", "line-limits"]
+    )
+    def test_a_section_of_optional_files_stays_a_row_when_one_output_lacks_it(
+        self, section: str
+    ) -> None:
+        rows = [
+            Unavailable(section, None, "candidate"),
+            Unavailable(section, "stage_id", "both"),
+        ]
+
+        assert _rows(unavailable_sections(rows)) == [
+            [section, "—", "candidate"],
+            [section, "stage_id", "both"],
+        ]
+
+    def test_a_required_section_missing_in_both_outputs_stays_a_row(self) -> None:
+        diagnostic = unavailable_sections(
+            [
+                Unavailable("generic-constraints", None, "both"),
+                Unavailable("thermal", None, "both"),
+            ]
+        )
+
+        assert _present(diagnostic).severity is dx.Severity.WARNING
+        assert _present(diagnostic).title == "Results unavailable (1)"
+        assert _rows(diagnostic) == [["thermal", "—", "both"]]
+
 
 class TestUpperBoundNotComparable:
     def test_incomparable_pair_is_an_info_finding_with_one_note_per_side(self) -> None:

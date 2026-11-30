@@ -154,6 +154,10 @@ each tab that lost a section.
   `generic_constraints.json`, that is present but cannot be read makes its
   sections unavailable on that side. A warning names the file and the side. An
   absent file reads as a case without that entity type.
+- A case holds the files of the `generic-constraints`, `hydro-bounds` and
+  `line-limits` sections only when it declares generic constraints, hydro
+  bounds or line limits. Such a section missing in both outputs is no warning;
+  the report still lists it at the top of its tab.
 
 ## Convergence and the verdict
 
@@ -332,7 +336,7 @@ comparison notes on stderr, and they are in `comparison.json` and in the
 | `entity-one-sided` | warning | An entity is found by name in one output only, so the comparison leaves it out. The table gives its entity type, its name and the side. |
 | `entity-name-duplicated` | warning | A name belongs to more than one entity in one output, so the comparison leaves those entities out. Names that differ only in letter case or surrounding blanks count as one. |
 | `stage-sets-differ` | warning | Some stages are in one output only, so the comparison leaves them out and compares the stages both hold. Stage ids are 0-based. |
-| `section-unavailable` | warning | A section or a column is missing in one output or both, so the comparison leaves it out for both. |
+| `section-unavailable` | warning | A section or a column is missing in one output or both, so the comparison leaves it out for both. A section of optional files missing in both outputs is not listed. |
 | `generic-constraint-differs` | warning | A generic constraint has the same name in both outputs and different terms, bounds or both over the stages both hold. The report draws it with the candidate's definition and evaluates each output with its own, so the two values are not those of one constraint. |
 | `upper-bound-not-comparable` | note | The upper bounds are not judged, for the reason given by a comparability value. The notes under it give the upper-bound kind of each output. |
 | `iteration-counts-differ` | note | The two runs ended at different iterations, so a difference between their final bounds can come from the number of iterations. |

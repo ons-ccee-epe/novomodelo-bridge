@@ -321,12 +321,10 @@ class TestEqualRuns:
             ("ITAIPU", 1, 101),
         }
 
-    def test_no_finding_but_the_unavailable_sections_is_emitted(
-        self, equal_runs: _Run
-    ) -> None:
+    def test_no_finding_is_emitted(self, equal_runs: _Run) -> None:
         findings = [code for code in _codes(equal_runs.sink) if code in _FINDING_CODES]
 
-        assert findings == ["section-unavailable"]
+        assert findings == []
 
     def test_every_reader_diagnostic_carries_the_side_of_its_output(
         self, equal_runs: _Run
@@ -338,15 +336,6 @@ class TestEqualRuns:
             d.summary.startswith(("Baseline output: ", "Candidate output: "))
             for d in readers
         )
-
-    def test_the_findings_come_after_every_reader_diagnostic(
-        self, equal_runs: _Run
-    ) -> None:
-        codes = _codes(equal_runs.sink)
-
-        first = next(i for i, code in enumerate(codes) if code in _FINDING_CODES)
-        assert first > 0
-        assert all(code in _FINDING_CODES for code in codes[first:])
 
     def test_the_facts_record_is_stored_as_a_dict_under_the_metadata_key(
         self, equal_runs: _Run
@@ -1233,6 +1222,7 @@ class TestFindings:
     def test_the_findings_follow_the_order_of_the_report(self, tmp_path: Path) -> None:
         baseline = _build(tmp_path, "baseline", stages=3, iterations=3)
         candidate = _candidate(tmp_path, stages=2, iterations=4, thermals=("GAS_B",))
+        drop_column(candidate, _EXCHANGES, "net_flow_mw")
 
         run = _compare(baseline, candidate)
 
@@ -1243,3 +1233,15 @@ class TestFindings:
             "section-unavailable",
             "iteration-counts-differ",
         ]
+
+    def test_the_findings_come_after_every_reader_diagnostic(
+        self, tmp_path: Path
+    ) -> None:
+        baseline = _build(tmp_path, "baseline", stages=3, iterations=3)
+        candidate = _candidate(tmp_path, stages=2, iterations=4, thermals=("GAS_B",))
+
+        codes = _codes(_compare(baseline, candidate).sink)
+
+        first = next(i for i, code in enumerate(codes) if code in _FINDING_CODES)
+        assert first > 0
+        assert all(code in _FINDING_CODES for code in codes[first:])

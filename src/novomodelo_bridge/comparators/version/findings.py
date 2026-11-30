@@ -18,13 +18,18 @@ from novomodelo_bridge.comparators.version.alignment import (
     NameAlignment,
     StageAlignment,
 )
-from novomodelo_bridge.comparators.version.availability import Unavailable
+from novomodelo_bridge.comparators.version.availability import BOTH_SIDES, Unavailable
 from novomodelo_bridge.comparators.version.constraints import DifferingConstraint
 from novomodelo_bridge.comparators.version.convergence import (
     BoundsComparison,
     FinalBounds,
 )
 from novomodelo_bridge.comparators.version.labels import SIDES
+from novomodelo_bridge.comparators.version.requirements import (
+    GENERIC_CONSTRAINTS,
+    HYDRO_BOUNDS,
+    LINE_LIMITS,
+)
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     DiagnosticTable,
@@ -39,6 +44,10 @@ _CATEGORY = "Compare data"
 _BASELINE, _CANDIDATE = SIDES
 
 _WHOLE_SECTION = "—"
+
+# A case holds the files of these sections only when it declares what they hold,
+# so both outputs lacking one is no finding.
+_OPTIONAL_SECTIONS = frozenset({GENERIC_CONSTRAINTS, HYDRO_BOUNDS, LINE_LIMITS})
 
 _LOWER_BOUND_ONLY = (
     "The comparison judges the final lower bound only and shows the gap without "
@@ -207,11 +216,20 @@ def differing_constraints(
     )
 
 
+def _absent_by_design(row: Unavailable) -> bool:
+    return (
+        row.section in _OPTIONAL_SECTIONS
+        and row.column is None
+        and row.side == BOTH_SIDES
+    )
+
+
 def unavailable_sections(rows: Sequence[Unavailable]) -> Diagnostic | None:
     """The skipped sections and columns, one table row per ``Unavailable`` row.
 
     Rows are ordered as ``availability.unavailable_rows`` orders them, a whole
-    section before its columns. A row's side is shown as given.
+    section before its columns. A row's side is shown as given. A whole section
+    of optional files missing in both outputs builds no row.
     """
     table_rows = [
         [
@@ -220,7 +238,7 @@ def unavailable_sections(rows: Sequence[Unavailable]) -> Diagnostic | None:
             row.side,
         ]
         for row in sorted(
-            rows,
+            (row for row in rows if not _absent_by_design(row)),
             key=lambda row: (
                 row.section,
                 row.column is not None,
