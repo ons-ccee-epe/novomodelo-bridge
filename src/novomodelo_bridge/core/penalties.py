@@ -30,15 +30,6 @@ _PEVERT = 0.000300  # vertimento controlável → hydro.spillage_cost
 _PTURB = 0.000333  # turbinamento → hydro.turbined_cost (applied to every hydro)
 _PCDESV = 0.000300  # volume desviado → hydro.diversion_cost
 
-# --- the source model hard-coded internal defaults (no user input via PENALID) -------
-# Page 87: evaporation and FPHA folga both derive from MAX_CUSTO_DEFICIT, and The source
-# model's manual prescribes a 10× multiplier — the evap/FPHA folga slack is ~10× more
-# expensive per MWh-equivalent than the deficit cost, putting these physical-law
-# constraints (water-cycle physics, water-supply requirements) at the top of the merit
-# order so the LP violates them only as a last resort. We apply that 10× faithfully (it
-# doubles as the PENALID fallback below, and the NEWAVE ELETRI fallback,
-# `_resolve_eletri_penalty`, reuses the same magnitude).
-_EVAPORATION_MULT = 10.0
 #: Margin of ``hydro.fpha_violation_cost`` over the deficit plus the GHMIN floor.
 _FPHA_ABOVE_FLOOR_MULT = 1.01
 
@@ -50,16 +41,9 @@ _FPHA_ABOVE_FLOOR_MULT = 1.01
 # --- Storage-floor and filling-target slacks of a filling plant -------------------
 # Novomodelo prices these two storage slacks (R$/hm³) only on a plant with a filling
 # schedule: the filling target while it fills, the storage floor once it operates.
-# Both derive from the deficit cost via ρ_max_acum (energy-equivalent,
-# × HM3_TO_MWH_PER_RHO), exactly like `evaporation_violation_cost`.
+# Both are energy-equivalent (× ρ_max_acum × HM3_TO_MWH_PER_RHO), exactly like
+# `evaporation_violation_cost`.
 #
-# storage_violation_below_cost is priced at the evaporation / FPHA-folga tier —
-# the manual p.87 hard-physical-violation level, 10 × MAX_CUSTO_DEFICIT — so its
-# converted R$/hm³ slot equals the evaporation energy-equivalent
-# (evaporation_cost × HM3_TO_MWH_PER_RHO). That makes the storage floor the most
-# expensive hydro penalty: the LP draws a reservoir below its floor only as a
-# last resort.
-_STORAGE_VIOLATION_DEFICIT_MULT = 10.0
 # filling_target_violation_cost sits a little below the deficit cost
 # (energy-equivalent): missing a filling target is undesirable but cheaper than
 # load deficit, hence 0.9 × MAX_CUSTO_DEFICIT.
@@ -77,13 +61,6 @@ INFLOW_NON_NEGATIVITY_METHOD = "truncation"
 #: samples no inflow noise, so it leaves novomodelo's ``normal`` default.
 INFLOW_RESIDUAL_DISTRIBUTION = "lognormal_3p"
 
-# inflow_nonnegativity_cost prices the inflow slack at ``water_withdrawal_violation_cost
-# + 1`` (R$/m³/s). The slack *generates* water where every other flow slack only
-# *absorbs* a violation, so pricing it even infinitesimally below withdrawal would
-# make lifting the inflow a cheaper substitute for failing the withdrawal
-# schedule; the +1 offset breaks that tie deterministically.
-_INFLOW_NN_OFFSET_R_PER_M3S = 1.0
-
 
 @dataclass(frozen=True)
 class FlowMicroCosts:
@@ -96,50 +73,57 @@ class FlowMicroCosts:
 
 def hydro_penalty_costs(
     *,
-    rho_avg: float,
+    hard_tier_price: float,
+    flow_slack_rho: float,
     rho_max_acum: float,
     penalid_costs: Mapping[str, float],
     max_deficit_cost: float,
     flow_micro_costs: FlowMicroCosts | None = None,
 ) -> dict[str, float]:
-    """Compute the ρ-scaled hydro penalty block for one (ρ_avg, ρ_max_acum).
+    """Compute the hydro penalty block for one tier price and productivity pair.
 
-    Pure function shared by :func:`convert_penalties` (global/base defaults in
-    ``penalties.json``) and :func:`convert_hydro_penalty_overrides` (per-stage
-    overrides in ``constraints/penalty_overrides_hydro.parquet``). Keeping a
-    single formula site guarantees the two paths never drift: the override is
-    exactly the base recomputed with a different productivity pair.
+    Pure function shared by both conversion tracks and, on the NEWAVE track, by
+    the base block and the per-stage overrides, so the paths never drift: an
+    override is exactly the base recomputed with a different productivity pair.
 
-    Convention from the source model manual p.87:
+    The caller owns the tier and the flow productivity: ``hard_tier_price``
+    (R$/MWh) is the price of a hard slack, ``flow_slack_rho`` (MW/(m³/s)) the ρ of
+    the flow slacks. The shared formulas, from the source model manual p.87:
 
-    - ``DESVIO`` / ``VOLMIN`` → ``× MAX_PRODTACUM_SIN`` (water withdrawal,
-      storage floor — the agreed criterion, matching evaporation).
-    - ``VAZMIN`` / ``TURBMN`` / ``TURBMX`` → ``× PROD_MEDIA_SIN``.
+    - ``DESVIO`` / ``VAZMIN`` / ``GHMIN`` / ``TURBMN`` / ``TURBMX`` default to
+      ``hard_tier_price`` when ``penalid_costs`` omits them.
+    - ``DESVIO`` / ``VOLMIN`` → ``× rho_max_acum`` (water withdrawal, storage
+      floor), like evaporation (``hard_tier_price × rho_max_acum``).
+    - ``VAZMIN`` / ``TURBMN`` / ``TURBMX`` → ``× flow_slack_rho``.
     - ``GHMIN`` → energy-domain slack, no productivity multiplier.
-    - Micro-penalties ``pEVERT`` / ``pTURB`` / ``pCDESV`` → ``× PROD_MEDIA_SIN``
-      unless ``flow_micro_costs`` supplies flat values.
+    - FPHA → ``max(hard_tier_price, 1.01 × (max_deficit_cost + GHMIN))``.
+    - Without ``VOLMIN``, the storage floor is evaporation ``× HM3_TO_MWH_PER_RHO``,
+      the largest hydro slot: the LP draws a reservoir below its floor only as a
+      last resort.
+    - ``flow_slack_rho`` scales the default micro costs when ``flow_micro_costs`` is ``None``.
+      The defaults are ``pEVERT``, ``pTURB`` and ``pCDESV``; a given ``flow_micro_costs`` is flat.
 
-    The returned dict preserves the exact key order of ``penalties.json:hydro``.
+    The returned dict preserves the key order of ``penalties.json:hydro``, without
+    the inflow slack, which each track prices itself.
     """
-    evaporation_tier_mwh = _EVAPORATION_MULT * max_deficit_cost
-    desvio_mwh = penalid_costs.get("DESVIO", evaporation_tier_mwh)
-    vazmin_mwh = penalid_costs.get("VAZMIN", evaporation_tier_mwh)
-    ghmin_mwh = penalid_costs.get("GHMIN", evaporation_tier_mwh)
-    turbmn_mwh = penalid_costs.get("TURBMN", evaporation_tier_mwh)
-    turbmx_mwh = penalid_costs.get("TURBMX", evaporation_tier_mwh)
+    desvio_mwh = penalid_costs.get("DESVIO", hard_tier_price)
+    vazmin_mwh = penalid_costs.get("VAZMIN", hard_tier_price)
+    ghmin_mwh = penalid_costs.get("GHMIN", hard_tier_price)
+    turbmn_mwh = penalid_costs.get("TURBMN", hard_tier_price)
+    turbmx_mwh = penalid_costs.get("TURBMX", hard_tier_price)
 
     water_withdrawal_cost = desvio_mwh * rho_max_acum
-    outflow_below_cost = vazmin_mwh * rho_avg
-    outflow_above_cost = turbmx_mwh * rho_avg
-    turbined_below_cost = turbmn_mwh * rho_avg
+    outflow_below_cost = vazmin_mwh * flow_slack_rho
+    outflow_above_cost = turbmx_mwh * flow_slack_rho
+    turbined_below_cost = turbmn_mwh * flow_slack_rho
     generation_below_cost = ghmin_mwh  # energy-domain, no productivity factor
 
-    # The manual p.87 FPHA folga tier, raised above the deficit plus the GHMIN
-    # floor where that is higher (GHMIN defaults to the same tier): generating
-    # above a plane must never relieve a deficit and a floor more cheaply than
-    # it costs. Novomodelo warns on such a price (semantic.5b.54).
+    # The hard tier, raised above the deficit plus the GHMIN floor where that is
+    # higher (GHMIN defaults to the same tier): generating above a plane must
+    # never relieve a deficit and a floor more cheaply than it costs. Novomodelo
+    # warns on such a price (semantic.5b.54).
     fpha_cost = max(
-        evaporation_tier_mwh,
+        hard_tier_price,
         _FPHA_ABOVE_FLOOR_MULT * (max_deficit_cost + generation_below_cost),
     )
 
@@ -158,29 +142,16 @@ def hydro_penalty_costs(
     # generic/VminOP slack), this conversion becomes wrong: the slack would then
     # need per-stage hours, exactly like the VminOP per-stage penalty in
     # `convert_vminop_constraints`. Keep these two facts in lockstep.
-    #
-    # storage_violation_below_cost is priced at the evaporation tier
-    # (10 × MAX_CUSTO_DEFICIT) — the greatest hydro penalty. With no PENALID
-    # VOLMIN the default equals evaporation_cost × HM3_TO_MWH_PER_RHO; a PENALID
-    # VOLMIN rate overrides the 10× multiplier but keeps the same ρ_max_acum
-    # treatment.
     volmin_mwh = penalid_costs.get("VOLMIN")
     storage_below_cost = (
         volmin_mwh * rho_max_acum * HM3_TO_MWH_PER_RHO
         if volmin_mwh is not None
-        else _STORAGE_VIOLATION_DEFICIT_MULT
-        * max_deficit_cost
-        * rho_max_acum
-        * HM3_TO_MWH_PER_RHO
+        else hard_tier_price * rho_max_acum * HM3_TO_MWH_PER_RHO
     )
 
-    # Evaporation violation: no PENALID variable. The source model manual p.87
-    # prescribes `(K × MAX_CUSTO_DEFICIT × MAX_PRODTACUM_SIN) / C_M3S2HM3` with K=10,
-    # which we apply faithfully (K == `_EVAPORATION_MULT`) so the deterrent magnitude
-    # sits above the PENALID-sourced operational slacks (typically
-    # water_withdrawal_violation_cost). The /C_M3S2HM3 step is dropped (only needed for
-    # the source model's per-hm³ slot).
-    evaporation_cost = _EVAPORATION_MULT * max_deficit_cost * rho_max_acum
+    # Evaporation has no PENALID variable. The manual's /C_M3S2HM3 step is dropped
+    # (only needed for the source model's per-hm³ slot).
+    evaporation_cost = hard_tier_price * rho_max_acum
 
     # filling_target_violation_cost: no PENALID source — always derived. Same
     # volumetric ρ_max_acum × HM3_TO_MWH_PER_RHO form as the storage floor, but a
@@ -192,19 +163,14 @@ def hydro_penalty_costs(
         * HM3_TO_MWH_PER_RHO
     )
 
-    # Flow-domain micro-penalties (× ρ_avg per source-model individualized conversion).
     if flow_micro_costs is None:
-        spillage_cost = _PEVERT * rho_avg
-        turbined_cost = _PTURB * rho_avg
-        diversion_cost = _PCDESV * rho_avg
+        spillage_cost = _PEVERT * flow_slack_rho
+        turbined_cost = _PTURB * flow_slack_rho
+        diversion_cost = _PCDESV * flow_slack_rho
     else:
         spillage_cost = flow_micro_costs.spillage_cost
         turbined_cost = flow_micro_costs.turbined_cost
         diversion_cost = flow_micro_costs.diversion_cost
-
-    # The source model has no PENALID entry for inflow non-negativity; the price is
-    # anchored to withdrawal (see ``_INFLOW_NN_OFFSET_R_PER_M3S``).
-    inflow_nonnegativity_cost = water_withdrawal_cost + _INFLOW_NN_OFFSET_R_PER_M3S
 
     return {
         "spillage_cost": spillage_cost,
@@ -219,5 +185,4 @@ def hydro_penalty_costs(
         "fpha_violation_cost": fpha_cost,
         "evaporation_violation_cost": evaporation_cost,
         "water_withdrawal_violation_cost": water_withdrawal_cost,
-        "inflow_nonnegativity_cost": inflow_nonnegativity_cost,
     }

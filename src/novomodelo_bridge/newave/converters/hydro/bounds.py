@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
 import pandas as pd
@@ -24,6 +24,7 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
     format_stage_ranges,
 )
+from novomodelo_bridge.core.emission_checks import BOUND_LIMIT_LABELS
 from novomodelo_bridge.core.pandas_utils import is_na
 from novomodelo_bridge.core.productivity import (
     KTURB_BY_TIPO_TURBINA,
@@ -31,7 +32,7 @@ from novomodelo_bridge.core.productivity import (
     evaluate_cota,
     mean_cota,
 )
-from novomodelo_bridge.core.tolerances import BIG_M
+from novomodelo_bridge.core.tolerances import BIG_M, beyond_written_precision
 from novomodelo_bridge.core.turbine import (
     MachineSet,
     power_limited_flow,
@@ -296,36 +297,38 @@ def _reduced_caps(hreg: pd.Series, online: dict[int, int]) -> tuple[float, float
     return _operational_caps(hreg_copy)
 
 
-def convert_per_stage_capacity_caps(
-    case: NewaveCase, id_map: NewaveIdMap
-) -> pa.Table | None:
-    """Per-stage :func:`_operational_caps` the static ``hydros.json``
-    declaration cannot carry.
+class _StageCap(NamedTuple):
+    """A plant's :func:`_operational_caps` at one stage. ``expanding`` marks a
+    stage of an ``EE`` plant before its last machine enters, rated with the
+    machines in service; ``gap`` is the stage's :func:`_turbine_limit_gap`."""
 
-    Every plant gets its available power as ``max_generation_mw`` and its
-    turbined limit as ``max_turbined_m3s`` at every stage, binding or not. The
-    available power sits below the rated power ``hydros.json`` declares as the
-    FPHA fit's ceiling. A plant whose MODIF.DAT CFUGA/CMONT records move its
-    operating head has its turbined limit at the stage's tailrace and upstream
-    level; an expanding plant is rated with the machines in service at each
-    stage.
+    code: int
+    name: str
+    hydro_id: int
+    stage_id: int
+    max_turbined_m3s: float
+    max_generation_mw: float
+    expanding: bool
+    gap: tuple[str, str] | None
 
-    Returns a ``(hydro_id, stage_id, max_turbined_m3s, max_generation_mw)``
-    table, or ``None`` when the case has no plant or no stage.
-    """
+
+def _stage_caps(
+    case: NewaveCase, id_map: NewaveIdMap, codes: Collection[int] | None = None
+) -> list[_StageCap]:
+    """Every stage's :class:`_StageCap` of each active plant, or of those in
+    *codes*."""
     cadastro = _apply_permanent_overrides(case.hidr.cadastro, case)
-    confhd_codes = [int(r["codigo_usina"]) for _, r in case.active_hydros.iterrows()]
+    confhd_codes = [
+        code
+        for code in (int(r["codigo_usina"]) for _, r in case.active_hydros.iterrows())
+        if codes is None or code in codes
+    ]
     temporal_overrides = _extract_temporal_overrides(case, confhd_codes)
     expansion = _expansion_configs(case, cadastro)
     total_stages = _total_study_stages(case)
+    stage_caps: list[_StageCap] = []
     if total_stages <= 0:
-        return None
-
-    hydro_ids: list[int] = []
-    stage_ids: list[int] = []
-    max_turbined_vals: list[float] = []
-    max_generation_vals: list[float] = []
-    gap_stages: dict[tuple[int, str, str, str], list[int]] = {}
+        return stage_caps
 
     for newave_code in sorted(confhd_codes):
         if newave_code not in cadastro.index:
@@ -356,15 +359,46 @@ def convert_per_stage_capacity_caps(
                 gaps[key] = _turbine_limit_gap(
                     rated, canal_fuga_override=cfuga, cmont_override=cmont
                 )
-            gap = gaps[key]
-            if gap is not None:
-                gap_stages.setdefault((newave_code, name, *gap), []).append(stage_id)
             max_turbined, max_generation = caps[key]
-            hydro_ids.append(hydro_id)
-            stage_ids.append(stage_id)
-            max_turbined_vals.append(max_turbined)
-            max_generation_vals.append(max_generation)
+            stage_caps.append(
+                _StageCap(
+                    newave_code,
+                    name,
+                    hydro_id,
+                    stage_id,
+                    max_turbined,
+                    max_generation,
+                    stage_id < ramp_end,
+                    gaps[key],
+                )
+            )
+    return stage_caps
 
+
+def convert_per_stage_capacity_caps(
+    case: NewaveCase, id_map: NewaveIdMap
+) -> pa.Table | None:
+    """Per-stage :func:`_operational_caps` the static ``hydros.json``
+    declaration cannot carry.
+
+    Every plant gets its available power as ``max_generation_mw`` and its
+    turbined limit as ``max_turbined_m3s`` at every stage, binding or not. The
+    available power sits below the rated power ``hydros.json`` declares as the
+    FPHA fit's ceiling. A plant whose MODIF.DAT CFUGA/CMONT records move its
+    operating head has its turbined limit at the stage's tailrace and upstream
+    level; an expanding plant is rated with the machines in service at each
+    stage.
+
+    Returns a ``(hydro_id, stage_id, max_turbined_m3s, max_generation_mw)``
+    table, or ``None`` when the case has no plant or no stage.
+    """
+    stage_caps = _stage_caps(case, id_map)
+    gap_stages: dict[tuple[int, str, str, str], list[int]] = {}
+    for cap in stage_caps:
+        if cap.gap is not None:
+            gap_stages.setdefault((cap.code, cap.name, *cap.gap), []).append(
+                cap.stage_id
+            )
     if gap_stages:
         emit(
             turbine_limit_gap_diagnostic(
@@ -375,15 +409,19 @@ def convert_per_stage_capacity_caps(
             ),
             logger=_LOG,
         )
-    if not hydro_ids:
+    if not stage_caps:
         return None
 
     return pa.table(
         {
-            "hydro_id": pa.array(hydro_ids, type=pa.int32()),
-            "stage_id": pa.array(stage_ids, type=pa.int32()),
-            "max_turbined_m3s": pa.array(max_turbined_vals, type=pa.float64()),
-            "max_generation_mw": pa.array(max_generation_vals, type=pa.float64()),
+            "hydro_id": pa.array([c.hydro_id for c in stage_caps], type=pa.int32()),
+            "stage_id": pa.array([c.stage_id for c in stage_caps], type=pa.int32()),
+            "max_turbined_m3s": pa.array(
+                [c.max_turbined_m3s for c in stage_caps], type=pa.float64()
+            ),
+            "max_generation_mw": pa.array(
+                [c.max_generation_mw for c in stage_caps], type=pa.float64()
+            ),
         }
     )
 
@@ -628,9 +666,7 @@ def _drop_switched_off_records(
 
 
 class _BoundRow(NamedTuple):
-    """One ``hydro_bounds.parquet`` row. ``is_ramp`` is the per-row origin tag:
-    True for a filling-plant ramp row, False for a MODIF/GHMIN row. It drives
-    the ramp-wins de-dup pass (:func:`_ramp_rows_win`) before the table build."""
+    """One ``hydro_bounds.parquet`` row."""
 
     hydro_id: int
     stage_id: int
@@ -641,7 +677,6 @@ class _BoundRow(NamedTuple):
     min_outflow_m3s: float | None = None
     min_generation_mw: float | None = None
     max_generation_mw: float | None = None
-    is_ramp: bool = False
 
 
 def _step_function(
@@ -763,34 +798,39 @@ def _modif_ghmin_rows(
     return rows
 
 
-def _filling_ramp_rows(
+class _RampCap(NamedTuple):
+    """A plant's capacity with the machines in service on a stage before its
+    last machine enters. ``min_generation_mw`` is the floor its row carries
+    where the deck sets none."""
+
+    code: int
+    name: str
+    hydro_id: int
+    stage_id: int
+    max_turbined_m3s: float
+    max_generation_mw: float
+    min_generation_mw: float | None = None
+
+
+class _FillingPlant(NamedTuple):
+    """A filling plant's ``filling_schedule``: it fills over
+    ``[start_sid, entry_sid)`` and operates from ``entry_sid``."""
+
+    code: int
+    name: str
+    hydro_id: int
+    start_sid: int
+    entry_sid: int
+
+
+def _filling_plants(
     exph_df: pd.DataFrame,
     filling_codes: set[int],
     cadastro: pd.DataFrame,
     id_map: NewaveIdMap,
     horizon: StudyHorizon,
-) -> list[_BoundRow]:
-    """Filling-plant unit-ramp rows: a ``NE``-with-filling plant operates from
-    ``entry_sid`` but its turbine/generation capacity at each stage is whatever
-    generating units are online.  Export EXPLICIT 0/reduced caps over the FULL
-    pre-operating window ``[0, full_online_sid)`` (clamped to the in-study horizon)
-    so the parquet carries the true 0→full capacity profile.  ``online_machines``
-    clamps every unit's online stage up to ``entry_sid``, so ``[0, entry_sid)``
-    (PreFilling/Filling) gets ``(0, 0)`` caps and ``[entry_sid, full_online_sid)``
-    gets reduced caps; from ``full_online_sid`` the base ``hydros.json`` caps apply.
-    These rows are inert to novomodelo's own PreFilling/Filling forcing: its
-    ``hydro_bounds`` reader is a sparse override table with NO stage-window
-    validation, so a ``max=0`` row there leaves the simulation result UNCHANGED —
-    only the exported data gains the explicit 0-cap stages.  A ramp-window stage may
-    also carry a MODIF/GHMIN row; those append SEPARATE rows tagged ``is_ramp=True``,
-    and the de-dup pass (:func:`_ramp_rows_win`) resolves any ``(hydro_id,
-    stage_id)`` collision in favour of the ramp row (the explicit 0-cap wins over a
-    colliding MODIF/GHMIN minimum), since novomodelo defers duplicate-pair handling.
-    """
-    start_year = horizon.start_year
-    start_month = horizon.start_month
-    total_stages = horizon.total_stages
-    rows: list[_BoundRow] = []
+) -> list[_FillingPlant]:
+    plants: list[_FillingPlant] = []
     for code in sorted(filling_codes):
         try:
             hydro_id = id_map.hydro_id(code)
@@ -798,61 +838,263 @@ def _filling_ramp_rows(
             continue
         if code not in cadastro.index:
             continue
-        hreg = cadastro.loc[code]
-
         exph_rows = exph_df.loc[exph_df["codigo_usina"] == code]
         fill_row = exph_rows.loc[exph_rows["data_inicio_enchimento"].notna()].iloc[0]
         ts = fill_row["data_inicio_enchimento"]
-        duracao = int(fill_row["duracao_enchimento"])
-        _start_sid, entry_sid = filling_schedule(
+        start_sid, entry_sid = filling_schedule(
             ts.year,
             ts.month,
-            duracao,
-            start_year,
-            start_month,
+            int(fill_row["duracao_enchimento"]),
+            horizon.start_year,
+            horizon.start_month,
         )
+        name = str(cadastro.loc[code].get("nome_usina", code)).strip()
+        plants.append(_FillingPlant(code, name, hydro_id, start_sid, entry_sid))
+    return plants
 
-        unit_rows = exph_unit_rows(exph_df, code, start_year, start_month)
+
+def _filling_ramp_caps(
+    plants: Sequence[_FillingPlant],
+    exph_df: pd.DataFrame,
+    cadastro: pd.DataFrame,
+    horizon: StudyHorizon,
+) -> list[_RampCap]:
+    """Each filling plant's caps over its pre-operating window
+    ``[0, full_online_sid)``, clamped to the horizon, so the parquet carries the
+    true 0→full capacity profile; from ``full_online_sid`` the ``hydros.json``
+    caps apply.
+
+    ``online_machines`` clamps every unit's entry up to ``entry_sid``, so the
+    filling stages get zero caps and ``[entry_sid, full_online_sid)`` the caps of
+    the machines in service. novomodelo forces turbining to zero before
+    ``entry_sid`` on its own, so the zero caps leave the result unchanged.
+    """
+    caps: list[_RampCap] = []
+    for plant in plants:
+        unit_rows = exph_unit_rows(
+            exph_df, plant.code, horizon.start_year, horizon.start_month
+        )
         if not unit_rows:
             continue
-
-        # All-units-online stage: the exported pre-operating window is
-        # [0, full_online_sid). Clamp the upper bound to total_stages so the
-        # loop never indexes past the horizon. A
-        # plant whose entry is at/after the horizon end still emits explicit
-        # 0-cap rows for every in-study stage [0, total_stages) — it never
-        # operates in-study, so every stage is pre-operating.
-        full_online_sid = max(max(usid, entry_sid) for _c, usid in unit_rows)
-        for s in range(min(full_online_sid, total_stages)):
-            online = online_machines(unit_rows, entry_sid, s)
-            mt, mg = _reduced_caps(hreg, online)
-            rows.append(
-                _BoundRow(
-                    hydro_id,
+        hreg = cadastro.loc[plant.code]
+        # A plant entering at or after the horizon end never operates
+        # in-study, so every in-study stage gets a zero-cap row.
+        full_online_sid = max(max(usid, plant.entry_sid) for _c, usid in unit_rows)
+        for s in range(min(full_online_sid, horizon.total_stages)):
+            max_turbined, max_generation = _reduced_caps(
+                hreg, online_machines(unit_rows, plant.entry_sid, s)
+            )
+            caps.append(
+                _RampCap(
+                    plant.code,
+                    plant.name,
+                    plant.hydro_id,
                     s,
-                    max_turbined_m3s=mt,
+                    max_turbined,
+                    max_generation,
                     min_generation_mw=0.0,
-                    max_generation_mw=mg,
-                    is_ramp=True,
                 )
             )
+    return caps
+
+
+def _expansion_ramp_caps(
+    case: NewaveCase,
+    id_map: NewaveIdMap,
+    cadastro: pd.DataFrame,
+    deck_rows: Sequence[_BoundRow],
+) -> list[_RampCap]:
+    """Each ``EE`` plant's caps on the stages where a MODIF/GHMIN row meets
+    machines still to enter; on its other stages
+    :func:`convert_per_stage_capacity_caps` carries the cap alone."""
+    codes = set(_expansion_configs(case, cadastro))
+    deck_keys = {(row.hydro_id, row.stage_id) for row in deck_rows}
+    if not codes or not deck_keys:
+        return []
+    return [
+        _RampCap(
+            cap.code,
+            cap.name.strip(),
+            cap.hydro_id,
+            cap.stage_id,
+            cap.max_turbined_m3s,
+            cap.max_generation_mw,
+        )
+        for cap in _stage_caps(case, id_map, codes)
+        if cap.expanding and (cap.hydro_id, cap.stage_id) in deck_keys
+    ]
+
+
+def _drop_outflow_before_filling(
+    rows: list[_BoundRow], plants: Sequence[_FillingPlant]
+) -> list[_BoundRow]:
+    """*rows* without a filling plant's VAZMINT on its stages before filling
+    starts, reported in one INFO note: the river passes the site untouched
+    there, so the minimum cannot bind."""
+    by_hydro = {plant.hydro_id: plant for plant in plants}
+    kept: list[_BoundRow] = []
+    dropped: dict[_FillingPlant, list[tuple[int, float]]] = {}
+    for row in rows:
+        plant = by_hydro.get(row.hydro_id)
+        if (
+            plant is None
+            or row.stage_id >= plant.start_sid
+            or row.min_outflow_m3s is None
+        ):
+            kept.append(row)
+            continue
+        dropped.setdefault(plant, []).append((row.stage_id, row.min_outflow_m3s))
+        stripped = row._replace(min_outflow_m3s=None)
+        if stripped != _BoundRow(row.hydro_id, row.stage_id):
+            kept.append(stripped)
+    if dropped:
+        emit(_outflow_before_filling_diagnostic(dropped), logger=_LOG)
+    return kept
+
+
+def _outflow_before_filling_diagnostic(
+    dropped: dict[_FillingPlant, list[tuple[int, float]]],
+) -> Diagnostic:
+    rows = [
+        [
+            plant.code,
+            plant.name,
+            format_stage_ranges(stage for stage, _ in values),
+            round(max(value for _, value in values), 6),
+        ]
+        for plant, values in sorted(dropped.items(), key=lambda item: item[0].code)
+    ]
+    return Diagnostic(
+        code="hydro-bounds-outflow-before-filling-dropped",
+        severity=Severity.INFO,
+        category="Hydro bounds",
+        title=f"Minimum outflow before filling left out ({len(rows)})",
+        summary=(
+            "The modif.dat VAZMINT records of the listed plants set a minimum "
+            "outflow on stages before their reservoir starts filling. The river "
+            "passes the site untouched until then, so the minimum cannot bind, "
+            "and constraints/hydro_bounds.parquet leaves it out on those stages."
+        ),
+        table=DiagnosticTable(
+            columns=["Code", "Name", "Stages", "Deck value (m³/s)"],
+            rows=rows,
+            justify=["right", "left", "left", "right"],
+            caption="Stage ids are 0-based; the deck value shown is the highest.",
+        ),
+    )
+
+
+def _at_most(value: float | None, cap: float, default: float | None) -> float | None:
+    return default if value is None else min(value, cap)
+
+
+_HELD_FLOORS = ("min_turbined_m3s", "min_generation_mw")
+
+
+def _merge_ramp_caps(
+    deck_rows: list[_BoundRow], caps: Sequence[_RampCap]
+) -> list[_BoundRow]:
+    """One row per ``(hydro_id, stage_id)``: each ramp cap merges with the
+    MODIF/GHMIN row on its stage column by column, and makes a row of its own
+    where there is none.
+
+    The deck's storage and outflow bounds stand, and its ceilings where tighter
+    than the machines in service. Its floors are held to that capacity, with
+    one WARNING: a floor left above it would have
+    :func:`~novomodelo_bridge.core.emission_checks.clamp_hydro_bounds_to_declared`
+    raise the ceiling to the floor, handing the plant machines it does not have
+    yet.
+    """
+    by_key = {(cap.hydro_id, cap.stage_id): cap for cap in caps}
+    rows: list[_BoundRow] = []
+    cuts: dict[tuple[int, str, str], list[tuple[int, float, float]]] = {}
+    for row in deck_rows:
+        cap = by_key.pop((row.hydro_id, row.stage_id), None)
+        if cap is None:
+            rows.append(row)
+            continue
+        for column, floor, capacity in (
+            ("min_turbined_m3s", row.min_turbined_m3s, cap.max_turbined_m3s),
+            ("min_generation_mw", row.min_generation_mw, cap.max_generation_mw),
+        ):
+            if (
+                floor is not None
+                and floor > capacity
+                and beyond_written_precision(floor, capacity)
+            ):
+                cuts.setdefault((cap.code, cap.name, column), []).append(
+                    (cap.stage_id, floor, capacity)
+                )
+        rows.append(
+            row._replace(
+                min_turbined_m3s=_at_most(
+                    row.min_turbined_m3s, cap.max_turbined_m3s, None
+                ),
+                max_turbined_m3s=_at_most(
+                    row.max_turbined_m3s, cap.max_turbined_m3s, cap.max_turbined_m3s
+                ),
+                min_generation_mw=_at_most(
+                    row.min_generation_mw, cap.max_generation_mw, cap.min_generation_mw
+                ),
+                max_generation_mw=_at_most(
+                    row.max_generation_mw,
+                    cap.max_generation_mw,
+                    cap.max_generation_mw,
+                ),
+            )
+        )
+    rows.extend(
+        _BoundRow(
+            cap.hydro_id,
+            cap.stage_id,
+            max_turbined_m3s=cap.max_turbined_m3s,
+            min_generation_mw=cap.min_generation_mw,
+            max_generation_mw=cap.max_generation_mw,
+        )
+        for cap in by_key.values()
+    )
+    if cuts:
+        emit(_floor_cut_diagnostic(cuts), logger=_LOG)
     return rows
 
 
-def _ramp_rows_win(rows: list[_BoundRow]) -> list[_BoundRow]:
-    """Resolve duplicate ``(hydro_id, stage_id)`` pairs: a ramp row wins over a
-    MODIF/GHMIN row at the same key (the explicit 0-cap during filling must not
-    be undercut by a MODIF/GHMIN minimum). A case with no filling plant
-    produces no ramp rows (``is_ramp`` all False), so every key is unique
-    and this is a no-op, keeping the regression-guard output byte-identical.
-    """
-    chosen: dict[tuple[int, int], int] = {}
-    for i, row in enumerate(rows):
-        key = (row.hydro_id, row.stage_id)
-        # ramp overrides an earlier MODIF/GHMIN row
-        if key not in chosen or row.is_ramp:
-            chosen[key] = i
-    return [rows[i] for i in sorted(chosen.values())]
+def _floor_cut_diagnostic(
+    cuts: dict[tuple[int, str, str], list[tuple[int, float, float]]],
+) -> Diagnostic:
+    rows: list[list[object]] = []
+    for (code, name, column), occurrences in sorted(
+        cuts.items(), key=lambda item: (item[0][0], _HELD_FLOORS.index(item[0][2]))
+    ):
+        _, floor, capacity = max(occurrences, key=lambda o: o[1] - o[2])
+        rows.append(
+            [
+                code,
+                name,
+                BOUND_LIMIT_LABELS[column],
+                format_stage_ranges(stage for stage, _, _ in occurrences),
+                round(floor, 6),
+                round(capacity, 6),
+            ]
+        )
+    return Diagnostic(
+        code="hydro-bounds-floor-above-machines-in-service",
+        severity=Severity.WARNING,
+        category="Hydro bounds",
+        title=f"Stage floors above the machines in service lowered ({len(rows)})",
+        summary=(
+            "The listed plants still have machines to enter, and on the listed "
+            "stages a modif.dat TURBMINT or a ghmin.dat minimum asks more than "
+            "the machines in service can turbine or generate. The floor was "
+            "lowered to that capacity in constraints/hydro_bounds.parquet, so on "
+            "those stages the case asks less of the plant than the deck does."
+        ),
+        table=DiagnosticTable(
+            columns=["Code", "Name", "Limit", "Stages", "Deck value", "In service"],
+            rows=rows,
+            justify=["right", "left", "left", "left", "right", "right"],
+            caption="Stage ids are 0-based; the values shown are the largest cut.",
+        ),
+    )
 
 
 def _bounds_table(rows: list[_BoundRow], *, with_max_generation: bool) -> pa.Table:
@@ -878,7 +1120,7 @@ def _bounds_table(rows: list[_BoundRow], *, with_max_generation: bool) -> pa.Tab
             [r.min_generation_mw for r in rows], type=pa.float64()
         ),
     }
-    # Gate the column on a filling plant: a case without one keeps the 8-column
+    # Gate the column on a ramp row: a case without one keeps the 8-column
     # schema byte-identical (the regression guard depends on this); novomodelo's
     # parse_hydro_bounds tolerates the absent column.
     if with_max_generation:
@@ -970,11 +1212,17 @@ def convert_storage_bounds(
         seasonalize_vmaxt=sazonaliza_vmaxt,
         seasonalize_vmint=sazonaliza_vmint,
     )
+    ramp_caps: list[_RampCap] = []
     if filling_codes and exph_df is not None:
-        rows.extend(
-            _filling_ramp_rows(exph_df, filling_codes, cadastro, id_map, horizon)
-        )
+        filling = _filling_plants(exph_df, filling_codes, cadastro, id_map, horizon)
+        rows = _drop_outflow_before_filling(rows, filling)
+        ramp_caps = _filling_ramp_caps(filling, exph_df, cadastro, horizon)
+    ramp_caps += _expansion_ramp_caps(case, id_map, cadastro, rows)
+    rows = _merge_ramp_caps(rows, ramp_caps)
 
     if not rows:
         return None
-    return _bounds_table(_ramp_rows_win(rows), with_max_generation=bool(filling_codes))
+    return _bounds_table(
+        rows,
+        with_max_generation=any(row.max_generation_mw is not None for row in rows),
+    )

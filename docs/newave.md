@@ -94,7 +94,10 @@ the same output.
   the machine configuration `modif.dat` declares for the study start, and
   reaches the `hidr.dat` configuration as the machines listed in `exph.dat`
   enter service. The capacity before each entry is written as a per-stage
-  bound, and the plant declares the configuration it ends with. When the deck
+  bound, and the plant declares the configuration it ends with. On those
+  stages, as on a filling plant's stages before all its machines are in, a
+  `modif.dat` turbined-flow limit or a `ghmin.dat` minimum is held to the
+  machines in service, with a warning when a minimum is lowered. When the deck
   declares no study-start configuration, the converter takes the registry minus
   the machines still to enter rather than crediting them twice.
 - **Horizon.** The study horizon comes from `dger.dat`: start month and year,

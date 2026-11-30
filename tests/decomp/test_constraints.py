@@ -7,7 +7,7 @@ branch (including the ``bus=`` selector and the fail-loud raises), the
 ``FI``-interchange line resolver (``build_fi_line_map``/``resolve_fi_term``,
 direct/reverse/no-line/unknown-name), the ``FE``-contract resolver
 (``build_contract_token_map``/``resolve_fe_term``, import/export/unknown/
-ambiguous), ``big_m_penalty``, the ``slots_from_record``
+ambiguous), the ``slots_from_record``
 slot-enumeration helper, ``emit_re_generics``'s per-record
 resolve-or-skip-whole-constraint behaviour (mixed hydro+interchange,
 hydro+contract, GNL/unknown-thermal, frequency-split, no-line ``FI``, and an all-skipped
@@ -43,7 +43,6 @@ from novomodelo_bridge.decomp.converters.constraints import (
     Unresolved,
     _hydro_generation_token,
     _variable_token,
-    big_m_penalty,
     build_contract_token_map,
     build_fi_line_map,
     emit_re_generics,
@@ -307,15 +306,6 @@ def test_resolve_fe_term_without_submarket_raises() -> None:
 def test_variable_token_refuses_a_contract_term(id_map: DecompIdMap) -> None:
     with pytest.raises(ValueError, match="FE contract resolution path"):
         _variable_token(_fe_term(1, 1), id_map, {})
-
-
-# ---------------------------------------------------------------------------
-# big_m_penalty
-# ---------------------------------------------------------------------------
-
-
-def test_big_m_penalty() -> None:
-    assert big_m_penalty(4500.0) == 45000.0
 
 
 # ---------------------------------------------------------------------------
@@ -825,7 +815,8 @@ def test_emit_rhq_rhv_generics_rhq_multi_term_round_trip(
         census=census,
         pumping_station_ids={},
         effective=unused_effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
@@ -862,7 +853,8 @@ def test_emit_rhq_rhv_generics_rhq_single_qbom_via_pumping_map(
         census=census,
         pumping_station_ids={2: 1},
         effective=unused_effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
@@ -896,7 +888,8 @@ def test_emit_rhq_rhv_generics_rhv_multi_varm_additive_floor() -> None:
         census=census,
         pumping_station_ids={},
         effective=effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
@@ -933,13 +926,14 @@ def test_emit_rhq_rhv_generics_rhv_vdef_is_one_stage_volume_row(
         census=_census(record),
         pumping_station_ids={},
         effective=unused_effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
     constraint = result.constraints[0]
     assert constraint["expression"] == "hydro_outflow_volume(0)"
-    assert constraint["slack"] == soft_slack(45000.0, "per_hour")
+    assert constraint["slack"] == soft_slack(12_500_000.0, "per_unit")
     rows = result.bounds.to_pylist()
     assert len(rows) == 1
     assert rows[0]["block_id"] is None
@@ -971,7 +965,8 @@ def test_emit_rhq_rhv_generics_rhv_floor_offsets_only_the_varm_terms() -> None:
         census=_census(record),
         pumping_station_ids={},
         effective=effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
@@ -1001,7 +996,8 @@ def test_emit_rhq_rhv_generics_rhv_vbom_via_pumping_map(
         census=_census(record),
         pumping_station_ids={2: 1},
         effective=unused_effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
@@ -1034,7 +1030,8 @@ def test_emit_rhq_rhv_generics_late_term_reads_a_per_stage_parameter(
         census=_census(record),
         pumping_station_ids={},
         effective=unused_effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
@@ -1071,7 +1068,8 @@ def test_emit_rhq_rhv_generics_rhv_varm_floor_uses_the_stage_coefficient() -> No
         census=_census(record),
         pumping_station_ids={},
         effective=effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None
@@ -1106,7 +1104,8 @@ def test_emit_rhq_rhv_generics_constant_coefficients_declare_no_parameter(
         census=_census(record),
         pumping_station_ids={},
         effective=unused_effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None

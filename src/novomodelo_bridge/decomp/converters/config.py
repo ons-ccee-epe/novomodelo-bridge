@@ -39,8 +39,6 @@ from novomodelo_bridge.decomp.converters import penalties
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from novomodelo_bridge.decomp.case import DecompCase
 
 _LOG = logging.getLogger(__name__)
@@ -131,27 +129,23 @@ def convert_config(case: DecompCase) -> dict:
     }
 
 
-def convert_penalties(
-    deficit_cost: float,
-    productivities: Sequence[float],
-) -> dict:
-    """Build ``penalties.json`` from the deck's deficit cost.
+def convert_penalties(deficit_cost: float, rho_max: float) -> dict:
+    """Build ``penalties.json`` from the deck's deficit cost and ``rho_max``.
 
-    ``ρ_avg`` is the mean converted productivity over every operated plant
-    (zeros included) and ``ρ_max`` the maximum; they scale only the hard
-    tier. The micro tier is flat; there is no per-deck penalty file, so every
-    hydro slot takes its deficit-derived default.
+    ``rho_max`` is the largest equivalent productivity over the operated plants.
+    Every hard slack is priced from the source model's big-M; the micro tier is
+    flat. There is no per-deck penalty file, so every hydro slot takes its
+    deficit-derived default.
     """
-    values = list(productivities)
-    rho_avg = sum(values) / len(values) if values else 1.0
-    rho_max = max(values) if values else rho_avg
     hydro_costs = hydro_penalty_costs(
-        rho_avg=rho_avg,
+        hard_tier_price=penalties.hard_tier_cost(deficit_cost),
+        flow_slack_rho=rho_max,
         rho_max_acum=rho_max,
         penalid_costs={},
         max_deficit_cost=deficit_cost,
         flow_micro_costs=penalties.flow_micro_costs(),
     )
+    hydro_costs["inflow_nonnegativity_cost"] = penalties.inflow_slack_cost(hydro_costs)
     return {
         "$schema": novomodelo_schemas.schema_url_for("penalties.json"),
         "bus": {

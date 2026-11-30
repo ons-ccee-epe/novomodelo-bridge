@@ -72,10 +72,12 @@ from novomodelo_bridge.decomp.scenarios import (
     convert_inflow_stats_identity,
     convert_scenario_probabilities,
     deterministic_external_scenarios,
+    inflow_history_absent_diagnostic,
     terminal_fan_probabilities,
 )
 from novomodelo_bridge.decomp.temporal import build_operative_calendar
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
+from novomodelo_bridge.novomodelo.case_writer import CaseWriter
 from tests.conftest import _FakeDadger, make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
 from tests.decomp.test_constraint_registers import (
@@ -219,6 +221,18 @@ class TestScenarioEmitters:
         assert not [
             d for d in collected if d.code == "decomp-negative-incremental-inflows"
         ]
+
+    def test_inflow_history_absent_diagnostic_is_an_info_that_says_why(self) -> None:
+        diagnostic = inflow_history_absent_diagnostic()
+
+        assert diagnostic.code == "decomp-inflow-history-absent"
+        assert diagnostic.severity is Severity.INFO
+        assert diagnostic.category == "Inflow scenarios"
+        assert diagnostic.table is None
+        assert diagnostic.remediation is None
+        assert "the results do not change" in diagnostic.summary
+        for leak in ("zero", "recent_observations"):
+            assert leak not in diagnostic.summary
 
     def test_identity_stats(self) -> None:
         stats = convert_inflow_stats_identity(_scenario_case(), _ID_MAP).to_pandas()
@@ -498,7 +512,7 @@ class TestDecompCaseArtifacts:
     ``_convert_scenarios`` thread across the discovery/entity/scenario phases,
     and the still-inline bounds/constraints/write phases read back off — must
     carry every field those five functions (plus the FCF importer,
-    which reads ``config``/``initial_conditions``) depend on."""
+    which reads ``config``) depend on."""
 
     def test_field_contract(self) -> None:
         field_names = {f.name for f in dataclasses.fields(DecompCaseArtifacts)}
@@ -519,7 +533,6 @@ class TestDecompCaseArtifacts:
             "buses_doc",
             "lines_doc",
             "line_bounds",
-            "initial_conditions",
             "deficit_cost",
             "fpha_codes",
         } <= field_names
@@ -539,7 +552,6 @@ class TestDecompCaseArtifacts:
             tx=0.1,
         )
         assert artifacts.config is None
-        assert artifacts.initial_conditions is None
         assert artifacts.stages_dict is None
         assert artifacts.hydros_dict is None
         assert artifacts.thermals_dict is None
@@ -547,14 +559,12 @@ class TestDecompCaseArtifacts:
         assert artifacts.line_bounds is None
 
         artifacts.config = {"a": 1}
-        artifacts.initial_conditions = {"storage": []}
         artifacts.stages_dict = {"stages": []}
         artifacts.hydros_dict = {"hydros": []}
         artifacts.thermals_dict = {"thermals": []}
         artifacts.lines_doc = {"lines": []}
         artifacts.line_bounds = pa.table({"line_id": pa.array([], type=pa.int32())})
         assert isinstance(artifacts.config, dict)
-        assert isinstance(artifacts.initial_conditions, dict)
         assert isinstance(artifacts.stages_dict, dict)
         assert isinstance(artifacts.hydros_dict, dict)
         assert isinstance(artifacts.thermals_dict, dict)
@@ -2920,6 +2930,115 @@ class TestMiniDeckDiversionChannels:
         ]
         assert unlimited.table is not None
         assert unlimited.table.rows == [[314, "PIMENTAL", 288, "BELO MONTE", "9999999"]]
+
+
+class TestMiniDeckRecentObservations:
+    """The committed mini deck (rv2, study start 2026-03-14, operative month
+    March) seeds every converted plant with the observed inflows that precede
+    the study, read on the plant's coupling gauge."""
+
+    def test_every_converted_plant_carries_the_deck_months_and_elapsed_weeks(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        from novomodelo_bridge.decomp.pipeline import convert_decomp_case
+
+        out = tmp_path / "out"
+        convert_decomp_case(decomp_mini_deck, out)
+        hydros = json.loads(
+            (out / "system" / "hydros.json").read_text(encoding="utf-8")
+        )["hydros"]
+        windows = json.loads(
+            (out / "initial_conditions.json").read_text(encoding="utf-8")
+        )["recent_observations"]
+
+        by_plant: dict[int, list[dict]] = {}
+        for window in windows:
+            by_plant.setdefault(window["hydro_id"], []).append(window)
+        assert set(by_plant) == {hydro["id"] for hydro in hydros}
+
+        operative_month = "2026-03-01"
+        month_starts = [
+            month.date().isoformat()
+            for month in pd.date_range("2025-04-01", "2026-02-01", freq="MS")
+        ]
+        for plant in by_plant.values():
+            ordered = sorted(plant, key=lambda window: window["start_date"])
+            monthly = [w for w in ordered if w["start_date"] < operative_month]
+            weekly = [w for w in ordered if w["start_date"] >= operative_month]
+            assert [w["start_date"] for w in monthly] == month_starts
+            assert all(
+                w["start_date"].endswith("-01") and w["end_date"].endswith("-01")
+                for w in monthly
+            )
+            assert len(weekly) == 2
+            assert [w["end_date"] for w in ordered[:-1]] == [
+                w["start_date"] for w in ordered[1:]
+            ]
+            assert weekly[0]["start_date"] == operative_month
+            assert weekly[-1]["end_date"] == "2026-03-14"
+
+        (itaipu,) = [h["id"] for h in hydros if h["name"] == "ITAIPU"]
+        last_week = [w for w in by_plant[itaipu] if w["end_date"] == "2026-03-14"]
+        assert [w["value_m3s"] for w in last_week] == [1406.0]
+
+    def test_a_deck_without_observations_reports_it_once(
+        self,
+        decomp_mini_deck: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from novomodelo_bridge.decomp.pipeline import convert_decomp_case
+
+        monkeypatch.setattr(
+            "novomodelo_bridge.decomp.scenarios.convert_recent_observation_windows",
+            lambda *_args, **_kwargs: [],
+        )
+        out = tmp_path / "out"
+        report = convert_decomp_case(decomp_mini_deck, out)
+
+        absent = [
+            d for d in report.diagnostics if d.code == "decomp-inflow-history-absent"
+        ]
+        assert len(absent) == 1
+        doc = json.loads((out / "initial_conditions.json").read_text(encoding="utf-8"))
+        assert "recent_observations" not in doc
+
+    def test_a_deck_with_observations_does_not_report_their_absence(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        from novomodelo_bridge.decomp.pipeline import convert_decomp_case
+
+        report = convert_decomp_case(decomp_mini_deck, tmp_path / "out")
+
+        assert not [
+            d for d in report.diagnostics if d.code == "decomp-inflow-history-absent"
+        ]
+
+    def test_dry_run_routes_the_seed_through_the_case_writer(
+        self,
+        decomp_mini_deck: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from novomodelo_bridge.decomp.pipeline import convert_decomp_case
+
+        written: list[tuple[str, dict]] = []
+        original = CaseWriter.write_json
+
+        def spy(self: CaseWriter, relpath: str, data: dict) -> None:
+            written.append((relpath, data))
+            original(self, relpath, data)
+
+        monkeypatch.setattr(CaseWriter, "write_json", spy)
+        dst = tmp_path / "out"
+        report = convert_decomp_case(decomp_mini_deck, dst, dry_run=True)
+
+        assert not dst.exists()
+        assert str(dst / "initial_conditions.json") in report.would_write_paths
+        [payload] = [
+            data for relpath, data in written if relpath == "initial_conditions.json"
+        ]
+        assert "recent_observations" in payload
 
 
 class TestMiniDeckItaipuFrequencyBounds:
