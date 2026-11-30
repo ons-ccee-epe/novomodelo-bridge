@@ -376,7 +376,12 @@ def _make_ne_cadastro() -> pd.DataFrame:
     return pd.concat([base, juruena])
 
 
-def _make_ne_exph_mock(*, duracao: int = 1, volume_morto: float = 0.0) -> MagicMock:
+def _make_ne_exph_mock(
+    *,
+    duracao: int = 1,
+    volume_morto: float = 0.0,
+    first_unit_entry: str = "2025-01-01",
+) -> MagicMock:
     """An ``exph`` reader mock whose ``expansoes`` carries JURUENA's filling row.
 
     Mirrors the real ``exph.dat`` layout (verified on JURUENA): one schedule row
@@ -389,6 +394,8 @@ def _make_ne_exph_mock(*, duracao: int = 1, volume_morto: float = 0.0) -> MagicM
     ``data_entrada_operacao`` but a NULL
     ``conjunto_maquina_entrada``, so the ramp branch — which filters unit rows on
     ``conjunto_maquina_entrada`` — never treats it as a generating unit.
+    *first_unit_entry* moves the first unit's entry alone, so an earlier date
+    leaves a stage with one machine in service.
     """
     expansoes = pd.DataFrame(
         {
@@ -403,7 +410,7 @@ def _make_ne_exph_mock(*, duracao: int = 1, volume_morto: float = 0.0) -> MagicM
             "volume_morto": [volume_morto, 0.0, 0.0],
             "data_entrada_operacao": [
                 pd.Timestamp("2024-11-01"),
-                pd.Timestamp("2025-01-01"),
+                pd.Timestamp(first_unit_entry),
                 pd.Timestamp("2025-01-01"),
             ],
             "conjunto_maquina_entrada": [pd.NA, 1, 1],
@@ -415,7 +422,14 @@ def _make_ne_exph_mock(*, duracao: int = 1, volume_morto: float = 0.0) -> MagicM
     return exph
 
 
-def _ne_filling_case(tmp_path, *, duracao: int = 1, volume_morto: float = 0.0):
+def _ne_filling_case(
+    tmp_path,
+    *,
+    duracao: int = 1,
+    volume_morto: float = 0.0,
+    first_unit_entry: str = "2025-01-01",
+    **hydro_case_kwargs,
+):
     """A ``NewaveCase`` with JURUENA (NE+filling) under a Sep-2024 3-year horizon.
 
     Study start Sep 2024 ⇒ stage 0 = Sep, stage 1 = Oct, stage 2 = Nov. JURUENA's
@@ -429,7 +443,12 @@ def _ne_filling_case(tmp_path, *, duracao: int = 1, volume_morto: float = 0.0):
         dger=_make_hydro_dger_mock(
             start_year=2024, start_month=9, num_anos=3, num_anos_pos=0
         ),
-        exph=_make_ne_exph_mock(duracao=duracao, volume_morto=volume_morto),
+        exph=_make_ne_exph_mock(
+            duracao=duracao,
+            volume_morto=volume_morto,
+            first_unit_entry=first_unit_entry,
+        ),
+        **hydro_case_kwargs,
     )
 
 
