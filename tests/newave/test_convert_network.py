@@ -302,6 +302,64 @@ class TestDeficitCurves:
         assert refused.value.field == "P.U. CORTE POR PATAMAR"
         assert f"a depth of {depth} for deficit tier 1" in str(refused.value)
 
+    @pytest.mark.parametrize(
+        ("tier", "values", "message", "field"),
+        [
+            pytest.param(
+                2,
+                {"custo": 400.0},
+                "sistema.dat gives submarket 1 SE a deficit cost of 400.00 for "
+                "tier 2, not above the 500.00 of tier 1; costs must increase "
+                "from tier to tier.",
+                "CUSTO DE DEFICIT POR PATAMAR",
+                id="cost-not-increasing",
+            ),
+            pytest.param(
+                1,
+                {"corte": math.nan},
+                "sistema.dat gives submarket 1 SE no depth for deficit tier 1; "
+                "every tier but the last needs one.",
+                "P.U. CORTE POR PATAMAR",
+                id="depth-missing",
+            ),
+            pytest.param(
+                1,
+                {"corte": -0.1},
+                "sistema.dat gives submarket 1 SE a depth of -0.1 for deficit "
+                "tier 1; it must be a number of 0 or more.",
+                "P.U. CORTE POR PATAMAR",
+                id="depth-negative",
+            ),
+            pytest.param(
+                1,
+                {"corte": math.inf},
+                "sistema.dat gives submarket 1 SE a depth of inf for deficit "
+                "tier 1; it must be a number of 0 or more.",
+                "P.U. CORTE POR PATAMAR",
+                id="depth-not-finite",
+            ),
+        ],
+    )
+    def test_each_deficit_curve_refusal_keeps_its_message(
+        self,
+        tmp_path,
+        tier: int,
+        values: dict[str, float],
+        message: str,
+        field: str,
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import deficit_curves
+
+        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, tier, **values)
+        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_curves(case)
+
+        assert str(refused.value) == message
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == field
+
     def test_the_cost_order_is_checked_before_the_depths(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import deficit_curves
 
@@ -758,6 +816,49 @@ class TestConvertBusDeficitOverrides:
                 assert row["depth_mw"] == pytest.approx(expected)
         assert base[0][:2] == pytest.approx([10.0, 20.0])
         assert base[0][2] is None
+
+    def test_the_deficit_table_equals_its_literal_reference(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_bus_deficit_overrides,
+        )
+
+        deficit = _make_deficit_df(n_patamares=3)
+        for code, depths in {1: (0.25, 0.5), 2: (0.125, 0.75)}.items():
+            for tier, depth in enumerate(depths, start=1):
+                deficit.loc[
+                    (deficit["codigo_submercado"] == code)
+                    & (deficit["patamar_deficit"] == tier),
+                    "corte",
+                ] = depth
+        case = self._make_case(tmp_path, deficit, stages=2, blocks=2, n_tiers=3)
+        loads = {(0, 0): [100.0, 80.0], (0, 1): [60.0, 40.0], (1, 0): [200.0, 120.0]}
+
+        table = convert_bus_deficit_overrides(case, self._id_map(), loads)
+
+        bus0_stage0 = [25.0, 50.0, None, 20.0, 40.0, None]
+        bus0_stage1 = [15.0, 30.0, None, 10.0, 20.0, None]
+        bus1_stage0 = [25.0, 150.0, None, 15.0, 90.0, None]
+        bus1_stage1 = [0.0, 0.0, None, 0.0, 0.0, None]
+        reference = pa.table(
+            {
+                "bus_id": [0] * 12 + [1] * 12,
+                "stage_id": ([0] * 6 + [1] * 6) * 2,
+                "block_id": ([0] * 3 + [1] * 3) * 4,
+                "segment_index": [0, 1, 2] * 8,
+                "depth_mw": bus0_stage0 + bus0_stage1 + bus1_stage0 + bus1_stage1,
+            },
+            schema=pa.schema(
+                [
+                    pa.field("bus_id", pa.int32(), nullable=False),
+                    pa.field("stage_id", pa.int32(), nullable=False),
+                    pa.field("block_id", pa.int32(), nullable=True),
+                    pa.field("segment_index", pa.int32(), nullable=False),
+                    pa.field("depth_mw", pa.float64(), nullable=True),
+                ]
+            ),
+        )
+        assert table is not None
+        assert table.equals(reference, check_metadata=True)
 
 
 class TestMeanBusLoad:

@@ -8,11 +8,16 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from itertools import pairwise
 
 import pandas as pd
 import pyarrow as pa
 
+from novomodelo_bridge.core.bus_deficit import (
+    BusDeficitCurve,
+    DeficitCurveDefect,
+    bus_deficit_override_table,
+    deficit_curve_violation,
+)
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     DiagnosticTable,
@@ -209,31 +214,39 @@ def _check_deficit_curve(
     messages cite. The last segment's depth is never checked.
     """
     subject = f"sistema.dat gives submarket {code} {name}"
-    for (previous_tier, previous), (tier, segment) in pairwise(tiered):
-        if segment.cost <= previous.cost:
+    violation = deficit_curve_violation(
+        [segment.cost for _, segment in tiered],
+        [segment.depth_pu for _, segment in tiered],
+    )
+    if violation is None:
+        return
+    tier = tiered[violation.segment][0]
+    match violation.kind:
+        case DeficitCurveDefect.COST_NOT_INCREASING:
             raise FieldParseError(
-                f"{subject} a deficit cost of {segment.cost:.2f} for tier {tier}, "
-                f"not above the {previous.cost:.2f} of tier {previous_tier}; "
-                "costs must increase from tier to tier.",
+                f"{subject} a deficit cost of {violation.value:.2f} for tier "
+                f"{tier}, not above the {violation.previous:.2f} of tier "
+                f"{tiered[violation.segment - 1][0]}; costs must increase from "
+                "tier to tier.",
                 path="sistema.dat",
                 field="CUSTO DE DEFICIT POR PATAMAR",
             )
-    for tier, segment in tiered[:-1]:
-        depth = segment.depth_pu
-        if depth is None:
+        case DeficitCurveDefect.DEPTH_MISSING:
             raise FieldParseError(
                 f"{subject} no depth for deficit tier {tier}; every tier but the "
                 "last needs one.",
                 path="sistema.dat",
                 field="P.U. CORTE POR PATAMAR",
             )
-        if not math.isfinite(depth) or depth < 0:
+        case DeficitCurveDefect.DEPTH_NOT_FINITE | DeficitCurveDefect.DEPTH_NEGATIVE:
             raise FieldParseError(
-                f"{subject} a depth of {depth} for deficit tier {tier}; it must "
-                "be a number of 0 or more.",
+                f"{subject} a depth of {violation.value} for deficit tier {tier}; "
+                "it must be a number of 0 or more.",
                 path="sistema.dat",
                 field="P.U. CORTE POR PATAMAR",
             )
+        case DeficitCurveDefect.COST_NOT_POSITIVE | DeficitCurveDefect.DEPTH_ON_LAST:
+            raise AssertionError(f"unreachable deficit-curve defect {violation.kind}")
 
 
 def deficit_curves(case: NewaveCase) -> DeficitCurves:
@@ -454,17 +467,6 @@ def convert_bus_penalty_overrides(
     )
 
 
-BUS_DEFICIT_OVERRIDE_SCHEMA = pa.schema(
-    [
-        pa.field("bus_id", pa.int32(), nullable=False),
-        pa.field("stage_id", pa.int32(), nullable=False),
-        pa.field("block_id", pa.int32(), nullable=True),
-        pa.field("segment_index", pa.int32(), nullable=False),
-        pa.field("depth_mw", pa.float64(), nullable=True),
-    ]
-)
-
-
 def convert_bus_deficit_overrides(
     case: NewaveCase,
     id_map: NewaveIdMap,
@@ -483,47 +485,31 @@ def convert_bus_deficit_overrides(
 
     Returns ``None`` when no bus qualifies.
     """
-    qualifying = sorted(
-        (
-            (id_map.bus_id(curve.code), curve.segments)
-            for curve in deficit_curves(case).submarkets
-            if not curve.fictitious and len(curve.segments) >= 2
-        ),
-        key=lambda bus: bus[0],
-    )
-    if not qualifying:
-        return None
-
     num_blocks = case.patamar.numero_patamares or 1
-    bus_ids: list[int] = []
-    stage_ids: list[int] = []
-    block_ids: list[int] = []
-    segment_indices: list[int] = []
-    depths: list[float | None] = []
-    for bus_id, segments in qualifying:
-        for stage_id in range(case.horizon.total_stages):
-            stage_loads = block_loads.get((bus_id, stage_id))
-            for block_id in range(num_blocks):
-                load = 0.0 if stage_loads is None else stage_loads[block_id]
-                for segment_index, segment in enumerate(segments):
-                    bus_ids.append(bus_id)
-                    stage_ids.append(stage_id)
-                    block_ids.append(block_id)
-                    segment_indices.append(segment_index)
-                    depths.append(
+    zeros = [0.0] * num_blocks
+    qualifying = [
+        (id_map.bus_id(curve.code), curve.segments)
+        for curve in deficit_curves(case).submarkets
+        if not curve.fictitious and len(curve.segments) >= 2
+    ]
+    curves = [
+        BusDeficitCurve(
+            bus_id=bus_id,
+            costs=tuple(segment.cost for segment in segments),
+            depths_mw=tuple(
+                tuple(
+                    tuple(
                         None if segment.depth_pu is None else segment.depth_pu * load
+                        for segment in segments
                     )
-
-    return pa.table(
-        {
-            "bus_id": pa.array(bus_ids, type=pa.int32()),
-            "stage_id": pa.array(stage_ids, type=pa.int32()),
-            "block_id": pa.array(block_ids, type=pa.int32()),
-            "segment_index": pa.array(segment_indices, type=pa.int32()),
-            "depth_mw": pa.array(depths, type=pa.float64()),
-        },
-        schema=BUS_DEFICIT_OVERRIDE_SCHEMA,
-    )
+                    for load in block_loads.get((bus_id, stage_id), zeros)[:num_blocks]
+                )
+                for stage_id in range(case.horizon.total_stages)
+            ),
+        )
+        for bus_id, segments in qualifying
+    ]
+    return bus_deficit_override_table(curves, [num_blocks] * case.horizon.total_stages)
 
 
 def _assign_flow_direction(

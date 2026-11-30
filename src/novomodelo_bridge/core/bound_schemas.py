@@ -15,3 +15,13 @@ PUMPING_BOUNDS_SCHEMA = pa.schema(
         pa.field("max_m3s", pa.float64(), nullable=True),
     ]
 )
+
+BUS_DEFICIT_OVERRIDE_SCHEMA = pa.schema(
+    [
+        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("stage_id", pa.int32(), nullable=False),
+        pa.field("block_id", pa.int32(), nullable=True),
+        pa.field("segment_index", pa.int32(), nullable=False),
+        pa.field("depth_mw", pa.float64(), nullable=True),
+    ]
+)

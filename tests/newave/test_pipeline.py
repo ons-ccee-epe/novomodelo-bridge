@@ -28,9 +28,7 @@ _LOG = logging.getLogger(__name__)
 
 def _deficit_table(*rows: tuple[int, int, int, int, float | None]) -> pa.Table:
     """Rows are ``(bus_id, stage_id, block_id, segment_index, depth_mw)``."""
-    from novomodelo_bridge.newave.converters.network import (
-        BUS_DEFICIT_OVERRIDE_SCHEMA,
-    )
+    from novomodelo_bridge.core.bound_schemas import BUS_DEFICIT_OVERRIDE_SCHEMA
 
     names = BUS_DEFICIT_OVERRIDE_SCHEMA.names
     return pa.Table.from_pylist(

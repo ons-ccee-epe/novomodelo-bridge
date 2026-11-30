@@ -49,7 +49,6 @@ from __future__ import annotations
 
 import itertools
 import logging
-import math
 import os
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -57,6 +56,10 @@ from typing import NamedTuple
 
 import pyarrow as pa
 
+from novomodelo_bridge.core.bus_deficit import (
+    DeficitCurveDefect,
+    deficit_curve_violation,
+)
 from novomodelo_bridge.core.diagnostics import (
     ColumnJustify,
     Diagnostic,
@@ -1660,33 +1663,14 @@ def _bus_deficit_costs(buses: Mapping[str, object]) -> dict[int, list[float]]:
     return costs
 
 
-def _deficit_curve_defect(
-    depths: Sequence[float | None], costs: Sequence[float]
-) -> tuple[int, str] | None:
-    """The first defect of a deficit curve as ``(segment, words)``, or ``None``.
-
-    The order is novomodelo's (``deficit_curve.rs::check_deficit_curve``), which
-    reports one defect per curve. A NaN or infinite cost is no defect there, so
-    ``math.isfinite`` must not be applied to *costs*. *depths* and *costs* have
-    the same length, at least one, in segment order.
-    """
-    last = len(costs) - 1
-    for segment, cost in enumerate(costs):
-        if cost <= 0.0:
-            return segment, "Cost not positive"
-    if depths[last] is not None:
-        return last, "Depth on the last segment"
-    for segment in range(1, len(costs)):
-        if costs[segment] <= costs[segment - 1]:
-            return segment, "Cost not above the previous segment"
-    for segment, depth in enumerate(depths[:last]):
-        if depth is None:
-            return segment, "No depth before the last segment"
-        if not math.isfinite(depth):
-            return segment, "Depth not finite"
-        if depth < 0.0:
-            return segment, "Depth below zero"
-    return None
+_DEFECT_WORDS: dict[DeficitCurveDefect, str] = {
+    DeficitCurveDefect.COST_NOT_POSITIVE: "Cost not positive",
+    DeficitCurveDefect.DEPTH_ON_LAST: "Depth on the last segment",
+    DeficitCurveDefect.COST_NOT_INCREASING: "Cost not above the previous segment",
+    DeficitCurveDefect.DEPTH_MISSING: "No depth before the last segment",
+    DeficitCurveDefect.DEPTH_NOT_FINITE: "Depth not finite",
+    DeficitCurveDefect.DEPTH_NEGATIVE: "Depth below zero",
+}
 
 
 def check_bus_deficit_curves(
@@ -1741,9 +1725,17 @@ def check_bus_deficit_curves(
                 [bus_id, stage_id, block, ", ".join(map(str, listed)), len(costs)]
             )
         elif len(key_rows) == len(costs):
-            defect = _deficit_curve_defect([row[4] for row in key_rows], costs)
-            if defect is not None:
-                invalid.append([bus_id, stage_id, block, *defect])
+            violation = deficit_curve_violation(costs, [row[4] for row in key_rows])
+            if violation is not None:
+                invalid.append(
+                    [
+                        bus_id,
+                        stage_id,
+                        block,
+                        violation.segment,
+                        _DEFECT_WORDS[violation.kind],
+                    ]
+                )
 
     if incomplete:
         emit(
