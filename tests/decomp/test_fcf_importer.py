@@ -6,6 +6,7 @@ Synthetic fixtures only: no deck, no novomodelo binary.
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,7 +24,11 @@ from novomodelo_bridge.decomp.converters.anticipated import (
     GnlThermal,
 )
 from novomodelo_bridge.decomp.fcf.cortes import BoundaryCuts, summarize_cut_families
-from novomodelo_bridge.decomp.fcf.coupling import BorrowedOwner, CouplingResolution
+from novomodelo_bridge.decomp.fcf.coupling import (
+    BorrowedOwner,
+    CouplingResolution,
+    lag_months,
+)
 from novomodelo_bridge.decomp.fcf.importer import (
     _DeckCoupling,
     _emit_coupling_diagnostics,
@@ -31,6 +36,7 @@ from novomodelo_bridge.decomp.fcf.importer import (
     _emit_transit_pricing,
     _gnl_targets_from,
     _plan_gnl_ring,
+    _priced_lag_months,
     import_boundary_fcf,
 )
 from novomodelo_bridge.decomp.fcf.mapper import (
@@ -69,8 +75,8 @@ def _no_coupling() -> _DeckCoupling:
         source_only_inflows={},
         couplings=(),
         gnl_plan=None,
-        recent_observations=[],
         names={},
+        unseeded_lag_months=(),
     )
 
 
@@ -91,7 +97,9 @@ def test_emit_import_diagnostics_reports_family_summary_and_dropped_plants() -> 
     )
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, mapping, names={20: "PLANT 20"})
+        _emit_import_diagnostics(
+            cuts, mapping, summary=summarize_cut_families(cuts), names={20: "PLANT 20"}
+        )
 
     by_code = {diagnostic.code: diagnostic for diagnostic in sink}
     assert set(by_code) == {
@@ -115,7 +123,12 @@ def test_emit_import_diagnostics_without_drops_or_plan_reports_only_the_summary(
     cuts = make_boundary_cuts((1,), (make_cut_record(pi_varm=(1.5,), rhs=10.0),))
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, _storage_only_mapping(), names={})
+        _emit_import_diagnostics(
+            cuts,
+            _storage_only_mapping(),
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     assert [diagnostic.code for diagnostic in sink] == [
         "boundary-fcf-cut-family-summary"
@@ -238,7 +251,6 @@ def test_import_boundary_fcf_threads_node_and_graph_stage_ids(
         work_dir=tmp_path / "work",
         cost_scale_factor=1.0,
         config={},
-        initial_conditions={},
     )
 
     assert calls == [
@@ -270,7 +282,6 @@ def test_import_boundary_fcf_graph_stage_id_distinct_from_boundary_stage(
         work_dir=tmp_path / "work",
         cost_scale_factor=1.0,
         config=config,
-        initial_conditions={},
     )
 
     assert calls[0]["stage_id"] == 4
@@ -510,7 +521,11 @@ def test_emit_import_diagnostics_gnl_deviation_reports_the_patamar_spread() -> N
 
     with dx.collect() as sink:
         _emit_import_diagnostics(
-            cuts, _storage_only_mapping(), _june_lag_2_plan(), names={}
+            cuts,
+            _storage_only_mapping(),
+            _june_lag_2_plan(),
+            summary=summarize_cut_families(cuts),
+            names={},
         )
 
     deviation = next(
@@ -540,7 +555,12 @@ def test_emit_import_diagnostics_gnl_deviation_gated_off_without_plan() -> None:
     cuts = _one_submercado_cuts(_gnl_row(6, {1: 0.1}))
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, _storage_only_mapping(), names={})
+        _emit_import_diagnostics(
+            cuts,
+            _storage_only_mapping(),
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     assert [d.code for d in sink] == ["boundary-fcf-cut-family-summary"]
 
@@ -557,7 +577,13 @@ def test_emit_import_diagnostics_gnl_deviation_lists_every_dropped_term() -> Non
     )
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, mapping, _june_lag_2_plan(), names={})
+        _emit_import_diagnostics(
+            cuts,
+            mapping,
+            _june_lag_2_plan(),
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     deviation = next(
         d for d in sink if d.code == "boundary-fcf-gnl-anticipated-deviation"
@@ -587,7 +613,13 @@ def test_emit_import_diagnostics_headline_excludes_near_zero_sum_group() -> None
     )
 
     with dx.collect() as sink:
-        _emit_import_diagnostics(cuts, _storage_only_mapping(), plan, names={})
+        _emit_import_diagnostics(
+            cuts,
+            _storage_only_mapping(),
+            plan,
+            summary=summarize_cut_families(cuts),
+            names={},
+        )
 
     deviation = next(
         d for d in sink if d.code == "boundary-fcf-gnl-anticipated-deviation"
@@ -680,3 +712,92 @@ def test_emit_transit_pricing_is_silent_without_transit_slots() -> None:
         _emit_transit_pricing(MappingResult(cuts=(), dropped=()), (156,), names={})
 
     assert sink == []
+
+
+def test_priced_lag_months_keeps_only_depths_with_a_nonzero_coefficient() -> None:
+    priced = _priced_lag_months(
+        lag_months(2026, 4), (3, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+    )
+
+    assert priced == ((2026, 4), (2026, 2), (2025, 5))
+
+
+def _import_with_unseeded_lag_months(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    months: tuple[tuple[int, int], ...],
+) -> list[dx.Diagnostic]:
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    case, _ = _stub_import_seams(
+        monkeypatch, tmp_path, _boundary_stage_4_cuts(), graph_stage_id=4
+    )
+    monkeypatch.setattr(
+        "novomodelo_bridge.decomp.fcf.importer._read_deck_coupling",
+        lambda *_args: dataclasses.replace(_no_coupling(), unseeded_lag_months=months),
+    )
+
+    with dx.collect() as sink:
+        import_boundary_fcf(
+            case_dir,
+            case,
+            work_dir=tmp_path / "work",
+            cost_scale_factor=1.0,
+            config={},
+        )
+
+    return [
+        diagnostic
+        for diagnostic in sink
+        if diagnostic.code == "boundary-fcf-inflow-lag-unseeded"
+    ]
+
+
+def test_import_boundary_fcf_reports_priced_lag_months_vazoes_does_not_carry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The observation tables of ``vazoes.rvN`` belong to the whole deck: a month
+    is covered for every plant or for none, so the finding is per month and has
+    no per-plant table."""
+    (unseeded,) = _import_with_unseeded_lag_months(
+        tmp_path, monkeypatch, ((2025, 6), (2025, 5))
+    )
+
+    assert unseeded.severity is dx.Severity.INFO
+    assert unseeded.category == "Boundary FCF"
+    assert unseeded.table is None
+    assert unseeded.remediation is None
+    assert "2 months" in unseeded.summary
+    assert "2025-06, 2025-05" in unseeded.summary
+    assert "reads them as zero" in unseeded.summary
+    assert "does not make the results differ from DECOMP's" in unseeded.summary
+
+
+def test_import_boundary_fcf_unseeded_lag_summary_agrees_with_one_month(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (unseeded,) = _import_with_unseeded_lag_months(tmp_path, monkeypatch, ((2025, 6),))
+
+    assert "1 month" in unseeded.summary
+    assert "reads it as zero" in unseeded.summary
+
+
+def test_import_boundary_fcf_is_silent_when_vazoes_covers_every_priced_lag_month(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    case, _ = _stub_import_seams(
+        monkeypatch, tmp_path, _boundary_stage_4_cuts(), graph_stage_id=4
+    )
+
+    with dx.collect() as sink:
+        import_boundary_fcf(
+            case_dir,
+            case,
+            work_dir=tmp_path / "work",
+            cost_scale_factor=1.0,
+            config={},
+        )
+
+    assert "boundary-fcf-inflow-lag-unseeded" not in {d.code for d in sink}
