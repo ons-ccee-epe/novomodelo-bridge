@@ -6,6 +6,7 @@ import polars as pl
 
 from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts._shared import _aggregate_percentile_traces
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -18,6 +19,8 @@ def thermal_generation_chart(
     results: list[ResultComparison],
     pct_df: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Aggregate thermal generation comparison by stage."""
     thermal_data = [r for r in results if r.entity_type == "thermal"]
@@ -28,7 +31,9 @@ def thermal_generation_chart(
         results, "thermal", ""
     )
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
-    traces = _aggregate_percentile_traces(pct_df, "generation_mw", stages, matched_ids)
+    traces = _aggregate_percentile_traces(
+        pct_df, "generation_mw", stages, matched_ids, names=names
+    )
     traces.extend(
         [
             {
@@ -42,7 +47,7 @@ def thermal_generation_chart(
             {
                 "x": stages,
                 "y": [cb_by_stage.get(s, 0) for s in stages],
-                "name": "Novomodelo Mean",
+                "name": f"{names.candidate} Mean",
                 "type": "scatter",
                 "mode": "lines",
                 "line": {"color": COLOR_NOVOMODELO, "width": 2},

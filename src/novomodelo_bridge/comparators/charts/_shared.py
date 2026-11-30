@@ -11,6 +11,7 @@ from __future__ import annotations
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -57,6 +58,8 @@ def _aggregate_percentile_traces(
     variable: str,
     stages: list[int],
     entity_ids: set[int] | None = None,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> list[dict]:
     """Build p10-p90 band + p10/p90 line traces from aggregate percentiles.
 
@@ -86,7 +89,7 @@ def _aggregate_percentile_traces(
             "fill": "toself",
             "fillcolor": _BAND_FILL,
             "line": {"color": _BAND_LINE},
-            "name": "Novomodelo P10–P90",
+            "name": f"{names.candidate} P10–P90",
             "type": "scatter",
             "legendgroup": "band",
             "showlegend": True,
@@ -98,7 +101,7 @@ def _aggregate_percentile_traces(
         {
             "x": stages,
             "y": p10,
-            "name": "Novomodelo P10",
+            "name": f"{names.candidate} P10",
             "type": "scatter",
             "mode": "lines",
             "line": {"color": COLOR_NOVOMODELO, "width": 1, "dash": "dot"},
@@ -108,7 +111,7 @@ def _aggregate_percentile_traces(
         {
             "x": stages,
             "y": p90,
-            "name": "Novomodelo P90",
+            "name": f"{names.candidate} P90",
             "type": "scatter",
             "mode": "lines",
             "line": {"color": COLOR_NOVOMODELO, "width": 1, "dash": "dot"},
@@ -198,6 +201,8 @@ def _plant_gap_table(
     tolerance: float,
     reference_label: str = "NEWAVE",
     note: str | None = None,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-plant gap table: one row per plant, one column per variable.
 
@@ -248,7 +253,7 @@ def _plant_gap_table(
         '<div class="gap-scroll">'
         f'<table class="cost-breakdown-table gap-table" data-prefix="{prefix}">'
         f"<caption>{group} plants: gap over stages, "
-        f"Σ|Novomodelo − {reference_label}| / Σ|{reference_label}|, "
+        f"Σ|{names.candidate} − {reference_label}| / Σ|{reference_label}|, "
         f"Σ|{reference_label}| no smaller than the mean plant's"
         f' <span class="cb-caption-note">— {escape_text(caption_note)}</span>'
         "</caption>"
@@ -265,6 +270,8 @@ def _build_interactive_detail_html(
     prefix: str,
     label: str,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Build the HTML/JS for interactive per-plant detail charts."""
     data_json = json_for_script(js_plants)
@@ -309,7 +316,7 @@ def _build_interactive_detail_html(
                     fill: 'toself',
                     fillcolor: '{_BAND_FILL}',
                     line: {{color: '{_BAND_LINE}'}},
-                    name: 'Novomodelo P10\u2013P90',
+                    name: '{names.candidate} P10\u2013P90',
                     type: 'scatter',
                     legendgroup: 'band',
                     showlegend: true,
@@ -321,13 +328,13 @@ def _build_interactive_detail_html(
                 }});
                 traces.push({{
                     x: s, y: p10,
-                    name: 'Novomodelo P10', type: 'scatter', mode: 'lines',
+                    name: '{names.candidate} P10', type: 'scatter', mode: 'lines',
                     line: {{color: '{COLOR_NOVOMODELO}', width: 1, dash: 'dot'}},
                     legendgroup: 'band', showlegend: false
                 }});
                 traces.push({{
                     x: s, y: p90,
-                    name: 'Novomodelo P90', type: 'scatter', mode: 'lines',
+                    name: '{names.candidate} P90', type: 'scatter', mode: 'lines',
                     line: {{color: '{COLOR_NOVOMODELO}', width: 1, dash: 'dot'}},
                     legendgroup: 'band', showlegend: false
                 }});
@@ -336,11 +343,11 @@ def _build_interactive_detail_html(
                 traces.push({{x: s, y: nw, name: '{reference_label}', type: 'scatter',
                     mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}});
             }}
-            traces.push({{x: s, y: cb, name: 'Novomodelo Mean', type: 'scatter',
+            traces.push({{x: s, y: cb, name: '{names.candidate} Mean', type: 'scatter',
                 mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}});
             var maxCb = d['{var_key}_max_cb'];
             if (maxCb && maxCb.length > 0) {{
-                traces.push({{x: s, y: maxCb, name: 'Novomodelo LP gen_max',
+                traces.push({{x: s, y: maxCb, name: '{names.candidate} LP gen_max',
                     type: 'scatter', mode: 'lines',
                     line: {{color: '{COLOR_NOVOMODELO}', width: 1.5, dash: 'dash'}}}});
             }}

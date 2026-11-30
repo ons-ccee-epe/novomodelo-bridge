@@ -6,6 +6,7 @@ import math
 
 import polars as pl
 
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -51,6 +52,8 @@ def convergence_chart(
     nw_conv: pl.DataFrame,
     novomodelo_conv: pl.DataFrame,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Convergence overlay: The source model vs Novomodelo lower/upper bounds.
 
@@ -65,32 +68,32 @@ def convergence_chart(
     series = [
         (
             _bounds(nw_conv, "lower_bound"),
-            f"{reference_label} ZINF",
+            f"{reference_label} {names.lower_bound}",
             {"color": COLOR_NEWAVE},
         ),
         (
             _bounds(nw_conv, "upper_bound"),
-            f"{reference_label} ZSUP ITER",
+            f"{reference_label} {names.upper_bound}",
             {"color": COLOR_NEWAVE, "dash": "dash"},
         ),
         (
             source_best,
-            f"{reference_label} ZSUP",
+            f"{reference_label} {names.best_upper_bound}",
             {"color": COLOR_NEWAVE, "dash": "dot"},
         ),
         (
             _bounds(novomodelo_conv, "lower_bound"),
-            "Novomodelo Lower",
+            f"{names.candidate} Lower",
             {"color": COLOR_NOVOMODELO},
         ),
         (
             novomodelo_upper,
-            "Novomodelo Upper",
+            f"{names.candidate} Upper",
             {"color": COLOR_NOVOMODELO, "dash": "dash"},
         ),
         (
             _running_min(novomodelo_upper) if source_best else {},
-            "Novomodelo Upper, running min",
+            f"{names.candidate} Upper, running min",
             {"color": COLOR_NOVOMODELO, "dash": "dot"},
         ),
     ]
@@ -99,7 +102,7 @@ def convergence_chart(
         return "<p>No convergence data available.</p>"
 
     layout = {
-        "title": f"Convergence: {reference_label} vs Novomodelo",
+        "title": f"Convergence: {reference_label} vs {names.candidate}",
         "xaxis": {"title": "Iteration"},
         "yaxis": {"title": "Cost (R$)", "type": "log"},
     }

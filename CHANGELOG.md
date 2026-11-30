@@ -18,6 +18,10 @@ links are cobre-bridge's.
 
 - **`convert decomp` notes when the boundary cuts price an inflow month before
   the study** that `vazoes.rvN` does not carry.
+- **`compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` compares two solved
+  Novomodelo runs** of the same or different novomodelo versions, warns about
+  what only one output holds and writes to
+  `CANDIDATE_OUTPUT/version_comparison_artifacts/`.
 
 ### Changed
 

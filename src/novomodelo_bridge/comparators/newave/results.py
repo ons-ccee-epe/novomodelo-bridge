@@ -17,6 +17,10 @@ from typing import TYPE_CHECKING, TypedDict
 import pandas as pd
 import polars as pl
 
+from novomodelo_bridge.comparators.hydro_derived import (
+    MIN_TURBINED_M3S,
+    with_realized_slack_flows,
+)
 from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
@@ -69,11 +73,6 @@ def _make_result(
         rel_diff=rel_diff,
     )
 
-
-# Minimum turbined flow (m³/s) for the derived gen/turbined productivity to be
-# meaningful. At/near zero turbining, generation is also ~0, so the ratio is an
-# undefined 0/0 — those stages are filtered out of the productivity comparison.
-_PRODUCTIVITY_TURB_EPS: float = 1.0e-6
 
 # MEDIAS variable name -> our standard variable name.
 _HYDRO_VAR_MAP: dict[str, str] = {
@@ -467,7 +466,7 @@ def _compare_hydros(
             if nw_gen is None or nw_turb is None or cb_gen is None or cb_turb is None:
                 continue
             # Filter turbined == 0 points out (both sides must turbine).
-            if nw_turb <= _PRODUCTIVITY_TURB_EPS or cb_turb <= _PRODUCTIVITY_TURB_EPS:
+            if nw_turb <= MIN_TURBINED_M3S or cb_turb <= MIN_TURBINED_M3S:
                 continue
             results.append(
                 _make_result(
@@ -898,45 +897,6 @@ def _read_entity_metadata(
     )
 
 
-def _with_realized_slack_flows(novomodelo_hydro: pl.DataFrame) -> pl.DataFrame:
-    """Fold the evaporation and withdrawal LP slacks into their realized flows."""
-    # Reconstruct *realized* evaporation and withdrawal flows from
-    # the LP slacks (Novomodelo's matrix.rs water-balance row uses
-    #    +ζ × pos_slack − ζ × neg_slack = ζ × (base − scheduled)
-    # so realized = scheduled + pos − neg).
-    # ``evaporation_m3s`` from the simulation parquet is already
-    # the LP-output (realized) flow — adding pos/neg slacks
-    # represents the same correction applied symmetrically on
-    # both sides so the comparison is apples-to-apples.
-    recon_cols = {
-        "evaporation_m3s": (
-            "evaporation_violation_pos_m3s",
-            "evaporation_violation_neg_m3s",
-        ),
-        "withdrawal_m3s": (
-            "water_withdrawal_violation_pos_m3s",
-            "water_withdrawal_violation_neg_m3s",
-        ),
-    }
-    adjustments: list[pl.Expr] = []
-    for base, (pos, neg) in recon_cols.items():
-        if (
-            base in novomodelo_hydro.columns
-            and pos in novomodelo_hydro.columns
-            and neg in novomodelo_hydro.columns
-        ):
-            adjustments.append(
-                (
-                    pl.col(base).fill_null(0.0)
-                    + pl.col(pos).fill_null(0.0)
-                    - pl.col(neg).fill_null(0.0)
-                ).alias(base)
-            )
-    if adjustments:
-        novomodelo_hydro = novomodelo_hydro.with_columns(adjustments)
-    return novomodelo_hydro
-
-
 def _novomodelo_hydro(novomodelo_output_dir: Path) -> pl.DataFrame:
     """Novomodelo hydro means joined with the derived flows MEDIAS-USIH reports."""
     from novomodelo_bridge.novomodelo.readers import (
@@ -963,7 +923,7 @@ def _novomodelo_hydro(novomodelo_output_dir: Path) -> pl.DataFrame:
         novomodelo_hydro = novomodelo_hydro.join(
             withdrawal, on=["entity_id", "stage_id"], how="left"
         )
-    return _with_realized_slack_flows(novomodelo_hydro)
+    return with_realized_slack_flows(novomodelo_hydro)
 
 
 def _nw_stage_range(nw_hydro: pl.DataFrame) -> tuple[int, int | None]:

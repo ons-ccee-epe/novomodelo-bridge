@@ -8,6 +8,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _BAND_FILL,
     _BAND_LINE,
 )
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -25,6 +26,8 @@ def line_summary_chart(
     line_bounds: pl.DataFrame | None,
     line_meta: list[dict],
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-line small-multiples comparing the source model vs Novomodelo net flow.
 
@@ -127,7 +130,7 @@ def line_summary_chart(
                     "fill": "toself",
                     "fillcolor": _BAND_FILL,
                     "line": {"color": _BAND_LINE},
-                    "name": "Novomodelo P10–P90",
+                    "name": f"{names.candidate} P10–P90",
                     "hoverinfo": "skip",
                     "type": "scatter",
                     "xaxis": xa,
@@ -200,7 +203,7 @@ def line_summary_chart(
             {
                 "x": stages,
                 "y": cb,
-                "name": "Novomodelo Mean",
+                "name": f"{names.candidate} Mean",
                 "type": "scatter",
                 "mode": "lines",
                 "line": {"color": COLOR_NOVOMODELO, "width": 2},
