@@ -276,7 +276,7 @@ reads = [
   { file = "dadger", register = "DT" },
   { file = "hidr" },
 ]
-summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertimento, turbinamento, desvio e intercâmbio, valores padrão sem registro `PE`) e penalidades de folga hidráulicas escaladas pela produtibilidade equivalente média (ρ_avg) e máxima (ρ_max) das usinas operadas, calculadas do cadastro `hidr.dat` ancorado no volume inicial de `UH`."
+summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertimento, turbinamento, desvio e intercâmbio, valores padrão sem registro `PE`) e penalidades de folga hidráulicas no patamar rígido H = 850 × custo_déficit + 50 R$/MWh, o big-M do modelo de origem, escaladas pela produtibilidade equivalente máxima (ρ_max) das usinas operadas (zeros incluídos, 1,0 quando não há usina), calculadas do cadastro `hidr.dat` ancorado no volume inicial de `UH`."
 
   [[output.field]]
   path = "bus.deficit_segments[].cost"
@@ -317,7 +317,7 @@ summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertime
   path = "hydro.storage_violation_below_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "`10 × custo_déficit × ρ_max × (1e6/3600)`, em R$/hm³: patamar de evaporação convertido a energia equivalente, com ρ_max a maior produtibilidade equivalente entre as usinas operadas. Não há `PENALID` no DECOMP; o valor é sempre derivado."
+  how = "`H × ρ_max × (1e6/3600)`, em R$/hm³: o patamar da folga de evaporação convertido a energia equivalente, com ρ_max a maior produtibilidade equivalente entre as usinas operadas. Não há `PENALID` no DECOMP; o valor é sempre derivado."
 
   [[output.field]]
   path = "hydro.filling_target_violation_cost"
@@ -329,49 +329,49 @@ summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertime
   path = "hydro.turbined_violation_below_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "`10 × custo_déficit × ρ_avg` (folga de turbinamento mínimo, sem `PENALID` no DECOMP)."
+  how = "`H × ρ_max` (folga de turbinamento mínimo, sem `PENALID` no DECOMP)."
 
   [[output.field]]
   path = "hydro.outflow_violation_below_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "`10 × custo_déficit × ρ_avg` (folga de vazão defluente mínima)."
+  how = "`H × ρ_max` (folga de vazão defluente mínima)."
 
   [[output.field]]
   path = "hydro.outflow_violation_above_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "`10 × custo_déficit × ρ_avg` (folga de vazão defluente máxima)."
+  how = "`H × ρ_max` (folga de vazão defluente máxima)."
 
   [[output.field]]
   path = "hydro.generation_violation_below_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" } ]
   status = "derived"
-  how = "`10 × custo_déficit`, em R$/MWh (folga de geração mínima; domínio de energia, sem fator de produtibilidade)."
+  how = "`H`, em R$/MWh (folga de geração mínima; domínio de energia, sem fator de produtibilidade)."
 
   [[output.field]]
   path = "hydro.fpha_violation_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" } ]
   status = "derived"
-  how = "`1,01 × (custo_déficit + 10 × custo_déficit)`, em R$/MWh, sem fator de produtibilidade: a folga da FPHA custa mais que um déficit somado à folga de geração mínima que gerar acima de um plano aliviaria. O manual do DECOMP não traz penalidade para essa folga; o valor segue a regra do NEWAVE (10 × custo_déficit), elevada acima desse piso."
+  how = "`1,01 × (custo_déficit + H)`, em R$/MWh, sem fator de produtibilidade: a folga da FPHA custa mais que um déficit somado à folga de geração mínima que gerar acima de um plano aliviaria. O manual do DECOMP não traz penalidade para essa folga."
 
   [[output.field]]
   path = "hydro.evaporation_violation_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "`10 × custo_déficit × ρ_max` (folga de evaporação, patamar mais alto da ordem de mérito)."
+  how = "`H × ρ_max` (folga de evaporação)."
 
   [[output.field]]
   path = "hydro.water_withdrawal_violation_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "`10 × custo_déficit × ρ_max` (folga de retirada de água para irrigação `TI`)."
+  how = "`H × ρ_max` (folga de retirada de água para irrigação `TI`)."
 
   [[output.field]]
   path = "hydro.inflow_nonnegativity_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "`water_withdrawal_violation_cost + 1` R$/(m³/s): a folga de vazão natural negativa nunca pode ser mais barata que a folga de retirada de água."
+  how = "10 × a maior das cinco folgas de vazão (defluência mínima e máxima, turbinamento mínimo, evaporação e retirada de água), em R$/(m³/s): a folga de vazão natural negativa cria água e por isso fica acima de toda folga de vazão que poderia substituir."
 
   [[output.field]]
   path = "line.exchange_cost"
@@ -3033,14 +3033,19 @@ summary = "Uma entrada por restrição especial que não se reduz a limite de en
     { file = "dadger", register = "HE", item = "valor_penalidade" },
     { file = "dadger", register = "HE", item = "tipo_penalidade" },
     { file = "libs_restricao_eletrica", item = "RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO · custo_violacao" },
+    { file = "hidr", item = "produtibilidade_especifica" },
+    { file = "hidr", item = "a0_volume_cota … a4_volume_cota" },
+    { file = "hidr", item = "canal_fuga_medio" },
+    { file = "hidr", item = "perdas, tipo_perda" },
+    { file = "dadger", register = "UH", item = "volume_inicial" },
   ]
-  how = "`RE`/`HQ`/`HV`/`RI_ANDE`: 10 × o maior custo de déficit do `CD` entre os submercados. `RHE`, cobrada por MWh de violação: com `tipo_penalidade` (campo 9) 0 ou em branco, em que o DECOMP trata a violação como inviabilidade, o mesmo 10 × déficit; com 1, `valor_penalidade` do `HE` (R$/MWh; 1000.0, com aviso, quando ausente ou não positivo). Um `tipo_penalidade` diferente de 0, 1 ou branco, ou que muda entre os estágios de uma restrição, interrompe a conversão. LIBs: `custo_violacao` do `TRATAMENTO-VIOLACAO` quando positivo, senão o mesmo 10 × déficit."
+  how = "`RE`/`RI_ANDE`: H, com H = 850 × o maior custo de déficit do `CD` entre os submercados + 50 R$/MWh. `HQ`: H × ρ_max por hora, e `HV`: H × ρ_max × (1e6/3600) por hm³ (volume do estágio), com ρ_max a maior produtibilidade equivalente entre as usinas operadas. `RHE`, cobrada por MWh de violação: com `tipo_penalidade` (campo 9) 0 ou em branco, em que o DECOMP trata a violação como inviabilidade, H; com 1, `valor_penalidade` do `HE` (R$/MWh; 1000.0, com aviso, quando ausente ou não positivo). Um `tipo_penalidade` diferente de 0, 1 ou branco, ou que muda entre os estágios de uma restrição, interrompe a conversão. LIBs: `custo_violacao` do `TRATAMENTO-VIOLACAO` quando positivo, senão H."
 
   [[output.field]]
   path = "constraints[].slack.penalty_basis"
   from = []
   status = "derived"
-  how = "Como o Novomodelo cobra a folga: `per_unit` na `RHE` (penalidade por MWh de violação, igual em estágio semanal e mensal); `per_hour` em `RE`, `HQ`, `HV`, LIBs e `RI_ANDE` (penalidade × horas da restrição)."
+  how = "Como o Novomodelo cobra a folga: `per_unit` na `RHE` (penalidade por MWh de violação, igual em estágio semanal e mensal) e no `HV` (volume do estágio em hm³: a penalidade é por hm³ de violação, sem multiplicar pelas horas); `per_hour` em `RE`, `HQ`, LIBs e `RI_ANDE` (penalidade × horas da restrição)."
 
 # ---------------------------------------------------------------------------
 # constraints/generic_constraint_bounds.parquet
