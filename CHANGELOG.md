@@ -14,11 +14,30 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+- **`convert decomp` notes when the boundary cuts price an inflow month before
+  the study** that `vazoes.rvN` does not carry.
+
 ### Changed
 
+- **BREAKING: `convert decomp` writes the deck's pre-study inflows to
+  `initial_conditions.json` in every case** and notes a deck with none.
+  `novomodelo validate` may warn on negative values and a partly observed
+  month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
   times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
   is unchanged. Results change; reconvert DECOMP cases.
+- **`convert newave` splits each backward trial point into at most five
+  opening blocks in `config.json`, instead of two:** the backward pass of a run
+  with many workers waits less. Results change; reconvert NEWAVE cases.
+
+### Fixed
+
+- **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
+  until all its machines were in** and let an expanding plant exceed its
+  machines in service. The limits now hold within those machines; a VAZMINT
+  before filling starts is left out with a note. Results change; reconvert.
 
 ## [0.22.1] - 2026-11-24
 

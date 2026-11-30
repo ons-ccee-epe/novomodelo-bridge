@@ -1027,46 +1027,191 @@ class TestConvertStorageBoundsRamp:
         # all-valid mock.
         assert list(jur["stage_id"]) == [0, 1, 2, 3]
 
-    def test_ramp_row_wins_over_modif_at_same_stage(self, tmp_path) -> None:
-        """A ramp row wins over a colliding GHMIN row at the same (hydro, stage).
 
-        JURUENA's ramp window is stages 2 and 3. Injecting a GHMIN override for
-        JURUENA (309) at stage 2 creates a duplicate ``(hydro_id, stage_id)``
-        pair. Per the ramp-wins rule the ramp row is kept and the GHMIN row is
-        dropped: exactly one row remains at that key, with all caps ``0.0`` and a
-        null ``min_generation`` ramp signature — the GHMIN minimum is gone.
-        """
-        from novomodelo_bridge.newave.converters.hydro import convert_storage_bounds
+_FLOOR_CUT = "hydro-bounds-floor-above-machines-in-service"
+_OUTFLOW_BEFORE_FILLING = "hydro-bounds-outflow-before-filling-dropped"
 
-        case = _ne_filling_case(tmp_path)
-        id_map = _ne_filling_id_map()
-        juruena_id = id_map.hydro_id(309)
-        with (
+
+def _dated(kind: str, year: int, month: int, value: float) -> dict:
+    """A dated MODIF.DAT temporal record as ``_extract_temporal_overrides`` yields
+    it; a VMINT or VMAXT volume is in hm³."""
+    return {
+        "type": kind,
+        "period": None,
+        "year": year,
+        "month": month,
+        "value": value,
+        "unit": "h",
+    }
+
+
+class TestFillingRampMerge:
+    """A filling plant's ramp row and a modif.dat or ghmin.dat bound on the same
+    (hydro, stage) merge into one row that keeps both.
+
+    With the first unit entering Dec-2024 under the Sep-2024 horizon, JURUENA
+    is before filling at stage 0, filling at stage 1, in operation with no
+    machine at stage 2 and with one (222.2 m³/s, 200 MW) at stage 3; from stage
+    4 both machines are in service and no ramp row is written.
+    """
+
+    def _case(self, tmp_path):
+        case = _ne_filling_case(
+            tmp_path, first_unit_entry="2024-12-01", modif=modif_mock()
+        )
+        case.files = dataclasses.replace(case.files, modif=tmp_path / "modif.dat")
+        return case
+
+    def _patches(self, overrides, ghmin):
+        return (
             patch(
-                "novomodelo_bridge.newave.converters.hydro.bounds.read_cadastro",
-                return_value=_make_ne_cadastro(),
+                "novomodelo_bridge.newave.converters.hydro.bounds._extract_temporal_overrides",
+                return_value={309: list(overrides)},
             ),
-            # GHMIN for JURUENA (309) at stage 2 — inside the ramp window [2, 4).
             patch(
                 "novomodelo_bridge.newave.converters.hydro.bounds._read_ghmin_per_stage",
-                return_value={309: {2: 123.0}},
+                return_value={309: dict(ghmin)},
             ),
-        ):
-            tbl = convert_storage_bounds(case, id_map)
+        )
+
+    def _run(
+        self,
+        tmp_path,
+        overrides: Sequence[dict] = (),
+        ghmin: dict[int, float] | None = None,
+    ) -> tuple[pd.DataFrame, list[dx.Diagnostic]]:
+        from novomodelo_bridge.newave.converters.hydro import convert_storage_bounds
+
+        id_map = _ne_filling_id_map()
+        overrides_patch, ghmin_patch = self._patches(overrides, ghmin or {})
+        with dx.collect() as collected, overrides_patch, ghmin_patch:
+            tbl = convert_storage_bounds(self._case(tmp_path), id_map)
         assert tbl is not None
         df = tbl.to_pandas()
-        at_stage_2 = df[(df["hydro_id"] == juruena_id) & (df["stage_id"] == 2)]
-        # Exactly one row survives at the colliding key.
-        assert len(at_stage_2) == 1
-        row = at_stage_2.iloc[0]
-        # It is the ramp row: zero caps, not the GHMIN minimum of 123.0.
-        assert row["max_turbined_m3s"] == 0.0
-        assert row["max_generation_mw"] == 0.0
-        assert row["min_generation_mw"] == 0.0
-        # Stage 3 (no GHMIN collision) keeps its ramp row too.
-        at_stage_3 = df[(df["hydro_id"] == juruena_id) & (df["stage_id"] == 3)]
-        assert len(at_stage_3) == 1
-        assert at_stage_3.iloc[0]["max_generation_mw"] == 0.0
+        rows = df[df["hydro_id"] == id_map.hydro_id(309)].set_index("stage_id")
+        assert rows.index.is_unique
+        return rows, collected
+
+    def test_deck_storage_and_outflow_survive_on_a_ramp_stage(self, tmp_path) -> None:
+        rows, _ = self._run(
+            tmp_path,
+            [
+                _dated("VMINT", 2024, 11, 1.0),
+                _dated("VMAXT", 2024, 11, 2.5),
+                _dated("VAZMINT", 2024, 10, 15.0),
+            ],
+        )
+        stage = rows.loc[2]
+        assert stage["min_storage_hm3"] == pytest.approx(1.0)
+        assert stage["max_storage_hm3"] == pytest.approx(2.5)
+        assert stage["min_outflow_m3s"] == pytest.approx(15.0)
+        assert stage["max_turbined_m3s"] == 0.0
+        assert stage["max_generation_mw"] == 0.0
+        assert stage["min_generation_mw"] == 0.0
+        assert rows.loc[1, "min_outflow_m3s"] == pytest.approx(15.0)
+
+    def test_tighter_deck_ceiling_wins_over_the_machines_in_service(
+        self, tmp_path
+    ) -> None:
+        rows, _ = self._run(
+            tmp_path,
+            [
+                _dated("TURBMAXT", 2024, 11, 500.0),
+                _dated("TURBMAXT", 2024, 12, 100.0),
+            ],
+        )
+        assert rows.loc[2, "max_turbined_m3s"] == 0.0
+        assert rows.loc[3, "max_turbined_m3s"] == pytest.approx(100.0)
+        assert rows.loc[3, "max_generation_mw"] == pytest.approx(200.0)
+
+    def test_deck_floor_above_the_machines_in_service_is_held_to_them(
+        self, tmp_path
+    ) -> None:
+        rows, collected = self._run(
+            tmp_path, [_dated("TURBMINT", 2024, 12, 300.0)], ghmin={3: 250.0}
+        )
+        assert rows.loc[3, "min_turbined_m3s"] == pytest.approx(222.2)
+        assert rows.loc[3, "min_generation_mw"] == pytest.approx(200.0)
+        assert rows.loc[4, "min_turbined_m3s"] == pytest.approx(300.0)
+        (warning,) = [d for d in collected if d.code == _FLOOR_CUT]
+        assert warning.severity is Severity.WARNING
+        assert warning.table is not None
+        assert warning.table.rows == [
+            [309, "JURUENA", "Min turbined flow (m³/s)", "3", 300.0, 222.2],
+            [309, "JURUENA", "Min generation (MW)", "3", 250.0, 200.0],
+        ]
+
+    def test_deck_floor_within_the_machines_in_service_is_kept(self, tmp_path) -> None:
+        rows, collected = self._run(tmp_path, ghmin={3: 150.0})
+        assert rows.loc[3, "min_generation_mw"] == pytest.approx(150.0)
+        assert not [d for d in collected if d.code == _FLOOR_CUT]
+
+    def test_ghmin_on_a_stage_without_machines_is_held_to_zero(self, tmp_path) -> None:
+        rows, collected = self._run(tmp_path, ghmin={2: 123.0})
+        assert rows.loc[2, "max_turbined_m3s"] == 0.0
+        assert rows.loc[2, "max_generation_mw"] == 0.0
+        assert rows.loc[2, "min_generation_mw"] == 0.0
+        (warning,) = [d for d in collected if d.code == _FLOOR_CUT]
+        assert warning.table is not None
+        assert warning.table.rows == [
+            [309, "JURUENA", "Min generation (MW)", "2", 123.0, 0.0]
+        ]
+
+    def test_minimum_outflow_before_filling_is_left_out_with_a_note(
+        self, tmp_path
+    ) -> None:
+        rows, collected = self._run(tmp_path, [_dated("VAZMINT", 2024, 9, 15.0)])
+        assert pd.isna(rows.loc[0, "min_outflow_m3s"])
+        assert rows.loc[1, "min_outflow_m3s"] == pytest.approx(15.0)
+        (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
+        assert note.severity is Severity.INFO
+        assert note.table is not None
+        assert note.table.rows == [[309, "JURUENA", "0", 15.0]]
+
+    def test_ramp_without_deck_bounds_reports_nothing(self, tmp_path) -> None:
+        _, collected = self._run(tmp_path)
+        assert not [
+            d for d in collected if d.code in (_FLOOR_CUT, _OUTFLOW_BEFORE_FILLING)
+        ]
+
+    def test_ceiling_stays_at_the_machines_in_service_after_the_clamp(
+        self, tmp_path
+    ) -> None:
+        """A floor left above the machines in service would have the clamp raise
+        the ramp ceiling to it, handing the plant machines it does not have yet."""
+        from novomodelo_bridge.core.emission_checks import (
+            clamp_hydro_bounds_to_declared,
+        )
+        from novomodelo_bridge.newave.converters.hydro import (
+            convert_hydros,
+            convert_per_stage_capacity_caps,
+            convert_storage_bounds,
+        )
+        from novomodelo_bridge.newave.pipeline import _fold_per_stage_capacity_caps
+
+        case = self._case(tmp_path)
+        id_map = _ne_filling_id_map()
+        overrides_patch, ghmin_patch = self._patches(
+            [_dated("TURBMINT", 2024, 12, 300.0)], {3: 250.0}
+        )
+        with dx.collect() as collected, overrides_patch, ghmin_patch:
+            clamped = clamp_hydro_bounds_to_declared(
+                convert_hydros(case, id_map),
+                _fold_per_stage_capacity_caps(
+                    convert_storage_bounds(case, id_map),
+                    convert_per_stage_capacity_caps(case, id_map),
+                ),
+                source_codes={id_map.hydro_id(c): c for c in id_map.all_hydro_codes},
+                raise_to_minimum=True,
+            )
+        assert clamped is not None
+        df = clamped.to_pandas()
+        stage = df[(df["hydro_id"] == id_map.hydro_id(309)) & (df["stage_id"] == 3)]
+        assert stage["max_turbined_m3s"].tolist() == [pytest.approx(222.2)]
+        assert stage["max_generation_mw"].tolist() == [pytest.approx(200.0)]
+        assert "hydro-bounds-raised-to-declared-minimum" not in [
+            d.code for d in collected
+        ]
 
 
 class TestMergeHydroBoundsMaxGenColumn:
@@ -1432,7 +1577,13 @@ class TestExpansionRampBounds:
     def _id_map(self) -> NewaveIdMap:
         return NewaveIdMap(subsystem_ids=[1], hydro_codes=[1, 2], thermal_codes=[])
 
-    def _run(self, tmp_path) -> pd.DataFrame:
+    def _run(
+        self,
+        tmp_path,
+        *,
+        plant_2: Sequence[dict] = (),
+        ghmin: dict[int, dict[int, float]] | None = None,
+    ) -> pd.DataFrame:
         from novomodelo_bridge.newave.converters.hydro import (
             convert_per_stage_capacity_caps,
             convert_storage_bounds,
@@ -1441,9 +1592,15 @@ class TestExpansionRampBounds:
 
         case = _ee_expansion_case(tmp_path, modif=modif_mock())
         case.files = dataclasses.replace(case.files, modif=tmp_path / "modif.dat")
-        with patch(
-            "novomodelo_bridge.newave.converters.hydro.bounds._extract_temporal_overrides",
-            return_value={1: self._VMINT, 2: self._VMINT},
+        with (
+            patch(
+                "novomodelo_bridge.newave.converters.hydro.bounds._extract_temporal_overrides",
+                return_value={1: self._VMINT, 2: [*self._VMINT, *plant_2]},
+            ),
+            patch(
+                "novomodelo_bridge.newave.converters.hydro.bounds._read_ghmin_per_stage",
+                return_value=ghmin or {},
+            ),
         ):
             tbl = _fold_per_stage_capacity_caps(
                 convert_storage_bounds(case, self._id_map()),
@@ -1478,6 +1635,31 @@ class TestExpansionRampBounds:
         row = df[(df.hydro_id == 1) & (df.stage_id == 2)].iloc[0]
         assert row.min_storage_hm3 == pytest.approx(60.0)
         assert row.max_generation_mw == pytest.approx(450.0)
+
+    def test_ghmin_above_the_machines_in_service_is_held_to_them(
+        self, tmp_path
+    ) -> None:
+        # Conjunto 1 alone is in service at stage 2: 3 x 150 = 450 MW.
+        with dx.collect() as collected:
+            df = self._run(tmp_path, ghmin={2: {2: 500.0}})
+        row = df[(df.hydro_id == 1) & (df.stage_id == 2)].iloc[0]
+        assert row.min_generation_mw == pytest.approx(450.0)
+        assert row.max_generation_mw == pytest.approx(450.0)
+        (warning,) = [d for d in collected if d.code == _FLOOR_CUT]
+        assert warning.table is not None
+        assert warning.table.rows == [
+            [2, "USINA_B", "Min generation (MW)", "2", 500.0, 450.0]
+        ]
+
+    def test_looser_turbmaxt_yields_to_the_machines_in_service(self, tmp_path) -> None:
+        # Conjunto 1 alone turbines 3 x 176.5 = 529.5 m³/s through stage 5; the
+        # TURBMAXT binds once all machines are in, from stage 6.
+        df = self._run(tmp_path, plant_2=[_dated("TURBMAXT", 2024, 3, 700.0)])
+        plant = df.query("hydro_id == 1").set_index("stage_id")
+        assert plant.loc[2:5, "max_turbined_m3s"].tolist() == [pytest.approx(529.5)] * 4
+        assert (
+            plant.loc[6:11, "max_turbined_m3s"].tolist() == [pytest.approx(700.0)] * 6
+        )
 
     def test_ramp_turbined_cap_is_rated_at_the_declared_head(self, tmp_path) -> None:
         # Before the entry the cap equals what the plant declares with the
