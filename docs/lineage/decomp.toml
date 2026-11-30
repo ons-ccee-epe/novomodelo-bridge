@@ -371,7 +371,7 @@ summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertime
   path = "hydro.inflow_nonnegativity_cost"
   from = [ { file = "dadger", register = "CD", item = "custo" }, { file = "hidr", item = "produtibilidade_especifica" }, { file = "hidr", item = "a0_volume_cota … a4_volume_cota" }, { file = "hidr", item = "canal_fuga_medio" }, { file = "hidr", item = "perdas, tipo_perda" }, { file = "dadger", register = "UH", item = "volume_inicial" } ]
   status = "derived"
-  how = "10 × a maior das cinco folgas de vazão (defluência mínima e máxima, turbinamento mínimo, evaporação e retirada de água), em R$/(m³/s): a folga de vazão natural negativa cria água e por isso fica acima de toda folga de vazão que poderia substituir."
+  how = "10 × a maior das cinco folgas de vazão (defluência mínima e máxima, turbinamento mínimo, evaporação e retirada de água), em R$/(m³/s·h): a folga de vazão natural negativa cria água e por isso fica acima de toda folga de vazão que poderia substituir."
 
   [[output.field]]
   path = "line.exchange_cost"
