@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.core.penalties import FlowMicroCosts
-from novomodelo_bridge.core.units import HM3_PER_M3S_HOUR
+from novomodelo_bridge.core.units import HM3_PER_M3S_HOUR, HM3_TO_MWH_PER_RHO
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -29,6 +29,16 @@ FLOW_SLACK_KEYS = (
 def hard_tier_cost(max_deficit: float) -> float:
     """The source model's big-M in R$/MWh: 850 times the largest deficit cost plus 50."""
     return 850.0 * max_deficit + 50.0
+
+
+def flow_slack_cost(max_deficit: float, rho_max: float) -> float:
+    """The hard tier in R$/(m³/s·h): :func:`hard_tier_cost` times ``rho_max`` in MW/(m³/s)."""
+    return hard_tier_cost(max_deficit) * rho_max
+
+
+def volume_slack_cost(max_deficit: float, rho_max: float) -> float:
+    """The hard tier in R$/hm³, the volumetric form of :func:`flow_slack_cost`."""
+    return flow_slack_cost(max_deficit, rho_max) * HM3_TO_MWH_PER_RHO
 
 
 def max_productivity(productivities: Iterable[float]) -> float:

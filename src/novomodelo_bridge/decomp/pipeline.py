@@ -47,7 +47,6 @@ from novomodelo_bridge.core.libs_index import unread_lines_diagnostic
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
 from novomodelo_bridge.core.source_text import tab_character_diagnostic
 from novomodelo_bridge.core.tolerances import beyond_written_precision
-from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
 from novomodelo_bridge.decomp import (
     bounds_accumulator,
     constraint_registers,
@@ -2455,9 +2454,6 @@ def _shared_emitter_inputs(
     ValueError
         If the deck has no ``UH`` records.
     """
-    big_m = penalties_conv.hard_tier_cost(deficit_cost)
-    flow_penalty = big_m * rho_max
-    volume_penalty = flow_penalty * HM3_TO_MWH_PER_RHO
     line_map = constraints_conv.build_fi_line_map(lines_doc["lines"])
     uh = as_frame(dadger.uh(df=True))
     if uh is None:
@@ -2468,9 +2464,9 @@ def _shared_emitter_inputs(
         for _, row in operated_uh.iterrows()
     }
     return _SharedEmitterInputs(
-        big_m,
-        flow_penalty,
-        volume_penalty,
+        penalties_conv.hard_tier_cost(deficit_cost),
+        penalties_conv.flow_slack_cost(deficit_cost, rho_max),
+        penalties_conv.volume_slack_cost(deficit_cost, rho_max),
         line_map,
         hydro_to_ree,
         ConstraintIdAllocator(),

@@ -20,9 +20,11 @@ from novomodelo_bridge.decomp.converters.penalties import (
     FLOW_SLACK_KEYS,
     INFLOW_SLACK_FACTOR,
     flow_micro_costs,
+    flow_slack_cost,
     hard_tier_cost,
     inflow_slack_cost,
     max_productivity,
+    volume_slack_cost,
     with_fictitious_exchange_cost,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
@@ -171,6 +173,17 @@ def test_hydro_block_is_priced_at_the_hard_tier() -> None:
         == 0.9 * deficit * rho_max * HM3_TO_MWH_PER_RHO
     )
     assert list(hydro)[-1] == "inflow_nonnegativity_cost"
+
+
+@pytest.mark.parametrize("deficit", [4500.0, 8291.25])
+@pytest.mark.parametrize("rho", [0.05, _DECOMP_MINI_RHO_MAX])
+def test_constraint_slack_prices_are_the_hydro_block_hard_tier(
+    deficit: float, rho: float
+) -> None:
+    hydro = convert_penalties(deficit, rho)["hydro"]
+
+    assert flow_slack_cost(deficit, rho) == hydro["evaporation_violation_cost"]
+    assert volume_slack_cost(deficit, rho) == hydro["storage_violation_below_cost"]
 
 
 @pytest.mark.parametrize("deficit", [4500.0, 8291.25])
