@@ -3,9 +3,9 @@ lines and system spillage.
 
 Each side's values come from the readers' native-unit frames, so two identical
 runs differ by exactly zero; nothing is converted or rounded. The hydro frame
-folds the evaporation and withdrawal slacks into realized flows, a null flow or
-slack reading as 0, and derives the productivity the way the track comparators
-do. The functions emit no Diagnostic of their own: those of the readers reach the
+folds the evaporation and withdrawal slacks into realized flows and derives the
+productivity with ``comparators.hydro_derived``, as the track comparators do.
+The functions emit no Diagnostic of their own: those of the readers reach the
 enclosing sink tagged with the side.
 """
 
@@ -17,6 +17,10 @@ from typing import cast
 
 import polars as pl
 
+from novomodelo_bridge.comparators.hydro_derived import (
+    MIN_TURBINED_M3S,
+    with_realized_slack_flows,
+)
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.comparators.version.alignment import (
     AlignedPair,
@@ -54,24 +58,6 @@ ROW_GROUPS: tuple[str, ...] = (
 )
 
 _KEYS = ["entity_id", "stage_id"]
-
-# Realized flow, its positive slack, its negative slack; every column in m3/s.
-_REALIZED_FLOWS = (
-    (
-        "evaporation_m3s",
-        "evaporation_violation_pos_m3s",
-        "evaporation_violation_neg_m3s",
-    ),
-    (
-        "withdrawal_m3s",
-        "water_withdrawal_violation_pos_m3s",
-        "water_withdrawal_violation_neg_m3s",
-    ),
-)
-
-# m3/s: at or below it generation and turbined flow are both about zero, so
-# their ratio is an undefined 0/0 and no productivity is reported.
-_MIN_TURBINED_M3S = 1.0e-6
 
 _SPILLAGE_COLUMNS = {
     "total_mw": "spill_energy_total_mw",
@@ -121,21 +107,12 @@ def _hydro_frame(output_dir: Path, variables: Sequence[str]) -> pl.DataFrame:
     if "withdrawal_m3s" in variables:
         withdrawal = read_novomodelo_hydro_withdrawal(output_dir)
         frame = frame.join(_keyed(withdrawal), on=_KEYS, how="left")
-    realized = [
-        (
-            pl.col(flow).fill_null(0.0)
-            + pl.col(positive).fill_null(0.0)
-            - pl.col(negative).fill_null(0.0)
-        ).alias(flow)
-        for flow, positive, negative in _REALIZED_FLOWS
-        if flow in frame.columns
-    ]
     productivity = (
-        pl.when(pl.col("turbined_m3s") > _MIN_TURBINED_M3S)
+        pl.when(pl.col("turbined_m3s") > MIN_TURBINED_M3S)
         .then(pl.col("generation_mw") / pl.col("turbined_m3s"))
         .alias("productivity_mw_per_m3s")
     )
-    return frame.with_columns(*realized, productivity)
+    return with_realized_slack_flows(frame).with_columns(productivity)
 
 
 def _spillage_frame(output_dir: Path) -> pl.DataFrame:

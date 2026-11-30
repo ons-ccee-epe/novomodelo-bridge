@@ -82,6 +82,7 @@ from novomodelo_bridge.comparators.decomp.ree_energy import (
     ReeEnergyRule,
     build_ree_energy_rule,
 )
+from novomodelo_bridge.comparators.hydro_derived import MIN_TURBINED_M3S
 from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
@@ -169,13 +170,6 @@ def _emit_unreadable(
         report_file_unreadable_diagnostic(file_name, decomp_dir, effect, exc),
         logger=_LOG,
     )
-
-
-#: Minimum turbined flow (m³/s) for the derived gen/turbined productivity
-#: to be meaningful -- mirrors
-#: :data:`novomodelo_bridge.comparators.newave.results._PRODUCTIVITY_TURB_EPS`: near-zero
-#: turbining makes generation/turbined an undefined 0/0 on both sides.
-_PRODUCTIVITY_TURBINED_EPS: float = 1.0e-6
 
 
 @dataclass(frozen=True)
@@ -552,10 +546,7 @@ def _hydro_productivity_results(
         if turb is None:
             continue
         nw_turb, cb_turb = turb
-        if (
-            nw_turb <= _PRODUCTIVITY_TURBINED_EPS
-            or cb_turb <= _PRODUCTIVITY_TURBINED_EPS
-        ):
+        if nw_turb <= MIN_TURBINED_M3S or cb_turb <= MIN_TURBINED_M3S:
             continue
         nw_code, stage = key
         nw_value = nw_gen / nw_turb
