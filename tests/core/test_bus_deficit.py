@@ -38,7 +38,6 @@ _BLOCKS_PER_STAGE = [3, 2]
 def _curve(
     bus_id: int, segments: int, blocks_per_stage: Sequence[int]
 ) -> BusDeficitCurve:
-    """Depth ``stage * 100 + block * 10 + segment``; the last segment's is null."""
     depths = tuple(
         tuple(
             tuple(

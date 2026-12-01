@@ -1,11 +1,7 @@
 """Solved twin of the DECOMP bus-deficit depth file.
 
-Solves the committed DECOMP mini deck, converted with subsystem 4's stage-1
-load raised in a copy so its bus runs short, with and without
-``constraints/penalty_overrides_bus_deficit.parquet``. The deficit cost
-novomodelo books per (scenario, stage) is checked against the bus curves priced
-at the deficit it simulates: the file's depths when it is present, the bus
-curve's own depths when it is not.
+Subsystem 4's stage-1 load is raised in a copy of the mini deck so its bus
+runs short.
 """
 
 from __future__ import annotations
@@ -69,7 +65,7 @@ def _converted_case(tmp: Path) -> Path:
 
 @pytest.fixture(scope="module")
 def raised_load_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The converted raised-load case; tests copy it and must not mutate it."""
+    """Tests copy this case and must not mutate it."""
     return _converted_case(tmp_path_factory.mktemp("raised_load"))
 
 

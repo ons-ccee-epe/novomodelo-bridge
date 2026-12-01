@@ -1448,7 +1448,6 @@ def _run_cadastro_pipeline(
 
     *turbine_limits* replaces the default flat turbined-flow limits.
     *ac_frames* gives the mock deck the ``AC`` frames of other registers.
-    *buses_doc* replaces the empty ``system/buses.json`` document.
     *bus_deficit_overrides* patches the table builder; ``None`` leaves it unpatched.
     """
     from novomodelo_bridge.decomp.files import DecompFiles
@@ -1898,16 +1897,6 @@ class TestBusDeficitOverrides:
         case = tmp_path / "case"
         assert not (case / "system" / "buses.json").exists()
         assert not (case / "constraints").exists()
-
-    def test_a_valid_table_passes_the_gate(self, tmp_path: Path) -> None:
-        dst = _run_cadastro_pipeline(
-            tmp_path,
-            ac_volmax_frame=None,
-            buses_doc=_two_segment_buses(),
-            bus_deficit_overrides=_valid_deficit_table(),
-        )
-
-        assert (dst / "system" / "buses.json").is_file()
 
     def test_a_valid_table_is_written_as_built(self, tmp_path: Path) -> None:
         dst = _run_cadastro_pipeline(

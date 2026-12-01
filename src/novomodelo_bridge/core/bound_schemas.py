@@ -1,4 +1,4 @@
-"""Shared PyArrow schemas for bounds tables emitted by both tracks.
+"""Shared PyArrow schemas for the tables both tracks emit.
 
 Schemas that appear in both NEWAVE and DECOMP output live here so neither track
 imports from the other.

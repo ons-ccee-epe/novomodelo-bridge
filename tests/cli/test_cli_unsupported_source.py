@@ -96,7 +96,6 @@ def _loaded_subsystem_without_cd(deck: Path) -> AbstractContextManager[None]:
 
 
 def _deck_without_cd(deck: Path) -> AbstractContextManager[None]:
-    """No subsystem has a CD deficit curve."""
     _without_cd_lines(deck, lambda line: not line.startswith("CD "))
     return nullcontext()
 

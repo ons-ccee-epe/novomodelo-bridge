@@ -405,7 +405,6 @@ class TestItaipuWithRi:
         case = _case(dadger, calendar)
         doc = convert_load_factors(
             case,
-            _ID_MAP_ITAIPU,
             _dp_loads(case, _ID_MAP_ITAIPU),
             extra_bus_loads=extra_bus_loads,
         )
@@ -481,7 +480,7 @@ class TestItaipuNoRi:
         assert set(with_none[with_none["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
 
         doc = convert_load_factors(
-            case, _ID_MAP_ITAIPU, _dp_loads(case, _ID_MAP_ITAIPU), extra_bus_loads=None
+            case, _dp_loads(case, _ID_MAP_ITAIPU), extra_bus_loads=None
         )
         assert all(e["bus_id"] != iv_bus for e in doc["load_factors"])
 
@@ -517,7 +516,6 @@ class TestNoItaipu:
 
         doc = convert_load_factors(
             case,
-            _ID_MAP_NO_ITAIPU,
             _dp_loads(case, _ID_MAP_NO_ITAIPU),
             extra_bus_loads=None,
         )

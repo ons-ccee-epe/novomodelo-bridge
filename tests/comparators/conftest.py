@@ -37,15 +37,11 @@ def _patch_shared_case(
     id_map: DecompIdMap,
     dadger: object | None = None,
 ) -> None:
-    """Patch the shared ``DecompCase.from_directory`` build so
-    ``build_decomp_dataset``'s ``case.id_map``/``case.dadger`` resolve to
-    *id_map*/*dadger* without touching the filesystem -- the case is now
-    built unconditionally, before ``_read_aligned_frames`` runs, so every
-    fixture exercising ``build_decomp_dataset`` against a bare ``tmp_path``
-    needs this (mirrors ``_patch_aligned_frames``'s own "patch at the seam"
-    convention; monkeypatch's last ``setattr`` wins, so a test needing a
-    specific id map calls this again after ``_patch_aligned_frames``). The
-    deficit readers are stubbed by :func:`_patch_deficit_readers`.
+    """Make ``DecompCase.from_directory`` return a case over *id_map*/*dadger*.
+
+    ``build_decomp_dataset`` builds the case before ``_read_aligned_frames``, so
+    a bare-``tmp_path`` test needs this even with that reader stubbed; to set a
+    specific id map, call it after ``_patch_aligned_frames`` (last ``setattr`` wins).
     """
     fake_dadger = _FakeDadger() if dadger is None else dadger
     monkeypatch.setattr(
@@ -64,36 +60,15 @@ def _patch_aligned_frames(
         "novomodelo_bridge.comparators.decomp.results._read_aligned_frames",
         lambda *_args, **_kwargs: aligned,
     )
-    # The shared ``DecompCase`` build now runs unconditionally at
-    # the top of ``build_decomp_dataset`` (before ``_read_aligned_frames``,
-    # which this stub bypasses) -- degenerate but valid, so a bare
-    # ``tmp_path`` keeps working; tests needing a specific id map call
-    # ``_patch_shared_case`` again afterwards (monkeypatch's last ``setattr``
-    # wins).
     _patch_shared_case(monkeypatch, id_map=DecompIdMap(bus_codes=(), bus_names=()))
-    # ``build_decomp_dataset`` also calls
-    # ``read_novomodelo_bus_aggregates`` directly (outside ``_read_aligned_frames``).
-    # Unlike the other novomodelo readers it does NOT degrade to empty on a missing
-    # case -- it raises ``NovomodeloPartitionMissingError`` for a missing
-    # ``hydro_bus_generation`` partition, which a bare ``tmp_path`` always
-    # trips. Stub it here too, so every fixture that does not care about
-    # the Energy Balance metadata (the vast majority) keeps working
-    # against a bare ``tmp_path``; tests that DO care override this again
-    # afterwards (monkeypatch's last ``setattr`` wins).
+    # Both readers run outside ``_read_aligned_frames`` and raise
+    # ``NovomodeloPartitionMissingError`` on a bare ``tmp_path`` rather than
+    # degrading to empty; a test that needs them patches them again afterwards.
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
         "read_novomodelo_bus_aggregates",
         lambda *_args, **_kwargs: pl.DataFrame(),
     )
-    # ``build_decomp_dataset`` also calls
-    # ``read_novomodelo_hydro_bus_labels`` directly (outside ``_read_aligned_frames``).
-    # Like ``read_novomodelo_bus_aggregates`` above, it reads the
-    # ``simulation/hydro_bus_generation/`` partition and RAISES
-    # ``NovomodeloPartitionMissingError`` on a bare ``tmp_path`` instead of
-    # degrading to empty. Stub it here too, so every fixture that does not
-    # care about the hydro metadata keeps working against a bare
-    # ``tmp_path``; tests that DO care override this again afterwards
-    # (monkeypatch's last ``setattr`` wins).
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
         "read_novomodelo_hydro_bus_labels",

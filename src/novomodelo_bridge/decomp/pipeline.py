@@ -166,7 +166,6 @@ class DecompCaseArtifacts:
     line_bounds: pa.Table | None = None
     initial_conditions: dict | None = None
     deficit_cost: float | None = None
-    deficit_curves: network_conv.DecompDeficitCurves | None = None
     dp_block_loads: Mapping[tuple[int, int], tuple[float, ...]] | None = None
     penalty_overrides: _PenaltyOverrideArtifacts | None = None
     fpha_codes: set[int] | None = None
@@ -1392,7 +1391,6 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     curves = network_conv.deficit_curves(
         dadger, artifacts.calendar, artifacts.dp_block_loads, id_map
     )
-    artifacts.deficit_curves = curves
     artifacts.penalty_overrides = _PenaltyOverrideArtifacts(
         bus_deficit=network_conv.convert_bus_deficit_overrides(
             curves, artifacts.dp_block_loads, id_map, artifacts.calendar
@@ -1535,9 +1533,7 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
     writer.write_parquet("scenarios/load_seasonal_stats.parquet", load_stats)
     writer.write_json(
         "scenarios/load_factors.json",
-        load_conv.convert_load_factors(
-            case, id_map, dp_loads, extra_bus_loads=extra_bus_loads
-        ),
+        load_conv.convert_load_factors(case, dp_loads, extra_bus_loads=extra_bus_loads),
     )
     ncs_stats = ncs_conv.convert_ncs_stats(case, id_map)
     writer.write_parquet("scenarios/non_controllable_stats.parquet", ncs_stats)
@@ -2402,12 +2398,7 @@ def _run_emission_self_checks(
     buses_doc: dict,
 ) -> None:
     """Raise on an ``ERROR``-severity self-check finding, via
-    ``emission_checks.run_and_gate``.
-
-    The checks mirror cheap novomodelo load invariants over the in-memory
-    artifacts before the constraint tables are written.
-    ``novomodelo_bridge.core.emission_checks`` owns the rule list.
-    """
+    ``emission_checks.run_and_gate``."""
     # A single-term special constraint (e.g. an RE FU generation ceiling) lowers
     # to a hydro_bounds cap, so one above the plant's declared capacity is reachable.
     bound_families = [
@@ -2707,14 +2698,13 @@ def _emit_constraint_detection_diagnostics(
 def _emit_and_write(
     artifacts: DecompCaseArtifacts, writer: CaseWriter
 ) -> ConversionReport:
-    """The ``step("Writing outputs")`` phase: run the post-emission self-checks
-    (``emission_checks.run_and_gate``) before any constraint parquet is
-    written, write the bound parquets and the bus deficit overrides, emit the
-    RE -> RHQ/RHV -> RHE -> LIBs-electrical -> RI ANDE generic constraints over
-    one shared :class:`ConstraintIdAllocator`, write the generic-constraint
-    artifacts and scalar parameters, emit the detection diagnostics, and return
-    the :class:`~novomodelo_bridge.core.conversion.ConversionReport` built from
+    """The ``step("Writing outputs")`` phase, returning the
+    :class:`~novomodelo_bridge.core.conversion.ConversionReport` built from
     ``writer.would_write``.
+
+    The self-checks run before any constraint parquet is written, and the
+    RE -> RHQ/RHV -> RHE -> LIBs-electrical -> RI ANDE generic constraints
+    share one :class:`ConstraintIdAllocator`, in that order.
     """
     case = artifacts.case
     dadger = artifacts.dadger

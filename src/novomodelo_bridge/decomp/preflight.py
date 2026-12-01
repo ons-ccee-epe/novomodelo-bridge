@@ -237,7 +237,7 @@ def _load_factor_check(case: DecompCase, id_map: DecompIdMap) -> CheckItem:
 
     try:
         dp_loads = dp_block_loads(case.dadger, id_map, case.calendar)
-        document = convert_load_factors(case, id_map, dp_loads)
+        document = convert_load_factors(case, dp_loads)
     except (ValueError, KeyError, AttributeError) as exc:
         return CheckItem(label="Load block factors", passed=False, detail=str(exc))
 

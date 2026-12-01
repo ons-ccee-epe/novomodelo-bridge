@@ -198,7 +198,7 @@ class TestConvertBuses:
             {"depth_mw": pytest.approx(136.5), "cost": 4145.63},
             {"depth_mw": None, "cost": 8291.25},
         ]
-        assert "deficit_segments" not in buses[4]  # FC
+        assert "deficit_segments" not in buses[4]
 
     def test_a_zero_load_subsystem_with_a_cd_curve_stays_a_real_bus(self) -> None:
         cd = pd.concat(
@@ -286,7 +286,7 @@ class TestConvertLoad:
         case = make_decomp_case(
             Path("unused"), dadger=_StubDadger(dp=_dp_frame()), calendar=calendar
         )
-        doc = convert_load_factors(case, _ID_MAP, _dp_loads(case))
+        doc = convert_load_factors(case, _dp_loads(case))
         entries = doc["load_factors"]
         assert {e["bus_id"] for e in entries} == {0, 1}
         for entry in entries:
@@ -385,8 +385,6 @@ class TestConvertLoad:
             )
 
     def test_dp_block_loads_leave_ande_to_the_writers(self) -> None:
-        """``dp_block_loads`` is the DP demand alone (the deficit depth takes
-        no ANDE); only the writers add ``extra_bus_loads`` on top of it."""
         calendar = _calendar_rv3()
         case = make_decomp_case(
             Path("unused"), dadger=_StubDadger(dp=_dp_frame()), calendar=calendar
@@ -403,11 +401,26 @@ class TestConvertLoad:
         ].iloc[0]
         assert se_mean == pytest.approx(6128000 / 168 + 1000)
 
-    @pytest.mark.parametrize("writer", [convert_load_stats, convert_load_factors])
+    @pytest.mark.parametrize(
+        "writer",
+        [
+            pytest.param(
+                lambda case, loads, extra: convert_load_stats(
+                    case, _ID_MAP, loads, extra_bus_loads=extra
+                ),
+                id="load-stats",
+            ),
+            pytest.param(
+                lambda case, loads, extra: convert_load_factors(
+                    case, loads, extra_bus_loads=extra
+                ),
+                id="load-factors",
+            ),
+        ],
+    )
     def test_extra_bus_loads_never_mutate_the_dp_mapping(self, writer) -> None:
-        """The merge builds a new mapping: the ``dp_block_loads`` result is
-        shared with the deficit depths, and ANDE leaking into it would
-        deepen the deficit."""
+        """The ``dp_block_loads`` result is shared with the deficit depths;
+        ANDE leaking into it would deepen the deficit."""
         case = make_decomp_case(
             Path("unused"),
             dadger=_StubDadger(dp=_dp_frame()),
@@ -418,9 +431,8 @@ class TestConvertLoad:
 
         writer(
             case,
-            _ID_MAP,
             dp_loads,
-            extra_bus_loads={
+            {
                 (0, 0): [1000.0] * 3,
                 (_ID_MAP.transhipment_bus_id, 1): [5.0] * 3,
             },

@@ -273,35 +273,6 @@ class TestDeficitCurves:
         assert "submarket 1 SE" in str(refused.value)
         assert "tier 2" in str(refused.value)
 
-    def test_a_missing_depth_before_the_last_tier_is_refused(self, tmp_path) -> None:
-        from novomodelo_bridge.newave.converters.network import deficit_curves
-
-        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, 1, corte=math.nan)
-        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
-
-        with pytest.raises(FieldParseError) as refused:
-            deficit_curves(case)
-
-        assert refused.value.path == "sistema.dat"
-        assert refused.value.field == "P.U. CORTE POR PATAMAR"
-        assert "submarket 1 SE no depth for deficit tier 1" in str(refused.value)
-
-    @pytest.mark.parametrize("depth", [-0.1, math.inf])
-    def test_a_negative_or_infinite_depth_before_the_last_tier_is_refused(
-        self, tmp_path, depth: float
-    ) -> None:
-        from novomodelo_bridge.newave.converters.network import deficit_curves
-
-        deficit = _with_tier(_make_deficit_df(n_patamares=2), 1, 1, corte=depth)
-        case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
-
-        with pytest.raises(FieldParseError) as refused:
-            deficit_curves(case)
-
-        assert refused.value.path == "sistema.dat"
-        assert refused.value.field == "P.U. CORTE POR PATAMAR"
-        assert f"a depth of {depth} for deficit tier 1" in str(refused.value)
-
     @pytest.mark.parametrize(
         ("tier", "values", "message", "field"),
         [

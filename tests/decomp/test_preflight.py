@@ -1276,12 +1276,6 @@ class TestLibsElectricalWarning:
 
 
 class TestLoadFactorCheck:
-    """``_load_factor_check`` must call ``convert_load_factors(case,
-    id_map)`` -- the pre-refactor ``(dadger, id_map, calendar)`` call shape
-    raises ``TypeError`` on every deck that reaches it, uncaught by the
-    ``except (ValueError, KeyError, AttributeError)`` clause below.
-    """
-
     def test_runs_to_completion_and_returns_a_check_item(self) -> None:
         case = make_decomp_case(
             Path("unused"),

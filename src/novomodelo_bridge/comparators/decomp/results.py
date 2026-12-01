@@ -1,40 +1,22 @@
 """Side-by-side comparison of a DECOMP run against its converted Novomodelo run.
 
-This is the minimal slice: it aligns the source model's shipped operation
-tables (``dec_oper_*.csv``, directly in the deck directory) onto Novomodelo's
-simulation output and reports
-per-variable divergence. No tolerance verdict and no HTML — the point is that
-both sides are read, aligned, and compared on the same quantities.
+Aligns DECOMP's operation tables (``dec_oper_*.csv``, in the deck directory)
+onto Novomodelo's simulation output and reports per-variable divergence.
 
-Three conventions, each chosen so neither side is silently privileged:
+Three conventions keep either side from being silently privileged:
 
 - **Stage aggregation is taken, not recomputed.** Every ``dec_oper_*`` table
   carries a ``patamar``-null row per (stage, node) holding the source model's
   own duration-weighted stage value; the comparison reads that row instead of
   re-deriving one from the per-block rows, so a block-weighting convention
   cannot drift between the two products.
-- **Scenario averaging is probability-weighted on the source side** for
-  every operation variable this module compares -- hydro/thermal/bus/
-  interchange, the REE energy rollup, evaporation, and the Constraints tab's
-  DECOMP-side LHS, not only the Overview operating cost. The monthly
-  scenario-fan stage's openings are not equiprobable, so the source model's
-  expected value at each (stage, entity) must use the real tree
-  ``probabilidade`` the ``relato``/``relato2`` cost tables carry per row --
-  :func:`_scenario_probabilities` builds that per-(stage, scenario) lookup
-  once, in :func:`build_decomp_dataset`, and every :func:`_scenario_mean`
-  call site threads it through via the ``probabilities`` parameter. A
-  deterministic (single-scenario) stage's weighted mean over its one row is
-  identically that row's value, so only a genuine scenario fan's aggregate
-  changes; a deck with no ``relato``/``relato2`` probability source at all
-  degrades to :func:`_scenario_mean`'s original unweighted mean rather than
-  raising. novomodelo's side is the expectation under its own scenario
-  probabilities, which for a converted case are these same tree
-  probabilities, so the two sides stay comparable.
-  **The Overview operating cost** (:func:`_cost_frames`) predates this and
-  keeps its own, independent path: it reads the same real ``probabilidade``
-  directly off its already-unioned ``relato``/``relato2`` cost frame via
-  :func:`_probability_weighted_stage_cost`, rather than joining in
-  :func:`_scenario_probabilities`'s lookup.
+- **Scenario averaging is probability-weighted on the source side.** The
+  monthly fan stage's openings are not equiprobable, so every
+  :func:`_scenario_mean` takes the tree ``probabilidade`` of the
+  ``relato``/``relato2`` cost tables (:func:`_scenario_probabilities`), and
+  the Overview operating cost weights its own cost frame
+  (:func:`_probability_weighted_stage_cost`). novomodelo's side is the
+  expectation under the same tree probabilities, so the sides stay comparable.
 - **Storage is compared as useful volume.** The source model reports useful
   volume; Novomodelo's ``storage_final_hm3`` is absolute, so the registry's
   ``min_storage_hm3`` is subtracted before comparing.
@@ -123,15 +105,13 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-#: What the report leaves out without ``relato.rvN``, completing ``"relato.rvN
-#: was not found, so ..."``; every relato.rvN reader shares it, so the note is one.
+# Each ``*_EFFECT`` completes a report-file finding's "<file> was not found,
+# so ..." or "could not be read, so ..."; every reader of one file (of one
+# relato.rvN table, when unreadable) shares its effect, so the finding is one.
 _RELATO_MISSING_EFFECT = (
     "the report leaves out DECOMP's cost breakdown and stage costs, its "
     "convergence, its time per iteration and the REE energy comparison."
 )
-#: What the report leaves out of a relato.rvN without one of its tables,
-#: completing ``"relato.rvN could not be read, so ..."``. Each reader fails on
-#: its own table, so the effect is per table, shared by that table's readers.
 _RELATO_CONVERGENCE_UNREADABLE_EFFECT = (
     "the report shows Novomodelo's convergence alone, without DECOMP's time per "
     "iteration."
@@ -139,10 +119,8 @@ _RELATO_CONVERGENCE_UNREADABLE_EFFECT = (
 _RELATO_COSTS_UNREADABLE_EFFECT = (
     "the report leaves out DECOMP's cost breakdown and stage costs."
 )
-#: The same for its REE membership table, shared with ``dec_oper_ree.csv``.
+#: Shared by relato.rvN's REE membership table and ``dec_oper_ree.csv``.
 _REE_ENERGY_EFFECT = "the report leaves out the REE energy comparison."
-#: What the report loses without ``relato2.rvN``'s cost table on a deck with a
-#: scenario fan: it is the only source of that stage's probabilities and costs.
 _RELATO2_EFFECT = (
     "the report averages the scenarios of DECOMP's fan stage with equal "
     "weights instead of their probabilities, and leaves that stage out of "
@@ -150,9 +128,8 @@ _RELATO2_EFFECT = (
 )
 _DECOMP_TIM_EFFECT = "the report leaves out DECOMP's run times."
 _DEC_OPER_RHESOFT_EFFECT = "the report leaves out DECOMP's side of the RHE constraints."
-#: What the cost comparison loses on a deck with GNL plants without
-#: ``dec_oper_gnl.csv`` or ``relgnl.rvN``, the two that move DECOMP's GNL cost
-#: from delivery to commitment.
+#: Shared by ``dec_oper_gnl.csv`` and ``relgnl.rvN``, the two that move
+#: DECOMP's GNL cost from delivery to commitment.
 _GNL_COST_EFFECT = (
     "DECOMP's thermal cost stays one row, with its GNL generation priced when "
     "it is delivered, while Novomodelo prices GNL when it is committed."
@@ -172,10 +149,9 @@ def _emit_unreadable(
     )
 
 
-#: Minimum turbined flow (m³/s) for the derived gen/turbined productivity
-#: to be meaningful -- mirrors
-#: :data:`novomodelo_bridge.comparators.newave.results._PRODUCTIVITY_TURB_EPS`: near-zero
-#: turbining makes generation/turbined an undefined 0/0 on both sides.
+#: Turbined flow (m³/s) at or below which generation/turbined is an undefined
+#: 0/0; mirrors
+#: :data:`novomodelo_bridge.comparators.newave.results._PRODUCTIVITY_TURB_EPS`.
 _PRODUCTIVITY_TURBINED_EPS: float = 1.0e-6
 
 
@@ -190,8 +166,8 @@ class _Variable:
     unit: str
 
 
-#: DECOMP's turbined plus spilled flow, novomodelo's outflow definition.
-#: ``dec_oper_usih``'s defluent flow also counts the diversion.
+#: Turbined plus spilled, novomodelo's outflow; not ``dec_oper_usih``'s
+#: defluent flow, which also counts the diversion.
 _DECOMP_OUTFLOW_COLUMN = "vazao_turbinada_vertida_m3s"
 
 _HYDRO_VARIABLES: tuple[_Variable, ...] = (
@@ -212,11 +188,10 @@ _BUS_VARIABLES: tuple[_Variable, ...] = (
     _Variable("bus", "net_import", "intercambio_liquido_MW", "net_import_mw", "MW"),
 )
 
-#: (level, ``_Variable.name``) -> the canonical variable name the shared
-#: chart layer keys off (``analyze.build_results_dataset`` downstream), not
-#: the decomp-local ``_Variable.name``. Storage maps to ``storage_final_hm3``
-#: to match the newave-side comparator, though the comparison is on *useful*
-#: volume — do not "fix" the value to the ``_Variable``/column spelling.
+#: (level, ``_Variable.name``) -> the variable name the shared chart layer
+#: keys off (``analyze.build_results_dataset``). Storage maps to
+#: ``storage_final_hm3`` to match the NEWAVE comparator although the value is
+#: *useful* volume — do not "fix" it to the ``_Variable``/column spelling.
 _CANONICAL_VARIABLE: dict[tuple[str, str], str] = {
     ("hydro", "generation"): "generation_mw",
     ("hydro", "turbined"): "turbined_m3s",
@@ -233,9 +208,8 @@ _CANONICAL_VARIABLE: dict[tuple[str, str], str] = {
 def _stage_rows(frame: pl.DataFrame) -> pl.DataFrame:
     """Keep the source model's own stage-aggregate rows (``patamar`` null).
 
-    Falls back to a duration-weighted fold of the per-block rows if a deck
-    ever ships without the aggregate row, so the comparison degrades to a
-    computed value instead of an empty frame.
+    Without them *frame* comes back whole, per-block rows included, so the
+    comparison degrades to a computed value instead of an empty frame.
     """
     if "patamar" not in frame.columns:
         return frame
@@ -278,29 +252,15 @@ def _scenario_mean(
 ) -> pl.DataFrame:
     """Average the stage rows over the source model's nodes.
 
-    ``key`` is the stage column; ``entity_column`` narrows the grouping to one
-    entity per stage: ``None`` for tables that are already one row per stage,
-    a single column name for a single-code entity, or a list of column names
-    for a composite key -- e.g. an interchange corridor's
-    ``(codigo_submercado_de, codigo_submercado_para)`` pair.
+    *entity_column* is ``None`` for a table with one row per stage, a column
+    name, or a list of columns for a composite key (an interchange corridor's
+    ``(codigo_submercado_de, codigo_submercado_para)``).
 
-    ``probabilities`` -- a :func:`_scenario_probabilities`-shaped
-    ``(estagio, cenario, probabilidade)`` lookup -- turns the fold into a
-    probability-weighted expectation over *frame*'s own ``cenario`` openings
-    instead of a plain mean: the monthly scenario-fan stage's openings are
-    not equiprobable, so the source model's own tree probabilities give the
-    correct expected value there. ``None``, an empty frame, or a *frame*
-    that carries no ``cenario`` column of its own each keep the plain
-    unweighted ``.mean()``. Otherwise *frame* is left-joined onto
-    *probabilities* by ``[key, "cenario"]`` (both sides cast to
-    ``Int64`` first, so a dtype mismatch never breaks the join); a scenario
-    absent from *probabilities* defaults to weight ``1.0`` (``fill_null``)
-    rather than being dropped, and each present column becomes the
-    per-group weighted mean ``sum(col * probabilidade) / sum(probabilidade)``
-    -- falling back to the plain mean for any group whose weight sum is ~0,
-    never dividing by zero. A deterministic (single-scenario) stage's
-    weighted mean over its one row is identically that row's own value, so
-    only a genuine scenario fan's aggregate changes.
+    With *probabilities* (:func:`_scenario_probabilities`) the fold is the
+    probability-weighted mean over *frame*'s ``cenario`` openings, since the
+    fan stage's openings are not equiprobable; a scenario absent from
+    *probabilities* weighs 1.0 rather than being dropped. ``None``, an empty
+    lookup, or a *frame* with no ``cenario`` column keeps the plain mean.
     """
     present = [c for c in columns if c in frame.columns]
     if entity_column is None:
@@ -334,9 +294,6 @@ def _scenario_mean(
     return _weighted_group_mean(joined, group, present)
 
 
-#: Canonical schema :func:`_scenario_probabilities` returns -- the
-#: ``_scenario_mean``-consumable ``(estagio, cenario, probabilidade)``
-#: lookup, independent of which ``dec_oper_*`` table a given caller folds.
 _SCENARIO_PROBABILITY_SCHEMA: dict[str, type[pl.DataType]] = {
     "estagio": pl.Int64,
     "cenario": pl.Int64,
@@ -366,11 +323,8 @@ def _relato2_costs(decomp_dir: Path) -> pl.DataFrame:
 
 
 def _has_scenario_fan(decomp_dir: Path) -> bool:
-    """Whether a stage of DECOMP's operation holds more than one scenario.
-
-    Read off ``dec_oper_sist.csv``, whose parse the comparison reuses;
-    ``False`` without that table, which its own readers note.
-    """
+    """Whether a stage of ``dec_oper_sist.csv`` holds more than one scenario;
+    ``False`` without that table, whose own readers report it."""
     try:
         sist = read_dec_oper_sist(decomp_dir)
     except (FileNotFoundError, ValueError):
@@ -395,31 +349,15 @@ def _union_relato_reports(raw: pl.DataFrame, monthly: pl.DataFrame) -> pl.DataFr
 def _scenario_probabilities(decomp_dir: Path) -> pl.DataFrame:
     """Real per-(stage, scenario) tree probabilities, from ``relato``/``relato2``.
 
-    Every physical ``dec_oper_*`` table (``dec_oper_usih``/``_usit``/
-    ``_sist``/``_interc``/``_ree``/``_evap``/``_rhesoft``) carries a
-    ``cenario`` index but no ``probabilidade`` column of its own -- the real
-    tree probabilities live only in the ``relatorio_operacao_custos`` table
-    the ``relato``/``relato2`` general reports carry, and the ``cenario``
-    indices align between the two (verified: ``dec_oper_usit``'s stage-4
-    per-scenario thermal cost equals ``relato2``'s per-scenario values for
-    the same stage/scenario). This builds the ``(estagio, cenario,
-    probabilidade)`` lookup :func:`_scenario_mean` consumes, unioning the two
-    reports exactly the way :func:`_cost_frames` does: ``relato``
-    (:func:`read_relato_costs`) supplies the deterministic weekly stages;
-    ``relato2`` (:func:`read_relato2_costs`, optional) supplies the real,
-    non-equiprobable opening probabilities of the scenario-fan (monthly)
-    stage(s) ``relato`` omits, and is authoritative for any stage it covers
-    -- that stage is dropped from the ``relato`` side before the union, so it
-    is never double-counted.
+    The ``dec_oper_*`` tables carry a ``cenario`` index but no
+    ``probabilidade``; their indices align with the
+    ``relatorio_operacao_custos`` table of ``relato`` (the weekly stages) and
+    ``relato2`` (the fan stage), unioned as in :func:`_cost_frames`. Built
+    once by :func:`build_decomp_dataset`, since parsing ``relato2`` is not
+    free.
 
-    Built once by :func:`build_decomp_dataset` and threaded through every
-    :func:`_scenario_mean` call site, rather than re-read per site -- parsing
-    ``relato2`` is not free.
-
-    Returns an empty (schema-valid) frame -- :func:`_scenario_mean` then
-    falls back to its unweighted mean -- when ``relato`` or its cost table is
-    missing, after the same finding :func:`_cost_frames` emits, AND
-    ``relato2`` is also empty. Never raises on its own.
+    Empty, so :func:`_scenario_mean` keeps its plain mean, when neither report
+    gives a cost table; never raises.
     """
     try:
         raw = read_relato_costs(decomp_dir)
@@ -451,14 +389,7 @@ def _result_comparisons(
     *,
     names: dict[int, str],
 ) -> list[ResultComparison]:
-    """Join one level's two frames into ``ResultComparison`` rows.
-
-    Emits the canonical
-    :class:`~novomodelo_bridge.comparators.model.ResultComparison` shape
-    :func:`build_decomp_dataset` hands to
-    :func:`novomodelo_bridge.comparators.analyze.build_results_dataset`, keyed by
-    :data:`_CANONICAL_VARIABLE`.
-    """
+    """Join one level's two frames into ``ResultComparison`` rows."""
     if source.is_empty():
         return []
     joined = source.join(novomodelo, on=["entity_id", "stage_id"], how="inner")
@@ -508,28 +439,16 @@ def _result_comparisons(
 def _hydro_productivity_results(
     hydro_results: Sequence[ResultComparison],
 ) -> list[ResultComparison]:
-    """Derive per-(plant, stage) realized productivity = generation / turbined.
+    """Per-(plant, stage) realized productivity, generation / turbined, from
+    the hydro rows of :func:`_result_comparisons`.
 
-    Consumes the ``generation_mw``/``turbined_m3s`` hydro
-    ``ResultComparison`` rows :func:`_result_comparisons` already produced
-    (the source values come from ``dec_oper_usih``'s stage-aggregate
-    rows, the Novomodelo values from the novomodelo hydro means, joined on the
-    id-map-resolved ``(entity_id, stage_id)`` pair) -- so this reuses that
-    exact alignment/restriction instead of a separate lookup or filter.
-    Mirrors :mod:`novomodelo_bridge.comparators.newave.results`'s own ``_compare_hydros``
-    productivity derivation. TRACKED zero-guard semantics: a plant/stage
-    where either side's turbined flow is at/near zero -- or one side's row is
-    simply absent -- is DROPPED, never null-kept, matching the NEWAVE-side
-    behaviour for the exact same widget (gen/turbined is an undefined 0/0
-    there).
-
-    Returns a list meant to be appended onto the caller's main ``results``
-    list, not held separately: there is no dedicated ``PercentileData``
-    field for the per-stage productivity frame --
-    :func:`novomodelo_bridge.comparators.analyze.build_results_dataset` derives
-    ``dataset.metadata["productivity_per_stage"]`` by filtering the *same*
-    ``results`` list it was handed for ``entity_type == "hydro"`` /
-    ``variable == "productivity_mw_per_m3s"`` rows.
+    A plant/stage whose turbined flow is at or below
+    :data:`_PRODUCTIVITY_TURBINED_EPS` on either side, or missing on one, is
+    dropped, never null-kept, as in the NEWAVE comparator's
+    ``_compare_hydros``. Append the rows to the main ``results`` list: no
+    ``PercentileData`` field holds them, and
+    :func:`novomodelo_bridge.comparators.analyze.build_results_dataset`
+    filters ``results`` for ``variable == "productivity_mw_per_m3s"``.
     """
     generation: dict[tuple[int, int], tuple[float, float, int, str]] = {}
     turbined: dict[tuple[int, int], tuple[float, float]] = {}
@@ -584,23 +503,17 @@ def reconcile_kdollars_to_reais(value: float) -> float:
 
     Every cost the source model reports (`read_relato_costs`,
     `read_relato2_costs`) is in k$ (thousands of BRL), while novomodelo reports
-    costs in R$. Mixing the two silently is the unit trap that once had
-    novomodelo's boundary FCF coefficients consumed verbatim in k$ against a
-    R$-denominated model, undervaluing water by three orders of magnitude.
-    This helper is the single conversion site — readers stay in native k$,
-    and callers convert once, explicitly.
-
-    Downstream, two different R$ conventions apply: the Overview cost dict
-    uses plain R$ (this factor, ×10³), while `nw_sin` uses
-    10⁶ R$ (an additional ÷10⁶ on top of this factor).
+    costs in R$. This helper is the single conversion site — readers stay in
+    native k$, and callers convert once, explicitly. The Overview cost dict is
+    in R$ (this factor), ``nw_sin`` in 10⁶ R$ (a further ÷10⁶).
     """
     return value * 1e3
 
 
-#: Canonical convergence-chart schema -- :func:`novomodelo_readers.read_novomodelo_convergence`'s
-#: own return schema plus ``upper_bound_best``, so
-#: :func:`~novomodelo_bridge.comparators.charts.convergence_chart` can read either side
-#: without a source-specific branch.
+#: :func:`novomodelo_readers.read_novomodelo_convergence`'s schema plus
+#: ``upper_bound_best``, so
+#: :func:`~novomodelo_bridge.comparators.charts.convergence_chart` reads either
+#: side without a source-specific branch.
 _CONVERGENCE_SCHEMA: dict[str, type[pl.DataType]] = {
     "iteration": pl.Int64,
     "lower_bound": pl.Float64,
@@ -610,21 +523,13 @@ _CONVERGENCE_SCHEMA: dict[str, type[pl.DataType]] = {
 
 
 def _decomp_convergence_frame(decomp_dir: Path) -> pl.DataFrame:
-    """DECOMP-side convergence bounds in the canonical chart schema.
+    """DECOMP's ``relato.convergencia`` bounds in :data:`_CONVERGENCE_SCHEMA`.
 
-    Renames ``relato.convergencia``'s ``iteracao``/``zinf``/``zsup`` onto
-    ``iteration``/``lower_bound``/``upper_bound_best``: ``zsup`` is the lowest
-    upper bound so far, and the relato prints no per-iteration one, so
-    ``upper_bound`` stays null. The iteration axis stays 1-based as
-    reported, no offset -- the chart plots it directly. ``zinf``/``zsup`` are
-    native k$ and are reconciled to R$
-    (:func:`reconcile_kdollars_to_reais`, x1e3) so the bounds are
-    unit-comparable to novomodelo's R$-denominated convergence.
-
-    A missing/empty relato (``read_relato_convergence`` raising
-    ``FileNotFoundError``/``ValueError``) degrades to an empty frame with
-    this same canonical schema instead of aborting
-    :func:`build_decomp_dataset` -- the chart then renders Novomodelo-only.
+    ``zsup`` is the lowest upper bound so far and the relato prints no
+    per-iteration one, so ``zsup`` is ``upper_bound_best`` and
+    ``upper_bound`` stays null. Iterations stay 1-based as reported, no
+    offset. Without a readable relato the frame is empty and the chart shows
+    Novomodelo alone.
     """
     try:
         source = read_relato_convergence(decomp_dir)
@@ -638,9 +543,8 @@ def _decomp_convergence_frame(decomp_dir: Path) -> pl.DataFrame:
         return pl.DataFrame(schema=_CONVERGENCE_SCHEMA)
 
     columns = {c.lower(): c for c in source.columns}
-    # zinf/zsup are native k$ (like every DECOMP cost); novomodelo's bounds are R$.
-    # Convert once via the shared factor (x1e3) so the two convergence lines are
-    # unit-comparable -- without it the DECOMP bounds sit ~1000x below novomodelo's.
+    # zinf/zsup are k$ like every DECOMP cost and novomodelo's bounds are R$;
+    # without the factor DECOMP's bounds sit ~1000x below novomodelo's.
     k_to_r = reconcile_kdollars_to_reais(1.0)
     return source.select(
         pl.col(columns["iteracao"]).cast(pl.Int64).alias("iteration"),
@@ -656,11 +560,9 @@ def _hydro_side(
     *,
     probabilities: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, list[int]]:
-    """Per-(hydro, stage) ``dec_oper_usih`` means. *probabilities* -- a
-    :func:`_scenario_probabilities` lookup -- weights the scenario fold by
-    the real tree probabilities instead of :func:`_scenario_mean`'s plain
-    mean; ``None`` (the default) keeps the unweighted fold. Empty, with no
-    unmapped code, when the table is unavailable."""
+    """Per-(hydro, stage) ``dec_oper_usih`` means, weighted by *probabilities*
+    as in :func:`_scenario_mean`; empty, with no unmapped code, without the
+    table."""
     table = read_or_note(
         read_dec_oper_usih, "dec_oper_usih.csv", decomp_dir, DEC_OPER_USIH_EFFECT
     )
@@ -689,9 +591,7 @@ def _thermal_side(
     *,
     probabilities: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, list[int]]:
-    """Per-(thermal, stage) ``dec_oper_usit`` means. See :func:`_hydro_side`
-    for *probabilities*'s scenario-weighting contract and the unavailable
-    table."""
+    """Per-(thermal, stage) ``dec_oper_usit`` means, as :func:`_hydro_side`."""
     table = read_or_note(
         read_dec_oper_usit, "dec_oper_usit.csv", decomp_dir, DEC_OPER_USIT_EFFECT
     )
@@ -715,8 +615,7 @@ def _bus_side(
     *,
     probabilities: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, list[int]]:
-    """Per-(bus, stage) ``dec_oper_sist`` means. See :func:`_hydro_side` for
-    *probabilities*'s scenario-weighting contract and the unavailable table."""
+    """Per-(bus, stage) ``dec_oper_sist`` means, as :func:`_hydro_side`."""
     table = read_or_note(
         read_dec_oper_sist, "dec_oper_sist.csv", decomp_dir, DEC_OPER_SIST_EFFECT
     )
@@ -736,12 +635,10 @@ def _bus_side(
 
 # --- interchange corridor -> novomodelo line alignment ---
 #
-# DECOMP publishes exchange per submarket-pair corridor (``dec_oper_interc``);
-# the converted case publishes it per directed novomodelo line
-# (``system/lines.json``, read as ``net_flow_mw`` by
-# ``novomodelo_readers.read_novomodelo_line_means``). DECOMP reports one corridor
-# per ``IA`` pair and the conversion writes one line per pair, so each corridor
-# is one line, a corridor to the transhipment bus included.
+# DECOMP reports exchange per submarket-pair corridor (``dec_oper_interc``),
+# the case per directed line (``system/lines.json``, ``net_flow_mw``); the
+# conversion writes one line per ``IA`` pair, so each corridor is one line, a
+# corridor to the transhipment bus included.
 #
 # Out-of-file column/direction contracts this alignment depends on:
 # - ``system/lines.json`` keys endpoints ``source_bus_id``/``target_bus_id``,
@@ -750,8 +647,7 @@ def _bus_side(
 #   target_bus_id`` direction (``comparators/newave/alignment.py``'s ``LineEntity``).
 # - ``dec_oper_interc`` (``idecomp`` 1.14) names its corridor endpoints
 #   ``codigo_submercado_de``/``codigo_submercado_para`` (not
-#   ``submercado_de``/``submercado_para``), plus ``intercambio_origem_MW``/
-#   ``intercambio_destino_MW``/``perdas_MW``. The transhipment node has no ``SB``
+#   ``submercado_de``/``submercado_para``). The transhipment node has no ``SB``
 #   code: its endpoint comes with a null code and only
 #   ``nome_submercado_de``/``nome_submercado_para``.
 
@@ -761,17 +657,10 @@ def _read_novomodelo_lines_index(
 ) -> dict[tuple[int, int], int]:
     """``{(source_bus_id, target_bus_id): line_id}`` from ``system/lines.json``.
 
-    A missing ``system/lines.json`` -- e.g. a case predating the ``IA``
-    exchange-network converter (``decomp/converters/network.py::convert_lines``)
-    -- yields an empty index rather than raising: :func:`_corridor_line_alignment`
-    then resolves nothing, and :func:`_interc_side` reports every corridor as
-    unresolved instead of failing the comparison (the Network tab degrades to
-    empty). Built from :func:`novomodelo_readers.read_novomodelo_lines`'s raw ``"lines"``
-    list -- this function owns only the bus-pair index transform.
-
-    More than one line declared between the *same ordered* bus pair makes
-    that corridor ambiguous: both are dropped from the index, so the corridor
-    is reported unresolved rather than guessing which line carries it.
+    Empty without ``system/lines.json``, so every corridor is reported
+    unresolved instead of failing the comparison. A bus pair joined by more
+    than one line in the same order is ambiguous and left out, so its corridor
+    is unresolved rather than guessed.
     """
     index: dict[tuple[int, int], int] = {}
     ambiguous: set[tuple[int, int]] = set()
@@ -860,40 +749,22 @@ def _interc_side(
 ) -> tuple[pl.DataFrame, list[tuple[int, int]]]:
     """Per-(novomodelo ``line_id``, 0-based stage) DECOMP interchange net-flow.
 
-    Folds ``dec_oper_interc`` the way every other ``_*_side`` helper folds
-    its table -- :func:`_stage_rows`'s patamar-null aggregate, then
-    :func:`_scenario_mean` averaged over the source model's nodes (real
-    tree-probability-weighted when *probabilities* is given -- see
-    :func:`_hydro_side`), here keyed by the corridor's endpoints -- and
-    orients each corridor onto its novomodelo line via
+    ``dec_oper_interc`` is folded like every other ``_*_side`` table, keyed
+    by the corridor endpoints, and each corridor is oriented onto its line by
     :func:`_corridor_line_alignment`. An endpoint resolves by its ``SB`` code,
-    or by name where the code is null (the transhipment node). ``estagio - 1``
-    rebases the 1-based DECOMP stage the same way :func:`_map_entities` does
-    for every other level.
+    or by name where the code is null (the transhipment node).
 
-    The net-flow value is ``intercambio_origem_MW`` -- the flow measured at
-    the corridor's origin, already in its own ``de -> para`` direction.
-    ``perdas_MW`` (transmission losses) is read as part of the same fold but
-    intentionally NOT subtracted from it: a novomodelo line has no loss model (its
-    ``net_flow_mw`` is a single, lossless figure -- see
-    ``decomp/converters/network.py::convert_lines``), so the origin-side reading, not
-    the post-loss ``intercambio_destino_MW``, is the one quantity comparable
-    to it.
+    The value is ``intercambio_origem_MW``, the flow at the corridor's origin:
+    a novomodelo line has no loss model, so ``perdas_MW`` is not subtracted
+    and the post-loss ``intercambio_destino_MW`` is not the comparable figure.
+    DECOMP reports each interface as two corridors, one per direction; both
+    align onto the same line with opposite ``sign`` and are summed to
+    ``flow(de -> para) - flow(para -> de)``, the lossless ``net_flow_mw``.
 
     A corridor with an endpoint that resolves to no bus, or whose bus pair no
-    line joins (every corridor when ``system/lines.json`` is absent), is
-    collected into the returned unresolved list as
-    ``(codigo_submercado_de, codigo_submercado_para)`` code pairs, a code-less
-    endpoint as :data:`_NO_SB_CODE` -- mirroring :func:`_map_entities`'s
-    ``unmapped`` convention -- and excluded from the returned frame. It is
-    reported, never silently dropped.
-
-    The source model reports every physical interface as two corridor rows,
-    one per direction (e.g. both ``SE -> S`` and ``S -> SE``); both align
-    onto the same novomodelo line with opposite ``sign``, and the rows are summed
-    per ``(entity_id, stage_id)`` to ``flow(de -> para) - flow(para -> de)``
-    -- exactly the net figure a lossless novomodelo line's own ``net_flow_mw``
-    represents.
+    line joins, is left out of the frame and returned as an unresolved
+    ``(codigo_submercado_de, codigo_submercado_para)`` pair, a code-less
+    endpoint as :data:`_NO_SB_CODE`.
     """
     empty = pl.DataFrame(
         schema={
@@ -957,22 +828,11 @@ def _interc_side(
 
 
 # --- line ResultComparison rows + Network tab metadata ---
-#
-# Wires the corridor alignment into ``build_decomp_dataset``: line
-# ``ResultComparison`` rows (mirroring ``results._compare_lines``'s emitted
-# shape) plus the three ``PercentileData`` fields the shared Network tab
-# (``report_builder``, ``charts.line_summary_chart``) consumes.
 
 
 def _line_entity_names(line_meta: list[dict], id_map: DecompIdMap) -> dict[int, str]:
-    """Display name per novomodelo line id, straight from ``lines.json``'s own
-    ``name`` field (built by ``decomp/converters/network.py::convert_lines`` as
-    ``f"{pair[0]}-{pair[1]}"``).
-
-    Falls back to a bus-name pair label when an entry carries no usable
-    ``name`` -- defensive; every line the converter emits does carry one --
-    so a line's ``entity_name`` is never blank.
-    """
+    """Display name per novomodelo line id: ``lines.json``'s ``name``, else a
+    bus-name pair label, so no line's ``entity_name`` is blank."""
     names: dict[int, str] = {}
     for entry in line_meta:
         line_id = int(entry["id"])
@@ -998,22 +858,12 @@ def _line_result_comparisons(
 ) -> tuple[list[ResultComparison], list[list[int]]]:
     """Join the aligned DECOMP line flow onto Novomodelo's per-line means.
 
-    Mirrors :func:`_result_comparisons`'s join shape, but keyed by novomodelo line
-    id rather than a source-model entity code: a line joins two subsystems,
-    so ``newave_code`` -- unlike every other level's rows -- carries no single
-    source-model code; it stays at the constant ``0`` placeholder, mirroring
-    the SIN row's own convention (:func:`_energy_balance_frames`) rather than
-    fabricating one.
-    *probabilities* is forwarded to :func:`_interc_side` unchanged (see
-    :func:`_hydro_side` for its scenario-weighting contract).
-
-    Returns ``([], [])`` when the deck could not be read (*id_map* is
-    ``None``) or the source-model interchange table is unavailable, and
-    ``([], unresolved)`` when corridors resolve but the join with Novomodelo's own
-    per-line means produces no row -- matching :func:`_interc_side`'s own
-    never-silently-drop convention for unresolved corridors. The rows of a
-    line on a tied loop come back under the tied-route variable
-    (:func:`~novomodelo_bridge.comparators.line_ties.mark_tied_lines`).
+    ``newave_code`` is the placeholder ``0``, as on the SIN rows
+    (:func:`_energy_balance_frames`): a line joins two subsystems, so no
+    single source-model code fits. Returns ``([], [])`` without *id_map* or
+    the interchange table, and ``([], unresolved)`` when the join yields no
+    row. The rows of a line on a tied loop come back under the tied-route
+    variable (:func:`~novomodelo_bridge.comparators.line_ties.mark_tied_lines`).
     """
     if id_map is None:
         return [], []
@@ -1066,13 +916,6 @@ def _line_result_comparisons(
     return mark_tied_lines(results, novomodelo_output_dir), unresolved_lists
 
 
-#: ``dec_oper_sist`` columns the Energy Balance tab's reference-model overlay
-#: needs: the two generation families it sums into GHTOT/GTERM, the demand
-#: and non-controllable-generation basis for NET_LOAD, and the two system
-#: energy series (EARM/ENA). Read once via :func:`_scenario_mean` so scenario
-#: averaging matches the rest of the module (real tree-probability-weighted
-#: when a ``relato``/``relato2`` probability source is available, else the
-#: plain unweighted mean across nodes).
 _NW_MARKET_COLUMNS: tuple[str, ...] = (
     "demanda_MW",
     "geracao_hidroeletrica_MW",
@@ -1105,39 +948,21 @@ def _energy_balance_frames(
     extra_demand: Mapping[tuple[int, int], float] | None = None,
     probabilities: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Build the Energy Balance tab's DECOMP-side reference frames.
+    """The Energy Balance tab's DECOMP-side ``(nw_market, nw_net_load, nw_sin)``.
 
-    Returns ``(nw_market, nw_net_load, nw_sin)`` — the long
-    ``newave_code``/``stage``/``variable``/``value`` frames
-    :func:`~novomodelo_bridge.comparators.report_builder.build_energy_balance_tab` and
-    :func:`~novomodelo_bridge.comparators.charts.novomodelo_aggregate_chart` read.
-    *probabilities* is forwarded to the single :func:`_scenario_mean` fold
-    below (see :func:`_hydro_side` for its scenario-weighting contract).
+    Each is a long ``newave_code``/``stage``/``variable``/``value`` frame
+    :func:`~novomodelo_bridge.comparators.report_builder.build_energy_balance_tab`
+    reads: ``GHTOT``/``GTERM``/``DEFT`` (``charts._BALANCE_VARS``),
+    ``NET_LOAD`` and ``EARMF``/``ENA``. The tab's ``EXCESSO`` has no DECOMP
+    source (neither ``dec_oper_sist`` nor ``relato.balanco_energetico``
+    carries an excess column), so it is omitted, not fabricated, and that
+    panel shows Novomodelo alone.
 
-    Only the tokens the tab actually consumes are emitted — no dead rows:
-    ``GHTOT``/``GTERM``/``DEFT`` in ``nw_market`` (mirroring
-    ``charts._BALANCE_VARS``), ``NET_LOAD`` in ``nw_net_load``, and
-    ``EARMF``/``ENA`` in ``nw_sin``. The tab's fifth token, ``EXCESSO``
-    (system energy excess), has no DECOMP source — neither ``dec_oper_sist``
-    nor ``relato.balanco_energetico`` carries an excess/curtailment column —
-    so it is intentionally omitted rather than fabricated; that panel still
-    renders (Novomodelo-only, no NEWAVE overlay line), matching the tab's existing
-    graceful-degradation path for a variable absent on one side.
-
-    ``newave_code`` here is the **Novomodelo bus id**, not the raw DECOMP
-    ``codigo_submercado`` — ``nw_bus_names`` (built by
-    ``build_decomp_dataset``) is populated from ``read_novomodelo_bus_metadata``
-    and is therefore keyed by Novomodelo bus id, and ``build_energy_balance_tab``
-    joins ``nw_market``/``nw_net_load`` against it by that same key.
-    ``bus_codes`` (``{codigo_submercado: novomodelo_bus_id}``, already built by
-    ``_read_aligned_frames``) performs that translation; ``nw_sin`` needs no
-    such translation since it sums across every submarket rather than
-    keying per-bus.
-
-    ``stage`` stays the raw 1-based ``estagio`` (unlike
-    :func:`_map_entities`, this does *not* rebase to Novomodelo's 0-based
-    ``stage_id``), so the consuming charts' own stage-alignment (``nw_offset
-    = 1``, set on ``PercentileData`` by ``build_decomp_dataset``) lines up.
+    ``newave_code`` is the **Novomodelo bus id** (via *bus_codes*,
+    ``{codigo_submercado: novomodelo_bus_id}``), not ``codigo_submercado``:
+    ``build_energy_balance_tab`` joins on the bus id. ``nw_sin`` sums every
+    submarket. ``stage`` stays the 1-based ``estagio``, not rebased like
+    :func:`_map_entities`, to match the charts' ``nw_offset = 1``.
 
     *stage_hours* (``{estagio: hours}``) turns ``ena_MWmes``, energy over the
     stage, into the stage-mean MW the Novomodelo series is in. *extra_demand*
@@ -1197,12 +1022,8 @@ def _energy_balance_frames(
         pl.col("estagio").cast(pl.Int64).alias("stage"),
     ).filter(pl.col("newave_code").is_not_null())
 
-    # --- nw_market: GHTOT (hydro gen) / GTERM (live + anticipated thermal
-    # gen) / DEFT (deficit), keyed by the mapped Novomodelo bus id. GTERM sums the
-    # two DECOMP thermal-generation columns because Novomodelo's own
-    # ``thermal_gen_mw`` (the counterpart this overlays) already includes
-    # anticipated GNL generation — the same live+anticipated fold the cost
-    # breakdown applies (see charts._COST_MAP's "Thermal" row).
+    # GTERM adds the anticipated thermal column: Novomodelo's ``thermal_gen_mw``
+    # already includes anticipated GNL generation.
     market_exprs: list[tuple[str, pl.Expr]] = []
     if "geracao_hidroeletrica_MW" in present:
         market_exprs.append(("GHTOT", pl.col("geracao_hidroeletrica_MW")))
@@ -1231,8 +1052,6 @@ def _energy_balance_frames(
     else:
         nw_market = _empty_market_frame()
 
-    # --- nw_net_load: demand minus the non-controllable sources (wind +
-    # small plants) — the tab's NET_LOAD basis.
     non_controllable = {"demanda_MW", "geracao_eolica_MW", "geracao_pequenas_usinas_MW"}
     if non_controllable <= present and not mapped.is_empty():
         nw_net_load = mapped.select(
@@ -1250,12 +1069,9 @@ def _energy_balance_frames(
     else:
         nw_net_load = _empty_market_frame()
 
-    # nw_sin: EARMF / ENA summed across every submarket the deck declares. The
-    # transhipment bus never appears among ``codigo_submercado`` values —
-    # referenced only by name in ``IA`` records — so the sum already excludes
-    # it, no filter needed (``TestBusSideExcludesTranshipment`` pins this down).
-    # ``newave_code`` is the SIN placeholder ``0``, matching
-    # ``read_medias_sin``'s newave-side convention.
+    # The transhipment bus has no ``codigo_submercado`` (``IA`` names it), so
+    # the sum excludes it with no filter; ``newave_code`` 0 is the SIN
+    # placeholder, as in ``read_medias_sin``.
     system_energy = {"earm_final_MWmes", "ena_MWmes"}
     if system_energy <= present:
         hours = pl.DataFrame(
@@ -1292,11 +1108,6 @@ def _energy_balance_frames(
 
 
 # --- Overview cost metadata (nw_costs / nw_sin cost rows) ---
-#
-# The single place the native k$ -> R$ reconciliation happens, for both target
-# unit conventions: the NPV breakdown dict is R$
-# (``reconcile_kdollars_to_reais``, x1e3); the per-stage ``nw_sin`` cost rows
-# are 10^6 R$ (an additional /1e6 on top of that factor).
 
 #: Parcels the report itemizes, with the contract balance; idecomp's
 #: ``violacao_turbinamento_*`` are the turbining parcels the report prints
@@ -1366,23 +1177,9 @@ _NW_SIN_COST_TOKENS: tuple[tuple[str, str], ...] = (
 def _probability_weighted_stage_cost(
     frame: pl.DataFrame, columns: list[str]
 ) -> pl.DataFrame:
-    """Per-stage **expected** cost, weighting scenarios by the DECOMP tree
-    ``probabilidade``.
-
-    One row per ``estagio``; each cost column is
-    ``sum(probabilidade * col) / sum(probabilidade)`` across that stage's
-    scenarios. A deterministic stage (single row, ``probabilidade`` = 1.0)
-    reduces to the value itself, so ``relato``'s weekly stages are unchanged
-    and only a genuine scenario fan (``relato2``'s monthly stage) is averaged.
-    This is the same probability-weighted expectation
-    :func:`_scenario_mean`'s own ``probabilities`` parameter now applies to
-    every physical variable, but reads ``probabilidade`` directly off *this*
-    already-unioned ``relato``/``relato2`` cost frame instead of joining in a
-    separate :func:`_scenario_probabilities` lookup -- the cost path predates
-    that lookup and every one of its cost columns is already in *frame*.
-    Falls back to an unweighted mean for any stage whose ``probabilidade`` is
-    absent or sums to ~0 (a malformed report), never dividing by zero.
-    """
+    """Per-stage **expected** cost, weighting scenarios by the ``probabilidade``
+    of *frame* itself; the unweighted mean when that column is absent or a
+    stage's weights sum to ~0."""
     present = [c for c in columns if c in frame.columns]
     if frame.is_empty() or "estagio" not in frame.columns:
         return frame
@@ -1550,8 +1347,7 @@ def _stage_cost_rows(
 
     ``contratos`` is the contract term of the stage total. An import counts
     as a cost; an export counts its take-or-pay minimum as a cost and the
-    energy above it as revenue, so the term is ``importacao + 2 x
-    exportacao_minimo - exportacao``.
+    energy above it as revenue, hence the doubled minimum.
 
     ``folga`` is the nominal stage total less the itemized parcels and the
     deficit: the constraint-slack penalties (RHQ, RHE, RHV, evaporation,
@@ -1621,32 +1417,22 @@ def _cost_frames(
 ) -> _DecompCostFrames:
     """DECOMP-side Overview cost metadata: the NPV dict + ``nw_sin`` rows.
 
-    Reads ``relatorio_operacao_custos`` from **both** reports and unions them
-    so every stage is covered: ``relato`` (:func:`read_relato_costs`) carries
-    the deterministic study-period weeks, and ``relato2``
-    (:func:`read_relato2_costs`, optional) carries the per-realization rows of
-    the scenario-fan (monthly) stage(s) ``relato`` omits. Where ``relato2``
-    covers a stage it is authoritative (that stage is dropped from ``relato``
-    before the union, so a fan stage is never counted twice).
+    The cost rows are ``relato``'s and ``relato2``'s unioned
+    (:func:`_union_relato_reports`), each stage's scenarios weighted by their
+    ``probabilidade`` (:func:`_probability_weighted_stage_cost`).
     *deficit_curves_by_code* holds each subsystem's ``CD`` curves, which price
     its deficit step by step, the deficit the report leaves inside the stage
     total (:func:`_stage_cost_rows`).
 
-    - **Per-stage expected cost** -- :func:`_probability_weighted_stage_cost`,
-      weighting each stage's scenarios by the real tree ``probabilidade``.
-      This is a deliberate departure from the module's unweighted-scenario
-      convention **for cost only**: an *expected* operating cost on the fan
-      stage must use the true opening probabilities (which are not
-      equiprobable), and both reports carry ``probabilidade`` per row.
     - **``nw_costs``** (R$): each parcel discounted by the row's ``pv``, the
       per-stage expectations summed across stages, then
-      :func:`reconcile_kdollars_to_reais` (x1e3) -- the present value
-      :func:`novomodelo_readers.read_novomodelo_cost_breakdown` reports on the Novomodelo
-      side. Categories below 0.01 R$ are excluded, mirroring
+      :func:`reconcile_kdollars_to_reais` -- the present value
+      :func:`novomodelo_readers.read_novomodelo_cost_breakdown` reports on the
+      Novomodelo side. Categories below 0.01 R$ are excluded, mirroring
       ``newave_readers.read_pmo_cost_breakdown`` and Novomodelo's own floor.
-    - **``nw_sin`` rows** (10^6 R$): the nominal per-stage expectations,
-      unpivoted to ``COPER``/``CUSTO_FUTURO``/``CTERM`` rows with the 1-based
-      ``stage`` column kept as-is (the consuming charts subtract ``nw_offset``).
+    - **``nw_sin`` rows** (10^6 R$): the nominal per-stage expectations as
+      ``COPER``/``CUSTO_FUTURO``/``CTERM`` rows, ``stage`` kept 1-based (the
+      consuming charts subtract ``nw_offset``).
 
     On a deck with GNL plants (*gnl*) both are on DECOMP's decision basis
     (:func:`_stage_cost_rows`): ``nw_costs`` splits the thermal cost into
@@ -1713,10 +1499,7 @@ def _cost_frames(
     per_stage = _probability_weighted_stage_cost(
         rows, [col for _, col in _NW_SIN_COST_TOKENS]
     )
-    # A scalar factor derived from the single conversion site rather than a
-    # re-derived literal: k$ -> R$ (x1e3) then R$ -> 10^6 R$ (/1e6), collapsing
-    # to x1e-3 -- but expressed via reconcile_kdollars_to_reais so the x1e3
-    # itself is never repeated.
+    # k$ -> 10^6 R$ through the single conversion site, never a 1e-3 literal.
     k_to_r6 = reconcile_kdollars_to_reais(1.0) / 1e6
     nw_sin_rows = (
         per_stage.select(
@@ -1747,16 +1530,10 @@ def _cost_frames(
 
 
 def _union_cost_rows(nw_sin: pl.DataFrame, cost_rows: pl.DataFrame) -> pl.DataFrame:
-    """Union :func:`_cost_frames`'s cost rows onto the existing ``nw_sin``.
-
-    ``nw_sin`` (from :func:`_energy_balance_frames`) already
-    carries the EARM/ENA rows -- this must add the cost rows alongside them,
-    never overwrite. A columnless frame on either side (the
-    ``_AlignedDecompFrames``/``PercentileData`` dataclass default
-    ``pl.DataFrame()``) cannot be vertically concatenated against a typed
-    frame, so it is treated as "nothing to union" instead of raising a
-    schema-mismatch error.
-    """
+    """Add :func:`_cost_frames`'s cost rows beside ``nw_sin``'s EARM/ENA rows,
+    never over them. A columnless frame (the dataclass default
+    ``pl.DataFrame()``) cannot be concatenated with a typed one, so it counts
+    as nothing to add."""
     if not nw_sin.columns:
         return cost_rows
     if not cost_rows.columns:
@@ -1765,18 +1542,10 @@ def _union_cost_rows(nw_sin: pl.DataFrame, cost_rows: pl.DataFrame) -> pl.DataFr
 
 
 # --- Performance tab timing metadata ---
-#
-# DECOMP is nested Benders over an explicit tree, not sampled SDDP -- no
-# forward/backward pass structure, so ``nw_tim_iterations`` never carries
-# ``forward_seconds``/``backward_seconds`` and
-# ``performance_fwd_bwd_split_chart`` renders novomodelo-only (its ``has_nw`` guard
-# checks for those columns, not just frame emptiness).
 
-#: ``decomp.tim``'s ``Etapa`` phase name -> the two keys
-#: ``charts.performance_metric_cards`` reads, so the shared card renderer needs
-#: no source-specific branch. ``"Convergencia"`` is DECOMP's nested-Benders
-#: loop -- its analog of ``newave.tim``'s ``"Calculo da Politica"`` (policy
-#: training).
+#: ``decomp.tim``'s ``Etapa`` -> the key ``charts.performance_metric_cards``
+#: reads; ``"Convergencia"``, DECOMP's nested-Benders loop, is the analog of
+#: ``newave.tim``'s ``"Calculo da Politica"``.
 _DECOMP_TIM_PHASE_MAP: dict[str, str] = {
     "Tempo Total": "Tempo Total",
     "Convergencia": "Calculo da Politica",
@@ -1784,18 +1553,9 @@ _DECOMP_TIM_PHASE_MAP: dict[str, str] = {
 
 
 def _decomp_tim_stages(decomp_dir: Path) -> dict[str, float]:
-    """``nw_tim_stages``: DECOMP phase totals mapped onto the shared card keys.
-
-    ``read_decomp_tim``'s ``Tempo`` column is a ``datetime.timedelta`` (one
-    row per ``iter_rows``); :meth:`~datetime.timedelta.total_seconds` gives
-    the float seconds :func:`~novomodelo_bridge.comparators.charts.
-    performance_metric_cards` expects. A missing or unreadable ``decomp.tim``
-    gives ``{}`` rather than failing :func:`build_decomp_dataset`, and the
-    metric cards render with their ``0.0``/"—" fallback. When
-    ``decomp.tim`` *is* read but one of the two mapped ``Etapa`` rows is
-    absent from it, that key is still returned, explicitly set to ``0.0``
-    (see :data:`_DECOMP_TIM_PHASE_MAP`).
-    """
+    """``nw_tim_stages``: DECOMP phase seconds under the
+    :data:`_DECOMP_TIM_PHASE_MAP` keys, ``0.0`` for a phase ``decomp.tim``
+    lacks; ``{}`` without a readable ``decomp.tim``."""
     try:
         table = read_decomp_tim(decomp_dir)
     except FileNotFoundError:
@@ -1817,11 +1577,11 @@ def _decomp_tim_stages(decomp_dir: Path) -> dict[str, float]:
     }
 
 
-#: Canonical ``nw_tim_iterations`` schema -- deliberately only ``iteration``/
-#: ``total_seconds`` (Caveat #2): unlike the source model's own
-#: ``newave.tim``, DECOMP has no forward/backward pass to split, so this
-#: frame must never carry ``forward_seconds``/``backward_seconds`` --
-#: fabricating either would misrepresent a source with no such structure.
+#: Only ``iteration``/``total_seconds``: DECOMP is nested Benders over an
+#: explicit tree with no forward/backward pass, so a ``forward_seconds``/
+#: ``backward_seconds`` column would be fabricated. Without them
+#: ``performance_fwd_bwd_split_chart`` (whose ``has_nw`` guard checks those
+#: columns) shows Novomodelo alone.
 _DECOMP_TIM_ITERATIONS_SCHEMA: dict[str, type[pl.DataType]] = {
     "iteration": pl.Int64,
     "total_seconds": pl.Float64,
@@ -1829,15 +1589,8 @@ _DECOMP_TIM_ITERATIONS_SCHEMA: dict[str, type[pl.DataType]] = {
 
 
 def _decomp_tim_iterations(decomp_dir: Path) -> pl.DataFrame:
-    """``nw_tim_iterations``: per-iteration wall-clock, DECOMP-shaped.
-
-    ``relato.convergencia``'s ``iteracao``/``tempo`` rename straight onto
-    ``iteration``/``total_seconds`` -- no forward/backward split is derived
-    or fabricated (Caveat #2). Degrades to the empty canonical frame when
-    ``read_relato_convergence`` raises ``FileNotFoundError``/``ValueError``,
-    matching :func:`_decomp_convergence_frame`'s own degrade-to-empty
-    contract for the same reader.
-    """
+    """``nw_tim_iterations``: ``relato.convergencia``'s per-iteration seconds,
+    empty without a readable relato."""
     empty = pl.DataFrame(schema=_DECOMP_TIM_ITERATIONS_SCHEMA)
     try:
         source = read_relato_convergence(decomp_dir)
@@ -1860,19 +1613,9 @@ def _decomp_tim_iterations(decomp_dir: Path) -> pl.DataFrame:
 
 
 def _decomp_max_stage(aligned: _AlignedDecompFrames) -> int | None:
-    """Max DECOMP stage (0-based, Novomodelo convention) seen in this run.
-
-    Neither of :func:`_decomp_tim_stages`'/:func:`_decomp_tim_iterations`'s
-    two sources (``decomp.tim``, ``relato.convergencia``) carries a stage
-    axis, so ``nw_max_stage`` is derived from the already-aligned per-level
-    frames (:func:`_hydro_side`/:func:`_thermal_side`/:func:`_bus_side`, via
-    :func:`_map_entities`) instead of an extra read -- their ``stage_id`` is
-    already 0-based, matching every other Novomodelo-convention stage-axis field
-    on :class:`~novomodelo_bridge.comparators.model.PercentileData`. ``None``
-    when every level is empty, mirroring
-    :func:`~novomodelo_bridge.comparators.newave.results.compare_results`'s own
-    ``nw_max_stage_1based is None`` case.
-    """
+    """Max 0-based DECOMP stage of the aligned hydro/thermal/bus frames, as
+    neither timing source has a stage axis; ``None`` when every level is
+    empty."""
     candidates: list[int] = []
     for frame in (aligned.source_hydro, aligned.source_thermal, aligned.source_bus):
         if frame.is_empty() or "stage_id" not in frame.columns:
@@ -1888,11 +1631,8 @@ def _map_entities(
 ) -> tuple[pl.DataFrame, list[int]]:
     """Translate source codes to Novomodelo ids; report the codes with no mapping.
 
-    Keeps the original code alongside the mapped ``entity_id`` (renamed to
-    the generic ``newave_code`` — the field name means "the
-    reference model's code", not NEWAVE-specific) so callers that need the
-    reference code back (:func:`_result_comparisons`) don't have to invert
-    ``mapping`` themselves.
+    The source code stays as ``newave_code``, the shared field for the
+    reference model's code, not a NEWAVE one.
     """
     codes = {int(c) for c in frame[code_column].unique()}
     unmapped = sorted(code for code in codes if code not in mapping)
@@ -1980,13 +1720,8 @@ def _novomodelo_hydro(
 
 @dataclass(frozen=True)
 class _AlignedDecompFrames:
-    """One run's DECOMP-side + Novomodelo-side frames, aligned to Novomodelo ids/stages.
-
-    The shared read/align result :func:`build_decomp_dataset` builds on, via
-    :func:`_read_aligned_frames` — per-level scenario averaging and the
-    matching Novomodelo means, off the shared :class:`~novomodelo_bridge.decomp.case.DecompCase`
-    parse, run exactly once.
-    """
+    """One run's DECOMP-side + Novomodelo-side frames, aligned to Novomodelo
+    ids/stages."""
 
     source_hydro: pl.DataFrame
     source_thermal: pl.DataFrame
@@ -1998,10 +1733,7 @@ class _AlignedDecompFrames:
     thermal_names: dict[int, str]
     bus_names: dict[int, str]
     unmapped: dict[str, list[int]]
-    # --- Energy Balance tab reference frames ---
-    # Long newave_code/stage/variable/value frames built by
-    # :func:`_energy_balance_frames`; defaulted so fixtures that construct
-    # this dataclass without them keep working unchanged.
+    # Defaulted for fixtures that build this without the Energy Balance frames.
     nw_market: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
@@ -2015,17 +1747,10 @@ def _read_aligned_frames(
 ) -> _AlignedDecompFrames:
     """Read and align both sides of one DECOMP-vs-Novomodelo comparison run.
 
-    *case* is the shared, once-parsed deck
-    (:class:`~novomodelo_bridge.decomp.case.DecompCase`, built once by
-    :func:`build_decomp_dataset`); its directory must also contain the
-    ``dec_oper_*.csv`` result tables read directly below.
-    ``novomodelo_output_dir`` is Novomodelo's output directory, whose case directory
-    supplies the entity registries. Entities the id map cannot resolve are
-    reported via ``unmapped`` rather than dropped in silence. *probabilities*
-    -- a :func:`_scenario_probabilities` lookup, built once by
-    :func:`build_decomp_dataset` -- is forwarded unchanged to every per-level
-    fold (:func:`_hydro_side`/:func:`_thermal_side`/:func:`_bus_side`/
-    :func:`_energy_balance_frames`); ``None`` keeps their unweighted default.
+    *case*'s deck directory must also hold the ``dec_oper_*.csv`` tables, and
+    *novomodelo_output_dir*'s case directory supplies the entity registries.
+    Entities the id map cannot resolve are reported via ``unmapped`` rather
+    than dropped in silence.
     """
     decomp_dir = case.files.dadger.parent
     id_map = case.id_map
@@ -2103,32 +1828,19 @@ def _read_aligned_frames(
 
 
 # --- Hydro Operation + Plant Details tab metadata ---
-#
-# Fills the four remaining hydro ``PercentileData`` fields the shared Hydro
-# Operation tab (``hydro_per_bus_chart``/``hydro_aggregate_chart``/
-# ``hydro_slack_per_bus_chart``/``hydro_slack_aggregate_chart``) and the
-# Hydro Plant Details tab (``build_hydro_detail_tab``) both read.
 
 
 def _merge_hydro_bus_ids(
     meta: dict[int, dict], labels: dict[int, frozenset[int]]
 ) -> dict[int, dict]:
-    """Copy each hydro's metadata dict and inject its novomodelo bus ids.
+    """Copy each hydro's metadata dict with its novomodelo ``bus_ids``.
 
-    ``novomodelo_readers.read_novomodelo_hydro_metadata`` carries plant physics only
-    -- no bus information (see that reader's docstring); the
-    plant -> bus *label* is re-sourced from
-    ``novomodelo_readers.read_novomodelo_hydro_bus_labels``'s
-    ``hydro_bus_generation``-partition-derived map, exactly the way
-    ``results.compare_results`` merges the two for the source model's own
-    Hydro Operation/Details tabs.
-
-    ``hydro_per_bus_chart``/``hydro_slack_per_bus_chart`` (via
-    ``analyze._bus_name_lookups``) key off ``meta[hydro_id]["bus_ids"]``
-    and KeyError without it -- every
-    returned entry carries the key, an empty list when the plant has no
-    label in the partition, rather than leaving it absent. Returns a new
-    dict of new per-plant dicts; neither *meta* nor *labels* is mutated.
+    ``read_novomodelo_hydro_metadata`` carries no bus, so the labels come from
+    ``read_novomodelo_hydro_bus_labels``, as in the NEWAVE comparator's
+    ``compare_results``. Every entry gets ``bus_ids``, an empty list for a
+    plant with no label: ``hydro_per_bus_chart``/``hydro_slack_per_bus_chart``
+    (via ``analyze._bus_name_lookups``) raise ``KeyError`` without it.
+    Neither *meta* nor *labels* is mutated.
     """
     return {
         # Sorted list, not the reader's frozenset: bus_ids lands in the
@@ -2142,7 +1854,7 @@ def _log_decomp_fpha_deck_summary(decomp_dir: Path) -> None:
     """Log the source model's deck-wide FPHA deviation summary.
 
     `read_dec_estatfpha`'s table carries no per-hydro or per-stage key, so it
-    is surfaced as log context only. A missing or empty parse is logged.
+    is surfaced as log context only.
     """
     try:
         summary = read_dec_estatfpha(decomp_dir)
@@ -2163,11 +1875,9 @@ def _log_decomp_fpha_deck_summary(decomp_dir: Path) -> None:
 
 # --- REE energies under DECOMP's definition ---
 #
-# DECOMP reports energy at REE (reservoir-equivalent-energy) granularity
-# (`read_dec_oper_ree`). Novomodelo has no REE entity, so its per-scenario plant
-# storage and inflow are valued with DECOMP's own definition
-# (:mod:`.ree_energy`) over the REE membership of relato
-# (`read_relato_membership`).
+# Novomodelo has no REE (reservoir-equivalent-energy) entity, so its
+# per-scenario plant storage and inflow are valued with DECOMP's own
+# definition (:mod:`.ree_energy`) over relato's REE membership.
 
 
 def _ree_energy_rule(case: DecompCase, membership: pl.DataFrame) -> ReeEnergyRule:
@@ -2220,18 +1930,11 @@ def _novomodelo_ree_energies(
 def _decomp_ree_frame(
     decomp_dir: Path, *, probabilities: pl.DataFrame | None = None
 ) -> tuple[pl.DataFrame, dict[int, str]]:
-    """DECOMP-side per-(codigo_ree, stage) ENA/EARM, scenario-averaged over
-    the deck's own nodes, plus the REE display-name lookup.
+    """DECOMP-side per-(codigo_ree, 0-based stage) ENA/EARM, folded like every
+    other ``_*_side`` table, plus the REE display-name lookup.
 
-    Mirrors every other ``_*_side`` helper's fold
-    (:func:`_stage_rows`/:func:`_scenario_mean`), keyed by ``codigo_ree``
-    (`read_dec_oper_ree` carries no ``patamar`` column, so :func:`_stage_rows`
-    is a no-op here -- called anyway for the same fold shape every other level
-    uses). *probabilities* is forwarded to :func:`_scenario_mean` unchanged
-    (see :func:`_hydro_side` for its scenario-weighting contract). Rebases
-    ``estagio`` onto the 0-based ``stage_id`` the same way
-    :func:`_map_entities` does. Raises whatever `read_dec_oper_ree` raises on
-    a missing/empty parse -- the caller degrades that to "no REE section".
+    Raises whatever `read_dec_oper_ree` raises; the caller degrades that to no
+    REE rows.
     """
     frame = _stage_rows(read_dec_oper_ree(decomp_dir))
 
@@ -2268,20 +1971,15 @@ def _ree_result_comparisons(
 ) -> tuple[list[ResultComparison], list[int]]:
     """REE-level ``ena_mwmes``/``earm_final_mwmes`` ``ResultComparison`` rows.
 
-    The source-model side is `_decomp_ree_frame` (`read_dec_oper_ree`,
-    scenario-averaged per REE/stage -- *probabilities* is forwarded to it
-    unchanged, see :func:`_hydro_side` for its scenario-weighting contract);
-    the Novomodelo side is :func:`_novomodelo_ree_energies`, with ENA over
-    each stage's *stage_hours* (one month without them).
-    ``newave_code``/``novomodelo_id`` are both the REE's own ``codigo_ree`` --
-    Novomodelo has no independent REE id to diverge from it.
+    The DECOMP side is :func:`_decomp_ree_frame`, the Novomodelo side
+    :func:`_novomodelo_ree_energies` with ENA over each stage's *stage_hours*
+    (one month without them). ``newave_code`` and ``novomodelo_id`` are both
+    the ``codigo_ree``: Novomodelo has no REE id of its own.
 
     A missing or unreadable membership table, ``dec_oper_ree`` table or deck
-    energy chain degrades to no REE rows rather than raising -- matching every
-    other optional field this module builds. An operated hydro code absent
-    from the membership table is left out of every REE energy and returned
-    (sorted) as the second element, with a WARNING diagnostic recording the
-    codes (never silently dropped).
+    energy chain gives no REE rows rather than raising. An operated hydro code
+    absent from the membership table is left out of every REE energy and
+    returned, sorted, as the second element.
     """
     try:
         membership = read_relato_membership(decomp_dir)
@@ -2366,28 +2064,20 @@ def _ree_result_comparisons(
 
 # --- evaporation comparison (hydro, "evaporation_m3s") ---
 #
-# Source model: evaporation as a per-stage *volume* in hm³
-# (`read_dec_oper_evap`'s `evaporacao_calculada_hm3` -- the run's own water
-# balance, not the fitted `evaporacao_modelo_hm3`). Novomodelo: a mean *flow* in
-# m³/s (`evaporation_m3s`). The divisor reconciling them must come from the
-# stage's actual hours (`_novomodelo_stage_hours`), not the fixed monthly 2.63 the
-# source's own MEDIAS report uses (`results.py`'s `_compare_hydros`) -- stages
-# here are not always full calendar months (sub-monthly patamares). Reuses
-# `novomodelo_readers._load_block_hours` so the two block-hours readings can't drift.
+# DECOMP gives a per-stage *volume* in hm³ (`evaporacao_calculada_hm3`, the
+# run's own water balance, not the fitted `evaporacao_modelo_hm3`); Novomodelo
+# a mean *flow* in m³/s. Divide by the stage's actual hours
+# (`_novomodelo_stage_hours`), not the fixed monthly 2.63 of the NEWAVE
+# comparator's `_compare_hydros`: DECOMP stages are not all whole months.
 
 
 def _novomodelo_stage_hours(novomodelo_output_dir: Path) -> dict[int, float]:
     """``{stage_id: total_hours}`` from the Novomodelo case's own ``stages.json``.
 
-    Reuses `novomodelo_readers._load_block_hours` -- the project's one
-    ``stages.json`` block-hours reader, already the source every
-    hours-weighted `novomodelo_readers` aggregation goes through -- rather than
-    re-parsing the file a second time; sums each stage's block hours into a
-    flat per-stage lookup. Empty when ``stages.json`` cannot be found or
-    parsed (`_load_block_hours` returns ``None``), which
-    :func:`_evaporation_result_comparisons` treats as "no hours denominator
-    available" and degrades to no evaporation rows, rather than fabricating
-    one.
+    Reuses `novomodelo_readers._load_block_hours`, the one ``stages.json``
+    block-hours reader, so the readings cannot drift. Empty when
+    ``stages.json`` cannot be read; the evaporation comparison then gives no
+    rows rather than fabricating a denominator.
     """
     block_hours = novomodelo_readers._load_block_hours(novomodelo_output_dir)
     if block_hours is None or block_hours.is_empty():
@@ -2400,13 +2090,8 @@ def _novomodelo_stage_hours(novomodelo_output_dir: Path) -> dict[int, float]:
 
 
 def _hm3_to_m3s(volume_hm3: float, stage_hours: float) -> float:
-    """Convert a stage's evaporated volume (hm³) into a mean flow (m³/s).
-
-    ``m3s = hm3 * 1e6 / (stage_hours * 3600)`` -- volume/time with the hm³ ->
-    m³ and hour -> second unit changes folded into
-    :data:`HM3_PER_M3S_HOUR`, the same physical relationship
-    `core.units.C_M3S2HM3` expresses in the opposite direction.
-    """
+    """Convert a stage's evaporated volume (hm³) into a mean flow (m³/s) over
+    *stage_hours*."""
     return volume_hm3 / (stage_hours * HM3_PER_M3S_HOUR)
 
 
@@ -2416,16 +2101,11 @@ def _evap_side(
     *,
     probabilities: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, list[int]]:
-    """The source model's per-(hydro, stage) evaporated volume (hm³),
-    scenario-averaged over the deck's own nodes.
+    """The source model's per-(hydro, stage) evaporated volume (hm³), folded
+    like :func:`_hydro_side`.
 
-    Mirrors :func:`_hydro_side`'s exact fold (:func:`_stage_rows` is a no-op
-    here -- `read_dec_oper_evap` carries no ``patamar`` column, unlike
-    `dec_oper_usih` -- called anyway for the same fold shape every other
-    level uses); *probabilities* is forwarded to :func:`_scenario_mean`
-    unchanged (see :func:`_hydro_side` for its scenario-weighting contract).
-    Raises whatever `read_dec_oper_evap` raises on a missing/empty parse;
-    the caller degrades that to "no evaporation section".
+    Raises whatever `read_dec_oper_evap` raises; the caller degrades that to
+    no evaporation rows.
     """
     frame = _stage_rows(read_dec_oper_evap(decomp_dir))
     aggregated = _scenario_mean(
@@ -2449,30 +2129,15 @@ def _evaporation_result_comparisons(
 ) -> tuple[list[ResultComparison], list[int]]:
     """Per-(hydro, stage) ``evaporation_m3s`` ``ResultComparison`` rows.
 
-    The source-model side is :func:`_evap_side` (`read_dec_oper_evap`,
-    scenario-averaged -- *probabilities* is forwarded to it unchanged, see
-    :func:`_hydro_side` for its scenario-weighting contract -- mapped onto
-    Novomodelo ids via *id_map*); the Novomodelo side is
-    *novomodelo_hydro*'s own ``evaporation_m3s`` column (already carried by
-    `_read_aligned_frames`, not re-read here). A plant carrying an
-    evaporation series on only one side -- the source model's
-    ``dec_oper_evap`` but no Novomodelo ``evaporation_m3s`` for that plant, or the
-    reverse -- is excluded from the paired join and returned (sorted, by
-    Novomodelo id) as the second element instead of being silently dropped, with
-    a WARNING diagnostic recording the count.
+    Only DECOMP's hm³ volume (:func:`_evap_side`) is rescaled, to m³/s by
+    :func:`_hm3_to_m3s`; *novomodelo_hydro*'s ``evaporation_m3s`` is compared
+    UNCHANGED, so a divergence on a sub-monthly stage is reported, never
+    rescaled away. A plant with an evaporation series on one side only is left
+    out of the join and returned, sorted by Novomodelo id, as the second
+    element.
 
-    The reconciliation below ONLY rescales the source model's own hm³ volume
-    into a directly comparable m³/s flow via :func:`_hm3_to_m3s`; Novomodelo's
-    ``evaporation_m3s`` value is compared UNCHANGED, so a divergence on a
-    sub-monthly stage is reported, never "corrected away" by rescaling
-    Novomodelo's side to match.
-
-    Returns ``([], [])`` when *id_map* is ``None`` (deck unreadable). A
-    missing or unreadable `dec_oper_evap` table, an absent ``evaporation_m3s``
-    column on the Novomodelo side, or no resolvable stage-hours denominator
-    (:func:`_novomodelo_stage_hours`) each degrade to "no evaporation section"
-    rather than raising, matching every other optional field this module
-    builds.
+    Returns ``([], [])`` without *id_map*, a readable `dec_oper_evap`, a
+    Novomodelo ``evaporation_m3s`` column or the ``stages.json`` hours.
     """
     if id_map is None:
         return [], []
@@ -2606,35 +2271,15 @@ def _emit_evaporation_calendar_convention() -> None:
 
 
 # --- Constraints tab (gc_* metadata, DECOMP-side LHS) ---
-#
-# `constraints` supplies the source-agnostic pieces (the converted
-# case's own constraint/bounds tables, and `evaluate_lhs_novomodelo`). Only the
-# DECOMP-side LHS is missing -- `evaluate_lhs_newave` is
-# MEDIAS/NewaveIdMap-coupled and cannot serve DECOMP -- so
-# `_generic_constraint_lhs_decomp` below evaluates each constraint against
-# `dec_oper_usih`/`dec_oper_usit`/`dec_oper_rhesoft`, recovering via the
-# special-constraint register (`decomp.constraint_registers.read_constraints`)
-# the SAME coefficients the conversion-time emitters
-# (`decomp.converters.constraints.emit_re_generics`/`emit_rhq_rhv_generics`/
-# `emit_rhe_generics`) used to author each constraint's expression.
 
 
 def _dec_oper_hydro_stage_frame(
     decomp_dir: Path, *, probabilities: pl.DataFrame | None = None
 ) -> pl.DataFrame:
-    """One row per (source hydro code, stage): the stage-aggregate
-    ``dec_oper_usih`` columns the constraint terms need, averaged
-    over node/scenario.
-
-    Reuses `_stage_rows` (keep the duration-weighted ``patamar``-null
-    aggregate row) + `_scenario_mean` exactly like `_hydro_side`, but stops
-    short of `_map_entities`'s translation to novomodelo ids -- the
-    special-constraint register terms this feeds carry the source model's
-    own plant codes, not novomodelo ids. *probabilities* is forwarded to
-    `_scenario_mean` unchanged (see `_hydro_side` for its
-    scenario-weighting contract). Empty after the note for a missing or
-    unreadable ``dec_oper_usih.csv`` -- every caller already treats an empty
-    frame as "nothing to look up".
+    """One row per (source hydro code, stage) of the ``dec_oper_usih``
+    columns the constraint terms need, folded like `_hydro_side` but left on
+    the source codes the register terms carry, not novomodelo ids; empty
+    without the table.
     """
     table = read_or_note(
         read_dec_oper_usih, "dec_oper_usih.csv", decomp_dir, DEC_OPER_USIH_EFFECT
@@ -2662,10 +2307,8 @@ def _dec_oper_hydro_stage_frame(
 def _dec_oper_thermal_stage_frame(
     decomp_dir: Path, *, probabilities: pl.DataFrame | None = None
 ) -> pl.DataFrame:
-    """One row per (source thermal code, stage): ``dec_oper_usit``'s
-    generation, averaged over node/scenario. Mirrors
-    `_dec_oper_hydro_stage_frame`, including the same degrade-to-empty and
-    the same *probabilities* scenario-weighting contract."""
+    """One row per (source thermal code, stage) of ``dec_oper_usit``'s
+    generation, as `_dec_oper_hydro_stage_frame`."""
     table = read_or_note(
         read_dec_oper_usit, "dec_oper_usit.csv", decomp_dir, DEC_OPER_USIT_EFFECT
     )
@@ -2700,14 +2343,8 @@ def _dec_oper_rhesoft_frame(decomp_dir: Path) -> pl.DataFrame:
 def _stage_frame_to_lookup(
     frame: pl.DataFrame, value_col: str, *, code_col: str = "codigo_usina"
 ) -> dict[tuple[int, int], float]:
-    """One stage-aggregate ``dec_oper_*`` frame column -> ``{(code,
-    stage_0based): value}``.
-
-    *frame* is already collapsed to one row per (code, stage) by
-    `_scenario_mean`; this only reshapes it into a lookup and converts the
-    source model's 1-based ``estagio`` to the 0-based ``stage_id`` every
-    other ``gc_*`` frame uses (offset=1).
-    """
+    """One column of a `_scenario_mean`-folded ``dec_oper_*`` frame as
+    ``{(code, stage_0based): value}``, the 1-based ``estagio`` rebased."""
     if (
         frame.is_empty()
         or value_col not in frame.columns
@@ -2777,16 +2414,15 @@ class _DecompConstraintLookups:
 #: resolution `decomp.converters.constraints.resolve_fi_term` does at conversion time;
 #: ``contract`` (RE ``FE``) has no contract lookup here; ``QBOM`` (HQ pumping) names
 #: a pumping-station code (not a hydro code), and no ``dec_oper_*`` table reports a
-#: pumping station's flow. A constraint carrying any of them is skipped whole
-#: (skip-not-partial), never a partial sum.
+#: pumping station's flow. A constraint carrying any of them is skipped whole,
+#: never a partial sum.
 _UNSUPPORTED_TERM_VARIABLES = frozenset({"interchange", "contract", "QBOM"})
 
-#: Matches a novomodelo generic constraint's ``name`` field as authored by the
-#: conversion-time emitters (``decomp.converters.constraints.emit_re_generics`` ->
-#: ``"RE_<id>"``, ``emit_rhq_rhv_generics`` -> ``"HQ_<id>"``/``"HV_<id>"``,
-#: ``emit_rhe_generics`` -> ``"RHE_<id>"``), recovering the special-constraint
-#: register's own family + ``codigo_restricao`` without re-running the
-#: conversion-time id-assignment sequence.
+#: A generic constraint ``name`` as the conversion-time emitters write it
+#: (``decomp.converters.constraints.emit_re_generics`` -> ``"RE_<id>"``,
+#: ``emit_rhq_rhv_generics`` -> ``"HQ_<id>"``/``"HV_<id>"``,
+#: ``emit_rhe_generics`` -> ``"RHE_<id>"``), giving back the register family
+#: and ``codigo_restricao``.
 _CONSTRAINT_NAME_RE = re.compile(r"^(RE|HQ|HV|RHE)_(\d+)$")
 
 
@@ -2807,25 +2443,18 @@ def _term_lookup_value(
 def _rhe_lhs_lookup(
     dec_oper_rhesoft: pl.DataFrame, *, probabilities: pl.DataFrame | None = None
 ) -> dict[int, dict[int, float]]:
-    """``{codigo_restricao: {stage_0based: valor_MW}}``.
+    """``{codigo_restricao: {stage_0based: valor_MW}}`` from ``DecOperRheSoft``.
 
-    RHE constraints report their achieved LHS directly in
-    ``DecOperRheSoft``: ``valor_MW`` is the achieved Σρ_acum·storage in the
-    operation, in MWmês -- the stored energy novomodelo's own (slack-free)
-    expression evaluation produces in MWh, once the caller multiplies it by
-    :data:`~novomodelo_bridge.core.units.MEAN_MONTH_HOURS`. Read it directly rather than re-deriving the
-    ρ_acum-weighted cascade sum ``decomp.converters.constraints.emit_rhe_generics``
-    computes at conversion time, which would duplicate a large, easily
-    drifting piece of machinery.
+    ``valor_MW`` is the achieved Σρ_acum·storage in MWmês, novomodelo's
+    slack-free MWh once the caller multiplies it by
+    :data:`~novomodelo_bridge.core.units.MEAN_MONTH_HOURS`; it is read here
+    rather than re-deriving the cascade sum
+    ``decomp.converters.constraints.emit_rhe_generics`` computes.
 
-    The file's ``violacao_absoluta_MW`` is the shortfall against the target
-    ``Meta`` (``valor_MW + violacao_absoluta_MW == Meta``, the constraint's
-    *bound*, not its LHS) -- adding it would collapse the reference trace
-    onto the bound line during every violation episode, exactly the moments
-    the LHS-vs-bound chart exists to surface. Verified against real
-    ``dec_oper_rhesoft.csv`` output. *probabilities* is forwarded to
-    `_scenario_mean` unchanged (see `_hydro_side` for its
-    scenario-weighting contract).
+    Never add ``violacao_absoluta_MW``: it is the shortfall to the bound
+    ``Meta`` (``valor_MW + violacao_absoluta_MW == Meta``), so adding it would
+    put the reference trace on the bound line in every violation, the moments
+    the LHS-vs-bound chart exists to show.
     """
     out: dict[int, dict[int, float]] = {}
     if dec_oper_rhesoft.is_empty():
@@ -2863,45 +2492,27 @@ def _generic_constraint_lhs_decomp(
     """Evaluate each generic constraint's LHS from the source model's own
     operation output.
 
-    *case* is the shared, once-parsed deck :func:`build_decomp_dataset`
-    builds: its ``dadger`` feeds the special-constraint census
+    The DECOMP sibling of ``constraints_compare.evaluate_lhs_newave``, which
+    needs a ``NewaveIdMap``: the terms come from the special-constraint
+    register
     (:func:`~novomodelo_bridge.decomp.constraint_registers.read_constraints`),
-    and its ``dadger``/``hidr``/``calendar`` give an HV's effective stage
-    floor (see `_hv_storage_lookup`) -- none is re-parsed here. The
-    ``dec_oper_*`` tables are read directly off *case*'s own directory.
-    *probabilities* is forwarded unchanged to every underlying
-    :func:`_scenario_mean` fold this derivation relies on
-    (:func:`_dec_oper_hydro_stage_frame`/:func:`_dec_oper_thermal_stage_frame`/
-    :func:`_rhe_lhs_lookup`) -- see :func:`_hydro_side` for its
-    scenario-weighting contract.
+    with the coefficients the conversion-time emitters used, and resolve
+    against the ``dec_oper_*`` tables:
 
-    The DECOMP sibling of ``constraints_compare.evaluate_lhs_newave``: that
-    function reads MEDIAS-USIH/int*.out through an ``EntityAlignment``/
-    ``NewaveIdMap`` this source has neither of, so this evaluates each
-    constraint's participating entities directly against
-    ``dec_oper_usih``/``dec_oper_usit``/``dec_oper_rhesoft``.
+    - **RE**: ``generation``/``thermal_generation`` against
+      ``dec_oper_usih``/``dec_oper_usit``.
+    - **HQ**: ``QDEF``/``QTUR``/``QDES``/``QVER`` against the matching
+      ``dec_oper_usih`` flow column.
+    - **HV**: ``VARM`` against ``dec_oper_usih``'s *useful* stage-final volume
+      plus the stage's effective floor, novomodelo's absolute basis (see
+      `_storage_lookup`).
+    - **RHE**: ``DecOperRheSoft`` directly (see `_rhe_lhs_lookup`), converted
+      from MWmês to MWh with the mean month's hours, the unit of novomodelo's
+      RHE row.
 
-    Per-family strategy:
-
-    - **RE** (hydro/thermal generation): ``generation``/
-      ``thermal_generation`` register terms resolve against
-      ``dec_oper_usih``/``dec_oper_usit``'s own stage-aggregate row.
-    - **HQ** (flow): ``QDEF``/``QTUR``/``QDES``/``QVER`` register terms
-      resolve against the matching ``dec_oper_usih`` flow column.
-    - **HV** (storage): ``VARM`` register terms resolve against
-      ``dec_oper_usih``'s *useful* stage-final volume plus the stage's
-      effective floor, novomodelo's absolute basis (see `_storage_lookup`).
-    - **RHE** (soft stored-energy): read directly from ``DecOperRheSoft``
-      (see `_rhe_lhs_lookup`) -- no register/census lookup needed -- and
-      converted from MWmês to MWh with the mean month's hours, the unit of
-      novomodelo's RHE row.
-
-    Deferred (novomodelo-only render, logged, never fabricated): RE
-    ``interchange`` (FI) and HQ ``QBOM`` (pumping) terms -- see
-    :data:`_UNSUPPORTED_TERM_VARIABLES`. A constraint whose name does not
-    match a known family/id (:data:`_CONSTRAINT_NAME_RE`), or whose id has
-    no matching register record (deck unavailable, or the record was not
-    found), is likewise skipped whole.
+    A constraint with a term in :data:`_UNSUPPORTED_TERM_VARIABLES`, a name
+    outside :data:`_CONSTRAINT_NAME_RE` or no register record is skipped
+    whole and renders novomodelo-only, never a partial sum.
     """
     if not gc_constraints:
         return pl.DataFrame(schema=_GC_LHS_SCHEMA)
@@ -3045,9 +2656,6 @@ def _aligned_result_comparisons(
 ) -> list[ResultComparison]:
     """The hydro, realized-productivity, thermal and bus result rows."""
     results: list[ResultComparison] = []
-    # Captured separately so the derived realized productivity
-    # (generation / turbined, per plant/stage) can be appended right after
-    # -- see _hydro_productivity_results.
     hydro_results = _result_comparisons(
         aligned.source_hydro,
         aligned.novomodelo_hydro,
@@ -3186,13 +2794,7 @@ class _GenericConstraintFields(TypedDict):
 def _generic_constraint_fields(
     case: DecompCase, novomodelo_output_dir: Path, *, probabilities: pl.DataFrame
 ) -> _GenericConstraintFields:
-    """Both models' generic-constraint LHS and their bounds.
-
-    The novomodelo-side pieces (constraint/bounds tables, simulation LHS) are
-    source-agnostic and reused verbatim from `constraints`; only the DECOMP-side
-    LHS (`_generic_constraint_lhs_decomp`) is new -- see that function's
-    docstring for the per-family derivation.
-    """
+    """Both models' generic-constraint LHS and their bounds."""
     from novomodelo_bridge.comparators.constraints import (
         evaluate_lhs_novomodelo,
         stage_bounds_novomodelo,
@@ -3260,20 +2862,12 @@ def _verbatim_read_fields(
         "line": novomodelo_readers.read_novomodelo_line_percentiles(
             novomodelo_output_dir
         ),
-        # Never fabricate a percentile spread when the Novomodelo run has no hydro
-        # percentile output (e.g. the deterministic 2-node tree) --
-        # ``read_novomodelo_hydro_percentiles`` already degrades to an empty
-        # frame in that case, passed through verbatim.
         "hydro": _novomodelo_hydro_percentiles(novomodelo_output_dir),
         "novomodelo_hydro_per_stage_bounds": (
             novomodelo_readers.read_novomodelo_hydro_per_stage_bounds(
                 novomodelo_output_dir
             )
         ),
-        # Never fabricate a percentile spread when the Novomodelo run has no
-        # thermal percentile output (e.g. the deterministic 2-node tree):
-        # ``read_novomodelo_thermal_percentiles`` degrades to an empty frame,
-        # passed through verbatim.
         "thermal": novomodelo_readers.read_novomodelo_thermal_percentiles(
             novomodelo_output_dir
         ),
@@ -3288,95 +2882,25 @@ def build_decomp_dataset(
 ) -> ComparisonDataset:
     """Build the canonical results dataset for a DECOMP-vs-Novomodelo comparison.
 
-    One :class:`~novomodelo_bridge.decomp.case.DecompCase` is built and shared
-    across the read/align (:func:`_read_aligned_frames`), Network/
-    Productivity/REE/evaporation, and Constraints sections below -- a single
-    deck parse for the whole dataset build.
-
-    Reads and aligns both sides via :func:`_read_aligned_frames`, then emits
-    the canonical :class:`~novomodelo_bridge.comparators.model.ResultComparison`
-    shape and assembles it through the shared, source-agnostic
-    :func:`~novomodelo_bridge.comparators.analyze.build_results_dataset` kernel.
-
-    The returned dataset's ``PercentileData`` carries:
-
-    - Entity-name dicts (``nw_bus_names``/``nw_hydro_names``) and the
-      novomodelo-side ``bus``/``hydro``/``thermal``/``line`` percentile bands, from
-      the ``novomodelo_readers`` percentile functions (hydro storage useful).
-    - The Energy Balance tab's DECOMP-side frames ``nw_market``/
-      ``nw_net_load``/``nw_sin`` (`_energy_balance_frames`) plus the novomodelo-side
-      ``bus_aggregates``/``novomodelo_bus_meta``/``novomodelo_hydro_means``.
-    - The Network tab's ``line_bounds``/``line_meta`` (`read_novomodelo_network_lines`).
-    - The Overview tab's ``nw_costs`` (`_cost_frames`), ``novomodelo_costs``/
-      ``novomodelo_stage_costs``, ``gnl_delivered`` on a deck with GNL plants,
-      and the Convergence overlay ``nw_convergence``/
-      ``novomodelo_convergence`` (`_decomp_convergence_frame`). The per-stage
-      ``COPER``/``CUSTO_FUTURO``/``CTERM`` rows are unioned onto ``nw_sin``'s
-      EARM/ENA rows via `_union_cost_rows`, never overwriting them.
-    - The Performance tab's ``nw_tim_stages``/``nw_tim_iterations``/
-      ``nw_max_stage`` (`_decomp_tim_stages`/`_decomp_tim_iterations`/
-      `_decomp_max_stage`) plus ``novomodelo_training_seconds``/
-      ``novomodelo_iteration_timing``. ``nw_tim_iterations`` never carries a
-      ``forward_seconds``/``backward_seconds`` split -- DECOMP is nested
-      Benders over an explicit tree, with no forward/backward pass to split.
-    - The Hydro/Thermal Operation + Plant Details tabs' ``novomodelo_hydro_meta``
-      (`_merge_hydro_bus_ids`, so every entry carries a ``"bus_ids"`` key) and
-      ``novomodelo_hydro_per_stage_bounds``.
-    - The Productivity tab's FPHA frames and regime flags
-      (:func:`~novomodelo_bridge.comparators.decomp.operating_points.compare_operating_points`):
-      both models' planes on a shared grid, the realized-productivity split
-      at each model's operating points, the fit inputs and slices, the
-      per-stage tie share, and the hydro rows over the points that are not
-      ties.
-    - The Constraints tab's ``gc_constraints``/``gc_bounds``/``gc_lhs_novomodelo``
-      (verbatim from ``constraints``) and the DECOMP-side
-      ``gc_lhs_newave`` (`_generic_constraint_lhs_decomp`).
-
-    ``results`` also carries a derived ``productivity_mw_per_m3s`` hydro row
-    per (plant, stage) (`_hydro_productivity_results`), ``entity_type="ree"``
-    ENA/EARM rows (`_ree_result_comparisons`), and a per-(hydro, stage)
-    ``evaporation_m3s`` row (`_evaporation_result_comparisons`); these last
-    three have no dedicated ``PercentileData`` field and flow through
-    ``results``/``dataset.metadata["unmapped"]``.
-
-    Unit reconciliations: REE EARM/ENA valued in MWmês with DECOMP's own
-    definition (:mod:`.ree_energy`), and evaporation hm³ -> m³/s via the
-    stage's actual hours, comparing Novomodelo's value unchanged (see
-    `_evaporation_result_comparisons`).
-    ``nw_offset=1``: DECOMP's ``estagio`` is 1-based from the
-    deck's first stage, so the offset is fixed at 1, not derived from the data.
-
-    Nothing is fabricated to fill a gap: ``bus``/``hydro``/``thermal``/
-    ``line`` stay empty whenever the Novomodelo run has no percentile output (e.g.
-    the deterministic 2-node tree), and the ``nw_hydro_slacks`` and
-    ``productivity_detail`` fields stay at their empty defaults, so those
-    sections render their documented "No data" path (``report_builder``'s
-    ``has_newave=False`` branch) rather than a fabricated comparison -- no
-    percentile spread is ever invented.
-
-    Scenario weighting: :func:`_scenario_probabilities` is built exactly once,
-    here, and threaded as the ``probabilities`` keyword into every
-    physical-variable fold (``_read_aligned_frames``,
-    ``_line_result_comparisons``, ``_ree_result_comparisons``,
-    ``_evaporation_result_comparisons``, ``_generic_constraint_lhs_decomp``),
-    so a genuine scenario-fan stage is probability-weighted rather than
-    plainly averaged -- see the module docstring's "Scenario averaging"
-    bullet. A deck with no probability source degrades every fold to its
-    unweighted mean.
+    The deck is parsed once into a
+    :class:`~novomodelo_bridge.decomp.case.DecompCase` and
+    :func:`_scenario_probabilities` is read once; every section shares both.
+    The productivity, REE and evaporation rows have no ``PercentileData``
+    field and travel in ``results``. Nothing is fabricated to fill a gap: the
+    percentile bands stay empty when the Novomodelo run has none (the
+    deterministic 2-node tree), so those sections render their "No data" path.
 
     Args:
         decomp_dir: The deck directory (results resolved via the deck's
             union discovery).
-        novomodelo_output_dir: Novomodelo's output directory.
         tolerance: The close band of each summary row's gap (see
             :mod:`novomodelo_bridge.core.agreement`).
 
     Returns:
-        The validated dataset. ``metadata["unmapped"]`` carries the per-level
-        (hydro/thermal/bus/line/ree) reference codes/corridors the id map,
-        the corridor alignment, or the REE membership table could not
-        resolve, so they survive into the dataset instead of being silently
-        dropped.
+        The validated dataset. ``metadata["unmapped"]`` carries, per level
+        (hydro/thermal/bus/line/ree/evaporation), the codes or corridors the
+        id map, the corridor alignment or the REE membership could not
+        resolve, so they are never silently dropped.
     """
     from novomodelo_bridge.comparators.analyze import build_results_dataset
     from novomodelo_bridge.decomp.case import DecompCase
@@ -3392,7 +2916,6 @@ def build_decomp_dataset(
     line_bounds, line_meta = novomodelo_readers.read_novomodelo_network_lines(
         novomodelo_output_dir
     )
-    # Every section below reuses the shared case's id map; none re-parses the deck.
     line_id_map = case.id_map
     line_results, unresolved_lines = _line_result_comparisons(
         decomp_dir,
@@ -3446,22 +2969,17 @@ def build_decomp_dataset(
         nw_hydro_names=aligned.hydro_names,
         nw_market=aligned.nw_market,
         nw_net_load=aligned.nw_net_load,
-        # Fixed at 1, not derived — see the docstring above.
+        # DECOMP's estagio is 1-based from the deck's first stage: fixed, not
+        # derived from the data.
         nw_offset=1,
         line_bounds=line_bounds,
         line_meta=line_meta,
         novomodelo_hydro_meta=novomodelo_hydro_meta,
-        # DECOMP has no direct withdrawal/evaporation-slack analog --
-        # stays at the dataclass empty-frame default (never set to a
-        # DECOMP-derived source) so the slack charts render the novomodelo
-        # Mean + p10/p90 band only (report_builder's has_newave=False path).
+        # DECOMP has no withdrawal/evaporation-slack analog, so the slack charts
+        # show Novomodelo alone.
         nw_hydro_slacks=pl.DataFrame(),
-        # DECOMP ships no pmo.dat, so the static productivity scatter/
-        # building-blocks table have no counterpart -- stays at the empty-frame
-        # default (never fabricated), rendering the "No productivity data
-        # available" path. Realized per-stage productivity is still filled, via
-        # the ``productivity_mw_per_m3s`` rows appended to ``results`` above
-        # (`_hydro_productivity_results`), not this field.
+        # DECOMP ships no pmo.dat, so the static productivity table has no
+        # counterpart; realized productivity travels as ``results`` rows.
         productivity_detail=pl.DataFrame(),
         **cost_fields,
         **performance_fields,

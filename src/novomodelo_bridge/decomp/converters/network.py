@@ -229,8 +229,8 @@ def _check_cell_curve(
                 path=_DADGER,
                 field="CD limite_superior",
             )
-        case DeficitCurveDefect.DEPTH_MISSING | DeficitCurveDefect.DEPTH_ON_LAST:
-            raise AssertionError(f"unreachable deficit-curve defect {violation.kind}")
+        case _:
+            raise ValueError(f"unreachable deficit-curve defect {violation.kind}")
 
 
 def _subsystem_curve(
@@ -415,25 +415,23 @@ def _base_depths_mw(
 def convert_buses(
     case: DecompCase,
     id_map: DecompIdMap,
-    deficit_curves: DecompDeficitCurves,
+    cd_curves: DecompDeficitCurves,
     dp_loads: Mapping[tuple[int, int], Sequence[float]],
 ) -> dict:
     """Build the ``buses.json`` dict from ``SB`` + ``CD`` records.
 
     Buses model subsystems, which have no commissioning date; the study
-    start date serves as the canonical-ordering key. A subsystem with ``CD``
-    curves gets one deficit segment per curve, whatever its load. Buses
-    without a ``CD`` record (the transhipment bus and any subsystem the deck
-    leaves without one) omit ``deficit_segments`` and defer to the global
-    default; each has zero ``DP`` load at every stage, because
-    :func:`deficit_curves` refuses a subsystem with load and no ``CD`` record.
+    start date serves as the canonical-ordering key. A bus without a ``CD``
+    record omits ``deficit_segments`` and defers to the global default, never
+    priced: it has no ``DP`` load, as :func:`deficit_curves` refuses load
+    without a ``CD`` record.
 
     *dp_loads* is the ``DP``-only mapping of
     :func:`~novomodelo_bridge.decomp.load.dp_block_loads`.
     """
     curves = {
         curve.bus_id: curve
-        for curve in bus_deficit_curves(deficit_curves, dp_loads, id_map, case.calendar)
+        for curve in bus_deficit_curves(cd_curves, dp_loads, id_map, case.calendar)
     }
     op_date = case.start_date.isoformat()
 
@@ -472,9 +470,8 @@ def fictitious_bus_ids(
 ) -> frozenset[int]:
     """Bus ids that carry no market: SB subsystems without a CD record, plus the transhipment bus.
 
-    :func:`deficit_curves` refuses an SB subsystem with load and no CD record,
-    so every SB bus returned has no CD record and zero load at every stage. A
-    subsystem with a CD record is never returned, whatever its load.
+    Every SB bus returned has zero load at every stage, as
+    :func:`deficit_curves` refuses load without a CD record.
     """
     priced = {subsystem.code for subsystem in curves.subsystems}
     return frozenset(

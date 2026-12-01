@@ -142,7 +142,7 @@ def _calendar():
 
 def _dp_frame() -> pd.DataFrame:
     """One ``DP`` row per calendar stage, all zero load -- ``build_data_context``
-    (Requirement 2) eagerly reads ``DP`` via ``dp_block_loads``
+    eagerly reads ``DP`` via ``dp_block_loads``
     regardless of whether a restriction's bucket-B side ever references
     ``demanda``/``demanda_sin``, so a valid (if trivial) frame is required
     even for the pure bucket-A restrictions this module's fixtures use."""

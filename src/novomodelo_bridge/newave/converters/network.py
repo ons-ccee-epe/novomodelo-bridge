@@ -245,8 +245,8 @@ def _check_deficit_curve(
                 path="sistema.dat",
                 field="P.U. CORTE POR PATAMAR",
             )
-        case DeficitCurveDefect.COST_NOT_POSITIVE | DeficitCurveDefect.DEPTH_ON_LAST:
-            raise AssertionError(f"unreachable deficit-curve defect {violation.kind}")
+        case _:
+            raise ValueError(f"unreachable deficit-curve defect {violation.kind}")
 
 
 def deficit_curves(case: NewaveCase) -> DeficitCurves:
@@ -487,10 +487,10 @@ def convert_bus_deficit_overrides(
     """
     num_blocks = case.patamar.numero_patamares or 1
     zeros = [0.0] * num_blocks
-    qualifying = [
+    real_buses = [
         (id_map.bus_id(curve.code), curve.segments)
         for curve in deficit_curves(case).submarkets
-        if not curve.fictitious and len(curve.segments) >= 2
+        if not curve.fictitious
     ]
     curves = [
         BusDeficitCurve(
@@ -502,12 +502,12 @@ def convert_bus_deficit_overrides(
                         None if segment.depth_pu is None else segment.depth_pu * load
                         for segment in segments
                     )
-                    for load in block_loads.get((bus_id, stage_id), zeros)[:num_blocks]
+                    for load in block_loads.get((bus_id, stage_id), zeros)
                 )
                 for stage_id in range(case.horizon.total_stages)
             ),
         )
-        for bus_id, segments in qualifying
+        for bus_id, segments in real_buses
     ]
     return bus_deficit_override_table(curves, [num_blocks] * case.horizon.total_stages)
 

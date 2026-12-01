@@ -17,10 +17,8 @@ from novomodelo_bridge.core.bound_schemas import BUS_DEFICIT_OVERRIDE_SCHEMA
 class BusDeficitCurve:
     """One bus's deficit segments with every depth already in MW.
 
-    ``costs`` holds one cost per segment in segment order; only its length
-    decides whether the bus qualifies. ``depths_mw`` is indexed
-    ``[stage][block][segment]`` and every entry is ``float | None`` at every
-    position, so a track's per-segment null handling passes through unchanged.
+    ``costs`` holds one cost per segment in segment order; ``depths_mw`` is
+    indexed ``[stage][block][segment]``.
     """
 
     bus_id: int
