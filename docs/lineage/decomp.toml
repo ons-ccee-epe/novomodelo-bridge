@@ -3067,7 +3067,7 @@ summary = "Uma entrada por restrição especial que não se reduz a limite de en
     { file = "hidr", item = "perdas, tipo_perda" },
     { file = "dadger", register = "UH", item = "volume_inicial" },
   ]
-  how = "`RE`/`RI_ANDE`: H, com H = 850 × o maior custo de déficit do `CD` entre os submercados + 50 R$/MWh. `HQ`: H × ρ_max por hora, e `HV`: H × ρ_max × (1e6/3600) por hm³ (volume do estágio), com ρ_max a maior produtibilidade equivalente entre as usinas operadas. `RHE`, cobrada por MWh de violação: com `tipo_penalidade` (campo 9) 0 ou em branco, em que o DECOMP trata a violação como inviabilidade, H; com 1, `valor_penalidade` do `HE` (R$/MWh; 1000.0, com aviso, quando ausente ou não positivo). Um `tipo_penalidade` diferente de 0, 1 ou branco, ou que muda entre os estágios de uma restrição, interrompe a conversão. LIBs: `custo_violacao` do `TRATAMENTO-VIOLACAO` quando positivo, senão H."
+  how = "`RE`/`RI_ANDE`: H, com H = 850 × o maior custo de déficit do `CD` entre os submercados + 50 R$/MWh. `HQ`: H × ρ_max por hora, e `HV`: H × ρ_max × (1e6/3600) por hm³ (volume do estágio), com ρ_max a maior produtibilidade equivalente entre as usinas operadas. `RHE`, cobrada por MWh de violação: com `tipo_penalidade` (campo 9) 0 ou em branco, em que o DECOMP trata a violação como inviabilidade, H; com 1, `valor_penalidade` do `HE` (R$/MWh; H, com aviso, quando ausente ou não positivo). Um `tipo_penalidade` diferente de 0, 1 ou branco, ou que muda entre os estágios de uma restrição, interrompe a conversão. LIBs: `custo_violacao` do `TRATAMENTO-VIOLACAO` quando positivo, senão H."
 
   [[output.field]]
   path = "constraints[].slack.penalty_basis"
