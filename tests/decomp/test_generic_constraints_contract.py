@@ -12,9 +12,6 @@ on the format, never that a fixture needs regenerating from the emitter: settle
 the change in whichever repository is wrong.
 """
 
-# DEBT(DEBT-001): nothing compares the vendored copies with their novomodelo
-# sources — payoff: a hand-run drift check script
-
 from __future__ import annotations
 
 import json
