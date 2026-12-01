@@ -23,7 +23,6 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
-from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
 from novomodelo_bridge.core.electrical_language import (
     PEQ_PREFIX,
     MalformedElectricalExpression,
@@ -648,38 +647,6 @@ def evaluate_terms(terms: Sequence[ParsedTerm], context: DataContext) -> float:
         if term.token == CONST_TOKEN
         else term.coefficient * context(term)
         for term in terms
-    )
-
-
-def demand_in_cmo_diagnostic(
-    code: str, rows: Sequence[tuple[int, str]], *, source: str
-) -> Diagnostic:
-    """The warning for converted constraints with a :data:`CMO_DEMAND_TOKENS`
-    term, one ``(constraint, term)`` row each; *source* names the file that
-    holds the formulas."""
-    unique = sorted(set(rows))
-    return Diagnostic(
-        code=code,
-        severity=Severity.WARNING,
-        category="Special constraints",
-        title=f"Electric constraint demand terms left out of the CMO ({len(unique)})",
-        summary=(
-            "The listed constraints write their demand as demanda or demanda_sin, "
-            "so the source model adds each constraint's multiplier to the "
-            "marginal cost (CMO) of every submarket whose load the term reads. "
-            "The case folds the demand into the constraint's limits and cannot "
-            "do that, so wherever a listed constraint binds, the case's CMO "
-            "differs from the source model's."
-        ),
-        table=DiagnosticTable(
-            columns=["Constraint", "Term"],
-            rows=[list(row) for row in unique],
-            justify=["right", "left"],
-        ),
-        remediation=(
-            "If the constraint's multiplier should not count in the CMO, write "
-            f"the term as val_demanda or val_demanda_sin in {source}."
-        ),
     )
 
 

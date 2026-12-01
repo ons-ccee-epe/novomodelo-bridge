@@ -694,6 +694,39 @@ def test_terms_that_are_zero_in_decomp_too_are_written_as_zero() -> None:
         assert note.title.endswith(" (1)")
 
 
+def test_a_kept_restriction_writing_the_load_as_an_lp_term_is_listed() -> None:
+    outputs, sink = _outside(
+        {
+            "expressao_eletrica": expressao((1, "E", "0.5 * demanda(4)")),
+            "restricao_eletrica_inequacao": re_inequacao(
+                (101, "ger_usih(6) - demanda(1)", "<=", "100"),
+                (102, "ger_usih(6) + E", "<=", "demanda(1)"),
+                (103, "se(demanda_sin > 0, ger_usih(6), ger_usih(6))", "<=", "100"),
+                (104, "ger_usih(99) + demanda(1)", "<=", "100"),
+            ),
+        }
+    )
+
+    assert {record["id"]: record["expression"] for record in outputs.constraints} == {
+        101: "hydro_generation(0) - bus_load_value(0) <= 100",
+        102: "hydro_generation(0) + @E <= bus_load_value(0)",
+        103: (
+            "if((bus_load_value(0) + bus_load_value(1)) > 0, hydro_generation(0), "
+            "hydro_generation(0)) <= 100"
+        ),
+    }
+    assert outputs.expressions == [
+        {"name": "E", "expression": "0.5 * bus_load_value(1)"}
+    ]
+    [warning] = [d for d in sink if d.code == "decomp-electrical-demand-in-cmo"]
+    assert warning.severity is dx.Severity.WARNING
+    assert _rows(sink, "decomp-electrical-demand-in-cmo") == [
+        [101, "demanda(1)"],
+        [102, "demanda(1)"],
+        [102, "demanda(4)"],
+    ]
+
+
 def test_a_left_out_restriction_reads_no_cell_yet_reaches_its_names() -> None:
     outputs, sink = _outside(
         {

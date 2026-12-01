@@ -9,7 +9,8 @@ the DECOMP codes the texts cite to novomodelo ids, and ``data_term_aliases``
 the values of the data terms the cards cite but no card defines. Stage indices
 pass through as stage ids and a 1-based patamar becomes a 0-based block id.
 A restriction with a term on an entity outside the case is treated by the
-term's cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`).
+term's cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`), and
+one that writes the load as an LP term outside a condition is listed.
 ``read_cells`` parses the texts only to find the cells that read each name
 they cite; it changes no text. ``split_restriction`` divides a restriction
 into segments of one relation and one violation treatment, the form the
@@ -61,6 +62,7 @@ from novomodelo_bridge.core.electrical_translate import (
     OutsideHit,
     Translation,
     Translator,
+    load_term_diagnostic,
 )
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
@@ -189,13 +191,16 @@ def build_generic_outputs(
     restriction on a plant DECOMP does not operate, and on two submarkets no
     line joins, are listed in one info diagnostic per cause. A left-out
     restriction has no record, bound row or split listing, and reads no
-    cell. The expressions, with ``name``
-    and ``expression`` only, are the reached expressions
-    :func:`is_parameter_expression` rejects, by (code, name), then the formula
-    of each restriction an ``re(R)`` reads, by ``R``; the parameter entries
-    are those of :func:`build_electrical_parameters`, in its order. Both are
-    kept only where the ``expression`` or ``active_when`` of a record reaches
-    them. No record holds ``None``. The bounds are the rows
+    cell. A kept restriction whose relations write the load as an LP term
+    outside a condition (:attr:`Translation.load_terms`) is listed in one
+    ``decomp-electrical-demand-in-cmo`` warning.
+
+    The expressions, with ``name`` and ``expression`` only, are the reached
+    expressions :func:`is_parameter_expression` rejects, by (code, name), then
+    the formula of each restriction an ``re(R)`` reads, by ``R``; the
+    parameter entries are those of :func:`build_electrical_parameters`, in its
+    order. Both are kept only where the ``expression`` or ``active_when`` of a
+    record reaches them. No record holds ``None``. The bounds are the rows
     :func:`build_generic_bounds` gives the same constraints.
 
     Raises:
@@ -205,10 +210,9 @@ def build_generic_outputs(
             :func:`read_cells`, :func:`emitted_constraints`,
             :func:`segment_slack`, :func:`build_generic_bounds`,
             :func:`build_electrical_parameters` and :class:`Translator`.
-        UnsupportedSourceError: a text writes the load as an LP term outside a
-            condition, cites a contract number more than one contract
-            declares, or holds a ``se`` novomodelo cannot select between
-            (:class:`Translator`).
+        UnsupportedSourceError: a text cites a contract number more than one
+            contract declares, or holds a ``se`` novomodelo cannot select
+            between (:class:`Translator`).
         ValueError: a generated name is reserved.
     """
     names = build_name_table(model, reserved=reserved)
@@ -218,6 +222,7 @@ def build_generic_outputs(
     emitted = emitted_constraints(model, calendar, taken=taken)
     translated = _translate_restrictions(model, emitted, translator)
     left_out = _report_outside_terms(translated)
+    _report_load_terms(translated, left_out)
     kept = {code: c for code, c in emitted.items() if code not in left_out}
     report_split_restrictions(kept)
     constraints = _generic_constraint_records(
@@ -842,6 +847,25 @@ def _report_outside_terms(translated: Mapping[int, _Translated]) -> frozenset[in
                 logger=_LOG,
             )
     return frozenset(code for code, _, _ in left_out)
+
+
+def _report_load_terms(
+    translated: Mapping[int, _Translated], left_out: Set[int]
+) -> None:
+    rows = [
+        (code, term)
+        for code, texts in translated.items()
+        if code not in left_out
+        for relation in texts.relations
+        for term in relation.load_terms
+    ]
+    if rows:
+        emit(
+            load_term_diagnostic(
+                "decomp-electrical-demand-in-cmo", rows, source=_SOURCE
+            ),
+            logger=_LOG,
+        )
 
 
 def _generic_constraint_records(

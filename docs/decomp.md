@@ -106,8 +106,8 @@ block argument.
 | `disp_usih(c)` | `hydro_availability(id)` | hydro plants |
 | `val_demanda(s)` | `bus_load_value(id)` | submarkets |
 | `val_demanda_sin`, with or without `()` | the sum of `bus_load_value(id)` over every bus of the submarket table, in parentheses, in ascending id order | none |
-| `demanda(s)`, inside a condition | `bus_load_value(id)` | submarkets |
-| `demanda_sin`, with or without `()`, inside a condition | the same sum as `val_demanda_sin` | none |
+| `demanda(s)` | `bus_load_value(id)` | submarkets |
+| `demanda_sin`, with or without `()` | the same sum as `val_demanda_sin` | none |
 | `ener_comerc(c)` | `contract_import(id)` or `contract_export(id)`, by the contract's declared kind | contracts |
 | `ener_interc(x, y)` | `line_flow(source_bus=id(x), target_bus=id(y))` | submarkets |
 | `ger_conjh(c, n)` | `hydro_generation(id(c), unit_group=g)` | hydro plants, then the plant's machine sets |
@@ -122,15 +122,18 @@ novomodelo reads the load only as data, `bus_load_value`, and has no term for
 the system load: the conversion writes it in place as the sum of one
 `bus_load_value` call per bus of the submarket table, each bus once. With one
 bus the sum is that call alone, without parentheses. In DECOMP, `demanda` and
-`demanda_sin` are the load as an LP term, so they convert only inside a
-condition, where they read the load value. A condition is the text of an activation rule and the first argument of
-a `se(...)`, with everything written inside it; the branches of a `se` are
-inside a condition only when the `se` itself is. Anywhere else, `demanda` or
-`demanda_sin` makes the deck fail to convert, with an error that names where it
-is written and the term; write `val_demanda` or `val_demanda_sin`, which read
-the same load as data, in its place. An expression that writes `demanda` or
-`demanda_sin` outside a `se` condition of its own fails the conversion, even
-when only an activation rule reads it.
+`demanda_sin` are the load as an LP term: inside a condition they read the
+load value, and anywhere else DECOMP also adds the constraint's multiplier to
+the marginal cost of each submarket whose load they read. A condition is the
+text of an activation rule and the first argument of a `se(...)`, with
+everything written inside it; the branches of a `se` are inside a condition
+only when the `se` itself is. The conversion writes `demanda` and
+`demanda_sin` as it writes `val_demanda` and `val_demanda_sin` everywhere, so
+outside a condition the multiplier does not enter the marginal cost. The
+`decomp-electrical-demand-in-cmo` warning lists each converted restriction
+whose relation writes one of them outside a condition, directly or through
+the expressions it cites there, with the term; where the multiplier should not
+count, write `val_demanda` or `val_demanda_sin` in its place.
 
 novomodelo selects between the branches of a `se` only where they differ in
 constants and data: both branches must write the same LP terms with the same

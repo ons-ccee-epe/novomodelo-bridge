@@ -80,10 +80,6 @@ links are cobre-bridge's.
   electrical-constraint card whose range ends before it starts**, where it
   dropped or kept the range, and on a period outside the study, where it gave
   `unexpected-error`. The error names the file and field; correct the deck.
-- **BREAKING: `convert decomp` stops when an electrical constraint reads
-  `demanda` or `demanda_sin` outside an activation rule or a `se` condition**;
-  write `val_demanda` or `val_demanda_sin` instead. In a condition both read the
-  load value, and `val_demanda_sin` is written as the sum of every bus's load.
 - **BREAKING: `compare newave`, `compare decomp` and `dashboard` read the
   generic constraints from novomodelo 0.23's `generic_constraints/rows.parquet`
   and `terms.parquet`**; rerun a 0.22 case with novomodelo 0.23. A bound
@@ -103,7 +99,7 @@ links are cobre-bridge's.
   `decomp-electrical-ener-comerc-deferred`,
   `decomp-electrical-restriction-inactive`,
   `decomp-electrical-unrecognized-token`,
-  `decomp-electrical-demand-in-cmo`, `decomp-electrical-gnl-patamar-values`,
+  `decomp-electrical-gnl-patamar-values`,
   `decomp-libs-electrical-converted` and `decomp-libs-electrical-present`.
 
 ### Fixed

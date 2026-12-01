@@ -47,12 +47,12 @@ from novomodelo_bridge.core.electrical_expression import (
     UnrecognizedElectricalToken,
     UnsupportedElectricalExpression,
     classify_terms,
-    demand_in_cmo_diagnostic,
     evaluate_terms,
     parse_linear_expression,
     term_text,
 )
 from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_translate import load_term_diagnostic
 from novomodelo_bridge.core.errors import (
     BridgeError,
     FieldParseError,
@@ -1581,7 +1581,7 @@ def convert_electric_constraints(
     _emit_electric_constraint_skips(elec_constraint_skips)
     if demand_in_cmo:
         emit(
-            demand_in_cmo_diagnostic(
+            load_term_diagnostic(
                 "electric-constraint-demand-in-cmo",
                 demand_in_cmo,
                 source="restricao-eletrica.csv",

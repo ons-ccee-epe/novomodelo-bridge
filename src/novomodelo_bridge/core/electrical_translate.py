@@ -9,8 +9,12 @@ and a call given more arguments than its term takes is malformed.
 
 novomodelo reads the load only as data, ``bus_load_value``. The system load is
 written in place as the sum of the load of every bus of the case. The load as
-an LP term, ``demanda`` and ``demanda_sin``, reads its value inside a
-condition, which novomodelo reads as data alone, and is refused anywhere else.
+an LP term, ``demanda`` and ``demanda_sin``, is written as that data too.
+Inside a condition, which novomodelo reads as data alone, the source model
+reads the same value; anywhere else it also adds the constraint's multiplier
+to the marginal cost of the buses whose load the term reads, which the case
+cannot, and the translation lists the term (:attr:`Translation.load_terms`,
+:func:`load_term_diagnostic`).
 
 A term on an entity outside the case is written as ``0`` and reported by its
 cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`): an
@@ -37,6 +41,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
+from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
 from novomodelo_bridge.core.electrical_branches import DATA_TERMS, Body, check_branches
 from novomodelo_bridge.core.electrical_language import (
     Binary,
@@ -62,7 +67,7 @@ from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.core.outside_terms import OutsideTerm
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
 #: Entity table -> {source-model code: novomodelo id}.
 CodeMap = Mapping[str, Mapping[int, int]]
@@ -166,12 +171,17 @@ class Translation:
     through others, each once, in the order first reached. ``has_lp_term`` is
     whether the text, with those named expressions inlined and the outside
     terms written as ``0``, writes an LP term: a call other than a data term,
-    an ``if`` writing only the LP terms of its branches.
+    an ``if`` writing only the LP terms of its branches. ``load_terms``
+    holds each load as an LP term the text writes outside a condition, as the
+    source writes it, in its own text and in the named expressions it cites
+    outside a condition, directly or through others, each once, in the order
+    first reached; a condition holds none.
     """
 
     text: str
     outside: tuple[OutsideHit, ...]
     has_lp_term: bool
+    load_terms: tuple[str, ...]
 
     @property
     def drops_constraint(self) -> bool:
@@ -188,7 +198,7 @@ class _Outside(Exception):
 
 
 def translate_call(
-    call: Call, tables: EntityTables, *, context: str, in_condition: bool
+    call: Call, tables: EntityTables, *, context: str
 ) -> Node | OutsideHit:
     """Translate a source term call into its neutral term: a call, or the sum
     of the bus loads for the system load; an :class:`OutsideHit` when the call
@@ -198,13 +208,12 @@ def translate_call(
     ``OutsideTerm.NOT_GENERATING``, checked first, and a code no table holds, or
     a machine set the plant lacks, as ``OutsideTerm.ABSENT``. An
     ``ener_interc`` pair of buses no line joins is outside as
-    ``OutsideTerm.NO_LINE``.
+    ``OutsideTerm.NO_LINE``. A load as an LP term translates as the term that
+    reads the same load as data (:data:`LOAD_AS_DATA`).
 
     ``context`` names where the call is written (``"restriction 405 formula"``);
     every error message starts with it and then cites the call as rendered
-    from the source. ``in_condition`` is whether the call is written inside a
-    condition: the text of an activation rule, or the first argument of a
-    ``se`` and everything inside it.
+    from the source.
 
     Raises
     ------
@@ -214,10 +223,9 @@ def translate_call(
         does not fit the term's shape, or an entity argument is not a
         non-negative integer literal.
     UnsupportedSourceError
-        ``call`` is a load as an LP term outside a condition, or cites an
-        ``ambiguous`` code.
+        ``call`` cites an ``ambiguous`` code.
     """
-    name = _term_name(call, context, in_condition=in_condition)
+    name = LOAD_AS_DATA.get(call.name, call.name)
     if name == SYSTEM_LOAD:
         if call.args:
             raise _TermCall(call, TermShape.NO_ENTITY, tables, context).malformed(
@@ -268,21 +276,6 @@ def _neutral_call(term: _TermCall, rule: TermRule) -> Node:
     raise term.malformed("wrong number of arguments")
 
 
-def _term_name(written: Name | Call, context: str, *, in_condition: bool) -> str:
-    """The source term *written* translates as: inside a condition, a load as
-    an LP term reads its value; outside one, it is refused."""
-    if written.name not in LOAD_AS_DATA:
-        return written.name
-    if in_condition:
-        return LOAD_AS_DATA[written.name]
-    # novomodelo reads the load only as data, by design: the load as an LP term
-    # has no neutral term and is refused for good, not tracked as a gap.
-    raise UnsupportedSourceError(
-        f"{context}: {render(written)}: the load as an LP term is not supported; "
-        "write val_demanda or val_demanda_sin to read the load as data"
-    )
-
-
 def bus_load_sum(tables: EntityTables) -> Node:
     """The load of every bus of the case, each bus once however many
     submarket codes name it, summed in ascending id order."""
@@ -294,6 +287,38 @@ def bus_load_sum(tables: EntityTables) -> Node:
         raise ValueError("the case maps no bus, so its load cannot be summed")
     total = functools.reduce(lambda left, right: Binary("+", left, right), loads)
     return total if len(loads) == 1 else Group(total)
+
+
+def load_term_diagnostic(
+    code: str, rows: Sequence[tuple[int, str]], *, source: str
+) -> Diagnostic:
+    """The warning for converted constraints that write a load as an LP term
+    outside a condition, one ``(constraint, term)`` row each; *source* names
+    the file that holds the texts."""
+    unique = sorted(set(rows))
+    return Diagnostic(
+        code=code,
+        severity=Severity.WARNING,
+        category="Special constraints",
+        title=f"Electric constraint demand terms left out of the CMO ({len(unique)})",
+        summary=(
+            "The listed constraints write their demand as demanda or demanda_sin, "
+            "so the source model adds each constraint's multiplier to the "
+            "marginal cost (CMO) of every submarket whose load the term reads. "
+            "The case reads the demand as data and cannot do that, so wherever "
+            "a listed constraint binds, the case's CMO differs from the source "
+            "model's."
+        ),
+        table=DiagnosticTable(
+            columns=["Constraint", "Term"],
+            rows=[list(row) for row in unique],
+            justify=["right", "left"],
+        ),
+        remediation=(
+            "If the constraint's multiplier should not count in the CMO, write "
+            f"the term as val_demanda or val_demanda_sin in {source}."
+        ),
+    )
 
 
 def _number(entity_id: int) -> Number:
@@ -395,13 +420,23 @@ class TranslationScope(NameScope, Protocol):
 _OPERATORS = ("<=", ">=", "==")
 
 
+@dataclass
+class _Found:
+    """What translating one text finds in it: its outside terms, and its loads
+    as LP terms outside a condition (:class:`Translation`)."""
+
+    outside: list[OutsideHit] = field(default_factory=list)
+    loads: list[str] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class _Named:
-    """A named expression as the translator inlines it, with the outside
-    terms of its own text."""
+    """A named expression as the translator inlines it, with what translating
+    its own text found."""
 
     body: Body
     outside: tuple[OutsideHit, ...]
+    loads: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -423,9 +458,9 @@ class Translator:
         (:func:`translate_call`); the named expressions a text inlines cite
         each other in a cycle.
     UnsupportedSourceError
-        A load as an LP term is written outside a condition; a term call
-        cites an ambiguous code (:func:`translate_call`); a formula or a side
-        of a relation holds a ``se`` novomodelo cannot select between
+        A term call cites an ambiguous code (:func:`translate_call`); a
+        formula or a side of a relation holds a ``se`` novomodelo cannot
+        select between
         (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`),
         checked only when no outside term leaves the constraint out.
     """
@@ -438,8 +473,8 @@ class Translator:
 
     def formula(self, text: str, *, context: str) -> Translation:
         """Translate an expression without a relation."""
-        node, outside = self._expression(text, context)
-        return Translation(render(node), outside, self._has_lp_term(node, set()))
+        node, outside, loads = self._expression(text, context)
+        return Translation(render(node), outside, self._has_lp_term(node, set()), loads)
 
     def relation(
         self, lhs: str, operator: str, rhs: str, *, context: str
@@ -456,17 +491,18 @@ class Translator:
                 f"{context}: operator {operator!r} is not one of "
                 f"{', '.join(_OPERATORS)}"
             )
-        left, left_outside = self._expression(lhs, context)
-        right, right_outside = self._expression(rhs, context)
+        left, left_outside, left_loads = self._expression(lhs, context)
+        right, right_outside, right_loads = self._expression(rhs, context)
         return Translation(
             render(Binary(operator, left, right)),
             tuple(dict.fromkeys((*left_outside, *right_outside))),
             self._has_lp_term(left, set()) or self._has_lp_term(right, set()),
+            tuple(dict.fromkeys((*left_loads, *right_loads))),
         )
 
     def condition(self, text: str, *, context: str) -> Translation:
         """Translate the condition of an activation rule."""
-        own: list[OutsideHit] = []
+        own = _Found()
         node = self._translate(
             parse_in_context(parse_condition, text, context),
             _where(text, context),
@@ -474,27 +510,28 @@ class Translator:
             in_condition=True,
         )
         return Translation(
-            render(node), self._reached(node, own), self._has_lp_term(node, set())
+            render(node),
+            self._reached(node, own.outside),
+            self._has_lp_term(node, set()),
+            (),
         )
 
     def _expression(
         self, text: str, context: str
-    ) -> tuple[Node, tuple[OutsideHit, ...]]:
+    ) -> tuple[Node, tuple[OutsideHit, ...], tuple[str, ...]]:
         translated, source, own = self._translation(text, context)
-        outside = self._reached(translated, own)
+        outside = self._reached(translated, own.outside)
         if not any(hit.cause.drops_constraint for hit in outside):
             check_branches(translated, source, _where(text, context), self._body)
-        return translated, outside
+        return translated, outside, self._loads(translated, own.loads)
 
-    def _translation(
-        self, text: str, context: str
-    ) -> tuple[Node, Node, tuple[OutsideHit, ...]]:
+    def _translation(self, text: str, context: str) -> tuple[Node, Node, _Found]:
         source = parse_in_context(parse_expression, text, context)
-        own: list[OutsideHit] = []
+        own = _Found()
         translated = self._translate(
             source, _where(text, context), own, in_condition=False
         )
-        return translated, source, tuple(own)
+        return translated, source, own
 
     def _lookup(self, name: str) -> _Named | None:
         if name not in self._named:
@@ -503,7 +540,11 @@ class Translator:
                 self._named[name] = None
             else:
                 translated, source, own = self._translation(text.text, text.context)
-                self._named[name] = _Named(Body(translated, source, text.context), own)
+                self._named[name] = _Named(
+                    Body(translated, source, text.context),
+                    tuple(own.outside),
+                    tuple(own.loads),
+                )
         return self._named[name]
 
     def _body(self, name: str) -> Body | None:
@@ -518,13 +559,24 @@ class Translator:
             hits.update(dict.fromkeys(named.outside))
         return tuple(hits)
 
-    def _cited(self, node: Node) -> Iterator[_Named]:
+    def _loads(self, node: Node, own: Iterable[str]) -> tuple[str, ...]:
+        """*own*, then the loads as LP terms of the named expressions *node*
+        cites outside a condition, directly or through others, each once."""
+        loads = dict.fromkeys(own)
+        for named in self._cited(node, walk=_outside_conditions):
+            loads.update(dict.fromkeys(named.loads))
+        return tuple(loads)
+
+    def _cited(
+        self, node: Node, walk: Callable[[Node], Iterable[Node]] = iter_nodes
+    ) -> Iterator[_Named]:
         """The named expressions *node* cites, directly or through others,
-        each once, however they cite each other."""
+        each once, however they cite each other; *walk* gives the nodes of a
+        text that count."""
         seen: set[str] = set()
         pending = [node]
         while pending:
-            for current in iter_nodes(pending.pop()):
+            for current in walk(pending.pop()):
                 if isinstance(current, Param) and current.name not in seen:
                     seen.add(current.name)
                     if (named := self._lookup(current.name)) is not None:
@@ -552,19 +604,19 @@ class Translator:
         return False
 
     def _translate(
-        self, node: Node, where: str, outside: list[OutsideHit], *, in_condition: bool
+        self, node: Node, where: str, found: _Found, *, in_condition: bool
     ) -> Node:
         def translate(child: Node) -> Node:
-            return self._translate(child, where, outside, in_condition=in_condition)
+            return self._translate(child, where, found, in_condition=in_condition)
 
         match node:
             case Name(name):
-                return self._name(name, where, outside, in_condition=in_condition)
+                return self._name(name, where, found, in_condition=in_condition)
             case Call("se", (condition, *branches)):
                 return Call(
                     "if",
                     (
-                        self._translate(condition, where, outside, in_condition=True),
+                        self._translate(condition, where, found, in_condition=True),
                         *map(translate, branches),
                     ),
                 )
@@ -575,9 +627,9 @@ class Translator:
                     raise MalformedElectricalExpression(
                         f"{where}: {render(node)}: data term {name} takes no arguments"
                     )
-                return self._name(name, where, outside, in_condition=in_condition)
+                return self._name(name, where, found, in_condition=in_condition)
             case Call():
-                return self._call(node, where, outside, in_condition=in_condition)
+                return self._call(node, node, where, found, in_condition=in_condition)
             case Unary(op, operand):
                 return Unary(op, translate(operand))
             case Binary(op, left, right):
@@ -588,19 +640,30 @@ class Translator:
                 return node
 
     def _call(
-        self, call: Call, where: str, outside: list[OutsideHit], *, in_condition: bool
+        self,
+        call: Call,
+        written: Name | Call,
+        where: str,
+        found: _Found,
+        *,
+        in_condition: bool,
     ) -> Node:
-        """*call* translated, or ``0`` with its outside term added to *outside*."""
-        translated = translate_call(
-            call, self.tables, context=where, in_condition=in_condition
-        )
+        """*call*, as the source spells it in *written*, translated, or ``0``
+        with its outside term added to *found*."""
+        translated = translate_call(call, self.tables, context=where)
         if isinstance(translated, OutsideHit):
-            outside.append(translated)
+            found.outside.append(translated)
             return Number("0")
+        if call.name in LOAD_AS_DATA and not in_condition:
+            # TRACKED NOVOMODELO-GAP (C36): novomodelo reads the load only as
+            # data, so the constraint's multiplier does not enter the bus
+            # marginal cost as the source model adds it. Remove when novomodelo
+            # accepts a load term whose multiplier enters the bus marginal cost.
+            found.loads.append(render(written))
         return translated
 
     def _name(
-        self, name: str, where: str, outside: list[OutsideHit], *, in_condition: bool
+        self, name: str, where: str, found: _Found, *, in_condition: bool
     ) -> Node:
         match classify_name(name, self.scope):
             case NameKind.EXPRESSION:
@@ -608,9 +671,8 @@ class Translator:
             case NameKind.ALIAS:
                 return self.scope.alias(name)
             case NameKind.LOAD:
-                term = _term_name(Name(name), where, in_condition=in_condition)
                 return self._call(
-                    Call(term, ()), where, outside, in_condition=in_condition
+                    Call(name, ()), Name(name), where, found, in_condition=in_condition
                 )
             case NameKind.DATA | NameKind.SMALL_PLANT:
                 return self.scope.data(name)
@@ -655,3 +717,22 @@ def parse_in_context(parse: Callable[[str], Node], text: str, context: str) -> N
 
 def _where(text: str, context: str) -> str:
     return f"{context}: electrical expression {text!r}"
+
+
+def _outside_conditions(node: Node) -> Iterator[Node]:
+    """*node* and the nodes below it, in pre-order, but no ``if`` condition
+    nor anything inside one."""
+    yield node
+    match node:
+        case Call("if", (_, *branches)):
+            children: Iterable[Node] = branches
+        case Call(_, args):
+            children = args
+        case Unary(_, operand) | Group(operand) | Keyword(_, operand):
+            children = (operand,)
+        case Binary(_, left, right):
+            children = (left, right)
+        case _:
+            children = ()
+    for child in children:
+        yield from _outside_conditions(child)

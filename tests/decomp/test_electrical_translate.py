@@ -88,18 +88,12 @@ def _source_call(text: str) -> Call:
     return node
 
 
-def _translated(
-    text: str, tables: EntityTables = _TABLES, *, in_condition: bool = True
-) -> Node | OutsideHit:
-    return translate_call(
-        _source_call(text), tables, context=_CONTEXT, in_condition=in_condition
-    )
+def _translated(text: str, tables: EntityTables = _TABLES) -> Node | OutsideHit:
+    return translate_call(_source_call(text), tables, context=_CONTEXT)
 
 
-def _translate(
-    text: str, tables: EntityTables = _TABLES, *, in_condition: bool = True
-) -> str:
-    node = _translated(text, tables, in_condition=in_condition)
+def _translate(text: str, tables: EntityTables = _TABLES) -> str:
+    node = _translated(text, tables)
     assert not isinstance(node, OutsideHit)
     return render(node)
 
@@ -473,7 +467,7 @@ def test_a_reference_without_a_formula_to_read_fails_naming_the_context(
     assert str(caught.value) == f"{_CONTEXT}: {message}"
 
 
-def test_load_as_an_lp_term_read_only_by_a_rule_is_a_conversion_error() -> None:
+def test_a_load_as_an_lp_term_read_only_by_a_rule_reads_the_value_unlisted() -> None:
     model = _model(
         expressions=[("E", "demanda(1)")],
         restrictions=[
@@ -482,8 +476,8 @@ def test_load_as_an_lp_term_read_only_by_a_rule_is_a_conversion_error() -> None:
         rules=[(1, "E > 1")],
     )
 
-    with pytest.raises(UnsupportedSourceError) as caught, dx.collect():
-        build_generic_outputs(
+    with dx.collect() as collected:
+        outputs = build_generic_outputs(
             model,
             weekly_calendar(1),
             _TABLES,
@@ -493,11 +487,9 @@ def test_load_as_an_lp_term_read_only_by_a_rule_is_a_conversion_error() -> None:
             default_penalty=1.0,
         )
 
-    assert str(caught.value) == (
-        "expression E: electrical expression 'demanda(1)': demanda(1): the load as "
-        "an LP term is not supported; write val_demanda or val_demanda_sin to read "
-        "the load as data"
-    )
+    assert outputs.expressions == [{"name": "E", "expression": "bus_load_value(0)"}]
+    assert [record["active_when"] for record in outputs.constraints] == ["@E > 1"]
+    assert "decomp-electrical-demand-in-cmo" not in {d.code for d in collected}
 
 
 def test_a_declared_expression_shadows_an_alias_of_the_same_name() -> None:
