@@ -1106,10 +1106,10 @@ def _emit_rhe_findings(
                     f"HE constraints without a positive penalty ({len(default_penalty)})"
                 ),
                 summary=(
-                    "The listed HE records ask for a priced violation but give a "
-                    "penalty that is missing or not positive, so the conversion "
-                    "penalizes their violation at DECOMP's default, 850 times the "
-                    f"largest CD deficit cost plus 50: {big_m:g} R$/MWh."
+                    "The listed HE records give a penalty that is missing or not "
+                    "positive, so the conversion penalizes their violation at "
+                    "DECOMP's default, 850 times the largest CD deficit cost plus "
+                    f"50: {big_m:g} R$/MWh."
                 ),
                 table=DiagnosticTable(
                     columns=["Constraint", "Declared penalty", "Applied penalty"],
@@ -1206,14 +1206,12 @@ def emit_rhe_generics(
       converted to MWh with the stage's hours into the parquet bound; any
       other value is treated the same way, with a WARNING.
 
-    The slack follows the record's violation flag (``HE`` field 9). At ``0``
-    or blank the source model treats a violation as an infeasibility, so the
-    slack is priced at *big_m*, as for every other hard constraint. At ``1``
-    a violation is a priced resource: the penalty is
-    ``record.he_meta.valor_penalidade`` (R$/MWh) when positive, else *big_m*
-    with a WARNING, the default the source model applies to a record without a
-    penalty. Either way it is ``per_unit``, a price per MWh of violation on
-    weekly and monthly stages alike.
+    The slack penalty is ``record.he_meta.valor_penalidade`` (R$/MWh) when
+    positive, else *big_m* with a WARNING, the default the source model
+    applies to a record without a penalty. It is ``per_unit``, a price per MWh
+    of violation on weekly and monthly stages alike. ``HE`` field 9 is how the
+    source model reports a violation as an infeasibility; it does not change
+    the price.
 
     Reads no ``dadger``; *hydro_to_ree* and *ez_fractions* arrive from the
     caller. *allocator* defaults to a fresh :class:`ConstraintIdAllocator`
@@ -1247,7 +1245,7 @@ def emit_rhe_generics(
             no_storage.append([record.constraint_id, rees])
             continue
 
-        if record.he_meta is None or record.he_meta.violation_is_infeasible:
+        if record.he_meta is None:
             penalty = big_m
         else:
             penalty = record.he_meta.valor_penalidade

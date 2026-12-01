@@ -461,7 +461,7 @@ def test_decomp_mini_micro_tier_keeps_its_order(
     assert max(h["spillage_cost"], h["diversion_cost"]) < violation_floor
 
 
-def test_decomp_mini_prices_every_hard_slack_at_the_source_model_big_m(
+def test_decomp_mini_prices_rhe_at_its_own_penalty_and_other_hard_slacks_at_the_source_model_big_m(
     decomp_mini_deck: Path, tmp_path: Path
 ) -> None:
     dst = tmp_path / "converted"
@@ -517,11 +517,7 @@ def test_decomp_mini_prices_every_hard_slack_at_the_source_model_big_m(
 
     rhe = slacks["RHE"]
     assert all(slack["penalty_basis"] == "per_unit" for slack in rhe)
-    assert (
-        sum(slack["penalty"] == pytest.approx(7047612.5, rel=1e-12) for slack in rhe)
-        == 7
-    )
-    assert sum(slack["penalty"] == 2400.0 for slack in rhe) == 7
+    assert all(slack["penalty"] == 2400.0 for slack in rhe)
 
     assert all(
         s["penalty"] == hydro["evaporation_violation_cost"] for s in slacks["HQ"]
@@ -558,7 +554,21 @@ def test_decomp_mini_blank_he_penalty_takes_the_largest_deficit_big_m(
         "penalty": 8500050.0,
         "penalty_basis": "per_unit",
     }
-    for name in ("RHE_101", "RHE_106", "RHE_113", "RHE_115", "RHE_119", "RHE_123"):
+    for name in (
+        "RHE_100",
+        "RHE_101",
+        "RHE_105",
+        "RHE_106",
+        "RHE_108",
+        "RHE_112",
+        "RHE_113",
+        "RHE_114",
+        "RHE_115",
+        "RHE_118",
+        "RHE_119",
+        "RHE_122",
+        "RHE_123",
+    ):
         assert slack[name]["penalty"] == 2400.0, name
         assert slack[name]["penalty_basis"] == "per_unit", name
 
