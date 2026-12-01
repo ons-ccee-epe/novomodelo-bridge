@@ -591,19 +591,13 @@ def segment_slack(
     ``context`` names the restriction in the messages (``"restriction 405"``).
 
     Raises:
-        MalformedElectricalExpression: the ``soft`` cost, or the default
-            penalty a ``soft`` treatment without one takes, is not finite and
+        MalformedElectricalExpression: the ``soft`` cost is not finite and
             above 0.
     """
     kind, cost = treatment
     if kind == "hard":
         return hard_slack()
     if cost is None:
-        if not (math.isfinite(default_penalty) and default_penalty > 0):
-            raise MalformedElectricalExpression(
-                f"{context}: no violation cost is given and the deck declares no "
-                "deficit cost to derive the default from"
-            )
         return soft_slack(default_penalty, "per_hour")
     if not (math.isfinite(cost) and cost > 0):
         raise MalformedElectricalExpression(

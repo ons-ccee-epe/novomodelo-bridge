@@ -378,12 +378,6 @@ _COST_MESSAGE = (
         pytest.param(
             ("soft", float("inf")), _COST_MESSAGE.format("inf"), id="infinite-cost"
         ),
-        pytest.param(
-            ("soft", None),
-            "restriction 405: no violation cost is given and the deck declares no "
-            "deficit cost to derive the default from",
-            id="no-default-penalty",
-        ),
     ],
 )
 def test_a_soft_treatment_needs_a_positive_cost(

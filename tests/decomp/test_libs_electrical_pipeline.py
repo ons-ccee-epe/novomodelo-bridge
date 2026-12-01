@@ -874,16 +874,6 @@ class TestElectricalConstraintsInGenericFiles:
         ):
             _run_translated(tmp_path, _model("ger_usih(99)"))
 
-    def test_a_restriction_without_a_cost_needs_a_deficit_cost(
-        self, tmp_path: Path
-    ) -> None:
-        with pytest.raises(
-            FieldParseError,
-            match=r"^lib_restricao-eletrica-especial\.csv: restriction 601: "
-            "no violation cost",
-        ):
-            _run_translated(tmp_path, _model(violations=()))
-
 
 _LOAD_STATS_TARGET = "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_stats"
 

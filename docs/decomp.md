@@ -262,11 +262,10 @@ The violation treatment of a stage is that of the
 of the `RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO` row for the whole horizon, else
 `soft` without a cost. A `hard` treatment allows no violation: the constraint
 has no slack. A `soft` treatment is a slack charged per hour at the treatment's
-cost or, without a cost or without a treatment row, at 10 times the largest
-deficit cost of the `CD` registers, the penalty of the `RE` constraints. The
-cost a `hard` treatment row gives is not used, and the
-`decomp-electrical-hard-treatment-cost-ignored` info diagnostic lists those
-rows.
+cost or, without a cost or without a treatment row, at DECOMP's big-M, the
+penalty of the `RE` constraints. The cost a `hard` treatment row gives is not
+used, and the `decomp-electrical-hard-treatment-cost-ignored` info diagnostic
+lists those rows.
 
 A restriction also makes the deck fail to convert, with an error that names it,
 when two or more overrides of the same precedence (for the cell's block, or for
@@ -274,9 +273,8 @@ every block) cover one cell of its horizon, when more than one treatment row is
 for its whole horizon, or when two
 `RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO-PERIODO` rows cover one stage. Once it
 is written, it also fails the conversion when one of its constraints is `soft`
-with a cost that is not above 0, or needs the default cost in a deck whose `CD`
-registers give no deficit cost above 0, and when it is assigned an activation
-rule the file does not declare.
+with a cost that is not above 0, and when it is assigned an activation rule the
+file does not declare.
 
 The `decomp-libs-electrical-translated` info diagnostic counts the constraints,
 expressions, parameters and bound rows written from the file, and the
