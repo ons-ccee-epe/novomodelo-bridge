@@ -1019,13 +1019,6 @@ def emit_rhq_rhv_generics(
     return _with_parameters(builder.result(), per_stage_parameters)
 
 
-#: The slack penalty (R$/MWh) an RHE constraint falls back to when its own
-#: ``valor_penalidade`` is missing or non-positive — mirrors the source
-#: model's VminOP ``penalty <= 0 -> 1000.0`` fallback
-#: (``converters/constraints.py::convert_vminop_constraints``).
-_RHE_DEFAULT_PENALTY = 1000.0
-
-
 def _emit_rhe_hydraulic_coupling(
     couplings: Sequence[RheCoupling], names: Mapping[int, str]
 ) -> None:
@@ -1077,6 +1070,7 @@ def _emit_rhe_findings(
     default_penalty: Sequence[list[object]],
     unknown_tipo: Sequence[list[object]],
     ez_cap_unmodeled: Sequence[list[object]],
+    big_m: float,
 ) -> None:
     """Emit one WARNING per kind of RHE finding, each listing its constraints."""
     if no_storage:
@@ -1112,9 +1106,10 @@ def _emit_rhe_findings(
                     f"HE constraints without a positive penalty ({len(default_penalty)})"
                 ),
                 summary=(
-                    "The listed HE records give a penalty that is missing or not "
-                    "positive, so the conversion penalizes their violation at "
-                    f"{_RHE_DEFAULT_PENALTY:g} R$/MWh instead."
+                    "The listed HE records ask for a priced violation but give a "
+                    "penalty that is missing or not positive, so the conversion "
+                    "penalizes their violation at DECOMP's default, 850 times the "
+                    f"largest CD deficit cost plus 50: {big_m:g} R$/MWh."
                 ),
                 table=DiagnosticTable(
                     columns=["Constraint", "Declared penalty", "Applied penalty"],
@@ -1215,10 +1210,10 @@ def emit_rhe_generics(
     or blank the source model treats a violation as an infeasibility, so the
     slack is priced at *big_m*, as for every other hard constraint. At ``1``
     a violation is a priced resource: the penalty is
-    ``record.he_meta.valor_penalidade`` (R$/MWh) when positive, else
-    :data:`_RHE_DEFAULT_PENALTY` with a WARNING (mirroring the source model's
-    ``penalty <= 0 -> 1000.0`` fallback). Either way it is ``per_unit``, a
-    price per MWh of violation on weekly and monthly stages alike.
+    ``record.he_meta.valor_penalidade`` (R$/MWh) when positive, else *big_m*
+    with a WARNING, the default the source model applies to a record without a
+    penalty. Either way it is ``per_unit``, a price per MWh of violation on
+    weekly and monthly stages alike.
 
     Reads no ``dadger``; *hydro_to_ree* and *ez_fractions* arrive from the
     caller. *allocator* defaults to a fresh :class:`ConstraintIdAllocator`
@@ -1258,10 +1253,8 @@ def emit_rhe_generics(
             penalty = record.he_meta.valor_penalidade
             if penalty is None or penalty <= 0.0:
                 declared = "missing" if penalty is None else f"{penalty:g}"
-                default_penalty.append(
-                    [record.constraint_id, declared, f"{_RHE_DEFAULT_PENALTY:g}"]
-                )
-                penalty = _RHE_DEFAULT_PENALTY
+                default_penalty.append([record.constraint_id, declared, f"{big_m:g}"])
+                penalty = big_m
 
         tipo_limite = record.tipo_limite
         if tipo_limite not in (1, 2):
@@ -1336,6 +1329,7 @@ def emit_rhe_generics(
         default_penalty=default_penalty,
         unknown_tipo=unknown_tipo,
         ez_cap_unmodeled=ez_cap_unmodeled,
+        big_m=big_m,
     )
     return _with_parameters(
         builder.result(), per_stage_parameters, expression_parameters
