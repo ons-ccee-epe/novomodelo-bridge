@@ -38,7 +38,6 @@ from novomodelo_bridge.decomp.converters.anticipated import (
     read_gnl_model,
 )
 from novomodelo_bridge.decomp.converters.cadastro import build_effective_cadastro
-from novomodelo_bridge.decomp.fcf.auxiliary import auxiliary_observation_windows
 from novomodelo_bridge.decomp.fcf.bootstrap import (
     bootstrap_terminal_manifest,
     ensure_writer_binding,
@@ -57,6 +56,7 @@ from novomodelo_bridge.decomp.fcf.coupling import (
     read_complexo_components,
     resolve_couplings,
     source_only_lag_inflows,
+    unseeded_lag_months,
 )
 from novomodelo_bridge.decomp.fcf.mapper import (
     GnlCommandedDelivery,
@@ -71,8 +71,6 @@ from novomodelo_bridge.decomp.fcf.writer import (
     build_stage_cuts_payload,
     write_boundary_checkpoint,
 )
-from novomodelo_bridge.decomp.scenarios import convert_recent_observation_windows
-from novomodelo_bridge.novomodelo.boundary_conditions import add_recent_inflows
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 
 if TYPE_CHECKING:
@@ -81,7 +79,7 @@ if TYPE_CHECKING:
 
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.anticipated import GnlCommitmentModel
-    from novomodelo_bridge.decomp.fcf.cortes import BoundaryCuts
+    from novomodelo_bridge.decomp.fcf.cortes import BoundaryCuts, CutFamilySummary
     from novomodelo_bridge.decomp.fcf.coupling import (
         CouplingAuxiliary,
         CouplingResolution,
@@ -242,10 +240,10 @@ class _DeckCoupling:
     """What the deck adds to the cut: who takes which row, and the constants.
 
     ``cut`` is the cut's ``(year, month)``; ``couplings`` the converted
-    hydros' and then the auxiliary coupling plants'; ``recent_observations``
-    the pre-study inflow windows read on the coupling postos, the
-    auxiliaries' included; ``names`` the ``hidr.dat`` name of every registry
-    plant, converted or not.
+    hydros' and then the auxiliary coupling plants'; ``names`` the
+    ``hidr.dat`` name of every registry plant, converted or not;
+    ``unseeded_lag_months`` the priced lag months before the study that no
+    ``vazoes.rvN`` observation covers, in depth order.
     """
 
     cut: tuple[int, int]
@@ -254,8 +252,18 @@ class _DeckCoupling:
     inflow_lag_offsets: Mapping[int, tuple[float, ...]]
     source_only_inflows: Mapping[int, tuple[float, ...]]
     gnl_plan: GnlRingPlan | None
-    recent_observations: list[dict]
     names: Mapping[int, str]
+    unseeded_lag_months: tuple[tuple[int, int], ...]
+
+
+def _priced_lag_months(
+    months: Sequence[tuple[int, int]], lag_nonzero_by_depth: Sequence[int]
+) -> tuple[tuple[int, int], ...]:
+    return tuple(
+        month
+        for month, count in zip(months, lag_nonzero_by_depth, strict=True)
+        if count > 0
+    )
 
 
 def _read_deck_coupling(
@@ -264,6 +272,7 @@ def _read_deck_coupling(
     cortesh: Cortesh,
     cuts: BoundaryCuts,
     auxiliaries: Sequence[CouplingAuxiliary],
+    summary: CutFamilySummary,
 ) -> _DeckCoupling:
     cut = cut_month(cortesh, int(cuts.boundary_stage))
     months = lag_months(*cut)
@@ -283,9 +292,6 @@ def _read_deck_coupling(
         calendar,
         months,
     )
-    recent_observations = convert_recent_observation_windows(
-        vazoes, effective, case.id_map, calendar
-    )
     return _DeckCoupling(
         cut=cut,
         resolution=resolution,
@@ -303,25 +309,13 @@ def _read_deck_coupling(
         gnl_plan=_build_gnl_ring_plan(
             case_dir, case, cortesh, cut, cuts.header.lag_maximo_gnl
         ),
-        recent_observations=[
-            *recent_observations,
-            *auxiliary_observation_windows(recent_observations, auxiliaries),
-        ],
         names=effective.plant_names(),
+        unseeded_lag_months=unseeded_lag_months(
+            vazoes,
+            calendar,
+            _priced_lag_months(months, summary.lag_nonzero_by_depth),
+        ),
     )
-
-
-def _seed_recent_inflows(
-    writer: CaseWriter, windows: list[dict], boundary_conditions: dict
-) -> None:
-    """Add ``recent_inflows`` to the case's ``boundary_conditions.json``.
-
-    Mutates the pipeline's in-memory ``boundary_conditions`` (the dict already
-    written) and writes it back through *writer*, rather than re-reading the
-    file.
-    """
-    add_recent_inflows(boundary_conditions, windows)
-    writer.write_json("boundary_conditions.json", boundary_conditions)
 
 
 def _gnl_deviation_rows(
@@ -387,6 +381,7 @@ def _emit_import_diagnostics(
     mapping: MappingResult,
     gnl_plan: GnlRingPlan | None = None,
     *,
+    summary: CutFamilySummary,
     names: Mapping[int, str],
 ) -> None:
     """Surface the mapping's accepted approximations.
@@ -396,8 +391,7 @@ def _emit_import_diagnostics(
     and ``boundary-fcf-gnl-anticipated-deviation`` when *gnl_plan* is given and
     the cut carries a GNL block.
     """
-    summary = summarize_cut_families(cuts)
-    deepest_lag = max(
+    lag_months = max(
         (depth for depth, n in enumerate(summary.lag_nonzero_by_depth, 1) if n),
         default=0,
     )
@@ -411,7 +405,7 @@ def _emit_import_diagnostics(
                 f"The boundary cost-to-go has {dx.counted(summary.n_active_cuts, 'cut')}, "
                 "pricing the end-of-study storage of "
                 f"{dx.counted(summary.storage_nonzero_plants, 'plant')} and up to "
-                f"{dx.counted(deepest_lag, 'month')} of past inflows."
+                f"{dx.counted(lag_months, 'month')} of past inflows."
             ),
             notes=[
                 "Plants with a nonzero inflow term, by lag: "
@@ -625,6 +619,30 @@ def _emit_coupling_diagnostics(
         )
 
 
+def _emit_unseeded_lag_diagnostic(months: Sequence[tuple[int, int]]) -> None:
+    """Report the priced lag months the conversion reads as zero."""
+    if not months:
+        return
+    n = len(months)
+    listed = ", ".join(f"{year:04d}-{month:02d}" for year, month in months)
+    dx.emit(
+        dx.Diagnostic(
+            code="boundary-fcf-inflow-lag-unseeded",
+            severity=dx.Severity.INFO,
+            category="Boundary FCF",
+            title="Priced inflow lag months with no observed inflow",
+            summary=(
+                f"The boundary cuts price the inflow of {dx.counted(n, 'month')} "
+                f"before the study that vazoes.rvN does not carry ({listed}), so "
+                f"the conversion reads {'it' if n == 1 else 'them'} as zero. "
+                "DECOMP reads past inflows from the same vazoes.rvN, so this "
+                "does not make the results differ from DECOMP's."
+            ),
+        ),
+        logger=_LOG,
+    )
+
+
 def _patch_policy_boundary(writer: CaseWriter, config: dict) -> None:
     """Set ``["policy"]["boundary"]`` in ``config.json``, preserving the rest.
 
@@ -670,22 +688,19 @@ def import_boundary_fcf(
     work_dir: Path,
     cost_scale_factor: float,
     config: dict | None = None,
-    boundary_conditions: dict | None = None,
     coupling_auxiliaries: Sequence[CouplingAuxiliary] = (),
     float_digits: int | None = DEFAULT_FLOAT_DIGITS,
 ) -> Path | None:
     """Import the source model's boundary FCF into the converted case at
     ``case_dir``.
 
-    *config*/*boundary_conditions* are the exact in-memory dict objects the
-    pipeline authored and wrote to ``config.json``/``boundary_conditions.json``
-    pre-bootstrap; :func:`_patch_policy_boundary`/:func:`_seed_recent_inflows`
-    mutate and rewrite them through *writer* rather than re-reading either file
-    off disk. ``None`` (the default) is only valid on the no-cut-files no-op
-    path below — once cut files are present and the import actually proceeds,
-    both are required (see the ``ValueError`` below), since patching either
-    file from an absent dict would silently drop the rest of its content
-    rather than mutate it.
+    *config* is the exact in-memory dict object the pipeline authored and wrote
+    to ``config.json`` pre-bootstrap; :func:`_patch_policy_boundary` mutates and
+    rewrites it through *writer* rather than re-reading the file off disk.
+    ``None`` (the default) is only valid on the no-cut-files no-op path below —
+    once cut files are present and the import actually proceeds, it is required
+    (see the ``ValueError`` below), since patching the file from an absent dict
+    would silently drop the rest of its content rather than mutate it.
 
     *coupling_auxiliaries* must be the auxiliary coupling plants the conversion
     wrote into the case (``FcfInputs.coupling_auxiliaries``); each takes its
@@ -713,10 +728,9 @@ def import_boundary_fcf(
        boundary cut onto that layout (:func:`~novomodelo_bridge.decomp.fcf.mapper.
        map_boundary_cuts`).
     5. Surfaces the mapping's approximations as ``Diagnostic``s.
-    6. Writes ``case_dir/boundary/``, points ``config.json``'s
-       ``["policy"]["boundary"]`` at it, and seeds ``boundary_conditions.json``'s
-       ``hydros[].recent_inflows`` from the coupling postos
-       (:func:`_seed_recent_inflows`).
+    6. Writes ``case_dir/boundary/`` and points ``config.json``'s
+       ``["policy"]["boundary"]`` at it; ``config.json`` is the only other
+       file it rewrites.
 
     Returns the ``case_dir/boundary`` path, or ``None`` on the no-cut-files
     no-op.
@@ -728,10 +742,10 @@ def import_boundary_fcf(
         (writer binding missing) or ``bootstrap_terminal_manifest`` (the
         in-process ``novomodelo.run.run`` failed or its checkpoint was malformed).
     ValueError
-        Raised directly when cut files are present but *config* or
-        *boundary_conditions* is ``None`` (a caller must thread the pipeline's
-        own in-memory dicts once the import actually proceeds — see
-        ``convert_decomp_case``'s ``fcf_inputs_out``). Also propagated
+        Raised directly when cut files are present but *config* is ``None``
+        (a caller must thread the pipeline's own in-memory dict once the
+        import actually proceeds — see ``convert_decomp_case``'s
+        ``fcf_inputs_out``). Also propagated
         verbatim from the cut reader (``fcf/cortes.py``, e.g. a
         non-individualized deck or a nonzero SAR coefficient), the mapper
         (``fcf/mapper.py``, e.g. no ``HydroStorage`` slots in the target
@@ -742,10 +756,10 @@ def import_boundary_fcf(
     if cut_files is None:
         dx.emit(cut_files_absent_diagnostic(), logger=_LOG)
         return None
-    if config is None or boundary_conditions is None:
+    if config is None:
         raise ValueError(
-            "boundary FCF import requires the converted case's config and "
-            "boundary_conditions once cut files are present"
+            "boundary FCF import requires the converted case's config once "
+            "cut files are present"
         )
 
     # A real, non-dry-run writer: the importer runs a real ``novomodelo`` pass and
@@ -765,11 +779,14 @@ def import_boundary_fcf(
     ensure_writer_binding()
 
     manifest = bootstrap_terminal_manifest(case_dir, work_dir=work_dir)
-    coupling = _read_deck_coupling(case_dir, case, cortesh, cuts, coupling_auxiliaries)
+    summary = summarize_cut_families(cuts)
+    coupling = _read_deck_coupling(
+        case_dir, case, cortesh, cuts, coupling_auxiliaries, summary
+    )
     # The DECOMP case has no PAR(p) model, so the bootstrap manifest carries no
     # HydroInflowLag slots; the deepest lag the cuts reference is declared to
     # the writer, which reserves the canonical slots.
-    inflow_lag_depth = required_inflow_lag_depth(summarize_cut_families(cuts))
+    inflow_lag_depth = required_inflow_lag_depth(summary)
     mapping = map_boundary_cuts(
         cuts,
         manifest,
@@ -786,9 +803,12 @@ def import_boundary_fcf(
         *coupling.cut,
         MEAN_MONTH_HOURS,
     )
-    _emit_import_diagnostics(cuts, mapping, coupling.gnl_plan, names=coupling.names)
+    _emit_import_diagnostics(
+        cuts, mapping, coupling.gnl_plan, summary=summary, names=coupling.names
+    )
     _emit_transit_pricing(mapping, case.id_map.hydro_codes, names=coupling.names)
     _emit_coupling_diagnostics(coupling.resolution, names=coupling.names)
+    _emit_unseeded_lag_diagnostic(coupling.unseeded_lag_months)
 
     stage_cuts_payload = build_stage_cuts_payload(
         mapping,
@@ -822,10 +842,5 @@ def import_boundary_fcf(
     )
 
     _patch_policy_boundary(writer, config)
-    _seed_recent_inflows(writer, coupling.recent_observations, boundary_conditions)
-    _LOG.info(
-        "boundary FCF: recent-observation windows seeded on the coupling postos: %d",
-        len(coupling.recent_observations),
-    )
 
     return boundary_dir

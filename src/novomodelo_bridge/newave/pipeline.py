@@ -124,9 +124,9 @@ def _fold_per_stage_capacity_caps(
     the per-stage operating head and every plant's available power. A value
     already present in ``base`` (from ``convert_storage_bounds``) takes
     precedence — an explicit TURBMAXT override is a deliberate operational
-    limit, and a filling ramp's cap is the machines in service — so the derived
-    value only fills cells ``base`` leaves empty (the common case: plants with
-    CFUGA/CMONT but no TURBMAXT).
+    limit, already held to the machines in service on a stage where some are
+    still to enter — so the derived value only fills cells ``base`` leaves
+    empty (the common case: plants with CFUGA/CMONT but no TURBMAXT).
     """
     if capacity_caps is None:
         return base

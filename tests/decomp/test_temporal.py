@@ -435,5 +435,5 @@ def test_convert_config_pins_penalty_inflow_non_negativity() -> None:
 
 
 def test_convert_penalties_ncs_curtailment_is_free() -> None:
-    penalties = convert_penalties(deficit_cost=1000.0, productivities=[1.0])
+    penalties = convert_penalties(deficit_cost=1000.0, rho_max=1.0)
     assert penalties["non_controllable_source"] == {"curtailment_cost": 0.0}

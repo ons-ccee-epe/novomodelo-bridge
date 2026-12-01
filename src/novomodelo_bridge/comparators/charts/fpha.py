@@ -13,6 +13,7 @@ from typing import TypedDict, cast
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -30,7 +31,12 @@ from novomodelo_bridge.ui.html.plotly import MARGIN_DEFAULTS as _MARGIN
 _FPHA_NMAE_LIMIT: float = 5.0
 
 
-def fpha_metrics_table(metrics: pl.DataFrame, reference_label: str = "NEWAVE") -> str:
+def fpha_metrics_table(
+    metrics: pl.DataFrame,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> str:
     """Per-plant fitted-production-function fidelity table.
 
     Aggregates the per-(plant, stage) metrics into one row per plant: the mean and
@@ -77,9 +83,9 @@ def fpha_metrics_table(metrics: pl.DataFrame, reference_label: str = "NEWAVE") -
         "</tr></thead>"
     )
     caption = (
-        f"<caption>Fitted production surface — Novomodelo vs {reference_label} "
+        f"<caption>Fitted production surface — {names.candidate} vs {reference_label} "
         '<span class="cb-caption-note">— NMAE / bias as % of each plant\'s '
-        f"max generation; GHmax ratio = Novomodelo / {reference_label} at the max "
+        f"max generation; GHmax ratio = {names.candidate} / {reference_label} at the max "
         "V/Q corner</span></caption>"
     )
 
@@ -186,7 +192,11 @@ def _fpha_widget_data(
 
 
 def fpha_detail_chart(
-    surface: pl.DataFrame, spill: pl.DataFrame, reference_label: str = "NEWAVE"
+    surface: pl.DataFrame,
+    spill: pl.DataFrame,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Interactive per-plant FPHA surface comparison (heatmaps + spillage slice).
 
@@ -257,10 +267,10 @@ def fpha_detail_chart(
                     visible: true, colorscale: 'Viridis', colorbar: {{title: 'MW'}},
                     hovertemplate: '{reference_label}<br>Q=%{{x}}<br>V=%{{y}}' +
                         '<br>GH=%{{z}} MW<extra></extra>'}},
-                {{z: d.zcb, x: d.q, y: d.v, type: 'surface', name: 'Novomodelo',
+                {{z: d.zcb, x: d.q, y: d.v, type: 'surface', name: '{names.candidate}',
                     visible: true, showscale: false, opacity: 0.9,
                     colorscale: [[0, fphaCb], [1, fphaCb]],
-                    hovertemplate: 'Novomodelo<br>Q=%{{x}}<br>V=%{{y}}' +
+                    hovertemplate: '{names.candidate}<br>Q=%{{x}}<br>V=%{{y}}' +
                         '<br>GH=%{{z}} MW<extra></extra>'}},
                 {{z: zdiff, x: d.q, y: d.v, type: 'surface', name: 'Difference',
                     visible: false, colorscale: 'RdBu', reversescale: true,
@@ -273,7 +283,7 @@ def fpha_detail_chart(
                         'scene.zaxis.autorange': true}}]}};
             }}
             Plotly.react('fpha-surf', traces, {{
-                title: {{text: 'GH(V,Q): {reference_label} (color) + Novomodelo (orange)'}},
+                title: {{text: 'GH(V,Q): {reference_label} (color) + {names.candidate} (orange)'}},
                 height: 600, margin: {{l: 0, r: 0, t: 80, b: 0}},
                 template: 'plotly_white',
                 scene: {{xaxis: {{title: 'Turbined (m³/s)'}},
@@ -285,18 +295,18 @@ def fpha_detail_chart(
                     y: 1.06, yanchor: 'bottom', buttons: [
                     fphaBtn('{reference_label}', [true, false, false], 'GH (MW)',
                         '{reference_label} GH(V,Q)'),
-                    fphaBtn('Novomodelo', [false, true, false], 'GH (MW)',
-                        'Novomodelo GH(V,Q)'),
+                    fphaBtn('{names.candidate}', [false, true, false], 'GH (MW)',
+                        '{names.candidate} GH(V,Q)'),
                     fphaBtn('Both', [true, true, false], 'GH (MW)',
-                        'GH(V,Q): {reference_label} (color) + Novomodelo (orange)'),
+                        'GH(V,Q): {reference_label} (color) + {names.candidate} (orange)'),
                     fphaBtn('Difference', [false, false, true], 'Δ MW',
-                        'Novomodelo − {reference_label} (MW)')]}}]
+                        '{names.candidate} − {reference_label} (MW)')]}}]
             }}, {{responsive: true}});
         }} else {{
             Plotly.react('fpha-line', [
                 {{x: d.q, y: d.znw[0], name: '{reference_label}', type: 'scatter',
                     mode: 'lines', line: {{color: fphaNw, width: 2}}}},
-                {{x: d.q, y: d.zcb[0], name: 'Novomodelo', type: 'scatter',
+                {{x: d.q, y: d.zcb[0], name: '{names.candidate}', type: 'scatter',
                     mode: 'lines', line: {{color: fphaCb, width: 2}}}}],
                 Object.assign({{title: 'GH vs turbined flow',
                     xaxis: {{title: 'Turbined (m³/s)'}},
@@ -306,7 +316,7 @@ def fpha_detail_chart(
         Plotly.react('fpha-spill', [
             {{x: d.ss, y: d.spnw, name: '{reference_label}', type: 'scatter',
                 mode: 'lines', line: {{color: fphaNw, width: 2}}}},
-            {{x: d.ss, y: d.spcb, name: 'Novomodelo', type: 'scatter',
+            {{x: d.ss, y: d.spcb, name: '{names.candidate}', type: 'scatter',
                 mode: 'lines', line: {{color: fphaCb, width: 2}}}}],
             Object.assign({{title: 'GH vs spilled flow (at max V/Q)',
                 xaxis: {{title: 'Spilled (m³/s)'}},
@@ -348,7 +358,12 @@ def _num(value: float | None, decimals: int = 3) -> str:
     return "—" if value is None else f"{value:.{decimals}f}"
 
 
-def fpha_split_table(split: pl.DataFrame, reference_label: str = "NEWAVE") -> str:
+def fpha_split_table(
+    split: pl.DataFrame,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> str:
     """Per-(plant, stage) realized-productivity gap, split at the operating points.
 
     One row per plant and stage from
@@ -387,21 +402,21 @@ def fpha_split_table(split: pl.DataFrame, reference_label: str = "NEWAVE") -> st
         "<thead><tr>"
         '<th class="cb-cat">Plant</th><th class="cb-num">Stage</th>'
         f'<th class="cb-num">GH {reference_label} (MW)</th>'
-        f'<th class="cb-num">ρ {reference_label}</th><th class="cb-num">ρ Novomodelo</th>'
+        f'<th class="cb-num">ρ {reference_label}</th><th class="cb-num">ρ {names.candidate}</th>'
         '<th class="cb-num">Total</th><th class="cb-num">Total (MW)</th>'
         '<th class="cb-num">Model</th><th class="cb-num">Operating point</th>'
         f'<th class="cb-num">{reference_label} fit vs exact</th>'
-        '<th class="cb-num">Novomodelo fit vs exact</th><th class="cb-num">Ties</th>'
+        f'<th class="cb-num">{names.candidate} fit vs exact</th><th class="cb-num">Ties</th>'
         "</tr></thead>"
     )
     caption = (
-        f"<caption>Realized productivity (MW per m³/s): Novomodelo vs {reference_label}"
-        ' <span class="cb-caption-note">— Total = ρ Novomodelo / ρ '
+        f"<caption>Realized productivity (MW per m³/s): {names.candidate} vs {reference_label}"
+        f' <span class="cb-caption-note">— Total = ρ {names.candidate} / ρ '
         f"{reference_label} − 1 = (1 + Model)(1 + Operating point) − 1; Total "
         f"(MW) is that gap at {reference_label}'s mean turbined flow. Model "
-        f"evaluates Novomodelo's planes at {reference_label}'s operating points "
+        f"evaluates {names.candidate}'s planes at {reference_label}'s operating points "
         f"against {reference_label}'s realized generation; Operating point is "
-        "the rest, from where Novomodelo operates. The fit columns compare each "
+        f"the rest, from where {names.candidate} operates. The fit columns compare each "
         f"model's planes with the exact production function at {reference_label}'s"
         " points. The percentages of a plant that barely generates mostly "
         f"reflect the rounding of {reference_label}'s printed generation. Tie "
@@ -418,7 +433,12 @@ def fpha_split_table(split: pl.DataFrame, reference_label: str = "NEWAVE") -> st
     )
 
 
-def tie_share_table(tie_share: pl.DataFrame, reference_label: str = "NEWAVE") -> str:
+def tie_share_table(
+    tie_share: pl.DataFrame,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> str:
     """Per-stage weight share of each model's points that are ties."""
     if tie_share.is_empty():
         return ""
@@ -439,13 +459,14 @@ def tie_share_table(tie_share: pl.DataFrame, reference_label: str = "NEWAVE") ->
         "<caption>Tie points by stage "
         '<span class="cb-caption-note">— weight share (probability × hours) of '
         "the points where the plant's energy or stored water is worth nothing "
-        f"in either model: zero {reference_label} CMO, zero Novomodelo spot price at "
-        "every bus the plant feeds, or zero Novomodelo water value. They are left "
+        f"in {names.either_side}: zero {reference_label} {names.spot_price}, zero "
+        f"{names.candidate} spot price at every bus the plant feeds, or zero "
+        f"{names.candidate} water value. They are left "
         "out of the split above and of the per-plant ranking on the Hydro Plant "
         "Details tab.</span></caption>"
         "<thead><tr>"
         f'<th class="cb-num">Stage</th><th class="cb-num">{reference_label} points</th>'
-        '<th class="cb-num">Novomodelo points</th>'
+        f'<th class="cb-num">{names.candidate} points</th>'
         "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>"
     )
 
@@ -501,6 +522,8 @@ def fpha_slice_chart(
     fit_inputs: pl.DataFrame,
     split: pl.DataFrame,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Interactive per-plant GH-vs-turbined-flow slice at the operating point.
 
@@ -524,6 +547,7 @@ def fpha_slice_chart(
         for cid, entry in sorted(data.items(), key=lambda kv: str(kv[1]["name"]))
     )
     ref = escape_text(reference_label)
+    cand = escape_text(names.candidate)
     js = f"""
     var opData = {json_for_script(data)};
     function opFmt(v, d) {{
@@ -587,7 +611,7 @@ def fpha_slice_chart(
             opFmt(f.exact_check_max_mw, 2), ''));
         return '<table class="cost-breakdown-table fpha-table"><thead><tr>' +
             '<th class="cb-cat"></th><th class="cb-num">{ref}</th>' +
-            '<th class="cb-num">Novomodelo</th></tr></thead><tbody>' + rows.join('') +
+            '<th class="cb-num">{cand}</th></tr></thead><tbody>' + rows.join('') +
             '</tbody></table>';
     }}
     function opUpdate() {{
@@ -599,18 +623,18 @@ def fpha_slice_chart(
         var traces = [
             {{x: d.q, y: c.source_planes, name: '{ref} planes', mode: 'lines',
                 line: {{color: '{COLOR_NEWAVE}', width: 2}}}},
-            {{x: d.q, y: c.novomodelo_planes, name: 'Novomodelo planes', mode: 'lines',
+            {{x: d.q, y: c.novomodelo_planes, name: '{cand} planes', mode: 'lines',
                 line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}},
             {{x: d.q, y: c.exact, name: 'Exact', mode: 'lines',
                 line: {{color: '#374151', width: 1.5, dash: 'dot'}}}}];
         if (c.novomodelo_planes_own) traces.push({{x: d.q, y: c.novomodelo_planes_own,
-            name: "Novomodelo planes at Novomodelo's point", mode: 'lines',
+            name: "{cand} planes at {cand}'s point", mode: 'lines',
             line: {{color: '{COLOR_NOVOMODELO}', width: 1.5, dash: 'dash'}}}});
         traces.push({{x: [f.source_q_m3s], y: [f.source_gh_mw],
             name: '{ref} mean point', mode: 'markers',
             marker: {{color: '{COLOR_NEWAVE}', size: 11, symbol: 'circle'}}}});
         if (f.novomodelo_q_m3s !== null) traces.push({{x: [f.novomodelo_q_m3s],
-            y: [f.novomodelo_gh_mw], name: 'Novomodelo mean point', mode: 'markers',
+            y: [f.novomodelo_gh_mw], name: '{cand} mean point', mode: 'markers',
             marker: {{color: '{COLOR_NOVOMODELO}', size: 11, symbol: 'diamond'}}}});
         var legend = {json_for_script(_LEGEND)};
         var margin = {json_for_script(_MARGIN)};
@@ -627,7 +651,7 @@ def fpha_slice_chart(
         var gaps = [
             {{x: d.q, y: minus(c.source_planes), name: '{ref} planes − exact',
                 mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}},
-            {{x: d.q, y: minus(c.novomodelo_planes), name: 'Novomodelo planes − exact',
+            {{x: d.q, y: minus(c.novomodelo_planes), name: '{cand} planes − exact',
                 mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}}];
         Plotly.react('op-gap', gaps, {{
             title: 'Planes − exact at the {ref} mean storage and spill (MW)',

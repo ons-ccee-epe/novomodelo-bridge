@@ -22,6 +22,7 @@ from novomodelo_bridge.core.errors import (
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
     ConstraintIdAllocator,
+    soft_slack,
 )
 from novomodelo_bridge.core.generic_constraint_format import GENERIC_BOUNDS_COLUMNS
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
@@ -1366,6 +1367,22 @@ class TestConvertElectricConstraintsEmission:
         assert unbounded.table.rows == [[2]]
 
         assert_no_repo_internal_leaks(collected)
+
+    def test_electric_penalty_falls_back_to_the_hard_tier(self, tmp_path: Path) -> None:
+        case, id_map = _make_electric_re_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n"
+            "RE-HORIZ-PER;1;2020/01;2020/12\n"
+            "RE-LIM-FORM-PER-PAT;1;2020/01;2020/12;1;;200.\n",
+            ree=_valid_ree_reader(),
+        )
+        case.sistema.custo_deficit = pd.DataFrame({"custo": [500.0, 1200.0]})
+
+        result = convert_electric_constraints(case, id_map, block_loads={})
+
+        assert result is not None
+        [constraint] = result.constraints
+        assert constraint["slack"] == soft_slack(12000.0, "per_hour")
 
     def test_electric_penalty_unreadable_records_exception_text(
         self, tmp_path: Path

@@ -14,15 +14,41 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+- **`convert decomp` notes when the boundary cuts price an inflow month before
+  the study** that `vazoes.rvN` does not carry.
+- **`compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` compares two solved
+  Novomodelo runs** of the same or different novomodelo versions, warns about
+  what only one output holds and writes to
+  `CANDIDATE_OUTPUT/version_comparison_artifacts/`.
+
 ### Changed
 
 - **BREAKING: `convert newave` and `convert decomp` write
   `boundary_conditions.json`** and the post-study lists of `stages.json`, not
   `initial_conditions.json` and `post_study_stages.json`. Run the case on the
   novomodelo release that reads them, update old readers; results hold.
+- **BREAKING: `convert decomp` writes the deck's pre-study inflows to
+  `initial_conditions.json` in every case** and notes a deck with none.
+  `novomodelo validate` may warn on negative values and a partly observed
+  month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
+- **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
+  times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
+  is unchanged. Results change; reconvert DECOMP cases.
+- **`convert newave` splits each backward trial point into at most five
+  opening blocks in `config.json`, instead of two:** the backward pass of a run
+  with many workers waits less. Results change; reconvert NEWAVE cases.
 - **`export dessem` reads a case holding `boundary_conditions.json` or the
   deprecated `initial_conditions.json`**, and refuses a case holding both.
   Delete the one you do not use.
+
+### Fixed
+
+- **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
+  until all its machines were in** and let an expanding plant exceed its
+  machines in service. The limits now hold within those machines; a VAZMINT
+  before filling starts is left out with a note. Results change; reconvert.
 
 ## [0.22.1] - 2026-11-24
 

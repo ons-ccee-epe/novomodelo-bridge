@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -27,9 +28,11 @@ from novomodelo_bridge.ui.html.document import escape_text
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 from novomodelo_bridge.ui.theme import COST_COMPONENT_COLORS
 
-#: The source-model ``parcela`` labels (pmo.dat ``custo_operacao_series_simuladas``
-#: or the DECOMP cost report) each Novomodelo cost component compares with, keyed
-#: by the component names of :data:`COST_CATEGORIES`.
+#: The reference-side labels each Novomodelo cost component compares with, keyed
+#: by the component names of :data:`COST_CATEGORIES`: the source-model ``parcela``
+#: labels (pmo.dat ``custo_operacao_series_simuladas`` or the DECOMP cost report),
+#: or, for a component neither source model reports, the Novomodelo cost column
+#: name a Novomodelo reference carries.
 _SOURCE_PARCELS: dict[str, list[str]] = {
     # The thermal cost as the source model reports it, with any GNL fuel in it.
     # Novomodelo books GNL fuel on its anticipated column when it is committed,
@@ -43,12 +46,16 @@ _SOURCE_PARCELS: dict[str, list[str]] = {
     "Outflow Max": ["VIOL. DEFL. MAXIMA"],
     "Turbining Bounds": ["VIOL. TURB. MINIMO", "VIOL. TURB. MAXIMO"],
     "Generation Bounds": ["VIOLACAO GHMIN", "VIOLACAO GHMINU"],
-    "Storage Bounds": [],
+    # Neither source model reports this component. The label is the Novomodelo
+    # cost column name, for a comparison whose reference is itself a Novomodelo
+    # run.
+    "Storage Bounds": ["storage_violation_cost"],
     "Filling Target": ["VIOLACAO EVMIN"],
     "Evaporation": ["VIOL. EVAP. UHE"],
     "Water Withdrawal": ["VIOLACAO RETIRADA"],
     "FPHA Planes": ["VIOLACAO FPHA"],
-    "Inflow Penalty": [],
+    # Novomodelo-only, as Storage Bounds above.
+    "Inflow Penalty": ["inflow_penalty_cost"],
     # The source model reports the risk-aversion curve and surface (CAR/SAR),
     # electric (RESTELETRICA), interchange-group (INTERC. MIN.), hydraulic
     # (RHQ/RHV) and piecewise-linear (RLPP) restriction violations as separate
@@ -72,7 +79,8 @@ _SOURCE_PARCELS: dict[str, list[str]] = {
     "Turbined Reg.": ["TURBINAMENTO UHE"],
     "NCS Curtailment": ["CORTE GER. EOLICA"],
     "Exchange": ["INTERCAMBIO"],
-    "Pumping": [],
+    # Novomodelo-only, as Storage Bounds above.
+    "Pumping": ["pumping_cost"],
 }
 
 #: Source-model slack parcels with no Novomodelo component: ``(label, parcelas,
@@ -204,6 +212,8 @@ def cost_breakdown_chart(
     nw_costs: dict[str, float],
     novomodelo_costs: dict[str, float],
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Stacked vertical bar comparing the source model vs Novomodelo per cost category in
     NPV.
@@ -223,7 +233,7 @@ def cost_breakdown_chart(
     # Sort so largest total cost is at the bottom of the stack (drawn first).
     categories = sorted(categories, key=lambda t: -(t[1] + t[2]))
 
-    x_labels = [reference_label, "Novomodelo"]
+    x_labels = [reference_label, names.candidate]
     traces: list[dict] = []
 
     for label, nw_v, cb_v, color in categories:
@@ -266,6 +276,8 @@ def cost_breakdown_table(
     novomodelo_costs: dict[str, float],
     reference_label: str = "NEWAVE",
     gnl_delivered: Mapping[str, float] | None = None,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-category NPV diff table — the source model, Novomodelo, Δ, Δ% — sorted by |Δ|.
 
@@ -308,7 +320,7 @@ def cost_breakdown_table(
         "<thead><tr>"
         '<th class="cb-cat">Component</th>'
         f'<th class="cb-num">{reference_label}</th>'
-        '<th class="cb-num">Novomodelo</th>'
+        f'<th class="cb-num">{names.candidate}</th>'
         '<th class="cb-num">Δ</th>'
         '<th class="cb-num">Δ%</th>'
         "</tr></thead>"
@@ -448,6 +460,8 @@ def net_of_penalties_table(
     nw_costs: dict[str, float] | None,
     novomodelo_costs: dict[str, float] | None,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Each model's final lower bound with and without its expected
     constraint-violation penalties.
@@ -506,7 +520,7 @@ def net_of_penalties_table(
         "<thead><tr>"
         '<th class="cb-cat">Bound</th>'
         f'<th class="cb-num">{reference_label}</th>'
-        '<th class="cb-num">Novomodelo</th>'
+        f'<th class="cb-num">{names.candidate}</th>'
         '<th class="cb-num">Δ</th>'
         '<th class="cb-num">Δ%</th>'
         "</tr></thead>"
@@ -563,9 +577,11 @@ def _stage_cost_subplot(
     *,
     nw_variable: str,
     cb_column: str,
-    title: str,
-    nw_label: str,
-    cb_label: str,
+    heading: str,
+    reference_series: str,
+    candidate_series: str,
+    reference_label: str,
+    names: ChartNames,
 ) -> str:
     """Render a single stage-cost line chart (one variable, both sides)."""
     stages, nw_by_stage, cb_by_stage = _extract_stage_cost_series(
@@ -573,6 +589,11 @@ def _stage_cost_subplot(
     )
     if not stages:
         return f"<p>No {nw_variable} data available.</p>"
+
+    nw_label = f"{reference_label} {reference_series}"
+    cb_label = f"{names.candidate} {candidate_series}"
+    named = "" if reference_series == candidate_series else f" {reference_series}"
+    title = f"{heading} — {reference_label}{named} vs {names.candidate}"
 
     def _series(by_stage: dict[int, float]) -> list[float | None]:
         return [round(by_stage[s] / 1e6, 4) if s in by_stage else None for s in stages]
@@ -620,6 +641,8 @@ def immediate_cost_chart(
     novomodelo_stage_costs: pl.DataFrame,
     nw_offset: int = 0,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-stage *immediate* cost: The source model ``COPER`` vs Novomodelo
     ``immediate_cost``.
@@ -635,9 +658,11 @@ def immediate_cost_chart(
         nw_offset,
         nw_variable="COPER",
         cb_column="immediate_cost",
-        title=f"Immediate Cost — {reference_label} COPER vs Novomodelo",
-        nw_label=f"{reference_label} COPER",
-        cb_label="Novomodelo immediate_cost",
+        heading="Immediate Cost",
+        reference_series=names.immediate_cost,
+        candidate_series="immediate_cost",
+        reference_label=reference_label,
+        names=names,
     )
 
 
@@ -646,6 +671,8 @@ def future_cost_chart(
     novomodelo_stage_costs: pl.DataFrame,
     nw_offset: int = 0,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-stage *future* cost: The source model ``CUSTO_FUTURO`` vs Novomodelo
     ``future_cost``."""
@@ -655,9 +682,11 @@ def future_cost_chart(
         nw_offset,
         nw_variable="CUSTO_FUTURO",
         cb_column="future_cost",
-        title=f"Future Cost — {reference_label} CUSTO_FUTURO vs Novomodelo",
-        nw_label=f"{reference_label} CUSTO_FUTURO",
-        cb_label="Novomodelo future_cost",
+        heading="Future Cost",
+        reference_series=names.future_cost,
+        candidate_series="future_cost",
+        reference_label=reference_label,
+        names=names,
     )
 
 
@@ -666,6 +695,8 @@ def thermal_cost_chart(
     novomodelo_stage_costs: pl.DataFrame,
     nw_offset: int = 0,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-stage thermal cost: The source model ``CTERM`` vs Novomodelo thermal (incl.
     anticip.).
@@ -683,9 +714,11 @@ def thermal_cost_chart(
         nw_offset,
         nw_variable="CTERM",
         cb_column="thermal_cost_total",
-        title=f"Thermal Cost — {reference_label} CTERM vs Novomodelo",
-        nw_label=f"{reference_label} CTERM",
-        cb_label="Novomodelo thermal (incl. anticipated)",
+        heading="Thermal Cost",
+        reference_series=names.thermal_cost,
+        candidate_series="thermal (incl. anticipated)",
+        reference_label=reference_label,
+        names=names,
     )
 
 
@@ -694,6 +727,8 @@ def other_costs_chart(
     novomodelo_stage_costs: pl.DataFrame,
     nw_offset: int = 0,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-stage non-thermal operation cost: ``COPER − CTERM`` per stage.
 
@@ -717,7 +752,7 @@ def other_costs_chart(
 
     stages = sorted(set(nw_other) | set(cb_other))
     if not stages:
-        return "<p>No COPER/CTERM data available.</p>"
+        return f"<p>No {names.immediate_or_thermal_cost} data available.</p>"
 
     def _series(by_stage: dict[int, float]) -> list[float | None]:
         return [round(by_stage[s] / 1e6, 4) if s in by_stage else None for s in stages]
@@ -728,12 +763,12 @@ def other_costs_chart(
             {
                 "x": stages,
                 "y": _series(nw_other),
-                "name": f"{reference_label} COPER − CTERM",
+                "name": f"{reference_label} {names.non_thermal_cost}",
                 "type": "scatter",
                 "mode": "lines+markers",
                 "line": {"color": COLOR_NEWAVE},
                 "hovertemplate": (
-                    f"stage %{{x}}<br>{reference_label} COPER − CTERM: "
+                    f"stage %{{x}}<br>{reference_label} {names.non_thermal_cost}: "
                     "%{y:.2f} 10⁶ R$<extra></extra>"
                 ),
             }
@@ -743,19 +778,19 @@ def other_costs_chart(
             {
                 "x": stages,
                 "y": _series(cb_other),
-                "name": "Novomodelo immediate − thermal",
+                "name": f"{names.candidate} immediate − thermal",
                 "type": "scatter",
                 "mode": "lines+markers",
                 "line": {"color": COLOR_NOVOMODELO},
                 "hovertemplate": (
-                    "stage %{x}<br>Novomodelo immediate − thermal: "
+                    f"stage %{{x}}<br>{names.candidate} immediate − thermal: "
                     "%{y:.2f} 10⁶ R$<extra></extra>"
                 ),
             }
         )
 
     layout = {
-        "title": "Other Costs — COPER − CTERM (non-thermal operation)",
+        "title": f"Other Costs — {names.non_thermal_cost} (non-thermal operation)",
         "xaxis": {"title": "Stage (0-based)"},
         "yaxis": {"title": "Cost (10⁶ R$)"},
     }
