@@ -231,7 +231,7 @@ class TestScenarioEmitters:
         assert diagnostic.table is None
         assert diagnostic.remediation is None
         assert "the results do not change" in diagnostic.summary
-        for leak in ("zero", "recent_observations"):
+        for leak in ("zero", "recent_observations", "recent_inflows"):
             assert leak not in diagnostic.summary
 
     def test_identity_stats(self) -> None:

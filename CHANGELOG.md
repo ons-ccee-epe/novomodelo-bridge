@@ -30,7 +30,7 @@ links are cobre-bridge's.
   `initial_conditions.json` and `post_study_stages.json`. Run the case on the
   novomodelo release that reads them, update old readers; results hold.
 - **BREAKING: `convert decomp` writes the deck's pre-study inflows to
-  `initial_conditions.json` in every case** and notes a deck with none.
+  `boundary_conditions.json` in every case** and notes a deck with none.
   `novomodelo validate` may warn on negative values and a partly observed
   month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
