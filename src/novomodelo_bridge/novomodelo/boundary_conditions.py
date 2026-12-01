@@ -36,7 +36,6 @@ _POST_STUDY_KEYS = frozenset(
 _HOURS_PER_DAY = 24
 _FLOW_FIELDS = ("start_date", "end_date", "value_m3s")
 _COMMITMENT_FIELDS = ("start_date", "end_date", "value_mw")
-_HYDRO_FIELDS = ("storage_hm3", "recent_inflows", "past_defluences")
 
 
 @dataclass(frozen=True)
@@ -229,27 +228,3 @@ def plant_keyed_boundary(
         },
         stages={**stages, **lists},
     )
-
-
-def add_recent_inflows(
-    boundary_conditions: dict[str, Any], windows: Sequence[Mapping[str, Any]]
-) -> None:
-    """Add ``recent_inflows`` to ``boundary_conditions["hydros"]`` in place.
-
-    ``windows`` rows are ``{hydro_id, start_date, end_date, value_m3s}``. A hydro
-    absent so far is inserted at its ascending-id position; the result equals
-    :func:`plant_keyed_boundary` fed the same rows as ``recent_observations``.
-    """
-    sources: dict[str, dict[int, Any]] = {
-        field: {
-            hydro["hydro_id"]: hydro[field]
-            for hydro in boundary_conditions["hydros"]
-            if field in hydro
-        }
-        for field in _HYDRO_FIELDS
-    }
-    for hydro_id, rows in _group(windows, "hydro_id", _FLOW_FIELDS).items():
-        if hydro_id in sources["recent_inflows"]:
-            raise ValueError(f"hydro {hydro_id} already has `recent_inflows`")
-        sources["recent_inflows"][hydro_id] = rows
-    boundary_conditions["hydros"] = _entries("hydro_id", sources)

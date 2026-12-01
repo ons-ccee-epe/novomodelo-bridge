@@ -11,7 +11,6 @@ import pytest
 
 from novomodelo_bridge.novomodelo.boundary_conditions import (
     BoundaryFiles,
-    add_recent_inflows,
     plant_keyed_boundary,
 )
 from novomodelo_bridge.novomodelo.schemas import schema_url_for
@@ -268,69 +267,10 @@ def test_inputs_are_not_mutated() -> None:
     assert (initial, post_study, stages) == before
 
 
-def test_add_recent_inflows_equals_the_recent_observations_path() -> None:
-    initial = {
-        "storage": [{"hydro_id": 4, "value_hm3": 1.0}],
-        "past_defluences": [_flow(4, "2026-03-01", "2026-03-08", 2.0)],
-    }
-    windows = [
-        _flow(9, "2026-04-01", "2026-04-08", 3.0),
-        _flow(4, "2026-04-08", "2026-04-15", 4.0),
-        _flow(4, "2026-04-01", "2026-04-08", 5.0),
-        _flow(2, "2026-04-01", "2026-04-08", 6.0),
-    ]
-    boundary = plant_keyed_boundary(initial, None, _STAGES).boundary_conditions
-    hydros = boundary["hydros"]
-
-    add_recent_inflows(boundary, windows)
-
-    expected = plant_keyed_boundary(
-        {**initial, "recent_observations": windows}, None, _STAGES
-    ).boundary_conditions
-    assert boundary == expected
-    assert boundary["hydros"] is not hydros
-    assert [h["hydro_id"] for h in boundary["hydros"]] == [2, 4, 9]
-    assert list(boundary["hydros"][1]) == [
-        "hydro_id",
-        "storage_hm3",
-        "recent_inflows",
-        "past_defluences",
-    ]
-
-
-def test_add_recent_inflows_keeps_the_inflows_of_hydros_outside_the_windows() -> None:
-    initial = {"recent_observations": [_flow(1, "2026-04-01", "2026-04-08", 3.0)]}
-    boundary = plant_keyed_boundary(initial, None, _STAGES).boundary_conditions
-
-    add_recent_inflows(boundary, [_flow(2, "2026-04-01", "2026-04-08", 4.0)])
-
-    assert [h["hydro_id"] for h in boundary["hydros"]] == [1, 2]
-    assert "recent_inflows" in boundary["hydros"][0]
-
-
-def test_add_recent_inflows_does_not_mutate_the_windows() -> None:
-    boundary = plant_keyed_boundary({}, None, _STAGES).boundary_conditions
-    windows = [_flow(1, "2026-04-01", "2026-04-08", 3.0)]
-    before = copy.deepcopy(windows)
-
-    add_recent_inflows(boundary, windows)
-
-    assert windows == before
-
-
 def _plant_keyed(
     initial: dict[str, Any], post_study: dict[str, Any] | None = None
 ) -> Callable[[], object]:
     return lambda: plant_keyed_boundary(initial, post_study, _STAGES)
-
-
-def _add_duplicate() -> None:
-    boundary = plant_keyed_boundary(
-        {"recent_observations": [_flow(8, "2026-04-01", "2026-04-08", 3.0)]},
-        None,
-        _STAGES,
-    ).boundary_conditions
-    add_recent_inflows(boundary, [_flow(8, "2026-04-08", "2026-04-15", 4.0)])
 
 
 @pytest.mark.parametrize(
@@ -427,7 +367,6 @@ def _add_duplicate() -> None:
             "thermal 4",
             id="bound-index-negative",
         ),
-        pytest.param(_add_duplicate, "hydro 8", id="recent-inflows-already-present"),
     ],
 )
 def test_internal_invariant_violations_raise_value_error_naming_the_offender(
