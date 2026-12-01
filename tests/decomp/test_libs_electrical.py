@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.converters.libs_electrical import (
     FormulaOverride,
     PeriodPatamarOverride,
@@ -244,9 +245,10 @@ def test_violation_unknown_tipo_violacao_raises(tipo: object) -> None:
         restricao_eletrica_inequacao=re_inequacao((501, "demanda(1)", ">=", "1000")),
         restricao_eletrica_tratamento_violacao=tratamento_violacao((501, tipo, 1.0)),
     )
-    with pytest.raises(ValueError, match="unknown tipo_violacao") as exc_info:
+    with pytest.raises(FieldParseError, match="unknown tipo_violacao") as exc_info:
         read_libs_electrical(stub, calendar(6))
     assert "501" in str(exc_info.value)
+    assert exc_info.value.field == "tipo_violacao"
 
 
 def test_violation_period_unknown_tipo_violacao_raises() -> None:
@@ -256,7 +258,7 @@ def test_violation_period_unknown_tipo_violacao_raises() -> None:
             (501, 1, 2, "teste", 1.0),
         ),
     )
-    with pytest.raises(ValueError, match="unknown tipo_violacao") as exc_info:
+    with pytest.raises(FieldParseError, match="unknown tipo_violacao") as exc_info:
         read_libs_electrical(stub, calendar(6))
     assert "501" in str(exc_info.value)
 
@@ -268,23 +270,24 @@ def test_violation_period_outside_calendar_raises() -> None:
             (501, 4, 9, "hard", 1.0),
         ),
     )
-    with pytest.raises(ValueError, match="outside the calendar") as exc_info:
+    with pytest.raises(FieldParseError, match="outside the calendar") as exc_info:
         read_libs_electrical(stub, calendar(6))
     assert "501" in str(exc_info.value)
 
 
-def test_horizonte_period_out_of_range_raises_value_error() -> None:
+def test_horizonte_period_out_of_range_raises_naming_the_field() -> None:
     stub = StubRestricoes(
         restricao_eletrica_inequacao=re_inequacao(
             (99, "ger_usih(1)", ">=", "0"),
         ),
         restricao_eletrica_horizonte_periodo=horizonte((99, 1, 7)),
     )
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(FieldParseError) as exc_info:
         read_libs_electrical(stub, calendar(6))
     message = str(exc_info.value)
     assert "7" in message
     assert "6" in message
+    assert exc_info.value.field == "estagio_fim"
 
 
 def test_no_electrical_cards_returns_none() -> None:
@@ -590,14 +593,15 @@ def test_date_range_runs_from_the_stage_of_its_start_to_the_stage_of_its_end(
 @pytest.mark.parametrize("day", ["2026-07-03", "2026-07-25"])
 def test_date_outside_the_calendar_raises_with_the_calendar_span(day: str) -> None:
     message = rf"ctx: data {day} outside the calendar \(2026-07-04\.\.2026-07-25\)"
-    with pytest.raises(ValueError, match=message):
-        _stage_of_date(day, _THREE_WEEKS, "ctx")
+    with pytest.raises(FieldParseError, match=message):
+        _stage_of_date(day, _THREE_WEEKS, "ctx", field="data_inicio")
 
 
 def test_date_range_inverted_inside_one_stage_raises() -> None:
-    with pytest.raises(ValueError, match="after data_fim") as exc_info:
+    with pytest.raises(FieldParseError, match="after data_fim") as exc_info:
         _stage_range("2026-07-06", "2026-07-05")
     assert "CARD" in str(exc_info.value)
+    assert exc_info.value.field == "data_inicio"
 
 
 def test_blank_date_raises_naming_the_restriction() -> None:
@@ -605,7 +609,9 @@ def test_blank_date_raises_naming_the_restriction() -> None:
         restricao_eletrica_formula=re_formula((401, "ger_usih(285)")),
         restricao_eletrica_horizonte_data=horizonte_data((401, None, "2026-07-24")),
     )
-    with pytest.raises(ValueError, match="restriction 401 horizonte: date is blank"):
+    with pytest.raises(
+        FieldParseError, match="restriction 401 horizonte: date is blank"
+    ):
         read_libs_electrical(stub, _THREE_WEEKS)
 
 
@@ -617,7 +623,7 @@ def test_horizonte_date_past_the_calendar_raises_naming_the_restriction() -> Non
         ),
     )
     with pytest.raises(
-        ValueError,
+        FieldParseError,
         match="restriction 401 horizonte: data 2026-07-25 outside the calendar",
     ):
         read_libs_electrical(stub, _THREE_WEEKS)
@@ -829,7 +835,7 @@ def test_formula_override_period_past_the_calendar_names_the_restriction() -> No
         ),
     )
     with pytest.raises(
-        ValueError,
+        FieldParseError,
         match="restriction 401 formula override: período 4 outside the calendar",
     ):
         read_libs_electrical(stub, _THREE_WEEKS)
@@ -843,7 +849,7 @@ def test_formula_override_date_past_the_calendar_names_the_restriction() -> None
         ),
     )
     with pytest.raises(
-        ValueError,
+        FieldParseError,
         match="restriction 401 formula override: data 2026-07-25 outside the calendar",
     ):
         read_libs_electrical(stub, _THREE_WEEKS)
@@ -959,5 +965,5 @@ _INVERTED_RANGES = {
 @pytest.mark.parametrize("card", _INVERTED_RANGES)
 def test_inverted_range_raises_naming_the_card_and_the_code(card: str) -> None:
     frames, message = _INVERTED_RANGES[card]
-    with pytest.raises(ValueError, match=re.escape(message)):
+    with pytest.raises(FieldParseError, match=re.escape(message)):
         read_libs_electrical(StubRestricoes(**frames), _THREE_WEEKS)

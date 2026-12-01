@@ -23,7 +23,11 @@ import pyarrow.parquet as pq
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.core.errors import (
+    FieldParseError,
+    UnsupportedSourceError,
+    diagnostic_from_exception,
+)
 from novomodelo_bridge.core.generic_constraint_builder import GENERIC_BOUNDS_SCHEMA
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.decomp.bounds_accumulator import BoundContribution
@@ -296,6 +300,7 @@ def _run_libs_pipeline(
     report_out: list[ConversionReport] | None = None,
     mocks_out: dict[str, MagicMock] | None = None,
     dry_run: bool = False,
+    libs_read_error: Exception | None = None,
 ) -> Path:
     """Run ``convert_decomp_case`` against a fully synthetic mock deck,
     patching every converter not under test to a canned return
@@ -311,7 +316,8 @@ def _run_libs_pipeline(
     the deck's second plant (66 makes it the two-group split plant, and Itaipu,
     so an *ri_frame* is read); *pq_frame*/*ri_frame* are the ``PQ``/``RI``
     registers of the mock dadger; *mocks_out* receives each patched target's
-    mock; *dry_run* is forwarded to ``convert_decomp_case``.
+    mock; *dry_run* is forwarded to ``convert_decomp_case``;
+    *libs_read_error*, when given, is what ``read_libs_electrical`` raises.
     """
     from novomodelo_bridge.decomp import pipeline as decomp_pipeline
 
@@ -450,6 +456,14 @@ def _run_libs_pipeline(
             mock = stack.enter_context(patch(target, return_value=value))
             if mocks_out is not None:
                 mocks_out[target] = mock
+        if libs_read_error is not None:
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.decomp.pipeline"
+                    ".libs_electrical_conv.read_libs_electrical",
+                    side_effect=libs_read_error,
+                )
+            )
         dst = tmp_path / "case"
         report = decomp_pipeline.convert_decomp_case(
             Path("unused-src"), dst, dry_run=dry_run
@@ -528,6 +542,28 @@ class TestLibsElectricalPipelineWiring:
         assert unread.severity is dx.Severity.WARNING
         assert unread.table is not None
         assert unread.table.rows == [["restricao-eletrica-formula; 1; ger_usih(1)"]]
+
+    def test_a_malformed_card_stops_the_conversion_naming_the_file_and_field(
+        self, tmp_path: Path
+    ) -> None:
+        error = FieldParseError(
+            "restriction 601 (HORIZONTE): estagio_inicio 3 after estagio_fim 2",
+            field="estagio_inicio",
+        )
+        with pytest.raises(
+            FieldParseError,
+            match=r"^lib_restricao-eletrica-especial\.csv: restriction 601 ",
+        ) as raised:
+            _run_libs_pipeline(
+                tmp_path,
+                libs_restricao_eletrica=_LIBS_CSV,
+                libs_read_error=error,
+            )
+
+        assert raised.value.path == str(_LIBS_CSV)
+        assert raised.value.field == "estagio_inicio"
+        diagnostic = diagnostic_from_exception(raised.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
 
 
 _GENERIC_PARAMETERS_PATH = "constraints/generic_parameters.json"

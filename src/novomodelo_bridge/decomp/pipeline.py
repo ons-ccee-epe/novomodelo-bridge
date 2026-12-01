@@ -2740,9 +2740,14 @@ def _emit_and_write(
         unread = unread_lines_diagnostic(libs_file, restricoes.data)
         if unread is not None:
             dx.emit(unread, logger=_LOG)
-        libs_electrical_model = libs_electrical_conv.read_libs_electrical(
-            restricoes, calendar
-        )
+        try:
+            libs_electrical_model = libs_electrical_conv.read_libs_electrical(
+                restricoes, calendar
+            )
+        except FieldParseError as err:
+            raise FieldParseError(
+                f"{libs_file.name}: {err}", path=str(libs_file), field=err.field
+            ) from err
 
     special_generics = _emit_special_constraint_generics(
         artifacts, shared, census=census, pumping_ids=pumping_ids

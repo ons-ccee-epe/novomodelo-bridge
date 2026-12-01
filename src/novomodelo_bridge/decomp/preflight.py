@@ -550,7 +550,12 @@ def _libs_electrical_read(
                 unread = unread_lines_diagnostic(path, restricoes.data)
                 if unread is not None:
                     emit(unread, logger=_LOG)
-                libs_electrical.read_libs_electrical(restricoes, calendar)
+                try:
+                    libs_electrical.read_libs_electrical(restricoes, calendar)
+                except FieldParseError as err:
+                    raise FieldParseError(
+                        f"{path.name}: {err}", path=str(path), field=err.field
+                    ) from err
     except Exception as exc:
         failed = CheckItem(
             label="LIBS electrical restrictions readable",

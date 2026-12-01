@@ -1089,6 +1089,27 @@ class TestLibsElectricalWarning:
         assert readable.detail == "restriction 7 is malformed"
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
 
+    def test_a_malformed_card_fails_the_check_naming_the_file_and_field(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        error = FieldParseError(
+            "restriction 7 (HORIZONTE): estagio_inicio 3 after estagio_fim 2",
+            field="estagio_inicio",
+        )
+        result = self._run(
+            decomp_mini_deck, tmp_path, StubRestricoes(), MagicMock(side_effect=error)
+        )
+
+        [readable] = [
+            c
+            for c in result.checks
+            if c.label == "LIBS electrical restrictions readable"
+        ]
+        assert readable.detail == f"{self._LIBS_FILE}: {error}"
+        [failure] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert failure.code == "source-field-parse"
+        assert "field: estagio_inicio" in failure.notes
+
 
 class TestLoadFactorCheck:
     """``_load_factor_check`` must call ``convert_load_factors(case,

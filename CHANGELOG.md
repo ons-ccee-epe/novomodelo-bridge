@@ -74,10 +74,10 @@ links are cobre-bridge's.
   where a constraint reads it, overrides or violation treatments in conflict,
   a `soft` cost not above 0 and an undeclared activation rule stop the
   conversion with an error that names where it is written; correct the deck.
-- **BREAKING:** `convert decomp` stops with an error that names the card and
-  the restriction or alias code when an electrical-constraint card gives a range
-  of stages or dates that ends before it starts, where it used to drop the rows
-  without a warning or write the range as given; correct the range in the deck.
+- **BREAKING: `convert decomp` stops with `source-field-parse` on an
+  electrical-constraint card whose range ends before it starts**, where it
+  dropped or kept the range, and on a period outside the study, where it gave
+  `unexpected-error`. The error names the file and field; correct the deck.
 - **BREAKING: `convert decomp` stops when an electrical constraint reads
   `demanda` or `demanda_sin` outside an activation rule or a `se` condition**;
   write `val_demanda` or `val_demanda_sin` instead. In a condition both read the
