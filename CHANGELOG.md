@@ -123,6 +123,10 @@ links are cobre-bridge's.
 - **`check decomp` stopped on a `dadgnl.rvN` week inside the study that
   declares no patamar durations**, which `convert decomp` converts; it now
   reads the week as the conversion does.
+- **`check decomp` and `convert decomp` refuse Itaipu `MP`/`FD` rows that do
+  not split it into two frequency halves with `source-field-parse`**: rows
+  mixing or disagreeing on `frequencia`, other than two frequencies, or other
+  than two machine sets. `check` passed them; `convert` gave `unexpected-error`.
 
 ## [0.22.1] - 2026-11-24
 

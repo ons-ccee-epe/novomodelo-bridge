@@ -1506,9 +1506,11 @@ summary = "Uma entrada por usina hidráulica convertida (registro `UH` com `volu
   from = [
     { file = "dadger", register = "MP", item = "frequencia" },
     { file = "dadger", register = "FD", item = "frequencia" },
+    { file = "hidr", item = "numero_conjuntos_maquinas" },
+    { file = "dadger", register = "AC", item = "NUMCON" },
   ]
   status = "derived"
-  how = "Um único grupo espelho com id 0 por usina. Itaipu (código 66) declara um grupo por frequência dos registros `MP`/`FD`, ids 0 e 1 em ordem crescente de frequência (0 = 50 Hz, conjunto 1 do cadastro; 1 = 60 Hz, conjunto 2); `MP` e `FD` precisam concordar no conjunto de frequências."
+  how = "Um único grupo espelho com id 0 por usina. Itaipu (código 66) declara um grupo por frequência dos registros `MP`/`FD`, ids 0 e 1 em ordem crescente de frequência (0 = 50 Hz, conjunto 1 do cadastro; 1 = 60 Hz, conjunto 2). Um registro `MP` ou `FD` sem linha de Itaipu ou que mistura linhas com e sem `frequencia`, `MP` e `FD` com frequências diferentes ou sem nenhuma, um número de frequências diferente de dois e um número de conjuntos (pós `AC NUMCON`, no primeiro estágio) diferente de dois interrompem a conversão com `source-field-parse`."
 
   [[output.field]]
   path = "hydros[].unit_groups[].name"

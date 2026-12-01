@@ -114,6 +114,7 @@ _CALENDAR_LABEL = "Operative calendar (operative weeks, then whole months)"
 _DEFICIT_LABEL = "Deficit cost is one full-depth CD curve per subsystem"
 _TREE_SHAPE_LABEL = "Tree shape is a trunk with one terminal fan"
 _TAILRACE_LABEL = "VL/VU/VA tailrace lateral-flow records"
+_SPLIT_PLANT_LABEL = "Split plant frequency halves resolvable"
 
 
 def _typed_failure_diagnostics(exc: Exception) -> list[Diagnostic]:
@@ -587,11 +588,12 @@ def _translation_inputs(
     effective: EffectiveCadastro,
     census: ConstraintCensus,
     pumping_ids: Mapping[int, int],
+    unit_group_ids: Mapping[int, Sequence[int]],
 ) -> TranslationInputs:
     """The inputs ``convert decomp`` translates the LIBS electrical model with,
     built from *case* by the converters it builds them with: the lines and the
-    shared emitter inputs, the generic constraints of *census*, the contracts,
-    the unit groups and the GNL thermal ids."""
+    shared emitter inputs, the generic constraints of *census*, the contracts
+    and the GNL thermal ids, with the unit groups *unit_group_ids*."""
     from novomodelo_bridge.decomp.converters import (
         anticipated,
         constraints,
@@ -651,7 +653,7 @@ def _translation_inputs(
         id_map,
         calendar,
         contracts=contracts,
-        unit_group_ids=hydro.unit_group_ids(case, id_map, effective=effective),
+        unit_group_ids=unit_group_ids,
         gnl_thermal_ids=gnl_thermal_ids,
         line_map=shared.line_map,
         reserved=special.reserved,
@@ -670,6 +672,7 @@ def _libs_electrical_translation(
     effective: EffectiveCadastro,
     census: ConstraintCensus,
     pumping_ids: Mapping[int, int],
+    unit_group_ids: Mapping[int, Sequence[int]],
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """*model*, read from *source*, translated as ``convert decomp`` translates
     it, writing nothing: the diagnostics the translation raises, and a failed
@@ -689,6 +692,7 @@ def _libs_electrical_translation(
                 effective=effective,
                 census=census,
                 pumping_ids=pumping_ids,
+                unit_group_ids=unit_group_ids,
             )
         with collect() as found:
             translate_libs_electrical(model, calendar, inputs, source=source)
@@ -745,14 +749,31 @@ def _gnl_generation_read(
     return generation, gnl_submarkets(model) if model is not None else {}, [], []
 
 
+def _split_plant_unit_groups(
+    case: DecompCase, id_map: DecompIdMap, effective: EffectiveCadastro
+) -> tuple[dict[int, tuple[int, ...]] | None, list[CheckItem], list[Diagnostic]]:
+    """The unit-group ids ``convert decomp`` gives every converted plant
+    (:func:`~novomodelo_bridge.decomp.converters.hydro.unit_group_ids`), or
+    ``None`` with a failed check and its diagnostic where it stops on the
+    split plant's ``MP``/``FD`` frequency rows or machine sets."""
+    from novomodelo_bridge.decomp.converters.hydro import unit_group_ids
+
+    try:
+        return unit_group_ids(case, id_map, effective=effective), [], []
+    except (FieldParseError, ValueError) as exc:
+        failed = CheckItem(label=_SPLIT_PLANT_LABEL, passed=False, detail=str(exc))
+        return None, [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
+
+
 def _cadastro_and_constraint_checks(
     case: DecompCase,
     dadger: Dadger,
     id_map: DecompIdMap,
     calendar: list[OperativeStage],
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
-    """The checks that read the cadastro, the LIBS electrical file, ``dadgnl``
-    and the special constraints, then the LIBS electrical translation
+    """The checks that read the cadastro and the split plant's frequency
+    halves, the LIBS electrical file, ``dadgnl`` and the special constraints,
+    then the LIBS electrical translation
     (:func:`_libs_electrical_translation`), which needs what they read and
     runs only when all of them read it."""
     from novomodelo_bridge.decomp.converters.cadastro import (
@@ -770,6 +791,7 @@ def _cadastro_and_constraint_checks(
     plant_names: dict[int, str] = {}
     diversion_codes: frozenset[int] | None = None
     effective: EffectiveCadastro | None = None
+    unit_groups: dict[int, tuple[int, ...]] | None = None
     try:
         hidr = read_hidr(files.hidr)
         effective, cadastro_report = build_effective_cadastro(dadger, hidr, calendar)
@@ -800,6 +822,12 @@ def _cadastro_and_constraint_checks(
         else:
             checks.append(tailrace_check)
             diagnostics.extend(tailrace_diags)
+
+        unit_groups, split_checks, split_diags = _split_plant_unit_groups(
+            case, id_map, effective
+        )
+        checks.extend(split_checks)
+        diagnostics.extend(split_diags)
 
     model, electrical_checks, electrical_diags = _libs_electrical_read(case, calendar)
     checks.extend(electrical_checks)
@@ -832,6 +860,7 @@ def _cadastro_and_constraint_checks(
         model is not None
         and source is not None
         and effective is not None
+        and unit_groups is not None
         and census is not None
         and not gnl_checks
     ):
@@ -844,6 +873,7 @@ def _cadastro_and_constraint_checks(
             effective=effective,
             census=census,
             pumping_ids=pumping_ids,
+            unit_group_ids=unit_groups,
         )
         checks.extend(translation_checks)
         diagnostics.extend(translation_diags)

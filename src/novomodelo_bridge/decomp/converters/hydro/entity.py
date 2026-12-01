@@ -494,9 +494,10 @@ def _split_frequencies(
 
     Raises
     ------
+    FieldParseError
+        As :func:`_split_plant_frequencies`.
     ValueError
-        As :func:`_split_plant_frequencies`, or the split plant is not in
-        *hidr*.
+        The split plant is not in *hidr*.
     """
     if code != _ITAIPU_CODE:
         return None
@@ -511,7 +512,7 @@ def unit_group_ids(
 
     Raises
     ------
-    ValueError
+    FieldParseError, ValueError
         As :func:`_split_frequencies`.
     """
     converted_codes = id_map.hydro_codes
