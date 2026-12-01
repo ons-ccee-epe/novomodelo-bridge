@@ -22,7 +22,6 @@ from typing import NamedTuple
 import polars as pl
 import pyarrow as pa
 from idecomp.decomp import Dadger, Vazoes
-from inewave.newave import Cortesh
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core import emission_checks
@@ -79,7 +78,7 @@ from novomodelo_bridge.decomp.converters.scalar_parameters import (
     write_scalar_parameters,
 )
 from novomodelo_bridge.decomp.fcf import auxiliary as auxiliary_conv
-from novomodelo_bridge.decomp.fcf.cortes import read_cortesh, read_patamar_fractions
+from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at, read_cortesh
 from novomodelo_bridge.decomp.fcf.coupling import (
     CouplingAuxiliary,
     plan_coupling_auxiliaries,
@@ -1147,11 +1146,7 @@ def _convert_thermals_with_gnl(
     post_study_stages: dict = {}
     if gnl_model is not None:
         gnl_model = anticipated_conv.fill_undeclared_block_hours(
-            gnl_model,
-            case.calendar,
-            read_patamar_fractions(Cortesh.read(str(case.files.cortesh)))
-            if case.files.cortesh is not None
-            else None,
+            gnl_model, case.calendar, patamar_fractions_at(case.files.cortesh)
         )
         gnl = anticipated_conv.convert_gnl(
             gnl_model,

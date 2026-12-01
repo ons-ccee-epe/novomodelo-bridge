@@ -120,6 +120,9 @@ links are cobre-bridge's.
   until all its machines were in** and let an expanding plant exceed its
   machines in service. The limits now hold within those machines; a VAZMINT
   before filling starts is left out with a note. Results change; reconvert.
+- **`check decomp` stopped on a `dadgnl.rvN` week inside the study that
+  declares no patamar durations**, which `convert decomp` converts; it now
+  reads the week as the conversion does.
 
 ## [0.22.1] - 2026-11-24
 

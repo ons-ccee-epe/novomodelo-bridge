@@ -6,6 +6,7 @@ import inspect
 import json
 import shutil
 from contextlib import ExitStack
+from datetime import date, timedelta
 from pathlib import Path
 from typing import cast
 from unittest.mock import MagicMock, patch
@@ -41,6 +42,11 @@ from novomodelo_bridge.decomp.constraint_registers import (
     detect_unconverted_rha,
     drop_unknown_entities,
     read_constraints,
+)
+from novomodelo_bridge.decomp.converters.anticipated import (
+    fill_undeclared_block_hours,
+    gnl_block_commitments,
+    read_gnl_model,
 )
 from novomodelo_bridge.decomp.converters.cadastro import (
     _SCALAR_AC_SPECS,
@@ -988,6 +994,79 @@ class TestGnlGenerationRead:
         assert "code 99" in check.detail
         [diagnostic] = diagnostics
         assert diagnostic.severity is Severity.ERROR
+
+
+_GNL_PLANTS = ((86, 1, "SANTA CRUZ"), (224, 3, "PSERGIPE I"))
+
+
+def _gnl_deck(decomp_mini_deck: Path, tmp_path: Path, blank_weeks: set[int]) -> Path:
+    """A copy of the mini deck with two GNL plants and nine ``GL`` weeks from
+    the study start, the last two past the horizon. The weeks in *blank_weeks*
+    declare no patamar duration, and weeks 4 and 5, in the monthly stage,
+    commit a different MW per patamar."""
+    deck = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck)
+    lines = [
+        f"TG {code:4d}   {bus}   {name:<10} 1"
+        + "     0.0500.0    199.22  0.0500.0    199.22  0.0500.0    199.22 "
+        for code, bus, name in _GNL_PLANTS
+    ]
+    lines += ["GS   1   3", "GS   2   4", "GS   3   4"]
+    lines += [f"NL {code:4d}   {bus}   2" for code, bus, _ in _GNL_PLANTS]
+    for code, bus, _ in _GNL_PLANTS:
+        for week in range(1, 10):
+            start = date(2026, 3, 14) + timedelta(weeks=week - 1)
+            mw = ("100.0", " 50.0", "  0.0") if week in (4, 5) else ("  0.0",) * 3
+            hours = ("   ",) * 3 if week in blank_weeks else ("24.", "67.", "77.")
+            blocks = "     ".join(f"{g}  {h}" for g, h in zip(mw, hours, strict=True))
+            lines.append(
+                f"GL {code:4d}   {bus}   {week:2d}        {blocks} {start:%d%m%Y}"
+            )
+    (deck / "dadgnl.rv2").write_text("\n".join(lines) + "\n", encoding="latin-1")
+    return deck
+
+
+class TestGnlWeeksWithoutBlockHours:
+    """``check decomp`` folds the GNL commitments ``convert decomp`` folds: a
+    ``GL`` week that declares no patamar duration takes the hours the
+    conversion gives it."""
+
+    @pytest.mark.parametrize(
+        "blank_weeks",
+        [
+            pytest.param({8, 9}, id="past-the-horizon"),
+            pytest.param({2}, id="in-a-weekly-stage"),
+            pytest.param({5}, id="in-the-monthly-stage"),
+        ],
+    )
+    def test_the_commitments_are_those_convert_folds(
+        self, decomp_mini_deck: Path, tmp_path: Path, blank_weeks: set[int]
+    ) -> None:
+        case = DecompCase.from_directory(
+            _gnl_deck(decomp_mini_deck, tmp_path, blank_weeks)
+        )
+        calendar = case.calendar
+        model = read_gnl_model(case.dadgnl)
+        assert model is not None
+        with collect():
+            filled = fill_undeclared_block_hours(model, calendar, None)
+
+        generation, _submarkets, checks, _diagnostics = _gnl_generation_read(
+            case, calendar
+        )
+
+        assert checks == []
+        assert generation == gnl_block_commitments(filled, calendar)
+
+    def test_a_deck_convert_converts_passes(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _gnl_deck(decomp_mini_deck, tmp_path, {5})
+        convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+
+        result = run_decomp_preflight(deck)
+
+        assert [check.label for check in result.checks if not check.passed] == []
 
 
 _LIBS_FILE = "lib_restricao-eletrica-especial.csv"

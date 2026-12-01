@@ -711,21 +711,31 @@ def _gnl_generation_read(
     list[Diagnostic],
 ]:
     """Each GNL plant's commanded generation per stage and block, and each
-    plant's subsystem, read from ``dadgnl`` as ``convert decomp`` does; empty
-    without the file.
+    plant's subsystem, read from ``dadgnl`` as ``convert decomp`` does, a week
+    that declares no patamar duration given the hours the conversion gives it
+    (:func:`~novomodelo_bridge.decomp.converters.anticipated.fill_undeclared_block_hours`);
+    empty without the file. The warnings of that fill are left to the
+    conversion.
 
     A file it cannot read gives ``None``, no subsystem and a failed check,
     since ``convert decomp`` stops on it.
     """
     from novomodelo_bridge.decomp.converters.anticipated import (
+        fill_undeclared_block_hours,
         gnl_block_commitments,
         gnl_submarkets,
         read_gnl_model,
     )
+    from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
 
     try:
         dadgnl = case.dadgnl
         model = read_gnl_model(dadgnl) if dadgnl is not None else None
+        if model is not None:
+            with collect():
+                model = fill_undeclared_block_hours(
+                    model, calendar, patamar_fractions_at(case.files.cortesh)
+                )
         generation = gnl_block_commitments(model, calendar) if model is not None else {}
     except Exception as exc:
         failed = CheckItem(
