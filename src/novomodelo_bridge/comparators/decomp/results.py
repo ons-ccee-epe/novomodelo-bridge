@@ -112,6 +112,7 @@ from novomodelo_bridge.novomodelo.case_io import case_dir_for
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
+    from novomodelo_bridge.core.bus_deficit import BusDeficitCurve
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.constraint_registers import (
         ConstraintCensus,
@@ -1394,16 +1395,32 @@ def _probability_weighted_stage_cost(
     return _weighted_group_mean(frame, ["estagio"], present)
 
 
+def _deficit_step_cost(
+    costs: Sequence[float], depths_mw: Sequence[float | None], deficit_mw: float
+) -> float:
+    """R$/h (R$/MWh x MW) of *deficit_mw* filling the steps in order, each up to
+    its depth; a ``None`` depth is unbounded and the excess past the last finite
+    depth costs the last step's cost."""
+    remaining = deficit_mw
+    total = 0.0
+    for cost, depth in zip(costs, depths_mw, strict=True):
+        taken = remaining if depth is None else min(remaining, depth)
+        total += taken * cost
+        remaining -= taken
+    return total + remaining * costs[-1]
+
+
 def _deficit_cost(
-    decomp_dir: Path, deficit_costs: dict[int, float]
+    decomp_dir: Path, deficit_curves_by_code: Mapping[int, BusDeficitCurve]
 ) -> pl.DataFrame | None:
-    """Per-(stage, scenario) deficit cost, k$: each block's ``deficit_MW`` x
-    ``duracao`` x the subsystem's ``CD`` cost.
+    """Per-(stage, scenario) deficit cost, k$: each block's ``deficit_MW``
+    priced step by step from the subsystem's ``CD`` curves (R$/h,
+    :func:`_deficit_step_cost`) x ``duracao`` (h), R$ -> k$.
 
     The report prints no deficit parcel, so it is priced here from
-    ``dec_oper_sist``. Deficit in a subsystem without a ``CD`` cost stays in the
+    ``dec_oper_sist``. Deficit in a subsystem without a ``CD`` curve stays in the
     unitemized slack, and so does every deficit when ``dec_oper_sist`` is
-    unavailable (``None``).
+    unavailable (``None``) or reports a block the deck's calendar lacks.
     """
     sist = read_or_note(
         read_dec_oper_sist, "dec_oper_sist.csv", decomp_dir, DEC_OPER_SIST_EFFECT
@@ -1411,12 +1428,13 @@ def _deficit_cost(
     if sist is None:
         return None
     blocks = sist.filter(pl.col("patamar").is_not_null() & (pl.col("deficit_MW") > 0.0))
+    priced_codes = list(deficit_curves_by_code)
     unpriced = (
         blocks.select(
             pl.col("codigo_submercado").cast(pl.Int64), pl.col("nome_submercado")
         )
         .unique("codigo_submercado")
-        .filter(~pl.col("codigo_submercado").is_in(list(deficit_costs)))
+        .filter(~pl.col("codigo_submercado").is_in(priced_codes))
         .sort("codigo_submercado")
     )
     if not unpriced.is_empty():
@@ -1440,20 +1458,43 @@ def _deficit_cost(
             ),
             logger=_LOG,
         )
-    cost = (
-        pl.col("codigo_submercado")
-        .cast(pl.Int64)
-        .replace_strict(deficit_costs, default=0.0, return_dtype=pl.Float64)
-    )
-    return blocks.group_by("estagio", "cenario").agg(
-        (
-            pl.col("deficit_MW")
-            * pl.col("duracao")
-            * cost
-            / reconcile_kdollars_to_reais(1.0)
+    priced = blocks.filter(pl.col("codigo_submercado").is_in(priced_codes))
+    rates: list[float] = []
+    for code, estagio, patamar, deficit_mw in priced.select(
+        "codigo_submercado",
+        pl.col("estagio").cast(pl.Int64),
+        pl.col("patamar").cast(pl.Int64),
+        "deficit_MW",
+    ).iter_rows():
+        curve = deficit_curves_by_code[code]
+        depths = curve.depths_mw
+        if not 1 <= estagio <= len(depths) or not 1 <= patamar <= len(
+            depths[estagio - 1]
+        ):
+            _emit_unreadable(
+                "dec_oper_sist.csv",
+                decomp_dir,
+                DEC_OPER_SIST_EFFECT,
+                ValueError(
+                    f"dec_oper_sist.csv gives subsystem {code} a deficit at "
+                    f"estagio {estagio}, patamar {patamar}, which the deck's "
+                    "calendar does not have."
+                ),
+            )
+            return None
+        rates.append(
+            _deficit_step_cost(
+                curve.costs, depths[estagio - 1][patamar - 1], deficit_mw
+            )
         )
-        .sum()
-        .alias("deficit")
+    return (
+        priced.with_columns(pl.Series("rate", rates, dtype=pl.Float64))
+        .group_by("estagio", "cenario")
+        .agg(
+            (pl.col("rate") * pl.col("duracao") / reconcile_kdollars_to_reais(1.0))
+            .sum()
+            .alias("deficit")
+        )
     )
 
 
@@ -1496,7 +1537,7 @@ def _gnl_costs(decomp_dir: Path) -> pl.DataFrame | None:
 def _stage_cost_rows(
     relato: pl.DataFrame,
     decomp_dir: Path,
-    deficit_costs: dict[int, float],
+    deficit_curves_by_code: Mapping[int, BusDeficitCurve],
     gnl: pl.DataFrame | None,
 ) -> pl.DataFrame:
     """*relato*'s cost rows unioned with ``relato2``'s, with the contract
@@ -1533,7 +1574,7 @@ def _stage_cost_rows(
             - pl.col("contrato_exportacao")
         ).alias("contratos")
     )
-    deficit = _deficit_cost(decomp_dir, deficit_costs)
+    deficit = _deficit_cost(decomp_dir, deficit_curves_by_code)
     if deficit is None:
         rows = rows.with_columns(pl.lit(0.0).alias("deficit"))
     else:
@@ -1573,7 +1614,10 @@ class _DecompCostFrames(NamedTuple):
 
 
 def _cost_frames(
-    decomp_dir: Path, deficit_costs: dict[int, float], *, gnl: bool = False
+    decomp_dir: Path,
+    deficit_curves_by_code: Mapping[int, BusDeficitCurve],
+    *,
+    gnl: bool = False,
 ) -> _DecompCostFrames:
     """DECOMP-side Overview cost metadata: the NPV dict + ``nw_sin`` rows.
 
@@ -1583,9 +1627,10 @@ def _cost_frames(
     (:func:`read_relato2_costs`, optional) carries the per-realization rows of
     the scenario-fan (monthly) stage(s) ``relato`` omits. Where ``relato2``
     covers a stage it is authoritative (that stage is dropped from ``relato``
-    before the union, so a fan stage is never counted twice). *deficit_costs*
-    is the deck's ``CD`` cost per subsystem, which prices the deficit the
-    report leaves inside the stage total (:func:`_stage_cost_rows`).
+    before the union, so a fan stage is never counted twice).
+    *deficit_curves_by_code* holds each subsystem's ``CD`` curves, which price
+    its deficit step by step, the deficit the report leaves inside the stage
+    total (:func:`_stage_cost_rows`).
 
     - **Per-stage expected cost** -- :func:`_probability_weighted_stage_cost`,
       weighting each stage's scenarios by the real tree ``probabilidade``.
@@ -1622,7 +1667,7 @@ def _cost_frames(
         _emit_unreadable("relato.rvN", decomp_dir, _RELATO_COSTS_UNREADABLE_EFFECT, exc)
         return _DecompCostFrames({}, pl.DataFrame(), None)
     gnl_costs = _gnl_costs(decomp_dir) if gnl else None
-    rows = _stage_cost_rows(relato, decomp_dir, deficit_costs, gnl_costs)
+    rows = _stage_cost_rows(relato, decomp_dir, deficit_curves_by_code, gnl_costs)
     parcels = [
         *_ITEMIZED_PARCELS,
         *_DERIVED_PARCELS,
@@ -3056,12 +3101,26 @@ def _overview_cost_fields(
     study, under ``reference`` and ``novomodelo``.
     """
     from novomodelo_bridge.decomp.converters.anticipated import is_gnl_enabled
-    from novomodelo_bridge.decomp.converters.network import bus_deficit_costs
-
-    gnl = is_gnl_enabled(case.dadgnl)
-    nw_costs, nw_cost_rows, reference_gnl = _cost_frames(
-        decomp_dir, bus_deficit_costs(case.dadger), gnl=gnl
+    from novomodelo_bridge.decomp.converters.network import (
+        bus_deficit_curves,
+        deficit_curves,
     )
+    from novomodelo_bridge.decomp.load import dp_block_loads
+
+    id_map = case.id_map
+    dp_loads = dp_block_loads(case.dadger, id_map, case.calendar)
+    curves = deficit_curves(case.dadger, case.calendar, dp_loads, id_map)
+    by_bus = {
+        curve.bus_id: curve
+        for curve in bus_deficit_curves(curves, dp_loads, id_map, case.calendar)
+    }
+    by_code = {
+        code: by_bus[id_map.bus_id(code)]
+        for code in id_map.bus_codes
+        if id_map.bus_id(code) in by_bus
+    }
+    gnl = is_gnl_enabled(case.dadgnl)
+    nw_costs, nw_cost_rows, reference_gnl = _cost_frames(decomp_dir, by_code, gnl=gnl)
     gnl_delivered: dict[str, float] = {}
     if reference_gnl is not None:
         gnl_delivered["reference"] = reference_gnl

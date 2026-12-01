@@ -13,11 +13,22 @@ import pytest
 from novomodelo_bridge.comparators.decomp.ree_energy import EnergyCredit, ReeEnergyRule
 from novomodelo_bridge.comparators.decomp.results import _AlignedDecompFrames
 from novomodelo_bridge.core.units import C_M3S2HM3
+from novomodelo_bridge.decomp.converters.network import DecompDeficitCurves
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.conftest import _FakeDadger, make_decomp_case
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
+
+
+def _patch_deficit_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub the deficit readers ``build_decomp_dataset`` calls to no ``CD``
+    curves, so a fake dadger without ``carga_N`` columns prices no deficit."""
+    monkeypatch.setattr("novomodelo_bridge.decomp.load.dp_block_loads", lambda *_: {})
+    monkeypatch.setattr(
+        "novomodelo_bridge.decomp.converters.network.deficit_curves",
+        lambda *_: DecompDeficitCurves(subsystems=(), max_cost=0.0),
+    )
 
 
 def _patch_shared_case(
@@ -33,15 +44,17 @@ def _patch_shared_case(
     fixture exercising ``build_decomp_dataset`` against a bare ``tmp_path``
     needs this (mirrors ``_patch_aligned_frames``'s own "patch at the seam"
     convention; monkeypatch's last ``setattr`` wins, so a test needing a
-    specific id map calls this again after ``_patch_aligned_frames``).
+    specific id map calls this again after ``_patch_aligned_frames``). The
+    deficit readers are stubbed by :func:`_patch_deficit_readers`.
     """
     fake_dadger = _FakeDadger() if dadger is None else dadger
     monkeypatch.setattr(
         "novomodelo_bridge.decomp.case.DecompCase.from_directory",
         lambda directory: make_decomp_case(
-            directory, dadger=fake_dadger, id_map=id_map
+            directory, dadger=fake_dadger, id_map=id_map, calendar=[]
         ),
     )
+    _patch_deficit_readers(monkeypatch)
 
 
 def _patch_aligned_frames(

@@ -446,8 +446,11 @@ The overview's cost breakdown is at present value on both sides. DECOMP's
 cost report prints each stage's parcels at their nominal value and the stage
 total at both nominal and present value, so each parcel is discounted by that
 stage's ratio of the two. The report prints no deficit parcel: the deficit is
-priced from `dec_oper_sist` and the deck's `CD` costs. What is left of the
-stage total after the printed parcels and the deficit is the penalty on the
+priced from `dec_oper_sist` and the deck's `CD` curves. In each stage and load
+block, a subsystem's deficit is priced curve by curve in cost order, each curve
+taking up to its `CD` limit's share of the block's `DP` load, and the rest at
+the last curve's cost. What is left of the stage total after the printed parcels
+and the deficit is the penalty on the
 constraint slacks the report does not itemize, such as `RHQ`, `RHV`, `RHE`,
 evaporation and irrigation; it is shown as one unitemized-slack category. The
 two turbining parcels are the price DECOMP puts on turbined water and compare

@@ -28,7 +28,6 @@ from novomodelo_bridge.core.bus_deficit import (
     bus_deficit_override_table,
     deficit_curve_violation,
 )
-from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
@@ -42,84 +41,11 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
-_COST_COLUMN = re.compile(r"^custo_(\d+)$")
-_LIMIT_COLUMN = re.compile(r"^limite_superior_(\d+)$")
 _FULL_DEPTH_PERCENT = 100.0
 # One-decimal limits that add to 100 % in the file can sum a few ulps below it
 # in binary; the tolerance is far under the file's 0.1 % resolution.
 _LIMIT_SUM_TOLERANCE = 1e-9
 _DADGER = "dadger.rvN"
-
-
-def bus_deficit_costs(dadger: Dadger) -> dict[int, float]:
-    """Extract one deficit cost per subsystem code from the ``CD`` records.
-
-    Accepts only one curve per subsystem at 100 % depth, with one cost uniform
-    across blocks and across every declared stage.
-
-    Raises
-    ------
-    UnsupportedSourceError
-        A subsystem's ``CD`` records fall outside that shape.
-    """
-    cd = as_frame(dadger.cd(df=True))
-    if cd is None or cd.empty:
-        return {}
-
-    cost_columns = [c for c in cd.columns if _COST_COLUMN.match(c)]
-    limit_columns = [c for c in cd.columns if _LIMIT_COLUMN.match(c)]
-
-    costs: dict[int, float] = {}
-    for code, group in cd.groupby("codigo_submercado"):
-        code = as_int(code)
-        curves = sorted(
-            as_int(curve) for curve in group["codigo_curva"].dropna().unique()
-        )
-        if len(curves) > 1:
-            listed = ", ".join(str(curve) for curve in curves)
-            raise UnsupportedSourceError(
-                f"dadger.rvN gives subsystem {code} "
-                f"{counted(len(curves), 'CD deficit curve')} ({listed}). More "
-                "than one deficit curve per subsystem is not converted yet, so "
-                "give the subsystem a single CD curve.",
-                path=_DADGER,
-                field="CD codigo_curva",
-            )
-        values: set[float] = set()
-        for _, row in group.iterrows():
-            for column in cost_columns:
-                value = row[column]
-                if not pd.isna(value):
-                    values.add(float(value))
-            for column in limit_columns:
-                limit = row[column]
-                if not pd.isna(limit) and float(limit) != _FULL_DEPTH_PERCENT:
-                    raise UnsupportedSourceError(
-                        f"dadger.rvN limits the CD deficit curve of subsystem "
-                        f"{code} to {float(limit):g} % of the load. A deficit "
-                        "curve that does not cover the whole load is not "
-                        "converted yet, so give every block of the curve a "
-                        f"limit of {_FULL_DEPTH_PERCENT:g} %.",
-                        path=_DADGER,
-                        field="CD limite_superior",
-                    )
-        if not values:
-            raise ValueError(f"subsystem {code}: the CD records give no deficit cost")
-        if len(values) > 1:
-            listed = ", ".join(f"{value:g}" for value in sorted(values))
-            # TRACKED NOVOMODELO-GAP (C38): the source model prices the deficit
-            # per stage and block, novomodelo takes one cost per bus deficit
-            # segment. Remove when novomodelo accepts stage-varying deficit costs.
-            raise UnsupportedSourceError(
-                f"dadger.rvN gives subsystem {code} different CD deficit costs "
-                f"across blocks and stages ({listed}). The case carries "
-                "one deficit cost per subsystem, so give every block and stage "
-                "of its CD curve the same cost.",
-                path=_DADGER,
-                field="CD custo",
-            )
-        costs[code] = values.pop()
-    return costs
 
 
 @dataclass(frozen=True)

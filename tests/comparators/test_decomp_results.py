@@ -45,6 +45,7 @@ from tests.comparators.conftest import (
     _aligned_fixture,
     _no_dec_oper,
     _patch_aligned_frames,
+    _patch_deficit_readers,
     _patch_ree_sources,
     _patch_shared_case,
     _ree_id_map,
@@ -700,6 +701,7 @@ class TestBuildDecompDatasetSingleParse:
         setattr(dadger, "dt", SimpleNamespace(ano=2026, mes=1, dia=3))
         spy = MagicMock(return_value=dadger)
         monkeypatch.setattr("idecomp.decomp.Dadger.read", spy)
+        _patch_deficit_readers(monkeypatch)
         monkeypatch.setattr(
             "novomodelo_bridge.decomp.case.discover_decomp_files",
             lambda _src: _decomp_files_stub(decomp_dir),
@@ -1029,6 +1031,7 @@ class TestBuildDecompDatasetWithoutSourceOutput:
         )
         setattr(dadger, "dt", SimpleNamespace(ano=2026, mes=1, dia=3))
         monkeypatch.setattr("idecomp.decomp.Dadger.read", lambda *_a, **_k: dadger)
+        _patch_deficit_readers(monkeypatch)
         monkeypatch.setattr(
             "novomodelo_bridge.decomp.case.discover_decomp_files",
             lambda _src: _decomp_files_stub(decomp_dir),
