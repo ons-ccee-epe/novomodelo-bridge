@@ -53,6 +53,7 @@ from tests._fcf_fixtures import (
 from tests.conftest import (
     FloatDigitsKwargs,
     case_json_floats,
+    requires_bus_deficit_overrides,
     requires_novomodelo_python,
     requires_writer_binding,
 )
@@ -501,6 +502,22 @@ def test_decomp_mini_deck_writes_the_same_deficit_depths_on_every_run(
     assert set(table.column("stage_id").to_pylist()) == {
         stage["id"] for stage in stages
     }
+
+
+@requires_novomodelo_python
+@requires_bus_deficit_overrides
+def test_decomp_mini_deck_validates_with_its_deficit_depth_file(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True)
+
+    assert (dst / _BUS_DEFICIT_OVERRIDES).is_file()
+    result = novomodelo.io.validate(str(dst))
+    assert result["valid"] is True
+    assert result["errors"] == []
 
 
 def test_differing_ct_cvus_write_exact_block_cost_rows(

@@ -255,6 +255,19 @@ The deck is a copy of an August 2026 case whose `sistema.dat` is edited to decla
 
 Captured with a novomodelo 0.22.0 build of commit 70944bf6 in November 2026.
 
+### A full DECOMP deck with two `CD` deficit curves, converted and run by Novomodelo with and without its deficit depth file
+
+The deck is a copy of a DECOMP deck whose `dadger.rvN` `CD` records are edited to declare two deficit curves on each of the four real subsystems from stage 1: the first at 4145.63 R$/MWh with a limit of 1 % of the load, the second at 8291.25 R$/MWh with a limit of 100 %. The copy is converted into a new directory, then solved with and without its deficit depth file, each run with training stopped at 2 iterations and the simulation its `config.json` declares, on a novomodelo build that reads `constraints/penalty_overrides_bus_deficit.parquet`.
+
+| Check | Passes when |
+| --- | --- |
+| `convert decomp` | The copy converts and exits 0, and writes `constraints/penalty_overrides_bus_deficit.parquet` with one row per real subsystem, calendar stage, load block and curve. |
+| `novomodelo validate` | The converted copy is valid, with no errors. |
+| Deficit cost with the file | For each (scenario, stage) pair, the `deficit_cost` that `simulation/costs` writes for the stage, before discounting, equals the sum over buses and load blocks of the block's hours times the bus's deficit cost at its simulated `deficit_mw`, each curve filled in cost order up to its depth. The costs come from `system/buses.json` and the depths from the file, and the tolerance is 10⁻⁶ relative or 10⁻³ absolute. At least one bus cell is discriminating: the file's depths and `system/buses.json`'s price it differently. |
+| Deficit cost without the file | The copy with the depth file removed, solved the same way, satisfies the identity on `system/buses.json`'s depths on every pair. The two runs' per-stage deficit costs may be set side by side; that comparison describes the runs and is not a check. |
+
+Not yet captured; replace this sentence with the capture line (the novomodelo build and the month) once the check is run.
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

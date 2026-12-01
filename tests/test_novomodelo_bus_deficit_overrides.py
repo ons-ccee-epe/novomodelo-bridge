@@ -14,14 +14,13 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 
 from tests.conftest import (
     has_bus_deficit_overrides,
     requires_bus_deficit_overrides,
     requires_novomodelo_python,
+    solve_stage_deficit_costs,
 )
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "novomodelo_bus_deficit_overrides"
@@ -56,23 +55,6 @@ def _closed_form_deficit_costs(depths_mw: Sequence[Sequence[float]]) -> list[flo
             _BLOCK_HOURS_BY_STAGE, depths_mw, strict=True
         )
     ]
-
-
-def _stage_deficit_costs(case: Path, out: Path) -> list[float]:
-    import novomodelo.run
-
-    novomodelo.run.run(str(case), output_dir=str(out))
-    rows = pa.concat_tables(
-        [
-            pq.ParquetFile(path).read(columns=["stage_id", "block_id", "deficit_cost"])
-            for path in sorted((out / "simulation" / "costs").rglob("*.parquet"))
-        ]
-    ).to_pylist()
-    stage_rows = sorted(
-        (row for row in rows if row["block_id"] is None),
-        key=lambda row: row["stage_id"],
-    )
-    return [row["deficit_cost"] for row in stage_rows]
 
 
 @requires_novomodelo_python
@@ -114,9 +96,9 @@ def test_without_its_deficit_file_the_case_costs_the_bus_curve(tmp_path: Path) -
     shutil.copytree(_FIXTURE, case)
     (case / "constraints" / "penalty_overrides_bus_deficit.parquet").unlink()
 
-    costs = _stage_deficit_costs(case, tmp_path / "out")
+    costs = solve_stage_deficit_costs(case, tmp_path / "out")
 
-    assert costs == pytest.approx(
+    assert [costs[key] for key in sorted(costs)] == pytest.approx(
         _closed_form_deficit_costs(_DEPTHS_MW_WITHOUT_FILE), rel=1e-6
     )
 
@@ -129,8 +111,8 @@ def test_with_its_deficit_file_the_case_costs_the_stage_and_block_depths(
     case = tmp_path / "case"
     shutil.copytree(_FIXTURE, case)
 
-    costs = _stage_deficit_costs(case, tmp_path / "out")
+    costs = solve_stage_deficit_costs(case, tmp_path / "out")
 
-    assert costs == pytest.approx(
+    assert [costs[key] for key in sorted(costs)] == pytest.approx(
         _closed_form_deficit_costs(_DEPTHS_MW_WITH_FILE), rel=1e-6
     )

@@ -153,6 +153,27 @@ requires_bus_deficit_overrides = pytest.mark.skipif(
 )
 
 
+def solve_stage_deficit_costs(case: Path, out: Path) -> dict[tuple[int, int], float]:
+    """Solve *case* into *out*; each simulated stage's ``deficit_cost`` (R$, not
+    discounted), keyed by ``(scenario_id, stage_id)``."""
+    import novomodelo.run
+
+    novomodelo.run.run(str(case), output_dir=str(out))
+    rows = pa.concat_tables(
+        [
+            pq.ParquetFile(path).read(
+                columns=["scenario_id", "stage_id", "block_id", "deficit_cost"]
+            )
+            for path in sorted((out / "simulation" / "costs").rglob("*.parquet"))
+        ]
+    ).to_pylist()
+    return {
+        (row["scenario_id"], row["stage_id"]): row["deficit_cost"]
+        for row in rows
+        if row["block_id"] is None
+    }
+
+
 class FloatDigitsKwargs(TypedDict, total=False):
     float_digits: int | None
 
