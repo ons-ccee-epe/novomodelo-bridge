@@ -75,6 +75,47 @@ def test_parse_keeps_the_group_and_does_not_distribute() -> None:
     assert render(tree) == "0.05 * (val_demanda(1) + val_demanda(2))"
 
 
+@pytest.mark.parametrize(
+    ("text", "explicit"),
+    [
+        ("0.5ger_usih(66)", "0.5*ger_usih(66)"),
+        (
+            "1.0ener_interc(2,1) + 0.5ger_usih(66)",
+            "1.0*ener_interc(2,1) + 0.5*ger_usih(66)",
+        ),
+        (
+            "2 ger_usih(1) - 0.5(ger_usih(2) - ger_usih(3))",
+            "2*ger_usih(1) - 0.5*(ger_usih(2) - ger_usih(3))",
+        ),
+        ("-2.5e-3 (a + 1) / 4", "-2.5e-3*(a + 1) / 4"),
+        ("1E+3ger_usih(1)", "1E+3*ger_usih(1)"),
+        (
+            "se(2demanda(1) > 0, 3 se(a > 1, 1, 0), 0)",
+            "se(2*demanda(1) > 0, 3*se(a > 1, 1, 0), 0)",
+        ),
+    ],
+)
+def test_a_number_written_against_a_call_or_a_parenthesis_multiplies_it(
+    text: str, explicit: str
+) -> None:
+    assert parse_expression(text) == parse_expression(explicit)
+
+
+def test_a_juxtaposed_coefficient_renders_with_its_star() -> None:
+    tree = parse_expression("0.5ger_usih(66)")
+
+    assert tree == Binary("*", Number("0.5"), _call("ger_usih", Number("66")))
+    assert render(tree) == "0.5 * ger_usih(66)"
+
+
+def test_a_number_before_an_operator_is_a_constant() -> None:
+    assert parse_expression("ger_usih(1) + 100 - 1E+3") == Binary(
+        "-",
+        Binary("+", _call("ger_usih", Number("1")), Number("100")),
+        Number("1E+3"),
+    )
+
+
 def test_se_parses_its_condition_and_both_branches() -> None:
     text = (
         "se(demanda_sin > 50000 & demanda(1) <= 9E3, ger_usih(1) + ger_usih(2), -1E+31)"
@@ -170,6 +211,13 @@ def test_condition_render_round_trips_the_token_sequence(text: str) -> None:
         (parse_expression, "* ger_usih(1)", 0, "expected an operand, found '*'"),
         (parse_expression, "1 + 1.2.3", 4, "malformed number"),
         (parse_expression, "2E + 1", 0, "malformed number"),
+        (parse_expression, "0.5.ger_usih(1)", 0, "malformed number"),
+        (parse_expression, "2x + 1", 0, "malformed number"),
+        (parse_expression, "2 FNS", 2, "expected the end of the text, found 'FNS'"),
+        (parse_expression, "2 3", 2, "expected the end of the text, found '3'"),
+        (parse_expression, "2(a)(b)", 4, "expected the end of the text, found '('"),
+        (parse_expression, "2 * 3ger_usih(1)", 5, "only at the start of a product"),
+        (parse_expression, "a / 2 (b + 1)", 6, "only at the start of a product"),
         (parse_condition, "a = b", 2, "unexpected character '='"),
         (parse_expression, "a; b", 1, "unexpected character ';'"),
         (parse_expression, "f(1,)", 4, "expected an operand, found ')'"),

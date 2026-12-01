@@ -89,10 +89,14 @@ warning reports them.
 Each text of the file (a formula, an inequality side, an override, an
 expression, an activation-rule condition) is parsed and written again with
 every term replaced as the table shows, one space around each binary operator,
-and each `+` or `-` sign written against its operand. Nothing is inlined,
-folded or evaluated: the author's parentheses, signs and number spellings stay,
-and novomodelo evaluates the conditionals and the activation-rule conditions.
-Only entity codes are translated; a block argument `k` is copied as written.
+and each `+` or `-` sign written against its operand. A number written against
+the call or the parenthesis it multiplies, as in `0.5ger_usih(66)` or
+`2 (a + b)`, is written with a `*`; such a number must start its product, and
+one after `*` or `/`, or against a bare name, makes the text fail to parse.
+Nothing is inlined, folded or evaluated: the author's parentheses, signs and
+number spellings stay, and novomodelo evaluates the conditionals and the
+activation-rule conditions. Only entity codes are translated; a block argument
+`k` is copied as written.
 
 | Deck term | Converted term | Codes translated through |
 | --- | --- | --- |
