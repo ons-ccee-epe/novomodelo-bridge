@@ -76,7 +76,6 @@ class TestConvertBuses:
         result = convert_buses(
             case, self._make_id_map(), reference_load_mw=_BUS_LOAD_MW
         )
-        # 3 subsystems total: 1, 2, 99.
         assert len(result["buses"]) == 3
 
     def test_bus_ids_are_zero_based_sorted(self, tmp_path) -> None:
@@ -948,11 +947,7 @@ class TestConvertLines:
             convert_lines,
         )
 
-        id_map = NewaveIdMap(
-            subsystem_ids=[1, 2, 99],
-            hydro_codes=[],
-            thermal_codes=[],
-        )
+        id_map = self._make_id_map()
         result = convert_lines(self._make_case(tmp_path), id_map)
 
         fict_bus_id = id_map.bus_id(99)
@@ -1362,7 +1357,7 @@ class TestConvertLineBoundsZeroCapability:
         )
         case = self._make_case(tmp_path, patamar_df)
 
-        table = convert_line_bounds(case, self._make_id_map())  # must not raise
+        table = convert_line_bounds(case, self._make_id_map())
         df = table.to_pandas()
 
         # Base for line (1, 2) at stage 0: direct=3000.0, reverse=2500.0

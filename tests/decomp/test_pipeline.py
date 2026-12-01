@@ -3074,8 +3074,6 @@ class TestMiniDeckDiversionChannels:
     def test_channels_and_their_limits(
         self, decomp_mini_deck: Path, tmp_path: Path
     ) -> None:
-        import json
-
         from novomodelo_bridge.decomp.pipeline import convert_decomp_case
 
         report = convert_decomp_case(decomp_mini_deck, tmp_path / "out")
@@ -3234,8 +3232,6 @@ class TestMiniDeckFphaProductionModels:
 
     @staticmethod
     def _stage_ranges(out: Path) -> dict[str, list[dict]]:
-        import json
-
         names = {
             h["id"]: h["name"]
             for h in json.loads(
@@ -3290,8 +3286,6 @@ class TestMiniDeckFphaProductionModels:
     ) -> None:
         """PROMISSAO is under ``MP`` maintenance on every stage, so its fit
         range sits above the widest turbined limit it declares."""
-        import json
-
         from novomodelo_bridge.decomp.pipeline import convert_decomp_case
 
         convert_decomp_case(decomp_mini_deck, tmp_path / "out")

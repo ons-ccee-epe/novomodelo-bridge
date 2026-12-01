@@ -312,14 +312,13 @@ class TestItaipuWithRi:
     own SE bus's ``carga_ande`` addition, both computed exactly the way
     ``pipeline.py`` assembles them."""
 
-    def _build(self) -> tuple[list[OperativeStage], date, _StubDadger]:
+    def _build(self) -> tuple[list[OperativeStage], _StubDadger]:
         calendar = _calendar()
-        start = calendar[0].start_date
         dadger = _StubDadger(ia=_ia_frame(), ri=_ri_frame(), dp=_dp_frame())
-        return calendar, start, dadger
+        return calendar, dadger
 
     def test_line_append_and_base_bound_row(self) -> None:
-        calendar, _start, dadger = self._build()
+        calendar, dadger = self._build()
         case = _case(dadger, calendar)
         lines_doc, line_bounds = convert_lines(case, _ID_MAP_ITAIPU)
         capacity = _itaipu_60hz_capacity_mw(dadger)
@@ -351,7 +350,7 @@ class TestItaipuWithRi:
         regression to a plain ``dict.update``/replace merge would silently
         erase SE's declared load, so both the preserved DP component and the
         added ANDE component are asserted here."""
-        calendar, _start, dadger = self._build()
+        calendar, dadger = self._build()
         carga_ande = read_carga_ande(dadger, calendar)
         assert carga_ande  # RI present -> non-empty
         se_bus = _ID_MAP_ITAIPU.bus_id(1)
@@ -395,7 +394,7 @@ class TestItaipuWithRi:
         assert set(with_ande[with_ande["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
 
     def test_se_factors_entry_satisfies_hours_invariant(self) -> None:
-        calendar, _start, dadger = self._build()
+        calendar, dadger = self._build()
         carga_ande = read_carga_ande(dadger, calendar)
         se_bus = _ID_MAP_ITAIPU.bus_id(1)
         extra_bus_loads = {
@@ -428,14 +427,13 @@ class TestItaipuNoRi:
     ``DP`` demand (``read_carga_ande`` returns ``{}``, so ``pipeline.py``
     builds no ``extra_bus_loads``)."""
 
-    def _build(self) -> tuple[list[OperativeStage], date, _StubDadger]:
+    def _build(self) -> tuple[list[OperativeStage], _StubDadger]:
         calendar = _calendar()
-        start = calendar[0].start_date
         dadger = _StubDadger(ia=_ia_frame(), ri=None, dp=_dp_frame())
-        return calendar, start, dadger
+        return calendar, dadger
 
     def test_line_present_with_unbounded_capacity(self) -> None:
-        calendar, _start, dadger = self._build()
+        calendar, dadger = self._build()
         case = _case(dadger, calendar)
         lines_doc, line_bounds = convert_lines(case, _ID_MAP_ITAIPU)
         capacity = _itaipu_60hz_capacity_mw(dadger)
@@ -456,7 +454,7 @@ class TestItaipuNoRi:
         }
 
     def test_se_load_stays_at_dp_only(self) -> None:
-        calendar, _start, dadger = self._build()
+        calendar, dadger = self._build()
         carga_ande = read_carga_ande(dadger, calendar)
         assert carga_ande == {}  # no RI -> pipeline.py builds no extra_bus_loads
 

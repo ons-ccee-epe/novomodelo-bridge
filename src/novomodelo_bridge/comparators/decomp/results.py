@@ -2916,11 +2916,10 @@ def build_decomp_dataset(
     line_bounds, line_meta = novomodelo_readers.read_novomodelo_network_lines(
         novomodelo_output_dir
     )
-    line_id_map = case.id_map
     line_results, unresolved_lines = _line_result_comparisons(
         decomp_dir,
         novomodelo_output_dir,
-        line_id_map,
+        case.id_map,
         line_meta,
         probabilities=probabilities,
     )
@@ -2954,7 +2953,7 @@ def build_decomp_dataset(
         decomp_dir,
         novomodelo_output_dir,
         aligned.novomodelo_hydro,
-        line_id_map,
+        case.id_map,
         aligned.hydro_names,
         probabilities=probabilities,
     )

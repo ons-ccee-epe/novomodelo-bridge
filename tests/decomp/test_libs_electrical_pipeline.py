@@ -50,7 +50,7 @@ from novomodelo_bridge.decomp.converters.thermal import (
 )
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.decomp.id_map import DecompIdMap
-from novomodelo_bridge.decomp.pipeline import ConversionReport, _gnl_thermal_codes
+from novomodelo_bridge.decomp.pipeline import _gnl_thermal_codes
 from novomodelo_bridge.decomp.temporal import build_operative_calendar
 from tests.conftest import make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
@@ -288,7 +288,6 @@ def _run_libs_pipeline(
     detect_libs_electrical_return: dx.Diagnostic | None = None,
     to_generic: tuple[ConstraintRecord, ...] = (),
     diagnostics_out: list[dx.Diagnostic] | None = None,
-    report_out: list[ConversionReport] | None = None,
 ) -> Path:
     """Run ``convert_decomp_case`` against a fully synthetic mock deck,
     patching every converter not under test to a canned return
@@ -320,6 +319,12 @@ def _run_libs_pipeline(
     dadger = _MockDadger()
     hidr = _hidr_frame()
     calendar = _calendar()
+    if libs_restricoes is None:
+        parsed_libs_file = SimpleNamespace(data=[])
+    elif libs_restricao_eletrica is not None:
+        parsed_libs_file = libs_restricoes
+    else:
+        parsed_libs_file = None
     case = make_decomp_case(
         files,
         dadger=dadger,
@@ -329,13 +334,7 @@ def _run_libs_pipeline(
         renovaveis=None,
         dadgnl=None,
         polinjus=None,
-        libs_restricao_eletrica=(
-            SimpleNamespace(data=[])
-            if libs_restricoes is None
-            else libs_restricoes
-            if libs_restricao_eletrica is not None
-            else None
-        ),
+        libs_restricao_eletrica=parsed_libs_file,
     )
 
     productivity_table = pa.table(
@@ -445,8 +444,6 @@ def _run_libs_pipeline(
         report = decomp_pipeline.convert_decomp_case(Path("unused-src"), dst)
     if diagnostics_out is not None:
         diagnostics_out.extend(report.diagnostics)
-    if report_out is not None:
-        report_out.append(report)
     return dst
 
 
@@ -590,10 +587,6 @@ class TestLibsElectricalPipelineWiring:
         assert err.value.field == "RESTRICAO-ELETRICA-INEQUACAO"
         diagnostic = diagnostic_from_exception(err.value, context="convert")
         assert diagnostic.code == "source-field-parse"
-
-    # ---------------------------------------------------------------------------
-    # _gnl_thermal_codes -- which LIBs ger_usit codes are commanded GNL data
-    # ---------------------------------------------------------------------------
 
     def test_lines_the_reader_keeps_as_text_are_warned(self, tmp_path: Path) -> None:
         from idecomp.libs.restricoes import Restricoes

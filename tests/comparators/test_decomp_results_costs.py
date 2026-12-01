@@ -1222,14 +1222,6 @@ class TestBuildDecompDatasetCosts:
 
     def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_aligned_frames(monkeypatch, _balance_fixture())
-        # ``_patch_aligned_frames`` stubs ``_cost_frames`` itself to an
-        # empty default (see its own docstring) -- re-point it back to the
-        # real function (the module-level name this test file imported,
-        # unaffected by that stub) so patching ``read_relato_costs`` below
-        # actually takes effect through it.
-        monkeypatch.setattr(
-            "novomodelo_bridge.comparators.decomp.results._cost_frames", _cost_frames
-        )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.read_relato_costs",
             lambda *_args, **_kwargs: _relato_costs_frame(),
