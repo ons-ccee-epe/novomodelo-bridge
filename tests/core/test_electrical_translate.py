@@ -104,22 +104,18 @@ _SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
     ("source", "neutral"),
     [
         ("ger_usih(261)", "hydro_generation(14)"),
-        ("ger_usih(261,2)", "hydro_generation(14, 2)"),
         ("ger_usit(90)", "thermal_generation(5)"),
         ("ger_pee(11)", "non_controllable_generation(0)"),
         ("disp_usih(261)", "hydro_availability(14)"),
         ("demanda(6)", "bus_load_value(4)"),
-        ("val_demanda(1,1)", "bus_load_value(0, 1)"),
+        ("val_demanda(1)", "bus_load_value(0)"),
         ("demanda_sin()", _SYSTEM_LOAD),
-        (
-            "val_demanda_sin(1)",
-            "(bus_load_value(0, 1) + bus_load_value(2, 1) + bus_load_value(4, 1))",
-        ),
+        ("val_demanda_sin()", _SYSTEM_LOAD),
         ("ener_comerc(4)", "contract_import(1)"),
         ("ener_comerc(8)", "contract_export(2)"),
         ("ener_interc(3,1)", "line_flow(source_bus=2, target_bus=0)"),
         ("ger_conjh(66,2)", "hydro_generation(3, unit_group=1)"),
-        ("ger_conjh(66,1,2)", "hydro_generation(3, 2, unit_group=0)"),
+        ("ger_conjh(66,1)", "hydro_generation(3, unit_group=0)"),
     ],
 )
 def test_each_source_term_becomes_its_neutral_term(source: str, neutral: str) -> None:
@@ -131,7 +127,7 @@ def test_pair_and_unit_group_arguments_are_keyword_nodes() -> None:
         _source_call("ener_interc(3,1)"), _TABLES, context=_CONTEXT, in_condition=False
     )
     group = translate_call(
-        _source_call("ger_conjh(66,1,2)"), _TABLES, context=_CONTEXT, in_condition=False
+        _source_call("ger_conjh(66,1)"), _TABLES, context=_CONTEXT, in_condition=False
     )
 
     assert line == Call(
@@ -139,25 +135,38 @@ def test_pair_and_unit_group_arguments_are_keyword_nodes() -> None:
         (Keyword("source_bus", Number("2")), Keyword("target_bus", Number("0"))),
     )
     assert group == Call(
-        "hydro_generation",
-        (Number("3"), Number("2"), Keyword("unit_group", Number("0"))),
+        "hydro_generation", (Number("3"), Keyword("unit_group", Number("0")))
     )
 
 
 @pytest.mark.parametrize(
-    ("source", "neutral"),
+    ("source", "form", "in_condition"),
     [
-        ("ger_usih(261, 1E0)", "hydro_generation(14, 1E0)"),
-        ("ener_comerc(8, 0)", "contract_export(2, 0)"),
-        (
-            "val_demanda_sin(03)",
-            "(bus_load_value(0, 03) + bus_load_value(2, 03) + bus_load_value(4, 03))",
-        ),
-        ("ger_conjh(66, 2, 1.0)", "hydro_generation(3, 1.0, unit_group=1)"),
+        ("ger_usih(261,2)", "ger_usih(code)", False),
+        ("ger_usih(261, 1E0)", "ger_usih(code)", False),
+        ("ger_usit(90, 1)", "ger_usit(code)", False),
+        ("ger_pee(11, 1)", "ger_pee(code)", False),
+        ("disp_usih(261, 1)", "disp_usih(code)", False),
+        ("val_demanda(1,1)", "val_demanda(code)", False),
+        ("ener_comerc(8, 0)", "ener_comerc(contract)", False),
+        ("val_demanda_sin(1)", "val_demanda_sin()", False),
+        ("val_demanda_sin(03)", "val_demanda_sin()", False),
+        ("ger_conjh(66,1,2)", "ger_conjh(plant, machine_set)", False),
+        ("ger_conjh(66, 2, 1.0)", "ger_conjh(plant, machine_set)", False),
+        ("demanda(1, 2)", "demanda(code)", True),
+        ("demanda_sin(2)", "demanda_sin()", True),
     ],
 )
-def test_block_arguments_pass_verbatim(source: str, neutral: str) -> None:
-    assert _translate(source, in_condition=False) == neutral
+def test_a_block_argument_is_refused(
+    source: str, form: str, *, in_condition: bool
+) -> None:
+    with pytest.raises(MalformedElectricalExpression) as caught:
+        _translate(source, in_condition=in_condition)
+
+    assert str(caught.value) == (
+        f"{_CONTEXT}: {render(_source_call(source))}: wrong number of arguments; "
+        f"expected {form}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -213,24 +222,25 @@ def test_unknown_codes_fail_naming_the_context_and_the_call(
     [
         ("ener_interc(1)", "ener_interc(from, to)"),
         ("ener_interc(1,3,2)", "ener_interc(from, to)"),
-        ("ger_conjh(66)", "ger_conjh(plant, machine_set[, block])"),
-        ("ger_conjh(66,1,2,3)", "ger_conjh(plant, machine_set[, block])"),
-        ("ger_conjh(66,x)", "ger_conjh(plant, machine_set[, block])"),
-        ("ger_usih(1.5)", "ger_usih(code[, block])"),
-        ("ger_usih(x)", "ger_usih(code[, block])"),
-        ("ger_usih(-1)", "ger_usih(code[, block])"),
-        ("ger_usih(1E2)", "ger_usih(code[, block])"),
-        ("ger_usih()", "ger_usih(code[, block])"),
-        ("ger_usih(261,1,2)", "ger_usih(code[, block])"),
-        ("ger_usih(261,k)", "ger_usih(code[, block])"),
-        ("ger_usih(261,-1)", "ger_usih(code[, block])"),
-        ("ener_comerc()", "ener_comerc(contract[, block])"),
-        ("demanda_sin(1,2)", "demanda_sin([block])"),
-        ("demanda_sin(k)", "demanda_sin([block])"),
-        ("val_demanda_sin(1,2)", "val_demanda_sin([block])"),
-        ("val_demanda_sin(k)", "val_demanda_sin([block])"),
-        ("demanda(1.5)", "demanda(code[, block])"),
-        ("val_demanda(x)", "val_demanda(code[, block])"),
+        ("ger_conjh(66)", "ger_conjh(plant, machine_set)"),
+        ("ger_conjh(66,1,2,3)", "ger_conjh(plant, machine_set)"),
+        ("ger_conjh(66,x)", "ger_conjh(plant, machine_set)"),
+        ("ger_usih(1.5)", "ger_usih(code)"),
+        ("ger_usih(x)", "ger_usih(code)"),
+        ("ger_usih(-1)", "ger_usih(code)"),
+        ("ger_usih(1E2)", "ger_usih(code)"),
+        ("ger_usih()", "ger_usih(code)"),
+        ("ger_usih(261,1,2)", "ger_usih(code)"),
+        ("ger_usih(261,k)", "ger_usih(code)"),
+        ("ger_usih(261,-1)", "ger_usih(code)"),
+        ("ener_comerc()", "ener_comerc(contract)"),
+        ("ener_comerc(4,1,2)", "ener_comerc(contract)"),
+        ("demanda_sin(1,2)", "demanda_sin()"),
+        ("demanda_sin(k)", "demanda_sin()"),
+        ("val_demanda_sin(1,2)", "val_demanda_sin()"),
+        ("val_demanda_sin(k)", "val_demanda_sin()"),
+        ("demanda(1.5)", "demanda(code)"),
+        ("val_demanda(x)", "val_demanda(code)"),
     ],
 )
 def test_malformed_calls_fail(source: str, form: str) -> None:
@@ -372,12 +382,6 @@ def test_a_declared_name_shadows_a_load_term() -> None:
             "(bus_load_value(0) + bus_load_value(1) + bus_load_value(2))",
         ),
         ({1: 0}, "val_demanda_sin()", "bus_load_value(0)"),
-        ({1: 0}, "val_demanda_sin(2)", "bus_load_value(0, 2)"),
-        (
-            {1: 0, 4: 1},
-            "val_demanda_sin(2)",
-            "(bus_load_value(0, 2) + bus_load_value(1, 2))",
-        ),
         (
             {1: 0, 4: 1, 6: 1},
             "val_demanda_sin()",
@@ -395,15 +399,14 @@ def test_system_load_is_the_sum_of_every_bus(
 
 def test_load_terms_in_a_condition_read_the_value() -> None:
     rule = (
-        "demanda_sin > 1 & demanda_sin(2) < 3 | "
-        "demanda(6) <= val_demanda_sin & demanda(1, 2) > 0"
+        "demanda_sin > 1 & demanda_sin() < 3 | "
+        "demanda(6) <= val_demanda_sin & demanda(1) > 0"
     )
     translator = _translator()
 
     assert translator.condition(rule, context="activation rule 1") == (
-        f"{_SYSTEM_LOAD} > 1 & (bus_load_value(0, 2) + bus_load_value(2, 2) + "
-        f"bus_load_value(4, 2)) < 3 | bus_load_value(4) <= {_SYSTEM_LOAD} & "
-        "bus_load_value(0, 2) > 0"
+        f"{_SYSTEM_LOAD} > 1 & {_SYSTEM_LOAD} < 3 | bus_load_value(4) <= "
+        f"{_SYSTEM_LOAD} & bus_load_value(0) > 0"
     )
     assert (
         translator.formula("se(demanda(3) > demanda_sin, 1, 0)", context=_CONTEXT)
@@ -488,11 +491,9 @@ def test_load_as_an_lp_term_is_a_conversion_error(
 def test_val_demanda_sin_is_the_sum_in_an_expression() -> None:
     translator = _translator()
 
-    assert translator.formula(
-        "0.1*val_demanda_sin - val_demanda_sin(2)", context=_CONTEXT
-    ) == (
-        f"0.1 * {_SYSTEM_LOAD} - (bus_load_value(0, 2) + bus_load_value(2, 2) + "
-        "bus_load_value(4, 2))"
+    assert (
+        translator.formula("0.1*val_demanda_sin - val_demanda_sin()", context=_CONTEXT)
+        == f"0.1 * {_SYSTEM_LOAD} - {_SYSTEM_LOAD}"
     )
     assert (
         translator.relation(

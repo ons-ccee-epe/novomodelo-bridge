@@ -317,6 +317,21 @@ def test_the_outputs_do_not_depend_on_insertion_order() -> None:
     )
 
 
+def test_a_block_argument_fails_naming_the_restriction() -> None:
+    frames = {
+        "restricao_eletrica_inequacao": re_inequacao(
+            (101, "ger_usih(6, 1)", "<=", "100")
+        ),
+    }
+    message = (
+        "restriction 101: electrical expression 'ger_usih(6, 1)': ger_usih(6, 1): "
+        "wrong number of arguments; expected ger_usih(code)"
+    )
+
+    with pytest.raises(MalformedElectricalExpression, match=f"^{re.escape(message)}$"):
+        _outputs(frames)
+
+
 def test_an_undeclared_activation_rule_fails() -> None:
     frames = {
         "restricao_eletrica_inequacao": re_inequacao((101, "ger_usih(6)", "<=", "100")),

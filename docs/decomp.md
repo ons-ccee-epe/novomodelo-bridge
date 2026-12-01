@@ -95,22 +95,22 @@ the call or the parenthesis it multiplies, as in `0.5ger_usih(66)` or
 one after `*` or `/`, or against a bare name, makes the text fail to parse.
 Nothing is inlined, folded or evaluated: the author's parentheses, signs and
 number spellings stay, and novomodelo evaluates the conditionals and the
-activation-rule conditions. Only entity codes are translated; a block argument
-`k` is copied as written.
+activation-rule conditions. Only entity codes are translated: no term takes a
+block argument.
 
 | Deck term | Converted term | Codes translated through |
 | --- | --- | --- |
-| `ger_usih(c[, k])` | `hydro_generation(id[, k])` | hydro plants |
-| `ger_usit(c[, k])` | `thermal_generation(id[, k])` | thermal plants |
-| `ger_pee(c[, k])` | `non_controllable_generation(id[, k])` | renewable parks |
-| `disp_usih(c[, k])` | `hydro_availability(id[, k])` | hydro plants |
-| `val_demanda(s[, k])` | `bus_load_value(id[, k])` | submarkets |
-| `val_demanda_sin([k])`, with or without parentheses | the sum of `bus_load_value(id[, k])` over every bus of the submarket table, in parentheses, in ascending id order | none |
-| `demanda(s[, k])`, inside a condition | `bus_load_value(id[, k])` | submarkets |
-| `demanda_sin([k])`, with or without parentheses, inside a condition | the same sum as `val_demanda_sin([k])` | none |
-| `ener_comerc(c[, k])` | `contract_import(id[, k])` or `contract_export(id[, k])`, by the contract's declared kind | contracts |
+| `ger_usih(c)` | `hydro_generation(id)` | hydro plants |
+| `ger_usit(c)` | `thermal_generation(id)` | thermal plants |
+| `ger_pee(c)` | `non_controllable_generation(id)` | renewable parks |
+| `disp_usih(c)` | `hydro_availability(id)` | hydro plants |
+| `val_demanda(s)` | `bus_load_value(id)` | submarkets |
+| `val_demanda_sin`, with or without `()` | the sum of `bus_load_value(id)` over every bus of the submarket table, in parentheses, in ascending id order | none |
+| `demanda(s)`, inside a condition | `bus_load_value(id)` | submarkets |
+| `demanda_sin`, with or without `()`, inside a condition | the same sum as `val_demanda_sin` | none |
+| `ener_comerc(c)` | `contract_import(id)` or `contract_export(id)`, by the contract's declared kind | contracts |
 | `ener_interc(x, y)` | `line_flow(source_bus=id(x), target_bus=id(y))` | submarkets |
-| `ger_conjh(c, n[, k])` | `hydro_generation(id(c)[, k], unit_group=g)` | hydro plants, then the plant's machine sets |
+| `ger_conjh(c, n)` | `hydro_generation(id(c), unit_group=g)` | hydro plants, then the plant's machine sets |
 | `se(c, a, b)` | `if(c, a, b)`, the condition and both branches translated | none |
 | `re(R)` | `@restriction_<R>_formula` | none |
 | an expression name | `@<name>` | none |
@@ -120,11 +120,10 @@ activation-rule conditions. Only entity codes are translated; a block argument
 
 novomodelo reads the load only as data, `bus_load_value`, and has no term for
 the system load: the conversion writes it in place as the sum of one
-`bus_load_value` call per bus of the submarket table, each bus once, with the
-block argument copied into every call. With one bus the sum is that call alone,
-without parentheses. In DECOMP, `demanda` and `demanda_sin` are the load as an
-LP term, so they convert only inside a condition, where they read the load
-value. A condition is the text of an activation rule and the first argument of
+`bus_load_value` call per bus of the submarket table, each bus once. With one
+bus the sum is that call alone, without parentheses. In DECOMP, `demanda` and
+`demanda_sin` are the load as an LP term, so they convert only inside a
+condition, where they read the load value. A condition is the text of an activation rule and the first argument of
 a `se(...)`, with everything written inside it; the branches of a `se` are
 inside a condition only when the `se` itself is. Anywhere else, `demanda` or
 `demanda_sin` makes the deck fail to convert, with an error that names where it
@@ -145,9 +144,9 @@ contract's id; a number that more than one contract declares is left out of the
 table, and the `decomp-libs-electrical-contract-code-ambiguous` info diagnostic
 lists it. In a text the case holds, a code with no entity in the converted
 case, a machine set the plant does not have, an entity code that is not a
-non-negative integer (`66.0` included), a block argument that is not a number,
-or a call with the wrong arguments makes the deck fail to convert, with an
-error that names where the call is written (`restriction <code>` for the
+non-negative integer (`66.0` included), or a call with more or fewer arguments
+than its term takes, such as one given a block argument, makes the deck fail to
+convert, with an error that names where the call is written (`restriction <code>` for the
 relation of one of its constraints, `restriction <code> formula` for the
 formula `re(<code>)` reads, `expression <name>` or `activation rule <code>`)
 and the call. A name or function the table does not list, and a data term

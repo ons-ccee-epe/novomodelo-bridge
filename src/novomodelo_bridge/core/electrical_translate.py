@@ -4,9 +4,8 @@ vocabulary and entity ids.
 A source term cites an entity by its source-model code; the translated call
 cites the novomodelo id the conversion gave that entity (:class:`EntityTables`).
 :func:`translate_call` is the one place that maps a source term to its neutral
-term. Only entity arguments are translated. A block argument is copied as
-written, never re-based to 0: the translated text must build the same LP as
-the source text read verbatim.
+term. A term's arguments are entity codes only: no source term takes a block,
+and a call given more arguments than its term takes is malformed.
 
 novomodelo reads the load only as data, ``bus_load_value``. The system load is
 written in place as the sum of the load of every bus of the case. The load as
@@ -78,11 +77,11 @@ class TermShape(Enum):
     """The argument list of a source term, spelled as a conversion error cites it;
     :func:`translate_call` builds the neutral call by the shape."""
 
-    ENTITY = "code[, block]"
-    NO_ENTITY = "[block]"
-    CONTRACT = "contract[, block]"
+    ENTITY = "code"
+    NO_ENTITY = ""
+    CONTRACT = "contract"
     LINE_FLOW = "from, to"
-    UNIT_GROUP = "plant, machine_set[, block]"
+    UNIT_GROUP = "plant, machine_set"
 
 
 @dataclass(frozen=True)
@@ -146,18 +145,19 @@ def translate_call(
     MalformedElectricalExpression
         ``call`` names no source term (conditionals, references and data
         terms are not term calls and never reach here), its argument list
-        does not fit the term's shape, an entity argument is not a
-        non-negative integer literal, or a block argument is not a number.
+        does not fit the term's shape, or an entity argument is not a
+        non-negative integer literal.
     UnsupportedSourceError
         ``call`` is a load as an LP term outside a condition, or the converted
         case has no entity for a code, or no unit group for a machine set.
     """
     name = _term_name(call, context, in_condition=in_condition)
     if name == SYSTEM_LOAD:
-        term = _TermCall(call, TermShape.NO_ENTITY, tables, context)
-        if len(call.args) > 1:
-            raise term.malformed("wrong number of arguments")
-        return bus_load_sum(tables, tuple(map(term.block, call.args)))
+        if call.args:
+            raise _TermCall(call, TermShape.NO_ENTITY, tables, context).malformed(
+                "wrong number of arguments"
+            )
+        return bus_load_sum(tables)
     rule = TERMS.get(name)
     if rule is None:
         raise MalformedElectricalExpression(
@@ -165,16 +165,13 @@ def translate_call(
         )
     term = _TermCall(call, rule.shape, tables, context)
     match rule.shape, rule.table, call.args:
-        case TermShape.ENTITY, str(table), (entity, *block) if len(block) <= 1:
-            return Call(
-                rule.neutral,
-                (_number(term.entity_id(table, entity)), *map(term.block, block)),
-            )
-        case TermShape.CONTRACT, str(table), (contract, *block) if len(block) <= 1:
+        case TermShape.ENTITY, str(table), (entity,):
+            return Call(rule.neutral, (_number(term.entity_id(table, entity)),))
+        case TermShape.CONTRACT, str(table), (contract,):
             contract_id = term.entity_id(table, contract)
             return Call(
                 rule.neutral.format(kind=tables.contract_kinds[contract_id]),
-                (_number(contract_id), *map(term.block, block)),
+                (_number(contract_id),),
             )
         case TermShape.LINE_FLOW, str(table), (source, target):
             return Call(
@@ -184,14 +181,11 @@ def translate_call(
                     Keyword("target_bus", _number(term.entity_id(table, target))),
                 ),
             )
-        case TermShape.UNIT_GROUP, str(table), (plant, number, *block) if (
-            len(block) <= 1
-        ):
+        case TermShape.UNIT_GROUP, str(table), (plant, number):
             return Call(
                 rule.neutral,
                 (
                     _number(term.entity_id(table, plant)),
-                    *map(term.block, block),
                     Keyword("unit_group", _number(term.unit_group(plant, number))),
                 ),
             )
@@ -213,11 +207,11 @@ def _term_name(written: Name | Call, context: str, *, in_condition: bool) -> str
     )
 
 
-def bus_load_sum(tables: EntityTables, block: tuple[Number, ...]) -> Node:
+def bus_load_sum(tables: EntityTables) -> Node:
     """The load of every bus of the case, each bus once however many
     submarket codes name it, summed in ascending id order."""
     loads: list[Node] = [
-        Call("bus_load_value", (_number(bus), *block))
+        Call("bus_load_value", (_number(bus),))
         for bus in sorted(set(tables.code_map["submarkets"].values()))
     ]
     if not loads:
@@ -250,11 +244,6 @@ class _TermCall:
         if isinstance(node, Number) and _CODE_RE.fullmatch(node.text):
             return int(node.text)
         raise self.malformed(f"{render(node)} is not a non-negative integer code")
-
-    def block(self, node: Node) -> Number:
-        if isinstance(node, Number):
-            return node
-        raise self.malformed(f"block {render(node)} is not a number")
 
     def entity_id(self, table: str, node: Node) -> int:
         code = self.code(node)
