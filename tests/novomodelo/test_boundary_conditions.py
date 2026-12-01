@@ -73,18 +73,9 @@ def test_worked_example() -> None:
         "hydros",
         "thermals",
     ]
-
-
-def test_schema_url_is_the_registered_one_and_incoming_schema_is_ignored() -> None:
-    result = plant_keyed_boundary(
-        {"$schema": "legacy-url", "storage": []}, None, _STAGES
+    assert result.boundary_conditions["$schema"] == schema_url_for(
+        "boundary_conditions.json"
     )
-
-    assert result.boundary_conditions == {
-        "$schema": schema_url_for("boundary_conditions.json"),
-        "hydros": [],
-        "thermals": [],
-    }
 
 
 def test_hydro_entry_keys_follow_the_fixed_order_and_omit_missing_data() -> None:

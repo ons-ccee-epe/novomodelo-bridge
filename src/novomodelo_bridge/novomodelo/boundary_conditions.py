@@ -22,7 +22,6 @@ from novomodelo_bridge.novomodelo.schemas import schema_url_for
 
 _INITIAL_KEYS = frozenset(
     {
-        "$schema",
         "storage",
         "filling_storage",
         "recent_observations",
