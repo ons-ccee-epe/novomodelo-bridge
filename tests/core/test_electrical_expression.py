@@ -16,7 +16,6 @@ from novomodelo_bridge.core.electrical_expression import (
     PEQ_TOKEN,
     SE_TOKEN,
     Bucket,
-    MalformedElectricalExpression,
     ParsedTerm,
     UnrecognizedElectricalToken,
     UnsupportedElectricalExpression,
@@ -26,6 +25,7 @@ from novomodelo_bridge.core.electrical_expression import (
     parse_linear_expression,
     term_text,
 )
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 
 
 @dataclass(frozen=True)

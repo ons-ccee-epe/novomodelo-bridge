@@ -35,15 +35,15 @@ from novomodelo_bridge.core.diagnostics import (
     Severity,
     emit,
 )
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
-from novomodelo_bridge.core.errors import UnsupportedSourceError
-from novomodelo_bridge.decomp.converters.libs_electrical_parser import (
+from novomodelo_bridge.core.electrical_language import (
     Binary,
     Call,
     Group,
     Keyword,
+    MalformedElectricalExpression,
     Name,
     NameKind,
+    Node,
     Number,
     Param,
     Unary,
@@ -54,6 +54,7 @@ from novomodelo_bridge.decomp.converters.libs_electrical_parser import (
     parse_expression,
     render,
 )
+from novomodelo_bridge.core.errors import UnsupportedSourceError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence, Set
@@ -66,7 +67,6 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.converters.libs_electrical import (
         LibsElectricalModel,
     )
-    from novomodelo_bridge.decomp.converters.libs_electrical_parser import Node
 
 _LOG = logging.getLogger(__name__)
 

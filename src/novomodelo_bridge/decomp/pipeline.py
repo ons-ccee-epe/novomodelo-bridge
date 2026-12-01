@@ -37,7 +37,7 @@ from novomodelo_bridge.core.diversion import (
     is_unlimited_flow,
     unlimited_channels_diagnostic,
 )
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.generic_constraint_builder import (
     ConstraintIdAllocator,
@@ -2572,7 +2572,7 @@ def _electrical_generic_outputs(
     FieldParseError
         A text of *source* is malformed, or a restriction needs
         *default_penalty* and it is not above 0
-        (:class:`~novomodelo_bridge.core.electrical_expression.MalformedElectricalExpression`).
+        (:class:`~novomodelo_bridge.core.electrical_language.MalformedElectricalExpression`).
     UnsupportedSourceError
         A text of *source* writes the load as an LP term outside a condition,
         or cites an entity the converted case lacks.

@@ -13,9 +13,13 @@ import pandas as pd
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.electrical_language import NameKind, classify_name
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.converters.libs_electrical import (
+    ElectricalAlias,
+    ElectricalExpression,
     FormulaOverride,
+    LibsElectricalModel,
     PeriodPatamarOverride,
     ViolationRow,
     _stage_of_date,
@@ -62,6 +66,20 @@ def test_expressions_indexed_by_name() -> None:
     assert model.expressions["FNESE"].formula == "ener_interc(3,1) - ener_interc(1,3)"
     assert model.expressions["RNE"].code == 2
     assert model.expressions["RNE"].formula == "ger_usih(10)"
+
+
+def test_the_model_is_the_scope_of_the_names_its_file_declares() -> None:
+    model = LibsElectricalModel(
+        expressions={"FNESE": ElectricalExpression(code=1, name="FNESE", formula="1")},
+        aliases={"MM": ElectricalAlias(code=1, name="MM", values={})},
+        restrictions={},
+        rules={},
+    )
+
+    assert (model.is_expression("FNESE"), model.is_expression("MM")) == (True, False)
+    assert (model.is_alias("MM"), model.is_alias("FNESE")) == (True, False)
+    assert classify_name("FNESE", model) is NameKind.EXPRESSION
+    assert classify_name("MM", model) is NameKind.ALIAS
 
 
 def test_aliases_with_period_patamar_values_including_na_patamar() -> None:

@@ -10,7 +10,7 @@ from dataclasses import replace
 import pyarrow as pa
 import pytest
 
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.core.generic_constraint_builder import GENERIC_BOUNDS_SCHEMA
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     EmittedConstraint,

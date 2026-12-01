@@ -194,13 +194,23 @@ class LibsElectricalModel:
     ``expressions``/``aliases`` are keyed by their string identifier
     (``identificador_expressao``/``identificador_alias``); ``restrictions``
     by ``codigo_restricao``; ``rules`` (the raw ``regra_ativacao`` text) by
-    ``codigo_regra_ativacao``.
+    ``codigo_regra_ativacao``. It is the
+    :class:`~novomodelo_bridge.core.electrical_language.NameScope` its texts'
+    names are classified in.
     """
 
     expressions: Mapping[str, ElectricalExpression]
     aliases: Mapping[str, ElectricalAlias]
     restrictions: Mapping[int, ElectricalRestriction]
     rules: Mapping[int, str]
+
+    def is_expression(self, name: str) -> bool:
+        """Whether the file declares the named expression *name*."""
+        return name in self.expressions
+
+    def is_alias(self, name: str) -> bool:
+        """Whether the file declares the data alias *name*."""
+        return name in self.aliases
 
 
 class _ElectricalCards(Protocol):

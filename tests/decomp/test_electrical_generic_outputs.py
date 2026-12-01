@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     GenericOutputs,

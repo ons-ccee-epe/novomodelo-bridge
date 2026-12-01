@@ -10,7 +10,7 @@ from dataclasses import replace
 
 import pytest
 
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.decomp.converters.electrical_constraints import read_cells
 from novomodelo_bridge.decomp.converters.libs_electrical import (
     ElectricalAlias,

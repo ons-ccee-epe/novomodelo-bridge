@@ -19,19 +19,23 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TYPE_CHECKING
-
-from novomodelo_bridge.core.electrical_expression import (
-    PEQ_PREFIX,
-    MalformedElectricalExpression,
-)
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from novomodelo_bridge.decomp.converters.libs_electrical import (
-        LibsElectricalModel,
-    )
+PEQ_PREFIX = "peq_"
+
+
+class MalformedElectricalExpression(ValueError):
+    """Formula text the source model's grammar rejects: unbalanced
+    parentheses, a non-numeric coefficient or argument, a function the
+    grammar lacks or given the wrong number of arguments, a reference to a
+    restriction the file does not declare, or a reference cycle.
+
+    The caller that knows the file and the constraint turns it into a
+    :class:`~novomodelo_bridge.core.errors.FieldParseError`.
+    """
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,18 @@ class Keyword:
 type Node = Number | Name | Call | Unary | Binary | Group | Param | Keyword
 
 
+class NameScope(Protocol):
+    """The names one track's electrical file declares."""
+
+    def is_expression(self, name: str) -> bool:
+        """Whether the file declares the named expression *name*."""
+        ...
+
+    def is_alias(self, name: str) -> bool:
+        """Whether the file declares the data alias *name*."""
+        ...
+
+
 class NameKind(Enum):
     """What a name written without parentheses refers to (:func:`classify_name`)."""
 
@@ -116,13 +132,13 @@ _BUILTIN_NAMES = {
 }
 
 
-def classify_name(name: str, model: LibsElectricalModel) -> NameKind:
-    """What *name* refers to, in the source model's order: a declared named
-    expression, then a declared data alias, then a built-in data term, then a
-    ``peq_`` small-plant series."""
-    if name in model.expressions:
+def classify_name(name: str, scope: NameScope) -> NameKind:
+    """What *name* refers to, in the source model's order: a named expression
+    *scope* declares, then a data alias it declares, then a built-in data
+    term, then a ``peq_`` small-plant series."""
+    if scope.is_expression(name):
         return NameKind.EXPRESSION
-    if name in model.aliases:
+    if scope.is_alias(name):
         return NameKind.ALIAS
     if name in _BUILTIN_NAMES:
         return _BUILTIN_NAMES[name]

@@ -1,25 +1,25 @@
-"""Tier-1 tests for the source-model electrical DSL parser."""
+"""Tier-1 tests for the source-model electrical DSL parser.
+
+DECOMP's LIBS model as a name scope is covered in
+``tests/decomp/test_libs_electrical.py``.
+"""
 
 from __future__ import annotations
 
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
 
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
-from novomodelo_bridge.decomp.converters.libs_electrical import (
-    ElectricalAlias,
-    ElectricalExpression,
-    LibsElectricalModel,
-)
-from novomodelo_bridge.decomp.converters.libs_electrical_parser import (
+from novomodelo_bridge.core.electrical_language import (
     Binary,
     Call,
     Group,
     Keyword,
+    MalformedElectricalExpression,
     Name,
     NameKind,
     Node,
@@ -46,21 +46,16 @@ def _call(name: str, *args: Node) -> Call:
     return Call(name, args)
 
 
-def _model(
-    expressions: tuple[str, ...], aliases: tuple[str, ...]
-) -> LibsElectricalModel:
-    return LibsElectricalModel(
-        expressions={
-            name: ElectricalExpression(code=code, name=name, formula="ger_usih(1)")
-            for code, name in enumerate(expressions)
-        },
-        aliases={
-            name: ElectricalAlias(code=code, name=name, values={})
-            for code, name in enumerate(aliases)
-        },
-        restrictions={},
-        rules={},
-    )
+@dataclass(frozen=True)
+class _Scope:
+    expressions: frozenset[str] = frozenset()
+    aliases: frozenset[str] = frozenset()
+
+    def is_expression(self, name: str) -> bool:
+        return name in self.expressions
+
+    def is_alias(self, name: str) -> bool:
+        return name in self.aliases
 
 
 def test_parse_keeps_the_group_and_does_not_distribute() -> None:
@@ -356,9 +351,9 @@ def test_iter_nodes_visits_every_node_in_preorder() -> None:
 
 
 def test_classify_name_follows_the_source_order() -> None:
-    model = _model(
-        expressions=("BOTH", "peq_N_SE"),
-        aliases=("BOTH", "MMGDSECO", "val_demanda_sin"),
+    scope = _Scope(
+        expressions=frozenset({"BOTH", "peq_N_SE"}),
+        aliases=frozenset({"BOTH", "MMGDSECO", "val_demanda_sin"}),
     )
     expected = {
         "BOTH": NameKind.EXPRESSION,
@@ -372,8 +367,8 @@ def test_classify_name_follows_the_source_order() -> None:
         "ZZTOP": NameKind.UNRECOGNIZED,
     }
 
-    assert {name: classify_name(name, model) for name in expected} == expected
-    assert classify_name("val_demanda_sin", _model((), ())) is NameKind.LOAD
+    assert {name: classify_name(name, scope) for name in expected} == expected
+    assert classify_name("val_demanda_sin", _Scope()) is NameKind.LOAD
 
 
 @pytest.mark.parametrize(
@@ -394,12 +389,12 @@ def test_split_small_plant_splits_at_the_last_underscore(
     assert split_small_plant(name) == parts
 
 
-def test_parser_loads_neither_pandas_nor_the_reader() -> None:
+def test_parser_loads_neither_pandas_nor_a_track() -> None:
     probe = (
         "import sys\n"
-        "import novomodelo_bridge.decomp.converters.libs_electrical_parser\n"
-        "print(sorted({'pandas', 'novomodelo_bridge.decomp.converters.libs_electrical'}"
-        " & set(sys.modules)))"
+        "import novomodelo_bridge.core.electrical_language\n"
+        "print(sorted(name for name in sys.modules if name == 'pandas' or "
+        "name.startswith(('novomodelo_bridge.decomp', 'novomodelo_bridge.newave'))))"
     )
 
     result = subprocess.run(

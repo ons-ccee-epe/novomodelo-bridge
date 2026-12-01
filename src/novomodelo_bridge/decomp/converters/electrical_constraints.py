@@ -37,7 +37,22 @@ from novomodelo_bridge.core.diagnostics import (
     Severity,
     emit,
 )
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_language import (
+    Binary,
+    Call,
+    Group,
+    MalformedElectricalExpression,
+    Name,
+    NameKind,
+    Node,
+    Number,
+    Unary,
+    classify_name,
+    is_data_term,
+    iter_nodes,
+    parse_condition,
+    parse_expression,
+)
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
     hard_slack,
@@ -46,20 +61,6 @@ from novomodelo_bridge.core.generic_constraint_builder import (
 from novomodelo_bridge.decomp.converters.electrical_translate import (
     Translator,
     build_name_table,
-)
-from novomodelo_bridge.decomp.converters.libs_electrical_parser import (
-    Binary,
-    Call,
-    Group,
-    Name,
-    NameKind,
-    Number,
-    Unary,
-    classify_name,
-    is_data_term,
-    iter_nodes,
-    parse_condition,
-    parse_expression,
 )
 
 if TYPE_CHECKING:
@@ -75,7 +76,6 @@ if TYPE_CHECKING:
         ElectricalRestriction,
         LibsElectricalModel,
     )
-    from novomodelo_bridge.decomp.converters.libs_electrical_parser import Node
     from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
 

@@ -9,7 +9,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_language import (
+    Call,
+    Keyword,
+    MalformedElectricalExpression,
+    Number,
+    parse_expression,
+    render,
+)
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.decomp.converters.contracts import Contract
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
@@ -32,13 +39,6 @@ from novomodelo_bridge.decomp.converters.libs_electrical import (
     FormulaOverride,
     LibsElectricalModel,
     PeriodPatamarOverride,
-)
-from novomodelo_bridge.decomp.converters.libs_electrical_parser import (
-    Call,
-    Keyword,
-    Number,
-    parse_expression,
-    render,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.decomp.conftest import weekly_calendar

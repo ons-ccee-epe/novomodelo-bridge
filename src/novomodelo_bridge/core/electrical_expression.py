@@ -24,6 +24,10 @@ from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
 from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
+from novomodelo_bridge.core.electrical_language import (
+    PEQ_PREFIX,
+    MalformedElectricalExpression,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -40,7 +44,6 @@ CMO_DEMAND_TOKENS = frozenset({"demanda", "demanda_sin"})
 #: ``dadger`` ``PQ`` series' generation. The series name keeps its own
 #: underscores (``N_PCHgd``), so only the last ``_`` separates the suffix.
 PEQ_TOKEN = "peq"
-PEQ_PREFIX = "peq_"
 
 #: Reserved token for a ``ger_usit(c)`` whose ``c`` is a GNL plant
 #: (:attr:`ExpressionScope.gnl_thermal_codes`): its generation is commanded,
@@ -145,17 +148,6 @@ class ExpressionScope(Protocol):
                 for ``re`` to reference; the message says why.
         """
         ...
-
-
-class MalformedElectricalExpression(ValueError):
-    """Formula text the source model's grammar rejects: unbalanced
-    parentheses, a non-numeric coefficient or argument, a function the
-    grammar lacks or given the wrong number of arguments, a reference to a
-    restriction the file does not declare, or a reference cycle.
-
-    The caller that knows the file and the constraint turns it into a
-    :class:`~novomodelo_bridge.core.errors.FieldParseError`.
-    """
 
 
 class UnsupportedElectricalExpression(ValueError):

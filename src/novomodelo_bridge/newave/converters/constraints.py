@@ -43,7 +43,6 @@ from novomodelo_bridge.core.electrical_expression import (
     SE_TOKEN,
     Bucket,
     DataContext,
-    MalformedElectricalExpression,
     ParsedTerm,
     UnrecognizedElectricalToken,
     UnsupportedElectricalExpression,
@@ -53,6 +52,7 @@ from novomodelo_bridge.core.electrical_expression import (
     parse_linear_expression,
     term_text,
 )
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.core.errors import (
     BridgeError,
     FieldParseError,
