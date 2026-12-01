@@ -63,6 +63,7 @@ from novomodelo_bridge.core.electrical_translate import (
     Translation,
     Translator,
     load_term_diagnostic,
+    reject_cycles,
 )
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
@@ -1201,28 +1202,12 @@ def _reject_cycles(
             (``E -> restriction_1_formula -> E``).
     """
     cited = _citations(model)
-    path: list[ReadKey] = []
-    acyclic: set[ReadKey] = set()
 
-    def visit(key: ReadKey) -> None:
-        if key in path:
-            cycle = [name for _, name in (*path[path.index(key) :], key)]
-            raise MalformedElectricalExpression(
-                "electrical expressions form a cycle: "
-                + " -> ".join(
-                    names.reference(name) if isinstance(name, int) else name
-                    for name in cycle
-                )
-            )
-        if key not in acyclic:
-            path.append(key)
-            for successor in cited.get(key, ()):
-                visit(successor)
-            path.pop()
-            acyclic.add(key)
+    def label(key: ReadKey) -> str:
+        _, name = key
+        return names.reference(name) if isinstance(name, int) else name
 
-    for key in sorted(cited.keys() & reads.keys()):
-        visit(key)
+    reject_cycles(cited, sorted(cited.keys() & reads.keys()), label)
 
 
 def _expression_records(

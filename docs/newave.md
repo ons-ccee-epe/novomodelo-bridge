@@ -34,8 +34,10 @@ UTF-8 when they are valid UTF-8 and as Latin-1 otherwise.
 The electrical-constraint file is read record by record, and a record name is
 recognized only in upper case, as the manual writes it. `check newave` and
 `convert newave` warn about every line that is not a record it reads
-(`libs-unread-lines`). A blank limit is unbounded, as the manual states. A conditional limit (`se(...)`) is
-not converted, and makes the case fail to convert.
+(`libs-unread-lines`). A blank limit is unbounded, as the manual states. A limit
+written as an expression, such as a conditional `se(...)` limit, is not
+converted yet, and makes the case fail to convert; so does a limit that is
+neither a number nor an expression.
 
 Many inputs are optional (`modif.dat`, `cvar.dat`, `curva.dat`, `agrint.dat`,
 and others). `check newave` prints one line per optional input that is absent
@@ -116,17 +118,37 @@ the same output.
   minimum storage for operating the channel (`volume_desvio` in `hidr.dat`) is
   not converted.
 - **Constraints.** The minimum-storage security curve (`curva.dat`), electric
-  constraints (`restricao-eletrica.csv`), and interchange group limits
-  (`agrint.dat`) all become Novomodelo generic constraints: linear expressions over
-  storage, generation, and exchange variables with per-stage bounds. A term
-  that is zero in NEWAVE too is left out of its sum with a note and the rest
-  of the constraint is kept: an interchange term on a subsystem pair without
-  a line, or, in an electric constraint, a term on a `confhd.dat` plant the
-  case leaves out because it generates nothing (fictitious, `NC`, or `NE`
-  with no row in `exph.dat`). An electric-constraint term on a plant
-  `confhd.dat` or `conft.dat` does not declare, or on an `NE` plant with unit
-  rows but no filling row in `exph.dat`, which the case does not hold yet,
-  leaves the whole constraint out with a warning naming the term.
+  constraints (`restricao-eletrica.csv` and `re.dat`), and interchange group
+  limits (`agrint.dat`) all become Novomodelo generic constraints: linear
+  expressions over storage, generation, and exchange variables with per-stage
+  bounds. A `restricao-eletrica.csv` formula is translated term by term into
+  Novomodelo's vocabulary and entity ids, as the DECOMP electrical-constraint
+  file is: `ger_usih` and `ger_usit` become the plant's generation,
+  `ener_interc(x, y)` the flow from `x` to `y`, `demanda` and `val_demanda` the
+  subsystem's load, `demanda_sin` and `val_demanda_sin` the sum of every
+  subsystem's load, `se(c, a, b)` an `if(c, a, b)`, and `re(R)` a reference to
+  constraint R's formula, which `constraints/generic_constraints.json` writes
+  among its expressions. The bounds hold the limits as the file declares them:
+  the load and the constants of the formula shift them in Novomodelo as they do
+  in NEWAVE. NEWAVE adds the multiplier of a constraint that writes a bare
+  `demanda` or `demanda_sin` to the marginal cost of the subsystems whose load
+  it reads, and Novomodelo does not, so a warning lists those constraints. A
+  formula that does not parse, names a function or a name NEWAVE lacks, gives a
+  term other arguments than it takes (a block argument among them), reads with
+  `re` a constraint without a formula, or reads formulas in a cycle makes the
+  case fail to convert, and so does a `se` whose branches write different
+  generation or interchange terms. A constraint with a term the case cannot
+  carry (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande` or a
+  `peq_` series), or with a term on a subsystem `sistema.dat` does not declare,
+  is left out with a warning naming the term. A term that is zero in NEWAVE too
+  is left out of its sum with a note and the rest of the constraint is kept: an
+  interchange term on a subsystem pair without a line, or, in an electric
+  constraint, a term on a `confhd.dat` plant the case leaves out because it
+  generates nothing (fictitious, `NC`, or `NE` with no row in `exph.dat`). An
+  electric-constraint term on a plant `confhd.dat` or `conft.dat` does not
+  declare, or on an `NE` plant with unit rows but no filling row in `exph.dat`,
+  which the case does not hold yet, leaves the whole constraint out with a
+  warning naming the term.
 - **Risk.** The CVaR setting in `dger.dat` selects expectation, constant CVaR,
   or per-stage CVaR from `cvar.dat`. If `dger.dat` asks for CVaR and
   `cvar.dat` is absent, the converter falls back to expectation and says so.

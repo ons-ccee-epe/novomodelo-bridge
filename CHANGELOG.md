@@ -80,6 +80,10 @@ links are cobre-bridge's.
   electrical-constraint card whose range ends before it starts**, where it
   dropped or kept the range, and on a period outside the study, where it gave
   `unexpected-error`. The error names the file and field; correct the deck.
+- **BREAKING: `convert newave` translates `restricao-eletrica.csv` as DECOMP's,
+  limits as declared:** `se` converts, `ener_interc` on an undeclared subsystem
+  drops its constraint, and a bad formula stops it, as a `se` limit does
+  (`source-unsupported`, was `source-file-missing`). Results change; reconvert.
 - **BREAKING: `compare newave`, `compare decomp` and `dashboard` read the
   generic constraints from novomodelo 0.23's `generic_constraints/rows.parquet`
   and `terms.parquet`**; rerun a 0.22 case with novomodelo 0.23. A bound

@@ -2506,22 +2506,6 @@ def _special_scalar_parameters(
     )
 
 
-def _generic_constraints_document(
-    constraints: list[dict], expressions: list[dict]
-) -> dict:
-    """The ``constraints/generic_constraints.json`` document of *constraints*,
-    with the ``expressions`` key only when *expressions* is not empty."""
-    document: dict = {
-        "$schema": novomodelo_schemas.schema_url_for(
-            "constraints/generic_constraints.json"
-        ),
-        "constraints": constraints,
-    }
-    if expressions:
-        document["expressions"] = expressions
-    return document
-
-
 def _write_generic_constraints(
     writer: CaseWriter,
     emitted: Sequence[constraints_conv.DecompGenericResult | GenericConstraintResult],
@@ -2542,7 +2526,9 @@ def _write_generic_constraints(
     if generic_constraints or generic_expressions:
         writer.write_json(
             "constraints/generic_constraints.json",
-            _generic_constraints_document(generic_constraints, generic_expressions),
+            novomodelo_schemas.generic_constraints_document(
+                generic_constraints, generic_expressions
+            ),
         )
     if any(table.num_rows for table in generic_bound_tables):
         writer.write_parquet(

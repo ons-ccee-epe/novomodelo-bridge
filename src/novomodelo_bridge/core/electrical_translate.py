@@ -20,7 +20,9 @@ A term on an entity outside the case is written as ``0`` and reported by its
 cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`): an
 entity the case leaves out because it generates nothing, a pair of buses no
 line joins, or a code the case does not hold. Whether that leaves the term or
-the whole constraint out is the track's to apply (:class:`Translation`).
+the whole constraint out is the track's to apply (:class:`Translation`). A
+term the track's case cannot carry (:attr:`EntityTables.not_converted`) is
+written as ``0`` too and listed, for the track to leave its constraint out.
 
 Every other name a text cites, and the formula of the restriction an
 ``re(R)`` cites, translates to the node the track's
@@ -29,7 +31,9 @@ evaluates nothing: a ``se`` conditional is an ``if`` with its condition and
 both branches translated. A formula and each side of a relation are then
 lowered as novomodelo lowers them, with the named expressions they cite
 inlined, to refuse a ``se`` novomodelo cannot select between
-(:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
+(:func:`~novomodelo_bridge.core.electrical_branches.check_branches`), and
+:func:`reject_cycles` refuses named expressions that cite each other in a
+cycle.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from typing import TYPE_CHECKING, Protocol
 from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
 from novomodelo_bridge.core.electrical_branches import DATA_TERMS, Body, check_branches
 from novomodelo_bridge.core.electrical_language import (
+    PEQ_PREFIX,
     Binary,
     Call,
     Group,
@@ -67,7 +72,7 @@ from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.core.outside_terms import OutsideTerm
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 
 #: Entity table -> {source-model code: novomodelo id}.
 CodeMap = Mapping[str, Mapping[int, int]]
@@ -86,7 +91,9 @@ class EntityTables:
     line of the case, the lower id first. ``idle`` holds, by ``code_map`` table,
     the codes of the entities the case leaves out because they generate
     nothing, and ``ambiguous`` the codes the source model declares for more
-    than one entity, which ``code_map`` leaves out.
+    than one entity, which ``code_map`` leaves out. ``not_converted`` maps
+    each source term the track's case cannot carry, by its function or data
+    term name and every ``peq_`` series by :data:`PEQ_PREFIX`, to the reason.
     """
 
     code_map: CodeMap
@@ -95,6 +102,7 @@ class EntityTables:
     lines: frozenset[tuple[int, int]]
     idle: Mapping[str, frozenset[int]]
     ambiguous: Mapping[str, frozenset[int]]
+    not_converted: Mapping[str, str] = field(default_factory=dict)
 
 
 class TermShape(Enum):
@@ -106,6 +114,11 @@ class TermShape(Enum):
     CONTRACT = "contract"
     LINE_FLOW = "from, to"
     UNIT_GROUP = "plant, machine_set"
+
+    @property
+    def arity(self) -> int:
+        """How many arguments the term takes."""
+        return len(self.value.split(", ")) if self.value else 0
 
 
 @dataclass(frozen=True)
@@ -163,6 +176,16 @@ class OutsideHit:
 
 
 @dataclass(frozen=True)
+class NotConverted:
+    """A term the track's case cannot carry (:attr:`EntityTables.not_converted`),
+    which the translation writes as ``0``: the term as the source writes it
+    and the reason."""
+
+    term: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Translation:
     """A text in novomodelo's vocabulary and ids.
 
@@ -175,13 +198,15 @@ class Translation:
     holds each load as an LP term the text writes outside a condition, as the
     source writes it, in its own text and in the named expressions it cites
     outside a condition, directly or through others, each once, in the order
-    first reached; a condition holds none.
+    first reached; a condition holds none. ``not_converted`` holds the terms
+    the track's case cannot carry the text reaches, as ``outside`` does.
     """
 
     text: str
     outside: tuple[OutsideHit, ...]
     has_lp_term: bool
     load_terms: tuple[str, ...]
+    not_converted: tuple[NotConverted, ...] = ()
 
     @property
     def drops_constraint(self) -> bool:
@@ -199,10 +224,11 @@ class _Outside(Exception):
 
 def translate_call(
     call: Call, tables: EntityTables, *, context: str
-) -> Node | OutsideHit:
+) -> Node | OutsideHit | NotConverted:
     """Translate a source term call into its neutral term: a call, or the sum
     of the bus loads for the system load; an :class:`OutsideHit` when the call
-    cites an entity outside the case.
+    cites an entity outside the case, and a :class:`NotConverted` when the
+    track's case cannot carry the term, once its arguments fit the term.
 
     A code of an ``idle`` entity is outside the case as
     ``OutsideTerm.NOT_GENERATING``, checked first, and a code no table holds, or
@@ -238,6 +264,9 @@ def translate_call(
             f"{context}: {render(call)}: unknown function {call.name!r}"
         )
     term = _TermCall(call, rule.shape, tables, context)
+    if (reason := tables.not_converted.get(call.name)) is not None:
+        term.check_arguments()
+        return NotConverted(render(call), reason)
     try:
         return _neutral_call(term, rule)
     except _Outside as outside:
@@ -346,6 +375,12 @@ class _TermCall:
             return int(node.text)
         raise self.malformed(f"{render(node)} is not a non-negative integer code")
 
+    def check_arguments(self) -> None:
+        if len(self.call.args) != self.shape.arity:
+            raise self.malformed("wrong number of arguments")
+        for argument in self.call.args:
+            self.code(argument)
+
     def outside(self, cause: OutsideTerm, missing: str) -> _Outside:
         return _Outside(OutsideHit(render(self.call), cause, missing))
 
@@ -422,11 +457,13 @@ _OPERATORS = ("<=", ">=", "==")
 
 @dataclass
 class _Found:
-    """What translating one text finds in it: its outside terms, and its loads
-    as LP terms outside a condition (:class:`Translation`)."""
+    """What translating one text finds in it: its outside terms, its loads as
+    LP terms outside a condition, and its terms the case cannot carry
+    (:class:`Translation`)."""
 
     outside: list[OutsideHit] = field(default_factory=list)
     loads: list[str] = field(default_factory=list)
+    not_converted: list[NotConverted] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -437,6 +474,7 @@ class _Named:
     body: Body
     outside: tuple[OutsideHit, ...]
     loads: tuple[str, ...]
+    not_converted: tuple[NotConverted, ...]
 
 
 @dataclass(frozen=True)
@@ -462,7 +500,8 @@ class Translator:
         formula or a side of a relation holds a ``se`` novomodelo cannot
         select between
         (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`),
-        checked only when no outside term leaves the constraint out.
+        checked only when no outside term leaves the constraint out and the
+        text reaches no term the case cannot carry.
     """
 
     scope: TranslationScope
@@ -473,8 +512,14 @@ class Translator:
 
     def formula(self, text: str, *, context: str) -> Translation:
         """Translate an expression without a relation."""
-        node, outside, loads = self._expression(text, context)
-        return Translation(render(node), outside, self._has_lp_term(node, set()), loads)
+        node, outside, loads, not_converted = self._expression(text, context)
+        return Translation(
+            render(node),
+            outside,
+            self._has_lp_term(node, set()),
+            loads,
+            not_converted,
+        )
 
     def relation(
         self, lhs: str, operator: str, rhs: str, *, context: str
@@ -491,13 +536,14 @@ class Translator:
                 f"{context}: operator {operator!r} is not one of "
                 f"{', '.join(_OPERATORS)}"
             )
-        left, left_outside, left_loads = self._expression(lhs, context)
-        right, right_outside, right_loads = self._expression(rhs, context)
+        left, left_outside, left_loads, left_not = self._expression(lhs, context)
+        right, right_outside, right_loads, right_not = self._expression(rhs, context)
         return Translation(
             render(Binary(operator, left, right)),
             tuple(dict.fromkeys((*left_outside, *right_outside))),
             self._has_lp_term(left, set()) or self._has_lp_term(right, set()),
             tuple(dict.fromkeys((*left_loads, *right_loads))),
+            tuple(dict.fromkeys((*left_not, *right_not))),
         )
 
     def condition(self, text: str, *, context: str) -> Translation:
@@ -509,21 +555,19 @@ class Translator:
             own,
             in_condition=True,
         )
+        outside, not_converted = self._reached(node, own)
         return Translation(
-            render(node),
-            self._reached(node, own.outside),
-            self._has_lp_term(node, set()),
-            (),
+            render(node), outside, self._has_lp_term(node, set()), (), not_converted
         )
 
     def _expression(
         self, text: str, context: str
-    ) -> tuple[Node, tuple[OutsideHit, ...], tuple[str, ...]]:
+    ) -> tuple[Node, tuple[OutsideHit, ...], tuple[str, ...], tuple[NotConverted, ...]]:
         translated, source, own = self._translation(text, context)
-        outside = self._reached(translated, own.outside)
-        if not any(hit.cause.drops_constraint for hit in outside):
+        outside, not_converted = self._reached(translated, own)
+        if not not_converted and not any(hit.cause.drops_constraint for hit in outside):
             check_branches(translated, source, _where(text, context), self._body)
-        return translated, outside, self._loads(translated, own.loads)
+        return translated, outside, self._loads(translated, own.loads), not_converted
 
     def _translation(self, text: str, context: str) -> tuple[Node, Node, _Found]:
         source = parse_in_context(parse_expression, text, context)
@@ -544,6 +588,7 @@ class Translator:
                     Body(translated, source, text.context),
                     tuple(own.outside),
                     tuple(own.loads),
+                    tuple(own.not_converted),
                 )
         return self._named[name]
 
@@ -551,13 +596,18 @@ class Translator:
         named = self._lookup(name)
         return None if named is None else named.body
 
-    def _reached(self, node: Node, own: Iterable[OutsideHit]) -> tuple[OutsideHit, ...]:
-        """*own*, then the outside terms of the named expressions *node*
-        cites, directly or through others, each term once."""
-        hits = dict.fromkeys(own)
+    def _reached(
+        self, node: Node, own: _Found
+    ) -> tuple[tuple[OutsideHit, ...], tuple[NotConverted, ...]]:
+        """The outside terms and the terms the case cannot carry of *own*,
+        then those of the named expressions *node* cites, directly or through
+        others, each term once."""
+        outside = dict.fromkeys(own.outside)
+        not_converted = dict.fromkeys(own.not_converted)
         for named in self._cited(node):
-            hits.update(dict.fromkeys(named.outside))
-        return tuple(hits)
+            outside.update(dict.fromkeys(named.outside))
+            not_converted.update(dict.fromkeys(named.not_converted))
+        return tuple(outside), tuple(not_converted)
 
     def _loads(self, node: Node, own: Iterable[str]) -> tuple[str, ...]:
         """*own*, then the loads as LP terms of the named expressions *node*
@@ -649,10 +699,14 @@ class Translator:
         in_condition: bool,
     ) -> Node:
         """*call*, as the source spells it in *written*, translated, or ``0``
-        with its outside term added to *found*."""
+        with its outside term or the term the case cannot carry added to
+        *found*."""
         translated = translate_call(call, self.tables, context=where)
         if isinstance(translated, OutsideHit):
             found.outside.append(translated)
+            return Number("0")
+        if isinstance(translated, NotConverted):
+            found.not_converted.append(translated)
             return Number("0")
         if call.name in LOAD_AS_DATA and not in_condition:
             # TRACKED NOVOMODELO-GAP (C36): novomodelo reads the load only as
@@ -674,7 +728,11 @@ class Translator:
                 return self._call(
                     Call(name, ()), Name(name), where, found, in_condition=in_condition
                 )
-            case NameKind.DATA | NameKind.SMALL_PLANT:
+            case NameKind.DATA | NameKind.SMALL_PLANT as kind:
+                key = PEQ_PREFIX if kind is NameKind.SMALL_PLANT else name
+                if (reason := self.tables.not_converted.get(key)) is not None:
+                    found.not_converted.append(NotConverted(name, reason))
+                    return Number("0")
                 return self.scope.data(name)
             case NameKind.UNRECOGNIZED:
                 raise MalformedElectricalExpression(
@@ -690,6 +748,48 @@ class Translator:
                 f"{cited}: expected re(code), one non-negative integer restriction code"
             )
         return self.scope.reference(code, cited)
+
+
+def restriction_formula_name(code: int) -> str:
+    """The name of the expression an ``re(code)`` reads: the formula of
+    restriction *code*."""
+    return f"restriction_{code}_formula"
+
+
+def reject_cycles[K: Hashable](
+    cited: Mapping[K, Sequence[K]], roots: Iterable[K], label: Callable[[K], str]
+) -> None:
+    """Fail when the named expressions *roots* reach cite each other in a
+    cycle, which novomodelo rejects.
+
+    ``cited[key]`` lists the keys the text of *key* cites itself, in text
+    order; a key it lacks cites none. *label* names a key in the message.
+
+    Raises
+    ------
+    MalformedElectricalExpression
+        The first cycle reached, from the roots in order, each key by its
+        label and the repeated key at both ends (``A -> B -> A``).
+    """
+    path: list[K] = []
+    acyclic: set[K] = set()
+
+    def visit(key: K) -> None:
+        if key in path:
+            cycle = [*path[path.index(key) :], key]
+            raise MalformedElectricalExpression(
+                "electrical expressions form a cycle: "
+                + " -> ".join(label(step) for step in cycle)
+            )
+        if key not in acyclic:
+            path.append(key)
+            for successor in cited.get(key, ()):
+                visit(successor)
+            path.pop()
+            acyclic.add(key)
+
+    for root in roots:
+        visit(root)
 
 
 def reference_code(reference: Call) -> int | None:

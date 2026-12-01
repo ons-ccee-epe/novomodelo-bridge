@@ -30,12 +30,12 @@ from novomodelo_bridge.decomp.converters.electrical_constraints import (
     build_generic_outputs,
 )
 from novomodelo_bridge.decomp.converters.libs_electrical import read_libs_electrical
-from novomodelo_bridge.decomp.pipeline import _generic_constraints_document
 from novomodelo_bridge.novomodelo.case_writer import CaseWriter
 from novomodelo_bridge.novomodelo.scalar_parameters import (
     append_scalar_parameters,
     build_scalar_parameters,
 )
+from novomodelo_bridge.novomodelo.schemas import generic_constraints_document
 from tests.decomp.conftest import (
     alias,
     alias_valor,
@@ -148,7 +148,7 @@ def _outputs(*, short: bool = False) -> GenericOutputs:
 
 
 def _document(outputs: GenericOutputs) -> dict:
-    return _generic_constraints_document(outputs.constraints, outputs.expressions)
+    return generic_constraints_document(outputs.constraints, outputs.expressions)
 
 
 def _load(path: Path) -> dict:

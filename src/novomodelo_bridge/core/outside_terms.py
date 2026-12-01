@@ -6,7 +6,8 @@ note, and a term whose value is unknown leaves the whole constraint out with
 a warning, rather than convert a sum the source model does not bound. A
 constraint left with no LP term once the zero terms are left out is left out
 too, under the same warning. The two builders word those diagnostics for
-both tracks, under each track's own codes.
+DECOMP's electrical constraints, under its own codes; NEWAVE reports the same
+causes in its own diagnostics, which name the plant code or subsystem pair.
 """
 
 from __future__ import annotations

@@ -48,7 +48,8 @@ from novomodelo_bridge.newave.converters.constraints import (
     _ElectricSources,
     _ElectricTermSkip,
     _emit_electric_term_skips,
-    _read_formulas,
+    _entity_tables,
+    _translate_formulas,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_decomp_case
@@ -74,9 +75,13 @@ _NW_IDLE = frozenset({30})
 
 def _newave(sources: _ElectricSources) -> _Outcome:
     skips: list[_ElectricTermSkip] = []
+    tables = _entity_tables(_NW_ID_MAP, _NW_LINES, _NW_IDLE)
     with dx.collect() as collected:
+        formulas = _translate_formulas(
+            sources.formulas, tables, Path("restricao-eletrica.csv")
+        )
         expression = _electric_expression(
-            1, sources, _NW_ID_MAP, _NW_LINES, _NW_IDLE, skips
+            1, formulas, sources, _NW_ID_MAP, _NW_IDLE, skips
         )
         _emit_electric_term_skips(skips)
     return _Outcome(
@@ -93,8 +98,7 @@ _NW_FORMULA_TERM = {
 
 def _newave_formula(cause: OutsideTerm) -> _Outcome:
     formula = f"ger_usih(10) + ger_usih(20) + {_NW_FORMULA_TERM[cause]}"
-    read = _read_formulas({1: formula}, Path("restricao-eletrica.csv"))
-    return _newave(_ElectricSources(read, {}, {}, {}, {}))
+    return _newave(_ElectricSources({1: formula}, {}, {}, {}, {}))
 
 
 _NW_RE_DAT_PLANT = {OutsideTerm.NOT_GENERATING: 30, OutsideTerm.ABSENT: 99}

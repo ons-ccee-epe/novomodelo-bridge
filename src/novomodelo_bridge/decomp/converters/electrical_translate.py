@@ -48,6 +48,7 @@ from novomodelo_bridge.core.electrical_translate import (
     NamedText,
     parse_in_context,
     reference_code,
+    restriction_formula_name,
 )
 
 if TYPE_CHECKING:
@@ -175,7 +176,7 @@ def build_name_table(
                 data_terms.add(name)
             case Call("re") if (code := reference_code(node)) is not None:
                 codes.add(code)
-    references = {code: f"restriction_{code}_formula" for code in sorted(codes)}
+    references = {code: restriction_formula_name(code) for code in sorted(codes)}
     if reserved_references := sorted(reserved.intersection(references.values())):
         raise ValueError(
             f"the generated expression names {reserved_references} are already "
