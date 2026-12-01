@@ -154,7 +154,8 @@ P16 = (
     "out must be exactly the source deck's NW plants, the plants DECOMP leaves "
     "out of its own pair. The export is refused when they are not, when a kept "
     "hydro drains into one, when a cut-building pool prices a transit bucket "
-    "of one, or when one has no initial storage in boundary_conditions.json."
+    "of one, or when one has no initial storage in boundary_conditions.json "
+    "(or the deprecated initial_conditions.json)."
 )
 
 
