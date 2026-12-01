@@ -82,6 +82,10 @@ links are cobre-bridge's.
   `demanda` or `demanda_sin` outside an activation rule or a `se` condition**;
   write `val_demanda` or `val_demanda_sin` instead. In a condition both read the
   load value, and `val_demanda_sin` is written as the sum of every bus's load.
+- **BREAKING: `compare newave`, `compare decomp` and `dashboard` read the
+  generic constraints from novomodelo 0.23's `generic_constraints/rows.parquet`
+  and `terms.parquet`**; rerun a 0.22 case with novomodelo 0.23. A bound
+  evaluated in each solve or held under an activation condition is not drawn.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
   times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
   is unchanged. Results change; reconvert DECOMP cases.

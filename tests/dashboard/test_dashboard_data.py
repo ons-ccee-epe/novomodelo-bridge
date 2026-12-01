@@ -25,11 +25,14 @@ from typer.testing import CliRunner
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.dashboard.data import (
     DashboardData,
+    GenericConstraintData,
     _cut_selection_per_stage,
     _load_policy_metadata,
     load_temporal_context,
 )
+from novomodelo_bridge.novomodelo.constraint_expr import resolve_generic_constraints
 from tests.conftest import (
+    generic_constraint_echo,
     hydro_with_group,
     requires_novomodelo_python,
     requires_writer_binding,
@@ -1184,3 +1187,21 @@ class TestCutSelectionPerStage:
     def test_an_empty_frame_is_returned_unchanged(self) -> None:
         frame = pd.DataFrame()
         assert _cut_selection_per_stage(frame) is frame
+
+
+def test_the_generic_constraint_bounds_leave_out_a_conditional_rows_limits() -> None:
+    echo = generic_constraint_echo(
+        [
+            (0, "RE_1", 0, None, "hydro_storage(id=0)", 1.0, None, 100.0),
+            (1, "RE_2", 0, None, "hydro_storage(id=1)", 1.0, None, 90.0),
+        ],
+        flags={1: (False, False, True)},
+    )
+    resolved = resolve_generic_constraints(
+        [{"id": 0, "name": "RE_1"}, {"id": 1, "name": "RE_2"}], echo, {}
+    )
+
+    bounds = GenericConstraintData(resolved).bounds
+
+    assert bounds["constraint_id"].tolist() == [0, 1]
+    assert bounds["bound_upper"].isna().tolist() == [False, True]

@@ -286,8 +286,10 @@ the `--json` status is `ok` only when every variable is close. The water values
 and the convergence bounds stay out of that judgement; below the table the
 console prints each model's final lower bound and simulated mean cost, the
 total of the report's cost breakdown. It also re-evaluates the
-converted generic constraints against both models' operation. With
-`--format html` it writes a multi-tab report.
+converted generic constraints against both models' operation. A bound
+Novomodelo evaluates in each solve, or one that holds only where an activation
+condition does, is not drawn, and the `generic-constraint-limit-not-drawn` note
+lists those constraints. With `--format html` it writes a multi-tab report.
 
 The exchanges between subsystems are judged by each subsystem's net import,
 the flow its lines carry in less the flow they carry out, against the nwlistop

@@ -633,6 +633,10 @@ console ends with each model's final lower bound and simulated mean cost. The
 lower bound includes the future cost at the end of the study, which the
 simulated mean cost leaves out, so the two rows are far apart on both models.
 
+In the generic-constraint charts, a bound Novomodelo evaluates in each solve,
+or one that holds only where an activation condition does, is not drawn, and
+the `generic-constraint-limit-not-drawn` note lists those constraints.
+
 Hydro storage is compared on useful volume, as DECOMP prints it: Novomodelo's
 means and P10–P90 bands leave out each plant's minimum storage. Outflow is
 turbined plus spilled flow on both sides. DECOMP's defluent flow in

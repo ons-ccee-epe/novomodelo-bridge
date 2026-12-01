@@ -25,7 +25,8 @@ import datetime
 import importlib.util
 import json
 import logging
-from collections.abc import Generator, Iterator
+import re
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypedDict
@@ -47,6 +48,7 @@ from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.files import NewaveFiles
+from novomodelo_bridge.novomodelo.constraint_expr import GenericConstraintEcho
 
 # Shared skip marker for tier-2 tests that need `novomodelo-python` (`import
 # novomodelo`). It skips them in an environment installed without
@@ -908,39 +910,107 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
 EchoTerm = tuple[int, str, int, int | None, str, float, float | None, float | None]
 
 
-def write_generic_constraint_echo(output_dir: Path, terms: list[EchoTerm]) -> None:
-    """Write a synthetic ``generic_constraints/resolved_echo.parquet``.
+def generic_constraint_echo(
+    terms: list[EchoTerm],
+    *,
+    flags: Mapping[int, tuple[bool, bool, bool]] | None = None,
+) -> GenericConstraintEcho:
+    """A synthetic echo, as novomodelo writes ``generic_constraints/rows.parquet``
+    and ``terms.parquet``.
 
     The ``variable`` text follows novomodelo's rendering (``kind(id=N, block=all)``);
-    ``variable_kind`` is its prefix and ``term_index`` its position within the
-    ``(constraint, stage, block)`` row.
+    ``variable_kind`` is its prefix, the entity, block and bus ids its ``id=``,
+    ``block=`` and ``bus=`` numbers, and ``term_index`` its position within the
+    ``(constraint, stage, block)`` row, whose bounds are its first term's.
+    *flags* maps a constraint id to its rows' ``(lower_per_solve,
+    upper_per_solve, has_active_when)``, all false by default.
     """
-    import pyarrow.parquet as pq
+
+    def label_id(label: str, key: str) -> int | None:
+        found = re.search(rf"\b{key}=(\d+)", label)
+        return int(found.group(1)) if found else None
 
     positions: dict[tuple[int, int, int | None], int] = {}
+    rows: dict[tuple[int, int, int | None], tuple[str, float | None, float | None]] = {}
     term_index: list[int] = []
-    for cid, _name, stage, block, *_rest in terms:
+    for cid, name, stage, block, _variable, _coefficient, lower, upper in terms:
         key = (cid, stage, block)
         term_index.append(positions.get(key, 0))
         positions[key] = term_index[-1] + 1
-    table = pa.table(
+        rows.setdefault(key, (name, lower, upper))
+    keys = list(rows)
+    row_flags = [(flags or {}).get(key[0], (False, False, False)) for key in keys]
+    row_frame = pl.DataFrame(
         {
-            "stage_id": pa.array([t[2] for t in terms], pa.int32()),
-            "block_id": pa.array([t[3] for t in terms], pa.int32()),
-            "constraint_id": pa.array([t[0] for t in terms], pa.int32()),
-            "constraint_name": pa.array([t[1] for t in terms], pa.string()),
-            "term_index": pa.array(term_index, pa.int32()),
-            "variable_kind": pa.array([t[4].split("(")[0] for t in terms], pa.string()),
-            "variable": pa.array([t[4] for t in terms], pa.string()),
-            "coefficient": pa.array([t[5] for t in terms], pa.float64()),
-            "bound_lower": pa.array([t[6] for t in terms], pa.float64()),
-            "bound_upper": pa.array([t[7] for t in terms], pa.float64()),
-            "derived_shape": pa.array(["floor"] * len(terms), pa.string()),
-            "slack_enabled": pa.array([True] * len(terms), pa.bool_()),
-            "slack_penalty": pa.array([1.0] * len(terms), pa.float64()),
-            "slack_penalty_basis": pa.array(["per_unit"] * len(terms), pa.string()),
-        }
+            "stage_id": [k[1] for k in keys],
+            "block_id": [k[2] for k in keys],
+            "constraint_id": [k[0] for k in keys],
+            "constraint_name": [rows[k][0] for k in keys],
+            "bound_lower": [rows[k][1] for k in keys],
+            "bound_upper": [rows[k][2] for k in keys],
+            "derived_shape": ["floor"] * len(keys),
+            "slack_enabled": [True] * len(keys),
+            "slack_penalty": [1.0] * len(keys),
+            "slack_penalty_basis": ["per_unit"] * len(keys),
+            "lower_per_solve": [f[0] for f in row_flags],
+            "upper_per_solve": [f[1] for f in row_flags],
+            "has_active_when": [f[2] for f in row_flags],
+        },
+        schema={
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "constraint_id": pl.Int32,
+            "constraint_name": pl.String,
+            "bound_lower": pl.Float64,
+            "bound_upper": pl.Float64,
+            "derived_shape": pl.String,
+            "slack_enabled": pl.Boolean,
+            "slack_penalty": pl.Float64,
+            "slack_penalty_basis": pl.String,
+            "lower_per_solve": pl.Boolean,
+            "upper_per_solve": pl.Boolean,
+            "has_active_when": pl.Boolean,
+        },
     )
-    path = output_dir / "generic_constraints" / "resolved_echo.parquet"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(table, path)
+    term_frame = pl.DataFrame(
+        {
+            "stage_id": [t[2] for t in terms],
+            "block_id": [t[3] for t in terms],
+            "constraint_id": [t[0] for t in terms],
+            "term_index": term_index,
+            "variable_kind": [t[4].split("(")[0] for t in terms],
+            "variable": [t[4] for t in terms],
+            "variable_entity_id": [label_id(t[4], "id") for t in terms],
+            "variable_block_id": [label_id(t[4], "block") for t in terms],
+            "variable_bus_id": [label_id(t[4], "bus") for t in terms],
+            "coefficient": [t[5] for t in terms],
+        },
+        schema={
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "constraint_id": pl.Int32,
+            "term_index": pl.Int32,
+            "variable_kind": pl.String,
+            "variable": pl.String,
+            "variable_entity_id": pl.Int32,
+            "variable_block_id": pl.Int32,
+            "variable_bus_id": pl.Int32,
+            "coefficient": pl.Float64,
+        },
+    )
+    return GenericConstraintEcho(row_frame, term_frame)
+
+
+def write_generic_constraint_echo(
+    output_dir: Path,
+    terms: list[EchoTerm],
+    *,
+    flags: Mapping[int, tuple[bool, bool, bool]] | None = None,
+) -> None:
+    """Write :func:`generic_constraint_echo` under *output_dir*'s
+    ``generic_constraints/``."""
+    echo = generic_constraint_echo(terms, flags=flags)
+    directory = output_dir / "generic_constraints"
+    directory.mkdir(parents=True, exist_ok=True)
+    echo.rows.write_parquet(directory / "rows.parquet")
+    echo.terms.write_parquet(directory / "terms.parquet")

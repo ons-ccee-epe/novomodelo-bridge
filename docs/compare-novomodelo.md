@@ -39,7 +39,7 @@ From each output directory the command reads:
 
 - `training/` and `simulation/`;
 - `hydro_models/fpha_hyperplanes.parquet`;
-- `generic_constraints/resolved_echo.parquet`.
+- `generic_constraints/rows.parquet` and `generic_constraints/terms.parquet`.
 
 From the case directory that holds the output, which is its parent, it reads:
 
@@ -126,7 +126,7 @@ listed below and the two final-bound rows described under
 | `line-limits` | The per-stage direct and reverse limits of each line from `constraints/line_bounds.parquet`. | No |
 | `energy-balance` | Hydro and thermal generation, deficit, excess and net load, by bus. | No |
 | `costs` | The cost breakdown by component, and the immediate and future cost of each stage. | No |
-| `generic-constraints` | Each generic constraint's left-hand side and bounds, evaluated for each output with its own definition. | No |
+| `generic-constraints` | Each generic constraint's left-hand side and bounds, evaluated for each output with its own definition. A bound Novomodelo evaluates in each solve, or one that holds only where an activation condition does, is not drawn. | No |
 | `production-function` | The fitted production planes of the hydro plants, evaluated on a shared grid. | No |
 | `operating-points` | Where each run operates its hydro plants, and the productivity each run's planes give at the other's points. | No |
 
@@ -337,7 +337,7 @@ comparison notes on stderr, and they are in `comparison.json` and in the
 | `entity-name-duplicated` | warning | A name belongs to more than one entity in one output, so the comparison leaves those entities out. Names that differ only in letter case or surrounding blanks count as one. |
 | `stage-sets-differ` | warning | Some stages are in one output only, so the comparison leaves them out and compares the stages both hold. Stage ids are 0-based. |
 | `section-unavailable` | warning | A section or a column is missing in one output or both, so the comparison leaves it out for both. A section of optional files missing in both outputs is not listed. |
-| `generic-constraint-differs` | warning | A generic constraint has the same name in both outputs and different terms, bounds or both over the stages both hold. The report draws it with the candidate's definition and evaluates each output with its own, so the two values are not those of one constraint. |
+| `generic-constraint-differs` | warning | A generic constraint has the same name in both outputs and different terms, bounds or both over the stages both hold. A bound that one output evaluates in each solve and the other fixes, or a row that only one holds under an activation condition, is a different bound. The report draws it with the candidate's definition and evaluates each output with its own, so the two values are not those of one constraint. |
 | `upper-bound-not-comparable` | note | The upper bounds are not judged, for the reason given by a comparability value. The notes under it give the upper-bound kind of each output. |
 | `iteration-counts-differ` | note | The two runs ended at different iterations, so a difference between their final bounds can come from the number of iterations. |
 | `same-output-compared` | note | Both arguments are the same directory, so every difference is zero. |
