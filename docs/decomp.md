@@ -147,8 +147,17 @@ value. A `se` whose branches differ in their LP terms or coefficients, or one
 that multiplies or divides an LP term, as in `se(c, 2, 3) * ger_usih(1)`,
 makes the deck fail to convert, with an error that names where the text is
 written, the text and the `se`, and the expression the `se` is written in when
-that is another one. A text novomodelo refuses for another reason, such as a
-product of two LP terms, converts, and novomodelo reports it.
+that is another one.
+
+The DECOMP manual defines a formula as a linear expression. A product of two LP
+terms, a division by an expression that reads an LP term, a division by zero,
+and a number or an operation on two numbers whose value is not finite make the
+deck fail to convert as malformed, in a relation, a condition, or an expression
+or `re(R)` formula they read. The error names where the text is written, the
+text and the step it refuses. As in the comparison of branches, only an
+operation on two numbers is folded: `0 * ger_usih(1) * ger_usih(2)` is still a
+product of two LP terms, and a division by an alias, a data term or an
+expression of arithmetic over data converts, whatever its values.
 
 A condition reads input data only, as the DECOMP manual has it cite input
 values: loads, aliases, data terms, and expressions and `re(R)` formulas that

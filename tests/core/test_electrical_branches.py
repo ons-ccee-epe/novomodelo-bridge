@@ -1,6 +1,6 @@
 """Tier-1 tests for the refusal of a ``se`` whose branches novomodelo cannot
-select between, through the translator, against a fake scope and synthetic
-entity tables.
+select between, and of a text that is not linear, through the translator,
+against a fake scope and synthetic entity tables.
 
 The DECOMP model as the scope is covered in
 ``tests/decomp/test_electrical_generic_outputs.py``.
@@ -120,16 +120,186 @@ def test_a_se_whose_branches_differ_in_constants_and_data_converts(text: str) ->
     assert _formula(text).count("if(") == text.count("se(")
 
 
+_PRODUCT = "a product of two LP terms is not linear"
+_DIVISION = "a division by an expression that reads an LP term is not linear"
+_BY_ZERO = "a division by zero"
+_NOT_FINITE = "evaluates to a value that is not finite"
+
+
 @pytest.mark.parametrize(
-    "text",
+    ("text", "cited", "problem"),
     [
-        pytest.param(_se(f"{_X} * {_Y}", _X), id="a-product-of-lp-terms"),
-        pytest.param(_se(f"{_X} / 0", f"2 * {_X}"), id="a-division-by-zero"),
-        pytest.param(_se(f"1E+308 * 10 * {_X}", _X), id="a-value-that-is-not-finite"),
+        pytest.param(f"{_X} * {_Y}", None, _PRODUCT, id="a-product-of-lp-terms"),
+        pytest.param(
+            f"1 + 2 * {_X} * ({_Y} + 1)",
+            f"2 * {_X} * ({_Y} + 1)",
+            _PRODUCT,
+            id="a-product-in-a-sum",
+        ),
+        pytest.param(f"0 * {_X} * {_Y}", None, _PRODUCT, id="a-zero-term-is-a-term"),
+        pytest.param(f"2 / {_X}", None, _DIVISION, id="a-division-by-an-lp-term"),
+        pytest.param(f"{_X} / ({_Y} + 1)", None, _DIVISION, id="a-division-by-a-sum"),
+        pytest.param(f"{_X} / 0", None, _BY_ZERO, id="a-division-by-zero"),
+        pytest.param(f"{_X} / (2 - 2)", None, _BY_ZERO, id="a-folded-zero"),
+        pytest.param(f"{_X} / -0", None, _BY_ZERO, id="a-signed-zero"),
+        pytest.param(f"A / 0 + {_X}", "A / 0", _BY_ZERO, id="a-parameter-over-zero"),
+        pytest.param(
+            f"1E+308 * 10 * {_X}", "1E+308 * 10", _NOT_FINITE, id="a-fold-past-finite"
+        ),
+        pytest.param(
+            f"1E+308 * (1E+308 * {_X})",
+            None,
+            _NOT_FINITE,
+            id="a-coefficient-past-finite",
+        ),
+        pytest.param(
+            f"1E+308 * {_X} + 1E+308 * {_X}",
+            None,
+            _NOT_FINITE,
+            id="coefficients-that-sum-past-finite",
+        ),
+        pytest.param(
+            f"{_X} - 1E+308 - 1E+308", None, _NOT_FINITE, id="a-constant-past-finite"
+        ),
+        pytest.param(
+            f"1E+999 * {_X}", "1E+999", "a number that is not finite", id="a-number"
+        ),
+        pytest.param(
+            _se(f"{_X} * {_Y}", _X),
+            f"{_X} * {_Y}",
+            _PRODUCT,
+            id="a-product-in-a-branch",
+        ),
+        pytest.param(
+            _se(f"{_X} / 0", f"2 * {_X}"), f"{_X} / 0", _BY_ZERO, id="zero-in-a-branch"
+        ),
+        pytest.param(
+            _se(f"1E+308 * 10 * {_X}", _X),
+            "1E+308 * 10",
+            _NOT_FINITE,
+            id="past-finite-in-a-branch",
+        ),
+        pytest.param(
+            f"se(val_demanda(1) / 0 > 1, 1, 2) + {_X}",
+            "val_demanda(1) / 0",
+            _BY_ZERO,
+            id="zero-in-a-condition",
+        ),
+        pytest.param(
+            f"{_se(_X, '0')} * {_Y}", None, _PRODUCT, id="a-se-that-writes-an-lp-term"
+        ),
+        pytest.param(
+            f"{_se(_X, f'2 * {_X}')} + {_X} * {_Y}",
+            f"{_X} * {_Y}",
+            _PRODUCT,
+            id="before-the-branches-are-compared",
+        ),
     ],
 )
-def test_a_text_novomodelo_refuses_for_another_reason_is_left_to_it(text: str) -> None:
-    assert _formula(text).count("if(") == 1
+def test_a_text_that_is_not_linear_is_malformed(
+    text: str, cited: str | None, problem: str
+) -> None:
+    message = f"{_CONTEXT}: electrical expression {text!r}: {cited or text}: {problem}"
+
+    with pytest.raises(MalformedElectricalExpression, match=f"^{re.escape(message)}$"):
+        _formula(text, _Scope(aliases=frozenset({"A"})))
+
+
+@pytest.mark.parametrize(
+    ("text", "body", "cited", "problem"),
+    [
+        pytest.param(f"E * {_X}", _Y, f"E * {_X}", _PRODUCT, id="a-product"),
+        pytest.param(f"{_X} / E", f"{_Y} + 1", f"{_X} / E", _DIVISION, id="a-division"),
+        pytest.param(
+            f"E + {_Y}",
+            f"{_X} * {_X}",
+            f"{_X} * {_X}, in expression E",
+            _PRODUCT,
+            id="a-product-in-it",
+        ),
+        pytest.param(
+            f"E + {_Y}",
+            f"{_X} / 0",
+            f"{_X} / 0, in expression E",
+            _BY_ZERO,
+            id="zero-in-it",
+        ),
+        pytest.param(
+            "1E+308 * E", f"1E+308 * {_X}", "1E+308 * E", _NOT_FINITE, id="past-finite"
+        ),
+    ],
+)
+def test_a_text_that_is_not_linear_through_an_expression_is_malformed(
+    text: str, body: str, cited: str, problem: str
+) -> None:
+    scope = _Scope(
+        expressions=frozenset({"E"}), bodies={"E": NamedText(body, "expression E")}
+    )
+    message = f"{_CONTEXT}: electrical expression {text!r}: {cited}: {problem}"
+
+    with pytest.raises(MalformedElectricalExpression, match=f"^{re.escape(message)}$"):
+        _formula(text, scope)
+
+
+@pytest.mark.parametrize(
+    ("text", "converted"),
+    [
+        pytest.param(f"2 * 3 * {_X}", "2 * 3 * hydro_generation(14)", id="numbers"),
+        pytest.param(
+            f"val_demanda(1) * val_demanda(3) * {_X}",
+            "bus_load_value(0) * bus_load_value(2) * hydro_generation(14)",
+            id="data",
+        ),
+        pytest.param(f"0 * {_X}", "0 * hydro_generation(14)", id="a-zero-coefficient"),
+        pytest.param(
+            f"{_X} / val_demanda(1)",
+            "hydro_generation(14) / bus_load_value(0)",
+            id="a-data-divisor",
+        ),
+        pytest.param(
+            f"{_X} / (A - A)",
+            "hydro_generation(14) / (@A - @A)",
+            id="a-parameter-divisor-left-to-its-values",
+        ),
+        pytest.param(
+            f"1E+308 * {_X} + 1E+308",
+            "1E+308 * hydro_generation(14) + 1E+308",
+            id="large-finite-numbers",
+        ),
+    ],
+)
+def test_a_product_or_a_division_novomodelo_accepts_converts(
+    text: str, converted: str
+) -> None:
+    assert _formula(text, _Scope(aliases=frozenset({"A"}))) == converted
+
+
+@pytest.mark.parametrize(
+    ("rule", "cited", "problem"),
+    [
+        pytest.param(
+            "val_demanda(1) / 0 > 1", "val_demanda(1) / 0", _BY_ZERO, id="zero"
+        ),
+        pytest.param(
+            "val_demanda(1) > 1E+308 * 10", "1E+308 * 10", _NOT_FINITE, id="past-finite"
+        ),
+        pytest.param(
+            "val_demanda(1) > 1 & A / (1 - 1) > 0",
+            "A / (1 - 1)",
+            _BY_ZERO,
+            id="in-the-second-comparison",
+        ),
+    ],
+)
+def test_an_activation_rule_that_divides_by_zero_is_malformed(
+    rule: str, cited: str, problem: str
+) -> None:
+    translator = Translator(_Scope(aliases=frozenset({"A"})), _TABLES)
+    message = f"activation rule 3: electrical expression {rule!r}: {cited}: {problem}"
+
+    with pytest.raises(MalformedElectricalExpression, match=f"^{re.escape(message)}$"):
+        translator.condition(rule, context="activation rule 3")
+    assert translator.condition("val_demanda(1) / A > 1", context="activation rule 3")
 
 
 _AVAILABILITY_SCALES = (

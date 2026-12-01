@@ -675,6 +675,83 @@ def test_a_text_novomodelo_cannot_read_fails(frames: Frames, message: str) -> No
         _outputs(frames)
 
 
+_NOT_LINEAR = "a product of two LP terms is not linear"
+_BY_ZERO = "a division by zero"
+
+
+@pytest.mark.parametrize(
+    ("frames", "message"),
+    [
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(6) * ger_usih(251)", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression 'ger_usih(6) * ger_usih(251)': "
+            f"ger_usih(6) * ger_usih(251): {_NOT_LINEAR}",
+            id="a-product-of-lp-terms",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "100 / ger_usih(6)", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression '100 / ger_usih(6)': "
+            "100 / ger_usih(6): a division by an expression that reads an LP term is "
+            "not linear",
+            id="a-division-by-an-lp-term",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(6) / 0", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression 'ger_usih(6) / 0': "
+            f"ger_usih(6) / 0: {_BY_ZERO}",
+            id="a-division-by-zero",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "1E+308 * 10 * ger_usih(6)", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression '1E+308 * 10 * ger_usih(6)': "
+            "1E+308 * 10: evaluates to a value that is not finite",
+            id="a-value-that-is-not-finite",
+        ),
+        pytest.param(
+            {
+                "expressao_eletrica": expressao((1, "E", "10 / 0")),
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(6) + E", "<=", "100")
+                ),
+            },
+            f"expression E: electrical expression '10 / 0': 10 / 0: {_BY_ZERO}",
+            id="a-data-only-expression",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(6)", "<=", "100")
+                ),
+                "restricao_eletrica_regra_ativacao": regra((201, "demanda(1) / 0 > 1")),
+                "restricao_eletrica_habilita": habilita((101, 201)),
+            },
+            "activation rule 201: electrical expression 'demanda(1) / 0 > 1': "
+            f"demanda(1) / 0: {_BY_ZERO}",
+            id="an-activation-rule",
+        ),
+    ],
+)
+def test_a_text_that_is_not_linear_fails(frames: Frames, message: str) -> None:
+    with pytest.raises(MalformedElectricalExpression, match=f"^{re.escape(message)}$"):
+        _outputs(frames)
+
+
 def test_conditions_that_read_data_convert() -> None:
     outputs = _outputs(
         {

@@ -1,12 +1,16 @@
-"""Refuse a translated ``if`` whose branches novomodelo cannot select between.
+"""Refuse a translated text novomodelo cannot lower to one linear form.
 
-novomodelo lowers each side of a constraint to one linear form, and an ``if``
-in it selects only the constant of that form: its branches must write the
-same LP variables with the same coefficients, and an ``if`` that multiplies
-or divides an LP variable would make a coefficient depend on the condition. A
-plant's availability cannot be the coefficient of an LP variable either.
-:func:`check_branches` builds the forms as novomodelo builds them and refuses
-what novomodelo refuses for these reasons.
+novomodelo lowers each side of a constraint to one linear form. It types the
+text first, and refuses a product of two LP variables, or a division by an
+expression that reads one, as not linear. It then folds each operation on two
+numbers into one, in a condition too, and refuses a division by zero and a
+value that is not finite. An ``if`` selects only the constant of the form:
+its branches must write the same LP variables with the same coefficients, and
+an ``if`` that multiplies or divides an LP variable would make a coefficient
+depend on the condition. A plant's availability cannot be the coefficient of
+an LP variable either. :func:`check_branches` types the text and builds the
+forms as novomodelo does, and refuses what novomodelo refuses for these
+reasons.
 
 A coefficient is compared as a program over numbers, parameters and data: an
 operation on two numbers is folded into one, and nothing else is simplified
@@ -18,6 +22,7 @@ value.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import math
 import operator
@@ -57,37 +62,48 @@ def check_branches(
     source: Node,
     where: str,
     bodies: Callable[[str], Body | None],
+    *,
+    rule: bool = False,
 ) -> None:
-    """Refuse *translated*, the translation of *source*, when an ``if`` in it,
-    or in a named expression it inlines, selects anything but a constant, or a
-    plant's availability multiplies or divides an LP variable.
+    """Refuse *translated*, the translation of *source*, when it, or a named
+    expression it inlines, is not linear, divides by zero or holds a value
+    that is not finite, holds an ``if`` that selects anything but a
+    constant, or a plant's availability that multiplies or divides an LP
+    variable; with *rule*, *translated* is an activation rule, all of which is
+    a condition.
 
     *where* names the text (``"restriction 405: electrical expression
     '...'"``), and every message starts with it. ``bodies(name)`` gives the
-    named expression ``@name`` inlines, or ``None`` for a parameter. A text
-    novomodelo refuses for another reason, such as a product of LP variables,
-    is left to novomodelo.
+    named expression ``@name`` inlines, or ``None`` for a parameter. The
+    text is typed before it is lowered, as novomodelo types it, so a product
+    that is not linear is refused before the branches are compared. A message
+    cites the step of the product or the sum up to the operand it refuses, the
+    number, or the ``se``, as written, and the expression it is written in
+    when that is not the text itself.
 
     Raises
     ------
+    MalformedElectricalExpression
+        A product of two LP variables, or a division by an expression that
+        reads one; a division by zero; a number, or an operation on two
+        numbers, whose value is not finite; or the named expressions the text
+        inlines cite each other in a cycle.
     UnsupportedSourceError
         The branches of a ``se`` write different LP variables or give one
         different coefficients, or a ``se`` or a plant's availability
-        multiplies or divides an LP variable. The message cites the ``se``,
-        or the product up to the LP variable, as written, and the expression
-        it is written in when that is not the text itself.
-    MalformedElectricalExpression
-        The named expressions the text inlines cite each other in a cycle.
+        multiplies or divides an LP variable.
     """
-    try:
-        _Lowering(where, bodies).lower(translated, source, None)
-    except _LeftToNovomodelo:
-        return
+    _Typing(where, bodies).linear(translated, source, None)
+    lowering = _Lowering(where, bodies)
+    if rule:
+        lowering.condition(translated, source, None)
+    else:
+        lowering.lower(translated, source, None)
 
 
-class _LeftToNovomodelo(Exception):
-    """novomodelo refuses the text for another reason before it compares the
-    branches."""
+class _Refused(Exception):
+    """An operation on two numbers novomodelo does not fold; the message says
+    why."""
 
 
 @dataclass(frozen=True)
@@ -130,6 +146,11 @@ DATA_TERMS: Mapping[str, str] = {
 
 _OPERATIONS: Mapping[str, str] = {"+": "add", "-": "sub", "*": "mul", "/": "div"}
 
+_PRODUCT = "a product of two LP terms is not linear"
+_DIVISION = "a division by an expression that reads an LP term is not linear"
+_BY_ZERO = "a division by zero"
+_NOT_FINITE = "evaluates to a value that is not finite"
+
 _FOLD: Mapping[str, Callable[[float, float], float]] = {
     "add": operator.add,
     "sub": operator.sub,
@@ -154,6 +175,70 @@ type _Lowered = _Program | _Form
 type _Written = tuple[Node, Node | None]
 
 
+class _Typing:
+    """Types a text as novomodelo types it before it lowers it: whether each
+    operand reads an LP variable outside its conditions, a named expression by
+    its body, typed once."""
+
+    def __init__(self, where: str, bodies: Callable[[str], Body | None]) -> None:
+        self._where = where
+        self._bodies = bodies
+        self._named: dict[str, bool] = {}
+
+    def linear(self, node: Node, source: Node | None, context: str | None) -> bool:
+        """Whether *node* reads an LP variable outside its conditions; refuse
+        a product in it that is not linear, and a number that is not finite."""
+        match node:
+            case Number(text):
+                if not math.isfinite(float(text)):
+                    written = node if source is None else source
+                    raise _malformed(
+                        self._where, written, context, "a number that is not finite"
+                    )
+                return False
+            case Param(name):
+                return self._named_linear(name)
+            case Call("if", (condition, then, otherwise)):
+                self.linear(condition, source_child(source, 0), context)
+                chosen = self.linear(then, source_child(source, 1), context)
+                return (
+                    self.linear(otherwise, source_child(source, 2), context) or chosen
+                )
+            case Call(name):
+                return name not in DATA_TERMS
+            case Unary(_, operand) | Group(operand):
+                return self.linear(operand, source_child(source, 0), context)
+            case Binary("*" | "/"):
+                return self._product(node, source, context)
+            case Binary(_, left, right):
+                first = self.linear(left, source_child(source, 0), context)
+                return self.linear(right, source_child(source, 1), context) or first
+        raise ValueError(f"{self._where}: {render(node)} is not an arithmetic term")
+
+    def _product(self, node: Binary, source: Node | None, context: str | None) -> bool:
+        head, steps = _chain(node, source, {"*", "/"})
+        linear = self.linear(*head, context)
+        for op, operand, written in steps:
+            factor = self.linear(*operand, context)
+            if factor and (linear or op == "/"):
+                problem = _PRODUCT if op == "*" else _DIVISION
+                raise _malformed(self._where, written, context, problem)
+            linear = linear or factor
+        return linear
+
+    def _named_linear(self, name: str) -> bool:
+        """Whether the named expression *name* reads an LP variable; a name
+        read in a cycle reads none here, and the lowering refuses the cycle."""
+        if name not in self._named:
+            self._named[name] = False
+            body = self._bodies(name)
+            if body is not None:
+                self._named[name] = self.linear(
+                    body.translated, body.source, body.context
+                )
+        return self._named[name]
+
+
 class _Lowering:
     def __init__(self, where: str, bodies: Callable[[str], Body | None]) -> None:
         self._where = where
@@ -165,10 +250,11 @@ class _Lowering:
     def lower(self, node: Node, source: Node | None, context: str | None) -> _Lowered:
         match node:
             case Number(text):
-                return _literal(float(text))
+                return _Leaf("lit", float(text))
             case Param(name):
                 return self._named(name)
-            case Call("if", (_, then, otherwise)):
+            case Call("if", (condition, then, otherwise)):
+                self.condition(condition, source_child(source, 0), context)
                 se = node if source is None else source
                 return self._conditional(
                     (then, source_child(source, 1)),
@@ -189,6 +275,19 @@ class _Lowering:
             case Binary("*" | "/"):
                 return self._product(node, source, context)
         raise ValueError(f"{self._where}: {render(node)} is not an arithmetic term")
+
+    def condition(self, node: Node, source: Node | None, context: str | None) -> None:
+        """Lower both sides of each comparison of the condition *node*, as
+        novomodelo lowers a condition, for the operations they fold."""
+        match node:
+            case Binary("&" | "|", left, right):
+                self.condition(left, source_child(source, 0), context)
+                self.condition(right, source_child(source, 1), context)
+            case Binary(_, left, right):
+                self.lower(left, source_child(source, 0), context)
+                self.lower(right, source_child(source, 1), context)
+            case _:
+                raise ValueError(f"{self._where}: {render(node)} is not a condition")
 
     def _named(self, name: str) -> _Lowered:
         if name in self._inlined:
@@ -211,12 +310,13 @@ class _Lowering:
     def _sum(self, node: Binary, source: Node | None, context: str | None) -> _Lowered:
         head, steps = _chain(node, source, {"+", "-"})
         total = self.lower(*head, context)
-        for op, operand, _ in steps:
+        for op, operand, written in steps:
             value = self.lower(*operand, context)
-            if isinstance(total, _Form) or isinstance(value, _Form):
-                total = _combine(_as_form(total), _as_form(value), _OPERATIONS[op])
-            else:
-                total = _binary(_OPERATIONS[op], total, value)
+            with self._folding(written, context):
+                if isinstance(total, _Form) or isinstance(value, _Form):
+                    total = _combine(_as_form(total), _as_form(value), _OPERATIONS[op])
+                else:
+                    total = _binary(_OPERATIONS[op], total, value)
         return total
 
     def _product(
@@ -226,19 +326,29 @@ class _Lowering:
         total = self.lower(*head, context)
         for op, operand, written in steps:
             factor = self.lower(*operand, context)
-            if isinstance(factor, _Form):
-                if isinstance(total, _Form) or op == "/":
-                    # novomodelo refuses a product of LP variables, or a
-                    # division by one, as not linear.
-                    raise _LeftToNovomodelo
-                self._check_scale(total, written, context)
-                total = _scaled(factor, "mul", total, scale_first=True)
-            elif isinstance(total, _Form):
-                self._check_scale(factor, written, context)
-                total = _scaled(total, _OPERATIONS[op], factor, scale_first=False)
-            else:
-                total = _binary(_OPERATIONS[op], total, factor)
+            with self._folding(written, context):
+                if isinstance(factor, _Form):
+                    if isinstance(total, _Form) or op == "/":
+                        raise ValueError(
+                            f"{self._where}: {render(written)} is not linear"
+                        )
+                    self._check_scale(total, written, context)
+                    total = _scaled(factor, "mul", total, scale_first=True)
+                elif isinstance(total, _Form):
+                    self._check_scale(factor, written, context)
+                    total = _scaled(total, _OPERATIONS[op], factor, scale_first=False)
+                else:
+                    total = _binary(_OPERATIONS[op], total, factor)
         return total
+
+    @contextlib.contextmanager
+    def _folding(self, written: Node, context: str | None) -> Iterator[None]:
+        """Refuse the step *written* of a chain when it folds an operation on
+        two numbers novomodelo does not fold."""
+        try:
+            yield
+        except _Refused as refused:
+            raise _malformed(self._where, written, context, str(refused)) from None
 
     def _check_scale(self, scale: _Program, written: Node, context: str | None) -> None:
         """Refuse *scale*, which multiplies or divides an LP variable in the
@@ -297,6 +407,14 @@ def _in(context: str | None) -> str:
     return "" if context is None else f", in {context}"
 
 
+def _malformed(
+    where: str, written: Node, context: str | None, problem: str
+) -> MalformedElectricalExpression:
+    return MalformedElectricalExpression(
+        f"{where}: {render(written)}{_in(context)}: {problem}"
+    )
+
+
 def _scaled(form: _Form, name: str, scale: _Program, *, scale_first: bool) -> _Form:
     """*form* multiplied or divided by *scale*, written before *form* when
     *scale_first*: a unit coefficient becomes *scale* in a product and
@@ -349,20 +467,15 @@ def _chain(
     return (current, source), steps[::-1]
 
 
-def _literal(value: float) -> _Leaf:
-    if not math.isfinite(value):
-        # novomodelo refuses a value that is not finite.
-        raise _LeftToNovomodelo
-    return _Leaf("lit", value)
-
-
 def _binary(name: str, left: _Program, right: _Program) -> _Program:
     if name == "div" and right == _ZERO:
-        # novomodelo refuses a division by zero.
-        raise _LeftToNovomodelo
+        raise _Refused(_BY_ZERO)
     match left, right:
         case _Leaf("lit", float(a)), _Leaf("lit", float(b)):
-            return _literal(_FOLD[name](a, b))
+            value = _FOLD[name](a, b)
+            if not math.isfinite(value):
+                raise _Refused(_NOT_FINITE)
+            return _Leaf("lit", value)
     return _Operation(name, (left, right))
 
 

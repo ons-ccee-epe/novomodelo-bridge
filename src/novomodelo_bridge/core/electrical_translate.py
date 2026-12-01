@@ -32,8 +32,9 @@ both branches translated. A formula, each side of a relation and an
 activation rule are then checked with the named expressions they cite
 inlined: a condition reads input data only
 (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`), and
-a formula or a side is lowered as novomodelo lowers it, to refuse a ``se``
-novomodelo cannot select between
+a text is typed and lowered as novomodelo types and lowers it, to refuse one
+that is not linear, divides by zero or holds a value that is not finite, and
+a ``se`` novomodelo cannot select between
 (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
 :func:`reject_cycles` refuses named expressions that cite each other in a
 cycle.
@@ -499,7 +500,9 @@ class Translator:
         data term is called with arguments; a term call is malformed
         (:func:`translate_call`); the named expressions a text inlines cite
         each other in a cycle; a condition reads an LP term
-        (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`).
+        (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`);
+        a text is not linear, divides by zero or holds a value that is not
+        finite (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
     UnsupportedSourceError
         A term call cites an ambiguous code (:func:`translate_call`); a
         condition reads a plant's availability, or an activation rule holds a
@@ -509,9 +512,8 @@ class Translator:
         select between, or a plant's availability that scales an LP term
         (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
 
-    The conditions and the branches are checked only when no outside term
-    leaves the constraint out and the text reaches no term the case cannot
-    carry.
+    These checks run only when no outside term leaves the constraint out and
+    the text reaches no term the case cannot carry.
     """
 
     scope: TranslationScope
@@ -565,6 +567,7 @@ class Translator:
         outside, not_converted = self._reached(node, own)
         if _kept(outside, not_converted):
             check_conditions(node, source, where, self._body, rule=True)
+            check_branches(node, source, where, self._body, rule=True)
         return Translation(
             render(node), outside, self._has_lp_term(node, set()), (), not_converted
         )

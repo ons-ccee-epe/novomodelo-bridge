@@ -2559,6 +2559,7 @@ def _electrical_generic_outputs(
     ------
     FieldParseError
         A text of *source* is malformed, a condition in it reads an LP term,
+        it is not linear, divides by zero or holds a value that is not finite,
         or a restriction needs *default_penalty* and it is not above 0
         (:class:`~novomodelo_bridge.core.electrical_language.MalformedElectricalExpression`).
     UnsupportedSourceError

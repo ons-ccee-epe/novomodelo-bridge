@@ -756,6 +756,60 @@ class TestElectricFormula:
         diagnostic = diagnostic_from_exception(err.value, context="Conversion")
         assert diagnostic.code == "source-field-parse"
 
+    @pytest.mark.parametrize(
+        ("formula", "others", "cited", "problem"),
+        [
+            pytest.param(
+                "ger_usih(66) * ger_usih(204)",
+                {},
+                "ger_usih(66) * ger_usih(204)",
+                "a product of two LP terms is not linear",
+                id="a-product-of-decision-terms",
+            ),
+            pytest.param(
+                "re(2) * ger_usih(66)",
+                {"c2": "ger_usih(204)"},
+                "re(2) * ger_usih(66)",
+                "a product of two LP terms is not linear",
+                id="a-product-through-re",
+            ),
+            pytest.param(
+                "100 / ger_usih(66)",
+                {},
+                "100 / ger_usih(66)",
+                "a division by an expression that reads an LP term is not linear",
+                id="a-division-by-a-decision-term",
+            ),
+            pytest.param(
+                "ger_usih(66) / 0",
+                {},
+                "ger_usih(66) / 0",
+                "a division by zero",
+                id="a-division-by-zero",
+            ),
+            pytest.param(
+                "1E+308 * 10 * ger_usih(66)",
+                {},
+                "1E+308 * 10",
+                "evaluates to a value that is not finite",
+                id="a-value-that-is-not-finite",
+            ),
+        ],
+    )
+    def test_a_formula_that_is_not_linear_is_refused(
+        self, formula: str, others: dict[str, str], cited: str, problem: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as err:
+            self._formulas(formula, **others)
+
+        assert str(err.value) == (
+            f"restricao-eletrica.csv: constraint 1: electrical expression {formula!r}: "
+            f"{cited}: {problem}"
+        )
+        assert (err.value.path, err.value.field) == (str(_CSV), "RE")
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
     def test_a_condition_that_reads_a_formula_of_data_converts(self) -> None:
         text = self._text("se(re(2) > 0, 1, 0) + ger_usih(66)", c2="demanda(1) + 100")
 

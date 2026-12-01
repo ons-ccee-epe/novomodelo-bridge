@@ -891,6 +891,32 @@ class TestElectricalConstraintsInGenericFiles:
         diagnostic = diagnostic_from_exception(err.value, context="Conversion")
         assert diagnostic.code == "source-field-parse"
 
+    @pytest.mark.parametrize(
+        ("formula", "problem"),
+        [
+            pytest.param(
+                "ger_usih(1) * ger_usih(1)",
+                "a product of two LP terms is not linear",
+                id="a-product-of-lp-terms",
+            ),
+            pytest.param(
+                "ger_usih(1) / 0", "a division by zero", id="a-division-by-zero"
+            ),
+        ],
+    )
+    def test_a_formula_that_is_not_linear_stops_the_conversion(
+        self, tmp_path: Path, formula: str, problem: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as err:
+            _run_translated(tmp_path, _model(formula))
+
+        assert str(err.value) == (
+            "lib_restricao-eletrica-especial.csv: restriction 601: electrical "
+            f"expression {formula!r}: {formula}: {problem}"
+        )
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
     def test_a_restriction_on_a_plant_outside_the_case_is_left_out(
         self, tmp_path: Path
     ) -> None:
