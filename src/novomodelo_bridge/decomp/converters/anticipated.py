@@ -67,7 +67,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, NamedTuple, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, runtime_checkable
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.anticipated import commitment_clamped_diagnostic
@@ -1754,6 +1754,22 @@ def _convert_monthly_gnl(
     )
 
 
+def first_gnl_thermal_id(thermals: Iterable[Mapping[str, Any]]) -> int:
+    """The id of the first thermal :func:`convert_gnl` creates, one above
+    every id of *thermals*, the ``thermals`` of ``system/thermals.json``."""
+    return max((thermal["id"] for thermal in thermals), default=-1) + 1
+
+
+def gnl_thermal_ids(
+    model: GnlCommitmentModel, *, first_thermal_id: int
+) -> dict[int, int]:
+    """The id of the thermal :func:`convert_gnl` creates for each GNL plant,
+    by its ``dadgnl`` code."""
+    return {
+        thermal.code: first_thermal_id + i for i, thermal in enumerate(model.thermals)
+    }
+
+
 def convert_gnl(
     model: GnlCommitmentModel,
     *,
@@ -1835,7 +1851,7 @@ def _convert_gnl(
     bus_id_of: Callable[[int], int],
     calendar: Sequence[OperativeStage],
 ) -> GnlEmission:
-    gnl_id = {t.code: first_thermal_id + i for i, t in enumerate(model.thermals)}
+    gnl_id = gnl_thermal_ids(model, first_thermal_id=first_thermal_id)
     if weekly_stage_count(calendar) == 0:
         return _convert_monthly_gnl(model, gnl_id, bus_id_of, calendar)
 

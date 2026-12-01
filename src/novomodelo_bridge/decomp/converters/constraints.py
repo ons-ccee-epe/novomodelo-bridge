@@ -43,6 +43,9 @@ only stage-level amounts beside them, so every ``HV`` row stays stage-level.
 energy-chain productivity in MWh/hm³ (:mod:`novomodelo_bridge.decomp.converters.
 rhe_shares`), so the constraint is a whole-REE stored-energy bound in MWh
 rather than a per-plant limit read off the register.
+
+``emit_special_generics`` runs the emitters in that order, then the ANDE one,
+over the inputs ``shared_emitter_inputs`` builds once.
 """
 
 from __future__ import annotations
@@ -69,26 +72,39 @@ from novomodelo_bridge.core.generic_constraint_builder import (
 )
 from novomodelo_bridge.core.generic_constraint_format import Weight, render_expression
 from novomodelo_bridge.core.outside_terms import OutsideTerm
+from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.stored_energy import (
     share_parameters,
     stored_energy_floor,
     stored_energy_lhs,
 )
+from novomodelo_bridge.decomp import plants
 from novomodelo_bridge.decomp.constraint_registers import StageBounds, lowers_to_bound
 from novomodelo_bridge.decomp.converters.anticipated import (
     commanded_gnl_generation,
     gnl_patamar_values_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.cadastro import effective_storage_range
+from novomodelo_bridge.decomp.converters.hydro import _ITAIPU_CODE
+from novomodelo_bridge.decomp.converters.penalties import (
+    flow_slack_cost,
+    hard_tier_cost,
+    volume_slack_cost,
+)
 from novomodelo_bridge.decomp.converters.rhe_shares import (
     build_rhe_shares,
     ez_cap_unmodeled_stages,
+    read_ez_fractions,
+)
+from novomodelo_bridge.decomp.converters.scalar_parameters import (
+    build_decomp_scalar_parameters,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
     import pyarrow as pa
+    from idecomp.decomp import Dadger
 
     from novomodelo_bridge.core.generic_constraint_builder import Slot
     from novomodelo_bridge.decomp.case import DecompCase
@@ -1377,3 +1393,153 @@ def emit_itaipu_ande_generic(
         ],
     )
     return builder.result()
+
+
+class SharedEmitterInputs(NamedTuple):
+    """The inputs the generic-constraint emitters share, built once."""
+
+    big_m: float
+    flow_penalty: float
+    volume_penalty: float
+    line_map: dict[tuple[int, int], int]
+    hydro_to_ree: dict[int, int]
+    allocator: ConstraintIdAllocator
+
+
+def shared_emitter_inputs(
+    dadger: Dadger, deficit_cost: float, rho_max: float, lines_doc: dict
+) -> SharedEmitterInputs:
+    """The hard-tier slack prices per MWh, per m³/s·h and per hm³, the FI line
+    map, the operated hydro -> REE map and a fresh 0-based constraint-id allocator.
+
+    Raises
+    ------
+    ValueError
+        If the deck has no ``UH`` records.
+    """
+    line_map = build_fi_line_map(lines_doc["lines"])
+    uh = as_frame(dadger.uh(df=True))
+    if uh is None:
+        raise ValueError("the deck has no UH records; cannot map hydros to REEs")
+    operated_uh = plants.operated_uh(uh)
+    hydro_to_ree = {
+        int(row["codigo_usina"]): int(row["codigo_ree"])
+        for _, row in operated_uh.iterrows()
+    }
+    return SharedEmitterInputs(
+        hard_tier_cost(deficit_cost),
+        flow_slack_cost(deficit_cost, rho_max),
+        volume_slack_cost(deficit_cost, rho_max),
+        line_map,
+        hydro_to_ree,
+        ConstraintIdAllocator(),
+    )
+
+
+class SpecialGenerics(NamedTuple):
+    """The generic constraints of the deck's ``RE``, ``RHQ``/``RHV`` and
+    ``RHE`` restrictions, in that emitter order, and of the ``RI`` ANDE
+    load, with the scalar parameters the expressions of the former may
+    reference, unwritten (:func:`emit_special_generics`)."""
+
+    special: list[DecompGenericResult]
+    ande: GenericConstraintResult | None
+    parameters: dict
+
+    @property
+    def emitted(self) -> list[DecompGenericResult | GenericConstraintResult]:
+        """Every result, the ANDE one last."""
+        return [*self.special, *([] if self.ande is None else [self.ande])]
+
+    @property
+    def reserved(self) -> frozenset[str]:
+        """The names the scalar parameters declare."""
+        return frozenset(
+            entry["name"] for entry in self.parameters["scalar_parameters"]
+        )
+
+    @property
+    def taken(self) -> frozenset[int]:
+        """The ids of the generic constraints of every result."""
+        return frozenset(
+            constraint["id"]
+            for result in self.emitted
+            for constraint in result.constraints
+        )
+
+
+def emit_special_generics(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    shared: SharedEmitterInputs,
+    *,
+    census: ConstraintCensus,
+    pumping_ids: Mapping[int, int],
+    contracts: Sequence[Contract],
+    effective: EffectiveCadastro,
+    ande_bus_load: tuple[int, Mapping[int, Sequence[float]]] | None,
+) -> SpecialGenerics:
+    """Emit the generic constraints of *census* over *shared*'s allocator,
+    leaving out an emitter with nothing to emit, then, last so the ids of the
+    deck's own restrictions do not move, the one of *ande_bus_load*, the
+    ``(bus id, load)`` of
+    :func:`~novomodelo_bridge.decomp.converters.libs_electrical.ande_bus_load`
+    (``None`` without it), and build the scalar parameters."""
+    re_generics = emit_re_generics(
+        case,
+        id_map,
+        census=census,
+        line_map=shared.line_map,
+        contract_tokens=build_contract_token_map(contracts),
+        big_m=shared.big_m,
+        allocator=shared.allocator,
+    )
+    rhq_rhv_generics = emit_rhq_rhv_generics(
+        case,
+        id_map,
+        census=census,
+        pumping_station_ids=pumping_ids,
+        effective=effective,
+        flow_penalty=shared.flow_penalty,
+        volume_penalty=shared.volume_penalty,
+        allocator=shared.allocator,
+    )
+    rhe_generics = emit_rhe_generics(
+        case,
+        id_map,
+        census=census,
+        effective=effective,
+        hydro_to_ree=shared.hydro_to_ree,
+        ez_fractions=read_ez_fractions(case.dadger),
+        big_m=shared.big_m,
+        allocator=shared.allocator,
+    )
+    special = [
+        result
+        for result in (re_generics, rhq_rhv_generics, rhe_generics)
+        if result is not None
+    ]
+    ande = None
+    if ande_bus_load is not None:
+        bus_id, carga_ande = ande_bus_load
+        ande = emit_itaipu_ande_generic(
+            id_map.hydro_id(_ITAIPU_CODE),
+            bus_id,
+            carga_ande,
+            big_m=shared.big_m,
+            allocator=shared.allocator,
+        )
+    parameters = build_decomp_scalar_parameters(
+        [id_map.hydro_id(code) for code in id_map.hydro_codes],
+        per_stage={
+            name: values
+            for result in special
+            for name, values in result.per_stage_parameters.items()
+        },
+        expressions={
+            name: body
+            for result in special
+            for name, body in result.expression_parameters.items()
+        },
+    )
+    return SpecialGenerics(special, ande, parameters)

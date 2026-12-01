@@ -108,10 +108,7 @@ def test_code_map_omits_a_contract_number_shared_by_import_and_export() -> None:
         assert leak not in text
 
 
-_HYDROS = [
-    {"id": 0, "unit_groups": [{"id": 0}, {"id": 1}]},
-    {"id": 1, "unit_groups": [{"id": 0}]},
-]
+_UNIT_GROUP_IDS = {66: (0, 1), 285: (0,)}
 
 
 def test_code_map_has_no_machine_sets_table() -> None:
@@ -119,23 +116,22 @@ def test_code_map_has_no_machine_sets_table() -> None:
 
 
 def test_machine_set_table_numbers_each_plants_unit_groups_from_one() -> None:
-    assert machine_set_table(_HYDROS, _id_map()) == {66: {1: 0, 2: 1}, 285: {1: 0}}
+    assert machine_set_table(_UNIT_GROUP_IDS) == {66: {1: 0, 2: 1}, 285: {1: 0}}
 
 
-def test_machine_set_table_is_in_plant_code_order_whatever_the_hydros_order() -> None:
-    assert list(machine_set_table(_HYDROS[::-1], _id_map())) == [66, 285]
+def test_machine_set_table_is_in_plant_code_order_whatever_the_input_order() -> None:
+    assert list(machine_set_table(dict(reversed(_UNIT_GROUP_IDS.items())))) == [
+        66,
+        285,
+    ]
 
 
 def test_machine_set_table_omits_a_plant_without_unit_groups() -> None:
-    hydros = [{"id": 0, "unit_groups": []}, {"id": 1, "unit_groups": [{"id": 0}]}]
-
-    assert machine_set_table(hydros, _id_map()) == {285: {1: 0}}
+    assert machine_set_table({66: (), 285: (0,)}) == {285: {1: 0}}
 
 
 def test_machine_set_table_numbers_groups_by_id_whatever_their_order() -> None:
-    hydros = [{"id": 0, "unit_groups": [{"id": 4}, {"id": 2}]}]
-
-    assert machine_set_table(hydros, _id_map()) == {66: {1: 2, 2: 4}}
+    assert machine_set_table({66: (4, 2)}) == {66: {1: 2, 2: 4}}
 
 
 _DATA_ID_MAP = DecompIdMap(

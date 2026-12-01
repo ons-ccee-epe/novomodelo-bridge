@@ -37,21 +37,18 @@ from novomodelo_bridge.core.diversion import (
     is_unlimited_flow,
     unlimited_channels_diagnostic,
 )
-from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.generic_constraint_builder import (
-    ConstraintIdAllocator,
     GenericConstraintResult,
     is_bounded,
 )
 from novomodelo_bridge.core.libs_index import unread_lines_diagnostic
-from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
+from novomodelo_bridge.core.pandas_utils import as_float, as_int
 from novomodelo_bridge.core.source_text import tab_character_diagnostic
 from novomodelo_bridge.core.tolerances import beyond_written_precision
 from novomodelo_bridge.decomp import (
     bounds_accumulator,
     constraint_registers,
-    plants,
 )
 from novomodelo_bridge.decomp import group_bounds as group_bounds_conv
 from novomodelo_bridge.decomp import load as load_conv
@@ -68,22 +65,17 @@ from novomodelo_bridge.decomp.converters import contracts as contracts_conv
 from novomodelo_bridge.decomp.converters import (
     electrical_constraints as electrical_constraints_conv,
 )
-from novomodelo_bridge.decomp.converters import (
-    electrical_translate as electrical_translate_conv,
-)
 from novomodelo_bridge.decomp.converters import fpha as fpha_conv
 from novomodelo_bridge.decomp.converters import hydro as hydro_conv
 from novomodelo_bridge.decomp.converters import libs_electrical as libs_electrical_conv
 from novomodelo_bridge.decomp.converters import ncs as ncs_conv
 from novomodelo_bridge.decomp.converters import network as network_conv
 from novomodelo_bridge.decomp.converters import penalties as penalties_conv
-from novomodelo_bridge.decomp.converters import rhe_shares as rhe_shares_conv
 from novomodelo_bridge.decomp.converters import single_term_bounds
 from novomodelo_bridge.decomp.converters import tailrace_flow as tailrace_flow_conv
 from novomodelo_bridge.decomp.converters import thermal as thermal_conv
 from novomodelo_bridge.decomp.converters import travel_time as travel_time_conv
 from novomodelo_bridge.decomp.converters.scalar_parameters import (
-    build_decomp_scalar_parameters,
     write_scalar_parameters,
 )
 from novomodelo_bridge.decomp.fcf import auxiliary as auxiliary_conv
@@ -150,7 +142,6 @@ class DecompCaseArtifacts:
     calendar: list[temporal_conv.OperativeStage]
     vazoes: Vazoes
     effective: cadastro_conv.EffectiveCadastro
-    itaipu_operated: bool
     fan_probabilities: list[float]
     tx: float
     coupling_auxiliaries: tuple[CouplingAuxiliary, ...] = ()
@@ -904,12 +895,6 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
 
     vazoes = Vazoes.read(str(case.files.vazoes))
 
-    # Itaipu's split-plant topology needs a
-    # synthesized SE<->IV line and, only when the deck carries the data,
-    # the ANDE load on the IV bus -- both driven by this single
-    # Itaipu(66)-operated check, computed once and reused by both wiring
-    # sites below.
-    itaipu_operated = hydro_conv._ITAIPU_CODE in id_map.operated_hydro_codes
     # Cadastro overrides: the per-stage-effective view of
     # the registry, folding in any temporal AC VOLMIN/VOLMAX/VAZMIN override —
     # read once and threaded to every consumer below (initial storage, the
@@ -949,7 +934,6 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
         calendar=calendar,
         vazoes=vazoes,
         effective=effective,
-        itaipu_operated=itaipu_operated,
         fan_probabilities=fan_probabilities,
         tx=tx,
         coupling_auxiliaries=_plan_coupling_auxiliaries(
@@ -1131,33 +1115,6 @@ def _fpha_stage_models(
     return stage_models
 
 
-def _convert_lines_with_itaipu_link(
-    artifacts: DecompCaseArtifacts,
-) -> tuple[dict, pa.Table]:
-    """The deck's lines and line bounds, plus the SE<->IV connection an
-    operated Itaipu needs."""
-    case = artifacts.case
-    id_map = artifacts.id_map
-    lines_doc, line_bounds = network_conv.convert_lines(case, id_map)
-    if artifacts.itaipu_operated:
-        # When Itaipu is operated (the split-plant topology relocates its 60 Hz
-        # group to the IV bus), the IV bus needs a connection to SE. append_iv_se_line
-        # synthesizes an SE<->IV line only when the deck's own IA register does
-        # NOT already wire IV<->SE; when it does (as on most Itaipu decks), the
-        # helper reuses that line -- its real operational capacity -- and adding
-        # a second one would make novomodelo reject the duplicate.
-        itaipu_submercado = int(case.hidr.loc[hydro_conv._ITAIPU_CODE, "submercado"])
-        lines_doc, line_bounds = network_conv.append_iv_se_line(
-            case,
-            lines_doc=lines_doc,
-            line_bounds=line_bounds,
-            source_bus_id=id_map.transhipment_bus_id,
-            target_bus_id=id_map.bus_id(itaipu_submercado),
-            capacity_mw=network_conv._itaipu_60hz_capacity_mw(artifacts.dadger),
-        )
-    return lines_doc, line_bounds
-
-
 def _convert_thermals_with_gnl(
     artifacts: DecompCaseArtifacts,
     writer: CaseWriter,
@@ -1198,10 +1155,9 @@ def _convert_thermals_with_gnl(
         )
         gnl = anticipated_conv.convert_gnl(
             gnl_model,
-            first_thermal_id=max(
-                (t["id"] for t in thermals_dict["thermals"]), default=-1
-            )
-            + 1,
+            first_thermal_id=anticipated_conv.first_gnl_thermal_id(
+                thermals_dict["thermals"]
+            ),
             bus_id_of=id_map.bus_id,
             calendar=case.calendar,
         )
@@ -1319,11 +1275,9 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
         effective, id_map, initial_volumes, fpha_codes
     )
     deficit_costs = network_conv.bus_deficit_costs(dadger)
-    deficit_cost = max(deficit_costs.values()) if deficit_costs else 0.0
+    deficit_cost = penalties_conv.largest_deficit_cost(deficit_costs)
     artifacts.deficit_cost = deficit_cost
-    rho_max = penalties_conv.max_productivity(
-        productivity["equivalent_productivity_mw_per_m3s"].to_pylist()
-    )
+    rho_max = penalties_conv.max_equivalent_productivity(productivity)
     artifacts.rho_max = rho_max
     writer.write_json(
         "penalties.json", config_conv.convert_penalties(deficit_cost, rho_max)
@@ -1368,7 +1322,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     )
     # hydros.json is written after the bound tables are resolved (below): its
     # diversion channels follow the resolved diversion bounds.
-    lines_doc, line_bounds = _convert_lines_with_itaipu_link(artifacts)
+    lines_doc, line_bounds = network_conv.convert_lines_with_itaipu_link(case, id_map)
     lines_doc = penalties_conv.with_fictitious_exchange_cost(
         lines_doc, network_conv.fictitious_bus_ids(deficit_costs, id_map)
     )
@@ -1441,14 +1395,12 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
     # -- see hydro.py's convert_hydros docstring) and is gated on the dadger
     # RI register being present -- independent of (and additional to) the
     # unconditional Itaipu-operated line above. An Itaipu deck with no RI
-    # register (ande_load returns None) converts gracefully: SE carries only
+    # register (ande_bus_load returns None) converts gracefully: SE carries only
     # its own DP demand.
     extra_bus_loads: dict[tuple[int, int], list[float]] | None = None
-    ande = libs_electrical_conv.ande_load(case)
-    if ande is not None:
-        ande_submarket, carga_ande = ande
-        ande_bus = id_map.bus_id(ande_submarket)
-        artifacts.ande_bus_load = (ande_bus, carga_ande)
+    artifacts.ande_bus_load = libs_electrical_conv.ande_bus_load(case, id_map)
+    if artifacts.ande_bus_load is not None:
+        ande_bus, carga_ande = artifacts.ande_bus_load
         extra_bus_loads = {
             (ande_bus, stage_index): values
             for stage_index, values in carga_ande.items()
@@ -2379,133 +2331,6 @@ def _write_bound_tables(
         writer.write_parquet("constraints/contract_bounds.parquet", bounds.contract)
 
 
-class _SharedEmitterInputs(NamedTuple):
-    """The inputs the generic-constraint emitters share, built once."""
-
-    big_m: float
-    flow_penalty: float
-    volume_penalty: float
-    line_map: dict[tuple[int, int], int]
-    hydro_to_ree: dict[int, int]
-    allocator: ConstraintIdAllocator
-
-
-def _shared_emitter_inputs(
-    dadger: Dadger, deficit_cost: float, rho_max: float, lines_doc: dict
-) -> _SharedEmitterInputs:
-    """The hard-tier slack prices per MWh, per m³/s·h and per hm³, the FI line
-    map, the operated hydro -> REE map and a fresh 0-based constraint-id allocator.
-
-    Raises
-    ------
-    ValueError
-        If the deck has no ``UH`` records.
-    """
-    line_map = constraints_conv.build_fi_line_map(lines_doc["lines"])
-    uh = as_frame(dadger.uh(df=True))
-    if uh is None:
-        raise ValueError("the deck has no UH records; cannot map hydros to REEs")
-    operated_uh = plants.operated_uh(uh)
-    hydro_to_ree = {
-        int(row["codigo_usina"]): int(row["codigo_ree"])
-        for _, row in operated_uh.iterrows()
-    }
-    return _SharedEmitterInputs(
-        penalties_conv.hard_tier_cost(deficit_cost),
-        penalties_conv.flow_slack_cost(deficit_cost, rho_max),
-        penalties_conv.volume_slack_cost(deficit_cost, rho_max),
-        line_map,
-        hydro_to_ree,
-        ConstraintIdAllocator(),
-    )
-
-
-def _emit_special_constraint_generics(
-    artifacts: DecompCaseArtifacts,
-    shared: _SharedEmitterInputs,
-    *,
-    census: constraint_registers.ConstraintCensus,
-    pumping_ids: dict[int, int],
-) -> list[constraints_conv.DecompGenericResult]:
-    """The RE, RHQ/RHV and RHE generic constraints, in that emitter order,
-    leaving out an emitter with nothing to emit."""
-    case = artifacts.case
-    id_map = artifacts.id_map
-    contracts = artifacts.contracts
-    assert contracts is not None
-    re_generics = constraints_conv.emit_re_generics(
-        case,
-        id_map,
-        census=census,
-        line_map=shared.line_map,
-        contract_tokens=constraints_conv.build_contract_token_map(contracts),
-        big_m=shared.big_m,
-        allocator=shared.allocator,
-    )
-    rhq_rhv_generics = constraints_conv.emit_rhq_rhv_generics(
-        case,
-        id_map,
-        census=census,
-        pumping_station_ids=pumping_ids,
-        effective=artifacts.effective,
-        flow_penalty=shared.flow_penalty,
-        volume_penalty=shared.volume_penalty,
-        allocator=shared.allocator,
-    )
-    rhe_generics = constraints_conv.emit_rhe_generics(
-        case,
-        id_map,
-        census=census,
-        effective=artifacts.effective,
-        hydro_to_ree=shared.hydro_to_ree,
-        ez_fractions=rhe_shares_conv.read_ez_fractions(artifacts.dadger),
-        big_m=shared.big_m,
-        allocator=shared.allocator,
-    )
-    return [
-        result
-        for result in (re_generics, rhq_rhv_generics, rhe_generics)
-        if result is not None
-    ]
-
-
-def _emit_itaipu_ande_generic(
-    artifacts: DecompCaseArtifacts, shared: _SharedEmitterInputs
-) -> GenericConstraintResult | None:
-    """Itaipu's 50 Hz generation held at or above the `RI` ANDE load, or
-    `None` when the deck carries no ANDE load."""
-    if artifacts.ande_bus_load is None:
-        return None
-    bus_id, carga_ande = artifacts.ande_bus_load
-    return constraints_conv.emit_itaipu_ande_generic(
-        artifacts.id_map.hydro_id(hydro_conv._ITAIPU_CODE),
-        bus_id,
-        carga_ande,
-        big_m=shared.big_m,
-        allocator=shared.allocator,
-    )
-
-
-def _special_scalar_parameters(
-    id_map: DecompIdMap, special_generics: list[constraints_conv.DecompGenericResult]
-) -> dict:
-    """The scalar parameters document the expressions of *special_generics*
-    may reference, unwritten."""
-    return build_decomp_scalar_parameters(
-        [id_map.hydro_id(code) for code in id_map.hydro_codes],
-        per_stage={
-            name: values
-            for result in special_generics
-            for name, values in result.per_stage_parameters.items()
-        },
-        expressions={
-            name: body
-            for result in special_generics
-            for name, body in result.expression_parameters.items()
-        },
-    )
-
-
 def _write_generic_constraints(
     writer: CaseWriter,
     emitted: Sequence[constraints_conv.DecompGenericResult | GenericConstraintResult],
@@ -2535,81 +2360,6 @@ def _write_generic_constraints(
             "constraints/generic_constraint_bounds.parquet",
             pa.concat_tables(generic_bound_tables),
         )
-
-
-def _electrical_generic_outputs(
-    artifacts: DecompCaseArtifacts,
-    model: libs_electrical_conv.LibsElectricalModel,
-    *,
-    source: Path,
-    line_map: Mapping[tuple[int, int], int],
-    reserved: frozenset[str],
-    taken: frozenset[int],
-    default_penalty: float,
-) -> electrical_constraints_conv.GenericOutputs:
-    """*model*, read from *source*, translated to generic constraints in
-    novomodelo's vocabulary and ids, unwritten.
-
-    *line_map* is the FI line map of the converted lines, *reserved* the names
-    other conversions declare as parameters, *taken* the ids of their generic
-    constraints and *default_penalty* the violation cost of a soft restriction
-    that gives none.
-
-    Raises
-    ------
-    FieldParseError
-        A text of *source* is malformed, a condition in it reads an LP term,
-        it is not linear, divides by zero or holds a value that is not finite,
-        or a restriction needs *default_penalty* and it is not above 0
-        (:class:`~novomodelo_bridge.core.electrical_language.MalformedElectricalExpression`).
-    UnsupportedSourceError
-        A text of *source* cites a contract number more than one contract
-        declares, holds a ``se`` novomodelo cannot select between, reads a
-        plant's availability in a condition or as the coefficient of an LP
-        term, or is an activation rule that holds a ``se``.
-    """
-    contracts = artifacts.contracts
-    hydros_dict = artifacts.hydros_dict
-    assert contracts is not None
-    assert hydros_dict is not None
-    gnl_thermal_ids = artifacts.gnl_thermal_ids
-    assert gnl_thermal_ids is not None
-    code_map = electrical_constraints_conv.build_code_map(
-        artifacts.id_map,
-        gnl_thermal_ids,
-        ncs_conv.build_pee_ncs_id_map(artifacts.case, artifacts.id_map),
-        contracts,
-    )
-    machine_sets = electrical_constraints_conv.machine_set_table(
-        hydros_dict["hydros"], artifacts.id_map
-    )
-    data_terms = electrical_constraints_conv.data_term_aliases(
-        libs_electrical_conv.ande_load(artifacts.case),
-        ncs_conv.pq_block_generation(artifacts.case.dadger, artifacts.calendar),
-        artifacts.id_map,
-    )
-    try:
-        return electrical_constraints_conv.build_generic_outputs(
-            model,
-            artifacts.calendar,
-            electrical_translate_conv.entity_tables(
-                code_map,
-                machine_sets,
-                contracts,
-                line_map=line_map,
-                idle_hydros=artifacts.id_map.idle_hydro_codes,
-            ),
-            data_terms,
-            reserved=reserved,
-            taken=taken,
-            default_penalty=default_penalty,
-        )
-    except MalformedElectricalExpression as err:
-        raise FieldParseError(f"{source.name}: {err}", path=str(source)) from err
-    except UnsupportedSourceError as err:
-        raise UnsupportedSourceError(
-            f"{source.name}: {err}", path=str(source), field=err.field
-        ) from err
 
 
 def _electrical_census_diagnostic(
@@ -2726,7 +2476,9 @@ def _emit_and_write(
     # family produced them. The emitters run in this fixed order; the slack
     # prices, `line_map` and `hydro_to_ree` are shared inputs every emitter
     # needs but none of them reads the deck to build for itself.
-    shared = _shared_emitter_inputs(dadger, deficit_cost, rho_max, lines_doc)
+    shared = constraints_conv.shared_emitter_inputs(
+        dadger, deficit_cost, rho_max, lines_doc
+    )
 
     # `read_libs_electrical` returns `None` when the file declares no
     # expression, alias, restriction or activation rule.
@@ -2746,47 +2498,50 @@ def _emit_and_write(
                 f"{libs_file.name}: {err}", path=str(libs_file), field=err.field
             ) from err
 
-    special_generics = _emit_special_constraint_generics(
-        artifacts, shared, census=census, pumping_ids=pumping_ids
+    special = constraints_conv.emit_special_generics(
+        case,
+        id_map,
+        shared,
+        census=census,
+        pumping_ids=pumping_ids,
+        contracts=contracts,
+        effective=artifacts.effective,
+        ande_bus_load=artifacts.ande_bus_load,
     )
-
-    # Last, so the ids of the deck's own restrictions do not move.
-    ande_generic = _emit_itaipu_ande_generic(artifacts, shared)
-    emitted: list[constraints_conv.DecompGenericResult | GenericConstraintResult] = [
-        *special_generics,
-        *([] if ande_generic is None else [ande_generic]),
-    ]
-    parameters = _special_scalar_parameters(id_map, special_generics)
-    electrical = (
-        _electrical_generic_outputs(
-            artifacts,
+    electrical = None
+    if libs_electrical_model is not None and libs_file is not None:
+        gnl_thermal_ids = artifacts.gnl_thermal_ids
+        assert gnl_thermal_ids is not None
+        electrical = electrical_constraints_conv.translate_libs_electrical(
             libs_electrical_model,
+            calendar,
+            electrical_constraints_conv.translation_inputs(
+                case,
+                id_map,
+                calendar,
+                contracts=contracts,
+                unit_group_ids=hydro_conv.unit_group_ids(
+                    case, id_map, effective=artifacts.effective
+                ),
+                gnl_thermal_ids=gnl_thermal_ids,
+                line_map=shared.line_map,
+                reserved=special.reserved,
+                taken=special.taken,
+                default_penalty=shared.big_m,
+            ),
             source=libs_file,
-            line_map=shared.line_map,
-            reserved=frozenset(
-                entry["name"] for entry in parameters["scalar_parameters"]
-            ),
-            taken=frozenset(
-                constraint["id"]
-                for result in emitted
-                for constraint in result.constraints
-            ),
-            default_penalty=shared.big_m,
         )
-        if libs_electrical_model is not None and libs_file is not None
-        else None
-    )
-    _write_generic_constraints(writer, emitted, electrical)
+    _write_generic_constraints(writer, special.emitted, electrical)
     electrical_parameters = [] if electrical is None else electrical.parameters
     # Every `@name` a surviving expression references must resolve, or novomodelo
     # fails to load the case.
     if electrical_parameters or any(
         "@" in constraint["expression"]
-        for result in special_generics
+        for result in special.special
         for constraint in result.constraints
     ):
         write_scalar_parameters(
-            writer, append_scalar_parameters(parameters, electrical_parameters)
+            writer, append_scalar_parameters(special.parameters, electrical_parameters)
         )
     _emit_constraint_detection_diagnostics(case, electrical)
 

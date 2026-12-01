@@ -523,7 +523,6 @@ class TestDecompCaseArtifacts:
             "calendar",
             "vazoes",
             "effective",
-            "itaipu_operated",
             "fan_probabilities",
             "tx",
             "config",
@@ -547,7 +546,6 @@ class TestDecompCaseArtifacts:
             calendar=[],
             vazoes=cast("Vazoes", object()),
             effective=cast("EffectiveCadastro", object()),
-            itaipu_operated=False,
             fan_probabilities=[1.0],
             tx=0.1,
         )
@@ -588,7 +586,6 @@ class TestCVaRRiskMeasureDiagnostic:
             calendar=_calendar(),
             vazoes=cast("Vazoes", object()),
             effective=cast("EffectiveCadastro", object()),
-            itaipu_operated=False,
             fan_probabilities=[1.0],
             tx=0.1,
         )

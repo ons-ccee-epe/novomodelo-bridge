@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from datetime import date
 
     from novomodelo_bridge.decomp.case import DecompCase
+    from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _LOG = logging.getLogger(__name__)
@@ -1015,3 +1016,14 @@ def ande_load(case: DecompCase) -> tuple[int, dict[int, list[float]]] | None:
     if not carga_ande:
         return None
     return int(case.hidr.loc[_ITAIPU_CODE, "submercado"]), carga_ande
+
+
+def ande_bus_load(
+    case: DecompCase, id_map: DecompIdMap
+) -> tuple[int, dict[int, list[float]]] | None:
+    """The :func:`ande_load` series on the id of the bus that carries it."""
+    ande = ande_load(case)
+    if ande is None:
+        return None
+    submarket, carga_ande = ande
+    return id_map.bus_id(submarket), carga_ande

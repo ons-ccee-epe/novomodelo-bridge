@@ -27,6 +27,7 @@ from novomodelo_bridge.decomp.converters.hydro import (
     convert_production_models,
     outage_stage_model,
     read_hidr,
+    unit_group_ids,
 )
 from novomodelo_bridge.decomp.converters.thermal import (
     convert_thermal_bounds,
@@ -503,6 +504,17 @@ class TestConvertHydros:
             assert group["min_turbined_m3s"] == pytest.approx(gen["min_turbined_m3s"])
             assert group["max_turbined_m3s"] == pytest.approx(gen["max_turbined_m3s"])
 
+    def test_unit_group_ids_give_every_other_plant_its_one_group(self) -> None:
+        hidr = _hidr_frame()
+
+        ids = unit_group_ids(
+            _case(_StubDadger(uh=_uh_frame()), hidr),
+            _ID_MAP,
+            effective=_no_override_effective(hidr),
+        )
+
+        assert ids == dict.fromkeys(_ID_MAP.hydro_codes, (0,))
+
     def test_initial_storage_formula(self) -> None:
         hidr = _hidr_frame()
         storage = convert_initial_storage(
@@ -869,6 +881,29 @@ class TestItaipuBusRelabel:
         assert groups[0]["bus_id"] == _ITAIPU_ID_MAP.bus_id(1)  # 50 Hz -> SE
         assert groups[1]["bus_id"] == _ITAIPU_ID_MAP.transhipment_bus_id  # 60 Hz -> IV
         assert groups[0]["bus_id"] != groups[1]["bus_id"]
+
+    def test_unit_group_ids_are_the_ids_of_the_converted_groups(self) -> None:
+        hidr = _itaipu_hidr_frame()
+        dadger = _StubDadger(
+            uh=_itaipu_uh_frame(),
+            mp=_itaipu_frequency_frame(),
+            fd=_itaipu_frequency_frame(),
+        )
+        case = _case(dadger, hidr)
+        effective = _no_override_effective(hidr)
+        doc = convert_hydros(
+            case,
+            _ITAIPU_ID_MAP,
+            effective=effective,
+            turbine_limits=_ITAIPU_TURBINE_LIMITS,
+        )
+
+        ids = unit_group_ids(case, _ITAIPU_ID_MAP, effective=effective)
+
+        assert ids == {66: (0, 1)}
+        assert ids[66] == tuple(
+            sorted(g["id"] for g in doc["hydros"][0]["unit_groups"])
+        )
 
     def test_envelope_unchanged_by_the_relabel(self) -> None:
         """The relabel moves only the 60 Hz group's ``bus_id``: the plant

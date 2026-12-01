@@ -24,6 +24,7 @@ import pyarrow as pa
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import as_frame, as_int
+from novomodelo_bridge.decomp.converters.hydro import _ITAIPU_CODE
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 if TYPE_CHECKING:
@@ -446,6 +447,27 @@ def append_iv_se_line(
         schema=_LINE_BOUNDS_SCHEMA,
     )
     return extended_lines_doc, pa.concat_tables([line_bounds, new_bounds])
+
+
+def convert_lines_with_itaipu_link(
+    case: DecompCase, id_map: DecompIdMap
+) -> tuple[dict, pa.Table]:
+    """The deck's lines and line bounds (:func:`convert_lines`), plus the
+    ``IV-SE`` line of :func:`append_iv_se_line` when Itaipu is operated: its
+    split-plant topology moves the 60 Hz group to the ``IV`` bus, which then
+    needs a connection to ``SE``."""
+    lines_doc, line_bounds = convert_lines(case, id_map)
+    if _ITAIPU_CODE not in id_map.operated_hydro_codes:
+        return lines_doc, line_bounds
+    itaipu_submarket = int(case.hidr.loc[_ITAIPU_CODE, "submercado"])
+    return append_iv_se_line(
+        case,
+        lines_doc=lines_doc,
+        line_bounds=line_bounds,
+        source_bus_id=id_map.transhipment_bus_id,
+        target_bus_id=id_map.bus_id(itaipu_submarket),
+        capacity_mw=_itaipu_60hz_capacity_mw(case.dadger),
+    )
 
 
 class _UeRegisters(Protocol):

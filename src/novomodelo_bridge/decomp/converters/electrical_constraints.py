@@ -6,7 +6,8 @@ neutral input: the constraints and expressions of
 
 ``build_code_map`` and ``machine_set_table`` derive the tables that translate
 the DECOMP codes the texts cite to novomodelo ids, and ``data_term_aliases``
-the values of the data terms the cards cite but no card defines. Stage indices
+the values of the data terms the cards cite but no card defines;
+``translation_inputs`` assembles them for a case. Stage indices
 pass through as stage ids and a 1-based patamar becomes a 0-based block id.
 A restriction with a term on an entity outside the case is treated by the
 term's cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`), and
@@ -20,7 +21,8 @@ treatment. ``build_generic_bounds`` builds the bounds rows of the segments'
 cells and ``build_electrical_parameters`` turns the aliases, data terms and
 data-only expressions the texts reach into parameter entries, every text
 translated to novomodelo's vocabulary and ids. ``build_generic_outputs`` is
-the one place that runs the builders.
+the one place that runs the builders, and ``translate_libs_electrical`` runs
+it with the errors naming the file the model was read from.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import pyarrow as pa
 
@@ -65,6 +67,7 @@ from novomodelo_bridge.core.electrical_translate import (
     load_term_diagnostic,
     reject_cycles,
 )
+from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
     hard_slack,
@@ -78,12 +81,20 @@ from novomodelo_bridge.core.outside_terms import (
 from novomodelo_bridge.decomp.converters.electrical_translate import (
     LibsScope,
     build_name_table,
+    entity_tables,
     is_parameter_expression,
+)
+from novomodelo_bridge.decomp.converters.libs_electrical import ande_load
+from novomodelo_bridge.decomp.converters.ncs import (
+    build_pee_ncs_id_map,
+    pq_block_generation,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+    from pathlib import Path
 
+    from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.contracts import Contract
     from novomodelo_bridge.decomp.converters.electrical_translate import NameTable
     from novomodelo_bridge.decomp.converters.libs_electrical import (
@@ -283,24 +294,18 @@ def build_code_map(
     }
 
 
-def machine_set_table(
-    hydros: Sequence[Mapping[str, Any]], id_map: DecompIdMap
-) -> MachineSets:
-    """Derive each plant's machine sets from the ``hydros`` of ``system/hydros.json``.
+def machine_set_table(unit_group_ids: Mapping[int, Sequence[int]]) -> MachineSets:
+    """Derive each plant's machine sets from the ids of its unit groups, by
+    plant code (:func:`~novomodelo_bridge.decomp.converters.hydro.unit_group_ids`).
 
     Machine set ``n`` of a plant is its ``n``-th unit group (1-based, in
-    ascending group id, since the order of ``unit_groups`` is not
-    meaningful), so a set with no group has no entry. Every plant
+    ascending group id), so a set with no group has no entry. Every plant
     with unit groups is listed, not only the ones the formulas cite.
     """
-    groups_by_code = {
-        id_map.hydro_codes[entry["id"]]: entry["unit_groups"]
-        for entry in hydros
-        if entry["unit_groups"]
-    }
     return {
-        code: dict(enumerate(sorted(group["id"] for group in groups), start=1))
-        for code, groups in sorted(groups_by_code.items())
+        code: dict(enumerate(sorted(ids), start=1))
+        for code, ids in sorted(unit_group_ids.items())
+        if ids
     }
 
 
@@ -335,6 +340,107 @@ def data_term_aliases(
         series_of[alias] = (code, name)
         aliases[alias] = _cells(enumerate(per_stage))
     return aliases
+
+
+class TranslationInputs(NamedTuple):
+    """What :func:`build_generic_outputs` translates a model with, besides
+    the model and its calendar."""
+
+    tables: EntityTables
+    data_terms: DataAliases
+    reserved: frozenset[str]
+    taken: frozenset[int]
+    default_penalty: float
+
+
+def translation_inputs(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    calendar: Sequence[OperativeStage],
+    *,
+    contracts: Sequence[Contract],
+    unit_group_ids: Mapping[int, Sequence[int]],
+    gnl_thermal_ids: Mapping[int, int],
+    line_map: Mapping[tuple[int, int], int],
+    reserved: frozenset[str],
+    taken: frozenset[int],
+    default_penalty: float,
+) -> TranslationInputs:
+    """Assemble the inputs of the translation of *case*'s LIBS electrical
+    model: the entity tables of :func:`build_code_map` and
+    :func:`machine_set_table` and the data terms of :func:`data_term_aliases`.
+
+    *unit_group_ids* holds the ids of each plant's unit groups,
+    *gnl_thermal_ids* the id of each GNL plant's thermal, *line_map* the FI
+    line map of the converted lines, *reserved* the names other conversions
+    declare as parameters, *taken* the ids of their generic constraints and
+    *default_penalty* the violation cost of a soft restriction that gives
+    none.
+
+    Raises:
+        ValueError: as :func:`build_code_map`, :func:`data_term_aliases` and
+            :func:`~novomodelo_bridge.decomp.converters.ncs.pq_block_generation`.
+    """
+    code_map = build_code_map(
+        id_map, gnl_thermal_ids, build_pee_ncs_id_map(case, id_map), contracts
+    )
+    machine_sets = machine_set_table(unit_group_ids)
+    data_terms = data_term_aliases(
+        ande_load(case), pq_block_generation(case.dadger, calendar), id_map
+    )
+    return TranslationInputs(
+        tables=entity_tables(
+            code_map,
+            machine_sets,
+            contracts,
+            line_map=line_map,
+            idle_hydros=id_map.idle_hydro_codes,
+        ),
+        data_terms=data_terms,
+        reserved=reserved,
+        taken=taken,
+        default_penalty=default_penalty,
+    )
+
+
+def translate_libs_electrical(
+    model: LibsElectricalModel,
+    calendar: Sequence[OperativeStage],
+    inputs: TranslationInputs,
+    *,
+    source: Path,
+) -> GenericOutputs:
+    """*model*, read from *source*, translated with *inputs* to generic
+    constraints in novomodelo's vocabulary and ids (:func:`build_generic_outputs`).
+
+    Raises:
+        FieldParseError: a text of *source* is malformed, a condition in it
+            reads an LP term, it is not linear, divides by zero or holds a
+            value that is not finite, or a restriction needs the default
+            penalty and it is not above 0 (:class:`MalformedElectricalExpression`).
+        UnsupportedSourceError: a text of *source* cites a contract number
+            more than one contract declares, holds a ``se`` novomodelo cannot
+            select between, reads a plant's availability in a condition or as
+            the coefficient of an LP term, or is an activation rule that holds
+            a ``se``.
+        ValueError: as :func:`build_generic_outputs`.
+    """
+    try:
+        return build_generic_outputs(
+            model,
+            calendar,
+            inputs.tables,
+            inputs.data_terms,
+            reserved=inputs.reserved,
+            taken=inputs.taken,
+            default_penalty=inputs.default_penalty,
+        )
+    except MalformedElectricalExpression as err:
+        raise FieldParseError(f"{source.name}: {err}", path=str(source)) from err
+    except UnsupportedSourceError as err:
+        raise UnsupportedSourceError(
+            f"{source.name}: {err}", path=str(source), field=err.field
+        ) from err
 
 
 def read_cells(
