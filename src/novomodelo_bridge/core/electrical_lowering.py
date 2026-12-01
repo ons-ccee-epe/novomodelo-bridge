@@ -8,7 +8,7 @@ value that is not finite. An ``if`` selects only the constant of the form:
 its branches must write the same LP variables with the same coefficients, and
 an ``if`` that multiplies or divides an LP variable would make a coefficient
 depend on the condition. A plant's availability cannot be the coefficient of
-an LP variable either. :func:`check_branches` types the text and builds the
+an LP variable either. :func:`check_lowering` types the text and builds the
 forms as novomodelo does, and refuses what novomodelo refuses for these
 reasons.
 
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Body:
-    """A named expression as :func:`check_branches` inlines it: its translated
+    """A named expression as :func:`check_lowering` inlines it: its translated
     tree, the source tree it was translated from, and the context that names
     where it is written (``"expression FNXG"``)."""
 
@@ -57,7 +57,7 @@ class Body:
     context: str
 
 
-def check_branches(
+def check_lowering(
     translated: Node,
     source: Node,
     where: str,
@@ -329,6 +329,9 @@ class _Lowering:
             with self._folding(written, context):
                 if isinstance(factor, _Form):
                     if isinstance(total, _Form) or op == "/":
+                        # _Typing refuses this product first; without the raise,
+                        # a gap in it would lower a division by an LP term as a
+                        # product.
                         raise ValueError(
                             f"{self._where}: {render(written)} is not linear"
                         )

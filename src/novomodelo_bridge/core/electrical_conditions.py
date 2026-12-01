@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NoReturn
 
-from novomodelo_bridge.core.electrical_branches import DATA_TERMS, Body, source_child
 from novomodelo_bridge.core.electrical_language import (
     Binary,
     Call,
@@ -34,6 +33,7 @@ from novomodelo_bridge.core.electrical_language import (
     Unary,
     render,
 )
+from novomodelo_bridge.core.electrical_lowering import DATA_TERMS, Body, source_child
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 
 if TYPE_CHECKING:

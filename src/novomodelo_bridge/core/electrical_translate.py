@@ -35,7 +35,7 @@ inlined: a condition reads input data only
 a text is typed and lowered as novomodelo types and lowers it, to refuse one
 that is not linear, divides by zero or holds a value that is not finite, and
 a ``se`` novomodelo cannot select between
-(:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
+(:func:`~novomodelo_bridge.core.electrical_lowering.check_lowering`).
 :func:`reject_cycles` refuses named expressions that cite each other in a
 cycle.
 """
@@ -50,7 +50,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
 from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
-from novomodelo_bridge.core.electrical_branches import DATA_TERMS, Body, check_branches
 from novomodelo_bridge.core.electrical_conditions import check_conditions
 from novomodelo_bridge.core.electrical_language import (
     PEQ_PREFIX,
@@ -73,6 +72,7 @@ from novomodelo_bridge.core.electrical_language import (
     parse_expression,
     render,
 )
+from novomodelo_bridge.core.electrical_lowering import DATA_TERMS, Body, check_lowering
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.core.outside_terms import OutsideTerm
 
@@ -502,7 +502,7 @@ class Translator:
         each other in a cycle; a condition reads an LP term
         (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`);
         a text is not linear, divides by zero or holds a value that is not
-        finite (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
+        finite (:func:`~novomodelo_bridge.core.electrical_lowering.check_lowering`).
     UnsupportedSourceError
         A term call cites an ambiguous code (:func:`translate_call`); a
         condition reads a plant's availability, or an activation rule holds a
@@ -510,7 +510,7 @@ class Translator:
         (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`);
         a formula or a side of a relation holds a ``se`` novomodelo cannot
         select between, or a plant's availability that scales an LP term
-        (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
+        (:func:`~novomodelo_bridge.core.electrical_lowering.check_lowering`).
 
     These checks run only when no outside term leaves the constraint out and
     the text reaches no term the case cannot carry.
@@ -567,7 +567,7 @@ class Translator:
         outside, not_converted = self._reached(node, own)
         if _kept(outside, not_converted):
             check_conditions(node, source, where, self._body, rule=True)
-            check_branches(node, source, where, self._body, rule=True)
+            check_lowering(node, source, where, self._body, rule=True)
         return Translation(
             render(node), outside, self._has_lp_term(node, set()), (), not_converted
         )
@@ -580,7 +580,7 @@ class Translator:
         if _kept(outside, not_converted):
             where = _where(text, context)
             check_conditions(translated, source, where, self._body)
-            check_branches(translated, source, where, self._body)
+            check_lowering(translated, source, where, self._body)
         return translated, outside, self._loads(translated, own.loads), not_converted
 
     def _translation(self, text: str, context: str) -> tuple[Node, Node, _Found]:
