@@ -1223,7 +1223,7 @@ def _omitted(model: LibsElectricalModel, reads: ReadCells) -> list[list[str]]:
     nothing reaches, except an alias an expression of the same name hides,
     which is already reported as hidden, and of each activation rule no
     restriction is assigned."""
-    assigned = _assigned_rules(model)
+    assigned = {r.habilita for r in model.restrictions.values()}
     return [
         *(
             ["alias", alias.name]
@@ -1393,10 +1393,6 @@ def _cell_order(cell: tuple[int, int | None]) -> tuple[int, bool, int]:
 
 def _restrictions_by_code(model: LibsElectricalModel) -> list[ElectricalRestriction]:
     return sorted(model.restrictions.values(), key=lambda r: r.code)
-
-
-def _assigned_rules(model: LibsElectricalModel) -> set[int | None]:
-    return {r.habilita for r in model.restrictions.values()}
 
 
 def _contract_table(contracts: Sequence[Contract]) -> dict[int, int]:

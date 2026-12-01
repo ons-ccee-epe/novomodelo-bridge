@@ -129,11 +129,11 @@ class TermShape(Enum):
 @dataclass(frozen=True)
 class TermRule:
     """The neutral term of a source term, and the ``code_map`` table its entity
-    codes are looked up in (``None`` when it cites no entity)."""
+    codes are looked up in."""
 
     neutral: str
     shape: TermShape
-    table: str | None = None
+    table: str
 
 
 TERMS: Mapping[str, TermRule] = {
@@ -280,15 +280,15 @@ def translate_call(
 
 def _neutral_call(term: _TermCall, rule: TermRule) -> Node:
     match rule.shape, rule.table, term.call.args:
-        case TermShape.ENTITY, str(table), (entity,):
+        case TermShape.ENTITY, table, (entity,):
             return Call(rule.neutral, (_number(term.entity_id(table, entity)),))
-        case TermShape.CONTRACT, str(table), (contract,):
+        case TermShape.CONTRACT, table, (contract,):
             contract_id = term.entity_id(table, contract)
             return Call(
                 rule.neutral.format(kind=term.tables.contract_kinds[contract_id]),
                 (_number(contract_id),),
             )
-        case TermShape.LINE_FLOW, str(table), (source, target):
+        case TermShape.LINE_FLOW, table, (source, target):
             buses = term.entity_id(table, source), term.entity_id(table, target)
             if (min(buses), max(buses)) not in term.tables.lines:
                 raise term.outside(OutsideTerm.NO_LINE, "line")
@@ -299,7 +299,7 @@ def _neutral_call(term: _TermCall, rule: TermRule) -> Node:
                     Keyword("target_bus", _number(buses[1])),
                 ),
             )
-        case TermShape.UNIT_GROUP, str(table), (plant, number):
+        case TermShape.UNIT_GROUP, table, (plant, number):
             return Call(
                 rule.neutral,
                 (

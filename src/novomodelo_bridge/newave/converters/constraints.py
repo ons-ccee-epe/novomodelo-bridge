@@ -1906,14 +1906,12 @@ def _add_electric_constraint(
 
         for block_id in range(grid.num_patamares):
             cell = (stage_id, block_id)
-            sup_val: float | None = None
-            if sup_id is not None:
-                sup_val = (
-                    bounds.re_sup[cell]
-                    if is_post_indiv and cell in bounds.re_sup
-                    else bounds.csv_sup.get(cell)
-                )
-            inf_val = bounds.csv_inf.get(cell) if inf_id is not None else None
+            sup_val = (
+                bounds.re_sup[cell]
+                if is_post_indiv and cell in bounds.re_sup
+                else bounds.csv_sup.get(cell)
+            )
+            inf_val = bounds.csv_inf.get(cell)
             if sup_id is not None and sup_val is not None:
                 builder.add_bound_row(
                     sup_id,
