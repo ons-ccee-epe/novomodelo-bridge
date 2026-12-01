@@ -24,11 +24,11 @@ import jsonschema
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from novomodelo_bridge.core.electrical_translate import EntityTables
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     GenericOutputs,
     build_generic_outputs,
 )
-from novomodelo_bridge.decomp.converters.electrical_translate import EntityTables
 from novomodelo_bridge.decomp.converters.libs_electrical import read_libs_electrical
 from novomodelo_bridge.decomp.pipeline import _generic_constraints_document
 from novomodelo_bridge.novomodelo.case_writer import CaseWriter

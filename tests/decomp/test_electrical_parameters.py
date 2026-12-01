@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.electrical_translate import Translator
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     DataAliases,
     build_electrical_parameters,
@@ -19,7 +20,7 @@ from novomodelo_bridge.decomp.converters.electrical_constraints import (
     read_cells,
 )
 from novomodelo_bridge.decomp.converters.electrical_translate import (
-    Translator,
+    LibsScope,
     build_name_table,
     entity_tables,
 )
@@ -132,7 +133,7 @@ def _build(
     """The entries and only the diagnostics :func:`build_electrical_parameters`
     emits."""
     names = build_name_table(model, reserved=frozenset())
-    translator = Translator(model, _TABLES, names)
+    translator = Translator(LibsScope(model, names), _TABLES)
     reads = read_cells(model, _CALENDAR)
     with dx.collect() as sink:
         entries = build_electrical_parameters(

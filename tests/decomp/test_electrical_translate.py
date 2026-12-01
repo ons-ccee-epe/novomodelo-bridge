@@ -1,5 +1,9 @@
-"""Tier-1 tests for the translation of the source model's electrical texts into
-novomodelo's neutral vocabulary, ids and names."""
+"""Tier-1 tests for the DECOMP side of the translation of the LIBS electrical
+texts: the entity tables, the name novomodelo reads each name of the model by,
+and the model as the scope of the shared translator.
+
+The translation itself is covered in ``tests/core/test_electrical_translate.py``.
+"""
 
 from __future__ import annotations
 
@@ -11,26 +15,26 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.electrical_language import (
     Call,
-    Keyword,
     MalformedElectricalExpression,
-    Number,
     parse_expression,
     render,
+)
+from novomodelo_bridge.core.electrical_translate import (
+    EntityTables,
+    Translator,
+    translate_call,
 )
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.decomp.converters.contracts import Contract
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
-    GenericOutputs,
     build_code_map,
     build_generic_outputs,
 )
 from novomodelo_bridge.decomp.converters.electrical_translate import (
-    EntityTables,
+    LibsScope,
     NameTable,
-    Translator,
     build_name_table,
     entity_tables,
-    translate_call,
 )
 from novomodelo_bridge.decomp.converters.libs_electrical import (
     ElectricalAlias,
@@ -44,7 +48,7 @@ from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.decomp.conftest import weekly_calendar
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
 _CONTEXT = "restriction 405 formula"
 
@@ -92,157 +96,10 @@ def _translate(
 _SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
 
 
-@pytest.mark.parametrize(
-    ("source", "neutral"),
-    [
-        ("ger_usih(261)", "hydro_generation(14)"),
-        ("ger_usih(261,2)", "hydro_generation(14, 2)"),
-        ("ger_usit(90)", "thermal_generation(5)"),
-        ("ger_pee(11)", "non_controllable_generation(0)"),
-        ("disp_usih(261)", "hydro_availability(14)"),
-        ("demanda(6)", "bus_load_value(4)"),
-        ("val_demanda(1,1)", "bus_load_value(0, 1)"),
-        ("demanda_sin()", _SYSTEM_LOAD),
-        (
-            "val_demanda_sin(1)",
-            "(bus_load_value(0, 1) + bus_load_value(2, 1) + bus_load_value(4, 1))",
-        ),
-        ("ener_comerc(4)", "contract_import(1)"),
-        ("ener_comerc(8)", "contract_export(2)"),
-        ("ener_interc(3,1)", "line_flow(source_bus=2, target_bus=0)"),
-        ("ger_conjh(66,2)", "hydro_generation(3, unit_group=1)"),
-        ("ger_conjh(66,1,2)", "hydro_generation(3, 2, unit_group=0)"),
-    ],
-)
-def test_each_source_term_becomes_its_neutral_term(source: str, neutral: str) -> None:
-    assert _translate(source) == neutral
-
-
-def test_pair_and_unit_group_arguments_are_keyword_nodes() -> None:
-    line = translate_call(
-        _source_call("ener_interc(3,1)"), _TABLES, context=_CONTEXT, in_condition=False
-    )
-    group = translate_call(
-        _source_call("ger_conjh(66,1,2)"), _TABLES, context=_CONTEXT, in_condition=False
-    )
-
-    assert line == Call(
-        "line_flow",
-        (Keyword("source_bus", Number("2")), Keyword("target_bus", Number("0"))),
-    )
-    assert group == Call(
-        "hydro_generation",
-        (Number("3"), Number("2"), Keyword("unit_group", Number("0"))),
-    )
-
-
-@pytest.mark.parametrize(
-    ("source", "neutral"),
-    [
-        ("ger_usih(261, 1E0)", "hydro_generation(14, 1E0)"),
-        ("ener_comerc(8, 0)", "contract_export(2, 0)"),
-        (
-            "val_demanda_sin(03)",
-            "(bus_load_value(0, 03) + bus_load_value(2, 03) + bus_load_value(4, 03))",
-        ),
-        ("ger_conjh(66, 2, 1.0)", "hydro_generation(3, 1.0, unit_group=1)"),
-    ],
-)
-def test_block_arguments_pass_verbatim(source: str, neutral: str) -> None:
-    assert _translate(source, in_condition=False) == neutral
-
-
-@pytest.mark.parametrize(
-    ("source", "message"),
-    [
-        ("ger_usih(999)", "ger_usih(999): hydro code 999 is not in the converted case"),
-        (
-            "ener_comerc(5)",
-            "ener_comerc(5): contract number 5 is not in the converted case; a "
-            "number declared by more than one contract cannot be translated",
-        ),
-        (
-            "ger_conjh(66,3)",
-            "ger_conjh(66, 3): hydro plant 66 has no machine set 3 in the "
-            "converted case",
-        ),
-        (
-            "ger_conjh(261,1)",
-            "ger_conjh(261, 1): hydro plant 261 has no machine set 1 in the "
-            "converted case",
-        ),
-        (
-            "ger_conjh(67,1)",
-            "ger_conjh(67, 1): hydro code 67 is not in the converted case",
-        ),
-        ("ger_usit(8)", "ger_usit(8): thermal code 8 is not in the converted case"),
-        (
-            "ger_pee(12)",
-            "ger_pee(12): renewable park code 12 is not in the converted case",
-        ),
-        ("demanda(2)", "demanda(2): submarket code 2 is not in the converted case"),
-        (
-            "val_demanda(2)",
-            "val_demanda(2): submarket code 2 is not in the converted case",
-        ),
-        (
-            "ener_interc(3, 9)",
-            "ener_interc(3, 9): submarket code 9 is not in the converted case",
-        ),
-    ],
-)
-def test_unknown_codes_fail_naming_the_context_and_the_call(
-    source: str, message: str
-) -> None:
-    with pytest.raises(UnsupportedSourceError) as caught:
-        _translate(source)
-
-    assert str(caught.value) == f"{_CONTEXT}: {message}"
-
-
-@pytest.mark.parametrize(
-    ("source", "form"),
-    [
-        ("ener_interc(1)", "ener_interc(from, to)"),
-        ("ener_interc(1,3,2)", "ener_interc(from, to)"),
-        ("ger_conjh(66)", "ger_conjh(plant, machine_set[, block])"),
-        ("ger_conjh(66,1,2,3)", "ger_conjh(plant, machine_set[, block])"),
-        ("ger_conjh(66,x)", "ger_conjh(plant, machine_set[, block])"),
-        ("ger_usih(1.5)", "ger_usih(code[, block])"),
-        ("ger_usih(x)", "ger_usih(code[, block])"),
-        ("ger_usih(-1)", "ger_usih(code[, block])"),
-        ("ger_usih(1E2)", "ger_usih(code[, block])"),
-        ("ger_usih()", "ger_usih(code[, block])"),
-        ("ger_usih(261,1,2)", "ger_usih(code[, block])"),
-        ("ger_usih(261,k)", "ger_usih(code[, block])"),
-        ("ger_usih(261,-1)", "ger_usih(code[, block])"),
-        ("ener_comerc()", "ener_comerc(contract[, block])"),
-        ("demanda_sin(1,2)", "demanda_sin([block])"),
-        ("demanda_sin(k)", "demanda_sin([block])"),
-        ("val_demanda_sin(1,2)", "val_demanda_sin([block])"),
-        ("val_demanda_sin(k)", "val_demanda_sin([block])"),
-        ("demanda(1.5)", "demanda(code[, block])"),
-        ("val_demanda(x)", "val_demanda(code[, block])"),
-    ],
-)
-def test_malformed_calls_fail(source: str, form: str) -> None:
-    with pytest.raises(MalformedElectricalExpression) as caught:
-        _translate(source)
-
-    message = str(caught.value)
-    assert message.startswith(f"{_CONTEXT}: {render(_source_call(source))}: ")
-    assert message.endswith(f"; expected {form}")
-
-
-@pytest.mark.parametrize("source", ["foo(1)", "hydro_generation(14)"])
-def test_an_unknown_function_is_malformed(source: str) -> None:
-    name = _source_call(source).name
-
-    with pytest.raises(MalformedElectricalExpression) as caught:
-        _translate(source)
-
-    assert str(caught.value).startswith(f"{_CONTEXT}: {source}: ")
-    assert repr(name) in str(caught.value)
+def test_entity_tables_carry_the_kind_of_each_contract() -> None:
+    assert _TABLES.contract_kinds == {1: "import", 2: "export"}
+    assert _translate("ener_comerc(4)") == "contract_import(1)"
+    assert _translate("ener_comerc(8)") == "contract_export(2)"
 
 
 _ID_MAP = DecompIdMap(
@@ -328,7 +185,8 @@ def _names_and_warnings(
 def _translator(
     model: LibsElectricalModel, reserved: frozenset[str] = frozenset()
 ) -> Translator:
-    return Translator(model, _TABLES, build_name_table(model, reserved=reserved))
+    names = build_name_table(model, reserved=reserved)
+    return Translator(LibsScope(model, names), _TABLES)
 
 
 _REFERRING_LHS = "val_demanda(1) - re(701) - FNESE"
@@ -345,14 +203,15 @@ _REFERRING_MODEL = _model(
 
 def test_names_references_and_conditionals_translate() -> None:
     with dx.collect() as sink:
-        translator = _translator(_REFERRING_MODEL)
+        names = build_name_table(_REFERRING_MODEL, reserved=frozenset())
+    translator = Translator(LibsScope(_REFERRING_MODEL, names), _TABLES)
 
     assert (
         translator.relation(_REFERRING_LHS, "<=", _REFERRING_RHS, context=_CONTEXT)
         == "bus_load_value(0) - @restriction_701_formula - @FNESE <= "
         f"if({_SYSTEM_LOAD} <= 82000, @carga_ande + @peq_SE_PCHgd_SE, @C_AM_cMMGD)"
     )
-    assert translator.names.reference(701) == "restriction_701_formula"
+    assert names.reference(701) == "restriction_701_formula"
     assert (
         translator.formula("ger_usih(285) + ger_usih(287)", context=_CONTEXT)
         == "hydro_generation(20) + hydro_generation(21)"
@@ -542,185 +401,41 @@ _OVERRIDE_ONLY_MODEL = _model(
     ]
 )
 
-_NOT_A_REFERENCE = "expected re(code), one non-negative integer restriction code"
-
 
 @pytest.mark.parametrize(
-    ("translate", "error", "message"),
+    ("text", "message"),
     [
         (
-            lambda t: t.formula("ZZTOP + ger_usih(285)", context=_CONTEXT),
-            MalformedElectricalExpression,
-            "electrical expression 'ZZTOP + ger_usih(285)': unknown name 'ZZTOP'; "
-            "it is not a declared expression or alias, a load term or a data term",
-        ),
-        (
-            lambda t: t.condition("foo(1) > 2", context=_CONTEXT),
-            MalformedElectricalExpression,
-            "electrical expression 'foo(1) > 2': foo(1): unknown function 'foo'",
-        ),
-        (
-            lambda t: t.formula("re(999)", context=_CONTEXT),
-            MalformedElectricalExpression,
+            "re(999)",
             "electrical expression 're(999)': re(999): restriction 999 is not declared",
         ),
         (
-            lambda t: t.formula("re(402)", context=_CONTEXT),
-            MalformedElectricalExpression,
+            "re(402)",
             "electrical expression 're(402)': re(402): restriction 402 has no "
             "formula of its own; it is declared only by per-period rows",
         ),
-        (
-            lambda t: t.formula("re(4.5)", context=_CONTEXT),
-            MalformedElectricalExpression,
-            f"electrical expression 're(4.5)': re(4.5): {_NOT_A_REFERENCE}",
-        ),
-        (
-            lambda t: t.formula("re(402, 1)", context=_CONTEXT),
-            MalformedElectricalExpression,
-            f"electrical expression 're(402, 1)': re(402, 1): {_NOT_A_REFERENCE}",
-        ),
-        (
-            lambda t: t.formula("carga_ande(1)", context=_CONTEXT),
-            MalformedElectricalExpression,
-            "electrical expression 'carga_ande(1)': carga_ande(1): data term "
-            "carga_ande takes no arguments",
-        ),
-        (
-            lambda t: t.formula("2 * peq_A_SE(1)", context=_CONTEXT),
-            MalformedElectricalExpression,
-            "electrical expression '2 * peq_A_SE(1)': peq_A_SE(1): data term "
-            "peq_A_SE takes no arguments",
-        ),
-        (
-            lambda t: t.relation("x", "=", "1", context=_CONTEXT),
-            MalformedElectricalExpression,
-            "operator '=' is not one of <=, >=, ==",
-        ),
-        (
-            lambda t: t.formula("(1", context=_CONTEXT),
-            MalformedElectricalExpression,
-            "electrical expression '(1', position 0: '(' is never closed",
-        ),
     ],
 )
-def test_untranslatable_constructs_fail_naming_the_context(
-    translate: Callable[[Translator], str], error: type[ValueError], message: str
+def test_a_reference_without_a_formula_to_read_fails_naming_the_context(
+    text: str, message: str
 ) -> None:
-    with pytest.raises(ValueError) as caught:
-        translate(_translator(_OVERRIDE_ONLY_MODEL))
+    with pytest.raises(MalformedElectricalExpression) as caught:
+        _translator(_OVERRIDE_ONLY_MODEL).formula(text, context=_CONTEXT)
 
-    assert type(caught.value) is error
     assert str(caught.value) == f"{_CONTEXT}: {message}"
 
 
-def test_conditions_keep_their_connectives() -> None:
-    rule = "82000 < demanda_sin & demanda_sin <=95000 | val_demanda(3) > 1"
-
-    translated = _translator(_model(rules=[(1, rule)])).condition(
-        rule, context="activation rule 1"
+def test_load_as_an_lp_term_read_only_by_a_rule_is_a_conversion_error() -> None:
+    model = _model(
+        expressions=[("E", "demanda(1)")],
+        restrictions=[
+            replace(_restriction(801, "ger_usih(285)", "<=", "100"), habilita=1)
+        ],
+        rules=[(1, "E > 1")],
     )
 
-    assert (
-        translated == f"82000 < {_SYSTEM_LOAD} & {_SYSTEM_LOAD} <= 95000 | "
-        "bus_load_value(2) > 1"
-    )
-
-
-def test_bare_load_names_are_the_load_terms() -> None:
-    translator = _translator(_model())
-
-    assert (
-        translator.condition(
-            "demanda_sin - 2 * val_demanda_sin > 0", context="activation rule 1"
-        )
-        == f"{_SYSTEM_LOAD} - 2 * {_SYSTEM_LOAD} > 0"
-    )
-
-
-def test_a_declared_name_shadows_a_load_term() -> None:
-    model = _model(expressions=[("demanda_sin", "1")], aliases=["val_demanda_sin"])
-
-    assert (
-        _translator(model).formula("demanda_sin - val_demanda_sin", context=_CONTEXT)
-        == "@demanda_sin - @val_demanda_sin"
-    )
-
-
-@pytest.mark.parametrize(
-    ("submarkets", "source", "neutral"),
-    [
-        ({1: 0, 4: 1}, "val_demanda_sin()", "(bus_load_value(0) + bus_load_value(1))"),
-        (
-            {9: 0, 1: 2, 6: 1},
-            "val_demanda_sin()",
-            "(bus_load_value(0) + bus_load_value(1) + bus_load_value(2))",
-        ),
-        ({1: 0}, "val_demanda_sin()", "bus_load_value(0)"),
-        ({1: 0}, "val_demanda_sin(2)", "bus_load_value(0, 2)"),
-        (
-            {1: 0, 4: 1},
-            "val_demanda_sin(2)",
-            "(bus_load_value(0, 2) + bus_load_value(1, 2))",
-        ),
-        (
-            {1: 0, 4: 1, 6: 1},
-            "val_demanda_sin()",
-            "(bus_load_value(0) + bus_load_value(1))",
-        ),
-    ],
-)
-def test_system_load_is_the_sum_of_every_bus(
-    submarkets: dict[int, int], source: str, neutral: str
-) -> None:
-    tables = entity_tables({"submarkets": submarkets}, {}, [])
-
-    assert _translate(source, tables, in_condition=False) == neutral
-
-
-def test_load_terms_in_a_condition_read_the_value() -> None:
-    rule = (
-        "demanda_sin > 1 & demanda_sin(2) < 3 | "
-        "demanda(6) <= val_demanda_sin & demanda(1, 2) > 0"
-    )
-    translator = _translator(_model(rules=[(1, rule)]))
-
-    assert translator.condition(rule, context="activation rule 1") == (
-        f"{_SYSTEM_LOAD} > 1 & (bus_load_value(0, 2) + bus_load_value(2, 2) + "
-        f"bus_load_value(4, 2)) < 3 | bus_load_value(4) <= {_SYSTEM_LOAD} & "
-        "bus_load_value(0, 2) > 0"
-    )
-    assert (
-        translator.formula("se(demanda(3) > demanda_sin, 1, 0)", context=_CONTEXT)
-        == f"if(bus_load_value(2) > {_SYSTEM_LOAD}, 1, 0)"
-    )
-    assert (
-        translator.relation(
-            "ger_usih(285)",
-            "<=",
-            "se(se(demanda(1) > 0, demanda_sin, 0) > 5, 800, 600)",
-            context=_CONTEXT,
-        )
-        == f"hydro_generation(20) <= if(if(bus_load_value(0) > 0, {_SYSTEM_LOAD}, "
-        "0) > 5, 800, 600)"
-    )
-
-
-_LP_LOAD = (
-    "the load as an LP term is not supported; write val_demanda or "
-    "val_demanda_sin to read the load as data"
-)
-
-_LOAD_EXPRESSION_READ_ONLY_BY_A_RULE = _model(
-    expressions=[("E", "demanda(1)")],
-    restrictions=[replace(_restriction(801, "ger_usih(285)", "<=", "100"), habilita=1)],
-    rules=[(1, "E > 1")],
-)
-
-
-def _generic_outputs(model: LibsElectricalModel) -> GenericOutputs:
-    with dx.collect():
-        return build_generic_outputs(
+    with pytest.raises(UnsupportedSourceError) as caught, dx.collect():
+        build_generic_outputs(
             model,
             weekly_calendar(1),
             _TABLES,
@@ -730,86 +445,10 @@ def _generic_outputs(model: LibsElectricalModel) -> GenericOutputs:
             default_penalty=1.0,
         )
 
-
-@pytest.mark.parametrize(
-    ("translate", "message"),
-    [
-        (
-            lambda t: t.formula("2 * demanda(1)", context="restriction 405"),
-            "restriction 405: electrical expression '2 * demanda(1)': "
-            f"demanda(1): {_LP_LOAD}",
-        ),
-        (
-            lambda t: t.formula("demanda_sin - 1", context="restriction 405"),
-            "restriction 405: electrical expression 'demanda_sin - 1': "
-            f"demanda_sin: {_LP_LOAD}",
-        ),
-        (
-            lambda t: t.formula("demanda(9)", context="restriction 405"),
-            f"restriction 405: electrical expression 'demanda(9)': demanda(9): "
-            f"{_LP_LOAD}",
-        ),
-        (
-            lambda t: t.relation(
-                "ger_usih(285)", "<=", "0.1*demanda_sin()", context="restriction 405"
-            ),
-            "restriction 405: electrical expression '0.1*demanda_sin()': "
-            f"demanda_sin(): {_LP_LOAD}",
-        ),
-        (
-            lambda t: t.relation("demanda(1,2)", ">=", "0", context="restriction 405"),
-            "restriction 405: electrical expression 'demanda(1,2)': "
-            f"demanda(1, 2): {_LP_LOAD}",
-        ),
-        (
-            lambda t: t.formula(
-                "se(val_demanda_sin > 1, demanda(1), 0)", context="restriction 405"
-            ),
-            "restriction 405: electrical expression 'se(val_demanda_sin > 1, "
-            f"demanda(1), 0)': demanda(1): {_LP_LOAD}",
-        ),
-        (
-            lambda t: t.relation(
-                "ger_usih(285)",
-                "<=",
-                "se(val_demanda(1) > 1, 0, demanda_sin)",
-                context="restriction 405",
-            ),
-            "restriction 405: electrical expression 'se(val_demanda(1) > 1, 0, "
-            f"demanda_sin)': demanda_sin: {_LP_LOAD}",
-        ),
-        (
-            lambda _: _generic_outputs(_LOAD_EXPRESSION_READ_ONLY_BY_A_RULE),
-            f"expression E: electrical expression 'demanda(1)': demanda(1): {_LP_LOAD}",
-        ),
-    ],
-)
-def test_load_as_an_lp_term_is_a_conversion_error(
-    translate: Callable[[Translator], object], message: str
-) -> None:
-    with pytest.raises(UnsupportedSourceError) as caught:
-        translate(_translator(_model()))
-
-    assert str(caught.value) == message
-
-
-def test_val_demanda_sin_is_the_sum_in_an_expression() -> None:
-    translator = _translator(_model())
-
-    assert translator.formula(
-        "0.1*val_demanda_sin - val_demanda_sin(2)", context=_CONTEXT
-    ) == (
-        f"0.1 * {_SYSTEM_LOAD} - (bus_load_value(0, 2) + bus_load_value(2, 2) + "
-        "bus_load_value(4, 2))"
-    )
-    assert (
-        translator.relation(
-            "ger_usih(285)",
-            "<=",
-            "se(val_demanda_sin > 9, val_demanda_sin(), 0)",
-            context=_CONTEXT,
-        )
-        == f"hydro_generation(20) <= if({_SYSTEM_LOAD} > 9, {_SYSTEM_LOAD}, 0)"
+    assert str(caught.value) == (
+        "expression E: electrical expression 'demanda(1)': demanda(1): the load as "
+        "an LP term is not supported; write val_demanda or val_demanda_sin to read "
+        "the load as data"
     )
 
 
@@ -818,9 +457,9 @@ def test_a_declared_expression_shadows_an_alias_of_the_same_name() -> None:
 
     names, [warning] = _names_and_warnings(model)
 
-    assert Translator(model, _TABLES, names).formula("X + Y", context=_CONTEXT) == (
-        "@X + @Y"
-    )
+    assert Translator(LibsScope(model, names), _TABLES).formula(
+        "X + Y", context=_CONTEXT
+    ) == ("@X + @Y")
     with pytest.raises(KeyError):
         names.alias("X")
     assert warning.code == "decomp-electrical-alias-shadowed"
@@ -842,7 +481,7 @@ def test_a_declared_name_shadows_a_data_term() -> None:
     names, [warning] = _names_and_warnings(model)
 
     assert (
-        Translator(model, _TABLES, names).formula(
+        Translator(LibsScope(model, names), _TABLES).formula(
             "carga_ande() + peq_A_SE + peq_B_SE", context=_CONTEXT
         )
         == "@carga_ande + @peq_A_SE + @peq_B_SE"

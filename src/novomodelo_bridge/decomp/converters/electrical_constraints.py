@@ -53,13 +53,19 @@ from novomodelo_bridge.core.electrical_language import (
     parse_condition,
     parse_expression,
 )
+from novomodelo_bridge.core.electrical_translate import (
+    CodeMap,
+    EntityTables,
+    MachineSets,
+    Translator,
+)
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
     hard_slack,
     soft_slack,
 )
 from novomodelo_bridge.decomp.converters.electrical_translate import (
-    Translator,
+    LibsScope,
     build_name_table,
 )
 
@@ -67,10 +73,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence, Set
 
     from novomodelo_bridge.decomp.converters.contracts import Contract
-    from novomodelo_bridge.decomp.converters.electrical_translate import (
-        EntityTables,
-        NameTable,
-    )
+    from novomodelo_bridge.decomp.converters.electrical_translate import NameTable
     from novomodelo_bridge.decomp.converters.libs_electrical import (
         ElectricalAlias,
         ElectricalRestriction,
@@ -80,12 +83,6 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _LOG = logging.getLogger(__name__)
-
-#: Entity table -> {DECOMP code: novomodelo id}.
-CodeMap = Mapping[str, Mapping[int, int]]
-
-#: DECOMP plant code -> {machine-set number: novomodelo unit-group id}.
-MachineSets = Mapping[int, Mapping[int, int]]
 
 #: Alias name -> {(stage id, 0-based block id): MW}.
 DataAliases = Mapping[str, Mapping[tuple[int, int], float]]
@@ -185,7 +182,7 @@ def build_generic_outputs(
         ValueError: a generated name is reserved.
     """
     names = build_name_table(model, reserved=reserved)
-    translator = Translator(model, tables, names)
+    translator = Translator(LibsScope(model, names), tables)
     reads = read_cells(model, calendar)
     _reject_cycles(model, reads, names)
     emitted = emitted_constraints(model, calendar, taken=taken)
@@ -199,7 +196,7 @@ def build_generic_outputs(
     reached = {key: cells for key, cells in reads.items() if cells}
     return GenericOutputs(
         constraints=constraints,
-        expressions=_expression_records(model, translator, reached),
+        expressions=_expression_records(model, translator, names, reached),
         bounds=build_generic_bounds(model, calendar, emitted),
         parameters=build_electrical_parameters(
             model, calendar, translator, names, data_terms, reads, kept=reached.keys()
@@ -1138,12 +1135,15 @@ def _reject_cycles(
 
 
 def _expression_records(
-    model: LibsElectricalModel, translator: Translator, reads: ReadCells
+    model: LibsElectricalModel,
+    translator: Translator,
+    names: NameTable,
+    reads: ReadCells,
 ) -> list[dict]:
     named = [
         *(
             (
-                translator.names.expression(expression.name),
+                names.expression(expression.name),
                 expression.formula,
                 f"expression {expression.name}",
             )
@@ -1155,7 +1155,7 @@ def _expression_records(
         ),
         *(
             (
-                translator.names.reference(restriction.code),
+                names.reference(restriction.code),
                 restriction.lhs,
                 f"restriction {restriction.code} formula",
             )

@@ -13,6 +13,7 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_translate import EntityTables
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     GenericOutputs,
@@ -20,7 +21,6 @@ from novomodelo_bridge.decomp.converters.electrical_constraints import (
     emitted_constraints,
     report_split_restrictions,
 )
-from novomodelo_bridge.decomp.converters.electrical_translate import EntityTables
 from novomodelo_bridge.decomp.converters.libs_electrical import (
     LibsElectricalModel,
     read_libs_electrical,
