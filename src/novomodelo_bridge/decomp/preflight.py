@@ -73,9 +73,16 @@ if TYPE_CHECKING:
     from idecomp.decomp import Dadger, Vazoes
 
     from novomodelo_bridge.decomp.case import DecompCase
+    from novomodelo_bridge.decomp.constraint_registers import ConstraintCensus
     from novomodelo_bridge.decomp.converters.cadastro import (
         CadastroResolutionReport,
         EffectiveCadastro,
+    )
+    from novomodelo_bridge.decomp.converters.electrical_constraints import (
+        TranslationInputs,
+    )
+    from novomodelo_bridge.decomp.converters.libs_electrical import (
+        LibsElectricalModel,
     )
     from novomodelo_bridge.decomp.converters.tailrace_flow import TailraceRegisters
     from novomodelo_bridge.decomp.id_map import DecompIdMap
@@ -409,7 +416,7 @@ def _special_constraint_coverage(
     dadgnl_path: str | None,
     plant_names: Mapping[int, str] | None = None,
     diversion_codes: Collection[int] | None = None,
-) -> tuple[list[CheckItem], list[Diagnostic]]:
+) -> tuple[list[CheckItem], list[Diagnostic], ConstraintCensus | None]:
     """Classify the deck's special constraints into converted (RE/HQ/HV/HE,
     split into bounds-lowered vs generic-emitted), left out (a term on an
     entity the case lacks) and deferred (RHA), without running a conversion.
@@ -430,7 +437,8 @@ def _special_constraint_coverage(
     the one of
     :func:`~novomodelo_bridge.decomp.converters.constraints.re_gnl_patamar_diagnostic`
     and the one of
-    :func:`~novomodelo_bridge.decomp.constraint_registers.detect_unconverted_rha`.
+    :func:`~novomodelo_bridge.decomp.constraint_registers.detect_unconverted_rha`,
+    then the screened census, ``None`` when the check fails.
     :func:`_libs_electrical_read` raises the LIBS file's own WARNINGs.
     """
     from novomodelo_bridge.decomp.converters.constraints import (
@@ -461,7 +469,7 @@ def _special_constraint_coverage(
         failed = CheckItem(
             label="Special-constraint coverage", passed=False, detail=str(exc)
         )
-        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
+        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)], None
 
     bounds_by_family: dict[str, int] = {}
     generic_by_family: dict[str, int] = {}
@@ -527,21 +535,22 @@ def _special_constraint_coverage(
     if rha_diagnostic is not None:
         diagnostics.append(rha_diagnostic)
 
-    return checks, diagnostics
+    return checks, diagnostics, census
 
 
 def _libs_electrical_read(
     case: DecompCase, calendar: list[OperativeStage]
-) -> tuple[list[CheckItem], list[Diagnostic]]:
+) -> tuple[LibsElectricalModel | None, list[CheckItem], list[Diagnostic]]:
     """Read the LIBS ``RESTRICAO-ELETRICA-ESPECIAL`` file as ``convert decomp`` does.
 
-    Returns the WARNINGs the read raises, the lines it does not read among
-    them. A file it cannot read gives a failed check, since ``convert decomp``
-    stops on it.
+    Returns the model read, ``None`` without one, and the WARNINGs the read
+    raises, the lines it does not read among them. A file it cannot read gives
+    no model and a failed check, since ``convert decomp`` stops on it.
     """
     from novomodelo_bridge.decomp.converters import libs_electrical
 
     path = case.files.libs_restricao_eletrica
+    model: LibsElectricalModel | None = None
     found: list[Diagnostic] = []
     try:
         with collect() as found:
@@ -551,7 +560,7 @@ def _libs_electrical_read(
                 if unread is not None:
                     emit(unread, logger=_LOG)
                 try:
-                    libs_electrical.read_libs_electrical(restricoes, calendar)
+                    model = libs_electrical.read_libs_electrical(restricoes, calendar)
                 except FieldParseError as err:
                     raise FieldParseError(
                         f"{path.name}: {err}", path=str(path), field=err.field
@@ -559,6 +568,133 @@ def _libs_electrical_read(
     except Exception as exc:
         failed = CheckItem(
             label="LIBS electrical restrictions readable",
+            passed=False,
+            detail=str(exc),
+        )
+        return (
+            None,
+            [failed],
+            [*found, diagnostic_from_exception(exc, context=_CONTEXT)],
+        )
+    return model, [], found
+
+
+def _translation_inputs(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    calendar: list[OperativeStage],
+    *,
+    effective: EffectiveCadastro,
+    census: ConstraintCensus,
+    pumping_ids: Mapping[int, int],
+) -> TranslationInputs:
+    """The inputs ``convert decomp`` translates the LIBS electrical model with,
+    built from *case* by the converters it builds them with: the lines and the
+    shared emitter inputs, the generic constraints of *census*, the contracts,
+    the unit groups and the GNL thermal ids."""
+    from novomodelo_bridge.decomp.converters import (
+        anticipated,
+        constraints,
+        electrical_constraints,
+        hydro,
+        libs_electrical,
+        network,
+        penalties,
+        thermal,
+    )
+    from novomodelo_bridge.decomp.converters.contracts import read_contracts
+
+    dadger = case.dadger
+    deficit_costs = network.bus_deficit_costs(dadger)
+    deficit_cost = penalties.largest_deficit_cost(deficit_costs)
+    productivity = hydro.convert_energy_productivity(
+        effective,
+        id_map,
+        hydro.converted_initial_volumes(case, effective=effective),
+    )
+    lines_doc, _ = network.convert_lines_with_itaipu_link(case, id_map)
+    lines_doc = penalties.with_fictitious_exchange_cost(
+        lines_doc, network.fictitious_bus_ids(deficit_costs, id_map)
+    )
+    shared = constraints.shared_emitter_inputs(
+        dadger,
+        deficit_cost,
+        penalties.max_equivalent_productivity(productivity),
+        lines_doc,
+    )
+    contracts = read_contracts(dadger, calendar)
+    special = constraints.emit_special_generics(
+        case,
+        id_map,
+        shared,
+        census=census,
+        pumping_ids=pumping_ids,
+        contracts=contracts,
+        effective=effective,
+        ande_bus_load=libs_electrical.ande_bus_load(case, id_map),
+    )
+    gnl_model = (
+        anticipated.read_gnl_model(case.dadgnl) if case.dadgnl is not None else None
+    )
+    gnl_thermal_ids = (
+        {}
+        if gnl_model is None
+        else anticipated.gnl_thermal_ids(
+            gnl_model,
+            first_thermal_id=anticipated.first_gnl_thermal_id(
+                thermal.convert_thermals(case, id_map)["thermals"]
+            ),
+        )
+    )
+    return electrical_constraints.translation_inputs(
+        case,
+        id_map,
+        calendar,
+        contracts=contracts,
+        unit_group_ids=hydro.unit_group_ids(case, id_map, effective=effective),
+        gnl_thermal_ids=gnl_thermal_ids,
+        line_map=shared.line_map,
+        reserved=special.reserved,
+        taken=special.taken,
+        default_penalty=shared.big_m,
+    )
+
+
+def _libs_electrical_translation(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    calendar: list[OperativeStage],
+    model: LibsElectricalModel,
+    *,
+    source: Path,
+    effective: EffectiveCadastro,
+    census: ConstraintCensus,
+    pumping_ids: Mapping[int, int],
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """*model*, read from *source*, translated as ``convert decomp`` translates
+    it, writing nothing: the diagnostics the translation raises, and a failed
+    check with its diagnostic where it stops. What building the inputs of
+    :func:`_translation_inputs` reports is left to the conversion."""
+    from novomodelo_bridge.decomp.converters.electrical_constraints import (
+        translate_libs_electrical,
+    )
+
+    found: list[Diagnostic] = []
+    try:
+        with collect():
+            inputs = _translation_inputs(
+                case,
+                id_map,
+                calendar,
+                effective=effective,
+                census=census,
+                pumping_ids=pumping_ids,
+            )
+        with collect() as found:
+            translate_libs_electrical(model, calendar, inputs, source=source)
+    except Exception as exc:
+        failed = CheckItem(
+            label="LIBS electrical restrictions translatable",
             passed=False,
             detail=str(exc),
         )
@@ -597,6 +733,111 @@ def _gnl_generation_read(
         )
         return None, {}, [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
     return generation, gnl_submarkets(model) if model is not None else {}, [], []
+
+
+def _cadastro_and_constraint_checks(
+    case: DecompCase,
+    dadger: Dadger,
+    id_map: DecompIdMap,
+    calendar: list[OperativeStage],
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The checks that read the cadastro, the LIBS electrical file, ``dadgnl``
+    and the special constraints, then the LIBS electrical translation
+    (:func:`_libs_electrical_translation`), which needs what they read and
+    runs only when all of them read it."""
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        build_effective_cadastro,
+    )
+    from novomodelo_bridge.decomp.converters.hydro import read_hidr
+    from novomodelo_bridge.decomp.converters.network import (
+        pumping_station_id_map,
+    )
+    from novomodelo_bridge.decomp.converters.thermal import ct_submarkets
+
+    files = case.files
+    checks: list[CheckItem] = []
+    diagnostics: list[Diagnostic] = []
+    plant_names: dict[int, str] = {}
+    diversion_codes: frozenset[int] | None = None
+    effective: EffectiveCadastro | None = None
+    try:
+        hidr = read_hidr(files.hidr)
+        effective, cadastro_report = build_effective_cadastro(dadger, hidr, calendar)
+    except (ValueError, KeyError, OSError, FieldParseError) as exc:
+        checks.append(
+            CheckItem(
+                label="AC cadastro overrides resolvable",
+                passed=False,
+                detail=str(exc),
+            )
+        )
+    else:
+        plant_names = effective.plant_names()
+        diversion_codes = frozenset(effective.diversions)
+        cov_checks, cov_diags = _ac_coverage(dadger, effective, cadastro_report)
+        checks.extend(cov_checks)
+        diagnostics.extend(cov_diags)
+
+        try:
+            tailrace_check, tailrace_diags = _tailrace_records(
+                dadger, effective, case, id_map
+            )
+        except FieldParseError as exc:
+            checks.append(
+                CheckItem(label=_TAILRACE_LABEL, passed=False, detail=str(exc))
+            )
+            diagnostics.append(diagnostic_from_exception(exc, context=_CONTEXT))
+        else:
+            checks.append(tailrace_check)
+            diagnostics.extend(tailrace_diags)
+
+    model, electrical_checks, electrical_diags = _libs_electrical_read(case, calendar)
+    checks.extend(electrical_checks)
+    diagnostics.extend(electrical_diags)
+
+    gnl_generation, gnl_submarkets, gnl_checks, gnl_diags = _gnl_generation_read(
+        case, calendar
+    )
+    checks.extend(gnl_checks)
+    diagnostics.extend(gnl_diags)
+
+    pumping_ids = pumping_station_id_map(dadger)
+    sc_checks, sc_diags, census = _special_constraint_coverage(
+        dadger,
+        id_map,
+        pumping_ids,
+        gnl_generation=gnl_generation,
+        gnl_submarkets=gnl_submarkets,
+        ct_submarkets=ct_submarkets(dadger),
+        dadger_path=str(files.dadger),
+        dadgnl_path=str(files.dadgnl) if files.dadgnl is not None else None,
+        plant_names=plant_names,
+        diversion_codes=diversion_codes,
+    )
+    checks.extend(sc_checks)
+    diagnostics.extend(sc_diags)
+
+    source = files.libs_restricao_eletrica
+    if (
+        model is not None
+        and source is not None
+        and effective is not None
+        and census is not None
+        and not gnl_checks
+    ):
+        translation_checks, translation_diags = _libs_electrical_translation(
+            case,
+            id_map,
+            calendar,
+            model,
+            source=source,
+            effective=effective,
+            census=census,
+            pumping_ids=pumping_ids,
+        )
+        checks.extend(translation_checks)
+        diagnostics.extend(translation_diags)
+    return checks, diagnostics
 
 
 def run_decomp_preflight(src: Path) -> PreflightResult:
@@ -710,74 +951,11 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
             checks.append(shape_check)
             diagnostics.extend(shape_diags)
 
-        from novomodelo_bridge.decomp.converters.cadastro import (
-            build_effective_cadastro,
+        content_checks, content_diags = _cadastro_and_constraint_checks(
+            case, dadger, id_map, calendar
         )
-        from novomodelo_bridge.decomp.converters.hydro import read_hidr
-        from novomodelo_bridge.decomp.converters.network import (
-            pumping_station_id_map,
-        )
-        from novomodelo_bridge.decomp.converters.thermal import ct_submarkets
-
-        plant_names: dict[int, str] = {}
-        diversion_codes: frozenset[int] | None = None
-        try:
-            hidr = read_hidr(files.hidr)
-            effective, cadastro_report = build_effective_cadastro(
-                dadger, hidr, calendar
-            )
-        except (ValueError, KeyError, OSError, FieldParseError) as exc:
-            checks.append(
-                CheckItem(
-                    label="AC cadastro overrides resolvable",
-                    passed=False,
-                    detail=str(exc),
-                )
-            )
-        else:
-            plant_names = effective.plant_names()
-            diversion_codes = frozenset(effective.diversions)
-            cov_checks, cov_diags = _ac_coverage(dadger, effective, cadastro_report)
-            checks.extend(cov_checks)
-            diagnostics.extend(cov_diags)
-
-            try:
-                tailrace_check, tailrace_diags = _tailrace_records(
-                    dadger, effective, case, id_map
-                )
-            except FieldParseError as exc:
-                checks.append(
-                    CheckItem(label=_TAILRACE_LABEL, passed=False, detail=str(exc))
-                )
-                diagnostics.append(diagnostic_from_exception(exc, context=_CONTEXT))
-            else:
-                checks.append(tailrace_check)
-                diagnostics.extend(tailrace_diags)
-
-        electrical_checks, electrical_diags = _libs_electrical_read(case, calendar)
-        checks.extend(electrical_checks)
-        diagnostics.extend(electrical_diags)
-
-        gnl_generation, gnl_submarkets, gnl_checks, gnl_diags = _gnl_generation_read(
-            case, calendar
-        )
-        checks.extend(gnl_checks)
-        diagnostics.extend(gnl_diags)
-
-        sc_checks, sc_diags = _special_constraint_coverage(
-            dadger,
-            id_map,
-            pumping_station_id_map(dadger),
-            gnl_generation=gnl_generation,
-            gnl_submarkets=gnl_submarkets,
-            ct_submarkets=ct_submarkets(dadger),
-            dadger_path=str(files.dadger),
-            dadgnl_path=str(files.dadgnl) if files.dadgnl is not None else None,
-            plant_names=plant_names,
-            diversion_codes=diversion_codes,
-        )
-        checks.extend(sc_checks)
-        diagnostics.extend(sc_diags)
+        checks.extend(content_checks)
+        diagnostics.extend(content_diags)
 
     return PreflightResult(
         verdict=_verdict(checks, diagnostics),

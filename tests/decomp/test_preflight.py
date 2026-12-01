@@ -23,7 +23,12 @@ from idecomp.decomp.modelos.dadger import (
 )
 
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, collect
-from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.core.errors import (
+    BridgeError,
+    FieldParseError,
+    UnsupportedSourceError,
+    diagnostic_from_exception,
+)
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.core.preflight import (
     CheckItem,
@@ -622,9 +627,9 @@ def _coverage(
     plant_names: dict[int, str] | None = None,
     diversion_codes: frozenset[int] | None = None,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
-    """``_special_constraint_coverage`` with the deck's file names filled in
-    and every GNL plant in subsystem 1."""
-    return _special_constraint_coverage(
+    """``_special_constraint_coverage``'s checks and diagnostics, with the
+    deck's file names filled in and every GNL plant in subsystem 1."""
+    checks, diagnostics, _census = _special_constraint_coverage(
         dadger,
         id_map,
         pumping_ids,
@@ -636,6 +641,7 @@ def _coverage(
         plant_names=plant_names,
         diversion_codes=diversion_codes,
     )
+    return checks, diagnostics
 
 
 class TestSpecialConstraintCoverage:
@@ -984,12 +990,24 @@ class TestGnlGenerationRead:
         assert diagnostic.severity is Severity.ERROR
 
 
+_LIBS_FILE = "lib_restricao-eletrica-especial.csv"
+
+
+def _libs_deck(decomp_mini_deck: Path, tmp_path: Path, text: str) -> Path:
+    """A copy of the mini deck whose indices.csv names a LIBS electrical file
+    holding *text*."""
+    deck = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck)
+    with (deck / "indices.csv").open("a", encoding="utf-8") as index:
+        index.write(f" RESTRICAO-ELETRICA-ESPECIAL ;eletricas ;{_LIBS_FILE}\n")
+    (deck / _LIBS_FILE).write_text(text, encoding="utf-8")
+    return deck
+
+
 class TestLibsElectricalWarning:
     """``check decomp`` reads the LIBS electrical-constraint file as
     ``convert decomp`` does: it warns about what the read warns about and
     fails where the read stops."""
-
-    _LIBS_FILE = "lib_restricao-eletrica-especial.csv"
 
     def _run(
         self,
@@ -1003,11 +1021,7 @@ class TestLibsElectricalWarning:
         """Check the mini deck with a LIBS file holding *text*, whose cards are
         *cards* when given, read by *reader* in place of the real reader when
         given."""
-        deck = tmp_path / "deck"
-        shutil.copytree(decomp_mini_deck, deck)
-        with (deck / "indices.csv").open("a", encoding="utf-8") as index:
-            index.write(f" RESTRICAO-ELETRICA-ESPECIAL ;eletricas ;{self._LIBS_FILE}\n")
-        (deck / self._LIBS_FILE).write_text(text, encoding="utf-8")
+        deck = _libs_deck(decomp_mini_deck, tmp_path, text)
         with ExitStack() as stack:
             if cards is not None:
                 stack.enter_context(
@@ -1105,10 +1119,140 @@ class TestLibsElectricalWarning:
             for c in result.checks
             if c.label == "LIBS electrical restrictions readable"
         ]
-        assert readable.detail == f"{self._LIBS_FILE}: {error}"
+        assert readable.detail == f"{_LIBS_FILE}: {error}"
         [failure] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
         assert failure.code == "source-field-parse"
         assert "field: estagio_inicio" in failure.notes
+
+
+def _libs_restriction(code: int, formula: str) -> str:
+    """The LIBS cards of restriction *code*: *formula* from stage 1 to 4,
+    between 0 and 12000 on block 1."""
+    return (
+        f"RESTRICAO-ELETRICA-FORMULA; {code}; {formula}\n"
+        f"RESTRICAO-ELETRICA-HORIZONTE-PERIODO; {code}; 1; 4\n"
+        f"RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR; {code}; 1; 4; 1; 0; 12000\n"
+    )
+
+
+#: LIBS cards ``convert decomp`` refuses, each with the problem its message names.
+_LIBS_REFUSED = [
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1) + FLUXO"),
+        "unknown name 'FLUXO'",
+        id="unknown-name",
+    ),
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1, 2)"),
+        "wrong number of arguments",
+        id="wrong-arity",
+    ),
+    pytest.param(
+        _libs_restriction(601, "se(val_demanda(1) > 0, ger_usih(1), 0)"),
+        "novomodelo accepts a se whose branches differ only in constants and data",
+        id="se-branches-with-different-terms",
+    ),
+    pytest.param(
+        _libs_restriction(601, "se(ger_usih(1) > 0, 1, 2) + ger_usih(1)"),
+        "a condition reads input data only, not a decision variable",
+        id="condition-on-a-decision-variable",
+    ),
+    pytest.param(
+        _libs_restriction(601, "se(disp_usih(1) > 0, 1, 2) + ger_usih(1)"),
+        "a plant's availability (hydro_availability) in a condition",
+        id="availability-in-a-condition",
+    ),
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1)")
+        + "RESTRICAO-ELETRICA-REGRA-ATIVACAO; 1; se(val_demanda(1) > 0, 1, 2) > 1\n"
+        + "RESTRICAO-ELETRICA-HABILITA; 601; 1\n",
+        "novomodelo does not accept a se in an activation rule",
+        id="se-in-an-activation-rule",
+    ),
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1) * ger_usih(1)"),
+        "a product of two LP terms is not linear",
+        id="not-linear",
+    ),
+    pytest.param(
+        _libs_restriction(601, "re(602) + ger_usih(1)")
+        + _libs_restriction(602, "re(601) + ger_usih(2)"),
+        "electrical expressions form a cycle",
+        id="cycle",
+    ),
+]
+
+
+class TestLibsElectricalTranslation:
+    """``check decomp`` translates the LIBS electrical cards as ``convert
+    decomp`` does, writing nothing: it fails where the conversion stops on
+    them, with its diagnostic, and warns as it warns. Check assembles the
+    translation's inputs itself, so each case runs the whole conversion beside
+    it."""
+
+    @pytest.mark.parametrize(("text", "problem"), _LIBS_REFUSED)
+    def test_cards_convert_refuses_fail_with_the_refusal(
+        self, decomp_mini_deck: Path, tmp_path: Path, text: str, problem: str
+    ) -> None:
+        deck = _libs_deck(decomp_mini_deck, tmp_path, text)
+        with pytest.raises(BridgeError) as refused:
+            convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+        converted = diagnostic_from_exception(refused.value, context="Conversion")
+
+        result = run_decomp_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert (failed.label, failed.detail) == (
+            "LIBS electrical restrictions translatable",
+            str(refused.value),
+        )
+        [checked] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert (checked.code, checked.summary, checked.notes) == (
+            converted.code,
+            converted.summary,
+            converted.notes,
+        )
+        assert problem in checked.summary
+
+    def test_cards_convert_translates_pass(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _libs_deck(
+            decomp_mini_deck,
+            tmp_path,
+            _libs_restriction(601, "ger_usih(1) + ger_usih(2)"),
+        )
+
+        result = run_decomp_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.OK
+        assert all(check.passed for check in result.checks)
+
+    def test_the_warnings_convert_raises_are_raised(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _libs_deck(
+            decomp_mini_deck,
+            tmp_path,
+            _libs_restriction(601, "ger_usih(1) + ger_usih(999)")
+            + _libs_restriction(602, "ger_usih(2) + demanda(1)"),
+        )
+        report = convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+        converted = [
+            d for d in report.diagnostics if d.code.startswith("decomp-electrical-")
+        ]
+
+        result = run_decomp_preflight(deck)
+
+        assert [d.code for d in converted] == [
+            "decomp-electrical-bucket-a-unresolved",
+            "decomp-electrical-demand-in-cmo",
+        ]
+        assert [
+            d for d in result.diagnostics if d.code.startswith("decomp-electrical-")
+        ] == converted
+        assert result.verdict is PreflightVerdict.WARNINGS
 
 
 class TestLoadFactorCheck:

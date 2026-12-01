@@ -1232,7 +1232,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     # Both the FPHA reference volume and the constant-productivity ρ_eq are
     # anchored at the initial volume, not the full-range mean — see
     # hydro._equivalent_productivity_mw_per_m3s.
-    initial_volumes = hydro_conv._converted_initial_volumes(case, effective=effective)
+    initial_volumes = hydro_conv.converted_initial_volumes(case, effective=effective)
     turbine_limits = hydro_conv.compute_turbine_limits(
         effective,
         id_map,

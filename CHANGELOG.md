@@ -99,6 +99,9 @@ links are cobre-bridge's.
 - **`convert newave` splits each backward trial point into at most five
   opening blocks in `config.json`, instead of two:** the backward pass of a run
   with many workers waits less. Results change; reconvert NEWAVE cases.
+- **`check newave` and `check decomp` fail on an electrical constraint that
+  `convert` refuses**, with the same error, and warn about the constraints as
+  `convert` does.
 
 ### Removed
 

@@ -337,6 +337,11 @@ expressions, parameters and bound rows written from the file, and the
 constraints with an `active_when` condition. The
 [DECOMP data map](decomp-data-map.md) gives the origin of each field.
 
+`check decomp` translates the file as `convert decomp` does, writing nothing. A
+restriction that makes the deck fail to convert fails the check with the same
+error, and the check raises the warnings and notes the translation raises,
+except `decomp-libs-electrical-translated`, which counts what is written.
+
 ## What is converted, and what is deferred
 
 The converter emits buses with their deficit curves plus the transshipment

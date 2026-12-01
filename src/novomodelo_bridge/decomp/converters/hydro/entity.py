@@ -974,14 +974,14 @@ def _initial_volume_hm3(effective: EffectiveCadastro, code: int, pct: float) -> 
     ``(vol_ref, vol_ref)``, so its initial
     value is ``vol_ref`` regardless of *pct*. Shared by
     :func:`convert_initial_storage` (the initial condition) and
-    :func:`_converted_initial_volumes` (the generation-productivity anchor) so
+    :func:`converted_initial_volumes` (the generation-productivity anchor) so
     both resolve a plant's initial volume identically.
     """
     v_min, v_max = effective_storage_range(effective, code, 0)
     return min(max(v_min + (pct / 100.0) * (v_max - v_min), v_min), v_max)
 
 
-def _converted_initial_volumes(
+def converted_initial_volumes(
     case: DecompCase, *, effective: EffectiveCadastro
 ) -> dict[int, float]:
     """``{code: initial reservoir volume hm³}`` for every converted ``UH`` plant.

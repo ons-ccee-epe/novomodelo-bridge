@@ -935,6 +935,20 @@ class _ElectricLimit(NamedTuple):
     upper: float | None
 
 
+def has_electric_records(restricoes: Restricoes) -> bool:
+    """Whether restricao-eletrica.csv holds a record
+    :func:`convert_electric_constraints` reads: an ``RE``, ``RE-HORIZ-PER``
+    or ``RE-LIM-FORM-PER-PAT`` line."""
+    return any(
+        not frame.empty
+        for frame in (
+            restricoes.re(df=True),
+            restricoes.re_horiz_per(df=True),
+            restricoes.re_lim_form_per(df=True),
+        )
+    )
+
+
 def _read_restricao_eletrica(
     restricoes: Restricoes, path: Path
 ) -> tuple[

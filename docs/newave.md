@@ -39,6 +39,11 @@ written as an expression, such as a conditional `se(...)` limit, is not
 converted yet, and makes the case fail to convert; so does a limit that is
 neither a number nor an expression.
 
+`check newave` converts the electric constraints of a file that holds records
+as `convert newave` does, writing nothing. A constraint that makes the case
+fail to convert fails the check with the same error, and the check raises the
+warnings and notes the conversion raises on the constraints.
+
 Many inputs are optional (`modif.dat`, `cvar.dat`, `curva.dat`, `agrint.dat`,
 and others). `check newave` prints one line per optional input that is absent
 and states that the conversion proceeds without it. A required input that is
