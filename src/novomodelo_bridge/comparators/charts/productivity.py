@@ -6,6 +6,7 @@ import polars as pl
 
 from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts._shared import _build_interactive_detail_html
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import COLOR_NOVOMODELO
 from novomodelo_bridge.ui.html.document import escape_text, folded_table
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
@@ -133,7 +134,10 @@ def productivity_comparison_scatter(
 
 
 def productivity_per_stage_chart(
-    per_stage: pl.DataFrame, reference_label: str = "NEWAVE"
+    per_stage: pl.DataFrame,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-plant realized productivity (generation / turbined) across stages.
 
@@ -176,7 +180,7 @@ def productivity_per_stage_chart(
 
     variables = [(var_key, "Realized productivity — Gen / Turbined (MW per m³/s)")]
     return _build_interactive_detail_html(
-        js_plants, variables, "prodstage", "Reservoir", reference_label
+        js_plants, variables, "prodstage", "Reservoir", reference_label, names=names
     )
 
 
@@ -188,7 +192,12 @@ def _prod_blocks_pct(nw: float | None, cb: float | None) -> float | None:
     return (cb - nw) / nw * 100.0
 
 
-def productivity_blocks_table(df: pl.DataFrame, reference_label: str = "NEWAVE") -> str:
+def productivity_blocks_table(
+    df: pl.DataFrame,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> str:
     """Grouped building-blocks table — per metric: The source model | Novomodelo | Δ%.
 
     A plant *matches* when both models show the same value of every metric at
@@ -256,7 +265,7 @@ def productivity_blocks_table(df: pl.DataFrame, reference_label: str = "NEWAVE")
             f'<th class="{_cls(idx, sub_index=0)}" colspan="3">'
             f"{escape_text(label)}</th>"
         )
-        for j, sub in enumerate((reference_label, "Novomodelo", "Δ%")):
+        for j, sub in enumerate((reference_label, names.candidate, "Δ%")):
             sub_cells.append(f'<th class="{_cls(idx, sub_index=j)}">{sub}</th>')
     head = f"<thead><tr>{''.join(top_cells)}</tr><tr>{''.join(sub_cells)}</tr></thead>"
 
@@ -283,7 +292,7 @@ def productivity_blocks_table(df: pl.DataFrame, reference_label: str = "NEWAVE")
         caption = (
             f"<caption>{title} "
             '<span class="cb-caption-note">— columns are grouped per metric: '
-            f"{reference_label} vs Novomodelo vs Δ%</span></caption>"
+            f"{reference_label} vs {names.candidate} vs Δ%</span></caption>"
         )
         return (
             '<table class="cost-breakdown-table prod-blocks-table">'

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.model import ResultsSummary
 
 
@@ -10,6 +11,8 @@ def overview_metrics(
     nw_costs: dict[str, float] | None = None,
     novomodelo_costs: dict[str, float] | None = None,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Headline KPI cards for the overview tab.
 
@@ -54,12 +57,12 @@ def overview_metrics(
         ),
         metric_card(
             _bn(cb_thermal),
-            "Novomodelo Thermal Cost (10⁹ R$, NPV)",
+            f"{names.candidate} Thermal Cost (10⁹ R$, NPV)",
             color=COMPARISON_COLORS.get("novomodelo"),
         ),
         metric_card(
             f"{diff / 1e9:+.3f}",
-            f"Δ Thermal Cost (Novomodelo − {reference_label}, 10⁹ R$)",
+            f"Δ Thermal Cost ({names.candidate} − {reference_label}, 10⁹ R$)",
             color=diff_color,
         ),
         metric_card(

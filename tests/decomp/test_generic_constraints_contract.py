@@ -27,7 +27,6 @@ import jsonschema
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from novomodelo_bridge.decomp.converters.constraints import big_m_penalty
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     GenericOutputs,
     build_generic_outputs,
@@ -61,6 +60,8 @@ if TYPE_CHECKING:
     import pandas as pd
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+#: The soft slack price the vendored contract document holds.
+_CONTRACT_DEFAULT_PENALTY = 51000.0
 _CONTRACT_JSON = (
     _FIXTURES / "novomodelo_contracts" / "generic_constraints_contract.json"
 )
@@ -142,7 +143,7 @@ def _outputs(*, short: bool = False) -> GenericOutputs:
         {},
         reserved=frozenset(),
         taken=frozenset(),
-        default_penalty=big_m_penalty(5100.0),
+        default_penalty=_CONTRACT_DEFAULT_PENALTY,
     )
 
 

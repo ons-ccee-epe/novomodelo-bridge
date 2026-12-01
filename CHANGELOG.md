@@ -16,6 +16,12 @@ links are cobre-bridge's.
 
 ### Added
 
+- **`convert decomp` notes when the boundary cuts price an inflow month before
+  the study** that `vazoes.rvN` does not carry.
+- **`compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` compares two solved
+  Novomodelo runs** of the same or different novomodelo versions, warns about
+  what only one output holds and writes to
+  `CANDIDATE_OUTPUT/version_comparison_artifacts/`.
 - **`convert decomp` reads the short-form names of the electrical-constraint
   records** (`RE`, `RE-HORIZ-PER`, `RE-LIM-FORM-PER-PAT`, `RE-HORIZ-DATA`,
   `RE-LIM-FORM-DATA-PAT`, `ALIAS-ELET`, `ALIAS-ELET-VAL-PER-PAT`,
@@ -47,6 +53,10 @@ links are cobre-bridge's.
 
 ### Changed
 
+- **BREAKING: `convert decomp` writes the deck's pre-study inflows to
+  `initial_conditions.json` in every case** and notes a deck with none.
+  `novomodelo validate` may warn on negative values and a partly observed
+  month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
 - **BREAKING: `convert decomp` writes each LIBS electrical restriction as the
   constraint `constraint_<code>`, with its code as id, where it wrote
   `LIBS_ELEC_*` constraints.** Reconvert the deck and run a novomodelo that
@@ -72,6 +82,12 @@ links are cobre-bridge's.
   `demanda` or `demanda_sin` outside an activation rule or a `se` condition**;
   write `val_demanda` or `val_demanda_sin` instead. In a condition both read the
   load value, and `val_demanda_sin` is written as the sum of every bus's load.
+- **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
+  times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
+  is unchanged. Results change; reconvert DECOMP cases.
+- **`convert newave` splits each backward trial point into at most five
+  opening blocks in `config.json`, instead of two:** the backward pass of a run
+  with many workers waits less. Results change; reconvert NEWAVE cases.
 
 ### Removed
 
@@ -86,6 +102,13 @@ links are cobre-bridge's.
   `decomp-electrical-term-coupling-only-plant`,
   `decomp-electrical-term-interchange-no-line`,
   `decomp-libs-electrical-converted` and `decomp-libs-electrical-present`.
+
+### Fixed
+
+- **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
+  until all its machines were in** and let an expanding plant exceed its
+  machines in service. The limits now hold within those machines; a VAZMINT
+  before filling starts is left out with a note. Results change; reconvert.
 
 ## [0.22.1] - 2026-11-24
 

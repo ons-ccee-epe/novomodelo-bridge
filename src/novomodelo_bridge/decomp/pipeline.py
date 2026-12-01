@@ -163,8 +163,8 @@ class DecompCaseArtifacts:
     buses_doc: dict | None = None
     lines_doc: dict | None = None
     line_bounds: pa.Table | None = None
-    initial_conditions: dict | None = None
     deficit_cost: float | None = None
+    rho_max: float | None = None
     fpha_codes: set[int] | None = None
     turbine_limits: hydro_conv.TurbineLimits | None = None
     #: `(bus_id, {stage_index: [MW per block]})` of the `RI` ANDE load.
@@ -189,22 +189,20 @@ class DecompCaseArtifacts:
 
 @dataclass
 class FcfInputs:
-    """Optional out-parameter carrying the pipeline's in-memory ``config``/
-    ``initial_conditions`` dicts back to a caller that needs them post-return
-    (the boundary-FCF importer's ``config``/``initial_conditions`` params —
-    see ``fcf/importer.py::import_boundary_fcf``).
+    """Optional out-parameter carrying the pipeline's in-memory ``config`` dict
+    and its auxiliary coupling plants back to the boundary-FCF importer
+    (``fcf/importer.py::import_boundary_fcf``).
 
     Deliberately not :class:`DecompCaseArtifacts`: that bundle carries several
     mandatory fields (the parsed case, id map, calendar, and more) that are
     unavailable to a caller before ``convert_decomp_case`` runs, so it cannot
     be constructed ahead of the call the way an empty ``FcfInputs()`` can.
-    ``convert_decomp_case`` assigns the same dict objects it wrote onto the
-    passed instance, leaving both dicts ``None`` when not requested (the
+    ``convert_decomp_case`` assigns the same ``config`` dict object it wrote
+    onto the passed instance, leaving it ``None`` when not requested (the
     default) or on a failed conversion.
     """
 
     config: dict | None = None
-    initial_conditions: dict | None = None
     coupling_auxiliaries: tuple[CouplingAuxiliary, ...] = ()
 
 
@@ -1323,12 +1321,12 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     deficit_costs = network_conv.bus_deficit_costs(dadger)
     deficit_cost = max(deficit_costs.values()) if deficit_costs else 0.0
     artifacts.deficit_cost = deficit_cost
+    rho_max = penalties_conv.max_productivity(
+        productivity["equivalent_productivity_mw_per_m3s"].to_pylist()
+    )
+    artifacts.rho_max = rho_max
     writer.write_json(
-        "penalties.json",
-        config_conv.convert_penalties(
-            deficit_cost,
-            productivity["equivalent_productivity_mw_per_m3s"].to_pylist(),
-        ),
+        "penalties.json", config_conv.convert_penalties(deficit_cost, rho_max)
     )
     # week_hours is stage 0's own duration, never a hardcoded 168: a deck whose
     # first stage is not a full operative week still tiles past_defluences exactly.
@@ -1349,7 +1347,6 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     }
     if past_defluences:
         initial_conditions_doc["past_defluences"] = past_defluences
-    artifacts.initial_conditions = initial_conditions_doc
 
     buses_doc = network_conv.convert_buses(case, id_map)
     artifacts.buses_doc = buses_doc
@@ -1390,11 +1387,18 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     artifacts.gnl_model = gnl_model
     if thermals_dict["thermals"]:
         writer.write_json("system/thermals.json", thermals_dict)
-    # The PAR inflow-lag seed (initial_conditions.recent_observations) is
-    # written by `fcf/importer.py::import_boundary_fcf`, not here: it is read on
-    # the boundary cut's coupling postos and feeds only that cut's inflow-lag
-    # terms. Without a boundary FCF the inflow model is order 0, so the lags
-    # are inert.
+    windows = scenarios_conv.convert_recent_observation_windows(
+        artifacts.vazoes, effective, id_map, artifacts.calendar
+    )
+    if windows:
+        initial_conditions_doc["recent_observations"] = [
+            *windows,
+            *auxiliary_conv.auxiliary_observation_windows(
+                windows, artifacts.coupling_auxiliaries
+            ),
+        ]
+    else:
+        dx.emit(scenarios_conv.inflow_history_absent_diagnostic(), logger=_LOG)
     writer.write_json("initial_conditions.json", initial_conditions_doc)
     _write_hydro_production_files(artifacts, writer, stage_models, productivity_parquet)
 
@@ -2379,23 +2383,24 @@ class _SharedEmitterInputs(NamedTuple):
     """The inputs the generic-constraint emitters share, built once."""
 
     big_m: float
+    flow_penalty: float
+    volume_penalty: float
     line_map: dict[tuple[int, int], int]
     hydro_to_ree: dict[int, int]
     allocator: ConstraintIdAllocator
 
 
 def _shared_emitter_inputs(
-    dadger: Dadger, deficit_cost: float, lines_doc: dict
+    dadger: Dadger, deficit_cost: float, rho_max: float, lines_doc: dict
 ) -> _SharedEmitterInputs:
-    """The big-M penalty, the FI line map, the operated hydro -> REE map, and a
-    fresh 0-based constraint-id allocator.
+    """The hard-tier slack prices per MWh, per m³/s·h and per hm³, the FI line
+    map, the operated hydro -> REE map and a fresh 0-based constraint-id allocator.
 
     Raises
     ------
     ValueError
         If the deck has no ``UH`` records.
     """
-    big_m = constraints_conv.big_m_penalty(deficit_cost)
     line_map = constraints_conv.build_fi_line_map(lines_doc["lines"])
     uh = as_frame(dadger.uh(df=True))
     if uh is None:
@@ -2405,7 +2410,14 @@ def _shared_emitter_inputs(
         int(row["codigo_usina"]): int(row["codigo_ree"])
         for _, row in operated_uh.iterrows()
     }
-    return _SharedEmitterInputs(big_m, line_map, hydro_to_ree, ConstraintIdAllocator())
+    return _SharedEmitterInputs(
+        penalties_conv.hard_tier_cost(deficit_cost),
+        penalties_conv.flow_slack_cost(deficit_cost, rho_max),
+        penalties_conv.volume_slack_cost(deficit_cost, rho_max),
+        line_map,
+        hydro_to_ree,
+        ConstraintIdAllocator(),
+    )
 
 
 def _emit_special_constraint_generics(
@@ -2436,7 +2448,8 @@ def _emit_special_constraint_generics(
         census=census,
         pumping_station_ids=pumping_ids,
         effective=artifacts.effective,
-        big_m=shared.big_m,
+        flow_penalty=shared.flow_penalty,
+        volume_penalty=shared.volume_penalty,
         allocator=shared.allocator,
     )
     rhe_generics = constraints_conv.emit_rhe_generics(
@@ -2687,6 +2700,8 @@ def _emit_and_write(
     assert stages_dict is not None
     deficit_cost = artifacts.deficit_cost
     assert deficit_cost is not None
+    rho_max = artifacts.rho_max
+    assert rho_max is not None
     bounds = _BoundTables.from_artifacts(artifacts)
     census = artifacts.census
     assert census is not None
@@ -2711,10 +2726,10 @@ def _emit_and_write(
     # entity bound (`census.to_generic`, resolved once in `_resolve_bounds`)
     # as a Novomodelo generic constraint, over one shared 0-based constraint-id
     # allocator so ids never collide across emitters regardless of which
-    # family produced them. The emitters run in this fixed order;
-    # `big_m`, `line_map`, and `hydro_to_ree` are shared inputs every emitter
+    # family produced them. The emitters run in this fixed order; the slack
+    # prices, `line_map` and `hydro_to_ree` are shared inputs every emitter
     # needs but none of them reads the deck to build for itself.
-    shared = _shared_emitter_inputs(dadger, deficit_cost, lines_doc)
+    shared = _shared_emitter_inputs(dadger, deficit_cost, rho_max, lines_doc)
 
     # `read_libs_electrical` returns `None` when the file declares no
     # expression, alias, restriction or activation rule.
@@ -2816,12 +2831,11 @@ def convert_decomp_case(
         :attr:`~novomodelo_bridge.core.conversion.ConversionReport.would_write_paths`.
     fcf_inputs_out:
         Optional :class:`FcfInputs` out-parameter. When given, its
-        ``config``/``initial_conditions`` fields are assigned the same
-        in-memory dict objects this run wrote to ``config.json``/
-        ``initial_conditions.json``, so a caller (the CLI's boundary-FCF
-        step) can thread them into ``import_boundary_fcf`` without
-        re-reading either file. ``None`` (the default) leaves it unused.
-        Its ``coupling_auxiliaries`` field receives the auxiliary coupling
+        ``config`` field is assigned the same in-memory dict object this run
+        wrote to ``config.json``, so a caller (the CLI's boundary-FCF step)
+        can thread it into ``import_boundary_fcf`` without re-reading the
+        file. ``None`` (the default) leaves it unused. Its
+        ``coupling_auxiliaries`` field receives the auxiliary coupling
         plants the run added.
     boundary_fcf:
         When ``True`` and the deck has cut files, add the auxiliary coupling
@@ -2884,8 +2898,8 @@ def _convert_decomp_case_impl(
     but the write phase creates no directories and writes no files; the paths that
     would have been written are still accumulated and recorded on the report.
 
-    ``fcf_inputs_out`` (when given) receives the run's in-memory ``config``/
-    ``initial_conditions`` dicts — see :func:`convert_decomp_case`.
+    ``fcf_inputs_out`` (when given) receives the run's in-memory ``config``
+    dict and ``coupling_auxiliaries`` — see :func:`convert_decomp_case`.
     """
     step = on_phase if on_phase is not None else (lambda _label: None)
     step("Discovering deck")
@@ -2912,6 +2926,5 @@ def _convert_decomp_case_impl(
     report = _emit_and_write(artifacts, writer)
     if fcf_inputs_out is not None:
         fcf_inputs_out.config = artifacts.config
-        fcf_inputs_out.initial_conditions = artifacts.initial_conditions
         fcf_inputs_out.coupling_auxiliaries = artifacts.coupling_auxiliaries
     return report
