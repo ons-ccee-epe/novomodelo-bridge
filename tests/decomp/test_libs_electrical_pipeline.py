@@ -870,9 +870,52 @@ class TestElectricalConstraintsInGenericFiles:
         with pytest.raises(
             UnsupportedSourceError,
             match=r"^lib_restricao-eletrica-especial\.csv: restriction 601: "
-            ".*hydro code 99 is not in the converted case$",
+            ".*novomodelo accepts a se whose branches differ only in constants "
+            "and data$",
         ):
-            _run_translated(tmp_path, _model("ger_usih(99)"))
+            _run_translated(tmp_path, _model("se(val_demanda(1) > 0, ger_usih(1), 0)"))
+
+    def test_a_restriction_on_a_plant_outside_the_case_is_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        diagnostics_out: list[dx.Diagnostic] = []
+        _run_translated(
+            tmp_path, _model("ger_usih(99)"), diagnostics_out=diagnostics_out
+        )
+
+        [warning] = [
+            d
+            for d in diagnostics_out
+            if d.code == "decomp-electrical-bucket-a-unresolved"
+        ]
+        assert warning.severity is dx.Severity.WARNING
+        assert warning.table is not None
+        assert warning.table.rows == [[601, "ger_usih(99)", "hydro plant"]]
+        [census] = [d for d in diagnostics_out if d.code == _CENSUS_CODE]
+        assert census.title == "LIBS electrical constraints translated (0)"
+
+    def test_an_interchange_no_line_joins_is_written_as_zero(
+        self, tmp_path: Path
+    ) -> None:
+        diagnostics_out: list[dx.Diagnostic] = []
+        dst = _run_translated(
+            tmp_path,
+            _model("ger_usih(1) + ener_interc(1, 6) - ener_interc(1, 1)"),
+            diagnostics_out=diagnostics_out,
+        )
+
+        doc = _read_json(dst / _GENERIC_CONSTRAINTS_PATH)
+        assert [
+            c["expression"] for c in doc["constraints"] if c["name"] == "constraint_601"
+        ] == ["hydro_generation(0) + line_flow(source_bus=0, target_bus=1) - 0"]
+        [note] = [
+            d
+            for d in diagnostics_out
+            if d.code == "decomp-electrical-term-interchange-no-line"
+        ]
+        assert note.severity is dx.Severity.INFO
+        assert note.table is not None
+        assert note.table.rows == [[601, "ener_interc(1, 1)"]]
 
 
 _LOAD_STATS_TARGET = "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_stats"

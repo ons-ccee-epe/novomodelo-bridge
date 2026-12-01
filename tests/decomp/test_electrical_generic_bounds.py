@@ -140,7 +140,12 @@ def test_every_record_has_rows_and_every_row_has_a_record() -> None:
         model,
         _CALENDAR,
         EntityTables(
-            code_map={"hydros": {285: 0, 287: 1}}, machine_sets={}, contract_kinds={}
+            code_map={"hydros": {285: 0, 287: 1}},
+            machine_sets={},
+            contract_kinds={},
+            lines=frozenset(),
+            idle={},
+            ambiguous={},
         ),
         {},
         reserved=frozenset(),

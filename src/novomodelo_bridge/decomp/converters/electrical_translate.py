@@ -51,7 +51,14 @@ from novomodelo_bridge.core.electrical_translate import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence, Set
+    from collections.abc import (
+        Callable,
+        Collection,
+        Iterator,
+        Mapping,
+        Sequence,
+        Set,
+    )
 
     from novomodelo_bridge.decomp.converters.contracts import Contract
     from novomodelo_bridge.decomp.converters.libs_electrical import (
@@ -62,11 +69,33 @@ _LOG = logging.getLogger(__name__)
 
 
 def entity_tables(
-    code_map: CodeMap, machine_sets: MachineSets, contracts: Sequence[Contract]
+    code_map: CodeMap,
+    machine_sets: MachineSets,
+    contracts: Sequence[Contract],
+    *,
+    line_map: Mapping[tuple[int, int], int],
+    idle_hydros: Collection[int],
 ) -> EntityTables:
-    """Bundle the id tables with the declared kind of each of ``contracts``."""
+    """Bundle the id tables with the declared kind of each of ``contracts``,
+    the bus pair of each line of ``line_map`` (keyed by its declared bus
+    pair, as ``build_fi_line_map`` gives it), the plants DECOMP does not
+    operate, ``idle_hydros``, and the numbers of ``contracts`` the
+    ``contracts`` table of ``code_map`` leaves out, which more than one
+    contract declares."""
+    numbers = code_map.get("contracts", {})
     return EntityTables(
-        code_map, machine_sets, {contract.id: contract.kind for contract in contracts}
+        code_map,
+        machine_sets,
+        {contract.id: contract.kind for contract in contracts},
+        lines=frozenset((min(pair), max(pair)) for pair in line_map),
+        idle={"hydros": frozenset(idle_hydros)},
+        ambiguous={
+            "contracts": frozenset(
+                contract.numero
+                for contract in contracts
+                if contract.numero not in numbers
+            )
+        },
     )
 
 

@@ -157,11 +157,11 @@ it by, unless a subsystem already has code 6. Machine set `n` of a plant is its
 `n`-th unit group by ascending group id. A contract number becomes that
 contract's id; a number that more than one contract declares is left out of the
 table, and the `decomp-libs-electrical-contract-code-ambiguous` info diagnostic
-lists it. In a text the case holds, a code with no entity in the converted
-case, a machine set the plant does not have, an entity code that is not a
-non-negative integer (`66.0` included), or a call with more or fewer arguments
-than its term takes, such as one given a block argument, makes the deck fail to
-convert, with an error that names where the call is written (`restriction <code>` for the
+lists it. In a text the case holds, a contract number that more than one
+contract declares, an entity code that is not a non-negative integer (`66.0`
+included), or a call with more or fewer arguments than its term takes, such as
+one given a block argument, makes the deck fail to convert, with an error that
+names where the call is written (`restriction <code>` for the
 relation of one of its constraints, `restriction <code> formula` for the
 formula `re(<code>)` reads, `expression <name>` or `activation rule <code>`)
 and the call. A name or function the table does not list, and a data term
@@ -170,6 +170,20 @@ restriction, expression or rule and shows the text. A text of a restriction, an
 override, an expression or an activation rule, assigned or not, that does not
 parse fails it too, with an error that shows the text and the position where it
 stops parsing.
+
+A term on a hydro plant DECOMP does not operate, one whose `UH` record gives no
+initial volume or one marked `NW`, and an `ener_interc` on a pair of submarkets
+no exchange line joins are zero in DECOMP too: each is written as `0`, the rest
+of the text is kept, and the `decomp-electrical-term-coupling-only-plant` and
+`decomp-electrical-term-interchange-no-line` info diagnostics list these terms.
+A term on a code with no entity in the converted case, or on a machine set the
+plant does not have, leaves its restriction out without comparing its `se`
+branches. A restriction those zeros leave with no LP term in any of its
+relations is left out too, and the `decomp-electrical-bucket-a-unresolved`
+warning lists each left-out restriction with the terms that leave it out. A
+term counts for each restriction whose relations or activation rule cite it,
+directly or through expressions and `re(R)` formulas. A restriction left out
+holds no row.
 
 Each restriction becomes the generic constraint `constraint_<code>`, whose id
 is the restriction code. Its relation is the restriction's formula or

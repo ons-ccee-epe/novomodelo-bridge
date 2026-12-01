@@ -27,10 +27,14 @@ from novomodelo_bridge.core.errors import UnsupportedSourceError
 
 _CONTEXT = "restriction 405"
 
+# Plant 46 generates nothing.
 _TABLES = EntityTables(
     code_map={"hydros": {261: 14, 285: 20}, "submarkets": {1: 0, 3: 2}},
     machine_sets={},
     contract_kinds={},
+    lines=frozenset(),
+    idle={"hydros": frozenset({46})},
+    ambiguous={},
 )
 
 _DIFFER = (
@@ -73,7 +77,7 @@ class _Scope:
 
 
 def _formula(text: str, scope: _Scope | None = None) -> str:
-    return Translator(scope or _Scope(), _TABLES).formula(text, context=_CONTEXT)
+    return Translator(scope or _Scope(), _TABLES).formula(text, context=_CONTEXT).text
 
 
 def _se(then: str, otherwise: str) -> str:
@@ -191,9 +195,27 @@ def test_a_relation_is_checked_side_by_side() -> None:
 
     with pytest.raises(UnsupportedSourceError, match=re.escape(_DIFFER)):
         translator.relation(text, "<=", "100", context=_CONTEXT)
-    assert translator.relation(_X, "<=", _se("100", "200"), context=_CONTEXT) == (
+    assert translator.relation(_X, "<=", _se("100", "200"), context=_CONTEXT).text == (
         "hydro_generation(14) <= if(bus_load_value(0) > 0, 100, 200)"
     )
+
+
+def test_a_plant_that_generates_nothing_in_one_branch_only_is_refused() -> None:
+    text = _se("ger_usih(46)", _X)
+    message = f"{_CONTEXT}: electrical expression {text!r}: {text}: {_DIFFER}"
+
+    with pytest.raises(UnsupportedSourceError, match=f"^{re.escape(message)}$"):
+        _formula(text)
+    assert _formula(_se("ger_usih(46) + 1", "ger_usih(46)")).startswith("if(")
+
+
+def test_branches_are_not_checked_when_an_absent_code_drops_the_constraint() -> None:
+    translated = Translator(_Scope(), _TABLES).formula(
+        _se("ger_usih(999)", _X), context=_CONTEXT
+    )
+
+    assert translated.text == "if(bus_load_value(0) > 0, 0, hydro_generation(14))"
+    assert translated.drops_constraint
 
 
 def test_a_restriction_formula_is_inlined_into_the_branch_that_reads_it() -> None:

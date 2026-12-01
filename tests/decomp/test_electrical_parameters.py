@@ -44,7 +44,13 @@ _CALENDAR = [replace(stage, block_hours=(84.0, 84.0)) for stage in weekly_calend
 
 _STUDY = [(stage, block) for stage in range(3) for block in range(2)]
 
-_TABLES = entity_tables({"hydros": {285: 20, 287: 21}, "submarkets": {1: 0}}, {}, [])
+_TABLES = entity_tables(
+    {"hydros": {285: 20, 287: 21}, "submarkets": {1: 0}},
+    {},
+    [],
+    line_map={},
+    idle_hydros=(),
+)
 
 _LHS = "ger_usih(285)"
 

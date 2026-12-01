@@ -12,6 +12,12 @@ written in place as the sum of the load of every bus of the case. The load as
 an LP term, ``demanda`` and ``demanda_sin``, reads its value inside a
 condition, which novomodelo reads as data alone, and is refused anywhere else.
 
+A term on an entity outside the case is written as ``0`` and reported by its
+cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`): an
+entity the case leaves out because it generates nothing, a pair of buses no
+line joins, or a code the case does not hold. Whether that leaves the term or
+the whole constraint out is the track's to apply (:class:`Translation`).
+
 Every other name a text cites, and the formula of the restriction an
 ``re(R)`` cites, translates to the node the track's
 :class:`TranslationScope` gives. The translated text inlines, folds and
@@ -31,7 +37,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
-from novomodelo_bridge.core.electrical_branches import Body, check_branches
+from novomodelo_bridge.core.electrical_branches import DATA_TERMS, Body, check_branches
 from novomodelo_bridge.core.electrical_language import (
     Binary,
     Call,
@@ -47,14 +53,16 @@ from novomodelo_bridge.core.electrical_language import (
     Unary,
     classify_name,
     is_data_term,
+    iter_nodes,
     parse_condition,
     parse_expression,
     render,
 )
 from novomodelo_bridge.core.errors import UnsupportedSourceError
+from novomodelo_bridge.core.outside_terms import OutsideTerm
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable, Iterator
 
 #: Entity table -> {source-model code: novomodelo id}.
 CodeMap = Mapping[str, Mapping[int, int]]
@@ -65,16 +73,23 @@ MachineSets = Mapping[int, Mapping[int, int]]
 
 @dataclass(frozen=True)
 class EntityTables:
-    """The ids a translated call cites.
+    """The ids a translated call cites, and the entities outside the case.
 
     ``code_map`` and ``machine_sets`` are keyed by source-model codes, as the
     track derives them; ``contract_kinds`` maps a contract id to its declared
-    kind, ``"import"`` or ``"export"``.
+    kind, ``"import"`` or ``"export"``. ``lines`` holds the bus-id pair of each
+    line of the case, the lower id first. ``idle`` holds, by ``code_map`` table,
+    the codes of the entities the case leaves out because they generate
+    nothing, and ``ambiguous`` the codes the source model declares for more
+    than one entity, which ``code_map`` leaves out.
     """
 
     code_map: CodeMap
     machine_sets: MachineSets
     contract_kinds: Mapping[int, str]
+    lines: frozenset[tuple[int, int]]
+    idle: Mapping[str, frozenset[int]]
+    ambiguous: Mapping[str, frozenset[int]]
 
 
 class TermShape(Enum):
@@ -109,15 +124,14 @@ TERMS: Mapping[str, TermRule] = {
     "ger_conjh": TermRule("hydro_generation", TermShape.UNIT_GROUP, "hydros"),
 }
 
-_NOT_IN_CASE: Mapping[str, str] = {
-    "hydros": "hydro code {code} is not in the converted case",
-    "thermals": "thermal code {code} is not in the converted case",
-    "ncs_pee": "renewable park code {code} is not in the converted case",
-    "submarkets": "submarket code {code} is not in the converted case",
-    "contracts": (
-        "contract number {code} is not in the converted case; a number declared "
-        "by more than one contract cannot be translated"
-    ),
+#: The entity each ``code_map`` table holds, as an outside term names what the
+#: case lacks.
+ENTITY_KINDS: Mapping[str, str] = {
+    "hydros": "hydro plant",
+    "thermals": "thermal plant",
+    "ncs_pee": "renewable park",
+    "submarkets": "submarket",
+    "contracts": "contract",
 }
 
 #: Each load term that is an LP term in the source model, with the term that
@@ -132,11 +146,59 @@ SYSTEM_LOAD = "val_demanda_sin"
 _CODE_RE = re.compile(r"[0-9]+")
 
 
+@dataclass(frozen=True)
+class OutsideHit:
+    """A term on an entity outside the case, which the translation writes as
+    ``0``: the term as the source writes it, why the entity is outside, and
+    what the case lacks (``"hydro plant"``, ``"machine set"``, ``"line"``)."""
+
+    term: str
+    cause: OutsideTerm
+    missing: str
+
+
+@dataclass(frozen=True)
+class Translation:
+    """A text in novomodelo's vocabulary and ids.
+
+    ``outside`` holds the terms on entities outside the case the text reaches,
+    in its own text and in the named expressions it cites, directly or
+    through others, each once, in the order first reached. ``has_lp_term`` is
+    whether the text, with those named expressions inlined and the outside
+    terms written as ``0``, writes an LP term: a call other than a data term,
+    an ``if`` writing only the LP terms of its branches.
+    """
+
+    text: str
+    outside: tuple[OutsideHit, ...]
+    has_lp_term: bool
+
+    @property
+    def drops_constraint(self) -> bool:
+        """Whether an outside term leaves the whole constraint out."""
+        return any(hit.cause.drops_constraint for hit in self.outside)
+
+
+class _Outside(Exception):
+    """A term call cites an entity outside the case (:class:`OutsideHit`)."""
+
+    def __init__(self, hit: OutsideHit) -> None:
+        super().__init__(hit)
+        self.hit = hit
+
+
 def translate_call(
     call: Call, tables: EntityTables, *, context: str, in_condition: bool
-) -> Node:
+) -> Node | OutsideHit:
     """Translate a source term call into its neutral term: a call, or the sum
-    of the bus loads for the system load.
+    of the bus loads for the system load; an :class:`OutsideHit` when the call
+    cites an entity outside the case.
+
+    A code of an ``idle`` entity is outside the case as
+    ``OutsideTerm.NOT_GENERATING``, checked first, and a code no table holds, or
+    a machine set the plant lacks, as ``OutsideTerm.ABSENT``. An
+    ``ener_interc`` pair of buses no line joins is outside as
+    ``OutsideTerm.NO_LINE``.
 
     ``context`` names where the call is written (``"restriction 405 formula"``);
     every error message starts with it and then cites the call as rendered
@@ -152,8 +214,8 @@ def translate_call(
         does not fit the term's shape, or an entity argument is not a
         non-negative integer literal.
     UnsupportedSourceError
-        ``call`` is a load as an LP term outside a condition, or the converted
-        case has no entity for a code, or no unit group for a machine set.
+        ``call`` is a load as an LP term outside a condition, or cites an
+        ``ambiguous`` code.
     """
     name = _term_name(call, context, in_condition=in_condition)
     if name == SYSTEM_LOAD:
@@ -168,21 +230,31 @@ def translate_call(
             f"{context}: {render(call)}: unknown function {call.name!r}"
         )
     term = _TermCall(call, rule.shape, tables, context)
-    match rule.shape, rule.table, call.args:
+    try:
+        return _neutral_call(term, rule)
+    except _Outside as outside:
+        return outside.hit
+
+
+def _neutral_call(term: _TermCall, rule: TermRule) -> Node:
+    match rule.shape, rule.table, term.call.args:
         case TermShape.ENTITY, str(table), (entity,):
             return Call(rule.neutral, (_number(term.entity_id(table, entity)),))
         case TermShape.CONTRACT, str(table), (contract,):
             contract_id = term.entity_id(table, contract)
             return Call(
-                rule.neutral.format(kind=tables.contract_kinds[contract_id]),
+                rule.neutral.format(kind=term.tables.contract_kinds[contract_id]),
                 (_number(contract_id),),
             )
         case TermShape.LINE_FLOW, str(table), (source, target):
+            buses = term.entity_id(table, source), term.entity_id(table, target)
+            if (min(buses), max(buses)) not in term.tables.lines:
+                raise term.outside(OutsideTerm.NO_LINE, "line")
             return Call(
                 rule.neutral,
                 (
-                    Keyword("source_bus", _number(term.entity_id(table, source))),
-                    Keyword("target_bus", _number(term.entity_id(table, target))),
+                    Keyword("source_bus", _number(buses[0])),
+                    Keyword("target_bus", _number(buses[1])),
                 ),
             )
         case TermShape.UNIT_GROUP, str(table), (plant, number):
@@ -249,21 +321,28 @@ class _TermCall:
             return int(node.text)
         raise self.malformed(f"{render(node)} is not a non-negative integer code")
 
+    def outside(self, cause: OutsideTerm, missing: str) -> _Outside:
+        return _Outside(OutsideHit(render(self.call), cause, missing))
+
     def entity_id(self, table: str, node: Node) -> int:
         code = self.code(node)
+        if code in self.tables.ambiguous.get(table, frozenset()):
+            raise self.unsupported(
+                f"{ENTITY_KINDS[table]} code {code} is declared more than once, so "
+                "the term cannot be translated"
+            )
+        if code in self.tables.idle.get(table, frozenset()):
+            raise self.outside(OutsideTerm.NOT_GENERATING, ENTITY_KINDS[table])
         ids = self.tables.code_map[table]
         if code not in ids:
-            raise self.unsupported(_NOT_IN_CASE[table].format(code=code))
+            raise self.outside(OutsideTerm.ABSENT, ENTITY_KINDS[table])
         return ids[code]
 
     def unit_group(self, plant: Node, number: Node) -> int:
-        plant_code, set_number = self.code(plant), self.code(number)
-        sets = self.tables.machine_sets.get(plant_code, {})
+        sets = self.tables.machine_sets.get(self.code(plant), {})
+        set_number = self.code(number)
         if set_number not in sets:
-            raise self.unsupported(
-                f"hydro plant {plant_code} has no machine set {set_number} in the "
-                "converted case"
-            )
+            raise self.outside(OutsideTerm.ABSENT, "machine set")
         return sets[set_number]
 
 
@@ -317,6 +396,15 @@ _OPERATORS = ("<=", ">=", "==")
 
 
 @dataclass(frozen=True)
+class _Named:
+    """A named expression as the translator inlines it, with the outside
+    terms of its own text."""
+
+    body: Body
+    outside: tuple[OutsideHit, ...]
+
+
+@dataclass(frozen=True)
 class Translator:
     """Translate the texts of one track's electrical file into neutral texts.
 
@@ -336,23 +424,26 @@ class Translator:
         each other in a cycle.
     UnsupportedSourceError
         A load as an LP term is written outside a condition; a term call
-        cites an entity the converted case lacks (:func:`translate_call`); a
-        formula or a side of a relation holds a ``se`` novomodelo cannot
-        select between
-        (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
+        cites an ambiguous code (:func:`translate_call`); a formula or a side
+        of a relation holds a ``se`` novomodelo cannot select between
+        (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`),
+        checked only when no outside term leaves the constraint out.
     """
 
     scope: TranslationScope
     tables: EntityTables
-    _bodies: dict[str, Body | None] = field(
+    _named: dict[str, _Named | None] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
 
-    def formula(self, text: str, *, context: str) -> str:
+    def formula(self, text: str, *, context: str) -> Translation:
         """Translate an expression without a relation."""
-        return render(self._expression(text, context))
+        node, outside = self._expression(text, context)
+        return Translation(render(node), outside, self._has_lp_term(node, set()))
 
-    def relation(self, lhs: str, operator: str, rhs: str, *, context: str) -> str:
+    def relation(
+        self, lhs: str, operator: str, rhs: str, *, context: str
+    ) -> Translation:
         """Translate ``lhs operator rhs``.
 
         Raises
@@ -365,56 +456,115 @@ class Translator:
                 f"{context}: operator {operator!r} is not one of "
                 f"{', '.join(_OPERATORS)}"
             )
-        return render(
-            Binary(
-                operator,
-                self._expression(lhs, context),
-                self._expression(rhs, context),
-            )
+        left, left_outside = self._expression(lhs, context)
+        right, right_outside = self._expression(rhs, context)
+        return Translation(
+            render(Binary(operator, left, right)),
+            tuple(dict.fromkeys((*left_outside, *right_outside))),
+            self._has_lp_term(left, set()) or self._has_lp_term(right, set()),
         )
 
-    def condition(self, text: str, *, context: str) -> str:
+    def condition(self, text: str, *, context: str) -> Translation:
         """Translate the condition of an activation rule."""
-        return render(
-            self._translate(
-                parse_in_context(parse_condition, text, context),
-                _where(text, context),
-                in_condition=True,
-            )
+        own: list[OutsideHit] = []
+        node = self._translate(
+            parse_in_context(parse_condition, text, context),
+            _where(text, context),
+            own,
+            in_condition=True,
+        )
+        return Translation(
+            render(node), self._reached(node, own), self._has_lp_term(node, set())
         )
 
-    def _expression(self, text: str, context: str) -> Node:
-        translated, source = self._translation(text, context)
-        check_branches(translated, source, _where(text, context), self._body)
-        return translated
+    def _expression(
+        self, text: str, context: str
+    ) -> tuple[Node, tuple[OutsideHit, ...]]:
+        translated, source, own = self._translation(text, context)
+        outside = self._reached(translated, own)
+        if not any(hit.cause.drops_constraint for hit in outside):
+            check_branches(translated, source, _where(text, context), self._body)
+        return translated, outside
 
-    def _translation(self, text: str, context: str) -> tuple[Node, Node]:
+    def _translation(
+        self, text: str, context: str
+    ) -> tuple[Node, Node, tuple[OutsideHit, ...]]:
         source = parse_in_context(parse_expression, text, context)
-        translated = self._translate(source, _where(text, context), in_condition=False)
-        return translated, source
+        own: list[OutsideHit] = []
+        translated = self._translate(
+            source, _where(text, context), own, in_condition=False
+        )
+        return translated, source, tuple(own)
+
+    def _lookup(self, name: str) -> _Named | None:
+        if name not in self._named:
+            text = self.scope.body(name)
+            if text is None:
+                self._named[name] = None
+            else:
+                translated, source, own = self._translation(text.text, text.context)
+                self._named[name] = _Named(Body(translated, source, text.context), own)
+        return self._named[name]
 
     def _body(self, name: str) -> Body | None:
-        if name not in self._bodies:
-            named = self.scope.body(name)
-            self._bodies[name] = (
-                None
-                if named is None
-                else Body(*self._translation(named.text, named.context), named.context)
-            )
-        return self._bodies[name]
+        named = self._lookup(name)
+        return None if named is None else named.body
 
-    def _translate(self, node: Node, where: str, *, in_condition: bool) -> Node:
+    def _reached(self, node: Node, own: Iterable[OutsideHit]) -> tuple[OutsideHit, ...]:
+        """*own*, then the outside terms of the named expressions *node*
+        cites, directly or through others, each term once."""
+        hits = dict.fromkeys(own)
+        for named in self._cited(node):
+            hits.update(dict.fromkeys(named.outside))
+        return tuple(hits)
+
+    def _cited(self, node: Node) -> Iterator[_Named]:
+        """The named expressions *node* cites, directly or through others,
+        each once, however they cite each other."""
+        seen: set[str] = set()
+        pending = [node]
+        while pending:
+            for current in iter_nodes(pending.pop()):
+                if isinstance(current, Param) and current.name not in seen:
+                    seen.add(current.name)
+                    if (named := self._lookup(current.name)) is not None:
+                        yield named
+                        pending.append(named.body.translated)
+
+    def _has_lp_term(self, node: Node, seen: set[str]) -> bool:
+        match node:
+            case Call("if", (_, *branches)):
+                return any(self._has_lp_term(branch, seen) for branch in branches)
+            case Call(name) if name in DATA_TERMS:
+                return False
+            case Call():
+                return True
+            case Param(name) if name not in seen:
+                seen.add(name)
+                named = self._lookup(name)
+                return named is not None and self._has_lp_term(
+                    named.body.translated, seen
+                )
+            case Unary(_, operand) | Group(operand):
+                return self._has_lp_term(operand, seen)
+            case Binary(_, left, right):
+                return self._has_lp_term(left, seen) or self._has_lp_term(right, seen)
+        return False
+
+    def _translate(
+        self, node: Node, where: str, outside: list[OutsideHit], *, in_condition: bool
+    ) -> Node:
         def translate(child: Node) -> Node:
-            return self._translate(child, where, in_condition=in_condition)
+            return self._translate(child, where, outside, in_condition=in_condition)
 
         match node:
             case Name(name):
-                return self._name(name, where, in_condition=in_condition)
+                return self._name(name, where, outside, in_condition=in_condition)
             case Call("se", (condition, *branches)):
                 return Call(
                     "if",
                     (
-                        self._translate(condition, where, in_condition=True),
+                        self._translate(condition, where, outside, in_condition=True),
                         *map(translate, branches),
                     ),
                 )
@@ -425,11 +575,9 @@ class Translator:
                     raise MalformedElectricalExpression(
                         f"{where}: {render(node)}: data term {name} takes no arguments"
                     )
-                return self._name(name, where, in_condition=in_condition)
+                return self._name(name, where, outside, in_condition=in_condition)
             case Call():
-                return translate_call(
-                    node, self.tables, context=where, in_condition=in_condition
-                )
+                return self._call(node, where, outside, in_condition=in_condition)
             case Unary(op, operand):
                 return Unary(op, translate(operand))
             case Binary(op, left, right):
@@ -439,7 +587,21 @@ class Translator:
             case Number() | Param() | Keyword():
                 return node
 
-    def _name(self, name: str, where: str, *, in_condition: bool) -> Node:
+    def _call(
+        self, call: Call, where: str, outside: list[OutsideHit], *, in_condition: bool
+    ) -> Node:
+        """*call* translated, or ``0`` with its outside term added to *outside*."""
+        translated = translate_call(
+            call, self.tables, context=where, in_condition=in_condition
+        )
+        if isinstance(translated, OutsideHit):
+            outside.append(translated)
+            return Number("0")
+        return translated
+
+    def _name(
+        self, name: str, where: str, outside: list[OutsideHit], *, in_condition: bool
+    ) -> Node:
         match classify_name(name, self.scope):
             case NameKind.EXPRESSION:
                 return self.scope.expression(name)
@@ -447,11 +609,8 @@ class Translator:
                 return self.scope.alias(name)
             case NameKind.LOAD:
                 term = _term_name(Name(name), where, in_condition=in_condition)
-                return translate_call(
-                    Call(term, ()),
-                    self.tables,
-                    context=where,
-                    in_condition=in_condition,
+                return self._call(
+                    Call(term, ()), where, outside, in_condition=in_condition
                 )
             case NameKind.DATA | NameKind.SMALL_PLANT:
                 return self.scope.data(name)

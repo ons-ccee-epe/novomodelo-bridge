@@ -69,12 +69,13 @@ links are cobre-bridge's.
   violation treatment changes over the study is split into
   `constraint_<code>_<k>` constraints, under new ids above every id of the
   case. A `hard` restriction now allows no violation, and a `soft` one without
-  a cost is charged 10 times the largest `CD` deficit cost per hour. A term,
-  code or name the translation cannot resolve, an alias or data value missing
-  where a constraint reads it, overrides or violation treatments in conflict,
-  a `soft` cost not above 0, an undeclared activation rule and a `se` whose
-  branches differ in their LP terms or coefficients stop the conversion with an
-  error that names where it is written; correct the deck.
+  a cost is charged 10 times the largest `CD` deficit cost per hour. A term or
+  name the translation cannot resolve, an alias or data value missing where a
+  constraint reads it, overrides or violation treatments in conflict, a `soft`
+  cost not above 0, an undeclared activation rule and a `se` whose branches
+  differ in their LP terms or coefficients stop the conversion with an error
+  that names where it is written; correct the deck. A restriction on an entity
+  the case does not hold is still left out with a warning.
 - **BREAKING: `convert decomp` stops with `source-field-parse` on an
   electrical-constraint card whose range ends before it starts**, where it
   dropped or kept the range, and on a period outside the study, where it gave
@@ -96,16 +97,13 @@ links are cobre-bridge's.
 
 ### Removed
 
-- **`convert decomp` no longer emits** `decomp-electrical-bucket-a-unresolved`,
-  `decomp-electrical-bucket-b-unresolved`,
+- **`convert decomp` no longer emits** `decomp-electrical-bucket-b-unresolved`,
   `decomp-electrical-disp-usih-substituted`,
   `decomp-electrical-disp-usih-unresolved`,
   `decomp-electrical-ener-comerc-deferred`,
   `decomp-electrical-restriction-inactive`,
   `decomp-electrical-unrecognized-token`,
   `decomp-electrical-demand-in-cmo`, `decomp-electrical-gnl-patamar-values`,
-  `decomp-electrical-term-coupling-only-plant`,
-  `decomp-electrical-term-interchange-no-line`,
   `decomp-libs-electrical-converted` and `decomp-libs-electrical-present`.
 
 ### Fixed

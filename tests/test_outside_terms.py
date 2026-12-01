@@ -34,6 +34,12 @@ from novomodelo_bridge.decomp.converters.constraints import (
     emit_re_generics,
     fold_commanded_gnl_terms,
 )
+from novomodelo_bridge.decomp.converters.electrical_constraints import (
+    build_code_map,
+    build_generic_outputs,
+)
+from novomodelo_bridge.decomp.converters.electrical_translate import entity_tables
+from novomodelo_bridge.decomp.converters.libs_electrical import read_libs_electrical
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
 from novomodelo_bridge.newave.converters.constraints import (
@@ -46,6 +52,7 @@ from novomodelo_bridge.newave.converters.constraints import (
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_decomp_case
+from tests.decomp.conftest import re_inequacao, spelled
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -187,10 +194,48 @@ def _decomp_re(cause: OutsideTerm) -> _Outcome:
     return _Outcome(result is not None, [d.severity for d in found])
 
 
+_DC_LIBS_TERM = {
+    OutsideTerm.NO_LINE: "ener_interc(1,2)",
+    OutsideTerm.NOT_GENERATING: "ger_usih(46)",
+    OutsideTerm.ABSENT: "ger_usih(99)",
+}
+
+
+def _decomp_libs(cause: OutsideTerm) -> _Outcome:
+    """``ger_usih(5) + ger_usih(6) + third <= 50`` through the LIBS
+    translation, as ``convert decomp`` runs it."""
+    formula = f"ger_usih(5) + ger_usih(6) + {_DC_LIBS_TERM[cause]}"
+    frames = {"restricao_eletrica_inequacao": re_inequacao((1, formula, "<=", "50"))}
+    model = read_libs_electrical(spelled(frames, short=False), _DC_CALENDAR)
+    assert model is not None
+    tables = entity_tables(
+        build_code_map(_DC_ID_MAP, {}, {}, []),
+        {},
+        [],
+        line_map={},
+        idle_hydros=_DC_ID_MAP.idle_hydro_codes,
+    )
+    with dx.collect() as collected:
+        outputs = build_generic_outputs(
+            model,
+            _DC_CALENDAR,
+            tables,
+            {},
+            reserved=frozenset(),
+            taken=frozenset(),
+            default_penalty=1000.0,
+        )
+    return _Outcome(
+        [record["id"] for record in outputs.constraints] == [1],
+        [d.severity for d in collected],
+    )
+
+
 _PATHS: dict[str, tuple[Callable[[OutsideTerm], _Outcome], tuple[OutsideTerm, ...]]] = {
     "newave-formula": (_newave_formula, tuple(_NW_FORMULA_TERM)),
     "newave-re-dat": (_newave_re_dat, tuple(_NW_RE_DAT_PLANT)),
     "decomp-re": (_decomp_re, tuple(_DC_RE_TERM)),
+    "decomp-libs": (_decomp_libs, tuple(_DC_LIBS_TERM)),
 }
 
 

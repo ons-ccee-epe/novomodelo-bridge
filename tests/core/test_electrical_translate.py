@@ -26,16 +26,21 @@ from novomodelo_bridge.core.electrical_language import (
 from novomodelo_bridge.core.electrical_translate import (
     EntityTables,
     NamedText,
+    OutsideHit,
+    Translation,
     Translator,
     translate_call,
 )
 from novomodelo_bridge.core.errors import UnsupportedSourceError
+from novomodelo_bridge.core.outside_terms import OutsideTerm
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 _CONTEXT = "restriction 405 formula"
 
+# Plant 46 generates nothing; a line joins buses 0 and 2 only; more than one
+# contract declares number 5.
 _TABLES = EntityTables(
     code_map={
         "hydros": {261: 14, 66: 3, 285: 20, 287: 21},
@@ -46,6 +51,9 @@ _TABLES = EntityTables(
     },
     machine_sets={66: {1: 0, 2: 1}},
     contract_kinds={1: "import", 2: "export"},
+    lines=frozenset({(0, 2)}),
+    idle={"hydros": frozenset({46})},
+    ambiguous={"contracts": frozenset({5})},
 )
 
 
@@ -55,25 +63,33 @@ def _source_call(text: str) -> Call:
     return node
 
 
+def _translated(
+    text: str, tables: EntityTables = _TABLES, *, in_condition: bool = True
+) -> Node | OutsideHit:
+    return translate_call(
+        _source_call(text), tables, context=_CONTEXT, in_condition=in_condition
+    )
+
+
 def _translate(
     text: str, tables: EntityTables = _TABLES, *, in_condition: bool = True
 ) -> str:
-    return render(
-        translate_call(
-            _source_call(text), tables, context=_CONTEXT, in_condition=in_condition
-        )
-    )
+    node = _translated(text, tables, in_condition=in_condition)
+    assert not isinstance(node, OutsideHit)
+    return render(node)
 
 
 @dataclass
 class _Scope:
     """Reads each name as ``@<kind>_<name>``, so a test sees which lookup
-    translated it, and records each ``re(R)`` it is asked for. It declares
-    no named expression, so every name is one value to the branch check."""
+    translated it, and records each ``re(R)`` it is asked for. A name
+    ``bodies`` holds, by the name it is read as, is a named expression, and
+    every other one a parameter."""
 
     expressions: frozenset[str] = frozenset()
     aliases: frozenset[str] = frozenset()
     references: list[tuple[int, str]] = field(default_factory=list)
+    bodies: dict[str, str] = field(default_factory=dict)
 
     def is_expression(self, name: str) -> bool:
         return name in self.expressions
@@ -95,7 +111,9 @@ class _Scope:
         return Param(f"restriction_{code}_formula")
 
     def body(self, name: str) -> NamedText | None:
-        return None
+        if name not in self.bodies:
+            return None
+        return NamedText(self.bodies[name], f"expression {name}")
 
 
 def _translator(scope: _Scope | None = None) -> Translator:
@@ -174,52 +192,48 @@ def test_a_block_argument_is_refused(
     )
 
 
+_ABSENT = OutsideTerm.ABSENT
+_IDLE = OutsideTerm.NOT_GENERATING
+_NO_LINE = OutsideTerm.NO_LINE
+
+
 @pytest.mark.parametrize(
-    ("source", "message"),
+    ("source", "cause", "missing"),
     [
-        ("ger_usih(999)", "ger_usih(999): hydro code 999 is not in the converted case"),
-        (
-            "ener_comerc(5)",
-            "ener_comerc(5): contract number 5 is not in the converted case; a "
-            "number declared by more than one contract cannot be translated",
-        ),
-        (
-            "ger_conjh(66,3)",
-            "ger_conjh(66, 3): hydro plant 66 has no machine set 3 in the "
-            "converted case",
-        ),
-        (
-            "ger_conjh(261,1)",
-            "ger_conjh(261, 1): hydro plant 261 has no machine set 1 in the "
-            "converted case",
-        ),
-        (
-            "ger_conjh(67,1)",
-            "ger_conjh(67, 1): hydro code 67 is not in the converted case",
-        ),
-        ("ger_usit(8)", "ger_usit(8): thermal code 8 is not in the converted case"),
-        (
-            "ger_pee(12)",
-            "ger_pee(12): renewable park code 12 is not in the converted case",
-        ),
-        ("demanda(2)", "demanda(2): submarket code 2 is not in the converted case"),
-        (
-            "val_demanda(2)",
-            "val_demanda(2): submarket code 2 is not in the converted case",
-        ),
-        (
-            "ener_interc(3, 9)",
-            "ener_interc(3, 9): submarket code 9 is not in the converted case",
-        ),
+        ("ger_usih(999)", _ABSENT, "hydro plant"),
+        ("ger_usih(46)", _IDLE, "hydro plant"),
+        ("disp_usih(46)", _IDLE, "hydro plant"),
+        ("ger_conjh(46,1)", _IDLE, "hydro plant"),
+        ("ger_conjh(67,1)", _ABSENT, "hydro plant"),
+        ("ger_conjh(66,3)", _ABSENT, "machine set"),
+        ("ger_conjh(261,1)", _ABSENT, "machine set"),
+        ("ger_usit(8)", _ABSENT, "thermal plant"),
+        ("ger_pee(12)", _ABSENT, "renewable park"),
+        ("demanda(2)", _ABSENT, "submarket"),
+        ("val_demanda(2)", _ABSENT, "submarket"),
+        ("ener_comerc(9)", _ABSENT, "contract"),
+        ("ener_interc(3, 9)", _ABSENT, "submarket"),
+        ("ener_interc(9, 1)", _ABSENT, "submarket"),
+        ("ener_interc(1, 6)", _NO_LINE, "line"),
+        ("ener_interc(6, 6)", _NO_LINE, "line"),
     ],
 )
-def test_unknown_codes_fail_naming_the_context_and_the_call(
-    source: str, message: str
+def test_a_term_outside_the_case_is_an_outside_hit(
+    source: str, cause: OutsideTerm, missing: str
 ) -> None:
-    with pytest.raises(UnsupportedSourceError) as caught:
-        _translate(source)
+    assert _translated(source) == OutsideHit(
+        render(_source_call(source)), cause, missing
+    )
 
-    assert str(caught.value) == f"{_CONTEXT}: {message}"
+
+def test_an_ambiguous_code_fails_naming_the_context_and_the_call() -> None:
+    with pytest.raises(UnsupportedSourceError) as caught:
+        _translated("ener_comerc(5)")
+
+    assert str(caught.value) == (
+        f"{_CONTEXT}: ener_comerc(5): contract code 5 is declared more than "
+        "once, so the term cannot be translated"
+    )
 
 
 @pytest.mark.parametrize(
@@ -273,7 +287,7 @@ def test_names_and_references_translate_through_the_scope() -> None:
     lhs = "val_demanda(1) - 2 * re(701) - FNESE"
     rhs = "se(demanda_sin <= 82000, carga_ande() + peq_SE_PCHgd_SE, C_AM_cMMGD)"
 
-    assert _translator(scope).relation(lhs, "<=", rhs, context=_CONTEXT) == (
+    assert _translator(scope).relation(lhs, "<=", rhs, context=_CONTEXT).text == (
         "bus_load_value(0) - 2 * @restriction_701_formula - @expression_FNESE <= "
         f"if({_SYSTEM_LOAD} <= 82000, @data_carga_ande + @data_peq_SE_PCHgd_SE, "
         "@alias_C_AM_cMMGD)"
@@ -335,7 +349,9 @@ _NOT_A_REFERENCE = "expected re(code), one non-negative integer restriction code
     ],
 )
 def test_untranslatable_constructs_fail_naming_the_context(
-    translate: Callable[[Translator], str], error: type[ValueError], message: str
+    translate: Callable[[Translator], Translation],
+    error: type[ValueError],
+    message: str,
 ) -> None:
     with pytest.raises(ValueError) as caught:
         translate(_translator())
@@ -350,7 +366,7 @@ def test_conditions_keep_their_connectives() -> None:
     translated = _translator().condition(rule, context="activation rule 1")
 
     assert (
-        translated == f"82000 < {_SYSTEM_LOAD} & {_SYSTEM_LOAD} <= 95000 | "
+        translated.text == f"82000 < {_SYSTEM_LOAD} & {_SYSTEM_LOAD} <= 95000 | "
         "bus_load_value(2) > 1"
     )
 
@@ -361,7 +377,7 @@ def test_bare_load_names_are_the_load_terms() -> None:
     assert (
         translator.condition(
             "demanda_sin - 2 * val_demanda_sin > 0", context="activation rule 1"
-        )
+        ).text
         == f"{_SYSTEM_LOAD} - 2 * {_SYSTEM_LOAD} > 0"
     )
 
@@ -372,7 +388,9 @@ def test_a_declared_name_shadows_a_load_term() -> None:
     )
 
     assert (
-        _translator(scope).formula("demanda_sin - val_demanda_sin", context=_CONTEXT)
+        _translator(scope)
+        .formula("demanda_sin - val_demanda_sin", context=_CONTEXT)
+        .text
         == "@expression_demanda_sin - @alias_val_demanda_sin"
     )
 
@@ -397,7 +415,7 @@ def test_a_declared_name_shadows_a_load_term() -> None:
 def test_system_load_is_the_sum_of_every_bus(
     submarkets: dict[int, int], source: str, neutral: str
 ) -> None:
-    tables = EntityTables({"submarkets": submarkets}, {}, {})
+    tables = EntityTables({"submarkets": submarkets}, {}, {}, frozenset(), {}, {})
 
     assert _translate(source, tables, in_condition=False) == neutral
 
@@ -409,12 +427,12 @@ def test_load_terms_in_a_condition_read_the_value() -> None:
     )
     translator = _translator()
 
-    assert translator.condition(rule, context="activation rule 1") == (
+    assert translator.condition(rule, context="activation rule 1").text == (
         f"{_SYSTEM_LOAD} > 1 & {_SYSTEM_LOAD} < 3 | bus_load_value(4) <= "
         f"{_SYSTEM_LOAD} & bus_load_value(0) > 0"
     )
     assert (
-        translator.formula("se(demanda(3) > demanda_sin, 1, 0)", context=_CONTEXT)
+        translator.formula("se(demanda(3) > demanda_sin, 1, 0)", context=_CONTEXT).text
         == f"if(bus_load_value(2) > {_SYSTEM_LOAD}, 1, 0)"
     )
     assert (
@@ -423,7 +441,7 @@ def test_load_terms_in_a_condition_read_the_value() -> None:
             "<=",
             "se(se(demanda(1) > 0, demanda_sin, 0) > 5, 800, 600)",
             context=_CONTEXT,
-        )
+        ).text
         == f"hydro_generation(20) <= if(if(bus_load_value(0) > 0, {_SYSTEM_LOAD}, "
         "0) > 5, 800, 600)"
     )
@@ -497,7 +515,9 @@ def test_val_demanda_sin_is_the_sum_in_an_expression() -> None:
     translator = _translator()
 
     assert (
-        translator.formula("0.1*val_demanda_sin - val_demanda_sin()", context=_CONTEXT)
+        translator.formula(
+            "0.1*val_demanda_sin - val_demanda_sin()", context=_CONTEXT
+        ).text
         == f"0.1 * {_SYSTEM_LOAD} - {_SYSTEM_LOAD}"
     )
     assert (
@@ -506,6 +526,97 @@ def test_val_demanda_sin_is_the_sum_in_an_expression() -> None:
             "<=",
             "se(val_demanda_sin > 9, val_demanda_sin(), 0)",
             context=_CONTEXT,
-        )
+        ).text
         == f"hydro_generation(20) <= if({_SYSTEM_LOAD} > 9, {_SYSTEM_LOAD}, 0)"
     )
+
+
+def test_an_outside_term_is_written_as_zero_and_listed() -> None:
+    translated = _translator().formula(
+        "ger_usih(261) + 2 * ger_usih(46) - ener_interc(1, 6)", context=_CONTEXT
+    )
+
+    assert translated == Translation(
+        "hydro_generation(14) + 2 * 0 - 0",
+        (
+            OutsideHit("ger_usih(46)", _IDLE, "hydro plant"),
+            OutsideHit("ener_interc(1, 6)", _NO_LINE, "line"),
+        ),
+        has_lp_term=True,
+    )
+    assert not translated.drops_constraint
+
+
+def test_an_absent_code_drops_the_constraint() -> None:
+    translated = _translator().relation(
+        "ger_usih(261)", "<=", "val_demanda(2)", context=_CONTEXT
+    )
+
+    assert translated.text == "hydro_generation(14) <= 0"
+    assert translated.outside == (OutsideHit("val_demanda(2)", _ABSENT, "submarket"),)
+    assert translated.drops_constraint
+
+
+def test_each_outside_term_is_listed_once_in_the_order_first_reached() -> None:
+    scope = _Scope(
+        expressions=frozenset({"E", "F"}),
+        bodies={
+            "expression_E": "ger_usih(999) + F + ger_usih(46)",
+            "expression_F": "ger_usih(46) + ener_interc(1, 6) + E",
+        },
+    )
+
+    translated = _translator(scope).relation(
+        "ger_usih(46) + E", "<=", "F + ger_usih(46)", context=_CONTEXT
+    )
+
+    assert translated.outside == (
+        OutsideHit("ger_usih(46)", _IDLE, "hydro plant"),
+        OutsideHit("ger_usih(999)", _ABSENT, "hydro plant"),
+        OutsideHit("ener_interc(1, 6)", _NO_LINE, "line"),
+    )
+
+
+def test_a_condition_lists_its_outside_terms() -> None:
+    translated = _translator().condition(
+        "val_demanda(2) > 0 & disp_usih(46) > 1", context="activation rule 1"
+    )
+
+    assert translated.text == "0 > 0 & 0 > 1"
+    assert translated.outside == (
+        OutsideHit("val_demanda(2)", _ABSENT, "submarket"),
+        OutsideHit("disp_usih(46)", _IDLE, "hydro plant"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "has_lp_term"),
+    [
+        ("ger_usih(261)", True),
+        ("ener_interc(3, 1)", True),
+        ("0 * ger_usih(261)", True),
+        ("ger_usih(46) + 1", False),
+        ("2 * val_demanda(1) - val_demanda_sin", False),
+        ("disp_usih(261)", False),
+        ("se(val_demanda(1) > 0, 1, 2)", False),
+        ("se(ger_usih(261) > 0, 1, 2)", False),
+        ("se(val_demanda(1) > 0, ger_usih(261), ger_usih(261) + 1)", True),
+        ("se(val_demanda(1) > 0, ger_usih(46), 0)", False),
+        ("2 * E", True),
+        ("F", False),
+        ("G", False),
+    ],
+)
+def test_an_lp_term_is_a_call_other_than_data_through_the_cited_expressions(
+    text: str, *, has_lp_term: bool
+) -> None:
+    scope = _Scope(
+        expressions=frozenset({"E", "F", "G"}),
+        bodies={
+            "expression_E": "F + ger_usih(285)",
+            "expression_F": "ger_usih(46) + G",
+            "expression_G": "val_demanda(1) * 2",
+        },
+    )
+
+    assert _translator(scope).formula(text, context=_CONTEXT).has_lp_term is has_lp_term

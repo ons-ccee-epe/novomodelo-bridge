@@ -16,15 +16,18 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.electrical_language import (
     Call,
     MalformedElectricalExpression,
+    Node,
     parse_expression,
     render,
 )
 from novomodelo_bridge.core.electrical_translate import (
     EntityTables,
+    OutsideHit,
     Translator,
     translate_call,
 )
 from novomodelo_bridge.core.errors import UnsupportedSourceError
+from novomodelo_bridge.core.outside_terms import OutsideTerm
 from novomodelo_bridge.decomp.converters.contracts import Contract
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     build_code_map,
@@ -74,6 +77,8 @@ _TABLES = entity_tables(
     },
     {66: {1: 0, 2: 1}},
     [_contract(1, "import", 4), _contract(2, "export", 8)],
+    line_map={},
+    idle_hydros=(),
 )
 
 
@@ -83,14 +88,20 @@ def _source_call(text: str) -> Call:
     return node
 
 
+def _translated(
+    text: str, tables: EntityTables = _TABLES, *, in_condition: bool = True
+) -> Node | OutsideHit:
+    return translate_call(
+        _source_call(text), tables, context=_CONTEXT, in_condition=in_condition
+    )
+
+
 def _translate(
     text: str, tables: EntityTables = _TABLES, *, in_condition: bool = True
 ) -> str:
-    return render(
-        translate_call(
-            _source_call(text), tables, context=_CONTEXT, in_condition=in_condition
-        )
-    )
+    node = _translated(text, tables, in_condition=in_condition)
+    assert not isinstance(node, OutsideHit)
+    return render(node)
 
 
 _SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
@@ -111,14 +122,22 @@ _ID_MAP = DecompIdMap(
 
 
 def test_gnl_thermal_is_a_thermal_generation() -> None:
-    tables = entity_tables(build_code_map(_ID_MAP, {86: 5}, {}, []), {}, [])
+    tables = entity_tables(
+        build_code_map(_ID_MAP, {86: 5}, {}, []), {}, [], line_map={}, idle_hydros=()
+    )
 
     assert _translate("ger_usit(86)", tables) == "thermal_generation(5)"
     assert _translate("ger_usit(7)", tables) == "thermal_generation(0)"
 
 
 def test_submarket_code_6_is_the_transhipment_bus() -> None:
-    tables = entity_tables(build_code_map(_ID_MAP, {}, {}, []), {}, [])
+    tables = entity_tables(
+        build_code_map(_ID_MAP, {}, {}, []),
+        {},
+        [],
+        line_map={(2, 0): 4},
+        idle_hydros=(),
+    )
 
     assert _ID_MAP.transhipment_bus_id == 2
     assert _translate("demanda(6)", tables) == "bus_load_value(2)"
@@ -130,6 +149,35 @@ def test_submarket_code_6_is_the_transhipment_bus() -> None:
         _translate("ener_interc(6,1)", tables)
         == "line_flow(source_bus=2, target_bus=0)"
     )
+    assert (
+        _translate("ener_interc(1,6)", tables)
+        == "line_flow(source_bus=0, target_bus=2)"
+    )
+
+
+def test_entity_tables_hold_the_lines_the_idle_plants_and_ambiguous_numbers() -> None:
+    contracts = [
+        _contract(0, "import", 4),
+        _contract(1, "export", 4),
+        _contract(2, "export", 5),
+    ]
+    with dx.collect():
+        code_map = build_code_map(_ID_MAP, {}, {}, contracts)
+
+    tables = entity_tables(
+        code_map, {}, contracts, line_map={(2, 0): 4, (0, 1): 5}, idle_hydros=(285,)
+    )
+
+    assert tables.lines == {(0, 2), (0, 1)}
+    assert tables.idle == {"hydros": {285}}
+    assert tables.ambiguous == {"contracts": {4}}
+    assert code_map["hydros"][285] == 1
+    assert _translated("ger_usih(285)", tables) == OutsideHit(
+        "ger_usih(285)", OutsideTerm.NOT_GENERATING, "hydro plant"
+    )
+    with pytest.raises(UnsupportedSourceError, match="contract code 4 is declared"):
+        _translated("ener_comerc(4)", tables)
+    assert _translate("ener_comerc(5)", tables) == "contract_export(2)"
 
 
 def _model(
@@ -207,13 +255,13 @@ def test_names_references_and_conditionals_translate() -> None:
     translator = Translator(LibsScope(_REFERRING_MODEL, names), _TABLES)
 
     assert (
-        translator.relation(_REFERRING_LHS, "<=", _REFERRING_RHS, context=_CONTEXT)
+        translator.relation(_REFERRING_LHS, "<=", _REFERRING_RHS, context=_CONTEXT).text
         == "bus_load_value(0) - @restriction_701_formula - @FNESE <= "
         f"if({_SYSTEM_LOAD} <= 82000, @carga_ande + @peq_SE_PCHgd_SE, @C_AM_cMMGD)"
     )
     assert names.reference(701) == "restriction_701_formula"
     assert (
-        translator.formula("ger_usih(285) + ger_usih(287)", context=_CONTEXT)
+        translator.formula("ger_usih(285) + ger_usih(287)", context=_CONTEXT).text
         == "hydro_generation(20) + hydro_generation(21)"
     )
     assert sink == []
@@ -308,7 +356,7 @@ def test_a_deck_name_colliding_with_a_generated_name_is_sanitized() -> None:
         translator = _translator(model)
 
     assert (
-        translator.formula("re(701) + restriction_701_formula", context=_CONTEXT)
+        translator.formula("re(701) + restriction_701_formula", context=_CONTEXT).text
         == "@restriction_701_formula + @restriction_701_formula_2"
     )
     [warning] = sink
@@ -457,9 +505,12 @@ def test_a_declared_expression_shadows_an_alias_of_the_same_name() -> None:
 
     names, [warning] = _names_and_warnings(model)
 
-    assert Translator(LibsScope(model, names), _TABLES).formula(
-        "X + Y", context=_CONTEXT
-    ) == ("@X + @Y")
+    assert (
+        Translator(LibsScope(model, names), _TABLES)
+        .formula("X + Y", context=_CONTEXT)
+        .text
+        == "@X + @Y"
+    )
     with pytest.raises(KeyError):
         names.alias("X")
     assert warning.code == "decomp-electrical-alias-shadowed"
@@ -481,9 +532,9 @@ def test_a_declared_name_shadows_a_data_term() -> None:
     names, [warning] = _names_and_warnings(model)
 
     assert (
-        Translator(LibsScope(model, names), _TABLES).formula(
-            "carga_ande() + peq_A_SE + peq_B_SE", context=_CONTEXT
-        )
+        Translator(LibsScope(model, names), _TABLES)
+        .formula("carga_ande() + peq_A_SE + peq_B_SE", context=_CONTEXT)
+        .text
         == "@carga_ande + @peq_A_SE + @peq_B_SE"
     )
     assert names.data("peq_B_SE") == "peq_B_SE"
@@ -507,6 +558,6 @@ def test_bare_and_called_data_terms_read_the_same_parameter() -> None:
     assert (
         translator.formula(
             "carga_ande() - carga_ande + peq_A_SE() - peq_A_SE", context=_CONTEXT
-        )
+        ).text
         == "@carga_ande_2 - @carga_ande_2 + @peq_A_SE - @peq_A_SE"
     )

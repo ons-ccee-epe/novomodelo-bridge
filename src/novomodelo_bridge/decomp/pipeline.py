@@ -2556,6 +2556,7 @@ def _electrical_generic_outputs(
     model: libs_electrical_conv.LibsElectricalModel,
     *,
     source: Path,
+    line_map: Mapping[tuple[int, int], int],
     reserved: frozenset[str],
     taken: frozenset[int],
     default_penalty: float,
@@ -2563,9 +2564,10 @@ def _electrical_generic_outputs(
     """*model*, read from *source*, translated to generic constraints in
     novomodelo's vocabulary and ids, unwritten.
 
-    *reserved* are the names other conversions declare as parameters, *taken*
-    the ids of their generic constraints and *default_penalty* the violation
-    cost of a soft restriction that gives none.
+    *line_map* is the FI line map of the converted lines, *reserved* the names
+    other conversions declare as parameters, *taken* the ids of their generic
+    constraints and *default_penalty* the violation cost of a soft restriction
+    that gives none.
 
     Raises
     ------
@@ -2575,7 +2577,8 @@ def _electrical_generic_outputs(
         (:class:`~novomodelo_bridge.core.electrical_language.MalformedElectricalExpression`).
     UnsupportedSourceError
         A text of *source* writes the load as an LP term outside a condition,
-        or cites an entity the converted case lacks.
+        cites a contract number more than one contract declares, or holds a
+        ``se`` novomodelo cannot select between.
     """
     contracts = artifacts.contracts
     hydros_dict = artifacts.hydros_dict
@@ -2601,7 +2604,13 @@ def _electrical_generic_outputs(
         return electrical_constraints_conv.build_generic_outputs(
             model,
             artifacts.calendar,
-            electrical_translate_conv.entity_tables(code_map, machine_sets, contracts),
+            electrical_translate_conv.entity_tables(
+                code_map,
+                machine_sets,
+                contracts,
+                line_map=line_map,
+                idle_hydros=artifacts.id_map.idle_hydro_codes,
+            ),
             data_terms,
             reserved=reserved,
             taken=taken,
@@ -2765,6 +2774,7 @@ def _emit_and_write(
             artifacts,
             libs_electrical_model,
             source=libs_file,
+            line_map=shared.line_map,
             reserved=frozenset(
                 entry["name"] for entry in parameters["scalar_parameters"]
             ),

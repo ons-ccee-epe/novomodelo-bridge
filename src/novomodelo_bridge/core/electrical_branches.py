@@ -118,8 +118,9 @@ type _Program = _Leaf | _Selector | _Operation
 _ONE = _Leaf("lit", 1.0)
 _ZERO = _Leaf("lit", 0.0)
 
-#: How novomodelo reads a data term: a capacity cannot scale an LP variable.
-_DATA_TERMS: Mapping[str, str] = {
+#: How novomodelo reads a data term, which is no LP term: a capacity cannot
+#: scale an LP variable.
+DATA_TERMS: Mapping[str, str] = {
     "bus_load_value": "data",
     "hydro_availability": "capacity",
 }
@@ -172,8 +173,8 @@ class _Lowering:
                     se,
                     context,
                 )
-            case Call(name) if name in _DATA_TERMS:
-                return _Leaf(_DATA_TERMS[name], render(node))
+            case Call(name) if name in DATA_TERMS:
+                return _Leaf(DATA_TERMS[name], render(node))
             case Call():
                 return _Form({render(node): None}, None)
             case Unary("-", operand):

@@ -8,6 +8,8 @@ neutral input: the constraints and expressions of
 the DECOMP codes the texts cite to novomodelo ids, and ``data_term_aliases``
 the values of the data terms the cards cite but no card defines. Stage indices
 pass through as stage ids and a 1-based patamar becomes a 0-based block id.
+A restriction with a term on an entity outside the case is treated by the
+term's cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`).
 ``read_cells`` parses the texts only to find the cells that read each name
 they cite; it changes no text. ``split_restriction`` divides a restriction
 into segments of one relation and one violation treatment, the form the
@@ -56,12 +58,19 @@ from novomodelo_bridge.core.electrical_translate import (
     CodeMap,
     EntityTables,
     MachineSets,
+    OutsideHit,
+    Translation,
     Translator,
 )
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
     hard_slack,
     soft_slack,
+)
+from novomodelo_bridge.core.outside_terms import (
+    OutsideTerm,
+    left_out_constraints_diagnostic,
+    zero_terms_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.electrical_translate import (
     LibsScope,
@@ -124,6 +133,14 @@ _READ_KINDS = {
 #: DECOMP submarket code of the transhipment bus (Ivaiporã) in LIBs formulas.
 TRANSHIPMENT_SUBMARKET_CODE = 6
 
+_SOURCE = "the LIBS electrical file"
+
+#: The diagnostic code of the terms of each cause that leaves only the term out.
+_ZERO_TERM_CODES = {
+    OutsideTerm.NOT_GENERATING: "decomp-electrical-term-coupling-only-plant",
+    OutsideTerm.NO_LINE: "decomp-electrical-term-interchange-no-line",
+}
+
 
 class GenericOutputs(NamedTuple):
     """The electrical cards converted to generic constraints: the
@@ -160,7 +177,19 @@ def build_generic_outputs(
     where the restriction is assigned an activation rule, and ``slack``
     (:func:`segment_slack`), in that order; a restriction holding no row has
     none, and :func:`report_split_restrictions` lists the restrictions not
-    emitted as one record under their code. The expressions, with ``name``
+    emitted as one record under their code.
+
+    A term on an entity outside the case is written as ``0``
+    (:class:`~novomodelo_bridge.core.electrical_translate.Translator`), in a
+    restriction's relations, in its rule or in the expressions they cite. A
+    restriction with a term whose code the case does not hold is left out
+    whole, and so is one whose relations write no LP term once their terms
+    outside the case are ``0``: both are listed in one
+    ``decomp-electrical-bucket-a-unresolved`` warning. The terms of a kept
+    restriction on a plant DECOMP does not operate, and on two submarkets no
+    line joins, are listed in one info diagnostic per cause. A left-out
+    restriction has no record, bound row or split listing, and reads no
+    cell. The expressions, with ``name``
     and ``expression`` only, are the reached expressions
     :func:`is_parameter_expression` rejects, by (code, name), then the formula
     of each restriction an ``re(R)`` reads, by ``R``; the parameter entries
@@ -177,7 +206,8 @@ def build_generic_outputs(
             :func:`segment_slack`, :func:`build_generic_bounds`,
             :func:`build_electrical_parameters` and :class:`Translator`.
         UnsupportedSourceError: a text writes the load as an LP term outside a
-            condition, or cites an entity the converted case lacks
+            condition, cites a contract number more than one contract
+            declares, or holds a ``se`` novomodelo cannot select between
             (:class:`Translator`).
         ValueError: a generated name is reserved.
     """
@@ -186,18 +216,23 @@ def build_generic_outputs(
     reads = read_cells(model, calendar)
     _reject_cycles(model, reads, names)
     emitted = emitted_constraints(model, calendar, taken=taken)
-    report_split_restrictions(emitted)
+    translated = _translate_restrictions(model, emitted, translator)
+    left_out = _report_outside_terms(translated)
+    kept = {code: c for code, c in emitted.items() if code not in left_out}
+    report_split_restrictions(kept)
     constraints = _generic_constraint_records(
-        model, emitted, translator, default_penalty
+        emitted, translated, default_penalty, left_out=left_out
     )
     report_ignored_hard_costs(model)
+    if left_out:
+        reads = read_cells(model, calendar, left_out=left_out)
     # The records are the relations governing the cells that hold rows, with
     # their rules, so a name is reached from a record exactly when a cell reads it.
     reached = {key: cells for key, cells in reads.items() if cells}
     return GenericOutputs(
         constraints=constraints,
         expressions=_expression_records(model, translator, names, reached),
-        bounds=build_generic_bounds(model, calendar, emitted),
+        bounds=build_generic_bounds(model, calendar, kept),
         parameters=build_electrical_parameters(
             model, calendar, translator, names, data_terms, reads, kept=reached.keys()
         ),
@@ -295,7 +330,10 @@ def data_term_aliases(
 
 
 def read_cells(
-    model: LibsElectricalModel, calendar: Sequence[OperativeStage]
+    model: LibsElectricalModel,
+    calendar: Sequence[OperativeStage],
+    *,
+    left_out: Set[int] = frozenset(),
 ) -> ReadCells:
     """The cells at which novomodelo reads each name the emitted texts reach.
 
@@ -312,7 +350,8 @@ def read_cells(
     every block, sets a side. A cell holding a row reads every name its
     governing relation and the rule condition cite, both ``se`` branches
     included, and ``re(R)`` reads the formula of ``R`` there. Nothing is
-    evaluated or folded.
+    evaluated or folded. A restriction whose code is in ``left_out`` holds no
+    row: its texts reach their keys, which it reads at no cell.
 
     Raises:
         MalformedElectricalExpression: a text does not parse, or two or more
@@ -338,6 +377,8 @@ def read_cells(
         rule_keys = frozenset() if rule is None else reach(parse_condition(rule))
         for key in rule_keys.union(*text_keys.values()):
             reads.setdefault(key, set())
+        if restriction.code in left_out:
+            continue
         for cell, relation in _governing(restriction, calendar).items():
             for key in rule_keys.union(text_keys[relation[0]], text_keys[relation[-1]]):
                 reads[key].add(cell)
@@ -708,44 +749,127 @@ def report_split_restrictions(
     )
 
 
-def _generic_constraint_records(
+class _Translated(NamedTuple):
+    """The translated texts of a restriction that emits constraints: the
+    condition of its activation rule, ``None`` without one, and the relation
+    of each constraint it emits, in order."""
+
+    rule: Translation | None
+    relations: tuple[Translation, ...]
+
+
+def _translate_restrictions(
     model: LibsElectricalModel,
     emitted: Mapping[int, Sequence[EmittedConstraint]],
     translator: Translator,
-    default_penalty: float,
-) -> list[dict]:
-    records: list[dict] = []
+) -> dict[int, _Translated]:
+    """The texts of each restriction of *emitted* that emits a constraint,
+    translated, by code.
+
+    Raises:
+        MalformedElectricalExpression: a restriction is assigned an
+            activation rule the file does not declare, or as
+            :class:`Translator`.
+    """
+    translated: dict[int, _Translated] = {}
     for code, constraints in emitted.items():
         if not constraints:
             continue
         context = f"restriction {code}"
-        activation: dict[str, str] = {}
+        condition = None
         if (rule := model.restrictions[code].habilita) is not None:
             if rule not in model.rules:
                 raise MalformedElectricalExpression(
                     f"restriction {code} is assigned activation rule {rule}, which "
                     "the file does not declare"
                 )
-            activation["active_when"] = translator.condition(
+            condition = translator.condition(
                 model.rules[rule], context=f"activation rule {rule}"
             )
-        for constraint_id, name, (relation, treatment), _ in constraints:
+        relations: list[Translation] = []
+        for _, _, (relation, _), _ in constraints:
             match relation:
                 case (lhs, operator, rhs):
-                    expression = translator.relation(
-                        lhs, operator, rhs, context=context
+                    relations.append(
+                        translator.relation(lhs, operator, rhs, context=context)
                     )
                 case (formula,):
-                    expression = translator.formula(formula, context=context)
-            records.append(
-                {
-                    "id": constraint_id,
-                    "name": name,
-                    "expression": expression,
-                    **activation,
-                    "slack": segment_slack(treatment, default_penalty, context=context),
-                }
+                    relations.append(translator.formula(formula, context=context))
+        translated[code] = _Translated(condition, tuple(relations))
+    return translated
+
+
+def _report_outside_terms(translated: Mapping[int, _Translated]) -> frozenset[int]:
+    """The codes of the restrictions of *translated* left out over their terms
+    outside the case, reported as :func:`build_generic_outputs` describes."""
+    left_out: list[tuple[int, str, str]] = []
+    zero: dict[OutsideTerm, list[tuple[int, str]]] = {
+        cause: [] for cause in _ZERO_TERM_CODES
+    }
+    for code, texts in translated.items():
+        outside: list[OutsideHit] = list(
+            dict.fromkeys(
+                hit
+                for text in (
+                    *(() if texts.rule is None else (texts.rule,)),
+                    *texts.relations,
+                )
+                for hit in text.outside
             )
+        )
+        dropping = [hit for hit in outside if hit.cause.drops_constraint]
+        termless = any(text.outside for text in texts.relations) and not any(
+            text.has_lp_term for text in texts.relations
+        )
+        if dropping or termless:
+            left_out += [(code, hit.term, hit.missing) for hit in dropping or outside]
+        else:
+            for hit in outside:
+                zero[hit.cause].append((code, hit.term))
+    if left_out:
+        emit(
+            left_out_constraints_diagnostic(
+                "decomp-electrical-bucket-a-unresolved", left_out, source=_SOURCE
+            ),
+            logger=_LOG,
+        )
+    for cause, rows in zero.items():
+        if rows:
+            emit(
+                zero_terms_diagnostic(
+                    _ZERO_TERM_CODES[cause], cause, rows, source=_SOURCE
+                ),
+                logger=_LOG,
+            )
+    return frozenset(code for code, _, _ in left_out)
+
+
+def _generic_constraint_records(
+    emitted: Mapping[int, Sequence[EmittedConstraint]],
+    translated: Mapping[int, _Translated],
+    default_penalty: float,
+    *,
+    left_out: Set[int],
+) -> list[dict]:
+    records: list[dict] = []
+    for code, texts in translated.items():
+        context = f"restriction {code}"
+        activation = {} if texts.rule is None else {"active_when": texts.rule.text}
+        for (constraint_id, name, (_, treatment), _), relation in zip(
+            emitted[code], texts.relations, strict=True
+        ):
+            # A left-out restriction's treatment is still checked.
+            slack = segment_slack(treatment, default_penalty, context=context)
+            if code not in left_out:
+                records.append(
+                    {
+                        "id": constraint_id,
+                        "name": name,
+                        "expression": relation.text,
+                        **activation,
+                        "slack": slack,
+                    }
+                )
     return sorted(records, key=lambda record: record["id"])
 
 
@@ -835,8 +959,8 @@ def build_electrical_parameters(
     """The ``generic_parameters.json`` entries, without ids, of the aliases,
     data terms and data-only expressions the emitted texts reach.
 
-    ``reads`` is :func:`read_cells` of ``model`` and ``calendar``, the one
-    source of what is reached and read; ``kept`` holds the reached keys that
+    ``reads`` is :func:`read_cells` of ``model`` and ``calendar``, with the
+    restrictions left out, the one source of what is reached and read; ``kept`` holds the reached keys that
     become entries, while the omitted diagnostic still counts every key of
     ``reads`` as reached. ``data_terms`` gives the data terms their values
     (:func:`data_term_aliases`), and a term it lacks has none.
@@ -897,7 +1021,7 @@ def build_electrical_parameters(
             "kind": "expression",
             "expression": translator.formula(
                 expression.formula, context=f"expression {expression.name}"
-            ),
+            ).text,
         }
         for expression in sorted(
             model.expressions.values(), key=lambda e: (e.code, e.name)
@@ -1107,7 +1231,7 @@ def _expression_records(
         ),
     ]
     return [
-        {"name": name, "expression": translator.formula(text, context=context)}
+        {"name": name, "expression": translator.formula(text, context=context).text}
         for name, text, context in named
     ]
 
