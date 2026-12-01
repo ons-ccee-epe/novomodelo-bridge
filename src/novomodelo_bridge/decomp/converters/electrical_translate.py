@@ -1,14 +1,11 @@
 """The DECOMP side of the translation of the LIBS electrical texts: the entity
-tables a translated call cites (:func:`entity_tables`), the name novomodelo
-reads each name of the model by (:class:`NameTable`), and the scope the
-shared :class:`~novomodelo_bridge.core.electrical_translate.Translator` reads
-the model in (:class:`LibsScope`), and whether a declared expression is of
-data alone (:func:`is_parameter_expression`), which novomodelo reads as one
-parameter.
+tables, the names and the scope the shared
+:class:`~novomodelo_bridge.core.electrical_translate.Translator` reads a model in.
 
 Every name a text cites, other than a load, is read as ``@name``: a declared
 expression or alias, a data term, and the formula of the restriction an
-``re(R)`` cites, which is an expression of its own.
+``re(R)`` cites, which is an expression of its own. A declared expression of
+data alone (:func:`is_parameter_expression`) is read as one parameter.
 """
 
 from __future__ import annotations
@@ -77,12 +74,11 @@ def entity_tables(
     line_map: Mapping[tuple[int, int], int],
     idle_hydros: Collection[int],
 ) -> EntityTables:
-    """Bundle the id tables with the declared kind of each of ``contracts``,
-    the bus pair of each line of ``line_map`` (keyed by its declared bus
-    pair, as ``build_fi_line_map`` gives it), the plants DECOMP does not
-    operate, ``idle_hydros``, and the numbers of ``contracts`` the
-    ``contracts`` table of ``code_map`` leaves out, which more than one
-    contract declares."""
+    """The :class:`EntityTables` of *code_map* and *machine_sets*: *line_map*
+    is keyed by declared bus pair, as ``build_fi_line_map`` gives it,
+    *idle_hydros* are the plants DECOMP does not operate, and a contract
+    number the ``contracts`` table of *code_map* leaves out is ambiguous,
+    declared by more than one contract."""
     numbers = code_map.get("contracts", {})
     return EntityTables(
         code_map,
@@ -153,13 +149,11 @@ def build_name_table(
 
     A deck name passes verbatim unless it is not a novomodelo identifier or it
     collides with ``reserved`` (the names other conversions declare as
-    parameters) or with a generated ``restriction_<R>_formula``. The names that
-    pass are taken first; then each other name, in the order expressions,
-    aliases, data terms, each by name, has its invalid characters replaced by
-    ``_`` and takes the smallest free ``_<n>`` suffix from 2. A shadowed name
-    (an alias by an expression, a data term by either) is not in the table.
-    Neither the table nor the warnings depend on the insertion order of the
-    model's mappings.
+    parameters) or with a generated ``restriction_<R>_formula``; any other has
+    its invalid characters replaced by ``_`` and takes the smallest free
+    ``_<n>`` suffix from 2. A shadowed name (an alias by an expression, a data
+    term by either) is not in the table. Neither the table nor the warnings
+    depend on the insertion order of the model's mappings.
 
     Raises
     ------
@@ -205,9 +199,7 @@ def build_name_table(
 @dataclass(frozen=True)
 class LibsScope:
     """The :class:`~novomodelo_bridge.core.electrical_translate.TranslationScope`
-    of ``model``: every name it resolves reads as ``@name`` under the name
-    ``names`` gives it, ``names`` being :func:`build_name_table` of the same
-    ``model``."""
+    of *model*, *names* being :func:`build_name_table` of the same *model*."""
 
     model: LibsElectricalModel
     names: NameTable

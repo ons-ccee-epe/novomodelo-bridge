@@ -452,10 +452,8 @@ def append_iv_se_line(
 def convert_lines_with_itaipu_link(
     case: DecompCase, id_map: DecompIdMap
 ) -> tuple[dict, pa.Table]:
-    """The deck's lines and line bounds (:func:`convert_lines`), plus the
-    ``IV-SE`` line of :func:`append_iv_se_line` when Itaipu is operated: its
-    split-plant topology moves the 60 Hz group to the ``IV`` bus, which then
-    needs a connection to ``SE``."""
+    """:func:`convert_lines`, plus the ``IV-SE`` line of :func:`append_iv_se_line`
+    when Itaipu is operated, whose 60 Hz group sits on the ``IV`` bus."""
     lines_doc, line_bounds = convert_lines(case, id_map)
     if _ITAIPU_CODE not in id_map.operated_hydro_codes:
         return lines_doc, line_bounds

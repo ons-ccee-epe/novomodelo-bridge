@@ -33,10 +33,9 @@ PEQ_PREFIX = "peq_"
 
 
 class MalformedElectricalExpression(ValueError):
-    """Formula text the source model's grammar rejects: unbalanced
-    parentheses, a non-numeric coefficient or argument, a function the
-    grammar lacks or given the wrong number of arguments, a reference to a
-    restriction the file does not declare, or a reference cycle.
+    """A malformed electrical-constraint formula, or a malformed record of the
+    file that declares it: a limit, an override, a violation treatment, an
+    alias value or an activation rule.
 
     The caller that knows the file and the constraint turns it into a
     :class:`~novomodelo_bridge.core.errors.FieldParseError`.
@@ -207,11 +206,9 @@ def parse_condition(text: str) -> Node:
 def render(node: Node) -> str:
     """Print *node* with canonical spacing.
 
-    One space around every binary operator, a sign glued to its operand,
-    ``", "`` between arguments, ``key=value`` without spaces, nothing inside
-    the parentheses. Parentheses are printed only for a :class:`Group`, so
-    rendering a parsed text changes nothing but its whitespace and the ``*``
-    of a juxtaposed coefficient.
+    Parentheses are printed only for a :class:`Group`, so rendering a parsed
+    text changes nothing but its whitespace and the ``*`` of a juxtaposed
+    coefficient.
     """
     match node:
         case Number(text):

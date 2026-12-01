@@ -331,12 +331,8 @@ _GENERIC_CONSTRAINT_ECHO = (
 def read_novomodelo_generic_constraint_echo(
     novomodelo_output_dir: Path,
 ) -> GenericConstraintEcho | None:
-    """Read novomodelo's resolved generic-constraint echo, or ``None`` when a file is absent.
-
-    One row per active ``(stage, block)`` LP row with its bounds, and one per
-    resolved LHS term of a row: the coefficient and the row bounds exactly as
-    the LP received them.
-    """
+    """Read novomodelo's resolved generic-constraint echo, or ``None`` when a
+    file is absent."""
     paths = [novomodelo_output_dir / relative for relative in _GENERIC_CONSTRAINT_ECHO]
     for relative, path in zip(_GENERIC_CONSTRAINT_ECHO, paths, strict=True):
         if not path.exists():

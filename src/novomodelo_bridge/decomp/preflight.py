@@ -591,9 +591,7 @@ def _translation_inputs(
     unit_group_ids: Mapping[int, Sequence[int]],
 ) -> TranslationInputs:
     """The inputs ``convert decomp`` translates the LIBS electrical model with,
-    built from *case* by the converters it builds them with: the lines and the
-    shared emitter inputs, the generic constraints of *census*, the contracts
-    and the GNL thermal ids, with the unit groups *unit_group_ids*."""
+    built from *case* by the converters it builds them with."""
     from novomodelo_bridge.decomp.converters import (
         anticipated,
         constraints,
@@ -773,8 +771,7 @@ def _cadastro_and_constraint_checks(
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """The checks that read the cadastro and the split plant's frequency
     halves, the LIBS electrical file, ``dadgnl`` and the special constraints,
-    then the LIBS electrical translation
-    (:func:`_libs_electrical_translation`), which needs what they read and
+    then :func:`_libs_electrical_translation`, which needs what they read and
     runs only when all of them read it."""
     from novomodelo_bridge.decomp.converters.cadastro import (
         build_effective_cadastro,

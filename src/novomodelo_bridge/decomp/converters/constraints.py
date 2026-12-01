@@ -43,9 +43,6 @@ only stage-level amounts beside them, so every ``HV`` row stays stage-level.
 energy-chain productivity in MWh/hm³ (:mod:`novomodelo_bridge.decomp.converters.
 rhe_shares`), so the constraint is a whole-REE stored-energy bound in MWh
 rather than a per-plant limit read off the register.
-
-``emit_special_generics`` runs the emitters in that order, then the ANDE one,
-over the inputs ``shared_emitter_inputs`` builds once.
 """
 
 from __future__ import annotations
@@ -1479,12 +1476,10 @@ def emit_special_generics(
     effective: EffectiveCadastro,
     ande_bus_load: tuple[int, Mapping[int, Sequence[float]]] | None,
 ) -> SpecialGenerics:
-    """Emit the generic constraints of *census* over *shared*'s allocator,
-    leaving out an emitter with nothing to emit, then, last so the ids of the
-    deck's own restrictions do not move, the one of *ande_bus_load*, the
-    ``(bus id, load)`` of
-    :func:`~novomodelo_bridge.decomp.converters.libs_electrical.ande_bus_load`
-    (``None`` without it), and build the scalar parameters."""
+    """Emit the generic constraints of *census* over *shared*'s allocator, then
+    the one of *ande_bus_load*, the ``(bus id, load)`` of
+    :func:`~novomodelo_bridge.decomp.converters.libs_electrical.ande_bus_load`,
+    last so the ids of the deck's own restrictions do not move."""
     re_generics = emit_re_generics(
         case,
         id_map,

@@ -17,13 +17,6 @@ by período and by date (``RESTRICAO-ELETRICA-FORMULA-PERIODO-PATAMAR``,
 ``RESTRICAO-ELETRICA-FORMULA-DATA-PATAMAR``) are read as formula overrides of
 a FORMULA restriction.
 
-A date-indexed range maps to the stages from the one that contains its start
-date to the one that contains its end date, the end date inclusive. A date or
-período outside the calendar raises :class:`FieldParseError` naming the
-restriction or alias code, the date and the field; so does any stage or date
-range that ends before it starts, which also names the card. The caller adds the
-file's path.
-
 idecomp returns every ``formula``/``formula_limite``/``limite_inferior``/
 ``limite_superior`` DSL cell as an opaque string or number; the reader stores
 it **verbatim** and neither parses nor evaluates it.
@@ -69,11 +62,7 @@ _UNBOUNDED_SENTINEL = 1e30
 
 @dataclass(frozen=True)
 class ElectricalExpression:
-    """A named, reusable linear sub-expression (``EXPRESSAO-ELETRICA``).
-
-    ``formula`` is the raw DSL string verbatim; references to this expression
-    inside other formulas stay unexpanded.
-    """
+    """A named, reusable linear sub-expression (``EXPRESSAO-ELETRICA``)."""
 
     code: int
     name: str
@@ -100,8 +89,8 @@ class PeriodPatamarOverride:
 
     Overrides the parent restriction's constant ``lhs op rhs`` for its own
     ``[stage_start, stage_end]`` range and ``patamar`` (``None`` = all
-    blocks). All three sides are the raw DSL strings verbatim; the reader
-    applies no precedence between an override and the constant sides.
+    blocks); the reader applies no precedence between an override and the
+    constant sides.
     """
 
     stage_start: int
@@ -119,8 +108,8 @@ class FormulaOverride:
 
     Replaces the parent FORMULA restriction's formula for its own
     ``[stage_start, stage_end]`` range and ``patamar`` (``None`` = all blocks).
-    ``formula`` is the raw DSL string verbatim; the reader applies no precedence
-    between overrides or against the restriction's own formula.
+    The reader applies no precedence between overrides or against the
+    restriction's own formula.
     """
 
     stage_start: int
@@ -373,8 +362,8 @@ def _stage_of_date(
 def _require_ordered[T: (int, date)](
     start: T, end: T, *, fields: tuple[str, str], card: str, context: str
 ) -> None:
-    """The one check that a stage or date range does not end before it starts;
-    the error names *card* and carries the restriction or alias code in *context*."""
+    """Raise :class:`FieldParseError`, naming *card* and *context*, for a stage
+    or date range that ends before it starts."""
     if start > end:
         raise FieldParseError(
             f"{context} ({card}): {fields[0]} {start} after {fields[1]} {end}",
@@ -390,12 +379,8 @@ def _stage_range_from_dates(
     *,
     card: str,
 ) -> tuple[int, int]:
-    """Map a date range to its inclusive 0-based stage range.
-
-    The range runs from the stage that contains *start* to the stage that
-    contains *end*; the end date is inclusive, so an *end* on the first day of a
-    stage includes that stage.
-    """
+    """Map a date range to its inclusive 0-based stage range; the end date is
+    inclusive, so an *end* on the first day of a stage includes that stage."""
     first = _as_day(start, context, field="data_inicio")
     last = _as_day(end, context, field="data_fim")
     stages = (
@@ -677,8 +662,7 @@ def _read_violation_rows(
     calendar: Sequence[OperativeStage],
 ) -> dict[int, tuple[ViolationRow, ...]]:
     """Read ``RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO`` and its ``-PERIODO``
-    variant into ``{codigo_restricao: (ViolationRow, ...)}``: the
-    whole-horizon rows first, then the per-period rows, each in file order."""
+    variant into ``{codigo_restricao: (ViolationRow, ...)}``."""
     rows: dict[int, list[ViolationRow]] = {}
     base = _df(restricoes, "restricao_eletrica_tratamento_violacao")
     if base is not None:
@@ -877,14 +861,8 @@ def read_libs_electrical(
     restricoes: _ElectricalCards,
     calendar: Sequence[OperativeStage],
 ) -> LibsElectricalModel | None:
-    """Read every electrical card into a structured model.
-
-    Joins the ``RESTRICAO-ELETRICA-FORMULA``/``-INEQUACAO`` restrictions (and
-    the inequalities declared by ``-INEQUACAO-PERIODO-PATAMAR`` rows alone, and
-    the formulas declared by ``-FORMULA-PERIODO-PATAMAR``/``-DATA-PATAMAR`` rows
-    alone) to their per-(period or date,patamar) limit/override rows, horizonte,
-    habilita, rule, and violation rows by ``codigo_restricao``, and maps every
-    período (1-based) and every date onto 0-based stage indices against
+    """Read every electrical card into a structured model, every período
+    (1-based) and every date mapped to a 0-based stage index against
     *calendar*.
 
     Returns ``None`` when the deck carries no electrical card at all (no

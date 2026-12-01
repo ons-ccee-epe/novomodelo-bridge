@@ -1069,10 +1069,9 @@ def _electric_limit(value: object, cod: int, path: Path) -> float | None:
     )
 
 
-#: The terms of restricao-eletrica.csv formulas the case cannot carry, by
-#: function or data-term name and every small-plant series by its prefix, and
-#: why. A constraint with one is left out whole: without the term its sum is
-#: not the source model's.
+#: Why the case cannot carry a restricao-eletrica.csv formula term, keyed as
+#: :attr:`EntityTables.not_converted` is. A constraint with one is left out
+#: whole: without the term its sum is not the source model's.
 _NOT_CONVERTED = {
     "ener_comerc": "the case has no commercial energy variable",
     "ger_pee": "renewable parks are not converted",
@@ -1099,10 +1098,8 @@ def _entity_tables(
     line_id_map: Mapping[tuple[int, int], int],
     idle_hydros: AbstractSet[int],
 ) -> EntityTables:
-    """The ids a translated formula cites: the plants and subsystems of
-    *id_map*, the subsystem pairs of *line_id_map*, the confhd.dat plants the
-    case leaves out as generating nothing, and the terms the case cannot carry
-    (:data:`_NOT_CONVERTED`)."""
+    """The ids a translated formula cites; *idle_hydros* are the confhd.dat
+    plants the case leaves out as generating nothing."""
     buses = {code: id_map.bus_id(code) for code in id_map.all_bus_ids}
     return EntityTables(
         code_map={
@@ -1204,12 +1201,9 @@ def _translate_formulas(
     vocabulary and ids (:class:`Translator`), by constraint code.
 
     Raises:
-        FieldParseError: a formula is malformed: it does not parse, cites a
-            name or a function the source model lacks, gives a term arguments
-            it does not take, reads with ``re(R)`` a constraint without a
-            formula, holds a ``se`` whose condition reads a decision term, is
-            not linear, divides by zero or holds a value that is not finite;
-            or the formulas read each other in a cycle.
+        FieldParseError: a formula is malformed, as :class:`Translator`
+            raises ``MalformedElectricalExpression``, or the formulas read
+            each other in a cycle.
         UnsupportedSourceError: a formula holds a ``se`` novomodelo cannot
             select between.
     """

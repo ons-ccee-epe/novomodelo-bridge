@@ -29,13 +29,10 @@ Every other name a text cites, and the formula of the restriction an
 :class:`TranslationScope` gives. The translated text inlines, folds and
 evaluates nothing: a ``se`` conditional is an ``if`` with its condition and
 both branches translated. A formula, each side of a relation and an
-activation rule are then checked with the named expressions they cite
-inlined: a condition reads input data only
-(:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`), and
-a text is typed and lowered as novomodelo types and lowers it, to refuse one
-that is not linear, divides by zero or holds a value that is not finite, and
-a ``se`` novomodelo cannot select between
-(:func:`~novomodelo_bridge.core.electrical_lowering.check_lowering`).
+activation rule are then checked, with the named expressions they cite
+inlined, by
+:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions` and
+:func:`~novomodelo_bridge.core.electrical_lowering.check_lowering`.
 :func:`reject_cycles` refuses named expressions that cite each other in a
 cycle.
 """
@@ -462,9 +459,7 @@ _OPERATORS = ("<=", ">=", "==")
 
 @dataclass
 class _Found:
-    """What translating one text finds in it: its outside terms, its loads as
-    LP terms outside a condition, and its terms the case cannot carry
-    (:class:`Translation`)."""
+    """What translating one text finds in it (:class:`Translation`)."""
 
     outside: list[OutsideHit] = field(default_factory=list)
     loads: list[str] = field(default_factory=list)
@@ -613,9 +608,6 @@ class Translator:
     def _reached(
         self, node: Node, own: _Found
     ) -> tuple[tuple[OutsideHit, ...], tuple[NotConverted, ...]]:
-        """The outside terms and the terms the case cannot carry of *own*,
-        then those of the named expressions *node* cites, directly or through
-        others, each term once."""
         outside = dict.fromkeys(own.outside)
         not_converted = dict.fromkeys(own.not_converted)
         for named in self._cited(node):
@@ -624,8 +616,6 @@ class Translator:
         return tuple(outside), tuple(not_converted)
 
     def _loads(self, node: Node, own: Iterable[str]) -> tuple[str, ...]:
-        """*own*, then the loads as LP terms of the named expressions *node*
-        cites outside a condition, directly or through others, each once."""
         loads = dict.fromkeys(own)
         for named in self._cited(node, walk=_outside_conditions):
             loads.update(dict.fromkeys(named.loads))
@@ -712,9 +702,7 @@ class Translator:
         *,
         in_condition: bool,
     ) -> Node:
-        """*call*, as the source spells it in *written*, translated, or ``0``
-        with its outside term or the term the case cannot carry added to
-        *found*."""
+        """*call* translated; *written* is how the source spells it."""
         translated = translate_call(call, self.tables, context=where)
         if isinstance(translated, OutsideHit):
             found.outside.append(translated)
@@ -834,8 +822,7 @@ def _where(text: str, context: str) -> str:
 
 
 def _kept(outside: Iterable[OutsideHit], not_converted: Sequence[NotConverted]) -> bool:
-    """Whether a text with these terms keeps its constraint: it reaches no term
-    the case cannot carry and no outside term that leaves the constraint out."""
+    """Whether a text with these terms keeps its constraint."""
     return not not_converted and not any(hit.cause.drops_constraint for hit in outside)
 
 

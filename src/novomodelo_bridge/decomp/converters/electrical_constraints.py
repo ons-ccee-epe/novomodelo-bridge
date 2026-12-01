@@ -4,25 +4,11 @@ neutral input: the constraints and expressions of
 ``constraints/generic_constraint_bounds.parquet`` and entries of
 ``constraints/generic_parameters.json``.
 
-``build_code_map`` and ``machine_set_table`` derive the tables that translate
-the DECOMP codes the texts cite to novomodelo ids, and ``data_term_aliases``
-the values of the data terms the cards cite but no card defines;
-``translation_inputs`` assembles them for a case. Stage indices
-pass through as stage ids and a 1-based patamar becomes a 0-based block id.
-A restriction with a term on an entity outside the case is treated by the
-term's cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`), and
-one that writes the load as an LP term outside a condition is listed.
-``read_cells`` parses the texts only to find the cells that read each name
-they cite; it changes no text. ``split_restriction`` divides a restriction
-into segments of one relation and one violation treatment, the form the
-generic constraints take, ``emitted_constraints`` gives each segment the id
-and name of its generic constraint and ``segment_slack`` the slack of its
-treatment. ``build_generic_bounds`` builds the bounds rows of the segments'
-cells and ``build_electrical_parameters`` turns the aliases, data terms and
-data-only expressions the texts reach into parameter entries, every text
-translated to novomodelo's vocabulary and ids. ``build_generic_outputs`` is
-the one place that runs the builders, and ``translate_libs_electrical`` runs
-it with the errors naming the file the model was read from.
+Stage indices pass through as stage ids and a 1-based patamar becomes a 0-based
+block id. A restriction is split into segments of one relation and one
+violation treatment (:func:`split_restriction`), the form the generic
+constraints take. :func:`build_generic_outputs` is the one place that runs the
+builders.
 """
 
 from __future__ import annotations
@@ -125,8 +111,7 @@ Relation = tuple[str, str, str] | tuple[str]
 #: default applies.
 Treatment = tuple[str, float | None]
 
-#: The relation and the violation treatment of the cells of one segment of a
-#: restriction (see :func:`split_restriction`).
+#: One segment of a restriction (:func:`split_restriction`).
 SegmentKey = tuple[Relation, Treatment]
 
 #: ``(id, name, segment key, cells)`` of the generic constraint one segment
@@ -270,10 +255,10 @@ def build_code_map(
     Each table lists every entity of its type; the translator fails on a cited
     code its table lacks. ``thermals`` holds the ``CT`` plants and the ``dadgnl`` GNL plants
     (``gnl_thermal_ids``, code -> created thermal id). ``submarkets`` holds the
-    declared subsystem codes plus the transhipment bus under code 6, the code
-    the LIBs formulas cite it by, unless a declared subsystem already uses 6. A
-    contract number declared by more than one contract is omitted and reported
-    in one diagnostic.
+    declared subsystem codes plus the transhipment bus under
+    :data:`TRANSHIPMENT_SUBMARKET_CODE`, unless a declared subsystem already
+    uses it. A contract number declared by more than one contract is omitted
+    and reported in one diagnostic.
 
     Raises:
         ValueError: a GNL plant code is also a ``CT`` code.
@@ -370,13 +355,6 @@ def translation_inputs(
     model: the entity tables of :func:`build_code_map` and
     :func:`machine_set_table` and the data terms of :func:`data_term_aliases`.
 
-    *unit_group_ids* holds the ids of each plant's unit groups,
-    *gnl_thermal_ids* the id of each GNL plant's thermal, *line_map* the FI
-    line map of the converted lines, *reserved* the names other conversions
-    declare as parameters, *taken* the ids of their generic constraints and
-    *default_penalty* the violation cost of a soft restriction that gives
-    none.
-
     Raises:
         ValueError: as :func:`build_code_map`, :func:`data_term_aliases` and
             :func:`~novomodelo_bridge.decomp.converters.ncs.pq_block_generation`.
@@ -414,15 +392,10 @@ def translate_libs_electrical(
     constraints in novomodelo's vocabulary and ids (:func:`build_generic_outputs`).
 
     Raises:
-        FieldParseError: a text of *source* is malformed, a condition in it
-            reads an LP term, it is not linear, divides by zero or holds a
-            value that is not finite, or a restriction needs the default
-            penalty and it is not above 0 (:class:`MalformedElectricalExpression`).
-        UnsupportedSourceError: a text of *source* cites a contract number
-            more than one contract declares, holds a ``se`` novomodelo cannot
-            select between, reads a plant's availability in a condition or as
-            the coefficient of an LP term, or is an activation rule that holds
-            a ``se``.
+        FieldParseError: as :func:`build_generic_outputs` raises
+            :class:`MalformedElectricalExpression`, naming *source*.
+        UnsupportedSourceError: as :func:`build_generic_outputs`, naming
+            *source*.
         ValueError: as :func:`build_generic_outputs`.
     """
     try:
@@ -739,8 +712,6 @@ def segment_slack(
     """The generic ``slack`` of a segment of *treatment*: disabled when
     ``hard``, else charging the ``soft`` cost, or *default_penalty* without
     one, on the ``per_hour`` basis of :data:`PenaltyBasis`.
-
-    ``context`` names the restriction in the messages (``"restriction 405"``).
 
     Raises:
         MalformedElectricalExpression: the ``soft`` cost is not finite and

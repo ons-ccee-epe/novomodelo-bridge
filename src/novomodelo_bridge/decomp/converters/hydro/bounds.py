@@ -252,13 +252,9 @@ def _split_plant_frequencies(
     is pinned for determinism, not derived from any frequency-to-conjunto
     label in the registry (``hidr.dat`` carries none).
 
-    The conjunto-count check below deliberately uses the plant's **stage-0**
-    effective conjunto count (``effective.machine_conjunto_count(code, 0)``),
-    never a per-stage value: no reference deck exercises a mid-horizon
-    ``NUMCON`` change on the split plant specifically, and the ``MP``/``FD``
-    frequency rows themselves carry no per-stage cardinality to validate
-    against. Tracked non-goal, not a silent branch (Itaipu carries no
-    ``NUMCON`` override on rv3, so this is base-count = 2 there regardless).
+    The machine-set check reads the stage-0 count only (:func:`_conjunto_count`
+    at stage 0): the ``MP`` and ``FD`` rows carry no per-stage halves, so a
+    later stage's ``AC NUMCON`` is not checked against them.
 
     A register row without ``frequencia`` applies to the whole plant, so to
     every group (manual §3.4.6.13: the frequency field is optional).

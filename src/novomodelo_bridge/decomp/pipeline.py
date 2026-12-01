@@ -2361,11 +2361,7 @@ def _electrical_census_diagnostic(
     outputs: electrical_constraints_conv.GenericOutputs,
 ) -> dx.Diagnostic:
     """The ``decomp-libs-electrical-translated`` INFO diagnostic: how many
-    top-level records of each kind *outputs* holds.
-
-    Counts only the outputs' own lists and rows, never what a record holds
-    inside.
-    """
+    top-level records of each kind *outputs* holds."""
     n_constraints = len(outputs.constraints)
     return dx.Diagnostic(
         code="decomp-libs-electrical-translated",
@@ -2415,15 +2411,10 @@ def _emit_and_write(
 ) -> ConversionReport:
     """The ``step("Writing outputs")`` phase: run the post-emission self-checks
     (``emission_checks.run_and_gate``) before any constraint parquet is
-    written, write the bound parquets, emit the RE -> RHQ/RHV -> RHE -> RI
-    ANDE generic constraints over one shared
-    :class:`ConstraintIdAllocator`, translate the LIBs electrical cards, when
-    the deck has them, to generic constraints under ids none of those take,
-    write the generic-constraint artifacts of both, then the scalar
-    parameters of both, emit the detection and census diagnostics, and
-    return the
-    :class:`~novomodelo_bridge.core.conversion.ConversionReport` built from
-    ``writer.would_write``.
+    written, write the bound parquets, the generic constraints and their
+    scalar parameters, emit the detection and census diagnostics, and return
+    the :class:`~novomodelo_bridge.core.conversion.ConversionReport` built
+    from ``writer.would_write``.
     """
     case = artifacts.case
     dadger = artifacts.dadger
@@ -2464,19 +2455,10 @@ def _emit_and_write(
         writer, bounds, contracts=contracts, energy_contracts_doc=energy_contracts_doc
     )
 
-    # Emit every RE/RHQ/RHV/RHE special constraint that did NOT lower to an
-    # entity bound (`census.to_generic`, resolved once in `_resolve_bounds`)
-    # as a Novomodelo generic constraint, over one shared 0-based constraint-id
-    # allocator so ids never collide across emitters regardless of which
-    # family produced them. The emitters run in this fixed order; the slack
-    # prices, `line_map` and `hydro_to_ree` are shared inputs every emitter
-    # needs but none of them reads the deck to build for itself.
     shared = constraints_conv.shared_emitter_inputs(
         dadger, deficit_cost, rho_max, lines_doc
     )
 
-    # `read_libs_electrical` returns `None` when the file declares no
-    # expression, alias, restriction or activation rule.
     libs_electrical_model: libs_electrical_conv.LibsElectricalModel | None = None
     libs_file = case.files.libs_restricao_eletrica
     restricoes = case.libs_restricao_eletrica

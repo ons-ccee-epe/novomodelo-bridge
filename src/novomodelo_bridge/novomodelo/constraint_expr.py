@@ -220,11 +220,9 @@ def resolve_generic_constraints(
 
 
 def fixed_bounds(bounds: pl.DataFrame) -> pl.DataFrame:
-    """The endpoints of *bounds* (:data:`RESOLVED_BOUNDS_SCHEMA`) a report draws.
-
-    A row with ``active_when`` holds only where its condition does, so both of
-    its endpoints are null; a side evaluated per solve is already null. Returns
-    :data:`BOUNDS_SCHEMA`.
+    """The endpoints of *bounds* (:data:`RESOLVED_BOUNDS_SCHEMA`) a report
+    draws, as :data:`BOUNDS_SCHEMA`: none of an ``active_when`` row; a side
+    evaluated per solve is already null.
     """
     conditional = pl.col("has_active_when")
     return bounds.with_columns(

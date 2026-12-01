@@ -4,12 +4,6 @@ A condition, the first argument of a ``se`` and the whole of an activation
 rule, reads input data: loads, aliases, data terms, parameters and named
 expressions that read no LP term. The source model's manual has a condition
 cite input values only, and novomodelo lowers one to a value of data alone.
-:func:`check_conditions` refuses an LP term in a condition, or a named
-expression that reads one, as malformed, and refuses two texts novomodelo does
-not accept: a plant's availability, ``hydro_availability``, read in a
-condition, directly, through a named expression or through the branches of a
-``se``; and a ``se`` in an activation rule, also one in a named expression
-the rule reads.
 
 Of several faults, the one novomodelo finds first is reported. In a formula,
 the terms its own conditions cite come first, a named expression counting as an
@@ -60,9 +54,8 @@ def check_conditions(
 
     *where* names the text, and every message starts with it. ``bodies(name)``
     gives the named expression ``@name`` inlines, or ``None`` for a
-    parameter. A message cites the term as written, and the expression it is
-    written in when that is not the text itself; a term a condition reads
-    through a named expression is cited after the reference to it.
+    parameter. A message cites a term as the source writes it, not as
+    translated.
 
     Raises
     ------
@@ -100,8 +93,7 @@ class _Walk:
     def text(
         self, node: Node, source: Node | None, context: str | None, *, via: _Via | None
     ) -> None:
-        """Check a formula or the body of a named expression: the terms its
-        own conditions cite, then all it reads in the order written."""
+        """Check a formula or the body of a named expression."""
         self._typed(node, source, context, in_condition=False, via=via)
         self.lower(node, source, context, in_condition=False, via=via)
 
@@ -183,8 +175,6 @@ class _Walk:
         context: str | None,
         via: _Via | None,
     ) -> None:
-        """Refuse *node*, read in a condition, when it is a plant's
-        availability, an LP term, or a named expression that reads one."""
         written = _written(node, source)
         match node:
             case Call(name) if _is_availability(name):

@@ -65,21 +65,16 @@ def check_lowering(
     *,
     rule: bool = False,
 ) -> None:
-    """Refuse *translated*, the translation of *source*, when it, or a named
-    expression it inlines, is not linear, divides by zero or holds a value
-    that is not finite, holds an ``if`` that selects anything but a
-    constant, or a plant's availability that multiplies or divides an LP
-    variable; with *rule*, *translated* is an activation rule, all of which is
-    a condition.
+    """Refuse *translated*, the translation of *source*, when novomodelo
+    cannot lower it or a named expression it inlines; with *rule*,
+    *translated* is an activation rule, all of which is a condition.
 
     *where* names the text (``"restriction 405: electrical expression
     '...'"``), and every message starts with it. ``bodies(name)`` gives the
     named expression ``@name`` inlines, or ``None`` for a parameter. The
     text is typed before it is lowered, as novomodelo types it, so a product
     that is not linear is refused before the branches are compared. A message
-    cites the step of the product or the sum up to the operand it refuses, the
-    number, or the ``se``, as written, and the expression it is written in
-    when that is not the text itself.
+    cites what it refuses as the source writes it, not as translated.
 
     Raises
     ------
@@ -510,8 +505,7 @@ def _as_form(value: _Lowered) -> _Form:
 
 
 def _combine(total: _Form, value: _Form, name: str) -> _Form:
-    """*value* added to or subtracted from *total*: a variable already in
-    *total* has its coefficients combined, and a new one is appended."""
+    """*value* added to or subtracted from *total*."""
     terms = dict(total.terms)
     for variable, coefficient in value.terms.items():
         if variable in terms:
