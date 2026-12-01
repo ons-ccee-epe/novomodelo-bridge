@@ -126,13 +126,89 @@ def test_a_se_whose_branches_differ_in_constants_and_data_converts(text: str) ->
         pytest.param(_se(f"{_X} * {_Y}", _X), id="a-product-of-lp-terms"),
         pytest.param(_se(f"{_X} / 0", f"2 * {_X}"), id="a-division-by-zero"),
         pytest.param(_se(f"1E+308 * 10 * {_X}", _X), id="a-value-that-is-not-finite"),
-        pytest.param(
-            f"disp_usih(261) * {_se('2', '3')} * {_X}", id="a-capacity-that-scales"
-        ),
     ],
 )
 def test_a_text_novomodelo_refuses_for_another_reason_is_left_to_it(text: str) -> None:
     assert _formula(text).count("if(") == 1
+
+
+_AVAILABILITY_SCALES = (
+    "novomodelo does not accept a plant's availability (hydro_availability) as the "
+    "coefficient of an LP term"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        pytest.param(f"disp_usih(261) * {_X}", None, id="a-product"),
+        pytest.param(f"{_X} / disp_usih(261)", None, id="a-division"),
+        pytest.param(
+            f"{_Y} + 2 * disp_usih(261) * {_X}",
+            f"2 * disp_usih(261) * {_X}",
+            id="a-scaled-availability",
+        ),
+        pytest.param(f"CAP * {_X}", None, id="an-expression-of-it"),
+        pytest.param(
+            f"disp_usih(261) * {_se('2', '3')} * {_X}",
+            None,
+            id="before-a-se-that-scales",
+        ),
+    ],
+)
+def test_an_availability_that_scales_an_lp_term_is_not_converted(
+    text: str, cited: str | None
+) -> None:
+    scope = _Scope(
+        expressions=frozenset({"CAP"}),
+        bodies={"CAP": NamedText("disp_usih(261)", "expression CAP")},
+    )
+    message = (
+        f"{_CONTEXT}: electrical expression {text!r}: {cited or text}: "
+        f"{_AVAILABILITY_SCALES}"
+    )
+
+    with pytest.raises(UnsupportedSourceError, match=f"^{re.escape(message)}$"):
+        _formula(text, scope)
+
+
+@pytest.mark.parametrize(
+    ("text", "converted"),
+    [
+        pytest.param(
+            f"disp_usih(261) + {_X}",
+            "hydro_availability(14) + hydro_generation(14)",
+            id="a-constant",
+        ),
+        pytest.param(
+            f"2 * disp_usih(261) - {_X}",
+            "2 * hydro_availability(14) - hydro_generation(14)",
+            id="a-scaled-constant",
+        ),
+        pytest.param(
+            f"val_demanda(1) * {_X}",
+            "bus_load_value(0) * hydro_generation(14)",
+            id="a-load-that-scales",
+        ),
+    ],
+)
+def test_an_availability_beside_an_lp_term_converts(text: str, converted: str) -> None:
+    assert _formula(text) == converted
+
+
+def test_an_availability_in_an_expression_names_it() -> None:
+    text = f"E + {_Y}"
+    scope = _Scope(
+        expressions=frozenset({"E"}),
+        bodies={"E": NamedText(f"disp_usih(261) * {_X}", "expression E")},
+    )
+    message = (
+        f"{_CONTEXT}: electrical expression {text!r}: disp_usih(261) * {_X}, in "
+        f"expression E: {_AVAILABILITY_SCALES}"
+    )
+
+    with pytest.raises(UnsupportedSourceError, match=f"^{re.escape(message)}$"):
+        _formula(text, scope)
 
 
 @pytest.mark.parametrize(

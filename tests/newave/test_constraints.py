@@ -732,6 +732,55 @@ class TestElectricFormula:
         assert diagnostic.code == "source-unsupported"
 
     @pytest.mark.parametrize(
+        ("formula", "others", "cited"),
+        [
+            ("se(ger_usih(66) > 0, 1, 0) + ger_usih(204)", {}, "ger_usih(66)"),
+            (
+                "se(re(2) > 0, 1, 0) + ger_usih(204)",
+                {"c2": "ger_usit(7)"},
+                "re(2), which reads ger_usit(7)",
+            ),
+        ],
+    )
+    def test_a_condition_that_reads_a_decision_term_is_refused(
+        self, formula: str, others: dict[str, str], cited: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as err:
+            self._formulas(formula, **others)
+
+        assert str(err.value) == (
+            f"restricao-eletrica.csv: constraint 1: electrical expression {formula!r}: "
+            f"{cited}: a condition reads input data only, not a decision variable"
+        )
+        assert (err.value.path, err.value.field) == (str(_CSV), "RE")
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
+    def test_a_condition_that_reads_a_formula_of_data_converts(self) -> None:
+        text = self._text("se(re(2) > 0, 1, 0) + ger_usih(66)", c2="demanda(1) + 100")
+
+        assert text == "if(@restriction_2_formula > 0, 1, 0) + hydro_generation(0)"
+
+    @pytest.mark.parametrize(
+        "formula",
+        [
+            "se(disp_usih(66) > 0, 1, 0) + ger_usih(204)",
+            "disp_usih(66) * ger_usih(66)",
+        ],
+    )
+    def test_an_availability_novomodelo_refuses_is_not_converted_first(
+        self, formula: str
+    ) -> None:
+        """The case has no availability term, so the constraint is left out
+        before novomodelo's refusal of one in a condition, or as a
+        coefficient, applies."""
+        expression, skips = self._translate(formula)
+
+        assert isinstance(expression, _ElectricConstraintSkip)
+        assert (expression.kind, expression.term) == ("unsupported", "disp_usih(66)")
+        assert skips == []
+
+    @pytest.mark.parametrize(
         ("kind", "formula", "code"),
         [
             ("hydro-unmapped", "ger_usih(9999)", 9999),

@@ -150,6 +150,18 @@ written, the text and the `se`, and the expression the `se` is written in when
 that is another one. A text novomodelo refuses for another reason, such as a
 product of two LP terms, converts, and novomodelo reports it.
 
+A condition reads input data only, as the DECOMP manual has it cite input
+values: loads, aliases, data terms, and expressions and `re(R)` formulas that
+read no LP term. A condition that reads an LP term, directly or through an
+expression or `re(R)` formula, makes the deck fail to convert as malformed.
+novomodelo does not accept three more texts, which make the deck fail to
+convert too: `disp_usih` read in a condition, directly, through an expression
+or `re(R)` formula or through the branches of a `se`; `disp_usih` that
+multiplies or divides an LP term, as in `disp_usih(1) * ger_usih(1)`; and a
+`se` in an activation rule, also one in an expression the rule reads. The
+error names where the text is written, the text and the term, after the
+reference it is read through when there is one.
+
 Each entity code becomes the id the conversion gave that entity. The hydro
 table holds every converted plant. The thermal table holds the `CT` plants and
 the `dadgnl` GNL plants; a GNL code that is also a `CT` code fails the
@@ -181,12 +193,12 @@ of the text is kept, and the `decomp-electrical-term-coupling-only-plant` and
 `decomp-electrical-term-interchange-no-line` info diagnostics list these terms.
 A term on a code with no entity in the converted case, or on a machine set the
 plant does not have, leaves its restriction out without comparing its `se`
-branches. A restriction those zeros leave with no LP term in any of its
-relations is left out too, and the `decomp-electrical-bucket-a-unresolved`
-warning lists each left-out restriction with the terms that leave it out. A
-term counts for each restriction whose relations or activation rule cite it,
-directly or through expressions and `re(R)` formulas. A restriction left out
-holds no row.
+branches or checking its conditions. A restriction those zeros leave with no LP
+term in any of its relations is left out too, and the
+`decomp-electrical-bucket-a-unresolved` warning lists each left-out restriction
+with the terms that leave it out. A term counts for each restriction whose
+relations or activation rule cite it, directly or through expressions and
+`re(R)` formulas. A restriction left out holds no row.
 
 Each restriction becomes the generic constraint `constraint_<code>`, whose id
 is the restriction code. Its relation is the restriction's formula or

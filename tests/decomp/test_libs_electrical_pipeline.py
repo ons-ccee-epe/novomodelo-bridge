@@ -875,6 +875,22 @@ class TestElectricalConstraintsInGenericFiles:
         ):
             _run_translated(tmp_path, _model("se(val_demanda(1) > 0, ger_usih(1), 0)"))
 
+    def test_a_condition_that_reads_a_decision_term_stops_the_conversion(
+        self, tmp_path: Path
+    ) -> None:
+        formula = "se(ger_usih(1) > 0, 1, 2) + ger_usih(1)"
+
+        with pytest.raises(FieldParseError) as err:
+            _run_translated(tmp_path, _model(formula))
+
+        assert str(err.value) == (
+            "lib_restricao-eletrica-especial.csv: restriction 601: electrical "
+            f"expression {formula!r}: ger_usih(1): a condition reads input data "
+            "only, not a decision variable"
+        )
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
     def test_a_restriction_on_a_plant_outside_the_case_is_left_out(
         self, tmp_path: Path
     ) -> None:

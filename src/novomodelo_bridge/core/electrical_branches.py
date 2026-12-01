@@ -3,9 +3,10 @@
 novomodelo lowers each side of a constraint to one linear form, and an ``if``
 in it selects only the constant of that form: its branches must write the
 same LP variables with the same coefficients, and an ``if`` that multiplies
-or divides an LP variable would make a coefficient depend on the condition.
+or divides an LP variable would make a coefficient depend on the condition. A
+plant's availability cannot be the coefficient of an LP variable either.
 :func:`check_branches` builds the forms as novomodelo builds them and refuses
-what novomodelo refuses for this reason.
+what novomodelo refuses for these reasons.
 
 A coefficient is compared as a program over numbers, parameters and data: an
 operation on two numbers is folded into one, and nothing else is simplified
@@ -58,7 +59,8 @@ def check_branches(
     bodies: Callable[[str], Body | None],
 ) -> None:
     """Refuse *translated*, the translation of *source*, when an ``if`` in it,
-    or in a named expression it inlines, selects anything but a constant.
+    or in a named expression it inlines, selects anything but a constant, or a
+    plant's availability multiplies or divides an LP variable.
 
     *where* names the text (``"restriction 405: electrical expression
     '...'"``), and every message starts with it. ``bodies(name)`` gives the
@@ -70,9 +72,10 @@ def check_branches(
     ------
     UnsupportedSourceError
         The branches of a ``se`` write different LP variables or give one
-        different coefficients, or a ``se`` multiplies or divides an LP
-        variable. The message cites the ``se`` as written, and the
-        expression it is written in when that is not the text itself.
+        different coefficients, or a ``se`` or a plant's availability
+        multiplies or divides an LP variable. The message cites the ``se``,
+        or the product up to the LP variable, as written, and the expression
+        it is written in when that is not the text itself.
     MalformedElectricalExpression
         The named expressions the text inlines cite each other in a cycle.
     """
@@ -168,8 +171,8 @@ class _Lowering:
             case Call("if", (_, then, otherwise)):
                 se = node if source is None else source
                 return self._conditional(
-                    (then, _child(source, 1)),
-                    (otherwise, _child(source, 2)),
+                    (then, source_child(source, 1)),
+                    (otherwise, source_child(source, 2)),
                     se,
                     context,
                 )
@@ -178,9 +181,9 @@ class _Lowering:
             case Call():
                 return _Form({render(node): None}, None)
             case Unary("-", operand):
-                return _negate(self.lower(operand, _child(source, 0), context))
+                return _negate(self.lower(operand, source_child(source, 0), context))
             case Unary(_, operand) | Group(operand):
-                return self.lower(operand, _child(source, 0), context)
+                return self.lower(operand, source_child(source, 0), context)
             case Binary("+" | "-"):
                 return self._sum(node, source, context)
             case Binary("*" | "/"):
@@ -208,7 +211,7 @@ class _Lowering:
     def _sum(self, node: Binary, source: Node | None, context: str | None) -> _Lowered:
         head, steps = _chain(node, source, {"+", "-"})
         total = self.lower(*head, context)
-        for op, operand in steps:
+        for op, operand, _ in steps:
             value = self.lower(*operand, context)
             if isinstance(total, _Form) or isinstance(value, _Form):
                 total = _combine(_as_form(total), _as_form(value), _OPERATIONS[op])
@@ -221,47 +224,37 @@ class _Lowering:
     ) -> _Lowered:
         head, steps = _chain(node, source, {"*", "/"})
         total = self.lower(*head, context)
-        for op, operand in steps:
+        for op, operand, written in steps:
             factor = self.lower(*operand, context)
             if isinstance(factor, _Form):
                 if isinstance(total, _Form) or op == "/":
                     # novomodelo refuses a product of LP variables, or a
                     # division by one, as not linear.
                     raise _LeftToNovomodelo
-                total = self._scaled(factor, "mul", total, scale_first=True)
+                self._check_scale(total, written, context)
+                total = _scaled(factor, "mul", total, scale_first=True)
             elif isinstance(total, _Form):
-                total = self._scaled(total, _OPERATIONS[op], factor, scale_first=False)
+                self._check_scale(factor, written, context)
+                total = _scaled(total, _OPERATIONS[op], factor, scale_first=False)
             else:
                 total = _binary(_OPERATIONS[op], total, factor)
         return total
 
-    def _scaled(
-        self, form: _Form, name: str, scale: _Program, *, scale_first: bool
-    ) -> _Form:
-        """*form* multiplied or divided by *scale*, written before *form* when
-        *scale_first*: a unit coefficient becomes *scale* in a product and
-        ``1 / scale`` in a division."""
-        self._check_scale(scale)
-
-        def apply(value: _Program) -> _Program:
-            if scale_first:
-                return _binary(name, scale, value)
-            return _binary(name, value, scale)
-
-        unit = scale if name == "mul" else apply(_ONE)
-        return _Form(
-            {
-                variable: unit if coefficient is None else apply(coefficient)
-                for variable, coefficient in form.terms.items()
-            },
-            None if form.constant is None else apply(form.constant),
-        )
-
-    def _check_scale(self, scale: _Program) -> None:
+    def _check_scale(self, scale: _Program, written: Node, context: str | None) -> None:
+        """Refuse *scale*, which multiplies or divides an LP variable in the
+        product *written*, when it reads a plant's availability or else a
+        ``se``."""
         leaves = list(_leaves(scale))
         if any(isinstance(leaf, _Leaf) and leaf.kind == "capacity" for leaf in leaves):
-            # novomodelo refuses a capacity that scales an LP variable first.
-            raise _LeftToNovomodelo
+            # TRACKED NOVOMODELO-GAP (C47): novomodelo moves a plant's
+            # availability only into the bounds, never into a coefficient.
+            # Remove when novomodelo accepts hydro_availability in a condition
+            # and as the coefficient of an LP variable.
+            raise UnsupportedSourceError(
+                f"{self._where}: {render(written)}{_in(context)}: novomodelo does "
+                "not accept a plant's availability (hydro_availability) as the "
+                "coefficient of an LP term"
+            )
         for leaf in leaves:
             if isinstance(leaf, _Selector):
                 self._refuse(leaf.se, leaf.context)
@@ -288,20 +281,43 @@ class _Lowering:
         return _Selector(next(self._indices), se, context)
 
     def _refuse(self, se: Node, context: str | None) -> NoReturn:
-        written = "" if context is None else f", in {context}"
         # TRACKED NOVOMODELO-GAP (C46): novomodelo selects between the branches
         # of an if() only where they differ in constants and data. Remove when
         # novomodelo accepts branches that give an LP variable different
         # coefficients.
         raise UnsupportedSourceError(
-            f"{self._where}: {render(se)}{written}: the branches of the se write "
+            f"{self._where}: {render(se)}{_in(context)}: the branches of the se write "
             "different LP terms or give an LP term different coefficients; "
             "novomodelo accepts a se whose branches differ only in constants "
             "and data"
         )
 
 
-def _child(source: Node | None, index: int) -> Node | None:
+def _in(context: str | None) -> str:
+    return "" if context is None else f", in {context}"
+
+
+def _scaled(form: _Form, name: str, scale: _Program, *, scale_first: bool) -> _Form:
+    """*form* multiplied or divided by *scale*, written before *form* when
+    *scale_first*: a unit coefficient becomes *scale* in a product and
+    ``1 / scale`` in a division."""
+
+    def apply(value: _Program) -> _Program:
+        if scale_first:
+            return _binary(name, scale, value)
+        return _binary(name, value, scale)
+
+    unit = scale if name == "mul" else apply(_ONE)
+    return _Form(
+        {
+            variable: unit if coefficient is None else apply(coefficient)
+            for variable, coefficient in form.terms.items()
+        },
+        None if form.constant is None else apply(form.constant),
+    )
+
+
+def source_child(source: Node | None, index: int) -> Node | None:
     """The child at *index* of *source*, which the translated node at the same
     place has at that index too; ``None`` where the translation wrote more
     than *source*, as it writes the system load as a sum."""
@@ -319,14 +335,17 @@ def _child(source: Node | None, index: int) -> Node | None:
 
 def _chain(
     node: Binary, source: Node | None, ops: set[str]
-) -> tuple[_Written, list[tuple[str, _Written]]]:
+) -> tuple[_Written, list[tuple[str, _Written, Node]]]:
     """The head and the steps of the chain of *ops* that *node* ends, as
-    novomodelo reads it: ``a - b + c`` is ``a``, then ``- b`` and ``+ c``."""
-    steps: list[tuple[str, _Written]] = []
+    novomodelo reads it: ``a - b + c`` is ``a``, then ``- b`` and ``+ c``.
+    A step holds its operator, its operand, and the chain up to it as written
+    (``a - b`` for ``- b``)."""
+    steps: list[tuple[str, _Written, Node]] = []
     current: Node = node
     while isinstance(current, Binary) and current.op in ops:
-        steps.append((current.op, (current.right, _child(source, 1))))
-        current, source = current.left, _child(source, 0)
+        written = current if source is None else source
+        steps.append((current.op, (current.right, source_child(source, 1)), written))
+        current, source = current.left, source_child(source, 0)
     return (current, source), steps[::-1]
 
 

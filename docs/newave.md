@@ -137,18 +137,19 @@ the same output.
   term other arguments than it takes (a block argument among them), reads with
   `re` a constraint without a formula, or reads formulas in a cycle makes the
   case fail to convert, and so does a `se` whose branches write different
-  generation or interchange terms. A constraint with a term the case cannot
-  carry (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande` or a
-  `peq_` series), or with a term on a subsystem `sistema.dat` does not declare,
-  is left out with a warning naming the term. A term that is zero in NEWAVE too
-  is left out of its sum with a note and the rest of the constraint is kept: an
-  interchange term on a subsystem pair without a line, or, in an electric
-  constraint, a term on a `confhd.dat` plant the case leaves out because it
-  generates nothing (fictitious, `NC`, or `NE` with no row in `exph.dat`). An
-  electric-constraint term on a plant `confhd.dat` or `conft.dat` does not
-  declare, or on an `NE` plant with unit rows but no filling row in `exph.dat`,
-  which the case does not hold yet, leaves the whole constraint out with a
-  warning naming the term.
+  generation or interchange terms, or whose condition, which reads input data
+  only, reads such a term, directly or through `re`. A constraint with a term
+  the case cannot carry (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`,
+  `carga_ande` or a `peq_` series), or with a term on a subsystem `sistema.dat`
+  does not declare, is left out with a warning naming the term. A term that is
+  zero in NEWAVE too is left out of its sum with a note and the rest of the
+  constraint is kept: an interchange term on a subsystem pair without a line,
+  or, in an electric constraint, a term on a `confhd.dat` plant the case leaves
+  out because it generates nothing (fictitious, `NC`, or `NE` with no row in
+  `exph.dat`). An electric-constraint term on a plant `confhd.dat` or
+  `conft.dat` does not declare, or on an `NE` plant with unit rows but no
+  filling row in `exph.dat`, which the case does not hold yet, leaves the whole
+  constraint out with a warning naming the term.
 - **Risk.** The CVaR setting in `dger.dat` selects expectation, constant CVaR,
   or per-stage CVaR from `cvar.dat`. If `dger.dat` asks for CVaR and
   `cvar.dat` is absent, the converter falls back to expectation and says so.

@@ -577,6 +577,124 @@ def test_a_translation_error_names_the_text_it_is_in(
         _outputs(frames)
 
 
+_DECISION = "a condition reads input data only, not a decision variable"
+_AVAILABILITY = "novomodelo does not accept a plant's availability (hydro_availability)"
+
+
+@pytest.mark.parametrize(
+    ("frames", "message"),
+    [
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "se(ger_usih(6) > 0, 1, 2) + ger_usih(251)", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression "
+            f"'se(ger_usih(6) > 0, 1, 2) + ger_usih(251)': ger_usih(6): {_DECISION}",
+            id="a-se-condition",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(6)", "<=", "100")
+                ),
+                "restricao_eletrica_regra_ativacao": regra((201, "ger_usit(12) > 0")),
+                "restricao_eletrica_habilita": habilita((101, 201)),
+            },
+            "activation rule 201: electrical expression 'ger_usit(12) > 0': "
+            f"ger_usit(12): {_DECISION}",
+            id="an-activation-rule",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_formula": re_formula((5, "ger_usih(6)")),
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(251)", "<=", "100")
+                ),
+                "restricao_eletrica_regra_ativacao": regra((201, "re(5) > 0")),
+                "restricao_eletrica_habilita": habilita((101, 201)),
+            },
+            "activation rule 201: electrical expression 're(5) > 0': "
+            f"re(5), which reads ger_usih(6): {_DECISION}",
+            id="a-formula-a-rule-reads",
+        ),
+    ],
+)
+def test_a_condition_that_reads_a_decision_term_fails(
+    frames: Frames, message: str
+) -> None:
+    with pytest.raises(MalformedElectricalExpression, match=f"^{re.escape(message)}$"):
+        _outputs(frames)
+
+
+@pytest.mark.parametrize(
+    ("frames", "message"),
+    [
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "se(disp_usih(6) > 0, 1, 2) + ger_usih(6)", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression "
+            f"'se(disp_usih(6) > 0, 1, 2) + ger_usih(6)': disp_usih(6): {_AVAILABILITY} "
+            "in a condition",
+            id="an-availability-in-a-condition",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(251) + disp_usih(6) * ger_usih(6)", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression "
+            "'ger_usih(251) + disp_usih(6) * ger_usih(6)': disp_usih(6) * ger_usih(6): "
+            f"{_AVAILABILITY} as the coefficient of an LP term",
+            id="an-availability-that-scales-an-lp-term",
+        ),
+        pytest.param(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(6)", "<=", "100")
+                ),
+                "restricao_eletrica_regra_ativacao": regra(
+                    (201, "se(demanda(1) > 0, 1, 2) > 1")
+                ),
+                "restricao_eletrica_habilita": habilita((101, 201)),
+            },
+            "activation rule 201: electrical expression 'se(demanda(1) > 0, 1, 2) > 1': "
+            "se(demanda(1) > 0, 1, 2): novomodelo does not accept a se in an "
+            "activation rule",
+            id="a-se-in-an-activation-rule",
+        ),
+    ],
+)
+def test_a_text_novomodelo_cannot_read_fails(frames: Frames, message: str) -> None:
+    with pytest.raises(UnsupportedSourceError, match=f"^{re.escape(message)}$"):
+        _outputs(frames)
+
+
+def test_conditions_that_read_data_convert() -> None:
+    outputs = _outputs(
+        {
+            "expressao_eletrica": expressao((1, "K", "demanda(1) - 2")),
+            "restricao_eletrica_formula": re_formula((5, "demanda(4) + 100")),
+            "restricao_eletrica_inequacao": re_inequacao(
+                (101, "se(K > 0 & re(5) <= 900, 1, 2) + ger_usih(6)", "<=", "100")
+            ),
+            "restricao_eletrica_regra_ativacao": regra((201, "K > 0 | re(5) > 0")),
+            "restricao_eletrica_habilita": habilita((101, 201)),
+        }
+    )
+
+    [record] = outputs.constraints
+    assert (record["expression"], record["active_when"]) == (
+        "if(@K > 0 & @restriction_5_formula <= 900, 1, 2) + hydro_generation(0) <= 100",
+        "@K > 0 | @restriction_5_formula > 0",
+    )
+
+
 _LEFT_OUT = "decomp-electrical-bucket-a-unresolved"
 _COUPLING_ONLY = "decomp-electrical-term-coupling-only-plant"
 _NO_LINE = "decomp-electrical-term-interchange-no-line"

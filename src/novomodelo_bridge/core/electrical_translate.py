@@ -28,10 +28,13 @@ Every other name a text cites, and the formula of the restriction an
 ``re(R)`` cites, translates to the node the track's
 :class:`TranslationScope` gives. The translated text inlines, folds and
 evaluates nothing: a ``se`` conditional is an ``if`` with its condition and
-both branches translated. A formula and each side of a relation are then
-lowered as novomodelo lowers them, with the named expressions they cite
-inlined, to refuse a ``se`` novomodelo cannot select between
-(:func:`~novomodelo_bridge.core.electrical_branches.check_branches`), and
+both branches translated. A formula, each side of a relation and an
+activation rule are then checked with the named expressions they cite
+inlined: a condition reads input data only
+(:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`), and
+a formula or a side is lowered as novomodelo lowers it, to refuse a ``se``
+novomodelo cannot select between
+(:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
 :func:`reject_cycles` refuses named expressions that cite each other in a
 cycle.
 """
@@ -47,6 +50,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
 from novomodelo_bridge.core.electrical_branches import DATA_TERMS, Body, check_branches
+from novomodelo_bridge.core.electrical_conditions import check_conditions
 from novomodelo_bridge.core.electrical_language import (
     PEQ_PREFIX,
     Binary,
@@ -494,14 +498,20 @@ class Translator:
         restriction without a formula (:meth:`TranslationScope.reference`); a
         data term is called with arguments; a term call is malformed
         (:func:`translate_call`); the named expressions a text inlines cite
-        each other in a cycle.
+        each other in a cycle; a condition reads an LP term
+        (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`).
     UnsupportedSourceError
         A term call cites an ambiguous code (:func:`translate_call`); a
-        formula or a side of a relation holds a ``se`` novomodelo cannot
-        select between
-        (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`),
-        checked only when no outside term leaves the constraint out and the
-        text reaches no term the case cannot carry.
+        condition reads a plant's availability, or an activation rule holds a
+        ``se``
+        (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`);
+        a formula or a side of a relation holds a ``se`` novomodelo cannot
+        select between, or a plant's availability that scales an LP term
+        (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
+
+    The conditions and the branches are checked only when no outside term
+    leaves the constraint out and the text reaches no term the case cannot
+    carry.
     """
 
     scope: TranslationScope
@@ -548,14 +558,13 @@ class Translator:
 
     def condition(self, text: str, *, context: str) -> Translation:
         """Translate the condition of an activation rule."""
+        where = _where(text, context)
+        source = parse_in_context(parse_condition, text, context)
         own = _Found()
-        node = self._translate(
-            parse_in_context(parse_condition, text, context),
-            _where(text, context),
-            own,
-            in_condition=True,
-        )
+        node = self._translate(source, where, own, in_condition=True)
         outside, not_converted = self._reached(node, own)
+        if _kept(outside, not_converted):
+            check_conditions(node, source, where, self._body, rule=True)
         return Translation(
             render(node), outside, self._has_lp_term(node, set()), (), not_converted
         )
@@ -565,8 +574,10 @@ class Translator:
     ) -> tuple[Node, tuple[OutsideHit, ...], tuple[str, ...], tuple[NotConverted, ...]]:
         translated, source, own = self._translation(text, context)
         outside, not_converted = self._reached(translated, own)
-        if not not_converted and not any(hit.cause.drops_constraint for hit in outside):
-            check_branches(translated, source, _where(text, context), self._body)
+        if _kept(outside, not_converted):
+            where = _where(text, context)
+            check_conditions(translated, source, where, self._body)
+            check_branches(translated, source, where, self._body)
         return translated, outside, self._loads(translated, own.loads), not_converted
 
     def _translation(self, text: str, context: str) -> tuple[Node, Node, _Found]:
@@ -817,6 +828,12 @@ def parse_in_context(parse: Callable[[str], Node], text: str, context: str) -> N
 
 def _where(text: str, context: str) -> str:
     return f"{context}: electrical expression {text!r}"
+
+
+def _kept(outside: Iterable[OutsideHit], not_converted: Sequence[NotConverted]) -> bool:
+    """Whether a text with these terms keeps its constraint: it reaches no term
+    the case cannot carry and no outside term that leaves the constraint out."""
+    return not not_converted and not any(hit.cause.drops_constraint for hit in outside)
 
 
 def _outside_conditions(node: Node) -> Iterator[Node]:

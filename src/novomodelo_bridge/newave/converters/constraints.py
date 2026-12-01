@@ -1192,8 +1192,9 @@ def _translate_formulas(
     Raises:
         FieldParseError: a formula is malformed: it does not parse, cites a
             name or a function the source model lacks, gives a term arguments
-            it does not take, or reads with ``re(R)`` a constraint without a
-            formula; or the formulas read each other in a cycle.
+            it does not take, reads with ``re(R)`` a constraint without a
+            formula, or holds a ``se`` whose condition reads a decision term;
+            or the formulas read each other in a cycle.
         UnsupportedSourceError: a formula holds a ``se`` novomodelo cannot
             select between.
     """

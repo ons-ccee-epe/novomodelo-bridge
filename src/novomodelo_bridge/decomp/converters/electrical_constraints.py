@@ -212,8 +212,10 @@ def build_generic_outputs(
             :func:`segment_slack`, :func:`build_generic_bounds`,
             :func:`build_electrical_parameters` and :class:`Translator`.
         UnsupportedSourceError: a text cites a contract number more than one
-            contract declares, or holds a ``se`` novomodelo cannot select
-            between (:class:`Translator`).
+            contract declares, holds a ``se`` novomodelo cannot select
+            between, reads a plant's availability in a condition or as the
+            coefficient of an LP term, or is an activation rule that holds a
+            ``se`` (:class:`Translator`).
         ValueError: a generated name is reserved.
     """
     names = build_name_table(model, reserved=reserved)

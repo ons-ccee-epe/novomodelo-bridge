@@ -520,7 +520,7 @@ def test_a_cited_expression_lists_its_load_terms_only_outside_a_condition() -> N
         "demanda(6) + E", "<=", "demanda(1)", context=_CONTEXT
     )
     guarded = translator.formula("se(E > 0, 1, 0)", context=_CONTEXT)
-    rule = translator.condition("E > 0", context="activation rule 1")
+    rule = translator.condition("F + G > 0", context="activation rule 1")
 
     assert relation.load_terms == ("demanda(6)", "demanda(1)", "demanda_sin")
     assert guarded.load_terms == ()
@@ -638,7 +638,7 @@ def test_a_condition_lists_its_outside_terms() -> None:
         ("2 * val_demanda(1) - val_demanda_sin", False),
         ("disp_usih(261)", False),
         ("se(val_demanda(1) > 0, 1, 2)", False),
-        ("se(ger_usih(261) > 0, 1, 2)", False),
+        ("se(ger_usih(261) > 0, 1, 2) + ger_usih(999)", False),
         ("se(val_demanda(1) > 0, ger_usih(261), ger_usih(261) + 1)", True),
         ("se(val_demanda(1) > 0, ger_usih(46), 0)", False),
         ("2 * E", True),

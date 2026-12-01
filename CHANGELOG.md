@@ -72,17 +72,20 @@ links are cobre-bridge's.
   a cost is charged 10 times the largest `CD` deficit cost per hour. A term or
   name the translation cannot resolve, an alias or data value missing where a
   constraint reads it, overrides or violation treatments in conflict, a `soft`
-  cost not above 0, an undeclared activation rule and a `se` whose branches
-  differ in their LP terms or coefficients stop the conversion with an error
-  that names where it is written; correct the deck. A restriction on an entity
-  the case does not hold is still left out with a warning.
+  cost not above 0, an undeclared activation rule, a `se` whose branches differ
+  in their LP terms or coefficients, a condition that reads an LP term or
+  `disp_usih`, a `disp_usih` that scales an LP term and a `se` in an activation
+  rule stop the conversion with an error that names where it is written;
+  correct the deck. A restriction on an entity the case does not hold is still
+  left out with a warning.
 - **BREAKING: `convert decomp` stops with `source-field-parse` on an
   electrical-constraint card whose range ends before it starts**, where it
   dropped or kept the range, and on a period outside the study, where it gave
   `unexpected-error`. The error names the file and field; correct the deck.
 - **BREAKING: `convert newave` translates `restricao-eletrica.csv` as DECOMP's,
   limits as declared:** `se` converts, `ener_interc` on an undeclared subsystem
-  drops its constraint, and a bad formula stops it, as a `se` limit does
+  drops its constraint, and a bad formula, a `se` condition that reads a
+  generation or interchange term included, stops it, as a `se` limit does
   (`source-unsupported`, was `source-file-missing`). Results change; reconvert.
 - **BREAKING: `compare newave`, `compare decomp` and `dashboard` read the
   generic constraints from novomodelo 0.23's `generic_constraints/rows.parquet`

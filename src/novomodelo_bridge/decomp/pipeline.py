@@ -2558,13 +2558,14 @@ def _electrical_generic_outputs(
     Raises
     ------
     FieldParseError
-        A text of *source* is malformed, or a restriction needs
-        *default_penalty* and it is not above 0
+        A text of *source* is malformed, a condition in it reads an LP term,
+        or a restriction needs *default_penalty* and it is not above 0
         (:class:`~novomodelo_bridge.core.electrical_language.MalformedElectricalExpression`).
     UnsupportedSourceError
-        A text of *source* writes the load as an LP term outside a condition,
-        cites a contract number more than one contract declares, or holds a
-        ``se`` novomodelo cannot select between.
+        A text of *source* cites a contract number more than one contract
+        declares, holds a ``se`` novomodelo cannot select between, reads a
+        plant's availability in a condition or as the coefficient of an LP
+        term, or is an activation rule that holds a ``se``.
     """
     contracts = artifacts.contracts
     hydros_dict = artifacts.hydros_dict
