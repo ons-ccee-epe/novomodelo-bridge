@@ -32,6 +32,9 @@ links are cobre-bridge's.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
   times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
   is unchanged. Results change; reconvert DECOMP cases.
+- **`convert decomp` prices the violation of an `HE` record that gives no
+  positive penalty at DECOMP's big-M, not 1000 R$/MWh.** Results change;
+  reconvert DECOMP cases.
 - **`convert newave` splits each backward trial point into at most five
   opening blocks in `config.json`, instead of two:** the backward pass of a run
   with many workers waits less. Results change; reconvert NEWAVE cases.
