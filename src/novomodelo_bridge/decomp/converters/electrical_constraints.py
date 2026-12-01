@@ -49,7 +49,6 @@ from novomodelo_bridge.core.electrical_language import (
     Unary,
     classify_name,
     is_data_term,
-    iter_nodes,
     parse_condition,
     parse_expression,
 )
@@ -67,6 +66,7 @@ from novomodelo_bridge.core.generic_constraint_builder import (
 from novomodelo_bridge.decomp.converters.electrical_translate import (
     LibsScope,
     build_name_table,
+    is_parameter_expression,
 )
 
 if TYPE_CHECKING:
@@ -907,63 +907,6 @@ def build_electrical_parameters(
     ]
     _report_unread(sorted(filled), _omitted(model, reads))
     return entries
-
-
-def is_parameter_expression(name: str, model: LibsElectricalModel) -> bool:
-    """Whether the declared expression *name* is arithmetic over data only.
-
-    It is when its text holds only numbers, signs, parentheses, ``+ - * /``
-    and names (or ``carga_ande()`` and ``peq_…()`` without arguments) of
-    aliases, data terms and expressions that are data-only themselves. Any
-    other call or a load name keeps it an expression of the electrical file.
-
-    Raises:
-        MalformedElectricalExpression: the expressions *name* cites, directly
-            or through others, form a cycle (the message lists it from
-            *name*'s side), or a body does not parse.
-    """
-    verdicts: dict[str, bool] = {}
-    path: list[str] = []
-
-    def classify(expression: str) -> bool:
-        if expression in path:
-            cycle = [*path[path.index(expression) :], expression]
-            raise MalformedElectricalExpression(
-                f"electrical expressions form a cycle: {' -> '.join(cycle)}"
-            )
-        if expression not in verdicts:
-            path.append(expression)
-            tree = parse_expression(model.expressions[expression].formula)
-            # Every node, not up to the first non-data one: a cycle fails the
-            # same way whatever operand comes first.
-            verdicts[expression] = all(
-                [_is_data_node(node, model, classify) for node in iter_nodes(tree)]
-            )
-            path.pop()
-        return verdicts[expression]
-
-    return classify(name)
-
-
-def _is_data_node(
-    node: Node, model: LibsElectricalModel, is_parameter: Callable[[str], bool]
-) -> bool:
-    """Whether *node* itself, not its children, keeps its expression data-only."""
-    match node:
-        # Only + - * / outside a se() condition, and the se call is not data.
-        case Number() | Unary() | Group() | Binary():
-            return True
-        case Name(name):
-            match classify_name(name, model):
-                case NameKind.EXPRESSION:
-                    return is_parameter(name)
-                case NameKind.ALIAS | NameKind.DATA | NameKind.SMALL_PLANT:
-                    return True
-                case NameKind.LOAD | NameKind.UNRECOGNIZED:
-                    return False
-        case Call(name, ()) if is_data_term(name):
-            return _is_data_node(Name(name), model, is_parameter)
-    return False
 
 
 def _alias_cells(

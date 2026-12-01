@@ -2,7 +2,9 @@
 tables a translated call cites (:func:`entity_tables`), the name novomodelo
 reads each name of the model by (:class:`NameTable`), and the scope the
 shared :class:`~novomodelo_bridge.core.electrical_translate.Translator` reads
-the model in (:class:`LibsScope`).
+the model in (:class:`LibsScope`), and whether a declared expression is of
+data alone (:func:`is_parameter_expression`), which novomodelo reads as one
+parameter.
 
 Every name a text cites, other than a load, is read as ``@name``: a declared
 expression or alias, a data term, and the formula of the restriction an
@@ -11,6 +13,7 @@ expression or alias, a data term, and the formula of the restriction an
 
 from __future__ import annotations
 
+import functools
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -22,11 +25,17 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
 )
 from novomodelo_bridge.core.electrical_language import (
+    Binary,
     Call,
+    Group,
     MalformedElectricalExpression,
     Name,
+    NameKind,
     Node,
+    Number,
     Param,
+    Unary,
+    classify_name,
     is_data_term,
     iter_nodes,
     parse_condition,
@@ -36,12 +45,13 @@ from novomodelo_bridge.core.electrical_translate import (
     CodeMap,
     EntityTables,
     MachineSets,
+    NamedText,
     parse_in_context,
     reference_code,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence, Set
+    from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 
     from novomodelo_bridge.decomp.converters.contracts import Contract
     from novomodelo_bridge.decomp.converters.libs_electrical import (
@@ -65,7 +75,8 @@ class NameTable:
     """The name novomodelo reads each name of the model by, as ``@name``
     (:func:`build_name_table`).
 
-    Each lookup raises ``KeyError`` for a name the table does not hold.
+    Each lookup by a name or a code of the model raises ``KeyError`` for one
+    the table does not hold.
     """
 
     _expressions: Mapping[str, str]
@@ -90,6 +101,18 @@ class NameTable:
         """The name of the expression an ``re(code)`` reads: the formula of
         restriction *code*."""
         return self._references[code]
+
+    def declaration(self, emitted: str) -> str | int | None:
+        """The declared expression, by its deck name, or the code of the
+        restriction whose formula the table names *emitted*; ``None`` for any
+        other name."""
+        return self._declarations.get(emitted)
+
+    @functools.cached_property
+    def _declarations(self) -> Mapping[str, str | int]:
+        return {emitted: name for name, emitted in self._expressions.items()} | {
+            emitted: code for code, emitted in self._references.items()
+        }
 
 
 def build_name_table(
@@ -193,6 +216,78 @@ class LibsScope:
         else:
             return Param(self.names.reference(code))
         raise MalformedElectricalExpression(f"{where}: {problem}")
+
+    def body(self, name: str) -> NamedText | None:
+        """The formula of the expression or of the restriction ``@name``
+        names, unless it is an expression of data alone."""
+        match self.names.declaration(name):
+            case int(code) if (lhs := self.model.restrictions[code].lhs) is not None:
+                return NamedText(lhs, f"restriction {code} formula")
+            case str(expression) if not is_parameter_expression(expression, self.model):
+                return NamedText(
+                    self.model.expressions[expression].formula,
+                    f"expression {expression}",
+                )
+        return None
+
+
+def is_parameter_expression(name: str, model: LibsElectricalModel) -> bool:
+    """Whether the declared expression *name* is arithmetic over data only.
+
+    It is when its text holds only numbers, signs, parentheses, ``+ - * /``
+    and names (or ``carga_ande()`` and ``peq_…()`` without arguments) of
+    aliases, data terms and expressions that are data-only themselves. Any
+    other call or a load name keeps it an expression of the electrical file.
+
+    Raises
+    ------
+    MalformedElectricalExpression
+        The expressions *name* cites, directly or through others, form a
+        cycle (the message lists it from *name*'s side), or a body does not
+        parse.
+    """
+    verdicts: dict[str, bool] = {}
+    path: list[str] = []
+
+    def classify(expression: str) -> bool:
+        if expression in path:
+            cycle = [*path[path.index(expression) :], expression]
+            raise MalformedElectricalExpression(
+                f"electrical expressions form a cycle: {' -> '.join(cycle)}"
+            )
+        if expression not in verdicts:
+            path.append(expression)
+            tree = parse_expression(model.expressions[expression].formula)
+            # Every node, not up to the first non-data one: a cycle fails the
+            # same way whatever operand comes first.
+            verdicts[expression] = all(
+                [_is_data_node(node, model, classify) for node in iter_nodes(tree)]
+            )
+            path.pop()
+        return verdicts[expression]
+
+    return classify(name)
+
+
+def _is_data_node(
+    node: Node, model: LibsElectricalModel, is_parameter: Callable[[str], bool]
+) -> bool:
+    """Whether *node* itself, not its children, keeps its expression data-only."""
+    match node:
+        # Only + - * / outside a se() condition, and the se call is not data.
+        case Number() | Unary() | Group() | Binary():
+            return True
+        case Name(name):
+            match classify_name(name, model):
+                case NameKind.EXPRESSION:
+                    return is_parameter(name)
+                case NameKind.ALIAS | NameKind.DATA | NameKind.SMALL_PLANT:
+                    return True
+                case NameKind.LOAD | NameKind.UNRECOGNIZED:
+                    return False
+        case Call(name, ()) if is_data_term(name):
+            return _is_data_node(Name(name), model, is_parameter)
+    return False
 
 
 def _model_trees(model: LibsElectricalModel) -> Iterator[Node]:

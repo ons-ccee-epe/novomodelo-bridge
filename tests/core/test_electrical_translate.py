@@ -25,6 +25,7 @@ from novomodelo_bridge.core.electrical_language import (
 )
 from novomodelo_bridge.core.electrical_translate import (
     EntityTables,
+    NamedText,
     Translator,
     translate_call,
 )
@@ -67,7 +68,8 @@ def _translate(
 @dataclass
 class _Scope:
     """Reads each name as ``@<kind>_<name>``, so a test sees which lookup
-    translated it, and records each ``re(R)`` it is asked for."""
+    translated it, and records each ``re(R)`` it is asked for. It declares
+    no named expression, so every name is one value to the branch check."""
 
     expressions: frozenset[str] = frozenset()
     aliases: frozenset[str] = frozenset()
@@ -91,6 +93,9 @@ class _Scope:
     def reference(self, code: int, where: str) -> Node:
         self.references.append((code, where))
         return Param(f"restriction_{code}_formula")
+
+    def body(self, name: str) -> NamedText | None:
+        return None
 
 
 def _translator(scope: _Scope | None = None) -> Translator:

@@ -132,6 +132,21 @@ the same load as data, in its place. An expression that writes `demanda` or
 `demanda_sin` outside a `se` condition of its own fails the conversion, even
 when only an activation rule reads it.
 
+novomodelo selects between the branches of a `se` only where they differ in
+constants and data: both branches must write the same LP terms with the same
+coefficients. The conversion compares them as novomodelo does, with the
+expressions and `re(R)` formulas they cite inlined. An operation on two
+numbers is folded, and nothing else is simplified or reordered:
+`2 * 3 * ger_usih(1)` matches `6 * ger_usih(1)`, `A * 2 * ger_usih(1)` does
+not match `2 * A * ger_usih(1)`, and `0 * ger_usih(1)` still writes the term.
+An alias, a data term and an expression of arithmetic over data are each one
+value. A `se` whose branches differ in their LP terms or coefficients, or one
+that multiplies or divides an LP term, as in `se(c, 2, 3) * ger_usih(1)`,
+makes the deck fail to convert, with an error that names where the text is
+written, the text and the `se`, and the expression the `se` is written in when
+that is another one. A text novomodelo refuses for another reason, such as a
+product of two LP terms, converts, and novomodelo reports it.
+
 Each entity code becomes the id the conversion gave that entity. The hydro
 table holds every converted plant. The thermal table holds the `CT` plants and
 the `dadgnl` GNL plants; a GNL code that is also a `CT` code fails the

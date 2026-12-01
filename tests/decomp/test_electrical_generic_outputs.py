@@ -332,6 +332,84 @@ def test_a_block_argument_fails_naming_the_restriction() -> None:
         _outputs(frames)
 
 
+_BRANCHES_DIFFER = (
+    "the branches of the se write different LP terms or give an LP term different "
+    "coefficients; novomodelo accepts a se whose branches differ only in "
+    "constants and data"
+)
+
+
+@pytest.mark.parametrize(
+    ("frames", "message"),
+    [
+        pytest.param(
+            {
+                "restricao_eletrica_formula": re_formula((5, "ger_usih(6)")),
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "se(demanda(1) > 0, re(5), 2 * ger_usih(6))", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression "
+            "'se(demanda(1) > 0, re(5), 2 * ger_usih(6))': "
+            f"se(demanda(1) > 0, re(5), 2 * ger_usih(6)): {_BRANCHES_DIFFER}",
+            id="through-a-formula",
+        ),
+        pytest.param(
+            {
+                "expressao_eletrica": expressao((1, "K", "2")),
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (
+                        101,
+                        "se(demanda(1) > 0, K * ger_usih(6), 2 * ger_usih(6))",
+                        "<=",
+                        "100",
+                    )
+                ),
+            },
+            "restriction 101: electrical expression "
+            "'se(demanda(1) > 0, K * ger_usih(6), 2 * ger_usih(6))': "
+            f"se(demanda(1) > 0, K * ger_usih(6), 2 * ger_usih(6)): {_BRANCHES_DIFFER}",
+            id="a-data-only-expression-is-one-value",
+        ),
+        pytest.param(
+            {
+                "expressao_eletrica": expressao((1, "E", "se(demanda(1) > 0, 2, 3)")),
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "E * ger_usih(6)", "<=", "100")
+                ),
+            },
+            "restriction 101: electrical expression 'E * ger_usih(6)': "
+            f"se(demanda(1) > 0, 2, 3), in expression E: {_BRANCHES_DIFFER}",
+            id="a-se-in-an-expression",
+        ),
+    ],
+)
+def test_a_se_whose_branches_differ_in_their_lp_terms_fails(
+    frames: Frames, message: str
+) -> None:
+    with pytest.raises(UnsupportedSourceError, match=f"^{re.escape(message)}$"):
+        _outputs(frames)
+
+
+def test_a_se_whose_branches_differ_in_constants_converts() -> None:
+    outputs = _outputs(
+        {
+            "expressao_eletrica": expressao((1, "E", "ger_usih(6) * 2")),
+            "restricao_eletrica_formula": re_formula((5, "ger_usih(6)")),
+            "restricao_eletrica_inequacao": re_inequacao(
+                (101, "se(demanda(1) > 0, re(5) + 100, ger_usih(6))", "<=", "100"),
+                (102, "se(demanda(4) > 0, E, 2 * ger_usih(6))", "<=", "100"),
+            ),
+        }
+    )
+
+    assert [record["expression"] for record in outputs.constraints] == [
+        "if(bus_load_value(0) > 0, @restriction_5_formula + 100, "
+        "hydro_generation(0)) <= 100",
+        "if(bus_load_value(1) > 0, @E, 2 * hydro_generation(0)) <= 100",
+    ]
+
+
 def test_an_undeclared_activation_rule_fails() -> None:
     frames = {
         "restricao_eletrica_inequacao": re_inequacao((101, "ger_usih(6)", "<=", "100")),

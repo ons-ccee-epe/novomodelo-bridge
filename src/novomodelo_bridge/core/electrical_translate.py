@@ -14,9 +14,12 @@ condition, which novomodelo reads as data alone, and is refused anywhere else.
 
 Every other name a text cites, and the formula of the restriction an
 ``re(R)`` cites, translates to the node the track's
-:class:`TranslationScope` gives. Nothing is inlined, folded or evaluated: a
-``se`` conditional is an ``if`` with its condition and both branches
-translated.
+:class:`TranslationScope` gives. The translated text inlines, folds and
+evaluates nothing: a ``se`` conditional is an ``if`` with its condition and
+both branches translated. A formula and each side of a relation are then
+lowered as novomodelo lowers them, with the named expressions they cite
+inlined, to refuse a ``se`` novomodelo cannot select between
+(:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
 """
 
 from __future__ import annotations
@@ -24,10 +27,11 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
+from novomodelo_bridge.core.electrical_branches import Body, check_branches
 from novomodelo_bridge.core.electrical_language import (
     Binary,
     Call,
@@ -263,6 +267,15 @@ class _TermCall:
         return sets[set_number]
 
 
+@dataclass(frozen=True)
+class NamedText:
+    """The text that declares a named expression, and the context that names
+    where it is written (``"expression FNXG"``)."""
+
+    text: str
+    context: str
+
+
 class TranslationScope(NameScope, Protocol):
     """What one track's electrical file declares, as the translation reads it:
     the node each declared name, data term and ``re(R)`` translates to."""
@@ -292,6 +305,13 @@ class TranslationScope(NameScope, Protocol):
         """
         ...
 
+    def body(self, name: str) -> NamedText | None:
+        """The text that declares the named expression ``@name``: a declared
+        expression, or the formula of the restriction an ``re(R)`` reads.
+        ``None`` for any other name the scope gives (an alias, a data term,
+        an expression of data alone), which novomodelo reads as one value."""
+        ...
+
 
 _OPERATORS = ("<=", ">=", "==")
 
@@ -312,18 +332,25 @@ class Translator:
         translates; an ``re(R)`` cites anything but one integer code, or a
         restriction without a formula (:meth:`TranslationScope.reference`); a
         data term is called with arguments; a term call is malformed
-        (:func:`translate_call`).
+        (:func:`translate_call`); the named expressions a text inlines cite
+        each other in a cycle.
     UnsupportedSourceError
-        A load as an LP term is written outside a condition, or a term call
-        cites an entity the converted case lacks (:func:`translate_call`).
+        A load as an LP term is written outside a condition; a term call
+        cites an entity the converted case lacks (:func:`translate_call`); a
+        formula or a side of a relation holds a ``se`` novomodelo cannot
+        select between
+        (:func:`~novomodelo_bridge.core.electrical_branches.check_branches`).
     """
 
     scope: TranslationScope
     tables: EntityTables
+    _bodies: dict[str, Body | None] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def formula(self, text: str, *, context: str) -> str:
         """Translate an expression without a relation."""
-        return render(self._text(parse_expression, text, context, in_condition=False))
+        return render(self._expression(text, context))
 
     def relation(self, lhs: str, operator: str, rhs: str, *, context: str) -> str:
         """Translate ``lhs operator rhs``.
@@ -341,28 +368,40 @@ class Translator:
         return render(
             Binary(
                 operator,
-                self._text(parse_expression, lhs, context, in_condition=False),
-                self._text(parse_expression, rhs, context, in_condition=False),
+                self._expression(lhs, context),
+                self._expression(rhs, context),
             )
         )
 
     def condition(self, text: str, *, context: str) -> str:
         """Translate the condition of an activation rule."""
-        return render(self._text(parse_condition, text, context, in_condition=True))
-
-    def _text(
-        self,
-        parse: Callable[[str], Node],
-        text: str,
-        context: str,
-        *,
-        in_condition: bool,
-    ) -> Node:
-        return self._translate(
-            parse_in_context(parse, text, context),
-            f"{context}: electrical expression {text!r}",
-            in_condition=in_condition,
+        return render(
+            self._translate(
+                parse_in_context(parse_condition, text, context),
+                _where(text, context),
+                in_condition=True,
+            )
         )
+
+    def _expression(self, text: str, context: str) -> Node:
+        translated, source = self._translation(text, context)
+        check_branches(translated, source, _where(text, context), self._body)
+        return translated
+
+    def _translation(self, text: str, context: str) -> tuple[Node, Node]:
+        source = parse_in_context(parse_expression, text, context)
+        translated = self._translate(source, _where(text, context), in_condition=False)
+        return translated, source
+
+    def _body(self, name: str) -> Body | None:
+        if name not in self._bodies:
+            named = self.scope.body(name)
+            self._bodies[name] = (
+                None
+                if named is None
+                else Body(*self._translation(named.text, named.context), named.context)
+            )
+        return self._bodies[name]
 
     def _translate(self, node: Node, where: str, *, in_condition: bool) -> Node:
         def translate(child: Node) -> Node:
@@ -453,3 +492,7 @@ def parse_in_context(parse: Callable[[str], Node], text: str, context: str) -> N
         return parse(text)
     except MalformedElectricalExpression as error:
         raise MalformedElectricalExpression(f"{context}: {error}") from error
+
+
+def _where(text: str, context: str) -> str:
+    return f"{context}: electrical expression {text!r}"

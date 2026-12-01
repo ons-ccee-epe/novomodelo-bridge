@@ -72,8 +72,9 @@ links are cobre-bridge's.
   a cost is charged 10 times the largest `CD` deficit cost per hour. A term,
   code or name the translation cannot resolve, an alias or data value missing
   where a constraint reads it, overrides or violation treatments in conflict,
-  a `soft` cost not above 0 and an undeclared activation rule stop the
-  conversion with an error that names where it is written; correct the deck.
+  a `soft` cost not above 0, an undeclared activation rule and a `se` whose
+  branches differ in their LP terms or coefficients stop the conversion with an
+  error that names where it is written; correct the deck.
 - **BREAKING: `convert decomp` stops with `source-field-parse` on an
   electrical-constraint card whose range ends before it starts**, where it
   dropped or kept the range, and on a period outside the study, where it gave

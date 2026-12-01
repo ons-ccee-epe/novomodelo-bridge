@@ -16,13 +16,13 @@ from novomodelo_bridge.decomp.converters.electrical_constraints import (
     DataAliases,
     build_electrical_parameters,
     build_generic_outputs,
-    is_parameter_expression,
     read_cells,
 )
 from novomodelo_bridge.decomp.converters.electrical_translate import (
     LibsScope,
     build_name_table,
     entity_tables,
+    is_parameter_expression,
 )
 from novomodelo_bridge.decomp.converters.libs_electrical import (
     ElectricalAlias,
