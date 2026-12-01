@@ -248,6 +248,7 @@ def test_an_ambiguous_code_fails_naming_the_context_and_the_call() -> None:
         ("demanda_sin(k)", "demanda_sin()"),
         ("val_demanda_sin(1,2)", "val_demanda_sin()"),
         ("val_demanda_sin(k)", "val_demanda_sin()"),
+        ("demanda()", "demanda(code)"),
         ("demanda(1.5)", "demanda(code)"),
         ("val_demanda(x)", "val_demanda(code)"),
     ],
