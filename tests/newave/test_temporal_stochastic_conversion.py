@@ -322,6 +322,54 @@ class TestConvertStagesSingleBlock:
             assert stage["risk_measure"] == "expectation"
         assert [d.code for d in found] == ["cvar-file-absent"]
 
+    def test_shortened_post_study_cvar_repeats_the_window(self, tmp_path) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1, cvar=2)
+        deck = study_horizon(dger)
+
+        def percent_rows(base: float) -> pd.DataFrame:
+            return pd.DataFrame(
+                {
+                    "data": datetime.datetime(*deck.year_month(stage), 1),
+                    "valor": base + stage,
+                }
+                for stage in range(deck.study_months)
+            )
+
+        cvar_mock = MagicMock()
+        cvar_mock.valores_constantes = [25.0, 35.0]
+        cvar_mock.alfa_variavel = percent_rows(10)
+        cvar_mock.lambda_variavel = percent_rows(20)
+
+        from novomodelo_bridge.newave.converters.temporal import convert_stages
+
+        def risk_cvars(study_months: int | None) -> list[dict]:
+            case = make_case(
+                tmp_path,
+                dger=dger,
+                patamar=_make_patamar_mock_single(),
+                cvar=cvar_mock,
+                horizon=study_horizon(dger, study_months=study_months),
+            )
+            stages = convert_stages(case, _make_id_map_hydros([]))["stages"]
+            return [stage["risk_measure"]["cvar"] for stage in stages]
+
+        for study_months in (20, 35):
+            horizon = study_horizon(dger, study_months=study_months)
+            cvars = risk_cvars(study_months)
+
+            assert len(cvars) == horizon.total_stages
+            for stage in range(study_months):
+                assert cvars[stage]["alpha"] == pytest.approx((10 + stage) / 100)
+            for stage in range(study_months, horizon.total_stages):
+                source = horizon.post_study_source_stage(stage, seasonalize=True)
+                assert source is not None
+                assert cvars[stage]["alpha"] == pytest.approx((10 + source) / 100)
+                assert cvars[stage]["lambda"] == pytest.approx((20 + source) / 100)
+
+        for cvar in risk_cvars(None)[36:48]:
+            assert cvar["alpha"] == pytest.approx(0.25)
+            assert cvar["lambda"] == pytest.approx(0.35)
+
     def test_zero_study_years_raises_value_error(self, tmp_path) -> None:
         dger = _make_dger_mock(num_anos=0)
         patamar = _make_patamar_mock_single()
@@ -398,6 +446,99 @@ class TestBlockFractions:
             fractions = block_fractions(case)
         assert fractions[0] == pytest.approx((1 / 3, 1 / 3, 1 / 3))
         assert fractions[1] == (0.3, 0.4, 0.3)
+        assert [d.code for d in found] == ["patamar-duration-missing"]
+
+    @staticmethod
+    def _per_stage_durations(
+        dger: MagicMock, listed_stages: Sequence[int]
+    ) -> MagicMock:
+        """Three blocks; in deck stage s the first lasts 0.1 + s/1000, the second 0.3."""
+        deck = study_horizon(dger)
+        rows = []
+        for stage in listed_stages:
+            first = 0.1 + stage / 1000
+            month_start = datetime.datetime(*deck.year_month(stage), 1)
+            rows += [
+                {"data": month_start, "patamar": block, "valor": value}
+                for block, value in enumerate((first, 0.3, 1 - first - 0.3), start=1)
+            ]
+        patamar = MagicMock(numero_patamares=3)
+        patamar.duracao_mensal_patamares = pd.DataFrame(rows)
+        return patamar
+
+    @staticmethod
+    def _fractions(
+        tmp_path: Path,
+        dger: MagicMock,
+        patamar: MagicMock,
+        study_months: int | None = None,
+    ) -> list[tuple[float, ...]]:
+        from novomodelo_bridge.newave.converters.temporal import block_fractions
+
+        horizon = study_horizon(dger, study_months=study_months)
+        case = make_case(tmp_path, dger=dger, patamar=patamar, horizon=horizon)
+        return block_fractions(case)
+
+    def test_shortened_post_study_repeats_the_window(self, tmp_path) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._per_stage_durations(dger, range(36))
+
+        for study_months in (20, 35):
+            horizon = study_horizon(dger, study_months=study_months)
+            fractions = self._fractions(tmp_path, dger, patamar, study_months)
+
+            assert len(fractions) == horizon.total_stages
+            for stage in range(study_months):
+                assert fractions[stage][0] == pytest.approx(0.1 + stage / 1000)
+            for stage in range(study_months, horizon.total_stages):
+                source = horizon.post_study_source_stage(stage, seasonalize=True)
+                assert source is not None
+                assert fractions[stage] == fractions[source]
+                assert fractions[stage][0] == pytest.approx(0.1 + source / 1000)
+
+        deck = self._fractions(tmp_path, dger, patamar)
+        assert deck[36:48] == deck[24:36]
+
+    def test_a_deck_length_study_reads_the_years_the_deck_lists_after_it(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._per_stage_durations(dger, range(48))
+
+        for study_months in (None, 36):
+            fractions = self._fractions(tmp_path, dger, patamar, study_months)
+
+            assert len(fractions) == 48
+            for stage in range(48):
+                assert fractions[stage][0] == pytest.approx(0.1 + stage / 1000)
+
+    def test_mid_year_transition_leaves_no_duration_missing(self, tmp_path) -> None:
+        dger = _make_dger_mock(
+            mes_inicio=7, ano_inicio=2024, num_anos=3, num_anos_pos=1
+        )
+        patamar = self._per_stage_durations(dger, range(30))
+
+        with dx.collect() as found:
+            fractions = self._fractions(tmp_path, dger, patamar, 20)
+
+        assert [d.code for d in found] == []
+        assert len(fractions) == 32
+        for k in range(12):
+            assert fractions[20 + k] == fractions[8 + k]
+
+    def test_a_study_month_without_a_duration_ignores_rows_after_the_transition(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        march_2025 = 14
+        patamar = self._per_stage_durations(
+            dger, [stage for stage in range(36) if stage != march_2025]
+        )
+
+        with dx.collect() as found:
+            fractions = self._fractions(tmp_path, dger, patamar, 20)
+
+        assert fractions[march_2025] == pytest.approx((1 / 3, 1 / 3, 1 / 3))
         assert [d.code for d in found] == ["patamar-duration-missing"]
 
 

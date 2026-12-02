@@ -68,8 +68,12 @@ def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
     post-study stages in order.
 
     ``patamar.dat`` lists the study years; a later year repeats the last listed
-    year, and a block with no duration takes an equal share, with a warning.
+    year, and a block with no duration takes an equal share, with a warning. On a
+    shortened horizon the rows dated after the transition are left out, and a
+    post-study stage repeats the stage :meth:`StudyHorizon.post_study_source_stage`
+    names.
     """
+    horizon = case.horizon
     df_pat = case.patamar.duracao_mensal_patamares
     num_patamares: int = case.patamar.numero_patamares or 1
     lookup: dict[tuple[int, int, int], float] = {}
@@ -77,15 +81,21 @@ def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
     if df_pat is not None and not df_pat.empty:
         for _, row in df_pat.iterrows():
             cal_year = int(row["data"].year)
-            lookup[(cal_year, int(row["data"].month), int(row["patamar"]))] = float(
-                row["valor"]
-            )
+            cal_month = int(row["data"].month)
+            if horizon.after_transition(horizon.stage_of(cal_year, cal_month)):
+                continue
+            lookup[(cal_year, cal_month, int(row["patamar"]))] = float(row["valor"])
             if last_year is None or cal_year > last_year:
                 last_year = cal_year
 
     fractions: list[tuple[float, ...]] = []
     missing: list[list[object]] = []
-    for stage_id, stage_date in enumerate(stage_dates_for(case.horizon)):
+    for stage_id, stage_date in enumerate(stage_dates_for(horizon)):
+        if horizon.after_transition(stage_id):
+            source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+            assert source is not None  # None only below the 12-stage study-months floor
+            fractions.append(fractions[source])
+            continue
         year, month = stage_date.year, stage_date.month
         stage: list[float] = []
         for pat_idx in range(1, num_patamares + 1):
@@ -339,7 +349,8 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     """Convert the source model temporal configuration to a Novomodelo ``stages.json`` dict.
 
     Reads ``dger.dat`` and ``patamar.dat`` from *case* and produces a
-    dict that conforms to ``stages.schema.json``.
+    dict that conforms to ``stages.schema.json``. On a shortened horizon a
+    post-study stage takes its risk measure from the stage it repeats.
 
     Parameters
     ----------
@@ -383,13 +394,17 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     horizon = case.horizon
     study_months = horizon.study_months
-    # Post-study adds num_anos_pos full calendar years after that.
     pos_months = horizon.pos_months
     total_months = study_months + pos_months
 
     year = start_year
     month = start_month
     for stage_id in range(total_months):
+        risk_date = (year, month)
+        if horizon.after_transition(stage_id):
+            source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+            assert source is not None  # None only below the 12-stage study-months floor
+            risk_date = horizon.year_month(source)
         stages.append(
             _study_stage(
                 stage_id,
@@ -398,7 +413,7 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
                 fractions[stage_id],
                 names,
                 num_openings=num_scenarios,
-                risk_measure=risk_policy.for_month(year, month),
+                risk_measure=risk_policy.for_month(*risk_date),
                 deterministic=deterministic,
             )
         )
