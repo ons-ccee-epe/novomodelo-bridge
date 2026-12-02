@@ -192,6 +192,7 @@ def _run_newave_conversion(args: ConvertArgs) -> None:
         command="convert newave",
         discover=NewaveFiles.from_directory,
         console=err_console,
+        study_months=args.study_months,
     )
 
     # ``--validate`` failure flips the exit code, never the status (verdict

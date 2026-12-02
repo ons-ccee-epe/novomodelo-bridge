@@ -63,6 +63,8 @@ class ConversionManifest(ProvenanceManifest):
     # Minimum novomodelo version the converted output requires; ``convert`` sets it
     # on every case.
     min_novomodelo_version: str | None = None
+    # The ``--study-months`` value as given; ``None`` without it and on DECOMP.
+    study_months: int | None = None
 
     _NOT_FOUND_LABEL: ClassVar[str] = "Conversion manifest"
 
@@ -78,6 +80,7 @@ class ConversionManifest(ProvenanceManifest):
         diagnostics_summary: dict[str, int],
         diagnostics: list[dict[str, object]],
         min_novomodelo_version: str | None = None,
+        study_months: int | None = None,
     ) -> ConversionManifest:
         """Build a manifest, capturing bridge version, git SHA, and UTC time.
 
@@ -87,8 +90,9 @@ class ConversionManifest(ProvenanceManifest):
         :func:`novomodelo_bridge.core.git.git_sha`. The
         ``source_dir`` / ``output_dir`` paths are stringified via ``str(...)``.
         ``min_novomodelo_version`` records the minimum novomodelo version the output
-        requires (``None`` only when omitted, e.g. by an older caller). The
-        remaining data fields are caller-supplied.
+        requires (``None`` only when omitted, e.g. by an older caller), and
+        ``study_months`` the ``--study-months`` value as given. The remaining data
+        fields are caller-supplied.
         """
         return cls(
             command=command,
@@ -102,6 +106,7 @@ class ConversionManifest(ProvenanceManifest):
             diagnostics_summary=diagnostics_summary,
             diagnostics=diagnostics,
             min_novomodelo_version=min_novomodelo_version,
+            study_months=study_months,
         )
 
 
@@ -114,6 +119,7 @@ def _write_conversion_manifest(
     discover: Callable[[Path], NewaveFiles | DecompFiles],
     console: Console,
     diagnostics: Sequence[Diagnostic] | None = None,
+    study_months: int | None = None,
 ) -> None:
     """Write the conversion provenance manifest into ``dst`` as JSON.
 
@@ -161,6 +167,7 @@ def _write_conversion_manifest(
         diagnostics_summary=summarize_diagnostics(run_diagnostics),
         diagnostics=[d.to_dict() for d in run_diagnostics],
         min_novomodelo_version=MIN_NOVOMODELO_VERSION,
+        study_months=study_months,
     )
 
     path = dst / MANIFEST_FILE

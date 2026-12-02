@@ -347,3 +347,69 @@ def test_from_json_missing_min_novomodelo_version(tmp_path: Path) -> None:
     manifest = ConversionManifest.from_json(path)
 
     assert manifest.min_novomodelo_version is None
+
+
+def test_study_months_round_trip(tmp_path: Path) -> None:
+    manifest = ConversionManifest.create(
+        "convert newave",
+        tmp_path,
+        tmp_path,
+        entity_counts={},
+        input_files=[],
+        diagnostics_summary={},
+        diagnostics=[],
+        study_months=36,
+    )
+
+    path = tmp_path / "conversion_manifest.json"
+    manifest.to_json(path)
+    restored = ConversionManifest.from_json(path)
+
+    assert restored.study_months == 36
+
+
+def test_study_months_defaults_none() -> None:
+    manifest = ConversionManifest.create(
+        "convert newave",
+        Path("src"),
+        Path("dst"),
+        entity_counts={},
+        input_files=[],
+        diagnostics_summary={},
+        diagnostics=[],
+    )
+
+    assert manifest.study_months is None
+
+
+def test_from_json_missing_study_months(tmp_path: Path) -> None:
+    """A manifest written before the key existed loads with ``study_months`` ``None``."""
+    data = _base_manifest_data()
+    assert "study_months" not in data
+    path = tmp_path / "conversion_manifest.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    manifest = ConversionManifest.from_json(path)
+
+    assert manifest.study_months is None
+
+
+def test_study_months_follows_min_novomodelo_version(tmp_path: Path) -> None:
+    """The key sits right after ``min_novomodelo_version``, also at its default."""
+    manifest = ConversionManifest.create(
+        "convert newave",
+        tmp_path,
+        tmp_path,
+        entity_counts={},
+        input_files=[],
+        diagnostics_summary={},
+        diagnostics=[],
+        min_novomodelo_version="0.9.1",
+    )
+
+    path = tmp_path / "conversion_manifest.json"
+    manifest.to_json(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+
+    keys = list(data)
+    assert keys.index("study_months") == keys.index("min_novomodelo_version") + 1
