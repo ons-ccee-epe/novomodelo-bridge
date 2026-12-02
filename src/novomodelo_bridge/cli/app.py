@@ -15,8 +15,9 @@ from novomodelo_bridge import __version__
 from novomodelo_bridge.cli.args import (
     CheckArgs,
     CompareArgs,
-    ConvertArgs,
     DashboardArgs,
+    DecompConvertArgs,
+    NewaveConvertArgs,
 )
 from novomodelo_bridge.cli.check import _run_check, _run_decomp_check
 from novomodelo_bridge.cli.compare import _run_decomp_comparison, _run_newave_comparison
@@ -263,7 +264,7 @@ def _convert_newave(
     """Convert a NEWAVE case directory to a Novomodelo case directory."""
     _configure_logging(verbose, log_file)
     _run_newave_conversion(
-        ConvertArgs(
+        NewaveConvertArgs(
             src=src,
             dst=dst,
             validate=validate,
@@ -352,7 +353,7 @@ def _convert_decomp(
     """
     _configure_logging(verbose, log_file)
     _run_decomp_conversion(
-        ConvertArgs(
+        DecompConvertArgs(
             src=src,
             dst=dst,
             force=force,

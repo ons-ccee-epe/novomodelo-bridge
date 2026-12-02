@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, NoReturn
 
 import typer
 
-from novomodelo_bridge.cli.args import ConvertArgs
+from novomodelo_bridge.cli.args import (
+    ConvertArgs,
+    DecompConvertArgs,
+    NewaveConvertArgs,
+)
 from novomodelo_bridge.cli.conversion_manifest import (
     MANIFEST_FILE,
     _write_conversion_manifest,
@@ -107,7 +111,7 @@ def _write_diagnostics_json(
         print_status(f"Diagnostics written to {path}", console=console)
 
 
-def _run_newave_conversion(args: ConvertArgs) -> None:
+def _run_newave_conversion(args: NewaveConvertArgs) -> None:
     """Execute the convert newave subcommand."""
     from novomodelo_bridge.newave.files import NewaveFiles
     from novomodelo_bridge.newave.pipeline import (
@@ -331,7 +335,7 @@ _DECOMP_VALIDATION_WHITELIST: tuple[str, ...] = ("external-solver interoperabili
 def _handle_boundary_fcf_failure(
     exc: Exception,
     report: ConversionReport,
-    args: ConvertArgs,
+    args: DecompConvertArgs,
     *,
     summary: dict[str, object],
     fcf_diags: Sequence[Diagnostic],
@@ -384,7 +388,7 @@ def _handle_boundary_fcf_failure(
 
 def _import_decomp_boundary_fcf(
     report: ConversionReport,
-    args: ConvertArgs,
+    args: DecompConvertArgs,
     *,
     summary: dict[str, object],
     fcf_inputs: FcfInputs,
@@ -457,7 +461,7 @@ def _import_decomp_boundary_fcf(
 
 def _conclude_decomp_conversion(
     report: ConversionReport,
-    args: ConvertArgs,
+    args: DecompConvertArgs,
     *,
     summary: dict[str, object],
     combined_diagnostics: Sequence[Diagnostic],
@@ -514,7 +518,7 @@ def _conclude_decomp_conversion(
     _gate_convert_exit(status, validation_failed=validation_failed)
 
 
-def _run_decomp_conversion(args: ConvertArgs) -> None:
+def _run_decomp_conversion(args: DecompConvertArgs) -> None:
     """Execute the convert decomp subcommand.
 
     The boundary-FCF import (skipped by ``--no-fcf``) runs before the manifest
