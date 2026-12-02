@@ -12,7 +12,7 @@ import pyarrow as pa
 import pytest
 
 from novomodelo_bridge.newave.case import NewaveCase
-from novomodelo_bridge.newave.horizon import study_horizon
+from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
 from tests.newave.conftest import (
@@ -826,6 +826,206 @@ class TestConvertLineBoundsShortened:
             assert block0.loc[t, "direct_mw"] == pytest.approx(
                 1034 * (0.5 + window_stage / 100)
             )
+
+
+def _ncs_rows(
+    block: int, stages: range, value: Callable[[int], float], sub: int = 1
+) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": sub,
+            "indice_bloco": block,
+            "fonte": "PCH",
+            "data": _stage_date(s),
+            "valor": value(s),
+        }
+        for s in stages
+    ]
+
+
+def _ncs_pos_rows(block: int, value: float) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": 1,
+            "indice_bloco": block,
+            "fonte": "PCH",
+            "data": datetime.datetime(POST_STUDY_YEAR, month, 1),
+            "valor": value,
+        }
+        for month in range(1, 13)
+    ]
+
+
+def _ncs_factor_rows(stages: range, value: Callable[[int], float]) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": 1,
+            "indice_bloco": 1,
+            "patamar": 1,
+            "data": _stage_date(s),
+            "valor": value(s),
+        }
+        for s in stages
+    ]
+
+
+def _ncs_pos_factor_rows(value: float) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": 1,
+            "indice_bloco": 1,
+            "patamar": 1,
+            "data": datetime.datetime(POST_STUDY_YEAR, month, 1),
+            "valor": value,
+        }
+        for month in range(1, 13)
+    ]
+
+
+class TestNcsShortenedHorizon:
+    _ID_MAP = NewaveIdMap(subsystem_ids=[1, 2], hydro_codes=[], thermal_codes=[])
+
+    def _make_case(
+        self,
+        tmp_path: Path,
+        ncs_rows: list[dict],
+        factor_rows: list[dict],
+        study_months: int | None,
+    ) -> NewaveCase:
+        dger = _make_dger_mock(2024, 1, 3)
+        dger.num_anos_pos_estudo = 1
+        dger.ano_inicial_historico = 1931
+        sistema = MagicMock()
+        sistema.geracao_usinas_nao_simuladas = pd.DataFrame(ncs_rows)
+        patamar = MagicMock()
+        patamar.usinas_nao_simuladas = pd.DataFrame(factor_rows)
+        patamar.numero_patamares = 1
+        return make_case(
+            tmp_path,
+            sistema=sistema,
+            dger=dger,
+            patamar=patamar,
+            horizon=study_horizon(dger, study_months=study_months),
+        )
+
+    def _sources(self, case: NewaveCase) -> list[dict]:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_non_controllable_sources,
+        )
+
+        doc = convert_non_controllable_sources(case, self._ID_MAP)
+        return doc["non_controllable_sources"]
+
+    def _means(self, case: NewaveCase) -> dict[int, dict[int, float]]:
+        from novomodelo_bridge.newave.converters.network import convert_ncs_stats
+
+        stats = convert_ncs_stats(case, self._ID_MAP).to_pandas()
+        return {
+            ncs_id: rows.set_index("stage_id")["mean"].to_dict()
+            for ncs_id, rows in stats.groupby("ncs_id")
+        }
+
+    def _factor_rows(self, case: NewaveCase) -> list[dict]:
+        from novomodelo_bridge.newave.converters.network import convert_ncs_factors
+
+        return convert_ncs_factors(case, self._ID_MAP)["non_controllable_factors"]
+
+    def _factors(self, case: NewaveCase) -> dict[int, float]:
+        return {
+            r["stage_id"]: r["block_factors"][0]["factor"]
+            for r in self._factor_rows(case)
+            if r["ncs_id"] == 0
+        }
+
+    def test_post_study_generation_repeats_the_window(self, tmp_path) -> None:
+        rows = _ncs_rows(1, range(36), lambda s: 200.0 + s) + _ncs_pos_rows(1, 400.0)
+        case = self._make_case(tmp_path, rows, [], 20)
+
+        means = self._means(case)[0]
+
+        assert self._sources(case)[0]["max_generation_mw"] == 400.0
+        for s in range(20):
+            assert means[s] == pytest.approx((200 + s) / 400)
+        for t in range(20, 32):
+            window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert means[t] == pytest.approx((200 + window_stage) / 400)
+
+    def test_full_horizon_reads_pos(self, tmp_path) -> None:
+        rows = _ncs_rows(1, range(36), lambda s: 200.0 + s) + _ncs_pos_rows(1, 400.0)
+
+        deck_length = self._means(self._make_case(tmp_path, rows, [], None))[0]
+        one_short_case = self._make_case(tmp_path, rows, [], 35)
+        one_short = self._means(one_short_case)[0]
+
+        assert [deck_length[t] for t in range(36, 48)] == [1.0] * 12
+        for t in range(35, 47):
+            window_stage = one_short_case.horizon.post_study_source_stage(
+                t, seasonalize=True
+            )
+            assert one_short[t] == pytest.approx((200 + window_stage) / 400)
+            assert one_short[t] != 1.0
+
+    def test_block_listed_after_the_transition_keeps_its_id_and_does_not_generate(
+        self, tmp_path
+    ) -> None:
+        rows = (
+            _ncs_rows(1, range(36), lambda s: 200.0 + s)
+            + _ncs_pos_rows(1, 400.0)
+            + _ncs_rows(2, range(24, 36), lambda s: 50.0 + s)
+        )
+        case = self._make_case(tmp_path, rows, [], 20)
+
+        sources = self._sources(case)
+        means = self._means(case)
+
+        assert sources == self._sources(self._make_case(tmp_path, rows, [], None))
+        assert [n["max_generation_mw"] for n in sources] == [400.0, 85.0]
+        assert means[1] == dict.fromkeys(range(20, 32), 0.0)
+
+    @pytest.mark.parametrize("study_months", [12, 20, 35])
+    def test_entity_set_and_ids_do_not_depend_on_the_study_months(
+        self, tmp_path, study_months
+    ) -> None:
+        rows = (
+            _ncs_rows(1, range(30, 36), lambda s: 100.0 + s)
+            + _ncs_rows(2, range(36), lambda s: 200.0 + s)
+            + _ncs_pos_rows(2, 400.0)
+            + _ncs_rows(1, range(36), lambda s: 300.0, sub=2)
+        )
+        factors = _ncs_factor_rows(range(36), lambda s: 0.5)
+        case = self._make_case(tmp_path, rows, factors, study_months)
+
+        sources = self._sources(case)
+
+        assert sources == self._sources(self._make_case(tmp_path, rows, factors, None))
+        assert [n["id"] for n in sources] == [0, 1, 2]
+        assert set(self._means(case)) == {0, 1, 2}
+        assert {r["ncs_id"] for r in self._factor_rows(case)} == {0, 1, 2}
+
+    def test_post_study_factors_repeat_the_window(self, tmp_path) -> None:
+        ncs = _ncs_rows(1, range(36), lambda s: 200.0)
+        factors = _ncs_factor_rows(
+            range(36), lambda s: 0.5 + s / 100
+        ) + _ncs_pos_factor_rows(0.2)
+        case = self._make_case(tmp_path, ncs, factors, 20)
+
+        shortened = self._factors(case)
+        deck_length = self._factors(self._make_case(tmp_path, ncs, factors, None))
+        one_short_case = self._make_case(tmp_path, ncs, factors, 35)
+        one_short = self._factors(one_short_case)
+
+        for s in range(20):
+            assert shortened[s] == pytest.approx(0.5 + s / 100)
+        for t in range(20, 32):
+            window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert shortened[t] == pytest.approx(0.5 + window_stage / 100)
+        assert [deck_length[t] for t in range(36, 48)] == [0.2] * 12
+        for t in range(35, 47):
+            window_stage = one_short_case.horizon.post_study_source_stage(
+                t, seasonalize=True
+            )
+            assert one_short[t] == pytest.approx(0.5 + window_stage / 100)
+            assert one_short[t] != 0.2
 
 
 # ---------------------------------------------------------------------------

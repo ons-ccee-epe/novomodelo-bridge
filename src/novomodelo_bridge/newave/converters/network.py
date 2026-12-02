@@ -1171,8 +1171,10 @@ def convert_line_bounds(
 
 
 def _in_study_horizon(dt: object, horizon: StudyHorizon) -> bool:
-    """Return True if *dt* falls within the study + post-study horizon.
+    """Return True if *dt* falls within the deck's study + post-study horizon.
 
+    Bounded by ``deck_total_stages``, not ``total_stages``: the entity set and its
+    ids come from the whole deck at every study length.
     Year == ``POST_STUDY_YEAR`` marks a post-study entry (inewave convention).
     """
     if not isinstance(dt, date) or is_na(dt):
@@ -1180,7 +1182,7 @@ def _in_study_horizon(dt: object, horizon: StudyHorizon) -> bool:
     yr = dt.year
     if yr == POST_STUDY_YEAR:
         return True
-    return 0 <= horizon.stage_of(yr, dt.month) < horizon.total_stages
+    return 0 <= horizon.stage_of(yr, dt.month) < horizon.deck_total_stages
 
 
 def _build_ncs_group_to_id(
@@ -1409,7 +1411,7 @@ def convert_ncs_factors(
     NcsKey = tuple  # (sub_code, bloco, yr, cal_month, block_id)
     factor_map: dict[NcsKey, float] = {}
 
-    for _, row in df.iterrows():
+    for _, row in _rows_before_transition(df, horizon).iterrows():
         sub_code = int(row["codigo_submercado"])
         bloco = int(row["indice_bloco"])
         block_id = (int(row["patamar"]) - 1) % num_blocks
@@ -1479,6 +1481,28 @@ def convert_ncs_factors(
     }
 
 
+def _ncs_bounds_by_month(
+    frame: pd.DataFrame,
+) -> dict[tuple[int, int, int, int], float]:
+    """``(sub_code, bloco, year, cal_month)`` -> MW of the listed rows; year 9999
+    keeps its own key, the post-study entries."""
+    bounds: dict[tuple[int, int, int, int], float] = {}
+    for _, row in frame.iterrows():
+        val_raw = row["valor"]
+        if is_na(val_raw):
+            continue
+        dt = row["data"]
+        bounds[
+            (
+                int(row["codigo_submercado"]),
+                int(row["indice_bloco"]),
+                int(dt.year),
+                int(dt.month),
+            )
+        ] = float(val_raw)
+    return bounds
+
+
 def convert_ncs_stats(
     case: NewaveCase,
     id_map: NewaveIdMap,
@@ -1533,24 +1557,8 @@ def convert_ncs_stats(
     start_year = horizon.start_year
     total_stages = horizon.total_stages
 
-    # Columns: codigo_submercado, indice_bloco, fonte, data, valor
-    # Build per-(sub_code, bloco, yr, cal_month) -> valor lookup.
-    # year == 9999 rows are stored with key yr=9999 for post-study seasonal
-    # repeat logic handled below.
-    BoundsKey = tuple  # (sub_code, bloco, yr, cal_month)
-    bounds_map: dict[BoundsKey, float] = {}
-
-    for _, row in df_raw.iterrows():
-        val_raw = row["valor"]
-        if is_na(val_raw):
-            continue
-        val = float(val_raw)
-        sub_code = int(row["codigo_submercado"])
-        bloco = int(row["indice_bloco"])
-        dt = row["data"]
-        yr = int(dt.year)
-        cal_month = int(dt.month)
-        bounds_map[(sub_code, bloco, yr, cal_month)] = val
+    deck_bounds = _ncs_bounds_by_month(df_raw)
+    bounds_map = _ncs_bounds_by_month(_rows_before_transition(df_raw, horizon))
 
     # Build last-year seasonal fallback (for post-study and missing study stages).
     # Use year == 9999 rows preferentially as post-study entries; otherwise use
@@ -1569,12 +1577,13 @@ def convert_ncs_stats(
     # Use the shared canonical NCS group -> ID mapping.
     ncs_group_map = _build_ncs_group_to_id(case, id_map)
 
-    # Compute max_generation_mw per NCS entity.
+    # Capacity is the entity's max_generation_mw: it reads the whole deck, not the
+    # rows before the transition, so it does not shrink with the study length.
     max_gen_per_ncs: dict[int, float] = {}
     for (sub_code, bloco), ncs_id in ncs_group_map.items():
         vals = [
             v
-            for (sc, bl, _yr, _cm), v in bounds_map.items()
+            for (sc, bl, _yr, _cm), v in deck_bounds.items()
             if sc == sub_code and bl == bloco
         ]
         max_gen_per_ncs[ncs_id] = max(vals) if vals else 0.0
@@ -1597,6 +1606,10 @@ def convert_ncs_stats(
                 gen_mw = bounds_map.get((sub_code, bloco, y, m))
                 if gen_mw is None:
                     gen_mw = last_bounds.get((sub_code, bloco, m))
+
+            # Dated only after the transition: must not generate in the post-study.
+            if gen_mw is None and horizon.after_transition(stage_id):
+                gen_mw = 0.0
 
             if gen_mw is not None:
                 mean = gen_mw / max_gen if max_gen > 0 else 0.0
