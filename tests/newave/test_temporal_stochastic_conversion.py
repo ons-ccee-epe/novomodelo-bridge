@@ -23,6 +23,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
 
@@ -1082,6 +1083,39 @@ class TestConvertConfig:
         src = result["simulation"]["scenario_source"]
         assert src["inflow"]["scheme"] == "historical"
         assert src["historical_years"] == {"from": 1932, "to": 2018}
+
+    @pytest.mark.parametrize(("study_months", "range_to"), [(None, 2018), (12, 2019)])
+    def test_shist_range_follows_the_study_months(
+        self, tmp_path, study_months, range_to
+    ) -> None:
+        """shist.varredura=1 → the range ends ano_inicio_estudo minus the
+        calendar years the converted horizon touches, so a shortened study
+        reaches a later start year."""
+        dger = _make_dger_mock(
+            tipo_execucao=1,
+            tipo_simulacao_final=2,
+            mes_inicio=8,
+            ano_inicio=2024,
+            num_anos=3,
+            num_anos_pos=3,
+        )
+
+        mock_shist = MagicMock()
+        mock_shist.varredura = 1
+        mock_shist.ano_inicio_varredura = 1932
+        mock_shist.anos_inicio_simulacoes = []
+        case = make_case(
+            tmp_path,
+            dger=dger,
+            shist=mock_shist,
+            horizon=study_horizon(dger, study_months=study_months),
+        )
+
+        from novomodelo_bridge.newave.converters.temporal import convert_config
+
+        result = convert_config(case)
+        src = result["simulation"]["scenario_source"]
+        assert src["historical_years"] == {"from": 1932, "to": range_to}
 
     def test_shist_varredura_1_range_collapse_clamps(self, tmp_path) -> None:
         """When the horizon is wider than the gap between ano_inicio_varredura

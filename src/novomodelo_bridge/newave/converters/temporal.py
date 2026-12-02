@@ -35,7 +35,7 @@ from novomodelo_bridge.core.season_calendar import (
     monthly_season_definitions,
 )
 from novomodelo_bridge.newave.case import NewaveCase, hydro_plant_table
-from novomodelo_bridge.newave.horizon import stage_dates_for, study_horizon, study_start
+from novomodelo_bridge.newave.horizon import stage_dates_for, study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
@@ -382,7 +382,6 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     transitions: list[dict] = []
 
     horizon = case.horizon
-    # Study runs from mes_inicio to December of (ano_inicio + num_anos - 1).
     study_months = horizon.study_months
     # Post-study adds num_anos_pos full calendar years after that.
     pos_months = horizon.pos_months
@@ -490,20 +489,17 @@ def _historical_years_from_shist(
       emit as an array.
     - ``shist.varredura == 1`` — range starting at ``ano_inicio_varredura``;
       the end is the most recent historical year for which a scenario still
-      has enough forward data to cover the full simulation horizon
-      (``num_anos_estudo + num_anos_pos_estudo``).  Computed as
-      ``ano_inicio_estudo − 1 − horizon_years + 1 = ano_inicio_estudo
-      − horizon_years``: the last historical year is taken to be
-      ``ano_inicio_estudo − 1`` and the scenario must fit inside it.
+      has enough forward data to cover the converted horizon, whose span is
+      its ``calendar_years``.  Computed as ``ano_inicio_estudo − 1 −
+      calendar_years + 1 = ano_inicio_estudo − calendar_years``: the last
+      historical year is taken to be ``ano_inicio_estudo − 1`` and the
+      scenario must fit inside it.
 
     When ``shist.dat`` is absent, fall back to the default of
     ``{from: ano_inicial_historico + 1, to: ano_inicio_estudo - 1}`` so the
     output remains valid even for cases that ship without an Shist file.
     """
     ano_inicio: int = int(dger.ano_inicio_estudo or 2020)
-    horizon = study_horizon(dger)
-    num_anos = horizon.num_anos
-    num_anos_pos = horizon.num_anos_pos
 
     shist = case.shist
     if shist is None:
@@ -541,11 +537,9 @@ def _historical_years_from_shist(
             return [ano_inicio - 1]
         return [int(y) for y in years_raw]
 
-    # varredura == 1 → range.  The most recent valid start year is
-    # ano_inicio_estudo - horizon_years so the scenario fits in history.
-    horizon_years = num_anos + num_anos_pos
+    horizon = case.horizon
     range_from = int(shist.ano_inicio_varredura or (dger.ano_inicial_historico or 1931))
-    range_to = ano_inicio - horizon_years
+    range_to = ano_inicio - horizon.calendar_years
     if range_to < range_from:
         emit(
             Diagnostic(
@@ -555,7 +549,7 @@ def _historical_years_from_shist(
                 title="Historical simulation range starts too late",
                 summary=(
                     f"shist.dat starts the historical range in {range_from}, but "
-                    f"a {horizon_years}-year sequence must end before the study "
+                    f"a {horizon.calendar_years}-year sequence must end before the study "
                     f"starts, so the latest start year is {range_to}. The case "
                     f"simulates the one sequence starting in {range_from}, and "
                     "its simulated statistics differ from NEWAVE's."
