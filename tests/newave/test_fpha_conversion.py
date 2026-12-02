@@ -1186,6 +1186,19 @@ class TestFphaConverters:
         with pytest.raises(SourceFileError, match="2026/12"):
             fpha_reference_volumes(case, case.hidr.cadastro)
 
+    def test_reference_rows_still_reject_a_gap_in_the_deck_post_study(
+        self, tmp_path: Path
+    ) -> None:
+        case = self._case(
+            tmp_path,
+            dger_fields={"num_anos_pos": 1},
+            volumes_referencia=self._volumes_referencia(
+                [(1, "2025-01-01", "2030-11-01", 900.0)]
+            ),
+        )
+        with pytest.raises(SourceFileError, match="2030/12"):
+            fpha_reference_volumes(case, case.hidr.cadastro)
+
     def test_reference_rows_reject_a_post_study_month_the_deck_cannot_repeat(
         self, tmp_path: Path
     ) -> None:
