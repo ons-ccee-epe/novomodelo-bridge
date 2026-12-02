@@ -885,6 +885,43 @@ class TestRowsBeforeCutoff:
             horizon = study_horizon(dger, post_study_months=post_study_months)
             assert _rows_before_cutoff(frame, horizon) is frame
 
+    @pytest.mark.parametrize(
+        ("deck_post_study_years", "study_months", "post_study_months", "kept_years"),
+        [
+            pytest.param(
+                2, None, 12, [2024, 2027, POST_STUDY_YEAR], id="below-the-deck"
+            ),
+            pytest.param(
+                1, None, 24, [2024, 2027, POST_STUDY_YEAR], id="above-the-deck"
+            ),
+            pytest.param(1, 20, None, [2024], id="shortened-study"),
+        ],
+    )
+    def test_post_study_rows_are_left_out_only_by_a_shortened_study(
+        self, deck_post_study_years, study_months, post_study_months, kept_years
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import _rows_before_cutoff
+
+        horizon = study_horizon(
+            self._dger(deck_post_study_years),
+            study_months=study_months,
+            post_study_months=post_study_months,
+        )
+        frame = pd.DataFrame(
+            {
+                "data": [
+                    _stage_date(10),
+                    _stage_date(47),
+                    datetime.datetime(POST_STUDY_YEAR, 1, 1),
+                ],
+                "valor": 1.0,
+            }
+        )
+
+        kept = _rows_before_cutoff(frame, horizon)
+
+        assert [dt.year for dt in kept["data"]] == kept_years
+
 
 def _ncs_rows(
     block: int, stages: range, value: Callable[[int], float], sub: int = 1
@@ -1064,6 +1101,25 @@ class TestNcsShortenedHorizon:
         assert len(means) == 48
         for s in range(48):
             assert means[s] == pytest.approx((200 + s) / 259)
+
+    @pytest.mark.parametrize(
+        "post_study_months",
+        [pytest.param(6, id="below-the-deck"), pytest.param(24, id="above-the-deck")],
+    )
+    def test_post_study_generation_is_kept_when_only_the_post_study_length_changes(
+        self, tmp_path, post_study_months
+    ) -> None:
+        rows = _ncs_rows(1, range(36), lambda s: 200.0 + s) + _ncs_pos_rows(1, 400.0)
+        case = self._make_case(
+            tmp_path, rows, [], None, post_study_months=post_study_months
+        )
+
+        means = self._means(case)[0]
+
+        assert len(means) == 36 + post_study_months
+        assert means[35] == pytest.approx(235 / 400)
+        for t in range(36, 36 + post_study_months):
+            assert means[t] == 1.0
 
     @pytest.mark.parametrize(
         ("num_anos_pos", "study_months", "post_study_months", "block_2", "stages"),

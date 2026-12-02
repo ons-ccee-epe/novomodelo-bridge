@@ -23,7 +23,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
-from novomodelo_bridge.newave.horizon import study_horizon
+from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
 
@@ -556,6 +556,61 @@ class TestBlockFractions:
         assert len(fractions) == 60
         assert fractions[36][0] == pytest.approx(0.1 + 36 / 1000)
         assert fractions[48:60] == fractions[36:48]
+
+    @staticmethod
+    def _with_post_study_durations(patamar: MagicMock) -> MagicMock:
+        """Adds the year-9999 rows of the deck's post-study: 0.5, 0.3, 0.2 in every month."""
+        post_study = pd.DataFrame(
+            [
+                {
+                    "data": datetime.datetime(POST_STUDY_YEAR, month, 1),
+                    "patamar": block,
+                    "valor": value,
+                }
+                for month in range(1, 13)
+                for block, value in enumerate((0.5, 0.3, 0.2), start=1)
+            ]
+        )
+        patamar.duracao_mensal_patamares = pd.concat(
+            [patamar.duracao_mensal_patamares, post_study], ignore_index=True
+        )
+        return patamar
+
+    @pytest.mark.parametrize(
+        "post_study_months",
+        [pytest.param(6, id="below-the-deck"), pytest.param(24, id="above-the-deck")],
+    )
+    def test_post_study_durations_are_kept_when_only_the_post_study_length_changes(
+        self, tmp_path, post_study_months
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._with_post_study_durations(
+            self._per_stage_durations(dger, range(36))
+        )
+
+        fractions = self._fractions(
+            tmp_path, dger, patamar, post_study_months=post_study_months
+        )
+
+        assert len(fractions) == 36 + post_study_months
+        assert fractions[35][0] == pytest.approx(0.1 + 35 / 1000)
+        for stage in range(36, 36 + post_study_months):
+            assert fractions[stage] == pytest.approx((0.5, 0.3, 0.2))
+
+    def test_a_shortened_study_ignores_the_post_study_durations(self, tmp_path) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        march_2025 = 14
+        patamar = self._with_post_study_durations(
+            self._per_stage_durations(
+                dger, [stage for stage in range(36) if stage != march_2025]
+            )
+        )
+
+        with dx.collect() as found:
+            fractions = self._fractions(tmp_path, dger, patamar, 20)
+
+        assert fractions[march_2025] == pytest.approx((1 / 3, 1 / 3, 1 / 3))
+        assert [d.code for d in found] == ["patamar-duration-missing"]
 
 
 class TestConvertStagesPreStudy:
@@ -2274,6 +2329,22 @@ class TestLoadFactorsOnShortenedHorizon:
             assert factors[stage] == pytest.approx(1 + source / 100)
         if post_study_months == 24:
             assert factors == deck
+
+    @pytest.mark.parametrize(
+        "post_study_months",
+        [pytest.param(6, id="below-the-deck"), pytest.param(24, id="above-the-deck")],
+    )
+    def test_post_study_factors_are_kept_when_only_the_post_study_length_changes(
+        self, tmp_path, post_study_months
+    ) -> None:
+        factors = self._block_0_factors(
+            tmp_path, None, pos_factor=2.0, post_study_months=post_study_months
+        )
+
+        assert len(factors) == 36 + post_study_months
+        assert factors[35] == pytest.approx(1 + 35 / 100)
+        for stage in range(36, 36 + post_study_months):
+            assert factors[stage] == pytest.approx(2.0)
 
 
 class TestLoadInputFindings:

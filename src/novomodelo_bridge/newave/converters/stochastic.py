@@ -116,7 +116,11 @@ def convert_load_factors(
         dt = row["data"]
         cal_month = int(dt.month)
         yr = int(dt.year)
-        if horizon.after_cutoff(horizon.stage_of(yr, cal_month)):
+        # Year-9999 rows survive a post-study length change; only a shortened
+        # study ignores them.
+        if horizon.after_cutoff(horizon.stage_of(yr, cal_month)) and (
+            yr != POST_STUDY_YEAR or horizon.is_shortened
+        ):
             continue
         block = (int(row["patamar"]) - 1) % num_patamares + 1
         val = float(row["valor"])

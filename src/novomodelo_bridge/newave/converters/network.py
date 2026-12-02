@@ -1050,13 +1050,19 @@ class _LineBoundRows:
 
 
 def _rows_before_cutoff(frame: pd.DataFrame, horizon: StudyHorizon) -> pd.DataFrame:
-    """Rows dated before the cutoff of a horizon that differs from the deck's;
-    the frame itself otherwise."""
+    """Rows dated before the cutoff of a horizon that differs from the deck's, and
+    the year-9999 post-study rows unless the study is shortened; the frame itself
+    otherwise."""
     if not horizon.differs_from_deck or frame.empty:
         return frame
     return frame[
         frame["data"].map(
-            lambda dt: not horizon.after_cutoff(horizon.stage_of(dt.year, dt.month))
+            lambda dt: (
+                not (
+                    horizon.after_cutoff(horizon.stage_of(dt.year, dt.month))
+                    and (dt.year != POST_STUDY_YEAR or horizon.is_shortened)
+                )
+            )
         )
     ]
 
@@ -1090,7 +1096,8 @@ def convert_line_bounds(
     month pattern instead, so a post-study stage can still carry a non-trivial
     block override even though its base bounds are frozen at the (possibly
     zero) freeze-point value. On a resized horizon the limits and factors
-    dated at or after the cutoff are left out.
+    dated at or after the cutoff are left out, and a shortened study also
+    leaves out the year-9999 post-study ones.
 
     Parameters
     ----------
