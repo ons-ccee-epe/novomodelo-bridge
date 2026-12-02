@@ -1669,6 +1669,77 @@ class TestConvertLoadStats:
         assert bus0_means[0] == pytest.approx(3000.0)
         assert bus0_means[1] == pytest.approx(2800.0)
 
+    @staticmethod
+    def _market_and_additional_load_means(
+        tmp_path, mock_cadic_cls, study_months: int | None
+    ) -> list[float]:
+        from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
+
+        market = [
+            {
+                "codigo_submercado": 1,
+                "data": datetime.datetime(2024 + stage // 12, stage % 12 + 1, 1),
+                "valor": 100.0 + stage,
+            }
+            for stage in range(36)
+        ] + [
+            {
+                "codigo_submercado": 1,
+                "data": datetime.datetime(9999, month, 1),
+                "valor": 500.0,
+            }
+            for month in range(1, 13)
+        ]
+        sistema = MagicMock()
+        sistema.mercado_energia = pd.DataFrame(market)
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
+            [
+                {
+                    "codigo_submercado": 1,
+                    "nome_submercado": "SE",
+                    "razao": "X",
+                    "data": datetime.datetime(year, month, 1),
+                    "valor": value,
+                }
+                for year, month, value in [(2025, 3, 7.0)]
+                + [(9999, month, 9.0) for month in range(1, 13)]
+            ]
+        )
+        dger = _make_load_stats_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        case = make_case(
+            make_nw_files(tmp_path, c_adic=tmp_path / "c_adic.dat"),
+            sistema=sistema,
+            dger=dger,
+            horizon=study_horizon(dger, study_months=study_months),
+        )
+        return convert_load_stats(case, _make_id_map_buses([1])).to_pydict()["mean_mw"]
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_shortened_post_study_repeats_the_window(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        means = self._market_and_additional_load_means(tmp_path, mock_cadic_cls, 20)
+
+        assert means[:20] == [
+            pytest.approx(100 + stage + (7.0 if stage == 14 else 0.0))
+            for stage in range(20)
+        ]
+        assert means[20:] == [
+            pytest.approx(100 + 8 + k + (7.0 if k == 6 else 0.0)) for k in range(12)
+        ]
+        assert not {500.0, 509.0} & set(means)
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_shortened_post_study_ignores_pos(self, mock_cadic_cls, tmp_path) -> None:
+        deck = self._market_and_additional_load_means(tmp_path, mock_cadic_cls, None)
+
+        assert deck[36:] == [pytest.approx(509.0)] * 12
+
+        shortened = self._market_and_additional_load_means(tmp_path, mock_cadic_cls, 35)
+
+        assert shortened[35:] == [pytest.approx(100 + 23 + k) for k in range(12)]
+        assert 509.0 not in shortened
+
 
 def _make_cadic_mock(rows: list[dict]) -> MagicMock:
     """Build a Cadic mock whose ``cargas`` matches inewave's schema."""
@@ -1881,6 +1952,78 @@ class TestLoadFactorsWithoutBlockFactors:
         assert undeclared.code == "load-factor-subsystem-undeclared"
         assert undeclared.table is not None
         assert undeclared.table.rows == [[9]]
+
+
+class TestLoadFactorsOnShortenedHorizon:
+    """A study shortened to N stages repeats the 12 stages before N, never a later year or POS."""
+
+    _ID_MAP = NewaveIdMap(subsystem_ids=[1], hydro_codes=[], thermal_codes=[])
+    _DGER = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+
+    def _block_0_factors(
+        self, tmp_path, study_months: int | None, *, pos_factor: float | None = None
+    ) -> dict[int, float]:
+        from novomodelo_bridge.newave.converters.stochastic import convert_load_factors
+
+        rows = [
+            {
+                "codigo_submercado": 1,
+                "data": datetime.datetime(2024 + stage // 12, stage % 12 + 1, 1),
+                "patamar": 1,
+                "valor": 1 + stage / 100,
+            }
+            for stage in range(36)
+        ]
+        if pos_factor is not None:
+            rows += [
+                {
+                    "codigo_submercado": 1,
+                    "data": datetime.datetime(9999, month, 1),
+                    "patamar": 1,
+                    "valor": pos_factor,
+                }
+                for month in range(1, 13)
+            ]
+        patamar = MagicMock(numero_patamares=1, carga_patamares=pd.DataFrame(rows))
+        case = make_case(
+            tmp_path,
+            patamar=patamar,
+            dger=self._DGER,
+            horizon=study_horizon(self._DGER, study_months=study_months),
+        )
+        result = convert_load_factors(case, self._ID_MAP)
+        return {
+            entry["stage_id"]: entry["block_factors"][0]["factor"]
+            for entry in result["load_factors"]
+        }
+
+    def test_post_study_repeats_the_window(self, tmp_path) -> None:
+        horizon = study_horizon(self._DGER, study_months=20)
+
+        factors = self._block_0_factors(tmp_path, 20)
+
+        assert len(factors) == 32
+        for stage in range(20):
+            assert factors[stage] == pytest.approx(1 + stage / 100)
+        for stage in range(20, 32):
+            source = horizon.post_study_source_stage(stage, seasonalize=True)
+            assert source is not None
+            assert factors[stage] == pytest.approx(1 + source / 100)
+
+    def test_pos_is_read_only_at_the_deck_length(self, tmp_path) -> None:
+        deck = self._block_0_factors(tmp_path, None, pos_factor=2.0)
+
+        assert [deck[stage] for stage in range(36, 48)] == [pytest.approx(2.0)] * 12
+
+        horizon = study_horizon(self._DGER, study_months=35)
+        shortened = self._block_0_factors(tmp_path, 35, pos_factor=2.0)
+
+        assert len(shortened) == 47
+        for stage in range(35, 47):
+            source = horizon.post_study_source_stage(stage, seasonalize=True)
+            assert source is not None
+            assert shortened[stage] == pytest.approx(1 + source / 100)
+        assert 2.0 not in shortened.values()
 
 
 class TestLoadInputFindings:

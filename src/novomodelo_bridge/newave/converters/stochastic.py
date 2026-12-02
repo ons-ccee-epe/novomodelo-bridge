@@ -43,7 +43,9 @@ def convert_load_factors(
     entry per patamar.
 
     For post-study stages (beyond the study horizon), the last available
-    year's factors are repeated seasonally (calendar-month match).
+    year's factors are repeated seasonally (calendar-month match). When the
+    study is shortened, the post-study repeats the 12 stages before the
+    transition.
 
     Parameters
     ----------
@@ -114,6 +116,8 @@ def convert_load_factors(
         dt = row["data"]
         cal_month = int(dt.month)
         yr = int(dt.year)
+        if horizon.after_transition(horizon.stage_of(yr, cal_month)):
+            continue
         block = (int(row["patamar"]) - 1) % num_patamares + 1
         val = float(row["valor"])
         study_lookup[(sub, yr, cal_month, block)] = val
@@ -258,6 +262,8 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
     The ``mercado_energia`` values from inewave are in average MW (the
     inewave library already converts from MWmonth to average MW), so no
     unit conversion is applied.  C_ADIC values are likewise in average MW.
+    When the study is shortened, the post-study repeats the 12 stages before
+    the transition, market and additional load together.
 
     Parameters
     ----------
@@ -347,13 +353,23 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
         for stage_id in range(total_stages):
             is_post_study = horizon.is_post_study(stage_id)
             if is_post_study:
-                val = pos_values.get(m)
-                if val is None:
-                    val = study_values.get((start_year + num_anos - 1, m), 0.0)
-                # C_ADIC post-study: use the post-study sentinel year.
-                val = (val or 0.0) + cadical_lookup.get(
-                    (sub_int, POST_STUDY_YEAR, m), 0.0
-                )
+                if horizon.is_shortened:
+                    source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+                    assert (
+                        source is not None
+                    )  # None only below the 12-stage study-months floor
+                    source_year, source_month = horizon.year_month(source)
+                    val = study_values.get(
+                        (source_year, source_month), 0.0
+                    ) + cadical_lookup.get((sub_int, source_year, source_month), 0.0)
+                else:
+                    val = pos_values.get(m)
+                    if val is None:
+                        val = study_values.get((start_year + num_anos - 1, m), 0.0)
+                    # C_ADIC post-study: use the post-study sentinel year.
+                    val = (val or 0.0) + cadical_lookup.get(
+                        (sub_int, POST_STUDY_YEAR, m), 0.0
+                    )
             else:
                 val = study_values.get((y, m), 0.0)
                 val += cadical_lookup.get((sub_int, y, m), 0.0)
