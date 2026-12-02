@@ -157,6 +157,7 @@ class TestConvertInitialConditions:
         duracao: int = 1,
         filling_start: str | None = None,
         study_months: int | None = None,
+        post_study_months: int | None = None,
     ):
         """A ``NewaveCase`` with JURUENA (NE+filling) for IC routing tests.
 
@@ -179,6 +180,7 @@ class TestConvertInitialConditions:
                 start_year=2024, start_month=9, num_anos=3, num_anos_pos=1
             ),
             study_months=study_months,
+            post_study_months=post_study_months,
         )
 
     def test_ne_plant_routed_to_filling_storage(self, tmp_path) -> None:
@@ -284,6 +286,32 @@ class TestConvertInitialConditions:
         assert {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}[2] == 2.93
         assert result["filling_storage"] == []
         assert not any(d.code == "initial-storage-clamped" for d in found)
+
+    @pytest.mark.parametrize(
+        ("filling_start", "post_study_months"),
+        [("2027-01-01", 0), ("2028-01-01", 24)],
+        ids=["cut-months", "added-months"],
+    )
+    def test_filling_cut_by_the_post_study_months_is_seeded_in_storage(
+        self, tmp_path, filling_start: str, post_study_months: int
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        result = convert_initial_conditions(
+            self._ne_filling_ic_case(
+                tmp_path,
+                volume_morto=50.0,
+                duracao=14,
+                filling_start=filling_start,
+                post_study_months=post_study_months,
+            ),
+            _ne_filling_id_map(),
+        )
+
+        assert {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}[2] == 2.93
+        assert result["filling_storage"] == []
 
     @pytest.mark.parametrize(
         "filling_start",

@@ -942,12 +942,12 @@ def _drop_outflow_before_filling(
 ) -> list[_BoundRow]:
     """*rows* without a filling plant's VAZMINT on its stages before filling
     starts, reported in one INFO note: the river passes the site untouched
-    there, so the minimum cannot bind. A filling that starts after the
-    transition never starts in the case, so every stage counts."""
+    there, so the minimum cannot bind. A filling that starts at or after the
+    cutoff never starts in the case, so every stage counts."""
     by_hydro = {plant.hydro_id: plant for plant in plants}
     starts = {
         plant.hydro_id: horizon.total_stages
-        if horizon.after_transition(plant.start_sid)
+        if horizon.after_cutoff(plant.start_sid)
         else plant.start_sid
         for plant in plants
     }
@@ -1122,7 +1122,7 @@ def _hold_at_dead_volume(
     cadastro: pd.DataFrame,
     horizon: StudyHorizon,
 ) -> list[_BoundRow]:
-    """One row per ``(hydro_id, stage_id)``, holding a filling the transition
+    """One row per ``(hydro_id, stage_id)``, holding a filling the cutoff
     cuts at its dead volume from the deck's entry to the horizon end.
 
     Such a plant is written with its entry at the horizon end, so on
@@ -1137,8 +1137,8 @@ def _hold_at_dead_volume(
     dead_volume = {
         (plant.hydro_id, stage_id): float(cadastro.loc[plant.code, "volume_minimo"])
         for plant in plants
-        if not horizon.after_transition(plant.start_sid)
-        and horizon.after_transition(plant.entry_sid)
+        if not horizon.after_cutoff(plant.start_sid)
+        and horizon.after_cutoff(plant.entry_sid)
         for stage_id in range(plant.entry_sid, horizon.total_stages)
     }
     rows: list[_BoundRow] = []

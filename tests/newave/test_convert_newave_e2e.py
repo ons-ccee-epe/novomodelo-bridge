@@ -30,6 +30,7 @@ from tests.conftest import (
     FloatDigitsKwargs,
     case_json_floats,
     requires_novomodelo_python,
+    write_cut_months_overlay,
     write_dormant_overlay,
 )
 
@@ -332,6 +333,62 @@ def test_study_months_overlay_validates(tmp_path: Path) -> None:
     }
 
     result = novomodelo.io.validate(str(dst))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
+    [filling] = [
+        warning
+        for warning in result["warnings"]
+        if warning["entity"] == f"Hydro {hydro_ids['FOZ DO PRATA']}"
+    ]
+    assert "never operates within this study" in filling["message"]
+    assert not [
+        warning
+        for warning in result["warnings"]
+        if warning["entity"] == f"Hydro {hydro_ids['ESTRELA']}"
+    ]
+
+
+@pytest.fixture(scope="module")
+def cut_months_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("cut_months")
+    dst = root / "case"
+    convert_newave_case(
+        write_cut_months_overlay(root / "deck"), dst, post_study_months=12
+    )
+    return dst
+
+
+def test_cut_months_overlay_writes_the_never_operating_encodings(
+    cut_months_case: Path,
+) -> None:
+    stages = _read_json(cut_months_case / "stages.json")["stages"]
+    assert len([stage for stage in stages if stage["id"] >= 0]) == 65
+    hydros = {
+        hydro["name"]: hydro
+        for hydro in _read_json(cut_months_case / "system" / "hydros.json")["hydros"]
+    }
+    initial = _read_json(cut_months_case / "initial_conditions.json")
+
+    estrela, foz = hydros["ESTRELA"], hydros["FOZ DO PRATA"]
+    assert estrela["entry_stage_id"] == 65
+    assert estrela.get("filling") is None
+    assert foz["entry_stage_id"] == 65
+    assert foz["filling"]["start_stage_id"] == 62
+    assert estrela["id"] in {seed["hydro_id"] for seed in initial["storage"]}
+    assert [seed["hydro_id"] for seed in initial["filling_storage"]] == [foz["id"]]
+
+
+@requires_novomodelo_python
+def test_cut_months_overlay_validates(cut_months_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    hydro_ids = {
+        hydro["name"]: hydro["id"]
+        for hydro in _read_json(cut_months_case / "system" / "hydros.json")["hydros"]
+    }
+
+    result = novomodelo.io.validate(str(cut_months_case))
 
     assert result["valid"] is True
     assert result["errors"] == []

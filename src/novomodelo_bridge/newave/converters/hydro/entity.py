@@ -349,9 +349,10 @@ def _filling_phase(
     ``entry_sid``. EX plants never enter this branch (filling_codes is the
     NE-with-exph set), so their entry/exit/filling stay None.
 
-    On a shortened horizon an entry dated after the transition is written as
+    On a resized horizon an entry dated at or after the cutoff (the stage from
+    which the deck's records are left out) is written as
     ``horizon.total_stages``, so the plant stays in the case without operating;
-    a filling that starts after the transition is then dropped, one already
+    a filling that starts at or after the cutoff is then dropped, one already
     under way keeps its block and its deck rate.
     """
     exph_df = context.exph_df
@@ -415,9 +416,9 @@ def _filling_phase(
     # entry_stage_id — novomodelo rejects start_stage_id >= entry_stage_id, so
     # no degenerate filling block is emitted.
     entry_stage_id = entry_sid
-    if horizon.after_transition(entry_sid):
+    if horizon.after_cutoff(entry_sid):
         entry_stage_id = horizon.total_stages
-        if horizon.after_transition(start_sid):
+        if horizon.after_cutoff(start_sid):
             filling = None
     return _FillingPhase(entry_stage_id, filling, operational_start_date, report_row)
 

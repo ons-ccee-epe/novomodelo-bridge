@@ -267,6 +267,64 @@ _EXPT_ROWS = (
     ),
 )
 
+_CUT_EXPH_PLANTS = (
+    (
+        ((0, " 260"), (5, "ESTRELA"), (18, "03/2032"), (31, " 4"), (35, "    0.0")),
+        (
+            (0, " 260"),
+            (5, "ESTRELA"),
+            (44, "07/2032"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (18, "10/2031"),
+            (31, " 6"),
+            (35, "    0.0"),
+        ),
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (44, "04/2032"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "   9"),
+            (5, "JAGUARA"),
+            (44, "03/2032"),
+            (52, " 106.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+)
+_CUT_EXPT_ROWS = (
+    (
+        (0, " 491"),
+        (5, "POTEF"),
+        (11, "  200.00"),
+        (20, "01 2032"),
+        (37, "CAMPO GRANDE"),
+    ),
+    (
+        (0, "   1"),
+        (5, "GTMIN"),
+        (11, "    0.00"),
+        (20, "01 2032"),
+        (28, "12 2032"),
+        (37, "ANGRA 1"),
+    ),
+)
+
 
 def write_dormant_overlay(dst: Path) -> Path:
     """Copy the NEWAVE mini deck to *dst* with an ``exph.dat`` and an ``expt.dat``
@@ -280,6 +338,23 @@ def write_dormant_overlay(dst: Path) -> Path:
     for plant in _EXPH_PLANTS:
         exph += [*(_fixed(70, *row) for row in plant), "9999"]
     expt = [*_EXPT_HEADER, *(_fixed(80, *row) for row in _EXPT_ROWS)]
+    (dst / "exph.dat").write_text("\n".join(exph) + "\n", encoding="utf-8")
+    (dst / "expt.dat").write_text("\n".join(expt) + "\n", encoding="utf-8")
+    return dst
+
+
+def write_cut_months_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with an ``exph.dat`` and an ``expt.dat``
+    whose entries are dated after the end of a case with one post-study year
+    (2031-12): a filling not started (ESTRELA, 260), a filling in progress (FOZ DO
+    PRATA, 96), one machine of an existing plant (JAGUARA, 9) and a POTEF thermal
+    (CAMPO GRANDE, 491), plus a GTMIN change (ANGRA 1, 1).
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    exph = [*_EXPH_HEADER, ""]
+    for plant in _CUT_EXPH_PLANTS:
+        exph += [*(_fixed(70, *row) for row in plant), "9999"]
+    expt = [*_EXPT_HEADER, *(_fixed(80, *row) for row in _CUT_EXPT_ROWS)]
     (dst / "exph.dat").write_text("\n".join(exph) + "\n", encoding="utf-8")
     (dst / "expt.dat").write_text("\n".join(expt) + "\n", encoding="utf-8")
     return dst

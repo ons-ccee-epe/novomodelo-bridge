@@ -638,6 +638,7 @@ class TestFillingOnShortenedHorizon:
         *,
         duracao: int,
         study_months: int | None = None,
+        post_study_months: int | None = None,
         filling_start: str | None = None,
     ) -> dict:
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
@@ -656,9 +657,11 @@ class TestFillingOnShortenedHorizon:
             ),
             exph=exph,
         )
-        if study_months is not None:
+        if study_months is not None or post_study_months is not None:
             case.__dict__["horizon"] = study_horizon(
-                case.dger, study_months=study_months
+                case.dger,
+                study_months=study_months,
+                post_study_months=post_study_months,
             )
         result = convert_hydros(case, _ne_filling_id_map())
         return next(h for h in result["hydros"] if h["name"] == "JURUENA")
@@ -710,6 +713,98 @@ class TestFillingOnShortenedHorizon:
         assert diag.table is not None
         row = dict(zip(diag.table.columns, diag.table.rows[0]))
         assert (row["Fill start"], row["Operates from"]) == (1, 15)
+
+    @pytest.mark.parametrize(
+        ("duracao", "post_study_months", "horizon_end"),
+        [(27, 0, 28), (30, 0, 28), (36, 6, 34)],
+        ids=[
+            "entering-at-the-horizon-end",
+            "entering-after-it",
+            "part-year-entering-after-it",
+        ],
+    )
+    def test_filling_in_progress_past_fewer_post_study_months_enters_at_the_horizon_end(
+        self, tmp_path, duracao: int, post_study_months: int, horizon_end: int
+    ) -> None:
+        cut = self._juruena(
+            tmp_path, duracao=duracao, post_study_months=post_study_months
+        )
+
+        assert cut["entry_stage_id"] == horizon_end
+        assert cut["filling"]["start_stage_id"] == 1
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2027-01-01", "2027-03-01"],
+        ids=["starting-at-the-horizon-end", "starting-after-it"],
+    )
+    def test_filling_not_started_before_fewer_post_study_months_has_no_filling_block(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        cut = self._juruena(
+            tmp_path, duracao=3, post_study_months=0, filling_start=filling_start
+        )
+
+        assert cut["entry_stage_id"] == 28
+        assert cut["filling"] is None
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "horizon_end"),
+        [(24, 52), (18, 46)],
+        ids=["two-years", "part-year"],
+    )
+    def test_filling_in_the_added_post_study_months_has_no_filling_block(
+        self, tmp_path, post_study_months: int, horizon_end: int
+    ) -> None:
+        cut = self._juruena(
+            tmp_path,
+            duracao=3,
+            post_study_months=post_study_months,
+            filling_start="2028-01-01",
+        )
+
+        assert cut["entry_stage_id"] == horizon_end
+        assert cut["filling"] is None
+
+    def test_filling_entering_in_the_added_post_study_months_keeps_the_deck_rate(
+        self, tmp_path
+    ) -> None:
+        added = self._juruena(tmp_path, duracao=41, post_study_months=24)
+        entering_before_the_end = self._juruena(
+            tmp_path, duracao=41, post_study_months=36
+        )
+        clamped = self._juruena(tmp_path, duracao=41, post_study_months=0)
+
+        assert added["entry_stage_id"] == 52
+        assert added["filling"]["start_stage_id"] == 1
+        rate = added["filling"]["filling_min_rate_m3s"]
+        assert rate == entering_before_the_end["filling"]["filling_min_rate_m3s"]
+        assert rate != clamped["filling"]["filling_min_rate_m3s"]
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "start_stage", "entry_stage"),
+        [(12, 28, 31), (0, None, 28)],
+        ids=["deck-post-study", "one-year-less"],
+    )
+    def test_filling_in_the_decks_post_study_follows_the_post_study_gate(
+        self,
+        tmp_path,
+        post_study_months: int,
+        start_stage: int | None,
+        entry_stage: int,
+    ) -> None:
+        cut = self._juruena(
+            tmp_path,
+            duracao=3,
+            post_study_months=post_study_months,
+            filling_start="2027-01-01",
+        )
+
+        assert cut["entry_stage_id"] == entry_stage
+        if start_stage is None:
+            assert cut["filling"] is None
+        else:
+            assert cut["filling"]["start_stage_id"] == start_stage
 
 
 # ---------------------------------------------------------------------------

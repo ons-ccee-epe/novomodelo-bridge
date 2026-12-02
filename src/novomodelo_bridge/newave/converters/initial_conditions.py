@@ -96,7 +96,7 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     # A filling plant (an ``NE`` plant with an exph dead-volume filling row) is seeded
     # in exactly one of ``filling_storage`` (its filling block exists) and ``storage``
-    # (the filling starts after the transition, so the block is dropped) — novomodelo's
+    # (the filling starts at or after the cutoff, so the block is dropped) — novomodelo's
     # IC reader rejects a hydro that appears in both arrays.  Computed once here from
     # the same admission predicate ``case.active_hydros`` uses; ``set()`` when there is
     # no filling plant, so the in-loop guard below never fires.
@@ -120,8 +120,8 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         vol_min = float(hreg["volume_minimo"])
 
         # ``NE``-with-filling plant: seed ``filling_storage`` with the already-impounded
-        # fraction of the dead volume at filling start, unless the filling starts after
-        # the transition.
+        # fraction of the dead volume at filling start, unless the filling starts at or
+        # after the cutoff.
         # ``volume_morto`` (a percentage) lives on the plant's exph schedule row;
         # the seed is that fraction of the hidr ``volume_minimo`` floor.  Routed
         # here *before* the 'S'/'D' anchored branch so a run-of-river filling plant
@@ -140,9 +140,9 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
                 horizon.start_year,
                 horizon.start_month,
             )
-            # A filling that starts after the transition has no filling block, so
+            # A filling that starts at or after the cutoff has no filling block, so
             # it is seeded in ``storage`` at the minimum storage a dormant plant holds.
-            if horizon.after_transition(start_stage):
+            if horizon.after_cutoff(start_stage):
                 storage.append(
                     {"hydro_id": id_map.hydro_id(newave_code), "value_hm3": vol_min}
                 )

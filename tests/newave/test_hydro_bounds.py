@@ -1294,6 +1294,7 @@ class TestFillingDeadVolumeCap:
         *,
         duracao: int,
         study_months: int | None = None,
+        post_study_months: int | None = None,
         filling_start: str | None = None,
         overrides: Sequence[dict] = (),
     ) -> pd.DataFrame:
@@ -1315,9 +1316,11 @@ class TestFillingDeadVolumeCap:
             modif=modif_mock(),
         )
         case.files = dataclasses.replace(case.files, modif=tmp_path / "modif.dat")
-        if study_months is not None:
+        if study_months is not None or post_study_months is not None:
             case.__dict__["horizon"] = study_horizon(
-                case.dger, study_months=study_months
+                case.dger,
+                study_months=study_months,
+                post_study_months=post_study_months,
             )
         with patch(
             "novomodelo_bridge.newave.converters.hydro.bounds._extract_temporal_overrides",
@@ -1398,6 +1401,34 @@ class TestFillingDeadVolumeCap:
         (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
         assert note.table is not None
         assert note.table.rows == [[309, "JURUENA", "1-27", 15.0]]
+
+    def test_in_progress_filling_entering_in_the_added_months_is_held_at_dead_volume(
+        self, tmp_path
+    ) -> None:
+        df = self._run(tmp_path, duracao=41, post_study_months=24)
+
+        held = df[df["filling_min_rate_m3s"].notna()]
+        assert held["hydro_id"].tolist() == [_ne_filling_id_map().hydro_id(309)] * 10
+        assert held["stage_id"].tolist() == list(range(42, 52))
+        assert held["max_storage_hm3"].tolist() == [pytest.approx(2.93)] * 10
+        assert held["filling_min_rate_m3s"].tolist() == [0.0] * 10
+
+    def test_filling_in_the_added_post_study_months_keeps_no_minimum_outflow(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            df = self._run(
+                tmp_path,
+                duracao=3,
+                post_study_months=24,
+                filling_start="2028-01-01",
+                overrides=[_dated("VAZMINT", 2024, 10, 15.0)],
+            )
+
+        assert df["min_outflow_m3s"].isna().all()
+        (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
+        assert note.table is not None
+        assert note.table.rows == [[309, "JURUENA", "1-51", 15.0]]
 
     def test_merged_row_floor_is_held_to_the_cap(self, tmp_path) -> None:
         df = self._run(
