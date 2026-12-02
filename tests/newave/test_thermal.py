@@ -720,7 +720,8 @@ class TestMaintenanceFileReading:
 class TestThermalBoundsShortenedHorizon:
     """On a study shortened below the deck the thermal bounds and cost freeze at its
     last stage; at the deck's own length the post-study keeps the source model's
-    rules."""
+    rules. On a post-study resized past or below the deck's, the post-study freezes at
+    the stage before the cutoff and no record dated at or after it applies."""
 
     _ID_MAP = NewaveIdMap(
         subsystem_ids=[1, 2], hydro_codes=[], thermal_codes=[10, 20, 30]
@@ -756,9 +757,11 @@ class TestThermalBoundsShortenedHorizon:
         term_df: pd.DataFrame | None = None,
         maint_years: int = 1,
         num_anos: int = 3,
+        post_study_months: int | None = None,
+        deck_post_study_years: int = 1,
     ):
-        """Study years from January 2024 plus one post-study year; TERMO_A's cost
-        is 100, 110 and 120 in study years 1 to 3."""
+        """Study years from January 2024 plus the deck's post-study years; TERMO_A's
+        cost is 100, 110 and 120 in study years 1 to 3."""
         conft, clast, term = _thermal_readers()
         conft.usinas.loc[conft.usinas["codigo_usina"].isin(ee), "usina_existente"] = (
             "EE"
@@ -777,7 +780,7 @@ class TestThermalBoundsShortenedHorizon:
         dger = _make_thermal_dger()
         dger.ano_inicio_estudo = 2024
         dger.num_anos_estudo = num_anos
-        dger.num_anos_pos_estudo = 1
+        dger.num_anos_pos_estudo = deck_post_study_years
         dger.num_anos_manutencao_utes = maint_years
         parsed: dict = {}
         names: dict = {}
@@ -791,7 +794,9 @@ class TestThermalBoundsShortenedHorizon:
             clast=clast,
             term=term,
             dger=dger,
-            horizon=study_horizon(dger, study_months=study_months),
+            horizon=study_horizon(
+                dger, study_months=study_months, post_study_months=post_study_months
+            ),
             **parsed,
         )
 
@@ -905,6 +910,81 @@ class TestThermalBoundsShortenedHorizon:
         shortened = self._rows(self._case(tmp_path, 35, expt=expt), 10)
         assert shortened.loc[35:46, "max_generation_mw"].tolist() == pytest.approx(
             [100.0 * 0.9 * 0.9995] * 12
+        )
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "total_stages"),
+        [
+            pytest.param(24, 60, id="deck-post-study"),
+            pytest.param(12, 48, id="one-year-less"),
+        ],
+    )
+    def test_open_ended_override_in_the_cut_months_follows_the_post_study_gate(
+        self, tmp_path, post_study_months: int, total_stages: int
+    ) -> None:
+        expt = self._expt((30, "POTEF", 1000.0, pd.Timestamp(2028, 3, 1)))
+        case = self._case(
+            tmp_path,
+            None,
+            expt=expt,
+            deck_post_study_years=2,
+            post_study_months=post_study_months,
+        )
+
+        rows = self._rows(case, 30)
+        assert len(rows) == total_stages
+        overridden = rows.index[rows["max_generation_mw"] > 500.0].tolist()
+        # The deck's own post-study is blanketed; a post-study cut below it is not.
+        assert overridden == (list(range(36, 60)) if post_study_months == 24 else [])
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "total_stages"),
+        [pytest.param(24, 60, id="two-years"), pytest.param(18, 54, id="part-year")],
+    )
+    def test_open_ended_override_past_the_decks_end_is_left_out_in_added_months(
+        self, tmp_path, post_study_months: int, total_stages: int
+    ) -> None:
+        expt = self._expt((30, "POTEF", 1000.0, pd.Timestamp(2028, 3, 1)))
+        case = self._case(
+            tmp_path, None, expt=expt, post_study_months=post_study_months
+        )
+
+        rows = self._rows(case, 30)
+        assert len(rows) == total_stages
+        assert (rows["max_generation_mw"] < 500.0).all()
+
+    def test_potef_past_the_decks_end_never_comes_online_in_added_months(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.core.diagnostics import collect
+
+        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2028, 3, 1)))
+        case = self._case(tmp_path, None, ee=(10,), expt=expt, post_study_months=24)
+
+        with collect() as found:
+            rows = self._rows(case, 10)
+
+        assert len(rows) == 60
+        assert rows.loc[36:59, "max_generation_mw"].tolist() == pytest.approx(
+            [0.0] * 24
+        )
+        # The record leaves step 4 only: the plant still has its POTEF window.
+        assert "thermal-expt-without-potef" not in {d.code for d in found}
+
+    def test_potef_in_the_decks_post_study_holds_through_the_added_months(
+        self, tmp_path
+    ) -> None:
+        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2027, 3, 1)))
+
+        deck = self._rows(self._case(tmp_path, None, ee=(10,), expt=expt), 10)
+        added = self._rows(
+            self._case(tmp_path, None, ee=(10,), expt=expt, post_study_months=24), 10
+        )
+
+        online = deck.loc[47, "max_generation_mw"]
+        assert online > 0.0
+        assert added.loc[36:59, "max_generation_mw"].tolist() == pytest.approx(
+            [online] * 24
         )
 
     @pytest.mark.parametrize(

@@ -431,6 +431,9 @@ class _StageBoundsModel:
 
     stage_dates: list[date]
     study_months: int
+    snapshot_idx: int
+    """0-based stage a plant that comes online in the post-study freezes at: the
+    stage before the cutoff."""
     is_shortened: bool
     first_year_stages: int
     maint_end_stage: int
@@ -441,7 +444,9 @@ class _StageBoundsModel:
     base_by_code_month: dict[tuple[int, int], dict[str, float]]
     base_default: dict[int, dict[str, float]]
     gen_min_other_years: dict[int, float]
-    expt_by_code: dict[int, list[dict]]
+    step4_by_code: dict[int, list[dict]]
+    """The EXPT records step 4 applies; on a horizon that differs from the deck's,
+    those dated before the cutoff."""
     potef_windows: dict[int, list[tuple[date, date]]]
     gtmin_windows: dict[int, list[tuple[date, date]]]
     manutt_by_code: dict[int, pd.DataFrame]
@@ -571,9 +576,26 @@ class _StageBoundsModel:
             for code, grp in manutt_df.groupby("codigo_usina"):
                 manutt_by_code[as_int(code)] = grp.reset_index(drop=True)
 
+        # Only step 4 leaves the cut records out: the windows, `codes` and
+        # `codes_without_potef` keep every record, so the plant set and the
+        # `thermal-expt-without-potef` note do not depend on the horizon.
+        step4_by_code = {
+            code: [
+                o
+                for o in records
+                if not horizon.after_cutoff(
+                    horizon.stage_of(
+                        (start := as_timestamp(o["data_inicio"])).year, start.month
+                    )
+                )
+            ]
+            for code, records in expt_by_code.items()
+        }
+
         return cls(
             stage_dates=stage_dates,
             study_months=horizon.study_months,
+            snapshot_idx=horizon.cutoff_stage - 1,
             is_shortened=horizon.is_shortened,
             first_year_stages=horizon.first_year_stages,
             maint_end_stage=maint_end_stage,
@@ -585,7 +607,7 @@ class _StageBoundsModel:
             base_by_code_month=base_by_code_month,
             base_default=base_default,
             gen_min_other_years=gen_min_other_years,
-            expt_by_code=expt_by_code,
+            step4_by_code=step4_by_code,
             potef_windows=potef_windows,
             gtmin_windows=gtmin_windows,
             manutt_by_code=manutt_by_code,
@@ -614,7 +636,7 @@ class _StageBoundsModel:
 
     def bounds_for(self, code: int) -> _PlantStageBounds:
         """Run the per-stage bound steps for one plant over every stage."""
-        overrides = self.expt_by_code.get(code, [])
+        overrides = self.step4_by_code.get(code, [])
         nullified = code in self.nullified_codes
         potef_windows = self.potef_windows.get(code)
 
@@ -630,11 +652,11 @@ class _StageBoundsModel:
 
         # The source model's "período estático final" freezes the post-study tail
         # at one December snapshot (min, max and cost; maintenance ignored): the
-        # last study stage, or the terminal stage for a plant whose POTEF brings
-        # it online only in the tail. Evaluating each tail stage at its own date
-        # instead would repeat the last year's seasonal pattern across the tail.
-        # A shortened study always freezes at its last stage: a plant dated after
-        # the transition never comes online.
+        # last study stage, or the snapshot stage (the stage before the cutoff) for
+        # a plant whose POTEF brings it online only in the tail. Evaluating each
+        # tail stage at its own date instead would repeat the last year's seasonal
+        # pattern across the tail. A shortened study always freezes at its last
+        # stage: a plant dated after the transition never comes online.
         last_study_idx = self.study_months - 1
         comes_online_in_post_study = (
             not self.is_shortened
@@ -644,12 +666,12 @@ class _StageBoundsModel:
                 when=self.stage_dates[last_study_idx],
             )
             and _potef_online_at(
-                potef_windows, nullified=nullified, when=self.stage_dates[-1]
+                potef_windows,
+                nullified=nullified,
+                when=self.stage_dates[self.snapshot_idx],
             )
         )
-        freeze_idx = (
-            len(self.stage_dates) - 1 if comes_online_in_post_study else last_study_idx
-        )
+        freeze_idx = self.snapshot_idx if comes_online_in_post_study else last_study_idx
 
         min_mw: list[float] = []
         max_mw: list[float] = []
