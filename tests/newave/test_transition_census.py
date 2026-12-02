@@ -7,7 +7,7 @@ overlay of dated ``exph.dat`` and ``expt.dat`` entries, without novomodelo.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,10 +29,18 @@ from novomodelo_bridge.newave.horizon import (
 from novomodelo_bridge.newave.pipeline import convert_newave_case
 from novomodelo_bridge.newave.switches import DgerSwitches
 from novomodelo_bridge.newave.transition_census import (
+    horizon_summaries,
+    post_study_changed_diagnostic,
     shortened_horizon_diagnostic,
     transition_diagnostics,
 )
-from tests.conftest import make_case, make_nw_files, modif_mock, write_dormant_overlay
+from tests.conftest import (
+    make_case,
+    make_nw_files,
+    modif_mock,
+    write_cut_months_overlay,
+    write_dormant_overlay,
+)
 
 MINI_DECK = Path(__file__).parents[1] / "decks" / "newave_mini"
 
@@ -61,6 +69,55 @@ DORMANT_SUMMARY = (
 )
 TRANSITION = pd.Timestamp("2029-08-01")
 
+POST_STUDY_CODE = "study-horizon-post-study-changed"
+POST_STUDY_SUMMARIES = {
+    0: (
+        "The case ends in 2030-12 instead of 2035-12, as --post-study-months 0 "
+        "asks: it has 0 post-study months where the deck has 60. With no "
+        "post-study, stored water has no value at the case's end, so the case "
+        "draws the reservoirs down in the last study months. The policy and the "
+        "results differ from the NEWAVE run of this deck in every stage, most of "
+        "all in the last study years."
+    ),
+    24: (
+        "The case ends in 2032-12 instead of 2035-12, as --post-study-months 24 "
+        "asks: it has 24 post-study months where the deck has 60. The policy and "
+        "the results differ from the NEWAVE run of this deck in every stage, "
+        "most of all in the last study years."
+    ),
+    18: (
+        "The case ends in 2032-06 instead of 2035-12, as --post-study-months 18 "
+        "asks: it has 18 post-study months where the deck has 60. The policy and "
+        "the results differ from the NEWAVE run of this deck in every stage, "
+        "most of all in the last study years."
+    ),
+    120: (
+        "The case ends in 2040-12 instead of 2035-12, as --post-study-months 120 "
+        "asks: it has 120 post-study months where the deck has 60. The added "
+        "months repeat the post-study values month by month, and nothing the deck "
+        "dates from 2036-01 on enters the case. The policy and the results "
+        "differ from the NEWAVE run of this deck in every stage, most of all in "
+        "the last study years."
+    ),
+    66: (
+        "The case ends in 2036-06 instead of 2035-12, as --post-study-months 66 "
+        "asks: it has 66 post-study months where the deck has 60. The added "
+        "months repeat the post-study values month by month, and nothing the deck "
+        "dates from 2036-01 on enters the case. The policy and the results "
+        "differ from the NEWAVE run of this deck in every stage, most of all in "
+        "the last study years."
+    ),
+}
+CUT_DORMANT_SUMMARY = (
+    "From 2032-01 on the deck brings the listed entries into operation, but "
+    "--post-study-months 12 ends the case before then, so the case never "
+    "operates them: new plants and fillings stay out of operation to the end of "
+    "the horizon, and the listed exph.dat machines, POTEF capacity, "
+    "non-simulated generation and interchanges stay at zero. The NEWAVE run "
+    "operates them from the month listed, so its results differ. Dated changes "
+    "to entries that already operate are only counted in the post-study summary."
+)
+
 # A change before the transition, two at one month for one entity, one for a
 # second entity and one in the post-study year: two changes are dated from the
 # transition on.
@@ -69,6 +126,16 @@ DATED = [
     (1, 2029, 8),
     (1, 2029, 8),
     (2, 2030, 1),
+    (2, POST_STUDY_YEAR, 1),
+]
+
+# Stages 76, 77, 77, 112, 113 and the post-study year: the deck's last stage is 112.
+CUT_DATED = [
+    (1, 2032, 12),
+    (1, 2033, 1),
+    (1, 2033, 1),
+    (2, 2035, 12),
+    (2, 2036, 1),
     (2, POST_STUDY_YEAR, 1),
 ]
 
@@ -82,27 +149,35 @@ def _rows(diagnostic: Diagnostic) -> list[list[object]]:
     return [list(row) for row in diagnostic.table.rows]
 
 
-def _horizon(study_months: int | None) -> StudyHorizon:
+def _horizon(
+    study_months: int | None, post_study_months: int | None = None
+) -> StudyHorizon:
     dger = Dger.read(str(MINI_DECK / "dger.dat"))
-    return study_horizon(dger, study_months=study_months)
+    return study_horizon(
+        dger, study_months=study_months, post_study_months=post_study_months
+    )
 
 
-def _dates() -> list[datetime]:
-    return [datetime(year, month, 1) for _, year, month in DATED]
+def _dates(rows: Sequence[tuple[int, int, int]] = DATED) -> list[datetime]:
+    return [datetime(year, month, 1) for _, year, month in rows]
 
 
-def _dated_frame(entity: str, start: str) -> pd.DataFrame:
+def _dated_frame(
+    entity: str, start: str, *, rows: Sequence[tuple[int, int, int]] = DATED
+) -> pd.DataFrame:
     return pd.DataFrame(
         {
-            entity: [code for code, _, _ in DATED],
-            start: _dates(),
-            "valor": range(len(DATED)),
+            entity: [code for code, _, _ in rows],
+            start: _dates(rows),
+            "valor": range(len(rows)),
         }
     )
 
 
-def _dated_reader(table: str, entity: str, start: str) -> SimpleNamespace:
-    return SimpleNamespace(**{table: _dated_frame(entity, start)})
+def _dated_reader(
+    table: str, entity: str, start: str, *, rows: Sequence[tuple[int, int, int]] = DATED
+) -> SimpleNamespace:
+    return SimpleNamespace(**{table: _dated_frame(entity, start, rows=rows)})
 
 
 def _exph_reader() -> SimpleNamespace:
@@ -216,9 +291,14 @@ def _no_changes() -> SimpleNamespace:
 
 
 def _case(
-    tmp_path: Path, readers: dict[str, object], *, switch_on: bool = True
+    tmp_path: Path,
+    readers: dict[str, object],
+    *,
+    switch_on: bool = True,
+    horizon: StudyHorizon | None = None,
 ) -> NewaveCase:
-    """A case at 36 study months holding *readers*, each at its deck file's path.
+    """A case holding *readers*, each at its deck file's path, at *horizon* or
+    else at 36 study months.
 
     The switches read as on unless *switch_on* is false, which turns every
     switch of `INPUTS` off.
@@ -233,7 +313,7 @@ def _case(
     hydro_plants = SimpleNamespace(usinas=pd.DataFrame({"codigo_usina": [1, 2]}))
     return make_case(
         make_nw_files(tmp_path, **paths),
-        horizon=_horizon(36),
+        horizon=_horizon(36) if horizon is None else horizon,
         switches=DgerSwitches.from_dger(cast("Dger", dger)),
         confhd=hydro_plants,
         **{"clast": _no_changes(), **readers},
@@ -243,6 +323,21 @@ def _case(
 @pytest.mark.parametrize("study_months", [None, 53], ids=["none", "53"])
 def test_no_summary_without_a_shortened_horizon(study_months: int | None) -> None:
     bare = cast("NewaveCase", SimpleNamespace(horizon=_horizon(study_months)))
+
+    assert transition_diagnostics(bare) == []
+
+
+@pytest.mark.parametrize(
+    ("study_months", "post_study_months"),
+    [pytest.param(None, 60, id="q-equal"), pytest.param(53, 60, id="both-equal")],
+)
+def test_no_summary_at_the_decks_post_study_months(
+    study_months: int | None, post_study_months: int
+) -> None:
+    bare = cast(
+        "NewaveCase",
+        SimpleNamespace(horizon=_horizon(study_months, post_study_months)),
+    )
 
     assert transition_diagnostics(bare) == []
 
@@ -587,3 +682,195 @@ def test_unreadable_expt_lists_no_potef_entry(tmp_path: Path) -> None:
         d.summary for d in report.diagnostics if d.code == "study-horizon-shortened"
     ]
     assert "expt.dat" not in summary
+
+
+@pytest.mark.parametrize(
+    ("post_study_months", "title"),
+    [
+        pytest.param(
+            0, "Post-study changed to 0 months from the deck's 60", id="q-zero"
+        ),
+        pytest.param(
+            24, "Post-study changed to 24 months from the deck's 60", id="q-cut"
+        ),
+        pytest.param(
+            18,
+            "Post-study changed to 18 months from the deck's 60",
+            id="q-cut-part-year",
+        ),
+        pytest.param(
+            120, "Post-study changed to 120 months from the deck's 60", id="q-added"
+        ),
+        pytest.param(
+            66,
+            "Post-study changed to 66 months from the deck's 60",
+            id="q-added-part-year",
+        ),
+    ],
+)
+def test_post_study_summary_states_both_lengths(
+    post_study_months: int, title: str
+) -> None:
+    found = post_study_changed_diagnostic(_horizon(None, post_study_months), None)
+
+    assert found.code == POST_STUDY_CODE
+    assert found.severity is Severity.INFO
+    assert found.category == "Study horizon"
+    assert found.title == title
+    assert found.summary == POST_STUDY_SUMMARIES[post_study_months]
+    assert found.table is None
+    assert found.remediation is None
+
+
+@pytest.mark.parametrize(
+    ("study_months", "post_study_months", "codes", "last_starts"),
+    [
+        pytest.param(
+            36,
+            None,
+            ["study-horizon-shortened"],
+            "The study ends in 2029-07 instead of 2030-12",
+            id="n-only",
+        ),
+        pytest.param(
+            None,
+            24,
+            [POST_STUDY_CODE],
+            "The case ends in 2032-12 instead of 2035-12",
+            id="q-only",
+        ),
+        pytest.param(
+            36,
+            24,
+            ["study-horizon-shortened", POST_STUDY_CODE],
+            "The case ends in 2031-07 instead of 2035-12",
+            id="both",
+        ),
+    ],
+)
+def test_horizon_summaries_follow_the_options(
+    study_months: int | None,
+    post_study_months: int | None,
+    codes: list[str],
+    last_starts: str,
+) -> None:
+    found = horizon_summaries(_horizon(study_months, post_study_months), None)
+
+    assert [d.code for d in found] == codes
+    assert found[-1].summary.startswith(last_starts)
+
+
+def test_counts_go_to_the_shortened_summary_when_both_options_are_given() -> None:
+    shortened, post_study = horizon_summaries(_horizon(36, 24), {"expt.dat": 3})
+
+    assert shortened.summary.endswith(
+        " Changes dated from 2029-08 on that the case leaves out: 3 in expt.dat."
+    )
+    assert "Changes dated" not in post_study.summary
+
+
+def test_counts_go_to_the_post_study_summary_on_a_full_study() -> None:
+    [found] = horizon_summaries(_horizon(None, 24), {"expt.dat": 3})
+
+    assert found.summary.endswith(
+        " Changes dated from 2033-01 on that the case leaves out: 3 in expt.dat."
+    )
+
+
+@pytest.mark.parametrize(
+    ("study_months", "post_study_months", "ending"),
+    [
+        pytest.param(
+            None,
+            24,
+            " Changes dated from 2033-01 on that the case leaves out: 2 in expt.dat.",
+            id="cut-months",
+        ),
+        pytest.param(
+            None,
+            18,
+            " Changes dated from 2032-07 on that the case leaves out: 3 in expt.dat.",
+            id="cut-part-year",
+        ),
+        pytest.param(
+            36,
+            None,
+            " Changes dated from 2029-08 on that the case leaves out: 3 in expt.dat.",
+            id="shortened",
+        ),
+    ],
+)
+def test_counts_only_the_changes_the_case_leaves_out(
+    tmp_path: Path, study_months: int | None, post_study_months: int | None, ending: str
+) -> None:
+    reader = _dated_reader("expansoes", "codigo_usina", "data_inicio", rows=CUT_DATED)
+    case = _case(
+        tmp_path,
+        {"expt": reader},
+        horizon=_horizon(study_months, post_study_months),
+    )
+
+    [diagnostic] = transition_diagnostics(case)
+
+    assert diagnostic.summary.endswith(ending)
+
+
+@pytest.mark.parametrize(
+    "post_study_months",
+    [pytest.param(120, id="added-months"), pytest.param(66, id="added-part-year")],
+)
+def test_added_months_read_no_dated_file(post_study_months: int) -> None:
+    bare = cast(
+        "NewaveCase", SimpleNamespace(horizon=_horizon(None, post_study_months))
+    )
+
+    assert [d.code for d in transition_diagnostics(bare)] == [POST_STUDY_CODE]
+
+
+def test_cut_months_overlay_lists_the_left_out_entries(tmp_path: Path) -> None:
+    deck = write_cut_months_overlay(tmp_path / "deck")
+    case = NewaveCase.from_directory(deck, post_study_months=12)
+
+    summary, found = transition_diagnostics(case)
+
+    assert summary.summary == (
+        "The case ends in 2031-12 instead of 2035-12, as --post-study-months 12 "
+        "asks: it has 12 post-study months where the deck has 60. The policy and "
+        "the results differ from the NEWAVE run of this deck in every stage, "
+        "most of all in the last study years. Changes dated from 2032-01 on "
+        "that the case leaves out: 2 in expt.dat, 4 in exph.dat."
+    )
+    assert found.code == DORMANT_CODE
+    assert found.severity is Severity.INFO
+    assert (
+        found.title
+        == "Deck entries left out of operation by the shorter post-study (4)"
+    )
+    assert found.summary == CUT_DORMANT_SUMMARY
+    assert found.remediation is None
+    assert _rows(found) == [
+        ["491", "CAMPO GRANDE", "POTEF capacity", "2032-01"],
+        ["9", "JAGUARA", "1 exph.dat machine", "2032-03"],
+        ["96", "FOZ DO PRATA", "Filling in progress", "2032-04"],
+        ["260", "ESTRELA", "Filling not started", "2032-07"],
+    ]
+
+
+def test_post_study_mini_deck_reports_the_summary_once(
+    newave_mini_deck: Path, tmp_path: Path
+) -> None:
+    report = convert_newave_case(
+        newave_mini_deck, tmp_path / "case", post_study_months=24
+    )
+
+    assert not _dormant(report.diagnostics)
+    assert not [d for d in report.diagnostics if d.code == "study-horizon-shortened"]
+
+    [found] = [d for d in report.diagnostics if d.code == POST_STUDY_CODE]
+
+    assert found.severity is Severity.INFO
+    assert found.category == "Study horizon"
+    assert found.title == "Post-study changed to 24 months from the deck's 60"
+    assert found.table is None
+    assert found.remediation is None
+    assert found.summary == POST_STUDY_SUMMARIES[24]

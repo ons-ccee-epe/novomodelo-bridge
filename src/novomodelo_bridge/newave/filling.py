@@ -204,9 +204,10 @@ def expansion_machine_counts(
     return counts
 
 
-def _dated_machines(
+def exph_machine_stages(
     exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
 ) -> list[tuple[int, int]]:
+    """``(conjunto, stage_id)`` of every machine of plant *code* with an entry date and a conjunto."""
     rows = exph_df.loc[
         (exph_df["codigo_usina"] == code) & exph_df["data_entrada_operacao"].notna()
     ]
@@ -232,7 +233,7 @@ def exph_unit_rows(
     """
     return tuple(
         (conjunto, stage)
-        for conjunto, stage in _dated_machines(exph_df, code, horizon)
+        for conjunto, stage in exph_machine_stages(exph_df, code, horizon)
         if not horizon.after_cutoff(stage)
     )
 
@@ -245,7 +246,7 @@ def exph_dropped_machines(
     deck's. They never enter the case, yet ``hidr.dat`` still counts them."""
     return Counter(
         conjunto
-        for conjunto, stage in _dated_machines(exph_df, code, horizon)
+        for conjunto, stage in exph_machine_stages(exph_df, code, horizon)
         if horizon.after_cutoff(stage)
     )
 

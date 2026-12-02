@@ -465,7 +465,7 @@ class TestEmissionCheckWiring:
         fake_id_map.hydro_id.side_effect = {6: 0}.__getitem__
         fake_case = MagicMock()
         fake_case.id_map = fake_id_map
-        fake_case.horizon.is_shortened = False
+        fake_case.horizon.differs_from_deck = False
         fake_case.files.modif = modif
         with contextlib.ExitStack() as stack:
             for p in _all_converter_patches(fake_id_map):
@@ -757,7 +757,10 @@ def test_discover_builds_the_case_with_the_post_study_months(
         case, _ = pipeline._discover(newave_mini_deck, None, 24)
 
     assert case.horizon.total_stages == 77
-    assert [d.code for d in emitted] == [d.code for d in baseline]
+    assert [d.code for d in emitted] == [
+        "study-horizon-post-study-changed",
+        *(d.code for d in baseline),
+    ]
 
 
 def test_study_months_above_the_deck_stops_at_discovery_with_no_diagnostic(

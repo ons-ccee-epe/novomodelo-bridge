@@ -12,6 +12,7 @@ import pytest
 from novomodelo_bridge.newave.filling import (
     expansion_machine_counts,
     exph_dropped_machines,
+    exph_machine_stages,
     exph_unit_rows,
     filling_completion_date,
     filling_min_rate_m3s,
@@ -172,6 +173,15 @@ def _late_exph_machines() -> pd.DataFrame:
             "conjunto_maquina_entrada": [1, 1, 1, 1],
         }
     )
+
+
+def test_exph_machine_stages_lists_every_dated_machine() -> None:
+    assert exph_machine_stages(_late_exph_machines(), 10, _exph_horizon(None)) == [
+        (1, 14),
+        (1, 28),
+        (1, 38),
+        (1, 49),
+    ]
 
 
 def test_exph_unit_rows_leaves_out_machines_after_the_transition() -> None:

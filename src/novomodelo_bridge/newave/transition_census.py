@@ -1,6 +1,7 @@
-"""The INFO diagnostics a shortened study reports: its summary, with the dated
-changes each input file loses to the shortening, and the table of the entries
-the deck brings into operation after the transition."""
+"""The INFO diagnostics a horizon that differs from the deck's reports: one
+summary per option, with the dated changes each input file loses, and the table
+of the entries the deck brings into operation in the stages the case leaves
+out."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from novomodelo_bridge.core.diagnostics import (
 )
 from novomodelo_bridge.core.pandas_utils import as_frame, require_frame
 from novomodelo_bridge.newave.converters.hydro.overrides import TEMPORAL_OVERRIDE_TYPES
-from novomodelo_bridge.newave.filling import exph_dropped_machines, filling_schedule
+from novomodelo_bridge.newave.filling import exph_machine_stages, filling_schedule
 from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, StudyHorizon
 from novomodelo_bridge.newave.plants import filling_hydro_codes
 
@@ -105,13 +106,13 @@ def _pumping_starts(case: NewaveCase) -> list[_Start] | None:
     )
 
 
-def _after_transition(horizon: StudyHorizon, starts: Iterable[_Start]) -> int:
+def _left_out(horizon: StudyHorizon, starts: Iterable[_Start]) -> int:
     return len(
         {
             (entity, year, month)
             for entity, year, month in starts
             if year != POST_STUDY_YEAR
-            and horizon.after_transition(horizon.stage_of(year, month))
+            and horizon.left_out(horizon.stage_of(year, month))
         }
     )
 
@@ -128,9 +129,9 @@ def _counts(
     expt: pd.DataFrame | None,
     exph: pd.DataFrame | None,
 ) -> dict[str, int]:
-    """The changes dated from the transition on in each dated input file the
-    conversion reads, by file name; a file the census cannot read is left out.
-    *expt* and *exph* are the frames of ``expt.dat`` and ``exph.dat`` the census
+    """The changes dated in the deck stages the case leaves out in each dated input
+    file the conversion reads, by file name; a file the census cannot read is left
+    out. *expt* and *exph* are the frames of ``expt.dat`` and ``exph.dat`` the census
     has already read."""
     files = case.files
     counts: dict[str, int] = {}
@@ -144,7 +145,7 @@ def _counts(
             return
         starts = _read(read)
         if starts is not None:
-            counts[path.name.lower()] = _after_transition(horizon, starts)
+            counts[path.name.lower()] = _left_out(horizon, starts)
 
     count(files.expt, lambda: _dated(expt, "codigo_usina", "data_inicio"))
     count(
@@ -243,6 +244,71 @@ def shortened_horizon_diagnostic(
     )
 
 
+def post_study_changed_diagnostic(
+    horizon: StudyHorizon, counts: Mapping[str, int] | None
+) -> Diagnostic:
+    """The INFO diagnostic for a post-study of other months than the deck's.
+
+    *counts* gives, by file name, the changes dated from the cutoff on that the
+    case leaves out; the summary lists the positive ones, and none when *counts*
+    is ``None``.
+    """
+    months, deck = horizon.pos_months, horizon.deck_pos_months
+    end = _year_month(horizon, horizon.total_stages - 1)
+    deck_end = _year_month(horizon, horizon.deck_total_stages - 1)
+    summary = (
+        f"The case ends in {end} instead of {deck_end}, as --post-study-months "
+        f"{months} asks: it has {counted(months, 'post-study month')} where the "
+        f"deck has {deck}."
+    )
+    if months == 0:
+        summary += (
+            " With no post-study, stored water has no value at the case's end, "
+            "so the case draws the reservoirs down in the last study months."
+        )
+    elif months > deck:
+        summary += (
+            " The added months repeat the post-study values month by month, and "
+            "nothing the deck dates from "
+            f"{_year_month(horizon, horizon.deck_total_stages)} on enters the case."
+        )
+    summary += (
+        " The policy and the results differ from the NEWAVE run of this deck in "
+        "every stage, most of all in the last study years."
+    )
+    lost = [f"{n} in {name}" for name, n in (counts or {}).items() if n > 0]
+    if lost:
+        summary += (
+            f" Changes dated from {_year_month(horizon, horizon.cutoff_stage)} on "
+            f"that the case leaves out: {', '.join(lost)}."
+        )
+    return Diagnostic(
+        code="study-horizon-post-study-changed",
+        severity=Severity.INFO,
+        category="Study horizon",
+        title=f"Post-study changed to {counted(months, 'month')} from the deck's {deck}",
+        summary=summary,
+    )
+
+
+def horizon_summaries(
+    horizon: StudyHorizon, counts: Mapping[str, int] | None
+) -> list[Diagnostic]:
+    """The summary of each option that resizes *horizon*, the shortened study's
+    first. *counts* goes to the shortened summary when there is one, else to the
+    post-study summary, so a count appears once."""
+    summaries: list[Diagnostic] = []
+    if horizon.is_shortened:
+        summaries.append(shortened_horizon_diagnostic(horizon, counts))
+    if horizon.post_study_changed:
+        summaries.append(
+            post_study_changed_diagnostic(
+                horizon, None if horizon.is_shortened else counts
+            )
+        )
+    return summaries
+
+
 def _names(frame: pd.DataFrame, code: str, name: str) -> dict[int, str]:
     return {int(c): str(n).strip() for c, n in zip(frame[code], frame[name])}
 
@@ -266,19 +332,19 @@ def _stages_by_code(
     return stages
 
 
-def _first_from_transition(horizon: StudyHorizon, stages: Iterable[int]) -> int | None:
-    """The first of *stages* when none falls before the transition: an entry with
-    a stage before it already operates."""
+def _first_left_out(horizon: StudyHorizon, stages: Iterable[int]) -> int | None:
+    """The first of *stages* when it is in the deck stages the case leaves out: an
+    entry with an earlier stage already operates."""
     first = min(stages, default=None)
-    return first if first is not None and horizon.after_transition(first) else None
+    return first if first is not None and horizon.left_out(first) else None
 
 
 def _new_groups(
     horizon: StudyHorizon, table: object, keys: tuple[str, str]
 ) -> dict[tuple[int, int], int]:
     """The first stage each group of *table* is positive, for a group positive
-    only from the transition on within the deck's stages. *table* holds the
-    ``data`` and ``valor`` of each row beside its *keys*."""
+    only in the deck stages the case leaves out. *table* holds the ``data`` and
+    ``valor`` of each row beside its *keys*."""
     frame = as_frame(table)
     if frame is None:
         return {}
@@ -291,8 +357,7 @@ def _new_groups(
             if 0 <= stage < horizon.deck_total_stages:
                 positive.setdefault((int(one), int(other)), []).append(stage)
     first = {
-        group: _first_from_transition(horizon, stages)
-        for group, stages in positive.items()
+        group: _first_left_out(horizon, stages) for group, stages in positive.items()
     }
     return {group: stage for group, stage in first.items() if stage is not None}
 
@@ -300,7 +365,8 @@ def _new_groups(
 def _hydro_rows(
     case: NewaveCase, horizon: StudyHorizon, exph: pd.DataFrame | None
 ) -> list[_Dormant]:
-    """The filling plants whose entry into operation is dated after the transition."""
+    """The filling plants whose entry into operation is dated in the deck stages
+    the case leaves out."""
     if exph is None:
         return []
     hydro = case.hydro_plants
@@ -318,11 +384,11 @@ def _hydro_rows(
             horizon.start_year,
             horizon.start_month,
         )
-        if not horizon.after_transition(entry_stage):
+        if not horizon.left_out(entry_stage):
             continue
         if start_stage == entry_stage:
             entry = "New plant"
-        elif horizon.after_transition(start_stage):
+        elif horizon.left_out(start_stage):
             entry = "Filling not started"
         else:
             entry = "Filling in progress"
@@ -336,16 +402,19 @@ def _machine_rows(
     exph: pd.DataFrame | None,
     listed: set[str],
 ) -> list[_Dormant]:
-    """The plants of *exph* that lose machines to the transition and are not
-    among the *listed* codes."""
+    """The plants of *exph* that lose machines to the stages the case leaves out and
+    are not among the *listed* codes."""
     if exph is None:
         return []
     names = _names(case.hydro_plants, "codigo_usina", "nome_usina")
     rows: list[_Dormant] = []
     stages = _stages_by_code(horizon, exph, "data_entrada_operacao")
     for code, entered in sorted(stages.items()):
-        dropped = sum(exph_dropped_machines(exph, code, horizon).values())
-        later = [stage for stage in entered if horizon.after_transition(stage)]
+        dropped = sum(
+            horizon.left_out(stage)
+            for _, stage in exph_machine_stages(exph, code, horizon)
+        )
+        later = [stage for stage in entered if horizon.left_out(stage)]
         if dropped and later and str(code) not in listed:
             entry = counted(dropped, "exph.dat machine")
             rows.append((min(later), str(code), names.get(code, ""), entry))
@@ -355,7 +424,8 @@ def _machine_rows(
 def _potef_rows(
     case: NewaveCase, horizon: StudyHorizon, expt: pd.DataFrame | None
 ) -> list[_Dormant]:
-    """The EE and NE thermals whose POTEF capacity starts only after the transition."""
+    """The EE and NE thermals whose POTEF capacity starts only in the deck stages
+    the case leaves out."""
     if expt is None:
         return []
     thermal = case.thermal_plants
@@ -369,7 +439,7 @@ def _potef_rows(
     stages = _stages_by_code(horizon, potef, "data_inicio")
     rows: list[_Dormant] = []
     for code in sorted(nullified & stages.keys()):
-        first = _first_from_transition(horizon, stages[code])
+        first = _first_left_out(horizon, stages[code])
         if first is not None:
             rows.append((first, str(code), names[code], "POTEF capacity"))
     return rows
@@ -415,8 +485,9 @@ def _dormant_rows(
     expt: pd.DataFrame | None,
     exph: pd.DataFrame | None,
 ) -> list[_Dormant]:
-    """The entries the deck brings in after the transition, by stage of entry into
-    operation, then by kind, then by code; a kind the census cannot read has none."""
+    """The entries the deck brings in during the stages the case leaves out, by stage
+    of entry into operation, then by kind, then by code; a kind the census cannot
+    read has none."""
     hydro = _read(lambda: _hydro_rows(case, horizon, exph)) or []
     listed = {code for _, code, _, _ in hydro}
     kinds = [
@@ -432,21 +503,31 @@ def _dormant_rows(
 def _dormant_entries_diagnostic(
     horizon: StudyHorizon, rows: list[_Dormant]
 ) -> Diagnostic:
+    if horizon.is_shortened:
+        option = f"--study-months {horizon.study_months} ends the study"
+        counted_in = "study"
+    else:
+        option = f"--post-study-months {horizon.pos_months} ends the case"
+        counted_in = "post-study"
     summary = (
-        f"From {_year_month(horizon, horizon.study_months)} on the deck brings the "
-        f"listed entries into operation, but --study-months {horizon.study_months} "
-        "ends the study before then, so the case never operates them: new plants "
-        "and fillings stay out of operation to the end of the horizon, and the "
-        "listed exph.dat machines, POTEF capacity, non-simulated generation and "
-        "interchanges stay at zero. The NEWAVE run operates them from the month "
-        "listed, so its results differ. Dated changes to entries that already "
-        "operate are only counted in the study summary."
+        f"From {_year_month(horizon, horizon.cutoff_stage)} on the deck brings the "
+        f"listed entries into operation, but {option} before then, so the case "
+        "never operates them: new plants and fillings stay out of operation to "
+        "the end of the horizon, and the listed exph.dat machines, POTEF "
+        "capacity, non-simulated generation and interchanges stay at zero. The "
+        "NEWAVE run operates them from the month listed, so its results differ. "
+        "Dated changes to entries that already operate are only counted in the "
+        f"{counted_in} summary."
     )
     return Diagnostic(
         code="study-horizon-dormant-entries",
         severity=Severity.INFO,
         category="Study horizon",
-        title=f"Deck entries left out of operation by the shortened study ({len(rows)})",
+        title=(
+            f"Deck entries left out of operation by the shortened study ({len(rows)})"
+            if horizon.is_shortened
+            else f"Deck entries left out of operation by the shorter post-study ({len(rows)})"
+        ),
         summary=summary,
         table=DiagnosticTable(
             columns=["Code", "Name", "Entry", "Operates from"],
@@ -460,19 +541,21 @@ def _dormant_entries_diagnostic(
 
 
 def transition_diagnostics(case: NewaveCase) -> list[Diagnostic]:
-    """The summary of a study shortened by ``--study-months``, with the dated
-    changes each input file loses, then one table of the entries the deck brings
-    into operation after the transition when it has any; none when the study is
-    not shortened, and then nothing else of *case* is read."""
+    """The summaries of a horizon resized by ``--study-months`` or
+    ``--post-study-months``, with the dated changes each input file loses to the
+    deck stages the case leaves out, then one table of the entries the deck
+    brings into operation in them when it has any. None when the horizon is the
+    deck's; no dated file is read when the case leaves out no deck stage.
+    """
     horizon = case.horizon
-    if not horizon.is_shortened:
+    if not horizon.differs_from_deck:
         return []
+    if not horizon.leaves_out_deck_stages:
+        return horizon_summaries(horizon, None)
     files = case.files
     expt = _expansions(files.expt, lambda: case.expt)
     exph = _expansions(files.exph, lambda: case.exph)
-    diagnostics = [
-        shortened_horizon_diagnostic(horizon, _counts(case, horizon, expt, exph))
-    ]
+    diagnostics = horizon_summaries(horizon, _counts(case, horizon, expt, exph))
     rows = _dormant_rows(case, horizon, expt, exph)
     if rows:
         diagnostics.append(_dormant_entries_diagnostic(horizon, rows))
