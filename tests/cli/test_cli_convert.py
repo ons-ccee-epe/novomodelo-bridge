@@ -3169,3 +3169,92 @@ class TestStudyMonths:
         assert result.exit_code == 0
         data = json.loads((dst / "conversion_manifest.json").read_text("utf-8"))
         assert data["study_months"] is None
+
+
+class TestPostStudyMonths:
+    """``--post-study-months`` reaches the NEWAVE pipeline and stays off ``convert decomp``."""
+
+    @staticmethod
+    def _invoke(argv: list[str]):
+        from typer.testing import CliRunner
+
+        from novomodelo_bridge.cli import app
+
+        return CliRunner().invoke(app, argv)
+
+    @staticmethod
+    def _report():
+        from novomodelo_bridge.core.conversion import ConversionReport
+
+        return ConversionReport(
+            hydro_count=1, thermal_count=1, bus_count=1, line_count=0, stage_count=4
+        )
+
+    @pytest.mark.parametrize("post_study_months", [0, 18])
+    def test_newave_passes_post_study_months_to_the_pipeline(
+        self, tmp_path: Path, post_study_months: int
+    ) -> None:
+        src = _make_fake_newave_dir(tmp_path)
+        with patch(
+            "novomodelo_bridge.newave.pipeline.convert_newave_case",
+            return_value=self._report(),
+        ) as mock_convert:
+            result = self._invoke(
+                ["convert", "newave", str(src), str(tmp_path / "dst")]
+                + ["--post-study-months", str(post_study_months)]
+            )
+
+        assert result.exit_code == 0
+        assert mock_convert.call_args.kwargs["post_study_months"] == post_study_months
+
+    def test_newave_passes_no_post_study_months_without_the_flag(
+        self, tmp_path: Path
+    ) -> None:
+        src = _make_fake_newave_dir(tmp_path)
+        with patch(
+            "novomodelo_bridge.newave.pipeline.convert_newave_case",
+            return_value=self._report(),
+        ) as mock_convert:
+            result = self._invoke(
+                ["convert", "newave", str(src), str(tmp_path / "dst")]
+            )
+
+        assert result.exit_code == 0
+        assert mock_convert.call_args.kwargs["post_study_months"] is None
+
+    def test_newave_passes_both_options(self, tmp_path: Path) -> None:
+        src = _make_fake_newave_dir(tmp_path)
+        with patch(
+            "novomodelo_bridge.newave.pipeline.convert_newave_case",
+            return_value=self._report(),
+        ) as mock_convert:
+            result = self._invoke(
+                ["convert", "newave", str(src), str(tmp_path / "dst")]
+                + ["--study-months", "36", "--post-study-months", "18"]
+            )
+
+        assert result.exit_code == 0
+        assert mock_convert.call_args.kwargs["study_months"] == 36
+        assert mock_convert.call_args.kwargs["post_study_months"] == 18
+
+    def test_negative_post_study_months_is_a_usage_error(self, tmp_path: Path) -> None:
+        result = self._invoke(
+            ["convert", "newave", str(tmp_path / "src"), str(tmp_path / "dst")]
+            + ["--post-study-months", "-1", "--json"]
+        )
+
+        assert result.exit_code == 2
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        assert diagnostic["code"] == "usage-error"
+        assert "Invalid value for '--post-study-months'" in diagnostic["summary"]
+
+    def test_convert_decomp_has_no_post_study_months(self, tmp_path: Path) -> None:
+        result = self._invoke(
+            ["convert", "decomp", str(tmp_path / "src"), str(tmp_path / "dst")]
+            + ["--post-study-months", "18", "--json"]
+        )
+
+        assert result.exit_code == 2
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        assert diagnostic["code"] == "usage-error"
+        assert "No such option" in diagnostic["summary"]

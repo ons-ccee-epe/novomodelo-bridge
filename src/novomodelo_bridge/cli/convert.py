@@ -152,6 +152,7 @@ def _run_newave_conversion(args: NewaveConvertArgs) -> None:
                 dry_run=args.dry_run,
                 float_digits=args.json_float_digits,
                 study_months=args.study_months,
+                post_study_months=args.post_study_months,
             )
     except Exception as exc:
         _handle_conversion_pipeline_failure(

@@ -55,6 +55,7 @@ class NewaveConvertArgs(ConvertArgs):
     """Options for ``convert newave``."""
 
     study_months: int | None = None
+    post_study_months: int | None = None
 
 
 @dataclass(frozen=True)

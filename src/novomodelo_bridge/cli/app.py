@@ -107,7 +107,23 @@ _StudyMonthsOpt = Annotated[
             f"Keep only the first N study months ({MIN_STUDY_MONTHS} up to the "
             "deck's study months in dger.dat); the post-study years follow "
             "month N and the deck's POS records are ignored. Results differ "
-            "from the NEWAVE run of the same deck."
+            "from the NEWAVE run of the same deck unless N equals the deck's "
+            "study months."
+        ),
+    ),
+]
+_PostStudyMonthsOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--post-study-months",
+        metavar="Q",
+        min=0,
+        help=(
+            "Use Q post-study months in place of the 12 x num_anos_pos_estudo "
+            "in dger.dat; plants that enter in the months cut stay in the case "
+            "without operating, and added months repeat the post-study values "
+            "month by month. Results differ from the NEWAVE run of the same "
+            "deck unless Q equals 12 x num_anos_pos_estudo."
         ),
     ),
 ]
@@ -256,6 +272,7 @@ def _convert_newave(
     ] = False,
     json_float_digits: _JsonFloatDigitsOpt = DEFAULT_FLOAT_DIGITS,
     study_months: _StudyMonthsOpt = None,
+    post_study_months: _PostStudyMonthsOpt = None,
     verbose: _VerboseOpt = 0,
     log_file: _LogFileOpt = None,
     no_color: _NoColorOpt = False,
@@ -274,6 +291,7 @@ def _convert_newave(
             dry_run=dry_run,
             json_float_digits=json_float_digits,
             study_months=study_months,
+            post_study_months=post_study_months,
             verbose=verbose,
             log_file=log_file,
             no_color=no_color,

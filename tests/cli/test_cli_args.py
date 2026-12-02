@@ -149,7 +149,7 @@ def test_dashboard_args_frozen_instance_raises_on_assignment() -> None:
 def test_convert_args_has_no_single_track_field() -> None:
     """A flag only one convert command takes is a field of that track's class."""
     shared = {f.name for f in dataclasses.fields(ConvertArgs)}
-    assert shared.isdisjoint({"no_fcf", "study_months"})
+    assert shared.isdisjoint({"no_fcf", "study_months", "post_study_months"})
 
 
 def test_decomp_convert_args_no_fcf_defaults_false() -> None:
@@ -178,6 +178,20 @@ def test_newave_convert_args_study_months_defaults_none() -> None:
         dry_run=False,
     )
     assert args.study_months is None
+
+
+def test_newave_convert_args_post_study_months_defaults_none() -> None:
+    """NewaveConvertArgs.post_study_months defaults to None (the deck's post-study)."""
+    args = NewaveConvertArgs(
+        **_common_kwargs(),
+        src=Path("src"),
+        dst=Path("dst"),
+        validate=False,
+        force=False,
+        diagnostics_json=None,
+        dry_run=False,
+    )
+    assert args.post_study_months is None
 
 
 def _type_checking_guarded_node_ids(tree: ast.Module) -> set[int]:
