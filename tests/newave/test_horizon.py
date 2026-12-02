@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from novomodelo_bridge.core.errors import StudyMonthsError
 from novomodelo_bridge.core.tolerances import BIG_M
 from novomodelo_bridge.newave.horizon import (
+    MIN_STUDY_MONTHS,
     POST_STUDY_YEAR,
     build_stage_dates,
     historical_start_date,
@@ -82,6 +84,81 @@ def test_is_post_study_boundary():
     assert not h.is_post_study(27)  # last study stage
     assert h.is_post_study(28)  # first post-study stage
     assert h.is_post_study(63)
+
+
+_DECKS = [(1, 60), (7, 54), (12, 49)]  # (start month, D) at num_anos = 5
+_STUDY_MONTHS_CASES = [(m, d, n) for m, d in _DECKS for n in (12, 30, d - 1, d)]
+
+
+def test_min_study_months_is_a_year():
+    assert MIN_STUDY_MONTHS == 12
+
+
+@pytest.mark.parametrize("start_month,deck_months,n", _STUDY_MONTHS_CASES)
+def test_study_horizon_with_study_months(start_month, deck_months, n):
+    dger = _dger(start_month=start_month, num_anos=5, num_anos_pos=5)
+    h = study_horizon(dger, study_months=n)
+    assert h.study_months == n
+    assert h.total_stages == n + 60
+    assert h.deck_study_months == deck_months
+    assert h.deck_total_stages == deck_months + 60
+    assert h.is_shortened == (n < deck_months)
+    expected = build_stage_dates(2024, start_month, n + 1)[-1]
+    assert h.year_month(n) == (expected.year, expected.month)
+    assert h.stage_of(expected.year, expected.month) == n
+    if n == deck_months:
+        assert h == study_horizon(dger)
+
+
+@pytest.mark.parametrize("start_month,deck_months", _DECKS)
+def test_calendar_years(start_month, deck_months):
+    dger = _dger(start_month=start_month, num_anos=5, num_anos_pos=5)
+    assert study_horizon(dger, study_months=deck_months).calendar_years == 10
+
+
+def test_calendar_years_of_a_shortened_july_start():
+    h = study_horizon(_dger(start_month=7, num_anos=5, num_anos_pos=5), study_months=12)
+    assert h.total_stages == 72
+    assert h.calendar_years == 7
+
+
+def test_post_study_source_stage_window_and_freeze():
+    h = study_horizon(_dger(start_month=7, num_anos=5, num_anos_pos=5), study_months=30)
+    assert [h.post_study_source_stage(t, seasonalize=True) for t in (30, 41, 42)] == [
+        18,
+        29,
+        18,
+    ]
+    assert h.post_study_source_stage(30, seasonalize=False) == 29
+    assert not h.after_transition(29)
+    assert h.after_transition(30)
+    full = study_horizon(_dger(start_month=7, num_anos=5, num_anos_pos=5))
+    assert not full.after_transition(full.study_months)
+
+
+def test_post_study_source_stage_refuses_a_study_stage():
+    h = study_horizon(_dger(start_month=7, num_anos=5, num_anos_pos=5), study_months=30)
+    with pytest.raises(ValueError, match="29"):
+        h.post_study_source_stage(29, seasonalize=True)
+
+
+def test_study_months_above_the_deck_is_refused():
+    dger = _dger(start_month=8, num_anos=5, num_anos_pos=5)  # D = 5 + 48 = 53
+    with pytest.raises(StudyMonthsError, match="53") as excinfo:
+        study_horizon(dger, study_months=54)
+    assert "54" in str(excinfo.value)
+    assert study_horizon(dger, study_months=53) == study_horizon(dger)
+
+
+def test_short_deck_accepts_its_own_study_months():
+    dger = _dger(start_month=12, num_anos=1, num_anos_pos=1)  # D = 1
+    h = study_horizon(dger)
+    assert h == study_horizon(dger, study_months=1)
+    assert h.study_months == 1
+    assert h.total_stages == 13
+    assert not h.is_shortened
+    assert h.post_study_source_stage(1, seasonalize=True) is None
+    assert h.post_study_source_stage(12, seasonalize=True) == 0
 
 
 def test_build_stage_dates_wraps_year():

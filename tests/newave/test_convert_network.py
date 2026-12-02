@@ -155,6 +155,7 @@ class TestMeanBusLoad:
             num_anos_pos=0,
             study_months=2,
             total_stages=2,
+            deck_study_months=2,
         )
         load_table = pa.table(
             {
@@ -179,6 +180,7 @@ class TestMeanBusLoad:
             num_anos_pos=1,
             study_months=1,
             total_stages=2,
+            deck_study_months=1,
         )
         load_table = pa.table(
             {

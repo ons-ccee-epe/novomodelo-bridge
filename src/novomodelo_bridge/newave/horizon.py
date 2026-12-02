@@ -7,11 +7,12 @@ that arithmetic from this module, so they agree by construction.
 
 The source model conventions encoded here:
 
-- The study runs from ``mes_inicio_estudo`` of ``ano_inicio_estudo`` through
-  December of ``ano_inicio_estudo + num_anos_estudo - 1`` — i.e.
-  ``study_months = (13 - start_month) + (num_anos - 1) * 12`` stages.
-- ``num_anos_pos_estudo`` full calendar years follow, adding ``num_anos_pos * 12``
-  post-study stages, for ``total_stages`` in all.
+- The study runs ``study_months`` stages from ``mes_inicio_estudo`` of
+  ``ano_inicio_estudo``. Without the study-months option that is the deck's
+  ``(13 - start_month) + (num_anos - 1) * 12`` stages, through December of
+  ``ano_inicio_estudo + num_anos_estudo - 1``.
+- The post-study follows from stage ``study_months``: ``num_anos_pos_estudo``
+  years of 12 stages each, for ``total_stages`` in all.
 - Seasonal records for the post-study (static final) period are tagged with the
   sentinel year ``9999`` (:data:`POST_STUDY_YEAR`).
 - ``99990`` and above is the source model's "big-M" sentinel meaning "no limit / restore
@@ -26,10 +27,15 @@ from datetime import date
 
 from inewave.newave import Dger
 
+from novomodelo_bridge.core.errors import StudyMonthsError
 from novomodelo_bridge.core.tolerances import BIG_M
 
 # The source model tags post-study (static final period) seasonal data with year 9999.
 POST_STUDY_YEAR = 9999
+
+# Floor of the study-months option, enforced by its parser; `study_horizon` does not
+# check it, so a deck shorter than this still converts whole.
+MIN_STUDY_MONTHS = 12
 
 
 @dataclass(frozen=True)
@@ -47,9 +53,11 @@ class StudyHorizon:
     num_anos_pos: int
     """Number of post-study years (``num_anos_pos_estudo``)."""
     study_months: int
-    """Number of study stages."""
+    """Number of study stages: the deck's, or the study-months option when given."""
     total_stages: int
     """Number of stages overall (study + post-study)."""
+    deck_study_months: int
+    """Number of study stages the deck defines, whatever the option."""
 
     @property
     def last_study_stage(self) -> int:
@@ -66,9 +74,53 @@ class StudyHorizon:
         """Number of post-study stages."""
         return self.num_anos_pos * 12
 
+    @property
+    def is_shortened(self) -> bool:
+        """True when the study ends before the deck's study does."""
+        return self.study_months < self.deck_study_months
+
+    @property
+    def calendar_years(self) -> int:
+        """Number of calendar years the stages touch."""
+        return (self.start_month - 1 + self.total_stages - 1) // 12 + 1
+
+    @property
+    def deck_total_stages(self) -> int:
+        """Number of stages the deck defines (its study + post-study)."""
+        return self.deck_study_months + self.pos_months
+
     def is_post_study(self, stage_id: int) -> bool:
         """True if ``stage_id`` (0-based) falls in the post-study tail."""
         return stage_id >= self.study_months
+
+    def after_transition(self, stage_id: int) -> bool:
+        """True if ``stage_id`` is dated after the end of a shortened study."""
+        return self.is_shortened and stage_id >= self.study_months
+
+    def post_study_source_stage(
+        self, stage_id: int, *, seasonalize: bool
+    ) -> int | None:
+        """Study stage a post-study stage takes its value from.
+
+        Seasonal: the stage of the last 12 study stages in the same calendar
+        month, ``None`` when the study is shorter than that window. Otherwise the
+        last study stage. ``ValueError`` for a study stage.
+        """
+        if not self.is_post_study(stage_id):
+            raise ValueError(f"stage {stage_id} is a study stage")
+        if not seasonalize:
+            return self.last_study_stage
+        source = self.study_months - 12 + (stage_id - self.study_months) % 12
+        return source if source >= 0 else None
+
+    def stage_of(self, year: int, month: int) -> int:
+        """0-based stage index of a calendar month."""
+        return (year - self.start_year) * 12 + (month - self.start_month)
+
+    def year_month(self, stage_id: int) -> tuple[int, int]:
+        """Calendar ``(year, month)`` of a 0-based stage."""
+        years, month_index = divmod(self.start_month - 1 + stage_id, 12)
+        return self.start_year + years, month_index + 1
 
 
 def _required_field(value: int | None, field: str) -> int:
@@ -92,24 +144,35 @@ def history_start_year(dger: Dger) -> int:
     return _required_field(dger.ano_inicial_historico, "historical record start year")
 
 
-def study_horizon(dger: Dger) -> StudyHorizon:
+def study_horizon(dger: Dger, study_months: int | None = None) -> StudyHorizon:
     """Resolve the :class:`StudyHorizon` from a parsed ``dger.dat``.
 
     ``num_anos_estudo`` falls back to 1 and ``num_anos_pos_estudo`` to 0 when
     absent/zero (the pipeline rejects a genuinely empty study earlier).
+
+    ``study_months`` (the number of study stages) defaults to the deck's;
+    :class:`StudyMonthsError` when it exceeds them. The floor of
+    :data:`MIN_STUDY_MONTHS` is the caller's to enforce.
     """
     start_year, start_month = study_start(dger)
     num_anos = int(dger.num_anos_estudo or 1)
     num_anos_pos = int(dger.num_anos_pos_estudo or 0)
-    study_months = (13 - start_month) + (num_anos - 1) * 12
-    total_stages = study_months + num_anos_pos * 12
+    deck_study_months = (13 - start_month) + (num_anos - 1) * 12
+    if study_months is None:
+        study_months = deck_study_months
+    elif study_months > deck_study_months:
+        raise StudyMonthsError(
+            f"--study-months {study_months} is above the deck's {deck_study_months} "
+            "study months, (13 - mes_inicio) + (num_anos - 1) * 12 from dger.dat."
+        )
     return StudyHorizon(
         start_year=start_year,
         start_month=start_month,
         num_anos=num_anos,
         num_anos_pos=num_anos_pos,
         study_months=study_months,
-        total_stages=total_stages,
+        total_stages=study_months + num_anos_pos * 12,
+        deck_study_months=deck_study_months,
     )
 
 
