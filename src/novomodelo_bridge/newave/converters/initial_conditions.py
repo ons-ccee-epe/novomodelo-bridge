@@ -22,6 +22,7 @@ from novomodelo_bridge.newave.converters.hydro import (
     read_cadastro,
 )
 from novomodelo_bridge.newave.converters.thermal import thermal_generation_bounds
+from novomodelo_bridge.newave.filling import filling_schedule
 from novomodelo_bridge.newave.horizon import study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import filling_hydro_codes
@@ -94,7 +95,7 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     existing = case.active_hydros
 
     # ``NE`` plants carrying an exph dead-volume filling row are seeded into the
-    # separate ``filling_storage`` list, never ``storage`` — novomodelo's IC reader
+    # separate ``filling_storage`` list rather than ``storage`` — novomodelo's IC reader
     # rejects a hydro that appears in both arrays.  Computed once here from the same
     # admission predicate ``case.active_hydros`` uses; ``set()`` when there is no
     # filling plant, so the in-loop guard below never fires.
@@ -127,7 +128,24 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         # an exph row to admit it.
         if newave_code in filling:
             assert exph_df is not None  # filling membership implies exph present
-            morto = float(_filling_row(exph_df, newave_code)["volume_morto"])
+            filling_row = _filling_row(exph_df, newave_code)
+            start = filling_row["data_inicio_enchimento"]
+            horizon = case.horizon
+            start_stage, _ = filling_schedule(
+                start.year,
+                start.month,
+                int(filling_row["duracao_enchimento"]),
+                horizon.start_year,
+                horizon.start_month,
+            )
+            # A filling that starts after the transition has no filling block, so
+            # it is seeded in ``storage`` at the minimum storage a dormant plant holds.
+            if horizon.after_transition(start_stage):
+                storage.append(
+                    {"hydro_id": id_map.hydro_id(newave_code), "value_hm3": vol_min}
+                )
+                continue
+            morto = float(filling_row["volume_morto"])
             if morto < 0.0 or morto > 100.0:
                 used = max(0.0, min(100.0, morto))
                 clamped.append([newave_code, name, "exph.dat dead volume", morto, used])
