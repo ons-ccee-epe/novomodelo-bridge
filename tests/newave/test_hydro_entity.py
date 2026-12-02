@@ -1221,7 +1221,13 @@ class TestExpansionOnShortenedHorizon:
     Jan-2024 deck of 36 study months; a 24-month study ends at stage 24, so a
     machine dated from Jan 2026 never enters."""
 
-    def _plant_b(self, tmp_path, *entries: str) -> tuple[dict, list[dx.Diagnostic]]:
+    def _plant_b(
+        self,
+        tmp_path,
+        *entries: str,
+        study_months: int | None = 24,
+        post_study_months: int | None = None,
+    ) -> tuple[dict, list[dx.Diagnostic]]:
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
 
         case = _ee_expansion_case(
@@ -1230,7 +1236,11 @@ class TestExpansionOnShortenedHorizon:
         case.exph.expansoes["data_entrada_operacao"] = [
             pd.Timestamp(entry) for entry in entries
         ]
-        case.__dict__["horizon"] = study_horizon(case.dger, study_months=24)
+        case.__dict__["horizon"] = study_horizon(
+            case.dger,
+            study_months=study_months,
+            post_study_months=post_study_months,
+        )
         id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1, 2], thermal_codes=[])
         with dx.collect() as collected:
             hydros = convert_hydros(case, id_map)["hydros"]
@@ -1238,6 +1248,22 @@ class TestExpansionOnShortenedHorizon:
 
     def test_a_machine_dated_after_the_transition_never_enters(self, tmp_path) -> None:
         ee, collected = self._plant_b(tmp_path, "2024-07-01", "2026-03-01")
+
+        assert ee["generation"]["max_generation_mw"] == pytest.approx(570.0)
+        (ramp,) = [d for d in collected if d.code == "ee-expansion-ramped"]
+        assert ramp.table is not None
+        assert ramp.table.rows == [[2, "USINA_B", "450.0", "570.0", 1, 6]]
+
+    def test_a_machine_past_fewer_post_study_months_never_enters(
+        self, tmp_path
+    ) -> None:
+        ee, collected = self._plant_b(
+            tmp_path,
+            "2024-07-01",
+            "2027-03-01",
+            study_months=None,
+            post_study_months=0,
+        )
 
         assert ee["generation"]["max_generation_mw"] == pytest.approx(570.0)
         (ramp,) = [d for d in collected if d.code == "ee-expansion-ramped"]

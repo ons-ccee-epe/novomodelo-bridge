@@ -227,13 +227,13 @@ def exph_unit_rows(
     inewave parses ``data_entrada_operacao`` and ``conjunto_maquina_entrada``
     independently, so a row missing either cannot place a machine and is skipped
     rather than cast (a ``NaT`` date would crash the stage arithmetic). The
-    machines dated after a shortened horizon's transition are left out; see
-    :func:`exph_dropped_machines`.
+    machines dated at or after the cutoff of a horizon that differs from the deck's
+    are left out; see :func:`exph_dropped_machines`.
     """
     return tuple(
         (conjunto, stage)
         for conjunto, stage in _dated_machines(exph_df, code, horizon)
-        if not horizon.after_transition(stage)
+        if not horizon.after_cutoff(stage)
     )
 
 
@@ -241,12 +241,12 @@ def exph_dropped_machines(
     exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
 ) -> Counter[int]:
     """Machines per ``conjunto`` of plant *code* that :func:`exph_unit_rows` leaves
-    out for being dated after a shortened horizon's transition. They never enter
-    the case, yet ``hidr.dat`` still counts them."""
+    out for being dated at or after the cutoff of a horizon that differs from the
+    deck's. They never enter the case, yet ``hidr.dat`` still counts them."""
     return Counter(
         conjunto
         for conjunto, stage in _dated_machines(exph_df, code, horizon)
-        if horizon.after_transition(stage)
+        if horizon.after_cutoff(stage)
     )
 
 
