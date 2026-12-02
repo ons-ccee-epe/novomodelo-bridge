@@ -413,3 +413,69 @@ def test_study_months_follows_min_novomodelo_version(tmp_path: Path) -> None:
 
     keys = list(data)
     assert keys.index("study_months") == keys.index("min_novomodelo_version") + 1
+
+
+@pytest.mark.parametrize("post_study_months", [0, 18])
+def test_post_study_months_round_trip(tmp_path: Path, post_study_months: int) -> None:
+    manifest = ConversionManifest.create(
+        "convert newave",
+        tmp_path,
+        tmp_path,
+        entity_counts={},
+        input_files=[],
+        diagnostics_summary={},
+        diagnostics=[],
+        post_study_months=post_study_months,
+    )
+
+    path = tmp_path / "conversion_manifest.json"
+    manifest.to_json(path)
+    restored = ConversionManifest.from_json(path)
+
+    assert restored.post_study_months == post_study_months
+
+
+def test_post_study_months_defaults_none() -> None:
+    manifest = ConversionManifest.create(
+        "convert newave",
+        Path("src"),
+        Path("dst"),
+        entity_counts={},
+        input_files=[],
+        diagnostics_summary={},
+        diagnostics=[],
+    )
+
+    assert manifest.post_study_months is None
+
+
+def test_from_json_missing_post_study_months(tmp_path: Path) -> None:
+    """A manifest written before the key existed loads with ``post_study_months`` ``None``."""
+    data = _base_manifest_data()
+    assert "post_study_months" not in data
+    path = tmp_path / "conversion_manifest.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    manifest = ConversionManifest.from_json(path)
+
+    assert manifest.post_study_months is None
+
+
+def test_post_study_months_follows_study_months(tmp_path: Path) -> None:
+    """The key sits right after ``study_months``, also at its default."""
+    manifest = ConversionManifest.create(
+        "convert newave",
+        tmp_path,
+        tmp_path,
+        entity_counts={},
+        input_files=[],
+        diagnostics_summary={},
+        diagnostics=[],
+    )
+
+    path = tmp_path / "conversion_manifest.json"
+    manifest.to_json(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+
+    keys = list(data)
+    assert keys.index("post_study_months") == keys.index("study_months") + 1
