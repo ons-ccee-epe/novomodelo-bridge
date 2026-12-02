@@ -925,19 +925,26 @@ def _expansion_ramp_caps(
 
 
 def _drop_outflow_before_filling(
-    rows: list[_BoundRow], plants: Sequence[_FillingPlant]
+    rows: list[_BoundRow], plants: Sequence[_FillingPlant], horizon: StudyHorizon
 ) -> list[_BoundRow]:
     """*rows* without a filling plant's VAZMINT on its stages before filling
     starts, reported in one INFO note: the river passes the site untouched
-    there, so the minimum cannot bind."""
+    there, so the minimum cannot bind. A filling that starts after the
+    transition never starts in the case, so every stage counts."""
     by_hydro = {plant.hydro_id: plant for plant in plants}
+    starts = {
+        plant.hydro_id: horizon.total_stages
+        if horizon.after_transition(plant.start_sid)
+        else plant.start_sid
+        for plant in plants
+    }
     kept: list[_BoundRow] = []
     dropped: dict[_FillingPlant, list[tuple[int, float]]] = {}
     for row in rows:
         plant = by_hydro.get(row.hydro_id)
         if (
             plant is None
-            or row.stage_id >= plant.start_sid
+            or row.stage_id >= starts[row.hydro_id]
             or row.min_outflow_m3s is None
         ):
             kept.append(row)
@@ -1266,7 +1273,7 @@ def convert_storage_bounds(
     filling: list[_FillingPlant] = []
     if filling_codes and exph_df is not None:
         filling = _filling_plants(exph_df, filling_codes, cadastro, id_map, horizon)
-        rows = _drop_outflow_before_filling(rows, filling)
+        rows = _drop_outflow_before_filling(rows, filling, horizon)
         ramp_caps = _filling_ramp_caps(filling, exph_df, cadastro, horizon)
     ramp_caps += _expansion_ramp_caps(case, id_map, cadastro, rows)
     rows = _merge_ramp_caps(rows, ramp_caps)

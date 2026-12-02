@@ -1295,6 +1295,41 @@ class TestFillingDeadVolumeCap:
 
         assert "filling_min_rate_m3s" not in df.columns
 
+    def test_filling_not_started_at_the_transition_keeps_no_minimum_outflow(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            df = self._run(
+                tmp_path,
+                duracao=3,
+                study_months=12,
+                filling_start="2025-09-01",
+                overrides=[_dated("VAZMINT", 2024, 10, 15.0)],
+            )
+
+        assert df["min_outflow_m3s"].isna().all()
+        (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
+        assert note.table is not None
+        assert note.table.rows == [[309, "JURUENA", "1-23", 15.0]]
+
+    def test_filling_starting_after_the_deck_study_keeps_its_outflow_from_its_start(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            df = self._run(
+                tmp_path,
+                duracao=3,
+                filling_start="2027-01-01",
+                overrides=[_dated("VAZMINT", 2024, 10, 15.0)],
+            )
+
+        outflow = df.set_index("stage_id")["min_outflow_m3s"]
+        assert outflow.loc[:27].isna().all()
+        assert outflow.loc[28:].tolist() == [15.0] * 12
+        (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
+        assert note.table is not None
+        assert note.table.rows == [[309, "JURUENA", "1-27", 15.0]]
+
     def test_merged_row_floor_is_held_to_the_cap(self, tmp_path) -> None:
         df = self._run(
             tmp_path,
