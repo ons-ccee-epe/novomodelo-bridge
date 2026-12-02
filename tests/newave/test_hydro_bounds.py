@@ -13,6 +13,7 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files, modif_mock
 from tests.newave.conftest import (
@@ -1211,6 +1212,122 @@ class TestFillingRampMerge:
         assert stage["max_generation_mw"].tolist() == [pytest.approx(200.0)]
         assert "hydro-bounds-raised-to-declared-minimum" not in [
             d.code for d in collected
+        ]
+
+
+class TestFillingDeadVolumeCap:
+    """JURUENA fills from stage 1 on a Sep-2024 deck of 28 study months and one
+    post-study year; a 12-month study ends at stage 12 and has 24 stages."""
+
+    def _run(
+        self,
+        tmp_path,
+        *,
+        duracao: int,
+        study_months: int | None = None,
+        filling_start: str | None = None,
+        overrides: Sequence[dict] = (),
+    ) -> pd.DataFrame:
+        from novomodelo_bridge.newave.converters.hydro import convert_storage_bounds
+
+        exph = _make_ne_exph_mock(duracao=duracao)
+        if filling_start is not None:
+            exph.expansoes.loc[0, "data_inicio_enchimento"] = pd.Timestamp(
+                filling_start
+            )
+        case = _hydro_case(
+            tmp_path,
+            cadastro=_make_ne_cadastro(),
+            confhd=_make_ne_confhd_df(),
+            dger=_make_hydro_dger_mock(
+                start_year=2024, start_month=9, num_anos=3, num_anos_pos=1
+            ),
+            exph=exph,
+            modif=modif_mock(),
+        )
+        case.files = dataclasses.replace(case.files, modif=tmp_path / "modif.dat")
+        if study_months is not None:
+            case.__dict__["horizon"] = study_horizon(
+                case.dger, study_months=study_months
+            )
+        with patch(
+            "novomodelo_bridge.newave.converters.hydro.bounds._extract_temporal_overrides",
+            return_value={309: list(overrides)},
+        ):
+            table = convert_storage_bounds(case, _ne_filling_id_map())
+        assert table is not None
+        return table.to_pandas()
+
+    @pytest.mark.parametrize(
+        "duracao", [11, 14], ids=["entering-at-the-transition", "entering-after-it"]
+    )
+    def test_in_progress_filling_is_capped_at_dead_volume_until_the_horizon_end(
+        self, tmp_path, duracao: int
+    ) -> None:
+        df = self._run(tmp_path, duracao=duracao, study_months=12)
+
+        held = df[df["filling_min_rate_m3s"].notna()]
+        entry = 1 + duracao
+        assert held["hydro_id"].tolist() == [_ne_filling_id_map().hydro_id(309)] * (
+            24 - entry
+        )
+        assert held["stage_id"].tolist() == list(range(entry, 24))
+        assert held["max_storage_hm3"].tolist() == [pytest.approx(2.93)] * (24 - entry)
+        assert held["filling_min_rate_m3s"].tolist() == [0.0] * (24 - entry)
+        assert list(df.columns)[-2:] == ["max_generation_mw", "filling_min_rate_m3s"]
+
+    def test_entry_beyond_the_horizon_adds_no_column(self, tmp_path) -> None:
+        df = self._run(tmp_path, duracao=30, study_months=12)
+
+        assert "filling_min_rate_m3s" not in df.columns
+
+    @pytest.mark.parametrize(
+        ("duracao", "filling_start"),
+        [(5, None), (3, "2025-09-01")],
+        ids=["finished-before-the-transition", "not-started-at-the-transition"],
+    )
+    def test_filling_that_never_reaches_the_hold_adds_no_column(
+        self, tmp_path, duracao: int, filling_start: str | None
+    ) -> None:
+        df = self._run(
+            tmp_path, duracao=duracao, study_months=12, filling_start=filling_start
+        )
+
+        assert "filling_min_rate_m3s" not in df.columns
+
+    def test_merged_row_floor_is_held_to_the_cap(self, tmp_path) -> None:
+        df = self._run(
+            tmp_path,
+            duracao=14,
+            study_months=12,
+            overrides=[
+                _dated("VMINT", 2024, 12, 5.0),
+                _dated("VAZMINT", 2024, 10, 15.0),
+                _dated("TURBMINT", 2024, 10, 50.0),
+            ],
+        )
+
+        stage = df[df["stage_id"] == 16].iloc[0]
+        assert stage["min_storage_hm3"] == pytest.approx(2.93)
+        assert stage["max_storage_hm3"] == pytest.approx(2.93)
+        assert stage["filling_min_rate_m3s"] == 0.0
+        assert stage["min_outflow_m3s"] == pytest.approx(15.0)
+        assert stage["min_turbined_m3s"] == pytest.approx(50.0)
+        assert not df.duplicated(["hydro_id", "stage_id"]).any()
+
+    def test_full_horizon_schema_is_unchanged(self, tmp_path) -> None:
+        df = self._run(tmp_path, duracao=14)
+
+        assert list(df.columns) == [
+            "hydro_id",
+            "stage_id",
+            "min_storage_hm3",
+            "max_storage_hm3",
+            "min_turbined_m3s",
+            "max_turbined_m3s",
+            "min_outflow_m3s",
+            "min_generation_mw",
+            "max_generation_mw",
         ]
 
 

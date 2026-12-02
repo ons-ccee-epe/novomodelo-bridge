@@ -677,6 +677,7 @@ class _BoundRow(NamedTuple):
     min_outflow_m3s: float | None = None
     min_generation_mw: float | None = None
     max_generation_mw: float | None = None
+    filling_min_rate_m3s: float | None = None
 
 
 def _step_function(
@@ -1095,7 +1096,54 @@ def _floor_cut_diagnostic(
     )
 
 
-def _bounds_table(rows: list[_BoundRow], *, with_max_generation: bool) -> pa.Table:
+def _hold_at_dead_volume(
+    deck_rows: list[_BoundRow],
+    plants: Sequence[_FillingPlant],
+    cadastro: pd.DataFrame,
+    horizon: StudyHorizon,
+) -> list[_BoundRow]:
+    """One row per ``(hydro_id, stage_id)``, holding a filling the transition
+    cuts at its dead volume from the deck's entry to the horizon end.
+
+    Such a plant is written with its entry at the horizon end, so on
+    ``[entry_sid, total_stages)`` it must not operate: the stage maximum is its
+    minimum storage and the zero filling rate asks the filling target for no
+    more water. A held stage keeps the other fields of its MODIF/GHMIN or ramp
+    row; its storage floor stays at or below the dead volume, since a floor
+    above it would have
+    :func:`~novomodelo_bridge.core.emission_checks.clamp_hydro_bounds_to_declared`
+    raise the ceiling back.
+    """
+    dead_volume = {
+        (plant.hydro_id, stage_id): float(cadastro.loc[plant.code, "volume_minimo"])
+        for plant in plants
+        if not horizon.after_transition(plant.start_sid)
+        and horizon.after_transition(plant.entry_sid)
+        for stage_id in range(plant.entry_sid, horizon.total_stages)
+    }
+    rows: list[_BoundRow] = []
+    for row in deck_rows:
+        volume = dead_volume.pop((row.hydro_id, row.stage_id), None)
+        if volume is None:
+            rows.append(row)
+            continue
+        rows.append(
+            row._replace(
+                min_storage_hm3=_at_most(row.min_storage_hm3, volume, None),
+                max_storage_hm3=volume,
+                filling_min_rate_m3s=0.0,
+            )
+        )
+    rows.extend(
+        _BoundRow(hydro_id, stage_id, max_storage_hm3=volume, filling_min_rate_m3s=0.0)
+        for (hydro_id, stage_id), volume in dead_volume.items()
+    )
+    return rows
+
+
+def _bounds_table(
+    rows: list[_BoundRow], *, with_max_generation: bool, with_filling_rate: bool
+) -> pa.Table:
     columns = {
         "hydro_id": pa.array([r.hydro_id for r in rows], type=pa.int32()),
         "stage_id": pa.array([r.stage_id for r in rows], type=pa.int32()),
@@ -1124,6 +1172,10 @@ def _bounds_table(rows: list[_BoundRow], *, with_max_generation: bool) -> pa.Tab
     if with_max_generation:
         columns["max_generation_mw"] = pa.array(
             [r.max_generation_mw for r in rows], type=pa.float64()
+        )
+    if with_filling_rate:
+        columns["filling_min_rate_m3s"] = pa.array(
+            [r.filling_min_rate_m3s for r in rows], type=pa.float64()
         )
     return pa.table(columns).sort_by(
         [("hydro_id", "ascending"), ("stage_id", "ascending")]
@@ -1211,16 +1263,19 @@ def convert_storage_bounds(
         seasonalize_vmint=sazonaliza_vmint,
     )
     ramp_caps: list[_RampCap] = []
+    filling: list[_FillingPlant] = []
     if filling_codes and exph_df is not None:
         filling = _filling_plants(exph_df, filling_codes, cadastro, id_map, horizon)
         rows = _drop_outflow_before_filling(rows, filling)
         ramp_caps = _filling_ramp_caps(filling, exph_df, cadastro, horizon)
     ramp_caps += _expansion_ramp_caps(case, id_map, cadastro, rows)
     rows = _merge_ramp_caps(rows, ramp_caps)
+    rows = _hold_at_dead_volume(rows, filling, cadastro, horizon)
 
     if not rows:
         return None
     return _bounds_table(
         rows,
         with_max_generation=any(row.max_generation_mw is not None for row in rows),
+        with_filling_rate=any(row.filling_min_rate_m3s is not None for row in rows),
     )
