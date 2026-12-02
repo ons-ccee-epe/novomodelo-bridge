@@ -94,6 +94,17 @@ def _electric_starts(case: NewaveCase) -> list[_Start] | None:
     )
 
 
+def _pumping_starts(case: NewaveCase) -> list[_Start] | None:
+    reader = case.estacao_bombeamento
+    if reader is None:
+        return None
+    return _dated(
+        reader.estacao_bombeamento_limites_periodo_patamar(df=True),
+        "codigo_estacao",
+        "data_inicio",
+    )
+
+
 def _after_transition(horizon: StudyHorizon, starts: Iterable[_Start]) -> int:
     return len(
         {
@@ -181,6 +192,11 @@ def _counts(
         files.restricao_eletrica,
         lambda: _electric_starts(case),
         lambda: case.switches.restricao_eletrica.on,
+    )
+    count(
+        files.estacao_bombeamento,
+        lambda: _pumping_starts(case),
+        lambda: case.switches.bombeamento.on,
     )
     return counts
 

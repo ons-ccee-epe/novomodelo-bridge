@@ -138,6 +138,11 @@ def _electric_reader() -> SimpleNamespace:
     return SimpleNamespace(re_lim_form_per=lambda df: frame)
 
 
+def _pumping_reader() -> SimpleNamespace:
+    frame = _dated_frame("codigo_estacao", "data_inicio")
+    return SimpleNamespace(estacao_bombeamento_limites_periodo_patamar=lambda df: frame)
+
+
 def _record(type_name: str, start: datetime | None) -> MagicMock:
     record = MagicMock()
     type(record).__name__ = type_name
@@ -195,6 +200,11 @@ INPUTS: dict[str, tuple[str, Callable[[], object], str | None]] = {
         "restricao_eletrica",
         _electric_reader,
         "restricoes_eletricas_especiais",
+    ),
+    "estacao-bombeamento.csv": (
+        "estacao_bombeamento",
+        _pumping_reader,
+        "estacoes_bombeamento",
     ),
 }
 
