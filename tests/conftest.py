@@ -360,6 +360,24 @@ def write_cut_months_overlay(dst: Path) -> Path:
     return dst
 
 
+def write_post_study_copy(dst: Path, years: int) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with *years* in the ``dger.dat``
+    ``num_anos_pos_estudo`` (the line above ``No. DE ANOS POS FINAL``): the deck
+    NEWAVE would run with *years* post-study years.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    path = dst / "dger.dat"
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("No. DE ANOS POS ") and "FINAL" not in line
+    )
+    lines[index] = f"{lines[index][:21]}{years:>4}{lines[index][25:]}"
+    path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
+
+
 @pytest.fixture
 def dumb_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force a plain, fixed-width terminal for tests that read Typer's Rich output.

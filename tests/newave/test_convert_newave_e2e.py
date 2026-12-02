@@ -7,13 +7,15 @@ schema-shape regression that makes converted output unloadable fails CI
 instead of passing silently.
 
 The ``study_months`` tests convert the same deck once per study length and pin
-what a shortened study repeats, freezes and keeps against the default case.
+what a shortened study repeats, freezes and keeps against the default case. The
+``post_study_months`` tests do the same per post-study length, against the default
+case and against a copy of the deck that carries the length in ``dger.dat``.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -32,6 +34,7 @@ from tests.conftest import (
     requires_novomodelo_python,
     write_cut_months_overlay,
     write_dormant_overlay,
+    write_post_study_copy,
 )
 
 
@@ -90,6 +93,21 @@ MANIFEST = "conversion_manifest.json"
 # difference is a freeze or a window leaking into the study.
 STUDY_PREFIX_ALLOWLIST: Mapping[tuple[str, str], str] = {}
 
+# A case file's relative path joins this map only when a quantity the
+# post-study option itself derives explains the difference from the copy of the
+# deck that carries the same length; its value names that quantity.
+POST_STUDY_ORACLE_ALLOWLIST: Mapping[str, str] = {}
+
+# Case id -> (study months, post-study months, non-negative stage count).
+POST_STUDY_STAGE_COUNTS: Mapping[str, tuple[int | None, int, int]] = {
+    "q-zero": (None, 0, 53),
+    "q-cut": (None, 24, 77),
+    "q-cut-part-year": (None, 18, 71),
+    "q-added": (None, 120, 173),
+    "q-added-part-year": (None, 66, 119),
+    "both": (36, 24, 60),
+}
+
 
 class _StudyCase(NamedTuple):
     dst: Path
@@ -97,21 +115,62 @@ class _StudyCase(NamedTuple):
 
 
 @pytest.fixture(scope="module")
-def study_months_cases(
+def converted(
     tmp_path_factory: pytest.TempPathFactory,
+) -> Callable[..., _StudyCase]:
+    cases: dict[tuple[str, int | None, int | None], _StudyCase] = {}
+
+    def convert(
+        deck: str,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
+    ) -> _StudyCase:
+        key = (deck, study_months, post_study_months)
+        if key not in cases:
+            root = tmp_path_factory.mktemp("converted")
+            match deck:
+                case "mini":
+                    src = MINI_DECK
+                case "cut-months":
+                    src = write_cut_months_overlay(root / "deck")
+                case _ if deck.startswith("copy-"):
+                    src = write_post_study_copy(
+                        root / "deck", int(deck.removeprefix("copy-"))
+                    )
+                case _:
+                    raise ValueError(f"unknown deck {deck!r}")
+            dst = root / "case"
+            cases[key] = _StudyCase(
+                dst,
+                convert_newave_case(
+                    src,
+                    dst,
+                    study_months=study_months,
+                    post_study_months=post_study_months,
+                ),
+            )
+        return cases[key]
+
+    return convert
+
+
+@pytest.fixture(scope="module")
+def study_months_cases(
+    converted: Callable[..., _StudyCase],
 ) -> dict[int | None, _StudyCase]:
-    cases: dict[int | None, _StudyCase] = {}
-    for study_months in (None, DECK_STUDY_MONTHS, 36, 12):
-        dst = tmp_path_factory.mktemp(f"study_months_{study_months}")
-        cases[study_months] = _StudyCase(
-            dst, convert_newave_case(MINI_DECK, dst, study_months=study_months)
-        )
-    return cases
+    return {
+        study_months: converted("mini", study_months)
+        for study_months in (None, DECK_STUDY_MONTHS, 36, 12)
+    }
 
 
-def _horizon(study_months: int) -> StudyHorizon:
+def _horizon(
+    study_months: int | None, post_study_months: int | None = None
+) -> StudyHorizon:
     dger = Dger.read(str(MINI_DECK / "dger.dat"))
-    return study_horizon(dger, study_months=study_months)
+    return study_horizon(
+        dger, study_months=study_months, post_study_months=post_study_months
+    )
 
 
 def _read_json(path: Path) -> Any:
@@ -350,13 +409,8 @@ def test_study_months_overlay_validates(tmp_path: Path) -> None:
 
 
 @pytest.fixture(scope="module")
-def cut_months_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    root = tmp_path_factory.mktemp("cut_months")
-    dst = root / "case"
-    convert_newave_case(
-        write_cut_months_overlay(root / "deck"), dst, post_study_months=12
-    )
-    return dst
+def cut_months_case(converted: Callable[..., _StudyCase]) -> Path:
+    return converted("cut-months", None, 12).dst
 
 
 def test_cut_months_overlay_writes_the_never_operating_encodings(
@@ -403,3 +457,101 @@ def test_cut_months_overlay_validates(cut_months_case: Path) -> None:
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['ESTRELA']}"
     ]
+
+
+@pytest.mark.parametrize(
+    ("study_months", "post_study_months"),
+    [(None, POST_STUDY_STAGES), (DECK_STUDY_MONTHS, POST_STUDY_STAGES)],
+    ids=["q-deck", "both-deck"],
+)
+def test_post_study_months_at_the_decks_value_matches_the_default(
+    converted: Callable[..., _StudyCase],
+    study_months: int | None,
+    post_study_months: int,
+) -> None:
+    default = converted("mini")
+    at_deck_value = converted("mini", study_months, post_study_months)
+
+    files = _case_files(default.dst)
+    assert files == _case_files(at_deck_value.dst)
+    for rel in files:
+        _assert_same_file(default.dst / rel, at_deck_value.dst / rel, rel)
+    assert _diagnostic_triples(at_deck_value.report) == _diagnostic_triples(
+        default.report
+    )
+
+
+@pytest.mark.parametrize("post_study_months", [0, 24, 120])
+def test_post_study_months_matches_a_deck_with_that_value(
+    converted: Callable[..., _StudyCase], post_study_months: int
+) -> None:
+    option = converted("mini", None, post_study_months)
+    copy = converted(f"copy-{post_study_months // 12}")
+
+    files = _case_files(option.dst)
+    assert files == _case_files(copy.dst)
+    for rel in files:
+        if rel.as_posix() not in POST_STUDY_ORACLE_ALLOWLIST:
+            _assert_same_file(option.dst / rel, copy.dst / rel, rel)
+    triples = _diagnostic_triples(option.report)
+    changed = [
+        triple for triple in triples if triple[0] == "study-horizon-post-study-changed"
+    ]
+    assert len(changed) == 1
+    triples.remove(changed[0])
+    assert triples == _diagnostic_triples(copy.report)
+
+
+@pytest.mark.parametrize("case", POST_STUDY_STAGE_COUNTS)
+def test_post_study_months_sets_the_stage_count(
+    converted: Callable[..., _StudyCase], case: str
+) -> None:
+    study_months, post_study_months, expected = POST_STUDY_STAGE_COUNTS[case]
+    result = converted("mini", study_months, post_study_months)
+
+    stages = _read_json(result.dst / "stages.json")["stages"]
+    assert len([stage for stage in stages if stage["id"] >= 0]) == expected
+    assert result.report.stage_count == expected
+
+
+@pytest.mark.parametrize("post_study_months", [12, 18], ids=["whole-year", "part-year"])
+def test_cut_months_keep_the_entity_ids(
+    converted: Callable[..., _StudyCase], post_study_months: int
+) -> None:
+    at_deck_value = converted("cut-months")
+    cut = converted("cut-months", None, post_study_months)
+
+    for entity in ("hydros", "thermals", "lines", "non_controllable_sources"):
+        deck_ids = _entity_ids(at_deck_value.dst, entity)
+        assert deck_ids
+        assert _entity_ids(cut.dst, entity) == deck_ids, entity
+
+
+def test_added_part_year_repeats_the_post_study_month_by_month(
+    converted: Callable[..., _StudyCase],
+) -> None:
+    horizon = _horizon(None, 66)
+    means = _load_means(converted("mini", None, 66).dst)
+    buses = {bus for bus, _ in means}
+
+    for stage in range(horizon.deck_total_stages, horizon.total_stages):
+        source = horizon.cutoff_source_stage(stage)
+        assert source == stage - 12
+        for bus in buses:
+            assert means[bus, stage] == means[bus, source]
+
+
+@requires_novomodelo_python
+@pytest.mark.parametrize("case", POST_STUDY_STAGE_COUNTS)
+def test_post_study_months_mini_deck_validates(
+    converted: Callable[..., _StudyCase], case: str
+) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    study_months, post_study_months, _ = POST_STUDY_STAGE_COUNTS[case]
+
+    result = novomodelo.io.validate(
+        str(converted("mini", study_months, post_study_months).dst)
+    )
+    assert result["valid"] is True
+    assert result["errors"] == []
