@@ -79,7 +79,7 @@ def _compute_per_stage_sin_productivities(
       ITAIPU's cascade, which carries no CFUGA/CMONT override, so it never moves.
       (See :func:`constraints.compute_max_prodtacum_sin`.)
 
-    Both lists span the full horizon (``_total_study_stages``, incl. post-study).
+    Both lists span the full horizon (``case.horizon.total_stages``, incl. post-study).
     ``None`` when the case has no existing plants.
     """
     rho_avg = hydro_conv.compute_per_stage_prodt_sin_mean(case)

@@ -214,13 +214,10 @@ def read_anticipated_dispatch(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    # Mirror the temporal converter's horizon calculation.
-    study_months = horizon.study_months
-    pos_months = horizon.pos_months
-    n_stages_total = study_months + pos_months
+    total_stages = horizon.total_stages
 
     block_fractions = _block_fractions_by_stage(
-        patamar, start_year, start_month, n_stages_total
+        patamar, start_year, start_month, total_stages
     )
 
     result: dict[int, AnticipatedDispatch] = {}
@@ -230,9 +227,9 @@ def read_anticipated_dispatch(
         max_lag = int(group["lag"].max())
         if max_lag <= 0:
             continue
-        if max_lag > n_stages_total:
+        if max_lag > total_stages:
             truncated.append([code_int, max_lag])
-            max_lag = n_stages_total
+            max_lag = total_stages
         values_mw: list[float] = []
         for lag in range(1, max_lag + 1):
             sub = group[group["lag"] == lag]
@@ -265,7 +262,7 @@ def read_anticipated_dispatch(
                 title=f"Anticipated dispatch past the horizon left out ({len(truncated)})",
                 summary=(
                     "adterm.dat commits the listed plants for more months ahead "
-                    f"than the {n_stages_total} stages of the horizon, post-study "
+                    f"than the {total_stages} stages of the horizon, post-study "
                     "years included. Those deliveries fall on no stage of "
                     "either model, so the case keeps only the ones inside the "
                     "horizon."

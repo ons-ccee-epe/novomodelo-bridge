@@ -48,7 +48,6 @@ from novomodelo_bridge.newave.converters.hydro.overrides import (
     percent_of_useful_volume,
     read_cadastro,
 )
-from novomodelo_bridge.newave.converters.hydro.productivity import _total_study_stages
 from novomodelo_bridge.newave.filling import (
     exph_dropped_machines,
     exph_unit_rows,
@@ -326,7 +325,7 @@ def _stage_caps(
     ]
     temporal_overrides = _extract_temporal_overrides(case, confhd_codes)
     expansion = _expansion_configs(case, cadastro)
-    total_stages = _total_study_stages(case)
+    total_stages = case.horizon.total_stages
     stage_caps: list[_StageCap] = []
     if total_stages <= 0:
         return stage_caps

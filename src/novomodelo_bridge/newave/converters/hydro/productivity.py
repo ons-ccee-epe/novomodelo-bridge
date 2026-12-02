@@ -179,7 +179,7 @@ def compute_per_stage_prodt_sin_mean(case: NewaveCase) -> list[float]:
 
     Returns ``[]`` when the case has no existing plants.
     """
-    total_stages = _total_study_stages(case)
+    total_stages = case.horizon.total_stages
 
     cadastro = _apply_permanent_overrides(case.hidr.cadastro, case)
     existing = case.active_hydros
@@ -599,11 +599,6 @@ def _model_selection(stages: Sequence[dict], calendar_months: Sequence[int]) -> 
     return {"selection_mode": "stage_ranges", "stage_ranges": ranges}
 
 
-def _total_study_stages(case: NewaveCase) -> int:
-    """Return the total number of stages in the study (including post-study)."""
-    return case.horizon.total_stages
-
-
 def _per_stage_equivalent_productivities(
     hreg: pd.Series,
     base_prodt: float,
@@ -763,7 +758,7 @@ def convert_hydro_energy_productivity(
     seasonal_volref = seasonal_useful_volumes(case)
 
     needs_per_stage = bool(plants_with_drop_overrides) or bool(seasonal_volref)
-    total_stages = _total_study_stages(case) if needs_per_stage else 0
+    total_stages = case.horizon.total_stages if needs_per_stage else 0
 
     # FICT-cascade: when a real plant's energy-cascade traverses fictitious plants,
     # fold those FICTs' ρ_eq into the upstream real plant's own ρ_eq so novomodelo's

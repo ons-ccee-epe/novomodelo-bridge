@@ -17,7 +17,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import pandas as pd
@@ -712,7 +712,6 @@ def _per_stage_drop_overrides(
     if not drop_overrides:
         return [(None, None)] * total_stages
 
-    horizon = replace(case.horizon, total_stages=total_stages)
     seasonalize = int(getattr(case.dger, "sazonaliza_cfuga_cmont", 0) or 0) == 1
 
     def levels(kind: str) -> list[float | None]:
@@ -724,7 +723,7 @@ def _per_stage_drop_overrides(
             ],
             float,
             seasonalize=seasonalize,
-            horizon=horizon,
+            horizon=case.horizon,
         )
         return [by_stage.get(stage_id) for stage_id in range(total_stages)]
 
