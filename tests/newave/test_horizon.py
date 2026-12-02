@@ -262,3 +262,60 @@ def test_seasonal_step_function_the_latest_record_before_the_study_holds():
     recs = [(2024, 7, 300.0), (2024, 8, 200.0)]
     out = seasonal_step_function(recs, lambda v: v, seasonalize=False, horizon=h)
     assert out[0] == 200.0
+
+
+_JAN_DECK = {"start_month": 1, "num_anos": 3, "num_anos_pos": 1}  # D = 36
+_DISTINCT_CHANGEPOINTS = [(2024 + s // 12, s % 12 + 1, 100.0 + s) for s in range(36)]
+_POS_999 = [(month, 999.0) for month in range(1, 13)]
+
+
+@pytest.mark.parametrize("seasonalize", [True, False])
+@pytest.mark.parametrize("n", [20, 35])
+def test_seasonal_step_function_shortened_ignores_pos(n, seasonalize):
+    h = study_horizon(_dger(**_JAN_DECK), study_months=n)
+    out = seasonal_step_function(
+        _DISTINCT_CHANGEPOINTS,
+        lambda v: v,
+        seasonalize=seasonalize,
+        horizon=h,
+        pos_recs=_POS_999,
+    )
+    assert [out[s] for s in range(n)] == [100.0 + s for s in range(n)]
+    for t in range(n, h.total_stages):
+        source = n - 12 + (t - n) % 12 if seasonalize else n - 1
+        assert out[t] == 100.0 + source
+    assert 999.0 not in out.values()
+
+
+@pytest.mark.parametrize("seasonalize", [True, False])
+def test_seasonal_step_function_at_deck_months_keeps_pos(seasonalize):
+    h = study_horizon(_dger(**_JAN_DECK), study_months=36)
+    out = seasonal_step_function(
+        _DISTINCT_CHANGEPOINTS,
+        lambda v: v,
+        seasonalize=seasonalize,
+        horizon=h,
+        pos_recs=_POS_999,
+    )
+    assert [out[s] for s in range(36)] == [100.0 + s for s in range(36)]
+    assert [out[t] for t in range(36, 48)] == [999.0] * 12
+
+
+@pytest.mark.parametrize(
+    "seasonalize,expected", [(True, list(range(36, 42))), (False, [])]
+)
+def test_seasonal_step_function_cleared_source_stage_leaves_post_study_empty(
+    seasonalize, expected
+):
+    h = study_horizon(_dger(**_JAN_DECK))
+    recs = [(2024, 1, 10.0), (2026, 7, BIG_M)]  # cleared from stage 30 on
+    out = seasonal_step_function(recs, lambda v: v, seasonalize=seasonalize, horizon=h)
+    assert [t for t in out if t >= 36] == expected
+
+
+def test_seasonal_step_function_window_before_stage_zero_leaves_post_study_empty():
+    h = study_horizon(_dger(start_month=12, num_anos=1, num_anos_pos=1))  # D = 1
+    out = seasonal_step_function(
+        [(2024, 12, 7.0)], lambda v: v, seasonalize=True, horizon=h
+    )
+    assert out == {0: 7.0, 12: 7.0}

@@ -256,10 +256,13 @@ def seasonal_step_function(
     (:func:`_repeating_year_steps`). The ``PRE`` value in force in the month
     before the study starts holds from stage 0 until the first change-point.
     ``POS`` steps, when present, set every post-study stage by its calendar
-    month and replace the extrapolation below.
+    month and replace the extrapolation below, but only when the study is not
+    shortened: they describe the deck's own post-study, which a shortened study
+    does not have.
 
     Otherwise the post-study tail follows the source model's rule, selected by
-    *seasonalize*:
+    *seasonalize*, from the stage :meth:`StudyHorizon.post_study_source_stage`
+    names:
 
     - ``True`` (e.g. VMINT/VMAXT with their ``sazonaliza_*`` flag set): repeat the
       last study year's monthly pattern, so a genuinely seasonal constraint keeps
@@ -302,25 +305,15 @@ def seasonal_step_function(
     if total_stages <= study_months:
         return result
 
-    if pos:
+    if pos and not horizon.is_shortened:
         for stage_id in range(study_months, total_stages):
             value = pos[((sm - 1 + stage_id) % 12) + 1]
             if value is not None:
                 result[stage_id] = value
-    elif seasonalize:
-        seasonal: dict[int, float] = {}
-        for stage_id in range(max(0, study_months - 12), study_months):
-            if stage_id in result:
-                cal = ((sm - 1 + stage_id) % 12) + 1
-                seasonal[cal] = result[stage_id]
-        for stage_id in range(study_months, total_stages):
-            cal = ((sm - 1 + stage_id) % 12) + 1
-            if cal in seasonal:
-                result[stage_id] = seasonal[cal]
     else:
-        last = study_months - 1
-        if last in result:
-            for stage_id in range(study_months, total_stages):
-                result[stage_id] = result[last]
+        for stage_id in range(study_months, total_stages):
+            source = horizon.post_study_source_stage(stage_id, seasonalize=seasonalize)
+            if source is not None and source in result:
+                result[stage_id] = result[source]
 
     return result
