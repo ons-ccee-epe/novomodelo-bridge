@@ -256,21 +256,23 @@ def _step4_apply_expt_overrides(
     state: _StageInputs,
     overrides: list[dict],
     ref_date: date,
-    is_post_study: bool,
+    blanket_open_ended: bool,
     last_stage_date: date,
 ) -> None:
     """Step 4: apply EXPT overrides (POTEF/FCMAX/TEIFT/GTMIN/IPTER) in file order.
 
-    Closed windows test against ``ref_date`` (frozen at the last study stage in
-    the post-study tail); an open-ended override blankets the whole tail and,
-    coming last in file order, wins over any per-month window for the stage.
+    Windows test against ``ref_date`` (frozen at the last study stage in the
+    post-study tail). With ``blanket_open_ended`` an open-ended override
+    blankets the whole tail and, coming last in file order, wins over any
+    per-month window for the stage; without it the override applies only when it
+    started at or before ``ref_date``.
     """
     for override in overrides:
         ov_start = as_timestamp(override["data_inicio"]).date()
         ov_end_raw = override["data_fim"]
         open_ended = pd.isna(ov_end_raw)
         ov_end = last_stage_date if open_ended else as_timestamp(ov_end_raw).date()
-        if open_ended and is_post_study:
+        if open_ended and blanket_open_ended:
             applies = True
         else:
             applies = ov_start <= ref_date <= ov_end
@@ -429,6 +431,7 @@ class _StageBoundsModel:
 
     stage_dates: list[date]
     study_months: int
+    is_shortened: bool
     first_year_stages: int
     maint_end_stage: int
     codes: frozenset[int]
@@ -452,6 +455,10 @@ class _StageBoundsModel:
         # start year.  For a March 2026 start with 1 maintenance year, the
         # period covers March-December 2026 (10 stages), not 12.
         maint_end_stage = num_maint_years * 12 + (1 - horizon.start_month)
+        # Only a shortened study clamps: at the deck's length a window longer than
+        # the study still reaches the post-study.
+        if horizon.is_shortened:
+            maint_end_stage = min(maint_end_stage, horizon.study_months)
         stage_dates = build_stage_dates(
             horizon.start_year, horizon.start_month, horizon.total_stages
         )
@@ -567,6 +574,7 @@ class _StageBoundsModel:
         return cls(
             stage_dates=stage_dates,
             study_months=horizon.study_months,
+            is_shortened=horizon.is_shortened,
             first_year_stages=horizon.first_year_stages,
             maint_end_stage=maint_end_stage,
             codes=frozenset(
@@ -625,11 +633,19 @@ class _StageBoundsModel:
         # last study stage, or the terminal stage for a plant whose POTEF brings
         # it online only in the tail. Evaluating each tail stage at its own date
         # instead would repeat the last year's seasonal pattern across the tail.
+        # A shortened study always freezes at its last stage: a plant dated after
+        # the transition never comes online.
         last_study_idx = self.study_months - 1
-        comes_online_in_post_study = not _potef_online_at(
-            potef_windows, nullified=nullified, when=self.stage_dates[last_study_idx]
-        ) and _potef_online_at(
-            potef_windows, nullified=nullified, when=self.stage_dates[-1]
+        comes_online_in_post_study = (
+            not self.is_shortened
+            and not _potef_online_at(
+                potef_windows,
+                nullified=nullified,
+                when=self.stage_dates[last_study_idx],
+            )
+            and _potef_online_at(
+                potef_windows, nullified=nullified, when=self.stage_dates[-1]
+            )
         )
         freeze_idx = (
             len(self.stage_dates) - 1 if comes_online_in_post_study else last_study_idx
@@ -642,11 +658,19 @@ class _StageBoundsModel:
         for stage_idx, stage_date in enumerate(self.stage_dates):
             is_post_study = stage_idx >= self.study_months
             ref_date = self.stage_dates[freeze_idx] if is_post_study else stage_date
-            state = _StageInputs(**self._base(code, ref_date.month, stage_idx))
+            # The deck's own tail picks its minimum by its own stage's year.
+            base_stage_idx = (
+                freeze_idx if is_post_study and self.is_shortened else stage_idx
+            )
+            state = _StageInputs(**self._base(code, ref_date.month, base_stage_idx))
 
             _step1_zero_ip_before_maintenance(state, stage_idx, self.maint_end_stage)
             _step4_apply_expt_overrides(
-                state, overrides, ref_date, is_post_study, self.stage_dates[-1]
+                state,
+                overrides,
+                ref_date,
+                is_post_study and not self.is_shortened,
+                self.stage_dates[-1],
             )
             _step4b_apply_potef_availability(
                 state, potef_windows, ref_date, nullified=nullified
@@ -764,6 +788,7 @@ def convert_thermal_bounds(
     """
     num_anos = case.horizon.num_anos
     first_year_stages = case.horizon.first_year_stages
+    last_study_stage = case.horizon.last_study_stage
 
     clast = case.clast
     clast_df = clast.usinas
@@ -869,12 +894,14 @@ def convert_thermal_bounds(
         for stage_idx, ref_date in enumerate(plant.ref_dates):
             stage_cost: float | None = None
             if newave_code in cost_varies:
-                year_idx = _stage_to_study_year(stage_idx, first_year_stages, num_anos)
+                year_idx = _stage_to_study_year(
+                    min(stage_idx, last_study_stage), first_year_stages, num_anos
+                )
                 stage_cost = cost_by_code_year.get((newave_code, year_idx))
                 # Apply clast.modificacoes overrides in file order; later entries win
                 # when windows overlap, matching the source model's sequential
                 # application of the modification block. Tested against ``ref_date`` so
-                # the post-study tail freezes at the last study stage's cost (December)
+                # the post-study tail freezes at the last study stage's cost
                 # instead of letting a future-dated modification leak into the static
                 # final period.
                 for modif in modif_by_code.get(newave_code, []):
