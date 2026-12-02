@@ -618,10 +618,11 @@ class TestReadGhminPerStage:
             start_year=2024,
             start_month=9,
             num_anos=2,
-            num_anos_pos=(total_stages - study_months) // 12,
+            pos_months=total_stages - study_months,
             study_months=study_months,
             total_stages=total_stages,
             deck_study_months=study_months,
+            deck_pos_months=total_stages - study_months,
         )
 
     def test_missing_ghmin_returns_empty(self, tmp_path) -> None:

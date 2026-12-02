@@ -89,18 +89,26 @@ class NewaveCase:
 
     files: NewaveFiles
     study_months: int | None = None
+    post_study_months: int | None = None
 
     @classmethod
     def from_directory(
-        cls, directory: Path, *, study_months: int | None = None
+        cls,
+        directory: Path,
+        *,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
     ) -> NewaveCase:
         """Discover and bind the source model files in *directory* (no parsing yet).
 
         *study_months* is the number of study stages to convert, the deck's own when
-        ``None``.
+        ``None``. *post_study_months* is the number of post-study stages, the deck's
+        own when ``None``.
         """
         return cls(
-            files=NewaveFiles.from_directory(directory), study_months=study_months
+            files=NewaveFiles.from_directory(directory),
+            study_months=study_months,
+            post_study_months=post_study_months,
         )
 
     # --- Required files --------------------------------------------------------
@@ -303,7 +311,7 @@ class NewaveCase:
         """
         from novomodelo_bridge.newave.horizon import study_horizon
 
-        return study_horizon(self.dger, self.study_months)
+        return study_horizon(self.dger, self.study_months, self.post_study_months)
 
     @cached_property
     def pumping_related_codes(self) -> frozenset[int]:

@@ -11,8 +11,9 @@ The source model conventions encoded here:
   ``ano_inicio_estudo``. Without the study-months option that is the deck's
   ``(13 - start_month) + (num_anos - 1) * 12`` stages, through December of
   ``ano_inicio_estudo + num_anos_estudo - 1``.
-- The post-study follows from stage ``study_months``: ``num_anos_pos_estudo``
-  years of 12 stages each, for ``total_stages`` in all.
+- The post-study follows from stage ``study_months``: the deck's
+  ``num_anos_pos_estudo`` years of 12 stages each, or the post-study-months
+  option, for ``total_stages`` in all.
 - Seasonal records for the post-study (static final) period are tagged with the
   sentinel year ``9999`` (:data:`POST_STUDY_YEAR`).
 - ``99990`` and above is the source model's "big-M" sentinel meaning "no limit / restore
@@ -49,14 +50,18 @@ class StudyHorizon:
     start_month: int
     num_anos: int
     """Number of study years (``num_anos_estudo``)."""
-    num_anos_pos: int
-    """Number of post-study years (``num_anos_pos_estudo``)."""
+    pos_months: int
+    """Number of post-study stages: the deck's 12 × ``num_anos_pos_estudo``, or the
+    post-study-months option when given."""
     study_months: int
     """Number of study stages: the deck's, or the study-months option when given."""
     total_stages: int
     """Number of stages overall (study + post-study)."""
     deck_study_months: int
     """Number of study stages the deck defines, whatever the option."""
+    deck_pos_months: int
+    """Number of post-study stages the deck defines, 12 × ``num_anos_pos_estudo``,
+    whatever the option."""
 
     @property
     def last_study_stage(self) -> int:
@@ -69,14 +74,32 @@ class StudyHorizon:
         return 13 - self.start_month
 
     @property
-    def pos_months(self) -> int:
-        """Number of post-study stages."""
-        return self.num_anos_pos * 12
-
-    @property
     def is_shortened(self) -> bool:
         """True when the study ends before the deck's study does."""
         return self.study_months < self.deck_study_months
+
+    @property
+    def post_study_changed(self) -> bool:
+        """True when the post-study length is not the deck's."""
+        return self.pos_months != self.deck_pos_months
+
+    @property
+    def differs_from_deck(self) -> bool:
+        """True when the horizon is resized: shortened, or another post-study length."""
+        return self.is_shortened or self.post_study_changed
+
+    @property
+    def cutoff_stage(self) -> int:
+        """First stage no longer dated by the deck: the study's end when shortened,
+        else the end of the shorter of the case and the deck."""
+        if self.is_shortened:
+            return self.study_months
+        return min(self.total_stages, self.deck_total_stages)
+
+    @property
+    def leaves_out_deck_stages(self) -> bool:
+        """True when a resized horizon ends before the deck's last stage."""
+        return self.differs_from_deck and self.cutoff_stage < self.deck_total_stages
 
     @property
     def calendar_years(self) -> int:
@@ -86,7 +109,7 @@ class StudyHorizon:
     @property
     def deck_total_stages(self) -> int:
         """Number of stages the deck defines (its study + post-study)."""
-        return self.deck_study_months + self.pos_months
+        return self.deck_study_months + self.deck_pos_months
 
     def is_post_study(self, stage_id: int) -> bool:
         """True if ``stage_id`` (0-based) falls in the post-study tail."""
@@ -95,6 +118,14 @@ class StudyHorizon:
     def after_transition(self, stage_id: int) -> bool:
         """True if ``stage_id`` is dated after the end of a shortened study."""
         return self.is_shortened and stage_id >= self.study_months
+
+    def after_cutoff(self, stage_id: int) -> bool:
+        """True if ``stage_id`` is at or past the cutoff of a resized horizon."""
+        return self.differs_from_deck and stage_id >= self.cutoff_stage
+
+    def left_out(self, stage_id: int) -> bool:
+        """True if the deck defines ``stage_id`` but a resized horizon cuts it off."""
+        return self.after_cutoff(stage_id) and stage_id < self.deck_total_stages
 
     def post_study_source_stage(
         self, stage_id: int, *, seasonalize: bool
@@ -144,7 +175,11 @@ def history_start_year(dger: Dger) -> int:
     return _required_field(dger.ano_inicial_historico, "historical record start year")
 
 
-def study_horizon(dger: Dger, study_months: int | None = None) -> StudyHorizon:
+def study_horizon(
+    dger: Dger,
+    study_months: int | None = None,
+    post_study_months: int | None = None,
+) -> StudyHorizon:
     """Resolve the :class:`StudyHorizon` from a parsed ``dger.dat``.
 
     ``num_anos_estudo`` falls back to 1 and ``num_anos_pos_estudo`` to 0 when
@@ -153,10 +188,13 @@ def study_horizon(dger: Dger, study_months: int | None = None) -> StudyHorizon:
     ``study_months`` (the number of study stages) defaults to the deck's;
     :class:`StudyMonthsError` when it exceeds them. The floor of
     :data:`MIN_STUDY_MONTHS` is the caller's to enforce.
+
+    ``post_study_months`` (the number of post-study stages) defaults to the deck's
+    12 × ``num_anos_pos_estudo``; its floor of 0 is the caller's to enforce.
     """
     start_year, start_month = study_start(dger)
     num_anos = int(dger.num_anos_estudo or 1)
-    num_anos_pos = int(dger.num_anos_pos_estudo or 0)
+    deck_pos_months = 12 * int(dger.num_anos_pos_estudo or 0)
     deck_study_months = (13 - start_month) + (num_anos - 1) * 12
     if study_months is None:
         study_months = deck_study_months
@@ -165,14 +203,16 @@ def study_horizon(dger: Dger, study_months: int | None = None) -> StudyHorizon:
             f"--study-months {study_months} is above the deck's {deck_study_months} "
             "study months, (13 - mes_inicio) + (num_anos - 1) * 12 from dger.dat."
         )
+    pos_months = deck_pos_months if post_study_months is None else post_study_months
     return StudyHorizon(
         start_year=start_year,
         start_month=start_month,
         num_anos=num_anos,
-        num_anos_pos=num_anos_pos,
+        pos_months=pos_months,
         study_months=study_months,
-        total_stages=study_months + num_anos_pos * 12,
+        total_stages=study_months + pos_months,
         deck_study_months=deck_study_months,
+        deck_pos_months=deck_pos_months,
     )
 
 

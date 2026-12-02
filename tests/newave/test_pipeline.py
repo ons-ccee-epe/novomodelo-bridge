@@ -542,6 +542,7 @@ class TestConversionWarningCapture:
             dry_run: bool = False,
             float_digits: int | None = None,
             study_months: int | None = None,
+            post_study_months: int | None = None,
         ) -> ConversionReport:
             dx.emit(_warning("a", "vazpast.dat could not be read"), logger=_LOG)
             dx.emit(_warning("a", "vazpast.dat could not be read"), logger=_LOG)
@@ -589,6 +590,7 @@ class TestConversionWarningCapture:
             dry_run: bool = False,
             float_digits: int | None = None,
             study_months: int | None = None,
+            post_study_months: int | None = None,
         ) -> object:
             # Simulate a write phase that got partway: a top-level JSON and a
             # system/ subdir were written before the failure.
@@ -657,6 +659,7 @@ class TestConversionWarningCapture:
             dry_run: bool = False,
             float_digits: int | None = None,
             study_months: int | None = None,
+            post_study_months: int | None = None,
         ) -> object:
             raise RuntimeError("boom")
 
@@ -704,6 +707,7 @@ def test_convert_newave_case_threads_on_phase(tmp_path: Path) -> None:
         dry_run: bool = False,
         float_digits: int | None = None,
         study_months: int | None = None,
+        post_study_months: int | None = None,
     ) -> ConversionReport:
         if on_phase is not None:
             on_phase("Discovering files")
@@ -713,6 +717,47 @@ def test_convert_newave_case_threads_on_phase(tmp_path: Path) -> None:
         convert_newave_case(tmp_path, tmp_path, on_phase=received.append)
 
     assert received == ["Discovering files"]
+
+
+def test_convert_newave_case_threads_post_study_months(tmp_path: Path) -> None:
+    from novomodelo_bridge.core.conversion import ConversionReport
+    from novomodelo_bridge.newave import pipeline
+    from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+    received: list[int | None] = []
+
+    def fake_impl(
+        src: Path,
+        dst: Path,
+        on_phase: Callable[[str], None] | None = None,
+        *,
+        dry_run: bool = False,
+        float_digits: int | None = None,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
+    ) -> ConversionReport:
+        received.append(post_study_months)
+        return ConversionReport()
+
+    with patch.object(pipeline, "_convert_newave_case_impl", side_effect=fake_impl):
+        convert_newave_case(tmp_path, tmp_path, post_study_months=24)
+
+    assert received == [24]
+
+
+def test_discover_builds_the_case_with_the_post_study_months(
+    newave_mini_deck: Path,
+) -> None:
+    from novomodelo_bridge.core import diagnostics as dx
+    from novomodelo_bridge.newave import pipeline
+
+    with dx.collect() as baseline:
+        pipeline._discover(newave_mini_deck, None, None)
+    with dx.collect() as emitted:
+        case, _ = pipeline._discover(newave_mini_deck, None, 24)
+
+    assert case.horizon.total_stages == 77
+    assert [d.code for d in emitted] == [d.code for d in baseline]
 
 
 def test_study_months_above_the_deck_stops_at_discovery_with_no_diagnostic(

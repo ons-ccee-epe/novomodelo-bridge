@@ -74,7 +74,7 @@ def test_january_start_has_full_first_year():
 def test_falsy_year_counts_default(num_anos, num_anos_pos):
     h = study_horizon(_dger(num_anos=num_anos, num_anos_pos=num_anos_pos))
     assert h.num_anos == 1  # falls back to one study year
-    assert h.num_anos_pos == 0
+    assert h.pos_months == 0
     assert h.study_months == 13 - 9
     assert h.total_stages == h.study_months
 
@@ -159,6 +159,141 @@ def test_short_deck_accepts_its_own_study_months():
     assert not h.is_shortened
     assert h.post_study_source_stage(1, seasonalize=True) is None
     assert h.post_study_source_stage(12, seasonalize=True) == 0
+
+
+_AUG_DECK = (8, 5, 5)  # D = 53, T_deck = 113
+_JAN_SHORT_DECK = (1, 3, 1)  # D = 36, T_deck = 48
+_RESIZE_CASES = [
+    pytest.param(
+        *_AUG_DECK, None, None, (113, 60, 113, 113, False, False, False), id="deck"
+    ),
+    pytest.param(
+        *_AUG_DECK, None, 60, (113, 60, 113, 113, False, False, False), id="q-equal"
+    ),
+    pytest.param(
+        *_AUG_DECK, None, 48, (101, 48, 113, 101, True, True, True), id="q-cut"
+    ),
+    pytest.param(
+        *_AUG_DECK,
+        None,
+        54,
+        (107, 54, 113, 107, True, True, True),
+        id="q-cut-part-year",
+    ),
+    pytest.param(
+        *_AUG_DECK, None, 72, (125, 72, 113, 113, True, True, False), id="q-added"
+    ),
+    pytest.param(
+        *_AUG_DECK,
+        None,
+        66,
+        (119, 66, 113, 113, True, True, False),
+        id="q-added-part-year",
+    ),
+    pytest.param(*_AUG_DECK, None, 0, (53, 0, 113, 53, True, True, True), id="q-zero"),
+    pytest.param(
+        *_AUG_DECK, 36, None, (96, 60, 113, 36, True, False, True), id="n-only"
+    ),
+    pytest.param(
+        *_AUG_DECK, 36, 24, (60, 24, 113, 36, True, True, True), id="n-and-q-cut"
+    ),
+    pytest.param(
+        *_AUG_DECK, 36, 120, (156, 120, 113, 36, True, True, True), id="n-and-q-added"
+    ),
+    pytest.param(
+        *_AUG_DECK, 36, 18, (54, 18, 113, 36, True, True, True), id="n-and-q-part-year"
+    ),
+    pytest.param(
+        *_JAN_SHORT_DECK, None, 0, (36, 0, 48, 36, True, True, True), id="jan-q-zero"
+    ),
+    pytest.param(
+        *_JAN_SHORT_DECK,
+        None,
+        6,
+        (42, 6, 48, 42, True, True, True),
+        id="jan-q-part-year-less",
+    ),
+    pytest.param(
+        *_JAN_SHORT_DECK,
+        None,
+        18,
+        (54, 18, 48, 48, True, True, False),
+        id="jan-q-part-year-more",
+    ),
+    pytest.param(
+        *_JAN_SHORT_DECK,
+        None,
+        24,
+        (60, 24, 48, 48, True, True, False),
+        id="jan-q-added",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "start_month,num_anos,num_anos_pos,n,q,expected", _RESIZE_CASES
+)
+def test_post_study_months_resizes_the_horizon(
+    start_month, num_anos, num_anos_pos, n, q, expected
+):
+    dger = _dger(start_month=start_month, num_anos=num_anos, num_anos_pos=num_anos_pos)
+    h = study_horizon(dger, n, q)
+    assert (
+        h.total_stages,
+        h.pos_months,
+        h.deck_total_stages,
+        h.cutoff_stage,
+        h.differs_from_deck,
+        h.post_study_changed,
+        h.leaves_out_deck_stages,
+    ) == expected
+
+
+def test_after_cutoff_and_left_out_bound_the_cut_months():
+    dger = _dger(start_month=8, num_anos=5, num_anos_pos=5)
+    h = study_horizon(dger, None, 48)
+    assert not h.after_cutoff(100)
+    assert h.after_cutoff(101)
+    assert h.left_out(112)
+    assert not h.left_out(113)
+    h = study_horizon(dger, None, 54)
+    assert not h.after_cutoff(106)
+    assert h.after_cutoff(107)
+
+
+def test_after_cutoff_and_left_out_bound_the_added_months():
+    dger = _dger(start_month=8, num_anos=5, num_anos_pos=5)
+    for q in (72, 66):
+        h = study_horizon(dger, None, q)
+        assert not h.after_cutoff(112)
+        assert h.after_cutoff(113)
+        assert not h.left_out(113)
+
+
+def test_after_cutoff_is_false_on_the_decks_horizon():
+    dger = _dger(start_month=8, num_anos=5, num_anos_pos=5)
+    for q in (None, 60):
+        h = study_horizon(dger, None, q)
+        assert not any(h.after_cutoff(s) or h.left_out(s) for s in range(130))
+
+
+def test_after_transition_ignores_the_post_study_months():
+    dger = _dger(start_month=8, num_anos=5, num_anos_pos=5)
+    for q in (48, 72):
+        h = study_horizon(dger, None, q)
+        assert not h.is_shortened
+        assert not any(h.after_transition(s) for s in range(130))
+    h = study_horizon(dger, 36, 24)
+    assert h.after_transition(36)
+    assert h.after_cutoff(36)
+
+
+def test_post_study_months_zero_is_not_the_decks_value():
+    h = study_horizon(_dger(num_anos_pos=3), post_study_months=0)
+    assert h.pos_months == 0
+    assert h.deck_pos_months == 36
+    h = study_horizon(_dger(num_anos_pos=None))
+    assert h.pos_months == h.deck_pos_months == 0
 
 
 def test_build_stage_dates_wraps_year():

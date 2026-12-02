@@ -155,10 +155,11 @@ class TestMeanBusLoad:
             start_year=2023,
             start_month=1,
             num_anos=1,
-            num_anos_pos=0,
+            pos_months=0,
             study_months=2,
             total_stages=2,
             deck_study_months=2,
+            deck_pos_months=0,
         )
         load_table = pa.table(
             {
@@ -180,10 +181,11 @@ class TestMeanBusLoad:
             start_year=2023,
             start_month=1,
             num_anos=1,
-            num_anos_pos=1,
+            pos_months=12,
             study_months=1,
             total_stages=2,
             deck_study_months=1,
+            deck_pos_months=12,
         )
         load_table = pa.table(
             {

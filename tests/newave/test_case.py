@@ -152,6 +152,31 @@ def test_horizon_takes_the_study_months(newave_mini_deck: Path) -> None:
     assert horizon.total_stages == 96
 
 
+@pytest.mark.parametrize(
+    "post_study_months,total_stages",
+    [pytest.param(24, 77, id="whole-years"), pytest.param(18, 71, id="part-year")],
+)
+def test_horizon_takes_the_post_study_months(
+    newave_mini_deck: Path, post_study_months: int, total_stages: int
+) -> None:
+    horizon = NewaveCase.from_directory(
+        newave_mini_deck, post_study_months=post_study_months
+    ).horizon
+    assert horizon.total_stages == total_stages
+    assert horizon.pos_months == post_study_months
+    assert horizon.deck_pos_months == 60
+    assert horizon.deck_total_stages == 113
+    assert horizon.cutoff_stage == total_stages
+
+
+def test_horizon_takes_both_options(newave_mini_deck: Path) -> None:
+    horizon = NewaveCase.from_directory(
+        newave_mini_deck, study_months=36, post_study_months=24
+    ).horizon
+    assert horizon.total_stages == 60
+    assert horizon.cutoff_stage == 36
+
+
 def test_horizon_without_study_months_is_the_decks(newave_mini_deck: Path) -> None:
     case = NewaveCase.from_directory(newave_mini_deck)
     assert case.horizon == study_horizon(case.dger, 53)
