@@ -814,7 +814,11 @@ def _add_vminop_constraints(
 def _vminop_pct_by_stage(
     ree_curva: pd.DataFrame, horizon: StudyHorizon, *, seasonalize: bool
 ) -> dict[int, float]:
-    """One REE's security-curve percentage on each stage it binds, by stage id."""
+    """One REE's security-curve percentage on each stage it binds, by stage id.
+
+    A shortened study ignores the rows dated at or after its end: its post-study
+    repeats or freezes the study's own stages, never the deck's post-study rows.
+    """
     # Curve percentage per stage. curva.dat only covers the study period.
     # Extend into the post-study ("Período Estático Final") per source-model's
     # rule (manual table p.32-33): seasonalize (repeat the last study year's
@@ -830,7 +834,7 @@ def _vminop_pct_by_stage(
     for _, crow in ree_curva.iterrows():
         dt: datetime = crow["data"]
         stage_id = (dt.year - start_year) * 12 + (dt.month - start_month)
-        if stage_id < 0 or stage_id >= num_stages:
+        if stage_id < 0 or stage_id >= num_stages or horizon.after_transition(stage_id):
             continue
         percentage = float(crow["valor"])
         seasonal_pct[dt.month] = percentage  # last value wins
@@ -1734,7 +1738,7 @@ def _read_electric_sources(
             case,
             horizon.start_year,
             horizon.start_month,
-            horizon.total_stages,
+            horizon.study_months if horizon.is_shortened else horizon.total_stages,
             num_patamares,
         )
 
@@ -1836,7 +1840,8 @@ def _electric_bounds(
     """Constraint ``cod``'s restricao-eletrica.csv limits and RE.DAT ceilings.
 
     A csv limit is clipped to the constraint's ``RE-HORIZ-PER`` window, or to the
-    study years when it declares none.
+    study years when it declares none, and to the stages before a shortened
+    study's end.
     """
     csv_sup: dict[tuple[int, int], float] = {}
     csv_inf: dict[tuple[int, int], float] = {}
@@ -1855,7 +1860,7 @@ def _electric_bounds(
             start_year=start_year,
             start_month=start_month,
         ):
-            if 0 <= sid < horizon.total_stages:
+            if 0 <= sid < horizon.total_stages and not horizon.after_transition(sid):
                 if limit.upper is not None:
                     csv_sup[(sid, block_id)] = limit.upper
                 if limit.lower is not None:

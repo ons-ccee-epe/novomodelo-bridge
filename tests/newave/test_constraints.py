@@ -27,6 +27,7 @@ from novomodelo_bridge.core.generic_constraint_format import GENERIC_BOUNDS_COLU
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.constraints import (
+    ElectricConstraintResult,
     _cascade_sum,
     _curve_seasonalizes,
     _ElectricConstraintSkip,
@@ -38,6 +39,7 @@ from novomodelo_bridge.newave.converters.constraints import (
     _is_stored_energy_reservoir,
     _parse_re_dat,
     _translate_formulas,
+    _vminop_pct_by_stage,
     _warn_if_non_fixa_penalization,
     compute_accumulated_integrated_productivities,
     compute_accumulated_productivities,
@@ -45,6 +47,7 @@ from novomodelo_bridge.newave.converters.constraints import (
     convert_electric_constraints,
     convert_vminop_constraints,
 )
+from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo.scalar_parameters import build_scalar_parameters
 from tests.conftest import make_case, make_nw_files
@@ -2720,6 +2723,134 @@ def test_restricao_eletrica_bounds_stop_at_the_declared_end(tmp_path: Path) -> N
     df = result[1].to_pandas()
     assert set(df[df["bound_upper"].notna()]["stage_id"]) == {0, 1, 2}
     assert set(df[df["bound_lower"].notna()]["stage_id"]) == {0, 1, 2}
+
+
+class TestConstraintsOnShortenedHorizon:
+    """A deck from January 2024 with three study years (36 stages) and one
+    post-study year, whose records are dated by 10 + the stage they fall on, and
+    90 on every month of the deck's post-study year."""
+
+    @staticmethod
+    def _horizon(study_months: int | None = None) -> StudyHorizon:
+        dger = MagicMock(
+            mes_inicio_estudo=1,
+            ano_inicio_estudo=2024,
+            num_anos_estudo=3,
+            num_anos_pos_estudo=1,
+        )
+        return study_horizon(dger, study_months)
+
+    @staticmethod
+    def _curve() -> pd.DataFrame:
+        months = [(2024 + s // 12, s % 12 + 1, 10.0 + s) for s in range(36)]
+        months += [(2027, m, 90.0) for m in range(1, 13)]
+        return pd.DataFrame(
+            {
+                "codigo_ree": [1] * len(months),
+                "data": [datetime(year, month, 1) for year, month, _ in months],
+                "valor": [value for _, _, value in months],
+            }
+        )
+
+    @staticmethod
+    def _electric_case(
+        tmp_path: Path,
+        re_text: str,
+        study_months: int | None,
+        re_dat: MagicMock | None = None,
+    ) -> tuple[NewaveCase, NewaveIdMap]:
+        case, id_map = _make_electric_re_case(
+            tmp_path, re_text, re_dat=re_dat, ree=_valid_ree_reader()
+        )
+        case.dger.ano_inicio_estudo = 2024
+        case.dger.num_anos_estudo = 3
+        case.dger.num_anos_pos_estudo = 1
+        case.study_months = study_months
+        return case, id_map
+
+    @staticmethod
+    def _stages(result: ElectricConstraintResult | None) -> list[int]:
+        assert result is not None
+        return sorted({row["stage_id"] for row in result.bounds.to_pylist()})
+
+    def test_curve_post_study_follows_the_window(self) -> None:
+        horizon = self._horizon(20)
+        study = {s: 10.0 + s for s in range(20)}
+
+        seasonal = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
+        frozen = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=False)
+
+        assert seasonal == study | {
+            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
+            for t in range(20, 32)
+        }
+        assert frozen == study | dict.fromkeys(range(20, 32), 29.0)
+
+    def test_curve_post_study_rows_are_read_only_at_the_deck_length(self) -> None:
+        deck = self._horizon()
+        for seasonalize in (True, False):
+            pct = _vminop_pct_by_stage(self._curve(), deck, seasonalize=seasonalize)
+            assert [pct[s] for s in range(36)] == [10.0 + s for s in range(36)]
+            assert [pct[t] for t in range(36, 48)] == [90.0] * 12
+
+        horizon = self._horizon(35)
+        pct = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
+
+        assert pct == {s: 10.0 + s for s in range(35)} | {
+            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
+            for t in range(35, 47)
+        }
+        assert 90.0 not in pct.values()
+
+    @pytest.mark.parametrize(
+        ("study_months", "last_stage"), [(20, 19), (35, 34), (None, 35)]
+    )
+    def test_re_dat_limits_stop_at_the_transition(
+        self, tmp_path: Path, study_months: int | None, last_stage: int
+    ) -> None:
+        reader = MagicMock()
+        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
+        reader.restricoes = pd.DataFrame(
+            [(1, 1, 2024, 12, 2026, 0, 500.0)], columns=list(_RE_COLUMNS)
+        )
+        case, id_map = self._electric_case(
+            tmp_path, "RE;1;1.0ger_usih(10)\n", study_months, re_dat=reader
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(last_stage + 1))
+
+    @pytest.mark.parametrize(
+        ("study_months", "last_stage"), [(20, 19), (35, 34), (None, 35)]
+    )
+    def test_csv_limits_stop_at_the_transition(
+        self, tmp_path: Path, study_months: int | None, last_stage: int
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\nRE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+            study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(last_stage + 1))
+
+    def test_a_declared_window_past_the_transition_is_clipped_too(
+        self, tmp_path: Path
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n"
+            "RE-HORIZ-PER;1;2024/01;2026/12\n"
+            "RE-LIM-FORM-PER-PAT;1;2024/01;2026/12;1;50.;200.\n",
+            20,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(20))
 
 
 # ---------------------------------------------------------------------------
