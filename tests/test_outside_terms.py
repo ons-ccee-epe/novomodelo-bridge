@@ -98,7 +98,7 @@ _NW_FORMULA_TERM = {
 
 def _newave_formula(cause: OutsideTerm) -> _Outcome:
     formula = f"ger_usih(10) + ger_usih(20) + {_NW_FORMULA_TERM[cause]}"
-    return _newave(_ElectricSources({1: formula}, {}, {}, {}, {}))
+    return _newave(_ElectricSources({1: formula}, {}, {}, {}, {}, {}))
 
 
 _NW_RE_DAT_PLANT = {OutsideTerm.NOT_GENERATING: 30, OutsideTerm.ABSENT: 99}
@@ -106,7 +106,7 @@ _NW_RE_DAT_PLANT = {OutsideTerm.NOT_GENERATING: 30, OutsideTerm.ABSENT: 99}
 
 def _newave_re_dat(cause: OutsideTerm) -> _Outcome:
     plants = [10, 20, _NW_RE_DAT_PLANT[cause]]
-    return _newave(_ElectricSources({}, {}, {}, {1: plants}, {}))
+    return _newave(_ElectricSources({}, {}, {}, {1: plants}, {}, {}))
 
 
 # DECOMP: plants 5 and 6 operated, 46 a UH record with no initial volume, 99

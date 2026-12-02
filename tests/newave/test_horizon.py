@@ -142,6 +142,247 @@ def test_post_study_source_stage_refuses_a_study_stage():
         h.post_study_source_stage(29, seasonalize=True)
 
 
+@pytest.mark.parametrize(
+    (
+        "start_month",
+        "num_anos",
+        "num_anos_pos",
+        "study_months",
+        "post_study_months",
+        "expected",
+    ),
+    [
+        pytest.param(
+            1,
+            3,
+            1,
+            None,
+            24,
+            {t: 36 + (t - 48) % 12 for t in range(48, 60)},
+            id="added-months",
+        ),
+        pytest.param(
+            1,
+            3,
+            1,
+            None,
+            18,
+            {t: 36 + (t - 48) % 12 for t in range(48, 54)},
+            id="added-part-year",
+        ),
+        pytest.param(
+            1,
+            3,
+            0,
+            None,
+            12,
+            {t: 24 + (t - 36) % 12 for t in range(36, 48)},
+            id="added-months-no-deck-post-study",
+        ),
+        pytest.param(
+            12,
+            1,
+            0,
+            None,
+            12,
+            dict.fromkeys(range(1, 12)) | {12: 0},
+            id="deck-shorter-than-a-year",
+        ),
+        pytest.param(
+            1,
+            3,
+            1,
+            20,
+            None,
+            {t: 8 + (t - 20) % 12 for t in range(20, 32)},
+            id="shortened",
+        ),
+        pytest.param(
+            9,
+            3,
+            1,
+            20,
+            24,
+            {t: 8 + (t - 20) % 12 for t in range(20, 44)},
+            id="both-options-off-a-year-boundary",
+        ),
+    ],
+)
+def test_cutoff_source_stage_repeats_the_year_before_the_cutoff(
+    start_month, num_anos, num_anos_pos, study_months, post_study_months, expected
+):
+    h = study_horizon(
+        _dger(start_month=start_month, num_anos=num_anos, num_anos_pos=num_anos_pos),
+        study_months=study_months,
+        post_study_months=post_study_months,
+    )
+    assert {
+        t: h.cutoff_source_stage(t) for t in range(h.cutoff_stage, h.total_stages)
+    } == expected
+
+
+@pytest.mark.parametrize(
+    ("study_months", "post_study_months"),
+    [
+        pytest.param(None, None, id="deck"),
+        pytest.param(None, 0, id="cut-months"),
+        pytest.param(None, 6, id="cut-part-year"),
+        pytest.param(None, 24, id="added-months"),
+        pytest.param(20, None, id="shortened"),
+    ],
+)
+def test_cutoff_source_stage_is_the_stage_itself_before_the_cutoff(
+    study_months, post_study_months
+):
+    h = study_horizon(
+        _dger(start_month=1, num_anos=3, num_anos_pos=1),
+        study_months=study_months,
+        post_study_months=post_study_months,
+    )
+    assert [h.cutoff_source_stage(s) for s in range(h.cutoff_stage)] == list(
+        range(h.cutoff_stage)
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "start_month",
+        "num_anos",
+        "num_anos_pos",
+        "study_months",
+        "post_study_months",
+        "in_force",
+        "reaches",
+        "entry",
+        "after",
+    ),
+    [
+        pytest.param(
+            1,
+            3,
+            1,
+            20,
+            None,
+            set(range(20)),
+            True,
+            None,
+            {t: t - 12 for t in range(20, 32)},
+            id="in-force-over-the-year-before",
+        ),
+        pytest.param(
+            1,
+            3,
+            1,
+            20,
+            None,
+            set(range(14, 20)),
+            True,
+            None,
+            dict.fromkeys(range(20, 26), 19) | {t: t - 12 for t in range(26, 32)},
+            id="enters-in-the-year-before",
+        ),
+        pytest.param(
+            1,
+            3,
+            1,
+            20,
+            None,
+            set(range(14, 20)),
+            False,
+            None,
+            dict.fromkeys(range(20, 26)) | {t: t - 12 for t in range(26, 32)},
+            id="enters-and-ends-before-the-cutoff",
+        ),
+        pytest.param(
+            1,
+            3,
+            1,
+            20,
+            None,
+            set(range(2, 11)) | set(range(14, 20)),
+            True,
+            None,
+            {t: t - 12 for t in range(20, 23)}
+            | dict.fromkeys(range(23, 26))
+            | {t: t - 12 for t in range(26, 32)},
+            id="seasonal",
+        ),
+        pytest.param(
+            1,
+            3,
+            1,
+            20,
+            None,
+            set(range(2, 11)) | set(range(14, 20)),
+            True,
+            14,
+            {t: t - 12 for t in range(20, 23)}
+            | dict.fromkeys(range(23, 26), 19)
+            | {t: t - 12 for t in range(26, 32)},
+            id="entry-given",
+        ),
+        pytest.param(
+            1,
+            3,
+            1,
+            20,
+            None,
+            set(range(14, 20)),
+            True,
+            11,
+            dict.fromkeys(range(20, 23), 19)
+            | dict.fromkeys(range(23, 26))
+            | {t: t - 12 for t in range(26, 32)},
+            id="entry-not-in-force",
+        ),
+        pytest.param(
+            12,
+            1,
+            0,
+            None,
+            12,
+            {0},
+            True,
+            None,
+            dict.fromkeys(range(1, 13), 0),
+            id="cutoff-below-a-year",
+        ),
+        pytest.param(
+            12,
+            1,
+            0,
+            None,
+            12,
+            {0},
+            False,
+            None,
+            dict.fromkeys(range(1, 12)) | {12: 0},
+            id="cutoff-below-a-year-not-reaching",
+        ),
+    ],
+)
+def test_bound_source_stage_carries_a_bound_that_enters_in_the_year_before(
+    start_month,
+    num_anos,
+    num_anos_pos,
+    study_months,
+    post_study_months,
+    in_force,
+    reaches,
+    entry,
+    after,
+):
+    h = study_horizon(
+        _dger(start_month=start_month, num_anos=num_anos, num_anos_pos=num_anos_pos),
+        study_months=study_months,
+        post_study_months=post_study_months,
+    )
+    assert {
+        t: h.bound_source_stage(t, in_force, reaches_cutoff=reaches, entry=entry)
+        for t in range(h.total_stages)
+    } == {t: (t if t in in_force else None) for t in range(h.cutoff_stage)} | after
+
+
 def test_study_months_above_the_deck_is_refused():
     dger = _dger(start_month=8, num_anos=5, num_anos_pos=5)  # D = 5 + 48 = 53
     with pytest.raises(StudyMonthsError, match="53") as excinfo:

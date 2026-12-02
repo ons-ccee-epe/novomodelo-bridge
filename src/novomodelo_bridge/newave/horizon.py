@@ -22,7 +22,7 @@ The source model conventions encoded here:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass
 from datetime import date
 
@@ -36,6 +36,11 @@ POST_STUDY_YEAR = 9999
 # Floor of the study-months option, enforced by its parser; `study_horizon` does not
 # check it, so a deck shorter than this still converts whole.
 MIN_STUDY_MONTHS = 12
+
+
+def _same_month_before(anchor: int, stage_id: int) -> int | None:
+    source = anchor - 12 + (stage_id - anchor) % 12
+    return source if source >= 0 else None
 
 
 @dataclass(frozen=True)
@@ -141,8 +146,47 @@ class StudyHorizon:
             raise ValueError(f"stage {stage_id} is a study stage")
         if not seasonalize:
             return self.last_study_stage
-        source = self.study_months - 12 + (stage_id - self.study_months) % 12
-        return source if source >= 0 else None
+        return _same_month_before(self.study_months, stage_id)
+
+    def cutoff_source_stage(self, stage_id: int) -> int | None:
+        """Stage whose cell an input that bounds only the stages its rows declare
+        gives ``stage_id``: the stage itself before the cutoff, else the stage in
+        its calendar month among the 12 before the cutoff. ``None`` when no stage
+        falls in that month, which only a cutoff before stage 12 allows.
+        """
+        if not self.after_cutoff(stage_id):
+            return stage_id
+        return _same_month_before(self.cutoff_stage, stage_id)
+
+    def bound_source_stage(
+        self,
+        stage_id: int,
+        in_force: Container[int],
+        *,
+        reaches_cutoff: bool,
+        entry: int | None = None,
+    ) -> int | None:
+        """Stage whose cell gives ``stage_id`` the value of a bound in force on the
+        stages ``in_force``: the :meth:`cutoff_source_stage` when the bound is in
+        force there; else, from the cutoff, the stage before the cutoff when the
+        bound is in force there, its declared span reaches the cutoff
+        (``reaches_cutoff``) and began after the source; ``None`` otherwise. The
+        span begins at ``entry``, or without it at the first stage among the 12
+        before the cutoff where the bound is in force.
+        """
+        source = self.cutoff_source_stage(stage_id)
+        if source is not None and source in in_force:
+            return source
+        last = self.cutoff_stage - 1
+        if not (self.after_cutoff(stage_id) and reaches_cutoff and last in in_force):
+            return None
+        if entry is None:
+            entry = next(
+                s
+                for s in range(max(self.cutoff_stage - 12, 0), last + 1)
+                if s in in_force
+            )
+        return last if source is None or source < entry else None
 
     def stage_of(self, year: int, month: int) -> int:
         """0-based stage index of a calendar month."""
