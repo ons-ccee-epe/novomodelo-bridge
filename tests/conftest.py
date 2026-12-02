@@ -753,6 +753,7 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
     """
     fake_case = MagicMock()
     fake_case.id_map = fake_id_map
+    fake_case.horizon.is_shortened = False
     return [
         patch(
             "novomodelo_bridge.newave.pipeline.NewaveCase.from_directory",

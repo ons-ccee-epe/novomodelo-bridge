@@ -73,9 +73,9 @@ _TEMPORAL_VALUE_ATTR = {
     "TURBMINT": "turbinamento",
     "TURBMAXT": "turbinamento",
 }
-_TEMPORAL_OVERRIDE_TYPES = frozenset(_TEMPORAL_VALUE_ATTR)
+TEMPORAL_OVERRIDE_TYPES = frozenset(_TEMPORAL_VALUE_ATTR)
 # Every temporal record but VAZMINT carries a required start date and no PRE/POS marker.
-_DATED_OVERRIDE_TYPES = _TEMPORAL_OVERRIDE_TYPES - {"VAZMINT"}
+_DATED_OVERRIDE_TYPES = TEMPORAL_OVERRIDE_TYPES - {"VAZMINT"}
 
 type _DatedRecord = VMAXT | VMINT | CFUGA | CMONT | TURBMINT | TURBMAXT
 
@@ -283,7 +283,7 @@ def _apply_permanent_overrides(
             type_name = type(rec).__name__
 
             # Temporal records and CDESVIO are converted elsewhere, not into the cadastro.
-            if type_name in _TEMPORAL_OVERRIDE_TYPES or _is_record(rec, CDESVIO):
+            if type_name in TEMPORAL_OVERRIDE_TYPES or _is_record(rec, CDESVIO):
                 continue
 
             if _is_record(rec, VAZMIN):

@@ -38,6 +38,7 @@ from novomodelo_bridge.newave.converters import temporal as temporal_conv
 from novomodelo_bridge.newave.converters import thermal as thermal_conv
 from novomodelo_bridge.newave.files import unindexed_libs_diagnostic
 from novomodelo_bridge.newave.id_map import NewaveIdMap
+from novomodelo_bridge.newave.transition_census import transition_diagnostics
 from novomodelo_bridge.novomodelo import scalar_parameters as scalar_params_conv
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
@@ -204,8 +205,11 @@ def _discover(src: Path, study_months: int | None) -> tuple[NewaveCase, NewaveId
         dx.emit(unindexed, logger=logger)
     # After the diagnostics above, so a dger.dat a tab breaks still reports the tab;
     # before the id map and every converter, so a *study_months* above the deck
-    # stops here with no converter diagnostic ahead of it.
+    # stops here with no converter diagnostic ahead of it, and a shortened
+    # study's summary leads the converters' diagnostics.
     case.horizon
+    for diagnostic in transition_diagnostics(case):
+        dx.emit(diagnostic, logger=logger)
 
     logger.debug("Building NewaveIdMap from %s", src)
     return case, case.id_map

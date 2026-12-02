@@ -465,6 +465,7 @@ class TestEmissionCheckWiring:
         fake_id_map.hydro_id.side_effect = {6: 0}.__getitem__
         fake_case = MagicMock()
         fake_case.id_map = fake_id_map
+        fake_case.horizon.is_shortened = False
         fake_case.files.modif = modif
         with contextlib.ExitStack() as stack:
             for p in _all_converter_patches(fake_id_map):
