@@ -66,12 +66,7 @@ def convert_load_factors(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
-
-    # Study end boundary: first month *after* the study horizon.
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
 
     if df_carga is None or df_carga.empty:
         # A single block's load factor is 1 by definition, which an empty list
@@ -150,9 +145,7 @@ def convert_load_factors(
 
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
 
             block_factors: list[dict] = []
             for pat_idx in range(1, num_patamares + 1):

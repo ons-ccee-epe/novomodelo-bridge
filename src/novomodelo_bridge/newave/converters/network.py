@@ -1112,12 +1112,7 @@ def convert_line_bounds(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
-
-    # Study end boundary: first month *after* the study horizon.
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
 
     pair_to_line_id = line_ids(case)
     caps = _InterchangeCaps.from_limites(limites_df)
@@ -1128,17 +1123,14 @@ def convert_line_bounds(
     # Last study stage's (year, calendar month). Interchange limits have no
     # seasonalize flag, so the post-study tail freezes at this stage's value
     # rather than repeating the last study year's seasonal pattern.
-    ls_y = start_year + (start_month - 1 + study_months - 1) // 12
-    ls_m = ((start_month - 1 + study_months - 1) % 12) + 1
+    ls_y, ls_m = horizon.year_month(horizon.last_study_stage)
 
     for pair, line_id in sorted(pair_to_line_id.items(), key=lambda x: x[1]):
         src, tgt = pair
         freeze_caps = caps.frozen_at(src, tgt, ls_y, ls_m)
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
             stage_caps = freeze_caps if is_post_study else caps.at(src, tgt, y, m)
             rows.add_stage(
                 line_id,
@@ -1389,11 +1381,7 @@ def convert_ncs_factors(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
-
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
 
     # Filter to study + post-study horizon (year == 9999 is post-study).
     df = df[
@@ -1454,9 +1442,7 @@ def convert_ncs_factors(
     for (sub_code, bloco), ncs_id in sorted(ncs_group_map.items(), key=lambda x: x[1]):
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
 
             block_factors: list[dict] = []
             for block_id in range(num_blocks):
@@ -1547,11 +1533,7 @@ def convert_ncs_stats(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
-
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
 
     # Columns: codigo_submercado, indice_bloco, fonte, data, valor
     # Build per-(sub_code, bloco, yr, cal_month) -> valor lookup.
@@ -1609,9 +1591,7 @@ def convert_ncs_stats(
 
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
 
             if is_post_study:
                 gen_mw = last_bounds.get((sub_code, bloco, m))
