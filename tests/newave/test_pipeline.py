@@ -540,6 +540,7 @@ class TestConversionWarningCapture:
             *,
             dry_run: bool = False,
             float_digits: int | None = None,
+            study_months: int | None = None,
         ) -> ConversionReport:
             dx.emit(_warning("a", "vazpast.dat could not be read"), logger=_LOG)
             dx.emit(_warning("a", "vazpast.dat could not be read"), logger=_LOG)
@@ -586,6 +587,7 @@ class TestConversionWarningCapture:
             *,
             dry_run: bool = False,
             float_digits: int | None = None,
+            study_months: int | None = None,
         ) -> object:
             # Simulate a write phase that got partway: a top-level JSON and a
             # system/ subdir were written before the failure.
@@ -653,6 +655,7 @@ class TestConversionWarningCapture:
             *,
             dry_run: bool = False,
             float_digits: int | None = None,
+            study_months: int | None = None,
         ) -> object:
             raise RuntimeError("boom")
 
@@ -699,6 +702,7 @@ def test_convert_newave_case_threads_on_phase(tmp_path: Path) -> None:
         *,
         dry_run: bool = False,
         float_digits: int | None = None,
+        study_months: int | None = None,
     ) -> ConversionReport:
         if on_phase is not None:
             on_phase("Discovering files")
@@ -708,3 +712,17 @@ def test_convert_newave_case_threads_on_phase(tmp_path: Path) -> None:
         convert_newave_case(tmp_path, tmp_path, on_phase=received.append)
 
     assert received == ["Discovering files"]
+
+
+def test_study_months_above_the_deck_stops_before_any_write(
+    newave_mini_deck: Path, tmp_path: Path
+) -> None:
+    from novomodelo_bridge.core.errors import StudyMonthsError
+    from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+    dst = tmp_path / "out"
+
+    with pytest.raises(StudyMonthsError, match="53"):
+        convert_newave_case(newave_mini_deck, dst, study_months=54)
+
+    assert not dst.exists() or not any(dst.iterdir())

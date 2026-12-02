@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from novomodelo_bridge.newave.case import NewaveCase
+from novomodelo_bridge.newave.horizon import study_horizon
 from tests.conftest import make_case, make_nw_files
 
 
@@ -142,6 +143,19 @@ def test_horizon_derives_from_dger_and_caches(tmp_path: Path) -> None:
     assert horizon.start_month == 9
     assert horizon.total_stages == 16
     assert case.horizon is horizon  # cached (same frozen instance)
+
+
+def test_horizon_takes_the_study_months(newave_mini_deck: Path) -> None:
+    horizon = NewaveCase.from_directory(newave_mini_deck, study_months=36).horizon
+    assert horizon.study_months == 36
+    assert horizon.deck_study_months == 53
+    assert horizon.total_stages == 96
+
+
+def test_horizon_without_study_months_is_the_decks(newave_mini_deck: Path) -> None:
+    case = NewaveCase.from_directory(newave_mini_deck)
+    assert case.horizon == study_horizon(case.dger, 53)
+    assert not case.horizon.is_shortened
 
 
 def test_active_hydros_excludes_non_existing_and_fictitious(tmp_path: Path) -> None:

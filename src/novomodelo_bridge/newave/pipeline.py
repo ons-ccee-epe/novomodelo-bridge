@@ -188,14 +188,17 @@ class _ConstraintArtifacts:
     thermal_bounds: pa.Table | None
 
 
-def _discover(src: Path) -> tuple[NewaveCase, NewaveIdMap]:
+def _discover(src: Path, study_months: int | None) -> tuple[NewaveCase, NewaveIdMap]:
     """The ``step("Discovering files")`` phase: bind *src* into one
     :class:`NewaveCase`, emit its deck-hygiene diagnostics, and build its id map.
     """
     logger.debug("Discovering NEWAVE files from %s", src)
     # Build the parsed-case object once; every converter reads its parsed inputs from
     # ``case`` (each source-model file parsed once and cached).
-    case = NewaveCase.from_directory(src)
+    case = NewaveCase.from_directory(src, study_months=study_months)
+    # Resolves the horizon now: a *study_months* above the deck must raise here,
+    # before any converter runs.
+    case.horizon
     tabs = tab_character_diagnostic(case.files.fixed_column_files)
     if tabs is not None:
         dx.emit(tabs, logger=logger)
@@ -660,6 +663,7 @@ def convert_newave_case(
     on_phase: Callable[[str], None] | None = None,
     dry_run: bool = False,
     float_digits: int | None = DEFAULT_FLOAT_DIGITS,
+    study_months: int | None = None,
 ) -> ConversionReport:
     """Convert a source-model case directory to a Novomodelo case directory.
 
@@ -681,6 +685,9 @@ def convert_newave_case(
     float_digits:
         Significant digits of the floats in the case's JSON files; ``None``
         keeps full precision.
+    study_months:
+        Number of study stages to convert, counted from the deck's start month;
+        the deck's own study months when ``None``.
 
     Returns
     -------
@@ -701,10 +708,17 @@ def convert_newave_case(
     ~novomodelo_bridge.core.errors.OutputExistsError
         A ``FileExistsError``: *dst* already holds files and ``force`` is not
         set.
+    ~novomodelo_bridge.core.errors.StudyMonthsError
+        A ``ValueError``: *study_months* is above the deck's study months.
     """
     return run_conversion(
         lambda: _convert_newave_case_impl(
-            src, dst, on_phase, dry_run=dry_run, float_digits=float_digits
+            src,
+            dst,
+            on_phase,
+            dry_run=dry_run,
+            float_digits=float_digits,
+            study_months=study_months,
         ),
         dst,
         NEWAVE_CLEARED_ARTIFACTS,
@@ -720,6 +734,7 @@ def _convert_newave_case_impl(
     *,
     dry_run: bool = False,
     float_digits: int | None = DEFAULT_FLOAT_DIGITS,
+    study_months: int | None = None,
 ) -> ConversionReport:
     """Run the conversion pipeline (warning capture handled by the wrapper).
 
@@ -734,7 +749,7 @@ def _convert_newave_case_impl(
     step = on_phase if on_phase is not None else (lambda _label: None)
 
     step("Discovering files")
-    case, id_map = _discover(src)
+    case, id_map = _discover(src, study_months)
 
     step("Converting entities")
     entities = _convert_core_entities(case, id_map)
