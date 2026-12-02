@@ -871,9 +871,7 @@ def _filling_ramp_caps(
     """
     caps: list[_RampCap] = []
     for plant in plants:
-        unit_rows = exph_unit_rows(
-            exph_df, plant.code, horizon.start_year, horizon.start_month
-        )
+        unit_rows = exph_unit_rows(exph_df, plant.code, horizon)
         if not unit_rows:
             continue
         hreg = cadastro.loc[plant.code]

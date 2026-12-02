@@ -23,8 +23,12 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 
 import pandas as pd
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.newave.horizon import StudyHorizon
 
 
 def month_hours(year: int, month: int) -> float:
@@ -200,23 +204,29 @@ def expansion_machine_counts(
 
 
 def exph_unit_rows(
-    exph_df: pd.DataFrame, code: int, start_year: int, start_month: int
+    exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
 ) -> tuple[tuple[int, int], ...]:
     """``(conjunto, entry_stage_id)`` of every machine plant *code* brings online.
 
     inewave parses ``data_entrada_operacao`` and ``conjunto_maquina_entrada``
     independently, so a row missing either cannot place a machine and is skipped
-    rather than cast (a ``NaT`` date would crash the stage arithmetic).
+    rather than cast (a ``NaT`` date would crash the stage arithmetic). The
+    machines dated after a shortened horizon's transition are left out.
     """
     rows = exph_df.loc[
         (exph_df["codigo_usina"] == code) & exph_df["data_entrada_operacao"].notna()
     ]
-    return tuple(
-        (int(conjunto), stage_id(entry.year, entry.month, start_year, start_month))
+    entries = (
+        (int(conjunto), horizon.stage_of(entry.year, entry.month))
         for entry, conjunto in zip(
             rows["data_entrada_operacao"], rows["conjunto_maquina_entrada"]
         )
         if not pd.isna(conjunto)
+    )
+    return tuple(
+        (conjunto, stage)
+        for conjunto, stage in entries
+        if not horizon.after_transition(stage)
     )
 
 

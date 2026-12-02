@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+
+import pandas as pd
 
 from novomodelo_bridge.newave.filling import (
     expansion_machine_counts,
+    exph_unit_rows,
     filling_completion_date,
     filling_min_rate_m3s,
     filling_schedule,
@@ -13,6 +18,12 @@ from novomodelo_bridge.newave.filling import (
     stage_id,
     zeta,
 )
+from novomodelo_bridge.newave.horizon import study_horizon
+
+if TYPE_CHECKING:
+    from inewave.newave import Dger
+
+    from novomodelo_bridge.newave.horizon import StudyHorizon
 
 
 def test_filling_completion_date_adds_duration_months() -> None:
@@ -115,6 +126,42 @@ def test_online_machines_clamps_to_entry_stage() -> None:
 def test_online_machines_partial_groups() -> None:
     # Two conjuntos entering different stages; query stage 5 -> only group 1.
     assert online_machines([(1, 5), (2, 7)], 2, 5) == {1: 1}
+
+
+def _exph_horizon(study_months: int | None) -> StudyHorizon:
+    dger = SimpleNamespace(
+        ano_inicio_estudo=2024,
+        mes_inicio_estudo=1,
+        num_anos_estudo=3,
+        num_anos_pos_estudo=1,
+    )
+    return study_horizon(cast("Dger", dger), study_months=study_months)
+
+
+def _exph_machines() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "codigo_usina": [10, 10],
+            "data_entrada_operacao": [
+                pd.Timestamp(2025, 3, 1),
+                pd.Timestamp(2026, 5, 1),
+            ],
+            "conjunto_maquina_entrada": [1, 1],
+        }
+    )
+
+
+def test_exph_unit_rows_leaves_out_machines_after_the_transition() -> None:
+    # The deck has 36 study stages; at 24 the 2026-05 machine (stage 28) is
+    # dated after the transition, the 2025-03 one (stage 14) is not.
+    assert exph_unit_rows(_exph_machines(), 10, _exph_horizon(24)) == ((1, 14),)
+
+
+def test_exph_unit_rows_keeps_every_machine_on_the_full_horizon() -> None:
+    assert exph_unit_rows(_exph_machines(), 10, _exph_horizon(None)) == (
+        (1, 14),
+        (1, 28),
+    )
 
 
 class TestExpansionMachineCounts:

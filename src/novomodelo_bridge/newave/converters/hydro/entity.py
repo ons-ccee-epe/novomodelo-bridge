@@ -81,10 +81,7 @@ _LOG = logging.getLogger(__name__)
 
 
 def _unit_ramp_summary(
-    exph_df: pd.DataFrame,
-    newave_code: int,
-    start_year: int,
-    start_month: int,
+    exph_df: pd.DataFrame, newave_code: int, horizon: StudyHorizon
 ) -> str:
     """One-line summary of the units coming online for a filling plant.
 
@@ -93,9 +90,7 @@ def _unit_ramp_summary(
     when the plant has no parsable unit row.
     """
     by_conjunto: dict[int, list[int]] = {}
-    for conjunto, stage in exph_unit_rows(
-        exph_df, newave_code, start_year, start_month
-    ):
+    for conjunto, stage in exph_unit_rows(exph_df, newave_code, horizon):
         by_conjunto.setdefault(conjunto, []).append(stage)
     if not by_conjunto:
         return "—"
@@ -386,12 +381,7 @@ def _filling_phase(
         start_sid,
         entry_sid,
         f"{volume_morto:.1f}",
-        _unit_ramp_summary(
-            exph_df,
-            newave_code,
-            horizon.start_year,
-            horizon.start_month,
-        ),
+        _unit_ramp_summary(exph_df, newave_code, horizon),
     ]
     filling: dict | None = None
     if entry_sid > start_sid:

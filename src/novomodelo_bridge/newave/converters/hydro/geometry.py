@@ -112,9 +112,7 @@ def _expansion_configs(
         code = int(row["codigo_usina"])
         if str(row["usina_existente"]).strip() != "EE" or code not in cadastro.index:
             continue
-        unit_rows = exph_unit_rows(
-            exph_df, code, horizon.start_year, horizon.start_month
-        )
+        unit_rows = exph_unit_rows(exph_df, code, horizon)
         if not unit_rows:
             continue
         final = registry.loc[code]
