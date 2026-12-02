@@ -50,6 +50,7 @@ from novomodelo_bridge.newave.converters.hydro.overrides import (
 )
 from novomodelo_bridge.newave.converters.hydro.productivity import _total_study_stages
 from novomodelo_bridge.newave.filling import (
+    exph_dropped_machines,
     exph_unit_rows,
     filling_schedule,
     hreg_with_machines,
@@ -869,7 +870,9 @@ def _filling_ramp_caps(
     """Each filling plant's caps over its pre-operating window
     ``[0, full_online_sid)``, clamped to the horizon, so the parquet carries the
     true 0→full capacity profile; from ``full_online_sid`` the ``hydros.json``
-    caps apply.
+    caps apply. A plant with machines dated after a shortened horizon's
+    transition keeps its rows to the horizon's end: ``hydros.json`` declares the
+    registry, those machines included, and they never enter.
 
     ``online_machines`` clamps every unit's entry up to ``entry_sid``, so the
     filling stages get zero caps and ``[entry_sid, full_online_sid)`` the caps of
@@ -879,12 +882,17 @@ def _filling_ramp_caps(
     caps: list[_RampCap] = []
     for plant in plants:
         unit_rows = exph_unit_rows(exph_df, plant.code, horizon)
-        if not unit_rows:
+        dropped = exph_dropped_machines(exph_df, plant.code, horizon)
+        if not (unit_rows or dropped):
             continue
         hreg = cadastro.loc[plant.code]
         # A plant entering at or after the horizon end never operates
         # in-study, so every in-study stage gets a zero-cap row.
-        full_online_sid = max(max(usid, plant.entry_sid) for _c, usid in unit_rows)
+        full_online_sid = (
+            horizon.total_stages
+            if dropped
+            else max(max(usid, plant.entry_sid) for _c, usid in unit_rows)
+        )
         for s in range(min(full_online_sid, horizon.total_stages)):
             max_turbined, max_generation = _reduced_caps(
                 hreg, online_machines(unit_rows, plant.entry_sid, s)

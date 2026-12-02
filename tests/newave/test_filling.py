@@ -10,6 +10,7 @@ import pandas as pd
 
 from novomodelo_bridge.newave.filling import (
     expansion_machine_counts,
+    exph_dropped_machines,
     exph_unit_rows,
     filling_completion_date,
     filling_min_rate_m3s,
@@ -162,6 +163,15 @@ def test_exph_unit_rows_keeps_every_machine_on_the_full_horizon() -> None:
         (1, 14),
         (1, 28),
     )
+
+
+def test_exph_dropped_machines_counts_the_machines_after_the_transition() -> None:
+    assert exph_dropped_machines(_exph_machines(), 10, _exph_horizon(24)) == {1: 1}
+    assert exph_dropped_machines(_exph_machines(), 10, _exph_horizon(12)) == {1: 2}
+
+
+def test_exph_dropped_machines_is_empty_on_the_full_horizon() -> None:
+    assert not exph_dropped_machines(_exph_machines(), 10, _exph_horizon(None))
 
 
 class TestExpansionMachineCounts:

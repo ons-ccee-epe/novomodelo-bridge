@@ -180,7 +180,8 @@ def expansion_machine_counts(
     """Machines in service per ``conjunto`` at *query_stage_id* for an expanding plant.
 
     *registry_counts* is the final configuration (``hidr.dat``, entering machines
-    included), *start_counts* the study-start one (``modif.dat`` ``NUMMAQ``
+    included, less those dated after a shortened horizon's transition),
+    *start_counts* the study-start one (``modif.dat`` ``NUMMAQ``
     applied), and *unit_rows* the ``(conjunto, entry_stage_id)`` of each entering
     machine. The count is ``min(registry, base + entered)`` with
     ``base = min(start, registry − all entering)``: the floor keeps a deck that
@@ -203,6 +204,21 @@ def expansion_machine_counts(
     return counts
 
 
+def _dated_machines(
+    exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
+) -> list[tuple[int, int]]:
+    rows = exph_df.loc[
+        (exph_df["codigo_usina"] == code) & exph_df["data_entrada_operacao"].notna()
+    ]
+    return [
+        (int(conjunto), horizon.stage_of(entry.year, entry.month))
+        for entry, conjunto in zip(
+            rows["data_entrada_operacao"], rows["conjunto_maquina_entrada"]
+        )
+        if not pd.isna(conjunto)
+    ]
+
+
 def exph_unit_rows(
     exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
 ) -> tuple[tuple[int, int], ...]:
@@ -211,22 +227,26 @@ def exph_unit_rows(
     inewave parses ``data_entrada_operacao`` and ``conjunto_maquina_entrada``
     independently, so a row missing either cannot place a machine and is skipped
     rather than cast (a ``NaT`` date would crash the stage arithmetic). The
-    machines dated after a shortened horizon's transition are left out.
+    machines dated after a shortened horizon's transition are left out; see
+    :func:`exph_dropped_machines`.
     """
-    rows = exph_df.loc[
-        (exph_df["codigo_usina"] == code) & exph_df["data_entrada_operacao"].notna()
-    ]
-    entries = (
-        (int(conjunto), horizon.stage_of(entry.year, entry.month))
-        for entry, conjunto in zip(
-            rows["data_entrada_operacao"], rows["conjunto_maquina_entrada"]
-        )
-        if not pd.isna(conjunto)
-    )
     return tuple(
         (conjunto, stage)
-        for conjunto, stage in entries
+        for conjunto, stage in _dated_machines(exph_df, code, horizon)
         if not horizon.after_transition(stage)
+    )
+
+
+def exph_dropped_machines(
+    exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
+) -> Counter[int]:
+    """Machines per ``conjunto`` of plant *code* that :func:`exph_unit_rows` leaves
+    out for being dated after a shortened horizon's transition. They never enter
+    the case, yet ``hidr.dat`` still counts them."""
+    return Counter(
+        conjunto
+        for conjunto, stage in _dated_machines(exph_df, code, horizon)
+        if horizon.after_transition(stage)
     )
 
 
@@ -258,8 +278,9 @@ class ExpansionConfig:
 
     @property
     def full_online_stage(self) -> int:
-        """First stage at which every entering machine is in service."""
-        return max(stage for _conjunto, stage in self.unit_rows)
+        """First stage at which every entering machine is in service; ``0`` when
+        none enters because each is dated after a shortened horizon's transition."""
+        return max((stage for _conjunto, stage in self.unit_rows), default=0)
 
     def hreg_at(self, hreg: pd.Series, stage: int) -> pd.Series:
         """Cadastro row *hreg* with the machines in service at *stage*."""

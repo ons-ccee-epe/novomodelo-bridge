@@ -1121,6 +1121,43 @@ class TestExpansionPlantAdmission:
         assert [d for d in collected if d.code == "ee-expansion-ramped"] == []
 
 
+class TestExpansionOnShortenedHorizon:
+    """Plant 2 (conjunto 1: 3 x 150 MW, conjunto 2: 2 x 120 MW, no ``NUMMAQ``) on a
+    Jan-2024 deck of 36 study months; a 24-month study ends at stage 24, so a
+    machine dated from Jan 2026 never enters."""
+
+    def _plant_b(self, tmp_path, *entries: str) -> tuple[dict, list[dx.Diagnostic]]:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        case = _ee_expansion_case(
+            tmp_path, dger=_make_hydro_dger_mock(num_anos=3, num_anos_pos=1)
+        )
+        case.exph.expansoes["data_entrada_operacao"] = [
+            pd.Timestamp(entry) for entry in entries
+        ]
+        case.__dict__["horizon"] = study_horizon(case.dger, study_months=24)
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1, 2], thermal_codes=[])
+        with dx.collect() as collected:
+            hydros = convert_hydros(case, id_map)["hydros"]
+        return next(h for h in hydros if h["name"] == "USINA_B"), collected
+
+    def test_a_machine_dated_after_the_transition_never_enters(self, tmp_path) -> None:
+        ee, collected = self._plant_b(tmp_path, "2024-07-01", "2026-03-01")
+
+        assert ee["generation"]["max_generation_mw"] == pytest.approx(570.0)
+        (ramp,) = [d for d in collected if d.code == "ee-expansion-ramped"]
+        assert ramp.table is not None
+        assert ramp.table.rows == [[2, "USINA_B", "450.0", "570.0", 1, 6]]
+
+    def test_every_machine_dated_after_the_transition_leaves_the_start_configuration(
+        self, tmp_path
+    ) -> None:
+        ee, collected = self._plant_b(tmp_path, "2026-03-01", "2026-03-01")
+
+        assert ee["generation"]["max_generation_mw"] == pytest.approx(450.0)
+        assert [d for d in collected if d.code == "ee-expansion-ramped"] == []
+
+
 class TestConvertHydrosDiversion:
     """``hydros.json`` diversion channels come only from ``CDESVIO`` records."""
 

@@ -393,9 +393,7 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     transitions: list[dict] = []
 
     horizon = case.horizon
-    study_months = horizon.study_months
-    pos_months = horizon.pos_months
-    total_months = study_months + pos_months
+    total_months = horizon.total_stages
 
     year = start_year
     month = start_month

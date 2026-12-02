@@ -94,11 +94,12 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     existing = case.active_hydros
 
-    # ``NE`` plants carrying an exph dead-volume filling row are seeded into the
-    # separate ``filling_storage`` list rather than ``storage`` — novomodelo's IC reader
-    # rejects a hydro that appears in both arrays.  Computed once here from the same
-    # admission predicate ``case.active_hydros`` uses; ``set()`` when there is no
-    # filling plant, so the in-loop guard below never fires.
+    # A filling plant (an ``NE`` plant with an exph dead-volume filling row) is seeded
+    # in exactly one of ``filling_storage`` (its filling block exists) and ``storage``
+    # (the filling starts after the transition, so the block is dropped) — novomodelo's
+    # IC reader rejects a hydro that appears in both arrays.  Computed once here from
+    # the same admission predicate ``case.active_hydros`` uses; ``set()`` when there is
+    # no filling plant, so the in-loop guard below never fires.
     exph_df = case.exph.expansoes if case.exph is not None else None
     filling = filling_hydro_codes(case.hydro_plants, exph_df)
 
@@ -118,8 +119,9 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         hreg = cadastro.loc[newave_code]
         vol_min = float(hreg["volume_minimo"])
 
-        # ``NE``-with-filling plant: seed ``filling_storage`` (never ``storage``)
-        # with the already-impounded fraction of the dead volume at filling start.
+        # ``NE``-with-filling plant: seed ``filling_storage`` with the already-impounded
+        # fraction of the dead volume at filling start, unless the filling starts after
+        # the transition.
         # ``volume_morto`` (a percentage) lives on the plant's exph schedule row;
         # the seed is that fraction of the hidr ``volume_minimo`` floor.  Routed
         # here *before* the 'S'/'D' anchored branch so a run-of-river filling plant

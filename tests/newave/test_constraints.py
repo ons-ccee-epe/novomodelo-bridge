@@ -2821,6 +2821,23 @@ class TestConstraintsOnShortenedHorizon:
 
         assert self._stages(result) == list(range(last_stage + 1))
 
+    @pytest.mark.parametrize("study_months", [None, 36])
+    def test_re_dat_limits_keep_the_deck_post_study_year(
+        self, tmp_path: Path, study_months: int | None
+    ) -> None:
+        reader = MagicMock()
+        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
+        reader.restricoes = pd.DataFrame(
+            [(1, 1, 2024, 12, 2027, 0, 500.0)], columns=list(_RE_COLUMNS)
+        )
+        case, id_map = self._electric_case(
+            tmp_path, "RE;1;1.0ger_usih(10)\n", study_months, re_dat=reader
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(48))
+
     @pytest.mark.parametrize(
         ("study_months", "last_stage"), [(20, 19), (35, 34), (None, 35)]
     )
@@ -2836,6 +2853,22 @@ class TestConstraintsOnShortenedHorizon:
         result = convert_electric_constraints(case, id_map)
 
         assert self._stages(result) == list(range(last_stage + 1))
+
+    @pytest.mark.parametrize("study_months", [None, 36])
+    def test_csv_limits_in_a_declared_window_keep_the_deck_post_study_year(
+        self, tmp_path: Path, study_months: int | None
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n"
+            "RE-HORIZ-PER;1;2024/01;2027/12\n"
+            "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+            study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(48))
 
     def test_a_declared_window_past_the_transition_is_clipped_too(
         self, tmp_path: Path

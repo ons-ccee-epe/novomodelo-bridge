@@ -892,6 +892,21 @@ class TestThermalBoundsShortenedHorizon:
         assert rows.loc[36, "max_generation_mw"] == pytest.approx(100.0 * 0.9 * 0.9995)
         assert rows.loc[38, "max_generation_mw"] == pytest.approx(60.0 * 0.9 * 0.9995)
 
+    def test_open_ended_override_blankets_the_post_study_only_at_the_deck_length(
+        self, tmp_path
+    ) -> None:
+        expt = self._expt((10, "POTEF", 1000.0, pd.Timestamp(2027, 3, 1)))
+
+        deck = self._rows(self._case(tmp_path, None, expt=expt), 10)
+        assert deck.loc[36:47, "max_generation_mw"].tolist() == pytest.approx(
+            [1000.0 * 0.9 * 0.9995] * 12
+        )
+
+        shortened = self._rows(self._case(tmp_path, 35, expt=expt), 10)
+        assert shortened.loc[35:46, "max_generation_mw"].tolist() == pytest.approx(
+            [100.0 * 0.9 * 0.9995] * 12
+        )
+
     @pytest.mark.parametrize(
         ("study_months", "cost"), [(12, 100.0), (13, 110.0), (None, 120.0)]
     )

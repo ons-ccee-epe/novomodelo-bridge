@@ -219,18 +219,18 @@ def _apply_maint_to_capacity(
 def _stage_to_study_year(
     stage_idx: int,
     first_year_stages: int,
-    num_anos: int,
+    last_study_stage: int,
 ) -> int:
     """Map a 0-based stage index to a 1-based ``indice_ano_estudo``.
 
     The first study year covers ``first_year_stages`` months (``13 -
     start_month``).  Subsequent years cover 12 months each.  Post-study
-    stages are clamped to the last study year.
+    stages take the year of ``last_study_stage``.
     """
+    stage_idx = min(stage_idx, last_study_stage)
     if stage_idx < first_year_stages:
         return 1
-    year = (stage_idx - first_year_stages) // 12 + 2
-    return min(year, num_anos)
+    return (stage_idx - first_year_stages) // 12 + 2
 
 
 @dataclass
@@ -895,7 +895,7 @@ def convert_thermal_bounds(
             stage_cost: float | None = None
             if newave_code in cost_varies:
                 year_idx = _stage_to_study_year(
-                    min(stage_idx, last_study_stage), first_year_stages, num_anos
+                    stage_idx, first_year_stages, last_study_stage
                 )
                 stage_cost = cost_by_code_year.get((newave_code, year_idx))
                 # Apply clast.modificacoes overrides in file order; later entries win

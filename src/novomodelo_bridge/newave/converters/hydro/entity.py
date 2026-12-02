@@ -463,7 +463,7 @@ def _generation_caps(
         else max(max_turbined_reference, envelope_value)
     )
     max_generation = rated_capacity(hreg_declared)[1]
-    if config is None:
+    if config is None or not config.unit_rows:
         return _GenerationCaps(max_turbined, max_generation, None)
 
     start_generation = rated_capacity(config.hreg_at(hreg, 0))[1]
