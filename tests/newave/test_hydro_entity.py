@@ -11,6 +11,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.pandas_utils import as_float
+from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import hydro_with_group, modif_mock
 from tests.newave.conftest import (
@@ -625,6 +626,90 @@ class TestConvertHydros:
             convert_hydros(_hydro_case(tmp_path), self._make_id_map())
 
         assert not any(d.code == "ne-filling-plant" for d in collected)
+
+
+class TestFillingOnShortenedHorizon:
+    """JURUENA fills from stage 1 on a Sep-2024 deck of 28 study months and one
+    post-study year; a 12-month study ends at stage 12 and has 24 stages."""
+
+    @staticmethod
+    def _juruena(
+        tmp_path,
+        *,
+        duracao: int,
+        study_months: int | None = None,
+        filling_start: str | None = None,
+    ) -> dict:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        exph = _make_ne_exph_mock(duracao=duracao)
+        if filling_start is not None:
+            exph.expansoes.loc[0, "data_inicio_enchimento"] = pd.Timestamp(
+                filling_start
+            )
+        case = _hydro_case(
+            tmp_path,
+            cadastro=_make_ne_cadastro(),
+            confhd=_make_ne_confhd_df(),
+            dger=_make_hydro_dger_mock(
+                start_year=2024, start_month=9, num_anos=3, num_anos_pos=1
+            ),
+            exph=exph,
+        )
+        if study_months is not None:
+            case.__dict__["horizon"] = study_horizon(
+                case.dger, study_months=study_months
+            )
+        result = convert_hydros(case, _ne_filling_id_map())
+        return next(h for h in result["hydros"] if h["name"] == "JURUENA")
+
+    @pytest.mark.parametrize(
+        "duracao", [11, 14], ids=["entering-at-the-transition", "entering-after-it"]
+    )
+    def test_filling_in_progress_enters_at_the_horizon_end(
+        self, tmp_path, duracao: int
+    ) -> None:
+        deck = self._juruena(tmp_path, duracao=duracao)
+        cut = self._juruena(tmp_path, duracao=duracao, study_months=12)
+
+        assert deck["entry_stage_id"] == 1 + duracao
+        assert cut["entry_stage_id"] == 24
+        assert cut["filling"]["start_stage_id"] == 1
+        assert cut["filling"] == deck["filling"]
+        assert cut["operational_start_date"] == deck["operational_start_date"]
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_filling_not_started_has_no_filling_block(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        cut = self._juruena(
+            tmp_path, duracao=14, study_months=12, filling_start=filling_start
+        )
+
+        assert cut["entry_stage_id"] == 24
+        assert cut["filling"] is None
+
+    def test_filling_finished_before_the_transition_is_unchanged(
+        self, tmp_path
+    ) -> None:
+        deck = self._juruena(tmp_path, duracao=5)
+        cut = self._juruena(tmp_path, duracao=5, study_months=12)
+
+        assert deck["entry_stage_id"] == 6
+        assert cut == deck
+
+    def test_report_row_keeps_the_deck_schedule(self, tmp_path) -> None:
+        with dx.collect() as collected:
+            self._juruena(tmp_path, duracao=14, study_months=12)
+
+        diag = next(d for d in collected if d.code == "ne-filling-plant")
+        assert diag.table is not None
+        row = dict(zip(diag.table.columns, diag.table.rows[0]))
+        assert (row["Fill start"], row["Operates from"]) == (1, 15)
 
 
 # ---------------------------------------------------------------------------
