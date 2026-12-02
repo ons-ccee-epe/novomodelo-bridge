@@ -30,7 +30,6 @@ from inewave.newave import Dger
 from novomodelo_bridge.core.errors import StudyMonthsError
 from novomodelo_bridge.core.tolerances import BIG_M
 
-# The source model tags post-study (static final period) seasonal data with year 9999.
 POST_STUDY_YEAR = 9999
 
 # Floor of the study-months option, enforced by its parser; `study_horizon` does not
@@ -102,9 +101,10 @@ class StudyHorizon:
     ) -> int | None:
         """Study stage a post-study stage takes its value from.
 
-        Seasonal: the stage of the last 12 study stages in the same calendar
-        month, ``None`` when the study is shorter than that window. Otherwise the
-        last study stage. ``ValueError`` for a study stage.
+        Seasonal: the study stage in the same calendar month among the last 12
+        study stages; ``None`` when no study stage falls in that month, which only
+        a study shorter than 12 stages allows. Otherwise the last study stage.
+        ``ValueError`` for a study stage.
         """
         if not self.is_post_study(stage_id):
             raise ValueError(f"stage {stage_id} is a study stage")
@@ -281,10 +281,7 @@ def seasonal_step_function(
     # same month, so the later one wins, and the latest record before the
     # study is the one in force at stage 0.
     dated = sorted(
-        (
-            ((year - horizon.start_year) * 12 + (month - sm), value)
-            for year, month, value in recs
-        ),
+        ((horizon.stage_of(year, month), value) for year, month, value in recs),
         key=lambda cp: cp[0],
     )
     changepoints = [(max(0, sid), value) for sid, value in dated]

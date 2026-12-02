@@ -714,15 +714,46 @@ def test_convert_newave_case_threads_on_phase(tmp_path: Path) -> None:
     assert received == ["Discovering files"]
 
 
-def test_study_months_above_the_deck_stops_before_any_write(
+def test_study_months_above_the_deck_stops_at_discovery_with_no_diagnostic(
     newave_mini_deck: Path, tmp_path: Path
 ) -> None:
+    from novomodelo_bridge.core import diagnostics as dx
     from novomodelo_bridge.core.errors import StudyMonthsError
     from novomodelo_bridge.newave.pipeline import convert_newave_case
 
     dst = tmp_path / "out"
+    phases: list[str] = []
 
-    with pytest.raises(StudyMonthsError, match="53"):
-        convert_newave_case(newave_mini_deck, dst, study_months=54)
+    with dx.collect() as emitted, pytest.raises(StudyMonthsError, match="53"):
+        convert_newave_case(
+            newave_mini_deck, dst, study_months=54, on_phase=phases.append
+        )
 
+    assert phases == ["Discovering files"]
+    assert list(emitted) == []
     assert not dst.exists() or not any(dst.iterdir())
+
+
+def test_unreadable_study_start_month_still_reports_the_tab_that_broke_it(
+    newave_mini_deck: Path, tmp_path: Path
+) -> None:
+    from novomodelo_bridge.core import diagnostics as dx
+    from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+    src = tmp_path / "deck"
+    shutil.copytree(newave_mini_deck, src)
+    dger = src / "dger.dat"
+    dger.write_text(
+        dger.read_text(encoding="utf-8").replace(
+            "MES INICIO DO ESTUDO    8", "MES INICIO DO ESTUDO\t8"
+        ),
+        encoding="utf-8",
+    )
+
+    with (
+        dx.collect() as emitted,
+        pytest.raises(ValueError, match="no study start month"),
+    ):
+        convert_newave_case(src, tmp_path / "out")
+
+    assert "source-tab-character" in {d.code for d in emitted}

@@ -196,15 +196,16 @@ def _discover(src: Path, study_months: int | None) -> tuple[NewaveCase, NewaveId
     # Build the parsed-case object once; every converter reads its parsed inputs from
     # ``case`` (each source-model file parsed once and cached).
     case = NewaveCase.from_directory(src, study_months=study_months)
-    # Resolves the horizon now: a *study_months* above the deck must raise here,
-    # before any converter runs.
-    case.horizon
     tabs = tab_character_diagnostic(case.files.fixed_column_files)
     if tabs is not None:
         dx.emit(tabs, logger=logger)
     unindexed = unindexed_libs_diagnostic(case.files)
     if unindexed is not None:
         dx.emit(unindexed, logger=logger)
+    # After the diagnostics above, so a dger.dat a tab breaks still reports the tab;
+    # before the id map and every converter, so a *study_months* above the deck
+    # stops here with no converter diagnostic ahead of it.
+    case.horizon
 
     logger.debug("Building NewaveIdMap from %s", src)
     return case, case.id_map

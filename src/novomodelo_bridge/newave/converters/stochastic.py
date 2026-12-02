@@ -283,7 +283,6 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
     start_month = horizon.start_month
     start_year = horizon.start_year
     num_anos = horizon.num_anos
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
 
     # Load optional C_ADIC additions: {(sub_code, year_or_9999, cal_month) -> mw}.
@@ -346,7 +345,7 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
         # Emit one row per stage.
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = stage_id >= study_months
+            is_post_study = horizon.is_post_study(stage_id)
             if is_post_study:
                 val = pos_values.get(m)
                 if val is None:

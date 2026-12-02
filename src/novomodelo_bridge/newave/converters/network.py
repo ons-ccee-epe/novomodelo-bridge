@@ -161,7 +161,7 @@ def mean_bus_load_mw(load_table: pa.Table, horizon: StudyHorizon) -> dict[int, f
         load_table["mean_mw"].to_pylist(),
         strict=True,
     ):
-        if stage_id >= horizon.study_months:
+        if horizon.is_post_study(stage_id):
             continue
         weight = stage_hours[stage_id]
         totals[bus_id] = totals.get(bus_id, 0.0) + mean_mw * weight
@@ -1155,9 +1155,7 @@ def convert_line_bounds(
     return rows.to_table()
 
 
-def _in_study_horizon(
-    dt: object, start_year: int, start_month: int, total_stages: int
-) -> bool:
+def _in_study_horizon(dt: object, horizon: StudyHorizon) -> bool:
     """Return True if *dt* falls within the study + post-study horizon.
 
     Year == ``POST_STUDY_YEAR`` marks a post-study entry (inewave convention).
@@ -1167,8 +1165,7 @@ def _in_study_horizon(
     yr = dt.year
     if yr == POST_STUDY_YEAR:
         return True
-    stage_id = (yr - start_year) * 12 + (dt.month - start_month)
-    return 0 <= stage_id < total_stages
+    return 0 <= horizon.stage_of(yr, dt.month) < horizon.total_stages
 
 
 def _build_ncs_group_to_id(
@@ -1188,14 +1185,9 @@ def _build_ncs_group_to_id(
         return {}
 
     horizon = case.horizon
-    start_month = horizon.start_month
-    start_year = horizon.start_year
-    total_stages = horizon.total_stages
 
     df_filtered = df_ncs[
-        df_ncs["data"].apply(
-            lambda dt: _in_study_horizon(dt, start_year, start_month, total_stages)
-        )
+        df_ncs["data"].apply(lambda dt: _in_study_horizon(dt, horizon))
     ].copy()
     groups = df_filtered.groupby(["codigo_submercado", "indice_bloco"], sort=True)
 
@@ -1249,16 +1241,11 @@ def convert_non_controllable_sources(
         }
 
     horizon = case.horizon
-    start_month = horizon.start_month
-    start_year = horizon.start_year
-    total_stages = horizon.total_stages
 
     # Filter to study + post-study horizon only.
     # Rows with year == 9999 are post-study entries in inewave convention.
     df_filtered = df_ncs[
-        df_ncs["data"].apply(
-            lambda dt: _in_study_horizon(dt, start_year, start_month, total_stages)
-        )
+        df_ncs["data"].apply(lambda dt: _in_study_horizon(dt, horizon))
     ].copy()
 
     # The source model carries no per-source commissioning date for the aggregated
@@ -1384,11 +1371,7 @@ def convert_ncs_factors(
     total_stages = horizon.total_stages
 
     # Filter to study + post-study horizon (year == 9999 is post-study).
-    df = df[
-        df["data"].apply(
-            lambda dt: _in_study_horizon(dt, start_year, start_month, total_stages)
-        )
-    ].copy()
+    df = df[df["data"].apply(lambda dt: _in_study_horizon(dt, horizon))].copy()
 
     if df.empty:
         return {
