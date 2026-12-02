@@ -30,6 +30,7 @@ from novomodelo_bridge.newave.converters.hydro import (
     convert_per_stage_capacity_caps,
     convert_production_models,
     fpha_eligible_codes,
+    fpha_reference_volumes,
 )
 from novomodelo_bridge.newave.filling import hreg_with_machines
 from novomodelo_bridge.newave.id_map import NewaveIdMap
@@ -239,6 +240,9 @@ class TestFphaConverters:
         plant_2: Mapping[str, object] | None = None,
         polinjus: MagicMock | None = None,
         volumes_referencia: MagicMock | None = None,
+        dger_fields: Mapping[str, int] | None = None,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
     ):
         cadastro = _make_hidr_cadastro().copy()
         # Plant 1: realistic specific productivity -> FPHA.
@@ -259,7 +263,7 @@ class TestFphaConverters:
         mock_confhd.usinas = _make_confhd_df() if confhd is None else confhd
         mock_ree = MagicMock()
         mock_ree.rees = _make_ree_df()
-        dger = _make_prod_model_dger_mock()
+        dger = _make_prod_model_dger_mock(**(dger_fields or {}))
         # dger.dat: =0 FPHA, =1 LINEAR (constant productivity).
         dger.funcao_producao_uhe = 0 if fpha else 1
 
@@ -294,7 +298,10 @@ class TestFphaConverters:
             mock_vs.volumes = pd.DataFrame(rows)
             parsed["volref_saz"] = mock_vs
 
-        return make_case(make_nw_files(tmp_path, **overrides), **parsed)
+        case = make_case(make_nw_files(tmp_path, **overrides), **parsed)
+        case.study_months = study_months
+        case.post_study_months = post_study_months
+        return case
 
     def test_eligible_codes_only_reservoir(self, tmp_path: Path) -> None:
         assert fpha_eligible_codes(self._case(tmp_path)) == {1}
@@ -919,9 +926,13 @@ class TestFphaConverters:
 
     @staticmethod
     def _monthly_rows(
-        code: int, volume: Callable[[int, int], float]
+        code: int,
+        volume: Callable[[int, int], float],
+        *,
+        years: range = range(2025, 2030),
     ) -> list[tuple[int, str, str, float]]:
-        """One row per month of the 2025-2029 study, ``volume(year, month)``."""
+        """One row per month of *years* (the 2025-2029 study by default),
+        ``volume(year, month)``."""
         return [
             (
                 code,
@@ -929,7 +940,7 @@ class TestFphaConverters:
                 f"{year}-{month:02d}-01",
                 volume(year, month),
             )
-            for year in range(2025, 2030)
+            for year in years
             for month in range(1, 13)
         ]
 
@@ -1077,6 +1088,119 @@ class TestFphaConverters:
         )
         with pytest.raises(SourceFileError, match=message):
             convert_production_models(case, self._id_map())
+
+    @pytest.mark.parametrize(
+        ("num_anos_pos", "study_months", "post_study_months", "cutoff", "total"),
+        [
+            (0, None, None, 60, 60),
+            (0, None, 12, 60, 72),
+            (0, None, 6, 60, 66),
+            (0, 24, 12, 24, 36),
+            (0, 30, 12, 30, 42),
+            (0, 24, 6, 24, 30),
+            (1, None, 12, 72, 72),
+            (1, None, 0, 60, 60),
+            (1, None, 6, 66, 66),
+            (1, None, 18, 72, 78),
+        ],
+        ids=[
+            "deck",
+            "q-added",
+            "q-added-part-year",
+            "shortened",
+            "shortened-off-a-year-boundary",
+            "shortened-part-year",
+            "deck-post-study",
+            "q-zero",
+            "q-part-year-less",
+            "q-part-year-more",
+        ],
+    )
+    def test_reference_volumes_follow_the_year_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        num_anos_pos: int,
+        study_months: int | None,
+        post_study_months: int | None,
+        cutoff: int,
+        total: int,
+    ) -> None:
+        # Stage s of the rows reads 100 + s.
+        case = self._case(
+            tmp_path,
+            dger_fields={"num_anos_pos": num_anos_pos},
+            study_months=study_months,
+            post_study_months=post_study_months,
+            volumes_referencia=self._volumes_referencia(
+                self._monthly_rows(
+                    1,
+                    lambda year, month: 100.0 + (year - 2025) * 12 + month - 1,
+                    years=range(2025, 2031),
+                )
+            ),
+        )
+        expected = [
+            100.0 + (t if t < cutoff else cutoff - 12 + (t - cutoff) % 12)
+            for t in range(total)
+        ]
+        assert fpha_reference_volumes(case, case.hidr.cadastro)[1] == expected
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "years", "total"),
+        [
+            (24, 12, range(2025, 2027), 36),
+            (None, 12, range(2025, 2030), 72),
+            (None, 6, range(2025, 2030), 66),
+        ],
+        ids=["shortened", "added-months", "added-part-year"],
+    )
+    def test_reference_rows_need_to_cover_only_the_stages_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int,
+        years: range,
+        total: int,
+    ) -> None:
+        case = self._case(
+            tmp_path,
+            study_months=study_months,
+            post_study_months=post_study_months,
+            volumes_referencia=self._volumes_referencia(
+                self._monthly_rows(1, lambda _year, _month: 100.0, years=years)
+            ),
+        )
+        assert len(fpha_reference_volumes(case, case.hidr.cadastro)[1]) == total
+
+    def test_reference_rows_still_reject_a_gap_before_the_cutoff(
+        self, tmp_path: Path
+    ) -> None:
+        case = self._case(
+            tmp_path,
+            study_months=24,
+            post_study_months=12,
+            volumes_referencia=self._volumes_referencia(
+                [(1, "2025-01-01", "2026-11-01", 900.0)]
+            ),
+        )
+        with pytest.raises(SourceFileError, match="2026/12"):
+            fpha_reference_volumes(case, case.hidr.cadastro)
+
+    def test_reference_rows_reject_a_post_study_month_the_deck_cannot_repeat(
+        self, tmp_path: Path
+    ) -> None:
+        # One study stage in December 2025: its rows cover every stage by date, but
+        # no stage before the cutoff falls in January to November.
+        case = self._case(
+            tmp_path,
+            dger_fields={"mes_inicio": 12, "num_anos": 1},
+            post_study_months=12,
+            volumes_referencia=self._volumes_referencia(
+                [(1, "2025-12-01", "2026-12-01", 900.0)]
+            ),
+        )
+        with pytest.raises(SourceFileError, match="none falls in that month"):
+            fpha_reference_volumes(case, case.hidr.cadastro)
 
     def test_volref_not_consulted_when_fpha_off(self, tmp_path: Path) -> None:
         case = self._case(tmp_path, fpha=False, volref={1: {1: 200.0}})

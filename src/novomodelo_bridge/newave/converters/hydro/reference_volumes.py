@@ -31,7 +31,7 @@ from novomodelo_bridge.newave.converters.hydro.geometry import (
     operating_storage_range,
 )
 from novomodelo_bridge.newave.converters.hydro.overrides import percent_of_useful_volume
-from novomodelo_bridge.newave.horizon import stage_dates_for
+from novomodelo_bridge.newave.horizon import StudyHorizon
 
 _LOG = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def initial_storage_hm3(hreg: pd.Series, percent: float) -> float:
 def fpha_reference_volumes(
     case: NewaveCase, cadastro: pd.DataFrame
 ) -> dict[int, list[float]]:
-    """``{plant code: FPHA reference volume (hm³) of each study stage}`` for
+    """``{plant code: FPHA reference volume (hm³) of each stage}`` for
     every active plant of an FPHA case; empty otherwise.
 
     - A daily or run-of-river plant reads its
@@ -69,13 +69,19 @@ def fpha_reference_volumes(
     :func:`~novomodelo_bridge.newave.converters.hydro.geometry.generate_hydro_geometry`
     extends the geometry to cover it.
 
+    From the cutoff of a horizon that differs from the deck's, a plant with rows
+    reads, in each stage, the month of
+    :meth:`~novomodelo_bridge.newave.horizon.StudyHorizon.cutoff_source_stage`.
+
     Raises:
-        SourceFileError: a plant's rows leave a study stage uncovered, which
-            the source model also rejects.
+        SourceFileError: a plant's rows leave a stage before the cutoff
+            uncovered, which the source model also rejects, or a post-study
+            month past the deck's horizon has no stage in its calendar month
+            among the deck's last 12.
     """
     if not case.fpha_enabled:
         return {}
-    stage_months = [(d.year, d.month) for d in stage_dates_for(case.horizon)]
+    horizon = case.horizon
     periodic = _periodic_references(case)
     if periodic is None:
         emit(_initial_storage_diagnostic(case), logger=_LOG)
@@ -87,19 +93,17 @@ def fpha_reference_volumes(
             continue
         hreg = cadastro.loc[code]
         rows = None if periodic is None else periodic.get(code)
-        listed = (
-            None if rows is None else _stage_references(case, code, rows, stage_months)
-        )
+        listed = None if rows is None else _stage_references(case, code, rows, horizon)
         held = held_volume(hreg)
         if held is not None:
-            references[code] = [held] * len(stage_months)
+            references[code] = [held] * horizon.total_stages
         elif periodic is None:
             storage = initial_storage_hm3(hreg, float(row["volume_inicial_percentual"]))
-            references[code] = [storage] * len(stage_months)
+            references[code] = [storage] * horizon.total_stages
         elif listed is not None:
             references[code] = listed
         elif not is_na(hreg.get("volume_referencia")):
-            references[code] = [float(hreg["volume_referencia"])] * len(stage_months)
+            references[code] = [float(hreg["volume_referencia"])] * horizon.total_stages
     return references
 
 
@@ -107,21 +111,39 @@ def _stage_references(
     case: NewaveCase,
     code: int,
     by_month: dict[tuple[int, int], float],
-    stage_months: list[tuple[int, int]],
+    horizon: StudyHorizon,
 ) -> list[float]:
-    missing = [ym for ym in stage_months if ym not in by_month]
+    path = case.files.volumes_referencia
+    field = f"{HIDRELETRICA_CADASTRO_RESERVATORIO} {code}"
+    missing = [
+        ym
+        for ym in map(horizon.year_month, range(horizon.cutoff_stage))
+        if ym not in by_month
+    ]
     if missing:
         year, month = missing[0]
-        path = case.files.volumes_referencia
         raise SourceFileError(
             f"{_file_name(case)} gives plant {code} "
             f"reference volumes but none for {year:04d}/{month:02d} "
             f"({counted(len(missing), 'study stage')} uncovered); the source model "
             "requires a value in every period",
             path=str(path),
-            field=f"{HIDRELETRICA_CADASTRO_RESERVATORIO} {code}",
+            field=field,
         )
-    return [by_month[ym] for ym in stage_months]
+    values: list[float] = []
+    for stage in range(horizon.total_stages):
+        source = horizon.cutoff_source_stage(stage)
+        if source is None:
+            year, month = horizon.year_month(stage)
+            raise SourceFileError(
+                f"{_file_name(case)} gives plant {code} no reference volume for "
+                f"{year:04d}/{month:02d}: the post-study months past the deck's "
+                "horizon repeat its last 12 stages, and none falls in that month",
+                path=str(path),
+                field=field,
+            )
+        values.append(by_month[horizon.year_month(source)])
+    return values
 
 
 def _periodic_references(
