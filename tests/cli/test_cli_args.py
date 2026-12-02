@@ -21,6 +21,7 @@ from novomodelo_bridge.cli.args import (
     ConvertArgs,
     DashboardArgs,
     DecompConvertArgs,
+    NewaveCheckArgs,
     NewaveConvertArgs,
 )
 
@@ -30,6 +31,7 @@ _FAMILIES = (
     DecompConvertArgs,
     CompareArgs,
     CheckArgs,
+    NewaveCheckArgs,
     DashboardArgs,
 )
 
@@ -150,6 +152,19 @@ def test_convert_args_has_no_single_track_field() -> None:
     """A flag only one convert command takes is a field of that track's class."""
     shared = {f.name for f in dataclasses.fields(ConvertArgs)}
     assert shared.isdisjoint({"no_fcf", "study_months", "post_study_months"})
+
+
+def test_check_args_has_no_single_track_field() -> None:
+    """A flag only ``check newave`` takes is a field of ``NewaveCheckArgs``."""
+    shared = {f.name for f in dataclasses.fields(CheckArgs)}
+    assert shared.isdisjoint({"study_months", "post_study_months"})
+
+
+def test_newave_check_args_options_default_none() -> None:
+    """Both horizon options default to None (the deck's own study and post-study)."""
+    args = NewaveCheckArgs(**_common_kwargs(), src=Path("src"))
+    assert args.study_months is None
+    assert args.post_study_months is None
 
 
 def test_decomp_convert_args_no_fcf_defaults_false() -> None:

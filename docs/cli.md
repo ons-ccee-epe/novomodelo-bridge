@@ -293,6 +293,8 @@ $ novomodelo-bridge check newave [OPTIONS] {src}
 **Options**:
 
 * `--json`: Emit a single machine-readable JSON verdict to stdout and suppress the human-readable (Rich) output.
+* `--study-months N`: Keep only the first N study months (12 up to the deck&#x27;s study months in dger.dat); the post-study years follow month N and the deck&#x27;s POS records are ignored. Results differ from the NEWAVE run of the same deck unless N equals the deck&#x27;s study months.  [x&gt;=12]
+* `--post-study-months Q`: Use Q post-study months in place of the 12 x num_anos_pos_estudo in dger.dat; plants that enter in the months cut stay in the case without operating, and added months repeat the post-study values month by month. Results differ from the NEWAVE run of the same deck unless Q equals 12 x num_anos_pos_estudo.  [x&gt;=0]
 * `-v, --verbose`: Print warnings and notes in full and raise the console log level (-v INFO, -vv DEBUG).  [default: 0]
 * `--log-file PATH`: Write the full DEBUG log to PATH (the console verbosity is unaffected).
 * `--no-color`: Disable coloured output (also honoured via the NO_COLOR env var).

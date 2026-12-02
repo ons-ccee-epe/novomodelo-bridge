@@ -17,6 +17,7 @@ from novomodelo_bridge.cli.args import (
     CompareArgs,
     DashboardArgs,
     DecompConvertArgs,
+    NewaveCheckArgs,
     NewaveConvertArgs,
 )
 from novomodelo_bridge.cli.check import _run_check, _run_decomp_check
@@ -555,6 +556,8 @@ def _compare_novomodelo(
 def _check_newave(
     src: Annotated[Path, typer.Argument(help="Path to the NEWAVE case directory.")],
     json_output: _JsonOpt = False,
+    study_months: _StudyMonthsOpt = None,
+    post_study_months: _PostStudyMonthsOpt = None,
     verbose: _VerboseOpt = 0,
     log_file: _LogFileOpt = None,
     no_color: _NoColorOpt = False,
@@ -563,9 +566,11 @@ def _check_newave(
     """Validate a NEWAVE case directory without converting or writing any files."""
     _configure_logging(verbose, log_file)
     _run_check(
-        CheckArgs(
+        NewaveCheckArgs(
             src=src,
             json_output=json_output,
+            study_months=study_months,
+            post_study_months=post_study_months,
             verbose=verbose,
             log_file=log_file,
             no_color=no_color,

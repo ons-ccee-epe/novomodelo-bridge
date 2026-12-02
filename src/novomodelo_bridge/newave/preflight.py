@@ -88,7 +88,12 @@ def _verdict_from(
     return PreflightVerdict.OK
 
 
-def run_preflight(src: Path) -> PreflightResult:
+def run_preflight(
+    src: Path,
+    *,
+    study_months: int | None = None,
+    post_study_months: int | None = None,
+) -> PreflightResult:
     """Validate the source-model case at *src* without converting or writing.
 
     Resolves the case files via :meth:`NewaveFiles.from_directory`; on a
@@ -98,7 +103,8 @@ def run_preflight(src: Path) -> PreflightResult:
     ``WILL_NOT_CONVERT`` — nothing propagates. On successful discovery it adds the
     required-files-present check, a per-absent-optional advisory (``INFO``),
     the ``dger.dat`` advisories and structural sanity checks, then computes the
-    verdict.
+    verdict. *study_months* and *post_study_months* are ``convert newave``'s
+    options as given; ``None`` checks the deck's study and post-study.
 
     This function writes no file and raises nothing for a missing input.
     """
@@ -133,7 +139,10 @@ def run_preflight(src: Path) -> PreflightResult:
     checks.extend(libs_checks)
     diagnostics.extend(libs_diags)
 
-    dger_checks, dger_diags = _dger_advisories(NewaveCase(files=files))
+    case = NewaveCase(
+        files=files, study_months=study_months, post_study_months=post_study_months
+    )
+    dger_checks, dger_diags = _dger_advisories(case)
     checks.extend(dger_checks)
     diagnostics.extend(dger_diags)
 
@@ -159,12 +168,51 @@ def _dger_advisories(
             [CheckItem(label="dger.dat readable", passed=False, detail=str(exc))],
             [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)],
         )
+    horizon_checks, horizon_diags = _horizon_advisory(case)
     switch_checks, switch_diags = _switch_advisory(case.files, switches)
-    electric_checks, electric_diags = _electric_file_advisory(
-        case, switches.restricao_eletrica
+    electric_checks, electric_diags = (
+        _electric_file_advisory(case, switches.restricao_eletrica)
+        if all(check.passed for check in horizon_checks)
+        else ([], [])
     )
-    return [*switch_checks, *electric_checks], finalize_diagnostics(
-        [*switch_diags, *electric_diags]
+    return [*horizon_checks, *switch_checks, *electric_checks], finalize_diagnostics(
+        [*horizon_diags, *switch_diags, *electric_diags]
+    )
+
+
+def _horizon_advisory(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The horizon of the options given, read as ``convert newave`` reads it:
+    one check stating them, and the summaries ``convert newave`` reports
+    without the per-file counts. A horizon that cannot be built is a failed
+    check."""
+    if case.study_months is None and case.post_study_months is None:
+        return [], []
+    from novomodelo_bridge.newave.transition_census import horizon_summaries
+
+    try:
+        horizon = case.horizon
+    except Exception as exc:
+        # A horizon that cannot be built stops the conversion on the same read.
+        return (
+            [CheckItem(label="Study horizon", passed=False, detail=str(exc))],
+            [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)],
+        )
+    facts: list[str] = []
+    if case.study_months is not None:
+        facts.append(
+            f"{horizon.study_months} of the deck's {horizon.deck_study_months} "
+            "study months"
+        )
+    if case.post_study_months is not None:
+        facts.append(
+            f"{counted(horizon.pos_months, 'post-study month')} where the deck has "
+            f"{horizon.deck_pos_months}"
+        )
+    return (
+        [CheckItem(label="Study horizon", passed=True, detail="; ".join(facts))],
+        horizon_summaries(horizon, None),
     )
 
 

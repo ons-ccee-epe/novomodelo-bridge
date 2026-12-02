@@ -95,6 +95,14 @@ class CheckArgs(CommonArgs):
 
 
 @dataclass(frozen=True)
+class NewaveCheckArgs(CheckArgs):
+    """Options for ``check newave``."""
+
+    study_months: int | None = None
+    post_study_months: int | None = None
+
+
+@dataclass(frozen=True)
 class DashboardArgs(CommonArgs):
     """Options for ``dashboard``."""
 
