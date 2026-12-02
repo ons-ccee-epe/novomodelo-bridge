@@ -49,6 +49,7 @@ class ConvertArgs(CommonArgs):
     dry_run: bool
     no_fcf: bool = False
     json_float_digits: int = DEFAULT_FLOAT_DIGITS
+    study_months: int | None = None
 
 
 @dataclass(frozen=True)

@@ -34,6 +34,7 @@ from novomodelo_bridge.cli.logging_config import restore_log_file_handler
 from novomodelo_bridge.cli.validate import (
     _partition_validation_warnings as _partition_validation_warnings,
 )
+from novomodelo_bridge.newave.horizon import MIN_STUDY_MONTHS
 from novomodelo_bridge.novomodelo.case_writer import (
     DEFAULT_FLOAT_DIGITS,
     MAX_FLOAT_DIGITS,
@@ -92,6 +93,20 @@ _JsonFloatDigitsOpt = Annotated[
             "precision. Parquet files are unaffected. Below 10 digits novomodelo may "
             "reject the case, since it cross-checks JSON values against Parquet "
             "tables and unit-group sums to a 1e-9 relative tolerance."
+        ),
+    ),
+]
+_StudyMonthsOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--study-months",
+        metavar="N",
+        min=MIN_STUDY_MONTHS,
+        help=(
+            f"Keep only the first N study months ({MIN_STUDY_MONTHS} up to the "
+            "deck's study months in dger.dat); the post-study years follow "
+            "month N and the deck's POS records are ignored. Results differ "
+            "from the NEWAVE run of the same deck."
         ),
     ),
 ]
@@ -239,6 +254,7 @@ def _convert_newave(
         ),
     ] = False,
     json_float_digits: _JsonFloatDigitsOpt = DEFAULT_FLOAT_DIGITS,
+    study_months: _StudyMonthsOpt = None,
     verbose: _VerboseOpt = 0,
     log_file: _LogFileOpt = None,
     no_color: _NoColorOpt = False,
@@ -256,6 +272,7 @@ def _convert_newave(
             json_output=json_output,
             dry_run=dry_run,
             json_float_digits=json_float_digits,
+            study_months=study_months,
             verbose=verbose,
             log_file=log_file,
             no_color=no_color,

@@ -39,6 +39,7 @@ _REQUIRED_TOKENS: tuple[str, ...] = (
     "--open",
     "--log-file",
     "--validate",
+    "--study-months",
     "--tolerance",
     "--format",
     "--out-dir",

@@ -3000,3 +3000,112 @@ class TestJsonFloatDigits:
         assert result.exit_code == 2
         unwrapped = " ".join(result.output.translate(str.maketrans("│|", "  ")).split())
         assert violated_bound in unwrapped
+
+
+class TestStudyMonths:
+    """``--study-months`` reaches the NEWAVE pipeline and stays off ``convert decomp``."""
+
+    @staticmethod
+    def _invoke(argv: list[str]):
+        from typer.testing import CliRunner
+
+        from novomodelo_bridge.cli import app
+
+        return CliRunner().invoke(app, argv)
+
+    @staticmethod
+    def _report():
+        from novomodelo_bridge.core.conversion import ConversionReport
+
+        return ConversionReport(
+            hydro_count=1, thermal_count=1, bus_count=1, line_count=0, stage_count=4
+        )
+
+    def test_newave_passes_study_months_to_the_pipeline(self, tmp_path: Path) -> None:
+        src = _make_fake_newave_dir(tmp_path)
+        with patch(
+            "novomodelo_bridge.newave.pipeline.convert_newave_case",
+            return_value=self._report(),
+        ) as mock_convert:
+            result = self._invoke(
+                ["convert", "newave", str(src), str(tmp_path / "dst")]
+                + ["--study-months", "36"]
+            )
+
+        assert result.exit_code == 0
+        assert mock_convert.call_args.kwargs["study_months"] == 36
+
+    def test_newave_passes_no_study_months_without_the_flag(
+        self, tmp_path: Path
+    ) -> None:
+        src = _make_fake_newave_dir(tmp_path)
+        with patch(
+            "novomodelo_bridge.newave.pipeline.convert_newave_case",
+            return_value=self._report(),
+        ) as mock_convert:
+            result = self._invoke(
+                ["convert", "newave", str(src), str(tmp_path / "dst")]
+            )
+
+        assert result.exit_code == 0
+        assert mock_convert.call_args.kwargs["study_months"] is None
+
+    def test_study_months_below_the_floor_is_a_usage_error(
+        self, tmp_path: Path
+    ) -> None:
+        from novomodelo_bridge.newave.horizon import MIN_STUDY_MONTHS
+
+        result = self._invoke(
+            ["convert", "newave", str(tmp_path / "src"), str(tmp_path / "dst")]
+            + ["--study-months", str(MIN_STUDY_MONTHS - 1), "--json"]
+        )
+
+        assert result.exit_code == 2
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        assert diagnostic["code"] == "usage-error"
+        assert "Invalid value for '--study-months'" in diagnostic["summary"]
+        assert str(MIN_STUDY_MONTHS) in diagnostic["summary"]
+
+    def test_study_months_above_the_deck_stops_the_conversion(
+        self, tmp_path: Path, newave_mini_deck: Path
+    ) -> None:
+        dst = tmp_path / "dst"
+
+        result = self._invoke(
+            ["convert", "newave", str(newave_mini_deck), str(dst)]
+            + ["--study-months", "54", "--json"]
+        )
+
+        assert result.exit_code == 1
+        document = json.loads(result.stdout)
+        assert document["status"] == "error"
+        assert [d["code"] for d in document["diagnostics"]] == [
+            "study-months-out-of-range"
+        ]
+        assert "53" in document["diagnostics"][0]["summary"]
+        assert not dst.exists()
+
+    def test_the_out_of_range_remediation_names_the_parser_floor(self) -> None:
+        from novomodelo_bridge.core.errors import (
+            StudyMonthsError,
+            diagnostic_from_exception,
+        )
+        from novomodelo_bridge.newave.horizon import MIN_STUDY_MONTHS
+
+        diagnostic = diagnostic_from_exception(
+            StudyMonthsError("x"), context="Conversion"
+        )
+
+        assert diagnostic.remediation is not None
+        assert f"between {MIN_STUDY_MONTHS} and" in diagnostic.remediation
+
+    def test_convert_decomp_has_no_study_months(self, tmp_path: Path) -> None:
+        result = self._invoke(
+            ["convert", "decomp", str(tmp_path / "src"), str(tmp_path / "dst")]
+            + ["--study-months", "36", "--json"]
+        )
+
+        assert result.exit_code == 2
+        diagnostic = json.loads(result.stdout)["diagnostics"][0]
+        assert diagnostic["code"] == "usage-error"
+        assert "No such option" in diagnostic["summary"]
