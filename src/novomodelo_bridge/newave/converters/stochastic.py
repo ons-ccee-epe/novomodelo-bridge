@@ -116,7 +116,7 @@ def convert_load_factors(
         dt = row["data"]
         cal_month = int(dt.month)
         yr = int(dt.year)
-        if horizon.after_transition(horizon.stage_of(yr, cal_month)):
+        if horizon.after_cutoff(horizon.stage_of(yr, cal_month)):
             continue
         block = (int(row["patamar"]) - 1) % num_patamares + 1
         val = float(row["valor"])

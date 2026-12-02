@@ -1049,13 +1049,14 @@ class _LineBoundRows:
         )
 
 
-def _rows_before_transition(frame: pd.DataFrame, horizon: StudyHorizon) -> pd.DataFrame:
-    """Rows dated before a shortened study's transition; the frame itself otherwise."""
-    if not horizon.is_shortened or frame.empty:
+def _rows_before_cutoff(frame: pd.DataFrame, horizon: StudyHorizon) -> pd.DataFrame:
+    """Rows dated before the cutoff of a horizon that differs from the deck's;
+    the frame itself otherwise."""
+    if not horizon.differs_from_deck or frame.empty:
         return frame
     return frame[
         frame["data"].map(
-            lambda dt: not horizon.after_transition(horizon.stage_of(dt.year, dt.month))
+            lambda dt: not horizon.after_cutoff(horizon.stage_of(dt.year, dt.month))
         )
     ]
 
@@ -1088,8 +1089,8 @@ def convert_line_bounds(
     that freeze: they seasonally repeat the last study year's per-calendar-
     month pattern instead, so a post-study stage can still carry a non-trivial
     block override even though its base bounds are frozen at the (possibly
-    zero) freeze-point value. On a shortened horizon the limits and factors
-    dated after the transition are left out.
+    zero) freeze-point value. On a resized horizon the limits and factors
+    dated at or after the cutoff are left out.
 
     Parameters
     ----------
@@ -1127,10 +1128,10 @@ def convert_line_bounds(
     total_stages = horizon.total_stages
 
     pair_to_line_id = line_ids(case)
-    caps = _InterchangeCaps.from_limites(_rows_before_transition(limites_df, horizon))
+    caps = _InterchangeCaps.from_limites(_rows_before_cutoff(limites_df, horizon))
     factors_df = case.patamar.intercambio_patamares
     if factors_df is not None:
-        factors_df = _rows_before_transition(factors_df, horizon)
+        factors_df = _rows_before_cutoff(factors_df, horizon)
     factors = _ExchangeBlockFactors.from_patamar(factors_df)
 
     rows = _LineBoundRows()
@@ -1411,7 +1412,7 @@ def convert_ncs_factors(
     NcsKey = tuple  # (sub_code, bloco, yr, cal_month, block_id)
     factor_map: dict[NcsKey, float] = {}
 
-    for _, row in _rows_before_transition(df, horizon).iterrows():
+    for _, row in _rows_before_cutoff(df, horizon).iterrows():
         sub_code = int(row["codigo_submercado"])
         bloco = int(row["indice_bloco"])
         block_id = (int(row["patamar"]) - 1) % num_blocks
@@ -1558,7 +1559,7 @@ def convert_ncs_stats(
     total_stages = horizon.total_stages
 
     deck_bounds = _ncs_bounds_by_month(df_raw)
-    bounds_map = _ncs_bounds_by_month(_rows_before_transition(df_raw, horizon))
+    bounds_map = _ncs_bounds_by_month(_rows_before_cutoff(df_raw, horizon))
 
     # Build last-year seasonal fallback (for post-study and missing study stages).
     # Use year == 9999 rows preferentially as post-study entries; otherwise use
@@ -1578,7 +1579,7 @@ def convert_ncs_stats(
     ncs_group_map = _build_ncs_group_to_id(case, id_map)
 
     # Capacity is the entity's max_generation_mw: it reads the whole deck, not the
-    # rows before the transition, so it does not shrink with the study length.
+    # rows before the cutoff, so it does not shrink with the horizon.
     max_gen_per_ncs: dict[int, float] = {}
     for (sub_code, bloco), ncs_id in ncs_group_map.items():
         vals = [
@@ -1595,6 +1596,7 @@ def convert_ncs_stats(
 
     for (sub_code, bloco), ncs_id in sorted(ncs_group_map.items(), key=lambda x: x[1]):
         max_gen = max_gen_per_ncs[ncs_id]
+        rows_before_block = len(rows_ncs_id)
 
         y, m = start_year, start_month
         for stage_id in range(total_stages):
@@ -1623,6 +1625,13 @@ def convert_ncs_stats(
             if m > 12:
                 m = 1
                 y += 1
+
+        if horizon.differs_from_deck and len(rows_ncs_id) == rows_before_block:
+            # novomodelo runs a source with no stats row at its installed capacity.
+            rows_ncs_id += [ncs_id] * total_stages
+            rows_stage_id += range(total_stages)
+            rows_mean += [0.0] * total_stages
+            rows_std += [0.0] * total_stages
 
     return pa.table(
         {

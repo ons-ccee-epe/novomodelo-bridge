@@ -472,10 +472,14 @@ class TestBlockFractions:
         dger: MagicMock,
         patamar: MagicMock,
         study_months: int | None = None,
+        *,
+        post_study_months: int | None = None,
     ) -> list[tuple[float, ...]]:
         from novomodelo_bridge.newave.converters.temporal import block_fractions
 
-        horizon = study_horizon(dger, study_months=study_months)
+        horizon = study_horizon(
+            dger, study_months=study_months, post_study_months=post_study_months
+        )
         case = make_case(tmp_path, dger=dger, patamar=patamar, horizon=horizon)
         return block_fractions(case)
 
@@ -540,6 +544,18 @@ class TestBlockFractions:
 
         assert fractions[march_2025] == pytest.approx((1 / 3, 1 / 3, 1 / 3))
         assert [d.code for d in found] == ["patamar-duration-missing"]
+
+    def test_added_post_study_months_ignore_durations_listed_past_the_decks_end(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._per_stage_durations(dger, range(60))
+
+        fractions = self._fractions(tmp_path, dger, patamar, post_study_months=24)
+
+        assert len(fractions) == 60
+        assert fractions[36][0] == pytest.approx(0.1 + 36 / 1000)
+        assert fractions[48:60] == fractions[36:48]
 
 
 class TestConvertStagesPreStudy:
@@ -1250,6 +1266,47 @@ class TestConvertConfig:
             dger=dger,
             shist=mock_shist,
             horizon=study_horizon(dger, study_months=study_months),
+        )
+
+        from novomodelo_bridge.newave.converters.temporal import convert_config
+
+        result = convert_config(case)
+        src = result["simulation"]["scenario_source"]
+        assert src["historical_years"] == {"from": 1932, "to": range_to}
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "range_to"),
+        [
+            pytest.param(None, 2018, id="deck"),
+            pytest.param(0, 2021, id="q-zero"),
+            pytest.param(6, 2020, id="q-part-year-less"),
+            pytest.param(42, 2017, id="q-part-year-more"),
+            pytest.param(60, 2016, id="q-added"),
+        ],
+    )
+    def test_shist_range_follows_the_post_study_months(
+        self, tmp_path, post_study_months, range_to
+    ) -> None:
+        """shist.varredura=1 → the range ends ano_inicio_estudo minus the
+        calendar years the stages touch, a part of a year counting as one."""
+        dger = _make_dger_mock(
+            tipo_execucao=1,
+            tipo_simulacao_final=2,
+            mes_inicio=8,
+            ano_inicio=2024,
+            num_anos=3,
+            num_anos_pos=3,
+        )
+
+        mock_shist = MagicMock()
+        mock_shist.varredura = 1
+        mock_shist.ano_inicio_varredura = 1932
+        mock_shist.anos_inicio_simulacoes = []
+        case = make_case(
+            tmp_path,
+            dger=dger,
+            shist=mock_shist,
+            horizon=study_horizon(dger, post_study_months=post_study_months),
         )
 
         from novomodelo_bridge.newave.converters.temporal import convert_config
@@ -2100,9 +2157,17 @@ class TestLoadFactorsOnShortenedHorizon:
 
     _ID_MAP = NewaveIdMap(subsystem_ids=[1], hydro_codes=[], thermal_codes=[])
     _DGER = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+    _DGER_TWO_POS_YEARS = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=2)
 
     def _block_0_factors(
-        self, tmp_path, study_months: int | None, *, pos_factor: float | None = None
+        self,
+        tmp_path,
+        study_months: int | None,
+        *,
+        pos_factor: float | None = None,
+        post_study_months: int | None = None,
+        dger: MagicMock = _DGER,
+        listed_stages: int = 36,
     ) -> dict[int, float]:
         from novomodelo_bridge.newave.converters.stochastic import convert_load_factors
 
@@ -2113,7 +2178,7 @@ class TestLoadFactorsOnShortenedHorizon:
                 "patamar": 1,
                 "valor": 1 + stage / 100,
             }
-            for stage in range(36)
+            for stage in range(listed_stages)
         ]
         if pos_factor is not None:
             rows += [
@@ -2129,8 +2194,10 @@ class TestLoadFactorsOnShortenedHorizon:
         case = make_case(
             tmp_path,
             patamar=patamar,
-            dger=self._DGER,
-            horizon=study_horizon(self._DGER, study_months=study_months),
+            dger=dger,
+            horizon=study_horizon(
+                dger, study_months=study_months, post_study_months=post_study_months
+            ),
         )
         result = convert_load_factors(case, self._ID_MAP)
         return {
@@ -2165,6 +2232,48 @@ class TestLoadFactorsOnShortenedHorizon:
             assert source is not None
             assert shortened[stage] == pytest.approx(1 + source / 100)
         assert 2.0 not in shortened.values()
+
+    def test_post_study_ignores_factors_listed_in_the_cut_months(
+        self, tmp_path
+    ) -> None:
+        factors = self._block_0_factors(
+            tmp_path,
+            None,
+            post_study_months=12,
+            dger=self._DGER_TWO_POS_YEARS,
+            listed_stages=60,
+        )
+
+        assert len(factors) == 48
+        for stage in range(36, 48):
+            assert factors[stage] == pytest.approx(1 + stage / 100)
+        assert set(factors.values()).isdisjoint(1 + s / 100 for s in range(48, 60))
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "latest_year_first_stage"),
+        [
+            pytest.param(24, 48, id="deck-post-study"),
+            pytest.param(12, 36, id="one-year-less"),
+        ],
+    )
+    def test_post_study_factors_follow_the_post_study_gate(
+        self, tmp_path, post_study_months, latest_year_first_stage
+    ) -> None:
+        deck_options = {"dger": self._DGER_TWO_POS_YEARS, "listed_stages": 60}
+
+        deck = self._block_0_factors(tmp_path, None, **deck_options)
+        factors = self._block_0_factors(
+            tmp_path, None, post_study_months=post_study_months, **deck_options
+        )
+
+        assert len(factors) == 36 + post_study_months
+        for stage in range(36):
+            assert factors[stage] == pytest.approx(1 + stage / 100)
+        for stage in range(36, 36 + post_study_months):
+            source = latest_year_first_stage + (stage - 36) % 12
+            assert factors[stage] == pytest.approx(1 + source / 100)
+        if post_study_months == 24:
+            assert factors == deck
 
 
 class TestLoadInputFindings:

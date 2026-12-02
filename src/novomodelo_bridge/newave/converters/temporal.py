@@ -69,9 +69,9 @@ def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
 
     ``patamar.dat`` lists the study years; a later year repeats the last listed
     year, and a block with no duration takes an equal share, with a warning. On a
-    shortened horizon the rows dated after the transition are left out, and a
-    post-study stage repeats the stage :meth:`StudyHorizon.post_study_source_stage`
-    names.
+    resized horizon the rows dated at or after the cutoff are left out, and on a
+    shortened one a post-study stage repeats the stage
+    :meth:`StudyHorizon.post_study_source_stage` names.
     """
     horizon = case.horizon
     df_pat = case.patamar.duracao_mensal_patamares
@@ -82,7 +82,7 @@ def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
         for _, row in df_pat.iterrows():
             cal_year = int(row["data"].year)
             cal_month = int(row["data"].month)
-            if horizon.after_transition(horizon.stage_of(cal_year, cal_month)):
+            if horizon.after_cutoff(horizon.stage_of(cal_year, cal_month)):
                 continue
             lookup[(cal_year, cal_month, int(row["patamar"]))] = float(row["valor"])
             if last_year is None or cal_year > last_year:
