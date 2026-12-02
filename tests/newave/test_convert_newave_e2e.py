@@ -30,6 +30,7 @@ from tests.conftest import (
     FloatDigitsKwargs,
     case_json_floats,
     requires_novomodelo_python,
+    write_dormant_overlay,
 )
 
 
@@ -317,3 +318,31 @@ def test_study_months_mini_deck_validates(
     result = novomodelo.io.validate(str(study_months_cases[study_months].dst))
     assert result["valid"] is True
     assert result["errors"] == []
+
+
+@requires_novomodelo_python
+def test_study_months_overlay_validates(tmp_path: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    dst = tmp_path / "case"
+    convert_newave_case(write_dormant_overlay(tmp_path / "deck"), dst, study_months=36)
+    hydro_ids = {
+        hydro["name"]: hydro["id"]
+        for hydro in _read_json(dst / "system" / "hydros.json")["hydros"]
+    }
+
+    result = novomodelo.io.validate(str(dst))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
+    [filling] = [
+        warning
+        for warning in result["warnings"]
+        if warning["entity"] == f"Hydro {hydro_ids['FOZ DO PRATA']}"
+    ]
+    assert "never operates within this study" in filling["message"]
+    assert not [
+        warning
+        for warning in result["warnings"]
+        if warning["entity"] == f"Hydro {hydro_ids['ESTRELA']}"
+    ]

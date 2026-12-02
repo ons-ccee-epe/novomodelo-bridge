@@ -1,17 +1,27 @@
-"""The summary a shortened study reports in one INFO diagnostic, with the dated
-changes each input file loses to the shortening."""
+"""The INFO diagnostics a shortened study reports: its summary, with the dated
+changes each input file loses to the shortening, and the table of the entries
+the deck brings into operation after the transition."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from itertools import chain
+from operator import itemgetter
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, counted
-from novomodelo_bridge.core.pandas_utils import as_frame
+from novomodelo_bridge.core.diagnostics import (
+    Diagnostic,
+    DiagnosticTable,
+    Severity,
+    counted,
+)
+from novomodelo_bridge.core.pandas_utils import as_frame, require_frame
 from novomodelo_bridge.newave.converters.hydro.overrides import TEMPORAL_OVERRIDE_TYPES
+from novomodelo_bridge.newave.filling import exph_dropped_machines, filling_schedule
 from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, StudyHorizon
+from novomodelo_bridge.newave.plants import filling_hydro_codes
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -20,6 +30,9 @@ if TYPE_CHECKING:
 
 type _Start = tuple[object, int, int]
 """A change's entity, year and month."""
+
+type _Dormant = tuple[int, str, str, str]
+"""A dormant entry's stage of entry into operation, code, name and kind of entry."""
 
 
 def _read[T](read: Callable[[], T]) -> T | None:
@@ -92,9 +105,22 @@ def _after_transition(horizon: StudyHorizon, starts: Iterable[_Start]) -> int:
     )
 
 
-def _counts(case: NewaveCase, horizon: StudyHorizon) -> dict[str, int]:
+def _expansions(path: Path | None, reader: Callable[[], object]) -> pd.DataFrame | None:
+    if path is None:
+        return None
+    return _read(lambda: as_frame(getattr(reader(), "expansoes", None)))
+
+
+def _counts(
+    case: NewaveCase,
+    horizon: StudyHorizon,
+    expt: pd.DataFrame | None,
+    exph: pd.DataFrame | None,
+) -> dict[str, int]:
     """The changes dated from the transition on in each dated input file the
-    conversion reads, by file name; a file the census cannot read is left out."""
+    conversion reads, by file name; a file the census cannot read is left out.
+    *expt* and *exph* are the frames of ``expt.dat`` and ``exph.dat`` the census
+    has already read."""
     files = case.files
     counts: dict[str, int] = {}
 
@@ -109,12 +135,7 @@ def _counts(case: NewaveCase, horizon: StudyHorizon) -> dict[str, int]:
         if starts is not None:
             counts[path.name.lower()] = _after_transition(horizon, starts)
 
-    count(
-        files.expt,
-        lambda: _dated(
-            getattr(case.expt, "expansoes", None), "codigo_usina", "data_inicio"
-        ),
-    )
+    count(files.expt, lambda: _dated(expt, "codigo_usina", "data_inicio"))
     count(
         files.manutt,
         lambda: _dated(
@@ -124,7 +145,7 @@ def _counts(case: NewaveCase, horizon: StudyHorizon) -> dict[str, int]:
     count(
         files.exph,
         lambda: _dated(
-            getattr(case.exph, "expansoes", None),
+            exph,
             "codigo_usina",
             "data_inicio_enchimento",
             "data_entrada_operacao",
@@ -206,11 +227,237 @@ def shortened_horizon_diagnostic(
     )
 
 
+def _names(frame: pd.DataFrame, code: str, name: str) -> dict[int, str]:
+    return {int(c): str(n).strip() for c, n in zip(frame[code], frame[name])}
+
+
+def _submarket_names(case: NewaveCase) -> dict[int, str]:
+    deficit = require_frame(
+        case.sistema.custo_deficit, "submarket table in sistema.dat"
+    )
+    return _names(deficit, "codigo_submercado", "nome_submercado")
+
+
+def _stages_by_code(
+    horizon: StudyHorizon, frame: pd.DataFrame, date: str
+) -> dict[int, list[int]]:
+    """The stages of each plant's *date* column; a year-9999 date is left out."""
+    stages: dict[int, list[int]] = {}
+    for code, when in zip(frame["codigo_usina"], frame[date]):
+        if not pd.isna(when) and when.year != POST_STUDY_YEAR:
+            stage = horizon.stage_of(when.year, when.month)
+            stages.setdefault(int(code), []).append(stage)
+    return stages
+
+
+def _first_from_transition(horizon: StudyHorizon, stages: Iterable[int]) -> int | None:
+    """The first of *stages* when none falls before the transition: an entry with
+    a stage before it already operates."""
+    first = min(stages, default=None)
+    return first if first is not None and horizon.after_transition(first) else None
+
+
+def _new_groups(
+    horizon: StudyHorizon, table: object, keys: tuple[str, str]
+) -> dict[tuple[int, int], int]:
+    """The first stage each group of *table* is positive, for a group positive
+    only from the transition on within the deck's stages. *table* holds the
+    ``data`` and ``valor`` of each row beside its *keys*."""
+    frame = as_frame(table)
+    if frame is None:
+        return {}
+    positive: dict[tuple[int, int], list[int]] = {}
+    for one, other, when, value in frame[[*keys, "data", "valor"]].itertuples(
+        index=False
+    ):
+        if value > 0:
+            stage = horizon.stage_of(when.year, when.month)
+            if 0 <= stage < horizon.deck_total_stages:
+                positive.setdefault((int(one), int(other)), []).append(stage)
+    first = {
+        group: _first_from_transition(horizon, stages)
+        for group, stages in positive.items()
+    }
+    return {group: stage for group, stage in first.items() if stage is not None}
+
+
+def _hydro_rows(
+    case: NewaveCase, horizon: StudyHorizon, exph: pd.DataFrame | None
+) -> list[_Dormant]:
+    """The filling plants whose entry into operation is dated after the transition."""
+    if exph is None:
+        return []
+    hydro = case.hydro_plants
+    names = _names(hydro, "codigo_usina", "nome_usina")
+    rows: list[_Dormant] = []
+    for code in sorted(filling_hydro_codes(hydro, exph)):
+        filling = exph.loc[
+            (exph["codigo_usina"] == code) & exph["data_inicio_enchimento"].notna()
+        ].iloc[0]
+        start = filling["data_inicio_enchimento"]
+        start_stage, entry_stage = filling_schedule(
+            start.year,
+            start.month,
+            int(filling["duracao_enchimento"]),
+            horizon.start_year,
+            horizon.start_month,
+        )
+        if not horizon.after_transition(entry_stage):
+            continue
+        if start_stage == entry_stage:
+            entry = "New plant"
+        elif horizon.after_transition(start_stage):
+            entry = "Filling not started"
+        else:
+            entry = "Filling in progress"
+        rows.append((entry_stage, str(code), names[code], entry))
+    return rows
+
+
+def _machine_rows(
+    case: NewaveCase,
+    horizon: StudyHorizon,
+    exph: pd.DataFrame | None,
+    listed: set[str],
+) -> list[_Dormant]:
+    """The plants of *exph* that lose machines to the transition and are not
+    among the *listed* codes."""
+    if exph is None:
+        return []
+    names = _names(case.hydro_plants, "codigo_usina", "nome_usina")
+    rows: list[_Dormant] = []
+    stages = _stages_by_code(horizon, exph, "data_entrada_operacao")
+    for code, entered in sorted(stages.items()):
+        dropped = sum(exph_dropped_machines(exph, code, horizon).values())
+        later = [stage for stage in entered if horizon.after_transition(stage)]
+        if dropped and later and str(code) not in listed:
+            entry = counted(dropped, "exph.dat machine")
+            rows.append((min(later), str(code), names.get(code, ""), entry))
+    return rows
+
+
+def _potef_rows(
+    case: NewaveCase, horizon: StudyHorizon, expt: pd.DataFrame | None
+) -> list[_Dormant]:
+    """The EE and NE thermals whose POTEF capacity starts only after the transition."""
+    if expt is None:
+        return []
+    thermal = case.thermal_plants
+    names = _names(thermal, "codigo_usina", "nome_usina")
+    nullified = {
+        int(code)
+        for code, status in zip(thermal["codigo_usina"], thermal["usina_existente"])
+        if str(status).strip() in ("EE", "NE")
+    }
+    potef = expt[(expt["tipo"] == "POTEF") & (expt["modificacao"] > 0)]
+    stages = _stages_by_code(horizon, potef, "data_inicio")
+    rows: list[_Dormant] = []
+    for code in sorted(nullified & stages.keys()):
+        first = _first_from_transition(horizon, stages[code])
+        if first is not None:
+            rows.append((first, str(code), names[code], "POTEF capacity"))
+    return rows
+
+
+def _non_simulated_rows(case: NewaveCase, horizon: StudyHorizon) -> list[_Dormant]:
+    names = _submarket_names(case)
+    new = _new_groups(
+        horizon,
+        case.sistema.geracao_usinas_nao_simuladas,
+        ("codigo_submercado", "indice_bloco"),
+    )
+    return [
+        (
+            stage,
+            str(submarket),
+            names.get(submarket, ""),
+            f"Non-simulated generation, block {block}",
+        )
+        for (submarket, block), stage in sorted(new.items())
+    ]
+
+
+def _interchange_rows(case: NewaveCase, horizon: StudyHorizon) -> list[_Dormant]:
+    names = _submarket_names(case)
+    new = _new_groups(
+        horizon, case.interchange_limits, ("submercado_de", "submercado_para")
+    )
+    return [
+        (
+            stage,
+            f"{origin}-{target}",
+            f"{names.get(origin, '')}-{names.get(target, '')}",
+            "New interchange",
+        )
+        for (origin, target), stage in sorted(new.items())
+    ]
+
+
+def _dormant_rows(
+    case: NewaveCase,
+    horizon: StudyHorizon,
+    expt: pd.DataFrame | None,
+    exph: pd.DataFrame | None,
+) -> list[_Dormant]:
+    """The entries the deck brings in after the transition, by stage of entry into
+    operation, then by kind, then by code; a kind the census cannot read has none."""
+    hydro = _read(lambda: _hydro_rows(case, horizon, exph)) or []
+    listed = {code for _, code, _, _ in hydro}
+    kinds = [
+        hydro,
+        _read(lambda: _machine_rows(case, horizon, exph, listed)) or [],
+        _read(lambda: _potef_rows(case, horizon, expt)) or [],
+        _read(lambda: _non_simulated_rows(case, horizon)) or [],
+        _read(lambda: _interchange_rows(case, horizon)) or [],
+    ]
+    return sorted(chain.from_iterable(kinds), key=itemgetter(0))
+
+
+def _dormant_entries_diagnostic(
+    horizon: StudyHorizon, rows: list[_Dormant]
+) -> Diagnostic:
+    summary = (
+        f"From {_year_month(horizon, horizon.study_months)} on the deck brings the "
+        f"listed entries into operation, but --study-months {horizon.study_months} "
+        "ends the study before then, so the case never operates them: new plants "
+        "and fillings stay out of operation to the end of the horizon, and the "
+        "listed exph.dat machines, POTEF capacity, non-simulated generation and "
+        "interchanges stay at zero. The NEWAVE run operates them from the month "
+        "listed, so its results differ. Dated changes to entries that already "
+        "operate are only counted in the study summary."
+    )
+    return Diagnostic(
+        code="study-horizon-dormant-entries",
+        severity=Severity.INFO,
+        category="Study horizon",
+        title=f"Deck entries left out of operation by the shortened study ({len(rows)})",
+        summary=summary,
+        table=DiagnosticTable(
+            columns=["Code", "Name", "Entry", "Operates from"],
+            rows=[
+                [code, name, entry, _year_month(horizon, stage)]
+                for stage, code, name, entry in rows
+            ],
+            justify=["right", "left", "left", "left"],
+        ),
+    )
+
+
 def transition_diagnostics(case: NewaveCase) -> list[Diagnostic]:
     """The summary of a study shortened by ``--study-months``, with the dated
-    changes each input file loses; none when the study is not shortened, and
-    then nothing else of *case* is read."""
+    changes each input file loses, then one table of the entries the deck brings
+    into operation after the transition when it has any; none when the study is
+    not shortened, and then nothing else of *case* is read."""
     horizon = case.horizon
     if not horizon.is_shortened:
         return []
-    return [shortened_horizon_diagnostic(horizon, _counts(case, horizon))]
+    files = case.files
+    expt = _expansions(files.expt, lambda: case.expt)
+    exph = _expansions(files.exph, lambda: case.exph)
+    diagnostics = [
+        shortened_horizon_diagnostic(horizon, _counts(case, horizon, expt, exph))
+    ]
+    rows = _dormant_rows(case, horizon, expt, exph)
+    if rows:
+        diagnostics.append(_dormant_entries_diagnostic(horizon, rows))
+    return diagnostics
