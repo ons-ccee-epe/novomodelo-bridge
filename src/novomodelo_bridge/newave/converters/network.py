@@ -1049,6 +1049,17 @@ class _LineBoundRows:
         )
 
 
+def _rows_before_transition(frame: pd.DataFrame, horizon: StudyHorizon) -> pd.DataFrame:
+    """Rows dated before a shortened study's transition; the frame itself otherwise."""
+    if not horizon.is_shortened or frame.empty:
+        return frame
+    return frame[
+        frame["data"].map(
+            lambda dt: not horizon.after_transition(horizon.stage_of(dt.year, dt.month))
+        )
+    ]
+
+
 def convert_line_bounds(
     case: NewaveCase,
     id_map: NewaveIdMap,
@@ -1077,7 +1088,8 @@ def convert_line_bounds(
     that freeze: they seasonally repeat the last study year's per-calendar-
     month pattern instead, so a post-study stage can still carry a non-trivial
     block override even though its base bounds are frozen at the (possibly
-    zero) freeze-point value.
+    zero) freeze-point value. On a shortened horizon the limits and factors
+    dated after the transition are left out.
 
     Parameters
     ----------
@@ -1115,8 +1127,11 @@ def convert_line_bounds(
     total_stages = horizon.total_stages
 
     pair_to_line_id = line_ids(case)
-    caps = _InterchangeCaps.from_limites(limites_df)
-    factors = _ExchangeBlockFactors.from_patamar(case.patamar.intercambio_patamares)
+    caps = _InterchangeCaps.from_limites(_rows_before_transition(limites_df, horizon))
+    factors_df = case.patamar.intercambio_patamares
+    if factors_df is not None:
+        factors_df = _rows_before_transition(factors_df, horizon)
+    factors = _ExchangeBlockFactors.from_patamar(factors_df)
 
     rows = _LineBoundRows()
 
