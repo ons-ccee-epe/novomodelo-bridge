@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
@@ -193,22 +194,31 @@ def convert_pumping_stations(
     }
 
 
+def _covers(start: date, end: date | None, stage_date: date) -> bool:
+    return start <= stage_date and (end is None or stage_date <= end)
+
+
 def convert_pumping_bounds(
     case: NewaveCase,
     inputs: PumpingInputs | None,
     station_ids: dict[int, int],
 ) -> pa.Table | None:
-    """Generate constraints/pumping_bounds.parquet table.
-
-    Returns None when inputs is None or no limit rows.
+    """The ``constraints/pumping_bounds.parquet`` table: each limit row bounds the
+    stages its ``data_inicio`` to ``data_fim`` covers (to the horizon's end
+    without an end), and from the cutoff of a horizon that differs from the deck's
+    each stage takes the limits of
+    :meth:`~novomodelo_bridge.newave.horizon.StudyHorizon.bound_source_stage`.
+    ``None`` when *inputs* is ``None`` or no row bounds a stage.
     """
     if inputs is None or inputs.limits.empty:
         return None
 
-    stage_dates: list[date] = stage_dates_for(case.horizon)
+    horizon = case.horizon
+    cutoff = horizon.cutoff_stage
+    stage_dates: list[date] = stage_dates_for(horizon)
     n_blocks = case.patamar.numero_patamares or 1
 
-    rows: list[dict] = []
+    kept: list[tuple[tuple[int, int], date, date | None, dict[str, float]]] = []
     for _, limit_row in inputs.limits.iterrows():
         code = int(limit_row["codigo_estacao"])
         if code not in station_ids:
@@ -234,23 +244,46 @@ def convert_pumping_bounds(
         start_date = start_dt.date() if hasattr(start_dt, "date") else start_dt
         end_date = end_dt.date() if hasattr(end_dt, "date") else end_dt
 
-        min_m3s = float(limit_row["limite_inferior"])
-        max_m3s = float(limit_row["limite_superior"])
-
-        for stage_id, stage_date in enumerate(stage_dates):
-            if stage_date < start_date:
-                continue
-            if end_date is not None and not pd.isna(end_date) and stage_date > end_date:
-                break
-            rows.append(
+        kept.append(
+            (
+                (station_id, block_id),
+                start_date,
+                None if pd.isna(end_date) else end_date,
                 {
                     "pumping_station_id": station_id,
-                    "stage_id": stage_id,
                     "block_id": block_id,
-                    "min_m3s": min_m3s,
-                    "max_m3s": max_m3s,
-                }
+                    "min_m3s": float(limit_row["limite_inferior"]),
+                    "max_m3s": float(limit_row["limite_superior"]),
+                },
             )
+        )
+
+    covered: dict[tuple[int, int], set[int]] = {}
+    for key, start_date, end_date, _ in kept:
+        covered.setdefault(key, set()).update(
+            stage_id
+            for stage_id in range(min(cutoff, len(stage_dates)))
+            if _covers(start_date, end_date, stage_dates[stage_id])
+        )
+    in_force = {key: frozenset(stages) for key, stages in covered.items()}
+
+    rows: list[dict] = []
+    for key, start_date, end_date, limits in kept:
+        reaches = (
+            end_date is None
+            or cutoff >= len(stage_dates)
+            or stage_dates[cutoff] <= end_date
+        )
+        entry = (
+            bisect.bisect_left(stage_dates, start_date) if end_date is None else None
+        )
+        for stage_id in range(len(stage_dates)):
+            source = horizon.bound_source_stage(
+                stage_id, in_force[key], reaches_cutoff=reaches, entry=entry
+            )
+            if source is None or not _covers(start_date, end_date, stage_dates[source]):
+                continue
+            rows.append({**limits, "stage_id": stage_id})
 
     if not rows:
         return None
