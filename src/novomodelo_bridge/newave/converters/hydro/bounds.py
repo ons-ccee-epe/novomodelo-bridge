@@ -575,13 +575,13 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
     if not hydro_ids:
         return None
 
-    # Extrapolate to post-study period by cycling the last calendar year's
-    # Jan–Dec pattern from dsvagua.  The last year of dsvagua always contains
-    # a full Jan–Dec cycle.  We build a template keyed by calendar month
-    # (1–12) and map each post-study stage to its calendar month.
+    # Extrapolate to post-study period by cycling a per-plant Jan–Dec template
+    # keyed by calendar month (1–12); each post-study stage takes the value of
+    # its calendar month.  The template is the last calendar year present in
+    # dsvagua; on a shortened horizon it is the 12 stages before the transition,
+    # because the transition cuts the last year short.
     if num_post_study_stages > 0:
-        # Build per-plant template: hydro_id -> {calendar_month: value}
-        # using the last calendar year present in dsvagua per plant.
+        # Build per-plant template: hydro_id -> {calendar_month: value}.
         plant_by_date: dict[int, dict[tuple[int, int], float]] = {}
         for hid, sid, val in zip(hydro_ids, stage_ids, values):
             # Recover calendar (year, month) from stage_id.
@@ -596,11 +596,17 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
             existing_stages.setdefault(hid, set()).add(sid)
 
         for hid, date_map in plant_by_date.items():
-            last_year = max(y for y, _m in date_map)
             template: dict[int, float] = {}
-            for m in range(1, 13):
-                if (last_year, m) in date_map:
-                    template[m] = date_map[(last_year, m)]
+            if horizon.is_shortened:
+                for t in range(horizon.study_months, horizon.study_months + 12):
+                    source = horizon.post_study_source_stage(t, seasonalize=True)
+                    if source is not None and (hid, source) in accumulated:
+                        template[horizon.year_month(t)[1]] = accumulated[(hid, source)]
+            else:
+                last_year = max(y for y, _m in date_map)
+                for m in range(1, 13):
+                    if (last_year, m) in date_map:
+                        template[m] = date_map[(last_year, m)]
 
             if not template:
                 continue
@@ -1252,13 +1258,7 @@ def convert_storage_bounds(
     if case.files.ghmin is not None and not switches.ghmin.on:
         emit(switch_off_diagnostic(switches.ghmin), logger=_LOG)
     else:
-        ghmin_by_plant_stage = _read_ghmin_per_stage(
-            case,
-            horizon.start_year,
-            horizon.start_month,
-            horizon.study_months,
-            horizon.total_stages,
-        )
+        ghmin_by_plant_stage = _read_ghmin_per_stage(case, horizon)
 
     rows = _modif_ghmin_rows(
         temporal_overrides,

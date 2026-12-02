@@ -1654,6 +1654,71 @@ class TestWaterWithdrawalConversion:
         row = result.to_pydict()
         assert row["water_withdrawal_m3s"][0] == pytest.approx(4.0)
 
+    def _three_year_deck(self, tmp_path: Path, *, study_months: int | None = None):
+        """A January 2024 deck of 3 study years and 1 post-study year in which
+        plant 10 withdraws ``s`` m3/s at every deck study stage ``s``, and the
+        withdrawal table converted at *study_months* study stages."""
+        import datetime
+
+        from novomodelo_bridge.newave.converters.hydro import convert_water_withdrawal
+
+        dger = _make_hydro_dger_mock(
+            start_year=2024, start_month=1, num_anos=3, num_anos_pos=1
+        )
+        deck = study_horizon(dger)
+        rows = [
+            {
+                "codigo_usina": 10,
+                "data": datetime.datetime(*deck.year_month(s), 1),
+                "valor": -float(s),
+            }
+            for s in range(deck.study_months)
+        ]
+        mock_dsvagua = MagicMock()
+        mock_dsvagua.desvios = _make_dsvagua_df(rows)
+        mock_confhd = MagicMock()
+        mock_confhd.usinas = pd.DataFrame(
+            columns=["codigo_usina", "codigo_usina_jusante", "nome_usina"]
+        )
+        case = self._withdrawal_case(
+            tmp_path, dsvagua=mock_dsvagua, dger=dger, confhd=mock_confhd
+        )
+        case.study_months = study_months
+        table = convert_water_withdrawal(case, self._make_id_map())
+        assert table is not None
+        by_stage = dict(
+            zip(
+                table["stage_id"].to_pylist(),
+                table["water_withdrawal_m3s"].to_pylist(),
+                strict=True,
+            )
+        )
+        return case.horizon, by_stage
+
+    @pytest.mark.parametrize(
+        ("study_months", "first_post_study"), [(18, 6.0), (35, 23.0)]
+    )
+    def test_shortened_post_study_repeats_the_window(
+        self, tmp_path: Path, study_months: int, first_post_study: float
+    ) -> None:
+        """The post-study repeats the 12 stages before the transition, month by
+        month, not the last calendar year the plant lists (which a transition
+        in July cuts to January-June, and one in December to January-November)."""
+        horizon, by_stage = self._three_year_deck(tmp_path, study_months=study_months)
+
+        assert by_stage[study_months] == first_post_study
+        for stage in range(study_months, horizon.total_stages):
+            assert by_stage[stage] == horizon.post_study_source_stage(
+                stage, seasonalize=True
+            )
+        assert sorted(by_stage) == list(range(horizon.total_stages))
+
+    def test_full_horizon_repeats_the_last_year(self, tmp_path: Path) -> None:
+        horizon, by_stage = self._three_year_deck(tmp_path)
+
+        assert horizon.total_stages == 48
+        assert [by_stage[36 + k] for k in range(12)] == [24.0 + k for k in range(12)]
+
 
 class TestOutageRateOvershoots:
     """TEIF and IP above 100% clamp to 100%, reported in one table per run."""

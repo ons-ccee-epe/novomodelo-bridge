@@ -9,9 +9,11 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from tests.conftest import make_case, make_nw_files, modif_mock
 from tests.newave.conftest import (
     _make_hidr_cadastro,
+    _make_hydro_dger_mock,
     _read_modif,
     assert_no_repo_internal_leaks,
 )
@@ -609,15 +611,24 @@ class TestReadGhminPerStage:
             ghmin=mock_ghmin,
         )
 
+    @staticmethod
+    def _horizon(study_months: int, total_stages: int) -> StudyHorizon:
+        """A September 2024 horizon whose deck study is *study_months* long."""
+        return StudyHorizon(
+            start_year=2024,
+            start_month=9,
+            num_anos=2,
+            num_anos_pos=(total_stages - study_months) // 12,
+            study_months=study_months,
+            total_stages=total_stages,
+            deck_study_months=study_months,
+        )
+
     def test_missing_ghmin_returns_empty(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.hydro import _read_ghmin_per_stage
 
         result = _read_ghmin_per_stage(
-            make_case(tmp_path, ghmin=None),
-            start_year=2024,
-            start_month=9,
-            study_months=12,
-            total_stages=24,
+            make_case(tmp_path, ghmin=None), self._horizon(12, 24)
         )
         assert result == {}
 
@@ -645,11 +656,7 @@ class TestReadGhminPerStage:
         mock_ghmin.geracoes = ghmin_df
 
         result = _read_ghmin_per_stage(
-            self._ghmin_case(tmp_path, mock_ghmin),
-            start_year=2024,
-            start_month=9,
-            study_months=12,
-            total_stages=12,
+            self._ghmin_case(tmp_path, mock_ghmin), self._horizon(12, 12)
         )
 
         per_stage = result[1]
@@ -682,10 +689,8 @@ class TestReadGhminPerStage:
 
         result = _read_ghmin_per_stage(
             self._ghmin_case(tmp_path, mock_ghmin),
-            start_year=2024,
-            start_month=9,
-            study_months=12,  # study ends Aug 2025
-            total_stages=24,  # post-study: Sep 2025 – Aug 2026
+            # study ends Aug 2025; post-study: Sep 2025 - Aug 2026
+            self._horizon(12, 24),
         )
 
         per_stage = result[1]
@@ -716,14 +721,63 @@ class TestReadGhminPerStage:
         mock_ghmin.geracoes = ghmin_df
 
         result = _read_ghmin_per_stage(
-            self._ghmin_case(tmp_path, mock_ghmin),
-            start_year=2024,
-            start_month=9,
-            study_months=12,
-            total_stages=12,
+            self._ghmin_case(tmp_path, mock_ghmin), self._horizon(12, 12)
         )
 
         assert result == {}
+
+    def _deck_ghmin(self, tmp_path):
+        """A January 2024 deck of 3 study years and 1 post-study year with
+        plant 1 at ``100 + s`` MW at every deck study stage ``s`` and at 50 MW in
+        every POS month, and the deck's ghmin reader and dger."""
+        import datetime
+
+        dger = _make_hydro_dger_mock(
+            start_year=2024, start_month=1, num_anos=3, num_anos_pos=1
+        )
+        deck = study_horizon(dger)
+        dates = [datetime.datetime(*deck.year_month(s), 1) for s in range(36)]
+        dates += [datetime.datetime(9999, month, 1) for month in range(1, 13)]
+        mock_ghmin = MagicMock()
+        mock_ghmin.geracoes = pd.DataFrame(
+            {
+                "codigo_usina": [1] * len(dates),
+                "data": dates,
+                "patamar": [0] * len(dates),
+                "geracao": [100.0 + s for s in range(36)] + [50.0] * 12,
+            }
+        )
+        case = make_case(
+            make_nw_files(tmp_path, ghmin=tmp_path / "ghmin.dat"),
+            ghmin=mock_ghmin,
+            dger=dger,
+        )
+        return case, dger
+
+    @pytest.mark.parametrize("study_months", [20, 35])
+    def test_shortened_post_study_ignores_pos(self, tmp_path, study_months) -> None:
+        """A shortened study takes each post-study month from the 12 stages
+        before the transition, whatever POS records the deck holds."""
+        from novomodelo_bridge.newave.converters.hydro import _read_ghmin_per_stage
+
+        case, dger = self._deck_ghmin(tmp_path)
+        horizon = study_horizon(dger, study_months=study_months)
+
+        per_stage = _read_ghmin_per_stage(case, horizon)[1]
+
+        for stage in range(study_months, horizon.total_stages):
+            source = horizon.post_study_source_stage(stage, seasonalize=True)
+            assert per_stage[stage] == pytest.approx(100.0 + source)
+        assert 50.0 not in per_stage.values()
+
+    def test_full_horizon_prefers_pos(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.hydro import _read_ghmin_per_stage
+
+        case, dger = self._deck_ghmin(tmp_path)
+
+        per_stage = _read_ghmin_per_stage(case, study_horizon(dger))[1]
+
+        assert [per_stage[stage] for stage in range(36, 48)] == [50.0] * 12
 
 
 # ---------------------------------------------------------------------------
