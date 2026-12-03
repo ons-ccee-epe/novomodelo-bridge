@@ -106,10 +106,12 @@ _StudyMonthsOpt = Annotated[
         min=MIN_STUDY_MONTHS,
         help=(
             f"Keep only the first N study months ({MIN_STUDY_MONTHS} up to the "
-            "deck's study months in dger.dat); the post-study years follow "
-            "month N and the deck's POS records are ignored. Results differ "
-            "from the NEWAVE run of the same deck unless N equals the deck's "
-            "study months."
+            "deck's study months in dger.dat). Below the deck's, the post-study "
+            "months follow month N and take their values from the last study "
+            "year in place of the deck's POS records, and plants that enter "
+            "from month N on stay in the case without operating. Results "
+            "differ from the NEWAVE run of the same deck unless N equals the "
+            "deck's study months."
         ),
     ),
 ]
