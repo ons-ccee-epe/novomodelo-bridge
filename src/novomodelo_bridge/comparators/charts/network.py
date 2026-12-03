@@ -7,6 +7,7 @@ import polars as pl
 from novomodelo_bridge.comparators.charts._shared import (
     _BAND_FILL,
     _BAND_LINE,
+    mark_transition,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
@@ -15,6 +16,7 @@ from novomodelo_bridge.comparators.html_report import (
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_FLOW, TIED_NET_FLOW
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
 from novomodelo_bridge.ui.html.plotly import facet_grid
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
@@ -28,6 +30,7 @@ def line_summary_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-line small-multiples comparing the source model vs Novomodelo net flow.
 
@@ -216,4 +219,5 @@ def line_summary_chart(
 
         first = False
 
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=max(nrows * 300 + 80, 360))

@@ -12,7 +12,11 @@ from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts import (
     future_cost_chart,
     immediate_cost_chart,
+    line_summary_chart,
     other_costs_chart,
+    ree_energy_chart,
+    system_comparison_chart,
+    system_per_bus_chart,
     thermal_cost_chart,
 )
 from novomodelo_bridge.comparators.charts._shared import mark_transition
@@ -192,11 +196,49 @@ def _report_tabs(record: ComparedHorizon | None) -> dict[str, str]:
     return build_comparison_tabs(dataset)
 
 
+E = pl.DataFrame()
+
 _STAGE_CHARTS: dict[str, Callable[..., str]] = {
     "immediate-cost": lambda **kw: immediate_cost_chart(*_cost_frames(), 0, **kw),
     "future-cost": lambda **kw: future_cost_chart(*_cost_frames(), 0, **kw),
     "thermal-cost": lambda **kw: thermal_cost_chart(*_cost_frames(), 0, **kw),
     "other-costs": lambda **kw: other_costs_chart(*_cost_frames(), 0, **kw),
+    "system-comparison": lambda **kw: system_comparison_chart(
+        [
+            _row("bus", "SE", 1, 0, 0, "deficit_mw", 10.0, 12.0),
+            _row("bus", "SE", 1, 0, 1, "deficit_mw", 11.0, 12.5),
+        ],
+        "deficit_mw",
+        "Deficit",
+        E,
+        **kw,
+    ),
+    "system-per-bus": lambda **kw: system_per_bus_chart(
+        [
+            _row("bus", "SE", 1, 0, 0, "spot_price", 150.0, 152.0),
+            _row("bus", "S", 2, 1, 0, "spot_price", 140.0, 141.0),
+        ],
+        "spot_price",
+        "CMO by Bus",
+        E,
+        **kw,
+    ),
+    "ree-energy": lambda **kw: ree_energy_chart(
+        [_row("ree", "SUDESTE", 100, 100, 0, "ena_mwmes", 145.0, 150.0)],
+        "ena_mwmes",
+        "REE ENA",
+        **kw,
+    ),
+    "line-summary": lambda **kw: line_summary_chart(
+        [
+            _row("line", "L1", 10, 0, 1, "net_flow_mw", 100.0, 95.0),
+            _row("line", "L2", 11, 1, 1, "net_flow_mw", -50.0, -48.0),
+        ],
+        E,
+        E,
+        [],
+        **kw,
+    ),
 }
 
 
@@ -226,6 +268,13 @@ def test_the_overview_tab_marks_its_cost_charts():
     ]
     for _, layout in charts:
         assert study_end_lines(layout, SHORTENED.study_months) == [("x", "y domain")]
+
+
+def test_the_system_tab_marks_its_stage_charts():
+    charts = stage_chart_payloads(_report_tabs(SHORTENED)["tab-system"])
+    assert [title for title, _ in charts] == ["CMO by Bus"]
+    for _, layout in charts:
+        assert study_end_lines(layout, SHORTENED.study_months) == x_axis_refs(layout)
 
 
 def test_no_chart_changes_without_a_shortened_study():

@@ -53,6 +53,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _build_interactive_detail_html,
     _enrich_with_percentiles,
     _plant_gap_table,
+    mark_transition,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.constraints import per_stage_bounds
@@ -160,6 +161,7 @@ def build_energy_balance_tab(
     nw_net_load: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Build per-bus energy balance charts with p10/p90 bands.
 
@@ -321,6 +323,7 @@ def build_energy_balance_tab(
             first = False
 
         if traces:
+            mark_transition(layout, transition, names=names)
             charts.append(
                 wrap_chart(_plotly_div(traces, layout, height=nrows * 300 + 80))
             )
@@ -837,7 +840,11 @@ def _build_overview_tab(
 
 
 def _build_system_tab(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     results = dataset.render.results
     bus_pct = dataset.render.bus
@@ -852,6 +859,7 @@ def _build_system_tab(
                     bus_pct,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             ),
             section_title("Deficit"),
@@ -863,6 +871,7 @@ def _build_system_tab(
                     bus_pct,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             ),
             section_title("Net Import by Bus"),
@@ -874,6 +883,7 @@ def _build_system_tab(
                     bus_pct,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             ),
         ]
@@ -933,7 +943,11 @@ def _system_energy_charts(
 
 
 def _build_balance_tab(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     balance_html = build_energy_balance_tab(
         dataset.render.nw_market,
@@ -943,6 +957,7 @@ def _build_balance_tab(
         nw_net_load=dataset.render.nw_net_load,
         reference_label=reference_label,
         names=names,
+        transition=transition,
     )
     energy_balance_extra: list[str] = []
     if not dataset.render.novomodelo_hydro_means.is_empty():
@@ -986,6 +1001,7 @@ def _build_balance_tab(
                             + names.tag(names.inflow_energy_code),
                             reference_label,
                             names=names,
+                            transition=transition,
                         )
                     ),
                     wrap_chart(
@@ -995,6 +1011,7 @@ def _build_balance_tab(
                             "REE Stored Energy" + names.tag(names.stored_energy_code),
                             reference_label,
                             names=names,
+                            transition=transition,
                         )
                     ),
                 ]
@@ -1004,7 +1021,11 @@ def _build_balance_tab(
 
 
 def _build_network_tab(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     return "\n".join(
         [
@@ -1017,6 +1038,7 @@ def _build_network_tab(
                     dataset.render.line_meta,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             ),
         ]
@@ -1457,9 +1479,15 @@ def build_comparison_tabs(
         "tab-overview": _build_overview_tab(
             dataset, summary, reference_label, names=names, transition=transition
         ),
-        "tab-system": _build_system_tab(dataset, reference_label, names=names),
-        "tab-balance": _build_balance_tab(dataset, reference_label, names=names),
-        "tab-network": _build_network_tab(dataset, reference_label, names=names),
+        "tab-system": _build_system_tab(
+            dataset, reference_label, names=names, transition=transition
+        ),
+        "tab-balance": _build_balance_tab(
+            dataset, reference_label, names=names, transition=transition
+        ),
+        "tab-network": _build_network_tab(
+            dataset, reference_label, names=names, transition=transition
+        ),
         "tab-constraints": _build_constraints_tab(
             dataset, reference_label, names=names
         ),
