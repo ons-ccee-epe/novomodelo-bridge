@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -10,6 +12,7 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files, modif_mock
 from tests.newave.conftest import (
@@ -19,6 +22,9 @@ from tests.newave.conftest import (
     _make_prod_model_dger_mock,
     assert_no_repo_internal_leaks,
 )
+
+if TYPE_CHECKING:
+    from inewave.newave import Dger
 
 # ---------------------------------------------------------------------------
 # _per_stage_productivities: sazonaliza_cfuga_cmont behaviour
@@ -258,14 +264,21 @@ class TestProductivitySinMeans:
     def _confhd(rows: list[dict]) -> pd.DataFrame:
         return pd.DataFrame(rows)
 
-    def _case(self, tmp_path, cadastro: pd.DataFrame, confhd: pd.DataFrame):
+    def _case(
+        self,
+        tmp_path,
+        cadastro: pd.DataFrame,
+        confhd: pd.DataFrame,
+        horizon: StudyHorizon | None = None,
+    ):
         """Build a case with hidr/confhd mocks. The ``_apply_permanent_overrides``
         identity patch is returned separately so callers can ``with`` on it."""
         hidr_obj = MagicMock()
         hidr_obj.cadastro = cadastro
         confhd_obj = MagicMock()
         confhd_obj.usinas = confhd
-        case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj)
+        parsed = {} if horizon is None else {"horizon": horizon}
+        case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj, **parsed)
         overrides = patch(
             "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides",
             new=lambda cadastro, case: cadastro,
@@ -374,13 +387,16 @@ class TestProductivitySinMeans:
                 {"codigo_usina": 2, "nome_usina": "PLANT B", "usina_existente": "EX"},
             ]
         )
-        case, overrides = self._case(tmp_path, cadastro, confhd)
+        dger = SimpleNamespace(
+            ano_inicio_estudo=2024,
+            mes_inicio_estudo=13 - 4,
+            num_anos_estudo=1,
+            num_anos_pos_estudo=0,
+        )
+        horizon = study_horizon(cast("Dger", dger))
+        case, overrides = self._case(tmp_path, cadastro, confhd, horizon)
         with (
             overrides,
-            patch(
-                "novomodelo_bridge.newave.converters.hydro.productivity._total_study_stages",
-                return_value=4,
-            ),
             patch(
                 "novomodelo_bridge.newave.converters.hydro.productivity._extract_temporal_overrides",
                 return_value={},
@@ -419,13 +435,16 @@ class TestProductivitySinMeans:
                 return [base, base * 1.02, base * 0.98][:total_stages]
             return [base] * total_stages
 
-        case, overrides = self._case(tmp_path, cadastro, confhd)
+        dger = SimpleNamespace(
+            ano_inicio_estudo=2024,
+            mes_inicio_estudo=13 - 3,
+            num_anos_estudo=1,
+            num_anos_pos_estudo=0,
+        )
+        horizon = study_horizon(cast("Dger", dger))
+        case, overrides = self._case(tmp_path, cadastro, confhd, horizon)
         with (
             overrides,
-            patch(
-                "novomodelo_bridge.newave.converters.hydro.productivity._total_study_stages",
-                return_value=3,
-            ),
             patch(
                 "novomodelo_bridge.newave.converters.hydro.productivity._extract_temporal_overrides",
                 return_value={1: [{"type": "CFUGA"}]},

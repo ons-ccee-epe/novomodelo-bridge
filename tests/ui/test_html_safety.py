@@ -34,6 +34,25 @@ class TestEscapePrimitives:
         assert escape_text(42) == "42"
 
 
+class TestStudyHorizonSection:
+    def test_escapes_the_labels(self) -> None:
+        from novomodelo_bridge.comparators.charts.names import ChartNames
+        from novomodelo_bridge.comparators.charts.overview import study_horizon_parts
+        from novomodelo_bridge.core.compared_horizon import ComparedHorizon
+
+        record = ComparedHorizon(36, 53, "2029-08", "2030-12", 18, 60, "2031-01")
+
+        joined = "".join(
+            study_horizon_parts(
+                record, reference_label=_ATTACK, names=ChartNames(candidate=_ATTACK)
+            )
+        )
+
+        assert escape_text(_ATTACK) in joined
+        assert "<img" not in joined
+        assert "</script>" not in joined
+
+
 class TestJsonForScript:
     def test_neutralises_script_break(self) -> None:
         out = json_for_script({"name": _ATTACK})

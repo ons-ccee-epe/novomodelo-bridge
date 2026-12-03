@@ -30,6 +30,7 @@ from novomodelo_bridge.comparators.model import (
 from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
 from novomodelo_bridge.comparators.plant_buses import merge_shared_plant_buses
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
+from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     Severity,
@@ -1324,6 +1325,27 @@ def _generic_constraint_fields(
     }
 
 
+def _yyyy_mm(year_month: tuple[int, int]) -> str:
+    year, month = year_month
+    return f"{year:04d}-{month:02d}"
+
+
+def study_horizon_record(case: NewaveCase) -> ComparedHorizon:
+    """The record of the horizon *case* is compared on, beside its deck's."""
+    horizon = case.horizon
+    return ComparedHorizon(
+        study_months=horizon.study_months,
+        deck_study_months=horizon.deck_study_months,
+        transition_month=_yyyy_mm(horizon.year_month(horizon.study_months)),
+        deck_study_end_month=_yyyy_mm(
+            horizon.year_month(horizon.deck_study_months - 1)
+        ),
+        post_study_months=horizon.pos_months,
+        deck_post_study_months=horizon.deck_pos_months,
+        case_end_month=_yyyy_mm(horizon.year_month(horizon.total_stages - 1)),
+    )
+
+
 def compare_results(
     case: NewaveCase,
     id_map: NewaveIdMap,
@@ -1343,7 +1365,8 @@ def compare_results(
     Returns
     -------
     ComparisonDataset
-        The validated canonical comparison dataset.
+        The validated canonical comparison dataset, its metadata holding the
+        :func:`study_horizon_record` of *case*.
 
     Parameters
     ----------
@@ -1462,4 +1485,6 @@ def compare_results(
     )
 
     _LOG.info("Results comparison: %d total comparisons", len(results))
-    return build_results_dataset(results, pctiles, tolerance)
+    dataset = build_results_dataset(results, pctiles, tolerance)
+    dataset.metadata[METADATA_KEY] = study_horizon_record(case).to_dict()
+    return dataset

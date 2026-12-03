@@ -22,6 +22,7 @@ from novomodelo_bridge.newave.converters.hydro import (
     read_cadastro,
 )
 from novomodelo_bridge.newave.converters.thermal import thermal_generation_bounds
+from novomodelo_bridge.newave.filling import filling_schedule
 from novomodelo_bridge.newave.horizon import study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import filling_hydro_codes
@@ -32,9 +33,9 @@ _LOG = logging.getLogger(__name__)
 def _filling_row(exph_df: pd.DataFrame, code: int) -> pd.Series:
     """Return the first ``exph`` schedule row for *code* (the filling-start row).
 
-    Mirrors the selector ``convert_hydros`` uses (``hydro.py`` lines 1036-1039):
-    the filling schedule lives on the first ``exph`` row per plant, identified by
-    a non-null ``data_inicio_enchimento`` (unit rows carry ``NaT`` there). Callers
+    Mirrors the selector the hydro converter's filling phase uses: the filling
+    schedule lives on the first ``exph`` row per plant, identified by a non-null
+    ``data_inicio_enchimento`` (unit rows carry ``NaT`` there). Callers
     must only invoke this for a ``code`` already admitted by
     :func:`novomodelo_bridge.newave.plants.filling_hydro_codes`, which guarantees the
     predicate selects at least one row (so ``.iloc[0]`` never raises).
@@ -91,11 +92,12 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     existing = case.active_hydros
 
-    # ``NE`` plants carrying an exph dead-volume filling row are seeded into the
-    # separate ``filling_storage`` list, never ``storage`` — novomodelo's IC reader
-    # rejects a hydro that appears in both arrays.  Computed once here from the same
-    # admission predicate ``case.active_hydros`` uses; ``set()`` when there is no
-    # filling plant, so the in-loop guard below never fires.
+    # A filling plant (an ``NE`` plant with an exph dead-volume filling row) is seeded
+    # in exactly one of ``filling_storage`` (its filling block exists) and ``storage``
+    # (the filling starts at or after the cutoff, so the block is dropped) — novomodelo's
+    # IC reader rejects a hydro that appears in both arrays.  Computed once here from
+    # the same admission predicate ``case.active_hydros`` uses; ``set()`` when there is
+    # no filling plant, so the in-loop guard below never fires.
     exph_df = case.exph.expansoes if case.exph is not None else None
     filling = filling_hydro_codes(case.hydro_plants, exph_df)
 
@@ -115,8 +117,8 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         hreg = cadastro.loc[newave_code]
         vol_min = float(hreg["volume_minimo"])
 
-        # ``NE``-with-filling plant: seed ``filling_storage`` (never ``storage``)
-        # with the already-impounded fraction of the dead volume at filling start.
+        # ``NE``-with-filling plant: seed ``filling_storage`` with the already-impounded
+        # fraction of the dead volume at filling start.
         # ``volume_morto`` (a percentage) lives on the plant's exph schedule row;
         # the seed is that fraction of the hidr ``volume_minimo`` floor.  Routed
         # here *before* the 'S'/'D' anchored branch so a run-of-river filling plant
@@ -125,7 +127,24 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         # an exph row to admit it.
         if newave_code in filling:
             assert exph_df is not None  # filling membership implies exph present
-            morto = float(_filling_row(exph_df, newave_code)["volume_morto"])
+            filling_row = _filling_row(exph_df, newave_code)
+            start = filling_row["data_inicio_enchimento"]
+            horizon = case.horizon
+            start_stage, _ = filling_schedule(
+                start.year,
+                start.month,
+                int(filling_row["duracao_enchimento"]),
+                horizon.start_year,
+                horizon.start_month,
+            )
+            # A filling that starts at or after the cutoff has no filling block, so
+            # it is seeded in ``storage`` at the minimum storage a dormant plant holds.
+            if horizon.after_cutoff(start_stage):
+                storage.append(
+                    {"hydro_id": id_map.hydro_id(newave_code), "value_hm3": vol_min}
+                )
+                continue
+            morto = float(filling_row["volume_morto"])
             if morto < 0.0 or morto > 100.0:
                 used = max(0.0, min(100.0, morto))
                 clamped.append([newave_code, name, "exph.dat dead volume", morto, used])

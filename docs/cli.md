@@ -90,6 +90,8 @@ $ novomodelo-bridge convert newave [OPTIONS] {src} {dst}
 * `--json`: Emit a single machine-readable JSON verdict to stdout and suppress the human-readable (Rich) output.
 * `--dry-run`: Run the full conversion in memory and report what would be written, without creating or modifying the destination directory.
 * `--json-float-digits N`: Write every float in the case&#x27;s JSON files with N significant digits (1-17); 17 keeps full precision. Parquet files are unaffected. Below 10 digits novomodelo may reject the case, since it cross-checks JSON values against Parquet tables and unit-group sums to a 1e-9 relative tolerance.  [default: 15; 1&lt;=x&lt;=17]
+* `--study-months N`: Keep only the first N study months (12 up to the deck&#x27;s study months in dger.dat). Below the deck&#x27;s, the post-study months follow month N and take their values from the last study year in place of the deck&#x27;s POS records, and plants that enter from month N on stay in the case without operating. Results differ from the NEWAVE run of the same deck unless N equals the deck&#x27;s study months.  [x&gt;=12]
+* `--post-study-months Q`: Use Q post-study months in place of the 12 x num_anos_pos_estudo in dger.dat; plants that enter in the months cut stay in the case without operating, and added months repeat the post-study values month by month. Results differ from the NEWAVE run of the same deck unless Q equals 12 x num_anos_pos_estudo.  [x&gt;=0]
 * `-v, --verbose`: Print warnings and notes in full and raise the console log level (-v INFO, -vv DEBUG).  [default: 0]
 * `--log-file PATH`: Write the full DEBUG log to PATH (the console verbosity is unaffected).
 * `--no-color`: Disable coloured output (also honoured via the NO_COLOR env var).
@@ -291,6 +293,8 @@ $ novomodelo-bridge check newave [OPTIONS] {src}
 **Options**:
 
 * `--json`: Emit a single machine-readable JSON verdict to stdout and suppress the human-readable (Rich) output.
+* `--study-months N`: Keep only the first N study months (12 up to the deck&#x27;s study months in dger.dat). Below the deck&#x27;s, the post-study months follow month N and take their values from the last study year in place of the deck&#x27;s POS records, and plants that enter from month N on stay in the case without operating. Results differ from the NEWAVE run of the same deck unless N equals the deck&#x27;s study months.  [x&gt;=12]
+* `--post-study-months Q`: Use Q post-study months in place of the 12 x num_anos_pos_estudo in dger.dat; plants that enter in the months cut stay in the case without operating, and added months repeat the post-study values month by month. Results differ from the NEWAVE run of the same deck unless Q equals 12 x num_anos_pos_estudo.  [x&gt;=0]
 * `-v, --verbose`: Print warnings and notes in full and raise the console log level (-v INFO, -vv DEBUG).  [default: 0]
 * `--log-file PATH`: Write the full DEBUG log to PATH (the console verbosity is unaffected).
 * `--no-color`: Disable coloured output (also honoured via the NO_COLOR env var).

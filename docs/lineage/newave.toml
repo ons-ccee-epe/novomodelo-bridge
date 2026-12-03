@@ -134,7 +134,7 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
     { file = "dger", item = "ano_inicio_estudo" },
   ]
   when = "somente quando `tipo_simulacao_final` = 2 (simulação histórica)"
-  how = "`varredura` = 0 → lista explícita de `anos_inicio_simulacoes`; `varredura` = 1 → intervalo de `ano_inicio_varredura` até `ano_inicio_estudo` − (anos de estudo + pós-estudo). Sem `shist.dat`: intervalo de `ano_inicial_historico` + 1 até `ano_inicio_estudo` − 1."
+  how = "`varredura` = 0 → lista explícita de `anos_inicio_simulacoes`; `varredura` = 1 → intervalo de `ano_inicio_varredura` até `ano_inicio_estudo` − (anos civis que o horizonte do caso abrange). Sem `shist.dat`: intervalo de `ano_inicial_historico` + 1 até `ano_inicio_estudo` − 1."
 
   [[output.field]]
   path = "training.selection.method"
@@ -248,7 +248,7 @@ reads = [
   { file = "cvar" },
   { file = "shist" },
 ]
-summary = "Um estágio mensal por mês de estudo e de pós-estudo, com blocos (patamares) de `patamar.dat` e medida de risco de `dger.dat`/`cvar.dat`."
+summary = "Um estágio mensal por mês do horizonte do caso (estudo e pós-estudo), com blocos (patamares) de `patamar.dat` e medida de risco de `dger.dat`/`cvar.dat`."
 
   [[output.field]]
   path = "season_definitions.cycle_type"
@@ -293,7 +293,7 @@ summary = "Um estágio mensal por mês de estudo e de pós-estudo, com blocos (p
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Uma transição por par de estágios consecutivos (0→1, 1→2, …) até o último estágio do pós-estudo."
+  how = "Uma transição por par de estágios consecutivos (0→1, 1→2, …) até o último estágio do horizonte do caso."
 
   [[output.field]]
   path = "policy_graph.transitions[].target_id"
@@ -320,7 +320,7 @@ summary = "Um estágio mensal por mês de estudo e de pós-estudo, com blocos (p
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "0-based, um por mês: o estudo vai de `mes_inicio_estudo` a dezembro de `ano_inicio_estudo` + `num_anos_estudo` − 1, seguido de `num_anos_pos_estudo` anos completos."
+  how = "0-based, um por mês do horizonte do caso: N meses de estudo a partir de `mes_inicio_estudo`/`ano_inicio_estudo` (os do deck, que vão até dezembro de `ano_inicio_estudo` + `num_anos_estudo` − 1, ou `--study-months`), seguidos de Q meses de pós-estudo (12 × `num_anos_pos_estudo`, ou `--post-study-months`). O horizonte do deck é o que `dger.dat` declara. Os textos dos demais campos descrevem o pós-estudo de um estudo não encurtado; as regras das opções (registros POS ignorados e últimos 12 meses de estudo repetidos num estudo encurtado, meses cortados, meses acrescentados) estão em `docs/newave.md`."
 
   [[output.field]]
   path = "stages[].start_date"
@@ -955,7 +955,7 @@ summary = "Uma entrada por usina térmica de `conft.dat`, ordenada pelo id Novom
     { file = "dger", item = "ano_inicio_estudo" },
     { file = "dger", item = "mes_inicio_estudo" },
   ]
-  how = "Menor mínimo do horizonte: o envelope de `min_generation_mw` de `constraints/thermal_bounds.parquet`, que detalha as fontes. Ler só a linha de cadastro do `term.dat` publicaria um par que contradiz a tabela por estágio, porque as janelas de `expt.dat`, o valor dos demais anos de `term.dat`, as manutenções e a regra de IP dos anos de manutenção entram apenas por ela. Usina que nenhuma fonte de capacidade descreve recebe 0."
+  how = "Menor mínimo do horizonte do caso: o envelope de `min_generation_mw` de `constraints/thermal_bounds.parquet`, que detalha as fontes. Ler só a linha de cadastro do `term.dat` publicaria um par que contradiz a tabela por estágio, porque as janelas de `expt.dat`, o valor dos demais anos de `term.dat`, as manutenções e a regra de IP dos anos de manutenção entram apenas por ela. Usina que nenhuma fonte de capacidade descreve recebe 0."
 
   [[output.field]]
   path = "thermals[].generation.max_mw"
@@ -972,7 +972,7 @@ summary = "Uma entrada por usina térmica de `conft.dat`, ordenada pelo id Novom
     { file = "conft", item = "usinas · usina_existente" },
     { file = "dger", item = "num_anos_manutencao_utes" },
   ]
-  how = "Maior máximo do horizonte: o envelope de `max_generation_mw` de `constraints/thermal_bounds.parquet`, que detalha as fontes — logo já com TEIF, IP e manutenção. Quando a geração mínima de cadastro supera o produto `potencia_instalada` × `fator_capacidade_maximo` / 100, o teto por estágio é elevado ao mínimo inflexível e o envelope herda essa ordenação, em vez de publicar o intervalo vazio que o Novomodelo rejeita (`max_mw` tem de ser ≥ `min_mw`). Usina que nenhuma fonte de capacidade descreve recebe 0."
+  how = "Maior máximo do horizonte do caso: o envelope de `max_generation_mw` de `constraints/thermal_bounds.parquet`, que detalha as fontes — logo já com TEIF, IP e manutenção. Quando a geração mínima de cadastro supera o produto `potencia_instalada` × `fator_capacidade_maximo` / 100, o teto por estágio é elevado ao mínimo inflexível e o envelope herda essa ordenação, em vez de publicar o intervalo vazio que o Novomodelo rejeita (`max_mw` tem de ser ≥ `min_mw`). Usina que nenhuma fonte de capacidade descreve recebe 0."
 
   [[output.field]]
   path = "thermals[].anticipated_config"
@@ -1013,7 +1013,7 @@ reads = [
   { file = "dger" },
   { file = "ree" },
 ]
-summary = "Uma fonte não controlável por par (`codigo_submercado`, `indice_bloco`) da geração de usinas não simuladas de `sistema.dat` dentro do horizonte."
+summary = "Uma fonte não controlável por par (`codigo_submercado`, `indice_bloco`) da geração de usinas não simuladas de `sistema.dat` dentro do horizonte do deck."
 
   [[output.field]]
   path = "non_controllable_sources[].id"
@@ -1022,7 +1022,7 @@ summary = "Uma fonte não controlável por par (`codigo_submercado`, `indice_blo
     { file = "sistema", item = "geracao_usinas_nao_simuladas · indice_bloco" },
   ]
   status = "derived"
-  how = "Grupos (`codigo_submercado`, `indice_bloco`) das linhas com data no horizonte de estudo/pós-estudo (ano 9999 incluído), ordenados e numerados de 0; grupo cujo submercado não está no mapa é pulado com aviso."
+  how = "Grupos (`codigo_submercado`, `indice_bloco`) das linhas com data no horizonte do deck (estudo e pós-estudo, ano 9999 incluído), ordenados e numerados de 0; grupo cujo submercado não está no mapa é pulado com aviso."
 
   [[output.field]]
   path = "non_controllable_sources[].name"
@@ -1048,7 +1048,7 @@ summary = "Uma fonte não controlável por par (`codigo_submercado`, `indice_blo
   [[output.field]]
   path = "non_controllable_sources[].max_generation_mw"
   from = [ { file = "sistema", item = "geracao_usinas_nao_simuladas · valor" } ]
-  how = "Maior `valor` não nulo do grupo dentro do horizonte; a disponibilidade por estágio (`valor` / máximo) vai para `scenarios/non_controllable_stats.parquet`."
+  how = "Maior `valor` não nulo do grupo dentro do horizonte do deck; a disponibilidade por estágio (`valor` / máximo) vai para `scenarios/non_controllable_stats.parquet`."
 
   [[output.field]]
   path = "non_controllable_sources[].allow_curtailment"
@@ -1073,7 +1073,7 @@ reads = [
   { file = "dger" },
   { file = "ree" },
 ]
-summary = "Declara, para toda usina hidráulica ativa, os parâmetros calculados pelo Novomodelo `rho_eq_h{id}`, `rho_acum_h{id}`, `rho_eq_mwh_h{id}`, `rho_acum_mwh_h{id}`, `earm_max_mwh_h{id}`, `min_storage_h{id}` e `max_storage_h{id}`, e uma fração da curva de segurança `pct_vminop_ree{código}` por estágio para cada REE com restrição VminOP de `curva.dat`."
+summary = "Declara, para toda usina hidráulica ativa, os parâmetros calculados pelo Novomodelo `rho_eq_h{id}`, `rho_acum_h{id}`, `rho_eq_mwh_h{id}`, `rho_acum_mwh_h{id}`, `earm_max_mwh_h{id}`, `min_storage_h{id}` e `max_storage_h{id}`, e uma fração da curva de segurança `pct_vminop_ree{código}` por estágio para cada REE com restrição VminOP de `curva.dat`. As restrições elétricas não acrescentam parâmetros: `restricao-eletrica.csv` não declara apelido nem expressão nomeada, e uma restrição que lê um termo de dado (`carga_ande`, `peq_`) fica de fora (ver `constraints/generic_constraints.json`)."
 
   [[output.field]]
   path = "scalar_parameters[].id"
@@ -1148,7 +1148,7 @@ summary = "Uma linha base por (linha, estágio) com os limites de intercâmbio d
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Todo estágio do estudo e do pós-estudo, para toda linha."
+  how = "Todo estágio do horizonte do caso, para toda linha."
 
   [[output.field]]
   path = "block_id"
@@ -1208,7 +1208,7 @@ summary = "Limites de geração por (térmica, estágio) seguindo a ordem do sin
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Todo estágio do estudo e do pós-estudo."
+  how = "Todo estágio do horizonte do caso."
 
   [[output.field]]
   path = "min_generation_mw"
@@ -1222,7 +1222,7 @@ summary = "Limites de geração por (térmica, estágio) seguindo a ordem do sin
     { file = "dger", item = "ano_inicio_estudo" },
     { file = "dger", item = "mes_inicio_estudo" },
   ]
-  how = "`geracao_minima` de `term.dat` em dois regimes: nos estágios do primeiro ano de estudo (o ano de `ano_inicio_estudo`), a coluna do mês calendário do estágio; nos anos seguintes, inclusive o pós-estudo, o valor único dos demais anos (que a inewave entrega como `mes = 13`), independentemente de `num_anos_manutencao_utes`. Usina com esse valor em branco conserva a coluna do mês calendário nos anos seguintes. Em cima disso entram as janelas GTMIN de `expt.dat`. Para usina `EE` ou `NE` em `conft.dat`, o NEWAVE descarta o mínimo de cadastro: fora das janelas, e para usina sem nenhuma janela, vale 0. Usina `EX` conserva o valor do `term.dat` onde o `expt.dat` não declara nada. No pós-estudo congela na configuração do último estágio de estudo (ou do estágio final, para usina que só entra no pós-estudo)."
+  how = "`geracao_minima` de `term.dat` em dois regimes: nos estágios do primeiro ano de estudo (o ano de `ano_inicio_estudo`), a coluna do mês calendário do estágio; nos anos seguintes, inclusive o pós-estudo, o valor único dos demais anos (que a inewave entrega como `mes = 13`), independentemente de `num_anos_manutencao_utes`. Usina com esse valor em branco conserva a coluna do mês calendário nos anos seguintes. Em cima disso entram as janelas GTMIN de `expt.dat`. Para usina `EE` ou `NE` em `conft.dat`, o NEWAVE descarta o mínimo de cadastro: fora das janelas, e para usina sem nenhuma janela, vale 0. Usina `EX` conserva o valor do `term.dat` onde o `expt.dat` não declara nada. No pós-estudo congela na configuração do último estágio de estudo (ou, para usina que só entra no pós-estudo, do último estágio que o caso partilha com o horizonte do deck)."
 
   [[output.field]]
   path = "max_generation_mw"
@@ -1286,7 +1286,7 @@ summary = "Sobrescrita do custo de excesso nas barras fictícias em todo estági
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Todo estágio do estudo e do pós-estudo, por barra fictícia."
+  how = "Todo estágio do horizonte do caso, por barra fictícia."
 
   [[output.field]]
   path = "excess_cost"
@@ -1764,7 +1764,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "dger", item = "ano_inicio_estudo" },
     { file = "dger", item = "mes_inicio_estudo" },
   ]
-  how = "Taxa constante (m³/s) que leva o armazenamento de `volume_morto` % de `min_storage_hm3` até `min_storage_hm3` ao longo da janela de enchimento: volume restante dividido pela soma, nos estágios da janela dentro do horizonte, do fator hm³ por (m³/s) de cada mês civil."
+  how = "Taxa constante (m³/s) que leva o armazenamento de `volume_morto` % de `min_storage_hm3` até `min_storage_hm3` ao longo da janela de enchimento: volume restante dividido pela soma, nos estágios da janela dentro do horizonte do caso, do fator hm³ por (m³/s) de cada mês civil. Enchimento ainda em curso no fim do caso enche à taxa que atinge `min_storage_hm3` no último estágio do caso."
 
   [[output.field]]
   path = "hydros[].efficiency"
@@ -1826,7 +1826,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "dger", item = "mes_inicio_estudo" },
   ]
   status = "derived"
-  how = "Nulo para usinas existentes. Usina NE em enchimento: estágio 0-based em que o enchimento termina (`data_inicio_enchimento` mais `duracao_enchimento` meses, nunca antes de `start_stage_id`), podendo cair além do horizonte."
+  how = "Nulo para usinas existentes. Usina NE em enchimento: estágio 0-based em que o enchimento termina (`data_inicio_enchimento` mais `duracao_enchimento` meses, nunca antes de `start_stage_id`), podendo cair além do horizonte do deck; entrada no corte de um horizonte que não é o do deck, ou depois dele, é escrita no fim do horizonte do caso."
 
   [[output.field]]
   path = "hydros[].exit_stage_id"
@@ -1869,7 +1869,7 @@ summary = "Uma entrada por usina ativa selecionando o modelo de produção (FPHA
     { file = "volumes_referencia", item = "VOLUME-REFERENCIAL-TIPO-PADRAO · tipo_referencia" },
     { file = "volumes_referencia", item = "CADH-VOL-REF-PER · codigo_usina · data_inicio · data_fim · volume_referencia" },
   ]
-  how = "`seasonal` quando o caso é FPHA (`funcao_producao_uhe = 0`) e a série por estágio da usina (o volume de referência da FPHA e, nas usinas `fpha`, a faixa de turbinamento que dele depende) se repete a cada mês civil, com os doze meses presentes no horizonte; `stage_ranges` nos demais casos."
+  how = "`seasonal` quando o caso é FPHA (`funcao_producao_uhe = 0`) e a série por estágio da usina (o volume de referência da FPHA e, nas usinas `fpha`, a faixa de turbinamento que dele depende) se repete a cada mês civil, com os doze meses presentes no horizonte do caso; `stage_ranges` nos demais casos."
 
   [[output.field]]
   path = "production_models[].stage_ranges[].start_stage_id"
@@ -1881,7 +1881,7 @@ summary = "Uma entrada por usina ativa selecionando o modelo de produção (FPHA
   path = "production_models[].stage_ranges[].end_stage_id"
   from = [ { file = "volumes_referencia", item = "CADH-VOL-REF-PER · codigo_usina · data_inicio · data_fim · volume_referencia" } ]
   status = "derived"
-  how = "Último estágio (0-based, inclusive) da sequência; nulo na última faixa, aberta até o fim do horizonte."
+  how = "Último estágio (0-based, inclusive) da sequência; nulo na última faixa, aberta até o fim do horizonte do caso."
 
   [[output.field]]
   path = "production_models[].stage_ranges[].model"
@@ -2187,7 +2187,7 @@ summary = "Por usina ativa (inclusive FPHA), a produtibilidade equivalente ρ_eq
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Nulo (valor padrão para todo o horizonte) quando a usina não tem `CFUGA`/`CMONT` nem linha não nula em `volref_saz.dat`; caso contrário, um estágio 0-based por mês do estudo e do pós-estudo."
+  how = "Nulo (valor padrão para todo o horizonte) quando a usina não tem `CFUGA`/`CMONT` nem linha não nula em `volref_saz.dat`; caso contrário, um estágio 0-based por mês do horizonte do caso."
 
   [[output.field]]
   path = "equivalent_productivity_mw_per_m3s"
@@ -2358,7 +2358,7 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
     { file = "exph", item = "data_entrada_operacao" },
   ]
   status = "derived"
-  how = "Estágio 0-based contado a partir de `mes_inicio_estudo`/`ano_inicio_estudo`, cobrindo estudo e pós-estudo; cada fonte ocupa os estágios em que tem valor ativo e a junção mantém as linhas de qualquer uma delas."
+  how = "Estágio 0-based contado a partir de `mes_inicio_estudo`/`ano_inicio_estudo`, cobrindo o horizonte do caso (estudo e pós-estudo); cada fonte ocupa os estágios em que tem valor ativo e a junção mantém as linhas de qualquer uma delas."
 
   [[output.field]]
   path = "water_withdrawal_m3s"
@@ -2566,7 +2566,7 @@ summary = "Mercado de energia por submercado e estágio (MWmédio) de `sistema.d
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Índice 0-based do estágio ao longo de todo o horizonte (estudo mais pós-estudo) de `dger.dat`."
+  how = "Índice 0-based do estágio do horizonte do caso (estudo mais pós-estudo)."
 
   [[output.field]]
   path = "mean_mw"
@@ -2616,7 +2616,7 @@ summary = "Fatores de carga por patamar (p.u.) de `patamar.dat`, uma entrada por
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Índice 0-based do estágio ao longo de todo o horizonte (estudo mais pós-estudo) de `dger.dat`."
+  how = "Índice 0-based do estágio do horizonte do caso (estudo mais pós-estudo)."
 
   [[output.field]]
   path = "load_factors[].block_factors[].block_id"
@@ -2658,7 +2658,7 @@ summary = "Fatores por patamar (p.u.) da geração não simulada de `patamar.dat
     { file = "sistema", item = "geracao_usinas_nao_simuladas · indice_bloco" },
   ]
   status = "derived"
-  how = "Id 0-based atribuído a cada par (`codigo_submercado`, `indice_bloco`) de `geracao_usinas_nao_simuladas` de `sistema.dat`, na ordem crescente do par, considerando só registros com data dentro do horizonte; o mesmo id de `system/non_controllable_sources.json`."
+  how = "Id 0-based atribuído a cada par (`codigo_submercado`, `indice_bloco`) de `geracao_usinas_nao_simuladas` de `sistema.dat`, na ordem crescente do par, considerando só registros com data dentro do horizonte do deck; o mesmo id de `system/non_controllable_sources.json`."
 
   [[output.field]]
   path = "non_controllable_factors[].stage_id"
@@ -2668,7 +2668,7 @@ summary = "Fatores por patamar (p.u.) da geração não simulada de `patamar.dat
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Índice 0-based do estágio ao longo de todo o horizonte (estudo mais pós-estudo) de `dger.dat`."
+  how = "Índice 0-based do estágio do horizonte do caso (estudo mais pós-estudo)."
 
   [[output.field]]
   path = "non_controllable_factors[].block_factors[].block_id"
@@ -2721,7 +2721,7 @@ summary = "Disponibilidade da geração não simulada por bloco e estágio, como
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Índice 0-based do estágio ao longo de todo o horizonte de `dger.dat`. Estágios sem valor de geração (nem no mês nem no mesmo mês-calendário de outro ano) não geram linha."
+  how = "Índice 0-based do estágio do horizonte do caso. Estágios sem valor de geração (nem no mês nem no mesmo mês-calendário de outro ano) não geram linha. Num horizonte que não é o do deck, fonte que ficou sem linha em todos os estágios recebe linhas de `mean` 0 e `std` 0 em todo estágio."
 
   [[output.field]]
   path = "mean"
@@ -2729,7 +2729,7 @@ summary = "Disponibilidade da geração não simulada por bloco e estágio, como
     { file = "sistema", item = "geracao_usinas_nao_simuladas · valor" },
     { file = "sistema", item = "geracao_usinas_nao_simuladas · data" },
   ]
-  how = "Razão entre a geração não simulada do bloco no mês (MWmédio) e o maior valor do bloco em todo o arquivo (o `max_generation_mw` da fonte), limitada a [0, 1]. Pós-estudo e meses sem registro: valor do último ano com dado no mesmo mês-calendário. 0 quando o máximo do bloco é 0."
+  how = "Razão entre a geração não simulada do bloco no mês (MWmédio) e o maior valor do bloco em todo o arquivo (o `max_generation_mw` da fonte), limitada a [0, 1]. Pós-estudo e meses sem registro: valor do último ano com dado no mesmo mês-calendário. 0 quando o máximo do bloco é 0, e em todo estágio da fonte que, num horizonte que não é o do deck, ficou sem linha."
 
   [[output.field]]
   path = "std"
@@ -2761,7 +2761,7 @@ reads = [
   { file = "penalid" },
   { file = "agrint" },
 ]
-summary = "Restrições genéricas de três famílias concatenadas nesta ordem: curva de segurança (VminOP, uma por REE de `curva.dat`), restrições elétricas (`restricao-eletrica.csv` e `re.dat`) e agrupamentos de intercâmbio (`agrint.dat`). Os limites ficam em `constraints/generic_constraint_bounds.parquet`."
+summary = "Restrições genéricas de três famílias concatenadas nesta ordem: curva de segurança (VminOP, uma por REE de `curva.dat`), restrições elétricas (`restricao-eletrica.csv` e `re.dat`) e agrupamentos de intercâmbio (`agrint.dat`), seguidas das fórmulas que um `re(X)` das restrições elétricas lê. Os limites ficam em `constraints/generic_constraint_bounds.parquet`."
 
   [[output.field]]
   path = "constraints[].id"
@@ -2819,8 +2819,9 @@ summary = "Restrições genéricas de três famílias concatenadas nesta ordem: 
     { file = "agrint", item = "agrupamentos · coeficiente" },
     { file = "sistema", item = "limites_intercambio · submercado_de" },
     { file = "sistema", item = "limites_intercambio · submercado_para" },
+    { file = "sistema", item = "custo_deficit · codigo_submercado" },
   ]
-  how = "Curva de segurança: `Σ @rho_acum_mwh_h<id> * hydro_useful_volume_final(<id>) >= @pct_vminop_ree<código> * (Σ @earm_max_mwh_h<id>)` sobre as usinas do REE (`ree` de `confhd.dat`) que são reservatório de regularização mensal (`tipo_regulacao` M) com volume útil positivo (após VOLMAX/VOLMIN de `modif.dat`) e produtibilidade acumulada positiva — energia armazenada útil em MWh de pelo menos a fração da curva da energia útil máxima. Acoplamento entre REEs (usina com `codigo_usina_jusante` = 0 e fictícia de mesmo `posto` em outro REE, como TRES MARIAS → FICT.TRES MA → SOBRADINHO): a cascata inteira conta no REE da usina, como na energia armazenada do NEWAVE (`pmo.dat`, energia armazenável máxima por REE), e nada no REE da fictícia. Restrição elétrica: a fórmula, com cada `re(X)` substituído pela fórmula da restrição X do arquivo e os coeficientes distribuídos sobre os parênteses, mantém os termos de decisão `ger_usih(cod)` → `hydro_generation(id)`, `ger_usit(cod)` → `thermal_generation(id)` (código de `conft.dat`) e `ener_interc(A, B)` → `line_direct(id)` ou `line_reverse(id)` conforme A < B, com o coeficiente e o sinal preservados; os termos de dados (`demanda(X)`, `val_demanda(X)`, `demanda_sin`, `val_demanda_sin` e constantes) vão para os limites (ver `bound_lower`). Um termo nulo também no NEWAVE sai da soma e o resto da restrição é mantido: par sem linha em `sistema.dat` (nota `electric-constraint-interchange-no-line`) ou usina de `confhd.dat` que o caso deixa de fora por não gerar — fictícia, `NC` ou `NE` sem linha em `exph.dat` (nota `electric-constraint-term-idle-plant`); um termo com usina que `confhd.dat` ou `conft.dat` não declara, ou com usina `NE` que tem linhas de unidades mas não de enchimento em `exph.dat`, deixa a restrição inteira de fora, com os avisos `electric-constraint-hydro-unmapped` e `electric-constraint-thermal-unmapped`. Uma restrição com termo que o caso não representa (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande`, `peq_`, `se(...)`, um nome não declarado ou `demanda(X)` de subsistema que `sistema.dat` não declara) fica de fora, com o aviso `electric-constraint-term-unsupported`; uma fórmula malformada (parênteses desbalanceados, função desconhecida ou com número errado de argumentos, `re(X)` sem restrição X) interrompe a conversão com erro. Restrição só em `re.dat`: soma de `hydro_generation` das usinas do conjunto, com a mesma regra para usina fora do caso. Agrupamento: soma ponderada por `coeficiente` de `line_direct`/`line_reverse` do par de submercados."
+  how = "Curva de segurança: `Σ @rho_acum_mwh_h<id> * hydro_useful_volume_final(<id>) >= @pct_vminop_ree<código> * (Σ @earm_max_mwh_h<id>)` sobre as usinas do REE (`ree` de `confhd.dat`) que são reservatório de regularização mensal (`tipo_regulacao` M) com volume útil positivo (após VOLMAX/VOLMIN de `modif.dat`) e produtibilidade acumulada positiva — energia armazenada útil em MWh de pelo menos a fração da curva da energia útil máxima. Acoplamento entre REEs (usina com `codigo_usina_jusante` = 0 e fictícia de mesmo `posto` em outro REE, como TRES MARIAS → FICT.TRES MA → SOBRADINHO): a cascata inteira conta no REE da usina, como na energia armazenada do NEWAVE (`pmo.dat`, energia armazenável máxima por REE), e nada no REE da fictícia. Restrição elétrica: a fórmula traduzida termo a termo para o vocabulário e os ids do Novomodelo, como a tradução do arquivo de restrições elétricas do DECOMP, com os parênteses, sinais e números como escritos (um número junto da chamada ou do parêntese que multiplica, como `0.5ger_usih(66)`, ganha um `*`; ele deve abrir o seu produto, e um depois de `*` ou `/` faz a fórmula malformada): `ger_usih(cod)` → `hydro_generation(id)`, `ger_usit(cod)` → `thermal_generation(id)` (código de `conft.dat`), `ener_interc(A, B)` → `line_flow(source_bus=id(A), target_bus=id(B))`, `demanda(X)` e `val_demanda(X)` → `bus_load_value(id)` do subsistema X, `demanda_sin` e `val_demanda_sin` → a soma de um `bus_load_value` por barra do caso, uma vez cada, em ordem crescente de id, entre parênteses, `se(c, a, b)` → `if(c, a, b)` e `re(X)` → `@restriction_<X>_formula` (ver `expressions[].name`). Um `se` cujos ramos escrevem termos de decisão diferentes ou com coeficientes diferentes interrompe a conversão com erro `source-unsupported`. A condição de um `se` só lê dados de entrada: uma que lê um termo de decisão, direta ou indiretamente por `re(X)`, interrompe a conversão com erro `source-field-parse`. O modelo de origem soma o multiplicador de uma restrição com `demanda(X)` ou `demanda_sin` fora de uma condição ao CMO dos subsistemas cuja carga o termo lê, e o caso não representa essa parcela: o aviso `electric-constraint-demand-in-cmo` lista essas restrições (as formas `val_` não entram no CMO). Um termo nulo também no NEWAVE é escrito como `0` e o resto da restrição é mantido: par sem linha em `sistema.dat` (nota `electric-constraint-interchange-no-line`) ou usina de `confhd.dat` que o caso deixa de fora por não gerar — fictícia, `NC` ou `NE` sem linha em `exph.dat` (nota `electric-constraint-term-idle-plant`); um termo com usina que `confhd.dat` ou `conft.dat` não declara, ou com usina `NE` que tem linhas de unidades mas não de enchimento em `exph.dat`, deixa a restrição inteira de fora, com os avisos `electric-constraint-hydro-unmapped` e `electric-constraint-thermal-unmapped`, também quando a restrição o lê por `re(X)`. Uma restrição com termo que o caso não representa (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande`, `peq_`) ou com subsistema que `sistema.dat` não declara fica de fora, com o aviso `electric-constraint-term-unsupported`; uma restrição sem termo de decisão, ou só com termos nulos, fica de fora, com o aviso `electric-constraint-skipped`. Uma fórmula malformada (que não se lê, com nome ou função que o NEWAVE não tem, com número errado de argumentos — um argumento de patamar inclusive —, `re(X)` sem fórmula X no arquivo, com produto de dois termos de decisão, divisão por uma expressão que lê um termo de decisão, divisão por zero ou valor que não é finito, ou fórmulas que se leem em ciclo) interrompe a conversão com erro `source-field-parse`. Restrição só em `re.dat`: soma de `hydro_generation` das usinas do conjunto, com a mesma regra para usina fora do caso. Agrupamento: soma ponderada por `coeficiente` de `line_direct`/`line_reverse` do par de submercados."
 
   [[output.field]]
   path = "constraints[].slack.enabled"
@@ -2847,6 +2848,20 @@ summary = "Restrições genéricas de três famílias concatenadas nesta ordem: 
   from = []
   status = "derived"
   how = "Como o Novomodelo cobra a folga: `per_unit` na curva de segurança (penalidade por MWh de violação, igual em todo estágio); `per_hour` nas restrições elétricas (penalidade × horas da restrição, pois a restrição está em MW)."
+
+  [[output.field]]
+  path = "expressions[].name"
+  from = [ { file = "restricao_eletrica", item = "RE · cod_rest" } ]
+  status = "derived"
+  when = "somente quando a fórmula de alguma restrição elétrica emitida lê com `re(X)` a fórmula de outra restrição do arquivo"
+  how = "Por código, um `restriction_<X>_formula` por restrição X que a fórmula de uma restrição emitida lê com `re(X)`, direta ou indiretamente."
+
+  [[output.field]]
+  path = "expressions[].expression"
+  from = [ { file = "restricao_eletrica", item = "RE · formula" } ]
+  status = "derived"
+  when = "somente quando a fórmula de alguma restrição elétrica emitida lê com `re(X)` a fórmula de outra restrição do arquivo"
+  how = "A fórmula da restrição X traduzida como em `constraints[].expression`."
 
 # ---------------------------------------------------------------------------
 # constraints/generic_constraint_bounds.parquet  (condicional)
@@ -2907,7 +2922,7 @@ summary = "Limites por restrição, estágio e patamar das três famílias, conc
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Índice 0-based do estágio de `dger.dat`. Curva: estágio da `data` de cada registro; estágios de estudo sem registro e o pós-estudo repetem o último ano por mês-calendário quando o terceiro campo da linha de penalização de `curva.dat` é 1, senão o pós-estudo congela o percentual do último estágio de estudo. Elétricas: somente os estágios cobertos pela janela de vigência do próprio limite — `mes_inicio`/`ano_inicio` a `mes_fim`/`ano_fim` no `re.dat`, `PerIni`/`PerFin` do `RE-LIM-FORM-PER-PAT` interseccionado com o `RE-HORIZ-PER` no CSV; estágio fora de toda janela declarada não recebe limite. Os limites de `re.dat` valem só a partir do fim do período individualizado (`ree.dat`). Agrupamentos: estágios de estudo cobertos pelos limites (fim aberto vai até o fim do horizonte) e congelamento do último estágio de estudo no pós-estudo."
+  how = "Índice 0-based do estágio do horizonte do caso. Curva: estágio da `data` de cada registro; estágios de estudo sem registro e o pós-estudo repetem o último ano por mês-calendário quando o terceiro campo da linha de penalização de `curva.dat` é 1, senão o pós-estudo congela o percentual do último estágio de estudo. Elétricas: somente os estágios cobertos pela janela de vigência do próprio limite — `mes_inicio`/`ano_inicio` a `mes_fim`/`ano_fim` no `re.dat`, `PerIni`/`PerFin` do `RE-LIM-FORM-PER-PAT` interseccionado com o `RE-HORIZ-PER` no CSV; estágio fora de toda janela declarada não recebe limite. Os limites de `re.dat` valem só a partir do fim do período individualizado (`ree.dat`). Agrupamentos: estágios de estudo cobertos pelos limites (fim aberto vai até o fim do horizonte do caso) e congelamento do último estágio de estudo no pós-estudo."
 
   [[output.field]]
   path = "block_id"
@@ -2929,7 +2944,7 @@ summary = "Limites por restrição, estágio e patamar das três famílias, conc
     { file = "c_adic", item = "valor" },
     { file = "patamar", item = "carga_patamares · valor" },
   ]
-  how = "Curva de segurança: 0.0 em cada estágio com curva; o limite está na própria expressão (o Novomodelo soma o valor do parquet ao lado direito simbólico). Elétricas: `lim_inf` de `restricao-eletrica.csv` menos os termos de dados da fórmula avaliados no estágio e patamar: `demanda(X)` e `val_demanda(X)` valem a carga do patamar do subsistema X no caso convertido (mercado de `sistema.dat` mais `c_adic.dat`, vezes o fator de carga do patamar de `patamar.dat`), `demanda_sin` e `val_demanda_sin` a soma dos subsistemas, e uma constante o seu valor. O modelo de origem soma o multiplicador de uma restrição com `demanda(X)` ou `demanda_sin` ao CMO dos subsistemas cuja carga o termo lê, e o caso não representa essa parcela: o aviso `electric-constraint-demand-in-cmo` lista essas restrições (as formas `val_` não entram no CMO). Um campo em branco (manual, seção 3.45.2) ou um valor até −1e29 é ilimitado e não gera piso, e um limite condicional (`se(...)`) interrompe a conversão com erro. Nulo para tetos elétricos, `re.dat` e agrupamentos."
+  how = "Curva de segurança: 0.0 em cada estágio com curva; o limite está na própria expressão (o Novomodelo soma o valor do parquet ao lado direito simbólico). Elétricas: `lim_inf` de `restricao-eletrica.csv` como declarado: a carga e as constantes da fórmula ficam na expressão, e o Novomodelo as desconta dos dois limites como o NEWAVE. Um campo em branco (manual, seção 3.45.2) ou um valor até −1e29 é ilimitado e não gera piso; um limite escrito como expressão, como um limite condicional (`se(...)`), interrompe a conversão com erro `source-unsupported`, e um que não é número nem expressão, com erro `source-field-parse`. Nulo para tetos elétricos, `re.dat` e agrupamentos."
 
   [[output.field]]
   path = "bound_upper"
@@ -2942,7 +2957,7 @@ summary = "Limites por restrição, estágio e patamar das três famílias, conc
     { file = "c_adic", item = "valor" },
     { file = "patamar", item = "carga_patamares · valor" },
   ]
-  how = "Elétricas: `lim_sup` de `restricao-eletrica.csv` nos estágios individualizados, com as mesmas regras de `lim_inf` para campo em branco, valor até −1e29 e limite condicional; a partir do fim do período individualizado prevalece `restricao` de `re.dat`, propagado até o fim do horizonte. Nos dois casos o teto desconta os termos de dados da fórmula, como `bound_lower`. Agrupamentos: limite do patamar (MWmédio) de `agrint.dat`. Nulo para a curva de segurança e para pisos elétricos."
+  how = "Elétricas: `lim_sup` de `restricao-eletrica.csv` nos estágios individualizados, com as mesmas regras de `lim_inf` para campo em branco, valor até −1e29 e limite escrito como expressão; a partir do fim do período individualizado prevalece `restricao` de `re.dat`, propagado até o fim do horizonte do caso. Nos dois casos o teto é o limite como declarado, como `bound_lower`. Agrupamentos: limite do patamar (MWmédio) de `agrint.dat`. Nulo para a curva de segurança e para pisos elétricos."
 
 # =============================================================================
 # system/pumping_stations.json
@@ -3062,7 +3077,7 @@ summary = "Limites de vazão bombeada por estágio e patamar."
     { file = "dger", item = "num_anos_pos_estudo" },
   ]
   status = "derived"
-  how = "Estágio 0-based derivado do intervalo [`data_inicio`, `data_fim`]; `data_fim` nula estende até o fim do horizonte."
+  how = "Estágio 0-based derivado do intervalo [`data_inicio`, `data_fim`]; `data_fim` nula estende até o fim do horizonte do caso."
 
   [[output.field]]
   path = "block_id"
@@ -3440,7 +3455,7 @@ note = "Lido integralmente. `varredura`, `ano_inicio_varredura` e `anos_inicio_s
 
 [[source]]
 file = "adterm"
-note = "Lido integralmente quando `despacho_antecipado_gnl ≠ 0`; despachos por patamar são ponderados pela duração dos patamares e lags além do horizonte são truncados com aviso."
+note = "Lido integralmente quando `despacho_antecipado_gnl ≠ 0`; despachos por patamar são ponderados pela duração dos patamares e lags além do horizonte do caso são truncados com aviso."
 
 [[source]]
 file = "volumes_referencia"
@@ -3479,14 +3494,14 @@ file = "restricao_eletrica"
 note = "Localizado pela chave `RESTRICAO-ELETRICA-ESPECIAL` de `indices.csv` e lido pelo leitor `Restricoes` do inewave; um arquivo com esse nome que o índice não lista é ignorado, com aviso. Os nomes de registro só são reconhecidos em maiúsculas, como o manual os escreve, e cada linha que não é um registro conhecido é ignorada e listada no aviso `libs-unread-lines`."
 
   [[source.item]]
-  item = "termos de fórmula ener_comerc, ger_pee, ger_conjh, disp_usih, carga_ande, peq_ e se(...)"
+  item = "termos de fórmula ener_comerc, ger_pee, ger_conjh, disp_usih, carga_ande e peq_"
   status = "unread"
-  note = "O caso não tem variável de energia comercial, de potência disponível nem de geração por conjunto de máquinas, e o conversor não lê parques eólicos, a carga da ANDE, séries de pequenas usinas nem termos condicionais. A restrição que usa um desses termos fica de fora, com o aviso `electric-constraint-term-unsupported`."
+  note = "O caso não tem variável de energia comercial, de potência disponível nem de geração por conjunto de máquinas, e o conversor não lê parques eólicos, a carga da ANDE nem séries de pequenas usinas. A restrição que usa um desses termos fica de fora, com o aviso `electric-constraint-term-unsupported`."
 
   [[source.item]]
-  item = "fator constante escrito depois do termo (ger_usih(1) * 2, ger_usih(1) / 2)"
+  item = "limite de RE-LIM-FORM-PER-PAT escrito como expressão, como um limite condicional se(...)"
   status = "deferred"
-  note = "O conversor só lê um fator constante escrito antes do termo, como coeficiente (`2*ger_usih(1)` ou `2ger_usih(1)`): uma fórmula com `*` ou `/` por uma constante depois de um termo interrompe a conversão com erro `source-unsupported`. Converter exige aplicar o fator ao termo que o precede."
+  note = "O conversor só lê um limite numérico: um limite escrito como expressão interrompe a conversão com erro `source-unsupported`. Converter exige escrever a restrição como uma relação entre a fórmula e a expressão do limite."
 
   [[source.item]]
   item = "registros RHE, RHQ, RHV e seus RHE/RHQ/RHV-HORIZ-PER, -LIM-FORM-PER, -LS-LPP-*"

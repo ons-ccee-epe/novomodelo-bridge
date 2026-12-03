@@ -124,6 +124,14 @@ class CaseIdentityError(BridgeError, ValueError):
     """A case and a source deck that hold different hydro plants or names."""
 
 
+class StudyMonthsError(BridgeError, ValueError):
+    """The study months asked for exceed the deck's study months.
+
+    Only a count above the deck raises it; the floor of 12 belongs to the
+    option parser.
+    """
+
+
 class OutputExistsError(BridgeError, FileExistsError):
     """The output directory already holds files and ``force`` was not set.
 
@@ -170,6 +178,11 @@ _TYPE_MAP: dict[type[BaseException], tuple[str, str | None]] = {
     CaseIdentityError: (
         "case-deck-mismatch",
         "Run the command against the deck the case was converted from.",
+    ),
+    StudyMonthsError: (
+        "study-months-out-of-range",
+        "Pass --study-months between 12 and the deck's study months, or leave it "
+        "out to convert the whole study.",
     ),
     # Base-class fallback (last, for readability — a concrete subclass above
     # always wins the MRO walk regardless of dict order). No remediation: an

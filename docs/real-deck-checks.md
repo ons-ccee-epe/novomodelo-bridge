@@ -77,9 +77,9 @@ properties".
 
 ### A DECOMP deck with electrical-constraint files (`decomp-abr-26-lpp`), plus a novomodelo binary
 
-| Test (in git history) | Verified |
+| Check | Needs |
 | --- | --- |
-| One test each in `test_libs_electrical_emit.py` and `test_libs_electrical_pipeline.py` | Conversion emits at least one `LIBS_ELEC_*` generic constraint with matching bound rows, the unresolved-operand census stays below 20, and `novomodelo validate` exits 0 on the converted case. |
+| Translation of the LIBs electrical-constraint file | Convert the deck: every term of every formula, inequality, override, expression and activation-rule condition translates without a conversion error. The constraints and expressions the file adds to `constraints/generic_constraints.json`, its rows of `constraints/generic_constraint_bounds.parquet` and its entries of `constraints/generic_parameters.json` hold none of the deck's term names (`ger_usih`, `ener_interc`, `se`, `re` and the rest of the table in [the DECOMP track](decomp.md#electrical-constraints)) and no DECOMP code where an entity id belongs; the names the deck gives its expressions, aliases and data terms stay. Then `novomodelo validate` on the converted case exits 0. The conversion needs only the deck, the validation the novomodelo binary. |
 
 ### A DECOMP deck carrying `VI` water travel time, plus a novomodelo binary
 
@@ -94,6 +94,24 @@ Four tests in `tests/decomp/test_contracts.py` read novomodelo's
 copies vendored under `tests/fixtures/novomodelo_schemas/` and
 `tests/fixtures/novomodelo_d41/`, so the tests run everywhere. Refresh both
 copies from the novomodelo repository whenever `MIN_NOVOMODELO_VERSION` moves.
+
+`tests/fixtures/novomodelo_contracts/` holds the contract fixtures that
+novomodelo owns and its own loader accepts, `generic_constraints_contract.json`
+and `generic_constraint_bounds_contract.parquet`, and
+`tests/fixtures/novomodelo_schemas/` holds novomodelo's
+`generic_constraints.schema.json` and `generic_parameters.schema.json`.
+`tests/decomp/test_generic_constraints_contract.py` converts synthetic cards,
+in their long and their short forms, and checks that the generic-constraints
+document equals the JSON fixture byte for byte, that the bounds table equals
+the Parquet fixture column by column (names, types, nullability and values,
+since the Parquet bytes carry the writer's version), that the fixture, the
+document and the parameter entries validate against the two schemas, and that
+every `@name` the texts cite is a declared expression or parameter. These four
+files are `cp` copies from the novomodelo repository: when novomodelo changes
+one, copy it again; never edit it here or generate it from the emitter. A
+failing contract test means the two repositories now disagree on the format,
+not that a fixture is out of date and needs regenerating: settle the change in
+whichever repository is wrong.
 
 ## Checks run by hand
 
@@ -160,18 +178,6 @@ These checks are run by hand and recorded so they can be repeated.
 | Check | Verified |
 | --- | --- |
 | `PEE-CONFIG-PER` operating state against curtailment | The deck's `PEE-CONFIG-PER` declares each park `centralizado` or `fixo`. Matching each park to its converted source by name, every `centralizado` park and no other carries `allow_curtailment: true`; the `fixo` parks and every `PQ` series stay must-run, and `penalties.json` prices curtailment at `PCORTEOL`. Captured in October 2026. |
-
-### Two LIBs DECOMP decks, with `peq_` terms, period-only inequalities and load-driven activation rules
-
-| Check | Verified |
-| --- | --- |
-| LIBs electrical restrictions | Every restriction of the shadow-process deck's `lib_restricao-eletrica-especial.csv` converts, among them the ones reading `peq_<name>_<subsystem>` series and the ones declared only by `RESTRICAO-ELETRICA-INEQUACAO-PERIODO-PATAMAR` rows. On a copy of `DEC_ONS_062026_RV0_VE_LPPs_COMPLETAS`, whose `RESTRICAO-ELETRICA-HABILITA` rules compare the `DP` load and aliases, the restrictions the conversion leaves inactive are the ones an independent evaluation of every rule, stage and block finds inactive, and the restrictions whose limit is `1E+31` convert with that side unbounded. Captured in October 2026. |
-
-### The same copy of the complete deck, with the GNL plant's `GL` generation varied
-
-| Check | Verified |
-| --- | --- |
-| GNL `ger_usit` abated with its `GL` commanded generation | On the copy of `DEC_ONS_062026_RV0_VE_LPPs_COMPLETAS`, the restrictions whose `GPC`/`GPC2` expressions include the `ger_usit` of the `dadgnl` GNL plant convert, and their bound is the deck's limit less the formula coefficient times the plant's commanded generation. A further copy with that plant's `GL` generation made different per block, and in one week of the monthly stage, moves each such bound in every active cell by its formula coefficient times the change in the block's commanded value, the monthly stage taking the `duracao`-weighted mean of its `GL` weeks; no other restriction moves. Captured in October 2026. |
 
 ### A DECOMP deck with GNL plants, exported back to DECOMP's cut files
 
@@ -256,6 +262,19 @@ No run of this check is recorded yet; the row says what a run verifies.
 | Check | Verifies |
 | --- | --- |
 | `compare novomodelo` on two real outputs | One deck is converted with two bridge releases, each into a new directory, and each case is solved by the novomodelo release its bridge pairs with. `novomodelo-bridge compare novomodelo <older case>/output <newer case>/output --format all --out-dir <new directory>` then exits 0. The terminal header and the report title carry each run's version. Plants, buses and lines pair by name, with none reported on one side only. The per-stage bound lines of the plant detail and the line limits of the network tab are drawn from `constraints/hydro_bounds.parquet` and `constraints/line_bounds.parquet`, which only a real case holds. A result the older release did not write is listed under Results unavailable and does not stop the run. The final lower bounds and gaps of the Overview tab equal the last rows of each run's `training/convergence.parquet`. The newer output compared with itself gives the `--json` status `ok` and the `same-output-compared` note. An existing `comparison_artifacts/` in either output is left as it was. |
+
+### A NEWAVE case with entries past its 36th study month, converted with each horizon option
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+Both rows use the same deck and the same NEWAVE run: a case with its published results and nwlistop tables, whose `exph.dat` or `expt.dat` hold entries dated after its 36th study month and within its post-study. Each case is converted into a new directory and solved by the novomodelo release the bridge pairs with before `compare newave --format all` runs against the NEWAVE run.
+
+| Check | Verifies |
+| --- | --- |
+| `--study-months 36` | `stages.json` holds 36 study stages plus the deck's post-study stages. The shortened-study summary and the table of entries kept from operating list the entries the deck dates after month 36. `compare newave` exits 0 with no mismatch warning, states 36 study months beside the deck's on the console and the Overview tab, and draws the study-end line on the stage charts, Hydro Detail and Thermal Detail included, which only a real result deck draws. A run records how many NEWAVE months are published past the case's last month. |
+| `--post-study-months Q`, with Q below 12 times the deck's `num_anos_pos_estudo` and not a multiple of 12 (a part year, such as 18) | A run states Q against the deck's post-study months, the months cut, and whether Q is a whole number of years. `stages.json` holds the deck's study months plus Q stages. The table of entries kept from operating lists the entries dated in the months cut. `compare newave` states both post-study lengths with no mismatch warning. A run records how many NEWAVE months are published past the case's last month, the novomodelo version and the capture month. |
+
+When a run finds a published tail long enough to mislead on the charts, the comparison gains a case-end mark in a change of its own.
 
 ## Excerpts still to capture
 

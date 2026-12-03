@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typer
 
-from novomodelo_bridge.cli.args import CheckArgs
+from novomodelo_bridge.cli.args import CheckArgs, NewaveCheckArgs
 from novomodelo_bridge.cli.failure import _emit_convert_json
 from novomodelo_bridge.cli.verdict import build_verdict, check_summary
 from novomodelo_bridge.core.preflight import PreflightResult, PreflightVerdict
@@ -67,8 +67,13 @@ def _run_decomp_check(args: CheckArgs) -> None:
     _render_and_exit(args, run_decomp_preflight(args.src), "check decomp")
 
 
-def _run_check(args: CheckArgs) -> None:
+def _run_check(args: NewaveCheckArgs) -> None:
     """Execute the check newave subcommand. Writes no files; runs no pipeline."""
     from novomodelo_bridge.newave.preflight import run_preflight
 
-    _render_and_exit(args, run_preflight(args.src), "check newave")
+    result = run_preflight(
+        args.src,
+        study_months=args.study_months,
+        post_study_months=args.post_study_months,
+    )
+    _render_and_exit(args, result, "check newave")

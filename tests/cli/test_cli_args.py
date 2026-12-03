@@ -20,9 +20,20 @@ from novomodelo_bridge.cli.args import (
     CompareArgs,
     ConvertArgs,
     DashboardArgs,
+    DecompConvertArgs,
+    NewaveCheckArgs,
+    NewaveConvertArgs,
 )
 
-_FAMILIES = (ConvertArgs, CompareArgs, CheckArgs, DashboardArgs)
+_FAMILIES = (
+    ConvertArgs,
+    NewaveConvertArgs,
+    DecompConvertArgs,
+    CompareArgs,
+    CheckArgs,
+    NewaveCheckArgs,
+    DashboardArgs,
+)
 
 
 class _CommonKwargs(TypedDict):
@@ -137,9 +148,28 @@ def test_dashboard_args_frozen_instance_raises_on_assignment() -> None:
         setattr(args, "open_browser", True)
 
 
-def test_convert_args_no_fcf_defaults_false() -> None:
-    """ConvertArgs.no_fcf defaults to False (only `convert decomp` sets it)."""
-    args = ConvertArgs(
+def test_convert_args_has_no_single_track_field() -> None:
+    """A flag only one convert command takes is a field of that track's class."""
+    shared = {f.name for f in dataclasses.fields(ConvertArgs)}
+    assert shared.isdisjoint({"no_fcf", "study_months", "post_study_months"})
+
+
+def test_check_args_has_no_single_track_field() -> None:
+    """A flag only ``check newave`` takes is a field of ``NewaveCheckArgs``."""
+    shared = {f.name for f in dataclasses.fields(CheckArgs)}
+    assert shared.isdisjoint({"study_months", "post_study_months"})
+
+
+def test_newave_check_args_options_default_none() -> None:
+    """Both horizon options default to None (the deck's own study and post-study)."""
+    args = NewaveCheckArgs(**_common_kwargs(), src=Path("src"))
+    assert args.study_months is None
+    assert args.post_study_months is None
+
+
+def test_decomp_convert_args_no_fcf_defaults_false() -> None:
+    """DecompConvertArgs.no_fcf defaults to False (`convert decomp` sets it)."""
+    args = DecompConvertArgs(
         **_common_kwargs(),
         src=Path("src"),
         dst=Path("dst"),
@@ -149,6 +179,34 @@ def test_convert_args_no_fcf_defaults_false() -> None:
         dry_run=False,
     )
     assert args.no_fcf is False
+
+
+def test_newave_convert_args_study_months_defaults_none() -> None:
+    """NewaveConvertArgs.study_months defaults to None (the full deck horizon)."""
+    args = NewaveConvertArgs(
+        **_common_kwargs(),
+        src=Path("src"),
+        dst=Path("dst"),
+        validate=False,
+        force=False,
+        diagnostics_json=None,
+        dry_run=False,
+    )
+    assert args.study_months is None
+
+
+def test_newave_convert_args_post_study_months_defaults_none() -> None:
+    """NewaveConvertArgs.post_study_months defaults to None (the deck's post-study)."""
+    args = NewaveConvertArgs(
+        **_common_kwargs(),
+        src=Path("src"),
+        dst=Path("dst"),
+        validate=False,
+        force=False,
+        diagnostics_json=None,
+        dry_run=False,
+    )
+    assert args.post_study_months is None
 
 
 def _type_checking_guarded_node_ids(tree: ast.Module) -> set[int]:

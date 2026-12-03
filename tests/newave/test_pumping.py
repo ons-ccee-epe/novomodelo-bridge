@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, PropertyMock
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
@@ -18,6 +21,10 @@ from novomodelo_bridge.newave.converters.pumping import (
     pumping_station_id_map,
     read_pumping_inputs,
 )
+from novomodelo_bridge.newave.horizon import study_horizon
+
+if TYPE_CHECKING:
+    from inewave.newave import Dger
 
 
 def _mock_case(
@@ -54,6 +61,63 @@ def _mock_case(
     case.hydro_plants = pd.DataFrame({"codigo_usina": sorted(confhd_codes or ())})
 
     return case
+
+
+def _pumping_case(
+    study_months: int | None = None,
+    post_study_months: int | None = None,
+    *,
+    n_blocks: int = 1,
+    start_month: int = 1,
+    num_anos: int = 3,
+    num_anos_pos: int = 1,
+) -> MagicMock:
+    dger = cast(
+        "Dger",
+        SimpleNamespace(
+            ano_inicio_estudo=2024,
+            mes_inicio_estudo=start_month,
+            num_anos_estudo=num_anos,
+            num_anos_pos_estudo=num_anos_pos,
+        ),
+    )
+    case = MagicMock()
+    case.horizon = study_horizon(dger, study_months, post_study_months)
+    case.patamar.numero_patamares = n_blocks
+    return case
+
+
+def _limits(rows: list[tuple[date, date | None, float, float]]) -> PumpingInputs:
+    return PumpingInputs(
+        stations=pd.DataFrame(),
+        limits=pd.DataFrame(
+            [
+                {
+                    "codigo_estacao": 1,
+                    "patamar": 1,
+                    "data_inicio": start,
+                    "data_fim": end,
+                    "limite_inferior": lower,
+                    "limite_superior": upper,
+                }
+                for start, end, lower, upper in rows
+            ]
+        ),
+    )
+
+
+def _by_stage(table: pa.Table, column: str) -> dict[int, float]:
+    return dict(
+        zip(
+            table.column("stage_id").to_pylist(),
+            table.column(column).to_pylist(),
+            strict=True,
+        )
+    )
+
+
+def _stages(table: pa.Table | None) -> list[int]:
+    return [] if table is None else sorted(table.column("stage_id").to_pylist())
 
 
 class TestReadPumpingInputs:
@@ -331,27 +395,6 @@ class TestConvertPumpingStations:
 class TestConvertPumpingBounds:
     """Tests for convert_pumping_bounds function."""
 
-    def _mock_case_with_horizon(
-        self, start: date, total_stages: int, n_blocks: int = 3
-    ) -> tuple[MagicMock, list[date]]:
-        """Create a mock case with a real-ish horizon for bounds tests."""
-        case = MagicMock()
-        case.horizon.start_year = start.year
-        case.horizon.start_month = start.month
-        case.patamar.numero_patamares = n_blocks
-
-        # Build stage dates starting from start month
-        stage_dates = []
-        y, m = start.year, start.month
-        for _ in range(total_stages):
-            stage_dates.append(date(y, m, 1))
-            m += 1
-            if m > 12:
-                m = 1
-                y += 1
-
-        return case, stage_dates
-
     def test_none_when_inputs_none(self) -> None:
         case = MagicMock()
         result = convert_pumping_bounds(case, None, {})
@@ -371,8 +414,7 @@ class TestConvertPumpingBounds:
             lambda _: stage_dates,
         )
 
-        case = MagicMock()
-        case.patamar.numero_patamares = 3
+        case = _pumping_case(n_blocks=3)
 
         limits_df = pd.DataFrame(
             [
@@ -402,8 +444,7 @@ class TestConvertPumpingBounds:
             lambda _: stage_dates,
         )
 
-        case = MagicMock()
-        case.patamar.numero_patamares = 3
+        case = _pumping_case(n_blocks=3)
 
         limits_df = pd.DataFrame(
             [
@@ -432,8 +473,7 @@ class TestConvertPumpingBounds:
             lambda _: stage_dates,
         )
 
-        case = MagicMock()
-        case.patamar.numero_patamares = 3
+        case = _pumping_case(n_blocks=3)
 
         # patamar 2 -> block_id 1
         limits_df = pd.DataFrame(
@@ -462,8 +502,7 @@ class TestConvertPumpingBounds:
             lambda _: stage_dates,
         )
 
-        case = MagicMock()
-        case.patamar.numero_patamares = 3
+        case = _pumping_case(n_blocks=3)
 
         # Multiple stations, multiple stages, multiple blocks
         limits_df = pd.DataFrame(
@@ -505,8 +544,7 @@ class TestConvertPumpingBounds:
             lambda _: stage_dates,
         )
 
-        case = MagicMock()
-        case.patamar.numero_patamares = 3
+        case = _pumping_case(n_blocks=3)
 
         limits_df = pd.DataFrame(
             [
@@ -526,3 +564,178 @@ class TestConvertPumpingBounds:
         with pytest.raises(SourceFileError) as exc_info:
             convert_pumping_bounds(case, inputs, station_ids)
         assert "invalid patamar 5" in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "cutoff", "total"),
+        [
+            pytest.param(None, None, 48, 48, id="deck"),
+            pytest.param(None, 0, 36, 36, id="q-zero"),
+            pytest.param(None, 6, 42, 42, id="q-part-year-less"),
+            pytest.param(None, 12, 48, 48, id="deck-post-study"),
+            pytest.param(None, 18, 48, 54, id="q-part-year-more"),
+            pytest.param(None, 24, 48, 60, id="q-added"),
+            pytest.param(20, None, 20, 32, id="shortened"),
+            pytest.param(20, 6, 20, 26, id="shortened-part-year"),
+            pytest.param(20, 24, 20, 44, id="n-and-q-added"),
+        ],
+    )
+    def test_pumping_limits_follow_the_year_before_the_cutoff(
+        self,
+        study_months: int | None,
+        post_study_months: int | None,
+        cutoff: int,
+        total: int,
+    ) -> None:
+        months = [date(2024 + s // 12, s % 12 + 1, 1) for s in range(60)]
+        inputs = _limits([(m, m, float(s), 100.0 + s) for s, m in enumerate(months)])
+
+        table = convert_pumping_bounds(
+            _pumping_case(study_months, post_study_months), inputs, {1: 0}
+        )
+
+        def source(t: int) -> int:
+            return t if t < cutoff else cutoff - 12 + (t - cutoff) % 12
+
+        assert table is not None
+        assert _by_stage(table, "max_m3s") == {
+            t: 100.0 + source(t) for t in range(total)
+        }
+        assert _by_stage(table, "min_m3s") == {
+            t: float(source(t)) for t in range(total)
+        }
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "data_inicio", "data_fim", "stages"),
+        [
+            pytest.param(
+                20, None, date(2024, 1, 1), None, [*range(32)], id="open-ended"
+            ),
+            pytest.param(
+                20,
+                None,
+                date(2024, 1, 1),
+                date(2025, 5, 1),
+                [*range(17), *range(20, 29)],
+                id="ends-in-the-year-before",
+            ),
+            pytest.param(
+                20, None, date(2025, 9, 1), None, [], id="starts-at-the-transition"
+            ),
+            pytest.param(
+                20,
+                None,
+                date(2025, 3, 1),
+                None,
+                [*range(14, 32)],
+                id="starts-in-the-year-before",
+            ),
+            pytest.param(
+                20,
+                None,
+                date(2025, 3, 1),
+                date(2025, 11, 1),
+                [*range(14, 32)],
+                id="closed-starts-in-the-year-before",
+            ),
+            pytest.param(
+                20,
+                None,
+                date(2025, 3, 1),
+                date(2025, 8, 1),
+                [*range(14, 20), *range(26, 32)],
+                id="closed-ends-at-the-transition",
+            ),
+            pytest.param(
+                None,
+                24,
+                date(2024, 1, 1),
+                date(2027, 5, 1),
+                [*range(41), *range(48, 53)],
+                id="added-months-ends-in-the-last-year",
+            ),
+            pytest.param(
+                None,
+                24,
+                date(2027, 5, 1),
+                None,
+                [*range(40, 60)],
+                id="added-months-starts-in-the-last-year",
+            ),
+            pytest.param(
+                None,
+                24,
+                date(2028, 1, 1),
+                None,
+                [],
+                id="added-months-starts-past-the-deck-end",
+            ),
+        ],
+    )
+    def test_pumping_limits_repeat_only_the_months_their_rows_cover(
+        self,
+        study_months: int | None,
+        post_study_months: int | None,
+        data_inicio: date,
+        data_fim: date | None,
+        stages: list[int],
+    ) -> None:
+        table = convert_pumping_bounds(
+            _pumping_case(study_months, post_study_months),
+            _limits([(data_inicio, data_fim, 0.0, 100.0)]),
+            {1: 0},
+        )
+
+        assert _stages(table) == stages
+
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            pytest.param(
+                [
+                    (date(2024, 3, 1), date(2024, 11, 1), 400.0),
+                    (date(2025, 3, 1), date(2025, 11, 1), 500.0),
+                ],
+                dict.fromkeys([*range(2, 11), *range(20, 23)], 400.0)
+                | dict.fromkeys([*range(14, 20), *range(26, 32)], 500.0),
+                id="seasonal-closed-rows",
+            ),
+            pytest.param(
+                [
+                    (date(2024, 3, 1), date(2024, 11, 1), 400.0),
+                    (date(2025, 3, 1), None, 500.0),
+                ],
+                dict.fromkeys([*range(2, 11), *range(20, 23)], 400.0)
+                | dict.fromkeys([*range(14, 20), *range(23, 32)], 500.0),
+                id="open-ended-after-a-closed-row",
+            ),
+        ],
+    )
+    def test_pumping_limits_of_two_rows_follow_the_year_before_the_cutoff(
+        self,
+        rows: list[tuple[date, date | None, float]],
+        expected: dict[int, float],
+    ) -> None:
+        inputs = _limits([(start, end, 0.0, upper) for start, end, upper in rows])
+
+        table = convert_pumping_bounds(_pumping_case(20), inputs, {1: 0})
+
+        assert table is not None
+        assert _by_stage(table, "max_m3s") == expected
+
+    @pytest.mark.parametrize(
+        ("data_fim", "stages"),
+        [
+            pytest.param(None, [*range(13)], id="open-ended"),
+            pytest.param(date(2024, 12, 1), [0, 12], id="ends-before-the-cutoff"),
+        ],
+    )
+    def test_pumping_limits_on_a_deck_shorter_than_a_year(
+        self, data_fim: date | None, stages: list[int]
+    ) -> None:
+        case = _pumping_case(None, 12, start_month=12, num_anos=1, num_anos_pos=0)
+
+        table = convert_pumping_bounds(
+            case, _limits([(date(2024, 12, 1), data_fim, 0.0, 100.0)]), {1: 0}
+        )
+
+        assert _stages(table) == stages

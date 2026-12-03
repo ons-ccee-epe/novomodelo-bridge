@@ -19,6 +19,7 @@ from novomodelo_bridge.cli.verdict import (
     convert_summary,
     dashboard_summary,
     decomp_dataset_summary,
+    newave_dataset_summary,
     version_dataset_summary,
 )
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
@@ -29,6 +30,7 @@ from novomodelo_bridge.comparators.verdict import (
 )
 from novomodelo_bridge.comparators.version.results import build_version_dataset
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity
 from tests.conftest import _empty_fake_dataset, _fake_dataset
 from tests.novomodelo_output_builders import SolvedCaseSpec, build_solved_case
@@ -182,6 +184,63 @@ class TestCompareSummary:
         assert result["far_variables"] == []
 
 
+_HORIZON = ComparedHorizon(53, 53, "2031-01", "2030-12", 48, 60, "2034-12")
+
+
+def _with_horizon(dataset: ComparisonDataset) -> ComparisonDataset:
+    dataset.metadata[METADATA_KEY] = _HORIZON.to_dict()
+    return dataset
+
+
+class TestNewaveDatasetSummary:
+    """``newave_dataset_summary`` -- the ``compare newave --json`` payload
+    builder: the six headline keys, then the study-horizon record."""
+
+    def test_keys_are_the_headline_then_the_study_horizon(self) -> None:
+        result = newave_dataset_summary(_with_horizon(_fake_dataset()))
+
+        assert list(result) == [
+            "tolerance",
+            "total",
+            "close",
+            "moderate",
+            "far",
+            "far_variables",
+            "study_horizon",
+        ]
+
+    def test_headline_equals_compare_summary_of_the_dataset_verdict(self) -> None:
+        dataset = _with_horizon(_fake_dataset())
+
+        result = newave_dataset_summary(dataset)
+
+        headline = compare_summary(build_compare_verdict(dataset))
+        assert {key: result[key] for key in headline} == headline
+        assert result["total"] == 2
+        assert (result["close"], result["moderate"], result["far"]) == (1, 0, 1)
+
+    def test_study_horizon_is_the_stored_record(self) -> None:
+        result = newave_dataset_summary(_with_horizon(_fake_dataset()))
+
+        assert result["study_horizon"] == _HORIZON.to_dict()
+
+    def test_study_horizon_is_null_without_a_record(self) -> None:
+        result = newave_dataset_summary(_fake_dataset())
+
+        assert result["study_horizon"] is None
+
+    def test_result_shares_no_container_with_the_dataset_metadata(self) -> None:
+        dataset = _with_horizon(_fake_dataset())
+
+        result = newave_dataset_summary(dataset)
+        record = result["study_horizon"]
+        assert isinstance(record, dict)
+        record["study_months"] = 36
+        record["case_end_month"] = "2031-01"
+
+        assert dataset.metadata[METADATA_KEY] == _HORIZON.to_dict()
+
+
 class TestCoerceUnmappedCode:
     """`decomp_dataset_summary`'s `unmapped` coercion — regression for the
     network level's `[de, para]` corridor pairs (which crashed `int([...])`)."""
@@ -216,7 +275,15 @@ class TestDecompDatasetSummary:
             "stages",
             "variables",
             "unmapped",
+            "study_horizon",
         ]
+
+    def test_study_horizon_is_null(self) -> None:
+        dataset = _fake_dataset()
+
+        summary = decomp_dataset_summary(dataset)
+
+        assert summary["study_horizon"] is None
 
     def test_headline_fields_match_build_compare_verdict(self) -> None:
         dataset = _fake_dataset()

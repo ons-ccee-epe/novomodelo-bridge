@@ -25,7 +25,9 @@ import datetime
 import importlib.util
 import json
 import logging
-from collections.abc import Generator, Iterator
+import re
+import shutil
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypedDict
@@ -47,6 +49,7 @@ from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.files import NewaveFiles
+from novomodelo_bridge.novomodelo.constraint_expr import GenericConstraintEcho
 
 # Shared skip marker for tier-2 tests that need `novomodelo-python` (`import
 # novomodelo`). It skips them in an environment installed without
@@ -121,6 +124,57 @@ def case_json_floats(case_dir: Path) -> list[float]:
     return floats
 
 
+def plotly_payloads(html: str) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
+    """The traces and layout of every ``Plotly.newPlot(`` call in *html*, in order."""
+    decoder = json.JSONDecoder()
+    payloads: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+    for call in re.finditer(r"Plotly\.newPlot\([^,]*, ", html):
+        traces, end = decoder.raw_decode(html, call.end())
+        layout, _ = decoder.raw_decode(html, end + 2)
+        payloads.append((traces, layout))
+    return payloads
+
+
+def _title_text(title: Any) -> str:
+    return str(title.get("text", "") if isinstance(title, dict) else title or "")
+
+
+def _x_axis_suffixes(layout: dict[str, Any]) -> list[str]:
+    numbered = [
+        (int(match[1] or 1), match[1])
+        for key in layout
+        if (match := re.fullmatch(r"xaxis(\d*)", key))
+    ]
+    return [suffix for _, suffix in sorted(numbered)]
+
+
+def stage_chart_payloads(html: str) -> list[tuple[str, dict[str, Any]]]:
+    """The ``(title, layout)`` of each chart in *html* with a stage x axis."""
+    return [
+        (_title_text(layout.get("title")), layout)
+        for _, layout in plotly_payloads(html)
+        if any(
+            _title_text(layout[f"xaxis{s}"].get("title")).startswith("Stage")
+            for s in _x_axis_suffixes(layout)
+        )
+    ]
+
+
+def x_axis_refs(layout: dict[str, Any]) -> list[tuple[str, str]]:
+    """The ``(xref, yref)`` a shape uses to span each x axis of *layout*, in axis order."""
+    return [(f"x{s}", f"y{s} domain") for s in _x_axis_suffixes(layout)]
+
+
+def study_end_lines(layout: dict[str, Any], study_months: int) -> list[tuple[str, str]]:
+    """The ``(xref, yref)`` of each dotted line of *layout* at the end of the study."""
+    return [
+        (shape["xref"], shape["yref"])
+        for shape in layout.get("shapes", [])
+        if shape.get("line", {}).get("dash") == "dot"
+        and shape.get("x0") == study_months - 0.5
+    ]
+
+
 @pytest.fixture
 def decomp_mini_deck() -> Path:
     """Path to the committed DECOMP mini-deck under ``tests/decks/decomp_mini/``.
@@ -177,6 +231,9 @@ def branching_vazoes() -> Generator[None]:
         yield
 
 
+NEWAVE_MINI_DECK = Path(__file__).parent / "decks" / "newave_mini"
+
+
 @pytest.fixture
 def newave_mini_deck() -> Path:
     """Path to the committed NEWAVE mini-deck under ``tests/decks/newave_mini/``.
@@ -185,7 +242,192 @@ def newave_mini_deck() -> Path:
     ``convert_newave_case`` and validates the result with the real
     ``novomodelo.io.validate`` — see ``tests/newave/test_convert_newave_e2e.py``.
     """
-    return Path(__file__).parent / "decks" / "newave_mini"
+    return NEWAVE_MINI_DECK
+
+
+def _fixed(width: int, *fields: tuple[int, str]) -> str:
+    buf = [" "] * width
+    for start, text in fields:
+        buf[start : start + len(text)] = text
+    return "".join(buf).rstrip()
+
+
+_EXPH_HEADER = (
+    " NUM  NOME        INICIO ENCH. DURACAO %VOL.MORTO  DATA ENTRADA POT.   MAQ. CONJ.",
+    " XXXX XXXXXXXXXXXX XX/XXXX      XX  XXX.X     XX/XXXX  XXXX.X  XX  X",
+)
+_EXPH_PLANTS = (
+    (
+        ((0, " 260"), (5, "ESTRELA"), (18, "03/2030"), (31, " 4"), (35, "    0.0")),
+        (
+            (0, " 260"),
+            (5, "ESTRELA"),
+            (44, "07/2030"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (18, "06/2029"),
+            (31, " 6"),
+            (35, "    0.0"),
+        ),
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (44, "12/2029"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "   9"),
+            (5, "JAGUARA"),
+            (44, "03/2030"),
+            (52, " 106.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+)
+_EXPT_HEADER = (
+    " NUM   TIPO   MODIF  MI ANOI MF ANOF",
+    " XXXX XXXXX XXXXXXXX XX XXXX XX XXXX",
+)
+_EXPT_ROWS = (
+    (
+        (0, " 491"),
+        (5, "POTEF"),
+        (11, "  200.00"),
+        (20, "01 2030"),
+        (37, "CAMPO GRANDE"),
+    ),
+    (
+        (0, "   1"),
+        (5, "GTMIN"),
+        (11, "    0.00"),
+        (20, "01 2030"),
+        (28, "12 2030"),
+        (37, "ANGRA 1"),
+    ),
+)
+
+_CUT_EXPH_PLANTS = (
+    (
+        ((0, " 260"), (5, "ESTRELA"), (18, "03/2032"), (31, " 4"), (35, "    0.0")),
+        (
+            (0, " 260"),
+            (5, "ESTRELA"),
+            (44, "07/2032"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (18, "10/2031"),
+            (31, " 6"),
+            (35, "    0.0"),
+        ),
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (44, "04/2032"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "   9"),
+            (5, "JAGUARA"),
+            (44, "03/2032"),
+            (52, " 106.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+)
+_CUT_EXPT_ROWS = (
+    (
+        (0, " 491"),
+        (5, "POTEF"),
+        (11, "  200.00"),
+        (20, "01 2032"),
+        (37, "CAMPO GRANDE"),
+    ),
+    (
+        (0, "   1"),
+        (5, "GTMIN"),
+        (11, "    0.00"),
+        (20, "01 2032"),
+        (28, "12 2032"),
+        (37, "ANGRA 1"),
+    ),
+)
+
+
+def _write_entry_overlay(
+    dst: Path,
+    plants: tuple[tuple[tuple[tuple[int, str], ...], ...], ...],
+    expt_rows: tuple[tuple[tuple[int, str], ...], ...],
+) -> Path:
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    exph = [*_EXPH_HEADER, ""]
+    for plant in plants:
+        exph += [*(_fixed(70, *row) for row in plant), "9999"]
+    expt = [*_EXPT_HEADER, *(_fixed(80, *row) for row in expt_rows)]
+    (dst / "exph.dat").write_text("\n".join(exph) + "\n", encoding="utf-8")
+    (dst / "expt.dat").write_text("\n".join(expt) + "\n", encoding="utf-8")
+    return dst
+
+
+def write_dormant_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with an ``exph.dat`` and an ``expt.dat``
+    that bring entries in after the transition of a 36-month study (2029-08):
+    a filling not started (ESTRELA, 260), a filling in progress (FOZ DO PRATA,
+    96), one machine of an existing plant (JAGUARA, 9) and a POTEF thermal
+    (CAMPO GRANDE, 491), plus a GTMIN change (ANGRA 1, 1) that is only counted.
+    """
+    return _write_entry_overlay(dst, _EXPH_PLANTS, _EXPT_ROWS)
+
+
+def write_cut_months_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with an ``exph.dat`` and an ``expt.dat``
+    whose entries are dated after the end of a case with one post-study year
+    (2031-12): a filling not started (ESTRELA, 260), a filling in progress (FOZ DO
+    PRATA, 96), one machine of an existing plant (JAGUARA, 9) and a POTEF thermal
+    (CAMPO GRANDE, 491), plus a GTMIN change (ANGRA 1, 1).
+    """
+    return _write_entry_overlay(dst, _CUT_EXPH_PLANTS, _CUT_EXPT_ROWS)
+
+
+def write_post_study_copy(dst: Path, years: int) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with *years* in the ``dger.dat``
+    ``num_anos_pos_estudo`` (the line above ``No. DE ANOS POS FINAL``): the deck
+    NEWAVE would run with *years* post-study years.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    path = dst / "dger.dat"
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("No. DE ANOS POS ") and "FINAL" not in line
+    )
+    lines[index] = f"{lines[index][:21]}{years:>4}{lines[index][25:]}"
+    path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
 
 
 @pytest.fixture
@@ -751,6 +993,7 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
     """
     fake_case = MagicMock()
     fake_case.id_map = fake_id_map
+    fake_case.horizon.differs_from_deck = False
     return [
         patch(
             "novomodelo_bridge.newave.pipeline.NewaveCase.from_directory",
@@ -908,39 +1151,107 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
 EchoTerm = tuple[int, str, int, int | None, str, float, float | None, float | None]
 
 
-def write_generic_constraint_echo(output_dir: Path, terms: list[EchoTerm]) -> None:
-    """Write a synthetic ``generic_constraints/resolved_echo.parquet``.
+def generic_constraint_echo(
+    terms: list[EchoTerm],
+    *,
+    flags: Mapping[int, tuple[bool, bool, bool]] | None = None,
+) -> GenericConstraintEcho:
+    """A synthetic echo, as novomodelo writes ``generic_constraints/rows.parquet``
+    and ``terms.parquet``.
 
     The ``variable`` text follows novomodelo's rendering (``kind(id=N, block=all)``);
-    ``variable_kind`` is its prefix and ``term_index`` its position within the
-    ``(constraint, stage, block)`` row.
+    ``variable_kind`` is its prefix, the entity, block and bus ids its ``id=``,
+    ``block=`` and ``bus=`` numbers, and ``term_index`` its position within the
+    ``(constraint, stage, block)`` row, whose bounds are its first term's.
+    *flags* maps a constraint id to its rows' ``(lower_per_solve,
+    upper_per_solve, has_active_when)``, all false by default.
     """
-    import pyarrow.parquet as pq
+
+    def label_id(label: str, key: str) -> int | None:
+        found = re.search(rf"\b{key}=(\d+)", label)
+        return int(found.group(1)) if found else None
 
     positions: dict[tuple[int, int, int | None], int] = {}
+    rows: dict[tuple[int, int, int | None], tuple[str, float | None, float | None]] = {}
     term_index: list[int] = []
-    for cid, _name, stage, block, *_rest in terms:
+    for cid, name, stage, block, _variable, _coefficient, lower, upper in terms:
         key = (cid, stage, block)
         term_index.append(positions.get(key, 0))
         positions[key] = term_index[-1] + 1
-    table = pa.table(
+        rows.setdefault(key, (name, lower, upper))
+    keys = list(rows)
+    row_flags = [(flags or {}).get(key[0], (False, False, False)) for key in keys]
+    row_frame = pl.DataFrame(
         {
-            "stage_id": pa.array([t[2] for t in terms], pa.int32()),
-            "block_id": pa.array([t[3] for t in terms], pa.int32()),
-            "constraint_id": pa.array([t[0] for t in terms], pa.int32()),
-            "constraint_name": pa.array([t[1] for t in terms], pa.string()),
-            "term_index": pa.array(term_index, pa.int32()),
-            "variable_kind": pa.array([t[4].split("(")[0] for t in terms], pa.string()),
-            "variable": pa.array([t[4] for t in terms], pa.string()),
-            "coefficient": pa.array([t[5] for t in terms], pa.float64()),
-            "bound_lower": pa.array([t[6] for t in terms], pa.float64()),
-            "bound_upper": pa.array([t[7] for t in terms], pa.float64()),
-            "derived_shape": pa.array(["floor"] * len(terms), pa.string()),
-            "slack_enabled": pa.array([True] * len(terms), pa.bool_()),
-            "slack_penalty": pa.array([1.0] * len(terms), pa.float64()),
-            "slack_penalty_basis": pa.array(["per_unit"] * len(terms), pa.string()),
-        }
+            "stage_id": [k[1] for k in keys],
+            "block_id": [k[2] for k in keys],
+            "constraint_id": [k[0] for k in keys],
+            "constraint_name": [rows[k][0] for k in keys],
+            "bound_lower": [rows[k][1] for k in keys],
+            "bound_upper": [rows[k][2] for k in keys],
+            "derived_shape": ["floor"] * len(keys),
+            "slack_enabled": [True] * len(keys),
+            "slack_penalty": [1.0] * len(keys),
+            "slack_penalty_basis": ["per_unit"] * len(keys),
+            "lower_per_solve": [f[0] for f in row_flags],
+            "upper_per_solve": [f[1] for f in row_flags],
+            "has_active_when": [f[2] for f in row_flags],
+        },
+        schema={
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "constraint_id": pl.Int32,
+            "constraint_name": pl.String,
+            "bound_lower": pl.Float64,
+            "bound_upper": pl.Float64,
+            "derived_shape": pl.String,
+            "slack_enabled": pl.Boolean,
+            "slack_penalty": pl.Float64,
+            "slack_penalty_basis": pl.String,
+            "lower_per_solve": pl.Boolean,
+            "upper_per_solve": pl.Boolean,
+            "has_active_when": pl.Boolean,
+        },
     )
-    path = output_dir / "generic_constraints" / "resolved_echo.parquet"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(table, path)
+    term_frame = pl.DataFrame(
+        {
+            "stage_id": [t[2] for t in terms],
+            "block_id": [t[3] for t in terms],
+            "constraint_id": [t[0] for t in terms],
+            "term_index": term_index,
+            "variable_kind": [t[4].split("(")[0] for t in terms],
+            "variable": [t[4] for t in terms],
+            "variable_entity_id": [label_id(t[4], "id") for t in terms],
+            "variable_block_id": [label_id(t[4], "block") for t in terms],
+            "variable_bus_id": [label_id(t[4], "bus") for t in terms],
+            "coefficient": [t[5] for t in terms],
+        },
+        schema={
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "constraint_id": pl.Int32,
+            "term_index": pl.Int32,
+            "variable_kind": pl.String,
+            "variable": pl.String,
+            "variable_entity_id": pl.Int32,
+            "variable_block_id": pl.Int32,
+            "variable_bus_id": pl.Int32,
+            "coefficient": pl.Float64,
+        },
+    )
+    return GenericConstraintEcho(row_frame, term_frame)
+
+
+def write_generic_constraint_echo(
+    output_dir: Path,
+    terms: list[EchoTerm],
+    *,
+    flags: Mapping[int, tuple[bool, bool, bool]] | None = None,
+) -> None:
+    """Write :func:`generic_constraint_echo` under *output_dir*'s
+    ``generic_constraints/``."""
+    echo = generic_constraint_echo(terms, flags=flags)
+    directory = output_dir / "generic_constraints"
+    directory.mkdir(parents=True, exist_ok=True)
+    echo.rows.write_parquet(directory / "rows.parquet")
+    echo.terms.write_parquet(directory / "terms.parquet")

@@ -1,13 +1,18 @@
 """Resolved generic constraints and their LHS evaluation (presentation-free).
 
 novomodelo writes the generic constraints it actually built into
-``output/generic_constraints/resolved_echo.parquet``: one row per LHS term per
-active ``(stage, block)`` row, with the term's coefficient and the row's bounds
-exactly as the LP received them — every ``@name`` parameter and arithmetic
-over parameters already resolved, and repeated references to one variable
-merged into one term. This module turns that echo into the comparison-ready
-view both the dashboard and the comparator render, so neither re-derives a
-coefficient from the expression text.
+``output/generic_constraints/``: ``rows.parquet`` holds one row per LP row
+(constraint, stage, block) with its bounds, and ``terms.parquet`` one row per
+LHS term of that row with its coefficient and entity ids, exactly as the LP
+received them — every ``@name`` parameter and arithmetic over parameters
+already resolved, and repeated references to one variable merged into one term.
+This module turns that echo into the comparison-ready view both the dashboard
+and the comparator render, so neither re-derives a coefficient from the
+expression text.
+
+A bound novomodelo evaluates per solve is null in ``rows.parquet`` and flagged,
+and a row with an ``active_when`` condition holds only where the condition does;
+:func:`fixed_bounds` draws neither.
 
 Useful-volume terms are shown as useful volume. novomodelo resolves
 ``hydro_useful_volume_final`` to the absolute storage column and moves the
@@ -23,7 +28,6 @@ comparator↔UI boundary.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Mapping
 from typing import NamedTuple
 
@@ -33,10 +37,6 @@ import polars as pl
 from novomodelo_bridge.core.units import HM3_PER_M3S_HOUR
 
 _LOG = logging.getLogger(__name__)
-
-_ENTITY_RE = re.compile(r"\bid=(\d+)")
-_BLOCK_RE = re.compile(r"\bblock=(\d+)")
-_BUS_RE = re.compile(r"\bbus=(\d+)")
 
 #: Stage-level storage terms: evaluated on the block-0 simulation row.
 STORAGE_KINDS = frozenset(
@@ -116,6 +116,17 @@ BOUNDS_SCHEMA = pl.Schema(
         "bound_upper": pl.Float64,
     }
 )
+#: The row flags ``rows.parquet`` carries beside the bounds.
+BOUND_FLAGS: tuple[str, ...] = ("lower_per_solve", "upper_per_solve", "has_active_when")
+RESOLVED_BOUNDS_SCHEMA = pl.Schema(
+    {**BOUNDS_SCHEMA, **dict.fromkeys(BOUND_FLAGS, pl.Boolean)}
+)
+#: ``terms.parquet``'s id columns under the names of :data:`TERMS_SCHEMA`.
+_TERM_ID_COLUMNS = {
+    "variable_entity_id": "entity_id",
+    "variable_block_id": "term_block_id",
+    "variable_bus_id": "bus_id",
+}
 BLOCK_HOURS_SCHEMA = pl.Schema(
     {"stage_id": pl.Int32, "block_id": pl.Int32, "hours": pl.Float64}
 )
@@ -134,11 +145,19 @@ _CONTRIBUTION_SCHEMA = pl.Schema(
 )
 
 
+class GenericConstraintEcho(NamedTuple):
+    """novomodelo's ``generic_constraints/rows.parquet`` and ``terms.parquet``."""
+
+    rows: pl.DataFrame
+    terms: pl.DataFrame
+
+
 class ResolvedGenericConstraints(NamedTuple):
     """The comparison-ready view of a case's generic constraints.
 
     ``constraints`` holds the declared constraint dicts; ``terms`` and
-    ``bounds`` are keyed by their ids; ``min_storage`` is the per-hydro
+    ``bounds`` (:data:`RESOLVED_BOUNDS_SCHEMA`, the bounds as the echo
+    gives them) are keyed by their ids; ``min_storage`` is the per-hydro
     ``min_storage_hm3`` the useful-volume terms subtract.
     """
 
@@ -150,37 +169,26 @@ class ResolvedGenericConstraints(NamedTuple):
 
 def resolve_generic_constraints(
     constraints: list[dict],
-    echo: pl.DataFrame | None,
+    echo: GenericConstraintEcho | None,
     min_storage: dict[int, float],
 ) -> ResolvedGenericConstraints:
     """Build the comparison-ready view from the declared constraints and the echo.
 
     With no echo the view carries the constraints but no terms or bounds.
     """
-    if echo is None or echo.is_empty():
+    if echo is None or echo.rows.is_empty():
         return ResolvedGenericConstraints(
             constraints,
             pl.DataFrame(schema=TERMS_SCHEMA),
-            pl.DataFrame(schema=BOUNDS_SCHEMA),
+            pl.DataFrame(schema=RESOLVED_BOUNDS_SCHEMA),
             min_storage,
         )
 
-    rows = echo.filter(pl.col("coefficient").is_not_null()).with_columns(
-        pl.col("constraint_id").cast(pl.Int32),
-        pl.col("variable")
-        .str.extract(_ENTITY_RE.pattern, 1)
-        .cast(pl.Int32)
-        .alias("entity_id"),
-        pl.col("variable")
-        .str.extract(_BLOCK_RE.pattern, 1)
-        .cast(pl.Int32)
-        .alias("term_block_id"),
-        pl.col("variable")
-        .str.extract(_BUS_RE.pattern, 1)
-        .cast(pl.Int32)
-        .alias("bus_id"),
+    terms = (
+        echo.terms.rename(_TERM_ID_COLUMNS)
+        .select(list(TERMS_SCHEMA))
+        .cast(TERMS_SCHEMA)
     )
-    terms = rows.select(list(TERMS_SCHEMA)).cast(TERMS_SCHEMA)
 
     vmin = pl.DataFrame(
         {
@@ -198,19 +206,41 @@ def resolve_generic_constraints(
         )
     )
     bounds = (
-        echo.with_columns(pl.col("constraint_id").cast(pl.Int32))
-        .select([*_ROW_KEYS, "bound_lower", "bound_upper"])
-        .unique(subset=_ROW_KEYS, keep="first")
+        echo.rows.select(list(RESOLVED_BOUNDS_SCHEMA))
+        .cast(RESOLVED_BOUNDS_SCHEMA)
         .join(dead, on=_ROW_KEYS, how="left", nulls_equal=True)
         .with_columns(
             (pl.col("bound_lower") - pl.col("dead").fill_null(0.0)),
             (pl.col("bound_upper") - pl.col("dead").fill_null(0.0)),
         )
-        .select(list(BOUNDS_SCHEMA))
-        .cast(BOUNDS_SCHEMA)
+        .select(list(RESOLVED_BOUNDS_SCHEMA))
         .sort(_ROW_KEYS)
     )
     return ResolvedGenericConstraints(constraints, terms, bounds, min_storage)
+
+
+def fixed_bounds(bounds: pl.DataFrame) -> pl.DataFrame:
+    """The endpoints of *bounds* (:data:`RESOLVED_BOUNDS_SCHEMA`) a report
+    draws, as :data:`BOUNDS_SCHEMA`: none of an ``active_when`` row; a side
+    evaluated per solve is already null.
+    """
+    conditional = pl.col("has_active_when")
+    return bounds.with_columns(
+        pl.when(conditional).then(None).otherwise(pl.col(side)).alias(side)
+        for side in ("bound_lower", "bound_upper")
+    ).select(list(BOUNDS_SCHEMA))
+
+
+def undrawn_bound_rows(bounds: pl.DataFrame) -> pl.DataFrame:
+    """``constraint_id`` and the flags of each constraint of *bounds* with a row
+    :func:`fixed_bounds` leaves a side of, the flags any of its rows sets."""
+    flagged = pl.any_horizontal(*(pl.col(flag) for flag in BOUND_FLAGS))
+    return (
+        bounds.filter(flagged)
+        .group_by("constraint_id")
+        .agg(pl.col(flag).any() for flag in BOUND_FLAGS)
+        .sort("constraint_id")
+    )
 
 
 def unsupported_constraint_ids(

@@ -10,6 +10,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _BAND_LINE,
     _REAL_SUBMARKET_ORDER,
     _aggregate_percentile_traces,
+    mark_transition,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
@@ -18,6 +19,7 @@ from novomodelo_bridge.comparators.html_report import (
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_IMPORT
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.core.pandas_utils import as_float
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
@@ -30,6 +32,7 @@ def system_comparison_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Line chart comparing a system variable by stage with p10-p90 band."""
     bus_data = [r for r in results if r.entity_type == "bus" and r.variable == variable]
@@ -69,7 +72,7 @@ def system_comparison_chart(
         "xaxis": {"title": "Stage"},
         "yaxis": {"title": variable},
     }
-
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout)
 
 
@@ -80,6 +83,7 @@ def ree_energy_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Line chart comparing an REE energy variable by stage.
 
@@ -123,7 +127,7 @@ def ree_energy_chart(
         "xaxis": {"title": "Stage"},
         "yaxis": {"title": variable},
     }
-
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout)
 
 
@@ -145,6 +149,7 @@ def system_per_bus_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """2x2 faceted per-bus chart with p10-p90 bands.
 
@@ -264,4 +269,5 @@ def system_per_bus_chart(
         )
         first = False
 
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=nrows * 300 + 80)
