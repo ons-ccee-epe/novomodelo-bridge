@@ -52,9 +52,16 @@ _FILLING_TARGET_DEFICIT_FRACTION = 0.9
 # --- Inflow non-negativity -------------------------------------------------
 #: ``modeling.inflow_non_negativity.method`` for the source-model track, pinned
 #: whatever novomodelo's default is; the DECOMP track pins ``penalty``.
-#: ``truncation`` is NEWAVE's handling: the LP sees a negative incremental inflow
-#: as zero, at no cost, and the inflow lags keep the raw value.
+#: ``truncation`` is NEWAVE's handling: the LP sees a negative inflow as zero, at
+#: no cost, and the inflow lags keep the raw value.
 INFLOW_NON_NEGATIVITY_METHOD = "truncation"
+
+#: ``modeling.inflow_non_negativity.truncation_level`` for the source-model track:
+#: NEWAVE keeps each station's natural inflow non-negative, not the difference
+#: between stations, so an incremental inflow that is negative because the deck
+#: carries a diversion or consumptive use there is kept where the upstream inflow
+#: covers it.
+INFLOW_TRUNCATION_LEVEL = "natural"
 
 #: ``modeling.inflow_residual.distribution`` for the source-model track: the
 #: three-parameter lognormal NEWAVE draws its inflow noise from. The DECOMP track
