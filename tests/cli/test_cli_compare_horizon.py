@@ -610,3 +610,39 @@ def test_a_mismatched_case_records_the_deck_horizon_beside_the_warning(
     assert mismatch["severity"] == "warning"
     assert mismatch["summary"].startswith("The case's stages.json has 101 stages")
     assert mismatched_run.envelope["summary"]["study_horizon"] == _DECK_HORIZON
+
+
+def test_the_console_summary_states_the_case_horizon(
+    fitting_case: Path, tmp_path: Path
+) -> None:
+    result = _run_cli_subprocess(
+        "compare",
+        "newave",
+        str(NEWAVE_MINI_DECK),
+        str(fitting_case),
+        "--out-dir",
+        str(tmp_path / "artifacts"),
+    )
+
+    text = " ".join(result.stdout.split())
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert "Post-study months: 48, where the deck has 60" in text
+    assert "This Novomodelo case ends in Dec 2034." in text
+    assert "Study months:" not in text
+
+
+def test_quiet_prints_no_horizon_line(fitting_case: Path, tmp_path: Path) -> None:
+    result = _run_cli_subprocess(
+        "compare",
+        "newave",
+        str(NEWAVE_MINI_DECK),
+        str(fitting_case),
+        "--quiet",
+        "--out-dir",
+        str(tmp_path / "artifacts"),
+    )
+
+    text = " ".join(result.stdout.split())
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert "Post-study months" not in text
+    assert "case ends in" not in text
