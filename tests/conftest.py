@@ -135,6 +135,46 @@ def plotly_payloads(html: str) -> list[tuple[list[dict[str, Any]], dict[str, Any
     return payloads
 
 
+def _title_text(title: Any) -> str:
+    return str(title.get("text", "") if isinstance(title, dict) else title or "")
+
+
+def _x_axis_suffixes(layout: dict[str, Any]) -> list[str]:
+    numbered = [
+        (int(match[1] or 1), match[1])
+        for key in layout
+        if (match := re.fullmatch(r"xaxis(\d*)", key))
+    ]
+    return [suffix for _, suffix in sorted(numbered)]
+
+
+def stage_chart_payloads(html: str) -> list[tuple[str, dict[str, Any]]]:
+    """The ``(title, layout)`` of each chart in *html* with a stage x axis."""
+    return [
+        (_title_text(layout.get("title")), layout)
+        for _, layout in plotly_payloads(html)
+        if any(
+            _title_text(layout[f"xaxis{s}"].get("title")).startswith("Stage")
+            for s in _x_axis_suffixes(layout)
+        )
+    ]
+
+
+def x_axis_refs(layout: dict[str, Any]) -> list[tuple[str, str]]:
+    """The ``(xref, yref)`` a shape uses to span each x axis of *layout*, in axis order."""
+    return [(f"x{s}", f"y{s} domain") for s in _x_axis_suffixes(layout)]
+
+
+def study_end_lines(layout: dict[str, Any], study_months: int) -> list[tuple[str, str]]:
+    """The ``(xref, yref)`` of each dotted line of *layout* at the end of the study."""
+    return [
+        (shape["xref"], shape["yref"])
+        for shape in layout.get("shapes", [])
+        if shape.get("line", {}).get("dash") == "dot"
+        and shape.get("x0") == study_months - 0.5
+    ]
+
+
 @pytest.fixture
 def decomp_mini_deck() -> Path:
     """Path to the committed DECOMP mini-deck under ``tests/decks/decomp_mini/``.

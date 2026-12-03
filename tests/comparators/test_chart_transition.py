@@ -3,13 +3,30 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 
+import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.charts import (
+    future_cost_chart,
+    immediate_cost_chart,
+    other_costs_chart,
+    thermal_cost_chart,
+)
 from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import ChartNames
-from novomodelo_bridge.core.compared_horizon import ComparedHorizon
+from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
+from novomodelo_bridge.comparators.report_builder import build_comparison_tabs
+from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
 from novomodelo_bridge.ui.theme import TRANSITION_LINE_COLOR
+from tests.conftest import (
+    plotly_payloads,
+    stage_chart_payloads,
+    study_end_lines,
+    x_axis_refs,
+)
 
 SHORTENED = ComparedHorizon(36, 53, "2029-08", "2030-12", 18, 60, "2031-01")
 POST_ONLY = ComparedHorizon(53, 53, "2031-01", "2030-12", 48, 60, "2034-12")
@@ -110,3 +127,109 @@ def test_the_label_follows_the_chart_names():
     layout = {"xaxis": {}}
     mark_transition(layout, SHORTENED, names=ChartNames(candidate="Run B"))
     assert layout["annotations"][0]["text"] == "Run B study ends"
+
+
+def _cost_frames() -> tuple[pl.DataFrame, pl.DataFrame]:
+    nw_sin = pl.DataFrame(
+        {
+            "newave_code": [0, 0, 0, 0],
+            "stage": [0, 0, 1, 1],
+            "variable": ["COPER", "CTERM", "COPER", "CTERM"],
+            "value": [137.0, 100.0, 70.0, 95.0],
+        }
+    )
+    novomodelo = pl.DataFrame(
+        {
+            "stage_id": [0, 1],
+            "immediate_cost": [150.0e6, 50.0e6],
+            "future_cost": [0.0, 0.0],
+            "thermal_cost": [110.0e6, 90.0e6],
+            "anticipated_thermal_cost": [0.0, 0.0],
+            "thermal_cost_total": [110.0e6, 90.0e6],
+        }
+    )
+    return nw_sin, novomodelo
+
+
+def _row(
+    entity_type: str,
+    entity_name: str,
+    newave_code: int,
+    novomodelo_id: int,
+    stage: int,
+    variable: str,
+    newave_value: float,
+    novomodelo_value: float,
+) -> ResultComparison:
+    abs_diff = abs(newave_value - novomodelo_value)
+    return ResultComparison(
+        entity_type,
+        entity_name,
+        newave_code,
+        novomodelo_id,
+        stage,
+        variable,
+        newave_value,
+        novomodelo_value,
+        abs_diff,
+        abs_diff / abs(newave_value),
+    )
+
+
+_REPORT_ROWS = [
+    _row("hydro", "PLANT_A", 1, 0, 0, "generation_mw", 1200.0, 1195.0),
+    _row("hydro", "PLANT_A", 1, 0, 0, "storage_final_hm3", 4500.0, 4510.0),
+    _row("thermal", "GAS_A", 10, 0, 0, "generation_mw", 300.0, 298.0),
+    _row("bus", "SE", 1, 0, 0, "spot_price", 150.0, 152.0),
+]
+
+
+def _report_tabs(record: ComparedHorizon | None) -> dict[str, str]:
+    dataset = build_results_dataset(_REPORT_ROWS, PercentileData(), 0.05)
+    dataset.render.nw_sin, dataset.render.novomodelo_stage_costs = _cost_frames()
+    if record is not None:
+        dataset.metadata[METADATA_KEY] = record.to_dict()
+    return build_comparison_tabs(dataset)
+
+
+_STAGE_CHARTS: dict[str, Callable[..., str]] = {
+    "immediate-cost": lambda **kw: immediate_cost_chart(*_cost_frames(), 0, **kw),
+    "future-cost": lambda **kw: future_cost_chart(*_cost_frames(), 0, **kw),
+    "thermal-cost": lambda **kw: thermal_cost_chart(*_cost_frames(), 0, **kw),
+    "other-costs": lambda **kw: other_costs_chart(*_cost_frames(), 0, **kw),
+}
+
+
+@pytest.mark.parametrize("chart", _STAGE_CHARTS.values(), ids=_STAGE_CHARTS.keys())
+def test_a_stage_chart_marks_a_shortened_study(chart):
+    payloads = plotly_payloads(chart(transition=SHORTENED))
+    assert payloads
+    for _, layout in payloads:
+        assert study_end_lines(layout, SHORTENED.study_months) == x_axis_refs(layout)
+
+
+@pytest.mark.parametrize("chart", _STAGE_CHARTS.values(), ids=_STAGE_CHARTS.keys())
+def test_a_stage_chart_is_unchanged_without_a_shortened_study(chart):
+    plain = plotly_payloads(chart())
+    assert plotly_payloads(chart(transition=None)) == plain
+    assert plotly_payloads(chart(transition=POST_ONLY)) == plain
+    assert all("shapes" not in layout for _, layout in plain)
+
+
+def test_the_overview_tab_marks_its_cost_charts():
+    charts = stage_chart_payloads(_report_tabs(SHORTENED)["tab-overview"])
+    assert [title for title, _ in charts] == [
+        "Immediate Cost — NEWAVE COPER vs Novomodelo",
+        "Future Cost — NEWAVE CUSTO_FUTURO vs Novomodelo",
+        "Thermal Cost — NEWAVE CTERM vs Novomodelo",
+        "Other Costs — COPER − CTERM (non-thermal operation)",
+    ]
+    for _, layout in charts:
+        assert study_end_lines(layout, SHORTENED.study_months) == [("x", "y domain")]
+
+
+def test_no_chart_changes_without_a_shortened_study():
+    plain, post_only = _report_tabs(None), _report_tabs(POST_ONLY)
+    assert plain.keys() == post_only.keys()
+    for tab, html in plain.items():
+        assert plotly_payloads(post_only[tab]) == plotly_payloads(html), tab

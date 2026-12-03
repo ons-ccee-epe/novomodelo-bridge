@@ -70,6 +70,10 @@ from novomodelo_bridge.comparators.model import (
     ResultVariableStats,
 )
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE, Band
+from novomodelo_bridge.core.compared_horizon import (
+    ComparedHorizon,
+    compared_horizon_of,
+)
 from novomodelo_bridge.core.pandas_utils import as_int
 from novomodelo_bridge.core.summary_counts import footer_counts, summary_tolerance
 from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
@@ -732,6 +736,7 @@ def _build_overview_tab(
     reference_label: str,
     *,
     names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     nw_costs = dataset.render.nw_costs
     novomodelo_costs = dataset.render.novomodelo_costs
@@ -776,6 +781,7 @@ def _build_overview_tab(
                         nw_offset,
                         reference_label,
                         names=names,
+                        transition=transition,
                     )
                 ),
                 wrap_chart(
@@ -785,6 +791,7 @@ def _build_overview_tab(
                         nw_offset,
                         reference_label,
                         names=names,
+                        transition=transition,
                     )
                 ),
             ],
@@ -801,6 +808,7 @@ def _build_overview_tab(
                         nw_offset,
                         reference_label,
                         names=names,
+                        transition=transition,
                     )
                 ),
                 wrap_chart(
@@ -810,6 +818,7 @@ def _build_overview_tab(
                         nw_offset,
                         reference_label,
                         names=names,
+                        transition=transition,
                     )
                 ),
             ],
@@ -1413,6 +1422,9 @@ def build_comparison_tabs(
 ) -> dict[str, str]:
     """Build the HTML content of every comparison tab, keyed by tab id.
 
+    The study-horizon record in ``dataset.metadata``, when the case's study is
+    shortened, marks its end on the per-stage charts.
+
     Every tab sources its non-tidy inputs from ``dataset.render`` (see
     :class:`~novomodelo_bridge.comparators.dataset.RenderInputs`): each tab reads
     its own named, already-typed fields, and the chart functions that still
@@ -1439,10 +1451,11 @@ def build_comparison_tabs(
     # directly, but ``overview_metrics`` reads only the reconstructed summary.
     summary = _results_summary_from_dataset(dataset)
     tolerance = summary_tolerance(dataset.metadata)
+    transition = compared_horizon_of(dataset.metadata)
 
     return {
         "tab-overview": _build_overview_tab(
-            dataset, summary, reference_label, names=names
+            dataset, summary, reference_label, names=names, transition=transition
         ),
         "tab-system": _build_system_tab(dataset, reference_label, names=names),
         "tab-balance": _build_balance_tab(dataset, reference_label, names=names),
