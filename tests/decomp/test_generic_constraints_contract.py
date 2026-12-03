@@ -87,7 +87,6 @@ _TABLES = EntityTables(
     contract_kinds={},
     lines=frozenset({(0, 1)}),
     idle={},
-    ambiguous={},
 )
 
 _REFERENCE = re.compile(r"@(\w+)")

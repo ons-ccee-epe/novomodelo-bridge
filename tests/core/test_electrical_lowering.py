@@ -34,7 +34,6 @@ _TABLES = EntityTables(
     contract_kinds={},
     lines=frozenset(),
     idle={"hydros": frozenset({46})},
-    ambiguous={},
 )
 
 _DIFFER = (

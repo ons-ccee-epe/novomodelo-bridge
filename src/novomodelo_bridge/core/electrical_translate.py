@@ -98,10 +98,9 @@ class EntityTables:
     line of the case, the lower id first, and ``parallel_lines`` the pairs of
     ``lines`` that more than one line of the case joins. ``idle`` holds, by
     ``code_map`` table, the codes of the entities the case leaves out because
-    they generate nothing, and ``ambiguous`` the codes the source model declares
-    for more than one entity, which ``code_map`` leaves out. ``not_converted``
-    maps each source term the track's case cannot carry, by its function or data
-    term name and every ``peq_`` series by :data:`PEQ_PREFIX`, to the reason.
+    they generate nothing. ``not_converted`` maps each source term the track's
+    case cannot carry, by its function or data term name and every ``peq_``
+    series by :data:`PEQ_PREFIX`, to the reason.
     """
 
     code_map: CodeMap
@@ -109,7 +108,6 @@ class EntityTables:
     contract_kinds: Mapping[int, str]
     lines: frozenset[tuple[int, int]]
     idle: Mapping[str, frozenset[int]]
-    ambiguous: Mapping[str, frozenset[int]]
     not_converted: Mapping[str, str] = field(default_factory=dict)
     parallel_lines: frozenset[tuple[int, int]] = frozenset()
 
@@ -260,8 +258,8 @@ def translate_call(
         does not fit the term's shape, or an entity argument is not a
         non-negative integer literal.
     UnsupportedSourceError
-        ``call`` cites an ``ambiguous`` code, or an ``ener_interc`` pair of buses
-        more than one line joins (``parallel_lines``).
+        ``call`` cites an ``ener_interc`` pair of buses more than one line joins
+        (``parallel_lines``).
     """
     name = LOAD_AS_DATA.get(call.name, call.name)
     if name == SYSTEM_LOAD:
@@ -404,11 +402,6 @@ class _TermCall:
 
     def entity_id(self, table: str, node: Node) -> int:
         code = self.code(node)
-        if code in self.tables.ambiguous.get(table, frozenset()):
-            raise self.unsupported(
-                f"{ENTITY_KINDS[table]} code {code} is declared more than once, so "
-                "the term cannot be translated"
-            )
         if code in self.tables.idle.get(table, frozenset()):
             raise self.outside(OutsideTerm.NOT_GENERATING, ENTITY_KINDS[table])
         ids = self.tables.code_map[table]
@@ -522,9 +515,9 @@ class Translator:
         a text is not linear, divides by zero or holds a value that is not
         finite (:func:`~novomodelo_bridge.core.electrical_lowering.check_lowering`).
     UnsupportedSourceError
-        A term call cites an ambiguous code (:func:`translate_call`); a
-        condition reads a plant's availability, or an activation rule holds a
-        ``se``
+        A term call cites an ``ener_interc`` pair of buses more than one line
+        joins (:func:`translate_call`); a condition reads a plant's
+        availability, or an activation rule holds a ``se``
         (:func:`~novomodelo_bridge.core.electrical_conditions.check_conditions`);
         a formula or a side of a relation holds a ``se`` novomodelo cannot
         select between, or a plant's availability that scales an LP term

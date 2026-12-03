@@ -77,11 +77,8 @@ def entity_tables(
 ) -> EntityTables:
     """The :class:`EntityTables` of *code_map* and *machine_sets*: *line_map*
     is keyed by declared bus pair, as ``build_fi_line_map`` gives it, and a
-    pair declared in both directions is joined by more than one line,
-    *idle_hydros* are the plants DECOMP does not operate, and a contract
-    number the ``contracts`` table of *code_map* leaves out is ambiguous,
-    declared by more than one contract."""
-    numbers = code_map.get("contracts", {})
+    pair declared in both directions is joined by more than one line, and
+    *idle_hydros* are the plants DECOMP does not operate."""
     lines = Counter((min(pair), max(pair)) for pair in line_map)
     return EntityTables(
         code_map,
@@ -89,13 +86,6 @@ def entity_tables(
         {contract.id: contract.kind for contract in contracts},
         lines=frozenset(lines),
         idle={"hydros": frozenset(idle_hydros)},
-        ambiguous={
-            "contracts": frozenset(
-                contract.numero
-                for contract in contracts
-                if contract.numero not in numbers
-            )
-        },
         parallel_lines=frozenset(pair for pair, count in lines.items() if count > 1),
     )
 

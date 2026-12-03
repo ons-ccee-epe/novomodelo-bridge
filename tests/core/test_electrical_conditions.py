@@ -43,7 +43,6 @@ _TABLES = EntityTables(
     contract_kinds={8: "import"},
     lines=frozenset({(0, 2)}),
     idle={"hydros": frozenset({46})},
-    ambiguous={},
 )
 
 _DECISION = "a condition reads input data only, not a decision variable"

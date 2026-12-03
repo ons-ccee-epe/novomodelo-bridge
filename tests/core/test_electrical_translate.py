@@ -41,8 +41,8 @@ if TYPE_CHECKING:
 
 _CONTEXT = "restriction 405 formula"
 
-# Plant 46 generates nothing; a line joins buses 0 and 2 only; more than one
-# contract declares number 5; plant 285 has both its machine sets on bus 2.
+# Plant 46 generates nothing; a line joins buses 0 and 2 only; plant 285 has
+# both its machine sets on bus 2.
 _TABLES = EntityTables(
     code_map={
         "hydros": {261: 14, 66: 3, 285: 20, 287: 21},
@@ -55,7 +55,6 @@ _TABLES = EntityTables(
     contract_kinds={1: "import", 2: "export"},
     lines=frozenset({(0, 2)}),
     idle={"hydros": frozenset({46})},
-    ambiguous={"contracts": frozenset({5})},
 )
 
 
@@ -237,16 +236,6 @@ def test_a_pair_joined_by_one_line_is_converted_beside_a_parallel_pair() -> None
 
     assert _translate("ener_interc(3, 1)", parallel) == (
         "line_flow(source_bus=2, target_bus=0)"
-    )
-
-
-def test_an_ambiguous_code_fails_naming_the_context_and_the_call() -> None:
-    with pytest.raises(UnsupportedSourceError) as caught:
-        _translated("ener_comerc(5)")
-
-    assert str(caught.value) == (
-        f"{_CONTEXT}: ener_comerc(5): contract code 5 is declared more than "
-        "once, so the term cannot be translated"
     )
 
 

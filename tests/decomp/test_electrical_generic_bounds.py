@@ -145,7 +145,6 @@ def test_every_record_has_rows_and_every_row_has_a_record() -> None:
             contract_kinds={},
             lines=frozenset(),
             idle={},
-            ambiguous={},
         ),
         {},
         reserved=frozenset(),

@@ -183,10 +183,9 @@ it by, unless a subsystem already has code 6. Machine set `n` of a plant is its
 sits on, because novomodelo reads a plant's generation by bus. Itaipu (code 66)
 has its 50 Hz group, machine set 1, on the bus of its submarket and its 60 Hz
 group, machine set 2, on the transshipment bus. A contract number becomes that
-contract's id; a number that more than one contract declares is left out of the
-table, and the `decomp-libs-electrical-contract-code-ambiguous` info diagnostic
-lists it. In a text the case holds, a contract number that more than one
-contract declares, an entity code that is not a non-negative integer (`66.0`
+contract's id. A deck whose `CI` and `CE` records share a number fails to
+convert, as in DECOMP, which numbers both kinds in one index. In a text the
+case holds, an entity code that is not a non-negative integer (`66.0`
 included), or a call with more or fewer arguments than its term takes, such as
 one given a block argument, makes the deck fail to convert, with an error that
 names where the call is written (`restriction <code>` for the

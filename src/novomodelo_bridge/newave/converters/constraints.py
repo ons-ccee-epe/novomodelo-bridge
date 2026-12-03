@@ -1113,7 +1113,6 @@ def _entity_tables(
         contract_kinds={},
         lines=frozenset((buses[low], buses[high]) for low, high in line_id_map),
         idle={"hydros": frozenset(idle_hydros)},
-        ambiguous={},
         not_converted=_NOT_CONVERTED,
     )
 

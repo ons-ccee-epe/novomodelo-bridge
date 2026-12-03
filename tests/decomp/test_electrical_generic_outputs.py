@@ -71,7 +71,6 @@ _TABLES = EntityTables(
     contract_kinds={},
     lines=frozenset({(0, 1)}),
     idle={},
-    ambiguous={},
 )
 
 _DEFAULT_PENALTY = 51000.0
