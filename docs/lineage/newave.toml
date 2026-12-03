@@ -64,7 +64,13 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
   path = "modeling.inflow_non_negativity.method"
   from = []
   status = "constant"
-  how = "Sempre `truncation` (a conversão DECOMP usa `penalty`), o tratamento do NEWAVE: o PL vê a afluência incremental negativa como zero, sem custo, e as defasagens mantêm o valor original."
+  how = "Sempre `truncation` (a conversão DECOMP usa `penalty`), o tratamento do NEWAVE: o PL vê a afluência negativa como zero, sem custo, e as defasagens mantêm o valor original."
+
+  [[output.field]]
+  path = "modeling.inflow_non_negativity.truncation_level"
+  from = []
+  status = "constant"
+  how = "Sempre `natural`, como no NEWAVE, que mantém não negativa a vazão natural de cada posto, e não a diferença entre postos: a afluência incremental negativa de um trecho com desvio ou uso consuntivo é mantida onde a afluência de montante a cobre."
 
   [[output.field]]
   path = "modeling.inflow_residual.distribution"

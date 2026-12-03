@@ -28,6 +28,7 @@ from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceErro
 from novomodelo_bridge.core.penalties import (
     INFLOW_NON_NEGATIVITY_METHOD,
     INFLOW_RESIDUAL_DISTRIBUTION,
+    INFLOW_TRUNCATION_LEVEL,
 )
 from novomodelo_bridge.core.run_config import SIMULATION_CUT_SET
 from novomodelo_bridge.core.season_calendar import (
@@ -1035,7 +1036,10 @@ def convert_config(case: NewaveCase) -> dict:
         "estimation": estimation,
         "training": training_section,
         "modeling": {
-            "inflow_non_negativity": {"method": INFLOW_NON_NEGATIVITY_METHOD},
+            "inflow_non_negativity": {
+                "method": INFLOW_NON_NEGATIVITY_METHOD,
+                "truncation_level": INFLOW_TRUNCATION_LEVEL,
+            },
         },
         "exports": {
             "states": export_states,

@@ -459,14 +459,19 @@ class TestConvertConfig:
             "forward_passes": 20,
         }
 
-    def test_inflow_non_negativity_is_truncation(self, tmp_path) -> None:
-        # Pinned literally: NEWAVE's handling, whatever novomodelo's default is.
+    def test_inflow_non_negativity_is_truncation_of_the_natural_inflow(
+        self, tmp_path
+    ) -> None:
+        # Pinned literally: NEWAVE's handling, whatever novomodelo's defaults are.
         case = make_case(tmp_path, dger=_make_dger_mock())
 
         from novomodelo_bridge.newave.converters.temporal import convert_config
 
         result = convert_config(case)
-        assert result["modeling"]["inflow_non_negativity"] == {"method": "truncation"}
+        assert result["modeling"]["inflow_non_negativity"] == {
+            "method": "truncation",
+            "truncation_level": "natural",
+        }
 
     @pytest.mark.parametrize(
         ("tipo_execucao", "tipo_simulacao_final", "reamostragem"),

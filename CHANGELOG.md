@@ -38,6 +38,10 @@ links are cobre-bridge's.
 
 ### Fixed
 
+- **`convert newave` let novomodelo add water at plants a diversion or
+  consumptive use makes the inflow negative**, such as Nilo Peçanha and Jordão:
+  only the shortfall of the natural inflow is lifted now. Needs the novomodelo
+  release with `truncation_level`; results change; reconvert NEWAVE cases.
 - **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
   until all its machines were in** and let an expanding plant exceed its
   machines in service. The limits now hold within those machines; a VAZMINT
