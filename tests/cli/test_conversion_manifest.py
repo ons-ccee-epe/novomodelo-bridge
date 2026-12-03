@@ -619,3 +619,20 @@ def test_non_object_manifest_is_unreadable(
         None,
         None,
     )
+
+
+def test_too_deeply_nested_manifest_is_unreadable(tmp_path: Path) -> None:
+    depth = 100_000
+    (tmp_path / "conversion_manifest.json").write_text(
+        "[" * depth + "]" * depth, encoding="utf-8"
+    )
+
+    horizon = _read_recorded(tmp_path)
+
+    assert isinstance(horizon.unreadable, ValueError)
+    assert "nested too deeply" in str(horizon.unreadable)
+    assert (horizon.command, horizon.study_months, horizon.post_study_months) == (
+        None,
+        None,
+        None,
+    )

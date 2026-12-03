@@ -165,6 +165,10 @@ def read_recorded_horizon(directory: Path) -> RecordedHorizon | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return RecordedHorizon(unreadable=exc)
+    except RecursionError:
+        return RecordedHorizon(
+            unreadable=ValueError(f"{MANIFEST_FILE} is nested too deeply to parse")
+        )
     if not isinstance(data, dict):
         found = _JSON_TYPE_NAMES[type(data)]
         return RecordedHorizon(
