@@ -227,7 +227,6 @@ def convert_pumping_bounds(
         station_id = station_ids[code]
         patamar = int(limit_row["patamar"])
 
-        # Validate patamar range
         if patamar < 1 or patamar > n_blocks:
             raise SourceFileError(
                 f"Station {code} limit has invalid patamar {patamar} "

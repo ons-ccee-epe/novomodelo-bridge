@@ -506,9 +506,11 @@ def _dormant_entries_diagnostic(
     if horizon.is_shortened:
         option = f"--study-months {horizon.study_months} ends the study"
         counted_in = "study"
+        cause = "shortened study"
     else:
         option = f"--post-study-months {horizon.pos_months} ends the case"
         counted_in = "post-study"
+        cause = "shorter post-study"
     summary = (
         f"From {_year_month(horizon, horizon.cutoff_stage)} on the deck brings the "
         f"listed entries into operation, but {option} before then, so the case "
@@ -523,11 +525,7 @@ def _dormant_entries_diagnostic(
         code="study-horizon-dormant-entries",
         severity=Severity.INFO,
         category="Study horizon",
-        title=(
-            f"Deck entries left out of operation by the shortened study ({len(rows)})"
-            if horizon.is_shortened
-            else f"Deck entries left out of operation by the shorter post-study ({len(rows)})"
-        ),
+        title=f"Deck entries left out of operation by the {cause} ({len(rows)})",
         summary=summary,
         table=DiagnosticTable(
             columns=["Code", "Name", "Entry", "Operates from"],

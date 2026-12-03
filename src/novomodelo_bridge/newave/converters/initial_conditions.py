@@ -34,9 +34,9 @@ _LOG = logging.getLogger(__name__)
 def _filling_row(exph_df: pd.DataFrame, code: int) -> pd.Series:
     """Return the first ``exph`` schedule row for *code* (the filling-start row).
 
-    Mirrors the selector ``convert_hydros`` uses (``hydro.py`` lines 1036-1039):
-    the filling schedule lives on the first ``exph`` row per plant, identified by
-    a non-null ``data_inicio_enchimento`` (unit rows carry ``NaT`` there). Callers
+    Mirrors the selector the hydro converter's filling phase uses: the filling
+    schedule lives on the first ``exph`` row per plant, identified by a non-null
+    ``data_inicio_enchimento`` (unit rows carry ``NaT`` there). Callers
     must only invoke this for a ``code`` already admitted by
     :func:`novomodelo_bridge.newave.plants.filling_hydro_codes`, which guarantees the
     predicate selects at least one row (so ``.iloc[0]`` never raises).
@@ -120,8 +120,7 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         vol_min = float(hreg["volume_minimo"])
 
         # ``NE``-with-filling plant: seed ``filling_storage`` with the already-impounded
-        # fraction of the dead volume at filling start, unless the filling starts at or
-        # after the cutoff.
+        # fraction of the dead volume at filling start.
         # ``volume_morto`` (a percentage) lives on the plant's exph schedule row;
         # the seed is that fraction of the hidr ``volume_minimo`` floor.  Routed
         # here *before* the 'S'/'D' anchored branch so a run-of-river filling plant

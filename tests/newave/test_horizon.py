@@ -529,6 +529,50 @@ def test_after_transition_ignores_the_post_study_months():
     assert h.after_cutoff(36)
 
 
+_DROP_DECK = {"start_month": 8, "num_anos": 5, "num_anos_pos": 5}
+
+_CUT_HORIZONS = [
+    pytest.param(36, None, id="shortened"),
+    pytest.param(None, 48, id="shorter-post-study"),
+    pytest.param(None, 72, id="longer-post-study"),
+    pytest.param(36, 120, id="shortened-and-longer-post-study"),
+]
+
+
+@pytest.mark.parametrize("n,q", _CUT_HORIZONS)
+def test_drops_record_bounds_a_dated_row_at_the_cutoff(n, q):
+    h = study_horizon(_dger(**_DROP_DECK), n, q)
+    assert not h.drops_record(*h.year_month(-3))
+    assert not h.drops_record(*h.year_month(h.cutoff_stage - 1))
+    assert h.drops_record(*h.year_month(h.cutoff_stage))
+    assert h.drops_record(*h.year_month(h.cutoff_stage + 30))
+
+
+@pytest.mark.parametrize(
+    "n,q,dropped",
+    [
+        pytest.param(None, 48, False, id="shorter-post-study"),
+        pytest.param(None, 72, False, id="longer-post-study"),
+        pytest.param(36, None, True, id="shortened"),
+        pytest.param(36, 120, True, id="shortened-and-longer-post-study"),
+    ],
+)
+def test_drops_record_leaves_out_post_study_year_rows_only_when_shortened(
+    n, q, dropped
+):
+    h = study_horizon(_dger(**_DROP_DECK), n, q)
+    assert all(h.drops_record(POST_STUDY_YEAR, m) is dropped for m in range(1, 13))
+
+
+@pytest.mark.parametrize("q", [None, 60])
+def test_drops_record_drops_nothing_on_the_decks_horizon(q):
+    h = study_horizon(_dger(**_DROP_DECK), None, q)
+    assert not any(
+        h.drops_record(*h.year_month(s)) for s in range(-12, h.total_stages + 30)
+    )
+    assert not any(h.drops_record(POST_STUDY_YEAR, m) for m in range(1, 13))
+
+
 def test_post_study_months_zero_is_not_the_decks_value():
     h = study_horizon(_dger(num_anos_pos=3), post_study_months=0)
     assert h.pos_months == 0

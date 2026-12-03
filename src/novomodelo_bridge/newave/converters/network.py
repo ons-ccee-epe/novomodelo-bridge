@@ -1056,14 +1056,7 @@ def _rows_before_cutoff(frame: pd.DataFrame, horizon: StudyHorizon) -> pd.DataFr
     if not horizon.differs_from_deck or frame.empty:
         return frame
     return frame[
-        frame["data"].map(
-            lambda dt: (
-                not (
-                    horizon.after_cutoff(horizon.stage_of(dt.year, dt.month))
-                    and (dt.year != POST_STUDY_YEAR or horizon.is_shortened)
-                )
-            )
-        )
+        frame["data"].map(lambda dt: not horizon.drops_record(dt.year, dt.month))
     ]
 
 

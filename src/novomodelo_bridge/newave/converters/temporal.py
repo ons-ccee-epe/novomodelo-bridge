@@ -35,11 +35,7 @@ from novomodelo_bridge.core.season_calendar import (
     monthly_season_definitions,
 )
 from novomodelo_bridge.newave.case import NewaveCase, hydro_plant_table
-from novomodelo_bridge.newave.horizon import (
-    POST_STUDY_YEAR,
-    stage_dates_for,
-    study_start,
-)
+from novomodelo_bridge.newave.horizon import stage_dates_for, study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
@@ -86,11 +82,7 @@ def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
         for _, row in df_pat.iterrows():
             cal_year = int(row["data"].year)
             cal_month = int(row["data"].month)
-            # Year-9999 rows survive a post-study length change; only a shortened
-            # study ignores them.
-            if horizon.after_cutoff(horizon.stage_of(cal_year, cal_month)) and (
-                cal_year != POST_STUDY_YEAR or horizon.is_shortened
-            ):
+            if horizon.drops_record(cal_year, cal_month):
                 continue
             lookup[(cal_year, cal_month, int(row["patamar"]))] = float(row["valor"])
             if last_year is None or cal_year > last_year:

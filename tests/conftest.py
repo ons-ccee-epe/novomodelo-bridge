@@ -326,6 +326,21 @@ _CUT_EXPT_ROWS = (
 )
 
 
+def _write_entry_overlay(
+    dst: Path,
+    plants: tuple[tuple[tuple[tuple[int, str], ...], ...], ...],
+    expt_rows: tuple[tuple[tuple[int, str], ...], ...],
+) -> Path:
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    exph = [*_EXPH_HEADER, ""]
+    for plant in plants:
+        exph += [*(_fixed(70, *row) for row in plant), "9999"]
+    expt = [*_EXPT_HEADER, *(_fixed(80, *row) for row in expt_rows)]
+    (dst / "exph.dat").write_text("\n".join(exph) + "\n", encoding="utf-8")
+    (dst / "expt.dat").write_text("\n".join(expt) + "\n", encoding="utf-8")
+    return dst
+
+
 def write_dormant_overlay(dst: Path) -> Path:
     """Copy the NEWAVE mini deck to *dst* with an ``exph.dat`` and an ``expt.dat``
     that bring entries in after the transition of a 36-month study (2029-08):
@@ -333,14 +348,7 @@ def write_dormant_overlay(dst: Path) -> Path:
     96), one machine of an existing plant (JAGUARA, 9) and a POTEF thermal
     (CAMPO GRANDE, 491), plus a GTMIN change (ANGRA 1, 1) that is only counted.
     """
-    shutil.copytree(NEWAVE_MINI_DECK, dst)
-    exph = [*_EXPH_HEADER, ""]
-    for plant in _EXPH_PLANTS:
-        exph += [*(_fixed(70, *row) for row in plant), "9999"]
-    expt = [*_EXPT_HEADER, *(_fixed(80, *row) for row in _EXPT_ROWS)]
-    (dst / "exph.dat").write_text("\n".join(exph) + "\n", encoding="utf-8")
-    (dst / "expt.dat").write_text("\n".join(expt) + "\n", encoding="utf-8")
-    return dst
+    return _write_entry_overlay(dst, _EXPH_PLANTS, _EXPT_ROWS)
 
 
 def write_cut_months_overlay(dst: Path) -> Path:
@@ -350,14 +358,7 @@ def write_cut_months_overlay(dst: Path) -> Path:
     PRATA, 96), one machine of an existing plant (JAGUARA, 9) and a POTEF thermal
     (CAMPO GRANDE, 491), plus a GTMIN change (ANGRA 1, 1).
     """
-    shutil.copytree(NEWAVE_MINI_DECK, dst)
-    exph = [*_EXPH_HEADER, ""]
-    for plant in _CUT_EXPH_PLANTS:
-        exph += [*(_fixed(70, *row) for row in plant), "9999"]
-    expt = [*_EXPT_HEADER, *(_fixed(80, *row) for row in _CUT_EXPT_ROWS)]
-    (dst / "exph.dat").write_text("\n".join(exph) + "\n", encoding="utf-8")
-    (dst / "expt.dat").write_text("\n".join(expt) + "\n", encoding="utf-8")
-    return dst
+    return _write_entry_overlay(dst, _CUT_EXPH_PLANTS, _CUT_EXPT_ROWS)
 
 
 def write_post_study_copy(dst: Path, years: int) -> Path:

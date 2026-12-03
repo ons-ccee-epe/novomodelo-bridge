@@ -2672,14 +2672,18 @@ _RE_COLUMNS = (
 )
 
 
+def _re_dat_reader(rows: list[tuple[int, int, int, int, int, int, float]]) -> MagicMock:
+    reader = MagicMock()
+    reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
+    reader.restricoes = pd.DataFrame(rows, columns=list(_RE_COLUMNS))
+    return reader
+
+
 def test_re_dat_bound_covers_only_its_declared_window(tmp_path: Path) -> None:
     # A patamar-0 row over 2020 plus a narrower patamar-2 row (March-May),
     # inside a three-year horizon.
-    reader = MagicMock()
-    reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-    reader.restricoes = pd.DataFrame(
-        [(1, 1, 2020, 12, 2020, 0, 500.0), (1, 3, 2020, 5, 2020, 2, 300.0)],
-        columns=list(_RE_COLUMNS),
+    reader = _re_dat_reader(
+        [(1, 1, 2020, 12, 2020, 0, 500.0), (1, 3, 2020, 5, 2020, 2, 300.0)]
     )
     files = make_nw_files(tmp_path, re_dat=tmp_path / "RE.DAT")
 
@@ -2803,16 +2807,12 @@ class TestConstraintsOnShortenedHorizon:
 
     @staticmethod
     def _monthly_re_dat(base: float = 100.0) -> MagicMock:
-        reader = MagicMock()
-        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-        reader.restricoes = pd.DataFrame(
+        return _re_dat_reader(
             [
                 (1, s % 12 + 1, 2024 + s // 12, s % 12 + 1, 2024 + s // 12, 0, base + s)
                 for s in range(60)
-            ],
-            columns=list(_RE_COLUMNS),
+            ]
         )
-        return reader
 
     @staticmethod
     def _monthly_csv(window: str = "2024/01;2028/12") -> str:
@@ -2855,11 +2855,7 @@ class TestConstraintsOnShortenedHorizon:
     def test_re_dat_limits_keep_the_deck_post_study_year(
         self, tmp_path: Path, study_months: int | None
     ) -> None:
-        reader = MagicMock()
-        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-        reader.restricoes = pd.DataFrame(
-            [(1, 1, 2024, 12, 2027, 0, 500.0)], columns=list(_RE_COLUMNS)
-        )
+        reader = _re_dat_reader([(1, 1, 2024, 12, 2027, 0, 500.0)])
         case, id_map = self._electric_case(
             tmp_path, "RE;1;1.0ger_usih(10)\n", study_months, re_dat=reader
         )
@@ -2987,9 +2983,7 @@ class TestConstraintsOnShortenedHorizon:
         row: tuple[int, int, int, int, int, int, float],
         stages: list[int],
     ) -> None:
-        reader = MagicMock()
-        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-        reader.restricoes = pd.DataFrame([row], columns=list(_RE_COLUMNS))
+        reader = _re_dat_reader([row])
         case, id_map = self._electric_case(
             tmp_path,
             "RE;1;1.0ger_usih(10)\n",
@@ -3051,9 +3045,7 @@ class TestConstraintsOnShortenedHorizon:
         rows: list[tuple[int, int, int, int, int, int, float]],
         expected: dict[int, float],
     ) -> None:
-        reader = MagicMock()
-        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-        reader.restricoes = pd.DataFrame(rows, columns=list(_RE_COLUMNS))
+        reader = _re_dat_reader(rows)
         case, id_map = self._electric_case(
             tmp_path,
             "RE;1;1.0ger_usih(10)\n",
@@ -3083,9 +3075,7 @@ class TestConstraintsOnShortenedHorizon:
         post_study_months: int | None,
         row: tuple[int, int, int, int, int, int, float],
     ) -> None:
-        reader = MagicMock()
-        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-        reader.restricoes = pd.DataFrame([row], columns=list(_RE_COLUMNS))
+        reader = _re_dat_reader([row])
         case, id_map = self._electric_case(
             tmp_path,
             "RE;1;1.0ger_usih(10)\n",
@@ -3099,11 +3089,7 @@ class TestConstraintsOnShortenedHorizon:
         assert result is None
 
     def test_re_dat_limits_on_a_deck_shorter_than_a_year(self, tmp_path: Path) -> None:
-        reader = MagicMock()
-        reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-        reader.restricoes = pd.DataFrame(
-            [(1, 12, 2024, 6, 2025, 0, 300.0)], columns=list(_RE_COLUMNS)
-        )
+        reader = _re_dat_reader([(1, 12, 2024, 6, 2025, 0, 300.0)])
         case, id_map = self._electric_case(
             tmp_path,
             "RE;1;1.0ger_usih(10)\n",

@@ -29,6 +29,7 @@ from novomodelo_bridge.core.conversion import ConversionReport
 from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from novomodelo_bridge.newave.pipeline import convert_newave_case
 from tests.conftest import (
+    NEWAVE_MINI_DECK,
     FloatDigitsKwargs,
     case_json_floats,
     requires_novomodelo_python,
@@ -81,7 +82,6 @@ def test_newave_mini_deck_fits_the_inflow_model_on_the_confhd_window(
     assert config["estimation"]["history_years"] == {"from": 1931, "to": 2024}
 
 
-MINI_DECK = Path(__file__).parents[1] / "decks" / "newave_mini"
 DECK_STUDY_MONTHS = 53
 POST_STUDY_STAGES = 60
 MANIFEST = "conversion_manifest.json"
@@ -130,7 +130,7 @@ def converted(
             root = tmp_path_factory.mktemp("converted")
             match deck:
                 case "mini":
-                    src = MINI_DECK
+                    src = NEWAVE_MINI_DECK
                 case "cut-months":
                     src = write_cut_months_overlay(root / "deck")
                 case _ if deck.startswith("copy-"):
@@ -167,7 +167,7 @@ def study_months_cases(
 def _horizon(
     study_months: int | None, post_study_months: int | None = None
 ) -> StudyHorizon:
-    dger = Dger.read(str(MINI_DECK / "dger.dat"))
+    dger = Dger.read(str(NEWAVE_MINI_DECK / "dger.dat"))
     return study_horizon(
         dger, study_months=study_months, post_study_months=post_study_months
     )

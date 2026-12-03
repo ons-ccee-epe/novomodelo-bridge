@@ -128,6 +128,15 @@ class StudyHorizon:
         """True if ``stage_id`` is at or past the cutoff of a resized horizon."""
         return self.differs_from_deck and stage_id >= self.cutoff_stage
 
+    def drops_record(self, year: int, month: int) -> bool:
+        """True if a deck record dated ``(year, month)`` is left out: dated at or
+        after the cutoff, except a year-9999 post-study record, which only a
+        shortened study leaves out.
+        """
+        return self.after_cutoff(self.stage_of(year, month)) and (
+            year != POST_STUDY_YEAR or self.is_shortened
+        )
+
     def left_out(self, stage_id: int) -> bool:
         """True if the deck defines ``stage_id`` but a resized horizon cuts it off."""
         return self.after_cutoff(stage_id) and stage_id < self.deck_total_stages
