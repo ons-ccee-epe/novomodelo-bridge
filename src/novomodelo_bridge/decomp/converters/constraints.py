@@ -75,6 +75,7 @@ from novomodelo_bridge.core.stored_energy import (
     stored_energy_floor,
     stored_energy_lhs,
 )
+from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
 from novomodelo_bridge.decomp import plants
 from novomodelo_bridge.decomp.constraint_registers import StageBounds, lowers_to_bound
 from novomodelo_bridge.decomp.converters.anticipated import (
@@ -1210,9 +1211,11 @@ def emit_rhe_generics(
       ``lhs >= @pct_rhe{id} * (Σ ±@emax)`` with a per-stage fraction
       parameter (``0.0`` where the record sets no limit) and a zero parquet
       bound;
-    - ``1`` — ``limite`` is an absolute stage-average MW (MWmês) bound,
-      converted to MWh with the stage's hours into the parquet bound; any
-      other value is treated the same way, with a WARNING.
+    - ``1`` — ``limite`` is an absolute stored energy in MWmês, converted to
+      MWh with the source model's 730.5 h mean month
+      (:data:`~novomodelo_bridge.core.units.MEAN_MONTH_HOURS`) on every stage,
+      weekly or monthly, into the parquet bound; any other value is treated
+      the same way, with a WARNING.
 
     The slack penalty is ``record.he_meta.valor_penalidade`` (R$/MWh) when
     positive, else *big_m* with a WARNING, as the source model's own price for
@@ -1291,7 +1294,7 @@ def emit_rhe_generics(
         else:
             expression = stored_energy_lhs(energy_shares)
             lowers = {
-                stage_index: limite * calendar[stage_index].total_hours
+                stage_index: limite * MEAN_MONTH_HOURS
                 for stage_index, limite in limits.items()
             }
             floors = lowers

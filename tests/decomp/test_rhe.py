@@ -194,11 +194,45 @@ def test_emit_rhe_generics_absolute_limit_becomes_mwh_bound() -> None:
 
     rows = result.bounds.to_pylist()
     assert len(rows) == 1
-    # 50 MWmes (stage-average MW) over a 730 h stage.
-    assert rows[0]["bound_lower"] == pytest.approx(50.0 * 730.0)
+    # 50 MWmês of 730.5 MWh each.
+    assert rows[0]["bound_lower"] == pytest.approx(50.0 * 730.5)
     assert rows[0]["bound_upper"] is None
     assert rows[0]["block_id"] is None
     assert rows[0]["stage_id"] == 0
+
+
+def test_emit_rhe_generics_absolute_limit_uses_the_mean_month_whatever_the_stage_hours() -> (
+    None
+):
+    id_map, effective = _single_reservoir(n_stages=2)
+    record = _he_record(
+        constraint_id=111,
+        ree_code=1,
+        coefficient=1.0,
+        bounds={
+            0: StageBounds(lower=(50.0,), upper=(None,)),
+            1: StageBounds(lower=(50.0,), upper=(None,)),
+        },
+        tipo_limite=1,
+        valor_penalidade=250.0,
+    )
+
+    result = emit_rhe_generics(
+        _case([_stage(0, 168.0), _stage(1, 744.0)]),
+        id_map,
+        census=_census(record),
+        effective=effective,
+        hydro_to_ree={5: 1},
+        ez_fractions={},
+        big_m=_BIG_M,
+    )
+
+    assert result is not None
+    rows = result.bounds.to_pylist()
+    assert [r["stage_id"] for r in rows] == [0, 1]
+    assert [r["bound_lower"] for r in rows] == pytest.approx(
+        [50.0 * 730.5, 50.0 * 730.5]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -488,9 +522,9 @@ def test_emit_rhe_generics_one_constraint_spans_weekly_and_monthly_stages() -> N
         (constraint["id"], 0),
         (constraint["id"], 1),
     ]
-    # Stage-average MW over each stage's own hours.
+    # MWmês of 730.5 MWh on the weekly and the monthly stage alike.
     assert [r["bound_lower"] for r in rows] == pytest.approx(
-        [50.0 * 168.0, 60.0 * 730.0]
+        [50.0 * 730.5, 60.0 * 730.5]
     )
 
 
@@ -730,7 +764,7 @@ def test_emit_rhe_generics_unknown_tipo_limite_treated_as_absolute_and_warns() -
 
     with dx.collect() as collected:
         result = emit_rhe_generics(
-            _case([_stage(0, 730.0)]),
+            _case([_stage(0, 168.0)]),
             id_map,
             census=_census(record),
             effective=effective,
@@ -741,7 +775,7 @@ def test_emit_rhe_generics_unknown_tipo_limite_treated_as_absolute_and_warns() -
 
     assert result is not None
     rows = result.bounds.to_pylist()
-    assert rows[0]["bound_lower"] == pytest.approx(50.0 * 730.0)
+    assert rows[0]["bound_lower"] == pytest.approx(50.0 * 730.5)
     assert rows[0]["bound_upper"] is None
     warnings = [d for d in collected if d.severity is Severity.WARNING]
     assert len(warnings) == 1
@@ -796,7 +830,10 @@ _COUPLED_EZ = {1: 0.5, 2: 1.0}
 
 
 def _emit_coupled(
-    tipo_limite: int, limite: float = 10.0, ez_fractions: dict[int, float] | None = None
+    tipo_limite: int,
+    limite: float = 10.0,
+    ez_fractions: dict[int, float] | None = None,
+    stage_hours: float = 730.0,
 ) -> tuple[dict[str, dict], dict[str, str]]:
     id_map, effective, hydro_to_ree = _coupled_cascade()
     records = [
@@ -811,7 +848,7 @@ def _emit_coupled(
         for ree_code in (1, 2)
     ]
     result = emit_rhe_generics(
-        _case([_stage(0, 730.0)]),
+        _case([_stage(0, stage_hours)]),
         id_map,
         census=_census(*records),
         effective=effective,
@@ -892,9 +929,21 @@ def test_emit_rhe_generics_coupling_is_reported() -> None:
 
 def test_emit_rhe_generics_ez_cap_below_the_floor_warns() -> None:
     # UP's capped share stores 0.5 * 1000 hm³ * (1e6 / 3600) MWh/hm³ ≈ 138,889
-    # MWh in REE 2, below a 500 MWmes floor over 730 h (365,000 MWh).
+    # MWh in REE 2, below a 500 MWmês floor (365,250 MWh).
     with dx.collect() as collected:
         _emit_coupled(tipo_limite=1, limite=500.0)
+
+    warned = [d for d in collected if d.code == "decomp-rhe-ez-cap-unmodeled"]
+    assert len(warned) == 1
+    assert warned[0].table is not None
+    assert warned[0].table.rows == [[202, "0"]]
+
+
+def test_emit_rhe_generics_ez_cap_check_uses_the_mean_month_floor_on_a_weekly_stage() -> (
+    None
+):
+    with dx.collect() as collected:
+        _emit_coupled(tipo_limite=1, limite=500.0, stage_hours=168.0)
 
     warned = [d for d in collected if d.code == "decomp-rhe-ez-cap-unmodeled"]
     assert len(warned) == 1
