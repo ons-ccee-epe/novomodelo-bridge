@@ -33,8 +33,8 @@ links are cobre-bridge's.
   code. Fix the deck.
 - **`convert newave` and `convert decomp` write per-stage, per-load-block
   deficit depths to `constraints/penalty_overrides_bus_deficit.parquet`.**
-  Novomodelo 0.22.0 ignores the file; later releases apply it, so results
-  change for NEWAVE decks with two or more deficit tiers: reconvert them.
+  Results change for NEWAVE decks with two or more deficit tiers; reconvert
+  them.
 - **`convert newave` ignores priced `sistema.dat` deficit tiers past the
   declared count.** Results change for decks that price them; reconvert those
   NEWAVE cases.

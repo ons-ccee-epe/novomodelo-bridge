@@ -68,6 +68,7 @@ def test_the_stage_varying_deficit_case_validates(tmp_path: Path) -> None:
 
     assert result["valid"] is True
     assert result["errors"] == []
+    assert result["warnings"] == []
 
 
 @requires_novomodelo_python

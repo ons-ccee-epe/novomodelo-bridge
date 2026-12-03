@@ -368,7 +368,7 @@ def convert_buses(
 
         deficit_segments: list[dict] = []
         if curve.fictitious:
-            # TRACKED NOVOMODELO-GAP (C46): the source model ignores a fictitious
+            # TRACKED NOVOMODELO-GAP (C50): the source model ignores a fictitious
             # submarket's deficit fields, but novomodelo needs a deficit curve on every
             # bus, so its one uncapped segment costs the highest real-submarket deficit
             # cost. Remove when novomodelo accepts a bus without deficit.
@@ -432,7 +432,7 @@ def convert_bus_penalty_overrides(
     if not fictitious_codes:
         return None
 
-    # TRACKED NOVOMODELO-GAP (C46): excess at a fictitious bus costs the price of
+    # TRACKED NOVOMODELO-GAP (C50): excess at a fictitious bus costs the price of
     # the one deficit segment convert_buses gives it, as dear as unserved energy.
     # When novomodelo accepts a bus without deficit, this price follows whatever
     # novomodelo then requires there.
