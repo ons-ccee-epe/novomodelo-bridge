@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import novomodelo_bridge
+from novomodelo_bridge.cli import conversion_manifest
 from novomodelo_bridge.cli.conversion_manifest import ConversionManifest
 from novomodelo_bridge.cli.conversion_manifest import git_sha as conversion_git_sha
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity
@@ -479,3 +480,142 @@ def test_post_study_months_follows_study_months(tmp_path: Path) -> None:
 
     keys = list(data)
     assert keys.index("post_study_months") == keys.index("study_months") + 1
+
+
+def _write_manifest_data(directory: Path, data: object) -> None:
+    (directory / "conversion_manifest.json").write_text(
+        json.dumps(data), encoding="utf-8"
+    )
+
+
+def _read_recorded(directory: Path) -> conversion_manifest.RecordedHorizon:
+    horizon = conversion_manifest.read_recorded_horizon(directory)
+    assert horizon is not None
+    return horizon
+
+
+def _create_to_json(
+    directory: Path,
+    command: str = "convert newave",
+    *,
+    study_months: int | None = None,
+    post_study_months: int | None = None,
+) -> None:
+    ConversionManifest.create(
+        command,
+        directory,
+        directory,
+        entity_counts={},
+        input_files=[],
+        diagnostics_summary={},
+        diagnostics=[],
+        study_months=study_months,
+        post_study_months=post_study_months,
+    ).to_json(directory / "conversion_manifest.json")
+
+
+def test_recorded_horizon_reads_a_manifest_written_by_create(tmp_path: Path) -> None:
+    _create_to_json(tmp_path, study_months=36, post_study_months=18)
+
+    horizon = _read_recorded(tmp_path)
+
+    assert horizon == conversion_manifest.RecordedHorizon("convert newave", 36, 18)
+    assert horizon.months() == (36, 18)
+
+
+def test_recorded_horizon_of_a_manifest_without_the_keys_is_null(
+    tmp_path: Path,
+) -> None:
+    _write_manifest_data(tmp_path, _base_manifest_data())
+
+    assert _read_recorded(tmp_path).months() == (None, None)
+
+
+def test_recorded_horizon_keeps_an_explicit_zero(tmp_path: Path) -> None:
+    _create_to_json(tmp_path, study_months=None, post_study_months=0)
+
+    assert _read_recorded(tmp_path).months() == (None, 0)
+
+
+def test_recorded_horizon_keeps_the_command_as_written(tmp_path: Path) -> None:
+    _create_to_json(tmp_path, "convert decomp")
+
+    horizon = _read_recorded(tmp_path)
+
+    assert horizon.command == "convert decomp"
+    assert horizon.months() == (None, None)
+
+
+@pytest.mark.parametrize(
+    "post_study_months",
+    [
+        pytest.param("24", id="string"),
+        pytest.param(True, id="boolean"),
+        pytest.param(24.0, id="float"),
+    ],
+)
+def test_ill_typed_months_do_not_fit(tmp_path: Path, post_study_months: object) -> None:
+    data = _base_manifest_data()
+    data["post_study_months"] = post_study_months
+    _write_manifest_data(tmp_path, data)
+
+    horizon = _read_recorded(tmp_path)
+
+    assert horizon.months() is None
+    assert horizon.unreadable is None
+
+
+def test_missing_manifest_reads_as_none(tmp_path: Path) -> None:
+    assert conversion_manifest.read_recorded_horizon(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        pytest.param("{", ValueError, id="not-json"),
+        pytest.param(None, OSError, id="directory"),
+    ],
+)
+def test_unreadable_manifest_carries_its_error(
+    tmp_path: Path, text: str | None, error: type[Exception]
+) -> None:
+    path = tmp_path / "conversion_manifest.json"
+    if text is None:
+        path.mkdir()
+    else:
+        path.write_text(text, encoding="utf-8")
+
+    horizon = _read_recorded(tmp_path)
+
+    assert isinstance(horizon.unreadable, error)
+    assert (horizon.command, horizon.study_months, horizon.post_study_months) == (
+        None,
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "json_type"),
+    [
+        pytest.param("[]", "array", id="array"),
+        pytest.param('"x"', "string", id="string"),
+        pytest.param("null", "null", id="null"),
+        pytest.param("3", "number", id="number"),
+        pytest.param("true", "boolean", id="boolean"),
+    ],
+)
+def test_non_object_manifest_is_unreadable(
+    tmp_path: Path, text: str, json_type: str
+) -> None:
+    (tmp_path / "conversion_manifest.json").write_text(text, encoding="utf-8")
+
+    horizon = _read_recorded(tmp_path)
+
+    assert isinstance(horizon.unreadable, ValueError)
+    assert json_type in str(horizon.unreadable)
+    assert (horizon.command, horizon.study_months, horizon.post_study_months) == (
+        None,
+        None,
+        None,
+    )
