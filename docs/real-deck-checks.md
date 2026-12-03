@@ -262,6 +262,19 @@ No run of this check is recorded yet; the row says what a run verifies.
 | --- | --- |
 | `compare novomodelo` on two real outputs | One deck is converted with two bridge releases, each into a new directory, and each case is solved by the novomodelo release its bridge pairs with. `novomodelo-bridge compare novomodelo <older case>/output <newer case>/output --format all --out-dir <new directory>` then exits 0. The terminal header and the report title carry each run's version. Plants, buses and lines pair by name, with none reported on one side only. The per-stage bound lines of the plant detail and the line limits of the network tab are drawn from `constraints/hydro_bounds.parquet` and `constraints/line_bounds.parquet`, which only a real case holds. A result the older release did not write is listed under Results unavailable and does not stop the run. The final lower bounds and gaps of the Overview tab equal the last rows of each run's `training/convergence.parquet`. The newer output compared with itself gives the `--json` status `ok` and the `same-output-compared` note. An existing `comparison_artifacts/` in either output is left as it was. |
 
+### A NEWAVE case with entries past its 36th study month, converted with each horizon option
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+Both rows use the same deck and the same NEWAVE run: a case with its published results and nwlistop tables, whose `exph.dat` or `expt.dat` hold entries dated after its 36th study month and within its post-study. Each case is converted into a new directory and solved by the novomodelo release the bridge pairs with before `compare newave --format all` runs against the NEWAVE run.
+
+| Check | Verifies |
+| --- | --- |
+| `--study-months 36` | `stages.json` holds 36 study stages plus the deck's post-study stages. The shortened-study summary and the table of entries kept from operating list the entries the deck dates after month 36. `compare newave` exits 0 with no mismatch warning, states 36 study months beside the deck's on the console and the Overview tab, and draws the study-end line on the stage charts, Hydro Detail and Thermal Detail included, which only a real result deck draws. A run records how many NEWAVE months are published past the case's last month. |
+| `--post-study-months Q`, with Q below 12 times the deck's `num_anos_pos_estudo` and not a multiple of 12 (a part year, such as 18) | A run states Q against the deck's post-study months, the months cut, and whether Q is a whole number of years. `stages.json` holds the deck's study months plus Q stages. The table of entries kept from operating lists the entries dated in the months cut. `compare newave` states both post-study lengths with no mismatch warning. A run records how many NEWAVE months are published past the case's last month, the novomodelo version and the capture month. |
+
+When a run finds a published tail long enough to mislead on the charts, the comparison gains a case-end mark in a change of its own.
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the
