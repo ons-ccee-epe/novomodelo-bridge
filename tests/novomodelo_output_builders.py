@@ -100,20 +100,36 @@ def write_sim_entity_partition(
     return path
 
 
+def _month_start(start_month: str, offset: int) -> str:
+    year, month = map(int, start_month.split("-"))
+    years, month_index = divmod(month - 1 + offset, 12)
+    return f"{year + years:04d}-{month_index + 1:02d}-01"
+
+
 def write_stages_json(
-    case_dir: Path, stage_blocks: dict[int, list[tuple[int, float]]]
+    case_dir: Path,
+    stage_blocks: dict[int, list[tuple[int, float]]],
+    *,
+    start_month: str | None = None,
 ) -> Path:
     """Write a minimal ``stages.json`` at the case-dir level.
 
-    *stage_blocks* maps ``stage_id -> [(block_id, hours), ...]``.
+    *stage_blocks* maps ``stage_id -> [(block_id, hours), ...]``. With
+    *start_month* (``"YYYY-MM"``) each stage also gets a ``start_date``, the first
+    day of that month plus the stage's position in *stage_blocks*.
     """
     data = {
         "stages": [
             {
                 "id": stage_id,
                 "blocks": [{"id": bid, "hours": hours} for bid, hours in blocks],
+                **(
+                    {}
+                    if start_month is None
+                    else {"start_date": _month_start(start_month, position)}
+                ),
             }
-            for stage_id, blocks in stage_blocks.items()
+            for position, (stage_id, blocks) in enumerate(stage_blocks.items())
         ]
     }
     path = case_dir / "stages.json"

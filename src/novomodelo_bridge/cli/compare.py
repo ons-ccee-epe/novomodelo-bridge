@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.cli.args import CompareArgs, ResolvedCompareArgs, _parse_formats
@@ -19,11 +20,165 @@ from novomodelo_bridge.ui.console import print_status, render_diagnostics, spinn
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from novomodelo_bridge.cli.conversion_manifest import RecordedHorizon
     from novomodelo_bridge.comparators.charts.costs import PairedCost
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
     from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
+    from novomodelo_bridge.core.diagnostics import Diagnostic
     from novomodelo_bridge.newave.case import NewaveCase
+    from novomodelo_bridge.newave.horizon import StudyHorizon
     from novomodelo_bridge.newave.id_map import NewaveIdMap
+    from novomodelo_bridge.novomodelo.readers import StageCount
+
+_LOG = logging.getLogger(__name__)
+
+_MANIFEST_EFFECT = (
+    "the comparison takes the deck's study and post-study months, which a case "
+    "converted with --study-months or --post-study-months does not have."
+)
+
+
+def _mismatch_diagnostic(
+    reason: str, stage_count: StageCount, horizon: StudyHorizon
+) -> Diagnostic:
+    from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, counted
+
+    study = counted(horizon.deck_study_months, "study month")
+    post = counted(horizon.deck_pos_months, "post-study month")
+    return Diagnostic(
+        code="study-horizon-mismatch",
+        severity=Severity.WARNING,
+        category="Study horizon",
+        title="Case compared on the deck's horizon",
+        summary=(
+            f"{reason}, so the comparison takes the deck's {study} and {post}. "
+            "The inputs it rebuilds from the deck, such as the block durations of "
+            "the Productivity tab's operating points, follow the deck's horizon, "
+            "not the case's."
+        ),
+        notes=[f"Path: {stage_count.directory}"],
+        remediation=(
+            "Compare the case against the NEWAVE deck it was converted from, with "
+            "conversion_manifest.json kept beside its stages.json."
+        ),
+    )
+
+
+def _misfit_reason(
+    recorded: RecordedHorizon, stage_count: StageCount, horizon: StudyHorizon
+) -> str | None:
+    from novomodelo_bridge.core.diagnostics import counted
+    from novomodelo_bridge.newave.horizon import MIN_STUDY_MONTHS
+
+    if recorded.command != "convert newave":
+        return "The case's conversion_manifest.json was not written by convert newave"
+    months = recorded.months()
+    if months is None:
+        return (
+            "The case's conversion_manifest.json gives a study or post-study "
+            "length that is not a whole number of months"
+        )
+    deck_study = horizon.deck_study_months
+    n = deck_study if months[0] is None else months[0]
+    q = horizon.deck_pos_months if months[1] is None else months[1]
+    first_start = stage_count.first_start
+    if n > deck_study:
+        return (
+            f"The case's conversion_manifest.json gives {counted(n, 'study month')}, "
+            f"more than the deck's {deck_study}"
+        )
+    if n < MIN_STUDY_MONTHS and n != deck_study:
+        return (
+            f"The case's conversion_manifest.json gives {counted(n, 'study month')}, "
+            f"fewer than the {MIN_STUDY_MONTHS} a shortened study needs"
+        )
+    if q < 0:
+        return (
+            "The case's conversion_manifest.json gives a negative number of "
+            "post-study months"
+        )
+    if first_start is None:
+        return "The case's stages.json gives no start date for its first stage"
+    deck_year, deck_month = horizon.year_month(0)
+    if (first_start.year, first_start.month) != (deck_year, deck_month):
+        return (
+            f"The case's stages.json starts in {first_start.year:04d}-"
+            f"{first_start.month:02d}, where the deck starts in {deck_year:04d}-"
+            f"{deck_month:02d}"
+        )
+    if stage_count.count != n + q:
+        return (
+            f"The case's stages.json has {counted(stage_count.count, 'stage')}, "
+            f"where its conversion_manifest.json gives {counted(n, 'study month')} "
+            f"and {counted(q, 'post-study month')}, {n + q} in all"
+        )
+    return None
+
+
+def compared_newave_case(case: NewaveCase, novomodelo_output_dir: Path) -> NewaveCase:
+    """The case ``compare newave`` compares on: *case*, or the deck rebuilt on the
+    study and post-study months the converted case was made with.
+
+    The months come from the ``conversion_manifest.json`` beside the
+    ``stages.json`` of *novomodelo_output_dir*, when that file's stage count is
+    their sum. Any other outcome returns *case*, with a ``study-horizon-mismatch``
+    warning when the case does not fit the deck or its manifest, and a
+    ``report-file-missing`` or ``report-file-unreadable`` finding when the manifest
+    cannot be used.
+    """
+    from novomodelo_bridge.cli.conversion_manifest import (
+        MANIFEST_FILE,
+        read_recorded_horizon,
+    )
+    from novomodelo_bridge.core.diagnostics import (
+        counted,
+        emit,
+        report_file_missing_diagnostic,
+        report_file_unreadable_diagnostic,
+    )
+    from novomodelo_bridge.newave.case import NewaveCase
+    from novomodelo_bridge.novomodelo.readers import read_novomodelo_stage_count
+
+    stage_count = read_novomodelo_stage_count(novomodelo_output_dir)
+    if stage_count is None:
+        return case
+    horizon = case.horizon
+    manifest_path = stage_count.directory / MANIFEST_FILE
+    recorded = read_recorded_horizon(stage_count.directory)
+    if recorded is None:
+        finding = report_file_missing_diagnostic(
+            MANIFEST_FILE, manifest_path, _MANIFEST_EFFECT
+        )
+    elif recorded.unreadable is not None:
+        finding = report_file_unreadable_diagnostic(
+            MANIFEST_FILE, manifest_path, _MANIFEST_EFFECT, recorded.unreadable
+        )
+    else:
+        reason = _misfit_reason(recorded, stage_count, horizon)
+        if reason is not None:
+            emit(_mismatch_diagnostic(reason, stage_count, horizon), logger=_LOG)
+            return case
+        months = recorded.months()
+        assert months is not None
+        study, post = months
+        if study in (None, horizon.deck_study_months) and post in (
+            None,
+            horizon.deck_pos_months,
+        ):
+            return case
+        return NewaveCase.from_directory(
+            case.files.directory, study_months=study, post_study_months=post
+        )
+    emit(finding, logger=_LOG)
+    if stage_count.count != horizon.deck_total_stages:
+        reason = (
+            f"The case's stages.json has {counted(stage_count.count, 'stage')}, "
+            f"where the deck has {horizon.deck_total_stages}, and no "
+            "conversion_manifest.json beside it gives the case's own study and "
+            "post-study months"
+        )
+        emit(_mismatch_diagnostic(reason, stage_count, horizon), logger=_LOG)
+    return case
 
 
 def _load_compare_context(
@@ -36,8 +191,9 @@ def _load_compare_context(
     """Load the source model case, id-map, entity alignment, and lines.json.
 
     Setup for `compare newave`. Builds the parsed
-    case once (so the id-map reuses its cached readers), loads lines.json, and
-    builds the entity alignment.
+    case once (so the id-map reuses its cached readers) on the horizon the
+    converted case was made with, loads lines.json, and builds the entity
+    alignment.
 
     Exits the process with code 1 via :func:`_fail` (a rendered diagnostic, or
     under ``--json`` a verdict envelope) if the source model case directory is
@@ -52,6 +208,7 @@ def _load_compare_context(
     except FileNotFoundError as exc:
         _fail(command, args, exc, 1)
 
+    case = compared_newave_case(case, novomodelo_output_dir)
     id_map = case.id_map
     lines_json = read_novomodelo_lines(novomodelo_output_dir)
     alignment = build_entity_alignment(id_map, case, lines_json)
