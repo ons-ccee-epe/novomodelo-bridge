@@ -160,11 +160,15 @@ P17 = (
     "above the plant's minimum, to which DESSEM couples the cuts; Novomodelo "
     "builds them in total volume. The export adds to each cut's "
     "intercept, for every plant written to mapcut and cortdeco, the plant's "
-    "storage coefficient times its reservoir.min_storage_hm3 in "
-    "system/hydros.json, in R$ and hm3 before P2's division. A run-of-river "
-    "plant, whose minimum equals its maximum, takes the same term as any other "
-    "plant. The coefficients are unchanged. The hydros P16 leaves out take no "
-    "such term: their storage is already a constant in the intercept."
+    "storage coefficient times its minimum storage, in R$ and hm3 before P2's "
+    "division. A reservoir's minimum is the one in force at the end of the "
+    "stage the cut's pool belongs to, from the deck's hidr.dat and its dated "
+    "AC VOLMIN records; the export is refused when the deck holds another "
+    "number of stages than the case. A run-of-river plant, whose minimum "
+    "equals its maximum, takes its reservoir.min_storage_hm3 in "
+    "system/hydros.json. The coefficients are unchanged. The hydros P16 leaves "
+    "out take no such term: their storage is already a constant in the "
+    "intercept."
 )
 
 

@@ -87,6 +87,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     storage_plant_ids,
     submarket_for_bus,
     tree_indices,
+    written_min_storage_hm3,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     PolicyFormatError,
@@ -766,13 +767,17 @@ def _assemble_cuts(
     trunk_pool_ids: tuple[int, ...],
     plant_ids: tuple[int, ...],
     omitted_storage: frozenset[int],
-    folded_storage_hm3: Mapping[int, float],
+    folded_storage_hm3: Mapping[int, Mapping[int, float]],
     offsets: Any,
     travel_time: tuple[TravelTimePlant, ...],
     stages: tuple[StageInfo, ...],
     gnl_deliveries: GnlDeliveries,
 ) -> list[list[CutInput]]:
-    """Assemble cut inputs from pools."""
+    """Assemble cut inputs from pools.
+
+    *folded_storage_hm3* holds, per pool id, the volume each folded hydro's
+    storage is valued at in that pool's cuts.
+    """
     from novomodelo_bridge.dessem.exporters.fcf.core.cortdeco_writer import (
         storage_coefficients,
     )
@@ -796,7 +801,9 @@ def _assemble_cuts(
             node_cuts.append(
                 CutInput(
                     intercept=piece.intercept
-                    + folded_storage_term(piece, pool.slots, folded_storage_hm3),
+                    + folded_storage_term(
+                        piece, pool.slots, folded_storage_hm3[pool_id]
+                    ),
                     pi_varm=storage_coefficients(
                         piece, pool.slots, plant_ids, omitted_storage
                     ),
@@ -838,7 +845,7 @@ class _ExportPlan:
     trunk_pool_ids: tuple[int, ...]
     plant_ids: tuple[int, ...]
     omitted_storage: frozenset[int]
-    folded_storage_hm3: Mapping[int, float]
+    folded_storage_hm3: Mapping[int, Mapping[int, float]]
     travel_time: tuple[TravelTimePlant, ...]
     stages: tuple[StageInfo, ...]
     n_patamares: int
@@ -949,16 +956,20 @@ def _plan_export(
         )
         plant_ids = tuple(h for h in storage_ids if h not in omitted_storage)
         hydro_codes = plant_codes(plant_ids, source.hydros)
-        written_min_storage_hm3 = {
-            hydro.id: hydro.min_storage_hm3
-            for hydro in inputs.hydros
-            if hydro.id in plant_ids
-        }
-        if both := never_active_storage_hm3.keys() & written_min_storage_hm3.keys():
-            raise ValueError(
-                f"hydros {sorted(both)} are both left out of the pair and written to it"
+        folded_storage_hm3: dict[int, Mapping[int, float]] = {}
+        for pool_id in trunk_pool_ids:
+            written_hm3 = written_min_storage_hm3(
+                inputs.hydros,
+                plant_ids,
+                source.reservoir_min_storage_hm3,
+                pools[pool_id].graph_stage_id,
+                len(inputs.stages),
             )
-        folded_storage_hm3 = {**never_active_storage_hm3, **written_min_storage_hm3}
+            if both := never_active_storage_hm3.keys() & written_hm3.keys():
+                raise ValueError(
+                    f"hydros {sorted(both)} are both left out of the pair and written to it"
+                )
+            folded_storage_hm3[pool_id] = {**never_active_storage_hm3, **written_hm3}
 
         # P6: GNL submarket codes
         gnl_submarket_codes = tuple(submarket_for_bus(t.bus_id) for t in gnl_thermals)

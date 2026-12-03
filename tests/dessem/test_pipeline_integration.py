@@ -2023,17 +2023,23 @@ def _priced_pools() -> dict[int, StageCutPool]:
     return _travel_time_pools(*_GNL_SLOTS[3:], storage_ids=(3, 1, 2))
 
 
-def _written_piece(
+def _written_node_and_piece(
     pools: dict[int, StageCutPool], cut: CortdecoCut
-) -> AffinePieceRecord:
-    """The piece *cut* holds; premise P13's extra record repeats the last node's last."""
+) -> tuple[int, AffinePieceRecord]:
+    """The node and piece *cut* holds; premise P13's extra record repeats the last node's last."""
     n_nodes = len(pools)
     node, iteration = (
         (n_nodes - 1, len(pools[n_nodes - 1].pieces) - 1)
         if cut.is_extra_record
         else node_and_iteration(cut.record_index, n_nodes)
     )
-    return pools[node].pieces[iteration]
+    return node, pools[node].pieces[iteration]
+
+
+def _written_piece(
+    pools: dict[int, StageCutPool], cut: CortdecoCut
+) -> AffinePieceRecord:
+    return _written_node_and_piece(pools, cut)[1]
 
 
 def _useful_rhs(piece: AffinePieceRecord, hm3_by_position: dict[int, float]) -> float:
@@ -2153,3 +2159,102 @@ class TestUsefulVolumeRhs:
         for row, cut in zip(content, cortdeco.cuts, strict=True):
             piece = _written_piece(pools, cut)
             assert float(row["rhs"]) == _useful_rhs(piece, {0: 150.0, 1: 20.0})
+
+
+# UHE_A's dated minimum volume drops from the third stage, as an AC VOLMIN
+# record does; UHE_B's drops too. UHE_C, run of the river, has no series.
+_STAGE_MIN_STORAGE_HM3 = {1: (100.0, 100.0, 40.0), 2: (6.0, 6.0, 5.0)}
+_ENVELOPE_MIN_STORAGE_HM3 = {1: 40.0, 2: 5.0, 3: 150.0}
+
+
+class TestStageMinimumRhs:
+    """Premise P17: a reservoir's useful volume starts at the minimum in force at its pool's stage."""
+
+    @pytest.fixture
+    def case_dir(self, gnl_case_dir: Path, travel_time_case_dir: Path) -> Path:
+        assert gnl_case_dir == travel_time_case_dir
+        _set_min_storage(gnl_case_dir, _ENVELOPE_MIN_STORAGE_HM3)
+        return gnl_case_dir
+
+    @pytest.fixture
+    def source(self, gnl_source: SourceDeck) -> SourceDeck:
+        return replace(
+            gnl_source,
+            travel_time_codes=(102,),
+            reservoir_min_storage_hm3=_STAGE_MIN_STORAGE_HM3,
+        )
+
+    def test_each_cut_takes_the_minimum_in_force_at_its_pools_stage(
+        self, case_dir: Path, source: SourceDeck, tmp_path: Path
+    ) -> None:
+        pools = _priced_pools()
+
+        cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "staged")
+
+        assert cortdeco.cuts[-1].is_extra_record
+        for cut in cortdeco.cuts:
+            stage, piece = _written_node_and_piece(pools, cut)
+            assert cut.rhs == _useful_rhs(
+                piece,
+                {
+                    0: 150.0,
+                    1: _STAGE_MIN_STORAGE_HM3[1][stage],
+                    2: _STAGE_MIN_STORAGE_HM3[2][stage],
+                },
+            )
+
+    def test_a_run_of_river_plant_keeps_its_minimum_in_hydros_json(
+        self, case_dir: Path, source: SourceDeck, tmp_path: Path
+    ) -> None:
+        pools = _priced_pools()
+        _set_min_storage(case_dir, {3: 120.0})
+
+        cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "out")
+
+        for cut in cortdeco.cuts:
+            stage, piece = _written_node_and_piece(pools, cut)
+            assert cut.rhs == _useful_rhs(
+                piece,
+                {
+                    0: 120.0,
+                    1: _STAGE_MIN_STORAGE_HM3[1][stage],
+                    2: _STAGE_MIN_STORAGE_HM3[2][stage],
+                },
+            )
+
+    def test_a_deck_with_another_number_of_stages_fails_the_export(
+        self, case_dir: Path, source: SourceDeck, tmp_path: Path
+    ) -> None:
+        shorter = replace(source, reservoir_min_storage_hm3={1: (100.0, 40.0)})
+
+        result, diagnostics = _run_export_on_policy(
+            case_dir, shorter, tmp_path / "out", _priced_pools(), _make_manifest()
+        )
+
+        assert result == 1
+        [failed] = _with_code(list(diagnostics), "dessem-fcf-export-failed")
+        assert "2 stages" in failed.summary
+        assert "3 stages" in failed.summary
+        assert "the deck the case was converted from" in failed.summary
+
+    @pytest.mark.parametrize("stage", [-1, 3])
+    def test_a_pool_outside_the_cases_stages_fails_the_export(
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        stage: int,
+    ) -> None:
+        pools = {
+            i: _make_pool(i, i, stage if i == 2 else i, _make_slots(3), n_pieces=5)
+            for i in range(3)
+        }
+        source = replace(synthetic_source, reservoir_min_storage_hm3={1: (1.0,) * 3})
+
+        result, diagnostics = _run_export_on_policy(
+            synthetic_case_dir, source, tmp_path / "out", pools, _make_manifest()
+        )
+
+        assert result == 1
+        [failed] = _with_code(list(diagnostics), "dessem-fcf-export-failed")
+        assert f"stage {stage}" in failed.summary

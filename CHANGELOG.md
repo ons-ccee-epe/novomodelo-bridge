@@ -36,9 +36,8 @@ links are cobre-bridge's.
   opening blocks in `config.json`, instead of two:** the backward pass of a run
   with many workers waits less. Results change; reconvert NEWAVE cases.
 - **`export dessem` writes each `cortdeco` cut's right-hand side in useful
-  volume,** measured from each plant's minimum storage in
-  `system/hydros.json`, as DESSEM reads the cuts. Results change; run
-  `export dessem` again.
+  volume,** measured from each plant's minimum storage in force at the cut's
+  stage. Results change; run `export dessem` again.
 
 ### Fixed
 

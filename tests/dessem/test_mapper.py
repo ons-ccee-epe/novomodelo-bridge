@@ -55,6 +55,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     submarket_for_bus,
     to_decomp_cost,
     to_decomp_costs,
+    written_min_storage_hm3,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     AffinePieceRecord,
@@ -203,6 +204,41 @@ class TestFoldedStorageTerm:
         ]
 
         assert folded_storage_term(_piece([2.0, 9.0]), slots, {5: 10.0}) == 20.0
+
+
+class TestWrittenMinStorage:
+    """Premise P17: the minimum each written plant's useful volume starts from."""
+
+    def test_a_reservoir_takes_its_minimum_at_the_stage_and_any_other_plant_its_own(
+        self,
+    ) -> None:
+        hydros = [
+            replace(_hydro(1, None), min_storage_hm3=40.0),
+            replace(_hydro(2, None), min_storage_hm3=150.0),
+        ]
+        reservoirs = {1: (100.0, 100.0, 40.0)}
+
+        for stage, expected in enumerate((100.0, 100.0, 40.0)):
+            assert written_min_storage_hm3(hydros, (1, 2), reservoirs, stage, 3) == {
+                1: expected,
+                2: 150.0,
+            }
+
+    def test_only_the_written_plants_are_returned(self) -> None:
+        hydros = [_hydro(1, None), _hydro(2, None), _hydro(3, None)]
+
+        assert written_min_storage_hm3(hydros, (3, 1), {}, 0, 3).keys() == {1, 3}
+
+    @pytest.mark.parametrize("stage", [-1, 3])
+    def test_a_stage_outside_the_case_raises(self, stage: int) -> None:
+        with pytest.raises(MappingError, match=rf"stage {stage}, which is not one of"):
+            written_min_storage_hm3([_hydro(1, None)], (1,), {1: (1.0,) * 3}, stage, 3)
+
+    def test_a_deck_with_another_number_of_stages_raises(self) -> None:
+        with pytest.raises(
+            MappingError, match=r"holds 2 stages but the case holds 3 stages"
+        ):
+            written_min_storage_hm3([_hydro(1, None)], (1,), {1: (1.0, 2.0)}, 0, 3)
 
 
 class TestNeverActiveHydros:

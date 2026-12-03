@@ -780,6 +780,47 @@ def folded_storage_term(
     )
 
 
+def written_min_storage_hm3(
+    hydros: Sequence[HydroInfo],
+    plant_ids: Collection[int],
+    reservoir_min_storage_hm3: Mapping[int, Sequence[float]],
+    stage: int,
+    n_stages: int,
+) -> dict[int, float]:
+    """Each written plant's minimum storage at the end of *stage*, in hm³.
+
+    A cut pool prices the storage at the end of its stage, so a reservoir takes
+    the minimum in force at that stage from *reservoir_min_storage_hm3*, its
+    per-stage minima keyed by hydro id; any other plant keeps its
+    `reservoir.min_storage_hm3`.
+
+    Raises:
+        MappingError: *stage* is not one of the case's *n_stages*, or the deck
+            holds another number of stages.
+    """
+    if not 0 <= stage < n_stages:
+        raise MappingError(
+            f"a cut pool belongs to stage {stage}, which is not one of the "
+            f"case's {counted(n_stages, 'stage')}"
+        )
+    for minima in reservoir_min_storage_hm3.values():
+        if len(minima) != n_stages:
+            raise MappingError(
+                f"the deck holds {counted(len(minima), 'stage')} but the case "
+                f"holds {counted(n_stages, 'stage')}; export from the deck the "
+                "case was converted from"
+            )
+    return {
+        hydro.id: (
+            reservoir_min_storage_hm3[hydro.id][stage]
+            if hydro.id in reservoir_min_storage_hm3
+            else hydro.min_storage_hm3
+        )
+        for hydro in hydros
+        if hydro.id in plant_ids
+    }
+
+
 # ---------------------------------------------------------------------------
 # Premise P11: committed GNL generation cost
 # ---------------------------------------------------------------------------

@@ -81,6 +81,12 @@ class TestPremises:
         assert "run-of-river" in P17
         assert "P16" in P17
 
+    def test_p17_measures_a_reservoir_from_the_minimum_in_force_at_its_stage(
+        self,
+    ) -> None:
+        assert "in force" in P17
+        assert "AC VOLMIN" in P17
+
     def test_premises_numbered_correctly(self) -> None:
         """Each premise starts with its number (P1, P2, etc.)."""
         for i, premise in enumerate(PREMISES, start=1):
