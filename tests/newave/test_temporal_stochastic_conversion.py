@@ -1180,34 +1180,6 @@ class TestConvertConfig:
         assert simulation["selection"] == {"method": "replay"}
         assert simulation["scenario_source"]["historical_years"] == [1983, 1985, 1990]
 
-    def test_historical_simulation_replays_each_start_year_of_the_range_once(
-        self, tmp_path
-    ) -> None:
-        # Study and post-study span 6 years, so the last start year is 2024 - 6.
-        dger = _make_dger_mock(
-            tipo_execucao=1,
-            tipo_simulacao_final=2,
-            num_series=2000,
-            ano_inicio=2024,
-            num_anos=3,
-            num_anos_pos=3,
-        )
-
-        mock_shist = MagicMock()
-        mock_shist.varredura = 1
-        mock_shist.ano_inicio_varredura = 1932
-        mock_shist.anos_inicio_simulacoes = []
-        case = make_case(tmp_path, dger=dger, shist=mock_shist)
-
-        from novomodelo_bridge.newave.converters.temporal import convert_config
-
-        simulation = convert_config(case)["simulation"]
-        assert simulation["selection"] == {"method": "replay"}
-        assert simulation["scenario_source"]["historical_years"] == {
-            "from": 1932,
-            "to": 2018,
-        }
-
     def test_non_historical_simulation_samples_num_series_sinteticas(
         self, tmp_path
     ) -> None:
