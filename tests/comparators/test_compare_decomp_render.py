@@ -218,7 +218,9 @@ class TestCompareDecompCommand:
             "stages",
             "variables",
             "unmapped",
+            "study_horizon",
         ]
+        assert summary["study_horizon"] is None
         assert summary["total"] == 2
         assert summary["close"] == 1
         assert summary["far_variables"] == [

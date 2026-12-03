@@ -10,8 +10,8 @@ from novomodelo_bridge.cli.config import load_config
 from novomodelo_bridge.cli.failure import _emit_convert_json, _fail
 from novomodelo_bridge.cli.verdict import (
     build_verdict,
-    compare_summary,
     decomp_dataset_summary,
+    newave_dataset_summary,
 )
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
 from novomodelo_bridge.core.provenance import hash_input_files
@@ -490,7 +490,7 @@ def _run_newave_comparison(args: CompareArgs) -> None:
             build_verdict(
                 "compare newave",
                 status,
-                compare_summary(verdict),
+                newave_dataset_summary(dataset),
                 compare_diagnostics,
             )
         )
