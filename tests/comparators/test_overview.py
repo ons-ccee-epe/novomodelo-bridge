@@ -117,19 +117,36 @@ def test_both_options_state_each_once_then_close_once() -> None:
     assert "".join(parts).count("This Novomodelo case ends in") == 1
 
 
-def test_the_post_study_counts_agree_in_number() -> None:
-    none = "".join(study_horizon_parts(NO_POST))
-    one = "".join(study_horizon_parts(ONE_POST))
+@pytest.mark.parametrize(
+    ("horizon", "present", "absent"),
+    [
+        pytest.param(
+            NO_POST,
+            (
+                "With 0 post-study months",
+                "cover 0 post-study months",
+                "With no post-study at all, stored water has no value at the case's end.",
+            ),
+            (),
+            id="none",
+        ),
+        pytest.param(
+            ONE_POST,
+            ("With 1 post-study month the policy", "cover 1 post-study month where"),
+            ("no post-study at all",),
+            id="one",
+        ),
+    ],
+)
+def test_the_post_study_counts_agree_in_number(
+    horizon: ComparedHorizon, present: tuple[str, ...], absent: tuple[str, ...]
+) -> None:
+    text = "".join(study_horizon_parts(horizon))
 
-    assert "With 0 post-study months" in none
-    assert "cover 0 post-study months" in none
-    assert (
-        "With no post-study at all, stored water has no value at the case's end."
-        in none
-    )
-    assert "With 1 post-study month the policy" in one
-    assert "cover 1 post-study month where" in one
-    assert "no post-study at all" not in one
+    for phrase in present:
+        assert phrase in text
+    for phrase in absent:
+        assert phrase not in text
 
 
 def test_a_shortened_study_without_post_study_names_no_transition() -> None:
