@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import copy
+import json
+import re
 from collections.abc import Callable
+from typing import Any
 
 import polars as pl
 import pytest
@@ -20,6 +23,7 @@ from novomodelo_bridge.comparators.charts import (
     line_summary_chart,
     novomodelo_aggregate_chart,
     other_costs_chart,
+    productivity_per_stage_chart,
     ree_energy_chart,
     system_comparison_chart,
     system_per_bus_chart,
@@ -29,7 +33,11 @@ from novomodelo_bridge.comparators.charts import (
 from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import ChartNames
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
-from novomodelo_bridge.comparators.report_builder import build_comparison_tabs
+from novomodelo_bridge.comparators.report_builder import (
+    build_comparison_tabs,
+    build_hydro_detail_tab,
+    build_thermal_detail_tab,
+)
 from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
 from novomodelo_bridge.ui.theme import TRANSITION_LINE_COLOR
 from tests.conftest import (
@@ -194,10 +202,22 @@ _REPORT_ROWS = [
     _row("bus", "SE", 1, 0, 0, "spot_price", 150.0, 152.0),
 ]
 
+_PER_STAGE_PRODUCTIVITY = pl.DataFrame(
+    {
+        "plant_name": ["PLANT_A", "PLANT_A"],
+        "newave_code": [1, 1],
+        "novomodelo_id": [0, 0],
+        "stage": [0, 1],
+        "newave_value": [0.9, 0.91],
+        "novomodelo_value": [0.89, 0.9],
+    }
+)
+
 
 def _report_tabs(record: ComparedHorizon | None) -> dict[str, str]:
     dataset = build_results_dataset(_REPORT_ROWS, PercentileData(), 0.05)
     dataset.render.nw_sin, dataset.render.novomodelo_stage_costs = _cost_frames()
+    dataset.render.productivity_per_stage = _PER_STAGE_PRODUCTIVITY
     if record is not None:
         dataset.metadata[METADATA_KEY] = record.to_dict()
     return build_comparison_tabs(dataset)
@@ -382,3 +402,54 @@ def test_no_chart_changes_without_a_shortened_study():
     assert plain.keys() == post_only.keys()
     for tab, html in plain.items():
         assert plotly_payloads(post_only[tab]) == plotly_payloads(html), tab
+
+
+def _react_shapes(html: str) -> list[list[dict[str, Any]]]:
+    decoder = json.JSONDecoder()
+    return [
+        decoder.raw_decode(html, match.end())[0]
+        for match in re.finditer(r"shapes: ", html)
+    ]
+
+
+_DETAIL_CHARTS: dict[str, Callable[..., str]] = {
+    "hydro-detail": lambda **kw: build_hydro_detail_tab(_REPORT_ROWS, **kw),
+    "thermal-detail": lambda **kw: build_thermal_detail_tab(_REPORT_ROWS, **kw),
+    "productivity": lambda **kw: productivity_per_stage_chart(
+        _PER_STAGE_PRODUCTIVITY, **kw
+    ),
+}
+
+
+@pytest.mark.parametrize("chart", _DETAIL_CHARTS.values(), ids=_DETAIL_CHARTS.keys())
+def test_a_detail_chart_marks_a_shortened_study(chart):
+    html = chart(transition=SHORTENED)
+    layouts = html.count("xaxis: {title: 'Stage'")
+    shapes = _react_shapes(html)
+    assert layouts >= 1
+    assert layouts == len(shapes) == html.count("annotations: ")
+    for s in shapes:
+        assert study_end_lines({"shapes": s}, SHORTENED.study_months) == [
+            ("x", "y domain")
+        ]
+
+
+@pytest.mark.parametrize("chart", _DETAIL_CHARTS.values(), ids=_DETAIL_CHARTS.keys())
+def test_a_detail_chart_is_unchanged_without_a_shortened_study(chart):
+    plain = chart()
+    assert chart(transition=None) == plain
+    assert chart(transition=POST_ONLY) == plain
+    assert "shapes: " not in plain
+
+
+def test_the_detail_tabs_mark_their_charts():
+    marked, plain, post_only = (
+        _report_tabs(SHORTENED),
+        _report_tabs(None),
+        _report_tabs(POST_ONLY),
+    )
+    for tab in ("tab-hydro-detail", "tab-thermal-detail", "tab-productivity"):
+        layouts = marked[tab].count("xaxis: {title: 'Stage'")
+        assert layouts >= 1, tab
+        assert len(_react_shapes(marked[tab])) == layouts, tab
+        assert post_only[tab] == plain[tab], tab

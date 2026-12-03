@@ -6,6 +6,8 @@ module without risking a cycle.
 
 from __future__ import annotations
 
+from typing import Any
+
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
@@ -334,9 +336,18 @@ def _build_interactive_detail_html(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None,
 ) -> str:
-    """Build the HTML/JS for interactive per-plant detail charts."""
+    """Build the HTML/JS for interactive per-plant detail charts.
+
+    *transition* marks a shortened study's end on every chart.
+    """
     data_json = json_for_script(js_plants)
+    marks: dict[str, Any] = {}
+    mark_transition(marks, transition, names=names)
+    mark_js = "".join(
+        f"{key}: {json_for_script(value)}, " for key, value in marks.items()
+    )
 
     # Build chart divs.
     chart_divs: list[str] = []
@@ -439,7 +450,7 @@ def _build_interactive_detail_html(
                 margin: {json_for_script(_MARGIN)},
                 template: 'plotly_white',
                 hovermode: 'x unified',
-                height: 350
+                {mark_js}height: 350
             }}, {{responsive: true}});
         }})();""")
 

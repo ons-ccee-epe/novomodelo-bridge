@@ -587,6 +587,7 @@ def build_hydro_detail_tab(
     tolerance: float = DEFAULT_TOLERANCE,
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Build interactive per-plant hydro detail with JS dropdown.
 
@@ -672,6 +673,7 @@ def build_hydro_detail_tab(
         "Hydro Plant",
         reference_label,
         names=names,
+        transition=transition,
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -685,6 +687,7 @@ def build_thermal_detail_tab(
     tolerance: float = DEFAULT_TOLERANCE,
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Build interactive per-plant thermal detail with JS dropdown; *tolerance*
     sets the bands of its per-plant gap table."""
@@ -723,6 +726,7 @@ def build_thermal_detail_tab(
         "Thermal Plant",
         reference_label,
         names=names,
+        transition=transition,
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -1278,7 +1282,11 @@ def _build_thermal_operation_tab(
 
 
 def _productivity_sections(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> list[str]:
     prod_df = dataset.render.productivity_detail
     per_stage_df = dataset.render.productivity_per_stage
@@ -1335,7 +1343,9 @@ def _productivity_sections(
         # Reuses the shared per-plant dropdown widget (same as the hydro/thermal
         # detail tabs), so every reservoir is selectable — not a fixed subset.
         parts.append(
-            productivity_per_stage_chart(per_stage_df, reference_label, names=names)
+            productivity_per_stage_chart(
+                per_stage_df, reference_label, names=names, transition=transition
+            )
         )
 
     if not prod_df.is_empty():
@@ -1430,10 +1440,16 @@ def _fpha_surface_sections(
 
 
 def _build_productivity_tab(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     prod_parts = [
-        *_productivity_sections(dataset, reference_label, names=names),
+        *_productivity_sections(
+            dataset, reference_label, names=names, transition=transition
+        ),
         *_operating_point_sections(dataset, reference_label, names=names),
         *_fpha_surface_sections(dataset, reference_label, names=names),
     ]
@@ -1540,15 +1556,21 @@ def build_comparison_tabs(
             masked_hydro=dataset.render.hydro_masked,
             tolerance=tolerance,
             names=names,
+            transition=transition,
         ),
         "tab-thermal": _build_thermal_operation_tab(
             dataset, reference_label, names=names, transition=transition
         ),
         "tab-thermal-detail": build_thermal_detail_tab(
-            results, dataset.render.thermal, reference_label, tolerance, names=names
+            results,
+            dataset.render.thermal,
+            reference_label,
+            tolerance,
+            names=names,
+            transition=transition,
         ),
         "tab-productivity": _build_productivity_tab(
-            dataset, reference_label, names=names
+            dataset, reference_label, names=names, transition=transition
         ),
         "tab-performance": _build_performance_tab(
             dataset, reference_label, names=names
