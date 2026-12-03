@@ -6,9 +6,7 @@ from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, Chart
 from novomodelo_bridge.comparators.model import ResultsSummary
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon, month_label
 from novomodelo_bridge.core.diagnostics import counted
-from novomodelo_bridge.ui.html.document import escape_text, section_title
-
-_NOTE_STYLE = "color:#374151;margin:0 0 12px"
+from novomodelo_bridge.ui.html.document import NOTE_STYLE, escape_text, section_title
 
 
 def study_horizon_parts(
@@ -63,7 +61,7 @@ def study_horizon_parts(
     )
     return [
         section_title("Study horizon"),
-        *(f'<p style="{_NOTE_STYLE}">{escape_text(text)}</p>' for text in texts),
+        *(f'<p style="{NOTE_STYLE}">{escape_text(text)}</p>' for text in texts),
     ]
 
 

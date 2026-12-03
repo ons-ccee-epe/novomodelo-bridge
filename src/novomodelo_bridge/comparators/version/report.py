@@ -45,7 +45,7 @@ from novomodelo_bridge.comparators.version.requirements import (
     SYSTEM_SPILLAGE,
     THERMAL,
 )
-from novomodelo_bridge.ui.html.document import escape_text
+from novomodelo_bridge.ui.html.document import NOTE_STYLE, escape_text
 
 _BASELINE, _CANDIDATE = SIDES
 
@@ -159,7 +159,7 @@ def _gap_line(facts: VersionFacts) -> str:
         else f" Not judged ({escape_text(facts.upper_bound_comparability)})."
     )
     return (
-        '<p style="color:#374151;margin:0 0 12px">Optimality gap: '
+        f'<p style="{NOTE_STYLE}">Optimality gap: '
         f"{escape_text(facts.baseline_label)} "
         f"{_figure(facts.baseline_gap_percent, '.2f', '%')}, "
         f"{escape_text(facts.candidate_label)} "
