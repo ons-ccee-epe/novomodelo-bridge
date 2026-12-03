@@ -758,21 +758,25 @@ def refuse_priced_dropped_buckets(
                 )
 
 
-def frozen_storage_offset(
+# ---------------------------------------------------------------------------
+# Premises P16 and P17: storage folded into the intercept
+# ---------------------------------------------------------------------------
+
+
+def folded_storage_term(
     piece: AffinePieceRecord,
     slots: Sequence[EntitySlotRecord],
-    frozen_storage_hm3: Mapping[int, float],
+    folded_storage_hm3: Mapping[int, float],
 ) -> float:
-    """The cut's constant term from hydros held at *frozen_storage_hm3*, in R$.
+    """The cut's storage term at *folded_storage_hm3*, which joins its intercept.
 
-    Each coefficient is in R$/hm³, so the sum is added to the intercept as it
-    stands, before premise P2's division.
+    R$/hm³ × hm³ = R$, so the term is added before premise P2's division by 1000.
     """
     return sum(
         float(piece.coefficients[position])
-        * frozen_storage_hm3[slots[position].entity_id]
+        * folded_storage_hm3[slots[position].entity_id]
         for position in index_slots(slots).storage
-        if slots[position].entity_id in frozen_storage_hm3
+        if slots[position].entity_id in folded_storage_hm3
     )
 
 

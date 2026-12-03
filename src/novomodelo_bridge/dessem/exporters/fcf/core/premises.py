@@ -155,6 +155,18 @@ P16 = (
     "of one, or when one has no initial storage in initial_conditions.json."
 )
 
+P17 = (
+    "P17: each cut's right-hand side is written in useful volume, the storage "
+    "above the plant's minimum, to which DESSEM couples the cuts; Novomodelo "
+    "builds them in total volume. The export adds to each cut's "
+    "intercept, for every plant written to mapcut and cortdeco, the plant's "
+    "storage coefficient times its reservoir.min_storage_hm3 in "
+    "system/hydros.json, in R$ and hm3 before P2's division. A run-of-river "
+    "plant, whose minimum equals its maximum, takes the same term as any other "
+    "plant. The coefficients are unchanged. The hydros P16 leaves out take no "
+    "such term: their storage is already a constant in the intercept."
+)
+
 
 PREMISES: tuple[str, ...] = (
     P1,
@@ -173,4 +185,5 @@ PREMISES: tuple[str, ...] = (
     P14,
     P15,
     P16,
+    P17,
 )

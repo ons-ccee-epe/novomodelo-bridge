@@ -73,7 +73,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     discount_factors,
     downstream_positions,
     first_node_per_stage,
-    frozen_storage_offset,
+    folded_storage_term,
     gnl_block,
     gnl_committed_costs,
     gnl_drop_audit,
@@ -766,7 +766,7 @@ def _assemble_cuts(
     trunk_pool_ids: tuple[int, ...],
     plant_ids: tuple[int, ...],
     omitted_storage: frozenset[int],
-    frozen_storage_hm3: Mapping[int, float],
+    folded_storage_hm3: Mapping[int, float],
     offsets: Any,
     travel_time: tuple[TravelTimePlant, ...],
     stages: tuple[StageInfo, ...],
@@ -796,7 +796,7 @@ def _assemble_cuts(
             node_cuts.append(
                 CutInput(
                     intercept=piece.intercept
-                    + frozen_storage_offset(piece, pool.slots, frozen_storage_hm3),
+                    + folded_storage_term(piece, pool.slots, folded_storage_hm3),
                     pi_varm=storage_coefficients(
                         piece, pool.slots, plant_ids, omitted_storage
                     ),
@@ -838,7 +838,7 @@ class _ExportPlan:
     trunk_pool_ids: tuple[int, ...]
     plant_ids: tuple[int, ...]
     omitted_storage: frozenset[int]
-    frozen_storage_hm3: Mapping[int, float]
+    folded_storage_hm3: Mapping[int, float]
     travel_time: tuple[TravelTimePlant, ...]
     stages: tuple[StageInfo, ...]
     n_patamares: int
@@ -874,7 +874,7 @@ def _plan_export(
                     f"{source.hydros[hydro.id].code}) never enters the horizon "
                     "but initial_conditions.json holds no storage for it"
                 )
-        frozen_storage_hm3 = {
+        never_active_storage_hm3 = {
             hydro_id: inputs.initial_storage_hm3[hydro_id]
             for hydro_id in sorted(dropped)
         }
@@ -949,6 +949,16 @@ def _plan_export(
         )
         plant_ids = tuple(h for h in storage_ids if h not in omitted_storage)
         hydro_codes = plant_codes(plant_ids, source.hydros)
+        written_min_storage_hm3 = {
+            hydro.id: hydro.min_storage_hm3
+            for hydro in inputs.hydros
+            if hydro.id in plant_ids
+        }
+        if both := never_active_storage_hm3.keys() & written_min_storage_hm3.keys():
+            raise ValueError(
+                f"hydros {sorted(both)} are both left out of the pair and written to it"
+            )
+        folded_storage_hm3 = {**never_active_storage_hm3, **written_min_storage_hm3}
 
         # P6: GNL submarket codes
         gnl_submarket_codes = tuple(submarket_for_bus(t.bus_id) for t in gnl_thermals)
@@ -988,7 +998,7 @@ def _plan_export(
         trunk_pool_ids=trunk_pool_ids,
         plant_ids=plant_ids,
         omitted_storage=omitted_storage,
-        frozen_storage_hm3=frozen_storage_hm3,
+        folded_storage_hm3=folded_storage_hm3,
         travel_time=travel_time,
         stages=inputs.stages,
         n_patamares=n_patamares,
@@ -1014,7 +1024,7 @@ def _write_validated_pair(
             plan.trunk_pool_ids,
             plan.plant_ids,
             plan.omitted_storage,
-            plan.frozen_storage_hm3,
+            plan.folded_storage_hm3,
             plan.offsets,
             plan.travel_time,
             plan.stages,

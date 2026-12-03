@@ -39,7 +39,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     check_never_active_hydros,
     discount_factors,
     downstream_positions,
-    frozen_storage_offset,
+    folded_storage_term,
     gnl_block,
     gnl_committed_costs,
     gnl_drop_audit,
@@ -181,6 +181,30 @@ def _never_active(hydro_id: int, downstream_id: int | None = None) -> HydroInfo:
     return replace(_hydro(hydro_id, downstream_id), entry_stage_id=3)
 
 
+class TestFoldedStorageTerm:
+    """Premises P16 and P17: storage valued at a known volume joins the intercept."""
+
+    def test_each_mapped_hydro_adds_its_coefficient_times_its_volume(self) -> None:
+        slots = [_slot(ENTITY_TYPE_HYDRO_STORAGE, hydro_id) for hydro_id in (7, 5, 6)]
+        piece = _piece([1.0, 2.0, 3.0])
+
+        assert folded_storage_term(piece, slots, {5: 10.0}) == 20.0
+        assert folded_storage_term(piece, slots, {5: 10.0, 6: 0.5}) == 21.5
+        assert folded_storage_term(piece, slots, {}) == 0.0
+        assert (
+            folded_storage_term(piece, slots, {7: 20.0, 5: 12.5, 6: 150.0})
+            == 1.0 * 20.0 + 2.0 * 12.5 + 3.0 * 150.0
+        )
+
+    def test_reads_storage_axes_only(self) -> None:
+        slots = [
+            _slot(ENTITY_TYPE_HYDRO_STORAGE, 5),
+            _slot(ENTITY_TYPE_HYDRO_TRANSIT_BUCKET, 5),
+        ]
+
+        assert folded_storage_term(_piece([2.0, 9.0]), slots, {5: 10.0}) == 20.0
+
+
 class TestNeverActiveHydros:
     """Premise P16: a hydro that never enters the horizon leaves the pair, frozen."""
 
@@ -259,24 +283,6 @@ class TestNeverActiveHydros:
 
         refuse_priced_dropped_buckets(pools, (0, 1), {2})
         refuse_priced_dropped_buckets(pools, (0, 1, 2), {1})
-
-    def test_frozen_storage_offset_is_the_dropped_coefficients_times_their_storage(
-        self,
-    ) -> None:
-        slots = [_slot(ENTITY_TYPE_HYDRO_STORAGE, hydro_id) for hydro_id in (7, 5, 6)]
-        piece = _piece([1.0, 2.0, 3.0])
-
-        assert frozen_storage_offset(piece, slots, {5: 10.0}) == 20.0
-        assert frozen_storage_offset(piece, slots, {5: 10.0, 6: 0.5}) == 21.5
-        assert frozen_storage_offset(piece, slots, {}) == 0.0
-
-    def test_frozen_storage_offset_reads_storage_axes_only(self) -> None:
-        slots = [
-            _slot(ENTITY_TYPE_HYDRO_STORAGE, 5),
-            _slot(ENTITY_TYPE_HYDRO_TRANSIT_BUCKET, 5),
-        ]
-
-        assert frozen_storage_offset(_piece([2.0, 9.0]), slots, {5: 10.0}) == 20.0
 
     def test_storage_coefficients_skip_only_the_dropped_axes(self) -> None:
         slots = [_slot(ENTITY_TYPE_HYDRO_STORAGE, hydro_id) for hydro_id in (7, 5, 6)]
