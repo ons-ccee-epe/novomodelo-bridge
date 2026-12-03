@@ -19,7 +19,12 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.newave.case import NewaveCase
 from tests.cli.conftest import _run_cli_subprocess
-from tests.conftest import NEWAVE_MINI_DECK
+from tests.conftest import (
+    NEWAVE_MINI_DECK,
+    stage_chart_payloads,
+    study_end_lines,
+    x_axis_refs,
+)
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
@@ -646,3 +651,84 @@ def test_quiet_prints_no_horizon_line(fitting_case: Path, tmp_path: Path) -> Non
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert "Post-study months" not in text
     assert "case ends in" not in text
+
+
+_ReportRun = tuple[int, dict[str, Any], str]
+
+
+@pytest.fixture(scope="module")
+def shortened_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    case_dir = tmp_path_factory.mktemp("shortened")
+    output = build_solved_case(
+        case_dir, SolvedCaseSpec(stages=54, start_month="2026-08")
+    )
+    _write_manifest(case_dir, 36, 18)
+    return output
+
+
+@pytest.fixture(scope="module")
+def shortened_report(shortened_case: Path) -> _ReportRun:
+    out = shortened_case.parent / "html-report"
+    result = _run_cli_subprocess(
+        "compare",
+        "newave",
+        str(NEWAVE_MINI_DECK),
+        str(shortened_case),
+        "--json",
+        "--format",
+        "html",
+        "--out-dir",
+        str(out),
+    )
+    return (
+        result.returncode,
+        json.loads(result.stdout),
+        (out / "report.html").read_text(encoding="utf-8"),
+    )
+
+
+@pytest.fixture(scope="module")
+def fitting_report(fitting_case: Path) -> _ReportRun:
+    out = fitting_case.parent / "html-report"
+    result = _run_cli_subprocess(
+        "compare",
+        "newave",
+        str(NEWAVE_MINI_DECK),
+        str(fitting_case),
+        "--json",
+        "--format",
+        "html",
+        "--out-dir",
+        str(out),
+    )
+    return (
+        result.returncode,
+        json.loads(result.stdout),
+        (out / "report.html").read_text(encoding="utf-8"),
+    )
+
+
+def test_a_shortened_case_marks_every_stage_chart_of_the_report(
+    shortened_report: _ReportRun,
+) -> None:
+    code, envelope, html = shortened_report
+
+    assert code == 0
+    assert envelope["summary"]["study_horizon"]["study_months"] == 36
+    charts = stage_chart_payloads(html)
+    assert len(charts) >= 20
+    for title, layout in charts:
+        assert study_end_lines(layout, 36) == x_axis_refs(layout), title
+
+
+def test_a_post_study_change_alone_leaves_the_report_unmarked(
+    fitting_report: _ReportRun,
+) -> None:
+    code, _, html = fitting_report
+
+    assert code == 0
+    charts = stage_chart_payloads(html)
+    assert len(charts) >= 20
+    for title, layout in charts:
+        assert study_end_lines(layout, 53) == [], title
+    assert "shapes: [" not in html

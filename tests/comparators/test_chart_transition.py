@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pytest
 
+import novomodelo_bridge
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts import (
     constraints_comparison_chart,
@@ -453,3 +456,97 @@ def test_the_detail_tabs_mark_their_charts():
         assert layouts >= 1, tab
         assert len(_react_shapes(marked[tab])) == layouts, tab
         assert post_only[tab] == plain[tab], tab
+
+
+_SRC = Path(novomodelo_bridge.__file__).parent
+_REPORT_MODULES = [
+    *sorted((_SRC / "comparators" / "charts").glob("*.py")),
+    _SRC / "comparators" / "report_builder.py",
+]
+_UNREPORTED_STAGE_CHARTS = frozenset({"system_spillage_energy_chart"})
+
+
+def _top_level_functions(path: Path) -> list[ast.FunctionDef]:
+    """The module's top-level function definitions."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+
+
+def _draws_a_stage_axis(function: ast.FunctionDef) -> bool:
+    """Whether the function spells a stage x axis title, in Python or JavaScript."""
+    return any(
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and (
+            node.value in {"Stage", "Stage (0-based)"} or "title: 'Stage'" in node.value
+        )
+        for node in ast.walk(function)
+    )
+
+
+def _callee_name(call: ast.Call) -> str | None:
+    """The name a call goes through, bare or as an attribute."""
+    match call.func:
+        case ast.Name(id=name) | ast.Attribute(attr=name):
+            return name
+    return None
+
+
+def test_every_stage_chart_takes_the_study_horizon():
+    stage_charts = [
+        function
+        for path in _REPORT_MODULES
+        for function in _top_level_functions(path)
+        if _draws_a_stage_axis(function)
+    ]
+    names = {function.name for function in stage_charts}
+    assert {"_stage_cost_subplot", "_build_interactive_detail_html"} <= names
+    assert [
+        function.name
+        for function in stage_charts
+        if function.name not in _UNREPORTED_STAGE_CHARTS
+        and "transition" not in {arg.arg for arg in function.args.kwonlyargs}
+    ] == []
+
+
+def test_every_call_passes_the_study_horizon():
+    marked = {
+        function.name
+        for path in _REPORT_MODULES
+        for function in _top_level_functions(path)
+        if "transition" in {arg.arg for arg in function.args.kwonlyargs}
+    }
+    calls = [
+        (path, call)
+        for path in sorted(_SRC.rglob("*.py"))
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call) and _callee_name(call) in marked
+    ]
+    assert "_build_interactive_detail_html" in {_callee_name(c) for _, c in calls}
+    assert [
+        f"{path.name}, line {call.lineno}: {_callee_name(call)}"
+        for path, call in calls
+        if "transition" not in {keyword.arg for keyword in call.keywords}
+    ] == []
+
+
+def test_the_report_reads_the_study_horizon_once():
+    readers = [
+        function.name
+        for path in _REPORT_MODULES
+        for function in _top_level_functions(path)
+        for call in ast.walk(function)
+        if isinstance(call, ast.Call) and _callee_name(call) == "compared_horizon_of"
+    ]
+    assert readers == ["build_comparison_tabs"]
+
+
+def test_the_unreported_stage_chart_stays_out_of_the_report():
+    """A report that calls one of these charts must pass it the study horizon first."""
+    callers = [
+        f"{path.name}, line {call.lineno}: {_callee_name(call)}"
+        for path in sorted(_SRC.rglob("*.py"))
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call) and _callee_name(call) in _UNREPORTED_STAGE_CHARTS
+    ]
+    assert callers == []
