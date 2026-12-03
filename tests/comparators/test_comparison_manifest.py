@@ -12,6 +12,7 @@ import pytest
 
 import novomodelo_bridge
 from novomodelo_bridge.comparators.manifest import ComparisonManifest
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.core.git import git_sha
 
 
@@ -165,6 +166,26 @@ def test_manifest_json_roundtrip(tmp_path: Path) -> None:
     assert restored == manifest
 
 
+def test_study_horizon_round_trips(tmp_path: Path) -> None:
+    record = ComparedHorizon(36, 53, "2029-08", "2030-12", 18, 60, "2031-01").to_dict()
+    manifest = ComparisonManifest.create(
+        "compare newave", Path("nw"), Path("cb"), 1e-2, study_horizon=record
+    )
+    path = tmp_path / "comparison.json"
+
+    manifest.to_json(path)
+    restored = ComparisonManifest.from_json(path)
+
+    assert restored.study_horizon == record
+    assert restored == manifest
+
+
+def test_study_horizon_defaults_none() -> None:
+    manifest = ComparisonManifest.create("compare decomp", Path("dc"), Path("cb"), 1e-2)
+
+    assert manifest.study_horizon is None
+
+
 def test_from_json_missing_raises_filenotfound(tmp_path: Path) -> None:
     missing = tmp_path / "absent" / "comparison.json"
 
@@ -230,3 +251,23 @@ def test_from_json_missing_optional_fields_uses_defaults(tmp_path: Path) -> None
     assert manifest.input_files == []
     assert manifest.diagnostics_summary == {}
     assert manifest.diagnostics == []
+
+
+def test_from_json_without_study_horizon_reads_none(tmp_path: Path) -> None:
+    """A ``comparison.json`` with every key but ``study_horizon``, as an older
+    bridge wrote it, loads with no record."""
+    data = _base_manifest_data() | {
+        "novomodelo_version": None,
+        "newave_version": None,
+        "artifacts": ["comparison.json"],
+        "top_divergences": [],
+        "input_files": [],
+        "diagnostics_summary": {},
+        "diagnostics": [],
+    }
+    path = tmp_path / "comparison.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    manifest = ComparisonManifest.from_json(path)
+
+    assert manifest.study_horizon is None

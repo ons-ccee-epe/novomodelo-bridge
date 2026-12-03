@@ -30,8 +30,10 @@ class ComparisonManifest(ProvenanceManifest):
 
     Carries the command, case paths, tolerance, tool/git versions, a UTC
     timestamp, the emitted artifact filenames, the headline divergences, the
-    hashed source-deck input files, a per-severity diagnostic summary, and the
-    full diagnostic list.
+    hashed source-deck input files, a per-severity diagnostic summary, the
+    full diagnostic list, and the study-horizon record of a ``compare newave``
+    (:meth:`~novomodelo_bridge.core.compared_horizon.ComparedHorizon.to_dict`),
+    ``None`` without one.
     """
 
     command: str
@@ -48,6 +50,7 @@ class ComparisonManifest(ProvenanceManifest):
     input_files: list[dict[str, object]] = field(default_factory=list)
     diagnostics_summary: dict[str, int] = field(default_factory=dict)
     diagnostics: list[dict[str, object]] = field(default_factory=list)
+    study_horizon: dict[str, object] | None = None
 
     _NOT_FOUND_LABEL: ClassVar[str] = "Comparison manifest"
 
@@ -64,6 +67,7 @@ class ComparisonManifest(ProvenanceManifest):
         input_files: list[dict[str, object]] | None = None,
         diagnostics_summary: dict[str, int] | None = None,
         diagnostics: list[dict[str, object]] | None = None,
+        study_horizon: dict[str, object] | None = None,
     ) -> ComparisonManifest:
         """Build a manifest, capturing bridge version, git SHA, and UTC time.
 
@@ -91,4 +95,5 @@ class ComparisonManifest(ProvenanceManifest):
                 diagnostics_summary if diagnostics_summary is not None else {}
             ),
             diagnostics=diagnostics if diagnostics is not None else [],
+            study_horizon=study_horizon,
         )
