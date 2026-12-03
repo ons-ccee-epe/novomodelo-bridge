@@ -1,4 +1,5 @@
-"""Unit tests for the NEWAVE results comparators, on hand-built frames."""
+"""Unit tests for the NEWAVE results comparators, on hand-built frames and the mini
+deck."""
 
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ from novomodelo_bridge.comparators.newave.results import (
     _compare_thermals,
     _nwlistop_net_import,
 )
+from novomodelo_bridge.newave.case import NewaveCase
+from tests.conftest import NEWAVE_MINI_DECK
 
 
 class TestCompareThermals:
@@ -106,3 +109,69 @@ class TestCompareBusesNetImport:
             for r in results
             if r.variable == "net_import_mw"
         ] == [("SUDESTE", 0, -200.0, -190.0), ("SUDESTE", 1, -150.0, -150.0)]
+
+
+_RECORD_FIELDS = (
+    "study_months",
+    "deck_study_months",
+    "transition_month",
+    "deck_study_end_month",
+    "post_study_months",
+    "deck_post_study_months",
+    "case_end_month",
+)
+
+
+class TestStudyHorizonRecord:
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "expected"),
+        [
+            pytest.param(
+                None,
+                None,
+                (53, 53, "2031-01", "2030-12", 60, 60, "2035-12"),
+                id="deck",
+            ),
+            pytest.param(
+                None,
+                0,
+                (53, 53, "2031-01", "2030-12", 0, 60, "2030-12"),
+                id="no-post-study",
+            ),
+            pytest.param(
+                36,
+                18,
+                (36, 53, "2029-08", "2030-12", 18, 60, "2031-01"),
+                id="n36-q18-part-year",
+            ),
+            pytest.param(
+                36,
+                None,
+                (36, 53, "2029-08", "2030-12", 60, 60, "2034-07"),
+                id="n36-deck-post-study",
+            ),
+            pytest.param(
+                None,
+                66,
+                (53, 53, "2031-01", "2030-12", 66, 60, "2036-06"),
+                id="null-q66",
+            ),
+        ],
+    )
+    def test_the_record_follows_the_case_horizon(
+        self,
+        study_months: int | None,
+        post_study_months: int | None,
+        expected: tuple[object, ...],
+    ) -> None:
+        from novomodelo_bridge.comparators.newave.results import study_horizon_record
+
+        case = NewaveCase.from_directory(
+            NEWAVE_MINI_DECK,
+            study_months=study_months,
+            post_study_months=post_study_months,
+        )
+
+        record = study_horizon_record(case)
+
+        assert record.to_dict() == dict(zip(_RECORD_FIELDS, expected, strict=True))

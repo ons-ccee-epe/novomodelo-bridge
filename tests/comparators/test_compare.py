@@ -26,7 +26,9 @@ from novomodelo_bridge.comparators.model import (
     build_results_summary,
 )
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon, compared_horizon_of
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
+from novomodelo_bridge.newave.horizon import StudyHorizon
 from tests.conftest import generic_constraint_echo
 
 if TYPE_CHECKING:
@@ -1562,6 +1564,17 @@ class TestCompareResultsReturnsDataset:
     empty frame/dict, and the generic-constraint loaders are empty.
     """
 
+    _MINI_DECK_HORIZON = StudyHorizon(
+        start_year=2026,
+        start_month=8,
+        num_anos=5,
+        pos_months=60,
+        study_months=53,
+        total_stages=113,
+        deck_study_months=53,
+        deck_pos_months=60,
+    )
+
     @staticmethod
     def _patch_all_readers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         import pandas as pd
@@ -1659,6 +1672,7 @@ class TestCompareResultsReturnsDataset:
 
         case = MagicMock()
         case.files.directory = tmp_path
+        case.horizon = self._MINI_DECK_HORIZON
 
         out = compare_results(
             case=case,
@@ -1677,6 +1691,18 @@ class TestCompareResultsReturnsDataset:
         written = json.loads(paths[2].read_text(encoding="utf-8"))
         assert "results" not in written
         assert "top_divergences" in written
+        deck_record = ComparedHorizon(
+            study_months=53,
+            deck_study_months=53,
+            transition_month="2031-01",
+            deck_study_end_month="2030-12",
+            post_study_months=60,
+            deck_post_study_months=60,
+            case_end_month="2035-12",
+        )
+        assert compared_horizon_of(out.metadata) == deck_record
+        reread = ComparisonDataset.from_dir(tmp_path / "artifacts")
+        assert compared_horizon_of(reread.metadata) == deck_record
 
     def test_productivity_tab_uses_the_case_fictitious_set(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1729,6 +1755,7 @@ class TestCompareResultsReturnsDataset:
 
         case = MagicMock()
         case.files.directory = tmp_path
+        case.horizon = self._MINI_DECK_HORIZON
         case.fictitious_codes = frozenset({7})
 
         compare_results(
@@ -1765,6 +1792,7 @@ class TestCompareResultsReturnsDataset:
         )
         case = MagicMock()
         case.files.directory = tmp_path
+        case.horizon = self._MINI_DECK_HORIZON
 
         with dx.collect() as collected:
             compare_results(
