@@ -90,8 +90,7 @@ and `--quiet`. `convert` adds `--validate`, `--force`, `--dry-run`,
 `--diagnostics-json PATH`, and `--json-float-digits N`; `convert decomp` also
 has `--no-fcf`.
 `convert newave` and `check newave` also have `--study-months` and `--post-study-months`.
-`compare`
-adds `--tolerance`, `--format`, and `--out-dir`. `export dessem` adds
+`compare` adds `--tolerance`, `--format`, and `--out-dir`. `export dessem` adds
 `--output`, `--force`, `--audit-csv`, and `--include-terminal`. `dashboard`
 adds `--output` and `--open`. The generated reference with every option's help
 text is [docs/cli.md](https://github.com/ons-ccee-epe/novomodelo-bridge/blob/main/docs/cli.md).

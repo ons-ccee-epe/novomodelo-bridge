@@ -337,23 +337,23 @@ The converter raises `SourceFileError` when:
 
 `compare newave NEWAVE_DIR NOVOMODELO_OUTPUT_DIR` needs, on the NEWAVE side, the
 `MEDIAS-*.CSV` result files and `pmo.dat` directly in `NEWAVE_DIR`, and on the
-Novomodelo side the `output/` directory `novomodelo run` produced. It aligns entities
-through the conversion's id mapping, aggregates Novomodelo's scenarios to NEWAVE's
-published level, and gives each variable's gap: the summed absolute difference
-over every stage and entity, relative to the summed NEWAVE values. A gap up to
-`--tolerance` (5% by default) is close, one beyond four times it is far, and
-the `--json` status is `ok` only when every variable is close. The water values
-and the convergence bounds stay out of that judgement; below the table the
-console prints each model's final lower bound and simulated mean cost, the
-total of the report's cost breakdown. Whenever the case's horizon differs from the deck's, the two runs'
-convergence bounds are totals over horizons of different lengths. With a
-post-study other than 12 × `num_anos_pos_estudo`, the case's lower bound and
-cost totals are biased down when Q is below it and up when above, and at
-`--post-study-months 0` they leave the post-study out entirely. It also re-evaluates the
-converted generic constraints against both models' operation. A bound
-Novomodelo evaluates in each solve, or one that holds only where an activation
-condition does, is not drawn, and the `generic-constraint-limit-not-drawn` note
-lists those constraints. With `--format html` it writes a multi-tab report.
+Novomodelo side the `output/` directory `novomodelo run` produced. It aligns
+entities through the conversion's id mapping, aggregates Novomodelo's scenarios to
+NEWAVE's published level, and gives each variable's gap: the summed absolute
+difference over every stage and entity, relative to the summed NEWAVE values. A
+gap up to `--tolerance` (5% by default) is close, one beyond four times it is far,
+and the `--json` status is `ok` only when every variable is close. The water
+values and the convergence bounds stay out of that judgement; below the table the
+console prints each model's final lower bound and simulated mean cost, the total
+of the report's cost breakdown. It also re-evaluates the converted generic
+constraints against both models' operation. A bound Novomodelo evaluates in each
+solve, or one that holds only where an activation condition does, is not drawn,
+and the `generic-constraint-limit-not-drawn` note lists those constraints. With
+`--format html` it writes a multi-tab report. Whenever the case's horizon differs
+from the deck's, the two runs' convergence bounds are totals over horizons of
+different lengths. With a post-study other than 12 × `num_anos_pos_estudo`, the
+case's lower bound and cost totals are biased down when Q is below it and up when
+above, and at `--post-study-months 0` they leave the post-study out entirely.
 
 `compare newave` reads the study and post-study months from the
 `conversion_manifest.json` next to the case's `stages.json` and checks that
