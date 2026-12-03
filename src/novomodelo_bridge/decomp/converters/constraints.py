@@ -1107,9 +1107,11 @@ def _emit_rhe_findings(
                 ),
                 summary=(
                     "The listed HE records give a penalty that is missing or not "
-                    "positive, so the conversion penalizes their violation at "
-                    "DECOMP's default, 850 times the largest CD deficit cost plus "
-                    f"50: {big_m:g} R$/MWh."
+                    "positive, so the conversion penalizes their violation at the "
+                    "big-M of DECOMP's hard limits, 850 times the largest CD "
+                    f"deficit cost plus 50: {big_m:g} R$/MWh. DECOMP's own price "
+                    "for such a record is not known, so the case may hold these "
+                    "limits harder than DECOMP does."
                 ),
                 table=DiagnosticTable(
                     columns=["Constraint", "Declared penalty", "Applied penalty"],
@@ -1207,8 +1209,8 @@ def emit_rhe_generics(
       other value is treated the same way, with a WARNING.
 
     The slack penalty is ``record.he_meta.valor_penalidade`` (R$/MWh) when
-    positive, else *big_m* with a WARNING, the default the source model
-    applies to a record without a penalty. It is ``per_unit``, a price per MWh
+    positive, else *big_m* with a WARNING, as the source model's own price for
+    a record without a penalty is not known. It is ``per_unit``, a price per MWh
     of violation on weekly and monthly stages alike. ``HE`` field 9 is how the
     source model reports a violation as an infeasibility; it does not change
     the price.

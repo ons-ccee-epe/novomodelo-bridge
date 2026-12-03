@@ -30,12 +30,9 @@ links are cobre-bridge's.
   `novomodelo validate` may warn on negative values and a partly observed
   month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
-  times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
-  is unchanged. Results change; reconvert DECOMP cases.
-- **`convert decomp` prices the violation of an `HE` record at its own positive
-  penalty whatever its field 9, and at DECOMP's big-M, not 1000 R$/MWh, when it
-  gives none.** Field 9 at 0 or blank no longer raises the price to the big-M.
-  Results change; reconvert DECOMP cases.
+  times the deficit cost, and an `HE` record at its own positive penalty
+  whatever its field 9:** one without a penalty takes the big-M, and `HV`
+  slacks are charged per hm³. Results change; reconvert DECOMP cases.
 - **`convert newave` splits each backward trial point into at most five
   opening blocks in `config.json`, instead of two:** the backward pass of a run
   with many workers waits less. Results change; reconvert NEWAVE cases.
