@@ -176,7 +176,9 @@ class SolvedCaseSpec:
     and stage.
     *load_stats* writes the case's seasonal load statistics, one row per bus
     and stage, and *non_controllables* one source per name on the first bus
-    with its simulated generation; both are off by default.
+    with its simulated generation; both are off by default. *start_month*
+    (``"YYYY-MM"``) gives each stage a ``start_date``, one month apart from that
+    month on.
     """
 
     hydros: tuple[str, ...] = ("FURNAS", "ITAIPU")
@@ -196,6 +198,7 @@ class SolvedCaseSpec:
     risk_measure: str | dict[str, Any] = "expectation"
     load_stats: bool = False
     non_controllables: tuple[str, ...] = ()
+    start_month: str | None = None
 
 
 _VERSION_KEYS = ("software_version", "cobre_version")
@@ -258,6 +261,11 @@ def _write_stages(case_dir: Path, spec: SolvedCaseSpec) -> None:
                     "id": stage_id,
                     "blocks": [{"id": 0, "hours": _BLOCK_HOURS}],
                     "risk_measure": spec.risk_measure,
+                    **(
+                        {}
+                        if spec.start_month is None
+                        else {"start_date": _month_start(spec.start_month, stage_id)}
+                    ),
                 }
                 for stage_id in range(spec.stages)
             ]

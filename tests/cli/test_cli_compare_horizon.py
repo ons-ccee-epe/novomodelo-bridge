@@ -1,11 +1,14 @@
-"""``compared_newave_case`` takes the compared horizon from a case's conversion manifest."""
+"""``compared_newave_case`` takes the compared horizon from a case's conversion manifest.
+
+The last tests run ``compare newave --json`` for real on built cases, with nothing patched.
+"""
 
 from __future__ import annotations
 
 import io
 import json
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NamedTuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,8 +18,13 @@ from novomodelo_bridge.cli.conversion_manifest import MANIFEST_FILE, ConversionM
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.newave.case import NewaveCase
+from tests.cli.conftest import _run_cli_subprocess
 from tests.conftest import NEWAVE_MINI_DECK
-from tests.novomodelo_output_builders import write_stages_json
+from tests.novomodelo_output_builders import (
+    SolvedCaseSpec,
+    build_solved_case,
+    write_stages_json,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -491,3 +499,114 @@ def test_compare_newave_json_reports_a_non_object_manifest_in_one_envelope(
     codes = {d["code"] for d in envelope["diagnostics"]}
     assert {"report-file-unreadable", "study-horizon-mismatch"} <= codes
     assert case.horizon.total_stages == _DECK_STAGES
+
+
+_CASE_SPEC = SolvedCaseSpec(stages=101, start_month="2026-08")
+
+_FITTING_HORIZON = {
+    "study_months": 53,
+    "deck_study_months": 53,
+    "transition_month": "2031-01",
+    "deck_study_end_month": "2030-12",
+    "post_study_months": 48,
+    "deck_post_study_months": 60,
+    "case_end_month": "2034-12",
+}
+
+_DECK_HORIZON = {
+    "study_months": 53,
+    "deck_study_months": 53,
+    "transition_month": "2031-01",
+    "deck_study_end_month": "2030-12",
+    "post_study_months": 60,
+    "deck_post_study_months": 60,
+    "case_end_month": "2035-12",
+}
+
+
+class _CompareRun(NamedTuple):
+    code: int
+    envelope: dict[str, Any]
+    comparison: dict[str, Any]
+
+
+def _compare_run(output: Path) -> _CompareRun:
+    out_dir = output.parent / "artifacts"
+    result = _run_cli_subprocess(
+        "compare",
+        "newave",
+        str(NEWAVE_MINI_DECK),
+        str(output),
+        "--json",
+        "--out-dir",
+        str(out_dir),
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    return _CompareRun(
+        result.returncode,
+        json.loads(result.stdout),
+        json.loads((out_dir / "comparison.json").read_text(encoding="utf-8")),
+    )
+
+
+@pytest.fixture(scope="module")
+def fitting_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    case_dir = tmp_path_factory.mktemp("fitting")
+    output = build_solved_case(case_dir, _CASE_SPEC)
+    _write_manifest(case_dir, None, 48)
+    return output
+
+
+@pytest.fixture(scope="module")
+def mismatched_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    case_dir = tmp_path_factory.mktemp("mismatched")
+    output = build_solved_case(case_dir, _CASE_SPEC)
+    _write_manifest(case_dir, 36, 24)
+    return output
+
+
+@pytest.fixture(scope="module")
+def fitting_run(fitting_case: Path) -> _CompareRun:
+    return _compare_run(fitting_case)
+
+
+@pytest.fixture(scope="module")
+def mismatched_run(mismatched_case: Path) -> _CompareRun:
+    return _compare_run(mismatched_case)
+
+
+def test_compare_newave_json_summary_records_the_case_horizon(
+    fitting_run: _CompareRun,
+) -> None:
+    assert fitting_run.code == 0
+    assert fitting_run.envelope["summary"]["study_horizon"] == _FITTING_HORIZON
+
+
+def test_comparison_json_records_the_same_horizon(fitting_run: _CompareRun) -> None:
+    assert (
+        fitting_run.comparison["study_horizon"]
+        == (fitting_run.envelope["summary"]["study_horizon"])
+    )
+
+
+def test_a_fitting_manifest_raises_no_horizon_finding(
+    fitting_run: _CompareRun,
+) -> None:
+    diagnostics = fitting_run.envelope["diagnostics"]
+
+    assert "study-horizon-mismatch" not in {d["code"] for d in diagnostics}
+    assert [d for d in diagnostics if MANIFEST_FILE in d["summary"]] == []
+
+
+def test_a_mismatched_case_records_the_deck_horizon_beside_the_warning(
+    mismatched_run: _CompareRun,
+) -> None:
+    assert mismatched_run.code == 0
+    (mismatch,) = (
+        d
+        for d in mismatched_run.envelope["diagnostics"]
+        if d["code"] == "study-horizon-mismatch"
+    )
+    assert mismatch["severity"] == "warning"
+    assert mismatch["summary"].startswith("The case's stages.json has 101 stages")
+    assert mismatched_run.envelope["summary"]["study_horizon"] == _DECK_HORIZON
