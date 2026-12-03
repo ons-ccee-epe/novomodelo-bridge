@@ -898,6 +898,7 @@ def _system_energy_charts(
     reference_label: str,
     *,
     names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> list[str]:
     # System-level EARM and ENA (Novomodelo per-hydro aggregate vs the source model SIN). The
     # source model EARMF is in MWmes over NEWAVE's mean month (MEAN_MONTH_HOURS), which
@@ -921,6 +922,7 @@ def _system_energy_charts(
                 matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
+                transition=transition,
             )
         ),
         wrap_chart(
@@ -937,6 +939,7 @@ def _system_energy_charts(
                 matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
+                transition=transition,
             )
         ),
     ]
@@ -977,6 +980,7 @@ def _build_balance_tab(
                     None,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             )
         )
@@ -1088,6 +1092,7 @@ def _hydro_slack_sections(
     reference_label: str,
     *,
     names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> list[str]:
     # Slack variables: same per-bus + SIN-total treatment as the operational
     # variables above, but driven by the per-(entity_id, stage_id) Novomodelo frame and the
@@ -1125,6 +1130,7 @@ def _hydro_slack_sections(
                     matched_ids=matched_ids,
                     reference_label=reference_label,
                     names=names,
+                    transition=transition,
                 )
             )
         )
@@ -1141,6 +1147,7 @@ def _hydro_slack_sections(
                 matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
+                transition=transition,
             )
         )
         for var, slack_title, has_newave in slack_specs
@@ -1150,7 +1157,11 @@ def _hydro_slack_sections(
 
 
 def _build_hydro_operation_tab(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     results = dataset.render.results
     hydro_pct = dataset.render.hydro
@@ -1177,6 +1188,7 @@ def _build_hydro_operation_tab(
                     dataset.render.novomodelo_bus_meta,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             )
         )
@@ -1191,6 +1203,7 @@ def _build_hydro_operation_tab(
                 matched_ids,
                 reference_label,
                 names=names,
+                transition=transition,
             )
         )
     )
@@ -1212,14 +1225,26 @@ def _build_hydro_operation_tab(
         aggregate_charts.append(
             wrap_chart(
                 hydro_aggregate_chart(
-                    results, var, title, hydro_pct, reference_label, names=names
+                    results,
+                    var,
+                    title,
+                    hydro_pct,
+                    reference_label,
+                    names=names,
+                    transition=transition,
                 )
             )
         )
     hydro_parts.append(chart_grid(aggregate_charts))
 
     hydro_parts.extend(
-        _hydro_slack_sections(dataset, matched_ids, reference_label, names=names)
+        _hydro_slack_sections(
+            dataset,
+            matched_ids,
+            reference_label,
+            names=names,
+            transition=transition,
+        )
     )
     return "\n".join(hydro_parts)
 
@@ -1491,7 +1516,9 @@ def build_comparison_tabs(
         "tab-constraints": _build_constraints_tab(
             dataset, reference_label, names=names
         ),
-        "tab-hydro": _build_hydro_operation_tab(dataset, reference_label, names=names),
+        "tab-hydro": _build_hydro_operation_tab(
+            dataset, reference_label, names=names, transition=transition
+        ),
         "tab-hydro-detail": build_hydro_detail_tab(
             results,
             dataset.render.hydro,

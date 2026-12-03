@@ -11,8 +11,13 @@ import pytest
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts import (
     future_cost_chart,
+    hydro_aggregate_chart,
+    hydro_per_bus_chart,
+    hydro_slack_aggregate_chart,
+    hydro_slack_per_bus_chart,
     immediate_cost_chart,
     line_summary_chart,
+    novomodelo_aggregate_chart,
     other_costs_chart,
     ree_energy_chart,
     system_comparison_chart,
@@ -197,6 +202,8 @@ def _report_tabs(record: ComparedHorizon | None) -> dict[str, str]:
 
 
 E = pl.DataFrame()
+HYDRO_META = {0: {"bus_ids": {100}}, 1: {"bus_ids": {101}}}
+BUS_META = {100: {"name": "SUDESTE"}, 101: {"name": "SUL"}}
 
 _STAGE_CHARTS: dict[str, Callable[..., str]] = {
     "immediate-cost": lambda **kw: immediate_cost_chart(*_cost_frames(), 0, **kw),
@@ -239,6 +246,68 @@ _STAGE_CHARTS: dict[str, Callable[..., str]] = {
         [],
         **kw,
     ),
+    "hydro-aggregate": lambda **kw: hydro_aggregate_chart(
+        [_row("hydro", "PLANT_A", 1, 0, 0, "generation_mw", 1200.0, 1195.0)],
+        "generation_mw",
+        "Hydro Generation (MW)",
+        E,
+        **kw,
+    ),
+    "hydro-per-bus": lambda **kw: hydro_per_bus_chart(
+        [
+            _row("hydro", "H1", 10, 0, 1, "storage_final_hm3", 100.0, 90.0),
+            _row("hydro", "H2", 11, 1, 1, "storage_final_hm3", 200.0, 180.0),
+        ],
+        "storage_final_hm3",
+        "Storage by Bus",
+        E,
+        HYDRO_META,
+        BUS_META,
+        **kw,
+    ),
+    "novomodelo-aggregate": lambda **kw: novomodelo_aggregate_chart(
+        pl.DataFrame(
+            {
+                "entity_id": [0, 0],
+                "stage_id": [0, 1],
+                "stored_energy_final_mwh": [900.0, 1000.0],
+            }
+        ),
+        "stored_energy_final_mwh",
+        "Stored Energy SIN",
+        "MWh",
+        E,
+        **kw,
+    ),
+    "hydro-slack-aggregate": lambda **kw: hydro_slack_aggregate_chart(
+        pl.DataFrame(
+            {
+                "entity_id": [0],
+                "stage_id": [0],
+                "water_withdrawal_violation_neg_m3s": [1.5],
+            }
+        ),
+        None,
+        "water_withdrawal_violation_neg_m3s",
+        "Withdrawal Slack Pos (m³/s)",
+        **kw,
+    ),
+    "hydro-slack-per-bus": lambda **kw: hydro_slack_per_bus_chart(
+        pl.DataFrame(
+            {
+                "entity_id": [0, 1],
+                "stage_id": [1, 1],
+                "water_withdrawal_violation_pos_m3s": [5.0, 3.0],
+            }
+        ),
+        None,
+        "water_withdrawal_violation_pos_m3s",
+        "Withdrawal Slack by Bus",
+        E,
+        HYDRO_META,
+        BUS_META,
+        **kw,
+    ),
 }
 
 
@@ -273,6 +342,16 @@ def test_the_overview_tab_marks_its_cost_charts():
 def test_the_system_tab_marks_its_stage_charts():
     charts = stage_chart_payloads(_report_tabs(SHORTENED)["tab-system"])
     assert [title for title, _ in charts] == ["CMO by Bus"]
+    for _, layout in charts:
+        assert study_end_lines(layout, SHORTENED.study_months) == x_axis_refs(layout)
+
+
+def test_the_hydro_tab_marks_its_stage_charts():
+    charts = stage_chart_payloads(_report_tabs(SHORTENED)["tab-hydro"])
+    assert [title for title, _ in charts] == [
+        "Total Storage (hm³)",
+        "Hydro Generation (MW)",
+    ]
     for _, layout in charts:
         assert study_end_lines(layout, SHORTENED.study_months) == x_axis_refs(layout)
 
