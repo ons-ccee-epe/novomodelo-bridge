@@ -130,8 +130,9 @@ implementation in `core/`. A flag lives on one track only when the other
 track has no counterpart concept: `--study-months` and `--post-study-months`
 exist on `convert newave` and `check newave` because DECOMP has no
 study/post-study transition for them to move, and `--no-fcf` exists on
-`convert decomp` only. Such a flag is recorded as a known asymmetry. Two near-identical implementations that differ at
-the edges is the bug class `compare` exists to catch, in our own tool.
+`convert decomp` only. Such a flag is recorded as a known asymmetry. Two
+near-identical implementations that differ at the edges is the bug class
+`compare` exists to catch, in our own tool.
 Track-private helpers are never imported across the boundary; when both
 tracks need one, it moves to `core/`.
 
@@ -162,13 +163,14 @@ error.
   the data map; the lineage tests fail on an emitted field with no entry.
 - **A shared rule** (physics, calendar, a constraint expression) goes in
   `core/`, with both tracks calling it.
-- **A new CLI flag** goes where its reach says. A flag both tracks takes is declared in `cli/app.py` on
-  both tracks' commands and is a field of the shared class in `cli/args.py`
-  (`ConvertArgs`, `CheckArgs`). A one-track flag is declared on that track's
-  commands only and is a field of the track's class (`NewaveConvertArgs`,
-  `DecompConvertArgs`, `NewaveCheckArgs`); `test_convert_args_has_no_single_track_field`
-  and `test_check_args_has_no_single_track_field` keep one-track fields off
-  the shared classes. The flag is handled in the handler module. Regenerate
+- **A new CLI flag** goes where its reach says. A flag both tracks takes is
+  declared in `cli/app.py` on both tracks' commands and is a field of the
+  shared class in `cli/args.py` (`ConvertArgs`, `CheckArgs`). A one-track flag
+  is declared on that track's commands only and is a field of the track's
+  class (`NewaveConvertArgs`, `DecompConvertArgs`, `NewaveCheckArgs`);
+  `test_convert_args_has_no_single_track_field` and
+  `test_check_args_has_no_single_track_field` keep one-track fields off the
+  shared classes. The flag is handled in the handler module. Regenerate
   `docs/cli.md` afterwards.
 - **A new section of the version comparison** is declared in
   `comparators/version/requirements.py` with the partitions and columns it
