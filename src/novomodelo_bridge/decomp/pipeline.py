@@ -2579,12 +2579,22 @@ def _electrical_generic_outputs(
     machine_sets = electrical_constraints_conv.machine_set_table(
         hydros_dict["hydros"], artifacts.id_map
     )
+    ande = libs_electrical_conv.ande_load(artifacts.case)
     data_terms = electrical_constraints_conv.data_term_aliases(
-        libs_electrical_conv.ande_load(artifacts.case),
+        ande,
         ncs_conv.pq_block_generation(artifacts.case.dadger, artifacts.calendar),
         artifacts.id_map,
     )
     try:
+        if ande is not None:
+            # The ANDE load sits on the bus of Itaipu's submarket, which every
+            # submarket code naming that bus reads.
+            submarkets = code_map["submarkets"]
+            ande_bus = submarkets[ande[0]]
+            model = electrical_constraints_conv.net_ande_load(
+                model,
+                frozenset(code for code, bus in submarkets.items() if bus == ande_bus),
+            )
         return electrical_constraints_conv.build_generic_outputs(
             model,
             artifacts.calendar,

@@ -100,10 +100,10 @@ Only entity codes are translated; a block argument `k` is copied as written.
 | `ger_usit(c[, k])` | `thermal_generation(id[, k])` | thermal plants |
 | `ger_pee(c[, k])` | `non_controllable_generation(id[, k])` | renewable parks |
 | `disp_usih(c[, k])` | `hydro_availability(id[, k])` | hydro plants |
-| `val_demanda(s[, k])` | `bus_load_value(id[, k])` | submarkets |
-| `val_demanda_sin([k])`, with or without parentheses | the sum of `bus_load_value(id[, k])` over every bus of the submarket table, in parentheses, in ascending id order | none |
-| `demanda(s[, k])`, inside a condition | `bus_load_value(id[, k])` | submarkets |
-| `demanda_sin([k])`, with or without parentheses, inside a condition | the same sum as `val_demanda_sin([k])` | none |
+| `val_demanda(s[, k])` | `bus_load_value(id[, k])`; `(bus_load_value(id) - @carga_ande)` on the bus that carries the ANDE load | submarkets |
+| `val_demanda_sin([k])`, with or without parentheses | the sum of `bus_load_value(id[, k])` over every bus of the submarket table, in parentheses, in ascending id order; `(sum - @carga_ande)` when a bus carries the ANDE load | none |
+| `demanda(s[, k])`, inside a condition | as `val_demanda(s[, k])` | submarkets |
+| `demanda_sin([k])`, with or without parentheses, inside a condition | as `val_demanda_sin([k])` | none |
 | `ener_comerc(c[, k])` | `contract_import(id[, k])` or `contract_export(id[, k])`, by the contract's declared kind | contracts |
 | `ener_interc(x, y)` | `line_flow(source_bus=id(x), target_bus=id(y))` | submarkets |
 | `ger_conjh(c, n[, k])` | `hydro_generation(id(c)[, k], unit_group=g)` | hydro plants, then the plant's machine sets |
@@ -128,6 +128,17 @@ is written and the term; write `val_demanda` or `val_demanda_sin`, which read
 the same load as data, in its place. An expression that writes `demanda` or
 `demanda_sin` outside a `se` condition of its own fails the conversion, even
 when only an activation rule reads it.
+
+The conversion adds the ANDE load of the `RI` register to the load of the bus
+of Itaipu's submarket, while in DECOMP the load of that submarket and the
+system load exclude it. So, when Itaipu is operated and the `RI` register gives
+the ANDE load, every load term that reads that bus is written as itself minus
+`@carga_ande`, in parentheses: `val_demanda` and `demanda` citing a code of
+that bus, and every `val_demanda_sin` and `demanda_sin`, in a constraint, an
+expression and an activation rule alike. The `carga_ande` parameter is then
+written over the cells that read it. Such a term written with a block argument
+fails the conversion, since `@carga_ande` is read at the block of each cell.
+The bus itself keeps the ANDE load, which its energy balance needs.
 
 Each entity code becomes the id the conversion gave that entity. The hydro
 table holds every converted plant. The thermal table holds the `CT` plants and

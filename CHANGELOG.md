@@ -73,6 +73,14 @@ links are cobre-bridge's.
   write `val_demanda` or `val_demanda_sin` instead. In a condition both read the
   load value, and `val_demanda_sin` is written as the sum of every bus's load.
 
+- **`convert decomp` takes the ANDE load out of the load terms of the electrical
+  constraints**: on the bus of Itaipu's submarket, which carries the `RI` ANDE
+  load, `val_demanda`, `demanda`, `val_demanda_sin` and `demanda_sin` are
+  written minus `@carga_ande`, as DECOMP's submarket and system loads exclude
+  it. Constraint limits and activation rules that read those loads change;
+  reconvert DECOMP decks with an `RI` ANDE load. Such a load term written with
+  a block argument stops the conversion.
+
 ### Removed
 
 - **`convert decomp` no longer emits** `decomp-electrical-bucket-a-unresolved`,

@@ -22,6 +22,7 @@ the one place that runs the builders.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import logging
 import math
@@ -38,6 +39,7 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
 )
 from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
+from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
     hard_slack,
@@ -60,6 +62,7 @@ from novomodelo_bridge.decomp.converters.libs_electrical_parser import (
     iter_nodes,
     parse_condition,
     parse_expression,
+    render,
 )
 
 if TYPE_CHECKING:
@@ -295,6 +298,122 @@ def data_term_aliases(
         series_of[alias] = (code, name)
         aliases[alias] = _cells(enumerate(per_stage))
     return aliases
+
+
+#: The submarket load terms, which read the load of the submarket they cite.
+_SUBMARKET_LOADS = frozenset({"val_demanda", "demanda"})
+
+#: The system load terms, which read the load of every submarket.
+_SYSTEM_LOADS = frozenset({"val_demanda_sin", "demanda_sin"})
+
+#: The data term of the ``RI`` ANDE load (:func:`data_term_aliases`).
+ANDE_DATA_TERM = "carga_ande"
+
+
+def net_ande_load(
+    model: LibsElectricalModel, ande_submarkets: frozenset[int]
+) -> LibsElectricalModel:
+    """*model* with the ANDE load taken out of every load term that reads it.
+
+    The conversion adds the ``RI`` ANDE load to the bus of Itaipu's submarket,
+    while in the source model the load of that submarket and the system load
+    exclude it. So every load term reading that bus is written as itself minus
+    :data:`ANDE_DATA_TERM`, in parentheses: a submarket load term citing one of
+    *ande_submarkets* (the codes that name the bus) and every system load term,
+    written with or without parentheses. The rewritten texts are printed with
+    canonical spacing; every other text is kept verbatim. With no
+    *ande_submarkets*, *model* is returned unchanged.
+
+    Raises:
+        MalformedElectricalExpression: a text does not parse.
+        UnsupportedSourceError: a load term reading the ANDE bus names a
+            block: the ANDE load is read at the block of the cell, so it
+            cannot be taken out of the load of another block.
+    """
+    if not ande_submarkets:
+        return model
+
+    def net(node: Node, text: str) -> Node:
+        def recurse(child: Node) -> Node:
+            return net(child, text)
+
+        match node:
+            case Name(name) if classify_name(name, model) is NameKind.LOAD:
+                return _minus_ande(node)
+            case Call(name, args) if name in _SYSTEM_LOADS:
+                if args:
+                    raise _netted_block(node, text)
+                return _minus_ande(node)
+            case Call(name, (Number(code), *block)) if (
+                name in _SUBMARKET_LOADS
+                and code.isdigit()
+                and int(code) in ande_submarkets
+            ):
+                if block:
+                    raise _netted_block(node, text)
+                return _minus_ande(node)
+            case Call(name, args):
+                return Call(name, tuple(map(recurse, args)))
+            case Unary(op, operand):
+                return Unary(op, recurse(operand))
+            case Binary(op, left, right):
+                return Binary(op, recurse(left), recurse(right))
+            case Group(inner):
+                return Group(recurse(inner))
+            case _:
+                return node
+
+    def rewrite(text: str, parse: Callable[[str], Node]) -> str:
+        tree = parse(text)
+        netted = net(tree, text)
+        return text if netted == tree else render(netted)
+
+    def expression(text: str) -> str:
+        return rewrite(text, parse_expression)
+
+    def optional(text: str | None) -> str | None:
+        return None if text is None else expression(text)
+
+    return dataclasses.replace(
+        model,
+        expressions={
+            name: dataclasses.replace(entry, formula=expression(entry.formula))
+            for name, entry in model.expressions.items()
+        },
+        restrictions={
+            code: dataclasses.replace(
+                restriction,
+                lhs=optional(restriction.lhs),
+                rhs=optional(restriction.rhs),
+                overrides=tuple(
+                    dataclasses.replace(
+                        row, lhs=expression(row.lhs), rhs=expression(row.rhs)
+                    )
+                    for row in restriction.overrides
+                ),
+                formula_overrides=tuple(
+                    dataclasses.replace(row, formula=expression(row.formula))
+                    for row in restriction.formula_overrides
+                ),
+            )
+            for code, restriction in model.restrictions.items()
+        },
+        rules={
+            code: rewrite(rule, parse_condition) for code, rule in model.rules.items()
+        },
+    )
+
+
+def _minus_ande(load: Node) -> Node:
+    return Group(Binary("-", load, Name(ANDE_DATA_TERM)))
+
+
+def _netted_block(load: Node, text: str) -> UnsupportedSourceError:
+    return UnsupportedSourceError(
+        f"electrical expression {text!r}: {render(load)}: the load of the bus "
+        "that carries the ANDE load cannot be read at a named block; the ANDE "
+        "load is taken out of it at the block of each cell"
+    )
 
 
 def read_cells(
