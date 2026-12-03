@@ -107,11 +107,41 @@ the same output.
   machines in service, with a warning when a minimum is lowered. When the deck
   declares no study-start configuration, the converter takes the registry minus
   the machines still to enter rather than crediting them twice.
-- **Horizon.** The study horizon comes from `dger.dat`: start month and year,
-  study years, post-study years. Every per-stage table is sized to it. Data
-  NEWAVE provides only for the study years (loads, block factors, some bounds)
-  is extended into the post-study years by repeating the last study year's
-  seasonal values.
+- **Horizon.** The case's horizon starts at the start month and year of
+  `dger.dat` and has N study months followed by Q post-study months: N + Q
+  monthly stages, and every per-stage table is sized to it. N is the deck's
+  study months unless `--study-months` gives fewer; Q is 12 ×
+  `num_anos_pos_estudo` unless `--post-study-months` gives another count,
+  a whole number of years or not. Each option's range is in the
+  [CLI reference](cli.md). Data NEWAVE provides only for the study years
+  (loads, block factors, some bounds) is extended into the post-study months
+  by repeating the last study year's seasonal values.
+  - A shortened study (`--study-months` below the deck's study months): the
+    post-study starts after month N; each post-study month takes its values
+    from the same month of the last 12 study months, or holds those of month
+    N; the deck's POS records are ignored.
+  - The months cut, by either option: an entity the deck dates in them stays
+    in the case with the same id and never operates. A plant still filling at
+    the case's end fills at the rate that reaches its minimum storage by the
+    case's last stage, so it holds back more water from the plants downstream
+    in the last stages than the deck's filling does. `convert newave` lists
+    those entries in a table and counts the dated changes to operating
+    entries it leaves out.
+  - The months added (`--post-study-months` above the deck's): the added
+    months repeat the post-study values month by month, and nothing the deck
+    dates from its horizon end on enters the case.
+  - No post-study (`--post-study-months 0`): stored water has no value at
+    the case's end, so the case draws the reservoirs down in the last study
+    months.
+  - The `shist.dat` range of a historical simulation follows the case's
+    horizon: a scenario covers every calendar year the case spans, so a longer
+    horizon moves the latest start year earlier, and `convert newave` warns
+    when that leaves no range.
+  - The results: with either option the policy and the results differ from
+    the NEWAVE run of the deck in every stage, most of all in the last study
+    years. `check newave` takes both options and gives the verdict
+    `convert newave` gives. `conversion_manifest.json` records both values
+    as given.
 - **Diversion channels.** A `CDESVIO` record in a plant's block of
   `modif.dat` becomes that plant's Novomodelo diversion channel, to the record's
   target plant and capped at its maximum flow; a maximum flow of 9 999 999
@@ -315,11 +345,30 @@ over every stage and entity, relative to the summed NEWAVE values. A gap up to
 the `--json` status is `ok` only when every variable is close. The water values
 and the convergence bounds stay out of that judgement; below the table the
 console prints each model's final lower bound and simulated mean cost, the
-total of the report's cost breakdown. It also re-evaluates the
+total of the report's cost breakdown. Whenever the case's horizon differs from the deck's, the two runs'
+convergence bounds are totals over horizons of different lengths. With a
+post-study other than 12 × `num_anos_pos_estudo`, the case's lower bound and
+cost totals are biased down when Q is below it and up when above, and at
+`--post-study-months 0` they leave the post-study out entirely. It also re-evaluates the
 converted generic constraints against both models' operation. A bound
 Novomodelo evaluates in each solve, or one that holds only where an activation
 condition does, is not drawn, and the `generic-constraint-limit-not-drawn` note
 lists those constraints. With `--format html` it writes a multi-tab report.
+
+`compare newave` reads the study and post-study months from the
+`conversion_manifest.json` next to the case's `stages.json` and checks that
+the stage count of `stages.json` is their sum. When it is, the comparison
+runs on that horizon. When it is not, or when the manifest is missing and the
+count is not the deck's, it warns and compares on the deck's horizon. A
+missing manifest is noted at any count: the comparison then takes the deck's
+study and post-study months, which a case converted with either option does
+not have. A manifest that cannot be read is reported and treated as missing.
+`--json` and `comparison.json` record the compared horizon. When it differs
+from the deck's, the console and the Overview tab state the case's study and
+post-study months beside the deck's and the month the case ends, and the stage
+charts mark a shortened study's end. Only the months both runs have count in
+the gaps and the agreement; NEWAVE months published after the case's end are
+drawn without a Novomodelo pair.
 
 The exchanges between subsystems are judged by each subsystem's net import,
 the flow its lines carry in less the flow they carry out, against the nwlistop
@@ -351,6 +400,8 @@ comparable:
   single historical series makes the inflow model irrelevant on both sides.
 - No input `.dat` file is newer than the NEWAVE outputs. Otherwise the
   converted case and the published results come from different decks.
+- The case's `conversion_manifest.json` is still next to its `stages.json`,
+  so `compare newave` compares on the horizon the case was converted with.
 
 Then read the report cost-first: the cost breakdown says which component
 differs, the per-stage costs say where, and the system and per-bus operation
