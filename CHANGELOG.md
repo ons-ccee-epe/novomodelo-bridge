@@ -16,6 +16,9 @@ links are cobre-bridge's.
 
 ### Fixed
 
+- **`convert decomp` wrote the floor of an `HE` limit given in MWmês below
+  DECOMP's on weekly stages**, and off on months not 730.5 h long. Results
+  change; reconvert DECOMP cases with such a limit.
 - **`convert newave --force` removes a `post_study_stages.json` left in the
   output directory by an earlier `convert decomp`**, which made novomodelo
   refuse the case.
