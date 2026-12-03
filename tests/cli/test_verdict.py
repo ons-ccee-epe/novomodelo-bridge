@@ -19,6 +19,7 @@ from novomodelo_bridge.cli.verdict import (
     convert_summary,
     dashboard_summary,
     decomp_dataset_summary,
+    newave_dataset_summary,
     version_dataset_summary,
 )
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
@@ -196,8 +197,6 @@ class TestNewaveDatasetSummary:
     builder: the six headline keys, then the study-horizon record."""
 
     def test_keys_are_the_headline_then_the_study_horizon(self) -> None:
-        from novomodelo_bridge.cli.verdict import newave_dataset_summary
-
         result = newave_dataset_summary(_with_horizon(_fake_dataset()))
 
         assert list(result) == [
@@ -211,8 +210,6 @@ class TestNewaveDatasetSummary:
         ]
 
     def test_headline_equals_compare_summary_of_the_dataset_verdict(self) -> None:
-        from novomodelo_bridge.cli.verdict import newave_dataset_summary
-
         dataset = _with_horizon(_fake_dataset())
 
         result = newave_dataset_summary(dataset)
@@ -223,22 +220,16 @@ class TestNewaveDatasetSummary:
         assert (result["close"], result["moderate"], result["far"]) == (1, 0, 1)
 
     def test_study_horizon_is_the_stored_record(self) -> None:
-        from novomodelo_bridge.cli.verdict import newave_dataset_summary
-
         result = newave_dataset_summary(_with_horizon(_fake_dataset()))
 
         assert result["study_horizon"] == _HORIZON.to_dict()
 
     def test_study_horizon_is_null_without_a_record(self) -> None:
-        from novomodelo_bridge.cli.verdict import newave_dataset_summary
-
         result = newave_dataset_summary(_fake_dataset())
 
         assert result["study_horizon"] is None
 
     def test_result_shares_no_container_with_the_dataset_metadata(self) -> None:
-        from novomodelo_bridge.cli.verdict import newave_dataset_summary
-
         dataset = _with_horizon(_fake_dataset())
 
         result = newave_dataset_summary(dataset)

@@ -54,11 +54,11 @@ SHORTENED = ComparedHorizon(36, 53, "2029-08", "2030-12", 18, 60, "2031-01")
 POST_ONLY = ComparedHorizon(53, 53, "2031-01", "2030-12", 48, 60, "2034-12")
 
 
-def _shape(suffix: str = "") -> dict:
+def _shape() -> dict:
     return {
         "type": "line",
-        "xref": f"x{suffix}",
-        "yref": f"y{suffix} domain",
+        "xref": "x",
+        "yref": "y domain",
         "x0": 35.5,
         "x1": 35.5,
         "y0": 0,

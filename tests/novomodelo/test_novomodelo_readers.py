@@ -3638,7 +3638,7 @@ class TestReadNovomodeloStageRiskAversion:
 
 
 class TestReadNovomodeloStageCount:
-    """``None` is a case whose stages cannot be counted: absent is silent, unreadable warns."""
+    """``None`` is a case whose stages cannot be counted: absent is silent, unreadable warns."""
 
     EFFECT = "the comparison takes the deck's study and post-study months."
 

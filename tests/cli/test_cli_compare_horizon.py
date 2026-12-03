@@ -590,7 +590,7 @@ def test_compare_newave_json_summary_records_the_case_horizon(
 def test_comparison_json_records_the_same_horizon(fitting_run: _CompareRun) -> None:
     assert (
         fitting_run.comparison["study_horizon"]
-        == (fitting_run.envelope["summary"]["study_horizon"])
+        == fitting_run.envelope["summary"]["study_horizon"]
     )
 
 
