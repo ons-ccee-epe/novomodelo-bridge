@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -32,11 +33,14 @@ from novomodelo_bridge.core.errors import (
     diagnostic_from_exception,
 )
 from novomodelo_bridge.core.pandas_utils import as_float, as_int
+from novomodelo_bridge.novomodelo.constraint_expr import BLOCK_HOURS_SCHEMA
 from novomodelo_bridge.novomodelo.readers import (
     NovomodeloReadError,
+    StageCount,
     _load_entity_bus_map,
     hydro_home_bus,
     novomodelo_software_version,
+    read_novomodelo_block_hours,
     read_novomodelo_bus_aggregates,
     read_novomodelo_bus_means,
     read_novomodelo_bus_metadata,
@@ -72,6 +76,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_required_generic_constraints,
     read_novomodelo_scenario_weights,
     read_novomodelo_spillage_energy,
+    read_novomodelo_stage_count,
     read_novomodelo_stage_line_bounds,
     read_novomodelo_stage_risk_aversion,
     read_novomodelo_thermal_means,
@@ -3630,3 +3635,154 @@ class TestReadNovomodeloStageRiskAversion:
         self._write(tmp_path / "output", [{"id": 0, "risk_measure": "expectation"}])
 
         self._assert_unknown(tmp_path / "output")
+
+
+class TestReadNovomodeloStageCount:
+    """``None` is a case whose stages cannot be counted: absent is silent, unreadable warns."""
+
+    EFFECT = "the comparison takes the deck's study and post-study months."
+
+    @staticmethod
+    def _write(directory: Path, stages: object) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "stages.json"
+        path.write_text(json.dumps({"stages": stages}), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _read(output_dir: Path) -> tuple[StageCount | None, list[dx.Diagnostic]]:
+        with dx.collect() as found:
+            result = read_novomodelo_stage_count(output_dir)
+        return result, found
+
+    def test_counts_the_non_negative_stages_of_the_case_directory(
+        self, tmp_path: Path
+    ) -> None:
+        self._write(tmp_path, [{"id": i} for i in (-1, 0, 1, 2)])
+
+        result, found = self._read(tmp_path / "output")
+
+        assert result is not None
+        assert result.count == 3
+        assert result.directory == tmp_path
+        assert found == []
+
+    def test_reads_the_output_directory_without_a_case_file(
+        self, tmp_path: Path
+    ) -> None:
+        self._write(tmp_path / "output", [{"id": 0}, {"id": 1}])
+
+        result, found = self._read(tmp_path / "output")
+
+        assert result is not None
+        assert result.count == 2
+        assert result.directory == tmp_path / "output"
+        assert found == []
+
+    def test_the_case_directory_file_wins(self, tmp_path: Path) -> None:
+        self._write(tmp_path, [{"id": 0}, {"id": 1}, {"id": 2}])
+        self._write(tmp_path / "output", [{"id": 0}])
+
+        result, _ = self._read(tmp_path / "output")
+
+        assert result is not None
+        assert result.count == 3
+        assert result.directory == tmp_path
+
+    def test_reads_the_start_of_stage_zero(self, tmp_path: Path) -> None:
+        self._write(
+            tmp_path,
+            [
+                {"id": 1, "start_date": "2026-09-01"},
+                {"id": 0, "start_date": "2026-08-01"},
+            ],
+        )
+
+        result, found = self._read(tmp_path / "output")
+
+        assert result is not None
+        assert result.first_start == date(2026, 8, 1)
+        assert found == []
+
+    @pytest.mark.parametrize(
+        "stage_zero",
+        [
+            pytest.param({"id": 0}, id="missing"),
+            pytest.param({"id": 0, "start_date": "2026-13-01"}, id="malformed"),
+            pytest.param({"id": 0, "start_date": 20260801}, id="not-a-string"),
+        ],
+    )
+    def test_stage_zero_without_a_readable_start_has_no_start(
+        self, tmp_path: Path, stage_zero: dict[str, object]
+    ) -> None:
+        self._write(tmp_path, [stage_zero, {"id": 1, "start_date": "2026-09-01"}])
+
+        result, found = self._read(tmp_path / "output")
+
+        assert result is not None
+        assert result.count == 2
+        assert result.first_start is None
+        assert found == []
+
+    def test_no_stages_json_is_none_and_silent(self, tmp_path: Path) -> None:
+        result, found = self._read(tmp_path / "output")
+
+        assert result is None
+        assert found == []
+
+    @pytest.mark.parametrize(
+        ("text", "reason"),
+        [
+            pytest.param("{", "JSONDecodeError", id="not-json"),
+            pytest.param("[]", "not a JSON object", id="not-an-object"),
+            pytest.param("{}", "no list of stages", id="no-stage-list"),
+            pytest.param('{"stages": []}', "no list of stages", id="empty-stage-list"),
+            pytest.param(
+                '{"stages": [{"id": "0"}]}',
+                "a stage without an integer id",
+                id="stage-without-integer-id",
+            ),
+            pytest.param(
+                '{"stages": [{"id": true}]}',
+                "a stage without an integer id",
+                id="boolean-id",
+            ),
+        ],
+    )
+    def test_an_unreadable_stages_json_warns(
+        self, tmp_path: Path, text: str, reason: str
+    ) -> None:
+        (tmp_path / "stages.json").write_text(text, encoding="utf-8")
+
+        result, found = self._read(tmp_path / "output")
+
+        assert result is None
+        assert [(d.code, d.severity) for d in found] == [
+            ("report-file-unreadable", Severity.WARNING)
+        ]
+        assert self.EFFECT in found[0].summary
+        assert f"Path: {tmp_path / 'stages.json'}" in found[0].notes
+        assert any(note.startswith(f"Reason: {reason}") for note in found[0].notes)
+
+    def test_a_broken_case_file_hides_the_output_file(self, tmp_path: Path) -> None:
+        (tmp_path / "stages.json").write_text("{", encoding="utf-8")
+        self._write(tmp_path / "output", [{"id": 0}, {"id": 1}])
+
+        result, found = self._read(tmp_path / "output")
+
+        assert result is None
+        assert [(d.code, d.severity) for d in found] == [
+            ("report-file-unreadable", Severity.WARNING)
+        ]
+        assert f"Path: {tmp_path / 'stages.json'}" in found[0].notes
+
+
+def test_block_hours_of_a_stages_json_holding_an_array_are_empty(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "stages.json").write_text("[]", encoding="utf-8")
+
+    result = read_novomodelo_block_hours(tmp_path / "output")
+
+    assert result.columns == list(BLOCK_HOURS_SCHEMA)
+    assert result.is_empty()
