@@ -28,19 +28,18 @@ def _shape(suffix: str = "") -> dict:
     }
 
 
-@pytest.mark.parametrize("record", [None, POST_ONLY], ids=["no-record", "post-only"])
-def test_no_record_leaves_the_layout_unchanged(record):
+def test_no_record_leaves_the_layout_unchanged():
     layout = {"xaxis": {"title": "Stage"}}
     before = copy.deepcopy(layout)
-    mark_transition(layout, record)
+    mark_transition(layout, None)
     assert layout == before
 
 
 def test_a_post_study_change_alone_leaves_the_layout_unchanged():
     layout = {"xaxis": {"title": "Stage"}}
+    before = copy.deepcopy(layout)
     mark_transition(layout, POST_ONLY)
-    assert "shapes" not in layout
-    assert "annotations" not in layout
+    assert layout == before
 
 
 def test_a_shortened_study_draws_a_dotted_line_before_the_first_post_study_stage():
