@@ -289,6 +289,12 @@ def test_a_product_or_a_division_novomodelo_accepts_converts(
             _BY_ZERO,
             id="in-the-second-comparison",
         ),
+        pytest.param(
+            "val_demanda(1) > 1 | A / (1 - 1) > 0",
+            "A / (1 - 1)",
+            _BY_ZERO,
+            id="after-an-or",
+        ),
     ],
 )
 def test_an_activation_rule_that_divides_by_zero_is_malformed(

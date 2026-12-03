@@ -588,7 +588,7 @@ def _translation_inputs(
     effective: EffectiveCadastro,
     census: ConstraintCensus,
     pumping_ids: Mapping[int, int],
-    unit_group_ids: Mapping[int, Sequence[int]],
+    unit_group_buses: Mapping[int, Sequence[int]],
 ) -> TranslationInputs:
     """The inputs ``convert decomp`` translates the LIBS electrical model with,
     built from *case* by the converters it builds them with."""
@@ -651,7 +651,7 @@ def _translation_inputs(
         id_map,
         calendar,
         contracts=contracts,
-        unit_group_ids=unit_group_ids,
+        unit_group_buses=unit_group_buses,
         gnl_thermal_ids=gnl_thermal_ids,
         line_map=shared.line_map,
         reserved=special.reserved,
@@ -670,7 +670,7 @@ def _libs_electrical_translation(
     effective: EffectiveCadastro,
     census: ConstraintCensus,
     pumping_ids: Mapping[int, int],
-    unit_group_ids: Mapping[int, Sequence[int]],
+    unit_group_buses: Mapping[int, Sequence[int]],
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """*model*, read from *source*, translated as ``convert decomp`` translates
     it, writing nothing: the diagnostics the translation raises, and a failed
@@ -690,7 +690,7 @@ def _libs_electrical_translation(
                 effective=effective,
                 census=census,
                 pumping_ids=pumping_ids,
-                unit_group_ids=unit_group_ids,
+                unit_group_buses=unit_group_buses,
             )
         with collect() as found:
             translate_libs_electrical(model, calendar, inputs, source=source)
@@ -750,14 +750,14 @@ def _gnl_generation_read(
 def _split_plant_unit_groups(
     case: DecompCase, id_map: DecompIdMap, effective: EffectiveCadastro
 ) -> tuple[dict[int, tuple[int, ...]] | None, list[CheckItem], list[Diagnostic]]:
-    """The unit-group ids ``convert decomp`` gives every converted plant
-    (:func:`~novomodelo_bridge.decomp.converters.hydro.unit_group_ids`), or
+    """The unit-group buses ``convert decomp`` gives every converted plant
+    (:func:`~novomodelo_bridge.decomp.converters.hydro.unit_group_buses`), or
     ``None`` with a failed check and its diagnostic where it stops on the
     split plant's ``MP``/``FD`` frequency rows or machine sets."""
-    from novomodelo_bridge.decomp.converters.hydro import unit_group_ids
+    from novomodelo_bridge.decomp.converters.hydro import unit_group_buses
 
     try:
-        return unit_group_ids(case, id_map, effective=effective), [], []
+        return unit_group_buses(case, id_map, effective=effective), [], []
     except (FieldParseError, ValueError) as exc:
         failed = CheckItem(label=_SPLIT_PLANT_LABEL, passed=False, detail=str(exc))
         return None, [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
@@ -788,7 +788,7 @@ def _cadastro_and_constraint_checks(
     plant_names: dict[int, str] = {}
     diversion_codes: frozenset[int] | None = None
     effective: EffectiveCadastro | None = None
-    unit_groups: dict[int, tuple[int, ...]] | None = None
+    unit_group_buses: dict[int, tuple[int, ...]] | None = None
     try:
         hidr = read_hidr(files.hidr)
         effective, cadastro_report = build_effective_cadastro(dadger, hidr, calendar)
@@ -820,7 +820,7 @@ def _cadastro_and_constraint_checks(
             checks.append(tailrace_check)
             diagnostics.extend(tailrace_diags)
 
-        unit_groups, split_checks, split_diags = _split_plant_unit_groups(
+        unit_group_buses, split_checks, split_diags = _split_plant_unit_groups(
             case, id_map, effective
         )
         checks.extend(split_checks)
@@ -857,7 +857,7 @@ def _cadastro_and_constraint_checks(
         model is not None
         and source is not None
         and effective is not None
-        and unit_groups is not None
+        and unit_group_buses is not None
         and census is not None
         and not gnl_checks
     ):
@@ -870,7 +870,7 @@ def _cadastro_and_constraint_checks(
             effective=effective,
             census=census,
             pumping_ids=pumping_ids,
-            unit_group_ids=unit_groups,
+            unit_group_buses=unit_group_buses,
         )
         checks.extend(translation_checks)
         diagnostics.extend(translation_diags)

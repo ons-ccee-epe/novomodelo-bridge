@@ -8,7 +8,7 @@ DECOMP's LIBS model as a translation scope is covered in
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 _CONTEXT = "restriction 405 formula"
 
 # Plant 46 generates nothing; a line joins buses 0 and 2 only; more than one
-# contract declares number 5.
+# contract declares number 5; plant 285 has both its machine sets on bus 2.
 _TABLES = EntityTables(
     code_map={
         "hydros": {261: 14, 66: 3, 285: 20, 287: 21},
@@ -51,7 +51,7 @@ _TABLES = EntityTables(
         "submarkets": {1: 0, 3: 2, 6: 4},
         "contracts": {4: 1, 8: 2},
     },
-    machine_sets={66: {1: 0, 2: 1}},
+    machine_sets={66: {1: 0, 2: 4}, 285: {1: 2, 2: 2}},
     contract_kinds={1: "import", 2: "export"},
     lines=frozenset({(0, 2)}),
     idle={"hydros": frozenset({46})},
@@ -133,15 +133,15 @@ _SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
         ("ener_comerc(4)", "contract_import(1)"),
         ("ener_comerc(8)", "contract_export(2)"),
         ("ener_interc(3,1)", "line_flow(source_bus=2, target_bus=0)"),
-        ("ger_conjh(66,2)", "hydro_generation(3, unit_group=1)"),
-        ("ger_conjh(66,1)", "hydro_generation(3, unit_group=0)"),
+        ("ger_conjh(66,2)", "hydro_generation(3, bus=4)"),
+        ("ger_conjh(66,1)", "hydro_generation(3, bus=0)"),
     ],
 )
 def test_each_source_term_becomes_its_neutral_term(source: str, neutral: str) -> None:
     assert _translate(source) == neutral
 
 
-def test_pair_and_unit_group_arguments_are_keyword_nodes() -> None:
+def test_pair_and_bus_arguments_are_keyword_nodes() -> None:
     line = translate_call(_source_call("ener_interc(3,1)"), _TABLES, context=_CONTEXT)
     group = translate_call(_source_call("ger_conjh(66,1)"), _TABLES, context=_CONTEXT)
 
@@ -149,9 +149,7 @@ def test_pair_and_unit_group_arguments_are_keyword_nodes() -> None:
         "line_flow",
         (Keyword("source_bus", Number("2")), Keyword("target_bus", Number("0"))),
     )
-    assert group == Call(
-        "hydro_generation", (Number("3"), Keyword("unit_group", Number("0")))
-    )
+    assert group == Call("hydro_generation", (Number("3"), Keyword("bus", Number("0"))))
 
 
 @pytest.mark.parametrize(
@@ -185,6 +183,7 @@ def test_a_block_argument_is_refused(source: str, form: str) -> None:
 _ABSENT = OutsideTerm.ABSENT
 _IDLE = OutsideTerm.NOT_GENERATING
 _NO_LINE = OutsideTerm.NO_LINE
+_SHARED_BUS = OutsideTerm.SHARED_BUS
 
 
 @pytest.mark.parametrize(
@@ -197,6 +196,8 @@ _NO_LINE = OutsideTerm.NO_LINE
         ("ger_conjh(67,1)", _ABSENT, "hydro plant"),
         ("ger_conjh(66,3)", _ABSENT, "machine set"),
         ("ger_conjh(261,1)", _ABSENT, "machine set"),
+        ("ger_conjh(285,1)", _SHARED_BUS, "bus of its own"),
+        ("ger_conjh(285,2)", _SHARED_BUS, "bus of its own"),
         ("ger_usit(8)", _ABSENT, "thermal plant"),
         ("ger_pee(12)", _ABSENT, "renewable park"),
         ("demanda(2)", _ABSENT, "submarket"),
@@ -213,6 +214,29 @@ def test_a_term_outside_the_case_is_an_outside_hit(
 ) -> None:
     assert _translated(source) == OutsideHit(
         render(_source_call(source)), cause, missing
+    )
+
+
+@pytest.mark.parametrize("source", ["ener_interc(3, 1)", "ener_interc(1, 3)"])
+def test_a_pair_joined_by_more_than_one_line_is_not_converted_yet(source: str) -> None:
+    parallel = replace(_TABLES, parallel_lines=frozenset({(0, 2)}))
+
+    with pytest.raises(UnsupportedSourceError) as caught:
+        _translated(source, parallel)
+
+    assert str(caught.value) == (
+        f"{_CONTEXT}: {render(_source_call(source))}: more than one line of the "
+        "case joins the two submarkets, so the term is not converted yet"
+    )
+
+
+def test_a_pair_joined_by_one_line_is_converted_beside_a_parallel_pair() -> None:
+    parallel = replace(
+        _TABLES, lines=frozenset({(0, 2), (2, 4)}), parallel_lines=frozenset({(2, 4)})
+    )
+
+    assert _translate("ener_interc(3, 1)", parallel) == (
+        "line_flow(source_bus=2, target_bus=0)"
     )
 
 
@@ -351,14 +375,38 @@ def test_untranslatable_constructs_fail_naming_the_context(
     assert str(caught.value) == f"{_CONTEXT}: {message}"
 
 
-def test_conditions_keep_their_connectives() -> None:
+def test_conditions_write_the_connectives_as_and_or() -> None:
     rule = "82000 < demanda_sin & demanda_sin <=95000 | val_demanda(3) > 1"
 
     translated = _translator().condition(rule, context="activation rule 1")
 
     assert (
-        translated.text == f"82000 < {_SYSTEM_LOAD} & {_SYSTEM_LOAD} <= 95000 | "
+        translated.text == f"82000 < {_SYSTEM_LOAD} and {_SYSTEM_LOAD} <= 95000 or "
         "bus_load_value(2) > 1"
+    )
+
+
+def test_and_binds_tighter_than_or_in_the_translated_tree() -> None:
+    source = "val_demanda(1) > 0 | val_demanda(3) > 1 & val_demanda(6) > 2"
+
+    translated = _translator().condition(source, context="activation rule 1")
+
+    assert translated.text == (
+        "bus_load_value(0) > 0 or bus_load_value(2) > 1 and bus_load_value(4) > 2"
+    )
+    assert "&" not in translated.text
+    assert "|" not in translated.text
+
+
+def test_a_se_condition_writes_and_or_too() -> None:
+    translated = _translator().formula(
+        "se(val_demanda(1) > 0 & val_demanda(3) > 1 | val_demanda(6) > 2, 1, 0)",
+        context=_CONTEXT,
+    )
+
+    assert translated.text == (
+        "if(bus_load_value(0) > 0 and bus_load_value(2) > 1 or "
+        "bus_load_value(4) > 2, 1, 0)"
     )
 
 
@@ -419,8 +467,8 @@ def test_load_terms_in_a_condition_read_the_value() -> None:
     translator = _translator()
 
     assert translator.condition(rule, context="activation rule 1").text == (
-        f"{_SYSTEM_LOAD} > 1 & {_SYSTEM_LOAD} < 3 | bus_load_value(4) <= "
-        f"{_SYSTEM_LOAD} & bus_load_value(0) > 0"
+        f"{_SYSTEM_LOAD} > 1 and {_SYSTEM_LOAD} < 3 or bus_load_value(4) <= "
+        f"{_SYSTEM_LOAD} and bus_load_value(0) > 0"
     )
     assert (
         translator.formula("se(demanda(3) > demanda_sin, 1, 0)", context=_CONTEXT).text
@@ -621,7 +669,7 @@ def test_a_condition_lists_its_outside_terms() -> None:
         "val_demanda(2) > 0 & disp_usih(46) > 1", context="activation rule 1"
     )
 
-    assert translated.text == "0 > 0 & 0 > 1"
+    assert translated.text == "0 > 0 and 0 > 1"
     assert translated.outside == (
         OutsideHit("val_demanda(2)", _ABSENT, "submarket"),
         OutsideHit("disp_usih(46)", _IDLE, "hydro plant"),

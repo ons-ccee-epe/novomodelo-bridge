@@ -202,6 +202,7 @@ _DC_LIBS_TERM = {
     OutsideTerm.NO_LINE: "ener_interc(1,2)",
     OutsideTerm.NOT_GENERATING: "ger_usih(46)",
     OutsideTerm.ABSENT: "ger_usih(99)",
+    OutsideTerm.SHARED_BUS: "ger_conjh(5, 1)",
 }
 
 
@@ -214,7 +215,7 @@ def _decomp_libs(cause: OutsideTerm) -> _Outcome:
     assert model is not None
     tables = entity_tables(
         build_code_map(_DC_ID_MAP, {}, {}, []),
-        {},
+        {5: {1: 0, 2: 0}},
         [],
         line_map={},
         idle_hydros=_DC_ID_MAP.idle_hydro_codes,
@@ -258,11 +259,12 @@ def test_a_term_outside_the_case_is_treated_by_its_cause(
     assert outcome == _Outcome(not cause.drops_constraint, [cause.severity])
 
 
-def test_only_an_absent_code_leaves_its_constraint_out() -> None:
+def test_only_a_term_the_case_cannot_give_leaves_its_constraint_out() -> None:
     assert {cause: cause.drops_constraint for cause in OutsideTerm} == {
         OutsideTerm.NO_LINE: False,
         OutsideTerm.NOT_GENERATING: False,
         OutsideTerm.ABSENT: True,
+        OutsideTerm.SHARED_BUS: True,
     }
     assert {cause.severity for cause in OutsideTerm if cause.drops_constraint} == {
         Severity.WARNING

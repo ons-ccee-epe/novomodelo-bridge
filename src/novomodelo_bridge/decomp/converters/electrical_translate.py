@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -75,16 +76,18 @@ def entity_tables(
     idle_hydros: Collection[int],
 ) -> EntityTables:
     """The :class:`EntityTables` of *code_map* and *machine_sets*: *line_map*
-    is keyed by declared bus pair, as ``build_fi_line_map`` gives it,
+    is keyed by declared bus pair, as ``build_fi_line_map`` gives it, and a
+    pair declared in both directions is joined by more than one line,
     *idle_hydros* are the plants DECOMP does not operate, and a contract
     number the ``contracts`` table of *code_map* leaves out is ambiguous,
     declared by more than one contract."""
     numbers = code_map.get("contracts", {})
+    lines = Counter((min(pair), max(pair)) for pair in line_map)
     return EntityTables(
         code_map,
         machine_sets,
         {contract.id: contract.kind for contract in contracts},
-        lines=frozenset((min(pair), max(pair)) for pair in line_map),
+        lines=frozenset(lines),
         idle={"hydros": frozenset(idle_hydros)},
         ambiguous={
             "contracts": frozenset(
@@ -93,6 +96,7 @@ def entity_tables(
                 if contract.numero not in numbers
             )
         },
+        parallel_lines=frozenset(pair for pair, count in lines.items() if count > 1),
     )
 
 

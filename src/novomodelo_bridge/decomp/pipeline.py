@@ -2497,7 +2497,7 @@ def _emit_and_write(
                 id_map,
                 calendar,
                 contracts=contracts,
-                unit_group_ids=hydro_conv.unit_group_ids(
+                unit_group_buses=hydro_conv.unit_group_buses(
                     case, id_map, effective=artifacts.effective
                 ),
                 gnl_thermal_ids=gnl_thermal_ids,

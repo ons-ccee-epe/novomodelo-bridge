@@ -83,7 +83,7 @@ _TABLES = EntityTables(
         "submarkets": {1: 0, 4: 1},
         "contracts": {},
     },
-    machine_sets={251: {1: 0}},
+    machine_sets={251: {1: 0, 2: 1}},
     contract_kinds={},
     lines=frozenset({(0, 1)}),
     idle={},
@@ -105,7 +105,7 @@ def _contract_cards() -> dict[str, pd.DataFrame]:
         "restricao_eletrica_inequacao": re_inequacao(
             (
                 101,
-                "ger_usih(6)+ger_conjh(251,1)+north_exchange",
+                "ger_usih(6)+ger_conjh(251,2)+north_exchange",
                 "<=",
                 "0.1*val_demanda_sin+reserve_margin",
             ),

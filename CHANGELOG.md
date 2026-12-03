@@ -30,6 +30,10 @@ links are cobre-bridge's.
   lists what it converted, the restrictions split or renumbered, the names
   changed or declared twice, the shared contract numbers, the unread cells
   written as 0.0, the unreached records left out and the ignored `hard` costs.
+- **`convert decomp` warns when it leaves out an electrical constraint on a
+  machine set that shares its bus**
+  (`decomp-electrical-machine-set-shares-bus`). The case runs without that
+  limit, because novomodelo reads a plant's generation by bus.
 
 ### Changed
 

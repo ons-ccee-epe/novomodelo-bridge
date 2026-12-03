@@ -504,11 +504,29 @@ def _split_frequencies(
     return _split_plant_frequencies(_registry_row(hidr, code), code, effective, mp, fd)
 
 
-def unit_group_ids(
+def _group_buses(
+    submarket_bus_id: int, frequencies: list[float] | None, id_map: DecompIdMap
+) -> list[int]:
+    """The bus of each unit group of a plant on bus *submarket_bus_id*, the
+    group of id ``i`` at the ``i``-th (:func:`_split_frequencies`).
+
+    Itaipu's 60 Hz unit group (group id 1, the higher of the two ascending
+    frequencies) is unconditionally relocated to the transshipment bus -- the
+    AC corridor into Ivaiporã -- so novomodelo's ``HydroGeneration{bus}``
+    selector can separate the two groups; the 50 Hz group (group id 0) stays
+    on the plant's own submarket bus, where its HVDC Elo delivers directly and
+    the ``carga_ande`` load nets in.
+    """
+    if frequencies is None:
+        return [submarket_bus_id]
+    return [submarket_bus_id, id_map.transhipment_bus_id]
+
+
+def unit_group_buses(
     case: DecompCase, id_map: DecompIdMap, *, effective: EffectiveCadastro
 ) -> dict[int, tuple[int, ...]]:
-    """The ids of the unit groups :func:`convert_hydros` gives each converted
-    plant, by plant code, in ascending order.
+    """The bus of each unit group :func:`convert_hydros` gives each converted
+    plant, by plant code, the group of id ``i`` at the ``i``-th.
 
     Raises
     ------
@@ -517,11 +535,17 @@ def unit_group_ids(
     """
     converted_codes = id_map.hydro_codes
     mp, fd = _split_registers(case.dadger, converted_codes)
-    ids: dict[int, tuple[int, ...]] = {}
-    for code in converted_codes:
-        frequencies = _split_frequencies(code, case.hidr, effective, mp, fd)
-        ids[code] = (0,) if frequencies is None else tuple(range(len(frequencies)))
-    return ids
+    registry = case.hidr
+    return {
+        code: tuple(
+            _group_buses(
+                id_map.bus_id(int(_registry_row(registry, code)["submercado"])),
+                _split_frequencies(code, registry, effective, mp, fd),
+                id_map,
+            )
+        )
+        for code in converted_codes
+    }
 
 
 def _registry_row(hidr: pd.DataFrame, code: int) -> pd.Series:
@@ -547,26 +571,18 @@ def _unit_groups(
     """The plant's unit groups, with its entity ``max_turbined_m3s`` and
     ``max_generation_mw``: Itaipu's two per-frequency groups, or one mirror
     group for every other plant (:func:`_split_frequencies`)."""
-    bus_id = id_map.bus_id(int(hreg["submercado"]))
     frequencies = _split_frequencies(
         code, context.hidr, context.effective, context.mp, context.fd
     )
+    group_buses = _group_buses(
+        id_map.bus_id(int(hreg["submercado"])), frequencies, id_map
+    )
     if frequencies is not None:
-        # Unconditional 60 Hz -> IV relocation: Itaipu's 60 Hz
-        # unit group (group id 1, the higher of the two ascending
-        # frequencies) is moved to the transshipment bus -- the AC
-        # corridor into Ivaiporã -- so novomodelo's HydroGeneration{bus}
-        # selector can separate the two groups; the 50 Hz group (group
-        # id 0) stays on the plant's own SE bus (already computed above
-        # as `bus_id`), where its HVDC Elo delivers directly and the
-        # `carga_ande` load nets in.
-        se_bus = bus_id
-        iv_bus = id_map.transhipment_bus_id
         return _build_split_unit_groups(
             hreg,
             code,
             name,
-            [se_bus, iv_bus],
+            group_buses,
             frequencies,
             context.effective,
             context.turbine_limits,
@@ -576,7 +592,7 @@ def _unit_groups(
     unit_groups = [
         build_mirror_unit_group(
             name=name,
-            bus_id=bus_id,
+            bus_id=group_buses[0],
             min_generation_mw=0.0,
             max_generation_mw=max_generation,
             min_turbined_m3s=0.0,

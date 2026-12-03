@@ -19,10 +19,14 @@ cannot, and the translation lists the term (:attr:`Translation.load_terms`,
 A term on an entity outside the case is written as ``0`` and reported by its
 cause (:class:`~novomodelo_bridge.core.outside_terms.OutsideTerm`): an
 entity the case leaves out because it generates nothing, a pair of buses no
-line joins, or a code the case does not hold. Whether that leaves the term or
-the whole constraint out is the track's to apply (:class:`Translation`). A
-term the track's case cannot carry (:attr:`EntityTables.not_converted`) is
-written as ``0`` too and listed, for the track to leave its constraint out.
+line joins, a code the case does not hold, or a machine set whose bus another
+set of its plant shares. Whether that leaves the term or the whole constraint
+out is the track's to apply (:class:`Translation`). A term the track's case
+cannot carry (:attr:`EntityTables.not_converted`) is written as ``0`` too and
+listed, for the track to leave its constraint out.
+
+A condition's connectives ``&`` and ``|`` are written ``and`` and ``or``, the
+only ones novomodelo reads.
 
 Every other name a text cites, and the formula of the restriction an
 ``re(R)`` cites, translates to the node the track's
@@ -79,7 +83,8 @@ if TYPE_CHECKING:
 #: Entity table -> {source-model code: novomodelo id}.
 CodeMap = Mapping[str, Mapping[int, int]]
 
-#: Source-model plant code -> {machine-set number: novomodelo unit-group id}.
+#: Source-model plant code -> {machine-set number: id of the bus its novomodelo
+#: unit group sits on}.
 MachineSets = Mapping[int, Mapping[int, int]]
 
 
@@ -90,11 +95,12 @@ class EntityTables:
     ``code_map`` and ``machine_sets`` are keyed by source-model codes, as the
     track derives them; ``contract_kinds`` maps a contract id to its declared
     kind, ``"import"`` or ``"export"``. ``lines`` holds the bus-id pair of each
-    line of the case, the lower id first. ``idle`` holds, by ``code_map`` table,
-    the codes of the entities the case leaves out because they generate
-    nothing, and ``ambiguous`` the codes the source model declares for more
-    than one entity, which ``code_map`` leaves out. ``not_converted`` maps
-    each source term the track's case cannot carry, by its function or data
+    line of the case, the lower id first, and ``parallel_lines`` the pairs of
+    ``lines`` that more than one line of the case joins. ``idle`` holds, by
+    ``code_map`` table, the codes of the entities the case leaves out because
+    they generate nothing, and ``ambiguous`` the codes the source model declares
+    for more than one entity, which ``code_map`` leaves out. ``not_converted``
+    maps each source term the track's case cannot carry, by its function or data
     term name and every ``peq_`` series by :data:`PEQ_PREFIX`, to the reason.
     """
 
@@ -105,6 +111,7 @@ class EntityTables:
     idle: Mapping[str, frozenset[int]]
     ambiguous: Mapping[str, frozenset[int]]
     not_converted: Mapping[str, str] = field(default_factory=dict)
+    parallel_lines: frozenset[tuple[int, int]] = frozenset()
 
 
 class TermShape(Enum):
@@ -115,7 +122,7 @@ class TermShape(Enum):
     NO_ENTITY = ""
     CONTRACT = "contract"
     LINE_FLOW = "from, to"
-    UNIT_GROUP = "plant, machine_set"
+    MACHINE_SET = "plant, machine_set"
 
     @property
     def arity(self) -> int:
@@ -141,7 +148,7 @@ TERMS: Mapping[str, TermRule] = {
     "val_demanda": TermRule("bus_load_value", TermShape.ENTITY, "submarkets"),
     "ener_comerc": TermRule("contract_{kind}", TermShape.CONTRACT, "contracts"),
     "ener_interc": TermRule("line_flow", TermShape.LINE_FLOW, "submarkets"),
-    "ger_conjh": TermRule("hydro_generation", TermShape.UNIT_GROUP, "hydros"),
+    "ger_conjh": TermRule("hydro_generation", TermShape.MACHINE_SET, "hydros"),
 }
 
 #: The entity each ``code_map`` table holds, as an outside term names what the
@@ -170,7 +177,8 @@ _CODE_RE = re.compile(r"[0-9]+")
 class OutsideHit:
     """A term on an entity outside the case, which the translation writes as
     ``0``: the term as the source writes it, why the entity is outside, and
-    what the case lacks (``"hydro plant"``, ``"machine set"``, ``"line"``)."""
+    what the case lacks (``"hydro plant"``, ``"machine set"``, ``"line"``,
+    ``"bus of its own"``)."""
 
     term: str
     cause: OutsideTerm
@@ -234,10 +242,11 @@ def translate_call(
 
     A code of an ``idle`` entity is outside the case as
     ``OutsideTerm.NOT_GENERATING``, checked first, and a code no table holds, or
-    a machine set the plant lacks, as ``OutsideTerm.ABSENT``. An
-    ``ener_interc`` pair of buses no line joins is outside as
-    ``OutsideTerm.NO_LINE``. A load as an LP term translates as the term that
-    reads the same load as data (:data:`LOAD_AS_DATA`).
+    a machine set the plant lacks, as ``OutsideTerm.ABSENT``. A machine set
+    whose bus another set of the plant shares is outside as
+    ``OutsideTerm.SHARED_BUS``. An ``ener_interc`` pair of buses no line joins is
+    outside as ``OutsideTerm.NO_LINE``. A load as an LP term translates as the
+    term that reads the same load as data (:data:`LOAD_AS_DATA`).
 
     ``context`` names where the call is written (``"restriction 405 formula"``);
     every error message starts with it and then cites the call as rendered
@@ -251,7 +260,8 @@ def translate_call(
         does not fit the term's shape, or an entity argument is not a
         non-negative integer literal.
     UnsupportedSourceError
-        ``call`` cites an ``ambiguous`` code.
+        ``call`` cites an ``ambiguous`` code, or an ``ener_interc`` pair of buses
+        more than one line joins (``parallel_lines``).
     """
     name = LOAD_AS_DATA.get(call.name, call.name)
     if name == SYSTEM_LOAD:
@@ -287,8 +297,14 @@ def _neutral_call(term: _TermCall, rule: TermRule) -> Node:
             )
         case TermShape.LINE_FLOW, table, (source, target):
             buses = term.entity_id(table, source), term.entity_id(table, target)
-            if (min(buses), max(buses)) not in term.tables.lines:
+            pair = min(buses), max(buses)
+            if pair not in term.tables.lines:
                 raise term.outside(OutsideTerm.NO_LINE, "line")
+            if pair in term.tables.parallel_lines:
+                raise term.unsupported(
+                    "more than one line of the case joins the two submarkets, so "
+                    "the term is not converted yet"
+                )
             return Call(
                 rule.neutral,
                 (
@@ -296,12 +312,12 @@ def _neutral_call(term: _TermCall, rule: TermRule) -> Node:
                     Keyword("target_bus", _number(buses[1])),
                 ),
             )
-        case TermShape.UNIT_GROUP, table, (plant, number):
+        case TermShape.MACHINE_SET, table, (plant, number):
             return Call(
                 rule.neutral,
                 (
                     _number(term.entity_id(table, plant)),
-                    Keyword("unit_group", _number(term.unit_group(plant, number))),
+                    Keyword("bus", _number(term.machine_set_bus(plant, number))),
                 ),
             )
     raise term.malformed("wrong number of arguments")
@@ -400,12 +416,17 @@ class _TermCall:
             raise self.outside(OutsideTerm.ABSENT, ENTITY_KINDS[table])
         return ids[code]
 
-    def unit_group(self, plant: Node, number: Node) -> int:
-        sets = self.tables.machine_sets.get(self.code(plant), {})
+    def machine_set_bus(self, plant: Node, number: Node) -> int:
+        buses = self.tables.machine_sets.get(self.code(plant), {})
         set_number = self.code(number)
-        if set_number not in sets:
+        if set_number not in buses:
             raise self.outside(OutsideTerm.ABSENT, "machine set")
-        return sets[set_number]
+        bus = buses[set_number]
+        if list(buses.values()).count(bus) > 1:
+            # TRACKED NOVOMODELO-GAP (C49): novomodelo reads a plant's
+            # generation by bus, not by unit group.
+            raise self.outside(OutsideTerm.SHARED_BUS, "bus of its own")
+        return bus
 
 
 @dataclass(frozen=True)
@@ -455,6 +476,8 @@ class TranslationScope(NameScope, Protocol):
 
 
 _OPERATORS = ("<=", ">=", "==")
+
+_CONNECTIVES = {"&": "and", "|": "or"}
 
 
 @dataclass
@@ -687,7 +710,9 @@ class Translator:
             case Unary(op, operand):
                 return Unary(op, translate(operand))
             case Binary(op, left, right):
-                return Binary(op, translate(left), translate(right))
+                return Binary(
+                    _CONNECTIVES.get(op, op), translate(left), translate(right)
+                )
             case Group(inner):
                 return Group(translate(inner))
             case Number() | Param() | Keyword():

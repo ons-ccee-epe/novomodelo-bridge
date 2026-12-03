@@ -2,8 +2,8 @@
 
 The treatment follows the term's cause, not the track or file it comes from:
 a term that is zero in the source model too is left out of its sum with a
-note, and a term whose value is unknown leaves the whole constraint out with
-a warning, rather than convert a sum the source model does not bound. A
+note, and a term whose value the case cannot give leaves the whole constraint
+out with a warning, rather than convert a sum the source model does not bound. A
 constraint left with no LP term once the zero terms are left out is left out
 too, under the same warning. The two builders word those diagnostics for
 DECOMP's electrical constraints, under its own codes; NEWAVE reports the same
@@ -22,7 +22,8 @@ if TYPE_CHECKING:
 
 
 class OutsideTerm(Enum):
-    """Why a constraint term names an entity the case does not hold."""
+    """Why a constraint term is not written as the source model reads it: the
+    entity it names is not in the case, or novomodelo cannot select it."""
 
     #: An interchange term on a subsystem pair no line joins: no flow runs.
     NO_LINE = "no-line"
@@ -30,11 +31,13 @@ class OutsideTerm(Enum):
     NOT_GENERATING = "not-generating"
     #: A code absent from the source model's configuration.
     ABSENT = "absent"
+    #: A machine set whose bus another set of its plant shares.
+    SHARED_BUS = "shared-bus"
 
     @property
     def drops_constraint(self) -> bool:
         """Whether the term leaves its whole constraint out, not only itself."""
-        return self is OutsideTerm.ABSENT
+        return self in (OutsideTerm.ABSENT, OutsideTerm.SHARED_BUS)
 
     @property
     def severity(self) -> Severity:
