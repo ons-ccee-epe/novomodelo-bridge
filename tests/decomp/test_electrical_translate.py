@@ -149,12 +149,8 @@ def test_submarket_code_6_is_the_transhipment_bus() -> None:
     )
 
 
-def test_entity_tables_hold_the_lines_the_idle_plants_and_ambiguous_numbers() -> None:
-    contracts = [
-        _contract(0, "import", 4),
-        _contract(1, "export", 4),
-        _contract(2, "export", 5),
-    ]
+def test_entity_tables_hold_the_lines_the_idle_plants_and_the_contract_kinds() -> None:
+    contracts = [_contract(0, "import", 4), _contract(1, "export", 5)]
     with dx.collect():
         code_map = build_code_map(_ID_MAP, {}, {}, contracts)
 
@@ -163,15 +159,31 @@ def test_entity_tables_hold_the_lines_the_idle_plants_and_ambiguous_numbers() ->
     )
 
     assert tables.lines == {(0, 2), (0, 1)}
+    assert tables.parallel_lines == frozenset()
     assert tables.idle == {"hydros": {285}}
-    assert tables.ambiguous == {"contracts": {4}}
     assert code_map["hydros"][285] == 1
     assert _translated("ger_usih(285)", tables) == OutsideHit(
         "ger_usih(285)", OutsideTerm.NOT_GENERATING, "hydro plant"
     )
-    with pytest.raises(UnsupportedSourceError, match="contract code 4 is declared"):
-        _translated("ener_comerc(4)", tables)
-    assert _translate("ener_comerc(5)", tables) == "contract_export(2)"
+    assert _translate("ener_comerc(5)", tables) == "contract_export(1)"
+
+
+def test_entity_tables_hold_the_pairs_more_than_one_line_joins() -> None:
+    tables = entity_tables(
+        build_code_map(_ID_MAP, {}, {}, []),
+        {},
+        [],
+        line_map={(2, 0): 4, (0, 2): 5, (0, 1): 6, (1, 2): 7},
+        idle_hydros=(),
+    )
+
+    assert tables.lines == {(0, 1), (0, 2), (1, 2)}
+    assert tables.parallel_lines == {(0, 2)}
+    with pytest.raises(UnsupportedSourceError, match="is not converted yet"):
+        _translated("ener_interc(1, 6)", tables)
+    assert _translate("ener_interc(1, 2)", tables) == (
+        "line_flow(source_bus=0, target_bus=1)"
+    )
 
 
 def _model(

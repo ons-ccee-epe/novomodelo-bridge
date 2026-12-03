@@ -71,7 +71,6 @@ _TABLES = EntityTables(
     contract_kinds={},
     lines=frozenset({(0, 1)}),
     idle={},
-    ambiguous={},
 )
 
 _DEFAULT_PENALTY = 51000.0
@@ -215,7 +214,7 @@ def test_records_carry_only_the_generic_fields() -> None:
         "expression": "hydro_generation(0) + @north_exchange "
         "<= 0.1 * (bus_load_value(0) + bus_load_value(1))",
         "active_when": "(bus_load_value(0) + bus_load_value(1)) > 500 "
-        "& bus_load_value(0) <= 900",
+        "and bus_load_value(0) <= 900",
         "slack": _DEFAULT_SLACK,
     }
     assert outputs.expressions == [
@@ -767,8 +766,8 @@ def test_conditions_that_read_data_convert() -> None:
 
     [record] = outputs.constraints
     assert (record["expression"], record["active_when"]) == (
-        "if(@K > 0 & @restriction_5_formula <= 900, 1, 2) + hydro_generation(0) <= 100",
-        "@K > 0 | @restriction_5_formula > 0",
+        "if(@K > 0 and @restriction_5_formula <= 900, 1, 2) + hydro_generation(0) <= 100",
+        "@K > 0 or @restriction_5_formula > 0",
     )
 
 
@@ -865,6 +864,73 @@ def test_a_restriction_on_an_entity_outside_the_case_is_left_out(
     assert warning.table.columns == ["Constraint", "Term", "Missing"]
     assert _rows(sink, _LEFT_OUT)[0] == row
     assert {d.code for d in sink} <= {_LEFT_OUT, "decomp-electrical-unread-omitted"}
+
+
+_SHARED_BUS = "decomp-electrical-machine-set-shares-bus"
+
+#: Plant 251 has a machine set on each submarket's bus, plant 6 two on the
+#: bus of submarket 4.
+_MACHINE_SET_TABLES = replace(
+    _TABLES, machine_sets={251: {1: 0, 2: 1}, 6: {1: 1, 2: 1}}
+)
+
+
+def _machine_sets(frames: Frames) -> tuple[GenericOutputs, list[dx.Diagnostic]]:
+    with dx.collect() as sink:
+        outputs = build_generic_outputs(
+            _model(frames),
+            _CALENDAR,
+            _MACHINE_SET_TABLES,
+            {},
+            reserved=frozenset(),
+            taken=frozenset(),
+            default_penalty=_DEFAULT_PENALTY,
+        )
+    return outputs, sink
+
+
+def test_a_machine_set_on_a_bus_of_its_own_is_read_by_that_bus() -> None:
+    outputs, sink = _machine_sets(
+        {
+            "restricao_eletrica_inequacao": re_inequacao(
+                (101, "ger_conjh(251, 1) + ger_conjh(251, 2)", "<=", "100")
+            ),
+        }
+    )
+
+    [record] = outputs.constraints
+    assert record["expression"] == (
+        "hydro_generation(1, bus=0) + hydro_generation(1, bus=1) <= 100"
+    )
+    assert not [d for d in sink if d.code in (_SHARED_BUS, _LEFT_OUT)]
+
+
+def test_a_restriction_on_a_machine_set_sharing_its_bus_is_left_out() -> None:
+    outputs, sink = _machine_sets(
+        {
+            "restricao_eletrica_inequacao": re_inequacao(
+                (101, "ger_conjh(6, 1) + ger_usih(251)", "<=", "100"),
+                (102, "ger_conjh(251, 1)", "<=", "100"),
+                (103, "ger_usih(99) + ger_conjh(6, 2)", "<=", "100"),
+            ),
+        }
+    )
+
+    assert [record["id"] for record in outputs.constraints] == [102]
+    assert set(outputs.bounds.column("constraint_id").to_pylist()) == {102}
+    assert _rows(sink, _SHARED_BUS) == [
+        [101, "ger_conjh(6, 1)"],
+        [103, "ger_conjh(6, 2)"],
+    ]
+    assert _rows(sink, _LEFT_OUT) == [[103, "ger_usih(99)", "hydro plant"]]
+    [warning] = [d for d in sink if d.code == _SHARED_BUS]
+    assert warning.severity is dx.Severity.WARNING
+    assert warning.category == "Special constraints"
+    assert warning.title.endswith(" (2)")
+    assert warning.table is not None
+    assert warning.table.columns == ["Constraint", "Term"]
+    [left_out] = [d for d in sink if d.code == _LEFT_OUT]
+    assert left_out.title.endswith(" (1)")
 
 
 def test_terms_that_are_zero_in_decomp_too_are_written_as_zero() -> None:

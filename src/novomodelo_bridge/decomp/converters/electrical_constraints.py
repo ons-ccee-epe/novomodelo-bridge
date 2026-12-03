@@ -16,7 +16,6 @@ from __future__ import annotations
 import itertools
 import logging
 import math
-from collections import Counter
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -184,7 +183,10 @@ def build_generic_outputs(
     restriction with a term whose code the case does not hold is left out
     whole, and so is one whose relations write no LP term once their terms
     outside the case are ``0``: both are listed in one
-    ``decomp-electrical-bucket-a-unresolved`` warning. The terms of a kept
+    ``decomp-electrical-bucket-a-unresolved`` warning. A restriction with a
+    ``ger_conjh`` term on a machine set whose bus another set of its plant
+    shares is left out whole too, listed in one
+    ``decomp-electrical-machine-set-shares-bus`` warning. The terms of a kept
     restriction on a plant DECOMP does not operate, and on two submarkets no
     line joins, are listed in one info diagnostic per cause. A left-out
     restriction has no record, bound row or split listing, and reads no
@@ -207,11 +209,11 @@ def build_generic_outputs(
             :func:`read_cells`, :func:`emitted_constraints`,
             :func:`segment_slack`, :func:`build_generic_bounds`,
             :func:`build_electrical_parameters` and :class:`Translator`.
-        UnsupportedSourceError: a text cites a contract number more than one
-            contract declares, holds a ``se`` novomodelo cannot select
-            between, reads a plant's availability in a condition or as the
-            coefficient of an LP term, or is an activation rule that holds a
-            ``se`` (:class:`Translator`).
+        UnsupportedSourceError: a text cites an ``ener_interc`` between two
+            submarkets more than one line joins, holds a ``se`` novomodelo
+            cannot select between, reads a plant's availability in a condition
+            or as the coefficient of an LP term, or is an activation rule that
+            holds a ``se`` (:class:`Translator`).
         ValueError: a generated name is reserved.
     """
     names = build_name_table(model, reserved=reserved)
@@ -257,8 +259,7 @@ def build_code_map(
     (``gnl_thermal_ids``, code -> created thermal id). ``submarkets`` holds the
     declared subsystem codes plus the transhipment bus under
     :data:`TRANSHIPMENT_SUBMARKET_CODE`, unless a declared subsystem already
-    uses it. A contract number declared by more than one contract is omitted
-    and reported in one diagnostic.
+    uses it.
 
     Raises:
         ValueError: a GNL plant code is also a ``CT`` code.
@@ -275,22 +276,23 @@ def build_code_map(
         "thermals": dict(sorted(thermals.items())),
         "ncs_pee": dict(ncs_id_by_pee_code),
         "submarkets": submarkets,
-        "contracts": _contract_table(contracts),
+        "contracts": {contract.numero: contract.id for contract in contracts},
     }
 
 
-def machine_set_table(unit_group_ids: Mapping[int, Sequence[int]]) -> MachineSets:
-    """Derive each plant's machine sets from the ids of its unit groups, by
-    plant code (:func:`~novomodelo_bridge.decomp.converters.hydro.unit_group_ids`).
+def machine_set_table(unit_group_buses: Mapping[int, Sequence[int]]) -> MachineSets:
+    """Derive each plant's machine sets from the buses of its unit groups, by
+    plant code (:func:`~novomodelo_bridge.decomp.converters.hydro.unit_group_buses`).
 
     Machine set ``n`` of a plant is its ``n``-th unit group (1-based, in
-    ascending group id), so a set with no group has no entry. Every plant
-    with unit groups is listed, not only the ones the formulas cite.
+    ascending group id) and holds the id of the bus that group sits on, so a
+    set with no group has no entry. Every plant with unit groups is listed,
+    not only the ones the formulas cite.
     """
     return {
-        code: dict(enumerate(sorted(ids), start=1))
-        for code, ids in sorted(unit_group_ids.items())
-        if ids
+        code: dict(enumerate(buses, start=1))
+        for code, buses in sorted(unit_group_buses.items())
+        if buses
     }
 
 
@@ -344,7 +346,7 @@ def translation_inputs(
     calendar: Sequence[OperativeStage],
     *,
     contracts: Sequence[Contract],
-    unit_group_ids: Mapping[int, Sequence[int]],
+    unit_group_buses: Mapping[int, Sequence[int]],
     gnl_thermal_ids: Mapping[int, int],
     line_map: Mapping[tuple[int, int], int],
     reserved: frozenset[str],
@@ -362,7 +364,7 @@ def translation_inputs(
     code_map = build_code_map(
         id_map, gnl_thermal_ids, build_pee_ncs_id_map(case, id_map), contracts
     )
-    machine_sets = machine_set_table(unit_group_ids)
+    machine_sets = machine_set_table(unit_group_buses)
     data_terms = data_term_aliases(
         ande_load(case), pq_block_generation(case.dadger, calendar), id_map
     )
@@ -888,6 +890,8 @@ def _report_outside_terms(translated: Mapping[int, _Translated]) -> frozenset[in
     """The codes of the restrictions of *translated* left out over their terms
     outside the case, reported as :func:`build_generic_outputs` describes."""
     left_out: list[tuple[int, str, str]] = []
+    shared_bus: list[tuple[int, str]] = []
+    dropped: set[int] = set()
     zero: dict[OutsideTerm, list[tuple[int, str]]] = {
         cause: [] for cause in _ZERO_TERM_CODES
     }
@@ -907,7 +911,12 @@ def _report_outside_terms(translated: Mapping[int, _Translated]) -> frozenset[in
             text.has_lp_term for text in texts.relations
         )
         if dropping or termless:
-            left_out += [(code, hit.term, hit.missing) for hit in dropping or outside]
+            dropped.add(code)
+            for hit in dropping or outside:
+                if hit.cause is OutsideTerm.SHARED_BUS:
+                    shared_bus.append((code, hit.term))
+                else:
+                    left_out.append((code, hit.term, hit.missing))
         else:
             for hit in outside:
                 zero[hit.cause].append((code, hit.term))
@@ -915,6 +924,34 @@ def _report_outside_terms(translated: Mapping[int, _Translated]) -> frozenset[in
         emit(
             left_out_constraints_diagnostic(
                 "decomp-electrical-bucket-a-unresolved", left_out, source=_SOURCE
+            ),
+            logger=_LOG,
+        )
+    if shared_bus:
+        unique = list(dict.fromkeys(shared_bus))
+        emit(
+            Diagnostic(
+                code="decomp-electrical-machine-set-shares-bus",
+                severity=OutsideTerm.SHARED_BUS.severity,
+                category="Special constraints",
+                title=(
+                    "Electrical constraints on machine sets sharing a bus left "
+                    f"out ({len(unique)})"
+                ),
+                summary=(
+                    "The listed constraints of the LIBS electrical file have a "
+                    "`ger_conjh` term on a machine set whose bus another "
+                    "machine set of its plant shares. Novomodelo reads a plant's "
+                    "generation by bus, so it cannot tell the two sets apart. "
+                    "The conversion leaves each constraint out rather than "
+                    "convert it as the generation of both sets, so the case "
+                    "runs without these limits."
+                ),
+                table=DiagnosticTable(
+                    columns=["Constraint", "Term"],
+                    rows=[list(row) for row in unique],
+                    justify=["right", "left"],
+                ),
             ),
             logger=_LOG,
         )
@@ -926,7 +963,7 @@ def _report_outside_terms(translated: Mapping[int, _Translated]) -> frozenset[in
                 ),
                 logger=_LOG,
             )
-    return frozenset(code for code, _, _ in left_out)
+    return frozenset(dropped)
 
 
 def _report_load_terms(
@@ -1364,39 +1401,3 @@ def _cell_order(cell: tuple[int, int | None]) -> tuple[int, bool, int]:
 
 def _restrictions_by_code(model: LibsElectricalModel) -> list[ElectricalRestriction]:
     return sorted(model.restrictions.values(), key=lambda r: r.code)
-
-
-def _contract_table(contracts: Sequence[Contract]) -> dict[int, int]:
-    declared = Counter(contract.numero for contract in contracts)
-    ambiguous = sorted(numero for numero, count in declared.items() if count > 1)
-    if ambiguous:
-        emit(
-            Diagnostic(
-                code="decomp-libs-electrical-contract-code-ambiguous",
-                severity=Severity.INFO,
-                category="Special constraints",
-                title=(
-                    "Ambiguous contract numbers left out of the contract table "
-                    f"({len(ambiguous)})"
-                ),
-                summary=(
-                    "More than one CI or CE contract declares each listed "
-                    "number, so the LIBS electrical constraints cannot cite it "
-                    "by that number: a contract term on it stops the "
-                    "conversion with source-unsupported."
-                ),
-                table=DiagnosticTable(
-                    columns=["Contract number"], rows=[[n] for n in ambiguous]
-                ),
-                remediation=(
-                    "Give the import and export contracts distinct numbers in "
-                    "dadger.rvN to cite them."
-                ),
-            ),
-            logger=_LOG,
-        )
-    return {
-        contract.numero: contract.id
-        for contract in contracts
-        if declared[contract.numero] == 1
-    }

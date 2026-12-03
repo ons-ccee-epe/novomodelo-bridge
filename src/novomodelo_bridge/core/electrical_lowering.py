@@ -275,7 +275,7 @@ class _Lowering:
         """Lower both sides of each comparison of the condition *node*, as
         novomodelo lowers a condition, for the operations they fold."""
         match node:
-            case Binary("&" | "|", left, right):
+            case Binary("and" | "or", left, right):
                 self.condition(left, source_child(source, 0), context)
                 self.condition(right, source_child(source, 1), context)
             case Binary(_, left, right):

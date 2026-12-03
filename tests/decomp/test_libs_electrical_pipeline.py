@@ -150,7 +150,7 @@ def _uh_frame(second_plant_code: int = 2) -> pd.DataFrame:
 
 def _id_map(second_plant_code: int = 2) -> DecompIdMap:
     return DecompIdMap(
-        bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, second_plant_code)
+        bus_codes=(1, 2), bus_names=("SE", "S"), hydro_codes=(1, second_plant_code)
     )
 
 
@@ -756,16 +756,19 @@ class TestElectricalConstraintsInGenericFiles:
         assert parameters[:-1] == _HYDRO_PARAMETERS
         assert parameters[-1]["name"] == "rho_eq_h0_2"
 
-    def test_machine_sets_are_the_unit_groups_of_the_written_hydros(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(("machine_set", "group_id"), [(1, 0), (2, 1)])
+    def test_machine_sets_are_read_on_the_bus_of_the_written_unit_groups(
+        self, tmp_path: Path, machine_set: int, group_id: int
     ) -> None:
-        dst = _run_translated(tmp_path, _model("ger_conjh(66, 2)"))
+        dst = _run_translated(tmp_path, _model(f"ger_conjh(66, {machine_set})"))
 
         hydros = _read_json(dst / "system" / "hydros.json")["hydros"]
         [itaipu] = [hydro for hydro in hydros if hydro["id"] == 1]
-        assert sorted(group["id"] for group in itaipu["unit_groups"]) == [0, 1]
+        buses = {group["id"]: group["bus_id"] for group in itaipu["unit_groups"]}
+        assert sorted(buses) == [0, 1]
+        assert buses[0] != buses[1]
         assert _constraint(dst, 601)["expression"] == (
-            "hydro_generation(1, unit_group=1)"
+            f"hydro_generation(1, bus={buses[group_id]})"
         )
 
     def test_dry_run_reports_the_generic_files_without_writing_them(
@@ -949,7 +952,7 @@ class TestElectricalConstraintsInGenericFiles:
         doc = _read_json(dst / _GENERIC_CONSTRAINTS_PATH)
         assert [
             c["expression"] for c in doc["constraints"] if c["name"] == "constraint_601"
-        ] == ["hydro_generation(0) + line_flow(source_bus=0, target_bus=1) - 0"]
+        ] == ["hydro_generation(0) + line_flow(source_bus=0, target_bus=2) - 0"]
         [note] = [
             d
             for d in diagnostics_out

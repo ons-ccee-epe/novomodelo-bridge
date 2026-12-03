@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.decomp.converters.contracts import Contract
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     DataAliases,
@@ -75,63 +74,38 @@ def test_a_declared_subsystem_6_keeps_its_code() -> None:
     assert code_map["submarkets"] == {1: 0, 6: 1}
 
 
-def test_code_map_contracts_with_distinct_numbers_emit_no_diagnostic() -> None:
+def test_code_map_maps_each_contract_number_to_its_id() -> None:
     contracts = [_contract(0, "import", 4), _contract(1, "export", 5)]
 
-    with dx.collect() as sink:
-        code_map = build_code_map(_id_map(), {}, {}, contracts)
+    code_map = build_code_map(_id_map(), {}, {}, contracts)
 
     assert code_map["contracts"] == {4: 0, 5: 1}
-    assert sink == []
 
 
-def test_code_map_omits_a_contract_number_shared_by_import_and_export() -> None:
-    contracts = [
-        _contract(0, "import", 4),
-        _contract(1, "export", 4),
-        _contract(2, "export", 5),
-    ]
-
-    with dx.collect() as sink:
-        code_map = build_code_map(_id_map(), {}, {}, contracts)
-
-    assert code_map["contracts"] == {5: 2}
-    [diagnostic] = sink
-    assert diagnostic.code == "decomp-libs-electrical-contract-code-ambiguous"
-    assert diagnostic.severity is dx.Severity.INFO
-    assert diagnostic.category == "Special constraints"
-    assert diagnostic.table is not None
-    assert diagnostic.table.rows == [[4]]
-    assert diagnostic.remediation is not None
-    text = f"{diagnostic.summary} {diagnostic.remediation}"
-    for leak in ("docs/", "plans/", "~/git", "ticket-", "epic-", "_"):
-        assert leak not in text
-
-
-_UNIT_GROUP_IDS = {66: (0, 1), 285: (0,)}
+_UNIT_GROUP_BUSES = {66: (2, 0), 285: (1,)}
 
 
 def test_code_map_has_no_machine_sets_table() -> None:
     assert "machine_sets" not in build_code_map(_id_map(), {}, {}, [])
 
 
-def test_machine_set_table_numbers_each_plants_unit_groups_from_one() -> None:
-    assert machine_set_table(_UNIT_GROUP_IDS) == {66: {1: 0, 2: 1}, 285: {1: 0}}
+def test_machine_set_table_gives_each_set_the_bus_of_its_unit_group() -> None:
+    assert machine_set_table(_UNIT_GROUP_BUSES) == {66: {1: 2, 2: 0}, 285: {1: 1}}
 
 
 def test_machine_set_table_is_in_plant_code_order_whatever_the_input_order() -> None:
-    assert list(machine_set_table(dict(reversed(_UNIT_GROUP_IDS.items())))) == [
+    assert list(machine_set_table(dict(reversed(_UNIT_GROUP_BUSES.items())))) == [
         66,
         285,
     ]
 
 
 def test_machine_set_table_omits_a_plant_without_unit_groups() -> None:
-    assert machine_set_table({66: (), 285: (0,)}) == {285: {1: 0}}
+    assert machine_set_table({66: (), 285: (1,)}) == {285: {1: 1}}
 
 
-def test_machine_set_table_numbers_groups_by_id_whatever_their_order() -> None:
-    assert machine_set_table({66: (4, 2)}) == {66: {1: 2, 2: 4}}
+def test_machine_set_table_keeps_the_group_order_of_a_shared_bus() -> None:
+    assert machine_set_table({66: (4, 4)}) == {66: {1: 4, 2: 4}}
 
 
 _DATA_ID_MAP = DecompIdMap(

@@ -27,7 +27,7 @@ from novomodelo_bridge.decomp.converters.hydro import (
     convert_production_models,
     outage_stage_model,
     read_hidr,
-    unit_group_ids,
+    unit_group_buses,
 )
 from novomodelo_bridge.decomp.converters.thermal import (
     convert_thermal_bounds,
@@ -429,6 +429,19 @@ def test_hidr_without_plant_records_is_a_field_parse_error(tmp_path: Path) -> No
     assert raised.value.field == "hidr.dat"
 
 
+def _emitted_group_buses(doc: dict, id_map: DecompIdMap) -> dict[int, tuple[int, ...]]:
+    by_id = {hydro["id"]: hydro for hydro in doc["hydros"]}
+    return {
+        code: tuple(
+            group["bus_id"]
+            for group in sorted(
+                by_id[id_map.hydro_id(code)]["unit_groups"], key=lambda g: g["id"]
+            )
+        )
+        for code in id_map.hydro_codes
+    }
+
+
 class TestConvertHydros:
     def test_registry_entries_and_cascade_skip(self) -> None:
         hidr = _hidr_frame()
@@ -504,16 +517,21 @@ class TestConvertHydros:
             assert group["min_turbined_m3s"] == pytest.approx(gen["min_turbined_m3s"])
             assert group["max_turbined_m3s"] == pytest.approx(gen["max_turbined_m3s"])
 
-    def test_unit_group_ids_give_every_other_plant_its_one_group(self) -> None:
+    def test_unit_group_buses_are_the_buses_of_the_converted_groups(self) -> None:
         hidr = _hidr_frame()
-
-        ids = unit_group_ids(
-            _case(_StubDadger(uh=_uh_frame()), hidr),
+        case = _case(_StubDadger(uh=_uh_frame()), hidr)
+        effective = _no_override_effective(hidr)
+        doc = convert_hydros(
+            case,
             _ID_MAP,
-            effective=_no_override_effective(hidr),
+            effective=effective,
+            turbine_limits=flat_turbine_limits(_ID_MAP, 3),
         )
 
-        assert ids == dict.fromkeys(_ID_MAP.hydro_codes, (0,))
+        buses = unit_group_buses(case, _ID_MAP, effective=effective)
+
+        assert buses == _emitted_group_buses(doc, _ID_MAP)
+        assert all(len(group_buses) == 1 for group_buses in buses.values())
 
     def test_initial_storage_formula(self) -> None:
         hidr = _hidr_frame()
@@ -882,7 +900,9 @@ class TestItaipuBusRelabel:
         assert groups[1]["bus_id"] == _ITAIPU_ID_MAP.transhipment_bus_id  # 60 Hz -> IV
         assert groups[0]["bus_id"] != groups[1]["bus_id"]
 
-    def test_unit_group_ids_are_the_ids_of_the_converted_groups(self) -> None:
+    def test_unit_group_buses_are_the_buses_of_the_converted_split_groups(
+        self,
+    ) -> None:
         hidr = _itaipu_hidr_frame()
         dadger = _StubDadger(
             uh=_itaipu_uh_frame(),
@@ -898,12 +918,12 @@ class TestItaipuBusRelabel:
             turbine_limits=_ITAIPU_TURBINE_LIMITS,
         )
 
-        ids = unit_group_ids(case, _ITAIPU_ID_MAP, effective=effective)
+        buses = unit_group_buses(case, _ITAIPU_ID_MAP, effective=effective)
 
-        assert ids == {66: (0, 1)}
-        assert ids[66] == tuple(
-            sorted(g["id"] for g in doc["hydros"][0]["unit_groups"])
-        )
+        assert buses == {
+            66: (_ITAIPU_ID_MAP.bus_id(1), _ITAIPU_ID_MAP.transhipment_bus_id)
+        }
+        assert buses == _emitted_group_buses(doc, _ITAIPU_ID_MAP)
 
     def test_envelope_unchanged_by_the_relabel(self) -> None:
         """The relabel moves only the 60 Hz group's ``bus_id``: the plant

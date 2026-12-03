@@ -6,8 +6,8 @@ Synthetic ``ConstraintTerm``/``ConstraintRecord``/``StageBounds``/
 branch (including the ``bus=`` selector and the fail-loud raises), the
 ``FI``-interchange line resolver (``build_fi_line_map``/``resolve_fi_term``,
 direct/reverse/no-line/unknown-name), the ``FE``-contract resolver
-(``build_contract_token_map``/``resolve_fe_term``, import/export/unknown/
-ambiguous), the ``slots_from_record``
+(``build_contract_token_map``/``resolve_fe_term``, import/export/unknown),
+the ``slots_from_record``
 slot-enumeration helper, ``emit_re_generics``'s per-record
 resolve-or-skip-whole-constraint behaviour (mixed hydro+interchange,
 hydro+contract, GNL/unknown-thermal, frequency-split, no-line ``FI``, and an all-skipped
@@ -272,28 +272,18 @@ def _fe_term(numero: int, submarket: int) -> ConstraintTerm:
 
 def test_resolve_fe_term_picks_the_contract_kind_by_number_and_submarket() -> None:
     tokens = build_contract_token_map(
-        [_contract(0, "import", 1, 1), _contract(1, "export", 1, 2)]
+        [_contract(0, "import", 1, 1), _contract(1, "export", 2, 2)]
     )
 
     assert resolve_fe_term(_fe_term(1, 1), tokens) == "contract_import(0)"
-    assert resolve_fe_term(_fe_term(1, 2), tokens) == "contract_export(1)"
+    assert resolve_fe_term(_fe_term(2, 2), tokens) == "contract_export(1)"
 
 
 def test_resolve_fe_term_unknown_contract_is_unresolved() -> None:
     tokens = build_contract_token_map([_contract(0, "import", 1, 1)])
 
     assert resolve_fe_term(_fe_term(2, 1), tokens) == Unresolved(
-        "decomp-fe-no-contract", (2, 1, "no CI or CE record")
-    )
-
-
-def test_resolve_fe_term_number_shared_by_ci_and_ce_is_unresolved() -> None:
-    tokens = build_contract_token_map(
-        [_contract(0, "import", 1, 1), _contract(1, "export", 1, 1)]
-    )
-
-    assert resolve_fe_term(_fe_term(1, 1), tokens) == Unresolved(
-        "decomp-fe-no-contract", (1, 1, "both a CI and a CE record")
+        "decomp-fe-no-contract", (2, 1)
     )
 
 

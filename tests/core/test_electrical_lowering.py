@@ -34,7 +34,6 @@ _TABLES = EntityTables(
     contract_kinds={},
     lines=frozenset(),
     idle={"hydros": frozenset({46})},
-    ambiguous={},
 )
 
 _DIFFER = (
@@ -288,6 +287,12 @@ def test_a_product_or_a_division_novomodelo_accepts_converts(
             "A / (1 - 1)",
             _BY_ZERO,
             id="in-the-second-comparison",
+        ),
+        pytest.param(
+            "val_demanda(1) > 1 | A / (1 - 1) > 0",
+            "A / (1 - 1)",
+            _BY_ZERO,
+            id="after-an-or",
         ),
     ],
 )

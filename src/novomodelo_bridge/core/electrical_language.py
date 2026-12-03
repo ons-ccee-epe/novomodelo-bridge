@@ -10,13 +10,13 @@ novomodelo repeats the author's arithmetic exactly. :func:`render` prints a
 tree back with canonical spacing; the translation into novomodelo's
 vocabulary maps one tree to another and prints it with the same function.
 
-The grammar is the one novomodelo reads the rendered text with: ``+ - * /``,
-unary signs, parentheses, calls, and conditions made of single comparisons
-joined by ``&`` (binding tighter) and ``|``, never inside parentheses. The
-source model also writes the number that starts a product against the call or
-the parenthesis it multiplies (``0.5ger_usih(66)``, ``2 (a + b)``): that is
-a juxtaposed coefficient, which the tree holds as a ``*`` and :func:`render`
-prints with one.
+The grammar is the source model's: ``+ - * /``, unary signs, parentheses, calls,
+and conditions made of single comparisons joined by ``&`` (binding tighter) and
+``|``, never inside parentheses. The translation writes the connectives as
+``and`` and ``or``, the ones novomodelo reads. The source model also writes the
+number that starts a product against the call or the parenthesis it multiplies
+(``0.5ger_usih(66)``, ``2 (a + b)``): that is a juxtaposed coefficient, which the
+tree holds as a ``*`` and :func:`render` prints with one.
 """
 
 from __future__ import annotations
@@ -74,7 +74,8 @@ class Unary:
 
 @dataclass(frozen=True)
 class Binary:
-    """``left op right``: arithmetic, a comparison, ``&`` or ``|``."""
+    """``left op right``: arithmetic, a comparison, or a connective: ``&`` or
+    ``|`` in a parsed tree, ``and`` or ``or`` in a translated one."""
 
     op: str
     left: Node

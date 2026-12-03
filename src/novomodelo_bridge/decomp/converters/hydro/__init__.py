@@ -76,7 +76,7 @@ from novomodelo_bridge.decomp.converters.hydro.entity import (
     read_hidr as read_hidr,
 )
 from novomodelo_bridge.decomp.converters.hydro.entity import (
-    unit_group_ids as unit_group_ids,
+    unit_group_buses as unit_group_buses,
 )
 from novomodelo_bridge.decomp.converters.hydro.productivity import (
     _stored_energy_productivity_mw_per_m3s as _stored_energy_productivity_mw_per_m3s,

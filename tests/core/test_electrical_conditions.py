@@ -43,7 +43,6 @@ _TABLES = EntityTables(
     contract_kinds={8: "import"},
     lines=frozenset({(0, 2)}),
     idle={"hydros": frozenset({46})},
-    ambiguous={},
 )
 
 _DECISION = "a condition reads input data only, not a decision variable"
@@ -234,8 +233,8 @@ def test_an_expression_an_activation_rule_reads_counts_with_its_body() -> None:
     [
         pytest.param(
             "se(demanda(1) > 0 & val_demanda_sin <= A | carga_ande > 3, 1, 2)",
-            "if(bus_load_value(0) > 0 & (bus_load_value(0) + bus_load_value(2) + "
-            "bus_load_value(6)) <= @A | @carga_ande > 3, 1, 2)",
+            "if(bus_load_value(0) > 0 and (bus_load_value(0) + bus_load_value(2) + "
+            "bus_load_value(6)) <= @A or @carga_ande > 3, 1, 2)",
             id="loads-aliases-and-data-terms",
         ),
         pytest.param(
@@ -291,7 +290,7 @@ def test_an_activation_rule_reads_an_expression_of_data() -> None:
     scope = _named(K="val_demanda(3) - A")
 
     assert _rule("K > 0 | val_demanda(1) <= 5", scope).text == (
-        "@K > 0 | bus_load_value(0) <= 5"
+        "@K > 0 or bus_load_value(0) <= 5"
     )
 
 

@@ -321,27 +321,23 @@ def resolve_fi_term(
 
 def build_contract_token_map(
     contracts: Sequence[Contract],
-) -> dict[tuple[int, int], str | None]:
+) -> dict[tuple[int, int], str]:
     """Map each ``CI``/``CE`` contract's ``(numero, submarket code)`` to its token.
 
     The source model identifies a contract by its number within its
     submarket, whether it imports or exports, so an ``FE`` term names it by
     that pair alone; the token's ``contract_import``/``contract_export``
-    variant comes from the contract's register. A pair declared by more than
-    one contract (which the source model forbids) maps to ``None`` so the
-    resolver can report the ambiguity instead of guessing.
+    variant comes from the contract's register.
     """
-    tokens: dict[tuple[int, int], str | None] = {}
-    for contract in contracts:
-        key = (contract.numero, contract.bus_code)
-        token = f"contract_{contract.kind}({contract.id})"
-        tokens[key] = None if key in tokens else token
-    return tokens
+    return {
+        (contract.numero, contract.bus_code): f"contract_{contract.kind}({contract.id})"
+        for contract in contracts
+    }
 
 
 def resolve_fe_term(
     term: ConstraintTerm,
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
 ) -> str | Unresolved:
     """Resolve one ``FE`` contract term to its novomodelo contract token.
 
@@ -350,8 +346,8 @@ def resolve_fe_term(
     deck flips a contract's sign through the coefficient.
 
     Returns an :class:`Unresolved` under ``decomp-fe-no-contract`` when no
-    converted contract, or more than one, carries the term's ``(numero,
-    submarket)`` pair; the caller then drops the whole constraint. Raises
+    converted contract carries the term's ``(numero, submarket)`` pair; the
+    caller then drops the whole constraint. Raises
     ``ValueError`` if *term* carries no submarket (a caller contract
     violation: the reader always sets it on an ``FE`` term).
     """
@@ -361,11 +357,8 @@ def resolve_fe_term(
         )
     key = (term.code, term.submarket)
     if key not in contract_tokens:
-        return Unresolved(_FE_NO_CONTRACT, (*key, "no CI or CE record"))
-    token = contract_tokens[key]
-    if token is None:
-        return Unresolved(_FE_NO_CONTRACT, (*key, "both a CI and a CE record"))
-    return token
+        return Unresolved(_FE_NO_CONTRACT, key)
+    return contract_tokens[key]
 
 
 def coefficient_parameter_name(record: ConstraintRecord, term_index: int) -> str:
@@ -464,7 +457,7 @@ def _resolve_re_terms(
     record: ConstraintRecord,
     id_map: DecompIdMap,
     line_map: Mapping[tuple[int, int], int],
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
     left_out: list[Unresolved],
 ) -> list[str | None] | Unresolved:
     """Resolve every term of one generic RE record to its expression token.
@@ -524,8 +517,8 @@ _RE_UNRESOLVED: dict[str, tuple[str, str, list[str]]] = {
     _FE_NO_CONTRACT: (
         "RE constraints with an FE term on no contract",
         "The listed RE constraints have an FE term whose contract number and "
-        "submarket do not name exactly one CI or CE record of dadger.rvN.",
-        ["Constraint", "Contract", "Submarket", "Reason"],
+        "submarket name no CI or CE record of dadger.rvN.",
+        ["Constraint", "Contract", "Submarket"],
     ),
     _FREQUENCY_SPLIT: (
         "RE constraints on one frequency of a plant",
@@ -542,7 +535,7 @@ _RE_UNRESOLVED_REMEDIATION = {
         "or remove the FI terms."
     ),
     _FE_NO_CONTRACT: (
-        "Name a contract declared in one CI or CE record of the term's "
+        "Name a contract declared in a CI or CE record of the term's "
         "submarket in each listed FE term."
     ),
 }
@@ -601,7 +594,7 @@ def emit_re_generics(
     *,
     census: ConstraintCensus,
     line_map: Mapping[tuple[int, int], int],
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
     big_m: float,
     allocator: ConstraintIdAllocator | None = None,
 ) -> DecompGenericResult | None:

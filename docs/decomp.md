@@ -95,8 +95,9 @@ the call or the parenthesis it multiplies, as in `0.5ger_usih(66)` or
 one after `*` or `/`, or against a bare name, makes the text fail to parse.
 Nothing is inlined, folded or evaluated: the author's parentheses, signs and
 number spellings stay, and novomodelo evaluates the conditionals and the
-activation-rule conditions. Only entity codes are translated: no term takes a
-block argument.
+activation-rule conditions. Only entity codes and the connectives of a
+condition are translated, `&` as `and` and `|` as `or`, the only ones novomodelo
+reads: no term takes a block argument.
 
 | Deck term | Converted term | Codes translated through |
 | --- | --- | --- |
@@ -110,7 +111,7 @@ block argument.
 | `demanda_sin`, with or without `()` | the same sum as `val_demanda_sin` | none |
 | `ener_comerc(c)` | `contract_import(id)` or `contract_export(id)`, by the contract's declared kind | contracts |
 | `ener_interc(x, y)` | `line_flow(source_bus=id(x), target_bus=id(y))` | submarkets |
-| `ger_conjh(c, n)` | `hydro_generation(id(c), unit_group=g)` | hydro plants, then the plant's machine sets |
+| `ger_conjh(c, n)` | `hydro_generation(id(c), bus=b)`, `b` the bus of machine set `n` | hydro plants, then the plant's machine sets |
 | `se(c, a, b)` | `if(c, a, b)`, the condition and both branches translated | none |
 | `re(R)` | `@restriction_<R>_formula` | none |
 | an expression name | `@<name>` | none |
@@ -178,11 +179,13 @@ conversion. The renewable-park table holds the parks of the
 `PARQUE-EOLICO-EQUIVALENTE-*` records. The submarket table holds the `SB`
 subsystems and the transshipment bus under code 6, the code the formulas cite
 it by, unless a subsystem already has code 6. Machine set `n` of a plant is its
-`n`-th unit group by ascending group id. A contract number becomes that
-contract's id; a number that more than one contract declares is left out of the
-table, and the `decomp-libs-electrical-contract-code-ambiguous` info diagnostic
-lists it. In a text the case holds, a contract number that more than one
-contract declares, an entity code that is not a non-negative integer (`66.0`
+`n`-th unit group by ascending group id, and the table holds the bus that group
+sits on, because novomodelo reads a plant's generation by bus. Itaipu (code 66)
+has its 50 Hz group, machine set 1, on the bus of its submarket and its 60 Hz
+group, machine set 2, on the transshipment bus. A contract number becomes that
+contract's id. A deck whose `CI` and `CE` records share a number fails to
+convert, as in DECOMP, which numbers both kinds in one index. In a text the
+case holds, an entity code that is not a non-negative integer (`66.0`
 included), or a call with more or fewer arguments than its term takes, such as
 one given a block argument, makes the deck fail to convert, with an error that
 names where the call is written (`restriction <code>` for the
@@ -200,12 +203,20 @@ initial volume or one marked `NW`, and an `ener_interc` on a pair of submarkets
 no exchange line joins are zero in DECOMP too: each is written as `0`, the rest
 of the text is kept, and the `decomp-electrical-term-coupling-only-plant` and
 `decomp-electrical-term-interchange-no-line` info diagnostics list these terms.
+An `ener_interc` on a pair of submarkets that more than one exchange line
+joins, as when `IA` declares the pair in both directions, makes the deck fail to
+convert: the term is not converted yet, because novomodelo refuses a
+`line_flow` term that names both buses on such a pair.
 A term on a code with no entity in the converted case, or on a machine set the
 plant does not have, leaves its restriction out without comparing its `se`
 branches or checking its conditions. A restriction those zeros leave with no LP
 term in any of its relations is left out too, and the
 `decomp-electrical-bucket-a-unresolved` warning lists each left-out restriction
-with the terms that leave it out. A term counts for each restriction whose
+with the terms that leave it out. A `ger_conjh` term on a machine set whose bus
+another machine set of its plant shares leaves its restriction out too, because
+novomodelo reads a plant's generation by bus and cannot tell the two sets
+apart; the `decomp-electrical-machine-set-shares-bus` warning lists each
+left-out restriction with the term. A term counts for each restriction whose
 relations or activation rule cite it, directly or through expressions and
 `re(R)` formulas. A restriction left out holds no row.
 
