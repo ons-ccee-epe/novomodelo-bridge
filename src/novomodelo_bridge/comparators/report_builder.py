@@ -56,6 +56,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     mark_transition,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
+from novomodelo_bridge.comparators.charts.overview import study_horizon_parts
 from novomodelo_bridge.comparators.constraints import per_stage_bounds
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
@@ -753,6 +754,7 @@ def _build_overview_tab(
     nw_conv = dataset.render.nw_convergence
     cb_conv = dataset.render.novomodelo_convergence
     parts = [
+        *study_horizon_parts(transition, reference_label, names=names),
         overview_metrics(
             summary, nw_costs, novomodelo_costs, reference_label, names=names
         ),

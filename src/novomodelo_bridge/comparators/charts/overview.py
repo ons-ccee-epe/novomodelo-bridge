@@ -1,9 +1,70 @@
-"""Overview-tab headline KPI cards."""
+"""Overview-tab headline KPI cards and the study-horizon note."""
 
 from __future__ import annotations
 
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.model import ResultsSummary
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon, month_label
+from novomodelo_bridge.core.diagnostics import counted
+from novomodelo_bridge.ui.html.document import escape_text, section_title
+
+_NOTE_STYLE = "color:#374151;margin:0 0 12px"
+
+
+def study_horizon_parts(
+    horizon: ComparedHorizon | None,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> list[str]:
+    """The "Study horizon" section for a resized horizon; empty for the deck's."""
+    if horizon is None or not horizon.differs_from_deck:
+        return []
+    ref = reference_label
+    cand = names.candidate
+    study = counted(horizon.study_months, "study month")
+    post = counted(horizon.post_study_months, "post-study month")
+    policy = f"the policy differs from {ref}'s in every stage"
+    texts: list[str] = []
+    if horizon.is_shortened:
+        onset = (
+            f", most of all from {month_label(horizon.transition_month)} on, where "
+            f"the {cand} post-study starts"
+            if horizon.post_study_months > 0
+            else ""
+        )
+        texts.append(
+            f"Study months: {horizon.study_months}, where the deck has "
+            f"{horizon.deck_study_months}. With {study} {policy}{onset}. "
+            f"The two runs' convergence bounds are totals over different horizons."
+        )
+    if horizon.post_study_changed:
+        bias = (
+            "down"
+            if horizon.post_study_months < horizon.deck_post_study_months
+            else "up"
+        )
+        text = (
+            f"Post-study months: {horizon.post_study_months}, where the deck has "
+            f"{horizon.deck_post_study_months}. With {post} {policy}, most of all in "
+            f"the last study years. The post-study length shapes the future cost the "
+            f"policy carries into the study, and the two runs' convergence bounds are "
+            f"totals over different post-study lengths: the {cand} lower bound and "
+            f"cost totals cover {post} where {ref}'s cover "
+            f"{horizon.deck_post_study_months}, which biases them {bias}."
+        )
+        if horizon.post_study_months == 0:
+            text += " With no post-study at all, stored water has no value at the case's end."
+        texts.append(text)
+    texts.append(
+        f"This {cand} case ends in {month_label(horizon.case_end_month)}. "
+        f"Only the months both runs have count in the gaps and the agreement; "
+        f"{ref} months published after the case's end are drawn without a {cand} pair."
+    )
+    return [
+        section_title("Study horizon"),
+        *(f'<p style="{_NOTE_STYLE}">{escape_text(text)}</p>' for text in texts),
+    ]
 
 
 def overview_metrics(
