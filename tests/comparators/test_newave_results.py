@@ -6,11 +6,14 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.newave.results import (
     _compare_buses,
     _compare_thermals,
     _nwlistop_net_import,
 )
+from novomodelo_bridge.core.summary_counts import footer_counts
 from novomodelo_bridge.newave.case import NewaveCase
 from tests.conftest import NEWAVE_MINI_DECK
 
@@ -36,6 +39,28 @@ class TestCompareThermals:
         assert [(r.stage, r.newave_value) for r in results] == [
             (0, pytest.approx(626.3))
         ]
+
+    def test_only_the_months_both_runs_have_are_compared(self) -> None:
+        """NEWAVE publishes months a shorter case does not have."""
+        nw_thermal = pl.DataFrame(
+            {
+                "newave_code": [1, 1, 1],
+                "stage": [9, 10, 11],
+                "variable": ["GTERMTOT"] * 3,
+                "value": [100.0, 110.0, 120.0],
+            }
+        )
+        novomodelo_thermal = pl.DataFrame(
+            {"entity_id": [0, 0], "stage_id": [0, 1], "generation_mw": [100.0, 111.0]}
+        )
+
+        results = _compare_thermals(
+            nw_thermal, novomodelo_thermal, {1: "ANGRA 1"}, {0: {"name": "ANGRA 1"}}
+        )
+
+        assert [r.stage for r in results] == [0, 1]
+        dataset = build_results_dataset(results, PercentileData(), 0.05)
+        assert footer_counts(dataset.metadata) == (2, {"thermal": 2})
 
 
 def _intercambio(rows: list[tuple[int, int, int, float]]) -> pl.DataFrame:

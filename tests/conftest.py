@@ -124,6 +124,17 @@ def case_json_floats(case_dir: Path) -> list[float]:
     return floats
 
 
+def plotly_payloads(html: str) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
+    """The traces and layout of every ``Plotly.newPlot(`` call in *html*, in order."""
+    decoder = json.JSONDecoder()
+    payloads: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+    for call in re.finditer(r"Plotly\.newPlot\([^,]*, ", html):
+        traces, end = decoder.raw_decode(html, call.end())
+        layout, _ = decoder.raw_decode(html, end + 2)
+        payloads.append((traces, layout))
+    return payloads
+
+
 @pytest.fixture
 def decomp_mini_deck() -> Path:
     """Path to the committed DECOMP mini-deck under ``tests/decks/decomp_mini/``.

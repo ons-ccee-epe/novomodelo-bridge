@@ -29,7 +29,7 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon, compared_horizon_of
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
 from novomodelo_bridge.newave.horizon import StudyHorizon
-from tests.conftest import generic_constraint_echo
+from tests.conftest import generic_constraint_echo, plotly_payloads
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -991,6 +991,32 @@ class TestOverviewCostCharts:
         assert "37.0" in html and "-25.0" in html
         # Novomodelo immediate − thermal: 150−110 = 40, 50−90 = −40.
         assert "40.0" in html and "-40.0" in html
+
+    def test_the_immediate_cost_chart_draws_newave_months_past_the_case_end(
+        self,
+    ) -> None:
+        """NEWAVE publishes months a shorter case does not have."""
+        from novomodelo_bridge.comparators.charts import immediate_cost_chart
+
+        nw_sin = pl.DataFrame(
+            {
+                "newave_code": [0, 0, 0],
+                "stage": [9, 10, 11],
+                "variable": ["COPER"] * 3,
+                "value": [1.0, 2.0, 3.0],
+            }
+        )
+        stage_costs = pl.DataFrame(
+            {"stage_id": [0, 1], "immediate_cost": [1.0e6, 2.0e6]}
+        )
+
+        html = immediate_cost_chart(nw_sin, stage_costs, 9)
+
+        [(traces, _)] = plotly_payloads(html)
+        assert [(t["name"], t["x"], t["y"]) for t in traces] == [
+            ("NEWAVE COPER", [0, 1, 2], [1.0, 2.0, 3.0]),
+            ("Novomodelo immediate_cost", [0, 1, 2], [1.0, 2.0, None]),
+        ]
 
     def test_stage_costs_reader_includes_thermal_cost(self, tmp_path: Path) -> None:
         from novomodelo_bridge.novomodelo.readers import read_novomodelo_stage_costs
