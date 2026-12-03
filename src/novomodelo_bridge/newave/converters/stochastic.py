@@ -139,10 +139,11 @@ def convert_load_factors(
     undeclared: list[int] = []
 
     for sub_code in subsystem_codes:
+        sub_int = int(sub_code)
         try:
-            bus_id = id_map.bus_id(int(sub_code))
+            bus_id = id_map.bus_id(sub_int)
         except KeyError:
-            undeclared.append(int(sub_code))
+            undeclared.append(sub_int)
             continue
 
         y, m = start_year, start_month
@@ -152,9 +153,9 @@ def convert_load_factors(
             block_factors: list[dict] = []
             for pat_idx in range(1, num_patamares + 1):
                 if is_post_study:
-                    factor = last_year_lookup.get((int(sub_code), m, pat_idx), 1.0)
+                    factor = last_year_lookup.get((sub_int, m, pat_idx), 1.0)
                 else:
-                    factor = study_lookup.get((int(sub_code), y, m, pat_idx), 1.0)
+                    factor = study_lookup.get((sub_int, y, m, pat_idx), 1.0)
 
                 block_factors.append({"block_id": pat_idx - 1, "factor": factor})
 
@@ -344,8 +345,7 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
 
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = horizon.is_post_study(stage_id)
-            if is_post_study:
+            if horizon.is_post_study(stage_id):
                 if horizon.is_shortened:
                     source = horizon.post_study_source_stage(stage_id, seasonalize=True)
                     assert (

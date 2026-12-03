@@ -644,9 +644,7 @@ def _read_ghmin_per_stage(
                 if not horizon.is_shortened:
                     pos_by_month[mo] = value
                 continue
-            sid = horizon.stage_of(yr, mo)
-            if sid < 0:
-                sid = 0
+            sid = max(horizon.stage_of(yr, mo), 0)
             study_changes.append((sid, value))
         study_changes.sort()
 

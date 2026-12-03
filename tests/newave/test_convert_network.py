@@ -285,8 +285,6 @@ class TestConvertLines:
                 assert "exchange_cost" not in ln
 
     def _case_with_rows(self, tmp_path, rows: list[dict]) -> NewaveCase:
-        import datetime
-
         sistema = _make_sistema_mock()
         sistema.limites_intercambio = pd.DataFrame(
             [{"data": datetime.datetime(2023, 1, 1), **row} for row in rows]
@@ -351,8 +349,6 @@ def _make_line_bounds_patamar_df() -> pd.DataFrame:
     Line (1, 99) [line_id=1] gets no rows at all: every block defaults to
     factor 1.0 (uniform), so it must emit zero block rows.
     """
-    import datetime
-
     d = datetime.datetime(2023, 1, 1)
     rows = [
         # Line (1, 2): block 0 (patamar=1) direct factor 0.9; block 1 uniform.
@@ -628,8 +624,6 @@ class TestConvertLineBoundsZeroCapability:
         )
 
     def test_zero_block_factor_converts_without_raising(self, tmp_path: Path) -> None:
-        import datetime
-
         from novomodelo_bridge.newave.converters.network import convert_line_bounds
 
         d = datetime.datetime(2023, 1, 1)
@@ -1022,9 +1016,7 @@ class TestNcsShortenedHorizon:
         return convert_ncs_stats(case, self._ID_MAP).to_pandas()
 
     def _means(self, case: NewaveCase) -> dict[int, dict[int, float]]:
-        from novomodelo_bridge.newave.converters.network import convert_ncs_stats
-
-        stats = convert_ncs_stats(case, self._ID_MAP).to_pandas()
+        stats = self._stats(case)
         return {
             ncs_id: rows.set_index("stage_id")["mean"].to_dict()
             for ncs_id, rows in stats.groupby("ncs_id")
@@ -1544,8 +1536,6 @@ class TestNetworkInputFindings:
     def test_non_simulated_generation_of_an_undeclared_subsystem(
         self, tmp_path
     ) -> None:
-        import datetime
-
         from novomodelo_bridge.core.diagnostics import collect
         from novomodelo_bridge.newave.converters.network import (
             convert_non_controllable_sources,

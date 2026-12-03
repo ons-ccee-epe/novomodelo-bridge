@@ -132,10 +132,7 @@ def _capacity_cap_rows(case, id_map: NewaveIdMap) -> list[dict]:
 
 def _cfuga_modif_mock(code: int, *, month: int, year: int, nivel: float) -> MagicMock:
     """A MODIF.DAT mock carrying a single CFUGA record for *code* only."""
-    mock_modif = modif_mock(
-        (code, [_make_cfuga_rec(month=month, year=year, nivel=nivel)])
-    )
-    return mock_modif
+    return modif_mock((code, [_make_cfuga_rec(month=month, year=year, nivel=nivel)]))
 
 
 class TestConvertHydrosMaxTurbinedEnvelope:

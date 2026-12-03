@@ -1,4 +1,4 @@
-"""Canonical the source model study-horizon arithmetic — the single source of truth.
+"""Canonical study-horizon arithmetic of the source model — the single source of truth.
 
 Every per-stage table the pipeline emits (inflows, loads, bounds, penalties,
 constraints) is sized against the study horizon, and the study/post-study
@@ -391,9 +391,6 @@ def seasonal_step_function(
             cp_idx += 1
         if current is not None:
             result[stage_id] = current
-
-    if total_stages <= study_months:
-        return result
 
     if pos and not horizon.is_shortened:
         for stage_id in range(study_months, total_stages):
