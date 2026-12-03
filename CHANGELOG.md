@@ -16,12 +16,21 @@ links are cobre-bridge's.
 
 ### Added
 
+#### NEWAVE
+
+- **`convert newave --study-months N` keeps only the first N study months.**
+  The post-study follows month N, ignores the POS records and keeps later
+  entries from operating; an N above the deck's study months stops it with
+  `study-months-out-of-range`. Results differ from the NEWAVE run of the deck.
+- **`convert newave --post-study-months Q` sets the post-study to Q months.**
+  Plants entering in months cut stay without operating; added months repeat
+  the post-study values month by month, and nothing dated from the deck's end
+  on enters. Results differ from NEWAVE's unless Q is 12 x num_anos_pos_estudo.
+
+#### DECOMP
+
 - **`convert decomp` notes when the boundary cuts price an inflow month before
   the study** that `vazoes.rvN` does not carry.
-- **`compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` compares two solved
-  Novomodelo runs** of the same or different novomodelo versions. It warns about
-  what only one output holds and writes to
-  `CANDIDATE_OUTPUT/version_comparison_artifacts/`.
 - **`convert decomp` reads the short names of the electrical-constraint
   records** (`RE`, `RE-HORIZ-PER`, `ALIAS-ELET` and the rest) as their long
   forms. It also reads the horizon and limit cards by date, the formula cards by
@@ -30,6 +39,23 @@ links are cobre-bridge's.
   lists what it converted, the restrictions split or renumbered, the names
   changed or declared twice, the shared contract numbers, the unread cells
   written as 0.0, the unreached records left out and the ignored `hard` costs.
+
+#### Check
+
+- **`check newave` takes `--study-months` and `--post-study-months`** and
+  gives the verdict `convert newave` gives on that horizon, including the
+  refusal of an N above the deck's study months.
+
+#### Compare and dashboard
+
+- **`compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` compares two solved
+  Novomodelo runs** of the same or different novomodelo versions. It warns about
+  what only one output holds and writes to
+  `CANDIDATE_OUTPUT/version_comparison_artifacts/`.
+- **`compare newave` reads the case's study and post-study months from its
+  `conversion_manifest.json`**, states them in every format and marks a
+  shortened study's end on the charts. Without the manifest, or when it does
+  not fit `stages.json`, it compares on the deck's horizon and says so.
 
 ### Changed
 
