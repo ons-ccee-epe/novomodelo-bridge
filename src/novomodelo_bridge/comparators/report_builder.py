@@ -1050,7 +1050,11 @@ def _build_network_tab(
 
 
 def _build_constraints_tab(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     # Both LHS sides and the bound are hours-weighted stage values (see
     # `evaluate_lhs_novomodelo` and `stage_bounds_novomodelo`).
@@ -1080,6 +1084,7 @@ def _build_constraints_tab(
                     bound_lookup,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             ),
         ]
@@ -1250,7 +1255,11 @@ def _build_hydro_operation_tab(
 
 
 def _build_thermal_operation_tab(
-    dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
+    dataset: ComparisonDataset,
+    reference_label: str,
+    *,
+    names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     return "\n".join(
         [
@@ -1261,6 +1270,7 @@ def _build_thermal_operation_tab(
                     dataset.render.thermal,
                     reference_label,
                     names=names,
+                    transition=transition,
                 )
             ),
         ]
@@ -1514,7 +1524,7 @@ def build_comparison_tabs(
             dataset, reference_label, names=names, transition=transition
         ),
         "tab-constraints": _build_constraints_tab(
-            dataset, reference_label, names=names
+            dataset, reference_label, names=names, transition=transition
         ),
         "tab-hydro": _build_hydro_operation_tab(
             dataset, reference_label, names=names, transition=transition
@@ -1532,7 +1542,7 @@ def build_comparison_tabs(
             names=names,
         ),
         "tab-thermal": _build_thermal_operation_tab(
-            dataset, reference_label, names=names
+            dataset, reference_label, names=names, transition=transition
         ),
         "tab-thermal-detail": build_thermal_detail_tab(
             results, dataset.render.thermal, reference_label, tolerance, names=names

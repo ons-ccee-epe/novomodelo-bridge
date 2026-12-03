@@ -10,6 +10,7 @@ import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts import (
+    constraints_comparison_chart,
     future_cost_chart,
     hydro_aggregate_chart,
     hydro_per_bus_chart,
@@ -23,6 +24,7 @@ from novomodelo_bridge.comparators.charts import (
     system_comparison_chart,
     system_per_bus_chart,
     thermal_cost_chart,
+    thermal_generation_chart,
 )
 from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import ChartNames
@@ -308,6 +310,18 @@ _STAGE_CHARTS: dict[str, Callable[..., str]] = {
         BUS_META,
         **kw,
     ),
+    "constraints": lambda **kw: constraints_comparison_chart(
+        [{"id": 0, "name": "RE_1"}],
+        pl.DataFrame({"constraint_id": [0], "stage_id": [0], "lhs_value": [10.0]}),
+        pl.DataFrame({"constraint_id": [0], "stage_id": [0], "lhs_value": [9.0]}),
+        {},
+        **kw,
+    ),
+    "thermal-generation": lambda **kw: thermal_generation_chart(
+        [_row("thermal", "GAS_A", 10, 0, 0, "generation_mw", 300.0, 298.0)],
+        pl.DataFrame(),
+        **kw,
+    ),
 }
 
 
@@ -352,6 +366,13 @@ def test_the_hydro_tab_marks_its_stage_charts():
         "Total Storage (hm³)",
         "Hydro Generation (MW)",
     ]
+    for _, layout in charts:
+        assert study_end_lines(layout, SHORTENED.study_months) == x_axis_refs(layout)
+
+
+def test_the_thermal_tab_marks_its_stage_charts():
+    charts = stage_chart_payloads(_report_tabs(SHORTENED)["tab-thermal"])
+    assert [title for title, _ in charts] == ["Thermal Generation"]
     for _, layout in charts:
         assert study_end_lines(layout, SHORTENED.study_months) == x_axis_refs(layout)
 
