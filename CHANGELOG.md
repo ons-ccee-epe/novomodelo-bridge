@@ -103,6 +103,9 @@ links are cobre-bridge's.
 - **`convert newave` ignores priced `sistema.dat` deficit tiers past the
   declared count.** Results change for decks that price them; reconvert those
   NEWAVE cases.
+- **`convert newave` scores `level1` cut selection over the last ten
+  iterations, not two.** Results change for decks that turn cut selection on
+  in `dger.dat`; reconvert them.
 
 #### DECOMP
 
