@@ -13,6 +13,7 @@ from tests.conftest import make_case, make_nw_files, modif_mock
 from tests.newave.conftest import (
     _make_confhd_df,
     _make_hidr_cadastro,
+    _make_hydro_dger_mock,
     _make_ne_cadastro,
     _make_ne_confhd_df,
     _make_ne_exph_mock,
@@ -148,17 +149,38 @@ class TestConvertInitialConditions:
         # percentual 550.
         assert storage[0] == pytest.approx(700.0)
 
-    def _ne_filling_ic_case(self, tmp_path, *, volume_morto: float = 0.0):
+    def _ne_filling_ic_case(
+        self,
+        tmp_path,
+        *,
+        volume_morto: float = 0.0,
+        duracao: int = 1,
+        filling_start: str | None = None,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
+    ):
         """A ``NewaveCase`` with JURUENA (NE+filling) for IC routing tests.
 
         Two EX plants (codes 1, 2) plus JURUENA (code 309, ``NE``,
-        ``volume_minimo == 2.93``) admitted via its exph filling row.
+        ``volume_minimo == 2.93``) admitted via its exph filling row, on a
+        Sep-2024 deck of 28 study months and one post-study year. JURUENA's
+        filling starts at stage 1 unless *filling_start* moves it.
         """
+        exph = _make_ne_exph_mock(duracao=duracao, volume_morto=volume_morto)
+        if filling_start is not None:
+            exph.expansoes.loc[0, "data_inicio_enchimento"] = pd.Timestamp(
+                filling_start
+            )
         return make_case(
             tmp_path,
             hidr=MagicMock(cadastro=_make_ne_cadastro()),
             confhd=MagicMock(usinas=_make_ne_confhd_df()),
-            exph=_make_ne_exph_mock(volume_morto=volume_morto),
+            exph=exph,
+            dger=_make_hydro_dger_mock(
+                start_year=2024, start_month=9, num_anos=3, num_anos_pos=1
+            ),
+            study_months=study_months,
+            post_study_months=post_study_months,
         )
 
     def test_ne_plant_routed_to_filling_storage(self, tmp_path) -> None:
@@ -231,6 +253,121 @@ class TestConvertInitialConditions:
         assert clamped.table is not None
         [row] = clamped.table.rows
         assert (row[2], row[3], row[4]) == ("exph.dat dead volume", 150.0, 100.0)
+
+    @pytest.mark.parametrize(
+        "volume_morto",
+        [50.0, 150.0],
+        ids=["in-range-dead-volume", "out-of-range-dead-volume"],
+    )
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_filling_not_started_is_seeded_in_storage(
+        self, tmp_path, filling_start: str, volume_morto: float
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        with collect() as found:
+            result = convert_initial_conditions(
+                self._ne_filling_ic_case(
+                    tmp_path,
+                    volume_morto=volume_morto,
+                    duracao=14,
+                    filling_start=filling_start,
+                    study_months=12,
+                ),
+                _ne_filling_id_map(),
+            )
+
+        assert {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}[2] == 2.93
+        assert result["filling_storage"] == []
+        assert not any(d.code == "initial-storage-clamped" for d in found)
+
+    @pytest.mark.parametrize(
+        ("filling_start", "post_study_months"),
+        [("2027-01-01", 0), ("2028-01-01", 24)],
+        ids=["cut-months", "added-months"],
+    )
+    def test_filling_cut_by_the_post_study_months_is_seeded_in_storage(
+        self, tmp_path, filling_start: str, post_study_months: int
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        result = convert_initial_conditions(
+            self._ne_filling_ic_case(
+                tmp_path,
+                volume_morto=50.0,
+                duracao=14,
+                filling_start=filling_start,
+                post_study_months=post_study_months,
+            ),
+            _ne_filling_id_map(),
+        )
+
+        assert {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}[2] == 2.93
+        assert result["filling_storage"] == []
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2024-10-01", "2025-08-01"],
+        ids=["early-in-the-study", "in-the-last-study-stage"],
+    )
+    def test_filling_in_progress_keeps_its_filling_seed(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        result = convert_initial_conditions(
+            self._ne_filling_ic_case(
+                tmp_path,
+                volume_morto=50.0,
+                duracao=14,
+                filling_start=filling_start,
+                study_months=12,
+            ),
+            _ne_filling_id_map(),
+        )
+
+        assert result["filling_storage"] == [{"hydro_id": 2, "value_hm3": 0.5 * 2.93}]
+        assert 2 not in {s["hydro_id"] for s in result["storage"]}
+
+    @pytest.mark.parametrize(
+        ("filling_start", "study_months"),
+        [("2025-10-01", None), ("2027-01-01", None), ("2027-01-01", 28)],
+        ids=[
+            "not-started-without-the-option",
+            "starting-in-the-deck-post-study",
+            "starting-in-the-deck-post-study-at-the-deck-length",
+        ],
+    )
+    def test_full_horizon_keeps_the_filling_seed(
+        self, tmp_path, filling_start: str, study_months: int | None
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        result = convert_initial_conditions(
+            self._ne_filling_ic_case(
+                tmp_path,
+                volume_morto=50.0,
+                duracao=14,
+                filling_start=filling_start,
+                study_months=study_months,
+            ),
+            _ne_filling_id_map(),
+        )
+
+        assert result["filling_storage"] == [{"hydro_id": 2, "value_hm3": 0.5 * 2.93}]
+        assert 2 not in {s["hydro_id"] for s in result["storage"]}
 
 
 def _ic_case(tmp_path, pct_b: float = 75.0, conft: object | None = None):

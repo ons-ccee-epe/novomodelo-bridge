@@ -132,8 +132,6 @@ class TestCompareDecompCommand:
         monkeypatch: pytest.MonkeyPatch,
         dataset: ComparisonDataset | None = None,
     ) -> Any:
-        from typer.testing import CliRunner
-
         from novomodelo_bridge.cli import app
         from tests.conftest import make_decomp_case
 
@@ -218,7 +216,9 @@ class TestCompareDecompCommand:
             "stages",
             "variables",
             "unmapped",
+            "study_horizon",
         ]
+        assert summary["study_horizon"] is None
         assert summary["total"] == 2
         assert summary["close"] == 1
         assert summary["far_variables"] == [
@@ -277,8 +277,6 @@ class TestCompareDecompCommand:
         def _boom(*_args: object, **_kwargs: object) -> ComparisonDataset:
             raise FileNotFoundError("dec_oper_sist.csv not found")
 
-        from typer.testing import CliRunner
-
         from novomodelo_bridge.cli import app
 
         monkeypatch.setattr(
@@ -304,8 +302,6 @@ class TestCompareDecompCommand:
                 "the deck has no SB records; cannot build the id map",
                 field="SB register",
             )
-
-        from typer.testing import CliRunner
 
         from novomodelo_bridge.cli import app
 
@@ -432,8 +428,6 @@ class TestCompareDecompCommand:
                 "version.",
                 path=str(sim_dir),
             )
-
-        from typer.testing import CliRunner
 
         from novomodelo_bridge.cli import app
 

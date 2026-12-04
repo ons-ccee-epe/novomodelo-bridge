@@ -88,8 +88,9 @@ adds one rule for running the case; see the
 Every command accepts `--json`, `-v`/`-vv`, `--log-file PATH`, `--no-color`,
 and `--quiet`. `convert` adds `--validate`, `--force`, `--dry-run`,
 `--diagnostics-json PATH`, and `--json-float-digits N`; `convert decomp` also
-has `--no-fcf`. `compare`
-adds `--tolerance`, `--format`, and `--out-dir`. `export dessem` adds
+has `--no-fcf`.
+`convert newave` and `check newave` also have `--study-months` and `--post-study-months`.
+`compare` adds `--tolerance`, `--format`, and `--out-dir`. `export dessem` adds
 `--output`, `--force`, `--audit-csv`, and `--include-terminal`. `dashboard`
 adds `--output` and `--open`. The generated reference with every option's help
 text is [docs/cli.md](https://github.com/ons-ccee-epe/novomodelo-bridge/blob/main/docs/cli.md).
@@ -98,7 +99,7 @@ Shell completion: `novomodelo-bridge --install-completion`.
 ### What `convert` writes
 
 `DST` becomes a Novomodelo case directory: `config.json`, `stages.json`,
-`penalties.json`, and `initial_conditions.json` at the top, entity registries
+`penalties.json`, and `boundary_conditions.json` at the top, entity registries
 under `system/`, inflow and load data under `scenarios/`, and bounds and
 generic constraints under `constraints/`. Stage-varying tables are Parquet;
 everything else is JSON. The layout is Novomodelo's documented input format (see
@@ -106,7 +107,9 @@ the [novomodelo documentation](https://docs.modelossetoreletrico.org.br/)).
 
 Next to the case, `conversion_manifest.json` records provenance: the bridge
 version and git commit, the source directory, a hash of every input file read,
-the entity counts, and every diagnostic raised during the run.
+the entity counts, every diagnostic raised during the run, and, for a NEWAVE
+conversion, the study and post-study months it was given.
+`compare newave` reads them back, so the file stays with the case.
 
 Diagnostics go to stderr. A warning means the converted case will not give
 the source model's results on this deck; an error stops the conversion; a

@@ -23,15 +23,16 @@ cannot drift far from the tree without a failing build. All paths are under
    `check`, and `pipeline.py` calls the converters under `converters/` in
    order, reporting coarse phases to the progress bar.
 3. **`core/`** holds the track-independent building blocks: the `Diagnostic`
-   model and its `collect()`/`emit()` sink, the typed `BridgeError`
-   hierarchy, the conversion runner both tracks call (`run_conversion`, which
-   refuses an occupied destination without `--force` and rolls back a failed
-   run), hydro physics and productivity, calendar and stage weighting,
-   the generic-constraint wire format (expression text and bound intervals)
-   and builder, the electrical-constraint formula
-   language NEWAVE and DECOMP write their constraint files in, bound-table
-   merging, and the emission
-   self-checks run on output tables before they are written.
+   model and its `collect()`/`emit()` sink, the typed `BridgeError` hierarchy,
+   the conversion runner both tracks call (`run_conversion`, which refuses an
+   occupied destination without `--force` and rolls back a failed run), hydro
+   physics and productivity, calendar and stage weighting, the
+   generic-constraint wire format (expression text and bound intervals) and
+   builder, the electrical-constraint formula language NEWAVE and DECOMP write
+   their constraint files in and its translation into Novomodelo's terms, the
+   treatment of a constraint term on an entity outside the case, bound-table
+   merging, and the emission self-checks run on output tables before they are
+   written.
 4. **`novomodelo/`** is the Novomodelo side: `CaseWriter`, the single funnel every JSON
    and Parquet file passes through (it owns `--dry-run`); the `$schema` URL
    registry; the minimum-novomodelo-version policy; readers for Novomodelo's
@@ -66,7 +67,7 @@ and the chart code are the shared ones.
 
 | Package       | Role                                                                                                                                                      |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core`        | Shared foundation for both tracks: diagnostics, errors, units, physics, calendar, generic-constraint format and builder, compare agreement bands. Imports only itself. |
+| `core`        | Shared foundation for both tracks: diagnostics, errors, units, physics, calendar, generic-constraint format and builder, the electrical-constraint language and its translation, compare agreement bands. Imports only itself. |
 | `novomodelo`       | Novomodelo-side I/O: the case writer, the schema registry, version compatibility, output readers, the output probe.                                            |
 | `newave`      | The NEWAVE track: spine modules plus `converters/`.                                                                                                       |
 | `decomp`      | The DECOMP track: spine modules plus `converters/` and `fcf/` (boundary cost-to-go import).                                                               |
@@ -125,10 +126,31 @@ infrastructure; converter-role code belongs under `converters/`.
 The rule the spine serves: a behaviour added to one track (a CLI flag, an
 exit-code rule, an emission check, a preflight policy) lands on both tracks in
 the same change, and physics or calendar math both tracks need has one
-implementation in `core/`. Two near-identical implementations that differ at
-the edges is the bug class `compare` exists to catch, in our own tool.
+implementation in `core/`. A flag lives on one track only when the other
+track has no counterpart concept: `--study-months` and `--post-study-months`
+exist on `convert newave` and `check newave` because DECOMP has no
+study/post-study transition for them to move, and `--no-fcf` exists on
+`convert decomp` only. Such a flag is recorded as a known asymmetry. Two
+near-identical implementations that differ at the edges is the bug class
+`compare` exists to catch, in our own tool.
 Track-private helpers are never imported across the boundary; when both
 tracks need one, it moves to `core/`.
+
+The electrical constraints follow that rule. Both tracks translate their
+electrical-constraint file through `core/`: `electrical_language.py` parses the
+formula language NEWAVE and DECOMP share into a tree that keeps what the author
+wrote, and `electrical_translate.py` maps each source term to Novomodelo's term
+and entity id through the entity tables and scope the track supplies.
+`electrical_conditions.py` refuses a condition that reads more than input data,
+and `electrical_lowering.py` a text Novomodelo cannot lower to one linear form.
+`outside_terms.py` decides by its cause whether a term on an entity outside the
+case leaves its sum with a note or its whole constraint with a warning, for
+DECOMP's restriction registers too. A malformed text raises `FieldParseError`
+naming the file and field. A text Novomodelo cannot represent, or one the
+conversion does not convert yet, raises `UnsupportedSourceError`, the first
+kind at a `TRACKED NOVOMODELO-GAP` marker. Each track's `preflight.py` runs the
+same translation, so `check` refuses what `convert` refuses, with the same
+error.
 
 ## Extension points
 
@@ -141,9 +163,15 @@ tracks need one, it moves to `core/`.
   the data map; the lineage tests fail on an emitted field with no entry.
 - **A shared rule** (physics, calendar, a constraint expression) goes in
   `core/`, with both tracks calling it.
-- **A new CLI flag** is declared in `cli/app.py` on both tracks' commands,
-  threaded through `cli/args.py`, and handled in the handler module.
-  Regenerate `docs/cli.md` afterwards.
+- **A new CLI flag** goes where its reach says. A flag both tracks takes is
+  declared in `cli/app.py` on both tracks' commands and is a field of the
+  shared class in `cli/args.py` (`ConvertArgs`, `CheckArgs`). A one-track flag
+  is declared on that track's commands only and is a field of the track's
+  class (`NewaveConvertArgs`, `DecompConvertArgs`, `NewaveCheckArgs`);
+  `test_convert_args_has_no_single_track_field` and
+  `test_check_args_has_no_single_track_field` keep one-track fields off the
+  shared classes. The flag is handled in the handler module. Regenerate
+  `docs/cli.md` afterwards.
 - **A new section of the version comparison** is declared in
   `comparators/version/requirements.py` with the partitions and columns it
   needs, built in `comparators/version/results.py`, and given a tab in

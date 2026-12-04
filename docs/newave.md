@@ -34,8 +34,15 @@ UTF-8 when they are valid UTF-8 and as Latin-1 otherwise.
 The electrical-constraint file is read record by record, and a record name is
 recognized only in upper case, as the manual writes it. `check newave` and
 `convert newave` warn about every line that is not a record it reads
-(`libs-unread-lines`). A blank limit is unbounded, as the manual states. A conditional limit (`se(...)`) is
-not converted, and makes the case fail to convert.
+(`libs-unread-lines`). A blank limit is unbounded, as the manual states. A limit
+written as an expression, such as a conditional `se(...)` limit, is not
+converted yet, and makes the case fail to convert; so does a limit that is
+neither a number nor an expression.
+
+`check newave` converts the electric constraints of a file that holds records
+as `convert newave` does, writing nothing. A constraint that makes the case
+fail to convert fails the check with the same error, and the check raises the
+warnings and notes the conversion raises on the constraints.
 
 Many inputs are optional (`modif.dat`, `cvar.dat`, `curva.dat`, `agrint.dat`,
 and others). `check newave` prints one line per optional input that is absent
@@ -100,11 +107,41 @@ the same output.
   machines in service, with a warning when a minimum is lowered. When the deck
   declares no study-start configuration, the converter takes the registry minus
   the machines still to enter rather than crediting them twice.
-- **Horizon.** The study horizon comes from `dger.dat`: start month and year,
-  study years, post-study years. Every per-stage table is sized to it. Data
-  NEWAVE provides only for the study years (loads, block factors, some bounds)
-  is extended into the post-study years by repeating the last study year's
-  seasonal values.
+- **Horizon.** The case's horizon starts at the start month and year of
+  `dger.dat` and has N study months followed by Q post-study months: N + Q
+  monthly stages, and every per-stage table is sized to it. N is the deck's
+  study months unless `--study-months` gives fewer; Q is 12 ×
+  `num_anos_pos_estudo` unless `--post-study-months` gives another count,
+  a whole number of years or not. Each option's range is in the
+  [CLI reference](cli.md). Data NEWAVE provides only for the study years
+  (loads, block factors, some bounds) is extended into the post-study months
+  by repeating the last study year's seasonal values.
+  - A shortened study (`--study-months` below the deck's study months): the
+    post-study starts after month N; each post-study month takes its values
+    from the same month of the last 12 study months, or holds those of month
+    N; the deck's POS records are ignored.
+  - The months cut, by either option: an entity the deck dates in them stays
+    in the case with the same id and never operates. A plant still filling at
+    the case's end fills at the rate that reaches its minimum storage by the
+    case's last stage, so it holds back more water from the plants downstream
+    in the last stages than the deck's filling does. `convert newave` lists
+    those entries in a table and counts the dated changes to operating
+    entries it leaves out.
+  - The months added (`--post-study-months` above the deck's): the added
+    months repeat the post-study values month by month, and nothing the deck
+    dates from its horizon end on enters the case.
+  - No post-study (`--post-study-months 0`): stored water has no value at
+    the case's end, so the case draws the reservoirs down in the last study
+    months.
+  - The `shist.dat` range of a historical simulation follows the case's
+    horizon: a scenario covers every calendar year the case spans, so a longer
+    horizon moves the latest start year earlier, and `convert newave` warns
+    when that leaves no range.
+  - The results: with either option the policy and the results differ from
+    the NEWAVE run of the deck in every stage, most of all in the last study
+    years. `check newave` takes both options and gives the verdict
+    `convert newave` gives. `conversion_manifest.json` records both values
+    as given.
 - **Diversion channels.** A `CDESVIO` record in a plant's block of
   `modif.dat` becomes that plant's Novomodelo diversion channel, to the record's
   target plant and capped at its maximum flow; a maximum flow of 9 999 999
@@ -116,17 +153,40 @@ the same output.
   minimum storage for operating the channel (`volume_desvio` in `hidr.dat`) is
   not converted.
 - **Constraints.** The minimum-storage security curve (`curva.dat`), electric
-  constraints (`restricao-eletrica.csv`), and interchange group limits
-  (`agrint.dat`) all become Novomodelo generic constraints: linear expressions over
-  storage, generation, and exchange variables with per-stage bounds. A term
-  that is zero in NEWAVE too is left out of its sum with a note and the rest
-  of the constraint is kept: an interchange term on a subsystem pair without
-  a line, or, in an electric constraint, a term on a `confhd.dat` plant the
-  case leaves out because it generates nothing (fictitious, `NC`, or `NE`
-  with no row in `exph.dat`). An electric-constraint term on a plant
-  `confhd.dat` or `conft.dat` does not declare, or on an `NE` plant with unit
-  rows but no filling row in `exph.dat`, which the case does not hold yet,
-  leaves the whole constraint out with a warning naming the term.
+  constraints (`restricao-eletrica.csv` and `re.dat`), and interchange group
+  limits (`agrint.dat`) all become Novomodelo generic constraints: linear
+  expressions over storage, generation, and exchange variables with per-stage
+  bounds. A `restricao-eletrica.csv` formula is translated term by term into
+  Novomodelo's vocabulary and entity ids, as the DECOMP electrical-constraint
+  file is: `ger_usih` and `ger_usit` become the plant's generation,
+  `ener_interc(x, y)` the flow from `x` to `y`, `demanda` and `val_demanda` the
+  subsystem's load, `demanda_sin` and `val_demanda_sin` the sum of every
+  subsystem's load, `se(c, a, b)` an `if(c, a, b)`, and `re(R)` a reference to
+  constraint R's formula, which `constraints/generic_constraints.json` writes
+  among its expressions. The bounds hold the limits as the file declares them:
+  the load and the constants of the formula shift them in Novomodelo as they do
+  in NEWAVE. NEWAVE adds the multiplier of a constraint that writes a bare
+  `demanda` or `demanda_sin` to the marginal cost of the subsystems whose load
+  it reads, and Novomodelo does not, so a warning lists those constraints. A
+  formula that does not parse, names a function or a name NEWAVE lacks, gives a
+  term other arguments than it takes (a block argument among them), reads with
+  `re` a constraint without a formula, is not linear (a product of two
+  generation or interchange terms, or a division by an expression that reads
+  one), divides by zero, holds a value that is not finite, or reads formulas in
+  a cycle makes the case fail to convert, and so does a `se` whose branches
+  write different generation or interchange terms, or whose condition, which
+  reads input data only, reads such a term, directly or through `re`. A
+  constraint with a term the case cannot carry (`ener_comerc`, `ger_pee`,
+  `ger_conjh`, `disp_usih`, `carga_ande` or a `peq_` series), or with a term on
+  a subsystem `sistema.dat` does not declare, is left out with a warning naming
+  the term. A term that is zero in NEWAVE too is left out of its sum with a
+  note and the rest of the constraint is kept: an interchange term on a
+  subsystem pair without a line, or, in an electric constraint, a term on a
+  `confhd.dat` plant the case leaves out because it generates nothing
+  (fictitious, `NC`, or `NE` with no row in `exph.dat`). An electric-constraint
+  term on a plant `confhd.dat` or `conft.dat` does not declare, or on an `NE`
+  plant with unit rows but no filling row in `exph.dat`, which the case does
+  not hold yet, leaves the whole constraint out with a warning naming the term.
 - **Risk.** The CVaR setting in `dger.dat` selects expectation, constant CVaR,
   or per-stage CVaR from `cvar.dat`. If `dger.dat` asks for CVaR and
   `cvar.dat` is absent, the converter falls back to expectation and says so.
@@ -153,6 +213,10 @@ the same output.
   the historical series, draws no noise and keeps the default without a
   warning. `novomodelo validate` warns about each plant whose seasonal mean
   inflow is zero or negative, which falls back to the normal noise.
+- **Historical final simulation.** A deck whose final simulation runs on the
+  historical series (`tipo_simulacao_final` 2) simulates each start year of
+  that series once, as NEWAVE does; the number of synthetic series in
+  `dger.dat` sets the scenario count of the other final simulations.
 - **Incremental inflows.** NEWAVE records natural inflow per gauging station
   (posto); Novomodelo takes each plant's incremental inflow. The converter
   subtracts, for each plant, the natural inflow of the stations of the plants
@@ -277,17 +341,38 @@ The converter raises `SourceFileError` when:
 
 `compare newave NEWAVE_DIR NOVOMODELO_OUTPUT_DIR` needs, on the NEWAVE side, the
 `MEDIAS-*.CSV` result files and `pmo.dat` directly in `NEWAVE_DIR`, and on the
-Novomodelo side the `output/` directory `novomodelo run` produced. It aligns entities
-through the conversion's id mapping, aggregates Novomodelo's scenarios to NEWAVE's
-published level, and gives each variable's gap: the summed absolute difference
-over every stage and entity, relative to the summed NEWAVE values. A gap up to
-`--tolerance` (5% by default) is close, one beyond four times it is far, and
-the `--json` status is `ok` only when every variable is close. The water values
-and the convergence bounds stay out of that judgement; below the table the
-console prints each model's final lower bound and simulated mean cost, the
-total of the report's cost breakdown. It also re-evaluates the
-converted generic constraints against both models' operation. With
-`--format html` it writes a multi-tab report.
+Novomodelo side the `output/` directory `novomodelo run` produced. It aligns
+entities through the conversion's id mapping, aggregates Novomodelo's scenarios to
+NEWAVE's published level, and gives each variable's gap: the summed absolute
+difference over every stage and entity, relative to the summed NEWAVE values. A
+gap up to `--tolerance` (5% by default) is close, one beyond four times it is far,
+and the `--json` status is `ok` only when every variable is close. The water
+values and the convergence bounds stay out of that judgement; below the table the
+console prints each model's final lower bound and simulated mean cost, the total
+of the report's cost breakdown. It also re-evaluates the converted generic
+constraints against both models' operation. A bound Novomodelo evaluates in each
+solve, or one that holds only where an activation condition does, is not drawn,
+and the `generic-constraint-limit-not-drawn` note lists those constraints. With
+`--format html` it writes a multi-tab report. Whenever the case's horizon differs
+from the deck's, the two runs' convergence bounds are totals over horizons of
+different lengths. With a post-study other than 12 × `num_anos_pos_estudo`, the
+case's lower bound and cost totals are biased down when Q is below it and up when
+above, and at `--post-study-months 0` they leave the post-study out entirely.
+
+`compare newave` reads the study and post-study months from the
+`conversion_manifest.json` next to the case's `stages.json` and checks that
+the stage count of `stages.json` is their sum. When it is, the comparison
+runs on that horizon. When it is not, or when the manifest is missing and the
+count is not the deck's, it warns and compares on the deck's horizon. A
+missing manifest is noted at any count: the comparison then takes the deck's
+study and post-study months, which a case converted with either option does
+not have. A manifest that cannot be read is reported and treated as missing.
+`--json` and `comparison.json` record the compared horizon. When it differs
+from the deck's, the console and the Overview tab state the case's study and
+post-study months beside the deck's and the month the case ends, and the stage
+charts mark a shortened study's end. Only the months both runs have count in
+the gaps and the agreement; NEWAVE months published after the case's end are
+drawn without a Novomodelo pair.
 
 The exchanges between subsystems are judged by each subsystem's net import,
 the flow its lines carry in less the flow they carry out, against the nwlistop
@@ -319,6 +404,8 @@ comparable:
   single historical series makes the inflow model irrelevant on both sides.
 - No input `.dat` file is newer than the NEWAVE outputs. Otherwise the
   converted case and the published results come from different decks.
+- The case's `conversion_manifest.json` is still next to its `stages.json`,
+  so `compare newave` compares on the horizon the case was converted with.
 
 Then read the report cost-first: the cost breakdown says which component
 differs, the per-stage costs say where, and the system and per-bus operation

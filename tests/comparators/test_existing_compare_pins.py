@@ -1,12 +1,12 @@
 """Pins on what ``compare newave`` and ``compare decomp`` produce that no other test holds.
 
 The goldens under ``tests/golden/`` pin the report tabs of the NEWAVE label only. These
-tests pin the console summary text, the DECOMP-label report, the artifact file set and
-the key order of ``comparison.json``, the cost tables for cost components the source
-model has no parcel for, and the order of the agreement label tables. Each expected
-value is a literal captured from a run, except the artifact texts, which are compared
-with the expression that produces each. A pin is recaptured only by a deliberate change
-to those commands, never to make another change pass.
+tests pin the console summary text, the DECOMP-label report, the artifact file set, the
+key order of ``comparison.json`` and of its study-horizon record, the cost tables for
+cost components the source model has no parcel for, and the order of the agreement
+label tables. Each expected value is a literal captured from a run, except the artifact
+texts, which are compared with the expression that produces each. A pin is recaptured
+only by a deliberate change to those commands, never to make another change pass.
 
 Tier 1: the dataset is built from the in-memory fixtures of
 ``tests/dashboard/test_chart_helpers.py`` and nothing outside ``tmp_path`` is written.
@@ -38,6 +38,7 @@ from novomodelo_bridge.comparators.manifest import ComparisonManifest
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
 from novomodelo_bridge.comparators.verdict import build_compare_verdict
 from novomodelo_bridge.core.agreement import ENTITY_GROUPS, VARIABLE_LABELS
+from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
 from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 from tests.dashboard.test_chart_helpers import (
     _report_fixture_pct,
@@ -213,6 +214,17 @@ _COMPARISON_JSON_KEYS = [
     "input_files",
     "diagnostics_summary",
     "diagnostics",
+    "study_horizon",
+]
+
+_STUDY_HORIZON_KEYS = [
+    "study_months",
+    "deck_study_months",
+    "transition_month",
+    "deck_study_end_month",
+    "post_study_months",
+    "deck_post_study_months",
+    "case_end_month",
 ]
 
 _ENTITY_GROUP_PREFIX = [
@@ -367,6 +379,37 @@ def test_comparison_json_key_order_and_artifacts_value(
 
     assert list(written) == _COMPARISON_JSON_KEYS
     assert written["artifacts"] == artifacts
+
+
+def test_comparison_json_carries_the_study_horizon_record(tmp_path: Path) -> None:
+    dataset = _dataset()
+    dataset.metadata[METADATA_KEY] = ComparedHorizon(
+        36, 53, "2029-08", "2030-12", 18, 60, "2031-01"
+    ).to_dict()
+    out_dir, _ = _write(tmp_path, dataset, [])
+
+    written = json.loads((out_dir / "comparison.json").read_text(encoding="utf-8"))
+
+    assert list(written["study_horizon"]) == _STUDY_HORIZON_KEYS
+    assert list(written["study_horizon"].values()) == [
+        36,
+        53,
+        "2029-08",
+        "2030-12",
+        18,
+        60,
+        "2031-01",
+    ]
+
+
+def test_comparison_json_study_horizon_is_null_without_a_record(
+    tmp_path: Path,
+) -> None:
+    out_dir, _ = _write(tmp_path, _dataset(), [])
+
+    written = json.loads((out_dir / "comparison.json").read_text(encoding="utf-8"))
+
+    assert written["study_horizon"] is None
 
 
 @pytest.mark.parametrize(

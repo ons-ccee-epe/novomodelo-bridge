@@ -39,7 +39,7 @@ class CommonArgs:
 
 @dataclass(frozen=True)
 class ConvertArgs(CommonArgs):
-    """Options for ``convert newave`` / ``convert decomp``."""
+    """The options ``convert newave`` and ``convert decomp`` share."""
 
     src: Path
     dst: Path
@@ -47,8 +47,22 @@ class ConvertArgs(CommonArgs):
     force: bool
     diagnostics_json: Path | None
     dry_run: bool
-    no_fcf: bool = False
     json_float_digits: int = DEFAULT_FLOAT_DIGITS
+
+
+@dataclass(frozen=True)
+class NewaveConvertArgs(ConvertArgs):
+    """Options for ``convert newave``."""
+
+    study_months: int | None = None
+    post_study_months: int | None = None
+
+
+@dataclass(frozen=True)
+class DecompConvertArgs(ConvertArgs):
+    """Options for ``convert decomp``."""
+
+    no_fcf: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,6 +92,14 @@ class CheckArgs(CommonArgs):
     """Options for ``check newave`` / ``check decomp``."""
 
     src: Path
+
+
+@dataclass(frozen=True)
+class NewaveCheckArgs(CheckArgs):
+    """Options for ``check newave``."""
+
+    study_months: int | None = None
+    post_study_months: int | None = None
 
 
 @dataclass(frozen=True)

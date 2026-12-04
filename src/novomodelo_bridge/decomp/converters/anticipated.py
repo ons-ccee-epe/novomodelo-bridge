@@ -41,8 +41,8 @@ stages as a left-boundary ``past_anticipated_commitment``, and one it books
 past the study becomes a fixed já-comandada ``past_anticipated_commitment``
 too (:func:`classify_gnl_windows`). Any
 remaining post-study stage not covered by a já-comandada window is priced via
-``post_study_stages.json`` ``thermal_bounds`` instead — the deck does not
-declare a synthesised free lane past what ``gl`` actually commits.
+``thermals[].post_study_bounds`` of ``boundary_conditions.json`` instead — the
+deck does not declare a synthesised free lane past what ``gl`` actually commits.
 
 Committed MW per stage is the block-duration-weighted mean of ``geracao`` over
 that stage's own ``duracao`` blocks (``Σ_b duracao_b·geracao_b / Σ_b duracao_b``),
@@ -67,7 +67,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, NamedTuple, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, runtime_checkable
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.anticipated import commitment_clamped_diagnostic
@@ -1010,18 +1010,22 @@ class GnlEmission:
     """The novomodelo inputs an anticipated GNL fleet contributes to a converted case.
 
     ``thermals`` are created ``system/thermals.json`` entries (GNL plants are
-    absent from ``CT``); ``past_anticipated_commitments`` extends
-    ``initial_conditions.json`` with every temporal piece already fixed by
-    ``gl`` (the in-study left boundary plus the post-horizon já-comandada run);
-    ``post_study_stages`` is the standalone ``post_study_stages.json`` payload,
-    ``None`` when the model declares no GS calendar (``weeks_per_month`` empty)
-    and non-``None`` (its ``thermal_bounds`` possibly empty) whenever a GS
-    calendar exists.
+    absent from ``CT``); ``past_anticipated_commitments`` become the
+    ``thermals[].commitments`` of ``boundary_conditions.json``, every temporal
+    piece already fixed by ``gl`` (the in-study left boundary plus the
+    post-horizon já-comandada run); ``post_study_stages`` carries the
+    ``post_study_thermal_stages`` calendar of ``stages.json`` and the
+    ``thermals[].post_study_bounds``, ``None`` when the model declares no GS
+    calendar (``weeks_per_month`` empty) and non-``None`` (its
+    ``thermal_bounds`` possibly empty) whenever a GS calendar exists.
+    ``thermal_id_by_code`` maps each plant's ``dadgnl`` code to the id of its
+    created entry.
     """
 
     thermals: list[dict]
     past_anticipated_commitments: list[dict]
     post_study_stages: dict | None
+    thermal_id_by_code: dict[int, int]
 
 
 def _report_nonuniform_lag(model: GnlCommitmentModel) -> None:
@@ -1635,10 +1639,11 @@ def _report_post_study_interval_hours(
                 "DECOMP divides each month past the study horizon into the GS "
                 "intervals of dadgnl.rvN and gives each interval an equal share of "
                 "a 730.5-hour month. The case holds each post-study stage in "
-                "post_study_stages.json over its calendar hours instead, since "
-                "Novomodelo weighs a post-study stage by its dates alone. In the "
-                "listed stages, the GNL energy committed and its cost therefore "
-                "differ from DECOMP's in the ratio of the two hour columns."
+                "`stages.json`'s `post_study_thermal_stages` over its calendar "
+                "hours instead, since Novomodelo weighs a post-study stage by its "
+                "dates alone. In the listed stages, the GNL energy committed and "
+                "its cost therefore differ from DECOMP's in the ratio of the two "
+                "hour columns."
             ),
             table=dx.DiagnosticTable(
                 columns=[
@@ -1748,7 +1753,24 @@ def _convert_monthly_gnl(
             if post_calendar
             else None
         ),
+        thermal_id_by_code=dict(gnl_id),
     )
+
+
+def first_gnl_thermal_id(thermals: Iterable[Mapping[str, Any]]) -> int:
+    """The id of the first thermal :func:`convert_gnl` creates, one above
+    every id of *thermals*, the ``thermals`` of ``system/thermals.json``."""
+    return max((thermal["id"] for thermal in thermals), default=-1) + 1
+
+
+def gnl_thermal_ids(
+    model: GnlCommitmentModel, *, first_thermal_id: int
+) -> dict[int, int]:
+    """The id of the thermal :func:`convert_gnl` creates for each GNL plant,
+    by its ``dadgnl`` code."""
+    return {
+        thermal.code: first_thermal_id + i for i, thermal in enumerate(model.thermals)
+    }
 
 
 def convert_gnl(
@@ -1832,7 +1854,7 @@ def _convert_gnl(
     bus_id_of: Callable[[int], int],
     calendar: Sequence[OperativeStage],
 ) -> GnlEmission:
-    gnl_id = {t.code: first_thermal_id + i for i, t in enumerate(model.thermals)}
+    gnl_id = gnl_thermal_ids(model, first_thermal_id=first_thermal_id)
     if weekly_stage_count(calendar) == 0:
         return _convert_monthly_gnl(model, gnl_id, bus_id_of, calendar)
 
@@ -1943,4 +1965,5 @@ def _convert_gnl(
         thermals=thermals,
         past_anticipated_commitments=past,
         post_study_stages=post_study,
+        thermal_id_by_code=dict(gnl_id),
     )

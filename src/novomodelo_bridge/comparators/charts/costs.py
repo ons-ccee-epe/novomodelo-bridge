@@ -1,9 +1,9 @@
 """Cost-breakdown chart/table and per-stage cost subplots.
 
-Self-contained: no dependency on ``charts._shared``. External deps only --
-``analyze`` for the per-row Δ/Δ% arithmetic, ``cost_categories`` for the
-component names and the aggregate-column exclusion set, and ``ui.theme`` for
-the component colours.
+Depends on ``charts._shared`` only for the study-end marker; otherwise external
+deps only -- ``analyze`` for the per-row Δ/Δ% arithmetic, ``cost_categories``
+for the component names and the aggregate-column exclusion set, and ``ui.theme``
+for the component colours.
 """
 
 from __future__ import annotations
@@ -14,11 +14,13 @@ from dataclasses import dataclass
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
+from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.novomodelo.cost_categories import (
     AGGREGATE_COST_COLUMNS,
     COST_CATEGORIES,
@@ -582,6 +584,7 @@ def _stage_cost_subplot(
     candidate_series: str,
     reference_label: str,
     names: ChartNames,
+    transition: ComparedHorizon | None,
 ) -> str:
     """Render a single stage-cost line chart (one variable, both sides)."""
     stages, nw_by_stage, cb_by_stage = _extract_stage_cost_series(
@@ -633,6 +636,7 @@ def _stage_cost_subplot(
         "xaxis": {"title": "Stage (0-based)"},
         "yaxis": {"title": "Cost (10⁶ R$)"},
     }
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout)
 
 
@@ -643,6 +647,7 @@ def immediate_cost_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-stage *immediate* cost: The source model ``COPER`` vs Novomodelo
     ``immediate_cost``.
@@ -663,6 +668,7 @@ def immediate_cost_chart(
         candidate_series="immediate_cost",
         reference_label=reference_label,
         names=names,
+        transition=transition,
     )
 
 
@@ -673,6 +679,7 @@ def future_cost_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-stage *future* cost: The source model ``CUSTO_FUTURO`` vs Novomodelo
     ``future_cost``."""
@@ -687,6 +694,7 @@ def future_cost_chart(
         candidate_series="future_cost",
         reference_label=reference_label,
         names=names,
+        transition=transition,
     )
 
 
@@ -697,6 +705,7 @@ def thermal_cost_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-stage thermal cost: The source model ``CTERM`` vs Novomodelo thermal (incl.
     anticip.).
@@ -719,6 +728,7 @@ def thermal_cost_chart(
         candidate_series="thermal (incl. anticipated)",
         reference_label=reference_label,
         names=names,
+        transition=transition,
     )
 
 
@@ -729,6 +739,7 @@ def other_costs_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-stage non-thermal operation cost: ``COPER − CTERM`` per stage.
 
@@ -794,4 +805,5 @@ def other_costs_chart(
         "xaxis": {"title": "Stage (0-based)"},
         "yaxis": {"title": "Cost (10⁶ R$)"},
     }
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout)

@@ -9,9 +9,10 @@ integrated accumulated productivity in MWh/hm³ — from below by the curve frac
 its maximum useful stored energy (:mod:`novomodelo_bridge.core.stored_energy`).
 
 Electric constraints from ``restricao-eletrica.csv`` (discovered via
-``indices.csv``) and ``re.dat`` are converted into Novomodelo generic constraints
-over ``hydro_generation``, ``thermal_generation`` and the line flows, with each
-formula's demand and constant terms folded into its limits.
+``indices.csv``) and ``re.dat`` are converted into Novomodelo generic constraints:
+each formula translated into novomodelo's vocabulary and ids by the shared
+:class:`~novomodelo_bridge.core.electrical_translate.Translator`, and each
+``re.dat`` plant set as the sum of its plants' ``hydro_generation``.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -36,22 +37,28 @@ from novomodelo_bridge.core.diagnostics import (
     exception_reason,
     unreadable_file_diagnostic,
 )
-from novomodelo_bridge.core.electrical_expression import (
-    CMO_DEMAND_TOKENS,
-    CONST_TOKEN,
-    PEQ_TOKEN,
-    SE_TOKEN,
-    Bucket,
-    DataContext,
+from novomodelo_bridge.core.electrical_language import (
+    PEQ_PREFIX,
+    Call,
     MalformedElectricalExpression,
-    ParsedTerm,
-    UnrecognizedElectricalToken,
-    UnsupportedElectricalExpression,
-    classify_terms,
-    demand_in_cmo_diagnostic,
-    evaluate_terms,
-    parse_linear_expression,
-    term_text,
+    Node,
+    Number,
+    Param,
+    iter_nodes,
+    parse_expression,
+)
+from novomodelo_bridge.core.electrical_translate import (
+    ENTITY_KINDS,
+    EntityTables,
+    NamedText,
+    OutsideHit,
+    Translation,
+    Translator,
+    load_term_diagnostic,
+    parse_in_context,
+    reference_code,
+    reject_cycles,
+    restriction_formula_name,
 )
 from novomodelo_bridge.core.errors import (
     BridgeError,
@@ -89,7 +96,7 @@ from novomodelo_bridge.newave.switches import switch_off_diagnostic
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping
     from collections.abc import Set as AbstractSet
 
     from inewave.libs.restricoes import Restricoes
@@ -807,7 +814,13 @@ def _add_vminop_constraints(
 def _vminop_pct_by_stage(
     ree_curva: pd.DataFrame, horizon: StudyHorizon, *, seasonalize: bool
 ) -> dict[int, float]:
-    """One REE's security-curve percentage on each stage it binds, by stage id."""
+    """One REE's security-curve percentage on each stage it binds, by stage id.
+
+    A horizon that differs from the deck's ignores the rows dated at or after its
+    cutoff: a shortened study's post-study repeats or freezes the study's own
+    stages, and added post-study months read no row dated past the deck's horizon
+    end.
+    """
     # Curve percentage per stage. curva.dat only covers the study period.
     # Extend into the post-study ("Período Estático Final") per source-model's
     # rule (manual table p.32-33): seasonalize (repeat the last study year's
@@ -823,7 +836,7 @@ def _vminop_pct_by_stage(
     for _, crow in ree_curva.iterrows():
         dt: datetime = crow["data"]
         stage_id = (dt.year - start_year) * 12 + (dt.month - start_month)
-        if stage_id < 0 or stage_id >= num_stages:
+        if stage_id < 0 or stage_id >= num_stages or horizon.after_cutoff(stage_id):
             continue
         percentage = float(crow["valor"])
         seasonal_pct[dt.month] = percentage  # last value wins
@@ -928,6 +941,20 @@ class _ElectricLimit(NamedTuple):
     upper: float | None
 
 
+def has_electric_records(restricoes: Restricoes) -> bool:
+    """Whether restricao-eletrica.csv holds a record
+    :func:`convert_electric_constraints` reads: an ``RE``, ``RE-HORIZ-PER``
+    or ``RE-LIM-FORM-PER-PAT`` line."""
+    return any(
+        not frame.empty
+        for frame in (
+            restricoes.re(df=True),
+            restricoes.re_horiz_per(df=True),
+            restricoes.re_lim_form_per(df=True),
+        )
+    )
+
+
 def _read_restricao_eletrica(
     restricoes: Restricoes, path: Path
 ) -> tuple[
@@ -939,9 +966,10 @@ def _read_restricao_eletrica(
     and limits (``RE-LIM-FORM-PER-PAT``), by constraint code.
 
     Raises:
-        SourceFileError: a record lacks a field the conversion needs, or a
-            limit is not a number, such as the manual's conditional ``se(...)``
-            limits.
+        SourceFileError: a record lacks a field the conversion needs.
+        UnsupportedSourceError: a limit is an expression, such as the
+            manual's conditional ``se(...)`` limits.
+        FieldParseError: a limit is neither a number nor an expression.
     """
     expressions = {
         as_int(row["codigo_restricao"]): str(row["formula"])
@@ -1018,174 +1046,275 @@ def _electric_limit(value: object, cod: int, path: Path) -> float | None:
     (manual §3.45.2) or a value at or below ``_UNBOUNDED_THRESHOLD``.
 
     Raises:
-        SourceFileError: the limit is not a number.
+        UnsupportedSourceError: the limit is an expression, not a number.
+        FieldParseError: the limit is neither a number nor an expression.
     """
     if is_na(value) or not str(value).strip():
         return None
+    text = str(value).strip()
     try:
-        limit = float(str(value))
-    except ValueError as err:
-        raise SourceFileError(
-            f"{path.name}: constraint {cod} has the RE-LIM-FORM-PER-PAT limit "
-            f"{str(value).strip()!r}, which is not a number; conditional limits "
-            "are not converted",
+        limit = float(text)
+    except ValueError:
+        pass
+    else:
+        return None if limit <= _UNBOUNDED_THRESHOLD else limit
+    where = f"{path.name}: constraint {cod} has the RE-LIM-FORM-PER-PAT limit {text!r}"
+    try:
+        parse_expression(text)
+    except MalformedElectricalExpression as err:
+        raise FieldParseError(
+            f"{where}, which is neither a number nor an electrical expression: {err}",
             path=str(path),
             field="RE-LIM-FORM-PER-PAT",
         ) from err
-    return None if limit <= _UNBOUNDED_THRESHOLD else limit
+    raise UnsupportedSourceError(
+        f"{where}; a limit written as an expression, such as a conditional "
+        "se(...) limit, is not converted yet",
+        path=str(path),
+        field="RE-LIM-FORM-PER-PAT",
+    )
 
 
-#: The demand terms of restricao-eletrica.csv formulas, folded into the
-#: limits at the case's own block load.
-# TRACKED NOVOMODELO-GAP (C36): the case has no load term in a generic
-# constraint, so a bare demanda/demanda_sin multiplier is not added to the
-# CMO as the source model does; electric-constraint-demand-in-cmo lists them.
-_BUS_DEMAND_TOKENS = frozenset({"demanda", "val_demanda"})
-_SYSTEM_DEMAND_TOKENS = frozenset({"demanda_sin", "val_demanda_sin"})
-
-#: Why the case cannot carry a formula term, by token. A constraint with one
-#: is left out whole: without the term its sum is not the source model's.
-_UNSUPPORTED_TERM_REASONS = {
+#: Why the case cannot carry a restricao-eletrica.csv formula term, keyed as
+#: :attr:`EntityTables.not_converted` is. A constraint with one is left out
+#: whole: without the term its sum is not the source model's.
+_NOT_CONVERTED = {
     "ener_comerc": "the case has no commercial energy variable",
     "ger_pee": "renewable parks are not converted",
     "ger_conjh": "the case has no unit-group generation variable",
     "disp_usih": "the case has no available-power variable",
     "carga_ande": "the ANDE load is not converted",
-    PEQ_TOKEN: "small-plant series are not converted",
-    SE_TOKEN: "conditional terms are not converted",
+    PEQ_PREFIX: "small-plant series are not converted",
 }
 
-type _ElectricFormula = dict[Bucket, list[ParsedTerm]] | _ElectricConstraintSkip
+#: The kind of each formula term outside the case, by its cause and what the
+#: case lacks.
+_FORMULA_TERM_SKIPS: dict[tuple[OutsideTerm, str], _TermSkipKind] = {
+    (OutsideTerm.NOT_GENERATING, ENTITY_KINDS["hydros"]): "hydro-idle",
+    (OutsideTerm.ABSENT, ENTITY_KINDS["hydros"]): "hydro-unmapped",
+    (OutsideTerm.ABSENT, ENTITY_KINDS["thermals"]): "thermal-unmapped",
+    (OutsideTerm.NO_LINE, "line"): "no-line",
+}
+
+_UNDECLARED_SUBSYSTEM = "names a subsystem sistema.dat does not declare"
+
+
+def _entity_tables(
+    id_map: NewaveIdMap,
+    line_id_map: Mapping[tuple[int, int], int],
+    idle_hydros: AbstractSet[int],
+) -> EntityTables:
+    """The ids a translated formula cites; *idle_hydros* are the confhd.dat
+    plants the case leaves out as generating nothing."""
+    buses = {code: id_map.bus_id(code) for code in id_map.all_bus_ids}
+    return EntityTables(
+        code_map={
+            "hydros": {code: id_map.hydro_id(code) for code in id_map.all_hydro_codes},
+            "thermals": {
+                code: id_map.thermal_id(code) for code in id_map.all_thermal_codes
+            },
+            "submarkets": buses,
+        },
+        machine_sets={},
+        contract_kinds={},
+        lines=frozenset((buses[low], buses[high]) for low, high in line_id_map),
+        idle={"hydros": frozenset(idle_hydros)},
+        not_converted=_NOT_CONVERTED,
+    )
 
 
 @dataclass(frozen=True)
-class _NewaveFormulaScope:
-    """restricao-eletrica.csv as the scope of its own formulas: ``re(X)``
-    names another of its constraints, the file declares no named expression
-    or data alias, and every ``ger_usit`` is a decision."""
+class _CsvScope:
+    """restricao-eletrica.csv as the scope of its own formulas: it declares no
+    named expression or data alias, an ``re(R)`` reads the formula of its
+    constraint R as a named expression, and every data term is one the case
+    cannot carry (:data:`_NOT_CONVERTED`), so no data node is asked for."""
 
     formulas: Mapping[int, str]
 
-    @property
-    def gnl_thermal_codes(self) -> frozenset[int]:
-        return frozenset()
-
-    def expression_formula(self, name: str) -> str | None:
-        return None
+    def is_expression(self, name: str) -> bool:
+        return False
 
     def is_alias(self, name: str) -> bool:
         return False
 
-    def restriction_formula(self, code: int) -> str | None:
-        return self.formulas.get(code)
+    def expression(self, name: str) -> Node:
+        raise ValueError(f"restricao-eletrica.csv declares no expression {name!r}")
+
+    def alias(self, name: str) -> Node:
+        raise ValueError(f"restricao-eletrica.csv declares no alias {name!r}")
+
+    def data(self, name: str) -> Node:
+        raise ValueError(f"the case carries no value of the data term {name!r}")
+
+    def reference(self, code: int, where: str) -> Node:
+        """``@restriction_<code>_formula``.
+
+        Raises
+        ------
+        MalformedElectricalExpression
+            The file gives constraint *code* no formula.
+        """
+        if code not in self.formulas:
+            raise MalformedElectricalExpression(
+                f"{where}: constraint {code} has no formula in the file"
+            )
+        return Param(restriction_formula_name(code))
+
+    def body(self, name: str) -> NamedText | None:
+        code = self._codes.get(name)
+        if code is None:
+            return None
+        return NamedText(self.formulas[code], f"constraint {code}")
+
+    @cached_property
+    def _codes(self) -> Mapping[str, int]:
+        return {restriction_formula_name(code): code for code in self.formulas}
 
 
-def _read_formulas(
-    expressions: Mapping[int, str], path: Path
-) -> dict[int, _ElectricFormula]:
-    """Each restricao-eletrica.csv formula's terms by bucket, or the skip of
-    its constraint when it has a term the case cannot carry.
+@dataclass(frozen=True)
+class _Formulas:
+    """restricao-eletrica.csv's formulas translated, by constraint code, and
+    the constraints each one's ``re(R)`` calls read, in text order."""
+
+    translations: Mapping[int, Translation]
+    cited: Mapping[int, tuple[int, ...]]
+
+    def expression_records(self, kept: Iterable[int]) -> list[dict]:
+        """The ``expressions`` records of ``generic_constraints.json``: the
+        formula of each constraint an ``re(R)`` of the *kept* constraints'
+        formulas reads, directly or through others, by code."""
+        reached: set[int] = set()
+        pending = [code for root in kept for code in self.cited.get(root, ())]
+        while pending:
+            if (code := pending.pop()) not in reached:
+                reached.add(code)
+                pending.extend(self.cited.get(code, ()))
+        return [
+            {
+                "name": restriction_formula_name(code),
+                "expression": self.translations[code].text,
+            }
+            for code in sorted(reached)
+        ]
+
+
+def _translate_formulas(
+    formulas: Mapping[int, str], tables: EntityTables, path: Path
+) -> _Formulas:
+    """Each restricao-eletrica.csv formula translated into the case's
+    vocabulary and ids (:class:`Translator`), by constraint code.
 
     Raises:
-        FieldParseError: a formula is malformed: unbalanced, with an unknown
-            function or one given the wrong number of arguments, or with an
-            ``re(X)`` that names no constraint of the file.
-        UnsupportedSourceError: a formula holds algebra the conversion does
-            not read yet, a constant factor written after its term.
+        FieldParseError: a formula is malformed, as :class:`Translator`
+            raises ``MalformedElectricalExpression``, or the formulas read
+            each other in a cycle.
+        UnsupportedSourceError: a formula holds a ``se`` novomodelo cannot
+            select between.
     """
-    scope = _NewaveFormulaScope(expressions)
-    formulas: dict[int, _ElectricFormula] = {}
-    for cod, text in expressions.items():
-        try:
-            terms = parse_linear_expression(text, scope)
-            partition = classify_terms(terms)
-        except UnrecognizedElectricalToken as err:
-            formulas[cod] = _ElectricConstraintSkip(
-                cod, "unsupported", err.name, "the file declares no such name"
-            )
-            continue
-        except MalformedElectricalExpression as err:
-            raise FieldParseError(
-                f"{path.name}: the formula of constraint {cod} is malformed: {err}",
-                path=str(path),
-                field="RE",
-            ) from err
-        except UnsupportedElectricalExpression as err:
-            raise UnsupportedSourceError(
-                f"{path.name}: the formula of constraint {cod} is not converted "
-                f"yet: {err}",
-                path=str(path),
-                field="RE",
-            ) from err
-        unsupported = next(
-            (term for term in terms if term.token in _UNSUPPORTED_TERM_REASONS), None
-        )
-        formulas[cod] = (
-            partition
-            if unsupported is None
-            else _ElectricConstraintSkip(
-                cod,
-                "unsupported",
-                term_text(unsupported),
-                _UNSUPPORTED_TERM_REASONS[unsupported.token],
-            )
-        )
-    return formulas
+    translator = Translator(_CsvScope(formulas), tables)
+    try:
+        cited = {
+            cod: _cited_constraints(cod, text, formulas)
+            for cod, text in sorted(formulas.items())
+        }
+        reject_cycles(cited, cited, lambda code: f"constraint {code}")
+        translations = {
+            cod: translator.formula(text, context=f"constraint {cod}")
+            for cod, text in sorted(formulas.items())
+        }
+    except MalformedElectricalExpression as err:
+        raise FieldParseError(
+            f"{path.name}: {err}", path=str(path), field="RE"
+        ) from err
+    except UnsupportedSourceError as err:
+        raise UnsupportedSourceError(
+            f"{path.name}: {err}", path=str(path), field="RE"
+        ) from err
+    return _Formulas(translations, cited)
+
+
+def _cited_constraints(
+    cod: int, text: str, formulas: Mapping[int, str]
+) -> tuple[int, ...]:
+    """The constraints with a formula that constraint *cod*'s formula *text*
+    reads with ``re(R)``, in text order."""
+    tree = parse_in_context(parse_expression, text, f"constraint {cod}")
+    return tuple(
+        code
+        for node in iter_nodes(tree)
+        if isinstance(node, Call)
+        and node.name == "re"
+        and (code := reference_code(node)) in formulas
+    )
 
 
 class _ElectricExpression(NamedTuple):
-    """One electric constraint's decision terms as a novomodelo expression,
-    and the data terms its limits are folded on."""
+    """One electric constraint's expression in the case's vocabulary, and the
+    loads it writes as LP terms outside a condition
+    (:attr:`~novomodelo_bridge.core.electrical_translate.Translation.load_terms`)."""
 
     text: str
-    data_terms: tuple[ParsedTerm, ...] = ()
+    load_terms: tuple[str, ...] = ()
 
 
 def _formula_expression(
-    cod: int,
-    partition: dict[Bucket, list[ParsedTerm]],
-    id_map: NewaveIdMap,
-    line_id_map: dict[tuple[int, int], int],
-    idle_hydros: AbstractSet[int],
-    term_skips: list[_ElectricTermSkip],
+    cod: int, translation: Translation, term_skips: list[_ElectricTermSkip]
 ) -> _ElectricExpression | _ElectricConstraintSkip:
-    """Constraint ``cod``'s formula with every term on the case's entities,
-    or its skip (:func:`_expression_or_skip`), also when a demand term names
-    a subsystem the case lacks."""
-    data_terms = partition[Bucket.B]
-    declared = set(id_map.all_bus_ids)
-    for term in data_terms:
-        if term.token in _BUS_DEMAND_TOKENS and term.args[0] not in declared:
-            return _ElectricConstraintSkip(
-                cod,
-                "unsupported",
-                term_text(term),
-                "names a subsystem sistema.dat does not declare",
-            )
-    skips: list[_ElectricTermSkip] = []
-    variables = [
-        (term.coefficient, variable)
-        for term in partition[Bucket.A]
-        if (
-            variable := _decision_variable(
-                cod, term, id_map, line_id_map, idle_hydros, skips
-            )
-        )
-        is not None
+    """Constraint ``cod``'s translated formula, or its skip: the first term the
+    case cannot carry, else the first on a subsystem sistema.dat does not
+    declare, leaves it out (*unsupported*); otherwise as
+    :func:`_expression_or_skip`."""
+    unsupported = [(term.term, term.reason) for term in translation.not_converted]
+    unsupported += [
+        (hit.term, _UNDECLARED_SUBSYSTEM)
+        for hit in translation.outside
+        if hit.missing == ENTITY_KINDS["submarkets"]
     ]
-    return _expression_or_skip(cod, variables, skips, term_skips, tuple(data_terms))
+    if unsupported:
+        term, reason = unsupported[0]
+        return _ElectricConstraintSkip(cod, "unsupported", term, reason)
+    return _expression_or_skip(
+        cod,
+        translation.text if translation.has_lp_term else None,
+        [_formula_term_skip(cod, hit) for hit in translation.outside],
+        term_skips,
+        translation.load_terms,
+    )
+
+
+def _formula_term_skip(cod: int, hit: OutsideHit) -> _ElectricTermSkip:
+    kind = _FORMULA_TERM_SKIPS[hit.cause, hit.missing]
+    codes = _term_codes(hit.term)
+    if kind == "no-line":
+        sys_from, sys_to = codes
+        return _ElectricTermSkip(
+            cod, kind, "restricao-eletrica.csv", sys_from=sys_from, sys_to=sys_to
+        )
+    (plant_code,) = codes
+    return _ElectricTermSkip(cod, kind, "restricao-eletrica.csv", plant_code=plant_code)
+
+
+def _term_codes(term: str) -> tuple[int, ...]:
+    """The entity codes of a term outside the case, as the source writes it."""
+    call = parse_expression(term)
+    if isinstance(call, Call):
+        codes = [int(arg.text) for arg in call.args if isinstance(arg, Number)]
+        if len(codes) == len(call.args):
+            return tuple(codes)
+    raise ValueError(f"{term!r} is not a term on entity codes")
 
 
 def _expression_or_skip(
     cod: int,
-    variables: list[tuple[float, str]],
+    text: str | None,
     skips: list[_ElectricTermSkip],
     term_skips: list[_ElectricTermSkip],
-    data_terms: tuple[ParsedTerm, ...] = (),
+    load_terms: tuple[str, ...] = (),
 ) -> _ElectricExpression | _ElectricConstraintSkip:
-    """Constraint ``cod``'s expression over *variables*, or its skip: a term
-    in *skips* whose cause drops the constraint leaves it out (*outside*),
-    and so does an empty sum (*termless*).
+    """Constraint ``cod``'s expression *text*, or its skip: a term in *skips*
+    whose cause drops the constraint leaves it out (*outside*), and so does
+    no LP term, *text* ``None`` (*termless*).
 
     The skips the outcome reports move to *term_skips*: those that left the
     constraint out, or every one of a constraint kept.
@@ -1194,11 +1323,10 @@ def _expression_or_skip(
     if outside:
         term_skips.extend(outside)
         return _ElectricConstraintSkip(cod, "outside")
-    text = render_expression(variables)
     if text is None:
         return _ElectricConstraintSkip(cod, "termless")
     term_skips.extend(skips)
-    return _ElectricExpression(text, data_terms)
+    return _ElectricExpression(text, load_terms)
 
 
 def _directional_flow(
@@ -1215,88 +1343,10 @@ def _directional_flow(
     return f"line_direct({line_id})" if a < b else f"line_reverse({line_id})"
 
 
-def _decision_variable(
-    cod: int,
-    term: ParsedTerm,
-    id_map: NewaveIdMap,
-    line_id_map: dict[tuple[int, int], int],
-    idle_hydros: AbstractSet[int],
-    term_skips: list[_ElectricTermSkip],
-) -> str | None:
-    """*term*'s novomodelo variable, or ``None``, with the skip recorded on
-    *term_skips*, when it names a plant or a subsystem pair outside the case."""
-    if term.token == "ener_interc":
-        sys_from, sys_to = term.args
-        variable = _directional_flow(line_id_map, sys_from, sys_to)
-        if variable is None:
-            term_skips.append(
-                _ElectricTermSkip(
-                    cod,
-                    "no-line",
-                    "restricao-eletrica.csv",
-                    sys_from=sys_from,
-                    sys_to=sys_to,
-                )
-            )
-        return variable
-
-    (plant_code,) = term.args
-    kind: _TermSkipKind
-    if term.token == "ger_usih":
-        lookup, kind, variable = (
-            id_map.hydro_id,
-            _unmapped_hydro_kind(plant_code, idle_hydros),
-            "hydro_generation",
-        )
-    else:
-        lookup, kind, variable = (
-            id_map.thermal_id,
-            "thermal-unmapped",
-            "thermal_generation",
-        )
-    try:
-        entity_id = lookup(plant_code)
-    except KeyError:
-        term_skips.append(
-            _ElectricTermSkip(
-                cod, kind, "restricao-eletrica.csv", plant_code=plant_code
-            )
-        )
-        return None
-    return f"{variable}({entity_id})"
-
-
 def _unmapped_hydro_kind(
     plant_code: int, idle_hydros: AbstractSet[int]
 ) -> _TermSkipKind:
     return "hydro-idle" if plant_code in idle_hydros else "hydro-unmapped"
-
-
-def _demand_context(
-    loads: Mapping[tuple[int, int], Sequence[float]],
-    id_map: NewaveIdMap,
-    stage_id: int,
-    block_id: int,
-) -> DataContext:
-    """The value of a formula's data term at one (stage, block): a
-    subsystem's block load for ``demanda(X)`` and ``val_demanda(X)``, all
-    subsystems' for their ``_sin`` forms, and 1 for a constant, whose value
-    is its coefficient."""
-
-    def bus_load(code: int) -> float:
-        block_loads = loads.get((id_map.bus_id(code), stage_id))
-        return 0.0 if block_loads is None else block_loads[block_id]
-
-    def resolve(term: ParsedTerm) -> float:
-        if term.token in _BUS_DEMAND_TOKENS:
-            return bus_load(term.args[0])
-        if term.token in _SYSTEM_DEMAND_TOKENS:
-            return sum(bus_load(code) for code in id_map.all_bus_ids)
-        if term.token == CONST_TOKEN:
-            return 1.0
-        raise ValueError(f"no value for the electric-constraint term {term_text(term)}")
-
-    return resolve
 
 
 def _stage_ids_between(
@@ -1393,11 +1443,12 @@ def _parse_re_dat(
     case: NewaveCase,
     start_year: int,
     start_month: int,
-    num_stages: int,
+    end_stage: int,
     num_patamares: int = 3,
 ) -> tuple[
     dict[int, list[int]],
     dict[int, dict[tuple[int, int], float]],
+    dict[int, frozenset[int]],
 ]:
     """Parse RE.DAT into plant sets and per-stage upper bound maps.
 
@@ -1408,11 +1459,16 @@ def _parse_re_dat(
     re_dat_bounds : dict[int, dict[tuple[int, int], float]]
         ``{constraint_code: {(stage_id, block_id): upper_bound}}``.
         ``patamar=0`` in RE.DAT is expanded to all blocks.  A bound covers
-        only the stages its own row declares — the row's ``mes_fim``/
-        ``ano_fim`` ends it, and stages no row covers carry no bound.
+        only the stages its own row declares, and only those before
+        ``end_stage`` — the row's ``mes_fim``/``ano_fim`` ends it, and stages no
+        row covers carry no bound.
+    re_dat_reach : dict[int, frozenset[int]]
+        ``{constraint_code: block_ids}``: the blocks whose bound at stage
+        ``end_stage - 1`` comes from a row that continues past it.
     """
     conjuntos: dict[int, list[int]] = {}
     re_dat_bounds: dict[int, dict[tuple[int, int], float]] = {}
+    re_dat_reach: dict[int, frozenset[int]] = {}
 
     try:
         re_file = case.re_dat
@@ -1427,10 +1483,10 @@ def _parse_re_dat(
             ),
             logger=_LOG,
         )
-        return conjuntos, re_dat_bounds
+        return conjuntos, re_dat_bounds, re_dat_reach
 
     if re_file is None:
-        return conjuntos, re_dat_bounds
+        return conjuntos, re_dat_bounds, re_dat_reach
 
     # Plant sets per constraint code.
     uc_df = re_file.usinas_conjuntos
@@ -1443,12 +1499,12 @@ def _parse_re_dat(
     # Build per-constraint step-function bounds from restricoes.
     rest_df = re_file.restricoes
     if rest_df is None or rest_df.empty:
-        return conjuntos, re_dat_bounds
+        return conjuntos, re_dat_bounds, re_dat_reach
 
     for group_key, grp in rest_df.groupby("conjunto"):
         code = as_int(group_key)
-        # Collect changepoints: [(stage_id, patamar, value)]
-        changepoints: list[tuple[int, int, float]] = []
+        # Collect changepoints: [(stage_id, patamar, value, row's last stage)]
+        changepoints: list[tuple[int, int, float, int]] = []
         for _, row in grp.iterrows():
             mi = int(row["mes_inicio"])
             ai = int(row["ano_inicio"])
@@ -1456,13 +1512,14 @@ def _parse_re_dat(
             af = int(row["ano_fim"])
             pat = int(row["patamar"])  # 0 = all blocks
             value = float(row["restricao"])
+            last = (af - start_year) * 12 + (mf - start_month)
 
             # Expand date range into individual stages.
             for sid in _stage_ids_between(
                 (ai, mi), (af, mf), start_year=start_year, start_month=start_month
             ):
-                if 0 <= sid < num_stages:
-                    changepoints.append((sid, pat, value))
+                if 0 <= sid < end_stage:
+                    changepoints.append((sid, pat, value, last))
 
         if not changepoints:
             continue
@@ -1470,26 +1527,38 @@ def _parse_re_dat(
         # Patamar 0 sorts first, so a patamar-specific row wins its block.
         changepoints.sort()
         stage_bounds: dict[tuple[int, int], float] = {}
+        last_at_end: dict[int, int] = {}
 
-        for sid, pat, val in changepoints:
-            if pat == 0:
-                for b in range(num_patamares):
-                    stage_bounds[(sid, b)] = val
-            else:
-                stage_bounds[(sid, pat - 1)] = val
+        for sid, pat, val, last in changepoints:
+            blocks = range(num_patamares) if pat == 0 else (pat - 1,)
+            for b in blocks:
+                stage_bounds[(sid, b)] = val
+                if sid == end_stage - 1:
+                    last_at_end[b] = last
 
         re_dat_bounds[code] = stage_bounds
+        re_dat_reach[code] = frozenset(
+            b for b, last in last_at_end.items() if last >= end_stage
+        )
 
-    return conjuntos, re_dat_bounds
+    return conjuntos, re_dat_bounds, re_dat_reach
+
+
+class ElectricConstraintResult(NamedTuple):
+    """The electric constraints as generic constraints: the ``constraints``
+    records of ``generic_constraints.json``, their bounds table and the
+    ``expressions`` records their formulas read with ``re(R)``."""
+
+    constraints: list[dict]
+    bounds: pa.Table
+    expressions: list[dict]
 
 
 def convert_electric_constraints(
     case: NewaveCase,
     id_map: NewaveIdMap,
     allocator: ConstraintIdAllocator | None = None,
-    *,
-    block_loads: Mapping[tuple[int, int], Sequence[float]],
-) -> GenericConstraintResult | None:
+) -> ElectricConstraintResult | None:
     """Convert electric constraints from restricao-eletrica.csv and RE.DAT.
 
     ``restricao-eletrica.csv`` provides constraints for the individualised
@@ -1497,7 +1566,10 @@ def convert_electric_constraints(
     bounds.  Both sources register every limit with a start and an end
     period, and a bound is emitted only for the stages its own registration
     covers: a constraint declared for part of the horizon is absent from the
-    rest of it.
+    rest of it, except that from the cutoff of a horizon that differs from the
+    deck's each stage repeats the stage in its calendar month among the 12
+    before the cutoff, or the stage before the cutoff for a limit that enters
+    after that month and continues past the cutoff.
 
     Parameters
     ----------
@@ -1509,20 +1581,17 @@ def convert_electric_constraints(
         Shared id source; defaults to a fresh :class:`ConstraintIdAllocator`
         (ids from 0) when omitted. The pipeline threads one instance across
         every emitter so IDs do not collide with VminOP constraints.
-    block_loads:
-        Each ``(bus_id, stage_id)``'s load in MW on each block
-        (:func:`~novomodelo_bridge.newave.converters.stochastic.block_loads`),
-        which the formulas' demand terms read.
 
     Returns
     -------
-    tuple[list[dict], pa.Table] | None
-        A ``(constraints_list, bounds_table)`` pair, or ``None`` if no
-        constraints are found.  ``bounds_table`` has schema
-        ``(constraint_id: INT32, stage_id: INT32, block_id: INT32,
-        bound_lower: DOUBLE, bound_upper: DOUBLE)`` — each row is
+    ElectricConstraintResult | None
+        The constraints, or ``None`` if no constraints are found. The bounds
+        table has schema ``(constraint_id: INT32, stage_id: INT32, block_id:
+        INT32, bound_lower: DOUBLE, bound_upper: DOUBLE)`` — each row is
         single-sided (a ``<=`` ceiling or a ``>=`` floor, never both), so
-        exactly one endpoint is populated per row.
+        exactly one endpoint is populated per row, and carries the limit as
+        the source declares it. The expressions are
+        :meth:`_Formulas.expression_records` of the constraints kept.
     """
     re_path, has_re_dat = _enabled_electric_sources(case)
     if re_path is None and not has_re_dat:
@@ -1534,8 +1603,14 @@ def convert_electric_constraints(
         _LOG.debug("No electric constraints found; skipping.")
         return None
 
-    line_id_map = line_ids(case)
     idle_hydros = case.idle_hydro_codes
+    formulas = _Formulas({}, {})
+    if re_path is not None and sources.formulas:
+        formulas = _translate_formulas(
+            sources.formulas,
+            _entity_tables(id_map, line_ids(case), idle_hydros),
+            re_path,
+        )
 
     eletri_penalty = _resolve_eletri_penalty(case)
     slack_config = (
@@ -1553,11 +1628,11 @@ def convert_electric_constraints(
     elec_term_skips: list[_ElectricTermSkip] = []
     elec_constraint_skips: list[_ElectricConstraintSkip] = []
     demand_in_cmo: list[tuple[int, str]] = []
+    kept: list[int] = []
 
-    data_context = partial(_demand_context, block_loads, id_map)
     for cod in sorted(set(sources.formulas) | set(sources.re_conjuntos)):
         expression = _electric_expression(
-            cod, sources, id_map, line_id_map, idle_hydros, elec_term_skips
+            cod, formulas, sources, id_map, idle_hydros, elec_term_skips
         )
         if isinstance(expression, _ElectricConstraintSkip):
             elec_constraint_skips.append(expression)
@@ -1569,19 +1644,16 @@ def convert_electric_constraints(
             continue
 
         _add_electric_constraint(
-            builder, cod, expression, slack_config, bounds, grid, data_context
+            builder, cod, expression.text, slack_config, bounds, grid
         )
-        demand_in_cmo.extend(
-            (cod, term_text(term))
-            for term in expression.data_terms
-            if term.token in CMO_DEMAND_TOKENS
-        )
+        demand_in_cmo.extend((cod, term) for term in expression.load_terms)
+        kept.append(cod)
 
     _emit_electric_term_skips(elec_term_skips)
     _emit_electric_constraint_skips(elec_constraint_skips)
     if demand_in_cmo:
         emit(
-            demand_in_cmo_diagnostic(
+            load_term_diagnostic(
                 "electric-constraint-demand-in-cmo",
                 demand_in_cmo,
                 source="restricao-eletrica.csv",
@@ -1601,18 +1673,21 @@ def convert_electric_constraints(
         grid.cutoff,
     )
 
-    return result
+    return ElectricConstraintResult(
+        result.constraints, result.bounds, formulas.expression_records(kept)
+    )
 
 
 @dataclass(frozen=True)
 class _ElectricSources:
     """restricao-eletrica.csv's and RE.DAT's electric constraints, by constraint code."""
 
-    formulas: dict[int, _ElectricFormula]
+    formulas: dict[int, str]
     horizons: dict[int, tuple[_YearMonth, _YearMonth]]
     csv_bounds: dict[int, list[_ElectricLimit]]
     re_conjuntos: dict[int, list[int]]
     re_dat_bounds: dict[int, dict[tuple[int, int], float]]
+    re_dat_reach: dict[int, frozenset[int]]
 
 
 class _ElectricGrid(NamedTuple):
@@ -1630,6 +1705,10 @@ class _ElectricBounds(NamedTuple):
     csv_sup: dict[tuple[int, int], float]
     csv_inf: dict[tuple[int, int], float]
     re_sup: dict[tuple[int, int], float]
+    csv_span: tuple[int, int]
+    """First and last stage of the constraint's restricao-eletrica.csv lifetime."""
+    re_reach: frozenset[int]
+    """Blocks whose RE.DAT bound at the stage before the cutoff continues past it."""
 
     @property
     def has_sup(self) -> bool:
@@ -1638,6 +1717,14 @@ class _ElectricBounds(NamedTuple):
     @property
     def has_inf(self) -> bool:
         return bool(self.csv_inf)
+
+
+class _BlockStages(NamedTuple):
+    """The stages on which each limit holds a cell in one block."""
+
+    re_sup: frozenset[int]
+    csv_sup: frozenset[int]
+    csv_inf: frozenset[int]
 
 
 def _enabled_electric_sources(case: NewaveCase) -> tuple[Path | None, bool]:
@@ -1658,17 +1745,14 @@ def _read_electric_sources(
     case: NewaveCase, re_path: Path | None, *, has_re_dat: bool
 ) -> tuple[_ElectricSources, _ElectricGrid]:
     """Read restricao-eletrica.csv and RE.DAT, and the grid they are laid on."""
-    formulas: dict[int, _ElectricFormula] = {}
+    formulas: dict[int, str] = {}
     horizons: dict[int, tuple[_YearMonth, _YearMonth]] = {}
     csv_bounds: dict[int, list[_ElectricLimit]] = {}
     if re_path is not None and (restricoes := case.restricao_eletrica) is not None:
         unread = unread_lines_diagnostic(re_path, restricoes.data)
         if unread is not None:
             emit(unread, logger=_LOG)
-        expressions, horizons, csv_bounds = _read_restricao_eletrica(
-            restricoes, re_path
-        )
-        formulas = _read_formulas(expressions, re_path)
+        formulas, horizons, csv_bounds = _read_restricao_eletrica(restricoes, re_path)
 
     horizon = case.horizon
     patamar = case.patamar
@@ -1677,17 +1761,18 @@ def _read_electric_sources(
 
     re_conjuntos: dict[int, list[int]] = {}
     re_dat_bounds: dict[int, dict[tuple[int, int], float]] = {}
+    re_dat_reach: dict[int, frozenset[int]] = {}
     if has_re_dat:
-        re_conjuntos, re_dat_bounds = _parse_re_dat(
+        re_conjuntos, re_dat_bounds, re_dat_reach = _parse_re_dat(
             case,
             horizon.start_year,
             horizon.start_month,
-            horizon.total_stages,
+            horizon.cutoff_stage,
             num_patamares,
         )
 
     sources = _ElectricSources(
-        formulas, horizons, csv_bounds, re_conjuntos, re_dat_bounds
+        formulas, horizons, csv_bounds, re_conjuntos, re_dat_bounds, re_dat_reach
     )
     return sources, _ElectricGrid(horizon, num_patamares, cutoff)
 
@@ -1745,22 +1830,19 @@ def _resolve_eletri_penalty(case: NewaveCase) -> float | None:
 
 def _electric_expression(
     cod: int,
+    formulas: _Formulas,
     sources: _ElectricSources,
     id_map: NewaveIdMap,
-    line_id_map: dict[tuple[int, int], int],
     idle_hydros: AbstractSet[int],
     term_skips: list[_ElectricTermSkip],
 ) -> _ElectricExpression | _ElectricConstraintSkip:
-    """Constraint ``cod``'s expression, from its restricao-eletrica.csv formula
-    when it has one, else the sum of its RE.DAT plants' ``hydro_generation``,
-    or the constraint's skip (:func:`_expression_or_skip`)."""
-    formula = sources.formulas.get(cod)
-    if isinstance(formula, _ElectricConstraintSkip):
-        return formula
-    if formula is not None:
-        return _formula_expression(
-            cod, formula, id_map, line_id_map, idle_hydros, term_skips
-        )
+    """Constraint ``cod``'s expression, its restricao-eletrica.csv formula
+    translated when it has one (:func:`_formula_expression`), else the sum of
+    its RE.DAT plants' ``hydro_generation``, or the constraint's skip
+    (:func:`_expression_or_skip`)."""
+    translation = formulas.translations.get(cod)
+    if translation is not None:
+        return _formula_expression(cod, translation, term_skips)
 
     skips: list[_ElectricTermSkip] = []
     terms: list[tuple[float, str]] = []
@@ -1778,7 +1860,7 @@ def _electric_expression(
             )
             continue
         terms.append((1.0, f"hydro_generation({novomodelo_id})"))
-    return _expression_or_skip(cod, terms, skips, term_skips)
+    return _expression_or_skip(cod, render_expression(terms), skips, term_skips)
 
 
 def _electric_bounds(
@@ -1787,7 +1869,9 @@ def _electric_bounds(
     """Constraint ``cod``'s restricao-eletrica.csv limits and RE.DAT ceilings.
 
     A csv limit is clipped to the constraint's ``RE-HORIZ-PER`` window, or to the
-    study years when it declares none.
+    study years when it declares none, and to the stages before the cutoff of a
+    horizon that differs from the deck's; from the cutoff the csv's part repeats
+    only while that window covers the stage before it.
     """
     csv_sup: dict[tuple[int, int], float] = {}
     csv_inf: dict[tuple[int, int], float] = {}
@@ -1806,29 +1890,36 @@ def _electric_bounds(
             start_year=start_year,
             start_month=start_month,
         ):
-            if 0 <= sid < horizon.total_stages:
+            if 0 <= sid < horizon.total_stages and not horizon.after_cutoff(sid):
                 if limit.upper is not None:
                     csv_sup[(sid, block_id)] = limit.upper
                 if limit.lower is not None:
                     csv_inf[(sid, block_id)] = limit.lower
 
-    return _ElectricBounds(csv_sup, csv_inf, sources.re_dat_bounds.get(cod, {}))
+    return _ElectricBounds(
+        csv_sup,
+        csv_inf,
+        sources.re_dat_bounds.get(cod, {}),
+        (horizon.stage_of(*horiz_ini), horizon.stage_of(*horiz_fin)),
+        sources.re_dat_reach.get(cod, frozenset()),
+    )
 
 
 def _add_electric_constraint(
     builder: GenericConstraintBuilder,
     cod: int,
-    expression: _ElectricExpression,
+    expression: str,
     slack: dict[str, object],
     bounds: _ElectricBounds,
     grid: _ElectricGrid,
-    data_context: Callable[[int, int], DataContext],
 ) -> None:
     """Add ``RE_{cod}``'s ceiling and floor and one row per declared (stage, block).
 
     The ceiling is RE.DAT's from the individualizado cutoff on and the csv's
-    elsewhere; the floor is the csv's. Each limit is net of the expression's
-    data terms at its (stage, block), read by *data_context*.
+    elsewhere; the floor is the csv's. From the cutoff of a horizon that differs
+    from the deck's a stage repeats the cell of
+    :meth:`StudyHorizon.bound_source_stage`, the csv's part only while the
+    constraint's lifetime covers the stage before the cutoff.
     """
     sup_id: int | None = None
     inf_id: int | None = None
@@ -1837,34 +1928,31 @@ def _add_electric_constraint(
         sup_id = builder.add_constraint(
             name=f"RE_{cod}",
             description=f"Electric constraint {cod}",
-            expression=expression.text,
+            expression=expression,
             slack=slack,
         )
     if bounds.has_inf:
         inf_id = builder.add_constraint(
             name=f"RE_{cod}",
             description=f"Electric constraint {cod}",
-            expression=expression.text,
+            expression=expression,
             slack=slack,
         )
 
-    for stage_id in range(grid.horizon.total_stages):
-        is_post_indiv = stage_id >= grid.cutoff
+    block_stages = [
+        _BlockStages(
+            *(
+                frozenset(s for s, b in cells if b == block_id)
+                for cells in (bounds.re_sup, bounds.csv_sup, bounds.csv_inf)
+            )
+        )
+        for block_id in range(grid.num_patamares)
+    ]
 
+    for stage_id in range(grid.horizon.total_stages):
         for block_id in range(grid.num_patamares):
-            cell = (stage_id, block_id)
-            sup_val: float | None = None
-            if sup_id is not None:
-                sup_val = (
-                    bounds.re_sup[cell]
-                    if is_post_indiv and cell in bounds.re_sup
-                    else bounds.csv_sup.get(cell)
-                )
-            inf_val = bounds.csv_inf.get(cell) if inf_id is not None else None
-            if sup_val is None and inf_val is None:
-                continue
-            offset = evaluate_terms(
-                expression.data_terms, data_context(stage_id, block_id)
+            sup_val, inf_val = _cell_limits(
+                bounds, grid, stage_id, block_id, block_stages[block_id]
             )
             if sup_id is not None and sup_val is not None:
                 builder.add_bound_row(
@@ -1872,16 +1960,50 @@ def _add_electric_constraint(
                     stage_id=stage_id,
                     block_id=block_id,
                     lower=None,
-                    upper=sup_val - offset,
+                    upper=sup_val,
                 )
             if inf_id is not None and inf_val is not None:
                 builder.add_bound_row(
                     inf_id,
                     stage_id=stage_id,
                     block_id=block_id,
-                    lower=inf_val - offset,
+                    lower=inf_val,
                     upper=None,
                 )
+
+
+def _cell_limits(
+    bounds: _ElectricBounds,
+    grid: _ElectricGrid,
+    stage_id: int,
+    block_id: int,
+    stages: _BlockStages,
+) -> tuple[float | None, float | None]:
+    """The ceiling and floor of one (stage, block), each read at its source stage."""
+    horizon = grid.horizon
+    first, last = bounds.csv_span
+    cutoff_stage = horizon.cutoff_stage
+    csv_lives = not horizon.after_cutoff(stage_id) or first <= cutoff_stage - 1 <= last
+
+    def csv_limit(
+        cells: dict[tuple[int, int], float], in_force: frozenset[int]
+    ) -> float | None:
+        if not csv_lives:
+            return None
+        source = horizon.bound_source_stage(
+            stage_id, in_force, reaches_cutoff=last >= cutoff_stage, entry=first
+        )
+        return None if source is None else cells[(source, block_id)]
+
+    re_source = horizon.bound_source_stage(
+        stage_id, stages.re_sup, reaches_cutoff=block_id in bounds.re_reach
+    )
+    ceiling = (
+        bounds.re_sup[(re_source, block_id)]
+        if re_source is not None and re_source >= grid.cutoff
+        else csv_limit(bounds.csv_sup, stages.csv_sup)
+    )
+    return ceiling, csv_limit(bounds.csv_inf, stages.csv_inf)
 
 
 #: ``(code, title, summary)`` of each kind of plant term outside the case,
@@ -2014,8 +2136,9 @@ def _emit_electric_constraint_skips(skips: list[_ElectricConstraintSkip]) -> Non
                 category=_CATEGORY,
                 title=f"Electric constraints without a term not converted ({len(termless)})",
                 summary=(
-                    "The listed electric constraints have no ger_usih, "
-                    "ger_usit or ener_interc term the case can carry, so the "
+                    "The listed electric constraints write no generation or "
+                    "interchange term, or none left once the terms that are "
+                    "zero in the source model too are left out, so the "
                     "conversion leaves them out."
                 ),
                 table=DiagnosticTable(

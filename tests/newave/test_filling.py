@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+
+import pandas as pd
+import pytest
 
 from novomodelo_bridge.newave.filling import (
     expansion_machine_counts,
+    exph_dropped_machines,
+    exph_machine_stages,
+    exph_unit_rows,
     filling_completion_date,
     filling_min_rate_m3s,
     filling_schedule,
@@ -13,6 +21,12 @@ from novomodelo_bridge.newave.filling import (
     stage_id,
     zeta,
 )
+from novomodelo_bridge.newave.horizon import study_horizon
+
+if TYPE_CHECKING:
+    from inewave.newave import Dger
+
+    from novomodelo_bridge.newave.horizon import StudyHorizon
 
 
 def test_filling_completion_date_adds_duration_months() -> None:
@@ -115,6 +129,139 @@ def test_online_machines_clamps_to_entry_stage() -> None:
 def test_online_machines_partial_groups() -> None:
     # Two conjuntos entering different stages; query stage 5 -> only group 1.
     assert online_machines([(1, 5), (2, 7)], 2, 5) == {1: 1}
+
+
+def _exph_horizon(
+    study_months: int | None, *, post_study_months: int | None = None
+) -> StudyHorizon:
+    dger = SimpleNamespace(
+        ano_inicio_estudo=2024,
+        mes_inicio_estudo=1,
+        num_anos_estudo=3,
+        num_anos_pos_estudo=1,
+    )
+    return study_horizon(
+        cast("Dger", dger),
+        study_months=study_months,
+        post_study_months=post_study_months,
+    )
+
+
+def _exph_machines() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "codigo_usina": [10, 10],
+            "data_entrada_operacao": [
+                pd.Timestamp(2025, 3, 1),
+                pd.Timestamp(2026, 5, 1),
+            ],
+            "conjunto_maquina_entrada": [1, 1],
+        }
+    )
+
+
+def _late_exph_machines() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "codigo_usina": [10, 10, 10, 10],
+            "data_entrada_operacao": [
+                pd.Timestamp(2025, 3, 1),
+                pd.Timestamp(2026, 5, 1),
+                pd.Timestamp(2027, 3, 1),
+                pd.Timestamp(2028, 2, 1),
+            ],
+            "conjunto_maquina_entrada": [1, 1, 1, 1],
+        }
+    )
+
+
+def test_exph_machine_stages_lists_every_dated_machine() -> None:
+    assert exph_machine_stages(_late_exph_machines(), 10, _exph_horizon(None)) == [
+        (1, 14),
+        (1, 28),
+        (1, 38),
+        (1, 49),
+    ]
+
+
+def test_exph_unit_rows_leaves_out_machines_after_the_transition() -> None:
+    # The deck has 36 study stages; at 24 the 2026-05 machine (stage 28) is
+    # dated after the transition, the 2025-03 one (stage 14) is not.
+    assert exph_unit_rows(_exph_machines(), 10, _exph_horizon(24)) == ((1, 14),)
+
+
+def test_exph_unit_rows_keeps_every_machine_on_the_full_horizon() -> None:
+    assert exph_unit_rows(_exph_machines(), 10, _exph_horizon(None)) == (
+        (1, 14),
+        (1, 28),
+    )
+
+
+def test_exph_dropped_machines_counts_the_machines_after_the_transition() -> None:
+    assert exph_dropped_machines(_exph_machines(), 10, _exph_horizon(24)) == {1: 1}
+    assert exph_dropped_machines(_exph_machines(), 10, _exph_horizon(12)) == {1: 2}
+
+
+def test_exph_dropped_machines_is_empty_on_the_full_horizon() -> None:
+    assert not exph_dropped_machines(_exph_machines(), 10, _exph_horizon(None))
+
+
+@pytest.mark.parametrize(
+    ("post_study_months", "expected"),
+    [
+        pytest.param(0, ((1, 14), (1, 28)), id="q-zero"),
+        pytest.param(6, ((1, 14), (1, 28), (1, 38)), id="part-year"),
+    ],
+)
+def test_exph_unit_rows_leaves_out_machines_past_fewer_post_study_months(
+    post_study_months: int, expected: tuple[tuple[int, int], ...]
+) -> None:
+    # The deck's post-study ends at stage 48; at Q = 0 (cutoff 36) and Q = 6
+    # (cutoff 42) the machines at or after the cutoff never enter.
+    horizon = _exph_horizon(None, post_study_months=post_study_months)
+
+    assert exph_unit_rows(_late_exph_machines(), 10, horizon) == expected
+
+
+@pytest.mark.parametrize(
+    "post_study_months",
+    [pytest.param(24, id="two-years"), pytest.param(18, id="part-year")],
+)
+def test_exph_unit_rows_leaves_out_machines_past_the_decks_end_in_added_months(
+    post_study_months: int,
+) -> None:
+    # The cutoff stays at the deck's end (stage 48): the 2028-02 machine (stage
+    # 49) is past it and never enters, though the case runs on.
+    horizon = _exph_horizon(None, post_study_months=post_study_months)
+
+    assert exph_unit_rows(_late_exph_machines(), 10, horizon) == (
+        (1, 14),
+        (1, 28),
+        (1, 38),
+    )
+
+
+def test_exph_dropped_machines_counts_the_machines_at_or_after_the_cutoff() -> None:
+    dropped = {
+        q: exph_dropped_machines(
+            _late_exph_machines(), 10, _exph_horizon(None, post_study_months=q)
+        )
+        for q in (0, 6, 18, 24)
+    }
+
+    assert dropped == {0: {1: 2}, 6: {1: 1}, 18: {1: 1}, 24: {1: 1}}
+
+
+@pytest.mark.parametrize(
+    ("post_study_months", "kept"),
+    [pytest.param(12, 4, id="deck-post-study"), pytest.param(0, 2, id="one-year-less")],
+)
+def test_exph_unit_rows_follows_the_post_study_gate(
+    post_study_months: int, kept: int
+) -> None:
+    horizon = _exph_horizon(None, post_study_months=post_study_months)
+
+    assert len(exph_unit_rows(_late_exph_machines(), 10, horizon)) == kept
 
 
 class TestExpansionMachineCounts:

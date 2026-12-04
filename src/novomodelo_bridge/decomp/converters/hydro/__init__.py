@@ -52,9 +52,6 @@ from novomodelo_bridge.decomp.converters.hydro.bounds import (
     stage_availability_factors as stage_availability_factors,
 )
 from novomodelo_bridge.decomp.converters.hydro.entity import (
-    _converted_initial_volumes as _converted_initial_volumes,
-)
-from novomodelo_bridge.decomp.converters.hydro.entity import (
     _downstream_in as _downstream_in,
 )
 from novomodelo_bridge.decomp.converters.hydro.entity import (
@@ -70,10 +67,16 @@ from novomodelo_bridge.decomp.converters.hydro.entity import (
     convert_initial_storage as convert_initial_storage,
 )
 from novomodelo_bridge.decomp.converters.hydro.entity import (
+    converted_initial_volumes as converted_initial_volumes,
+)
+from novomodelo_bridge.decomp.converters.hydro.entity import (
     initial_volume_percentages as initial_volume_percentages,
 )
 from novomodelo_bridge.decomp.converters.hydro.entity import (
     read_hidr as read_hidr,
+)
+from novomodelo_bridge.decomp.converters.hydro.entity import (
+    unit_group_buses as unit_group_buses,
 )
 from novomodelo_bridge.decomp.converters.hydro.productivity import (
     _stored_energy_productivity_mw_per_m3s as _stored_energy_productivity_mw_per_m3s,

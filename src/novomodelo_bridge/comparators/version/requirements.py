@@ -64,7 +64,8 @@ _FPHA = "hydro_models/fpha_hyperplanes.parquet"
 _HYDRO_BOUNDS = "constraints/hydro_bounds.parquet"
 _LINE_BOUNDS = "constraints/line_bounds.parquet"
 _LOAD_STATS = "scenarios/load_seasonal_stats.parquet"
-_ECHO = "generic_constraints/resolved_echo.parquet"
+_ECHO_ROWS = "generic_constraints/rows.parquet"
+_ECHO_TERMS = "generic_constraints/terms.parquet"
 _THERMAL_LIST = ENTITY_LIST_KEYS["thermal"]
 _LINE_LIST = ENTITY_LIST_KEYS["line"]
 _GENERIC_CONSTRAINT_LIST = ENTITY_LIST_KEYS["generic_constraint"]
@@ -235,17 +236,29 @@ REQUIREMENTS: Mapping[str, SectionRequirement] = MappingProxyType(
                 GENERIC_CONSTRAINTS,
                 {
                     _GENERIC_CONSTRAINT_LIST: _NO_COLUMNS,
-                    _ECHO: frozenset(
+                    _ECHO_ROWS: frozenset(
+                        {
+                            "constraint_id",
+                            "stage_id",
+                            "block_id",
+                            "bound_lower",
+                            "bound_upper",
+                            "lower_per_solve",
+                            "upper_per_solve",
+                            "has_active_when",
+                        }
+                    ),
+                    _ECHO_TERMS: frozenset(
                         {
                             "constraint_id",
                             "stage_id",
                             "block_id",
                             "term_index",
                             "variable_kind",
-                            "variable",
+                            "variable_entity_id",
+                            "variable_block_id",
+                            "variable_bus_id",
                             "coefficient",
-                            "bound_lower",
-                            "bound_upper",
                         }
                     ),
                 },

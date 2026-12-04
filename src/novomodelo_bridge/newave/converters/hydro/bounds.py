@@ -48,8 +48,8 @@ from novomodelo_bridge.newave.converters.hydro.overrides import (
     percent_of_useful_volume,
     read_cadastro,
 )
-from novomodelo_bridge.newave.converters.hydro.productivity import _total_study_stages
 from novomodelo_bridge.newave.filling import (
+    exph_dropped_machines,
     exph_unit_rows,
     filling_schedule,
     hreg_with_machines,
@@ -325,7 +325,7 @@ def _stage_caps(
     ]
     temporal_overrides = _extract_temporal_overrides(case, confhd_codes)
     expansion = _expansion_configs(case, cadastro)
-    total_stages = _total_study_stages(case)
+    total_stages = case.horizon.total_stages
     stage_caps: list[_StageCap] = []
     if total_stages <= 0:
         return stage_caps
@@ -575,13 +575,13 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
     if not hydro_ids:
         return None
 
-    # Extrapolate to post-study period by cycling the last calendar year's
-    # Jan–Dec pattern from dsvagua.  The last year of dsvagua always contains
-    # a full Jan–Dec cycle.  We build a template keyed by calendar month
-    # (1–12) and map each post-study stage to its calendar month.
+    # Extrapolate to post-study period by cycling a per-plant Jan–Dec template
+    # keyed by calendar month (1–12); each post-study stage takes the value of
+    # its calendar month.  The template is the last calendar year present in
+    # dsvagua; on a shortened horizon it is the 12 stages before the transition,
+    # because the transition cuts the last year short.
     if num_post_study_stages > 0:
-        # Build per-plant template: hydro_id -> {calendar_month: value}
-        # using the last calendar year present in dsvagua per plant.
+        # Build per-plant template: hydro_id -> {calendar_month: value}.
         plant_by_date: dict[int, dict[tuple[int, int], float]] = {}
         for hid, sid, val in zip(hydro_ids, stage_ids, values):
             # Recover calendar (year, month) from stage_id.
@@ -596,11 +596,17 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
             existing_stages.setdefault(hid, set()).add(sid)
 
         for hid, date_map in plant_by_date.items():
-            last_year = max(y for y, _m in date_map)
             template: dict[int, float] = {}
-            for m in range(1, 13):
-                if (last_year, m) in date_map:
-                    template[m] = date_map[(last_year, m)]
+            if horizon.is_shortened:
+                for t in range(horizon.study_months, horizon.study_months + 12):
+                    source = horizon.post_study_source_stage(t, seasonalize=True)
+                    if source is not None and (hid, source) in accumulated:
+                        template[horizon.year_month(t)[1]] = accumulated[(hid, source)]
+            else:
+                last_year = max(y for y, _m in date_map)
+                for m in range(1, 13):
+                    if (last_year, m) in date_map:
+                        template[m] = date_map[(last_year, m)]
 
             if not template:
                 continue
@@ -677,6 +683,7 @@ class _BoundRow(NamedTuple):
     min_outflow_m3s: float | None = None
     min_generation_mw: float | None = None
     max_generation_mw: float | None = None
+    filling_min_rate_m3s: float | None = None
 
 
 def _step_function(
@@ -862,7 +869,9 @@ def _filling_ramp_caps(
     """Each filling plant's caps over its pre-operating window
     ``[0, full_online_sid)``, clamped to the horizon, so the parquet carries the
     true 0→full capacity profile; from ``full_online_sid`` the ``hydros.json``
-    caps apply.
+    caps apply. A plant with machines dated after a shortened horizon's
+    transition keeps its rows to the horizon's end: ``hydros.json`` declares the
+    registry, those machines included, and they never enter.
 
     ``online_machines`` clamps every unit's entry up to ``entry_sid``, so the
     filling stages get zero caps and ``[entry_sid, full_online_sid)`` the caps of
@@ -871,15 +880,18 @@ def _filling_ramp_caps(
     """
     caps: list[_RampCap] = []
     for plant in plants:
-        unit_rows = exph_unit_rows(
-            exph_df, plant.code, horizon.start_year, horizon.start_month
-        )
-        if not unit_rows:
+        unit_rows = exph_unit_rows(exph_df, plant.code, horizon)
+        dropped = exph_dropped_machines(exph_df, plant.code, horizon)
+        if not (unit_rows or dropped):
             continue
         hreg = cadastro.loc[plant.code]
         # A plant entering at or after the horizon end never operates
         # in-study, so every in-study stage gets a zero-cap row.
-        full_online_sid = max(max(usid, plant.entry_sid) for _c, usid in unit_rows)
+        full_online_sid = (
+            horizon.total_stages
+            if dropped
+            else max(max(usid, plant.entry_sid) for _c, usid in unit_rows)
+        )
         for s in range(min(full_online_sid, horizon.total_stages)):
             max_turbined, max_generation = _reduced_caps(
                 hreg, online_machines(unit_rows, plant.entry_sid, s)
@@ -926,19 +938,26 @@ def _expansion_ramp_caps(
 
 
 def _drop_outflow_before_filling(
-    rows: list[_BoundRow], plants: Sequence[_FillingPlant]
+    rows: list[_BoundRow], plants: Sequence[_FillingPlant], horizon: StudyHorizon
 ) -> list[_BoundRow]:
     """*rows* without a filling plant's VAZMINT on its stages before filling
     starts, reported in one INFO note: the river passes the site untouched
-    there, so the minimum cannot bind."""
+    there, so the minimum cannot bind. A filling that starts at or after the
+    cutoff never starts in the case, so every stage counts."""
     by_hydro = {plant.hydro_id: plant for plant in plants}
+    starts = {
+        plant.hydro_id: horizon.total_stages
+        if horizon.after_cutoff(plant.start_sid)
+        else plant.start_sid
+        for plant in plants
+    }
     kept: list[_BoundRow] = []
     dropped: dict[_FillingPlant, list[tuple[int, float]]] = {}
     for row in rows:
         plant = by_hydro.get(row.hydro_id)
         if (
             plant is None
-            or row.stage_id >= plant.start_sid
+            or row.stage_id >= starts[row.hydro_id]
             or row.min_outflow_m3s is None
         ):
             kept.append(row)
@@ -1097,7 +1116,54 @@ def _floor_cut_diagnostic(
     )
 
 
-def _bounds_table(rows: list[_BoundRow], *, with_max_generation: bool) -> pa.Table:
+def _hold_at_dead_volume(
+    deck_rows: list[_BoundRow],
+    plants: Sequence[_FillingPlant],
+    cadastro: pd.DataFrame,
+    horizon: StudyHorizon,
+) -> list[_BoundRow]:
+    """One row per ``(hydro_id, stage_id)``, holding a filling the cutoff
+    cuts at its dead volume from the deck's entry to the horizon end.
+
+    Such a plant is written with its entry at the horizon end, so on
+    ``[entry_sid, total_stages)`` it must not operate: the stage maximum is its
+    minimum storage and the zero filling rate asks the filling target for no
+    more water. A held stage keeps the other fields of its MODIF/GHMIN or ramp
+    row; its storage floor stays at or below the dead volume, since a floor
+    above it would have
+    :func:`~novomodelo_bridge.core.emission_checks.clamp_hydro_bounds_to_declared`
+    raise the ceiling back.
+    """
+    dead_volume = {
+        (plant.hydro_id, stage_id): float(cadastro.loc[plant.code, "volume_minimo"])
+        for plant in plants
+        if not horizon.after_cutoff(plant.start_sid)
+        and horizon.after_cutoff(plant.entry_sid)
+        for stage_id in range(plant.entry_sid, horizon.total_stages)
+    }
+    rows: list[_BoundRow] = []
+    for row in deck_rows:
+        volume = dead_volume.pop((row.hydro_id, row.stage_id), None)
+        if volume is None:
+            rows.append(row)
+            continue
+        rows.append(
+            row._replace(
+                min_storage_hm3=_at_most(row.min_storage_hm3, volume, None),
+                max_storage_hm3=volume,
+                filling_min_rate_m3s=0.0,
+            )
+        )
+    rows.extend(
+        _BoundRow(hydro_id, stage_id, max_storage_hm3=volume, filling_min_rate_m3s=0.0)
+        for (hydro_id, stage_id), volume in dead_volume.items()
+    )
+    return rows
+
+
+def _bounds_table(
+    rows: list[_BoundRow], *, with_max_generation: bool, with_filling_rate: bool
+) -> pa.Table:
     columns = {
         "hydro_id": pa.array([r.hydro_id for r in rows], type=pa.int32()),
         "stage_id": pa.array([r.stage_id for r in rows], type=pa.int32()),
@@ -1126,6 +1192,10 @@ def _bounds_table(rows: list[_BoundRow], *, with_max_generation: bool) -> pa.Tab
     if with_max_generation:
         columns["max_generation_mw"] = pa.array(
             [r.max_generation_mw for r in rows], type=pa.float64()
+        )
+    if with_filling_rate:
+        columns["filling_min_rate_m3s"] = pa.array(
+            [r.filling_min_rate_m3s for r in rows], type=pa.float64()
         )
     return pa.table(columns).sort_by(
         [("hydro_id", "ascending"), ("stage_id", "ascending")]
@@ -1195,13 +1265,7 @@ def convert_storage_bounds(
     if case.files.ghmin is not None and not switches.ghmin.on:
         emit(switch_off_diagnostic(switches.ghmin), logger=_LOG)
     else:
-        ghmin_by_plant_stage = _read_ghmin_per_stage(
-            case,
-            horizon.start_year,
-            horizon.start_month,
-            horizon.study_months,
-            horizon.total_stages,
-        )
+        ghmin_by_plant_stage = _read_ghmin_per_stage(case, horizon)
 
     rows = _modif_ghmin_rows(
         temporal_overrides,
@@ -1213,16 +1277,19 @@ def convert_storage_bounds(
         seasonalize_vmint=sazonaliza_vmint,
     )
     ramp_caps: list[_RampCap] = []
+    filling: list[_FillingPlant] = []
     if filling_codes and exph_df is not None:
         filling = _filling_plants(exph_df, filling_codes, cadastro, id_map, horizon)
-        rows = _drop_outflow_before_filling(rows, filling)
+        rows = _drop_outflow_before_filling(rows, filling, horizon)
         ramp_caps = _filling_ramp_caps(filling, exph_df, cadastro, horizon)
     ramp_caps += _expansion_ramp_caps(case, id_map, cadastro, rows)
     rows = _merge_ramp_caps(rows, ramp_caps)
+    rows = _hold_at_dead_volume(rows, filling, cadastro, horizon)
 
     if not rows:
         return None
     return _bounds_table(
         rows,
         with_max_generation=any(row.max_generation_mw is not None for row in rows),
+        with_filling_rate=any(row.filling_min_rate_m3s is not None for row in rows),
     )

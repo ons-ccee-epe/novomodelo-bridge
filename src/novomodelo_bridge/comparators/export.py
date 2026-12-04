@@ -23,6 +23,7 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.comparators.manifest import ComparisonManifest
+from novomodelo_bridge.core.compared_horizon import compared_horizon_of
 from novomodelo_bridge.novomodelo.readers import (
     novomodelo_software_version,
     read_novomodelo_training_metadata,
@@ -147,7 +148,8 @@ def write_artifacts(
     itself. ``metadata.json`` is a round-trip side effect of
     :meth:`ComparisonDataset.to_dir` (needed by ``from_dir``) and is
     intentionally excluded from the list. The manifest's
-    :attr:`~ComparisonManifest.top_divergences` mirrors the dataset metadata.
+    :attr:`~ComparisonManifest.top_divergences` and
+    :attr:`~ComparisonManifest.study_horizon` mirror the dataset metadata.
 
     Args:
         dataset: The validated canonical dataset to export.
@@ -185,6 +187,7 @@ def write_artifacts(
     diagnostics_summary = dict(
         Counter(str(entry.get("severity")) for entry in diagnostics or [])
     )
+    record = compared_horizon_of(dataset.metadata)
     manifest = ComparisonManifest.create(
         command,
         source_dir,
@@ -194,6 +197,7 @@ def write_artifacts(
         input_files=input_files,
         diagnostics_summary=diagnostics_summary,
         diagnostics=diagnostics,
+        study_horizon=None if record is None else record.to_dict(),
     )
     manifest.artifacts = sorted(written)
     manifest.top_divergences = top_divergences
