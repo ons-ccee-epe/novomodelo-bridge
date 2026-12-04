@@ -10,6 +10,8 @@ an output is listed in that output's ``reads``.
 
 from __future__ import annotations
 
+import dataclasses
+import inspect
 import json
 import textwrap
 from pathlib import Path
@@ -17,6 +19,10 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
+from novomodelo_bridge.novomodelo.boundary_conditions import (
+    BoundaryFiles,
+    plant_keyed_boundary,
+)
 from scripts.lineage import model, render, trace
 
 _TRACKS = model.TRACKS
@@ -266,3 +272,243 @@ def test_only_frozen_dataclass_fields_are_traced(
     )
     monkeypatch.setattr(trace, "SRC", tmp_path / "novomodelo_bridge")
     assert trace.trace("newave") == {"a.parquet": {("sistema", None)}}
+
+
+def _trace_synthetic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conv: str, pipeline: str
+) -> dict[str, set[trace.Token]]:
+    """``trace.trace("newave")`` over a synthetic ``conv.py`` and ``pipeline.py``."""
+    package = tmp_path / "novomodelo_bridge" / "newave"
+    package.mkdir(parents=True)
+    (package / "conv.py").write_text(textwrap.dedent(conv), encoding="utf-8")
+    (package / "pipeline.py").write_text(textwrap.dedent(pipeline), encoding="utf-8")
+    monkeypatch.setattr(trace, "SRC", tmp_path / "novomodelo_bridge")
+    return trace.trace("newave")
+
+
+def test_a_frozen_dataclass_field_is_followed_inside_a_larger_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``<param>.<field>`` is followed wherever it sits in a written value, under
+    the same limits as a whole-value write; the bare parameter contributes
+    nothing, even when another function assigns a name equal to it."""
+    traced = _trace_synthetic(
+        tmp_path,
+        monkeypatch,
+        """\
+        def build(case):
+            return case.sistema
+
+
+        def pair(case):
+            return case.dger, case.patamar
+
+
+        def wrap(value, case):
+            return case.conft
+
+
+        def stray(case):
+            return case.hidr
+        """,
+        """\
+        from dataclasses import dataclass
+
+        from novomodelo_bridge.newave import conv
+
+
+        @dataclass(frozen=True)
+        class _Built:
+            table: object
+            other: object
+
+
+        def _build(case) -> _Built:
+            first, second = conv.pair(case)
+            return _Built(table=conv.build(case), other=first)
+
+
+        @dataclass
+        class _Open:
+            table: object
+
+
+        def _build_open(case) -> _Open:
+            return _Open(table=conv.build(case))
+
+
+        def _stray(case) -> None:
+            built = conv.stray(case)
+
+
+        def _write(writer, case, built: _Built, open_: _Open) -> None:
+            writer.write_parquet("nested.parquet", conv.wrap(built.table, case))
+            writer.write_parquet("unpacked.parquet", conv.wrap(built.other, case))
+            writer.write_parquet("open.parquet", conv.wrap(open_.table, case))
+        """,
+    )
+    assert traced == {
+        "nested.parquet": {("sistema", None), ("conft", None)},
+        "open.parquet": {("conft", None)},
+    }
+
+
+def test_a_tuple_unpack_is_followed_by_position_into_a_pipeline_function(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A name unpacked from a pipeline-module function whose only return is a tuple
+    literal of the same length takes its own position's flow, not its siblings';
+    any other unpack stays untraced."""
+    traced = _trace_synthetic(
+        tmp_path,
+        monkeypatch,
+        """\
+        def build(case):
+            return case.sistema
+
+
+        def other(case):
+            return case.dger
+
+
+        def pair(case):
+            return case.patamar, case.conft
+        """,
+        """\
+        from novomodelo_bridge.newave import conv
+
+
+        def _pair(case):
+            table = conv.build(case)
+            side = conv.other(case)
+            return table, side
+
+
+        def _triple(case):
+            return conv.build(case), conv.other(case), conv.build(case)
+
+
+        def _branching(case, flag):
+            if flag:
+                return conv.build(case), conv.other(case)
+            return conv.other(case), conv.build(case)
+
+
+        def _starred(case):
+            rest = [conv.other(case)]
+            return conv.build(case), *rest
+
+
+        def _write(writer, case, flag) -> None:
+            table, side = _pair(case)
+            writer.write_parquet("table.parquet", table)
+            writer.write_parquet("side.parquet", side)
+            wide, narrow = _triple(case)
+            writer.write_parquet("wide.parquet", wide)
+            left, right = _branching(case, flag)
+            writer.write_parquet("left.parquet", left)
+            head, tail = _starred(case)
+            writer.write_parquet("head.parquet", head)
+            foreign, sibling = conv.pair(case)
+            writer.write_parquet("foreign.parquet", foreign)
+        """,
+    )
+    assert traced == {
+        "table.parquet": {("sistema", None)},
+        "side.parquet": {("dger", None)},
+    }
+
+
+def test_plant_keyed_boundary_fields_follow_only_the_arguments_that_feed_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each field of the result takes the flow of its feeding arguments only, read
+    from the call or from a name assigned from it; the whole result and any other
+    function's result are not covered."""
+    traced = _trace_synthetic(
+        tmp_path,
+        monkeypatch,
+        """\
+        def initial(case):
+            return case.dger
+
+
+        def calendar(case):
+            return case.patamar
+
+
+        def stage_list(case):
+            return case.sistema
+
+
+        def extra(case):
+            return case.hidr
+
+
+        def mix(first, second, third, case):
+            return case.conft
+        """,
+        """\
+        from novomodelo_bridge.newave import conv
+        from novomodelo_bridge.novomodelo.boundary_conditions import plant_keyed_boundary
+
+
+        def _write(writer, case, parts) -> None:
+            initial = conv.initial(case)
+            post_study = conv.calendar(case)
+            stages = conv.stage_list(case)
+            boundary = plant_keyed_boundary(initial, post_study, stages)
+            writer.write_json("named_bc.json", boundary.boundary_conditions)
+            writer.write_json("named_stages.json", boundary.stages)
+            writer.write_json("whole.json", boundary)
+            writer.write_json(
+                "called_bc.json",
+                plant_keyed_boundary(initial, post_study, stages).boundary_conditions,
+            )
+            writer.write_json(
+                "keyword_bc.json",
+                plant_keyed_boundary(
+                    stages=stages, post_study=None, initial_conditions=initial
+                ).boundary_conditions,
+            )
+            writer.write_json(
+                "nested.json",
+                {
+                    "stages": plant_keyed_boundary(initial, post_study, stages).stages,
+                    "extra": conv.extra(case),
+                },
+            )
+            writer.write_json(
+                "starred.json",
+                plant_keyed_boundary(*parts, stages).boundary_conditions,
+            )
+            writer.write_json(
+                "other.json", conv.mix(initial, post_study, stages, case).stages
+            )
+        """,
+    )
+    assert traced == {
+        "named_bc.json": {("dger", None), ("patamar", None)},
+        "named_stages.json": {("sistema", None)},
+        "called_bc.json": {("dger", None), ("patamar", None)},
+        "keyword_bc.json": {("dger", None)},
+        "nested.json": {("sistema", None), ("hidr", None)},
+        "other.json": {
+            ("conft", None),
+            ("dger", None),
+            ("patamar", None),
+            ("sistema", None),
+        },
+    }
+
+
+def test_the_boundary_feeds_match_plant_keyed_boundary() -> None:
+    """The tracer's mapping is keyed by the function's parameters and covers
+    exactly the fields it returns, so a signature or result change fails here."""
+    assert list(trace._BOUNDARY_FEEDS) == list(
+        inspect.signature(plant_keyed_boundary).parameters
+    )
+    assert trace._BOUNDARY_FIELDS == {f.name for f in dataclasses.fields(BoundaryFiles)}
+    assert trace._BOUNDARY_FUNCTION == (
+        f"{plant_keyed_boundary.__module__}.{plant_keyed_boundary.__qualname__}"
+    )
