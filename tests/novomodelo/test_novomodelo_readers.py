@@ -2970,7 +2970,6 @@ class TestReadNovomodeloRequiredEntities:
         exc = self._fails(output_dir, "hydros.json", SourceFileError)
 
         assert exc.path == str(tmp_path / "system" / "hydros.json")
-        assert exc.path.endswith("system/hydros.json")
         assert exc.field is None
         assert str(exc) == (
             f"system/hydros.json was not found for the Novomodelo output {output_dir}."
