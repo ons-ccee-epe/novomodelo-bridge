@@ -54,6 +54,7 @@ _LOG = logging.getLogger(__name__)
 class CutInput:
     """One `cortdeco` cut, in Novomodelo's raw sign and units, in DECOMP block order.
 
+    `intercept` already holds the storage term premises P16 and P17 fold in.
     `pi_varm[i]` is hydro position `i`'s storage coefficient, ordered like
     `codigos_uhes`. `pi_qdefp` prices each travel-time plant's lagged release
     in R$/hm³ (premise P3). `pi_gnl` is already in R$/MWh with Novomodelo's sign

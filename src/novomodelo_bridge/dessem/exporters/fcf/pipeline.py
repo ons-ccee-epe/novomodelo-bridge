@@ -74,7 +74,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     discount_factors,
     downstream_positions,
     first_node_per_stage,
-    frozen_storage_offset,
+    folded_storage_term,
     gnl_block,
     gnl_committed_costs,
     gnl_drop_audit,
@@ -88,6 +88,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     storage_plant_ids,
     submarket_for_bus,
     tree_indices,
+    written_min_storage_hm3,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     PolicyFormatError,
@@ -761,13 +762,17 @@ def _assemble_cuts(
     trunk_pool_ids: tuple[int, ...],
     plant_ids: tuple[int, ...],
     omitted_storage: frozenset[int],
-    frozen_storage_hm3: Mapping[int, float],
+    folded_storage_hm3: Mapping[int, Mapping[int, float]],
     offsets: Any,
     travel_time: tuple[TravelTimePlant, ...],
     stages: tuple[StageInfo, ...],
     gnl_deliveries: GnlDeliveries,
 ) -> list[list[CutInput]]:
-    """Assemble cut inputs from pools."""
+    """Assemble cut inputs from pools.
+
+    *folded_storage_hm3* holds, per pool id, the volume each folded hydro's
+    storage is valued at in that pool's cuts.
+    """
     cuts: list[list[CutInput]] = []
     for pool_id in trunk_pool_ids:
         pool = pools[pool_id]
@@ -787,7 +792,9 @@ def _assemble_cuts(
             node_cuts.append(
                 CutInput(
                     intercept=piece.intercept
-                    + frozen_storage_offset(piece, pool.slots, frozen_storage_hm3),
+                    + folded_storage_term(
+                        piece, pool.slots, folded_storage_hm3[pool_id]
+                    ),
                     pi_varm=storage_coefficients(
                         piece, pool.slots, plant_ids, omitted_storage
                     ),
@@ -829,7 +836,7 @@ class _ExportPlan:
     trunk_pool_ids: tuple[int, ...]
     plant_ids: tuple[int, ...]
     omitted_storage: frozenset[int]
-    frozen_storage_hm3: Mapping[int, float]
+    folded_storage_hm3: Mapping[int, Mapping[int, float]]
     travel_time: tuple[TravelTimePlant, ...]
     stages: tuple[StageInfo, ...]
     n_patamares: int
@@ -866,7 +873,7 @@ def _plan_export(
                     "but the case's boundary_conditions.json (or deprecated "
                     "initial_conditions.json) holds no storage for it"
                 )
-        frozen_storage_hm3 = {
+        never_active_storage_hm3 = {
             hydro_id: inputs.initial_storage_hm3[hydro_id]
             for hydro_id in sorted(dropped)
         }
@@ -941,6 +948,20 @@ def _plan_export(
         )
         plant_ids = tuple(h for h in storage_ids if h not in omitted_storage)
         hydro_codes = plant_codes(plant_ids, source.hydros)
+        folded_storage_hm3: dict[int, Mapping[int, float]] = {}
+        for pool_id in trunk_pool_ids:
+            written_hm3 = written_min_storage_hm3(
+                inputs.hydros,
+                plant_ids,
+                source.reservoir_min_storage_hm3,
+                pools[pool_id].graph_stage_id,
+                len(inputs.stages),
+            )
+            if both := never_active_storage_hm3.keys() & written_hm3.keys():
+                raise ValueError(
+                    f"hydros {sorted(both)} are both left out of the pair and written to it"
+                )
+            folded_storage_hm3[pool_id] = {**never_active_storage_hm3, **written_hm3}
 
         # P6: GNL submarket codes
         gnl_submarket_codes = tuple(submarket_for_bus(t.bus_id) for t in gnl_thermals)
@@ -980,7 +1001,7 @@ def _plan_export(
         trunk_pool_ids=trunk_pool_ids,
         plant_ids=plant_ids,
         omitted_storage=omitted_storage,
-        frozen_storage_hm3=frozen_storage_hm3,
+        folded_storage_hm3=folded_storage_hm3,
         travel_time=travel_time,
         stages=inputs.stages,
         n_patamares=n_patamares,
@@ -1006,7 +1027,7 @@ def _write_validated_pair(
             plan.trunk_pool_ids,
             plan.plant_ids,
             plan.omitted_storage,
-            plan.frozen_storage_hm3,
+            plan.folded_storage_hm3,
             plan.offsets,
             plan.travel_time,
             plan.stages,

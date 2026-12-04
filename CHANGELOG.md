@@ -126,6 +126,9 @@ links are cobre-bridge's.
 
 #### DESSEM export
 
+- **`export dessem` writes each `cortdeco` cut's right-hand side in useful
+  volume,** measured from each plant's minimum storage in force at the cut's
+  stage. Results change; run `export dessem` again.
 - **`export dessem` reads a case holding `boundary_conditions.json` or the
   deprecated `initial_conditions.json`**, and refuses a case holding both.
   Delete the one you do not use.
