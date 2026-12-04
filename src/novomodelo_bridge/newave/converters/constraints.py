@@ -814,7 +814,13 @@ def _add_vminop_constraints(
 def _vminop_pct_by_stage(
     ree_curva: pd.DataFrame, horizon: StudyHorizon, *, seasonalize: bool
 ) -> dict[int, float]:
-    """One REE's security-curve percentage on each stage it binds, by stage id."""
+    """One REE's security-curve percentage on each stage it binds, by stage id.
+
+    A horizon that differs from the deck's ignores the rows dated at or after its
+    cutoff: a shortened study's post-study repeats or freezes the study's own
+    stages, and added post-study months read no row dated past the deck's horizon
+    end.
+    """
     # Curve percentage per stage. curva.dat only covers the study period.
     # Extend into the post-study ("Período Estático Final") per source-model's
     # rule (manual table p.32-33): seasonalize (repeat the last study year's
@@ -830,7 +836,7 @@ def _vminop_pct_by_stage(
     for _, crow in ree_curva.iterrows():
         dt: datetime = crow["data"]
         stage_id = (dt.year - start_year) * 12 + (dt.month - start_month)
-        if stage_id < 0 or stage_id >= num_stages:
+        if stage_id < 0 or stage_id >= num_stages or horizon.after_cutoff(stage_id):
             continue
         percentage = float(crow["valor"])
         seasonal_pct[dt.month] = percentage  # last value wins
@@ -1437,11 +1443,12 @@ def _parse_re_dat(
     case: NewaveCase,
     start_year: int,
     start_month: int,
-    num_stages: int,
+    end_stage: int,
     num_patamares: int = 3,
 ) -> tuple[
     dict[int, list[int]],
     dict[int, dict[tuple[int, int], float]],
+    dict[int, frozenset[int]],
 ]:
     """Parse RE.DAT into plant sets and per-stage upper bound maps.
 
@@ -1452,11 +1459,16 @@ def _parse_re_dat(
     re_dat_bounds : dict[int, dict[tuple[int, int], float]]
         ``{constraint_code: {(stage_id, block_id): upper_bound}}``.
         ``patamar=0`` in RE.DAT is expanded to all blocks.  A bound covers
-        only the stages its own row declares — the row's ``mes_fim``/
-        ``ano_fim`` ends it, and stages no row covers carry no bound.
+        only the stages its own row declares, and only those before
+        ``end_stage`` — the row's ``mes_fim``/``ano_fim`` ends it, and stages no
+        row covers carry no bound.
+    re_dat_reach : dict[int, frozenset[int]]
+        ``{constraint_code: block_ids}``: the blocks whose bound at stage
+        ``end_stage - 1`` comes from a row that continues past it.
     """
     conjuntos: dict[int, list[int]] = {}
     re_dat_bounds: dict[int, dict[tuple[int, int], float]] = {}
+    re_dat_reach: dict[int, frozenset[int]] = {}
 
     try:
         re_file = case.re_dat
@@ -1471,10 +1483,10 @@ def _parse_re_dat(
             ),
             logger=_LOG,
         )
-        return conjuntos, re_dat_bounds
+        return conjuntos, re_dat_bounds, re_dat_reach
 
     if re_file is None:
-        return conjuntos, re_dat_bounds
+        return conjuntos, re_dat_bounds, re_dat_reach
 
     # Plant sets per constraint code.
     uc_df = re_file.usinas_conjuntos
@@ -1487,12 +1499,12 @@ def _parse_re_dat(
     # Build per-constraint step-function bounds from restricoes.
     rest_df = re_file.restricoes
     if rest_df is None or rest_df.empty:
-        return conjuntos, re_dat_bounds
+        return conjuntos, re_dat_bounds, re_dat_reach
 
     for group_key, grp in rest_df.groupby("conjunto"):
         code = as_int(group_key)
-        # Collect changepoints: [(stage_id, patamar, value)]
-        changepoints: list[tuple[int, int, float]] = []
+        # Collect changepoints: [(stage_id, patamar, value, row's last stage)]
+        changepoints: list[tuple[int, int, float, int]] = []
         for _, row in grp.iterrows():
             mi = int(row["mes_inicio"])
             ai = int(row["ano_inicio"])
@@ -1500,13 +1512,14 @@ def _parse_re_dat(
             af = int(row["ano_fim"])
             pat = int(row["patamar"])  # 0 = all blocks
             value = float(row["restricao"])
+            last = (af - start_year) * 12 + (mf - start_month)
 
             # Expand date range into individual stages.
             for sid in _stage_ids_between(
                 (ai, mi), (af, mf), start_year=start_year, start_month=start_month
             ):
-                if 0 <= sid < num_stages:
-                    changepoints.append((sid, pat, value))
+                if 0 <= sid < end_stage:
+                    changepoints.append((sid, pat, value, last))
 
         if not changepoints:
             continue
@@ -1514,17 +1527,21 @@ def _parse_re_dat(
         # Patamar 0 sorts first, so a patamar-specific row wins its block.
         changepoints.sort()
         stage_bounds: dict[tuple[int, int], float] = {}
+        last_at_end: dict[int, int] = {}
 
-        for sid, pat, val in changepoints:
-            if pat == 0:
-                for b in range(num_patamares):
-                    stage_bounds[(sid, b)] = val
-            else:
-                stage_bounds[(sid, pat - 1)] = val
+        for sid, pat, val, last in changepoints:
+            blocks = range(num_patamares) if pat == 0 else (pat - 1,)
+            for b in blocks:
+                stage_bounds[(sid, b)] = val
+                if sid == end_stage - 1:
+                    last_at_end[b] = last
 
         re_dat_bounds[code] = stage_bounds
+        re_dat_reach[code] = frozenset(
+            b for b, last in last_at_end.items() if last >= end_stage
+        )
 
-    return conjuntos, re_dat_bounds
+    return conjuntos, re_dat_bounds, re_dat_reach
 
 
 class ElectricConstraintResult(NamedTuple):
@@ -1549,7 +1566,10 @@ def convert_electric_constraints(
     bounds.  Both sources register every limit with a start and an end
     period, and a bound is emitted only for the stages its own registration
     covers: a constraint declared for part of the horizon is absent from the
-    rest of it.
+    rest of it, except that from the cutoff of a horizon that differs from the
+    deck's each stage repeats the stage in its calendar month among the 12
+    before the cutoff, or the stage before the cutoff for a limit that enters
+    after that month and continues past the cutoff.
 
     Parameters
     ----------
@@ -1667,6 +1687,7 @@ class _ElectricSources:
     csv_bounds: dict[int, list[_ElectricLimit]]
     re_conjuntos: dict[int, list[int]]
     re_dat_bounds: dict[int, dict[tuple[int, int], float]]
+    re_dat_reach: dict[int, frozenset[int]]
 
 
 class _ElectricGrid(NamedTuple):
@@ -1684,6 +1705,10 @@ class _ElectricBounds(NamedTuple):
     csv_sup: dict[tuple[int, int], float]
     csv_inf: dict[tuple[int, int], float]
     re_sup: dict[tuple[int, int], float]
+    csv_span: tuple[int, int]
+    """First and last stage of the constraint's restricao-eletrica.csv lifetime."""
+    re_reach: frozenset[int]
+    """Blocks whose RE.DAT bound at the stage before the cutoff continues past it."""
 
     @property
     def has_sup(self) -> bool:
@@ -1692,6 +1717,14 @@ class _ElectricBounds(NamedTuple):
     @property
     def has_inf(self) -> bool:
         return bool(self.csv_inf)
+
+
+class _BlockStages(NamedTuple):
+    """The stages on which each limit holds a cell in one block."""
+
+    re_sup: frozenset[int]
+    csv_sup: frozenset[int]
+    csv_inf: frozenset[int]
 
 
 def _enabled_electric_sources(case: NewaveCase) -> tuple[Path | None, bool]:
@@ -1728,17 +1761,18 @@ def _read_electric_sources(
 
     re_conjuntos: dict[int, list[int]] = {}
     re_dat_bounds: dict[int, dict[tuple[int, int], float]] = {}
+    re_dat_reach: dict[int, frozenset[int]] = {}
     if has_re_dat:
-        re_conjuntos, re_dat_bounds = _parse_re_dat(
+        re_conjuntos, re_dat_bounds, re_dat_reach = _parse_re_dat(
             case,
             horizon.start_year,
             horizon.start_month,
-            horizon.total_stages,
+            horizon.cutoff_stage,
             num_patamares,
         )
 
     sources = _ElectricSources(
-        formulas, horizons, csv_bounds, re_conjuntos, re_dat_bounds
+        formulas, horizons, csv_bounds, re_conjuntos, re_dat_bounds, re_dat_reach
     )
     return sources, _ElectricGrid(horizon, num_patamares, cutoff)
 
@@ -1835,7 +1869,9 @@ def _electric_bounds(
     """Constraint ``cod``'s restricao-eletrica.csv limits and RE.DAT ceilings.
 
     A csv limit is clipped to the constraint's ``RE-HORIZ-PER`` window, or to the
-    study years when it declares none.
+    study years when it declares none, and to the stages before the cutoff of a
+    horizon that differs from the deck's; from the cutoff the csv's part repeats
+    only while that window covers the stage before it.
     """
     csv_sup: dict[tuple[int, int], float] = {}
     csv_inf: dict[tuple[int, int], float] = {}
@@ -1854,13 +1890,19 @@ def _electric_bounds(
             start_year=start_year,
             start_month=start_month,
         ):
-            if 0 <= sid < horizon.total_stages:
+            if 0 <= sid < horizon.total_stages and not horizon.after_cutoff(sid):
                 if limit.upper is not None:
                     csv_sup[(sid, block_id)] = limit.upper
                 if limit.lower is not None:
                     csv_inf[(sid, block_id)] = limit.lower
 
-    return _ElectricBounds(csv_sup, csv_inf, sources.re_dat_bounds.get(cod, {}))
+    return _ElectricBounds(
+        csv_sup,
+        csv_inf,
+        sources.re_dat_bounds.get(cod, {}),
+        (horizon.stage_of(*horiz_ini), horizon.stage_of(*horiz_fin)),
+        sources.re_dat_reach.get(cod, frozenset()),
+    )
 
 
 def _add_electric_constraint(
@@ -1874,7 +1916,10 @@ def _add_electric_constraint(
     """Add ``RE_{cod}``'s ceiling and floor and one row per declared (stage, block).
 
     The ceiling is RE.DAT's from the individualizado cutoff on and the csv's
-    elsewhere; the floor is the csv's.
+    elsewhere; the floor is the csv's. From the cutoff of a horizon that differs
+    from the deck's a stage repeats the cell of
+    :meth:`StudyHorizon.bound_source_stage`, the csv's part only while the
+    constraint's lifetime covers the stage before the cutoff.
     """
     sup_id: int | None = None
     inf_id: int | None = None
@@ -1894,17 +1939,21 @@ def _add_electric_constraint(
             slack=slack,
         )
 
-    for stage_id in range(grid.horizon.total_stages):
-        is_post_indiv = stage_id >= grid.cutoff
-
-        for block_id in range(grid.num_patamares):
-            cell = (stage_id, block_id)
-            sup_val = (
-                bounds.re_sup[cell]
-                if is_post_indiv and cell in bounds.re_sup
-                else bounds.csv_sup.get(cell)
+    block_stages = [
+        _BlockStages(
+            *(
+                frozenset(s for s, b in cells if b == block_id)
+                for cells in (bounds.re_sup, bounds.csv_sup, bounds.csv_inf)
             )
-            inf_val = bounds.csv_inf.get(cell)
+        )
+        for block_id in range(grid.num_patamares)
+    ]
+
+    for stage_id in range(grid.horizon.total_stages):
+        for block_id in range(grid.num_patamares):
+            sup_val, inf_val = _cell_limits(
+                bounds, grid, stage_id, block_id, block_stages[block_id]
+            )
             if sup_id is not None and sup_val is not None:
                 builder.add_bound_row(
                     sup_id,
@@ -1921,6 +1970,40 @@ def _add_electric_constraint(
                     lower=inf_val,
                     upper=None,
                 )
+
+
+def _cell_limits(
+    bounds: _ElectricBounds,
+    grid: _ElectricGrid,
+    stage_id: int,
+    block_id: int,
+    stages: _BlockStages,
+) -> tuple[float | None, float | None]:
+    """The ceiling and floor of one (stage, block), each read at its source stage."""
+    horizon = grid.horizon
+    first, last = bounds.csv_span
+    cutoff_stage = horizon.cutoff_stage
+    csv_lives = not horizon.after_cutoff(stage_id) or first <= cutoff_stage - 1 <= last
+
+    def csv_limit(
+        cells: dict[tuple[int, int], float], in_force: frozenset[int]
+    ) -> float | None:
+        if not csv_lives:
+            return None
+        source = horizon.bound_source_stage(
+            stage_id, in_force, reaches_cutoff=last >= cutoff_stage, entry=first
+        )
+        return None if source is None else cells[(source, block_id)]
+
+    re_source = horizon.bound_source_stage(
+        stage_id, stages.re_sup, reaches_cutoff=block_id in bounds.re_reach
+    )
+    ceiling = (
+        bounds.re_sup[(re_source, block_id)]
+        if re_source is not None and re_source >= grid.cutoff
+        else csv_limit(bounds.csv_sup, stages.csv_sup)
+    )
+    return ceiling, csv_limit(bounds.csv_inf, stages.csv_inf)
 
 
 #: ``(code, title, summary)`` of each kind of plant term outside the case,

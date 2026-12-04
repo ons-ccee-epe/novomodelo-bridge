@@ -15,8 +15,10 @@ from novomodelo_bridge import __version__
 from novomodelo_bridge.cli.args import (
     CheckArgs,
     CompareArgs,
-    ConvertArgs,
     DashboardArgs,
+    DecompConvertArgs,
+    NewaveCheckArgs,
+    NewaveConvertArgs,
 )
 from novomodelo_bridge.cli.check import _run_check, _run_decomp_check
 from novomodelo_bridge.cli.compare import _run_decomp_comparison, _run_newave_comparison
@@ -34,6 +36,7 @@ from novomodelo_bridge.cli.logging_config import restore_log_file_handler
 from novomodelo_bridge.cli.validate import (
     _partition_validation_warnings as _partition_validation_warnings,
 )
+from novomodelo_bridge.newave.horizon import MIN_STUDY_MONTHS
 from novomodelo_bridge.novomodelo.case_writer import (
     DEFAULT_FLOAT_DIGITS,
     MAX_FLOAT_DIGITS,
@@ -92,6 +95,38 @@ _JsonFloatDigitsOpt = Annotated[
             "precision. Parquet files are unaffected. Below 10 digits novomodelo may "
             "reject the case, since it cross-checks JSON values against Parquet "
             "tables and unit-group sums to a 1e-9 relative tolerance."
+        ),
+    ),
+]
+_StudyMonthsOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--study-months",
+        metavar="N",
+        min=MIN_STUDY_MONTHS,
+        help=(
+            f"Keep only the first N study months ({MIN_STUDY_MONTHS} up to the "
+            "deck's study months in dger.dat). Below the deck's, the post-study "
+            "months follow month N and take their values from the last study "
+            "year in place of the deck's POS records, and plants that enter "
+            "from month N on stay in the case without operating. Results "
+            "differ from the NEWAVE run of the same deck unless N equals the "
+            "deck's study months."
+        ),
+    ),
+]
+_PostStudyMonthsOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--post-study-months",
+        metavar="Q",
+        min=0,
+        help=(
+            "Use Q post-study months in place of the 12 x num_anos_pos_estudo "
+            "in dger.dat; plants that enter in the months cut stay in the case "
+            "without operating, and added months repeat the post-study values "
+            "month by month. Results differ from the NEWAVE run of the same "
+            "deck unless Q equals 12 x num_anos_pos_estudo."
         ),
     ),
 ]
@@ -239,6 +274,8 @@ def _convert_newave(
         ),
     ] = False,
     json_float_digits: _JsonFloatDigitsOpt = DEFAULT_FLOAT_DIGITS,
+    study_months: _StudyMonthsOpt = None,
+    post_study_months: _PostStudyMonthsOpt = None,
     verbose: _VerboseOpt = 0,
     log_file: _LogFileOpt = None,
     no_color: _NoColorOpt = False,
@@ -247,7 +284,7 @@ def _convert_newave(
     """Convert a NEWAVE case directory to a Novomodelo case directory."""
     _configure_logging(verbose, log_file)
     _run_newave_conversion(
-        ConvertArgs(
+        NewaveConvertArgs(
             src=src,
             dst=dst,
             validate=validate,
@@ -256,6 +293,8 @@ def _convert_newave(
             json_output=json_output,
             dry_run=dry_run,
             json_float_digits=json_float_digits,
+            study_months=study_months,
+            post_study_months=post_study_months,
             verbose=verbose,
             log_file=log_file,
             no_color=no_color,
@@ -335,7 +374,7 @@ def _convert_decomp(
     """
     _configure_logging(verbose, log_file)
     _run_decomp_conversion(
-        ConvertArgs(
+        DecompConvertArgs(
             src=src,
             dst=dst,
             force=force,
@@ -519,6 +558,8 @@ def _compare_novomodelo(
 def _check_newave(
     src: Annotated[Path, typer.Argument(help="Path to the NEWAVE case directory.")],
     json_output: _JsonOpt = False,
+    study_months: _StudyMonthsOpt = None,
+    post_study_months: _PostStudyMonthsOpt = None,
     verbose: _VerboseOpt = 0,
     log_file: _LogFileOpt = None,
     no_color: _NoColorOpt = False,
@@ -527,9 +568,11 @@ def _check_newave(
     """Validate a NEWAVE case directory without converting or writing any files."""
     _configure_logging(verbose, log_file)
     _run_check(
-        CheckArgs(
+        NewaveCheckArgs(
             src=src,
             json_output=json_output,
+            study_months=study_months,
+            post_study_months=post_study_months,
             verbose=verbose,
             log_file=log_file,
             no_color=no_color,

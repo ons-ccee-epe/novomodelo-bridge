@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import polars as pl
 
+from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.constraints import ResolvedBound
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.ui.html.plotly import facet_grid
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
@@ -22,6 +24,7 @@ def constraints_comparison_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-constraint small-multiples comparing the source model vs Novomodelo LHS vs bound.
 
@@ -190,4 +193,5 @@ def constraints_comparison_chart(
 
         first = False
 
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=max(nrows * 300 + 80, 360))

@@ -13,6 +13,7 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files, modif_mock
 from tests.newave.conftest import (
@@ -131,10 +132,7 @@ def _capacity_cap_rows(case, id_map: NewaveIdMap) -> list[dict]:
 
 def _cfuga_modif_mock(code: int, *, month: int, year: int, nivel: float) -> MagicMock:
     """A MODIF.DAT mock carrying a single CFUGA record for *code* only."""
-    mock_modif = modif_mock(
-        (code, [_make_cfuga_rec(month=month, year=year, nivel=nivel)])
-    )
-    return mock_modif
+    return modif_mock((code, [_make_cfuga_rec(month=month, year=year, nivel=nivel)]))
 
 
 class TestConvertHydrosMaxTurbinedEnvelope:
@@ -1028,6 +1026,75 @@ class TestConvertStorageBoundsRamp:
         assert list(jur["stage_id"]) == [0, 1, 2, 3]
 
 
+class TestFillingRampOnShortenedHorizon:
+    """JURUENA (two 200 MW machines in conjunto 1) fills from stage 1 on a Sep-2024
+    deck of 28 study months and one post-study year; a 12-month study ends at
+    stage 12 and has 24 stages. Its first machine enters at stage 4."""
+
+    def _juruena(self, tmp_path, *, first: str, second: str) -> pd.DataFrame:
+        from novomodelo_bridge.newave.converters.hydro import convert_storage_bounds
+
+        cadastro = _make_ne_cadastro()
+        cadastro.loc[309, "maquinas_conjunto_1"] = 2
+        exph = _make_ne_exph_mock(first_unit_entry=first)
+        exph.expansoes.loc[2, "data_entrada_operacao"] = pd.Timestamp(second)
+        case = _hydro_case(
+            tmp_path,
+            cadastro=cadastro,
+            confhd=_make_ne_confhd_df(),
+            dger=_make_hydro_dger_mock(
+                start_year=2024, start_month=9, num_anos=3, num_anos_pos=1
+            ),
+            exph=exph,
+        )
+        case.__dict__["horizon"] = study_horizon(case.dger, study_months=12)
+        id_map = _ne_filling_id_map()
+        with (
+            patch(
+                "novomodelo_bridge.newave.converters.hydro.bounds.read_cadastro",
+                return_value=cadastro,
+            ),
+            patch(
+                "novomodelo_bridge.newave.converters.hydro.bounds._read_ghmin_per_stage",
+                return_value={},
+            ),
+        ):
+            table = convert_storage_bounds(case, id_map)
+        assert table is not None
+        df = table.to_pandas()
+        return df[df["hydro_id"] == id_map.hydro_id(309)].sort_values("stage_id")
+
+    def test_the_machines_in_force_at_the_transition_hold_through_the_post_study(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro import _reduced_caps
+
+        # The second machine (Jul 2026, stage 22) never enters: from stage 4 the
+        # plant keeps its one machine, not the two the registry declares.
+        jur = self._juruena(tmp_path, first="2025-01-01", second="2026-07-01")
+
+        hreg = _make_ne_cadastro().loc[309].copy()
+        hreg["maquinas_conjunto_1"] = 2
+        one_turbined, one_generation = _reduced_caps(hreg, {1: 1})
+        assert one_generation < _reduced_caps(hreg, {1: 2})[1]
+        assert list(jur.stage_id) == list(range(24))
+        assert list(jur.max_generation_mw) == (
+            [0.0] * 4 + [pytest.approx(one_generation)] * 20
+        )
+        assert list(jur.max_turbined_m3s) == (
+            [0.0] * 4 + [pytest.approx(one_turbined)] * 20
+        )
+
+    def test_a_plant_with_every_machine_after_the_transition_never_generates(
+        self, tmp_path
+    ) -> None:
+        jur = self._juruena(tmp_path, first="2026-05-01", second="2026-07-01")
+
+        assert list(jur.stage_id) == list(range(24))
+        assert list(jur.max_generation_mw) == [0.0] * 24
+        assert list(jur.max_turbined_m3s) == [0.0] * 24
+
+
 _FLOOR_CUT = "hydro-bounds-floor-above-machines-in-service"
 _OUTFLOW_BEFORE_FILLING = "hydro-bounds-outflow-before-filling-dropped"
 
@@ -1211,6 +1278,188 @@ class TestFillingRampMerge:
         assert stage["max_generation_mw"].tolist() == [pytest.approx(200.0)]
         assert "hydro-bounds-raised-to-declared-minimum" not in [
             d.code for d in collected
+        ]
+
+
+class TestFillingDeadVolumeCap:
+    """JURUENA fills from stage 1 on a Sep-2024 deck of 28 study months and one
+    post-study year; a 12-month study ends at stage 12 and has 24 stages."""
+
+    def _run(
+        self,
+        tmp_path,
+        *,
+        duracao: int,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
+        filling_start: str | None = None,
+        overrides: Sequence[dict] = (),
+    ) -> pd.DataFrame:
+        from novomodelo_bridge.newave.converters.hydro import convert_storage_bounds
+
+        exph = _make_ne_exph_mock(duracao=duracao)
+        if filling_start is not None:
+            exph.expansoes.loc[0, "data_inicio_enchimento"] = pd.Timestamp(
+                filling_start
+            )
+        case = _hydro_case(
+            tmp_path,
+            cadastro=_make_ne_cadastro(),
+            confhd=_make_ne_confhd_df(),
+            dger=_make_hydro_dger_mock(
+                start_year=2024, start_month=9, num_anos=3, num_anos_pos=1
+            ),
+            exph=exph,
+            modif=modif_mock(),
+        )
+        case.files = dataclasses.replace(case.files, modif=tmp_path / "modif.dat")
+        if study_months is not None or post_study_months is not None:
+            case.__dict__["horizon"] = study_horizon(
+                case.dger,
+                study_months=study_months,
+                post_study_months=post_study_months,
+            )
+        with patch(
+            "novomodelo_bridge.newave.converters.hydro.bounds._extract_temporal_overrides",
+            return_value={309: list(overrides)},
+        ):
+            table = convert_storage_bounds(case, _ne_filling_id_map())
+        assert table is not None
+        return table.to_pandas()
+
+    @pytest.mark.parametrize(
+        "duracao", [11, 14], ids=["entering-at-the-transition", "entering-after-it"]
+    )
+    def test_in_progress_filling_is_capped_at_dead_volume_until_the_horizon_end(
+        self, tmp_path, duracao: int
+    ) -> None:
+        df = self._run(tmp_path, duracao=duracao, study_months=12)
+
+        held = df[df["filling_min_rate_m3s"].notna()]
+        entry = 1 + duracao
+        assert held["hydro_id"].tolist() == [_ne_filling_id_map().hydro_id(309)] * (
+            24 - entry
+        )
+        assert held["stage_id"].tolist() == list(range(entry, 24))
+        assert held["max_storage_hm3"].tolist() == [pytest.approx(2.93)] * (24 - entry)
+        assert held["filling_min_rate_m3s"].tolist() == [0.0] * (24 - entry)
+        assert list(df.columns)[-2:] == ["max_generation_mw", "filling_min_rate_m3s"]
+
+    def test_entry_beyond_the_horizon_adds_no_column(self, tmp_path) -> None:
+        df = self._run(tmp_path, duracao=30, study_months=12)
+
+        assert "filling_min_rate_m3s" not in df.columns
+
+    @pytest.mark.parametrize(
+        ("duracao", "filling_start"),
+        [(5, None), (3, "2025-09-01")],
+        ids=["finished-before-the-transition", "not-started-at-the-transition"],
+    )
+    def test_filling_that_never_reaches_the_hold_adds_no_column(
+        self, tmp_path, duracao: int, filling_start: str | None
+    ) -> None:
+        df = self._run(
+            tmp_path, duracao=duracao, study_months=12, filling_start=filling_start
+        )
+
+        assert "filling_min_rate_m3s" not in df.columns
+
+    def test_filling_not_started_at_the_transition_keeps_no_minimum_outflow(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            df = self._run(
+                tmp_path,
+                duracao=3,
+                study_months=12,
+                filling_start="2025-09-01",
+                overrides=[_dated("VAZMINT", 2024, 10, 15.0)],
+            )
+
+        assert df["min_outflow_m3s"].isna().all()
+        (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
+        assert note.table is not None
+        assert note.table.rows == [[309, "JURUENA", "1-23", 15.0]]
+
+    def test_filling_starting_after_the_deck_study_keeps_its_outflow_from_its_start(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            df = self._run(
+                tmp_path,
+                duracao=3,
+                filling_start="2027-01-01",
+                overrides=[_dated("VAZMINT", 2024, 10, 15.0)],
+            )
+
+        outflow = df.set_index("stage_id")["min_outflow_m3s"]
+        assert outflow.loc[:27].isna().all()
+        assert outflow.loc[28:].tolist() == [15.0] * 12
+        (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
+        assert note.table is not None
+        assert note.table.rows == [[309, "JURUENA", "1-27", 15.0]]
+
+    def test_in_progress_filling_entering_in_the_added_months_is_held_at_dead_volume(
+        self, tmp_path
+    ) -> None:
+        df = self._run(tmp_path, duracao=41, post_study_months=24)
+
+        held = df[df["filling_min_rate_m3s"].notna()]
+        assert held["hydro_id"].tolist() == [_ne_filling_id_map().hydro_id(309)] * 10
+        assert held["stage_id"].tolist() == list(range(42, 52))
+        assert held["max_storage_hm3"].tolist() == [pytest.approx(2.93)] * 10
+        assert held["filling_min_rate_m3s"].tolist() == [0.0] * 10
+
+    def test_filling_in_the_added_post_study_months_keeps_no_minimum_outflow(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            df = self._run(
+                tmp_path,
+                duracao=3,
+                post_study_months=24,
+                filling_start="2028-01-01",
+                overrides=[_dated("VAZMINT", 2024, 10, 15.0)],
+            )
+
+        assert df["min_outflow_m3s"].isna().all()
+        (note,) = [d for d in collected if d.code == _OUTFLOW_BEFORE_FILLING]
+        assert note.table is not None
+        assert note.table.rows == [[309, "JURUENA", "1-51", 15.0]]
+
+    def test_merged_row_floor_is_held_to_the_cap(self, tmp_path) -> None:
+        df = self._run(
+            tmp_path,
+            duracao=14,
+            study_months=12,
+            overrides=[
+                _dated("VMINT", 2024, 12, 5.0),
+                _dated("VAZMINT", 2024, 10, 15.0),
+                _dated("TURBMINT", 2024, 10, 50.0),
+            ],
+        )
+
+        stage = df[df["stage_id"] == 16].iloc[0]
+        assert stage["min_storage_hm3"] == pytest.approx(2.93)
+        assert stage["max_storage_hm3"] == pytest.approx(2.93)
+        assert stage["filling_min_rate_m3s"] == 0.0
+        assert stage["min_outflow_m3s"] == pytest.approx(15.0)
+        assert stage["min_turbined_m3s"] == pytest.approx(50.0)
+        assert not df.duplicated(["hydro_id", "stage_id"]).any()
+
+    def test_full_horizon_schema_is_unchanged(self, tmp_path) -> None:
+        df = self._run(tmp_path, duracao=14)
+
+        assert list(df.columns) == [
+            "hydro_id",
+            "stage_id",
+            "min_storage_hm3",
+            "max_storage_hm3",
+            "min_turbined_m3s",
+            "max_turbined_m3s",
+            "min_outflow_m3s",
+            "min_generation_mw",
+            "max_generation_mw",
         ]
 
 
@@ -1502,6 +1751,71 @@ class TestWaterWithdrawalConversion:
         row = result.to_pydict()
         assert row["water_withdrawal_m3s"][0] == pytest.approx(4.0)
 
+    def _three_year_deck(self, tmp_path: Path, *, study_months: int | None = None):
+        """A January 2024 deck of 3 study years and 1 post-study year in which
+        plant 10 withdraws ``s`` m3/s at every deck study stage ``s``, and the
+        withdrawal table converted at *study_months* study stages."""
+        import datetime
+
+        from novomodelo_bridge.newave.converters.hydro import convert_water_withdrawal
+
+        dger = _make_hydro_dger_mock(
+            start_year=2024, start_month=1, num_anos=3, num_anos_pos=1
+        )
+        deck = study_horizon(dger)
+        rows = [
+            {
+                "codigo_usina": 10,
+                "data": datetime.datetime(*deck.year_month(s), 1),
+                "valor": -float(s),
+            }
+            for s in range(deck.study_months)
+        ]
+        mock_dsvagua = MagicMock()
+        mock_dsvagua.desvios = _make_dsvagua_df(rows)
+        mock_confhd = MagicMock()
+        mock_confhd.usinas = pd.DataFrame(
+            columns=["codigo_usina", "codigo_usina_jusante", "nome_usina"]
+        )
+        case = self._withdrawal_case(
+            tmp_path, dsvagua=mock_dsvagua, dger=dger, confhd=mock_confhd
+        )
+        case.study_months = study_months
+        table = convert_water_withdrawal(case, self._make_id_map())
+        assert table is not None
+        by_stage = dict(
+            zip(
+                table["stage_id"].to_pylist(),
+                table["water_withdrawal_m3s"].to_pylist(),
+                strict=True,
+            )
+        )
+        return case.horizon, by_stage
+
+    @pytest.mark.parametrize(
+        ("study_months", "first_post_study"), [(18, 6.0), (35, 23.0)]
+    )
+    def test_shortened_post_study_repeats_the_window(
+        self, tmp_path: Path, study_months: int, first_post_study: float
+    ) -> None:
+        """The post-study repeats the 12 stages before the transition, month by
+        month, not the last calendar year the plant lists (which a transition
+        in July cuts to January-June, and one in December to January-November)."""
+        horizon, by_stage = self._three_year_deck(tmp_path, study_months=study_months)
+
+        assert by_stage[study_months] == first_post_study
+        for stage in range(study_months, horizon.total_stages):
+            assert by_stage[stage] == horizon.post_study_source_stage(
+                stage, seasonalize=True
+            )
+        assert sorted(by_stage) == list(range(horizon.total_stages))
+
+    def test_full_horizon_repeats_the_last_year(self, tmp_path: Path) -> None:
+        horizon, by_stage = self._three_year_deck(tmp_path)
+
+        assert horizon.total_stages == 48
+        assert [by_stage[36 + k] for k in range(12)] == [24.0 + k for k in range(12)]
+
 
 class TestOutageRateOvershoots:
     """TEIF and IP above 100% clamp to 100%, reported in one table per run."""
@@ -1617,6 +1931,38 @@ class TestExpansionRampBounds:
         assert list(plant.max_generation_mw) == (
             [pytest.approx(450.0)] * 6 + [pytest.approx(690.0)] * 6
         )
+
+    @pytest.mark.parametrize(
+        ("entries", "profile"),
+        [
+            (("2024-07-01", "2026-03-01"), [450.0] * 6 + [570.0] * 30),
+            (("2026-03-01", "2026-03-01"), [450.0] * 36),
+        ],
+        ids=["one-machine-after-the-transition", "every-machine-after-it"],
+    )
+    def test_shortened_study_holds_the_machines_in_force_at_the_transition(
+        self, tmp_path, entries: tuple[str, str], profile: list[float]
+    ) -> None:
+        # A 24-month study of a 36-month deck: the Mar-2026 machine (stage 26)
+        # never enters, and the post-study keeps what stage 23 has.
+        from novomodelo_bridge.newave.converters.hydro import (
+            convert_per_stage_capacity_caps,
+        )
+
+        case = _ee_expansion_case(
+            tmp_path, dger=_make_hydro_dger_mock(num_anos=3, num_anos_pos=1)
+        )
+        case.exph.expansoes["data_entrada_operacao"] = [
+            pd.Timestamp(entry) for entry in entries
+        ]
+        case.__dict__["horizon"] = study_horizon(case.dger, study_months=24)
+
+        table = convert_per_stage_capacity_caps(case, self._id_map())
+
+        assert table is not None
+        plant = table.to_pandas().query("hydro_id == 1")
+        assert list(plant.stage_id) == list(range(36))
+        assert list(plant.max_generation_mw) == [pytest.approx(v) for v in profile]
 
     def test_non_expanding_plant_gets_its_available_power(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.hydro import _operational_caps

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
 from tests.newave.conftest import (
@@ -716,6 +717,306 @@ class TestMaintenanceFileReading:
         assert "expt-unreadable" in {d.code for d in found}
 
 
+class TestThermalBoundsShortenedHorizon:
+    """On a study shortened below the deck the thermal bounds and cost freeze at its
+    last stage; at the deck's own length the post-study keeps the source model's
+    rules. On a post-study resized past or below the deck's, the post-study freezes at
+    the stage before the cutoff and no record dated at or after it applies."""
+
+    _ID_MAP = NewaveIdMap(
+        subsystem_ids=[1, 2], hydro_codes=[], thermal_codes=[10, 20, 30]
+    )
+
+    @staticmethod
+    def _expt(*rows: tuple[int, str, float, pd.Timestamp]) -> MagicMock:
+        """EXPT.DAT overrides as (plant, type, value, start), none with an end."""
+        expt = MagicMock()
+        expt.expansoes = pd.DataFrame(
+            {
+                "codigo_usina": [row[0] for row in rows],
+                "tipo": [row[1] for row in rows],
+                "modificacao": [row[2] for row in rows],
+                "data_inicio": [row[3] for row in rows],
+                "data_fim": [pd.NaT] * len(rows),
+            }
+        )
+        return expt
+
+    @staticmethod
+    def _term_with_ip(ip: float) -> pd.DataFrame:
+        return _thermal_readers()[2].usinas.assign(indisponibilidade_programada=ip)
+
+    def _case(
+        self,
+        tmp_path,
+        study_months: int | None,
+        *,
+        ee: tuple[int, ...] = (),
+        expt: MagicMock | None = None,
+        manutt: MagicMock | None = None,
+        term_df: pd.DataFrame | None = None,
+        maint_years: int = 1,
+        num_anos: int = 3,
+        post_study_months: int | None = None,
+        deck_post_study_years: int = 1,
+    ):
+        """Study years from January 2024 plus the deck's post-study years; TERMO_A's
+        cost is 100, 110 and 120 in study years 1 to 3."""
+        conft, clast, term = _thermal_readers()
+        conft.usinas.loc[conft.usinas["codigo_usina"].isin(ee), "usina_existente"] = (
+            "EE"
+        )
+        clast.usinas = pd.DataFrame(
+            {
+                "codigo_usina": [10, 10, 10],
+                "nome_usina": ["TERMO_A"] * 3,
+                "tipo_combustivel": ["GAS"] * 3,
+                "indice_ano_estudo": [1, 2, 3],
+                "valor": [100.0, 110.0, 120.0],
+            }
+        )
+        if term_df is not None:
+            term.usinas = term_df
+        dger = _make_thermal_dger()
+        dger.ano_inicio_estudo = 2024
+        dger.num_anos_estudo = num_anos
+        dger.num_anos_pos_estudo = deck_post_study_years
+        dger.num_anos_manutencao_utes = maint_years
+        parsed: dict = {}
+        names: dict = {}
+        if expt is not None:
+            parsed["expt"], names["expt"] = expt, tmp_path / "expt.dat"
+        if manutt is not None:
+            parsed["manutt"], names["manutt"] = manutt, tmp_path / "manutt.dat"
+        return make_case(
+            make_nw_files(tmp_path, **names),
+            conft=conft,
+            clast=clast,
+            term=term,
+            dger=dger,
+            horizon=study_horizon(
+                dger, study_months=study_months, post_study_months=post_study_months
+            ),
+            **parsed,
+        )
+
+    def _rows(self, case, code: int) -> pd.DataFrame:
+        from novomodelo_bridge.newave.converters.thermal import convert_thermal_bounds
+
+        table = convert_thermal_bounds(case, self._ID_MAP)
+        assert table is not None
+        df = table.to_pandas()
+        return (
+            df[df["thermal_id"] == self._ID_MAP.thermal_id(code)]
+            .sort_values("stage_id")
+            .set_index("stage_id")
+        )
+
+    def test_potef_after_the_transition_never_comes_online(self, tmp_path) -> None:
+        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2027, 3, 1)))
+
+        shortened = self._rows(self._case(tmp_path, 35, ee=(10,), expt=expt), 10)
+        assert len(shortened) == 47
+        assert shortened.loc[34, "max_generation_mw"] == pytest.approx(0.0)
+        assert shortened.loc[35:46, "max_generation_mw"].tolist() == pytest.approx(
+            [0.0] * 12
+        )
+
+        # At the deck's own length the plant comes online in the post-study.
+        deck = self._rows(self._case(tmp_path, None, ee=(10,), expt=expt), 10)
+        assert (deck.loc[36:47, "max_generation_mw"] > 0.0).all()
+
+    def test_open_ended_override_applies_only_from_before_the_transition(
+        self, tmp_path
+    ) -> None:
+        expt = self._expt(
+            (10, "POTEF", 1000.0, pd.Timestamp(2025, 6, 1)),
+            (20, "POTEF", 1000.0, pd.Timestamp(2025, 8, 1)),
+            (30, "POTEF", 1000.0, pd.Timestamp(2025, 9, 1)),
+        )
+        case = self._case(tmp_path, 20, expt=expt)
+
+        def overridden(code: int) -> list[int]:
+            rows = self._rows(case, code)
+            assert len(rows) == 32
+            return rows.index[rows["max_generation_mw"] > 500.0].tolist()
+
+        # Study stage 19 is August 2025; the post-study is stages 20 to 31.
+        assert overridden(10) == list(range(17, 32))
+        assert overridden(20) == list(range(19, 32))
+        assert overridden(30) == []
+
+    def test_maintenance_window_is_clamped_at_the_transition(self, tmp_path) -> None:
+        manutt = MagicMock(
+            manutencoes=pd.DataFrame(
+                {
+                    "codigo_usina": [10, 10],
+                    "data_inicio": [
+                        pd.Timestamp(2025, 8, 1),
+                        pd.Timestamp(2025, 10, 1),
+                    ],
+                    "duracao": [31, 31],
+                    "potencia": [40.0, 40.0],
+                }
+            )
+        )
+        case = self._case(
+            tmp_path, 20, manutt=manutt, term_df=self._term_with_ip(20.0), maint_years=3
+        )
+
+        rows = self._rows(case, 10)
+        # August 2025 is a study stage: 40 MW out, IP zeroed (TEIF 0.05 %, FCMAX 90 %).
+        assert rows.loc[19, "max_generation_mw"] == pytest.approx(60.0 * 0.9 * 0.9995)
+        # The post-study sees neither the October maintenance nor the zeroed IP.
+        assert rows.loc[20:31, "max_generation_mw"].tolist() == pytest.approx(
+            [100.0 * 0.9 * 0.8 * 0.9995] * 12
+        )
+
+    def test_maintenance_past_the_deck_study_reaches_the_post_study_at_the_deck_length(
+        self, tmp_path
+    ) -> None:
+        manutt = MagicMock(
+            manutencoes=pd.DataFrame(
+                {
+                    "codigo_usina": [10],
+                    "data_inicio": [pd.Timestamp(2027, 3, 1)],
+                    "duracao": [31],
+                    "potencia": [40.0],
+                }
+            )
+        )
+        case = self._case(
+            tmp_path,
+            None,
+            manutt=manutt,
+            term_df=self._term_with_ip(20.0),
+            maint_years=4,
+        )
+
+        rows = self._rows(case, 10)
+        assert rows.loc[36, "max_generation_mw"] == pytest.approx(100.0 * 0.9 * 0.9995)
+        assert rows.loc[38, "max_generation_mw"] == pytest.approx(60.0 * 0.9 * 0.9995)
+
+    def test_open_ended_override_blankets_the_post_study_only_at_the_deck_length(
+        self, tmp_path
+    ) -> None:
+        expt = self._expt((10, "POTEF", 1000.0, pd.Timestamp(2027, 3, 1)))
+
+        deck = self._rows(self._case(tmp_path, None, expt=expt), 10)
+        assert deck.loc[36:47, "max_generation_mw"].tolist() == pytest.approx(
+            [1000.0 * 0.9 * 0.9995] * 12
+        )
+
+        shortened = self._rows(self._case(tmp_path, 35, expt=expt), 10)
+        assert shortened.loc[35:46, "max_generation_mw"].tolist() == pytest.approx(
+            [100.0 * 0.9 * 0.9995] * 12
+        )
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "total_stages"),
+        [
+            pytest.param(24, 60, id="deck-post-study"),
+            pytest.param(12, 48, id="one-year-less"),
+        ],
+    )
+    def test_open_ended_override_in_the_cut_months_follows_the_post_study_gate(
+        self, tmp_path, post_study_months: int, total_stages: int
+    ) -> None:
+        expt = self._expt((30, "POTEF", 1000.0, pd.Timestamp(2028, 3, 1)))
+        case = self._case(
+            tmp_path,
+            None,
+            expt=expt,
+            deck_post_study_years=2,
+            post_study_months=post_study_months,
+        )
+
+        rows = self._rows(case, 30)
+        assert len(rows) == total_stages
+        overridden = rows.index[rows["max_generation_mw"] > 500.0].tolist()
+        # The deck's own post-study is blanketed; a post-study cut below it is not.
+        assert overridden == (list(range(36, 60)) if post_study_months == 24 else [])
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "total_stages"),
+        [pytest.param(24, 60, id="two-years"), pytest.param(18, 54, id="part-year")],
+    )
+    def test_open_ended_override_past_the_decks_end_is_left_out_in_added_months(
+        self, tmp_path, post_study_months: int, total_stages: int
+    ) -> None:
+        expt = self._expt((30, "POTEF", 1000.0, pd.Timestamp(2028, 3, 1)))
+        case = self._case(
+            tmp_path, None, expt=expt, post_study_months=post_study_months
+        )
+
+        rows = self._rows(case, 30)
+        assert len(rows) == total_stages
+        assert (rows["max_generation_mw"] < 500.0).all()
+
+    def test_potef_past_the_decks_end_never_comes_online_in_added_months(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.core.diagnostics import collect
+
+        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2028, 3, 1)))
+        case = self._case(tmp_path, None, ee=(10,), expt=expt, post_study_months=24)
+
+        with collect() as found:
+            rows = self._rows(case, 10)
+
+        assert len(rows) == 60
+        assert rows.loc[36:59, "max_generation_mw"].tolist() == pytest.approx(
+            [0.0] * 24
+        )
+        # The record leaves step 4 only: the plant still has its POTEF window.
+        assert "thermal-expt-without-potef" not in {d.code for d in found}
+
+    def test_potef_in_the_decks_post_study_holds_through_the_added_months(
+        self, tmp_path
+    ) -> None:
+        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2027, 3, 1)))
+
+        deck = self._rows(self._case(tmp_path, None, ee=(10,), expt=expt), 10)
+        added = self._rows(
+            self._case(tmp_path, None, ee=(10,), expt=expt, post_study_months=24), 10
+        )
+
+        online = deck.loc[47, "max_generation_mw"]
+        assert online > 0.0
+        assert added.loc[36:59, "max_generation_mw"].tolist() == pytest.approx(
+            [online] * 24
+        )
+
+    @pytest.mark.parametrize(
+        ("study_months", "cost"), [(12, 100.0), (13, 110.0), (None, 120.0)]
+    )
+    def test_clast_cost_follows_the_freeze_stage(
+        self, tmp_path, study_months: int | None, cost: float
+    ) -> None:
+        case = self._case(tmp_path, study_months)
+
+        rows = self._rows(case, 10)
+        post_study = rows.loc[case.horizon.study_months :, "cost_per_mwh"]
+        assert len(post_study) == 12
+        assert post_study.tolist() == pytest.approx([cost] * 12)
+
+    def test_minimum_generation_year_follows_the_freeze_stage(self, tmp_path) -> None:
+        term_df = _remaining_years_term(44.0)
+
+        # Both freeze at stage 11, December of the first study year. A shortened
+        # study keeps the monthly minimum; a one-year deck, whose own post-study
+        # starts at stage 12, takes the remaining years' value.
+        shortened = self._rows(self._case(tmp_path, 12, term_df=term_df), 10)
+        assert shortened.loc[12:23, "min_generation_mw"].tolist() == pytest.approx(
+            [0.0] * 12
+        )
+        one_year = self._case(tmp_path, None, term_df=term_df, num_anos=1)
+        assert one_year.horizon.study_months == 12
+        assert self._rows(one_year, 10).loc[
+            12:23, "min_generation_mw"
+        ].tolist() == pytest.approx([77.0] * 12)
+
+
 class TestThermalBoundStageSteps:
     """The per-stage bound steps in isolation."""
 
@@ -772,7 +1073,7 @@ class TestThermalBoundStageSteps:
             state,
             overrides,
             ref_date=date(2024, 6, 1),
-            is_post_study=False,
+            blanket_open_ended=False,
             last_stage_date=date(2030, 12, 1),
         )
         assert state.fcmax == pytest.approx(73.38)
@@ -798,7 +1099,7 @@ class TestThermalBoundStageSteps:
             state,
             overrides,
             ref_date=date(2024, 6, 1),  # outside the window
-            is_post_study=False,
+            blanket_open_ended=False,
             last_stage_date=date(2030, 12, 1),
         )
         assert state.fcmax == 100.0
@@ -823,7 +1124,7 @@ class TestThermalBoundStageSteps:
             state,
             overrides,
             ref_date=date(2026, 12, 1),
-            is_post_study=True,
+            blanket_open_ended=True,
             last_stage_date=date(2030, 12, 1),
         )
         assert state.potencia == pytest.approx(250.0)

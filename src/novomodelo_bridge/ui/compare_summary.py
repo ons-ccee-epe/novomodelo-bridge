@@ -20,6 +20,12 @@ from novomodelo_bridge.core.agreement import (
     is_policy_row,
     variable_label,
 )
+from novomodelo_bridge.core.compared_horizon import (
+    ComparedHorizon,
+    compared_horizon_of,
+    month_label,
+)
+from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.summary_counts import footer_counts
 from novomodelo_bridge.ui.console import (
     BAND_STYLE,
@@ -97,6 +103,52 @@ def _money(value: float | None) -> str:
     return "—" if value is None else f"{value / 1e9:,.3f}"
 
 
+def _print_horizon(
+    target: Console,
+    record: ComparedHorizon,
+    reference_label: str,
+    candidate_label: str,
+) -> None:
+    """The case's resized horizon: a value line per option that differs, a dim
+    sentence per option in the same order, then the case's end and its scope."""
+    study = counted(record.study_months, "study month")
+    post = counted(record.post_study_months, "post-study month")
+    policy = f"the policy differs from {reference_label}'s in every stage"
+    if record.is_shortened:
+        target.print(
+            f"Study months: {record.study_months}, where the deck has "
+            f"{record.deck_study_months}",
+            soft_wrap=True,
+            markup=False,
+        )
+    if record.post_study_changed:
+        target.print(
+            f"Post-study months: {record.post_study_months}, where the deck has "
+            f"{record.deck_post_study_months}",
+            soft_wrap=True,
+            markup=False,
+        )
+    sentences: list[str] = []
+    if record.is_shortened:
+        onset = (
+            f", most of all from {month_label(record.transition_month)} on, where "
+            f"the {candidate_label} post-study starts"
+            if record.post_study_months > 0
+            else ""
+        )
+        sentences.append(f"With {study} {policy}{onset}.")
+    if record.post_study_changed:
+        sentences.append(f"With {post} {policy}, most of all in the last study years.")
+    sentences.append(
+        f"This {candidate_label} case ends in {month_label(record.case_end_month)}. "
+        f"Only the months both runs have count in the gaps and the agreement; "
+        f"{reference_label} months published after the case's end are drawn "
+        f"without a {candidate_label} pair."
+    )
+    for sentence in sentences:
+        target.print(sentence, soft_wrap=True, markup=False, style="dim")
+
+
 def print_results_summary_from_dataset(
     dataset: ComparisonDataset,
     newave_dir: Path,
@@ -164,6 +216,9 @@ def print_results_summary_from_dataset(
         soft_wrap=True,
         markup=False,
     )
+    record = compared_horizon_of(dataset.metadata)
+    if record is not None and record.differs_from_deck:
+        _print_horizon(target, record, reference_label, candidate_label)
 
     excl_ties = dataset.summary["gap_excl_ties"].is_not_null().any()
     rows, row_styles = _agreement_rows(dataset, excl_ties=excl_ties)

@@ -42,6 +42,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -122,17 +125,27 @@ class NovomodeloReadError(NovomodeloOutputError):
     """
 
 
+def _stages_files(novomodelo_output_dir: Path) -> list[Path]:
+    """The existing ``stages.json`` files, the case directory's before the
+    output directory's."""
+    candidates = [
+        case_dir_for(novomodelo_output_dir) / "stages.json",
+        novomodelo_output_dir / "stages.json",
+    ]
+    return [p for p in candidates if p.exists()]
+
+
 def _parsed_stages(novomodelo_output_dir: Path) -> Iterator[list[dict]]:
     """Each readable ``stages.json`` ``"stages"`` list, the case directory's
     before the output directory's."""
-    for candidate in [case_dir_for(novomodelo_output_dir), novomodelo_output_dir]:
-        p = candidate / "stages.json"
-        if p.exists():
-            try:
-                with p.open(encoding="utf-8") as f:
-                    yield json.load(f).get("stages", [])
-            except Exception:
-                continue
+    for p in _stages_files(novomodelo_output_dir):
+        try:
+            with p.open(encoding="utf-8") as f:
+                parsed = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            yield parsed.get("stages", [])
 
 
 def _load_block_hours(novomodelo_output_dir: Path) -> pl.DataFrame | None:
@@ -265,18 +278,8 @@ def read_novomodelo_stage_risk_aversion(
     integer ``id`` or a measure the solver would not read as expectation or CVaR.
     Test ``is None``, never truthiness.
     """
-    path = next(
-        (
-            p
-            for p in (
-                case_dir_for(novomodelo_output_dir) / "stages.json",
-                novomodelo_output_dir / "stages.json",
-            )
-            if p.exists()
-        ),
-        None,
-    )
-    if path is None:
+    files = _stages_files(novomodelo_output_dir)
+    if not files:
         return {}
     reason = "no list of stages"
     for stages in _parsed_stages(novomodelo_output_dir):
@@ -290,10 +293,67 @@ def read_novomodelo_stage_risk_aversion(
     emit(
         report_file_unreadable_diagnostic(
             "stages.json",
-            path,
+            files[0],
             "the report cannot tell whether the run is risk-averse and does not "
             "judge its upper bound.",
             reason,
+        ),
+        logger=_LOG,
+    )
+    return None
+
+
+@dataclass(frozen=True)
+class StageCount:
+    """The stage count of a case's ``stages.json`` and where its stage 0 starts."""
+
+    count: int  # stages with a non-negative id, post-study included
+    first_start: date | None
+    directory: Path
+
+
+_STAGE_COUNT_EFFECT = "the comparison takes the deck's study and post-study months."
+
+
+def read_novomodelo_stage_count(novomodelo_output_dir: Path) -> StageCount | None:
+    """The :class:`StageCount` of the first ``stages.json`` found, the case
+    directory's before the output directory's.
+
+    ``None`` means no ``stages.json`` was found, or one was found and could
+    not be used, with a ``report-file-unreadable`` warning. A broken file never
+    falls back to the other location, so ``directory`` is the one whose file
+    was read. Test ``is None``, never truthiness.
+    """
+    files = _stages_files(novomodelo_output_dir)
+    if not files:
+        return None
+    path = files[0]
+    try:
+        with path.open(encoding="utf-8") as f:
+            parsed = json.load(f)
+    except (OSError, ValueError) as exc:
+        reason = exception_reason(exc)
+    else:
+        if not isinstance(parsed, dict):
+            reason = "not a JSON object"
+        elif not (isinstance(stages := parsed.get("stages"), list) and stages):
+            reason = "no list of stages"
+        elif not all(isinstance(s, dict) and type(s.get("id")) is int for s in stages):
+            reason = "a stage without an integer id"
+        else:
+            start = next((s.get("start_date") for s in stages if s["id"] == 0), None)
+            first_start = None
+            if isinstance(start, str):
+                with suppress(ValueError):
+                    first_start = date.fromisoformat(start)
+            return StageCount(
+                count=sum(1 for s in stages if s["id"] >= 0),
+                first_start=first_start,
+                directory=path.parent,
+            )
+    emit(
+        report_file_unreadable_diagnostic(
+            "stages.json", path, _STAGE_COUNT_EFFECT, reason
         ),
         logger=_LOG,
     )

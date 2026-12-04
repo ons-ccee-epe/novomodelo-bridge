@@ -14,6 +14,7 @@ inside :meth:`ConversionManifest.create`, never at import time.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,6 +64,10 @@ class ConversionManifest(ProvenanceManifest):
     # Minimum novomodelo version the converted output requires; ``convert`` sets it
     # on every case.
     min_novomodelo_version: str | None = None
+    # The ``--study-months`` value as given; ``None`` without it and on DECOMP.
+    study_months: int | None = None
+    # The ``--post-study-months`` value as given; ``None`` without it and on DECOMP.
+    post_study_months: int | None = None
 
     _NOT_FOUND_LABEL: ClassVar[str] = "Conversion manifest"
 
@@ -78,6 +83,8 @@ class ConversionManifest(ProvenanceManifest):
         diagnostics_summary: dict[str, int],
         diagnostics: list[dict[str, object]],
         min_novomodelo_version: str | None = None,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
     ) -> ConversionManifest:
         """Build a manifest, capturing bridge version, git SHA, and UTC time.
 
@@ -87,8 +94,10 @@ class ConversionManifest(ProvenanceManifest):
         :func:`novomodelo_bridge.core.git.git_sha`. The
         ``source_dir`` / ``output_dir`` paths are stringified via ``str(...)``.
         ``min_novomodelo_version`` records the minimum novomodelo version the output
-        requires (``None`` only when omitted, e.g. by an older caller). The
-        remaining data fields are caller-supplied.
+        requires (``None`` only when omitted, e.g. by an older caller), and
+        ``study_months`` and ``post_study_months`` the ``--study-months`` and
+        ``--post-study-months`` values as given. The remaining data fields are
+        caller-supplied.
         """
         return cls(
             command=command,
@@ -102,7 +111,74 @@ class ConversionManifest(ProvenanceManifest):
             diagnostics_summary=diagnostics_summary,
             diagnostics=diagnostics,
             min_novomodelo_version=min_novomodelo_version,
+            study_months=study_months,
+            post_study_months=post_study_months,
         )
+
+
+@dataclass(frozen=True)
+class RecordedHorizon:
+    """The command and horizon keys of a conversion manifest, as stored and unchecked."""
+
+    command: object = None
+    study_months: object = None
+    post_study_months: object = None
+    unreadable: OSError | ValueError | None = None
+
+    def months(self) -> tuple[int | None, int | None] | None:
+        """Return ``(study_months, post_study_months)`` when each is ``None`` or an int.
+
+        ``None`` otherwise; ``True``, ``24.0`` and ``"24"`` are not ints. An
+        unreadable record holds no values, so test ``unreadable`` first.
+        """
+        study, post = self.study_months, self.post_study_months
+        if (study is None or type(study) is int) and (
+            post is None or type(post) is int
+        ):
+            return study, post
+        return None
+
+
+_JSON_TYPE_NAMES: dict[type, str] = {
+    list: "array",
+    str: "string",
+    type(None): "null",
+    bool: "boolean",
+    int: "number",
+    float: "number",
+}
+
+
+def read_recorded_horizon(directory: Path) -> RecordedHorizon | None:
+    """Read the horizon a conversion recorded in ``directory / MANIFEST_FILE``.
+
+    Returns ``None`` when the file is absent; a :class:`RecordedHorizon`
+    with ``unreadable`` set when the path cannot be opened or parsed or holds
+    something other than a JSON object; otherwise one holding ``command``,
+    ``study_months`` and ``post_study_months`` as stored, a missing key
+    reading as ``None``.
+    """
+    path = directory / MANIFEST_FILE
+    try:
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return RecordedHorizon(unreadable=exc)
+    except RecursionError:
+        return RecordedHorizon(
+            unreadable=ValueError(f"{MANIFEST_FILE} is nested too deeply to parse")
+        )
+    if not isinstance(data, dict):
+        found = _JSON_TYPE_NAMES[type(data)]
+        return RecordedHorizon(
+            unreadable=ValueError(
+                f"{MANIFEST_FILE} holds a JSON {found}, not an object"
+            )
+        )
+    return RecordedHorizon(
+        data.get("command"), data.get("study_months"), data.get("post_study_months")
+    )
 
 
 def _write_conversion_manifest(
@@ -114,6 +190,8 @@ def _write_conversion_manifest(
     discover: Callable[[Path], NewaveFiles | DecompFiles],
     console: Console,
     diagnostics: Sequence[Diagnostic] | None = None,
+    study_months: int | None = None,
+    post_study_months: int | None = None,
 ) -> None:
     """Write the conversion provenance manifest into ``dst`` as JSON.
 
@@ -161,6 +239,8 @@ def _write_conversion_manifest(
         diagnostics_summary=summarize_diagnostics(run_diagnostics),
         diagnostics=[d.to_dict() for d in run_diagnostics],
         min_novomodelo_version=MIN_NOVOMODELO_VERSION,
+        study_months=study_months,
+        post_study_months=post_study_months,
     )
 
     path = dst / MANIFEST_FILE

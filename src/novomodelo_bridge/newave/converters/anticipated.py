@@ -210,17 +210,11 @@ def read_anticipated_dispatch(
         return {}
 
     patamar = case.patamar
-    # Need the case's calendar start to weight by the right month's blocks.
     horizon = case.horizon
-    start_month = horizon.start_month
-    start_year = horizon.start_year
-    # Mirror the temporal converter's horizon calculation.
-    study_months = horizon.study_months
-    pos_months = horizon.pos_months
-    n_stages_total = study_months + pos_months
+    total_stages = horizon.total_stages
 
     block_fractions = _block_fractions_by_stage(
-        patamar, start_year, start_month, n_stages_total
+        patamar, horizon.start_year, horizon.start_month, total_stages
     )
 
     result: dict[int, AnticipatedDispatch] = {}
@@ -230,17 +224,13 @@ def read_anticipated_dispatch(
         max_lag = int(group["lag"].max())
         if max_lag <= 0:
             continue
-        if max_lag > n_stages_total:
+        if max_lag > total_stages:
             truncated.append([code_int, max_lag])
-            max_lag = n_stages_total
+            max_lag = total_stages
         values_mw: list[float] = []
         for lag in range(1, max_lag + 1):
             sub = group[group["lag"] == lag]
-            stage_idx = lag - 1
-            if stage_idx < len(block_fractions):
-                fracs = block_fractions[stage_idx]
-            else:
-                fracs = {}
+            fracs = block_fractions[lag - 1]
             mw_eq = 0.0
             total_w = 0.0
             for _, row in sub.iterrows():
@@ -265,7 +255,7 @@ def read_anticipated_dispatch(
                 title=f"Anticipated dispatch past the horizon left out ({len(truncated)})",
                 summary=(
                     "adterm.dat commits the listed plants for more months ahead "
-                    f"than the {n_stages_total} stages of the horizon, post-study "
+                    f"than the {total_stages} stages of the horizon, post-study "
                     "years included. Those deliveries fall on no stage of "
                     "either model, so the case keeps only the ones inside the "
                     "horizon."

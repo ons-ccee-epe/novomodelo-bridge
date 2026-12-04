@@ -24,7 +24,9 @@ and over every log call.
   how it differs.
 - **INFO**: no effect on results. The bridge does what the source model does,
   or makes a change that cannot bind, such as capping a limit at a capacity
-  the plant already has.
+  the plant already has. A difference from NEWAVE or DECOMP that follows
+  from a command option the user gave, as that option documents it,
+  is INFO too; its summary names the option and says how the results differ.
 
 Never raise a severity to draw attention, and never lower one to quiet a
 deck. Moving a finding between WARNING and INFO leaves the exit code and

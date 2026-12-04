@@ -26,6 +26,7 @@ import importlib.util
 import json
 import logging
 import re
+import shutil
 from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -123,6 +124,57 @@ def case_json_floats(case_dir: Path) -> list[float]:
     return floats
 
 
+def plotly_payloads(html: str) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
+    """The traces and layout of every ``Plotly.newPlot(`` call in *html*, in order."""
+    decoder = json.JSONDecoder()
+    payloads: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+    for call in re.finditer(r"Plotly\.newPlot\([^,]*, ", html):
+        traces, end = decoder.raw_decode(html, call.end())
+        layout, _ = decoder.raw_decode(html, end + 2)
+        payloads.append((traces, layout))
+    return payloads
+
+
+def _title_text(title: Any) -> str:
+    return str(title.get("text", "") if isinstance(title, dict) else title or "")
+
+
+def _x_axis_suffixes(layout: dict[str, Any]) -> list[str]:
+    numbered = [
+        (int(match[1] or 1), match[1])
+        for key in layout
+        if (match := re.fullmatch(r"xaxis(\d*)", key))
+    ]
+    return [suffix for _, suffix in sorted(numbered)]
+
+
+def stage_chart_payloads(html: str) -> list[tuple[str, dict[str, Any]]]:
+    """The ``(title, layout)`` of each chart in *html* with a stage x axis."""
+    return [
+        (_title_text(layout.get("title")), layout)
+        for _, layout in plotly_payloads(html)
+        if any(
+            _title_text(layout[f"xaxis{s}"].get("title")).startswith("Stage")
+            for s in _x_axis_suffixes(layout)
+        )
+    ]
+
+
+def x_axis_refs(layout: dict[str, Any]) -> list[tuple[str, str]]:
+    """The ``(xref, yref)`` a shape uses to span each x axis of *layout*, in axis order."""
+    return [(f"x{s}", f"y{s} domain") for s in _x_axis_suffixes(layout)]
+
+
+def study_end_lines(layout: dict[str, Any], study_months: int) -> list[tuple[str, str]]:
+    """The ``(xref, yref)`` of each dotted line of *layout* at the end of the study."""
+    return [
+        (shape["xref"], shape["yref"])
+        for shape in layout.get("shapes", [])
+        if shape.get("line", {}).get("dash") == "dot"
+        and shape.get("x0") == study_months - 0.5
+    ]
+
+
 @pytest.fixture
 def decomp_mini_deck() -> Path:
     """Path to the committed DECOMP mini-deck under ``tests/decks/decomp_mini/``.
@@ -179,6 +231,9 @@ def branching_vazoes() -> Generator[None]:
         yield
 
 
+NEWAVE_MINI_DECK = Path(__file__).parent / "decks" / "newave_mini"
+
+
 @pytest.fixture
 def newave_mini_deck() -> Path:
     """Path to the committed NEWAVE mini-deck under ``tests/decks/newave_mini/``.
@@ -187,7 +242,192 @@ def newave_mini_deck() -> Path:
     ``convert_newave_case`` and validates the result with the real
     ``novomodelo.io.validate`` — see ``tests/newave/test_convert_newave_e2e.py``.
     """
-    return Path(__file__).parent / "decks" / "newave_mini"
+    return NEWAVE_MINI_DECK
+
+
+def _fixed(width: int, *fields: tuple[int, str]) -> str:
+    buf = [" "] * width
+    for start, text in fields:
+        buf[start : start + len(text)] = text
+    return "".join(buf).rstrip()
+
+
+_EXPH_HEADER = (
+    " NUM  NOME        INICIO ENCH. DURACAO %VOL.MORTO  DATA ENTRADA POT.   MAQ. CONJ.",
+    " XXXX XXXXXXXXXXXX XX/XXXX      XX  XXX.X     XX/XXXX  XXXX.X  XX  X",
+)
+_EXPH_PLANTS = (
+    (
+        ((0, " 260"), (5, "ESTRELA"), (18, "03/2030"), (31, " 4"), (35, "    0.0")),
+        (
+            (0, " 260"),
+            (5, "ESTRELA"),
+            (44, "07/2030"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (18, "06/2029"),
+            (31, " 6"),
+            (35, "    0.0"),
+        ),
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (44, "12/2029"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "   9"),
+            (5, "JAGUARA"),
+            (44, "03/2030"),
+            (52, " 106.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+)
+_EXPT_HEADER = (
+    " NUM   TIPO   MODIF  MI ANOI MF ANOF",
+    " XXXX XXXXX XXXXXXXX XX XXXX XX XXXX",
+)
+_EXPT_ROWS = (
+    (
+        (0, " 491"),
+        (5, "POTEF"),
+        (11, "  200.00"),
+        (20, "01 2030"),
+        (37, "CAMPO GRANDE"),
+    ),
+    (
+        (0, "   1"),
+        (5, "GTMIN"),
+        (11, "    0.00"),
+        (20, "01 2030"),
+        (28, "12 2030"),
+        (37, "ANGRA 1"),
+    ),
+)
+
+_CUT_EXPH_PLANTS = (
+    (
+        ((0, " 260"), (5, "ESTRELA"), (18, "03/2032"), (31, " 4"), (35, "    0.0")),
+        (
+            (0, " 260"),
+            (5, "ESTRELA"),
+            (44, "07/2032"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (18, "10/2031"),
+            (31, " 6"),
+            (35, "    0.0"),
+        ),
+        (
+            (0, "  96"),
+            (5, "FOZ DO PRATA"),
+            (44, "04/2032"),
+            (52, "  50.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+    (
+        (
+            (0, "   9"),
+            (5, "JAGUARA"),
+            (44, "03/2032"),
+            (52, " 106.0"),
+            (60, " 1"),
+            (64, "1"),
+        ),
+    ),
+)
+_CUT_EXPT_ROWS = (
+    (
+        (0, " 491"),
+        (5, "POTEF"),
+        (11, "  200.00"),
+        (20, "01 2032"),
+        (37, "CAMPO GRANDE"),
+    ),
+    (
+        (0, "   1"),
+        (5, "GTMIN"),
+        (11, "    0.00"),
+        (20, "01 2032"),
+        (28, "12 2032"),
+        (37, "ANGRA 1"),
+    ),
+)
+
+
+def _write_entry_overlay(
+    dst: Path,
+    plants: tuple[tuple[tuple[tuple[int, str], ...], ...], ...],
+    expt_rows: tuple[tuple[tuple[int, str], ...], ...],
+) -> Path:
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    exph = [*_EXPH_HEADER, ""]
+    for plant in plants:
+        exph += [*(_fixed(70, *row) for row in plant), "9999"]
+    expt = [*_EXPT_HEADER, *(_fixed(80, *row) for row in expt_rows)]
+    (dst / "exph.dat").write_text("\n".join(exph) + "\n", encoding="utf-8")
+    (dst / "expt.dat").write_text("\n".join(expt) + "\n", encoding="utf-8")
+    return dst
+
+
+def write_dormant_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with an ``exph.dat`` and an ``expt.dat``
+    that bring entries in after the transition of a 36-month study (2029-08):
+    a filling not started (ESTRELA, 260), a filling in progress (FOZ DO PRATA,
+    96), one machine of an existing plant (JAGUARA, 9) and a POTEF thermal
+    (CAMPO GRANDE, 491), plus a GTMIN change (ANGRA 1, 1) that is only counted.
+    """
+    return _write_entry_overlay(dst, _EXPH_PLANTS, _EXPT_ROWS)
+
+
+def write_cut_months_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with an ``exph.dat`` and an ``expt.dat``
+    whose entries are dated after the end of a case with one post-study year
+    (2031-12): a filling not started (ESTRELA, 260), a filling in progress (FOZ DO
+    PRATA, 96), one machine of an existing plant (JAGUARA, 9) and a POTEF thermal
+    (CAMPO GRANDE, 491), plus a GTMIN change (ANGRA 1, 1).
+    """
+    return _write_entry_overlay(dst, _CUT_EXPH_PLANTS, _CUT_EXPT_ROWS)
+
+
+def write_post_study_copy(dst: Path, years: int) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with *years* in the ``dger.dat``
+    ``num_anos_pos_estudo`` (the line above ``No. DE ANOS POS FINAL``): the deck
+    NEWAVE would run with *years* post-study years.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    path = dst / "dger.dat"
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("No. DE ANOS POS ") and "FINAL" not in line
+    )
+    lines[index] = f"{lines[index][:21]}{years:>4}{lines[index][25:]}"
+    path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
 
 
 @pytest.fixture
@@ -753,6 +993,7 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
     """
     fake_case = MagicMock()
     fake_case.id_map = fake_id_map
+    fake_case.horizon.differs_from_deck = False
     return [
         patch(
             "novomodelo_bridge.newave.pipeline.NewaveCase.from_directory",

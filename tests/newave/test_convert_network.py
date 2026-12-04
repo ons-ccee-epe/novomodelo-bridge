@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +12,7 @@ import pyarrow as pa
 import pytest
 
 from novomodelo_bridge.newave.case import NewaveCase
+from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
 from tests.newave.conftest import (
@@ -152,9 +155,11 @@ class TestMeanBusLoad:
             start_year=2023,
             start_month=1,
             num_anos=1,
-            num_anos_pos=0,
+            pos_months=0,
             study_months=2,
             total_stages=2,
+            deck_study_months=2,
+            deck_pos_months=0,
         )
         load_table = pa.table(
             {
@@ -176,9 +181,11 @@ class TestMeanBusLoad:
             start_year=2023,
             start_month=1,
             num_anos=1,
-            num_anos_pos=1,
+            pos_months=12,
             study_months=1,
             total_stages=2,
+            deck_study_months=1,
+            deck_pos_months=12,
         )
         load_table = pa.table(
             {
@@ -278,8 +285,6 @@ class TestConvertLines:
                 assert "exchange_cost" not in ln
 
     def _case_with_rows(self, tmp_path, rows: list[dict]) -> NewaveCase:
-        import datetime
-
         sistema = _make_sistema_mock()
         sistema.limites_intercambio = pd.DataFrame(
             [{"data": datetime.datetime(2023, 1, 1), **row} for row in rows]
@@ -344,8 +349,6 @@ def _make_line_bounds_patamar_df() -> pd.DataFrame:
     Line (1, 99) [line_id=1] gets no rows at all: every block defaults to
     factor 1.0 (uniform), so it must emit zero block rows.
     """
-    import datetime
-
     d = datetime.datetime(2023, 1, 1)
     rows = [
         # Line (1, 2): block 0 (patamar=1) direct factor 0.9; block 1 uniform.
@@ -621,8 +624,6 @@ class TestConvertLineBoundsZeroCapability:
         )
 
     def test_zero_block_factor_converts_without_raising(self, tmp_path: Path) -> None:
-        import datetime
-
         from novomodelo_bridge.newave.converters.network import convert_line_bounds
 
         d = datetime.datetime(2023, 1, 1)
@@ -673,6 +674,528 @@ class TestConvertLineBoundsZeroCapability:
         assert other_block.iloc[0]["direct_mw"] == pytest.approx(
             3000.0 * 0.75, rel=1e-9
         )
+
+
+# ---------------------------------------------------------------------------
+# Line bounds on a shortened horizon: January 2024 deck, three study years
+# and one post-study year, so stage s is month s of 2024 onwards.
+# ---------------------------------------------------------------------------
+
+
+def _stage_date(stage: int) -> datetime.datetime:
+    return datetime.datetime(2024 + stage // 12, stage % 12 + 1, 1)
+
+
+def _limit_rows(
+    pair: tuple[int, int], stages: range, base: float = 1000.0
+) -> list[dict]:
+    """Direct limits of ``base + stage`` MW, one row per stage."""
+    return [
+        {
+            "submercado_de": pair[0],
+            "submercado_para": pair[1],
+            "flag": 0,
+            "sentido": 0,
+            "data": _stage_date(s),
+            "valor": base + s,
+        }
+        for s in stages
+    ]
+
+
+def _factor_rows(stages: range, value: Callable[[int], float]) -> list[dict]:
+    """Block 1 direct factors of pair (1, 2), one row per stage."""
+    return [
+        {
+            "submercado_de": 1,
+            "submercado_para": 2,
+            "patamar": 1,
+            "data": _stage_date(s),
+            "valor": value(s),
+        }
+        for s in stages
+    ]
+
+
+class TestConvertLineBoundsShortened:
+    def _make_case(
+        self,
+        tmp_path: Path,
+        limits: list[dict],
+        factors: list[dict],
+        study_months: int | None,
+    ) -> NewaveCase:
+        dger = _make_dger_mock(2024, 1, 3)
+        dger.num_anos_pos_estudo = 1
+        sistema = MagicMock()
+        sistema.limites_intercambio = pd.DataFrame(limits)
+        patamar = MagicMock()
+        patamar.intercambio_patamares = pd.DataFrame(factors)
+        return make_case(
+            tmp_path,
+            sistema=sistema,
+            dger=dger,
+            patamar=patamar,
+            horizon=study_horizon(dger, study_months=study_months),
+        )
+
+    def _convert(self, case: NewaveCase) -> pd.DataFrame:
+        from novomodelo_bridge.newave.converters.network import convert_line_bounds
+
+        id_map = NewaveIdMap(subsystem_ids=[1, 2, 3], hydro_codes=[], thermal_codes=[])
+        return convert_line_bounds(case, id_map).to_pandas()
+
+    def test_post_study_freezes_at_the_last_study_stage(self, tmp_path) -> None:
+        case = self._make_case(tmp_path, _limit_rows((1, 2), range(36)), [], 18)
+
+        df = self._convert(case)
+
+        base = df[df["block_id"].isna()].set_index("stage_id")["direct_mw"]
+        assert base.to_dict() == {s: 1000.0 + min(s, 17) for s in range(30)}
+
+    def test_change_at_the_last_study_stage_is_frozen(self, tmp_path) -> None:
+        case = self._make_case(tmp_path, _limit_rows((1, 2), range(36)), [], 19)
+
+        df = self._convert(case)
+
+        base = df[df["block_id"].isna()].set_index("stage_id")["direct_mw"]
+        assert base.to_dict() == {s: 1000.0 + min(s, 18) for s in range(31)}
+
+    def test_pair_listed_after_the_transition_carries_no_flow(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.network import line_ids
+
+        limits = _limit_rows((1, 2), range(36)) + _limit_rows(
+            (1, 3), range(18, 36), base=500.0
+        )
+        case = self._make_case(tmp_path, limits, [], 18)
+        whole_deck_id = line_ids(self._make_case(tmp_path, limits, [], None))[(1, 3)]
+
+        df = self._convert(case)
+
+        assert line_ids(case)[(1, 3)] == whole_deck_id
+        dormant = df[(df["line_id"] == whole_deck_id) & df["block_id"].isna()]
+        assert list(dormant["stage_id"]) == list(range(30))
+        assert (dormant["direct_mw"] == 0.0).all()
+        assert (dormant["reverse_mw"] == 0.0).all()
+
+    def test_block_factors_repeat_the_window(self, tmp_path) -> None:
+        factors = _factor_rows(range(36), lambda s: 0.5 + s / 100)
+        case = self._make_case(tmp_path, _limit_rows((1, 2), range(36)), factors, 18)
+
+        df = self._convert(case)
+
+        block0 = df[df["block_id"] == 0].set_index("stage_id")["direct_mw"]
+        for t in range(18, 30):
+            window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert block0[t] == pytest.approx(1017 * (0.5 + window_stage / 100))
+
+    def test_absent_factor_table_emits_only_base_rows(self, tmp_path) -> None:
+        case = self._make_case(tmp_path, _limit_rows((1, 2), range(36)), [], 18)
+        case.patamar.intercambio_patamares = None
+
+        df = self._convert(case)
+
+        assert df["block_id"].isna().all()
+        assert len(df) == 30
+
+    def test_post_study_factor_rows_are_read_only_at_the_deck_length(
+        self, tmp_path
+    ) -> None:
+        limits = _limit_rows((1, 2), range(36))
+        factors = _factor_rows(range(36), lambda s: 0.5 + s / 100) + _factor_rows(
+            range(36, 48), lambda s: 0.3
+        )
+
+        deck_length = self._convert(self._make_case(tmp_path, limits, factors, None))
+        one_short_case = self._make_case(tmp_path, limits, factors, 35)
+        one_short = self._convert(one_short_case)
+
+        block0 = deck_length[deck_length["block_id"] == 0].set_index("stage_id")
+        assert block0.loc[36:47, "direct_mw"].to_list() == pytest.approx(
+            [1035 * 0.3] * 12
+        )
+        block0 = one_short[one_short["block_id"] == 0].set_index("stage_id")
+        for t in range(35, 47):
+            window_stage = one_short_case.horizon.post_study_source_stage(
+                t, seasonalize=True
+            )
+            assert block0.loc[t, "direct_mw"] == pytest.approx(
+                1034 * (0.5 + window_stage / 100)
+            )
+
+
+class TestRowsBeforeCutoff:
+    @staticmethod
+    def _dger(deck_post_study_years: int) -> MagicMock:
+        dger = _make_dger_mock(2024, 1, 3)
+        dger.num_anos_pos_estudo = deck_post_study_years
+        return dger
+
+    @staticmethod
+    def _frame() -> pd.DataFrame:
+        return pd.DataFrame(
+            {"data": [_stage_date(s) for s in (47, 48, 59, 60)], "valor": 1.0}
+        )
+
+    def _kept_stages(
+        self, deck_post_study_years: int, post_study_months: int
+    ) -> list[int]:
+        from novomodelo_bridge.newave.converters.network import _rows_before_cutoff
+
+        horizon = study_horizon(
+            self._dger(deck_post_study_years), post_study_months=post_study_months
+        )
+        kept = _rows_before_cutoff(self._frame(), horizon)
+        return [horizon.stage_of(dt.year, dt.month) for dt in kept["data"]]
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "kept"),
+        [
+            pytest.param(12, [47], id="one-year"),
+            pytest.param(18, [47, 48], id="part-year"),
+        ],
+    )
+    def test_cut_months_leave_out_the_rows_at_or_after_the_horizon_end(
+        self, post_study_months, kept
+    ) -> None:
+        assert self._kept_stages(2, post_study_months) == kept
+
+    @pytest.mark.parametrize(
+        "post_study_months",
+        [pytest.param(24, id="two-years"), pytest.param(18, id="part-year")],
+    )
+    def test_added_months_leave_out_the_rows_at_or_after_the_decks_end(
+        self, post_study_months
+    ) -> None:
+        assert self._kept_stages(1, post_study_months) == [47]
+
+    def test_the_decks_horizon_returns_the_frame_itself(self) -> None:
+        from novomodelo_bridge.newave.converters.network import _rows_before_cutoff
+
+        dger = self._dger(2)
+        frame = self._frame()
+
+        for post_study_months in (None, 24):
+            horizon = study_horizon(dger, post_study_months=post_study_months)
+            assert _rows_before_cutoff(frame, horizon) is frame
+
+    @pytest.mark.parametrize(
+        ("deck_post_study_years", "study_months", "post_study_months", "kept_years"),
+        [
+            pytest.param(
+                2, None, 12, [2024, 2027, POST_STUDY_YEAR], id="below-the-deck"
+            ),
+            pytest.param(
+                1, None, 24, [2024, 2027, POST_STUDY_YEAR], id="above-the-deck"
+            ),
+            pytest.param(1, 20, None, [2024], id="shortened-study"),
+        ],
+    )
+    def test_post_study_rows_are_left_out_only_by_a_shortened_study(
+        self, deck_post_study_years, study_months, post_study_months, kept_years
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import _rows_before_cutoff
+
+        horizon = study_horizon(
+            self._dger(deck_post_study_years),
+            study_months=study_months,
+            post_study_months=post_study_months,
+        )
+        frame = pd.DataFrame(
+            {
+                "data": [
+                    _stage_date(10),
+                    _stage_date(47),
+                    datetime.datetime(POST_STUDY_YEAR, 1, 1),
+                ],
+                "valor": 1.0,
+            }
+        )
+
+        kept = _rows_before_cutoff(frame, horizon)
+
+        assert [dt.year for dt in kept["data"]] == kept_years
+
+
+def _ncs_rows(
+    block: int, stages: range, value: Callable[[int], float], sub: int = 1
+) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": sub,
+            "indice_bloco": block,
+            "fonte": "PCH",
+            "data": _stage_date(s),
+            "valor": value(s),
+        }
+        for s in stages
+    ]
+
+
+def _ncs_pos_rows(block: int, value: float) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": 1,
+            "indice_bloco": block,
+            "fonte": "PCH",
+            "data": datetime.datetime(POST_STUDY_YEAR, month, 1),
+            "valor": value,
+        }
+        for month in range(1, 13)
+    ]
+
+
+def _ncs_factor_rows(stages: range, value: Callable[[int], float]) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": 1,
+            "indice_bloco": 1,
+            "patamar": 1,
+            "data": _stage_date(s),
+            "valor": value(s),
+        }
+        for s in stages
+    ]
+
+
+def _ncs_pos_factor_rows(value: float) -> list[dict]:
+    return [
+        {
+            "codigo_submercado": 1,
+            "indice_bloco": 1,
+            "patamar": 1,
+            "data": datetime.datetime(POST_STUDY_YEAR, month, 1),
+            "valor": value,
+        }
+        for month in range(1, 13)
+    ]
+
+
+class TestNcsShortenedHorizon:
+    _ID_MAP = NewaveIdMap(subsystem_ids=[1, 2], hydro_codes=[], thermal_codes=[])
+
+    def _make_case(
+        self,
+        tmp_path: Path,
+        ncs_rows: list[dict],
+        factor_rows: list[dict],
+        study_months: int | None,
+        *,
+        post_study_months: int | None = None,
+        num_anos_pos: int = 1,
+    ) -> NewaveCase:
+        dger = _make_dger_mock(2024, 1, 3)
+        dger.num_anos_pos_estudo = num_anos_pos
+        dger.ano_inicial_historico = 1931
+        sistema = MagicMock()
+        sistema.geracao_usinas_nao_simuladas = pd.DataFrame(ncs_rows)
+        patamar = MagicMock()
+        patamar.usinas_nao_simuladas = pd.DataFrame(factor_rows)
+        patamar.numero_patamares = 1
+        return make_case(
+            tmp_path,
+            sistema=sistema,
+            dger=dger,
+            patamar=patamar,
+            horizon=study_horizon(
+                dger, study_months=study_months, post_study_months=post_study_months
+            ),
+        )
+
+    def _sources(self, case: NewaveCase) -> list[dict]:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_non_controllable_sources,
+        )
+
+        doc = convert_non_controllable_sources(case, self._ID_MAP)
+        return doc["non_controllable_sources"]
+
+    def _stats(self, case: NewaveCase) -> pd.DataFrame:
+        from novomodelo_bridge.newave.converters.network import convert_ncs_stats
+
+        return convert_ncs_stats(case, self._ID_MAP).to_pandas()
+
+    def _means(self, case: NewaveCase) -> dict[int, dict[int, float]]:
+        stats = self._stats(case)
+        return {
+            ncs_id: rows.set_index("stage_id")["mean"].to_dict()
+            for ncs_id, rows in stats.groupby("ncs_id")
+        }
+
+    def _factor_rows(self, case: NewaveCase) -> list[dict]:
+        from novomodelo_bridge.newave.converters.network import convert_ncs_factors
+
+        return convert_ncs_factors(case, self._ID_MAP)["non_controllable_factors"]
+
+    def _factors(self, case: NewaveCase) -> dict[int, float]:
+        return {
+            r["stage_id"]: r["block_factors"][0]["factor"]
+            for r in self._factor_rows(case)
+            if r["ncs_id"] == 0
+        }
+
+    def test_post_study_generation_repeats_the_window(self, tmp_path) -> None:
+        rows = _ncs_rows(1, range(36), lambda s: 200.0 + s) + _ncs_pos_rows(1, 400.0)
+        case = self._make_case(tmp_path, rows, [], 20)
+
+        means = self._means(case)[0]
+
+        assert self._sources(case)[0]["max_generation_mw"] == 400.0
+        for s in range(20):
+            assert means[s] == pytest.approx((200 + s) / 400)
+        for t in range(20, 32):
+            window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert means[t] == pytest.approx((200 + window_stage) / 400)
+
+    def test_full_horizon_reads_pos(self, tmp_path) -> None:
+        rows = _ncs_rows(1, range(36), lambda s: 200.0 + s) + _ncs_pos_rows(1, 400.0)
+
+        deck_length = self._means(self._make_case(tmp_path, rows, [], None))[0]
+        one_short_case = self._make_case(tmp_path, rows, [], 35)
+        one_short = self._means(one_short_case)[0]
+
+        assert [deck_length[t] for t in range(36, 48)] == [1.0] * 12
+        for t in range(35, 47):
+            window_stage = one_short_case.horizon.post_study_source_stage(
+                t, seasonalize=True
+            )
+            assert one_short[t] == pytest.approx((200 + window_stage) / 400)
+            assert one_short[t] != 1.0
+
+    def test_block_listed_after_the_transition_keeps_its_id_and_does_not_generate(
+        self, tmp_path
+    ) -> None:
+        rows = (
+            _ncs_rows(1, range(36), lambda s: 200.0 + s)
+            + _ncs_pos_rows(1, 400.0)
+            + _ncs_rows(2, range(24, 36), lambda s: 50.0 + s)
+        )
+        case = self._make_case(tmp_path, rows, [], 20)
+
+        sources = self._sources(case)
+        means = self._means(case)
+
+        assert sources == self._sources(self._make_case(tmp_path, rows, [], None))
+        assert [n["max_generation_mw"] for n in sources] == [400.0, 85.0]
+        assert means[1] == dict.fromkeys(range(20, 32), 0.0)
+
+    def test_post_study_ignores_generation_listed_in_the_cut_months(
+        self, tmp_path
+    ) -> None:
+        rows = _ncs_rows(1, range(60), lambda s: 200.0 + s)
+        case = self._make_case(
+            tmp_path, rows, [], None, post_study_months=12, num_anos_pos=2
+        )
+
+        means = self._means(case)[0]
+
+        assert self._sources(case)[0]["max_generation_mw"] == 259.0
+        assert len(means) == 48
+        for s in range(48):
+            assert means[s] == pytest.approx((200 + s) / 259)
+
+    @pytest.mark.parametrize(
+        "post_study_months",
+        [pytest.param(6, id="below-the-deck"), pytest.param(24, id="above-the-deck")],
+    )
+    def test_post_study_generation_is_kept_when_only_the_post_study_length_changes(
+        self, tmp_path, post_study_months
+    ) -> None:
+        rows = _ncs_rows(1, range(36), lambda s: 200.0 + s) + _ncs_pos_rows(1, 400.0)
+        case = self._make_case(
+            tmp_path, rows, [], None, post_study_months=post_study_months
+        )
+
+        means = self._means(case)[0]
+
+        assert len(means) == 36 + post_study_months
+        assert means[35] == pytest.approx(235 / 400)
+        for t in range(36, 36 + post_study_months):
+            assert means[t] == 1.0
+
+    @pytest.mark.parametrize(
+        ("num_anos_pos", "study_months", "post_study_months", "block_2", "stages"),
+        [
+            pytest.param(2, None, 12, range(48, 60), 48, id="cut-months"),
+            pytest.param(
+                1, 20, 0, range(24, 36), 20, id="shortened-without-post-study"
+            ),
+        ],
+    )
+    def test_block_listed_only_from_the_cutoff_is_written_at_zero_on_every_stage(
+        self,
+        tmp_path,
+        num_anos_pos,
+        study_months,
+        post_study_months,
+        block_2,
+        stages,
+    ) -> None:
+        rows = _ncs_rows(1, range(36 + 12 * num_anos_pos), lambda s: 200.0 + s)
+        rows += _ncs_rows(2, block_2, lambda s: 50.0 + s)
+        case = self._make_case(
+            tmp_path,
+            rows,
+            [],
+            study_months,
+            post_study_months=post_study_months,
+            num_anos_pos=num_anos_pos,
+        )
+
+        stats = self._stats(case)
+        block_2_stats = stats[stats["ncs_id"] == 1]
+
+        assert block_2_stats.set_index("stage_id")["mean"].to_dict() == dict.fromkeys(
+            range(stages), 0.0
+        )
+        assert (block_2_stats["std"] == 0.0).all()
+        deck = self._make_case(tmp_path, rows, [], None, num_anos_pos=num_anos_pos)
+        assert self._sources(case) == self._sources(deck)
+
+    @pytest.mark.parametrize("study_months", [12, 20, 35])
+    def test_entity_set_and_ids_do_not_depend_on_the_study_months(
+        self, tmp_path, study_months
+    ) -> None:
+        rows = (
+            _ncs_rows(1, range(30, 36), lambda s: 100.0 + s)
+            + _ncs_rows(2, range(36), lambda s: 200.0 + s)
+            + _ncs_pos_rows(2, 400.0)
+            + _ncs_rows(1, range(36), lambda s: 300.0, sub=2)
+        )
+        factors = _ncs_factor_rows(range(36), lambda s: 0.5)
+        case = self._make_case(tmp_path, rows, factors, study_months)
+
+        sources = self._sources(case)
+
+        assert sources == self._sources(self._make_case(tmp_path, rows, factors, None))
+        assert [n["id"] for n in sources] == [0, 1, 2]
+        assert set(self._means(case)) == {0, 1, 2}
+        assert {r["ncs_id"] for r in self._factor_rows(case)} == {0, 1, 2}
+
+    def test_post_study_factors_repeat_the_window(self, tmp_path) -> None:
+        ncs = _ncs_rows(1, range(36), lambda s: 200.0)
+        factors = _ncs_factor_rows(
+            range(36), lambda s: 0.5 + s / 100
+        ) + _ncs_pos_factor_rows(0.2)
+        case = self._make_case(tmp_path, ncs, factors, 20)
+
+        shortened = self._factors(case)
+        deck_length = self._factors(self._make_case(tmp_path, ncs, factors, None))
+        one_short_case = self._make_case(tmp_path, ncs, factors, 35)
+        one_short = self._factors(one_short_case)
+
+        for s in range(20):
+            assert shortened[s] == pytest.approx(0.5 + s / 100)
+        for t in range(20, 32):
+            window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert shortened[t] == pytest.approx(0.5 + window_stage / 100)
+        assert [deck_length[t] for t in range(36, 48)] == [0.2] * 12
+        for t in range(35, 47):
+            window_stage = one_short_case.horizon.post_study_source_stage(
+                t, seasonalize=True
+            )
+            assert one_short[t] == pytest.approx(0.5 + window_stage / 100)
+            assert one_short[t] != 0.2
 
 
 # ---------------------------------------------------------------------------
@@ -1013,8 +1536,6 @@ class TestNetworkInputFindings:
     def test_non_simulated_generation_of_an_undeclared_subsystem(
         self, tmp_path
     ) -> None:
-        import datetime
-
         from novomodelo_bridge.core.diagnostics import collect
         from novomodelo_bridge.newave.converters.network import (
             convert_non_controllable_sources,

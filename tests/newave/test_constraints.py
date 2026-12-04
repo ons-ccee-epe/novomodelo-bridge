@@ -27,6 +27,7 @@ from novomodelo_bridge.core.generic_constraint_format import GENERIC_BOUNDS_COLU
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.constraints import (
+    ElectricConstraintResult,
     _cascade_sum,
     _curve_seasonalizes,
     _ElectricConstraintSkip,
@@ -38,6 +39,7 @@ from novomodelo_bridge.newave.converters.constraints import (
     _is_stored_energy_reservoir,
     _parse_re_dat,
     _translate_formulas,
+    _vminop_pct_by_stage,
     _warn_if_non_fixa_penalization,
     compute_accumulated_integrated_productivities,
     compute_accumulated_productivities,
@@ -45,6 +47,7 @@ from novomodelo_bridge.newave.converters.constraints import (
     convert_electric_constraints,
     convert_vminop_constraints,
 )
+from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo.scalar_parameters import build_scalar_parameters
 from tests.conftest import make_case, make_nw_files
@@ -1188,15 +1191,15 @@ class TestConvertElectricConstraints:
         ]
 
 
-def _valid_ree_reader():
+def _valid_ree_reader(*, end_month: int = 12, end_year: int = 2020):
     """A REE.DAT reader with a clean individualizado cutoff (no diagnostic)."""
     ree = MagicMock()
     ree.rees = pd.DataFrame(
         {
             "codigo": [1],
             "nome": ["SUDESTE"],
-            "mes_fim_individualizado": [12],
-            "ano_fim_individualizado": [2020],
+            "mes_fim_individualizado": [end_month],
+            "ano_fim_individualizado": [end_year],
         }
     )
     return ree
@@ -2669,18 +2672,22 @@ _RE_COLUMNS = (
 )
 
 
+def _re_dat_reader(rows: list[tuple[int, int, int, int, int, int, float]]) -> MagicMock:
+    reader = MagicMock()
+    reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
+    reader.restricoes = pd.DataFrame(rows, columns=list(_RE_COLUMNS))
+    return reader
+
+
 def test_re_dat_bound_covers_only_its_declared_window(tmp_path: Path) -> None:
     # A patamar-0 row over 2020 plus a narrower patamar-2 row (March-May),
     # inside a three-year horizon.
-    reader = MagicMock()
-    reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-    reader.restricoes = pd.DataFrame(
-        [(1, 1, 2020, 12, 2020, 0, 500.0), (1, 3, 2020, 5, 2020, 2, 300.0)],
-        columns=list(_RE_COLUMNS),
+    reader = _re_dat_reader(
+        [(1, 1, 2020, 12, 2020, 0, 500.0), (1, 3, 2020, 5, 2020, 2, 300.0)]
     )
     files = make_nw_files(tmp_path, re_dat=tmp_path / "RE.DAT")
 
-    _, bounds = _parse_re_dat(make_case(files, re_dat=reader), 2020, 1, 36, 3)
+    _, bounds, _ = _parse_re_dat(make_case(files, re_dat=reader), 2020, 1, 36, 3)
     stage_bounds = bounds[1]
 
     assert set(stage_bounds) == {(sid, b) for sid in range(12) for b in range(3)}
@@ -2720,6 +2727,565 @@ def test_restricao_eletrica_bounds_stop_at_the_declared_end(tmp_path: Path) -> N
     df = result[1].to_pandas()
     assert set(df[df["bound_upper"].notna()]["stage_id"]) == {0, 1, 2}
     assert set(df[df["bound_lower"].notna()]["stage_id"]) == {0, 1, 2}
+
+
+class TestConstraintsOnShortenedHorizon:
+    """A deck from January 2024 with three study years (36 stages) and one
+    post-study year, whose records are dated by 10 + the stage they fall on, and
+    90 on every month of the deck's post-study year. The curve can carry 77 on
+    every month of 2028, past the deck's horizon end, and the limit fixtures give
+    each month of 2024 to 2028 a value of its own."""
+
+    @staticmethod
+    def _horizon(
+        study_months: int | None = None, post_study_months: int | None = None
+    ) -> StudyHorizon:
+        dger = MagicMock(
+            mes_inicio_estudo=1,
+            ano_inicio_estudo=2024,
+            num_anos_estudo=3,
+            num_anos_pos_estudo=1,
+        )
+        return study_horizon(dger, study_months, post_study_months)
+
+    @staticmethod
+    def _curve(*, past_deck_end: bool = False) -> pd.DataFrame:
+        months = [(2024 + s // 12, s % 12 + 1, 10.0 + s) for s in range(36)]
+        months += [(2027, m, 90.0) for m in range(1, 13)]
+        if past_deck_end:
+            months += [(2028, m, 77.0) for m in range(1, 13)]
+        return pd.DataFrame(
+            {
+                "codigo_ree": [1] * len(months),
+                "data": [datetime(year, month, 1) for year, month, _ in months],
+                "valor": [value for _, _, value in months],
+            }
+        )
+
+    @staticmethod
+    def _electric_case(
+        tmp_path: Path,
+        re_text: str,
+        study_months: int | None,
+        re_dat: MagicMock | None = None,
+        *,
+        post_study_months: int | None = None,
+        start_month: int = 1,
+        num_anos: int = 3,
+        num_anos_pos: int = 1,
+        ree: MagicMock | None = None,
+    ) -> tuple[NewaveCase, NewaveIdMap]:
+        case, id_map = _make_electric_re_case(
+            tmp_path,
+            re_text,
+            re_dat=re_dat,
+            ree=_valid_ree_reader() if ree is None else ree,
+        )
+        case.dger.ano_inicio_estudo = 2024
+        case.dger.mes_inicio_estudo = start_month
+        case.dger.num_anos_estudo = num_anos
+        case.dger.num_anos_pos_estudo = num_anos_pos
+        case.study_months = study_months
+        case.post_study_months = post_study_months
+        return case, id_map
+
+    @staticmethod
+    def _stages(result: ElectricConstraintResult | None) -> list[int]:
+        assert result is not None
+        return sorted({row["stage_id"] for row in result.bounds.to_pylist()})
+
+    @staticmethod
+    def _bounds_by_stage(
+        result: ElectricConstraintResult | None, column: str
+    ) -> dict[int, float]:
+        assert result is not None
+        return {
+            row["stage_id"]: row[column]
+            for row in result.bounds.to_pylist()
+            if row["block_id"] == 0 and row[column] is not None
+        }
+
+    @staticmethod
+    def _monthly_re_dat(base: float = 100.0) -> MagicMock:
+        return _re_dat_reader(
+            [
+                (1, s % 12 + 1, 2024 + s // 12, s % 12 + 1, 2024 + s // 12, 0, base + s)
+                for s in range(60)
+            ]
+        )
+
+    @staticmethod
+    def _monthly_csv(window: str = "2024/01;2028/12") -> str:
+        return f"RE;1;1.0ger_usih(10)\nRE-HORIZ-PER;1;{window}\n" + "".join(
+            f"RE-LIM-FORM-PER-PAT;1;{2024 + s // 12}/{s % 12 + 1:02d};"
+            f"{2024 + s // 12}/{s % 12 + 1:02d};1;{s}.;{100 + s}.\n"
+            for s in range(60)
+        )
+
+    def test_curve_post_study_follows_the_window(self) -> None:
+        horizon = self._horizon(20)
+        study = {s: 10.0 + s for s in range(20)}
+
+        seasonal = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
+        frozen = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=False)
+
+        assert seasonal == study | {
+            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
+            for t in range(20, 32)
+        }
+        assert frozen == study | dict.fromkeys(range(20, 32), 29.0)
+
+    def test_curve_post_study_rows_are_read_only_at_the_deck_length(self) -> None:
+        deck = self._horizon()
+        for seasonalize in (True, False):
+            pct = _vminop_pct_by_stage(self._curve(), deck, seasonalize=seasonalize)
+            assert [pct[s] for s in range(36)] == [10.0 + s for s in range(36)]
+            assert [pct[t] for t in range(36, 48)] == [90.0] * 12
+
+        horizon = self._horizon(35)
+        pct = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
+
+        assert pct == {s: 10.0 + s for s in range(35)} | {
+            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
+            for t in range(35, 47)
+        }
+        assert 90.0 not in pct.values()
+
+    @pytest.mark.parametrize("study_months", [None, 36])
+    def test_re_dat_limits_keep_the_deck_post_study_year(
+        self, tmp_path: Path, study_months: int | None
+    ) -> None:
+        reader = _re_dat_reader([(1, 1, 2024, 12, 2027, 0, 500.0)])
+        case, id_map = self._electric_case(
+            tmp_path, "RE;1;1.0ger_usih(10)\n", study_months, re_dat=reader
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(48))
+
+    @pytest.mark.parametrize("study_months", [None, 36])
+    def test_csv_limits_in_a_declared_window_keep_the_deck_post_study_year(
+        self, tmp_path: Path, study_months: int | None
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n"
+            "RE-HORIZ-PER;1;2024/01;2027/12\n"
+            "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+            study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(48))
+
+    @pytest.mark.parametrize("seasonalize", [True, False], ids=["seasonal", "frozen"])
+    def test_curve_rows_past_the_decks_end_stay_out_of_added_months(
+        self, seasonalize: bool
+    ) -> None:
+        horizon = self._horizon(post_study_months=24)
+
+        pct = _vminop_pct_by_stage(
+            self._curve(past_deck_end=True), horizon, seasonalize=seasonalize
+        )
+
+        assert pct == _vminop_pct_by_stage(
+            self._curve(), horizon, seasonalize=seasonalize
+        )
+        assert sorted(pct) == list(range(60))
+        assert 77.0 not in pct.values()
+
+    @pytest.mark.parametrize("seasonalize", [True, False], ids=["seasonal", "frozen"])
+    @pytest.mark.parametrize(
+        ("post_study_months", "expected"),
+        [
+            pytest.param(
+                12,
+                {s: 10.0 + s for s in range(36)} | dict.fromkeys(range(36, 48), 90.0),
+                id="deck-post-study",
+            ),
+            pytest.param(0, {s: 10.0 + s for s in range(36)}, id="one-year-less"),
+        ],
+    )
+    def test_curve_rows_follow_the_post_study_gate(
+        self, seasonalize: bool, post_study_months: int, expected: dict[int, float]
+    ) -> None:
+        horizon = self._horizon(post_study_months=post_study_months)
+
+        pct = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=seasonalize)
+
+        assert pct == expected
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "cutoff", "total"),
+        [
+            pytest.param(None, None, 48, 48, id="deck"),
+            pytest.param(36, None, 48, 48, id="n-equal-d"),
+            pytest.param(None, 0, 36, 36, id="q-zero"),
+            pytest.param(None, 6, 42, 42, id="q-part-year-less"),
+            pytest.param(None, 12, 48, 48, id="deck-post-study"),
+            pytest.param(None, 18, 48, 54, id="q-part-year-more"),
+            pytest.param(None, 24, 48, 60, id="q-added"),
+            pytest.param(20, None, 20, 32, id="shortened"),
+            pytest.param(35, None, 35, 47, id="shortened-by-one"),
+            pytest.param(20, 6, 20, 26, id="shortened-part-year"),
+            pytest.param(20, 24, 20, 44, id="n-and-q-added"),
+        ],
+    )
+    def test_re_dat_limits_follow_the_year_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        cutoff: int,
+        total: int,
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=self._monthly_re_dat(),
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == {
+            t: 100.0 + (t if t < cutoff else cutoff - 12 + (t - cutoff) % 12)
+            for t in range(total)
+        }
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "row", "stages"),
+        [
+            pytest.param(
+                None,
+                24,
+                (1, 1, 2024, 5, 2027, 0, 500.0),
+                [*range(41), *range(48, 53)],
+                id="added-months",
+            ),
+            pytest.param(
+                20,
+                None,
+                (1, 1, 2024, 5, 2025, 0, 500.0),
+                [*range(17), *range(20, 29)],
+                id="shortened",
+            ),
+        ],
+    )
+    def test_re_dat_limits_repeat_only_the_months_their_rows_declare(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        row: tuple[int, int, int, int, int, int, float],
+        stages: list[int],
+    ) -> None:
+        reader = _re_dat_reader([row])
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=reader,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == stages
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "rows", "expected"),
+        [
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2025, 12, 2026, 0, 500.0)],
+                dict.fromkeys(range(14, 32), 500.0),
+                id="reaches-past-the-cutoff",
+            ),
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2025, 11, 2025, 0, 500.0)],
+                dict.fromkeys(range(14, 32), 500.0),
+                id="ends-in-the-post-study",
+            ),
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2024, 11, 2024, 0, 400.0), (1, 3, 2025, 11, 2025, 0, 500.0)],
+                dict.fromkeys([*range(2, 11), *range(20, 23)], 400.0)
+                | dict.fromkeys([*range(14, 20), *range(26, 32)], 500.0),
+                id="after-an-earlier-season",
+            ),
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2025, 8, 2025, 0, 500.0)],
+                dict.fromkeys([*range(14, 20), *range(26, 32)], 500.0),
+                id="ends-at-the-transition",
+            ),
+            pytest.param(
+                None,
+                24,
+                [(1, 5, 2027, 12, 2028, 0, 500.0)],
+                dict.fromkeys(range(40, 60), 500.0),
+                id="added-months-reaches-past-the-deck-end",
+            ),
+        ],
+    )
+    def test_re_dat_limits_carry_a_row_that_enters_in_the_year_before(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        rows: list[tuple[int, int, int, int, int, int, float]],
+        expected: dict[int, float],
+    ) -> None:
+        reader = _re_dat_reader(rows)
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=reader,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == expected
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "row"),
+        [
+            pytest.param(20, None, (1, 9, 2025, 12, 2025, 0, 500.0), id="shortened"),
+            pytest.param(None, 24, (1, 1, 2028, 12, 2028, 0, 500.0), id="added-months"),
+            pytest.param(
+                None, 0, (1, 1, 2027, 12, 2027, 0, 500.0), id="cut-post-study"
+            ),
+        ],
+    )
+    def test_re_dat_rows_dated_at_or_after_the_cutoff_leave_a_constraint_unbounded(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        row: tuple[int, int, int, int, int, int, float],
+    ) -> None:
+        reader = _re_dat_reader([row])
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=reader,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert result is None
+
+    def test_re_dat_limits_on_a_deck_shorter_than_a_year(self, tmp_path: Path) -> None:
+        reader = _re_dat_reader([(1, 12, 2024, 6, 2025, 0, 300.0)])
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            None,
+            re_dat=reader,
+            post_study_months=12,
+            start_month=12,
+            num_anos=1,
+            num_anos_pos=0,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == dict.fromkeys(
+            range(13), 300.0
+        )
+
+    @pytest.mark.parametrize(
+        ("window", "expected"),
+        [
+            pytest.param(
+                "2024/01;2028/12",
+                {t: 100.0 + t for t in range(14)}
+                | {t: 500.0 + t for t in range(14, 20)}
+                | {t: 100.0 + t - 12 for t in range(20, 26)}
+                | {t: 500.0 + t - 12 for t in range(26, 32)},
+                id="window-covers-the-stage-before-the-cutoff",
+            ),
+            pytest.param(
+                "2024/01;2025/06",
+                {t: 100.0 + t for t in range(14)}
+                | {t: 500.0 + t for t in range(14, 20)}
+                | {t: 500.0 + t - 12 for t in range(26, 32)},
+                id="window-ends-before-the-stage-before-the-cutoff",
+            ),
+        ],
+    )
+    def test_repeated_stages_choose_the_ceiling_at_their_source_stage(
+        self, tmp_path: Path, window: str, expected: dict[int, float]
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            self._monthly_csv(window),
+            20,
+            re_dat=self._monthly_re_dat(base=500.0),
+            ree=_valid_ree_reader(end_month=3, end_year=2025),
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == expected
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "cutoff", "total"),
+        [
+            pytest.param(None, None, 48, 48, id="deck"),
+            pytest.param(None, 0, 36, 36, id="q-zero"),
+            pytest.param(None, 6, 42, 42, id="q-part-year-less"),
+            pytest.param(None, 12, 48, 48, id="deck-post-study"),
+            pytest.param(None, 18, 48, 54, id="q-part-year-more"),
+            pytest.param(None, 24, 48, 60, id="q-added"),
+            pytest.param(20, None, 20, 32, id="shortened"),
+            pytest.param(20, 6, 20, 26, id="shortened-part-year"),
+            pytest.param(20, 24, 20, 44, id="n-and-q-added"),
+        ],
+    )
+    def test_csv_limits_follow_the_year_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        cutoff: int,
+        total: int,
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            self._monthly_csv(),
+            study_months,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        def source(t: int) -> int:
+            return t if t < cutoff else cutoff - 12 + (t - cutoff) % 12
+
+        assert self._bounds_by_stage(result, "bound_upper") == {
+            t: 100.0 + source(t) for t in range(total)
+        }
+        assert self._bounds_by_stage(result, "bound_lower") == {
+            t: float(source(t)) for t in range(total)
+        }
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "num_anos_pos", "text", "stages"),
+        [
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-HORIZ-PER;1;2024/01;2028/12\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+                list(range(60)),
+                id="added-months-window-past-deck-end",
+            ),
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-HORIZ-PER;1;2024/01;2027/06\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+                list(range(42)),
+                id="added-months-window-ends-in-last-year",
+            ),
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(36)),
+                id="added-months-no-window",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-HORIZ-PER;1;2024/01;2025/06\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(18)),
+                id="shortened-window-ends-before-the-transition",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+                list(range(32)),
+                id="shortened-no-window",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-HORIZ-PER;1;2025/03;2028/12\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(14, 32)),
+                id="shortened-window-starts-in-the-year-before",
+            ),
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-HORIZ-PER;1;2027/05;2028/12\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(40, 60)),
+                id="added-months-window-starts-in-the-last-year",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-HORIZ-PER;1;2025/03;2025/08\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                [*range(14, 20), *range(26, 32)],
+                id="shortened-window-starts-in-the-year-before-and-ends-at-the-transition",
+            ),
+            pytest.param(
+                None,
+                12,
+                0,
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(48)),
+                id="no-deck-post-study-no-window",
+            ),
+        ],
+    )
+    def test_csv_limits_repeat_while_their_lifetime_covers_the_stage_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        num_anos_pos: int,
+        text: str,
+        stages: list[int],
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            f"RE;1;1.0ger_usih(10)\n{text}",
+            study_months,
+            post_study_months=post_study_months,
+            num_anos_pos=num_anos_pos,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == stages
 
 
 # ---------------------------------------------------------------------------
