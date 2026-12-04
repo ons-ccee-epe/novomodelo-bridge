@@ -1144,6 +1144,7 @@ class TestGnlWeeksWithoutBlockHours:
             _gnl_deck(decomp_mini_deck, tmp_path, blank_weeks)
         )
         calendar = case.calendar
+        assert case.dadgnl is not None
         model = read_gnl_model(case.dadgnl)
         assert model is not None
         with collect():

@@ -1249,7 +1249,8 @@ def _cited_constraints(
         for node in iter_nodes(tree)
         if isinstance(node, Call)
         and node.name == "re"
-        and (code := reference_code(node)) in formulas
+        and (code := reference_code(node)) is not None
+        and code in formulas
     )
 
 

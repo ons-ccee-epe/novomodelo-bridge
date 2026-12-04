@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1494,11 +1494,12 @@ class TestConvertLineBoundsShortened:
         block0 = df[df["block_id"] == 0].set_index("stage_id")["direct_mw"]
         for t in range(18, 30):
             window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert window_stage is not None
             assert block0[t] == pytest.approx(1017 * (0.5 + window_stage / 100))
 
     def test_absent_factor_table_emits_only_base_rows(self, tmp_path) -> None:
         case = self._make_case(tmp_path, _limit_rows((1, 2), range(36)), [], 18)
-        case.patamar.intercambio_patamares = None
+        case.patamar.intercambio_patamares = None  # ty: ignore[invalid-assignment] a deck without the table
 
         df = self._convert(case)
 
@@ -1526,6 +1527,7 @@ class TestConvertLineBoundsShortened:
             window_stage = one_short_case.horizon.post_study_source_stage(
                 t, seasonalize=True
             )
+            assert window_stage is not None
             assert block0.loc[t, "direct_mw"] == pytest.approx(
                 1034 * (0.5 + window_stage / 100)
             )
@@ -1722,7 +1724,7 @@ class TestNcsShortenedHorizon:
 
         return convert_ncs_stats(case, self._ID_MAP).to_pandas()
 
-    def _means(self, case: NewaveCase) -> dict[int, dict[int, float]]:
+    def _means(self, case: NewaveCase) -> dict[Hashable, dict[int, float]]:
         stats = self._stats(case)
         return {
             ncs_id: rows.set_index("stage_id")["mean"].to_dict()
@@ -1752,6 +1754,7 @@ class TestNcsShortenedHorizon:
             assert means[s] == pytest.approx((200 + s) / 400)
         for t in range(20, 32):
             window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert window_stage is not None
             assert means[t] == pytest.approx((200 + window_stage) / 400)
 
     def test_full_horizon_reads_pos(self, tmp_path) -> None:
@@ -1766,6 +1769,7 @@ class TestNcsShortenedHorizon:
             window_stage = one_short_case.horizon.post_study_source_stage(
                 t, seasonalize=True
             )
+            assert window_stage is not None
             assert one_short[t] == pytest.approx((200 + window_stage) / 400)
             assert one_short[t] != 1.0
 
@@ -1895,12 +1899,14 @@ class TestNcsShortenedHorizon:
             assert shortened[s] == pytest.approx(0.5 + s / 100)
         for t in range(20, 32):
             window_stage = case.horizon.post_study_source_stage(t, seasonalize=True)
+            assert window_stage is not None
             assert shortened[t] == pytest.approx(0.5 + window_stage / 100)
         assert [deck_length[t] for t in range(36, 48)] == [0.2] * 12
         for t in range(35, 47):
             window_stage = one_short_case.horizon.post_study_source_stage(
                 t, seasonalize=True
             )
+            assert window_stage is not None
             assert one_short[t] == pytest.approx(0.5 + window_stage / 100)
             assert one_short[t] != 0.2
 

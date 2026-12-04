@@ -316,10 +316,16 @@ def test_read_contracts_refuses_a_number_declared_by_both_a_ci_and_a_ce(
     ci_numbers: tuple[int, ...], ce_numbers: tuple[int, ...], message: str
 ) -> None:
     ci = pd.DataFrame(
-        [_contract_row(n, 1, nome="IMPORTACAO", max_mw=(5.0,) * 3) for n in ci_numbers]
+        [
+            _contract_row(n, 1, nome="IMPORTACAO", max_mw=(5.0, 5.0, 5.0))
+            for n in ci_numbers
+        ]
     )
     ce = pd.DataFrame(
-        [_contract_row(n, 1, nome="EXPORTACAO", max_mw=(5.0,) * 3) for n in ce_numbers]
+        [
+            _contract_row(n, 1, nome="EXPORTACAO", max_mw=(5.0, 5.0, 5.0))
+            for n in ce_numbers
+        ]
     )
 
     with pytest.raises(FieldParseError) as raised:
@@ -333,12 +339,12 @@ def test_read_contracts_refuses_a_number_declared_by_both_a_ci_and_a_ce(
 def test_read_contracts_keeps_one_contract_per_kind_and_number() -> None:
     ci = pd.DataFrame(
         [
-            _contract_row(1, 1, nome="A", bus_code=1, max_mw=(5.0,) * 3),
-            _contract_row(1, 3, nome="A", bus_code=1, max_mw=(6.0,) * 3),
-            _contract_row(2, 1, nome="B", bus_code=2, max_mw=(7.0,) * 3),
+            _contract_row(1, 1, nome="A", bus_code=1, max_mw=(5.0, 5.0, 5.0)),
+            _contract_row(1, 3, nome="A", bus_code=1, max_mw=(6.0, 6.0, 6.0)),
+            _contract_row(2, 1, nome="B", bus_code=2, max_mw=(7.0, 7.0, 7.0)),
         ]
     )
-    ce = pd.DataFrame([_contract_row(3, 1, nome="C", max_mw=(8.0,) * 3)])
+    ce = pd.DataFrame([_contract_row(3, 1, nome="C", max_mw=(8.0, 8.0, 8.0))])
 
     contracts = read_contracts(_StubDadger(ci=ci, ce=ce), _calendar())
 

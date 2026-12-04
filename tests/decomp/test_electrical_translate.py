@@ -22,6 +22,7 @@ from novomodelo_bridge.core.electrical_language import (
 )
 from novomodelo_bridge.core.electrical_translate import (
     EntityTables,
+    NotConverted,
     OutsideHit,
     Translator,
     translate_call,
@@ -88,13 +89,15 @@ def _source_call(text: str) -> Call:
     return node
 
 
-def _translated(text: str, tables: EntityTables = _TABLES) -> Node | OutsideHit:
+def _translated(
+    text: str, tables: EntityTables = _TABLES
+) -> Node | OutsideHit | NotConverted:
     return translate_call(_source_call(text), tables, context=_CONTEXT)
 
 
 def _translate(text: str, tables: EntityTables = _TABLES) -> str:
     node = _translated(text, tables)
-    assert not isinstance(node, OutsideHit)
+    assert not isinstance(node, OutsideHit | NotConverted)
     return render(node)
 
 

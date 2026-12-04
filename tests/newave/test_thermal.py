@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -728,7 +729,7 @@ class TestThermalBoundsShortenedHorizon:
     )
 
     @staticmethod
-    def _expt(*rows: tuple[int, str, float, pd.Timestamp]) -> MagicMock:
+    def _expt(*rows: tuple[int, str, float, datetime]) -> MagicMock:
         """EXPT.DAT overrides as (plant, type, value, start), none with an end."""
         expt = MagicMock()
         expt.expansoes = pd.DataFrame(
@@ -813,7 +814,7 @@ class TestThermalBoundsShortenedHorizon:
         )
 
     def test_potef_after_the_transition_never_comes_online(self, tmp_path) -> None:
-        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2027, 3, 1)))
+        expt = self._expt((10, "POTEF", 100.0, datetime(2027, 3, 1)))
 
         shortened = self._rows(self._case(tmp_path, 35, ee=(10,), expt=expt), 10)
         assert len(shortened) == 47
@@ -830,9 +831,9 @@ class TestThermalBoundsShortenedHorizon:
         self, tmp_path
     ) -> None:
         expt = self._expt(
-            (10, "POTEF", 1000.0, pd.Timestamp(2025, 6, 1)),
-            (20, "POTEF", 1000.0, pd.Timestamp(2025, 8, 1)),
-            (30, "POTEF", 1000.0, pd.Timestamp(2025, 9, 1)),
+            (10, "POTEF", 1000.0, datetime(2025, 6, 1)),
+            (20, "POTEF", 1000.0, datetime(2025, 8, 1)),
+            (30, "POTEF", 1000.0, datetime(2025, 9, 1)),
         )
         case = self._case(tmp_path, 20, expt=expt)
 
@@ -900,7 +901,7 @@ class TestThermalBoundsShortenedHorizon:
     def test_open_ended_override_blankets_the_post_study_only_at_the_deck_length(
         self, tmp_path
     ) -> None:
-        expt = self._expt((10, "POTEF", 1000.0, pd.Timestamp(2027, 3, 1)))
+        expt = self._expt((10, "POTEF", 1000.0, datetime(2027, 3, 1)))
 
         deck = self._rows(self._case(tmp_path, None, expt=expt), 10)
         assert deck.loc[36:47, "max_generation_mw"].tolist() == pytest.approx(
@@ -922,7 +923,7 @@ class TestThermalBoundsShortenedHorizon:
     def test_open_ended_override_in_the_cut_months_follows_the_post_study_gate(
         self, tmp_path, post_study_months: int, total_stages: int
     ) -> None:
-        expt = self._expt((30, "POTEF", 1000.0, pd.Timestamp(2028, 3, 1)))
+        expt = self._expt((30, "POTEF", 1000.0, datetime(2028, 3, 1)))
         case = self._case(
             tmp_path,
             None,
@@ -944,7 +945,7 @@ class TestThermalBoundsShortenedHorizon:
     def test_open_ended_override_past_the_decks_end_is_left_out_in_added_months(
         self, tmp_path, post_study_months: int, total_stages: int
     ) -> None:
-        expt = self._expt((30, "POTEF", 1000.0, pd.Timestamp(2028, 3, 1)))
+        expt = self._expt((30, "POTEF", 1000.0, datetime(2028, 3, 1)))
         case = self._case(
             tmp_path, None, expt=expt, post_study_months=post_study_months
         )
@@ -958,7 +959,7 @@ class TestThermalBoundsShortenedHorizon:
     ) -> None:
         from novomodelo_bridge.core.diagnostics import collect
 
-        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2028, 3, 1)))
+        expt = self._expt((10, "POTEF", 100.0, datetime(2028, 3, 1)))
         case = self._case(tmp_path, None, ee=(10,), expt=expt, post_study_months=24)
 
         with collect() as found:
@@ -974,7 +975,7 @@ class TestThermalBoundsShortenedHorizon:
     def test_potef_in_the_decks_post_study_holds_through_the_added_months(
         self, tmp_path
     ) -> None:
-        expt = self._expt((10, "POTEF", 100.0, pd.Timestamp(2027, 3, 1)))
+        expt = self._expt((10, "POTEF", 100.0, datetime(2027, 3, 1)))
 
         deck = self._rows(self._case(tmp_path, None, ee=(10,), expt=expt), 10)
         added = self._rows(
