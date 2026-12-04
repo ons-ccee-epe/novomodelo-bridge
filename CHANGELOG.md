@@ -14,6 +14,12 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-04
+
+Pairs the bridge with the **novomodelo 0.23.0** release and pins
+`novomodelo-python` to it; convert NEWAVE and DECOMP cases again and run
+novomodelo on them, as both releases change the results.
+
 ### Added
 
 #### Both tracks
@@ -85,10 +91,10 @@ links are cobre-bridge's.
 
 #### NEWAVE
 
-- **BREAKING: `convert newave` stops with `source-unsupported` on a
-  `restricao-eletrica.csv` limit written as an expression, and with
-  `source-field-parse` on one that is neither a number nor an expression**, not
-  with `source-file-missing`. Update a script that reads the error id.
+- **BREAKING: `convert newave` stops on a `restricao-eletrica.csv` limit written
+  as an expression (`source-unsupported`) or neither a number nor an expression
+  (`source-field-parse`).** It used to stop with `source-file-missing`; update
+  a script that reads the error id.
 - **BREAKING: `convert newave` converts `se` in `restricao-eletrica.csv`.** An
   unknown name or a condition on an LP term stops it (`source-field-parse`), as
   do `se` branches of different terms (`source-unsupported`); an undeclared
@@ -133,7 +139,7 @@ links are cobre-bridge's.
   or a loaded subsystem with no `CD` gives `source-unsupported`. Fix the deck.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
   times the deficit cost, and an `HE` record at its own positive penalty
-  whatever its field 9:** one without a penalty takes the big-M, and `HV`
+  whatever its field 9.** An `HE` without a penalty takes the big-M, and `HV`
   slacks are charged per hm³. Results change; reconvert DECOMP cases.
 - **The bridge requires idecomp 1.19.0 or newer**, which reads `dadger.rvN`
   fields in the columns of the DECOMP manual, as DECOMP does. `convert decomp`
