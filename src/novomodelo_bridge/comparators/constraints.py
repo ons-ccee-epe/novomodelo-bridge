@@ -16,6 +16,7 @@ from novomodelo_bridge.novomodelo.case_io import case_dir_for
 from novomodelo_bridge.novomodelo.constraint_expr import (
     ResolvedGenericConstraints,
     evaluate_lhs,
+    fixed_bounds,
     required_entities,
     stage_weighted_bounds,
     stage_weighted_lhs,
@@ -92,12 +93,14 @@ def evaluate_lhs_novomodelo(
 def stage_bounds_novomodelo(
     resolved: ResolvedGenericConstraints, novomodelo_output_dir: Path
 ) -> pl.DataFrame:
-    """The hours-weighted stage bounds matching :func:`evaluate_lhs_novomodelo`.
+    """The hours-weighted stage bounds matching :func:`evaluate_lhs_novomodelo`,
+    from the endpoints :func:`~novomodelo_bridge.novomodelo.constraint_expr.fixed_bounds`
+    keeps.
 
     See :func:`novomodelo_bridge.novomodelo.constraint_expr.stage_weighted_bounds`.
     """
     return stage_weighted_bounds(
-        resolved.bounds,
+        fixed_bounds(resolved.bounds),
         novomodelo_readers.read_novomodelo_block_hours(novomodelo_output_dir),
     )
 

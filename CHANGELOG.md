@@ -16,84 +16,112 @@ links are cobre-bridge's.
 
 ### Added
 
-- **`convert decomp` reads the short-form names of the electrical-constraint
-  records** (`RE`, `RE-HORIZ-PER`, `RE-LIM-FORM-PER-PAT`, `RE-HORIZ-DATA`,
-  `RE-LIM-FORM-DATA-PAT`, `ALIAS-ELET`, `ALIAS-ELET-VAL-PER-PAT`,
-  `RE-REGRA-ATIVA`, `RE-HABILITA`, `RE-TRAT-VIOL`, `RE-TRAT-VIOL-PER`) as their
-  long forms, the per-period violation treatment
-  (`RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO-PERIODO`), the horizon and limit
-  cards given by date (`RESTRICAO-ELETRICA-HORIZONTE-DATA`,
-  `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR`), and the formula cards by
-  period and by date (`RESTRICAO-ELETRICA-FORMULA-PERIODO-PATAMAR`,
-  `RESTRICAO-ELETRICA-FORMULA-DATA-PATAMAR`, and their short forms `RE-PER-PAT`
-  and `RE-DATA-PAT`).
-- **`convert decomp` reports how it translates the electrical constraints**:
-  `decomp-libs-electrical-translated` counts what was converted,
-  `decomp-electrical-restrictions-split` lists the restrictions written as
-  several constraints or under another id, with the cells of each, and those
-  left out for having no limit at any cell,
-  `decomp-electrical-hard-treatment-cost-ignored` lists the `hard` violation
-  treatments that give a cost, which is not used,
-  `decomp-electrical-name-sanitized` lists the deck names changed to fit
-  novomodelo, `decomp-electrical-alias-shadowed` and
-  `decomp-electrical-data-alias-shadowed` list the aliases and the `RI` or `PQ`
-  data hidden by a declaration of the same name,
-  `decomp-electrical-unread-cells-filled` lists the alias and data cells
-  without a value that no constraint reads, written as 0.0,
-  `decomp-electrical-unread-omitted` lists the aliases, expressions and
-  activation rules no constraint reaches, which are left out, and
-  `decomp-libs-electrical-contract-code-ambiguous` notes a contract number
-  that two contracts share.
+- **`convert decomp` notes when the boundary cuts price an inflow month before
+  the study** that `vazoes.rvN` does not carry.
+- **`compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` compares two solved
+  Novomodelo runs** of the same or different novomodelo versions. It warns about
+  what only one output holds and writes to
+  `CANDIDATE_OUTPUT/version_comparison_artifacts/`.
+- **`convert decomp` reads the short names of the electrical-constraint
+  records** (`RE`, `RE-HORIZ-PER`, `ALIAS-ELET` and the rest) as their long
+  forms. It also reads the horizon and limit cards by date, the formula cards by
+  period and by date, and the per-period violation treatment.
+- **`convert decomp` reports how it translates the electrical constraints.** It
+  lists what it converted, the restrictions split or renumbered, the names
+  changed or declared twice, the unread cells written as 0.0, the unreached
+  records left out and the ignored `hard` costs.
+- **`convert decomp` warns when it leaves out an electrical constraint on a
+  machine set that shares its bus with another set of the plant.** The case
+  runs without that limit.
 
 ### Changed
 
-- **BREAKING: `convert decomp` writes each LIBS electrical restriction as the
-  constraint `constraint_<code>`, with its code as id, where it wrote
-  `LIBS_ELEC_*` constraints.** Reconvert the deck and run a novomodelo that
-  reads these constraints; the results change. The terms are translated to
-  novomodelo's vocabulary and entity ids in
-  `constraints/generic_constraints.json`, the limits are written to
-  `constraints/generic_constraint_bounds.parquet`, and the aliases, `RI` and
-  `PQ` data and data-only expressions they read are parameters in
-  `constraints/generic_parameters.json`. A restriction whose relation or
-  violation treatment changes over the study is split into
-  `constraint_<code>_<k>` constraints, under new ids above every id of the
-  case. A `hard` restriction now allows no violation, and a `soft` one without
-  a cost is charged 10 times the largest `CD` deficit cost per hour. A term,
-  code or name the translation cannot resolve, an alias or data value missing
-  where a constraint reads it, overrides or violation treatments in conflict,
-  a `soft` cost not above 0 and an undeclared activation rule stop the
-  conversion with an error that names where it is written; correct the deck.
-- **BREAKING:** `convert decomp` stops with an error that names the card and
-  the restriction or alias code when an electrical-constraint card gives a range
-  of stages or dates that ends before it starts, where it used to drop the rows
-  without a warning or write the range as given; correct the range in the deck.
-- **BREAKING: `convert decomp` stops when an electrical constraint reads
-  `demanda` or `demanda_sin` outside an activation rule or a `se` condition**;
-  write `val_demanda` or `val_demanda_sin` instead. In a condition both read the
-  load value, and `val_demanda_sin` is written as the sum of every bus's load.
+#### Both tracks
 
-- **`convert decomp` takes the ANDE load out of the load terms of the electrical
-  constraints**: on the bus of Itaipu's submarket, which carries the `RI` ANDE
-  load, `val_demanda`, `demanda`, `val_demanda_sin` and `demanda_sin` are
-  written minus `@carga_ande`, as DECOMP's submarket and system loads exclude
-  it. Constraint limits and activation rules that read those loads change;
-  reconvert DECOMP decks with an `RI` ANDE load. Such a load term written with
-  a block argument stops the conversion.
+- **`convert newave` and `convert decomp` convert an electrical-constraint term
+  multiplied or divided by a number written after it** (`ger_usih(66) * 2`),
+  which they refused.
+
+#### NEWAVE
+
+- **BREAKING: `convert newave` stops with `source-unsupported` on a
+  `restricao-eletrica.csv` limit written as an expression, and with
+  `source-field-parse` on one that is neither a number nor an expression**, not
+  with `source-file-missing`. Update a script that reads the error id.
+- **BREAKING: `convert newave` converts `se` in `restricao-eletrica.csv`.** An
+  unknown name or a condition on an LP term stops it (`source-field-parse`), as
+  do `se` branches of different terms (`source-unsupported`); an undeclared
+  subsystem's `ener_interc` drops its constraint. Results change; reconvert.
+- **`convert newave` splits each backward trial point into at most five
+  opening blocks in `config.json`, instead of two:** the backward pass of a run
+  with many workers waits less. Results change; reconvert NEWAVE cases.
+
+#### DECOMP
+
+- **BREAKING: `convert decomp` writes the deck's pre-study inflows to
+  `initial_conditions.json` in every case** and notes a deck with none.
+  `novomodelo validate` may warn on negative values and a partly observed
+  month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
+- **BREAKING: `convert decomp` writes each LIBS electrical restriction as
+  `constraint_<code>`, split into `constraint_<code>_<k>`, not `LIBS_ELEC_*`.**
+  A `hard` one has no slack, a `soft` one without a cost pays DECOMP's big-M;
+  one it cannot translate stops it: fix the deck. Results change; reconvert.
+- **BREAKING: `convert decomp` stops with `source-field-parse` on an
+  electrical-constraint card whose range ends before it starts or gives a period
+  outside the study.** It dropped or kept the range, or gave `unexpected-error`
+  on the period. Correct the file and field the error names.
+- **BREAKING: `convert decomp` stops with `source-field-parse` on a
+  `dadger.rvN` whose `CI` and `CE` records share a contract number.** Give
+  each contract its own number.
+- **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
+  times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
+  is unchanged. Results change; reconvert DECOMP cases.
+- **`convert decomp` takes the `RI` ANDE load out of the Itaipu submarket and
+  system load terms of the electrical constraints**, as DECOMP's loads exclude
+  it. Limits and activation rules that read those loads change; reconvert
+  DECOMP decks with an `RI` ANDE load.
+
+#### Check
+
+- **`check newave` and `check decomp` fail on an electrical constraint that
+  `convert` refuses**, with the same error, and warn about the constraints as
+  `convert` does.
+
+#### Compare and dashboard
+
+- **BREAKING: `compare newave`, `compare decomp`, `compare novomodelo` and
+  `dashboard` read novomodelo 0.23's `generic_constraints/rows.parquet` and
+  `terms.parquet`.** Rerun a 0.22 case with novomodelo 0.23. A bound evaluated
+  in each solve or held under an activation condition is not drawn.
 
 ### Removed
 
-- **`convert decomp` no longer emits** `decomp-electrical-bucket-a-unresolved`,
-  `decomp-electrical-bucket-b-unresolved`,
-  `decomp-electrical-disp-usih-substituted`,
-  `decomp-electrical-disp-usih-unresolved`,
-  `decomp-electrical-ener-comerc-deferred`,
-  `decomp-electrical-restriction-inactive`,
-  `decomp-electrical-unrecognized-token`,
-  `decomp-electrical-demand-in-cmo`, `decomp-electrical-gnl-patamar-values`,
-  `decomp-electrical-term-coupling-only-plant`,
-  `decomp-electrical-term-interchange-no-line`,
-  `decomp-libs-electrical-converted` and `decomp-libs-electrical-present`.
+- **`convert decomp` reports its electrical translation as
+  `decomp-libs-electrical-translated`**, no longer as
+  `decomp-libs-electrical-converted` or `decomp-libs-electrical-present`.
+- **`convert decomp` translates `disp_usih` and `ener_comerc`.** It no longer
+  emits `decomp-electrical-disp-usih-substituted`,
+  `decomp-electrical-disp-usih-unresolved` or
+  `decomp-electrical-ener-comerc-deferred`.
+- **`convert decomp` translates GNL plant generation and activation rules and no
+  longer emits** `decomp-electrical-gnl-patamar-values` or
+  `decomp-electrical-restriction-inactive`.
+- **`convert decomp` stops on an undeclared name or a data term without a value
+  and no longer emits** `decomp-electrical-bucket-b-unresolved` or
+  `decomp-electrical-unrecognized-token`.
+
+### Fixed
+
+- **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
+  until all its machines were in** and let an expanding plant exceed its
+  machines in service. The limits now hold within those machines; a VAZMINT
+  before filling starts is left out with a note. Results change; reconvert.
+- **`check decomp` stopped on a `dadgnl.rvN` week inside the study that
+  declares no patamar durations**, which `convert decomp` converts; it now
+  reads the week as the conversion does.
+- **`convert decomp` stopped with `unexpected-error`, and `check decomp` passed,
+  on Itaipu `MP`/`FD` rows that do not cut it into two frequency halves.** Both
+  now stop with `source-field-parse` naming the record; correct the deck.
 
 ## [0.22.1] - 2026-11-24
 

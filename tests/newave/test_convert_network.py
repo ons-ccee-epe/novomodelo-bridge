@@ -736,16 +736,25 @@ class TestConvertPenalties:
         assert result["non_controllable_source"] == {"curtailment_cost": 0.0}
 
 
+class TestHardTierCost:
+    def test_hard_tier_cost_is_ten_times_the_deficit(self) -> None:
+        from novomodelo_bridge.newave.converters.network import hard_tier_cost
+
+        assert hard_tier_cost(500.0) == 5000.0
+        assert hard_tier_cost(0.0) == 0.0
+
+
 class TestHydroPenaltyCosts:
     """The pure ρ-scaling helper shared by the base and per-stage paths."""
 
     def test_flow_penalties_scale_linearly_with_rho_avg(self) -> None:
-        from novomodelo_bridge.core.penalties import _PEVERT, hydro_penalty_costs
+        from novomodelo_bridge.core.penalties import _PEVERT
+        from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
-        single = hydro_penalty_costs(
+        single = hydro_penalty_block(
             rho_avg=1.0, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=100.0
         )
-        double = hydro_penalty_costs(
+        double = hydro_penalty_block(
             rho_avg=2.0, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=100.0
         )
         # spillage_cost = _PEVERT * rho_avg → doubles with rho_avg.
@@ -757,12 +766,12 @@ class TestHydroPenaltyCosts:
         )
 
     def test_water_withdrawal_scales_with_rho_max_acum(self) -> None:
-        from novomodelo_bridge.core.penalties import hydro_penalty_costs
+        from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
-        low = hydro_penalty_costs(
+        low = hydro_penalty_block(
             rho_avg=1.0, rho_max_acum=1.0, penalid_costs={}, max_deficit_cost=100.0
         )
-        high = hydro_penalty_costs(
+        high = hydro_penalty_block(
             rho_avg=1.0, rho_max_acum=3.0, penalid_costs={}, max_deficit_cost=100.0
         )
         assert high["water_withdrawal_violation_cost"] == pytest.approx(
@@ -772,26 +781,21 @@ class TestHydroPenaltyCosts:
         assert high["spillage_cost"] == pytest.approx(low["spillage_cost"])
 
     def test_storage_floor_derived_from_deficit_at_evaporation_tier(self) -> None:
-        from novomodelo_bridge.core.penalties import (
-            _STORAGE_VIOLATION_DEFICIT_MULT,
-            hydro_penalty_costs,
-        )
         from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
+        from novomodelo_bridge.newave.converters.network import (
+            hard_tier_cost,
+            hydro_penalty_block,
+        )
 
         max_deficit_cost, rho_max_acum = 100.0, 2.0
-        costs = hydro_penalty_costs(
+        costs = hydro_penalty_block(
             rho_avg=1.0,
             rho_max_acum=rho_max_acum,
             penalid_costs={},
             max_deficit_cost=max_deficit_cost,
         )
         # storage == 10 × max_deficit × rho_max_acum × 277.78 (energy-equivalent).
-        expected = (
-            _STORAGE_VIOLATION_DEFICIT_MULT
-            * max_deficit_cost
-            * rho_max_acum
-            * HM3_TO_MWH_PER_RHO
-        )
+        expected = hard_tier_cost(max_deficit_cost) * rho_max_acum * HM3_TO_MWH_PER_RHO
         assert costs["storage_violation_below_cost"] == pytest.approx(expected)
         # ... which is exactly the evaporation energy-equivalent.
         assert costs["storage_violation_below_cost"] == pytest.approx(
@@ -799,14 +803,12 @@ class TestHydroPenaltyCosts:
         )
 
     def test_filling_target_derived_a_little_below_deficit(self) -> None:
-        from novomodelo_bridge.core.penalties import (
-            _FILLING_TARGET_DEFICIT_FRACTION,
-            hydro_penalty_costs,
-        )
+        from novomodelo_bridge.core.penalties import _FILLING_TARGET_DEFICIT_FRACTION
         from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
+        from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
         max_deficit_cost, rho_max_acum = 100.0, 2.0
-        costs = hydro_penalty_costs(
+        costs = hydro_penalty_block(
             rho_avg=1.0,
             rho_max_acum=rho_max_acum,
             penalid_costs={},
@@ -821,10 +823,10 @@ class TestHydroPenaltyCosts:
         assert costs["filling_target_violation_cost"] == pytest.approx(expected)
 
     def test_storage_floor_is_the_largest_hydro_penalty(self) -> None:
-        from novomodelo_bridge.core.penalties import hydro_penalty_costs
         from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
+        from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
-        costs = hydro_penalty_costs(
+        costs = hydro_penalty_block(
             rho_avg=1.0, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=100.0
         )
         storage = costs["storage_violation_below_cost"]
@@ -843,13 +845,13 @@ class TestHydroPenaltyCosts:
         )
 
     def test_storage_penalid_volmin_uses_rho_max_acum(self) -> None:
-        from novomodelo_bridge.core.penalties import hydro_penalty_costs
         from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
+        from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
         volmin_rate = 5.0
         penalid = {"VOLMIN": volmin_rate}
         # rho_avg deliberately != rho_max_acum so the two are distinguishable.
-        costs = hydro_penalty_costs(
+        costs = hydro_penalty_block(
             rho_avg=1.0,
             rho_max_acum=2.0,
             penalid_costs=penalid,
@@ -859,7 +861,7 @@ class TestHydroPenaltyCosts:
             volmin_rate * 2.0 * HM3_TO_MWH_PER_RHO
         )
         # Changing rho_avg alone must NOT move the storage floor (rho_max_acum-only).
-        moved_rho_avg = hydro_penalty_costs(
+        moved_rho_avg = hydro_penalty_block(
             rho_avg=9.0,
             rho_max_acum=2.0,
             penalid_costs=penalid,
@@ -869,7 +871,7 @@ class TestHydroPenaltyCosts:
             costs["storage_violation_below_cost"]
         )
         # Doubling rho_max_acum doubles the storage floor.
-        doubled = hydro_penalty_costs(
+        doubled = hydro_penalty_block(
             rho_avg=1.0,
             rho_max_acum=4.0,
             penalid_costs=penalid,
@@ -888,16 +890,17 @@ class TestConvertHydroPenaltyOverrides:
         return_value={},
     )
     def test_sin_uniform_sparse_per_stage(self, _mock_penalid, tmp_path) -> None:
-        from novomodelo_bridge.core.penalties import _PEVERT, hydro_penalty_costs
+        from novomodelo_bridge.core.penalties import _PEVERT
         from novomodelo_bridge.newave.converters.network import (
             convert_hydro_penalty_overrides,
+            hydro_penalty_block,
         )
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
         # Build the base via the same helper the override diffs against, with
         # the mocked max_deficit_cost (max custo = 500*2 = 1000). Stage 1 then
         # uses exactly the base (ρ_avg=0.6, ρ_max_acum=2.0) → no override.
-        base = hydro_penalty_costs(
+        base = hydro_penalty_block(
             rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
         )
         table = convert_hydro_penalty_overrides(
@@ -936,16 +939,16 @@ class TestConvertHydroPenaltyOverrides:
     def test_filling_target_follows_per_stage_rho_max_acum(
         self, _mock_penalid, tmp_path
     ) -> None:
-        from novomodelo_bridge.core.penalties import hydro_penalty_costs
         from novomodelo_bridge.newave.converters.network import (
             convert_hydro_penalty_overrides,
+            hydro_penalty_block,
         )
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
-        base = hydro_penalty_costs(
+        base = hydro_penalty_block(
             rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
         )
-        moved = hydro_penalty_costs(
+        moved = hydro_penalty_block(
             rho_avg=0.6, rho_max_acum=3.0, penalid_costs={}, max_deficit_cost=1000.0
         )
         table = convert_hydro_penalty_overrides(
@@ -967,6 +970,12 @@ class TestConvertHydroPenaltyOverrides:
             df["storage_violation_below_cost"].tolist()
             == [pytest.approx(moved["storage_violation_below_cost"])] * 2
         )
+        assert "inflow_nonnegativity_cost" in df.columns
+        assert (
+            df["inflow_nonnegativity_cost"]
+            == df["water_withdrawal_violation_cost"] + 1.0
+        ).all()
+        assert df["inflow_nonnegativity_cost"].tolist() == [30001.0, 30001.0]
         assert "generation_violation_below_cost" not in df.columns
         assert "fpha_violation_cost" not in df.columns
 
@@ -975,14 +984,14 @@ class TestConvertHydroPenaltyOverrides:
         return_value={},
     )
     def test_returns_none_when_no_stage_differs(self, _mock_penalid, tmp_path) -> None:
-        from novomodelo_bridge.core.penalties import hydro_penalty_costs
         from novomodelo_bridge.newave.converters.network import (
             convert_hydro_penalty_overrides,
+            hydro_penalty_block,
         )
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
         # max_deficit_cost from the mocked deficit df (max custo = 500*2 = 1000).
-        base = hydro_penalty_costs(
+        base = hydro_penalty_block(
             rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
         )
         # Every stage uses exactly the base ρ → fully sparse → None.

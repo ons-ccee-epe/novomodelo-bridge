@@ -23,7 +23,11 @@ import pyarrow.parquet as pq
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.core.errors import (
+    FieldParseError,
+    UnsupportedSourceError,
+    diagnostic_from_exception,
+)
 from novomodelo_bridge.core.generic_constraint_builder import GENERIC_BOUNDS_SCHEMA
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.decomp.bounds_accumulator import BoundContribution
@@ -146,7 +150,7 @@ def _uh_frame(second_plant_code: int = 2) -> pd.DataFrame:
 
 def _id_map(second_plant_code: int = 2) -> DecompIdMap:
     return DecompIdMap(
-        bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, second_plant_code)
+        bus_codes=(1, 2), bus_names=("SE", "S"), hydro_codes=(1, second_plant_code)
     )
 
 
@@ -296,6 +300,7 @@ def _run_libs_pipeline(
     report_out: list[ConversionReport] | None = None,
     mocks_out: dict[str, MagicMock] | None = None,
     dry_run: bool = False,
+    libs_read_error: Exception | None = None,
 ) -> Path:
     """Run ``convert_decomp_case`` against a fully synthetic mock deck,
     patching every converter not under test to a canned return
@@ -311,7 +316,8 @@ def _run_libs_pipeline(
     the deck's second plant (66 makes it the two-group split plant, and Itaipu,
     so an *ri_frame* is read); *pq_frame*/*ri_frame* are the ``PQ``/``RI``
     registers of the mock dadger; *mocks_out* receives each patched target's
-    mock; *dry_run* is forwarded to ``convert_decomp_case``.
+    mock; *dry_run* is forwarded to ``convert_decomp_case``;
+    *libs_read_error*, when given, is what ``read_libs_electrical`` raises.
     """
     from novomodelo_bridge.decomp import pipeline as decomp_pipeline
 
@@ -450,6 +456,14 @@ def _run_libs_pipeline(
             mock = stack.enter_context(patch(target, return_value=value))
             if mocks_out is not None:
                 mocks_out[target] = mock
+        if libs_read_error is not None:
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.decomp.pipeline"
+                    ".libs_electrical_conv.read_libs_electrical",
+                    side_effect=libs_read_error,
+                )
+            )
         dst = tmp_path / "case"
         report = decomp_pipeline.convert_decomp_case(
             Path("unused-src"), dst, dry_run=dry_run
@@ -528,6 +542,28 @@ class TestLibsElectricalPipelineWiring:
         assert unread.severity is dx.Severity.WARNING
         assert unread.table is not None
         assert unread.table.rows == [["restricao-eletrica-formula; 1; ger_usih(1)"]]
+
+    def test_a_malformed_card_stops_the_conversion_naming_the_file_and_field(
+        self, tmp_path: Path
+    ) -> None:
+        error = FieldParseError(
+            "restriction 601 (HORIZONTE): estagio_inicio 3 after estagio_fim 2",
+            field="estagio_inicio",
+        )
+        with pytest.raises(
+            FieldParseError,
+            match=r"^lib_restricao-eletrica-especial\.csv: restriction 601 ",
+        ) as raised:
+            _run_libs_pipeline(
+                tmp_path,
+                libs_restricao_eletrica=_LIBS_CSV,
+                libs_read_error=error,
+            )
+
+        assert raised.value.path == str(_LIBS_CSV)
+        assert raised.value.field == "estagio_inicio"
+        diagnostic = diagnostic_from_exception(raised.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
 
 
 _GENERIC_PARAMETERS_PATH = "constraints/generic_parameters.json"
@@ -720,16 +756,19 @@ class TestElectricalConstraintsInGenericFiles:
         assert parameters[:-1] == _HYDRO_PARAMETERS
         assert parameters[-1]["name"] == "rho_eq_h0_2"
 
-    def test_machine_sets_are_the_unit_groups_of_the_written_hydros(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(("machine_set", "group_id"), [(1, 0), (2, 1)])
+    def test_machine_sets_are_read_on_the_bus_of_the_written_unit_groups(
+        self, tmp_path: Path, machine_set: int, group_id: int
     ) -> None:
-        dst = _run_translated(tmp_path, _model("ger_conjh(66, 2)"))
+        dst = _run_translated(tmp_path, _model(f"ger_conjh(66, {machine_set})"))
 
         hydros = _read_json(dst / "system" / "hydros.json")["hydros"]
         [itaipu] = [hydro for hydro in hydros if hydro["id"] == 1]
-        assert sorted(group["id"] for group in itaipu["unit_groups"]) == [0, 1]
+        buses = {group["id"]: group["bus_id"] for group in itaipu["unit_groups"]}
+        assert sorted(buses) == [0, 1]
+        assert buses[0] != buses[1]
         assert _constraint(dst, 601)["expression"] == (
-            "hydro_generation(1, unit_group=1)"
+            f"hydro_generation(1, bus={buses[group_id]})"
         )
 
     def test_dry_run_reports_the_generic_files_without_writing_them(
@@ -834,19 +873,94 @@ class TestElectricalConstraintsInGenericFiles:
         with pytest.raises(
             UnsupportedSourceError,
             match=r"^lib_restricao-eletrica-especial\.csv: restriction 601: "
-            ".*hydro code 99 is not in the converted case$",
+            ".*novomodelo accepts a se whose branches differ only in constants "
+            "and data$",
         ):
-            _run_translated(tmp_path, _model("ger_usih(99)"))
+            _run_translated(tmp_path, _model("se(val_demanda(1) > 0, ger_usih(1), 0)"))
 
-    def test_a_restriction_without_a_cost_needs_a_deficit_cost(
+    def test_a_condition_that_reads_a_decision_term_stops_the_conversion(
         self, tmp_path: Path
     ) -> None:
-        with pytest.raises(
-            FieldParseError,
-            match=r"^lib_restricao-eletrica-especial\.csv: restriction 601: "
-            "no violation cost",
-        ):
-            _run_translated(tmp_path, _model(violations=()))
+        formula = "se(ger_usih(1) > 0, 1, 2) + ger_usih(1)"
+
+        with pytest.raises(FieldParseError) as err:
+            _run_translated(tmp_path, _model(formula))
+
+        assert str(err.value) == (
+            "lib_restricao-eletrica-especial.csv: restriction 601: electrical "
+            f"expression {formula!r}: ger_usih(1): a condition reads input data "
+            "only, not a decision variable"
+        )
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
+    @pytest.mark.parametrize(
+        ("formula", "problem"),
+        [
+            pytest.param(
+                "ger_usih(1) * ger_usih(1)",
+                "a product of two LP terms is not linear",
+                id="a-product-of-lp-terms",
+            ),
+            pytest.param(
+                "ger_usih(1) / 0", "a division by zero", id="a-division-by-zero"
+            ),
+        ],
+    )
+    def test_a_formula_that_is_not_linear_stops_the_conversion(
+        self, tmp_path: Path, formula: str, problem: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as err:
+            _run_translated(tmp_path, _model(formula))
+
+        assert str(err.value) == (
+            "lib_restricao-eletrica-especial.csv: restriction 601: electrical "
+            f"expression {formula!r}: {formula}: {problem}"
+        )
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
+    def test_a_restriction_on_a_plant_outside_the_case_is_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        diagnostics_out: list[dx.Diagnostic] = []
+        _run_translated(
+            tmp_path, _model("ger_usih(99)"), diagnostics_out=diagnostics_out
+        )
+
+        [warning] = [
+            d
+            for d in diagnostics_out
+            if d.code == "decomp-electrical-bucket-a-unresolved"
+        ]
+        assert warning.severity is dx.Severity.WARNING
+        assert warning.table is not None
+        assert warning.table.rows == [[601, "ger_usih(99)", "hydro plant"]]
+        [census] = [d for d in diagnostics_out if d.code == _CENSUS_CODE]
+        assert census.title == "LIBS electrical constraints translated (0)"
+
+    def test_an_interchange_no_line_joins_is_written_as_zero(
+        self, tmp_path: Path
+    ) -> None:
+        diagnostics_out: list[dx.Diagnostic] = []
+        dst = _run_translated(
+            tmp_path,
+            _model("ger_usih(1) + ener_interc(1, 6) - ener_interc(1, 1)"),
+            diagnostics_out=diagnostics_out,
+        )
+
+        doc = _read_json(dst / _GENERIC_CONSTRAINTS_PATH)
+        assert [
+            c["expression"] for c in doc["constraints"] if c["name"] == "constraint_601"
+        ] == ["hydro_generation(0) + line_flow(source_bus=0, target_bus=2) - 0"]
+        [note] = [
+            d
+            for d in diagnostics_out
+            if d.code == "decomp-electrical-term-interchange-no-line"
+        ]
+        assert note.severity is dx.Severity.INFO
+        assert note.table is not None
+        assert note.table.rows == [[601, "ener_interc(1, 1)"]]
 
 
 _LOAD_STATS_TARGET = "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_stats"

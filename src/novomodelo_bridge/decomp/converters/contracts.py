@@ -20,6 +20,7 @@ import pandas as pd
 import pyarrow as pa
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.decomp.temporal import hours_weighted
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _LOG = logging.getLogger(__name__)
+
+_DADGER = "dadger.rvN"
 
 _LOWER_LIMIT_COLUMN = re.compile(r"^limite_inferior_\d+$")
 _UPPER_LIMIT_COLUMN = re.compile(r"^limite_superior_\d+$")
@@ -99,8 +102,12 @@ def read_contracts(
     Declared per-stage block values are forward-filled over the calendar
     (stage 1 mandatory); a blank-name, all-zero-bound row is a placeholder
     and is skipped entirely. Contracts get dense ids by sorting on
-    ``(kind, numero)`` — imports before exports — since the ``CI``/``CE``
-    ``numero`` spaces collide and are never a key on their own.
+    ``(kind, numero)`` — imports before exports.
+
+    Raises:
+        FieldParseError: a ``numero`` is declared by both a ``CI`` and a
+            ``CE`` record; the source model numbers the two families in one
+            index and rejects such a deck.
     """
     declared: dict[tuple[str, int], dict] = {}
     for kind, frame in (
@@ -151,6 +158,20 @@ def read_contracts(
                 custo=_blocks("custo"),
                 loss_factor=None if pd.isna(fator_perdas) else float(fator_perdas),
             )
+
+    shared = sorted(
+        {n for k, n in declared if k == "import"}
+        & {n for k, n in declared if k == "export"}
+    )
+    if shared:
+        raise FieldParseError(
+            f"{_DADGER} gives contract {'numbers' if len(shared) > 1 else 'number'} "
+            f"{', '.join(map(str, shared))} to both a CI and a CE record; the "
+            "source model numbers CI and CE contracts in one index and rejects "
+            "such a deck. Give each number to either CI or CE records, not both.",
+            path=_DADGER,
+            field="CI/CE numero_contrato",
+        )
 
     provisional: list[dict] = []
     for (kind, numero), entry in declared.items():

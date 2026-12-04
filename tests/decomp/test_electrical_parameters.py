@@ -11,17 +11,18 @@ from typing import TYPE_CHECKING
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.electrical_translate import Translator
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     DataAliases,
     build_electrical_parameters,
     build_generic_outputs,
-    is_parameter_expression,
     read_cells,
 )
 from novomodelo_bridge.decomp.converters.electrical_translate import (
-    Translator,
+    LibsScope,
     build_name_table,
     entity_tables,
+    is_parameter_expression,
 )
 from novomodelo_bridge.decomp.converters.libs_electrical import (
     ElectricalAlias,
@@ -43,7 +44,13 @@ _CALENDAR = [replace(stage, block_hours=(84.0, 84.0)) for stage in weekly_calend
 
 _STUDY = [(stage, block) for stage in range(3) for block in range(2)]
 
-_TABLES = entity_tables({"hydros": {285: 20, 287: 21}, "submarkets": {1: 0}}, {}, [])
+_TABLES = entity_tables(
+    {"hydros": {285: 20, 287: 21}, "submarkets": {1: 0}},
+    {},
+    [],
+    line_map={},
+    idle_hydros=(),
+)
 
 _LHS = "ger_usih(285)"
 
@@ -132,7 +139,7 @@ def _build(
     """The entries and only the diagnostics :func:`build_electrical_parameters`
     emits."""
     names = build_name_table(model, reserved=frozenset())
-    translator = Translator(model, _TABLES, names)
+    translator = Translator(LibsScope(model, names), _TABLES)
     reads = read_cells(model, _CALENDAR)
     with dx.collect() as sink:
         entries = build_electrical_parameters(

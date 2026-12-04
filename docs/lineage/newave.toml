@@ -195,7 +195,7 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
   path = "training.parallelism.backward_scheduler.block_size"
   from = [ { file = "dger", item = "num_aberturas" } ]
   status = "derived"
-  how = "`ceil(num_aberturas / 2)`; coincide com o padrão do Novomodelo, mas é fixado a partir do deck."
+  how = "`ceil(num_aberturas / 5)`: até cinco blocos de aberturas por ponto de tentativa, em vez dos dois do padrão do Novomodelo (`ceil(num_aberturas / 2)`)."
 
   [[output.field]]
   path = "training.scenario_source.seed"
@@ -1096,7 +1096,7 @@ reads = [
   { file = "dger" },
   { file = "ree" },
 ]
-summary = "Declara, para toda usina hidráulica ativa, os parâmetros calculados pelo Novomodelo `rho_eq_h{id}`, `rho_acum_h{id}`, `rho_eq_mwh_h{id}`, `rho_acum_mwh_h{id}`, `earm_max_mwh_h{id}`, `min_storage_h{id}` e `max_storage_h{id}`, e uma fração da curva de segurança `pct_vminop_ree{código}` por estágio para cada REE com restrição VminOP de `curva.dat`."
+summary = "Declara, para toda usina hidráulica ativa, os parâmetros calculados pelo Novomodelo `rho_eq_h{id}`, `rho_acum_h{id}`, `rho_eq_mwh_h{id}`, `rho_acum_mwh_h{id}`, `earm_max_mwh_h{id}`, `min_storage_h{id}` e `max_storage_h{id}`, e uma fração da curva de segurança `pct_vminop_ree{código}` por estágio para cada REE com restrição VminOP de `curva.dat`. As restrições elétricas não acrescentam parâmetros: `restricao-eletrica.csv` não declara apelido nem expressão nomeada, e uma restrição que lê um termo de dado (`carga_ande`, `peq_`) fica de fora (ver `constraints/generic_constraints.json`)."
 
   [[output.field]]
   path = "scalar_parameters[].id"
@@ -2360,7 +2360,7 @@ reads = [
   { file = "ghmin" },
   { file = "exph" },
 ]
-summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`, resultado da junção externa de três tabelas: retirada de água (`dsvagua.dat`), limites temporais (`modif.dat`, `ghmin.dat`, rampa de máquinas de enchimento de `exph.dat`) e limites de capacidade por estágio (a potência disponível de toda usina e, com `CFUGA`/`CMONT` ou entrada de máquinas, o engolimento do estágio). Colunas de máximo acima do valor declarado em `hydros.json` são limitadas ao declarado, com nota; um máximo abaixo do piso do estágio (o mínimo da própria linha ou, na falta, o declarado) é elevado a esse piso, no máximo até o máximo declarado, com aviso; um mínimo acima do máximo declarado fica como no deck, com aviso, exceto no armazenamento, cujo piso o Novomodelo impõe como limite do volume da usina: ali a conversão para com `source-field-parse`, e um piso abaixo do mínimo declarado é elevado a ele, com nota."
+summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`, resultado da junção externa de três tabelas: retirada de água (`dsvagua.dat`), limites temporais (`modif.dat`, `ghmin.dat`, rampa de máquinas de enchimento de `exph.dat`) e limites de capacidade por estágio (a potência disponível de toda usina e, com `CFUGA`/`CMONT` ou entrada de máquinas, o engolimento do estágio). Colunas de máximo acima do valor declarado em `hydros.json` são limitadas ao declarado, com nota; um máximo abaixo do piso do estágio (o mínimo da própria linha ou, na falta, o declarado) é elevado a esse piso, no máximo até o máximo declarado, com aviso; um mínimo acima do máximo declarado fica como no deck, com aviso, exceto no armazenamento, cujo piso o Novomodelo impõe como limite do volume da usina: ali a conversão para com `source-field-parse`, e um piso abaixo do mínimo declarado é elevado a ele, com nota. Nos estágios em que a usina ainda tem máquina por entrar, os limites de turbinamento e geração do deck ficam limitados ao que as máquinas em operação turbinam ou geram, e um mínimo reduzido assim gera aviso."
 
   [[output.field]]
   path = "hydro_id"
@@ -2430,8 +2430,10 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
     { file = "dger", item = "restricao_turbinamento" },
     { file = "modif", item = "TURBMINT · turbinamento" },
     { file = "modif", item = "TURBMINT · data_inicio" },
+    { file = "exph", item = "data_entrada_operacao" },
+    { file = "exph", item = "conjunto_maquina_entrada" },
   ]
-  how = "Turbinamento mínimo (m³/s) de `TURBMINT`, valor absoluto em função degrau a partir de `data_inicio`; valor maior ou igual a 99990 (família 99999) restaura o padrão. No pós-estudo congela o último estágio de estudo. Acima do máximo declarado da usina, fica como no deck, com o aviso `hydro-bounds-floor-above-declared-capacity`: o Novomodelo cobra o que falta como violação."
+  how = "Turbinamento mínimo (m³/s) de `TURBMINT`, valor absoluto em função degrau a partir de `data_inicio`; valor maior ou igual a 99990 (família 99999) restaura o padrão. No pós-estudo congela o último estágio de estudo. Nos estágios com máquina por entrar (usina NE em enchimento ou EE), acima do engolimento das máquinas em operação é reduzido a ele, com o aviso `hydro-bounds-floor-above-machines-in-service`. Acima do máximo declarado da usina, fica como no deck, com o aviso `hydro-bounds-floor-above-declared-capacity`: o Novomodelo cobra o que falta como violação."
 
   [[output.field]]
   path = "max_turbined_m3s"
@@ -2456,7 +2458,7 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
     { file = "exph", item = "data_inicio_enchimento" },
     { file = "exph", item = "duracao_enchimento" },
   ]
-  how = "Três origens, nesta precedência: (1) `TURBMAXT` de `modif.dat`, valor absoluto em degrau (valor maior ou igual a 99990 restaura o padrão; pós-estudo congelado); (2) para usina NE em enchimento, o limite de `hydros[].generation.max_turbined_m3s` com apenas as máquinas já em operação (`data_entrada_operacao` por conjunto, nunca antes do fim do enchimento), 0 antes de entrar em operação, e esta linha prevalece sobre qualquer outra no mesmo estágio; (3) onde ainda vazio, o engolimento de `hydros[].generation.max_turbined_m3s` no estágio, sob FPHA e sob produtibilidade constante, em toda usina e todo estágio, limitando ou não: com o canal de fuga e o nível de montante vigentes no estágio para usina com `CFUGA`/`CMONT` e, para usina `EE`, com as máquinas em operação no estágio; nas demais usinas é o próprio valor declarado. Valores acima do declarado em `hydros.json` são reduzidos ao declarado, e valores abaixo do piso do estágio (o mínimo da própria linha ou, na falta, o declarado) são elevados a ele, no máximo até o declarado, com o aviso `hydro-bounds-raised-to-declared-minimum`."
+  how = "Três origens: (1) `TURBMAXT` de `modif.dat`, valor absoluto em degrau (valor maior ou igual a 99990 restaura o padrão; pós-estudo congelado); (2) para usina NE em enchimento, o limite de `hydros[].generation.max_turbined_m3s` com apenas as máquinas já em operação (`data_entrada_operacao` por conjunto, nunca antes do fim do enchimento), 0 antes de entrar em operação; (3) onde ainda vazio, o engolimento de `hydros[].generation.max_turbined_m3s` no estágio, sob FPHA e sob produtibilidade constante, em toda usina e todo estágio, limitando ou não: com o canal de fuga e o nível de montante vigentes no estágio para usina com `CFUGA`/`CMONT` e, para usina `EE`, com as máquinas em operação no estágio; nas demais usinas é o próprio valor declarado. Nos estágios com máquina por entrar (usina NE em enchimento ou EE), vale o menor entre o `TURBMAXT` e o limite das máquinas em operação. Valores acima do declarado em `hydros.json` são reduzidos ao declarado, e valores abaixo do piso do estágio (o mínimo da própria linha ou, na falta, o declarado) são elevados a ele, no máximo até o declarado, com o aviso `hydro-bounds-raised-to-declared-minimum`."
 
   [[output.field]]
   path = "min_outflow_m3s"
@@ -2466,8 +2468,9 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
     { file = "modif", item = "VAZMINT · vazao" },
     { file = "modif", item = "VAZMINT · data_inicio" },
     { file = "modif", item = "VAZMINT · periodo" },
+    { file = "exph", item = "data_inicio_enchimento" },
   ]
-  how = "Vazão defluente mínima (m³/s) de `VAZMINT`, valor absoluto em função degrau a partir de `data_inicio`; valor maior ou igual a 99990 (família 99999) restaura o padrão. Registros com ano `PRE` ou `POS` formam degraus sobre um ano que se repete: o valor `PRE` vigente no mês anterior ao início do estudo vale até o primeiro registro datado, e os degraus `POS` definem cada mês do pós-estudo. Sem `POS`, o pós-estudo congela o último estágio de estudo."
+  how = "Vazão defluente mínima (m³/s) de `VAZMINT`, valor absoluto em função degrau a partir de `data_inicio`; valor maior ou igual a 99990 (família 99999) restaura o padrão. Registros com ano `PRE` ou `POS` formam degraus sobre um ano que se repete: o valor `PRE` vigente no mês anterior ao início do estudo vale até o primeiro registro datado, e os degraus `POS` definem cada mês do pós-estudo. Sem `POS`, o pós-estudo congela o último estágio de estudo. Para usina NE em enchimento, os estágios antes do início do enchimento ficam sem o `VAZMINT`, com a nota `hydro-bounds-outflow-before-filling-dropped`: até lá o rio passa pelo local sem alteração, e o mínimo não restringe."
 
   [[output.field]]
   path = "min_generation_mw"
@@ -2479,8 +2482,10 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
     { file = "ghmin", item = "patamar" },
     { file = "ghmin", item = "geracao" },
     { file = "exph", item = "data_inicio_enchimento" },
+    { file = "exph", item = "data_entrada_operacao" },
+    { file = "exph", item = "conjunto_maquina_entrada" },
   ]
-  how = "Geração mínima (MW) de `ghmin.dat`, somente linhas com `patamar = 0` (média dos patamares): função degrau a partir de `data` até o próximo registro; registros de ano 9999 valem para o mês civil correspondente no pós-estudo, e meses sem registro repetem o último ano de estudo. Linhas de rampa de usina NE em enchimento recebem 0. Acima do máximo declarado da usina, fica como no deck, com o aviso `hydro-bounds-floor-above-declared-capacity`: o Novomodelo cobra o que falta como violação."
+  how = "Geração mínima (MW) de `ghmin.dat`, somente linhas com `patamar = 0` (média dos patamares): função degrau a partir de `data` até o próximo registro; registros de ano 9999 valem para o mês civil correspondente no pós-estudo, e meses sem registro repetem o último ano de estudo. Linhas de rampa de usina NE em enchimento sem `ghmin.dat` recebem 0. Nos estágios com máquina por entrar (usina NE em enchimento ou EE), acima da potência disponível das máquinas em operação é reduzida a ela, com o aviso `hydro-bounds-floor-above-machines-in-service`. Acima do máximo declarado da usina, fica como no deck, com o aviso `hydro-bounds-floor-above-declared-capacity`: o Novomodelo cobra o que falta como violação."
 
   [[output.field]]
   path = "max_generation_mw"
@@ -2498,7 +2503,7 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
     { file = "modif", item = "NUMCNJ · numero" },
     { file = "modif", item = "NUMMAQ · numero_maquinas" },
   ]
-  how = "Potência disponível (MW) das máquinas em operação, em todo estágio de toda usina, sob FPHA e sob produtibilidade constante: soma de `n_online · potencia_nominal_conjunto` por conjunto, multiplicada pela disponibilidade `(1 − teif/100) · (1 − ip/100)`. O NEWAVE limita a geração à potência disponível, abaixo da potência nominal que `hydros.json` declara como teto do ajuste da FPHA. Para usina NE, 0 antes do fim do enchimento, e a linha de enchimento prevalece; para usina EE, a configuração de `modif.dat` no início do estudo mais as máquinas de `exph.dat` já entradas. Valores acima do declarado em `hydros.json` são reduzidos ao declarado, e valores abaixo do piso do estágio (o mínimo da própria linha ou, na falta, o declarado) são elevados a ele, no máximo até o declarado, com o aviso `hydro-bounds-raised-to-declared-minimum`."
+  how = "Potência disponível (MW) das máquinas em operação, em todo estágio de toda usina, sob FPHA e sob produtibilidade constante: soma de `n_online · potencia_nominal_conjunto` por conjunto, multiplicada pela disponibilidade `(1 − teif/100) · (1 − ip/100)`. O NEWAVE limita a geração à potência disponível, abaixo da potência nominal que `hydros.json` declara como teto do ajuste da FPHA. Para usina NE, 0 antes do fim do enchimento; para usina EE, a configuração de `modif.dat` no início do estudo mais as máquinas de `exph.dat` já entradas. Valores acima do declarado em `hydros.json` são reduzidos ao declarado, e valores abaixo do piso do estágio (o mínimo da própria linha ou, na falta, o declarado) são elevados a ele, no máximo até o declarado, com o aviso `hydro-bounds-raised-to-declared-minimum`."
 
 # ===== frag_C_nw_scenarios_constraints =====
 # Fragment C — NEWAVE: scenarios/* e constraints/generic_constraint*.
@@ -2779,7 +2784,7 @@ reads = [
   { file = "penalid" },
   { file = "agrint" },
 ]
-summary = "Restrições genéricas de três famílias concatenadas nesta ordem: curva de segurança (VminOP, uma por REE de `curva.dat`), restrições elétricas (`restricao-eletrica.csv` e `re.dat`) e agrupamentos de intercâmbio (`agrint.dat`). Os limites ficam em `constraints/generic_constraint_bounds.parquet`."
+summary = "Restrições genéricas de três famílias concatenadas nesta ordem: curva de segurança (VminOP, uma por REE de `curva.dat`), restrições elétricas (`restricao-eletrica.csv` e `re.dat`) e agrupamentos de intercâmbio (`agrint.dat`), seguidas das fórmulas que um `re(X)` das restrições elétricas lê. Os limites ficam em `constraints/generic_constraint_bounds.parquet`."
 
   [[output.field]]
   path = "constraints[].id"
@@ -2837,8 +2842,9 @@ summary = "Restrições genéricas de três famílias concatenadas nesta ordem: 
     { file = "agrint", item = "agrupamentos · coeficiente" },
     { file = "sistema", item = "limites_intercambio · submercado_de" },
     { file = "sistema", item = "limites_intercambio · submercado_para" },
+    { file = "sistema", item = "custo_deficit · codigo_submercado" },
   ]
-  how = "Curva de segurança: `Σ @rho_acum_mwh_h<id> * hydro_useful_volume_final(<id>) >= @pct_vminop_ree<código> * (Σ @earm_max_mwh_h<id>)` sobre as usinas do REE (`ree` de `confhd.dat`) que são reservatório de regularização mensal (`tipo_regulacao` M) com volume útil positivo (após VOLMAX/VOLMIN de `modif.dat`) e produtibilidade acumulada positiva — energia armazenada útil em MWh de pelo menos a fração da curva da energia útil máxima. Acoplamento entre REEs (usina com `codigo_usina_jusante` = 0 e fictícia de mesmo `posto` em outro REE, como TRES MARIAS → FICT.TRES MA → SOBRADINHO): a cascata inteira conta no REE da usina, como na energia armazenada do NEWAVE (`pmo.dat`, energia armazenável máxima por REE), e nada no REE da fictícia. Restrição elétrica: a fórmula, com cada `re(X)` substituído pela fórmula da restrição X do arquivo e os coeficientes distribuídos sobre os parênteses, mantém os termos de decisão `ger_usih(cod)` → `hydro_generation(id)`, `ger_usit(cod)` → `thermal_generation(id)` (código de `conft.dat`) e `ener_interc(A, B)` → `line_direct(id)` ou `line_reverse(id)` conforme A < B, com o coeficiente e o sinal preservados; os termos de dados (`demanda(X)`, `val_demanda(X)`, `demanda_sin`, `val_demanda_sin` e constantes) vão para os limites (ver `bound_lower`). Um termo nulo também no NEWAVE sai da soma e o resto da restrição é mantido: par sem linha em `sistema.dat` (nota `electric-constraint-interchange-no-line`) ou usina de `confhd.dat` que o caso deixa de fora por não gerar — fictícia, `NC` ou `NE` sem linha em `exph.dat` (nota `electric-constraint-term-idle-plant`); um termo com usina que `confhd.dat` ou `conft.dat` não declara, ou com usina `NE` que tem linhas de unidades mas não de enchimento em `exph.dat`, deixa a restrição inteira de fora, com os avisos `electric-constraint-hydro-unmapped` e `electric-constraint-thermal-unmapped`. Uma restrição com termo que o caso não representa (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande`, `peq_`, `se(...)`, um nome não declarado ou `demanda(X)` de subsistema que `sistema.dat` não declara) fica de fora, com o aviso `electric-constraint-term-unsupported`; uma fórmula malformada (parênteses desbalanceados, função desconhecida ou com número errado de argumentos, `re(X)` sem restrição X) interrompe a conversão com erro. Restrição só em `re.dat`: soma de `hydro_generation` das usinas do conjunto, com a mesma regra para usina fora do caso. Agrupamento: soma ponderada por `coeficiente` de `line_direct`/`line_reverse` do par de submercados."
+  how = "Curva de segurança: `Σ @rho_acum_mwh_h<id> * hydro_useful_volume_final(<id>) >= @pct_vminop_ree<código> * (Σ @earm_max_mwh_h<id>)` sobre as usinas do REE (`ree` de `confhd.dat`) que são reservatório de regularização mensal (`tipo_regulacao` M) com volume útil positivo (após VOLMAX/VOLMIN de `modif.dat`) e produtibilidade acumulada positiva — energia armazenada útil em MWh de pelo menos a fração da curva da energia útil máxima. Acoplamento entre REEs (usina com `codigo_usina_jusante` = 0 e fictícia de mesmo `posto` em outro REE, como TRES MARIAS → FICT.TRES MA → SOBRADINHO): a cascata inteira conta no REE da usina, como na energia armazenada do NEWAVE (`pmo.dat`, energia armazenável máxima por REE), e nada no REE da fictícia. Restrição elétrica: a fórmula traduzida termo a termo para o vocabulário e os ids do Novomodelo, como a tradução do arquivo de restrições elétricas do DECOMP, com os parênteses, sinais e números como escritos (um número junto da chamada ou do parêntese que multiplica, como `0.5ger_usih(66)`, ganha um `*`; ele deve abrir o seu produto, e um depois de `*` ou `/` faz a fórmula malformada): `ger_usih(cod)` → `hydro_generation(id)`, `ger_usit(cod)` → `thermal_generation(id)` (código de `conft.dat`), `ener_interc(A, B)` → `line_flow(source_bus=id(A), target_bus=id(B))`, `demanda(X)` e `val_demanda(X)` → `bus_load_value(id)` do subsistema X, `demanda_sin` e `val_demanda_sin` → a soma de um `bus_load_value` por barra do caso, uma vez cada, em ordem crescente de id, entre parênteses, `se(c, a, b)` → `if(c, a, b)` e `re(X)` → `@restriction_<X>_formula` (ver `expressions[].name`). Um `se` cujos ramos escrevem termos de decisão diferentes ou com coeficientes diferentes interrompe a conversão com erro `source-unsupported`. A condição de um `se` só lê dados de entrada: uma que lê um termo de decisão, direta ou indiretamente por `re(X)`, interrompe a conversão com erro `source-field-parse`. O modelo de origem soma o multiplicador de uma restrição com `demanda(X)` ou `demanda_sin` fora de uma condição ao CMO dos subsistemas cuja carga o termo lê, e o caso não representa essa parcela: o aviso `electric-constraint-demand-in-cmo` lista essas restrições (as formas `val_` não entram no CMO). Um termo nulo também no NEWAVE é escrito como `0` e o resto da restrição é mantido: par sem linha em `sistema.dat` (nota `electric-constraint-interchange-no-line`) ou usina de `confhd.dat` que o caso deixa de fora por não gerar — fictícia, `NC` ou `NE` sem linha em `exph.dat` (nota `electric-constraint-term-idle-plant`); um termo com usina que `confhd.dat` ou `conft.dat` não declara, ou com usina `NE` que tem linhas de unidades mas não de enchimento em `exph.dat`, deixa a restrição inteira de fora, com os avisos `electric-constraint-hydro-unmapped` e `electric-constraint-thermal-unmapped`, também quando a restrição o lê por `re(X)`. Uma restrição com termo que o caso não representa (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande`, `peq_`) ou com subsistema que `sistema.dat` não declara fica de fora, com o aviso `electric-constraint-term-unsupported`; uma restrição sem termo de decisão, ou só com termos nulos, fica de fora, com o aviso `electric-constraint-skipped`. Uma fórmula malformada (que não se lê, com nome ou função que o NEWAVE não tem, com número errado de argumentos — um argumento de patamar inclusive —, `re(X)` sem fórmula X no arquivo, com produto de dois termos de decisão, divisão por uma expressão que lê um termo de decisão, divisão por zero ou valor que não é finito, ou fórmulas que se leem em ciclo) interrompe a conversão com erro `source-field-parse`. Restrição só em `re.dat`: soma de `hydro_generation` das usinas do conjunto, com a mesma regra para usina fora do caso. Agrupamento: soma ponderada por `coeficiente` de `line_direct`/`line_reverse` do par de submercados."
 
   [[output.field]]
   path = "constraints[].slack.enabled"
@@ -2865,6 +2871,20 @@ summary = "Restrições genéricas de três famílias concatenadas nesta ordem: 
   from = []
   status = "derived"
   how = "Como o Novomodelo cobra a folga: `per_unit` na curva de segurança (penalidade por MWh de violação, igual em todo estágio); `per_hour` nas restrições elétricas (penalidade × horas da restrição, pois a restrição está em MW)."
+
+  [[output.field]]
+  path = "expressions[].name"
+  from = [ { file = "restricao_eletrica", item = "RE · cod_rest" } ]
+  status = "derived"
+  when = "somente quando a fórmula de alguma restrição elétrica emitida lê com `re(X)` a fórmula de outra restrição do arquivo"
+  how = "Por código, um `restriction_<X>_formula` por restrição X que a fórmula de uma restrição emitida lê com `re(X)`, direta ou indiretamente."
+
+  [[output.field]]
+  path = "expressions[].expression"
+  from = [ { file = "restricao_eletrica", item = "RE · formula" } ]
+  status = "derived"
+  when = "somente quando a fórmula de alguma restrição elétrica emitida lê com `re(X)` a fórmula de outra restrição do arquivo"
+  how = "A fórmula da restrição X traduzida como em `constraints[].expression`."
 
 # ---------------------------------------------------------------------------
 # constraints/generic_constraint_bounds.parquet  (condicional)
@@ -2947,7 +2967,7 @@ summary = "Limites por restrição, estágio e patamar das três famílias, conc
     { file = "c_adic", item = "valor" },
     { file = "patamar", item = "carga_patamares · valor" },
   ]
-  how = "Curva de segurança: 0.0 em cada estágio com curva; o limite está na própria expressão (o Novomodelo soma o valor do parquet ao lado direito simbólico). Elétricas: `lim_inf` de `restricao-eletrica.csv` menos os termos de dados da fórmula avaliados no estágio e patamar: `demanda(X)` e `val_demanda(X)` valem a carga do patamar do subsistema X no caso convertido (mercado de `sistema.dat` mais `c_adic.dat`, vezes o fator de carga do patamar de `patamar.dat`), `demanda_sin` e `val_demanda_sin` a soma dos subsistemas, e uma constante o seu valor. O modelo de origem soma o multiplicador de uma restrição com `demanda(X)` ou `demanda_sin` ao CMO dos subsistemas cuja carga o termo lê, e o caso não representa essa parcela: o aviso `electric-constraint-demand-in-cmo` lista essas restrições (as formas `val_` não entram no CMO). Um campo em branco (manual, seção 3.45.2) ou um valor até −1e29 é ilimitado e não gera piso, e um limite condicional (`se(...)`) interrompe a conversão com erro. Nulo para tetos elétricos, `re.dat` e agrupamentos."
+  how = "Curva de segurança: 0.0 em cada estágio com curva; o limite está na própria expressão (o Novomodelo soma o valor do parquet ao lado direito simbólico). Elétricas: `lim_inf` de `restricao-eletrica.csv` como declarado: a carga e as constantes da fórmula ficam na expressão, e o Novomodelo as desconta dos dois limites como o NEWAVE. Um campo em branco (manual, seção 3.45.2) ou um valor até −1e29 é ilimitado e não gera piso; um limite escrito como expressão, como um limite condicional (`se(...)`), interrompe a conversão com erro `source-unsupported`, e um que não é número nem expressão, com erro `source-field-parse`. Nulo para tetos elétricos, `re.dat` e agrupamentos."
 
   [[output.field]]
   path = "bound_upper"
@@ -2960,7 +2980,7 @@ summary = "Limites por restrição, estágio e patamar das três famílias, conc
     { file = "c_adic", item = "valor" },
     { file = "patamar", item = "carga_patamares · valor" },
   ]
-  how = "Elétricas: `lim_sup` de `restricao-eletrica.csv` nos estágios individualizados, com as mesmas regras de `lim_inf` para campo em branco, valor até −1e29 e limite condicional; a partir do fim do período individualizado prevalece `restricao` de `re.dat`, propagado até o fim do horizonte. Nos dois casos o teto desconta os termos de dados da fórmula, como `bound_lower`. Agrupamentos: limite do patamar (MWmédio) de `agrint.dat`. Nulo para a curva de segurança e para pisos elétricos."
+  how = "Elétricas: `lim_sup` de `restricao-eletrica.csv` nos estágios individualizados, com as mesmas regras de `lim_inf` para campo em branco, valor até −1e29 e limite escrito como expressão; a partir do fim do período individualizado prevalece `restricao` de `re.dat`, propagado até o fim do horizonte. Nos dois casos o teto é o limite como declarado, como `bound_lower`. Agrupamentos: limite do patamar (MWmédio) de `agrint.dat`. Nulo para a curva de segurança e para pisos elétricos."
 
 # =============================================================================
 # system/pumping_stations.json
@@ -3497,14 +3517,14 @@ file = "restricao_eletrica"
 note = "Localizado pela chave `RESTRICAO-ELETRICA-ESPECIAL` de `indices.csv` e lido pelo leitor `Restricoes` do inewave; um arquivo com esse nome que o índice não lista é ignorado, com aviso. Os nomes de registro só são reconhecidos em maiúsculas, como o manual os escreve, e cada linha que não é um registro conhecido é ignorada e listada no aviso `libs-unread-lines`."
 
   [[source.item]]
-  item = "termos de fórmula ener_comerc, ger_pee, ger_conjh, disp_usih, carga_ande, peq_ e se(...)"
+  item = "termos de fórmula ener_comerc, ger_pee, ger_conjh, disp_usih, carga_ande e peq_"
   status = "unread"
-  note = "O caso não tem variável de energia comercial, de potência disponível nem de geração por conjunto de máquinas, e o conversor não lê parques eólicos, a carga da ANDE, séries de pequenas usinas nem termos condicionais. A restrição que usa um desses termos fica de fora, com o aviso `electric-constraint-term-unsupported`."
+  note = "O caso não tem variável de energia comercial, de potência disponível nem de geração por conjunto de máquinas, e o conversor não lê parques eólicos, a carga da ANDE nem séries de pequenas usinas. A restrição que usa um desses termos fica de fora, com o aviso `electric-constraint-term-unsupported`."
 
   [[source.item]]
-  item = "fator constante escrito depois do termo (ger_usih(1) * 2, ger_usih(1) / 2)"
+  item = "limite de RE-LIM-FORM-PER-PAT escrito como expressão, como um limite condicional se(...)"
   status = "deferred"
-  note = "O conversor só lê um fator constante escrito antes do termo, como coeficiente (`2*ger_usih(1)` ou `2ger_usih(1)`): uma fórmula com `*` ou `/` por uma constante depois de um termo interrompe a conversão com erro `source-unsupported`. Converter exige aplicar o fator ao termo que o precede."
+  note = "O conversor só lê um limite numérico: um limite escrito como expressão interrompe a conversão com erro `source-unsupported`. Converter exige escrever a restrição como uma relação entre a fórmula e a expressão do limite."
 
   [[source.item]]
   item = "registros RHE, RHQ, RHV e seus RHE/RHQ/RHV-HORIZ-PER, -LIM-FORM-PER, -LS-LPP-*"

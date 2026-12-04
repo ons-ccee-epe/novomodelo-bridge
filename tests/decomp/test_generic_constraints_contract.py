@@ -12,9 +12,6 @@ on the format, never that a fixture needs regenerating from the emitter: settle
 the change in whichever repository is wrong.
 """
 
-# DEBT(DEBT-001): nothing compares the vendored copies with their novomodelo
-# sources — payoff: a hand-run drift check script
-
 from __future__ import annotations
 
 import json
@@ -27,19 +24,18 @@ import jsonschema
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from novomodelo_bridge.decomp.converters.constraints import big_m_penalty
+from novomodelo_bridge.core.electrical_translate import EntityTables
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     GenericOutputs,
     build_generic_outputs,
 )
-from novomodelo_bridge.decomp.converters.electrical_translate import EntityTables
 from novomodelo_bridge.decomp.converters.libs_electrical import read_libs_electrical
-from novomodelo_bridge.decomp.pipeline import _generic_constraints_document
 from novomodelo_bridge.novomodelo.case_writer import CaseWriter
 from novomodelo_bridge.novomodelo.scalar_parameters import (
     append_scalar_parameters,
     build_scalar_parameters,
 )
+from novomodelo_bridge.novomodelo.schemas import generic_constraints_document
 from tests.decomp.conftest import (
     alias,
     alias_valor,
@@ -61,6 +57,8 @@ if TYPE_CHECKING:
     import pandas as pd
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+#: The soft slack price the vendored contract document holds.
+_CONTRACT_DEFAULT_PENALTY = 51000.0
 _CONTRACT_JSON = (
     _FIXTURES / "novomodelo_contracts" / "generic_constraints_contract.json"
 )
@@ -85,8 +83,10 @@ _TABLES = EntityTables(
         "submarkets": {1: 0, 4: 1},
         "contracts": {},
     },
-    machine_sets={251: {1: 0}},
+    machine_sets={251: {1: 0, 2: 1}},
     contract_kinds={},
+    lines=frozenset({(0, 1)}),
+    idle={},
 )
 
 _REFERENCE = re.compile(r"@(\w+)")
@@ -104,7 +104,7 @@ def _contract_cards() -> dict[str, pd.DataFrame]:
         "restricao_eletrica_inequacao": re_inequacao(
             (
                 101,
-                "ger_usih(6)+ger_conjh(251,1)+north_exchange",
+                "ger_usih(6)+ger_conjh(251,2)+north_exchange",
                 "<=",
                 "0.1*val_demanda_sin+reserve_margin",
             ),
@@ -142,12 +142,12 @@ def _outputs(*, short: bool = False) -> GenericOutputs:
         {},
         reserved=frozenset(),
         taken=frozenset(),
-        default_penalty=big_m_penalty(5100.0),
+        default_penalty=_CONTRACT_DEFAULT_PENALTY,
     )
 
 
 def _document(outputs: GenericOutputs) -> dict:
-    return _generic_constraints_document(outputs.constraints, outputs.expressions)
+    return generic_constraints_document(outputs.constraints, outputs.expressions)
 
 
 def _load(path: Path) -> dict:

@@ -586,6 +586,44 @@ _RHO_SCALED_HYDRO_COLUMNS: tuple[str, ...] = (
 )
 
 
+def hard_tier_cost(max_deficit: float) -> float:
+    """The source model's hard-slack price in R$/MWh.
+
+    Ten times the largest deficit cost (manual p.87, K = 10).
+    """
+    return 10.0 * max_deficit
+
+
+# inflow_nonnegativity_cost prices the inflow slack at ``water_withdrawal_violation_cost
+# + 1`` (R$/m³/s). The slack *generates* water where every other flow slack only
+# *absorbs* a violation, so pricing it even infinitesimally below withdrawal would
+# make lifting the inflow a cheaper substitute for failing the withdrawal
+# schedule; the +1 offset breaks that tie deterministically.
+_INFLOW_NN_OFFSET_R_PER_M3S = 1.0
+
+
+def hydro_penalty_block(
+    *,
+    rho_avg: float,
+    rho_max_acum: float,
+    penalid_costs: Mapping[str, float],
+    max_deficit_cost: float,
+) -> dict[str, float]:
+    """The 13-key ``penalties.json:hydro`` block, in file order."""
+    costs = hydro_penalty_costs(
+        hard_tier_price=hard_tier_cost(max_deficit_cost),
+        flow_slack_rho=rho_avg,
+        rho_max_acum=rho_max_acum,
+        penalid_costs=penalid_costs,
+        max_deficit_cost=max_deficit_cost,
+    )
+    return {
+        **costs,
+        "inflow_nonnegativity_cost": costs["water_withdrawal_violation_cost"]
+        + _INFLOW_NN_OFFSET_R_PER_M3S,
+    }
+
+
 def convert_penalties(
     case: NewaveCase,
     *,
@@ -608,7 +646,7 @@ def convert_penalties(
       zero instead, so curtailment comes first.
     - Evaporation, storage-floor and filling-target slots without a PENALID
       source are DERIVED from the deficit cost via ``ρ_max_acum``, by
-      :func:`~novomodelo_bridge.core.penalties.hydro_penalty_costs`.
+      :func:`hydro_penalty_block`.
     - ``hydro.fpha_violation_cost`` has no PENALID source either: the manual p.87
       FPHA folga tier, raised above the deficit plus GHMIN where that is higher.
 
@@ -637,8 +675,8 @@ def convert_penalties(
     # The ρ-scaled hydro penalty block is computed by a pure helper so the
     # global (base) penalties.json and the per-stage override parquet built by
     # ``convert_hydro_penalty_overrides`` apply byte-identical formulas — see
-    # ``hydro_penalty_costs``.
-    hydro_costs = hydro_penalty_costs(
+    # ``hydro_penalty_block``.
+    hydro_costs = hydro_penalty_block(
         rho_avg=prod_media_sin,
         rho_max_acum=max_accumulated_productivity,
         penalid_costs=penalid_costs,
@@ -744,7 +782,7 @@ def convert_hydro_penalty_overrides(
     # columns that differ from the global base (sparse-override contract).
     stage_overrides: list[tuple[int, dict[str, float]]] = []
     for s in range(n_stages):
-        stage_costs = hydro_penalty_costs(
+        stage_costs = hydro_penalty_block(
             rho_avg=per_stage_rho_avg[s],
             rho_max_acum=per_stage_rho_max_acum[s],
             penalid_costs=penalid_costs,

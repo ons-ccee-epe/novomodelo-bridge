@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
 import polars as pl
@@ -22,6 +23,7 @@ from novomodelo_bridge.comparators.constraints import (
     _resolve_bound,
     evaluate_lhs_novomodelo,
     per_stage_bounds,
+    stage_bounds_novomodelo,
 )
 from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
 from novomodelo_bridge.comparators.newave.constraints import evaluate_lhs_newave
@@ -69,7 +71,9 @@ def _id_map() -> NewaveIdMap:
     return NewaveIdMap(subsystem_ids=[1], hydro_codes=[10, 20], thermal_codes=[])
 
 
-def _write_case(tmp_path: Path) -> tuple[Path, Path]:
+def _write_case(
+    tmp_path: Path, *, flags: Mapping[int, tuple[bool, bool, bool]] | None = None
+) -> tuple[Path, Path]:
     """A converted case (fixture constraints, hydros, stages) plus its run output.
 
     The echo carries novomodelo's coefficients: 1.0 on each generation term, the
@@ -157,6 +161,7 @@ def _write_case(tmp_path: Path) -> tuple[Path, Path]:
             (1, "VminOP_SUDESTE", 0, None, useful, 2.0, 300.0, None),
             (1, "VminOP_SUDESTE", 1, None, useful, 2.5, 400.0, None),
         ],
+        flags=flags,
     )
     sim_dir = output_dir / "simulation" / "hydros" / "scenario_id=0"
     sim_dir.mkdir(parents=True)
@@ -233,6 +238,71 @@ class TestLoadResolvedGenericConstraints:
 
         assert len(resolved.constraints) == 2
         assert resolved.bounds.is_empty()
+
+    @pytest.mark.parametrize("missing", ["rows.parquet", "terms.parquet"])
+    def test_a_missing_echo_file_is_reported_and_leaves_no_bounds(
+        self, tmp_path: Path, missing: str
+    ) -> None:
+        case_dir, output_dir = _write_case(tmp_path)
+        (output_dir / "generic_constraints" / missing).unlink()
+
+        with dx.collect() as collected:
+            resolved = read_novomodelo_resolved_generic_constraints(
+                case_dir, output_dir
+            )
+
+        assert resolved.terms.is_empty()
+        assert resolved.bounds.is_empty()
+        assert [(d.code, d.title) for d in collected] == [
+            ("report-file-missing", f"output/generic_constraints/{missing} not found")
+        ]
+
+    def test_a_case_without_flagged_rows_reports_nothing(self, tmp_path: Path) -> None:
+        with dx.collect() as collected:
+            read_novomodelo_resolved_generic_constraints(*_write_case(tmp_path))
+
+        assert collected == []
+
+    def test_the_constraints_whose_limits_are_not_drawn_are_listed_in_one_info(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir, output_dir = _write_case(
+            tmp_path, flags={_VMINOP_ID: (True, False, True)}
+        )
+
+        with dx.collect() as collected:
+            read_novomodelo_resolved_generic_constraints(case_dir, output_dir)
+
+        [diag] = collected
+        assert (diag.code, diag.severity, diag.title) == (
+            "generic-constraint-limit-not-drawn",
+            dx.Severity.INFO,
+            "Generic constraint limits not drawn (1)",
+        )
+        assert diag.table is not None
+        assert diag.table.columns == ["Constraint ID", "Name", "Reason"]
+        assert diag.table.rows == [
+            [
+                _VMINOP_ID,
+                "VminOP_SUDESTE",
+                "Activation condition, lower bound per solve",
+            ]
+        ]
+
+    def test_a_conditional_row_draws_no_stage_limit(self, tmp_path: Path) -> None:
+        case_dir, output_dir = _write_case(
+            tmp_path, flags={_VMINOP_ID: (False, False, True)}
+        )
+        resolved = read_novomodelo_resolved_generic_constraints(case_dir, output_dir)
+
+        bounds = stage_bounds_novomodelo(resolved, output_dir)
+
+        assert bounds.select("constraint_id", "bound_lower", "bound_upper").rows() == [
+            (_NON_VMINOP_ID, None, 200.0),
+            (_NON_VMINOP_ID, None, 210.0),
+            (_VMINOP_ID, None, None),
+            (_VMINOP_ID, None, None),
+        ]
 
 
 # ---------------------------------------------------------------------------

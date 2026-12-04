@@ -17,12 +17,6 @@ by período and by date (``RESTRICAO-ELETRICA-FORMULA-PERIODO-PATAMAR``,
 ``RESTRICAO-ELETRICA-FORMULA-DATA-PATAMAR``) are read as formula overrides of
 a FORMULA restriction.
 
-A date-indexed range maps to the stages from the one that contains its start
-date to the one that contains its end date, the end date inclusive. A date or
-período outside the calendar raises ``ValueError`` naming the restriction or
-alias code (and the date); so does any stage or date range that ends before it
-starts, which also names the card.
-
 idecomp returns every ``formula``/``formula_limite``/``limite_inferior``/
 ``limite_superior`` DSL cell as an opaque string or number; the reader stores
 it **verbatim** and neither parses nor evaluates it.
@@ -46,6 +40,7 @@ from novomodelo_bridge.core.diagnostics import (
     Severity,
     emit,
 )
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
 from novomodelo_bridge.decomp.converters.hydro import _ITAIPU_CODE
 
@@ -54,6 +49,7 @@ if TYPE_CHECKING:
     from datetime import date
 
     from novomodelo_bridge.decomp.case import DecompCase
+    from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _LOG = logging.getLogger(__name__)
@@ -66,11 +62,7 @@ _UNBOUNDED_SENTINEL = 1e30
 
 @dataclass(frozen=True)
 class ElectricalExpression:
-    """A named, reusable linear sub-expression (``EXPRESSAO-ELETRICA``).
-
-    ``formula`` is the raw DSL string verbatim; references to this expression
-    inside other formulas stay unexpanded.
-    """
+    """A named, reusable linear sub-expression (``EXPRESSAO-ELETRICA``)."""
 
     code: int
     name: str
@@ -97,8 +89,8 @@ class PeriodPatamarOverride:
 
     Overrides the parent restriction's constant ``lhs op rhs`` for its own
     ``[stage_start, stage_end]`` range and ``patamar`` (``None`` = all
-    blocks). All three sides are the raw DSL strings verbatim; the reader
-    applies no precedence between an override and the constant sides.
+    blocks); the reader applies no precedence between an override and the
+    constant sides.
     """
 
     stage_start: int
@@ -116,8 +108,8 @@ class FormulaOverride:
 
     Replaces the parent FORMULA restriction's formula for its own
     ``[stage_start, stage_end]`` range and ``patamar`` (``None`` = all blocks).
-    ``formula`` is the raw DSL string verbatim; the reader applies no precedence
-    between overrides or against the restriction's own formula.
+    The reader applies no precedence between overrides or against the
+    restriction's own formula.
     """
 
     stage_start: int
@@ -192,13 +184,23 @@ class LibsElectricalModel:
     ``expressions``/``aliases`` are keyed by their string identifier
     (``identificador_expressao``/``identificador_alias``); ``restrictions``
     by ``codigo_restricao``; ``rules`` (the raw ``regra_ativacao`` text) by
-    ``codigo_regra_ativacao``.
+    ``codigo_regra_ativacao``. It is the
+    :class:`~novomodelo_bridge.core.electrical_language.NameScope` its texts'
+    names are classified in.
     """
 
     expressions: Mapping[str, ElectricalExpression]
     aliases: Mapping[str, ElectricalAlias]
     restrictions: Mapping[int, ElectricalRestriction]
     rules: Mapping[int, str]
+
+    def is_expression(self, name: str) -> bool:
+        """Whether the file declares the named expression *name*."""
+        return name in self.expressions
+
+    def is_alias(self, name: str) -> bool:
+        """Whether the file declares the data alias *name*."""
+        return name in self.aliases
 
 
 class _ElectricalCards(Protocol):
@@ -317,52 +319,55 @@ def _opt_bound(value: object) -> float | None:
     return None if abs(parsed) >= _UNBOUNDED_SENTINEL else parsed
 
 
-def _stage_index(estagio: int, n_stages: int, context: str) -> int:
+def _stage_index(estagio: int, n_stages: int, context: str, *, field: str) -> int:
     """Map a 1-based período to its 0-based stage index against the calendar.
 
     Mirrors ``network._ia_dense``'s bounds-check shape.
     """
     if not 1 <= estagio <= n_stages:
-        raise ValueError(
-            f"{context}: período {estagio} outside the calendar (1..{n_stages})"
+        raise FieldParseError(
+            f"{context}: período {estagio} outside the calendar (1..{n_stages})",
+            field=field,
         )
     return estagio - 1
 
 
-def _as_day(value: object, context: str) -> date:
+def _as_day(value: object, context: str, *, field: str) -> date:
     """A date cell as a ``date``, dropping any time of day. idecomp reads a blank
     or unparseable date as ``NaT``, which is rejected here."""
     stamp = pd.Timestamp(value)  # ty: ignore[invalid-argument-type] cell typed as a scalar union
     if not isinstance(stamp, pd.Timestamp):
-        raise ValueError(f"{context}: date is blank or not a date")
+        raise FieldParseError(f"{context}: date is blank or not a date", field=field)
     return stamp.date()
 
 
 def _stage_of_date(
-    value: object, calendar: Sequence[OperativeStage], context: str
+    value: object, calendar: Sequence[OperativeStage], context: str, *, field: str
 ) -> int:
     """Map a date to the 0-based index of the stage that contains it.
 
     A stage's ``end_date`` is exclusive, and a time of day on *value* is ignored.
     """
-    day = _as_day(value, context)
+    day = _as_day(value, context, field=field)
     for index, stage in enumerate(calendar):
         if stage.start_date <= day < stage.end_date:
             return index
-    raise ValueError(
+    raise FieldParseError(
         f"{context}: data {day} outside the calendar "
-        f"({calendar[0].start_date}..{calendar[-1].end_date})"
+        f"({calendar[0].start_date}..{calendar[-1].end_date})",
+        field=field,
     )
 
 
 def _require_ordered[T: (int, date)](
     start: T, end: T, *, fields: tuple[str, str], card: str, context: str
 ) -> None:
-    """The one check that a stage or date range does not end before it starts;
-    the error names *card* and carries the restriction or alias code in *context*."""
+    """Raise :class:`FieldParseError`, naming *card* and *context*, for a stage
+    or date range that ends before it starts."""
     if start > end:
-        raise ValueError(
-            f"{context} ({card}): {fields[0]} {start} after {fields[1]} {end}"
+        raise FieldParseError(
+            f"{context} ({card}): {fields[0]} {start} after {fields[1]} {end}",
+            field=fields[0],
         )
 
 
@@ -374,16 +379,13 @@ def _stage_range_from_dates(
     *,
     card: str,
 ) -> tuple[int, int]:
-    """Map a date range to its inclusive 0-based stage range.
-
-    The range runs from the stage that contains *start* to the stage that
-    contains *end*; the end date is inclusive, so an *end* on the first day of a
-    stage includes that stage.
-    """
-    first, last = _as_day(start, context), _as_day(end, context)
+    """Map a date range to its inclusive 0-based stage range; the end date is
+    inclusive, so an *end* on the first day of a stage includes that stage."""
+    first = _as_day(start, context, field="data_inicio")
+    last = _as_day(end, context, field="data_fim")
     stages = (
-        _stage_of_date(first, calendar, context),
-        _stage_of_date(last, calendar, context),
+        _stage_of_date(first, calendar, context, field="data_inicio"),
+        _stage_of_date(last, calendar, context, field="data_fim"),
     )
     _require_ordered(
         first, last, fields=("data_inicio", "data_fim"), card=card, context=context
@@ -408,8 +410,8 @@ def _row_stage_range(
         )
     first, last = int(row["estagio_inicio"]), int(row["estagio_fim"])
     stages = (
-        _stage_index(first, len(calendar), context),
-        _stage_index(last, len(calendar), context),
+        _stage_index(first, len(calendar), context, field="estagio_inicio"),
+        _stage_index(last, len(calendar), context, field="estagio_fim"),
     )
     _require_ordered(
         first,
@@ -648,8 +650,9 @@ def _violation_kind(code: int, raw: object) -> str:
     """*raw* ``tipo_violacao`` normalized to ``"hard"`` or ``"soft"``."""
     kind = str(raw).strip().lower()
     if kind not in ("hard", "soft"):
-        raise ValueError(
-            f"restriction {code}: unknown tipo_violacao {raw!r}; expected hard or soft"
+        raise FieldParseError(
+            f"restriction {code}: unknown tipo_violacao {raw!r}; expected hard or soft",
+            field="tipo_violacao",
         )
     return kind
 
@@ -659,8 +662,7 @@ def _read_violation_rows(
     calendar: Sequence[OperativeStage],
 ) -> dict[int, tuple[ViolationRow, ...]]:
     """Read ``RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO`` and its ``-PERIODO``
-    variant into ``{codigo_restricao: (ViolationRow, ...)}``: the
-    whole-horizon rows first, then the per-period rows, each in file order."""
+    variant into ``{codigo_restricao: (ViolationRow, ...)}``."""
     rows: dict[int, list[ViolationRow]] = {}
     base = _df(restricoes, "restricao_eletrica_tratamento_violacao")
     if base is not None:
@@ -859,14 +861,8 @@ def read_libs_electrical(
     restricoes: _ElectricalCards,
     calendar: Sequence[OperativeStage],
 ) -> LibsElectricalModel | None:
-    """Read every electrical card into a structured model.
-
-    Joins the ``RESTRICAO-ELETRICA-FORMULA``/``-INEQUACAO`` restrictions (and
-    the inequalities declared by ``-INEQUACAO-PERIODO-PATAMAR`` rows alone, and
-    the formulas declared by ``-FORMULA-PERIODO-PATAMAR``/``-DATA-PATAMAR`` rows
-    alone) to their per-(period or date,patamar) limit/override rows, horizonte,
-    habilita, rule, and violation rows by ``codigo_restricao``, and maps every
-    período (1-based) and every date onto 0-based stage indices against
+    """Read every electrical card into a structured model, every período
+    (1-based) and every date mapped to a 0-based stage index against
     *calendar*.
 
     Returns ``None`` when the deck carries no electrical card at all (no
@@ -875,10 +871,11 @@ def read_libs_electrical(
 
     Raises
     ------
-    ValueError
-        When a período or date falls outside *calendar* (naming the restriction
-        or alias code), or a stage or date range ends before it starts (naming
-        the card as well).
+    FieldParseError
+        When a período or date falls outside *calendar* or is blank (naming the
+        restriction or alias code), a stage or date range ends before it starts
+        (naming the card as well), or a ``tipo_violacao`` is neither hard nor
+        soft; the error carries the field but not the path.
     """
     expressions = _read_expressions(restricoes)
     aliases = _read_aliases(restricoes, calendar)
@@ -930,9 +927,11 @@ def read_carga_ande(
 
     Raises
     ------
-    ValueError
+    FieldParseError
         When a declared row's ``estagio`` falls outside the calendar
-        (:func:`_stage_index`), when a row's own patamar-value count does not
+        (:func:`_stage_index`).
+    ValueError
+        When a row's own patamar-value count does not
         match the calendar's block count for that stage (naming the stage
         index and both counts), or when the deck carries an ``RI`` row but
         none at estágio 1 (no inheritance base).
@@ -951,7 +950,9 @@ def read_carga_ande(
 
     declared: dict[int, list[float]] = {}
     for _, row in ri.iterrows():
-        stage_index = _stage_index(int(row["estagio"]), n_stages, "RI carga_ande")
+        stage_index = _stage_index(
+            int(row["estagio"]), n_stages, "RI carga_ande", field="estagio"
+        )
         values = [row[column] for column in patamar_columns]
         while values and pd.isna(values[-1]):
             values.pop()
@@ -993,3 +994,14 @@ def ande_load(case: DecompCase) -> tuple[int, dict[int, list[float]]] | None:
     if not carga_ande:
         return None
     return int(case.hidr.loc[_ITAIPU_CODE, "submercado"]), carga_ande
+
+
+def ande_bus_load(
+    case: DecompCase, id_map: DecompIdMap
+) -> tuple[int, dict[int, list[float]]] | None:
+    """The :func:`ande_load` series on the id of the bus that carries it."""
+    ande = ande_load(case)
+    if ande is None:
+        return None
+    submarket, carga_ande = ande
+    return id_map.bus_id(submarket), carga_ande

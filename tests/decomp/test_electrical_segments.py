@@ -12,8 +12,7 @@ from dataclasses import replace
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.electrical_expression import MalformedElectricalExpression
-from novomodelo_bridge.decomp.converters.constraints import big_m_penalty
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     EmittedConstraint,
     Treatment,
@@ -30,6 +29,7 @@ from novomodelo_bridge.decomp.converters.libs_electrical import (
     PeriodPatamarOverride,
     ViolationRow,
 )
+from novomodelo_bridge.decomp.converters.penalties import hard_tier_cost
 from tests.decomp.conftest import weekly_calendar
 
 _CALENDAR = [replace(stage, block_hours=(84.0, 84.0)) for stage in weekly_calendar(3)]
@@ -349,7 +349,7 @@ def test_identities_do_not_depend_on_insertion_order() -> None:
 
 
 def test_a_treatment_becomes_the_generic_slack() -> None:
-    default_penalty = big_m_penalty(5100.0)
+    default_penalty = hard_tier_cost(5100.0)
 
     slacks = [
         segment_slack(treatment, default_penalty, context="restriction 405")
@@ -359,7 +359,7 @@ def test_a_treatment_becomes_the_generic_slack() -> None:
     assert slacks == [
         {"enabled": False},
         {"enabled": True, "penalty": 2000.0, "penalty_basis": "per_hour"},
-        {"enabled": True, "penalty": 51000.0, "penalty_basis": "per_hour"},
+        {"enabled": True, "penalty": 4335050.0, "penalty_basis": "per_hour"},
     ]
     assert list(slacks[1]) == ["enabled", "penalty", "penalty_basis"]
 
@@ -377,12 +377,6 @@ _COST_MESSAGE = (
         pytest.param(("soft", -1.0), _COST_MESSAGE.format(-1.0), id="negative-cost"),
         pytest.param(
             ("soft", float("inf")), _COST_MESSAGE.format("inf"), id="infinite-cost"
-        ),
-        pytest.param(
-            ("soft", None),
-            "restriction 405: no violation cost is given and the deck declares no "
-            "deficit cost to derive the default from",
-            id="no-default-penalty",
         ),
     ],
 )

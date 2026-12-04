@@ -34,6 +34,12 @@ from novomodelo_bridge.decomp.converters.constraints import (
     emit_re_generics,
     fold_commanded_gnl_terms,
 )
+from novomodelo_bridge.decomp.converters.electrical_constraints import (
+    build_code_map,
+    build_generic_outputs,
+)
+from novomodelo_bridge.decomp.converters.electrical_translate import entity_tables
+from novomodelo_bridge.decomp.converters.libs_electrical import read_libs_electrical
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
 from novomodelo_bridge.newave.converters.constraints import (
@@ -42,10 +48,12 @@ from novomodelo_bridge.newave.converters.constraints import (
     _ElectricSources,
     _ElectricTermSkip,
     _emit_electric_term_skips,
-    _read_formulas,
+    _entity_tables,
+    _translate_formulas,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_decomp_case
+from tests.decomp.conftest import re_inequacao, spelled
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -67,9 +75,13 @@ _NW_IDLE = frozenset({30})
 
 def _newave(sources: _ElectricSources) -> _Outcome:
     skips: list[_ElectricTermSkip] = []
+    tables = _entity_tables(_NW_ID_MAP, _NW_LINES, _NW_IDLE)
     with dx.collect() as collected:
+        formulas = _translate_formulas(
+            sources.formulas, tables, Path("restricao-eletrica.csv")
+        )
         expression = _electric_expression(
-            1, sources, _NW_ID_MAP, _NW_LINES, _NW_IDLE, skips
+            1, formulas, sources, _NW_ID_MAP, _NW_IDLE, skips
         )
         _emit_electric_term_skips(skips)
     return _Outcome(
@@ -86,8 +98,7 @@ _NW_FORMULA_TERM = {
 
 def _newave_formula(cause: OutsideTerm) -> _Outcome:
     formula = f"ger_usih(10) + ger_usih(20) + {_NW_FORMULA_TERM[cause]}"
-    read = _read_formulas({1: formula}, Path("restricao-eletrica.csv"))
-    return _newave(_ElectricSources(read, {}, {}, {}, {}))
+    return _newave(_ElectricSources({1: formula}, {}, {}, {}, {}))
 
 
 _NW_RE_DAT_PLANT = {OutsideTerm.NOT_GENERATING: 30, OutsideTerm.ABSENT: 99}
@@ -187,10 +198,49 @@ def _decomp_re(cause: OutsideTerm) -> _Outcome:
     return _Outcome(result is not None, [d.severity for d in found])
 
 
+_DC_LIBS_TERM = {
+    OutsideTerm.NO_LINE: "ener_interc(1,2)",
+    OutsideTerm.NOT_GENERATING: "ger_usih(46)",
+    OutsideTerm.ABSENT: "ger_usih(99)",
+    OutsideTerm.SHARED_BUS: "ger_conjh(5, 1)",
+}
+
+
+def _decomp_libs(cause: OutsideTerm) -> _Outcome:
+    """``ger_usih(5) + ger_usih(6) + third <= 50`` through the LIBS
+    translation, as ``convert decomp`` runs it."""
+    formula = f"ger_usih(5) + ger_usih(6) + {_DC_LIBS_TERM[cause]}"
+    frames = {"restricao_eletrica_inequacao": re_inequacao((1, formula, "<=", "50"))}
+    model = read_libs_electrical(spelled(frames, short=False), _DC_CALENDAR)
+    assert model is not None
+    tables = entity_tables(
+        build_code_map(_DC_ID_MAP, {}, {}, []),
+        {5: {1: 0, 2: 0}},
+        [],
+        line_map={},
+        idle_hydros=_DC_ID_MAP.idle_hydro_codes,
+    )
+    with dx.collect() as collected:
+        outputs = build_generic_outputs(
+            model,
+            _DC_CALENDAR,
+            tables,
+            {},
+            reserved=frozenset(),
+            taken=frozenset(),
+            default_penalty=1000.0,
+        )
+    return _Outcome(
+        [record["id"] for record in outputs.constraints] == [1],
+        [d.severity for d in collected],
+    )
+
+
 _PATHS: dict[str, tuple[Callable[[OutsideTerm], _Outcome], tuple[OutsideTerm, ...]]] = {
     "newave-formula": (_newave_formula, tuple(_NW_FORMULA_TERM)),
     "newave-re-dat": (_newave_re_dat, tuple(_NW_RE_DAT_PLANT)),
     "decomp-re": (_decomp_re, tuple(_DC_RE_TERM)),
+    "decomp-libs": (_decomp_libs, tuple(_DC_LIBS_TERM)),
 }
 
 
@@ -209,11 +259,12 @@ def test_a_term_outside_the_case_is_treated_by_its_cause(
     assert outcome == _Outcome(not cause.drops_constraint, [cause.severity])
 
 
-def test_only_an_absent_code_leaves_its_constraint_out() -> None:
+def test_only_a_term_the_case_cannot_give_leaves_its_constraint_out() -> None:
     assert {cause: cause.drops_constraint for cause in OutsideTerm} == {
         OutsideTerm.NO_LINE: False,
         OutsideTerm.NOT_GENERATING: False,
         OutsideTerm.ABSENT: True,
+        OutsideTerm.SHARED_BUS: True,
     }
     assert {cause.severity for cause in OutsideTerm if cause.drops_constraint} == {
         Severity.WARNING

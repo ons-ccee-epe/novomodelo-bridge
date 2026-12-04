@@ -9,13 +9,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from novomodelo_bridge.core.errors import UnsupportedSourceError
+from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
+from novomodelo_bridge.core.electrical_translate import EntityTables
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     GenericOutputs,
     build_generic_outputs,
     net_ande_load,
 )
-from novomodelo_bridge.decomp.converters.electrical_translate import EntityTables
 from novomodelo_bridge.decomp.converters.libs_electrical import (
     LibsElectricalModel,
     read_libs_electrical,
@@ -45,6 +46,8 @@ _TABLES = EntityTables(
     code_map={"hydros": {6: 0}, "submarkets": {1: 0, 7: 0, 4: 1}},
     machine_sets={},
     contract_kinds={},
+    lines=frozenset({(0, 1)}),
+    idle={},
 )
 
 _ANDE = {"carga_ande": {cell: 3000.0 for cell in [(0, 0), (0, 1), (1, 0), (1, 1)]}}
@@ -111,7 +114,7 @@ def test_the_system_load_excludes_the_ande_load_in_a_rule_and_a_side() -> None:
     )
     assert record["active_when"] == (
         "((bus_load_value(0) + bus_load_value(1)) - @carga_ande) > 82000 "
-        "& (bus_load_value(0) - @carga_ande) <= 40000 & bus_load_value(1) > 0"
+        "and (bus_load_value(0) - @carga_ande) <= 40000 and bus_load_value(1) > 0"
     )
 
 
@@ -165,6 +168,24 @@ def test_expressions_and_overrides_are_netted() -> None:
     }
 
 
+def test_a_demand_term_outside_a_condition_is_netted_and_still_reported() -> None:
+    with dx.collect() as sink:
+        outputs = _netted(
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (101, "ger_usih(6)", "<=", "demanda(1)"),
+                ),
+            }
+        )
+
+    assert [record["expression"] for record in outputs.constraints] == [
+        "hydro_generation(0) <= (bus_load_value(0) - @carga_ande)"
+    ]
+    [warning] = [d for d in sink if d.code == "decomp-electrical-demand-in-cmo"]
+    assert warning.table is not None
+    assert [list(row) for row in warning.table.rows] == [[101, "demanda(1)"]]
+
+
 def test_a_text_without_the_ande_load_is_kept_verbatim() -> None:
     model = _model(
         {
@@ -201,5 +222,7 @@ def test_a_load_of_the_ande_bus_at_a_named_block_fails(load: str) -> None:
         }
     )
 
-    with pytest.raises(UnsupportedSourceError, match="at a named block"):
-        net_ande_load(model, _ANDE_SUBMARKETS)
+    with pytest.raises(
+        MalformedElectricalExpression, match="wrong number of arguments"
+    ):
+        _outputs(net_ande_load(model, _ANDE_SUBMARKETS))

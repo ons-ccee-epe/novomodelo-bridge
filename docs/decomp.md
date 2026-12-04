@@ -89,24 +89,29 @@ warning reports them.
 Each text of the file (a formula, an inequality side, an override, an
 expression, an activation-rule condition) is parsed and written again with
 every term replaced as the table shows, one space around each binary operator,
-and each `+` or `-` sign written against its operand. Nothing is inlined,
-folded or evaluated: the author's parentheses, signs and number spellings stay,
-and novomodelo evaluates the conditionals and the activation-rule conditions.
-Only entity codes are translated; a block argument `k` is copied as written.
+and each `+` or `-` sign written against its operand. A number written against
+the call or the parenthesis it multiplies, as in `0.5ger_usih(66)` or
+`2 (a + b)`, is written with a `*`; such a number must start its product, and
+one after `*` or `/`, or against a bare name, makes the text fail to parse.
+Nothing is inlined, folded or evaluated: the author's parentheses, signs and
+number spellings stay, and novomodelo evaluates the conditionals and the
+activation-rule conditions. Only entity codes and the connectives of a
+condition are translated, `&` as `and` and `|` as `or`, the only ones novomodelo
+reads: no term takes a block argument.
 
 | Deck term | Converted term | Codes translated through |
 | --- | --- | --- |
-| `ger_usih(c[, k])` | `hydro_generation(id[, k])` | hydro plants |
-| `ger_usit(c[, k])` | `thermal_generation(id[, k])` | thermal plants |
-| `ger_pee(c[, k])` | `non_controllable_generation(id[, k])` | renewable parks |
-| `disp_usih(c[, k])` | `hydro_availability(id[, k])` | hydro plants |
-| `val_demanda(s[, k])` | `bus_load_value(id[, k])`; `(bus_load_value(id) - @carga_ande)` on the bus that carries the ANDE load | submarkets |
-| `val_demanda_sin([k])`, with or without parentheses | the sum of `bus_load_value(id[, k])` over every bus of the submarket table, in parentheses, in ascending id order; `(sum - @carga_ande)` when a bus carries the ANDE load | none |
-| `demanda(s[, k])`, inside a condition | as `val_demanda(s[, k])` | submarkets |
-| `demanda_sin([k])`, with or without parentheses, inside a condition | as `val_demanda_sin([k])` | none |
-| `ener_comerc(c[, k])` | `contract_import(id[, k])` or `contract_export(id[, k])`, by the contract's declared kind | contracts |
+| `ger_usih(c)` | `hydro_generation(id)` | hydro plants |
+| `ger_usit(c)` | `thermal_generation(id)` | thermal plants |
+| `ger_pee(c)` | `non_controllable_generation(id)` | renewable parks |
+| `disp_usih(c)` | `hydro_availability(id)` | hydro plants |
+| `val_demanda(s)` | `bus_load_value(id)`; `(bus_load_value(id) - @carga_ande)` on the bus that carries the ANDE load | submarkets |
+| `val_demanda_sin`, with or without `()` | the sum of `bus_load_value(id)` over every bus of the submarket table, in parentheses, in ascending id order; `(sum - @carga_ande)` when a bus carries the ANDE load | none |
+| `demanda(s)` | as `val_demanda(s)` | submarkets |
+| `demanda_sin`, with or without `()` | as `val_demanda_sin` | none |
+| `ener_comerc(c)` | `contract_import(id)` or `contract_export(id)`, by the contract's declared kind | contracts |
 | `ener_interc(x, y)` | `line_flow(source_bus=id(x), target_bus=id(y))` | submarkets |
-| `ger_conjh(c, n[, k])` | `hydro_generation(id(c)[, k], unit_group=g)` | hydro plants, then the plant's machine sets |
+| `ger_conjh(c, n)` | `hydro_generation(id(c), bus=b)`, `b` the bus of machine set `n` | hydro plants, then the plant's machine sets |
 | `se(c, a, b)` | `if(c, a, b)`, the condition and both branches translated | none |
 | `re(R)` | `@restriction_<R>_formula` | none |
 | an expression name | `@<name>` | none |
@@ -116,18 +121,20 @@ Only entity codes are translated; a block argument `k` is copied as written.
 
 novomodelo reads the load only as data, `bus_load_value`, and has no term for
 the system load: the conversion writes it in place as the sum of one
-`bus_load_value` call per bus of the submarket table, each bus once, with the
-block argument copied into every call. With one bus the sum is that call alone,
-without parentheses. In DECOMP, `demanda` and `demanda_sin` are the load as an
-LP term, so they convert only inside a condition, where they read the load
-value. A condition is the text of an activation rule and the first argument of
-a `se(...)`, with everything written inside it; the branches of a `se` are
-inside a condition only when the `se` itself is. Anywhere else, `demanda` or
-`demanda_sin` makes the deck fail to convert, with an error that names where it
-is written and the term; write `val_demanda` or `val_demanda_sin`, which read
-the same load as data, in its place. An expression that writes `demanda` or
-`demanda_sin` outside a `se` condition of its own fails the conversion, even
-when only an activation rule reads it.
+`bus_load_value` call per bus of the submarket table, each bus once. With one
+bus the sum is that call alone, without parentheses. In DECOMP, `demanda` and
+`demanda_sin` are the load as an LP term: inside a condition they read the
+load value, and anywhere else DECOMP also adds the constraint's multiplier to
+the marginal cost of each submarket whose load they read. A condition is the
+text of an activation rule and the first argument of a `se(...)`, with
+everything written inside it; the branches of a `se` are inside a condition
+only when the `se` itself is. The conversion writes `demanda` and
+`demanda_sin` as it writes `val_demanda` and `val_demanda_sin` everywhere, so
+outside a condition the multiplier does not enter the marginal cost. The
+`decomp-electrical-demand-in-cmo` warning lists each converted restriction
+whose relation writes one of them outside a condition, directly or through
+the expressions it cites there, with the term; where the multiplier should not
+count, write `val_demanda` or `val_demanda_sin` in its place.
 
 The conversion adds the ANDE load of the `RI` register to the load of the bus
 of Itaipu's submarket, while in DECOMP the load of that submarket and the
@@ -136,9 +143,44 @@ the ANDE load, every load term that reads that bus is written as itself minus
 `@carga_ande`, in parentheses: `val_demanda` and `demanda` citing a code of
 that bus, and every `val_demanda_sin` and `demanda_sin`, in a constraint, an
 expression and an activation rule alike. The `carga_ande` parameter is then
-written over the cells that read it. Such a term written with a block argument
-fails the conversion, since `@carga_ande` is read at the block of each cell.
-The bus itself keeps the ANDE load, which its energy balance needs.
+written over the cells that read it. The bus itself keeps the ANDE load, which
+its energy balance needs.
+
+novomodelo selects between the branches of a `se` only where they differ in
+constants and data: both branches must write the same LP terms with the same
+coefficients. The conversion compares them as novomodelo does, with the
+expressions and `re(R)` formulas they cite inlined. An operation on two
+numbers is folded, and nothing else is simplified or reordered:
+`2 * 3 * ger_usih(1)` matches `6 * ger_usih(1)`, `A * 2 * ger_usih(1)` does
+not match `2 * A * ger_usih(1)`, and `0 * ger_usih(1)` still writes the term.
+An alias, a data term and an expression of arithmetic over data are each one
+value. A `se` whose branches differ in their LP terms or coefficients, or one
+that multiplies or divides an LP term, as in `se(c, 2, 3) * ger_usih(1)`,
+makes the deck fail to convert, with an error that names where the text is
+written, the text and the `se`, and the expression the `se` is written in when
+that is another one.
+
+The DECOMP manual defines a formula as a linear expression. A product of two LP
+terms, a division by an expression that reads an LP term, a division by zero,
+and a number or an operation on two numbers whose value is not finite make the
+deck fail to convert as malformed, in a relation, a condition, or an expression
+or `re(R)` formula they read. The error names where the text is written, the
+text and the step it refuses. As in the comparison of branches, only an
+operation on two numbers is folded: `0 * ger_usih(1) * ger_usih(2)` is still a
+product of two LP terms, and a division by an alias, a data term or an
+expression of arithmetic over data converts, whatever its values.
+
+A condition reads input data only, as the DECOMP manual has it cite input
+values: loads, aliases, data terms, and expressions and `re(R)` formulas that
+read no LP term. A condition that reads an LP term, directly or through an
+expression or `re(R)` formula, makes the deck fail to convert as malformed.
+novomodelo does not accept three more texts, which make the deck fail to
+convert too: `disp_usih` read in a condition, directly, through an expression
+or `re(R)` formula or through the branches of a `se`; `disp_usih` that
+multiplies or divides an LP term, as in `disp_usih(1) * ger_usih(1)`; and a
+`se` in an activation rule, also one in an expression the rule reads. The
+error names where the text is written, the text and the term, after the
+reference it is read through when there is one.
 
 Each entity code becomes the id the conversion gave that entity. The hydro
 table holds every converted plant. The thermal table holds the `CT` plants and
@@ -147,14 +189,16 @@ conversion. The renewable-park table holds the parks of the
 `PARQUE-EOLICO-EQUIVALENTE-*` records. The submarket table holds the `SB`
 subsystems and the transshipment bus under code 6, the code the formulas cite
 it by, unless a subsystem already has code 6. Machine set `n` of a plant is its
-`n`-th unit group by ascending group id. A contract number becomes that
-contract's id; a number that more than one contract declares is left out of the
-table, and the `decomp-libs-electrical-contract-code-ambiguous` info diagnostic
-lists it. In a text the case holds, a code with no entity in the converted
-case, a machine set the plant does not have, an entity code that is not a
-non-negative integer (`66.0` included), a block argument that is not a number,
-or a call with the wrong arguments makes the deck fail to convert, with an
-error that names where the call is written (`restriction <code>` for the
+`n`-th unit group by ascending group id, and the table holds the bus that group
+sits on, because novomodelo reads a plant's generation by bus. Itaipu (code 66)
+has its 50 Hz group, machine set 1, on the bus of its submarket and its 60 Hz
+group, machine set 2, on the transshipment bus. A contract number becomes that
+contract's id. A deck whose `CI` and `CE` records share a number fails to
+convert, as in DECOMP, which numbers both kinds in one index. In a text the
+case holds, an entity code that is not a non-negative integer (`66.0`
+included), or a call with more or fewer arguments than its term takes, such as
+one given a block argument, makes the deck fail to convert, with an error that
+names where the call is written (`restriction <code>` for the
 relation of one of its constraints, `restriction <code> formula` for the
 formula `re(<code>)` reads, `expression <name>` or `activation rule <code>`)
 and the call. A name or function the table does not list, and a data term
@@ -163,6 +207,28 @@ restriction, expression or rule and shows the text. A text of a restriction, an
 override, an expression or an activation rule, assigned or not, that does not
 parse fails it too, with an error that shows the text and the position where it
 stops parsing.
+
+A term on a hydro plant DECOMP does not operate, one whose `UH` record gives no
+initial volume or one marked `NW`, and an `ener_interc` on a pair of submarkets
+no exchange line joins are zero in DECOMP too: each is written as `0`, the rest
+of the text is kept, and the `decomp-electrical-term-coupling-only-plant` and
+`decomp-electrical-term-interchange-no-line` info diagnostics list these terms.
+An `ener_interc` on a pair of submarkets that more than one exchange line
+joins, as when `IA` declares the pair in both directions, makes the deck fail to
+convert: the term is not converted yet, because novomodelo refuses a
+`line_flow` term that names both buses on such a pair.
+A term on a code with no entity in the converted case, or on a machine set the
+plant does not have, leaves its restriction out without comparing its `se`
+branches or checking its conditions. A restriction those zeros leave with no LP
+term in any of its relations is left out too, and the
+`decomp-electrical-bucket-a-unresolved` warning lists each left-out restriction
+with the terms that leave it out. A `ger_conjh` term on a machine set whose bus
+another machine set of its plant shares leaves its restriction out too, because
+novomodelo reads a plant's generation by bus and cannot tell the two sets
+apart; the `decomp-electrical-machine-set-shares-bus` warning lists each
+left-out restriction with the term. A term counts for each restriction whose
+relations or activation rule cite it, directly or through expressions and
+`re(R)` formulas. A restriction left out holds no row.
 
 Each restriction becomes the generic constraint `constraint_<code>`, whose id
 is the restriction code. Its relation is the restriction's formula or
@@ -273,11 +339,10 @@ The violation treatment of a stage is that of the
 of the `RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO` row for the whole horizon, else
 `soft` without a cost. A `hard` treatment allows no violation: the constraint
 has no slack. A `soft` treatment is a slack charged per hour at the treatment's
-cost or, without a cost or without a treatment row, at 10 times the largest
-deficit cost of the `CD` registers, the penalty of the `RE` constraints. The
-cost a `hard` treatment row gives is not used, and the
-`decomp-electrical-hard-treatment-cost-ignored` info diagnostic lists those
-rows.
+cost or, without a cost or without a treatment row, at DECOMP's big-M, the
+penalty of the `RE` constraints. The cost a `hard` treatment row gives is not
+used, and the `decomp-electrical-hard-treatment-cost-ignored` info diagnostic
+lists those rows.
 
 A restriction also makes the deck fail to convert, with an error that names it,
 when two or more overrides of the same precedence (for the cell's block, or for
@@ -285,14 +350,18 @@ every block) cover one cell of its horizon, when more than one treatment row is
 for its whole horizon, or when two
 `RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO-PERIODO` rows cover one stage. Once it
 is written, it also fails the conversion when one of its constraints is `soft`
-with a cost that is not above 0, or needs the default cost in a deck whose `CD`
-registers give no deficit cost above 0, and when it is assigned an activation
-rule the file does not declare.
+with a cost that is not above 0, and when it is assigned an activation rule the
+file does not declare.
 
 The `decomp-libs-electrical-translated` info diagnostic counts the constraints,
 expressions, parameters and bound rows written from the file, and the
 constraints with an `active_when` condition. The
 [DECOMP data map](decomp-data-map.md) gives the origin of each field.
+
+`check decomp` translates the file as `convert decomp` does, writing nothing. A
+restriction that makes the deck fail to convert fails the check with the same
+error, and the check raises the warnings and notes the translation raises,
+except `decomp-libs-electrical-translated`, which counts what is written.
 
 ## What is converted, and what is deferred
 
@@ -329,6 +398,14 @@ is absent or does not cover the month, the last study stage's patamar hours are
 used instead, with a warning; a week that commits different MW per patamar is
 also reported.
 
+`initial_conditions.json` carries the inflows the deck observed before the
+study, read from `vazoes.rvN`: each calendar month before the operative month
+and, in a revision that starts after the first day of the month, the weeks of
+the operative month that have already passed. They are read on each plant's
+coupling gauge, the one an `AC NPOSNW` register names, otherwise the
+`hidr.dat` gauge, and negative values are kept as the deck gives them. A deck
+whose `vazoes.rvN` carries no observations converts without them.
+
 The `VL`, `VU` and `VA` registers become `tailrace_flow` in
 `system/hydros.json` on FPHA plants, so the tailrace level rises with the
 lateral flows DECOMP adds. A `VA` gauge maps to the plant whose `AC NUMPOS`
@@ -359,6 +436,13 @@ instead, each with its own slack at the same penalty. DECOMP prices every
 `RHQ` violation per unit and violates the cheaper restriction, whatever their
 order or numbers, so Novomodelo then makes the same choice. `check decomp` and
 `convert decomp` list these pairs in one warning.
+
+Every hard-limit slack is priced from DECOMP's big-M, 850 times the largest
+deficit cost plus 50 $/MWh: hydro floors and ceilings, evaporation, withdrawal,
+storage floor, FPHA, and the `RE`, `HQ`, `HV`, `RHE`, `RI_ANDE` and LIBs
+constraints, except an `RHE` or LIBs one with its own penalty. Flow and volume
+slacks scale with the operated plants' largest equivalent productivity, and `HV`
+slacks are charged per hm³. `convert newave` keeps ten times the deficit cost.
 
 A term that is zero in DECOMP too is left out of the sum with a note, and the
 rest of the restriction is kept. A plant whose `UH` record gives no initial
@@ -547,8 +631,8 @@ DECOMP. The import couples them plant by plant, as DECOMP does:
   operates on. Over the stages before the last one, the difference between
   the two is known at conversion and is folded into each cut's constant
   term, as are the lag terms of cut plants that no converted plant takes.
-  The pre-study observations that seed Novomodelo's lag state are read on the
-  coupling gauges too.
+  The past inflows the conversion writes to `initial_conditions.json` are read
+  on the same coupling gauges.
 - An `NW` plant takes its own row, and its inflow series is split from the first
   operated plant downstream as NEWAVE splits it: the `NW` plant carries its
   coupling-gauge inflow and that operated plant carries the rest of its
@@ -630,6 +714,10 @@ Each variable is judged by its gap as `compare newave` judges it, and the
 console ends with each model's final lower bound and simulated mean cost. The
 lower bound includes the future cost at the end of the study, which the
 simulated mean cost leaves out, so the two rows are far apart on both models.
+
+In the generic-constraint charts, a bound Novomodelo evaluates in each solve,
+or one that holds only where an activation condition does, is not drawn, and
+the `generic-constraint-limit-not-drawn` note lists those constraints.
 
 Hydro storage is compared on useful volume, as DECOMP prints it: Novomodelo's
 means and P10–P90 bands leave out each plant's minimum storage. Outflow is

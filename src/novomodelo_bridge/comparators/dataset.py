@@ -110,6 +110,11 @@ class RenderInputs:
     empty, so an absent input renders the "No data" fallback, never a
     ``KeyError``/``AttributeError``.
 
+    The reference side is keyed by NEWAVE's variable and cost names on every
+    track, the ``compare novomodelo`` baseline included: the charts filter on
+    those keys, so a reference input keyed otherwise renders the "No data"
+    fallback without an error.
+
     ``results`` is typed under ``TYPE_CHECKING`` so this module stays a leaf:
     it never imports ``results.py`` at runtime (see the module docstring).
     """

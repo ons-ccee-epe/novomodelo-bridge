@@ -20,7 +20,11 @@ import pandas as pd
 import pytest
 
 from novomodelo_bridge.core.generic_constraint_builder import ConstraintIdAllocator
-from novomodelo_bridge.decomp.converters.constraints import emit_itaipu_ande_generic
+from novomodelo_bridge.decomp.converters.constraints import (
+    DecompGenericResult,
+    SpecialGenerics,
+    emit_itaipu_ande_generic,
+)
 from novomodelo_bridge.decomp.converters.hydro import (
     convert_itaipu_frequency_max_generation,
     convert_itaipu_frequency_min_generation,
@@ -414,3 +418,36 @@ class TestEmitItaipuAndeGeneric:
             is None
         )
         assert allocator.next_id == 0
+
+
+class TestSpecialGenerics:
+    def test_takes_every_emitted_id_and_reserves_the_parameter_names(self) -> None:
+        allocator = ConstraintIdAllocator()
+        own = emit_itaipu_ande_generic(
+            5, 0, {0: [10.0]}, big_m=1.0, allocator=allocator
+        )
+        ande = emit_itaipu_ande_generic(
+            5, 0, {0: [20.0]}, big_m=1.0, allocator=allocator
+        )
+        assert own is not None
+        assert ande is not None
+        special = DecompGenericResult(own.constraints, own.bounds, {}, {})
+
+        generics = SpecialGenerics(
+            special=[special],
+            ande=ande,
+            parameters={"scalar_parameters": [{"name": "rho_0"}, {"name": "x"}]},
+        )
+
+        assert generics.emitted == [special, ande]
+        assert generics.taken == frozenset({0, 1})
+        assert generics.reserved == frozenset({"rho_0", "x"})
+
+    def test_without_an_ande_load_the_ande_generic_is_left_out(self) -> None:
+        generics = SpecialGenerics(
+            special=[], ande=None, parameters={"scalar_parameters": []}
+        )
+
+        assert generics.emitted == []
+        assert generics.taken == frozenset()
+        assert generics.reserved == frozenset()

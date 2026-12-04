@@ -1,17 +1,22 @@
 """Parse the source model's electrical DSL into a tree that keeps what the
 author wrote.
 
-Every source token appears once in the tree, in source order: parentheses stay
-a :class:`Group`, signs a :class:`Unary`, numbers their literal text, and bare
-names, ``re(R)`` references and ``se(c, a, b)`` conditionals stay as written.
-Nothing is distributed, inlined, merged, reordered or evaluated, so novomodelo
-repeats the author's arithmetic exactly. :func:`render` prints a tree back with
-canonical spacing; the translation into novomodelo's vocabulary maps one tree
-to another and prints it with the same function.
+Every source token appears once in the tree, in source order, and the only
+node the tree adds is the ``*`` a juxtaposed coefficient implies: parentheses
+stay a :class:`Group`, signs a :class:`Unary`, numbers their literal text, and
+bare names, ``re(R)`` references and ``se(c, a, b)`` conditionals stay as
+written. Nothing is distributed, inlined, merged, reordered or evaluated, so
+novomodelo repeats the author's arithmetic exactly. :func:`render` prints a
+tree back with canonical spacing; the translation into novomodelo's
+vocabulary maps one tree to another and prints it with the same function.
 
-The grammar is the one novomodelo reads the rendered text with: ``+ - * /``,
-unary signs, parentheses, calls, and conditions made of single comparisons
-joined by ``&`` (binding tighter) and ``|``, never inside parentheses.
+The grammar is the source model's: ``+ - * /``, unary signs, parentheses, calls,
+and conditions made of single comparisons joined by ``&`` (binding tighter) and
+``|``, never inside parentheses. The translation writes the connectives as
+``and`` and ``or``, the ones novomodelo reads. The source model also writes the
+number that starts a product against the call or the parenthesis it multiplies
+(``0.5ger_usih(66)``, ``2 (a + b)``): that is a juxtaposed coefficient, which the
+tree holds as a ``*`` and :func:`render` prints with one.
 """
 
 from __future__ import annotations
@@ -19,19 +24,22 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TYPE_CHECKING
-
-from novomodelo_bridge.core.electrical_expression import (
-    PEQ_PREFIX,
-    MalformedElectricalExpression,
-)
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from novomodelo_bridge.decomp.converters.libs_electrical import (
-        LibsElectricalModel,
-    )
+PEQ_PREFIX = "peq_"
+
+
+class MalformedElectricalExpression(ValueError):
+    """A malformed electrical-constraint formula, or a malformed record of the
+    file that declares it: a limit, an override, a violation treatment, an
+    alias value or an activation rule.
+
+    The caller that knows the file and the constraint turns it into a
+    :class:`~novomodelo_bridge.core.errors.FieldParseError`.
+    """
 
 
 @dataclass(frozen=True)
@@ -66,7 +74,8 @@ class Unary:
 
 @dataclass(frozen=True)
 class Binary:
-    """``left op right``: arithmetic, a comparison, ``&`` or ``|``."""
+    """``left op right``: arithmetic, a comparison, or a connective: ``&`` or
+    ``|`` in a parsed tree, ``and`` or ``or`` in a translated one."""
 
     op: str
     left: Node
@@ -98,6 +107,18 @@ class Keyword:
 type Node = Number | Name | Call | Unary | Binary | Group | Param | Keyword
 
 
+class NameScope(Protocol):
+    """The names one track's electrical file declares."""
+
+    def is_expression(self, name: str) -> bool:
+        """Whether the file declares the named expression *name*."""
+        ...
+
+    def is_alias(self, name: str) -> bool:
+        """Whether the file declares the data alias *name*."""
+        ...
+
+
 class NameKind(Enum):
     """What a name written without parentheses refers to (:func:`classify_name`)."""
 
@@ -116,13 +137,13 @@ _BUILTIN_NAMES = {
 }
 
 
-def classify_name(name: str, model: LibsElectricalModel) -> NameKind:
-    """What *name* refers to, in the source model's order: a declared named
-    expression, then a declared data alias, then a built-in data term, then a
-    ``peq_`` small-plant series."""
-    if name in model.expressions:
+def classify_name(name: str, scope: NameScope) -> NameKind:
+    """What *name* refers to, in the source model's order: a named expression
+    *scope* declares, then a data alias it declares, then a built-in data
+    term, then a ``peq_`` small-plant series."""
+    if scope.is_expression(name):
         return NameKind.EXPRESSION
-    if name in model.aliases:
+    if scope.is_alias(name):
         return NameKind.ALIAS
     if name in _BUILTIN_NAMES:
         return _BUILTIN_NAMES[name]
@@ -186,10 +207,9 @@ def parse_condition(text: str) -> Node:
 def render(node: Node) -> str:
     """Print *node* with canonical spacing.
 
-    One space around every binary operator, a sign glued to its operand,
-    ``", "`` between arguments, ``key=value`` without spaces, nothing inside
-    the parentheses. Parentheses are printed only for a :class:`Group`, so
-    rendering a parsed text changes nothing but its whitespace.
+    Parentheses are printed only for a :class:`Group`, so rendering a parsed
+    text changes nothing but its whitespace and the ``*`` of a juxtaposed
+    coefficient.
     """
     match node:
         case Number(text):
@@ -263,6 +283,19 @@ def _continues_name(char: str) -> bool:
     return char.isalnum() or char == "_"
 
 
+def _name_end(text: str, start: int) -> int:
+    end = start + 1
+    while end < len(text) and _continues_name(text[end]):
+        end += 1
+    return end
+
+
+def _starts_call(text: str, position: int) -> bool:
+    if not _starts_name(text[position]):
+        return False
+    return text[_name_end(text, position) :].lstrip().startswith("(")
+
+
 def _syntax_error(
     text: str, position: int, message: str
 ) -> MalformedElectricalExpression:
@@ -281,13 +314,14 @@ def _tokenize(text: str) -> list[_Token]:
             continue
         if number := _NUMBER_RE.match(text, position):
             end = number.end()
-            if end < len(text) and (text[end] == "." or _continues_name(text[end])):
+            if end < len(text) and (
+                text[end] == "."
+                or (_continues_name(text[end]) and not _starts_call(text, end))
+            ):
                 raise _syntax_error(text, position, "malformed number")
             tokens.append(_Token(_Kind.NUMBER, number.group(), position))
         elif _starts_name(char):
-            end = position + 1
-            while end < len(text) and _continues_name(text[end]):
-                end += 1
+            end = _name_end(text, position)
             tokens.append(_Token(_Kind.NAME, text[position:end], position))
         elif symbol := next(
             (s for s in _SYMBOLS if text.startswith(s, position)), None
@@ -360,9 +394,25 @@ class _Parser:
 
     def _product(self) -> Node:
         node = self._sign()
+        if self._at_juxtaposed_term():
+            node = Binary("*", node, self._operand())
         while op := self._accept("*", "/"):
             node = Binary(op, node, self._sign())
+            if self._at_juxtaposed_term():
+                raise self._error(
+                    "a number multiplies the call or '(' written against it only "
+                    "at the start of a product; write '*' between them"
+                )
         return node
+
+    def _at_juxtaposed_term(self) -> bool:
+        """Whether the operand just read is a number and a call or a ``(``
+        follows it."""
+        token = self._peek()
+        starts_term = token.text == "(" or (
+            token.kind is _Kind.NAME and self._tokens[self._index + 1].text == "("
+        )
+        return starts_term and self._tokens[self._index - 1].kind is _Kind.NUMBER
 
     def _sign(self) -> Node:
         if op := self._accept("+", "-"):

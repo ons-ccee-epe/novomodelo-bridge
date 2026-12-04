@@ -23,7 +23,6 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
-from novomodelo_bridge.newave.converters.stochastic import block_loads
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
 
@@ -572,8 +571,8 @@ class TestConvertConfig:
         assert rules[0]["type"] == "iteration_limit"
         assert rules[0]["limit"] == 200
 
-    def test_backward_scheduler_by_node_half_openings(self, tmp_path) -> None:
-        # block_size is ceil(num_aberturas / 2): even count halves exactly.
+    def test_backward_scheduler_by_node_five_blocks(self, tmp_path) -> None:
+        # block_size is ceil(num_aberturas / 5): 20 openings give 5 blocks of 4.
         dger = _make_dger_mock(num_aberturas=20)
         case = make_case(tmp_path, dger=dger)
 
@@ -581,10 +580,10 @@ class TestConvertConfig:
 
         result = convert_config(case)
         scheduler = result["training"]["parallelism"]["backward_scheduler"]
-        assert scheduler == {"method": "by_node", "block_size": 10}
+        assert scheduler == {"method": "by_node", "block_size": 4}
 
     def test_backward_scheduler_block_size_rounds_up(self, tmp_path) -> None:
-        # An odd opening count rounds up: ceil(21 / 2) == 11.
+        # A count that 5 does not divide rounds up: ceil(21 / 5) == 5.
         dger = _make_dger_mock(num_aberturas=21)
         case = make_case(tmp_path, dger=dger)
 
@@ -592,7 +591,7 @@ class TestConvertConfig:
 
         result = convert_config(case)
         scheduler = result["training"]["parallelism"]["backward_scheduler"]
-        assert scheduler["block_size"] == 11
+        assert scheduler["block_size"] == 5
 
     def test_backward_scheduler_single_opening(self, tmp_path) -> None:
         # A single backward opening yields block_size 1 (the schema minimum).
@@ -1848,35 +1847,6 @@ class TestLoadFactorsWithoutBlockFactors:
         assert undeclared.code == "load-factor-subsystem-undeclared"
         assert undeclared.table is not None
         assert undeclared.table.rows == [[9]]
-
-
-def test_block_loads_scale_the_mean_load_by_each_block_factor() -> None:
-    load_stats = pa.table(
-        {
-            "bus_id": pa.array([0, 0, 1], type=pa.int32()),
-            "stage_id": pa.array([0, 1, 0], type=pa.int32()),
-            "mean_mw": [100.0, 200.0, 50.0],
-            "std_mw": [0.0, 0.0, 0.0],
-        }
-    )
-    factors = {
-        "load_factors": [
-            {
-                "bus_id": 0,
-                "stage_id": 0,
-                "block_factors": [
-                    {"block_id": 0, "factor": 1.2},
-                    {"block_id": 1, "factor": 0.8},
-                ],
-            }
-        ]
-    }
-
-    assert block_loads(load_stats, factors, 2) == {
-        (0, 0): [120.0, 80.0],
-        (0, 1): [200.0, 200.0],
-        (1, 0): [50.0, 50.0],
-    }
 
 
 class TestLoadInputFindings:

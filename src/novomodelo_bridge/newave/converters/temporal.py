@@ -724,13 +724,13 @@ def _training_section(
     num_openings: int = dger.num_aberturas or 1
 
     # Opt into ``by_node`` so each backward work unit is a (trial point, opening
-    # block) pair rather than a whole trial point, with block size
-    # ceil(num_openings / 2).  This coincides with novomodelo's own per-node default but
-    # pins the value taken from the source deck rather than relying on it.
+    # block) pair rather than a whole trial point, with at most five blocks per
+    # trial point: more, smaller units than novomodelo's default of two keep more
+    # workers busy in the backward pass of a many-worker run.
     parallelism: dict = {
         "backward_scheduler": {
             "method": "by_node",
-            "block_size": math.ceil(num_openings / 2),
+            "block_size": math.ceil(num_openings / 5),
         }
     }
 

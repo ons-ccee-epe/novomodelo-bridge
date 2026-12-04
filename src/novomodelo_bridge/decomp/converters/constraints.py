@@ -15,12 +15,11 @@ sense-free interval endpoints (``bound_lower``/``bound_upper`` — see
 This module stands up that shared scaffolding: the per-term expression-token
 dispatch (``_variable_token``), the ``FI``-interchange line resolver
 (``build_fi_line_map``/``resolve_fi_term``), the ``FE``-contract resolver
-(``build_contract_token_map``/``resolve_fe_term``), the ``BIG_M``
-slack-penalty helper, and ``slots_from_record`` (the per-record (stage,
-block) slot enumeration feeding the shared :class:`~novomodelo_bridge.core.
-generic_constraint_builder.GenericConstraintBuilder`), plus the multi-term
-``RE`` emitter (``emit_re_generics``) and the ``RHQ``/``RHV`` emitter
-(``emit_rhq_rhv_generics``) built on top of it. ``emit_itaipu_ande_generic``
+(``build_contract_token_map``/``resolve_fe_term``), and ``slots_from_record``
+(the per-record (stage, block) slot enumeration feeding the shared
+:class:`~novomodelo_bridge.core.generic_constraint_builder.GenericConstraintBuilder`),
+plus the multi-term ``RE`` emitter (``emit_re_generics``) and the ``RHQ``/``RHV``
+emitter (``emit_rhq_rhv_generics``) built on top of it. ``emit_itaipu_ande_generic``
 holds Itaipu's 50 Hz generation at or above the ``RI`` ANDE load.
 
 An ``RE`` ``FT`` term on a GNL thermal of ``dadgnl`` never reaches these
@@ -70,26 +69,39 @@ from novomodelo_bridge.core.generic_constraint_builder import (
 )
 from novomodelo_bridge.core.generic_constraint_format import Weight, render_expression
 from novomodelo_bridge.core.outside_terms import OutsideTerm
+from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.stored_energy import (
     share_parameters,
     stored_energy_floor,
     stored_energy_lhs,
 )
+from novomodelo_bridge.decomp import plants
 from novomodelo_bridge.decomp.constraint_registers import StageBounds, lowers_to_bound
 from novomodelo_bridge.decomp.converters.anticipated import (
     commanded_gnl_generation,
     gnl_patamar_values_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.cadastro import effective_storage_range
+from novomodelo_bridge.decomp.converters.hydro import _ITAIPU_CODE
+from novomodelo_bridge.decomp.converters.penalties import (
+    flow_slack_cost,
+    hard_tier_cost,
+    volume_slack_cost,
+)
 from novomodelo_bridge.decomp.converters.rhe_shares import (
     build_rhe_shares,
     ez_cap_unmodeled_stages,
+    read_ez_fractions,
+)
+from novomodelo_bridge.decomp.converters.scalar_parameters import (
+    build_decomp_scalar_parameters,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
     import pyarrow as pa
+    from idecomp.decomp import Dadger
 
     from novomodelo_bridge.core.generic_constraint_builder import Slot
     from novomodelo_bridge.decomp.case import DecompCase
@@ -105,23 +117,6 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _LOG = logging.getLogger(__name__)
-
-
-#: The source model's ``num_max_iteracoes``-style deficit multiplier: the
-#: slack penalty on a generic constraint is this many times the worst bus
-#: deficit cost, so violating the constraint is always far more expensive
-#: than shedding load but never numerically unbounded.
-_BIG_M_DEFICIT_FACTOR = 10.0
-
-
-def big_m_penalty(max_deficit: float) -> float:
-    """The slack penalty for a generic constraint: ``10 x`` the worst deficit cost.
-
-    The pipeline computes ``max_deficit`` from the deck's per-bus deficit
-    costs and passes the result here — this module never reads the deck
-    itself.
-    """
-    return _BIG_M_DEFICIT_FACTOR * max_deficit
 
 
 def _hydro_generation_token(hydro_id: int, bus_id: int | None = None) -> str:
@@ -326,27 +321,23 @@ def resolve_fi_term(
 
 def build_contract_token_map(
     contracts: Sequence[Contract],
-) -> dict[tuple[int, int], str | None]:
+) -> dict[tuple[int, int], str]:
     """Map each ``CI``/``CE`` contract's ``(numero, submarket code)`` to its token.
 
     The source model identifies a contract by its number within its
     submarket, whether it imports or exports, so an ``FE`` term names it by
     that pair alone; the token's ``contract_import``/``contract_export``
-    variant comes from the contract's register. A pair declared by more than
-    one contract (which the source model forbids) maps to ``None`` so the
-    resolver can report the ambiguity instead of guessing.
+    variant comes from the contract's register.
     """
-    tokens: dict[tuple[int, int], str | None] = {}
-    for contract in contracts:
-        key = (contract.numero, contract.bus_code)
-        token = f"contract_{contract.kind}({contract.id})"
-        tokens[key] = None if key in tokens else token
-    return tokens
+    return {
+        (contract.numero, contract.bus_code): f"contract_{contract.kind}({contract.id})"
+        for contract in contracts
+    }
 
 
 def resolve_fe_term(
     term: ConstraintTerm,
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
 ) -> str | Unresolved:
     """Resolve one ``FE`` contract term to its novomodelo contract token.
 
@@ -355,8 +346,8 @@ def resolve_fe_term(
     deck flips a contract's sign through the coefficient.
 
     Returns an :class:`Unresolved` under ``decomp-fe-no-contract`` when no
-    converted contract, or more than one, carries the term's ``(numero,
-    submarket)`` pair; the caller then drops the whole constraint. Raises
+    converted contract carries the term's ``(numero, submarket)`` pair; the
+    caller then drops the whole constraint. Raises
     ``ValueError`` if *term* carries no submarket (a caller contract
     violation: the reader always sets it on an ``FE`` term).
     """
@@ -366,11 +357,8 @@ def resolve_fe_term(
         )
     key = (term.code, term.submarket)
     if key not in contract_tokens:
-        return Unresolved(_FE_NO_CONTRACT, (*key, "no CI or CE record"))
-    token = contract_tokens[key]
-    if token is None:
-        return Unresolved(_FE_NO_CONTRACT, (*key, "both a CI and a CE record"))
-    return token
+        return Unresolved(_FE_NO_CONTRACT, key)
+    return contract_tokens[key]
 
 
 def coefficient_parameter_name(record: ConstraintRecord, term_index: int) -> str:
@@ -469,7 +457,7 @@ def _resolve_re_terms(
     record: ConstraintRecord,
     id_map: DecompIdMap,
     line_map: Mapping[tuple[int, int], int],
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
     left_out: list[Unresolved],
 ) -> list[str | None] | Unresolved:
     """Resolve every term of one generic RE record to its expression token.
@@ -529,8 +517,8 @@ _RE_UNRESOLVED: dict[str, tuple[str, str, list[str]]] = {
     _FE_NO_CONTRACT: (
         "RE constraints with an FE term on no contract",
         "The listed RE constraints have an FE term whose contract number and "
-        "submarket do not name exactly one CI or CE record of dadger.rvN.",
-        ["Constraint", "Contract", "Submarket", "Reason"],
+        "submarket name no CI or CE record of dadger.rvN.",
+        ["Constraint", "Contract", "Submarket"],
     ),
     _FREQUENCY_SPLIT: (
         "RE constraints on one frequency of a plant",
@@ -547,7 +535,7 @@ _RE_UNRESOLVED_REMEDIATION = {
         "or remove the FI terms."
     ),
     _FE_NO_CONTRACT: (
-        "Name a contract declared in one CI or CE record of the term's "
+        "Name a contract declared in a CI or CE record of the term's "
         "submarket in each listed FE term."
     ),
 }
@@ -606,7 +594,7 @@ def emit_re_generics(
     *,
     census: ConstraintCensus,
     line_map: Mapping[tuple[int, int], int],
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
     big_m: float,
     allocator: ConstraintIdAllocator | None = None,
 ) -> DecompGenericResult | None:
@@ -624,7 +612,7 @@ def emit_re_generics(
     reach here — they lower to a plant bound in ``single_term_bounds.py``
     (``lowers_to_bound``). ``HQ``/``HV`` records also present in
     ``census.to_generic`` are :func:`emit_rhq_rhv_generics`'s, not this
-    function's; ``HE`` records are unhandled (deferred).
+    function's, and ``HE`` records are :func:`emit_rhe_generics`'s.
 
     Reads no ``dadger``; *big_m*, *line_map* and *contract_tokens*
     (:func:`build_contract_token_map`) arrive from the caller.
@@ -958,7 +946,8 @@ def emit_rhq_rhv_generics(
     census: ConstraintCensus,
     pumping_station_ids: Mapping[int, int],
     effective: EffectiveCadastro,
-    big_m: float,
+    flow_penalty: float,
+    volume_penalty: float,
     allocator: ConstraintIdAllocator | None = None,
 ) -> DecompGenericResult | None:
     """Emit every generic ``RHQ``/``RHV`` constraint (flow and volume mixes).
@@ -981,11 +970,11 @@ def emit_rhq_rhv_generics(
     never reach here — they lower to an entity bound in
     ``single_term_bounds.py`` (``lowers_to_bound``).
 
-    Reads no ``dadger``; *pumping_station_ids*, *effective*, and *big_m*
-    arrive from the caller. *allocator* defaults to a fresh
-    :class:`ConstraintIdAllocator` (ids from 0) when omitted; the pipeline
-    threads one shared instance across every emitter. Returns ``None`` when
-    no RHQ/RHV generic constraint survives.
+    Reads no ``dadger``; *pumping_station_ids*, *effective*, *flow_penalty*
+    (R$/(m³/s·h)) and *volume_penalty* (R$/hm³) arrive from the caller.
+    *allocator* defaults to a fresh :class:`ConstraintIdAllocator` (ids from
+    0) when omitted; the pipeline threads one shared instance across every
+    emitter. Returns ``None`` when no RHQ/RHV generic constraint survives.
     """
     calendar = case.calendar
     allocator = allocator or ConstraintIdAllocator()
@@ -1008,7 +997,7 @@ def emit_rhq_rhv_generics(
                 name=f"HQ_{record.constraint_id}",
                 description=f"RHQ generic constraint {record.constraint_id}",
                 expression=expression,
-                slack=soft_slack(big_m, "per_hour"),
+                slack=soft_slack(flow_penalty, "per_hour"),
                 slots=slots_from_record(record, calendar),
             )
             if added is not None:
@@ -1027,10 +1016,8 @@ def emit_rhq_rhv_generics(
             name=f"HV_{record.constraint_id}",
             description=f"RHV generic constraint {record.constraint_id}",
             expression=expression,
-            # per_hour on this hm³ row, as on the MW and m³/s rows: big_m is
-            # sized as a price per MWh, so per_unit would make it a weak
-            # penalty here.
-            slack=soft_slack(big_m, "per_hour"),
+            # A stage volume in hm³: priced per hm³, not scaled by hours.
+            slack=soft_slack(volume_penalty, "per_unit"),
             slots=slots_from_record(adjusted_record, calendar),
         )
         if added is not None:
@@ -1396,3 +1383,151 @@ def emit_itaipu_ande_generic(
         ],
     )
     return builder.result()
+
+
+class SharedEmitterInputs(NamedTuple):
+    """The inputs the generic-constraint emitters share, built once."""
+
+    big_m: float
+    flow_penalty: float
+    volume_penalty: float
+    line_map: dict[tuple[int, int], int]
+    hydro_to_ree: dict[int, int]
+    allocator: ConstraintIdAllocator
+
+
+def shared_emitter_inputs(
+    dadger: Dadger, deficit_cost: float, rho_max: float, lines_doc: dict
+) -> SharedEmitterInputs:
+    """The hard-tier slack prices per MWh, per m³/s·h and per hm³, the FI line
+    map, the operated hydro -> REE map and a fresh 0-based constraint-id allocator.
+
+    Raises
+    ------
+    ValueError
+        If the deck has no ``UH`` records.
+    """
+    line_map = build_fi_line_map(lines_doc["lines"])
+    uh = as_frame(dadger.uh(df=True))
+    if uh is None:
+        raise ValueError("the deck has no UH records; cannot map hydros to REEs")
+    operated_uh = plants.operated_uh(uh)
+    hydro_to_ree = {
+        int(row["codigo_usina"]): int(row["codigo_ree"])
+        for _, row in operated_uh.iterrows()
+    }
+    return SharedEmitterInputs(
+        hard_tier_cost(deficit_cost),
+        flow_slack_cost(deficit_cost, rho_max),
+        volume_slack_cost(deficit_cost, rho_max),
+        line_map,
+        hydro_to_ree,
+        ConstraintIdAllocator(),
+    )
+
+
+class SpecialGenerics(NamedTuple):
+    """The generic constraints of the deck's ``RE``, ``RHQ``/``RHV`` and
+    ``RHE`` restrictions, in that emitter order, and of the ``RI`` ANDE
+    load, with the scalar parameters the expressions of the former may
+    reference, unwritten (:func:`emit_special_generics`)."""
+
+    special: list[DecompGenericResult]
+    ande: GenericConstraintResult | None
+    parameters: dict
+
+    @property
+    def emitted(self) -> list[DecompGenericResult | GenericConstraintResult]:
+        """Every result, the ANDE one last."""
+        return [*self.special, *([] if self.ande is None else [self.ande])]
+
+    @property
+    def reserved(self) -> frozenset[str]:
+        """The names the scalar parameters declare."""
+        return frozenset(
+            entry["name"] for entry in self.parameters["scalar_parameters"]
+        )
+
+    @property
+    def taken(self) -> frozenset[int]:
+        """The ids of the generic constraints of every result."""
+        return frozenset(
+            constraint["id"]
+            for result in self.emitted
+            for constraint in result.constraints
+        )
+
+
+def emit_special_generics(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    shared: SharedEmitterInputs,
+    *,
+    census: ConstraintCensus,
+    pumping_ids: Mapping[int, int],
+    contracts: Sequence[Contract],
+    effective: EffectiveCadastro,
+    ande_bus_load: tuple[int, Mapping[int, Sequence[float]]] | None,
+) -> SpecialGenerics:
+    """Emit the generic constraints of *census* over *shared*'s allocator, then
+    the one of *ande_bus_load*, the ``(bus id, load)`` of
+    :func:`~novomodelo_bridge.decomp.converters.libs_electrical.ande_bus_load`,
+    last so the ids of the deck's own restrictions do not move."""
+    re_generics = emit_re_generics(
+        case,
+        id_map,
+        census=census,
+        line_map=shared.line_map,
+        contract_tokens=build_contract_token_map(contracts),
+        big_m=shared.big_m,
+        allocator=shared.allocator,
+    )
+    rhq_rhv_generics = emit_rhq_rhv_generics(
+        case,
+        id_map,
+        census=census,
+        pumping_station_ids=pumping_ids,
+        effective=effective,
+        flow_penalty=shared.flow_penalty,
+        volume_penalty=shared.volume_penalty,
+        allocator=shared.allocator,
+    )
+    rhe_generics = emit_rhe_generics(
+        case,
+        id_map,
+        census=census,
+        effective=effective,
+        hydro_to_ree=shared.hydro_to_ree,
+        ez_fractions=read_ez_fractions(case.dadger),
+        big_m=shared.big_m,
+        allocator=shared.allocator,
+    )
+    special = [
+        result
+        for result in (re_generics, rhq_rhv_generics, rhe_generics)
+        if result is not None
+    ]
+    ande = None
+    if ande_bus_load is not None:
+        bus_id, carga_ande = ande_bus_load
+        ande = emit_itaipu_ande_generic(
+            id_map.hydro_id(_ITAIPU_CODE),
+            bus_id,
+            carga_ande,
+            big_m=shared.big_m,
+            allocator=shared.allocator,
+        )
+    parameters = build_decomp_scalar_parameters(
+        [id_map.hydro_id(code) for code in id_map.hydro_codes],
+        per_stage={
+            name: values
+            for result in special
+            for name, values in result.per_stage_parameters.items()
+        },
+        expressions={
+            name: body
+            for result in special
+            for name, body in result.expression_parameters.items()
+        },
+    )
+    return SpecialGenerics(special, ande, parameters)

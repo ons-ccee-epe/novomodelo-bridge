@@ -20,7 +20,7 @@ from unittest.mock import patch
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from idecomp.decomp import Dadger, Vazoes
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
@@ -34,13 +34,9 @@ from novomodelo_bridge.decomp.fcf.coupling import (
     read_complexo_components,
     resolve_couplings,
 )
-from novomodelo_bridge.decomp.fcf.importer import (
-    _patch_policy_boundary,
-    _seed_recent_observations,
-)
+from novomodelo_bridge.decomp.fcf.importer import _patch_policy_boundary
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.decomp.pipeline import FcfInputs, convert_decomp_case
-from novomodelo_bridge.decomp.scenarios import convert_recent_observation_windows
 from novomodelo_bridge.novomodelo.case_writer import CaseWriter
 from novomodelo_bridge.novomodelo.readers import read_novomodelo_hydro_block_operation
 from tests._fcf_fixtures import (
@@ -453,6 +449,78 @@ def test_decomp_mini_micro_tier_keeps_its_order(
     assert max(h["spillage_cost"], h["diversion_cost"]) < violation_floor
 
 
+def test_decomp_mini_prices_every_hard_slack_at_the_source_model_big_m(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True)
+
+    hydro = json.loads((dst / "penalties.json").read_text(encoding="utf-8"))["hydro"]
+    constraints = json.loads(
+        (dst / "constraints" / "generic_constraints.json").read_text(encoding="utf-8")
+    )["constraints"]
+    config = json.loads((dst / "config.json").read_text(encoding="utf-8"))
+
+    flow = 44579637.342465155
+    expected_hydro = {
+        "generation_violation_below_cost": 7047612.5,
+        "turbined_violation_below_cost": flow,
+        "outflow_violation_below_cost": flow,
+        "outflow_violation_above_cost": flow,
+        "evaporation_violation_cost": flow,
+        "water_withdrawal_violation_cost": flow,
+        "storage_violation_below_cost": 12383232595.12921,
+        "inflow_nonnegativity_cost": 445796373.42465156,
+        "fpha_violation_cost": 7126462.7875,
+        "filling_target_violation_cost": 13111565.019916823,
+    }
+    for key, expected in expected_hydro.items():
+        assert hydro[key] == pytest.approx(expected, rel=1e-12), key
+
+    slacks: dict[str, list[dict[str, object]]] = {}
+    for constraint in constraints:
+        slack = constraint.get("slack", {})
+        if slack.get("enabled"):
+            name = constraint["name"]
+            prefix = "RI_ANDE" if name.startswith("RI_ANDE") else name.split("_")[0]
+            slacks.setdefault(prefix, []).append(slack)
+    assert {prefix: len(group) for prefix, group in slacks.items()} == {
+        "RE": 58,
+        "HQ": 3,
+        "HV": 1,
+        "RHE": 14,
+        "RI_ANDE": 1,
+    }
+
+    expected_slacks = {
+        "RE": (7047612.5, "per_hour"),
+        "RI_ANDE": (7047612.5, "per_hour"),
+        "HQ": (flow, "per_hour"),
+        "HV": (12383232595.12921, "per_unit"),
+    }
+    for prefix, (penalty, basis) in expected_slacks.items():
+        for slack in slacks[prefix]:
+            assert slack["penalty"] == pytest.approx(penalty, rel=1e-12), prefix
+            assert slack["penalty_basis"] == basis, prefix
+
+    rhe = slacks["RHE"]
+    assert all(slack["penalty_basis"] == "per_unit" for slack in rhe)
+    assert (
+        sum(slack["penalty"] == pytest.approx(7047612.5, rel=1e-12) for slack in rhe)
+        == 7
+    )
+    assert sum(slack["penalty"] == 2400.0 for slack in rhe) == 7
+
+    assert all(
+        s["penalty"] == hydro["evaporation_violation_cost"] for s in slacks["HQ"]
+    )
+    assert all(
+        s["penalty"] == hydro["storage_violation_below_cost"] for s in slacks["HV"]
+    )
+
+    assert config["modeling"]["inflow_non_negativity"]["method"] == "penalty"
+
+
 def test_decomp_mini_halves_exchange_only_on_lines_touching_marketless_buses(
     decomp_mini_deck: Path, tmp_path: Path
 ) -> None:
@@ -661,15 +729,7 @@ def test_boundary_cuts_bind_the_dormant_nw_plant_and_the_case_runs(
     initial_conditions = json.loads(
         (case_dir / "initial_conditions.json").read_text(encoding="utf-8")
     )
-    writer = CaseWriter(case_dir)
-    _patch_policy_boundary(writer, config)
-    _seed_recent_observations(
-        writer,
-        convert_recent_observation_windows(
-            Vazoes.read(str(case.files.vazoes)), effective, case.id_map, case.calendar
-        ),
-        initial_conditions,
-    )
+    _patch_policy_boundary(CaseWriter(case_dir), config)
 
     result = novomodelo.io.validate(str(case_dir))
     assert result["valid"] is True
@@ -790,6 +850,17 @@ def test_convert_decomp_case_writes_the_planned_auxiliary_into_every_case_file(
     assert fcf_inputs.coupling_auxiliaries == (
         (_SALTO_AUXILIARY,) if boundary_fcf else ()
     )
+    windows = json.loads((dst / "initial_conditions.json").read_text(encoding="utf-8"))[
+        "recent_observations"
+    ]
+    auxiliary_windows = [
+        w for w in windows if w["hydro_id"] == _SALTO_AUXILIARY.hydro_id
+    ]
+    assert len(auxiliary_windows) == (13 if boundary_fcf else 0)
+    assert {w["value_m3s"] for w in auxiliary_windows} == (
+        {0.0} if boundary_fcf else set()
+    )
+    assert windows == sorted(windows, key=lambda w: (w["hydro_id"], w["start_date"]))
     noted = "boundary-fcf-coupling-auxiliary-plants" in {
         diagnostic.code for diagnostic in report.diagnostics
     }

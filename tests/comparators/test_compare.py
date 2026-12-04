@@ -27,6 +27,7 @@ from novomodelo_bridge.comparators.model import (
 )
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
+from tests.conftest import generic_constraint_echo
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -2197,20 +2198,11 @@ class TestEvaluateLhsNovomodelo:
             resolve_generic_constraints,
         )
 
-        echo = pl.DataFrame(
-            {
-                "stage_id": [0, 1],
-                "block_id": [None, None],
-                "constraint_id": [0, 0],
-                "constraint_name": ["HV_1", "HV_1"],
-                "term_index": [0, 0],
-                "variable_kind": ["hydro_storage", "hydro_storage"],
-                "variable": ["hydro_storage(id=0)", "hydro_storage(id=0)"],
-                "coefficient": [1.0, 1.0],
-                "bound_lower": [50.0, 50.0],
-                "bound_upper": [None, None],
-            },
-            schema_overrides={"block_id": pl.Int32, "bound_upper": pl.Float64},
+        echo = generic_constraint_echo(
+            [
+                (0, "HV_1", stage, None, "hydro_storage(id=0)", 1.0, 50.0, None)
+                for stage in (0, 1)
+            ]
         )
         return resolve_generic_constraints(
             [{"id": 0, "name": "HV_1", "slack": {"enabled": False}}], echo, {}
@@ -2328,23 +2320,20 @@ class TestEvaluateLhsNovomodelo:
             resolve_generic_constraints,
         )
 
-        echo = pl.DataFrame(
-            {
-                "stage_id": [0, 0],
-                "block_id": [0, 1],
-                "constraint_id": [0, 0],
-                "constraint_name": ["RE_1", "RE_1"],
-                "term_index": [0, 0],
-                "variable_kind": ["hydro_generation", "hydro_generation"],
-                "variable": [
-                    "hydro_generation(id=0, bus=all, block=0)",
-                    "hydro_generation(id=0, bus=all, block=1)",
-                ],
-                "coefficient": [1.0, 1.0],
-                "bound_lower": [None, None],
-                "bound_upper": [100.0, 100.0],
-            },
-            schema_overrides={"block_id": pl.Int32, "bound_lower": pl.Float64},
+        echo = generic_constraint_echo(
+            [
+                (
+                    0,
+                    "RE_1",
+                    0,
+                    block,
+                    f"hydro_generation(id=0, bus=all, block={block})",
+                    1.0,
+                    None,
+                    100.0,
+                )
+                for block in (0, 1)
+            ]
         )
         resolved = resolve_generic_constraints(
             [{"id": 0, "name": "RE_1", "slack": {"enabled": False}}], echo, {}
