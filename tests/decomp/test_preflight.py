@@ -6,6 +6,7 @@ import inspect
 import json
 import shutil
 from contextlib import ExitStack
+from datetime import date, timedelta
 from pathlib import Path
 from typing import cast
 from unittest.mock import MagicMock, patch
@@ -23,7 +24,12 @@ from idecomp.decomp.modelos.dadger import (
 )
 
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, collect
-from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.core.errors import (
+    BridgeError,
+    FieldParseError,
+    UnsupportedSourceError,
+    diagnostic_from_exception,
+)
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.core.preflight import (
     CheckItem,
@@ -33,10 +39,14 @@ from novomodelo_bridge.core.preflight import (
 )
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.constraint_registers import (
-    detect_libs_electrical,
     detect_unconverted_rha,
     drop_unknown_entities,
     read_constraints,
+)
+from novomodelo_bridge.decomp.converters.anticipated import (
+    fill_undeclared_block_hours,
+    gnl_block_commitments,
+    read_gnl_model,
 )
 from novomodelo_bridge.decomp.converters.cadastro import (
     _SCALAR_AC_SPECS,
@@ -64,6 +74,11 @@ from novomodelo_bridge.decomp.preflight import (
     run_decomp_preflight,
 )
 from tests.conftest import branching_vazoes, make_decomp_case
+from tests.decomp.conftest import (
+    StubRestricoes,
+    re_formula,
+    re_inequacao_per_pat,
+)
 from tests.decomp.test_cadastro import _FakeDadger
 from tests.decomp.test_constraint_registers import (
     _cm,
@@ -76,12 +91,6 @@ from tests.decomp.test_constraint_registers import (
     _qdef_ceiling_and_floor,
 )
 from tests.decomp.test_constraint_registers import _FakeDadger as _ConstraintFakeDadger
-from tests.decomp.test_libs_electrical import (
-    _re_formula,
-    _re_inequacao,
-    _re_inequacao_per_pat,
-    _StubRestricoes,
-)
 from tests.decomp.test_network_load import (
     _ID_MAP,
     _calendar_rv3,
@@ -616,21 +625,18 @@ _SC_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(21, 31,
 
 def _coverage(
     dadger: _SpecialConstraintRegisters,
-    libs_file: Path | None,
     id_map: DecompIdMap,
     pumping_ids: dict[int, int],
     *,
     gnl_generation: dict[int, list[tuple[float, ...] | None]] | None = None,
     ct_submarkets: dict[int, frozenset[int]] | None = None,
-    libs_long_form: bool | None = False,
     plant_names: dict[int, str] | None = None,
     diversion_codes: frozenset[int] | None = None,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
-    """``_special_constraint_coverage`` with the deck's file names filled in
-    and every GNL plant in subsystem 1."""
-    return _special_constraint_coverage(
+    """``_special_constraint_coverage``'s checks and diagnostics, with the
+    deck's file names filled in and every GNL plant in subsystem 1."""
+    checks, diagnostics, _census = _special_constraint_coverage(
         dadger,
-        libs_file,
         id_map,
         pumping_ids,
         gnl_generation=gnl_generation,
@@ -638,15 +644,15 @@ def _coverage(
         ct_submarkets={} if ct_submarkets is None else ct_submarkets,
         dadger_path="dadger.rv0",
         dadgnl_path="dadgnl.rv0",
-        libs_long_form=libs_long_form,
         plant_names=plant_names,
         diversion_codes=diversion_codes,
     )
+    return checks, diagnostics
 
 
 class TestSpecialConstraintCoverage:
     """``_special_constraint_coverage``'s converted (RE/HQ/HV/HE,
-    bounds-lowered vs generic-emitted) vs deferred (RHA/LIBs-electrical)
+    bounds-lowered vs generic-emitted) vs deferred (RHA)
     classification, and its summary ``CheckItem``.
     """
 
@@ -686,7 +692,7 @@ class TestSpecialConstraintCoverage:
         dadger = self._rha_dadger()
         census = read_constraints(dadger)
 
-        checks, diagnostics = _coverage(dadger, None, _SC_ID_MAP, {})
+        checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
 
         assert len(checks) == 1
         assert checks[0].label == "Special-constraint coverage"
@@ -713,7 +719,6 @@ class TestSpecialConstraintCoverage:
     ) -> None:
         checks, diagnostics = _coverage(
             self._synthetic_dadger(),
-            None,
             _SC_ID_MAP,
             {},
             diversion_codes=frozenset(),
@@ -728,7 +733,7 @@ class TestSpecialConstraintCoverage:
         dadger = self._synthetic_dadger()
         census = read_constraints(dadger)
 
-        _checks, diagnostics = _coverage(dadger, None, _SC_ID_MAP, {})
+        _checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
 
         converted = next(
             d for d in diagnostics if d.code == "decomp-special-constraints-converted"
@@ -760,7 +765,7 @@ class TestSpecialConstraintCoverage:
         )
         no_plants = DecompIdMap(bus_codes=(1,), bus_names=("SE",))
 
-        checks, diagnostics = _coverage(dadger, None, no_plants, {})
+        checks, diagnostics = _coverage(dadger, no_plants, {})
 
         converted, *unknown = diagnostics
         assert unknown == expected
@@ -802,7 +807,7 @@ class TestSpecialConstraintCoverage:
             pumping_codes=(),
         )
 
-        checks, diagnostics = _coverage(dadger, None, id_map, {})
+        checks, diagnostics = _coverage(dadger, id_map, {})
 
         converted, *left_out = diagnostics
         assert left_out == expected
@@ -836,7 +841,7 @@ class TestSpecialConstraintCoverage:
             )
 
         _checks, diagnostics = _coverage(
-            dadger, None, id_map, {}, plant_names={118: "BILLINGS"}
+            dadger, id_map, {}, plant_names={118: "BILLINGS"}
         )
 
         [expected] = converted
@@ -847,7 +852,7 @@ class TestSpecialConstraintCoverage:
         id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(118,))
 
         _checks, diagnostics = _coverage(
-            _qdef_ceiling_and_floor(variable="QBOM"), None, id_map, {}
+            _qdef_ceiling_and_floor(variable="QBOM"), id_map, {}
         )
 
         assert [d.code for d in diagnostics] == ["decomp-rhq-qbom-no-station"]
@@ -859,37 +864,12 @@ class TestSpecialConstraintCoverage:
         expected = detect_unconverted_rha(dadger)
         assert expected is not None
 
-        _checks, diagnostics = _coverage(dadger, None, _SC_ID_MAP, {})
+        _checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
 
         rha_diagnostic = next(
             d for d in diagnostics if d.code == "decomp-rha-family-unconverted"
         )
         assert rha_diagnostic == expected
-
-    def test_deferred_libs_electrical_diagnostic_is_sourced_from_its_detector(
-        self, tmp_path: Path
-    ) -> None:
-        dadger = _ConstraintFakeDadger()
-        libs_file = tmp_path / "lib_restricao-eletrica-especial.csv"
-        expected = detect_libs_electrical(libs_file)
-        assert expected is not None  # sanity: the fixture trips the LIBs token
-
-        _checks, diagnostics = _coverage(dadger, libs_file, _SC_ID_MAP, {})
-
-        assert diagnostics == [expected]
-
-    def test_a_libs_file_with_a_long_form_card_raises_no_libs_warning(
-        self, tmp_path: Path
-    ) -> None:
-        _checks, diagnostics = _coverage(
-            _ConstraintFakeDadger(),
-            tmp_path / "lib_restricao-eletrica-especial.csv",
-            _SC_ID_MAP,
-            {},
-            libs_long_form=True,
-        )
-
-        assert "decomp-libs-electrical-present" not in {d.code for d in diagnostics}
 
     def _gnl_dadger(self) -> _ConstraintFakeDadger:
         """The synthetic deck with an FT term on GNL plant 86, which has no CT
@@ -903,7 +883,6 @@ class TestSpecialConstraintCoverage:
         """The fold also lists the stage its generation differs by patamar in."""
         checks, diagnostics = _coverage(
             self._gnl_dadger(),
-            None,
             _SC_ID_MAP,
             {},
             gnl_generation={86: [(100.0, 200.0, 300.0), (100.0, 200.0, 300.0)]},
@@ -923,7 +902,6 @@ class TestSpecialConstraintCoverage:
     def test_an_uncommanded_gnl_term_fails_the_check_as_convert_stops(self) -> None:
         checks, diagnostics = _coverage(
             self._gnl_dadger(),
-            None,
             _SC_ID_MAP,
             {},
             gnl_generation={86: [(100.0, 200.0, 300.0), None]},
@@ -952,7 +930,6 @@ class TestSpecialConstraintCoverage:
         term."""
         checks, diagnostics = _coverage(
             self._gnl_dadger(),
-            None,
             _SC_ID_MAP,
             {},
             gnl_generation={86: [(100.0, 200.0, 300.0), (100.0, 200.0, 300.0)]},
@@ -972,7 +949,7 @@ class TestSpecialConstraintCoverage:
     ) -> None:
         dadger = _ConstraintFakeDadger()
 
-        checks, diagnostics = _coverage(dadger, None, _SC_ID_MAP, {})
+        checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
 
         assert len(checks) == 1
         assert checks[0].passed is True
@@ -1019,12 +996,97 @@ class TestGnlGenerationRead:
         assert diagnostic.severity is Severity.ERROR
 
 
-class TestLibsElectricalWarning:
-    """``check decomp`` warns that the LIBS electrical constraints are not
-    converted only when ``convert decomp`` reads no long-form card from the
-    file, as ``convert decomp`` does."""
+_GNL_PLANTS = ((86, 1, "SANTA CRUZ"), (224, 3, "PSERGIPE I"))
 
-    _LIBS_FILE = "lib_restricao-eletrica-especial.csv"
+
+def _gnl_deck(decomp_mini_deck: Path, tmp_path: Path, blank_weeks: set[int]) -> Path:
+    """A copy of the mini deck with two GNL plants and nine ``GL`` weeks from
+    the study start, the last two past the horizon. The weeks in *blank_weeks*
+    declare no patamar duration, and weeks 4 and 5, in the monthly stage,
+    commit a different MW per patamar."""
+    deck = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck)
+    lines = [
+        f"TG {code:4d}   {bus}   {name:<10} 1"
+        + "     0.0500.0    199.22  0.0500.0    199.22  0.0500.0    199.22 "
+        for code, bus, name in _GNL_PLANTS
+    ]
+    lines += ["GS   1   3", "GS   2   4", "GS   3   4"]
+    lines += [f"NL {code:4d}   {bus}   2" for code, bus, _ in _GNL_PLANTS]
+    for code, bus, _ in _GNL_PLANTS:
+        for week in range(1, 10):
+            start = date(2026, 3, 14) + timedelta(weeks=week - 1)
+            mw = ("100.0", " 50.0", "  0.0") if week in (4, 5) else ("  0.0",) * 3
+            hours = ("   ",) * 3 if week in blank_weeks else ("24.", "67.", "77.")
+            blocks = "     ".join(f"{g}  {h}" for g, h in zip(mw, hours, strict=True))
+            lines.append(
+                f"GL {code:4d}   {bus}   {week:2d}        {blocks} {start:%d%m%Y}"
+            )
+    (deck / "dadgnl.rv2").write_text("\n".join(lines) + "\n", encoding="latin-1")
+    return deck
+
+
+class TestGnlWeeksWithoutBlockHours:
+    """``check decomp`` folds the GNL commitments ``convert decomp`` folds: a
+    ``GL`` week that declares no patamar duration takes the hours the
+    conversion gives it."""
+
+    @pytest.mark.parametrize(
+        "blank_weeks",
+        [
+            pytest.param({8, 9}, id="past-the-horizon"),
+            pytest.param({2}, id="in-a-weekly-stage"),
+            pytest.param({5}, id="in-the-monthly-stage"),
+        ],
+    )
+    def test_the_commitments_are_those_convert_folds(
+        self, decomp_mini_deck: Path, tmp_path: Path, blank_weeks: set[int]
+    ) -> None:
+        case = DecompCase.from_directory(
+            _gnl_deck(decomp_mini_deck, tmp_path, blank_weeks)
+        )
+        calendar = case.calendar
+        model = read_gnl_model(case.dadgnl)
+        assert model is not None
+        with collect():
+            filled = fill_undeclared_block_hours(model, calendar, None)
+
+        generation, _submarkets, checks, _diagnostics = _gnl_generation_read(
+            case, calendar
+        )
+
+        assert checks == []
+        assert generation == gnl_block_commitments(filled, calendar)
+
+    def test_a_deck_convert_converts_passes(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _gnl_deck(decomp_mini_deck, tmp_path, {5})
+        convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+
+        result = run_decomp_preflight(deck)
+
+        assert [check.label for check in result.checks if not check.passed] == []
+
+
+_LIBS_FILE = "lib_restricao-eletrica-especial.csv"
+
+
+def _libs_deck(decomp_mini_deck: Path, tmp_path: Path, text: str) -> Path:
+    """A copy of the mini deck whose indices.csv names a LIBS electrical file
+    holding *text*."""
+    deck = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck)
+    with (deck / "indices.csv").open("a", encoding="utf-8") as index:
+        index.write(f" RESTRICAO-ELETRICA-ESPECIAL ;eletricas ;{_LIBS_FILE}\n")
+    (deck / _LIBS_FILE).write_text(text, encoding="utf-8")
+    return deck
+
+
+class TestLibsElectricalWarning:
+    """``check decomp`` reads the LIBS electrical-constraint file as
+    ``convert decomp`` does: it warns about what the read warns about and
+    fails where the read stops."""
 
     def _run(
         self,
@@ -1038,11 +1100,7 @@ class TestLibsElectricalWarning:
         """Check the mini deck with a LIBS file holding *text*, whose cards are
         *cards* when given, read by *reader* in place of the real reader when
         given."""
-        deck = tmp_path / "deck"
-        shutil.copytree(decomp_mini_deck, deck)
-        with (deck / "indices.csv").open("a", encoding="utf-8") as index:
-            index.write(f" RESTRICAO-ELETRICA-ESPECIAL ;eletricas ;{self._LIBS_FILE}\n")
-        (deck / self._LIBS_FILE).write_text(text, encoding="utf-8")
+        deck = _libs_deck(decomp_mini_deck, tmp_path, text)
         with ExitStack() as stack:
             if cards is not None:
                 stack.enter_context(
@@ -1058,35 +1116,12 @@ class TestLibsElectricalWarning:
                 )
             return run_decomp_preflight(deck)
 
-    def test_a_file_with_a_long_form_card_raises_no_libs_warning(
-        self, decomp_mini_deck: Path, tmp_path: Path
-    ) -> None:
-        result = self._run(
-            decomp_mini_deck,
-            tmp_path,
-            _StubRestricoes(),
-            MagicMock(return_value=object()),
-        )
-
-        codes = {d.code for d in result.diagnostics}
-        assert "decomp-libs-electrical-present" not in codes
-
-    def test_a_file_without_a_long_form_card_warns(
-        self, decomp_mini_deck: Path, tmp_path: Path
-    ) -> None:
-        result = self._run(
-            decomp_mini_deck, tmp_path, _StubRestricoes(), MagicMock(return_value=None)
-        )
-
-        codes = {d.code for d in result.diagnostics}
-        assert "decomp-libs-electrical-present" in codes
-
     def test_a_period_row_that_does_not_fit_its_restriction_warns_once(
         self, decomp_mini_deck: Path, tmp_path: Path
     ) -> None:
-        cards = _StubRestricoes(
-            restricao_eletrica_formula=_re_formula((401, "ger_usih(1)")),
-            restricao_eletrica_inequacao_periodo_patamar=_re_inequacao_per_pat(
+        cards = StubRestricoes(
+            restricao_eletrica_formula=re_formula((401, "ger_usih(1)")),
+            restricao_eletrica_inequacao_periodo_patamar=re_inequacao_per_pat(
                 (401, 1, 1, None, "ger_usih(1)", "<=", "10"),
             ),
         )
@@ -1103,9 +1138,6 @@ class TestLibsElectricalWarning:
         assert unused.table.rows == [
             ["RESTRICAO-ELETRICA-INEQUACAO-PERIODO-PATAMAR", 401]
         ]
-        assert "decomp-libs-electrical-present" not in {
-            d.code for d in result.diagnostics
-        }
         assert result.verdict is PreflightVerdict.WARNINGS
 
     def test_lines_the_reader_keeps_as_text_are_warned_as_convert_does(
@@ -1137,7 +1169,7 @@ class TestLibsElectricalWarning:
         result = self._run(
             decomp_mini_deck,
             tmp_path,
-            _StubRestricoes(),
+            StubRestricoes(),
             MagicMock(side_effect=ValueError("restriction 7 is malformed")),
         )
 
@@ -1149,32 +1181,157 @@ class TestLibsElectricalWarning:
         assert readable.passed is False
         assert readable.detail == "restriction 7 is malformed"
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
-        assert "decomp-libs-electrical-present" not in {
-            d.code for d in result.diagnostics
-        }
 
-    def test_an_inequality_operator_convert_cannot_read_fails_the_check(
+    def test_a_malformed_card_fails_the_check_naming_the_file_and_field(
         self, decomp_mini_deck: Path, tmp_path: Path
     ) -> None:
-        cards = _StubRestricoes(
-            restricao_eletrica_inequacao=_re_inequacao((7, "ger_usih(1)", "==", "0")),
+        error = FieldParseError(
+            "restriction 7 (HORIZONTE): estagio_inicio 3 after estagio_fim 2",
+            field="estagio_inicio",
         )
-
-        result = self._run(decomp_mini_deck, tmp_path, cards)
+        result = self._run(
+            decomp_mini_deck, tmp_path, StubRestricoes(), MagicMock(side_effect=error)
+        )
 
         [readable] = [
             c
             for c in result.checks
             if c.label == "LIBS electrical restrictions readable"
         ]
-        assert readable.passed is False
-        [failure] = [d for d in result.diagnostics if d.code == "source-field-parse"]
-        assert failure.notes == [
-            f"file: {tmp_path / 'deck' / self._LIBS_FILE}",
-            "field: operador",
-        ]
-        assert "RESTRICAO-ELETRICA-INEQUACAO row" in failure.summary
+        assert readable.detail == f"{_LIBS_FILE}: {error}"
+        [failure] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert failure.code == "source-field-parse"
+        assert "field: estagio_inicio" in failure.notes
+
+
+def _libs_restriction(code: int, formula: str) -> str:
+    """The LIBS cards of restriction *code*: *formula* from stage 1 to 4,
+    between 0 and 12000 on block 1."""
+    return (
+        f"RESTRICAO-ELETRICA-FORMULA; {code}; {formula}\n"
+        f"RESTRICAO-ELETRICA-HORIZONTE-PERIODO; {code}; 1; 4\n"
+        f"RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR; {code}; 1; 4; 1; 0; 12000\n"
+    )
+
+
+#: LIBS cards ``convert decomp`` refuses, each with the problem its message names.
+_LIBS_REFUSED = [
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1) + FLUXO"),
+        "unknown name 'FLUXO'",
+        id="unknown-name",
+    ),
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1, 2)"),
+        "wrong number of arguments",
+        id="wrong-arity",
+    ),
+    pytest.param(
+        _libs_restriction(601, "se(val_demanda(1) > 0, ger_usih(1), 0)"),
+        "novomodelo accepts a se whose branches differ only in constants and data",
+        id="se-branches-with-different-terms",
+    ),
+    pytest.param(
+        _libs_restriction(601, "se(ger_usih(1) > 0, 1, 2) + ger_usih(1)"),
+        "a condition reads input data only, not a decision variable",
+        id="condition-on-a-decision-variable",
+    ),
+    pytest.param(
+        _libs_restriction(601, "se(disp_usih(1) > 0, 1, 2) + ger_usih(1)"),
+        "a plant's availability (hydro_availability) in a condition",
+        id="availability-in-a-condition",
+    ),
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1)")
+        + "RESTRICAO-ELETRICA-REGRA-ATIVACAO; 1; se(val_demanda(1) > 0, 1, 2) > 1\n"
+        + "RESTRICAO-ELETRICA-HABILITA; 601; 1\n",
+        "novomodelo does not accept a se in an activation rule",
+        id="se-in-an-activation-rule",
+    ),
+    pytest.param(
+        _libs_restriction(601, "ger_usih(1) * ger_usih(1)"),
+        "a product of two LP terms is not linear",
+        id="not-linear",
+    ),
+    pytest.param(
+        _libs_restriction(601, "re(602) + ger_usih(1)")
+        + _libs_restriction(602, "re(601) + ger_usih(2)"),
+        "electrical expressions form a cycle",
+        id="cycle",
+    ),
+]
+
+
+class TestLibsElectricalTranslation:
+    """``check decomp`` translates the LIBS electrical cards as ``convert
+    decomp`` does, writing nothing: it fails where the conversion stops on
+    them, with its diagnostic, and warns as it warns. Check assembles the
+    translation's inputs itself, so each case runs the whole conversion beside
+    it."""
+
+    @pytest.mark.parametrize(("text", "problem"), _LIBS_REFUSED)
+    def test_cards_convert_refuses_fail_with_the_refusal(
+        self, decomp_mini_deck: Path, tmp_path: Path, text: str, problem: str
+    ) -> None:
+        deck = _libs_deck(decomp_mini_deck, tmp_path, text)
+        with pytest.raises(BridgeError) as refused:
+            convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+        converted = diagnostic_from_exception(refused.value, context="Conversion")
+
+        result = run_decomp_preflight(deck)
+
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert (failed.label, failed.detail) == (
+            "LIBS electrical restrictions translatable",
+            str(refused.value),
+        )
+        [checked] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert (checked.code, checked.summary, checked.notes) == (
+            converted.code,
+            converted.summary,
+            converted.notes,
+        )
+        assert problem in checked.summary
+
+    def test_cards_convert_translates_pass(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _libs_deck(
+            decomp_mini_deck,
+            tmp_path,
+            _libs_restriction(601, "ger_usih(1) + ger_usih(2)"),
+        )
+
+        result = run_decomp_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.OK
+        assert all(check.passed for check in result.checks)
+
+    def test_the_warnings_convert_raises_are_raised(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _libs_deck(
+            decomp_mini_deck,
+            tmp_path,
+            _libs_restriction(601, "ger_usih(1) + ger_usih(999)")
+            + _libs_restriction(602, "ger_usih(2) + demanda(1)"),
+        )
+        report = convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+        converted = [
+            d for d in report.diagnostics if d.code.startswith("decomp-electrical-")
+        ]
+
+        result = run_decomp_preflight(deck)
+
+        assert [d.code for d in converted] == [
+            "decomp-electrical-bucket-a-unresolved",
+            "decomp-electrical-demand-in-cmo",
+        ]
+        assert [
+            d for d in result.diagnostics if d.code.startswith("decomp-electrical-")
+        ] == converted
+        assert result.verdict is PreflightVerdict.WARNINGS
 
 
 class TestLoadFactorCheck:

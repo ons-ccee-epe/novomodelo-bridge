@@ -175,7 +175,7 @@ class _ConstraintArtifacts:
     """What the ``step("Converting constraints")`` phase produces."""
 
     vminop: constraints_conv.VminopResult | None
-    electric: GenericConstraintResult | None
+    electric: constraints_conv.ElectricConstraintResult | None
     agrint: GenericConstraintResult | None
     load_factors: dict
     line_bounds: pa.Table
@@ -325,15 +325,11 @@ def _convert_temporal_and_stochastic(
     )
 
 
-def _convert_constraints(
-    case: NewaveCase, id_map: NewaveIdMap, load_stats: pa.Table
-) -> _ConstraintArtifacts:
+def _convert_constraints(case: NewaveCase, id_map: NewaveIdMap) -> _ConstraintArtifacts:
     """The ``step("Converting constraints")`` phase: the VminOP, electric and
     AGRINT generic constraints over one shared :class:`ConstraintIdAllocator`,
     plus the load factors, line and thermal bounds, non-controllable sources,
     production models, energy-productivity overrides, and tailrace curves.
-    The electric constraints' demand terms read *load_stats* on the load
-    blocks.
     """
     allocator = ConstraintIdAllocator()
 
@@ -347,12 +343,7 @@ def _convert_constraints(
 
     logger.debug("Converting electric constraints")
     electric_result = constraints_conv.convert_electric_constraints(
-        case,
-        id_map,
-        allocator=allocator,
-        block_loads=stochastic_conv.block_loads(
-            load_stats, load_factors_dict, case.patamar.numero_patamares or 1
-        ),
+        case, id_map, allocator=allocator
     )
 
     logger.debug("Converting AGRINT group constraints")
@@ -609,9 +600,11 @@ def _write_generic_constraints(
     writer: CaseWriter, constraints: _ConstraintArtifacts
 ) -> None:
     """Merge the VminOP, electric and AGRINT generic constraints into one
-    ``generic_constraints.json`` and one bounds parquet."""
+    ``generic_constraints.json``, with the expressions the electric
+    constraints read, and one bounds parquet."""
     all_constraints: list[dict] = []
     bounds_tables: list[pa.Table] = []
+    expressions: list[dict] = []
 
     vminop_result = constraints.vminop
     if vminop_result is not None:
@@ -622,6 +615,7 @@ def _write_generic_constraints(
     if electric_result is not None:
         all_constraints.extend(electric_result.constraints)
         bounds_tables.append(electric_result.bounds)
+        expressions = electric_result.expressions
 
     agrint_result = constraints.agrint
     if agrint_result is not None:
@@ -629,13 +623,12 @@ def _write_generic_constraints(
         bounds_tables.append(agrint_result.bounds)
 
     if all_constraints:
-        merged_dict = {
-            "$schema": novomodelo_schemas.schema_url_for(
-                "constraints/generic_constraints.json"
+        writer.write_json(
+            "constraints/generic_constraints.json",
+            novomodelo_schemas.generic_constraints_document(
+                all_constraints, expressions
             ),
-            "constraints": all_constraints,
-        }
-        writer.write_json("constraints/generic_constraints.json", merged_dict)
+        )
 
         if bounds_tables:
             merged_bounds = pa.concat_tables(bounds_tables)
@@ -750,7 +743,7 @@ def _convert_newave_case_impl(
     temporal = _convert_temporal_and_stochastic(case, id_map)
 
     step("Converting constraints")
-    constraints = _convert_constraints(case, id_map, entities.load_stats)
+    constraints = _convert_constraints(case, id_map)
     hydro_bounds_table = _resolve_hydro_bounds(
         entities.hydros, temporal, id_map, case.files.modif
     )

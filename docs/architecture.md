@@ -23,15 +23,16 @@ cannot drift far from the tree without a failing build. All paths are under
    `check`, and `pipeline.py` calls the converters under `converters/` in
    order, reporting coarse phases to the progress bar.
 3. **`core/`** holds the track-independent building blocks: the `Diagnostic`
-   model and its `collect()`/`emit()` sink, the typed `BridgeError`
-   hierarchy, the conversion runner both tracks call (`run_conversion`, which
-   refuses an occupied destination without `--force` and rolls back a failed
-   run), hydro physics and productivity, calendar and stage weighting,
-   the generic-constraint wire format (expression text and bound intervals)
-   and builder, the electrical-constraint formula
-   language NEWAVE and DECOMP write their constraint files in, bound-table
-   merging, and the emission
-   self-checks run on output tables before they are written.
+   model and its `collect()`/`emit()` sink, the typed `BridgeError` hierarchy,
+   the conversion runner both tracks call (`run_conversion`, which refuses an
+   occupied destination without `--force` and rolls back a failed run), hydro
+   physics and productivity, calendar and stage weighting, the
+   generic-constraint wire format (expression text and bound intervals) and
+   builder, the electrical-constraint formula language NEWAVE and DECOMP write
+   their constraint files in and its translation into Novomodelo's terms, the
+   treatment of a constraint term on an entity outside the case, bound-table
+   merging, and the emission self-checks run on output tables before they are
+   written.
 4. **`novomodelo/`** is the Novomodelo side: `CaseWriter`, the single funnel every JSON
    and Parquet file passes through (it owns `--dry-run`); the `$schema` URL
    registry; the minimum-novomodelo-version policy; readers for Novomodelo's
@@ -66,7 +67,7 @@ and the chart code are the shared ones.
 
 | Package       | Role                                                                                                                                                      |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core`        | Shared foundation for both tracks: diagnostics, errors, units, physics, calendar, generic-constraint format and builder, compare agreement bands. Imports only itself. |
+| `core`        | Shared foundation for both tracks: diagnostics, errors, units, physics, calendar, generic-constraint format and builder, the electrical-constraint language and its translation, compare agreement bands. Imports only itself. |
 | `novomodelo`       | Novomodelo-side I/O: the case writer, the schema registry, version compatibility, output readers, the output probe.                                            |
 | `newave`      | The NEWAVE track: spine modules plus `converters/`.                                                                                                       |
 | `decomp`      | The DECOMP track: spine modules plus `converters/` and `fcf/` (boundary cost-to-go import).                                                               |
@@ -129,6 +130,22 @@ implementation in `core/`. Two near-identical implementations that differ at
 the edges is the bug class `compare` exists to catch, in our own tool.
 Track-private helpers are never imported across the boundary; when both
 tracks need one, it moves to `core/`.
+
+The electrical constraints follow that rule. Both tracks translate their
+electrical-constraint file through `core/`: `electrical_language.py` parses the
+formula language NEWAVE and DECOMP share into a tree that keeps what the author
+wrote, and `electrical_translate.py` maps each source term to Novomodelo's term
+and entity id through the entity tables and scope the track supplies.
+`electrical_conditions.py` refuses a condition that reads more than input data,
+and `electrical_lowering.py` a text Novomodelo cannot lower to one linear form.
+`outside_terms.py` decides by its cause whether a term on an entity outside the
+case leaves its sum with a note or its whole constraint with a warning, for
+DECOMP's restriction registers too. A malformed text raises `FieldParseError`
+naming the file and field. A text Novomodelo cannot represent, or one the
+conversion does not convert yet, raises `UnsupportedSourceError`, the first
+kind at a `TRACKED NOVOMODELO-GAP` marker. Each track's `preflight.py` runs the
+same translation, so `check` refuses what `convert` refuses, with the same
+error.
 
 ## Extension points
 

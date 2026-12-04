@@ -60,8 +60,10 @@ from novomodelo_bridge.decomp.converters.hydro.bounds import (
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
     from pathlib import Path
+
+    from idecomp.decomp import Dadger
 
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.cadastro import (
@@ -442,13 +444,7 @@ def _hydro_context(
         if not pd.isna(ceiling) and is_bounded(float(ceiling)):
             max_spillage_by_code[int(row["codigo_usina"])] = float(ceiling)
 
-    # Read the MP/FD registers only if the split plant is actually present —
-    # keeps every other (hand-built or real, non-Itaipu) caller from needing
-    # a Dadger stub for methods this function otherwise never touches.
-    mp = fd = None
-    if _ITAIPU_CODE in converted_codes:
-        mp = as_frame(dadger.mp(df=True))
-        fd = as_frame(dadger.fd(df=True))
+    mp, fd = _split_registers(dadger, converted_codes)
     evaporation_codes = _evaporation_flag_codes(dadger)
     evaporation_references = (
         _evaporation_references(case, effective) if evaporation_codes else None
@@ -476,6 +472,95 @@ def _hydro_context(
     )
 
 
+def _split_registers(
+    dadger: Dadger, converted_codes: Collection[int]
+) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
+    """The ``MP`` and ``FD`` registers, read only when the split plant is
+    converted, so a caller without it needs no stub for them."""
+    if _ITAIPU_CODE not in converted_codes:
+        return None, None
+    return as_frame(dadger.mp(df=True)), as_frame(dadger.fd(df=True))
+
+
+def _split_frequencies(
+    code: int,
+    hidr: pd.DataFrame,
+    effective: EffectiveCadastro,
+    mp: pd.DataFrame | None,
+    fd: pd.DataFrame | None,
+) -> list[float] | None:
+    """The frequencies of plant *code*'s unit groups, the group of id ``i``
+    at the ``i``-th, or ``None`` for a plant with one mirror group, id 0.
+
+    Raises
+    ------
+    FieldParseError
+        As :func:`_split_plant_frequencies`.
+    ValueError
+        The split plant is not in *hidr*.
+    """
+    if code != _ITAIPU_CODE:
+        return None
+    return _split_plant_frequencies(_registry_row(hidr, code), code, effective, mp, fd)
+
+
+def _group_buses(
+    submarket_bus_id: int, frequencies: list[float] | None, id_map: DecompIdMap
+) -> list[int]:
+    """The bus of each unit group of a plant on bus *submarket_bus_id*, the
+    group of id ``i`` at the ``i``-th (:func:`_split_frequencies`).
+
+    Itaipu's 60 Hz unit group (group id 1, the higher of the two ascending
+    frequencies) is unconditionally relocated to the transshipment bus -- the
+    AC corridor into Ivaiporã -- so novomodelo's ``HydroGeneration{bus}``
+    selector can separate the two groups; the 50 Hz group (group id 0) stays
+    on the plant's own submarket bus, where its HVDC Elo delivers directly and
+    the ``carga_ande`` load nets in.
+    """
+    if frequencies is None:
+        return [submarket_bus_id]
+    return [submarket_bus_id, id_map.transhipment_bus_id]
+
+
+def unit_group_buses(
+    case: DecompCase, id_map: DecompIdMap, *, effective: EffectiveCadastro
+) -> dict[int, tuple[int, ...]]:
+    """The bus of each unit group :func:`convert_hydros` gives each converted
+    plant, by plant code, the group of id ``i`` at the ``i``-th.
+
+    Raises
+    ------
+    FieldParseError, ValueError
+        As :func:`_split_frequencies`.
+    """
+    converted_codes = id_map.hydro_codes
+    mp, fd = _split_registers(case.dadger, converted_codes)
+    registry = case.hidr
+    return {
+        code: tuple(
+            _group_buses(
+                id_map.bus_id(int(_registry_row(registry, code)["submercado"])),
+                _split_frequencies(code, registry, effective, mp, fd),
+                id_map,
+            )
+        )
+        for code in converted_codes
+    }
+
+
+def _registry_row(hidr: pd.DataFrame, code: int) -> pd.Series:
+    """Plant *code*'s ``hidr.dat`` row.
+
+    Raises
+    ------
+    ValueError
+        The registry has no row for *code*.
+    """
+    if code not in hidr.index:
+        raise ValueError(f"UH plant {code} is not in the hydro registry")
+    return hidr.loc[code]
+
+
 def _unit_groups(
     code: int,
     hreg: pd.Series,
@@ -485,27 +570,19 @@ def _unit_groups(
 ) -> tuple[list[dict], float, float]:
     """The plant's unit groups, with its entity ``max_turbined_m3s`` and
     ``max_generation_mw``: Itaipu's two per-frequency groups, or one mirror
-    group for every other plant."""
-    bus_id = id_map.bus_id(int(hreg["submercado"]))
-    if code == _ITAIPU_CODE:
-        frequencies = _split_plant_frequencies(
-            hreg, code, context.effective, context.mp, context.fd
-        )
-        # Unconditional 60 Hz -> IV relocation: Itaipu's 60 Hz
-        # unit group (group id 1, the higher of the two ascending
-        # frequencies) is moved to the transshipment bus -- the AC
-        # corridor into Ivaiporã -- so novomodelo's HydroGeneration{bus}
-        # selector can separate the two groups; the 50 Hz group (group
-        # id 0) stays on the plant's own SE bus (already computed above
-        # as `bus_id`), where its HVDC Elo delivers directly and the
-        # `carga_ande` load nets in.
-        se_bus = bus_id
-        iv_bus = id_map.transhipment_bus_id
+    group for every other plant (:func:`_split_frequencies`)."""
+    frequencies = _split_frequencies(
+        code, context.hidr, context.effective, context.mp, context.fd
+    )
+    group_buses = _group_buses(
+        id_map.bus_id(int(hreg["submercado"])), frequencies, id_map
+    )
+    if frequencies is not None:
         return _build_split_unit_groups(
             hreg,
             code,
             name,
-            [se_bus, iv_bus],
+            group_buses,
             frequencies,
             context.effective,
             context.turbine_limits,
@@ -515,7 +592,7 @@ def _unit_groups(
     unit_groups = [
         build_mirror_unit_group(
             name=name,
-            bus_id=bus_id,
+            bus_id=group_buses[0],
             min_generation_mw=0.0,
             max_generation_mw=max_generation,
             min_turbined_m3s=0.0,
@@ -575,11 +652,8 @@ class _PlantEntry(NamedTuple):
 
 def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _PlantEntry:
     """Plant *code*'s ``hydros.json`` entry."""
-    hidr = context.hidr
     effective = context.effective
-    if code not in hidr.index:
-        raise ValueError(f"UH plant {code} is not in the hydro registry")
-    hreg = hidr.loc[code]
+    hreg = _registry_row(context.hidr, code)
     name = str(hreg["nome_usina"]).strip()
     is_fpha = context.fpha_codes is not None and code in context.fpha_codes
     dormant = code in context.dormant_codes
@@ -917,14 +991,14 @@ def _initial_volume_hm3(effective: EffectiveCadastro, code: int, pct: float) -> 
     ``(vol_ref, vol_ref)``, so its initial
     value is ``vol_ref`` regardless of *pct*. Shared by
     :func:`convert_initial_storage` (the initial condition) and
-    :func:`_converted_initial_volumes` (the generation-productivity anchor) so
+    :func:`converted_initial_volumes` (the generation-productivity anchor) so
     both resolve a plant's initial volume identically.
     """
     v_min, v_max = effective_storage_range(effective, code, 0)
     return min(max(v_min + (pct / 100.0) * (v_max - v_min), v_min), v_max)
 
 
-def _converted_initial_volumes(
+def converted_initial_volumes(
     case: DecompCase, *, effective: EffectiveCadastro
 ) -> dict[int, float]:
     """``{code: initial reservoir volume hm³}`` for every converted ``UH`` plant.

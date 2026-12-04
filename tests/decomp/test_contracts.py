@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.contracts import (
     _CONTRACT_BOUNDS_SCHEMA,
@@ -125,15 +126,13 @@ def _contract_row(
 
 
 def _contracts_stub() -> _StubDadger:
-    """Shared integrated fixture: CI 1 (stages 1+3) + CI 9 placeholder + CE 1.
+    """Shared integrated fixture: CI 1 (stages 1+3) + CI 9 placeholder + CE 2.
 
     ``CI`` numero 1 is declared at stages 1 and 3 only, so stage 2 is
     forward-filled; stage 1's limits are block-uniform and stage 3's
     ``limite_superior`` is non-uniform, to exercise the per-block override
-    rows. ``CE`` numero 1 carries a non-zero ``custo`` (negated on export) and
-    deliberately reuses the same ``numero_contrato`` as the ``CI`` row, to
-    genuinely exercise the ``(kind, numero)`` id assignment. ``CI`` numero 9
-    is a blank-name, all-zero-bound placeholder.
+    rows. ``CE`` numero 2 carries a non-zero ``custo`` (negated on export).
+    ``CI`` numero 9 is a blank-name, all-zero-bound placeholder.
     """
     ci = pd.DataFrame(
         [
@@ -169,7 +168,7 @@ def _contracts_stub() -> _StubDadger:
     ce = pd.DataFrame(
         [
             _contract_row(
-                1,
+                2,
                 1,
                 nome="EXPORTACAO",
                 bus_code=2,
@@ -206,7 +205,7 @@ def test_read_contracts_forward_fills_and_assigns_dense_ids() -> None:
     ce = pd.DataFrame(
         [
             _contract_row(
-                1,
+                2,
                 1,
                 nome="EXPORTACAO",
                 min_mw=(0.5, 0.5, 0.5),
@@ -225,7 +224,7 @@ def test_read_contracts_forward_fills_and_assigns_dense_ids() -> None:
     assert imported.id == 0
     assert exported.id == 1
     assert imported.numero == 1
-    assert exported.numero == 1
+    assert exported.numero == 2
 
     # Stage-2 (index 1) is absent in the declared data; it is forward-filled
     # from stage 1 (index 0). Stage 3 (index 2) carries its own declared
@@ -289,6 +288,65 @@ def test_read_contracts_missing_stage_one_raises() -> None:
 
     with pytest.raises(ValueError, match=r"CI 5"):
         read_contracts(dadger, _calendar())
+
+
+_SHARED_NUMBER_ADVICE = (
+    " to both a CI and a CE record; the source model numbers CI and CE "
+    "contracts in one index and rejects such a deck. Give each number to "
+    "either CI or CE records, not both."
+)
+
+
+@pytest.mark.parametrize(
+    ("ci_numbers", "ce_numbers", "message"),
+    [
+        (
+            (1, 2),
+            (1, 3),
+            f"dadger.rvN gives contract number 1{_SHARED_NUMBER_ADVICE}",
+        ),
+        (
+            (1, 4, 6),
+            (4, 1, 5),
+            f"dadger.rvN gives contract numbers 1, 4{_SHARED_NUMBER_ADVICE}",
+        ),
+    ],
+)
+def test_read_contracts_refuses_a_number_declared_by_both_a_ci_and_a_ce(
+    ci_numbers: tuple[int, ...], ce_numbers: tuple[int, ...], message: str
+) -> None:
+    ci = pd.DataFrame(
+        [_contract_row(n, 1, nome="IMPORTACAO", max_mw=(5.0,) * 3) for n in ci_numbers]
+    )
+    ce = pd.DataFrame(
+        [_contract_row(n, 1, nome="EXPORTACAO", max_mw=(5.0,) * 3) for n in ce_numbers]
+    )
+
+    with pytest.raises(FieldParseError) as raised:
+        read_contracts(_StubDadger(ci=ci, ce=ce), _calendar())
+
+    assert str(raised.value) == message
+    assert raised.value.path == "dadger.rvN"
+    assert raised.value.field == "CI/CE numero_contrato"
+
+
+def test_read_contracts_keeps_one_contract_per_kind_and_number() -> None:
+    ci = pd.DataFrame(
+        [
+            _contract_row(1, 1, nome="A", bus_code=1, max_mw=(5.0,) * 3),
+            _contract_row(1, 3, nome="A", bus_code=1, max_mw=(6.0,) * 3),
+            _contract_row(2, 1, nome="B", bus_code=2, max_mw=(7.0,) * 3),
+        ]
+    )
+    ce = pd.DataFrame([_contract_row(3, 1, nome="C", max_mw=(8.0,) * 3)])
+
+    contracts = read_contracts(_StubDadger(ci=ci, ce=ce), _calendar())
+
+    assert [(c.id, c.kind, c.numero) for c in contracts] == [
+        (0, "import", 1),
+        (1, "import", 2),
+        (2, "export", 3),
+    ]
 
 
 def test_signed_price_negates_export_only() -> None:

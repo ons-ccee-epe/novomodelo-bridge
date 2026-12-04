@@ -22,7 +22,6 @@ from typing import NamedTuple
 import polars as pl
 import pyarrow as pa
 from idecomp.decomp import Dadger, Vazoes
-from inewave.newave import Cortesh
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core import emission_checks
@@ -39,18 +38,16 @@ from novomodelo_bridge.core.diversion import (
 )
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.generic_constraint_builder import (
-    ConstraintIdAllocator,
     GenericConstraintResult,
     is_bounded,
 )
 from novomodelo_bridge.core.libs_index import unread_lines_diagnostic
-from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
+from novomodelo_bridge.core.pandas_utils import as_float, as_int
 from novomodelo_bridge.core.source_text import tab_character_diagnostic
 from novomodelo_bridge.core.tolerances import beyond_written_precision
 from novomodelo_bridge.decomp import (
     bounds_accumulator,
     constraint_registers,
-    plants,
 )
 from novomodelo_bridge.decomp import group_bounds as group_bounds_conv
 from novomodelo_bridge.decomp import load as load_conv
@@ -64,26 +61,24 @@ from novomodelo_bridge.decomp.converters import cadastro as cadastro_conv
 from novomodelo_bridge.decomp.converters import config as config_conv
 from novomodelo_bridge.decomp.converters import constraints as constraints_conv
 from novomodelo_bridge.decomp.converters import contracts as contracts_conv
+from novomodelo_bridge.decomp.converters import (
+    electrical_constraints as electrical_constraints_conv,
+)
 from novomodelo_bridge.decomp.converters import fpha as fpha_conv
 from novomodelo_bridge.decomp.converters import hydro as hydro_conv
 from novomodelo_bridge.decomp.converters import libs_electrical as libs_electrical_conv
-from novomodelo_bridge.decomp.converters import (
-    libs_electrical_emit,
-    single_term_bounds,
-)
 from novomodelo_bridge.decomp.converters import ncs as ncs_conv
 from novomodelo_bridge.decomp.converters import network as network_conv
 from novomodelo_bridge.decomp.converters import penalties as penalties_conv
-from novomodelo_bridge.decomp.converters import rhe_shares as rhe_shares_conv
+from novomodelo_bridge.decomp.converters import single_term_bounds
 from novomodelo_bridge.decomp.converters import tailrace_flow as tailrace_flow_conv
 from novomodelo_bridge.decomp.converters import thermal as thermal_conv
 from novomodelo_bridge.decomp.converters import travel_time as travel_time_conv
 from novomodelo_bridge.decomp.converters.scalar_parameters import (
-    build_decomp_scalar_parameters,
     write_scalar_parameters,
 )
 from novomodelo_bridge.decomp.fcf import auxiliary as auxiliary_conv
-from novomodelo_bridge.decomp.fcf.cortes import read_cortesh, read_patamar_fractions
+from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at, read_cortesh
 from novomodelo_bridge.decomp.fcf.coupling import (
     CouplingAuxiliary,
     plan_coupling_auxiliaries,
@@ -96,6 +91,7 @@ from novomodelo_bridge.decomp.files import (
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
+from novomodelo_bridge.novomodelo.scalar_parameters import append_scalar_parameters
 
 _LOG = logging.getLogger(__name__)
 
@@ -145,7 +141,6 @@ class DecompCaseArtifacts:
     calendar: list[temporal_conv.OperativeStage]
     vazoes: Vazoes
     effective: cadastro_conv.EffectiveCadastro
-    itaipu_operated: bool
     fan_probabilities: list[float]
     tx: float
     coupling_auxiliaries: tuple[CouplingAuxiliary, ...] = ()
@@ -154,6 +149,7 @@ class DecompCaseArtifacts:
     hydros_dict: dict | None = None
     thermals_dict: dict | None = None
     gnl_model: anticipated_conv.GnlCommitmentModel | None = None
+    gnl_thermal_ids: dict[int, int] | None = None
     buses_doc: dict | None = None
     lines_doc: dict | None = None
     line_bounds: pa.Table | None = None
@@ -841,70 +837,6 @@ def _base_diversion_channels(
     return channels
 
 
-_LIBS_LEFT_OUT = {
-    "inactive": "Left out: never active",
-    "unrecognized-token": "Left out: undeclared name",
-    "unresolved-bucket-a": "Left out: no case variable for a term",
-    "unresolved-bucket-bc": "Left out: data term not evaluated",
-}
-
-
-def _libs_electrical_census_diagnostic(
-    result: libs_electrical_emit.LibsElectricalResult,
-) -> dx.Diagnostic:
-    """The ``decomp-libs-electrical-converted`` INFO census: the converted
-    restrictions plus one row per
-    :attr:`~novomodelo_bridge.decomp.converters.libs_electrical_emit.LibsElectricalResult.deferred`
-    reason, labelled by :data:`_LIBS_LEFT_OUT`."""
-    n_converted = len(result.converted_codes)
-    total = n_converted + sum(len(codes) for codes in result.deferred.values())
-    rows: list[list[object]] = [["Converted", n_converted]]
-    rows.extend(
-        [_LIBS_LEFT_OUT[reason], len(codes)]
-        for reason, codes in sorted(result.deferred.items())
-    )
-    return dx.Diagnostic(
-        code="decomp-libs-electrical-converted",
-        severity=dx.Severity.INFO,
-        category="Special constraints",
-        title=f"LIBS electrical restrictions converted ({n_converted} of {total})",
-        summary=(
-            f"Of the {dx.counted(total, 'electrical restriction')} in the LIBS "
-            f"file, the conversion turns {n_converted} into generic "
-            "constraints. The table counts the rest by the reason each is left "
-            "out; the other electrical-restriction panels list them."
-        ),
-        table=dx.DiagnosticTable(
-            columns=["Outcome", "Count"],
-            rows=rows,
-            justify=["left", "right"],
-        ),
-    )
-
-
-def _gnl_thermal_codes(
-    gnl_model: anticipated_conv.GnlCommitmentModel | None, id_map: DecompIdMap
-) -> frozenset[int]:
-    """The ``dadgnl`` GNL plant codes, whose LIBs ``ger_usit`` is input data.
-
-    Raises
-    ------
-    ValueError
-        If a code is declared both in ``CT`` and in ``TG``: its ``ger_usit``
-        would be read as a commanded GNL generation and leave the equation.
-    """
-    codes = frozenset(t.code for t in gnl_model.thermals) if gnl_model else frozenset()
-    shared = sorted(codes.intersection(id_map.thermal_codes))
-    if shared:
-        raise ValueError(
-            f"the thermal codes {shared} are declared both in the dadger CT "
-            "registry and in the dadgnl TG registry; an electrical restriction's "
-            "ger_usit for them cannot be told apart as a decision or a "
-            "commanded GNL generation"
-        )
-    return codes
-
-
 def _water_bucket_stages(
     horizon_end: date, travel_time_hours: Mapping[int, float]
 ) -> list[dict] | None:
@@ -962,12 +894,6 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
 
     vazoes = Vazoes.read(str(case.files.vazoes))
 
-    # Itaipu's split-plant topology needs a
-    # synthesized SE<->IV line and, only when the deck carries the data,
-    # the ANDE load on the IV bus -- both driven by this single
-    # Itaipu(66)-operated check, computed once and reused by both wiring
-    # sites below.
-    itaipu_operated = hydro_conv._ITAIPU_CODE in id_map.operated_hydro_codes
     # Cadastro overrides: the per-stage-effective view of
     # the registry, folding in any temporal AC VOLMIN/VOLMAX/VAZMIN override —
     # read once and threaded to every consumer below (initial storage, the
@@ -1007,7 +933,6 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
         calendar=calendar,
         vazoes=vazoes,
         effective=effective,
-        itaipu_operated=itaipu_operated,
         fan_probabilities=fan_probabilities,
         tx=tx,
         coupling_auxiliaries=_plan_coupling_auxiliaries(
@@ -1189,33 +1114,6 @@ def _fpha_stage_models(
     return stage_models
 
 
-def _convert_lines_with_itaipu_link(
-    artifacts: DecompCaseArtifacts,
-) -> tuple[dict, pa.Table]:
-    """The deck's lines and line bounds, plus the SE<->IV connection an
-    operated Itaipu needs."""
-    case = artifacts.case
-    id_map = artifacts.id_map
-    lines_doc, line_bounds = network_conv.convert_lines(case, id_map)
-    if artifacts.itaipu_operated:
-        # When Itaipu is operated (the split-plant topology relocates its 60 Hz
-        # group to the IV bus), the IV bus needs a connection to SE. append_iv_se_line
-        # synthesizes an SE<->IV line only when the deck's own IA register does
-        # NOT already wire IV<->SE; when it does (as on most Itaipu decks), the
-        # helper reuses that line -- its real operational capacity -- and adding
-        # a second one would make novomodelo reject the duplicate.
-        itaipu_submercado = int(case.hidr.loc[hydro_conv._ITAIPU_CODE, "submercado"])
-        lines_doc, line_bounds = network_conv.append_iv_se_line(
-            case,
-            lines_doc=lines_doc,
-            line_bounds=line_bounds,
-            source_bus_id=id_map.transhipment_bus_id,
-            target_bus_id=id_map.bus_id(itaipu_submercado),
-            capacity_mw=network_conv._itaipu_60hz_capacity_mw(artifacts.dadger),
-        )
-    return lines_doc, line_bounds
-
-
 def _convert_thermals_with_gnl(
     artifacts: DecompCaseArtifacts,
     writer: CaseWriter,
@@ -1225,14 +1123,15 @@ def _convert_thermals_with_gnl(
     """The thermal registry with the dadgnl GNL fleet spliced in, and the GNL
     commitment model (``None`` when the deck has no dadgnl file).
 
-    Extends *initial_conditions_doc* with the GNL left boundary and writes
+    Extends *initial_conditions_doc* with the GNL left boundary, writes
     ``post_study_stages.json`` once: the GNL thermal calendar when the deck
     declares a GS calendar, plus the water calendar of a deck with a
-    travel-time arc.
+    travel-time arc, and stores the GNL code -> thermal id map on *artifacts*.
     """
     case = artifacts.case
     id_map = artifacts.id_map
     thermals_dict = thermal_conv.convert_thermals(case, id_map)
+    artifacts.gnl_thermal_ids = {}
     # GNL (fuel-constrained) thermals are declared in dadgnl, absent from CT, so
     # the thermal converter never sees them. Read the commitment model and emit
     # the created thermals plus their anticipated ring: the mandatory left
@@ -1247,22 +1146,18 @@ def _convert_thermals_with_gnl(
     post_study_stages: dict = {}
     if gnl_model is not None:
         gnl_model = anticipated_conv.fill_undeclared_block_hours(
-            gnl_model,
-            case.calendar,
-            read_patamar_fractions(Cortesh.read(str(case.files.cortesh)))
-            if case.files.cortesh is not None
-            else None,
+            gnl_model, case.calendar, patamar_fractions_at(case.files.cortesh)
         )
         gnl = anticipated_conv.convert_gnl(
             gnl_model,
-            first_thermal_id=max(
-                (t["id"] for t in thermals_dict["thermals"]), default=-1
-            )
-            + 1,
+            first_thermal_id=anticipated_conv.first_gnl_thermal_id(
+                thermals_dict["thermals"]
+            ),
             bus_id_of=id_map.bus_id,
             calendar=case.calendar,
         )
         thermals_dict["thermals"].extend(gnl.thermals)
+        artifacts.gnl_thermal_ids = gnl.thermal_id_by_code
         thermals_dict["thermals"].sort(key=lambda t: t["id"])
         if gnl.past_anticipated_commitments:
             initial_conditions_doc["past_anticipated_commitments"] = (
@@ -1332,7 +1227,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     # Both the FPHA reference volume and the constant-productivity ρ_eq are
     # anchored at the initial volume, not the full-range mean — see
     # hydro._equivalent_productivity_mw_per_m3s.
-    initial_volumes = hydro_conv._converted_initial_volumes(case, effective=effective)
+    initial_volumes = hydro_conv.converted_initial_volumes(case, effective=effective)
     turbine_limits = hydro_conv.compute_turbine_limits(
         effective,
         id_map,
@@ -1375,11 +1270,9 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
         effective, id_map, initial_volumes, fpha_codes
     )
     deficit_costs = network_conv.bus_deficit_costs(dadger)
-    deficit_cost = max(deficit_costs.values()) if deficit_costs else 0.0
+    deficit_cost = penalties_conv.largest_deficit_cost(deficit_costs)
     artifacts.deficit_cost = deficit_cost
-    rho_max = penalties_conv.max_productivity(
-        productivity["equivalent_productivity_mw_per_m3s"].to_pylist()
-    )
+    rho_max = penalties_conv.max_equivalent_productivity(productivity)
     artifacts.rho_max = rho_max
     writer.write_json(
         "penalties.json", config_conv.convert_penalties(deficit_cost, rho_max)
@@ -1424,7 +1317,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     )
     # hydros.json is written after the bound tables are resolved (below): its
     # diversion channels follow the resolved diversion bounds.
-    lines_doc, line_bounds = _convert_lines_with_itaipu_link(artifacts)
+    lines_doc, line_bounds = network_conv.convert_lines_with_itaipu_link(case, id_map)
     lines_doc = penalties_conv.with_fictitious_exchange_cost(
         lines_doc, network_conv.fictitious_bus_ids(deficit_costs, id_map)
     )
@@ -1497,14 +1390,12 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
     # -- see hydro.py's convert_hydros docstring) and is gated on the dadger
     # RI register being present -- independent of (and additional to) the
     # unconditional Itaipu-operated line above. An Itaipu deck with no RI
-    # register (ande_load returns None) converts gracefully: SE carries only
+    # register (ande_bus_load returns None) converts gracefully: SE carries only
     # its own DP demand.
     extra_bus_loads: dict[tuple[int, int], list[float]] | None = None
-    ande = libs_electrical_conv.ande_load(case)
-    if ande is not None:
-        ande_submarket, carga_ande = ande
-        ande_bus = id_map.bus_id(ande_submarket)
-        artifacts.ande_bus_load = (ande_bus, carga_ande)
+    artifacts.ande_bus_load = libs_electrical_conv.ande_bus_load(case, id_map)
+    if artifacts.ande_bus_load is not None:
+        ande_bus, carga_ande = artifacts.ande_bus_load
         extra_bus_loads = {
             (ande_bus, stage_index): values
             for stage_index, values in carga_ande.items()
@@ -2435,235 +2326,84 @@ def _write_bound_tables(
         writer.write_parquet("constraints/contract_bounds.parquet", bounds.contract)
 
 
-class _SharedEmitterInputs(NamedTuple):
-    """The inputs the generic-constraint emitters share, built once."""
-
-    big_m: float
-    flow_penalty: float
-    volume_penalty: float
-    line_map: dict[tuple[int, int], int]
-    hydro_to_ree: dict[int, int]
-    allocator: ConstraintIdAllocator
-
-
-def _shared_emitter_inputs(
-    dadger: Dadger, deficit_cost: float, rho_max: float, lines_doc: dict
-) -> _SharedEmitterInputs:
-    """The hard-tier slack prices per MWh, per m³/s·h and per hm³, the FI line
-    map, the operated hydro -> REE map and a fresh 0-based constraint-id allocator.
-
-    Raises
-    ------
-    ValueError
-        If the deck has no ``UH`` records.
-    """
-    line_map = constraints_conv.build_fi_line_map(lines_doc["lines"])
-    uh = as_frame(dadger.uh(df=True))
-    if uh is None:
-        raise ValueError("the deck has no UH records; cannot map hydros to REEs")
-    operated_uh = plants.operated_uh(uh)
-    hydro_to_ree = {
-        int(row["codigo_usina"]): int(row["codigo_ree"])
-        for _, row in operated_uh.iterrows()
-    }
-    return _SharedEmitterInputs(
-        penalties_conv.hard_tier_cost(deficit_cost),
-        penalties_conv.flow_slack_cost(deficit_cost, rho_max),
-        penalties_conv.volume_slack_cost(deficit_cost, rho_max),
-        line_map,
-        hydro_to_ree,
-        ConstraintIdAllocator(),
-    )
-
-
-def _emit_special_constraint_generics(
-    artifacts: DecompCaseArtifacts,
-    shared: _SharedEmitterInputs,
-    *,
-    census: constraint_registers.ConstraintCensus,
-    pumping_ids: dict[int, int],
-) -> list[constraints_conv.DecompGenericResult]:
-    """The RE, RHQ/RHV and RHE generic constraints, in that emitter order,
-    leaving out an emitter with nothing to emit."""
-    case = artifacts.case
-    id_map = artifacts.id_map
-    contracts = artifacts.contracts
-    assert contracts is not None
-    re_generics = constraints_conv.emit_re_generics(
-        case,
-        id_map,
-        census=census,
-        line_map=shared.line_map,
-        contract_tokens=constraints_conv.build_contract_token_map(contracts),
-        big_m=shared.big_m,
-        allocator=shared.allocator,
-    )
-    rhq_rhv_generics = constraints_conv.emit_rhq_rhv_generics(
-        case,
-        id_map,
-        census=census,
-        pumping_station_ids=pumping_ids,
-        effective=artifacts.effective,
-        flow_penalty=shared.flow_penalty,
-        volume_penalty=shared.volume_penalty,
-        allocator=shared.allocator,
-    )
-    rhe_generics = constraints_conv.emit_rhe_generics(
-        case,
-        id_map,
-        census=census,
-        effective=artifacts.effective,
-        hydro_to_ree=shared.hydro_to_ree,
-        ez_fractions=rhe_shares_conv.read_ez_fractions(artifacts.dadger),
-        big_m=shared.big_m,
-        allocator=shared.allocator,
-    )
-    return [
-        result
-        for result in (re_generics, rhq_rhv_generics, rhe_generics)
-        if result is not None
-    ]
-
-
-def _emit_libs_electrical_generics(
-    artifacts: DecompCaseArtifacts,
-    model: libs_electrical_conv.LibsElectricalModel,
-    shared: _SharedEmitterInputs,
-    *,
-    source: Path,
-    availability_values: dict[tuple[int, int, int], group_bounds_conv.GroupBoundEntry],
-    hydros_dict: dict,
-) -> libs_electrical_emit.LibsElectricalResult:
-    """Every long-form LIBs electrical restriction of *model*, read from
-    *source*, that resolves, as a generic constraint."""
-    case = artifacts.case
-    id_map = artifacts.id_map
-    context_factory = libs_electrical_conv.build_data_context(
-        case, id_map, model=model, gnl_model=artifacts.gnl_model
-    )
-    a_h = libs_electrical_conv.build_available_power(
-        id_map, overlay=availability_values
-    )
-    ncs_id_by_pee_code = ncs_conv.build_pee_ncs_id_map(case, id_map)
-    conjh_bus_by_code_group = {
-        (id_map.hydro_codes[entry["id"]], group_index): group["bus_id"]
-        for entry in hydros_dict["hydros"]
-        for group_index, group in enumerate(entry["unit_groups"], start=1)
-    }
-    return libs_electrical_emit.emit_libs_electrical_generics(
-        model,
-        id_map,
-        context_factory,
-        a_h,
-        artifacts.calendar,
-        ncs_id_by_pee_code,
-        conjh_bus_by_code_group,
-        shared.line_map,
-        shared.big_m,
-        shared.allocator,
-        source=source,
-    )
-
-
-def _emit_itaipu_ande_generic(
-    artifacts: DecompCaseArtifacts, shared: _SharedEmitterInputs
-) -> GenericConstraintResult | None:
-    """Itaipu's 50 Hz generation held at or above the `RI` ANDE load, or
-    `None` when the deck carries no ANDE load."""
-    if artifacts.ande_bus_load is None:
-        return None
-    bus_id, carga_ande = artifacts.ande_bus_load
-    return constraints_conv.emit_itaipu_ande_generic(
-        artifacts.id_map.hydro_id(hydro_conv._ITAIPU_CODE),
-        bus_id,
-        carga_ande,
-        big_m=shared.big_m,
-        allocator=shared.allocator,
-    )
-
-
 def _write_generic_constraints(
     writer: CaseWriter,
-    id_map: DecompIdMap,
-    special_generics: list[constraints_conv.DecompGenericResult],
-    libs_electrical_result: libs_electrical_emit.LibsElectricalResult | None,
-    ande_generic: GenericConstraintResult | None,
+    emitted: Sequence[constraints_conv.DecompGenericResult | GenericConstraintResult],
+    electrical: electrical_constraints_conv.GenericOutputs | None,
 ) -> None:
-    """Write the generic constraints with their bounds, and the scalar
-    parameters their expressions reference."""
-    emitted: list[constraints_conv.DecompGenericResult | GenericConstraintResult] = [
-        *special_generics
-    ]
-    if (
-        libs_electrical_result is not None
-        and libs_electrical_result.generic is not None
-    ):
-        emitted.append(libs_electrical_result.generic)
-    if ande_generic is not None:
-        emitted.append(ande_generic)
+    """Write the generic constraints of *emitted*, in their order, followed by
+    those translated from the LIBs electrical cards, and their bounds in the
+    same order."""
     generic_constraints = [
         constraint for result in emitted for constraint in result.constraints
     ]
     generic_bound_tables = [result.bounds for result in emitted]
-    if generic_constraints:
+    generic_expressions: list[dict] = []
+    if electrical is not None:
+        generic_constraints.extend(electrical.constraints)
+        generic_bound_tables.append(electrical.bounds)
+        generic_expressions = electrical.expressions
+    if generic_constraints or generic_expressions:
         writer.write_json(
             "constraints/generic_constraints.json",
-            {
-                "$schema": novomodelo_schemas.schema_url_for(
-                    "constraints/generic_constraints.json"
-                ),
-                "constraints": generic_constraints,
-            },
+            novomodelo_schemas.generic_constraints_document(
+                generic_constraints, generic_expressions
+            ),
         )
+    if any(table.num_rows for table in generic_bound_tables):
         writer.write_parquet(
             "constraints/generic_constraint_bounds.parquet",
             pa.concat_tables(generic_bound_tables),
         )
 
-    # Every `@name` a surviving expression references must resolve, or novomodelo
-    # fails to load the case.
-    if any("@" in constraint["expression"] for constraint in generic_constraints):
-        write_scalar_parameters(
-            writer,
-            build_decomp_scalar_parameters(
-                [id_map.hydro_id(code) for code in id_map.hydro_codes],
-                per_stage={
-                    name: values
-                    for result in special_generics
-                    for name, values in result.per_stage_parameters.items()
-                },
-                expressions={
-                    name: body
-                    for result in special_generics
-                    for name, body in result.expression_parameters.items()
-                },
-            ),
-        )
+
+def _electrical_census_diagnostic(
+    outputs: electrical_constraints_conv.GenericOutputs,
+) -> dx.Diagnostic:
+    """The ``decomp-libs-electrical-translated`` INFO diagnostic: how many
+    top-level records of each kind *outputs* holds."""
+    n_constraints = len(outputs.constraints)
+    return dx.Diagnostic(
+        code="decomp-libs-electrical-translated",
+        severity=dx.Severity.INFO,
+        category="Special constraints",
+        title=f"LIBS electrical constraints translated ({n_constraints})",
+        summary=(
+            "The conversion translated the LIBS electrical file to "
+            "novomodelo's vocabulary and ids, in "
+            "constraints/generic_constraints.json, "
+            "constraints/generic_constraint_bounds.parquet and "
+            "constraints/generic_parameters.json. The table counts the records "
+            "written from the file."
+        ),
+        table=dx.DiagnosticTable(
+            columns=["Record", "Count"],
+            rows=[
+                ["Constraints", n_constraints],
+                ["Expressions", len(outputs.expressions)],
+                ["Parameters", len(outputs.parameters)],
+                ["Bounds rows", outputs.bounds.num_rows],
+                [
+                    "Constraints with a condition",
+                    sum("active_when" in record for record in outputs.constraints),
+                ],
+            ],
+            justify=["left", "right"],
+        ),
+    )
 
 
 def _emit_constraint_detection_diagnostics(
     case: DecompCase,
-    libs_electrical_model: libs_electrical_conv.LibsElectricalModel | None,
-    libs_electrical_result: libs_electrical_emit.LibsElectricalResult | None,
+    electrical: electrical_constraints_conv.GenericOutputs | None,
 ) -> None:
-    """Report the electrical-constraint files the conversion cannot read, and
-    the LIBs electrical census."""
+    """Report the RHA registers the conversion cannot read and, when the
+    electrical cards were converted, their census."""
     rha_detection = constraint_registers.detect_unconverted_rha(case.dadger)
     if rha_detection is not None:
         dx.emit(rha_detection, logger=_LOG)
-    # The flat presence warning is narrowed to the subset
-    # `libs_electrical_model` (read once by `_emit_and_write`) did NOT
-    # convert -- a short-form-only (RE/RE-*, date-indexed) file, or no long-form card at
-    # all despite the indices.csv entry. Once the long-form subset
-    # converts, the census INFO below is authoritative and this flat warning
-    # would otherwise be a stale "not converted" claim over that subset.
-    libs_detection = constraint_registers.detect_libs_electrical(
-        case.files.libs_restricao_eletrica
-    )
-    if libs_detection is not None and libs_electrical_model is None:
-        dx.emit(libs_detection, logger=_LOG)
-    if libs_electrical_result is not None:
-        dx.emit(_libs_electrical_census_diagnostic(libs_electrical_result), logger=_LOG)
+    if electrical is not None:
+        dx.emit(_electrical_census_diagnostic(electrical), logger=_LOG)
 
 
 def _emit_and_write(
@@ -2671,12 +2411,10 @@ def _emit_and_write(
 ) -> ConversionReport:
     """The ``step("Writing outputs")`` phase: run the post-emission self-checks
     (``emission_checks.run_and_gate``) before any constraint parquet is
-    written, write the bound parquets, emit the RE -> RHQ/RHV -> RHE ->
-    LIBs-electrical -> RI ANDE generic constraints over one shared
-    :class:`ConstraintIdAllocator`, write the generic-constraint artifacts and
-    scalar parameters, emit the detection diagnostics, and return the
-    :class:`~novomodelo_bridge.core.conversion.ConversionReport` built from
-    ``writer.would_write``.
+    written, write the bound parquets, the generic constraints and their
+    scalar parameters, emit the detection and census diagnostics, and return
+    the :class:`~novomodelo_bridge.core.conversion.ConversionReport` built
+    from ``writer.would_write``.
     """
     case = artifacts.case
     dadger = artifacts.dadger
@@ -2702,8 +2440,6 @@ def _emit_and_write(
     assert census is not None
     pumping_ids = artifacts.pumping_ids
     assert pumping_ids is not None
-    availability_values = artifacts.availability_values
-    assert availability_values is not None
     contracts = artifacts.contracts
     assert contracts is not None
     energy_contracts_doc = artifacts.energy_contracts_doc
@@ -2719,23 +2455,10 @@ def _emit_and_write(
         writer, bounds, contracts=contracts, energy_contracts_doc=energy_contracts_doc
     )
 
-    # Emit every RE/RHQ/RHV/RHE special constraint that did NOT lower to an
-    # entity bound (`census.to_generic`, resolved once in `_resolve_bounds`)
-    # as a Novomodelo generic constraint, over one shared 0-based constraint-id
-    # allocator so ids never collide across emitters regardless of which
-    # family produced them. The emitters run in this fixed order; the slack
-    # prices, `line_map` and `hydro_to_ree` are shared inputs every emitter
-    # needs but none of them reads the deck to build for itself.
-    shared = _shared_emitter_inputs(dadger, deficit_cost, rho_max, lines_doc)
+    shared = constraints_conv.shared_emitter_inputs(
+        dadger, deficit_cost, rho_max, lines_doc
+    )
 
-    # Read the deck's LIBs-era electrical-constraint file (the LIBS index's
-    # RESTRICAO-ELETRICA-ESPECIAL entry, resolved by discover_decomp_files)
-    # once: both the narrowed detect_libs_electrical decision and the
-    # generic-constraint emitter below thread this same `libs_electrical_model`,
-    # so neither can disagree about whether the deck's long-form subset
-    # converted. `read_libs_electrical` returns `None` for a short-form-only
-    # (RE/RE-* or date-indexed) file -- that fallback stays on
-    # detect_libs_electrical's flat warning.
     libs_electrical_model: libs_electrical_conv.LibsElectricalModel | None = None
     libs_file = case.files.libs_restricao_eletrica
     restricoes = case.libs_restricao_eletrica
@@ -2743,43 +2466,61 @@ def _emit_and_write(
         unread = unread_lines_diagnostic(libs_file, restricoes.data)
         if unread is not None:
             dx.emit(unread, logger=_LOG)
-        libs_electrical_model = libs_electrical_conv.read_libs_electrical(
-            restricoes,
-            calendar,
-            source=libs_file,
-            gnl_thermal_codes=_gnl_thermal_codes(artifacts.gnl_model, id_map),
-        )
+        try:
+            libs_electrical_model = libs_electrical_conv.read_libs_electrical(
+                restricoes, calendar
+            )
+        except FieldParseError as err:
+            raise FieldParseError(
+                f"{libs_file.name}: {err}", path=str(libs_file), field=err.field
+            ) from err
 
-    special_generics = _emit_special_constraint_generics(
-        artifacts, shared, census=census, pumping_ids=pumping_ids
+    special = constraints_conv.emit_special_generics(
+        case,
+        id_map,
+        shared,
+        census=census,
+        pumping_ids=pumping_ids,
+        contracts=contracts,
+        effective=artifacts.effective,
+        ande_bus_load=artifacts.ande_bus_load,
     )
-
-    # The 4th generic-constraint emitter link -- every
-    # LIBs-era long-form electrical restriction that resolved
-    # (`libs_electrical_model`, read once above), spliced after RHE so the
-    # unconditional write block below picks it up automatically, identical in
-    # shape to the three links above. Built only when the deck actually
-    # carries a long-form model, since none of these inputs are otherwise
-    # needed.
-    libs_electrical_result: libs_electrical_emit.LibsElectricalResult | None = None
+    electrical = None
     if libs_electrical_model is not None and libs_file is not None:
-        libs_electrical_result = _emit_libs_electrical_generics(
-            artifacts,
+        gnl_thermal_ids = artifacts.gnl_thermal_ids
+        assert gnl_thermal_ids is not None
+        electrical = electrical_constraints_conv.translate_libs_electrical(
             libs_electrical_model,
-            shared,
+            calendar,
+            electrical_constraints_conv.translation_inputs(
+                case,
+                id_map,
+                calendar,
+                contracts=contracts,
+                unit_group_buses=hydro_conv.unit_group_buses(
+                    case, id_map, effective=artifacts.effective
+                ),
+                gnl_thermal_ids=gnl_thermal_ids,
+                line_map=shared.line_map,
+                reserved=special.reserved,
+                taken=special.taken,
+                default_penalty=shared.big_m,
+            ),
             source=libs_file,
-            availability_values=availability_values,
-            hydros_dict=hydros_dict,
         )
-
-    # Last, so the ids of the deck's own restrictions do not move.
-    ande_generic = _emit_itaipu_ande_generic(artifacts, shared)
-    _write_generic_constraints(
-        writer, id_map, special_generics, libs_electrical_result, ande_generic
-    )
-    _emit_constraint_detection_diagnostics(
-        case, libs_electrical_model, libs_electrical_result
-    )
+    _write_generic_constraints(writer, special.emitted, electrical)
+    electrical_parameters = [] if electrical is None else electrical.parameters
+    # Every `@name` a surviving expression references must resolve, or novomodelo
+    # fails to load the case.
+    if electrical_parameters or any(
+        "@" in constraint["expression"]
+        for result in special.special
+        for constraint in result.constraints
+    ):
+        write_scalar_parameters(
+            writer, append_scalar_parameters(special.parameters, electrical_parameters)
+        )
+    _emit_constraint_detection_diagnostics(case, electrical)
 
     _LOG.info(
         "converted %d buses, %d hydros, %d thermals, %d stages, terminal fan %d",

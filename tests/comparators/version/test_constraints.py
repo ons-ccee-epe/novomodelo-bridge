@@ -8,7 +8,7 @@ difference rule runs over literal frames built by ``resolve_generic_constraints`
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import FrozenInstanceError, dataclass, replace
 from pathlib import Path
 
@@ -49,7 +49,7 @@ from novomodelo_bridge.novomodelo.readers import (
     NovomodeloReadError,
     read_novomodelo_resolved_generic_constraints,
 )
-from tests.conftest import write_generic_constraint_echo
+from tests.conftest import generic_constraint_echo, write_generic_constraint_echo
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
@@ -61,7 +61,7 @@ _LHS_SCHEMA = pl.Schema(
     {"constraint_id": pl.Int32, "stage_id": pl.Int32, "lhs_value": pl.Float64}
 )
 _FILE_WARNING = "constraints/generic_constraints.json could not be read"
-_ECHO = "generic_constraints/resolved_echo.parquet"
+_ECHO = "generic_constraints/rows.parquet"
 _BASELINE_OFFSET, _CANDIDATE_OFFSET = 0, 100
 
 
@@ -604,42 +604,17 @@ class TestCompareGenericConstraints:
 
 def _resolved(
     rows: Sequence[tuple[int, int, int | None, str, float, float | None, float | None]],
+    *,
+    flags: Mapping[int, tuple[bool, bool, bool]] | None = None,
 ) -> ResolvedGenericConstraints:
     """Rows are ``(constraint id, stage, block, variable, coefficient, lower,
-    upper)``; the variable's kind is its text before the parenthesis."""
-    positions: dict[tuple[int, int, int | None], int] = {}
-    term_index = []
-    for cid, stage, block, *_ in rows:
-        key = (cid, stage, block)
-        term_index.append(positions.get(key, 0))
-        positions[key] = term_index[-1] + 1
-    echo = pl.DataFrame(
-        {
-            "constraint_id": [r[0] for r in rows],
-            "stage_id": [r[1] for r in rows],
-            "block_id": [r[2] for r in rows],
-            "term_index": term_index,
-            "variable_kind": [r[3].split("(")[0] for r in rows],
-            "variable": [r[3] for r in rows],
-            "coefficient": [r[4] for r in rows],
-            "bound_lower": [r[5] for r in rows],
-            "bound_upper": [r[6] for r in rows],
-        },
-        schema={
-            "constraint_id": pl.Int32,
-            "stage_id": pl.Int32,
-            "block_id": pl.Int32,
-            "term_index": pl.Int32,
-            "variable_kind": pl.String,
-            "variable": pl.String,
-            "coefficient": pl.Float64,
-            "bound_lower": pl.Float64,
-            "bound_upper": pl.Float64,
-        },
-    )
+    upper)``; *flags* as :func:`tests.conftest.generic_constraint_echo` takes them."""
+    terms = [(cid, f"C{cid}", *rest) for cid, *rest in rows]
     ids = sorted({r[0] for r in rows})
     return resolve_generic_constraints(
-        [{"id": i, "name": f"C{i}"} for i in ids], echo, {}
+        [{"id": i, "name": f"C{i}"} for i in ids],
+        generic_constraint_echo(terms, flags=flags),
+        {},
     )
 
 
@@ -671,6 +646,16 @@ def _one(
 
 
 class TestDefinitionDifferences:
+    def test_a_bound_flag_difference_is_a_bound_difference(self) -> None:
+        baseline = _resolved([_one(0, "hydro_storage(id=3)")])
+        candidate = _resolved(
+            [_one(5, "hydro_storage(id=3)")], flags={5: (False, False, True)}
+        )
+
+        assert _differences(baseline, candidate) == (
+            DifferingConstraint("RE_1", terms=False, bounds=True),
+        )
+
     def test_equal_definitions_with_different_entity_ids_do_not_differ_through_the_map(
         self,
     ) -> None:

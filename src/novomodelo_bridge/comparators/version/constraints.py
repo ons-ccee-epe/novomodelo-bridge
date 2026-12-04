@@ -32,7 +32,10 @@ from novomodelo_bridge.comparators.version.sides import SideInputs, side_tagged
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
-from novomodelo_bridge.novomodelo.constraint_expr import ResolvedGenericConstraints
+from novomodelo_bridge.novomodelo.constraint_expr import (
+    BOUND_FLAGS,
+    ResolvedGenericConstraints,
+)
 from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_required_generic_constraints,
     read_novomodelo_resolved_generic_constraints,
@@ -50,6 +53,8 @@ _Entity = int | tuple[str, int] | None
 _TermKey = tuple[int, int | None, str, _Entity, int | None, _Entity]
 _BoundKey = tuple[int, int | None]
 _Endpoints = tuple[float | None, float | None]
+#: A row's endpoints and its :data:`~novomodelo_bridge.novomodelo.constraint_expr.BOUND_FLAGS`.
+_Bound = tuple[_Endpoints, tuple[bool, ...]]
 
 
 @dataclass(frozen=True)
@@ -138,13 +143,16 @@ def _term_tables(
 
 def _bound_tables(
     resolved: ResolvedGenericConstraints, stages: Collection[int]
-) -> dict[int, dict[_BoundKey, _Endpoints]]:
-    tables: dict[int, dict[_BoundKey, _Endpoints]] = {}
+) -> dict[int, dict[_BoundKey, _Bound]]:
+    tables: dict[int, dict[_BoundKey, _Bound]] = {}
     in_stages = resolved.bounds.filter(pl.col("stage_id").is_in(list(stages)))
     for row in in_stages.iter_rows(named=True):
         tables.setdefault(row["constraint_id"], {})[
             (row["stage_id"], row["block_id"])
-        ] = (row["bound_lower"], row["bound_upper"])
+        ] = (
+            (row["bound_lower"], row["bound_upper"]),
+            tuple(row[flag] for flag in BOUND_FLAGS),
+        )
     return tables
 
 
@@ -167,14 +175,17 @@ def _endpoints_differ(baseline: float | None, candidate: float | None) -> bool:
 
 
 def _bounds_differ(
-    baseline: Mapping[_BoundKey, _Endpoints], candidate: Mapping[_BoundKey, _Endpoints]
+    baseline: Mapping[_BoundKey, _Bound], candidate: Mapping[_BoundKey, _Bound]
 ) -> bool:
     return baseline.keys() != candidate.keys() or any(
-        _endpoints_differ(base_endpoint, candidate_endpoint)
-        for key, endpoints in baseline.items()
-        for base_endpoint, candidate_endpoint in zip(
-            endpoints, candidate[key], strict=True
+        flags != candidate[key][1]
+        or any(
+            _endpoints_differ(base_endpoint, candidate_endpoint)
+            for base_endpoint, candidate_endpoint in zip(
+                endpoints, candidate[key][0], strict=True
+            )
         )
+        for key, (endpoints, flags) in baseline.items()
     )
 
 
@@ -193,7 +204,8 @@ def definition_differences(
     term block and bus, the baseline's entities and buses translated through it;
     a baseline entity without a pair equals no candidate entity. Coefficients
     and bounds compare with a relative tolerance of ``1e-9``, never by absolute
-    difference. The ``expression`` text is not compared: it embeds entity ids.
+    difference, and a row's per-solve and ``active_when`` flags by equality. The
+    ``expression`` text is not compared: it embeds entity ids.
     """
     baseline_terms = _term_tables(baseline, stages, entity_ids)
     candidate_terms = _term_tables(candidate, stages, {})

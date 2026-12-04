@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from collections.abc import Set as AbstractSet
 
+    import pyarrow as pa
+
 SPILLAGE_COST_PER_HM3 = 0.1  # R$/hm³
 TURBINED_COST_PER_HM3 = 0.11  # R$/hm³
 DIVERSION_COST_PER_HM3 = SPILLAGE_COST_PER_HM3  # R$/hm³
@@ -24,6 +26,11 @@ FLOW_SLACK_KEYS = (
     "evaporation_violation_cost",
     "water_withdrawal_violation_cost",
 )
+
+
+def largest_deficit_cost(deficit_costs: Mapping[int, float]) -> float:
+    """The largest of the buses' deficit costs in R$/MWh, the tiers' ``max_deficit``, or 0.0 without one."""
+    return max(deficit_costs.values(), default=0.0)
 
 
 def hard_tier_cost(max_deficit: float) -> float:
@@ -44,6 +51,13 @@ def volume_slack_cost(max_deficit: float, rho_max: float) -> float:
 def max_productivity(productivities: Iterable[float]) -> float:
     """The largest equivalent productivity in MW/(m³/s), zeros included, or 1.0 when there is none."""
     return max(productivities, default=1.0)
+
+
+def max_equivalent_productivity(productivity: pa.Table) -> float:
+    """:func:`max_productivity` of an energy-productivity table's ``equivalent_productivity_mw_per_m3s``."""
+    return max_productivity(
+        productivity["equivalent_productivity_mw_per_m3s"].to_pylist()
+    )
 
 
 def inflow_slack_cost(hydro: Mapping[str, float]) -> float:
