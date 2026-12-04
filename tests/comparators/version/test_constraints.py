@@ -609,7 +609,10 @@ def _resolved(
 ) -> ResolvedGenericConstraints:
     """Rows are ``(constraint id, stage, block, variable, coefficient, lower,
     upper)``; *flags* as :func:`tests.conftest.generic_constraint_echo` takes them."""
-    terms = [(cid, f"C{cid}", *rest) for cid, *rest in rows]
+    terms = [
+        (cid, f"C{cid}", stage, block, variable, coefficient, lower, upper)
+        for cid, stage, block, variable, coefficient, lower, upper in rows
+    ]
     ids = sorted({r[0] for r in rows})
     return resolve_generic_constraints(
         [{"id": i, "name": f"C{i}"} for i in ids],

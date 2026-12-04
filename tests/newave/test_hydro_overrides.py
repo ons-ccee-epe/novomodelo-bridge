@@ -768,6 +768,7 @@ class TestReadGhminPerStage:
 
         for stage in range(study_months, horizon.total_stages):
             source = horizon.post_study_source_stage(stage, seasonalize=True)
+            assert source is not None
             assert per_stage[stage] == pytest.approx(100.0 + source)
         assert 50.0 not in per_stage.values()
 

@@ -397,7 +397,7 @@ def _study_prefix(
         table = pq.read_table(path)
         if "stage_id" not in table.column_names:
             return None
-        below = table.filter(pc.less(table["stage_id"], study_months))
+        below = table.filter(pc.field("stage_id") < study_months)
         return below.drop_columns(sorted(dropped))
     doc = _read_json(path)
     if path.name == "stages.json":

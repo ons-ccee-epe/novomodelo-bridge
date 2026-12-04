@@ -43,7 +43,7 @@ from novomodelo_bridge.core.electrical_language import (
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Generator, Iterator, Mapping
 
 
 @dataclass(frozen=True)
@@ -340,7 +340,7 @@ class _Lowering:
         return total
 
     @contextlib.contextmanager
-    def _folding(self, written: Node, context: str | None) -> Iterator[None]:
+    def _folding(self, written: Node, context: str | None) -> Generator[None]:
         """Refuse the step *written* of a chain when it folds an operation on
         two numbers novomodelo does not fold."""
         try:

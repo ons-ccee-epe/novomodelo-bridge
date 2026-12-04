@@ -2877,6 +2877,15 @@ class TestConstraintsOnShortenedHorizon:
             for s in range(60)
         )
 
+    @staticmethod
+    def _seasonal_tail(horizon: StudyHorizon, stages: range) -> dict[int, float]:
+        tail = {}
+        for t in stages:
+            source = horizon.post_study_source_stage(t, seasonalize=True)
+            assert source is not None
+            tail[t] = 10.0 + source
+        return tail
+
     def test_curve_post_study_follows_the_window(self) -> None:
         horizon = self._horizon(20)
         study = {s: 10.0 + s for s in range(20)}
@@ -2884,10 +2893,7 @@ class TestConstraintsOnShortenedHorizon:
         seasonal = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
         frozen = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=False)
 
-        assert seasonal == study | {
-            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
-            for t in range(20, 32)
-        }
+        assert seasonal == study | self._seasonal_tail(horizon, range(20, 32))
         assert frozen == study | dict.fromkeys(range(20, 32), 29.0)
 
     def test_curve_post_study_rows_are_read_only_at_the_deck_length(self) -> None:
@@ -2900,10 +2906,9 @@ class TestConstraintsOnShortenedHorizon:
         horizon = self._horizon(35)
         pct = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
 
-        assert pct == {s: 10.0 + s for s in range(35)} | {
-            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
-            for t in range(35, 47)
-        }
+        assert pct == {s: 10.0 + s for s in range(35)} | self._seasonal_tail(
+            horizon, range(35, 47)
+        )
         assert 90.0 not in pct.values()
 
     @pytest.mark.parametrize("study_months", [None, 36])
