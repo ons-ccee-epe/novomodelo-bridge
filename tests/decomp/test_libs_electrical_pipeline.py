@@ -999,6 +999,40 @@ class TestDataTerms:
         extra_bus_loads = mocks[_LOAD_STATS_TARGET].call_args.kwargs["extra_bus_loads"]
         assert extra_bus_loads == {(0, stage): list(_ANDE_MW) for stage in range(3)}
 
+    def test_only_the_load_of_the_itaipu_bus_excludes_the_ande_load(
+        self, tmp_path: Path
+    ) -> None:
+        dst = _run_translated(
+            tmp_path,
+            _model(
+                "ger_usih(1) - val_demanda(1) - val_demanda(2) - 0.01*val_demanda_sin"
+            ),
+        )
+
+        assert _constraint(dst, 601)["expression"] == (
+            "hydro_generation(0) - (bus_load_value(0) - @carga_ande) "
+            "- bus_load_value(1) - 0.01 * ((bus_load_value(0) + bus_load_value(1) "
+            "+ bus_load_value(2)) - @carga_ande)"
+        )
+        parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
+        assert [p["name"] for p in parameters[len(_HYDRO_PARAMETERS) :]] == [
+            "carga_ande"
+        ]
+
+    def test_without_the_ande_load_the_load_is_read_as_written(
+        self, tmp_path: Path
+    ) -> None:
+        dst = _run_libs_pipeline(
+            tmp_path,
+            libs_restricao_eletrica=_LIBS_CSV,
+            libs_electrical_model=_model("ger_usih(1) - val_demanda(1)"),
+            second_plant_code=_ITAIPU_CODE,
+        )
+
+        assert _constraint(dst, 601)["expression"] == (
+            "hydro_generation(0) - bus_load_value(0)"
+        )
+
     def test_a_deck_without_ri_and_pq_writes_only_the_declared_alias(
         self, tmp_path: Path
     ) -> None:

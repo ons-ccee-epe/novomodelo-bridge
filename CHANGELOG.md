@@ -121,6 +121,9 @@ links are cobre-bridge's.
 - **BREAKING: `convert decomp` stops with `source-field-parse` on a
   `dadger.rvN` whose `CI` and `CE` records share a contract number.** Give
   each contract its own number.
+- **BREAKING: `convert decomp` stops with `source-unsupported` on a LIBS
+  electrical file that declares its own `carga_ande`** and reads the Itaipu
+  submarket or system load beside an `RI` ANDE load. Rename the declaration.
 - **BREAKING: `convert decomp`, `check decomp` and `compare decomp` refuse more
   `dadger.rvN` `CD` curves.** A blank, zero or non-increasing cost or a stage
   outside the study gives `source-field-parse`; a curve starting after stage 1
