@@ -144,7 +144,10 @@ the ANDE load, every load term that reads that bus is written as itself minus
 that bus, and every `val_demanda_sin` and `demanda_sin`, in a constraint, an
 expression and an activation rule alike. The `carga_ande` parameter is then
 written over the cells that read it. The bus itself keeps the ANDE load, which
-its energy balance needs.
+its energy balance needs. A file that declares its own `carga_ande`, as an
+alias or an expression, would take the place of that parameter, so a text with
+one of those load terms then stops the conversion, as not converted yet: rename
+the declaration where the file declares and cites it.
 
 novomodelo selects between the branches of a `se` only where they differ in
 constants and data: both branches must write the same LP terms with the same

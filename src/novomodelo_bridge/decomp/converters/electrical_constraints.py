@@ -360,9 +360,13 @@ def net_ande_load(
     Raises:
         MalformedElectricalExpression: a text does not parse; the message
             names the restriction, expression or activation rule that writes it.
+        UnsupportedSourceError: a text holds a load term to net while *model*
+            declares its own :data:`ANDE_DATA_TERM`, which would take the place
+            of the ANDE load.
     """
     if not ande_submarkets:
         return model
+    declared = classify_name(ANDE_DATA_TERM, model)
 
     def net(node: Node) -> Node:
         match node:
@@ -390,7 +394,19 @@ def net_ande_load(
     def rewrite(text: str, parse: Callable[[str], Node], context: str) -> str:
         tree = parse_in_context(parse, text, context)
         netted = net(tree)
-        return text if netted == tree else render(netted)
+        if netted == tree:
+            return text
+        if declared is not NameKind.DATA:
+            kind = "alias" if declared is NameKind.ALIAS else "expression"
+            raise UnsupportedSourceError(
+                f"{context}: electrical expression {text!r} reads the load of "
+                "Itaipu's submarket or the system load, which exclude the ANDE "
+                "load of the RI register, and the file declares its own "
+                f"{ANDE_DATA_TERM} as an {kind}. Reading those loads beside a "
+                f"declared {ANDE_DATA_TERM} is not converted yet, so rename the "
+                f"{kind} where the file declares and cites it."
+            )
+        return render(netted)
 
     def restriction_texts(
         code: int, restriction: ElectricalRestriction
@@ -518,10 +534,11 @@ def translate_libs_electrical(
     constraints in novomodelo's vocabulary and ids (:func:`build_generic_outputs`).
 
     Raises:
-        FieldParseError: as :func:`build_generic_outputs` raises
+        FieldParseError: as :func:`net_ande_load` and
+            :func:`build_generic_outputs` raise
             :class:`MalformedElectricalExpression`, naming *source*.
-        UnsupportedSourceError: as :func:`build_generic_outputs`, naming
-            *source*.
+        UnsupportedSourceError: as :func:`net_ande_load` and
+            :func:`build_generic_outputs`, naming *source*.
         ValueError: as :func:`build_generic_outputs`.
     """
     try:

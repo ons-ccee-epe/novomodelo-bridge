@@ -12,6 +12,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.electrical_language import MalformedElectricalExpression
 from novomodelo_bridge.core.electrical_translate import EntityTables
+from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.decomp.converters.electrical_constraints import (
     GenericOutputs,
     build_generic_outputs,
@@ -22,6 +23,8 @@ from novomodelo_bridge.decomp.converters.libs_electrical import (
     read_libs_electrical,
 )
 from tests.decomp.conftest import (
+    alias,
+    alias_valor,
     expressao,
     habilita,
     re_formula,
@@ -269,3 +272,45 @@ def test_a_text_that_does_not_parse_names_where_it_is_written(
         MalformedElectricalExpression, match=f"^{where}: electrical expression "
     ):
         net_ande_load(model, _ANDE_SUBMARKETS)
+
+
+_DECLARED_CARGA_ANDE = {
+    "alias": {
+        "alias_eletrico": alias((1, "carga_ande")),
+        "alias_eletrico_valor_periodo_patamar": alias_valor((1, 1, 2, None, 10.0)),
+    },
+    "expression": {"expressao_eletrica": expressao((1, "carga_ande", "ger_usih(6)"))},
+}
+
+
+@pytest.mark.parametrize("kind", list(_DECLARED_CARGA_ANDE))
+def test_a_netted_load_beside_a_declared_carga_ande_is_not_converted_yet(
+    kind: str,
+) -> None:
+    model = _model(
+        {**_DECLARED_CARGA_ANDE[kind], "restricao_eletrica_inequacao": _KEPT}
+    )
+
+    with pytest.raises(
+        UnsupportedSourceError,
+        match=rf"^restriction 101: .* carga_ande as an {kind}\. .* not converted yet",
+    ):
+        net_ande_load(model, _ANDE_SUBMARKETS)
+
+
+def test_a_declared_carga_ande_is_read_where_no_load_is_netted() -> None:
+    outputs = _netted(
+        {
+            **_DECLARED_CARGA_ANDE["alias"],
+            "restricao_eletrica_inequacao": re_inequacao(
+                (101, "ger_usih(6)", "<=", "val_demanda(4) + carga_ande"),
+            ),
+        }
+    )
+
+    assert [record["expression"] for record in outputs.constraints] == [
+        "hydro_generation(0) <= bus_load_value(1) + @carga_ande"
+    ]
+    assert [entry["block_values"] for entry in outputs.parameters] == [
+        [[stage, block, 10.0] for stage in range(2) for block in range(2)]
+    ]
