@@ -79,10 +79,6 @@ links are cobre-bridge's.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
   times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
   is unchanged. Results change; reconvert DECOMP cases.
-- **`convert decomp` takes the `RI` ANDE load out of the Itaipu submarket and
-  system load terms of the electrical constraints**, as DECOMP's loads exclude
-  it. Limits and activation rules that read those loads change; reconvert
-  DECOMP decks with an `RI` ANDE load.
 
 #### Check
 
