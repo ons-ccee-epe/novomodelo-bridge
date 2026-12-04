@@ -14,6 +14,12 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`convert newave --force` removes a `post_study_stages.json` left in the
+  output directory by an earlier `convert decomp`**, which made novomodelo
+  refuse the case.
+
 ## [0.23.0] - 2026-12-04
 
 Pairs the bridge with the **novomodelo 0.23.0** release and pins

@@ -27,6 +27,7 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core import emission_checks
 from novomodelo_bridge.core.bound_merge import merge_bound_tables
 from novomodelo_bridge.core.conversion import (
+    LEGACY_BOUNDARY_FILES,
     ClearedArtifacts,
     ConversionReport,
     run_conversion,
@@ -103,11 +104,8 @@ DECOMP_CLEARED_ARTIFACTS = ClearedArtifacts(
         "stages.json",
         "penalties.json",
         "boundary_conditions.json",
-        "initial_conditions.json",
+        *LEGACY_BOUNDARY_FILES,
         "conversion_manifest.json",
-        # DECOMP-only, conditional, root-level artifacts a re-run may not
-        # reproduce; the NEWAVE set never lists these.
-        "post_study_stages.json",
     ),
 )
 
