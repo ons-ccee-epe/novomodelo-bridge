@@ -1,7 +1,7 @@
 """Unit tests for the check-family CLI args.
 
-Tier 1 — pure Python, imports no novomodelo. Pins ``_run_check``/
-``_run_decomp_check`` taking the typed ``CheckArgs``, and the
+Tier 1 — pure Python, imports no novomodelo. Pins ``_run_check`` taking the typed
+``NewaveCheckArgs`` and ``_run_decomp_check`` the typed ``CheckArgs``, and the
 ``--no-color``-aware console split between the checklist (stdout) and
 diagnostics (stderr) it threads through
 :func:`novomodelo_bridge.ui.console.render_checklist`.
@@ -21,7 +21,7 @@ from rich.console import Console
 from typer.testing import CliRunner, Result
 
 from novomodelo_bridge.cli import app
-from novomodelo_bridge.cli.args import CheckArgs
+from novomodelo_bridge.cli.args import CheckArgs, NewaveCheckArgs
 from novomodelo_bridge.cli.check import _run_check, _run_decomp_check
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity
 from novomodelo_bridge.core.preflight import (
@@ -107,14 +107,19 @@ def _warnings_result() -> PreflightResult:
 
 
 class TestCheckHandlerSignatures:
-    """Both check handlers are typed on ``CheckArgs``, not ``SimpleNamespace``."""
+    """Each check handler is typed on its track's args class, not
+    ``SimpleNamespace``."""
 
-    @pytest.mark.parametrize("func", [_run_check, _run_decomp_check])
-    def test_args_parameter_is_annotated_check_args(
-        self, func: typing.Callable[..., None]
+    @pytest.mark.parametrize(
+        ("func", "expected"),
+        [(_run_check, NewaveCheckArgs), (_run_decomp_check, CheckArgs)],
+        ids=["newave", "decomp"],
+    )
+    def test_args_parameter_is_annotated_track_args(
+        self, func: typing.Callable[..., None], expected: type[CheckArgs]
     ) -> None:
         hints = typing.get_type_hints(func)
-        assert hints["args"] is CheckArgs
+        assert hints["args"] is expected
 
     @pytest.mark.parametrize("func", [_run_check, _run_decomp_check])
     def test_does_not_reference_simple_namespace(
@@ -528,6 +533,138 @@ class TestCheckCommand:
 
         assert code == 0
         assert sorted(p.name for p in src.iterdir()) == before
+
+    @pytest.mark.parametrize(
+        ("flags", "expected"),
+        [
+            pytest.param(["--study-months", "36"], 36, id="given"),
+            pytest.param([], None, id="absent"),
+        ],
+    )
+    def test_check_newave_passes_study_months_to_preflight(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        flags: list[str],
+        expected: int | None,
+    ) -> None:
+        with patch(
+            "novomodelo_bridge.newave.preflight.run_preflight",
+            return_value=self._result(PreflightVerdict.OK),
+        ) as preflight:
+            code, _, _ = self._invoke_main(
+                ["check", "newave", str(tmp_path / "case"), *flags], monkeypatch
+            )
+
+        assert code == 0
+        assert preflight.call_args.kwargs["study_months"] == expected
+
+    @pytest.mark.parametrize(
+        ("flags", "expected"),
+        [
+            pytest.param(["--post-study-months", "18"], 18, id="given"),
+            pytest.param(["--post-study-months", "0"], 0, id="zero"),
+            pytest.param([], None, id="absent"),
+        ],
+    )
+    def test_check_newave_passes_post_study_months_to_preflight(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        flags: list[str],
+        expected: int | None,
+    ) -> None:
+        with patch(
+            "novomodelo_bridge.newave.preflight.run_preflight",
+            return_value=self._result(PreflightVerdict.OK),
+        ) as preflight:
+            code, _, _ = self._invoke_main(
+                ["check", "newave", str(tmp_path / "case"), *flags], monkeypatch
+            )
+
+        assert code == 0
+        assert preflight.call_args.kwargs["post_study_months"] == expected
+
+    def test_check_study_months_below_the_floor_is_a_usage_error(
+        self, tmp_path: Path
+    ) -> None:
+        result = _invoke(
+            ["check", "newave", str(tmp_path / "case"), "--study-months", "11"]
+            + ["--json"]
+        )
+
+        assert result.exit_code == 2
+        [diagnostic] = json.loads(result.stdout)["diagnostics"]
+        assert diagnostic["code"] == "usage-error"
+        assert diagnostic["summary"].startswith("Invalid value for '--study-months'")
+
+    def test_check_post_study_months_below_zero_is_a_usage_error(
+        self, tmp_path: Path
+    ) -> None:
+        result = _invoke(
+            ["check", "newave", str(tmp_path / "case"), "--post-study-months", "-1"]
+            + ["--json"]
+        )
+
+        assert result.exit_code == 2
+        [diagnostic] = json.loads(result.stdout)["diagnostics"]
+        assert diagnostic["code"] == "usage-error"
+        assert diagnostic["summary"].startswith(
+            "Invalid value for '--post-study-months'"
+        )
+
+    def test_check_decomp_has_no_study_months(self, tmp_path: Path) -> None:
+        result = _invoke(["check", "decomp", str(tmp_path), "--study-months", "36"])
+
+        assert result.exit_code == 2
+        assert "No such option" in result.output
+
+    def test_check_decomp_has_no_post_study_months(self, tmp_path: Path) -> None:
+        result = _invoke(
+            ["check", "decomp", str(tmp_path), "--post-study-months", "18"]
+        )
+
+        assert result.exit_code == 2
+        assert "No such option" in result.output
+
+    def test_check_study_months_above_the_deck_exits_2(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = _invoke(
+            ["check", "newave", str(newave_mini_deck), "--study-months", "54", "--json"]
+        )
+
+        assert result.exit_code == 2
+        document = json.loads(result.stdout)
+        assert document["status"] == "will-not-convert"
+        [error] = [d for d in document["diagnostics"] if d["severity"] == "error"]
+        assert error["code"] == "study-months-out-of-range"
+        codes = [d["code"] for d in document["diagnostics"]]
+        assert codes.count("study-months-out-of-range") == 1
+
+    def test_check_post_study_months_exits_0_with_the_summary(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = _invoke(
+            [
+                "check",
+                "newave",
+                str(newave_mini_deck),
+                "--post-study-months",
+                "24",
+                "--json",
+            ]
+        )
+
+        assert result.exit_code == 0
+        document = json.loads(result.stdout)
+        assert document["status"] == "ok"
+        [summary] = [
+            d
+            for d in document["diagnostics"]
+            if d["code"] == "study-horizon-post-study-changed"
+        ]
+        assert summary["severity"] == "info"
 
     # -- E2E test (real discovery failure via subprocess) -------------------
 

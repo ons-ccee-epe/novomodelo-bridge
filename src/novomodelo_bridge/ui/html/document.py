@@ -9,6 +9,8 @@ from plotly.offline import get_plotlyjs_version
 
 _PLOTLYJS_VERSION = get_plotlyjs_version()
 
+NOTE_STYLE = "color:#374151;margin:0 0 12px"
+
 
 def escape_text(value: object) -> str:
     """Escape *value* for use as HTML **text** content (e.g. inside ``<td>``).

@@ -1,7 +1,8 @@
 """Subprocess tests for the ``convert`` early-exit failure paths.
 
-Tier 1 — pure Python, imports no novomodelo. Locks in the typed ``ConvertArgs``
-of ``_run_newave_conversion``/``_run_decomp_conversion``, and that a missing
+Tier 1 — pure Python, imports no novomodelo. Locks in the per-track typed args
+(``NewaveConvertArgs``, ``DecompConvertArgs``) of
+``_run_newave_conversion``/``_run_decomp_conversion``, and that a missing
 source or an occupied destination ends a ``--json`` run with one error
 envelope instead of empty stdout.
 """
@@ -15,7 +16,11 @@ from pathlib import Path
 
 import pytest
 
-from novomodelo_bridge.cli.args import ConvertArgs
+from novomodelo_bridge.cli.args import (
+    ConvertArgs,
+    DecompConvertArgs,
+    NewaveConvertArgs,
+)
 from novomodelo_bridge.cli.convert import _run_decomp_conversion, _run_newave_conversion
 from tests.cli.conftest import _panel_text, _run_cli_subprocess
 from tests.conftest import _make_fake_newave_dir
@@ -105,14 +110,21 @@ class TestConvertDestNotEmptyFailpath:
 
 
 class TestConvertHandlerSignatures:
-    """Both handlers are typed on ``ConvertArgs``, not ``SimpleNamespace``."""
+    """Each handler is typed on its track's args, not ``SimpleNamespace``."""
 
-    @pytest.mark.parametrize("func", [_run_newave_conversion, _run_decomp_conversion])
-    def test_args_parameter_is_annotated_convert_args(
-        self, func: typing.Callable[..., None]
+    @pytest.mark.parametrize(
+        ("func", "expected"),
+        [
+            (_run_newave_conversion, NewaveConvertArgs),
+            (_run_decomp_conversion, DecompConvertArgs),
+        ],
+        ids=["newave", "decomp"],
+    )
+    def test_args_parameter_is_annotated_track_args(
+        self, func: typing.Callable[..., None], expected: type[ConvertArgs]
     ) -> None:
         hints = typing.get_type_hints(func)
-        assert hints["args"] is ConvertArgs
+        assert hints["args"] is expected
 
     @pytest.mark.parametrize("func", [_run_newave_conversion, _run_decomp_conversion])
     def test_does_not_reference_simple_namespace(

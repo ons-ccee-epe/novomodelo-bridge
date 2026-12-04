@@ -30,7 +30,11 @@ from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.hydro.overrides import (
     _apply_permanent_overrides,
 )
-from novomodelo_bridge.newave.filling import ExpansionConfig, exph_unit_rows
+from novomodelo_bridge.newave.filling import (
+    ExpansionConfig,
+    exph_dropped_machines,
+    exph_unit_rows,
+)
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 
 _LOG = logging.getLogger(__name__)
@@ -97,10 +101,12 @@ def operating_storage_range(hreg: pd.Series) -> tuple[float, float]:
 def _expansion_configs(
     case: NewaveCase, cadastro: pd.DataFrame
 ) -> dict[int, ExpansionConfig]:
-    """``{code: config}`` for every active ``EE`` plant with a machine still to enter.
+    """``{code: config}`` for every active ``EE`` plant with a machine still to enter,
+    or dated after a shortened horizon's transition.
 
     *cadastro* is the permanent-override-corrected registry (the study-start
-    configuration); the uncorrected ``case.hidr.cadastro`` holds the final one.
+    configuration); the uncorrected ``case.hidr.cadastro`` holds the final one,
+    less the machines dated after the transition, which never enter.
     """
     exph_df = case.exph.expansoes if case.exph is not None else None
     if exph_df is None or exph_df.empty:
@@ -112,10 +118,9 @@ def _expansion_configs(
         code = int(row["codigo_usina"])
         if str(row["usina_existente"]).strip() != "EE" or code not in cadastro.index:
             continue
-        unit_rows = exph_unit_rows(
-            exph_df, code, horizon.start_year, horizon.start_month
-        )
-        if not unit_rows:
+        unit_rows = exph_unit_rows(exph_df, code, horizon)
+        dropped = exph_dropped_machines(exph_df, code, horizon)
+        if not (unit_rows or dropped):
             continue
         final = registry.loc[code]
         start = cadastro.loc[code]
@@ -123,7 +128,8 @@ def _expansion_configs(
         n_start = int(start["numero_conjuntos_maquinas"])
         configs[code] = ExpansionConfig(
             registry_counts={
-                c: int(final[f"maquinas_conjunto_{c}"]) for c in range(1, n_final + 1)
+                c: int(final[f"maquinas_conjunto_{c}"]) - dropped[c]
+                for c in range(1, n_final + 1)
             },
             start_counts={
                 c: int(start[f"maquinas_conjunto_{c}"]) if c <= n_start else 0

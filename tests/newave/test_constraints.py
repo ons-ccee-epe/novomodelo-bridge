@@ -12,7 +12,6 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
-from novomodelo_bridge.core.electrical_expression import ParsedTerm
 from novomodelo_bridge.core.errors import (
     FieldParseError,
     SourceFileError,
@@ -28,16 +27,19 @@ from novomodelo_bridge.core.generic_constraint_format import GENERIC_BOUNDS_COLU
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.constraints import (
+    ElectricConstraintResult,
     _cascade_sum,
     _curve_seasonalizes,
-    _demand_context,
     _ElectricConstraintSkip,
     _ElectricExpression,
     _ElectricTermSkip,
+    _entity_tables,
     _formula_expression,
+    _Formulas,
     _is_stored_energy_reservoir,
     _parse_re_dat,
-    _read_formulas,
+    _translate_formulas,
+    _vminop_pct_by_stage,
     _warn_if_non_fixa_penalization,
     compute_accumulated_integrated_productivities,
     compute_accumulated_productivities,
@@ -45,6 +47,7 @@ from novomodelo_bridge.newave.converters.constraints import (
     convert_electric_constraints,
     convert_vminop_constraints,
 )
+from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo.scalar_parameters import build_scalar_parameters
 from tests.conftest import make_case, make_nw_files
@@ -554,10 +557,10 @@ _CSV = Path("restricao-eletrica.csv")
 
 
 class TestElectricFormula:
-    """A restricao-eletrica.csv formula read and laid on the case's entities."""
+    """A restricao-eletrica.csv formula translated onto the case's entities."""
 
     # Ids follow the sorted codes: hydros 66 -> 0, 204 -> 1, ..., 287 -> 5;
-    # thermal 7 -> 0; lines number the sorted subsystem pairs. Plant 300 is a
+    # thermal 7 -> 0; subsystems 1 -> 0, 2 -> 1, ..., 11 -> 4. Plant 300 is a
     # confhd.dat plant that generates nothing, left out of the id map.
     _ID_MAP = NewaveIdMap(
         subsystem_ids=[1, 2, 3, 4, 11],
@@ -567,22 +570,22 @@ class TestElectricFormula:
     _LINES = {(1, 2): 0, (1, 3): 1, (1, 4): 2, (1, 11): 3, (3, 11): 4, (4, 11): 5}
     _IDLE = frozenset({300})
 
+    def _formulas(self, formula: str, **others: str) -> _Formulas:
+        """The file's formulas translated: *formula* as constraint 1's, and
+        *others* (``c2=...``) as the other constraints'."""
+        formulas = {1: formula} | {
+            int(name.removeprefix("c")): text for name, text in others.items()
+        }
+        tables = _entity_tables(self._ID_MAP, self._LINES, self._IDLE)
+        return _translate_formulas(formulas, tables, _CSV)
+
     def _translate(
         self, formula: str, **others: str
     ) -> tuple[_ElectricExpression | _ElectricConstraintSkip, list[_ElectricTermSkip]]:
-        """Constraint 1's translation of *formula*, with *others* (``c2=...``)
-        as the file's other constraints, and the terms it left out."""
-        expressions = {1: formula} | {
-            int(name.removeprefix("c")): text for name, text in others.items()
-        }
-        read = _read_formulas(expressions, _CSV)[1]
-        if isinstance(read, _ElectricConstraintSkip):
-            return read, []
+        """Constraint 1's expression or skip, and the terms it left out."""
+        translations = self._formulas(formula, **others).translations
         skips: list[_ElectricTermSkip] = []
-        expression = _formula_expression(
-            1, read, self._ID_MAP, self._LINES, self._IDLE, skips
-        )
-        return expression, skips
+        return _formula_expression(1, translations[1], skips), skips
 
     def _text(self, formula: str, **others: str) -> str:
         expression, skips = self._translate(formula, **others)
@@ -598,15 +601,19 @@ class TestElectricFormula:
                 "hydro_generation(4) + hydro_generation(5)",
             ),
             ("0.5ger_usih(66)", "0.5 * hydro_generation(0)"),
+            ("2 ger_usih(66)", "2 * hydro_generation(0)"),
             ("ger_usit(7)", "thermal_generation(0)"),
             (
                 "1.0ener_interc(2,1) + 0.5ger_usih(66)",
-                "line_reverse(0) + 0.5 * hydro_generation(0)",
+                "1.0 * line_flow(source_bus=1, target_bus=0) "
+                "+ 0.5 * hydro_generation(0)",
             ),
             (
                 "2(ger_usih(66) - ger_usih(204))",
-                "2.0 * hydro_generation(0) - 2.0 * hydro_generation(1)",
+                "2 * (hydro_generation(0) - hydro_generation(1))",
             ),
+            ("ger_usih(66) * 2", "hydro_generation(0) * 2"),
+            ("ger_usih(66) / 4", "hydro_generation(0) / 4"),
         ],
     )
     def test_a_decision_term_becomes_its_case_variable(
@@ -614,28 +621,221 @@ class TestElectricFormula:
     ) -> None:
         assert self._text(formula) == text
 
-    def test_ener_interc_names_the_line_by_its_direction(self) -> None:
+    def test_ener_interc_names_the_flow_by_its_direction(self) -> None:
         """The source model's interchange is non-negative and directional,
-        so the pair's order picks ``line_direct`` or ``line_reverse`` and the
-        coefficient keeps its sign."""
-        assert self._text("1.0ener_interc(1,2)") == "line_direct(0)"
-        assert self._text("1.0ener_interc(2,1)") == "line_reverse(0)"
+        so the pair's order picks the flow's source and target buses."""
+        assert self._text("ener_interc(1,2)") == "line_flow(source_bus=0, target_bus=1)"
+        assert self._text("ener_interc(2,1)") == "line_flow(source_bus=1, target_bus=0)"
 
-    def test_re_inlines_another_constraint_of_the_file(self) -> None:
-        assert (
-            self._text("re(2) + ger_usih(66)", c2="ger_usih(204)")
-            == "hydro_generation(1) + hydro_generation(0)"
+    def test_re_reads_another_constraint_as_a_named_expression(self) -> None:
+        formulas = self._formulas(
+            "re(2) + ger_usih(66)", c2="re(3)", c3="ger_usih(204)", c4="ger_usit(7)"
         )
 
-    def test_demand_and_constant_terms_are_kept_for_the_limits(self) -> None:
-        expression, _ = self._translate("ger_usih(66) - demanda(1) + 100")
-
-        assert isinstance(expression, _ElectricExpression)
-        assert expression.text == "hydro_generation(0)"
-        assert [(t.coefficient, t.token) for t in expression.data_terms] == [
-            (-1.0, "demanda"),
-            (100.0, "__const__"),
+        assert formulas.translations[1].text == (
+            "@restriction_2_formula + hydro_generation(0)"
+        )
+        assert formulas.expression_records([1]) == [
+            {"name": "restriction_2_formula", "expression": "@restriction_3_formula"},
+            {"name": "restriction_3_formula", "expression": "hydro_generation(1)"},
         ]
+        assert formulas.expression_records([4]) == []
+
+    @pytest.mark.parametrize(
+        ("others", "cycle"),
+        [
+            ({}, "constraint 1 -> constraint 1"),
+            (
+                {"c2": "ger_usih(66) + re(1)"},
+                "constraint 1 -> constraint 2 -> constraint 1",
+            ),
+        ],
+    )
+    def test_formulas_that_read_each_other_in_a_cycle_are_refused(
+        self, others: dict[str, str], cycle: str
+    ) -> None:
+        formula = "re(2)" if others else "re(1)"
+
+        with pytest.raises(FieldParseError) as err:
+            self._formulas(formula, **others)
+
+        assert str(err.value) == (
+            f"restricao-eletrica.csv: electrical expressions form a cycle: {cycle}"
+        )
+        assert (err.value.path, err.value.field) == (str(_CSV), "RE")
+
+    @pytest.mark.parametrize(
+        ("formula", "text", "load_terms"),
+        [
+            (
+                "ger_usih(66) - demanda(1) + 100",
+                "hydro_generation(0) - bus_load_value(0) + 100",
+                ("demanda(1)",),
+            ),
+            (
+                "ger_usih(66) - val_demanda(2)",
+                "hydro_generation(0) - bus_load_value(1)",
+                (),
+            ),
+            (
+                "ger_usih(66) - demanda_sin",
+                "hydro_generation(0) - (bus_load_value(0) + bus_load_value(1) "
+                "+ bus_load_value(2) + bus_load_value(3) + bus_load_value(4))",
+                ("demanda_sin",),
+            ),
+        ],
+    )
+    def test_a_demand_term_reads_the_bus_load(
+        self, formula: str, text: str, load_terms: tuple[str, ...]
+    ) -> None:
+        """A demand is the case's bus load, all buses' for the system; a bare
+        ``demanda`` or ``demanda_sin`` is listed as an LP load term."""
+        expression, skips = self._translate(formula)
+
+        assert expression == _ElectricExpression(text, load_terms)
+        assert skips == []
+
+    @pytest.mark.parametrize(
+        ("formula", "text"),
+        [
+            (
+                "ger_usih(66) + se(demanda(1) > 10, 100, 0)",
+                "hydro_generation(0) + if(bus_load_value(0) > 10, 100, 0)",
+            ),
+            (
+                "se(demanda(1) > 10, 2ger_usih(66) + 100, 2ger_usih(66))",
+                "if(bus_load_value(0) > 10, 2 * hydro_generation(0) + 100, "
+                "2 * hydro_generation(0))",
+            ),
+        ],
+    )
+    def test_a_se_becomes_an_if(self, formula: str, text: str) -> None:
+        assert self._text(formula) == text
+
+    @pytest.mark.parametrize(
+        ("formula", "others"),
+        [
+            ("se(demanda(1) > 10, ger_usih(66), ger_usih(204))", {}),
+            ("se(demanda(1) > 10, ger_usih(66), 0)", {}),
+            ("se(demanda(1) > 10, re(2), ger_usih(66))", {"c2": "ger_usih(204)"}),
+        ],
+    )
+    def test_a_se_whose_branches_write_different_lp_terms_is_refused(
+        self, formula: str, others: dict[str, str]
+    ) -> None:
+        with pytest.raises(UnsupportedSourceError) as err:
+            self._formulas(formula, **others)
+
+        assert str(err.value).startswith(
+            f"restricao-eletrica.csv: constraint 1: electrical expression {formula!r}"
+        )
+        assert "the branches of the se write different LP terms" in str(err.value)
+        assert (err.value.path, err.value.field) == (str(_CSV), "RE")
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-unsupported"
+
+    @pytest.mark.parametrize(
+        ("formula", "others", "cited"),
+        [
+            ("se(ger_usih(66) > 0, 1, 0) + ger_usih(204)", {}, "ger_usih(66)"),
+            (
+                "se(re(2) > 0, 1, 0) + ger_usih(204)",
+                {"c2": "ger_usit(7)"},
+                "re(2), which reads ger_usit(7)",
+            ),
+        ],
+    )
+    def test_a_condition_that_reads_a_decision_term_is_refused(
+        self, formula: str, others: dict[str, str], cited: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as err:
+            self._formulas(formula, **others)
+
+        assert str(err.value) == (
+            f"restricao-eletrica.csv: constraint 1: electrical expression {formula!r}: "
+            f"{cited}: a condition reads input data only, not a decision variable"
+        )
+        assert (err.value.path, err.value.field) == (str(_CSV), "RE")
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
+    @pytest.mark.parametrize(
+        ("formula", "others", "cited", "problem"),
+        [
+            pytest.param(
+                "ger_usih(66) * ger_usih(204)",
+                {},
+                "ger_usih(66) * ger_usih(204)",
+                "a product of two LP terms is not linear",
+                id="a-product-of-decision-terms",
+            ),
+            pytest.param(
+                "re(2) * ger_usih(66)",
+                {"c2": "ger_usih(204)"},
+                "re(2) * ger_usih(66)",
+                "a product of two LP terms is not linear",
+                id="a-product-through-re",
+            ),
+            pytest.param(
+                "100 / ger_usih(66)",
+                {},
+                "100 / ger_usih(66)",
+                "a division by an expression that reads an LP term is not linear",
+                id="a-division-by-a-decision-term",
+            ),
+            pytest.param(
+                "ger_usih(66) / 0",
+                {},
+                "ger_usih(66) / 0",
+                "a division by zero",
+                id="a-division-by-zero",
+            ),
+            pytest.param(
+                "1E+308 * 10 * ger_usih(66)",
+                {},
+                "1E+308 * 10",
+                "evaluates to a value that is not finite",
+                id="a-value-that-is-not-finite",
+            ),
+        ],
+    )
+    def test_a_formula_that_is_not_linear_is_refused(
+        self, formula: str, others: dict[str, str], cited: str, problem: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as err:
+            self._formulas(formula, **others)
+
+        assert str(err.value) == (
+            f"restricao-eletrica.csv: constraint 1: electrical expression {formula!r}: "
+            f"{cited}: {problem}"
+        )
+        assert (err.value.path, err.value.field) == (str(_CSV), "RE")
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-field-parse"
+
+    def test_a_condition_that_reads_a_formula_of_data_converts(self) -> None:
+        text = self._text("se(re(2) > 0, 1, 0) + ger_usih(66)", c2="demanda(1) + 100")
+
+        assert text == "if(@restriction_2_formula > 0, 1, 0) + hydro_generation(0)"
+
+    @pytest.mark.parametrize(
+        "formula",
+        [
+            "se(disp_usih(66) > 0, 1, 0) + ger_usih(204)",
+            "disp_usih(66) * ger_usih(66)",
+        ],
+    )
+    def test_an_availability_novomodelo_refuses_is_not_converted_first(
+        self, formula: str
+    ) -> None:
+        """The case has no availability term, so the constraint is left out
+        before novomodelo's refusal of one in a condition, or as a
+        coefficient, applies."""
+        expression, skips = self._translate(formula)
+
+        assert isinstance(expression, _ElectricConstraintSkip)
+        assert (expression.kind, expression.term) == ("unsupported", "disp_usih(66)")
+        assert skips == []
 
     @pytest.mark.parametrize(
         ("kind", "formula", "code"),
@@ -654,11 +854,10 @@ class TestElectricFormula:
             (1, kind, code, "restricao-eletrica.csv")
         ]
 
-    def test_a_pair_without_interchange_is_left_out_of_the_sum(self) -> None:
+    def test_a_pair_without_interchange_is_zero_in_the_sum(self) -> None:
         expression, skips = self._translate("ger_usih(66) + ener_interc(2,3)")
 
-        assert isinstance(expression, _ElectricExpression)
-        assert expression.text == "hydro_generation(0)"
+        assert expression == _ElectricExpression("hydro_generation(0) + 0")
         assert [(s.kind, s.sys_from, s.sys_to) for s in skips] == [("no-line", 2, 3)]
 
     def test_a_pair_without_interchange_alone_leaves_no_sum(self) -> None:
@@ -666,11 +865,15 @@ class TestElectricFormula:
 
         assert expression == _ElectricConstraintSkip(1, "termless")
 
-    def test_a_plant_that_generates_nothing_is_left_out_of_the_sum(self) -> None:
+    def test_a_formula_of_data_only_leaves_no_sum(self) -> None:
+        expression, _ = self._translate("demanda(1) + 100")
+
+        assert expression == _ElectricConstraintSkip(1, "termless")
+
+    def test_a_plant_that_generates_nothing_is_zero_in_the_sum(self) -> None:
         expression, skips = self._translate("ger_usih(66) + 2ger_usih(300)")
 
-        assert isinstance(expression, _ElectricExpression)
-        assert expression.text == "hydro_generation(0)"
+        assert expression == _ElectricExpression("hydro_generation(0) + 2 * 0")
         assert [(s.constraint_code, s.kind, s.plant_code, s.source) for s in skips] == [
             (1, "hydro-idle", 300, "restricao-eletrica.csv")
         ]
@@ -685,83 +888,67 @@ class TestElectricFormula:
         assert expression == _ElectricConstraintSkip(1, "outside")
         assert [(s.kind, s.plant_code) for s in skips] == [("hydro-unmapped", 9999)]
 
+    def test_a_term_read_through_re_counts_for_the_reading_constraint(self) -> None:
+        expression, skips = self._translate("re(2) + ger_usih(66)", c2="ger_usih(9999)")
+
+        assert expression == _ElectricConstraintSkip(1, "outside")
+        assert [(s.constraint_code, s.kind, s.plant_code) for s in skips] == [
+            (1, "hydro-unmapped", 9999)
+        ]
+
     @pytest.mark.parametrize(
-        ("formula", "term", "reason"),
+        ("formula", "reason"),
         [
-            ("ener_comerc(1)", "ener_comerc(1)", "commercial energy"),
-            ("ger_pee(3)", "ger_pee(3)", "renewable parks"),
-            ("ger_conjh(66, 1)", "ger_conjh(66, 1)", "unit-group generation"),
-            ("disp_usih(66)", "disp_usih(66)", "available-power"),
-            ("carga_ande", "carga_ande", "ANDE load"),
-            ("peq_PCH_NE", "peq_PCH_NE", "small-plant series"),
-            ("se(demanda(1) > 10, 1, 0)", "se(demanda(1) > 10, 1, 0)", "conditional"),
-            ("FLUXO", "FLUXO", "declares no such name"),
-            ("demanda(9)", "demanda(9)", "subsystem sistema.dat does not declare"),
+            ("ener_comerc(1)", "commercial energy"),
+            ("ger_pee(3)", "renewable parks"),
+            ("ger_conjh(66, 1)", "unit-group generation"),
+            ("disp_usih(66)", "available-power"),
+            ("carga_ande", "ANDE load"),
+            ("peq_PCH_NE", "small-plant series"),
+            ("demanda(9)", "subsystem sistema.dat does not declare"),
+            ("ener_interc(9, 1)", "subsystem sistema.dat does not declare"),
         ],
     )
     def test_a_term_the_case_cannot_carry_leaves_the_constraint_out(
-        self, formula: str, term: str, reason: str
+        self, formula: str, reason: str
     ) -> None:
+        """The term is reported even beside a code absent from the deck."""
         expression, skips = self._translate(f"ger_usih(9999) + {formula}")
 
         assert isinstance(expression, _ElectricConstraintSkip)
-        assert (expression.kind, expression.term) == ("unsupported", term)
+        assert (expression.kind, expression.term) == ("unsupported", formula)
         assert expression.reason is not None and reason in expression.reason
         assert skips == []
 
     @pytest.mark.parametrize(
-        "formula",
+        ("formula", "problem"),
         [
-            "ener_interc(1)",
-            "ger_usih(66",
-            "ger_usina(66)",
-            "re(9)",
-            "re(1)",
-            "2 *",
-            "ger_usih(1) )",
-        ],
-    )
-    def test_a_malformed_formula_is_refused(self, formula: str) -> None:
-        with pytest.raises(
-            FieldParseError,
-            match=r"restricao-eletrica\.csv: the formula of constraint 1 is malformed",
-        ):
-            _read_formulas({1: formula}, _CSV)
-
-    @pytest.mark.parametrize(
-        ("formula", "factor"),
-        [
-            ("ger_usih(1) * 2", "multiplies a term by the constant 2"),
-            ("ger_usih(1) / 4", "divides a term by the constant 4"),
+            ("ener_interc(1)", "ener_interc(1): wrong number of arguments"),
+            ("ger_usih(66, 2)", "ger_usih(66, 2): wrong number of arguments"),
             (
-                "ger_usih(1) + se (demanda_sin > 0, 50.0, 0) * 2 + 50.0 * 2.0",
-                "multiplies a term by the constant 2",
+                "ger_usih(66) + ener_comerc(1, 2)",
+                "ener_comerc(1, 2): wrong number of arguments",
             ),
+            ("carga_ande(1)", "data term carga_ande takes no arguments"),
+            ("ger_usih(66", "'(' is never closed"),
+            ("ger_usina(66)", "unknown function 'ger_usina'"),
+            ("ger_usih(66) + FLUXO", "unknown name 'FLUXO'"),
+            ("re(9)", "constraint 9 has no formula in the file"),
+            ("2 *", "expected an operand but the text ends"),
+            ("ger_usih(1) )", "')' has no matching '('"),
         ],
     )
-    def test_a_formula_the_conversion_cannot_read_yet_is_not_converted(
-        self, formula: str, factor: str
-    ) -> None:
-        with pytest.raises(UnsupportedSourceError) as exc_info:
-            _read_formulas({1: formula}, _CSV)
+    def test_a_malformed_formula_is_refused(self, formula: str, problem: str) -> None:
+        """A block argument is malformed too: the source model's terms take
+        none."""
+        with pytest.raises(FieldParseError) as err:
+            self._formulas(formula)
 
-        assert str(exc_info.value).startswith(
-            "restricao-eletrica.csv: the formula of constraint 1 is not converted "
-            f"yet: electrical expression {formula!r} {factor} written after it"
+        assert str(err.value).startswith(
+            f"restricao-eletrica.csv: constraint 1: electrical expression {formula!r}"
         )
-        assert (exc_info.value.path, exc_info.value.field) == (str(_CSV), "RE")
-        diagnostic = diagnostic_from_exception(exc_info.value, context="Conversion")
-        assert diagnostic.code == "source-unsupported"
-
-
-def test_demand_context_reads_the_block_load_of_a_subsystem_or_all() -> None:
-    id_map = NewaveIdMap(subsystem_ids=[1, 2], hydro_codes=[], thermal_codes=[])
-    context = _demand_context({(0, 3): [10.0, 20.0], (1, 3): [5.0, 7.0]}, id_map, 3, 1)
-
-    assert context(ParsedTerm(1.0, "demanda", (2,))) == 7.0
-    assert context(ParsedTerm(1.0, "val_demanda", (1,))) == 20.0
-    assert context(ParsedTerm(1.0, "demanda_sin")) == 27.0
-    assert _demand_context({}, id_map, 3, 1)(ParsedTerm(1.0, "val_demanda_sin")) == 0.0
+        assert problem in str(err.value)
+        assert (err.value.path, err.value.field) == (str(_CSV), "RE")
 
 
 # ---------------------------------------------------------------------------
@@ -831,7 +1018,7 @@ class TestConvertElectricConstraints:
         case.dger.restricoes_eletricas_especiais = 0
 
         with dx.collect() as collected:
-            assert convert_electric_constraints(case, id_map, block_loads={}) is None
+            assert convert_electric_constraints(case, id_map) is None
 
         assert [d.code for d in collected] == ["dger-switch-off"]
         assert "restricao-eletrica.csv" in collected[0].title
@@ -848,7 +1035,7 @@ class TestConvertElectricConstraints:
         id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[10], thermal_codes=[])
 
         with dx.collect() as collected:
-            assert convert_electric_constraints(case, id_map, block_loads={}) is None
+            assert convert_electric_constraints(case, id_map) is None
 
         assert [d.code for d in collected] == ["dger-switch-off"]
         assert "re.dat" in collected[0].title
@@ -856,7 +1043,7 @@ class TestConvertElectricConstraints:
     def test_returns_none_when_the_deck_declares_no_csv(self, tmp_path: Path) -> None:
         case = make_case(tmp_path, re_dat=None)
         id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[], thermal_codes=[])
-        assert convert_electric_constraints(case, id_map, block_loads={}) is None
+        assert convert_electric_constraints(case, id_map) is None
 
     def test_two_sided_bound_yields_two_single_sided_f3_constraints(
         self, tmp_path: Path
@@ -869,10 +1056,11 @@ class TestConvertElectricConstraints:
         populated, the other null."""
         case, id_map = _make_electric_re_case(tmp_path)
 
-        result = convert_electric_constraints(case, id_map, block_loads={})
+        result = convert_electric_constraints(case, id_map)
 
         assert result is not None
-        constraints, bounds = result
+        constraints, bounds, expressions = result
+        assert expressions == []
         assert len(constraints) == 2
         for c in constraints:
             assert set(c) == {"id", "name", "description", "expression", "slack"}
@@ -911,7 +1099,7 @@ class TestConvertElectricConstraints:
         ``GenericConstraintBuilder``."""
         case, id_map = _make_electric_re_case(tmp_path)
 
-        result = convert_electric_constraints(case, id_map, block_loads={})
+        result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         assert result.bounds.schema.equals(GENERIC_BOUNDS_SCHEMA)
@@ -934,7 +1122,7 @@ class TestConvertElectricConstraints:
             f"RE;1;1.0ger_usih(10)\nRE-LIM-FORM-PER-PAT;1;2020/01;2020/12;{limits}\n",
         )
 
-        result = convert_electric_constraints(case, id_map, block_loads={})
+        result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         assert len(result.constraints) == 1
@@ -942,7 +1130,7 @@ class TestConvertElectricConstraints:
         assert {r["bound_lower"] for r in rows if r["bound_lower"] is not None} == lower
         assert {r["bound_upper"] for r in rows if r["bound_upper"] is not None} == upper
 
-    def test_a_conditional_limit_is_rejected(self, tmp_path: Path) -> None:
+    def test_a_conditional_limit_is_not_converted(self, tmp_path: Path) -> None:
         case, id_map = _make_electric_re_case(
             tmp_path,
             "RE;1;1.0ger_usih(10)\n"
@@ -950,9 +1138,26 @@ class TestConvertElectricConstraints:
             "se(demanda(1) < 1000, 10000, 8500);200.\n",
         )
 
-        with pytest.raises(SourceFileError, match="which is not a number") as err:
-            convert_electric_constraints(case, id_map, block_loads={})
+        with pytest.raises(UnsupportedSourceError, match="is not converted yet") as err:
+            convert_electric_constraints(case, id_map)
         assert "se(demanda(1) < 1000, 10000, 8500)" in str(err.value)
+        assert err.value.field == "RE-LIM-FORM-PER-PAT"
+        diagnostic = diagnostic_from_exception(err.value, context="Conversion")
+        assert diagnostic.code == "source-unsupported"
+
+    def test_a_limit_neither_a_number_nor_an_expression_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        case, id_map = _make_electric_re_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\nRE-LIM-FORM-PER-PAT;1;2020/01;2020/12;1;50.;1.2.3\n",
+        )
+
+        with pytest.raises(
+            FieldParseError, match="neither a number nor an electrical expression"
+        ) as err:
+            convert_electric_constraints(case, id_map)
+        assert "'1.2.3'" in str(err.value)
         assert err.value.field == "RE-LIM-FORM-PER-PAT"
 
     def test_a_period_that_is_not_a_date_is_rejected(self, tmp_path: Path) -> None:
@@ -964,7 +1169,7 @@ class TestConvertElectricConstraints:
         with pytest.raises(
             SourceFileError, match=r"RE-HORIZ-PER line without a readable start period"
         ):
-            convert_electric_constraints(case, id_map, block_loads={})
+            convert_electric_constraints(case, id_map)
 
     def test_lines_the_reader_keeps_as_text_are_warned(self, tmp_path: Path) -> None:
         case, id_map = _make_electric_re_case(
@@ -974,7 +1179,7 @@ class TestConvertElectricConstraints:
         )
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         assert {c["name"] for c in result.constraints} == {"RE_1"}
@@ -986,15 +1191,15 @@ class TestConvertElectricConstraints:
         ]
 
 
-def _valid_ree_reader():
+def _valid_ree_reader(*, end_month: int = 12, end_year: int = 2020):
     """A REE.DAT reader with a clean individualizado cutoff (no diagnostic)."""
     ree = MagicMock()
     ree.rees = pd.DataFrame(
         {
             "codigo": [1],
             "nome": ["SUDESTE"],
-            "mes_fim_individualizado": [12],
-            "ano_fim_individualizado": [2020],
+            "mes_fim_individualizado": [end_month],
+            "ano_fim_individualizado": [end_year],
         }
     )
     return ree
@@ -1043,7 +1248,7 @@ class TestConvertElectricConstraintsEmission:
         case, id_map = self._two_source_case(tmp_path, frozenset())
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is None
         by_code = {d.code: d for d in collected}
@@ -1064,11 +1269,13 @@ class TestConvertElectricConstraintsEmission:
         case, id_map = self._two_source_case(tmp_path, frozenset({9998, 9999}))
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
-        assert {c["name"] for c in result.constraints} == {"RE_1", "RE_2"}
-        assert {c["expression"] for c in result.constraints} == {"hydro_generation(0)"}
+        assert {(c["name"], c["expression"]) for c in result.constraints} == {
+            ("RE_1", "1.0 * hydro_generation(0) + 1.0 * 0"),
+            ("RE_2", "hydro_generation(0)"),
+        }
         by_code = {d.code: d for d in collected}
         diag = by_code["electric-constraint-term-idle-plant"]
         assert diag.severity is Severity.INFO
@@ -1080,20 +1287,23 @@ class TestConvertElectricConstraintsEmission:
 
         assert_no_repo_internal_leaks(collected)
 
-    def test_interchange_no_line_is_left_out_of_the_sum(self, tmp_path: Path) -> None:
-        case, id_map = _make_electric_re_case(
+    def test_interchange_no_line_is_zero_in_the_sum(self, tmp_path: Path) -> None:
+        case, _ = _make_electric_re_case(
             tmp_path,
             "RE;1;1.0ger_usih(10) + 1.0ener_interc(2,3)\n"
             "RE-HORIZ-PER;1;2020/01;2020/12\n"
             "RE-LIM-FORM-PER-PAT;1;2020/01;2020/12;1;50.;200.\n",
             ree=_valid_ree_reader(),
         )
+        id_map = NewaveIdMap(subsystem_ids=[2, 3], hydro_codes=[10], thermal_codes=[])
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
-        assert {c["expression"] for c in result.constraints} == {"hydro_generation(0)"}
+        assert {c["expression"] for c in result.constraints} == {
+            "1.0 * hydro_generation(0) + 1.0 * 0"
+        }
         by_code = {d.code: d for d in collected}
         diag = by_code["electric-constraint-interchange-no-line"]
         assert diag.table is not None
@@ -1113,11 +1323,12 @@ class TestConvertElectricConstraintsEmission:
         )
 
         with pytest.raises(FieldParseError) as err:
-            convert_electric_constraints(case, id_map, block_loads={})
+            convert_electric_constraints(case, id_map)
 
-        assert str(err.value).startswith(
-            "restricao-eletrica.csv: the formula of constraint 1 is malformed: "
-            "ener_interc(...) expects 2 arguments"
+        assert str(err.value) == (
+            "restricao-eletrica.csv: constraint 1: electrical expression "
+            "'1.0ger_usih(10) + 1.0ener_interc(2)': ener_interc(2): wrong number "
+            "of arguments; expected ener_interc(from, to)"
         )
         assert err.value.path == str(tmp_path / "restricao-eletrica.csv")
         assert err.value.field == "RE"
@@ -1132,7 +1343,7 @@ class TestConvertElectricConstraintsEmission:
         )
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         assert {c["name"] for c in result.constraints} == {"RE_2"}
@@ -1147,10 +1358,13 @@ class TestConvertElectricConstraintsEmission:
 
         assert_no_repo_internal_leaks(collected)
 
-    def test_demand_terms_fold_into_each_block_limit(self, tmp_path: Path) -> None:
+    def test_a_demand_term_reads_the_bus_load_and_the_limits_stay_raw(
+        self, tmp_path: Path
+    ) -> None:
         """``ger_usih(10) - demanda(1) + 100`` in ``[50, 200]`` keeps the
-        generation on the left and moves the demand and the constant onto
-        both limits at each stage's block load."""
+        demand and the constant in the expression, which shift both limits in
+        novomodelo as the source model shifts them, so the rows hold the limits
+        as the file declares them."""
         case, _ = _make_electric_re_case(
             tmp_path,
             "RE;1;ger_usih(10) - demanda(1) + 100\n"
@@ -1158,23 +1372,24 @@ class TestConvertElectricConstraintsEmission:
             "RE-LIM-FORM-PER-PAT;1;2020/01;2020/12;1;50.;200.\n",
         )
         id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[10], thermal_codes=[])
-        loads = {(0, stage): [30.0 + stage] for stage in range(12)}
 
-        result = convert_electric_constraints(case, id_map, block_loads=loads)
+        result = convert_electric_constraints(case, id_map)
 
         assert result is not None
-        assert {c["expression"] for c in result.constraints} == {"hydro_generation(0)"}
+        assert {c["expression"] for c in result.constraints} == {
+            "hydro_generation(0) - bus_load_value(0) + 100"
+        }
         rows = result.bounds.to_pylist()
         assert sorted(
             (r["stage_id"], r["bound_lower"])
             for r in rows
             if r["bound_lower"] is not None
-        ) == [(stage, stage - 20.0) for stage in range(12)]
+        ) == [(stage, 50.0) for stage in range(12)]
         assert sorted(
             (r["stage_id"], r["bound_upper"])
             for r in rows
             if r["bound_upper"] is not None
-        ) == [(stage, stage + 130.0) for stage in range(12)]
+        ) == [(stage, 200.0) for stage in range(12)]
 
     def test_bare_demand_terms_of_kept_constraints_are_listed(
         self, tmp_path: Path
@@ -1194,7 +1409,7 @@ class TestConvertElectricConstraintsEmission:
         id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[10], thermal_codes=[])
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         assert {c["name"] for c in result.constraints} == {"RE_1", "RE_2"}
@@ -1214,11 +1429,7 @@ class TestConvertElectricConstraintsEmission:
         )
     )
 
-    @staticmethod
-    def _three_block_loads() -> dict[tuple[int, int], list[float]]:
-        return {(0, s): [10.0 * (b + 1) + s for b in range(3)] for s in range(12)}
-
-    def test_demand_terms_fold_on_each_block_of_a_multi_block_case(
+    def test_a_demand_term_keeps_the_raw_limit_on_each_block(
         self, tmp_path: Path
     ) -> None:
         case, _ = _make_electric_re_case(
@@ -1228,9 +1439,7 @@ class TestConvertElectricConstraintsEmission:
         )
         id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[10], thermal_codes=[])
 
-        result = convert_electric_constraints(
-            case, id_map, block_loads=self._three_block_loads()
-        )
+        result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         rows = result.bounds.to_pylist()
@@ -1239,19 +1448,18 @@ class TestConvertElectricConstraintsEmission:
             (r["stage_id"], r["block_id"], r["bound_upper"])
             for r in rows
             if r["bound_upper"] is not None
-        ) == [(s, b, 100.0 + 10.0 * (b + 1) + s) for s, b in cells]
+        ) == [(s, b, 200.0) for s, b in cells]
         assert sorted(
             (r["stage_id"], r["block_id"], r["bound_lower"])
             for r in rows
             if r["bound_lower"] is not None
-        ) == [(s, b, -50.0 + 10.0 * (b + 1) + s) for s, b in cells]
+        ) == [(s, b, 50.0) for s, b in cells]
 
-    def test_demand_terms_fold_on_the_re_dat_ceiling_after_the_cutoff(
+    def test_a_demand_term_keeps_the_raw_re_dat_ceiling_after_the_cutoff(
         self, tmp_path: Path
     ) -> None:
         """Constraint 1's re.dat ceiling of 500 replaces the csv's 200 on
-        stage 11, the first after the individualized period, and loses the
-        same demand offset per block."""
+        stage 11, the first after the individualized period, as declared."""
         re_dat_reader = MagicMock()
         re_dat_reader.usinas_conjuntos = pd.DataFrame(
             {"conjunto": [1], "codigo_usina": [10]}
@@ -1276,19 +1484,65 @@ class TestConvertElectricConstraintsEmission:
         )
         id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[10], thermal_codes=[])
 
-        result = convert_electric_constraints(
-            case, id_map, block_loads=self._three_block_loads()
-        )
+        result = convert_electric_constraints(case, id_map)
 
         assert result is not None
+        assert {c["expression"] for c in result.constraints} == {
+            "hydro_generation(0) - bus_load_value(0) + 100"
+        }
         assert sorted(
             (r["stage_id"], r["block_id"], r["bound_upper"])
             for r in result.bounds.to_pylist()
             if r["bound_upper"] is not None
-        ) == [
-            (s, b, (500.0 if s == 11 else 200.0) - 100.0 + 10.0 * (b + 1) + s)
-            for s in range(12)
-            for b in range(3)
+        ) == [(s, b, 500.0 if s == 11 else 200.0) for s in range(12) for b in range(3)]
+
+    def test_re_writes_the_formula_it_reads_as_an_expression(
+        self, tmp_path: Path
+    ) -> None:
+        """Constraint 1 reads constraint 2's formula as a named expression,
+        written once beside the constraints; constraint 3 reads constraint 4's
+        but is left out, so constraint 4's formula is not written for it."""
+        case, id_map = _make_electric_re_case(
+            tmp_path,
+            "RE;1;ger_usih(10) + re(2)\n"
+            "RE;2;2ger_usih(10)\n"
+            "RE;3;re(4) + ger_usih(9999)\n"
+            "RE;4;3ger_usih(10)\n"
+            "RE-LIM-FORM-PER-PAT;1;2020/01;2020/12;1;;200.\n"
+            "RE-LIM-FORM-PER-PAT;2;2020/01;2020/12;1;;300.\n"
+            "RE-LIM-FORM-PER-PAT;3;2020/01;2020/12;1;;400.\n",
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert result is not None
+        assert [(c["name"], c["expression"]) for c in result.constraints] == [
+            ("RE_1", "hydro_generation(0) + @restriction_2_formula"),
+            ("RE_2", "2 * hydro_generation(0)"),
+        ]
+        assert result.expressions == [
+            {"name": "restriction_2_formula", "expression": "2 * hydro_generation(0)"}
+        ]
+
+    def test_an_interchange_on_an_undeclared_subsystem_leaves_the_constraint_out(
+        self, tmp_path: Path
+    ) -> None:
+        case, _ = _make_electric_re_case(
+            tmp_path,
+            "RE;1;ger_usih(10) + ener_interc(1, 9)\n"
+            "RE-LIM-FORM-PER-PAT;1;2020/01;2020/12;1;50.;200.\n",
+        )
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[10], thermal_codes=[])
+
+        with dx.collect() as collected:
+            result = convert_electric_constraints(case, id_map)
+
+        assert result is None
+        diag = {d.code: d for d in collected}["electric-constraint-term-unsupported"]
+        assert diag.severity is Severity.WARNING
+        assert diag.table is not None
+        assert diag.table.rows == [
+            [1, "ener_interc(1, 9)", "names a subsystem sistema.dat does not declare"]
         ]
 
     def test_thermal_absent_from_the_deck_leaves_the_constraint_out(
@@ -1302,7 +1556,7 @@ class TestConvertElectricConstraintsEmission:
         )
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is None
         diag = {d.code: d for d in collected}["electric-constraint-thermal-unmapped"]
@@ -1353,7 +1607,7 @@ class TestConvertElectricConstraintsEmission:
         id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[10], thermal_codes=[])
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is None  # both codes dropped -> no surviving constraint
         by_code = {d.code: d for d in collected}
@@ -1378,7 +1632,7 @@ class TestConvertElectricConstraintsEmission:
         )
         case.sistema.custo_deficit = pd.DataFrame({"custo": [500.0, 1200.0]})
 
-        result = convert_electric_constraints(case, id_map, block_loads={})
+        result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         [constraint] = result.constraints
@@ -1425,7 +1679,7 @@ class TestConvertElectricConstraintsEmission:
         id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[10], thermal_codes=[])
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         by_code = {d.code: d for d in collected}
@@ -1473,7 +1727,7 @@ class TestConvertElectricConstraintsEmission:
             id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[10], thermal_codes=[])
 
             with dx.collect() as collected:
-                result = convert_electric_constraints(case, id_map, block_loads={})
+                result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         by_code = {d.code: d for d in collected}
@@ -1516,7 +1770,7 @@ class TestConvertElectricConstraintsEmission:
         id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[10], thermal_codes=[])
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         by_code = {d.code: d for d in collected}
@@ -1540,7 +1794,7 @@ class TestConvertElectricConstraintsEmission:
         case, id_map = _make_electric_re_case(tmp_path, ree=blank_ree)
 
         with dx.collect() as collected:
-            result = convert_electric_constraints(case, id_map, block_loads={})
+            result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         diag = {d.code: d for d in collected}["individualizado-cutoff-unknown"]
@@ -2053,7 +2307,12 @@ class TestNewaveCrossEmitterAllocatorContiguity:
     ``start_id`` arithmetic's gap-on-skip risk."""
 
     def test_electric_then_agrint_share_contiguous_ids(self, tmp_path: Path) -> None:
-        electric_case, electric_id_map = _make_electric_re_case(tmp_path)
+        electric_case, _ = _make_electric_re_case(tmp_path)
+        # The line the patched numbering below declares joins two subsystems
+        # of the case.
+        electric_id_map = NewaveIdMap(
+            subsystem_ids=[1, 3], hydro_codes=[10], thermal_codes=[]
+        )
 
         agrint_dir = tmp_path / "agrint_case"
         agrint_dir.mkdir()
@@ -2073,7 +2332,7 @@ class TestNewaveCrossEmitterAllocatorContiguity:
             return_value={(1, 3): 0},
         ):
             electric_result = convert_electric_constraints(
-                electric_case, electric_id_map, allocator=allocator, block_loads={}
+                electric_case, electric_id_map, allocator=allocator
             )
             agrint_result = convert_agrint_constraints(
                 agrint_case, agrint_id_map, allocator=allocator
@@ -2413,18 +2672,22 @@ _RE_COLUMNS = (
 )
 
 
+def _re_dat_reader(rows: list[tuple[int, int, int, int, int, int, float]]) -> MagicMock:
+    reader = MagicMock()
+    reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
+    reader.restricoes = pd.DataFrame(rows, columns=list(_RE_COLUMNS))
+    return reader
+
+
 def test_re_dat_bound_covers_only_its_declared_window(tmp_path: Path) -> None:
     # A patamar-0 row over 2020 plus a narrower patamar-2 row (March-May),
     # inside a three-year horizon.
-    reader = MagicMock()
-    reader.usinas_conjuntos = pd.DataFrame({"conjunto": [1], "codigo_usina": [10]})
-    reader.restricoes = pd.DataFrame(
-        [(1, 1, 2020, 12, 2020, 0, 500.0), (1, 3, 2020, 5, 2020, 2, 300.0)],
-        columns=list(_RE_COLUMNS),
+    reader = _re_dat_reader(
+        [(1, 1, 2020, 12, 2020, 0, 500.0), (1, 3, 2020, 5, 2020, 2, 300.0)]
     )
     files = make_nw_files(tmp_path, re_dat=tmp_path / "RE.DAT")
 
-    _, bounds = _parse_re_dat(make_case(files, re_dat=reader), 2020, 1, 36, 3)
+    _, bounds, _ = _parse_re_dat(make_case(files, re_dat=reader), 2020, 1, 36, 3)
     stage_bounds = bounds[1]
 
     assert set(stage_bounds) == {(sid, b) for sid in range(12) for b in range(3)}
@@ -2458,12 +2721,571 @@ def test_restricao_eletrica_bounds_stop_at_the_declared_end(tmp_path: Path) -> N
     )
     id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[10], thermal_codes=[])
 
-    result = convert_electric_constraints(case, id_map, block_loads={})
+    result = convert_electric_constraints(case, id_map)
 
     assert result is not None
     df = result[1].to_pandas()
     assert set(df[df["bound_upper"].notna()]["stage_id"]) == {0, 1, 2}
     assert set(df[df["bound_lower"].notna()]["stage_id"]) == {0, 1, 2}
+
+
+class TestConstraintsOnShortenedHorizon:
+    """A deck from January 2024 with three study years (36 stages) and one
+    post-study year, whose records are dated by 10 + the stage they fall on, and
+    90 on every month of the deck's post-study year. The curve can carry 77 on
+    every month of 2028, past the deck's horizon end, and the limit fixtures give
+    each month of 2024 to 2028 a value of its own."""
+
+    @staticmethod
+    def _horizon(
+        study_months: int | None = None, post_study_months: int | None = None
+    ) -> StudyHorizon:
+        dger = MagicMock(
+            mes_inicio_estudo=1,
+            ano_inicio_estudo=2024,
+            num_anos_estudo=3,
+            num_anos_pos_estudo=1,
+        )
+        return study_horizon(dger, study_months, post_study_months)
+
+    @staticmethod
+    def _curve(*, past_deck_end: bool = False) -> pd.DataFrame:
+        months = [(2024 + s // 12, s % 12 + 1, 10.0 + s) for s in range(36)]
+        months += [(2027, m, 90.0) for m in range(1, 13)]
+        if past_deck_end:
+            months += [(2028, m, 77.0) for m in range(1, 13)]
+        return pd.DataFrame(
+            {
+                "codigo_ree": [1] * len(months),
+                "data": [datetime(year, month, 1) for year, month, _ in months],
+                "valor": [value for _, _, value in months],
+            }
+        )
+
+    @staticmethod
+    def _electric_case(
+        tmp_path: Path,
+        re_text: str,
+        study_months: int | None,
+        re_dat: MagicMock | None = None,
+        *,
+        post_study_months: int | None = None,
+        start_month: int = 1,
+        num_anos: int = 3,
+        num_anos_pos: int = 1,
+        ree: MagicMock | None = None,
+    ) -> tuple[NewaveCase, NewaveIdMap]:
+        case, id_map = _make_electric_re_case(
+            tmp_path,
+            re_text,
+            re_dat=re_dat,
+            ree=_valid_ree_reader() if ree is None else ree,
+        )
+        case.dger.ano_inicio_estudo = 2024
+        case.dger.mes_inicio_estudo = start_month
+        case.dger.num_anos_estudo = num_anos
+        case.dger.num_anos_pos_estudo = num_anos_pos
+        case.study_months = study_months
+        case.post_study_months = post_study_months
+        return case, id_map
+
+    @staticmethod
+    def _stages(result: ElectricConstraintResult | None) -> list[int]:
+        assert result is not None
+        return sorted({row["stage_id"] for row in result.bounds.to_pylist()})
+
+    @staticmethod
+    def _bounds_by_stage(
+        result: ElectricConstraintResult | None, column: str
+    ) -> dict[int, float]:
+        assert result is not None
+        return {
+            row["stage_id"]: row[column]
+            for row in result.bounds.to_pylist()
+            if row["block_id"] == 0 and row[column] is not None
+        }
+
+    @staticmethod
+    def _monthly_re_dat(base: float = 100.0) -> MagicMock:
+        return _re_dat_reader(
+            [
+                (1, s % 12 + 1, 2024 + s // 12, s % 12 + 1, 2024 + s // 12, 0, base + s)
+                for s in range(60)
+            ]
+        )
+
+    @staticmethod
+    def _monthly_csv(window: str = "2024/01;2028/12") -> str:
+        return f"RE;1;1.0ger_usih(10)\nRE-HORIZ-PER;1;{window}\n" + "".join(
+            f"RE-LIM-FORM-PER-PAT;1;{2024 + s // 12}/{s % 12 + 1:02d};"
+            f"{2024 + s // 12}/{s % 12 + 1:02d};1;{s}.;{100 + s}.\n"
+            for s in range(60)
+        )
+
+    def test_curve_post_study_follows_the_window(self) -> None:
+        horizon = self._horizon(20)
+        study = {s: 10.0 + s for s in range(20)}
+
+        seasonal = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
+        frozen = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=False)
+
+        assert seasonal == study | {
+            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
+            for t in range(20, 32)
+        }
+        assert frozen == study | dict.fromkeys(range(20, 32), 29.0)
+
+    def test_curve_post_study_rows_are_read_only_at_the_deck_length(self) -> None:
+        deck = self._horizon()
+        for seasonalize in (True, False):
+            pct = _vminop_pct_by_stage(self._curve(), deck, seasonalize=seasonalize)
+            assert [pct[s] for s in range(36)] == [10.0 + s for s in range(36)]
+            assert [pct[t] for t in range(36, 48)] == [90.0] * 12
+
+        horizon = self._horizon(35)
+        pct = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=True)
+
+        assert pct == {s: 10.0 + s for s in range(35)} | {
+            t: 10.0 + horizon.post_study_source_stage(t, seasonalize=True)
+            for t in range(35, 47)
+        }
+        assert 90.0 not in pct.values()
+
+    @pytest.mark.parametrize("study_months", [None, 36])
+    def test_re_dat_limits_keep_the_deck_post_study_year(
+        self, tmp_path: Path, study_months: int | None
+    ) -> None:
+        reader = _re_dat_reader([(1, 1, 2024, 12, 2027, 0, 500.0)])
+        case, id_map = self._electric_case(
+            tmp_path, "RE;1;1.0ger_usih(10)\n", study_months, re_dat=reader
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(48))
+
+    @pytest.mark.parametrize("study_months", [None, 36])
+    def test_csv_limits_in_a_declared_window_keep_the_deck_post_study_year(
+        self, tmp_path: Path, study_months: int | None
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n"
+            "RE-HORIZ-PER;1;2024/01;2027/12\n"
+            "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+            study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == list(range(48))
+
+    @pytest.mark.parametrize("seasonalize", [True, False], ids=["seasonal", "frozen"])
+    def test_curve_rows_past_the_decks_end_stay_out_of_added_months(
+        self, seasonalize: bool
+    ) -> None:
+        horizon = self._horizon(post_study_months=24)
+
+        pct = _vminop_pct_by_stage(
+            self._curve(past_deck_end=True), horizon, seasonalize=seasonalize
+        )
+
+        assert pct == _vminop_pct_by_stage(
+            self._curve(), horizon, seasonalize=seasonalize
+        )
+        assert sorted(pct) == list(range(60))
+        assert 77.0 not in pct.values()
+
+    @pytest.mark.parametrize("seasonalize", [True, False], ids=["seasonal", "frozen"])
+    @pytest.mark.parametrize(
+        ("post_study_months", "expected"),
+        [
+            pytest.param(
+                12,
+                {s: 10.0 + s for s in range(36)} | dict.fromkeys(range(36, 48), 90.0),
+                id="deck-post-study",
+            ),
+            pytest.param(0, {s: 10.0 + s for s in range(36)}, id="one-year-less"),
+        ],
+    )
+    def test_curve_rows_follow_the_post_study_gate(
+        self, seasonalize: bool, post_study_months: int, expected: dict[int, float]
+    ) -> None:
+        horizon = self._horizon(post_study_months=post_study_months)
+
+        pct = _vminop_pct_by_stage(self._curve(), horizon, seasonalize=seasonalize)
+
+        assert pct == expected
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "cutoff", "total"),
+        [
+            pytest.param(None, None, 48, 48, id="deck"),
+            pytest.param(36, None, 48, 48, id="n-equal-d"),
+            pytest.param(None, 0, 36, 36, id="q-zero"),
+            pytest.param(None, 6, 42, 42, id="q-part-year-less"),
+            pytest.param(None, 12, 48, 48, id="deck-post-study"),
+            pytest.param(None, 18, 48, 54, id="q-part-year-more"),
+            pytest.param(None, 24, 48, 60, id="q-added"),
+            pytest.param(20, None, 20, 32, id="shortened"),
+            pytest.param(35, None, 35, 47, id="shortened-by-one"),
+            pytest.param(20, 6, 20, 26, id="shortened-part-year"),
+            pytest.param(20, 24, 20, 44, id="n-and-q-added"),
+        ],
+    )
+    def test_re_dat_limits_follow_the_year_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        cutoff: int,
+        total: int,
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=self._monthly_re_dat(),
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == {
+            t: 100.0 + (t if t < cutoff else cutoff - 12 + (t - cutoff) % 12)
+            for t in range(total)
+        }
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "row", "stages"),
+        [
+            pytest.param(
+                None,
+                24,
+                (1, 1, 2024, 5, 2027, 0, 500.0),
+                [*range(41), *range(48, 53)],
+                id="added-months",
+            ),
+            pytest.param(
+                20,
+                None,
+                (1, 1, 2024, 5, 2025, 0, 500.0),
+                [*range(17), *range(20, 29)],
+                id="shortened",
+            ),
+        ],
+    )
+    def test_re_dat_limits_repeat_only_the_months_their_rows_declare(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        row: tuple[int, int, int, int, int, int, float],
+        stages: list[int],
+    ) -> None:
+        reader = _re_dat_reader([row])
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=reader,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == stages
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "rows", "expected"),
+        [
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2025, 12, 2026, 0, 500.0)],
+                dict.fromkeys(range(14, 32), 500.0),
+                id="reaches-past-the-cutoff",
+            ),
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2025, 11, 2025, 0, 500.0)],
+                dict.fromkeys(range(14, 32), 500.0),
+                id="ends-in-the-post-study",
+            ),
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2024, 11, 2024, 0, 400.0), (1, 3, 2025, 11, 2025, 0, 500.0)],
+                dict.fromkeys([*range(2, 11), *range(20, 23)], 400.0)
+                | dict.fromkeys([*range(14, 20), *range(26, 32)], 500.0),
+                id="after-an-earlier-season",
+            ),
+            pytest.param(
+                20,
+                None,
+                [(1, 3, 2025, 8, 2025, 0, 500.0)],
+                dict.fromkeys([*range(14, 20), *range(26, 32)], 500.0),
+                id="ends-at-the-transition",
+            ),
+            pytest.param(
+                None,
+                24,
+                [(1, 5, 2027, 12, 2028, 0, 500.0)],
+                dict.fromkeys(range(40, 60), 500.0),
+                id="added-months-reaches-past-the-deck-end",
+            ),
+        ],
+    )
+    def test_re_dat_limits_carry_a_row_that_enters_in_the_year_before(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        rows: list[tuple[int, int, int, int, int, int, float]],
+        expected: dict[int, float],
+    ) -> None:
+        reader = _re_dat_reader(rows)
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=reader,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == expected
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "row"),
+        [
+            pytest.param(20, None, (1, 9, 2025, 12, 2025, 0, 500.0), id="shortened"),
+            pytest.param(None, 24, (1, 1, 2028, 12, 2028, 0, 500.0), id="added-months"),
+            pytest.param(
+                None, 0, (1, 1, 2027, 12, 2027, 0, 500.0), id="cut-post-study"
+            ),
+        ],
+    )
+    def test_re_dat_rows_dated_at_or_after_the_cutoff_leave_a_constraint_unbounded(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        row: tuple[int, int, int, int, int, int, float],
+    ) -> None:
+        reader = _re_dat_reader([row])
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            study_months,
+            re_dat=reader,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert result is None
+
+    def test_re_dat_limits_on_a_deck_shorter_than_a_year(self, tmp_path: Path) -> None:
+        reader = _re_dat_reader([(1, 12, 2024, 6, 2025, 0, 300.0)])
+        case, id_map = self._electric_case(
+            tmp_path,
+            "RE;1;1.0ger_usih(10)\n",
+            None,
+            re_dat=reader,
+            post_study_months=12,
+            start_month=12,
+            num_anos=1,
+            num_anos_pos=0,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == dict.fromkeys(
+            range(13), 300.0
+        )
+
+    @pytest.mark.parametrize(
+        ("window", "expected"),
+        [
+            pytest.param(
+                "2024/01;2028/12",
+                {t: 100.0 + t for t in range(14)}
+                | {t: 500.0 + t for t in range(14, 20)}
+                | {t: 100.0 + t - 12 for t in range(20, 26)}
+                | {t: 500.0 + t - 12 for t in range(26, 32)},
+                id="window-covers-the-stage-before-the-cutoff",
+            ),
+            pytest.param(
+                "2024/01;2025/06",
+                {t: 100.0 + t for t in range(14)}
+                | {t: 500.0 + t for t in range(14, 20)}
+                | {t: 500.0 + t - 12 for t in range(26, 32)},
+                id="window-ends-before-the-stage-before-the-cutoff",
+            ),
+        ],
+    )
+    def test_repeated_stages_choose_the_ceiling_at_their_source_stage(
+        self, tmp_path: Path, window: str, expected: dict[int, float]
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            self._monthly_csv(window),
+            20,
+            re_dat=self._monthly_re_dat(base=500.0),
+            ree=_valid_ree_reader(end_month=3, end_year=2025),
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._bounds_by_stage(result, "bound_upper") == expected
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "cutoff", "total"),
+        [
+            pytest.param(None, None, 48, 48, id="deck"),
+            pytest.param(None, 0, 36, 36, id="q-zero"),
+            pytest.param(None, 6, 42, 42, id="q-part-year-less"),
+            pytest.param(None, 12, 48, 48, id="deck-post-study"),
+            pytest.param(None, 18, 48, 54, id="q-part-year-more"),
+            pytest.param(None, 24, 48, 60, id="q-added"),
+            pytest.param(20, None, 20, 32, id="shortened"),
+            pytest.param(20, 6, 20, 26, id="shortened-part-year"),
+            pytest.param(20, 24, 20, 44, id="n-and-q-added"),
+        ],
+    )
+    def test_csv_limits_follow_the_year_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        cutoff: int,
+        total: int,
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            self._monthly_csv(),
+            study_months,
+            post_study_months=post_study_months,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        def source(t: int) -> int:
+            return t if t < cutoff else cutoff - 12 + (t - cutoff) % 12
+
+        assert self._bounds_by_stage(result, "bound_upper") == {
+            t: 100.0 + source(t) for t in range(total)
+        }
+        assert self._bounds_by_stage(result, "bound_lower") == {
+            t: float(source(t)) for t in range(total)
+        }
+
+    @pytest.mark.parametrize(
+        ("study_months", "post_study_months", "num_anos_pos", "text", "stages"),
+        [
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-HORIZ-PER;1;2024/01;2028/12\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+                list(range(60)),
+                id="added-months-window-past-deck-end",
+            ),
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-HORIZ-PER;1;2024/01;2027/06\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+                list(range(42)),
+                id="added-months-window-ends-in-last-year",
+            ),
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(36)),
+                id="added-months-no-window",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-HORIZ-PER;1;2024/01;2025/06\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(18)),
+                id="shortened-window-ends-before-the-transition",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2027/12;1;50.;200.\n",
+                list(range(32)),
+                id="shortened-no-window",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-HORIZ-PER;1;2025/03;2028/12\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(14, 32)),
+                id="shortened-window-starts-in-the-year-before",
+            ),
+            pytest.param(
+                None,
+                24,
+                1,
+                "RE-HORIZ-PER;1;2027/05;2028/12\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(40, 60)),
+                id="added-months-window-starts-in-the-last-year",
+            ),
+            pytest.param(
+                20,
+                None,
+                1,
+                "RE-HORIZ-PER;1;2025/03;2025/08\n"
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                [*range(14, 20), *range(26, 32)],
+                id="shortened-window-starts-in-the-year-before-and-ends-at-the-transition",
+            ),
+            pytest.param(
+                None,
+                12,
+                0,
+                "RE-LIM-FORM-PER-PAT;1;2024/01;2028/12;1;50.;200.\n",
+                list(range(48)),
+                id="no-deck-post-study-no-window",
+            ),
+        ],
+    )
+    def test_csv_limits_repeat_while_their_lifetime_covers_the_stage_before_the_cutoff(
+        self,
+        tmp_path: Path,
+        study_months: int | None,
+        post_study_months: int | None,
+        num_anos_pos: int,
+        text: str,
+        stages: list[int],
+    ) -> None:
+        case, id_map = self._electric_case(
+            tmp_path,
+            f"RE;1;1.0ger_usih(10)\n{text}",
+            study_months,
+            post_study_months=post_study_months,
+            num_anos_pos=num_anos_pos,
+        )
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert self._stages(result) == stages
 
 
 # ---------------------------------------------------------------------------

@@ -69,26 +69,39 @@ from novomodelo_bridge.core.generic_constraint_builder import (
 )
 from novomodelo_bridge.core.generic_constraint_format import Weight, render_expression
 from novomodelo_bridge.core.outside_terms import OutsideTerm
+from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.stored_energy import (
     share_parameters,
     stored_energy_floor,
     stored_energy_lhs,
 )
+from novomodelo_bridge.decomp import plants
 from novomodelo_bridge.decomp.constraint_registers import StageBounds, lowers_to_bound
 from novomodelo_bridge.decomp.converters.anticipated import (
     commanded_gnl_generation,
     gnl_patamar_values_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.cadastro import effective_storage_range
+from novomodelo_bridge.decomp.converters.hydro import _ITAIPU_CODE
+from novomodelo_bridge.decomp.converters.penalties import (
+    flow_slack_cost,
+    hard_tier_cost,
+    volume_slack_cost,
+)
 from novomodelo_bridge.decomp.converters.rhe_shares import (
     build_rhe_shares,
     ez_cap_unmodeled_stages,
+    read_ez_fractions,
+)
+from novomodelo_bridge.decomp.converters.scalar_parameters import (
+    build_decomp_scalar_parameters,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
     import pyarrow as pa
+    from idecomp.decomp import Dadger
 
     from novomodelo_bridge.core.generic_constraint_builder import Slot
     from novomodelo_bridge.decomp.case import DecompCase
@@ -308,27 +321,23 @@ def resolve_fi_term(
 
 def build_contract_token_map(
     contracts: Sequence[Contract],
-) -> dict[tuple[int, int], str | None]:
+) -> dict[tuple[int, int], str]:
     """Map each ``CI``/``CE`` contract's ``(numero, submarket code)`` to its token.
 
     The source model identifies a contract by its number within its
     submarket, whether it imports or exports, so an ``FE`` term names it by
     that pair alone; the token's ``contract_import``/``contract_export``
-    variant comes from the contract's register. A pair declared by more than
-    one contract (which the source model forbids) maps to ``None`` so the
-    resolver can report the ambiguity instead of guessing.
+    variant comes from the contract's register.
     """
-    tokens: dict[tuple[int, int], str | None] = {}
-    for contract in contracts:
-        key = (contract.numero, contract.bus_code)
-        token = f"contract_{contract.kind}({contract.id})"
-        tokens[key] = None if key in tokens else token
-    return tokens
+    return {
+        (contract.numero, contract.bus_code): f"contract_{contract.kind}({contract.id})"
+        for contract in contracts
+    }
 
 
 def resolve_fe_term(
     term: ConstraintTerm,
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
 ) -> str | Unresolved:
     """Resolve one ``FE`` contract term to its novomodelo contract token.
 
@@ -337,8 +346,8 @@ def resolve_fe_term(
     deck flips a contract's sign through the coefficient.
 
     Returns an :class:`Unresolved` under ``decomp-fe-no-contract`` when no
-    converted contract, or more than one, carries the term's ``(numero,
-    submarket)`` pair; the caller then drops the whole constraint. Raises
+    converted contract carries the term's ``(numero, submarket)`` pair; the
+    caller then drops the whole constraint. Raises
     ``ValueError`` if *term* carries no submarket (a caller contract
     violation: the reader always sets it on an ``FE`` term).
     """
@@ -348,11 +357,8 @@ def resolve_fe_term(
         )
     key = (term.code, term.submarket)
     if key not in contract_tokens:
-        return Unresolved(_FE_NO_CONTRACT, (*key, "no CI or CE record"))
-    token = contract_tokens[key]
-    if token is None:
-        return Unresolved(_FE_NO_CONTRACT, (*key, "both a CI and a CE record"))
-    return token
+        return Unresolved(_FE_NO_CONTRACT, key)
+    return contract_tokens[key]
 
 
 def coefficient_parameter_name(record: ConstraintRecord, term_index: int) -> str:
@@ -451,7 +457,7 @@ def _resolve_re_terms(
     record: ConstraintRecord,
     id_map: DecompIdMap,
     line_map: Mapping[tuple[int, int], int],
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
     left_out: list[Unresolved],
 ) -> list[str | None] | Unresolved:
     """Resolve every term of one generic RE record to its expression token.
@@ -511,8 +517,8 @@ _RE_UNRESOLVED: dict[str, tuple[str, str, list[str]]] = {
     _FE_NO_CONTRACT: (
         "RE constraints with an FE term on no contract",
         "The listed RE constraints have an FE term whose contract number and "
-        "submarket do not name exactly one CI or CE record of dadger.rvN.",
-        ["Constraint", "Contract", "Submarket", "Reason"],
+        "submarket name no CI or CE record of dadger.rvN.",
+        ["Constraint", "Contract", "Submarket"],
     ),
     _FREQUENCY_SPLIT: (
         "RE constraints on one frequency of a plant",
@@ -529,7 +535,7 @@ _RE_UNRESOLVED_REMEDIATION = {
         "or remove the FI terms."
     ),
     _FE_NO_CONTRACT: (
-        "Name a contract declared in one CI or CE record of the term's "
+        "Name a contract declared in a CI or CE record of the term's "
         "submarket in each listed FE term."
     ),
 }
@@ -588,7 +594,7 @@ def emit_re_generics(
     *,
     census: ConstraintCensus,
     line_map: Mapping[tuple[int, int], int],
-    contract_tokens: Mapping[tuple[int, int], str | None],
+    contract_tokens: Mapping[tuple[int, int], str],
     big_m: float,
     allocator: ConstraintIdAllocator | None = None,
 ) -> DecompGenericResult | None:
@@ -1019,13 +1025,6 @@ def emit_rhq_rhv_generics(
     return _with_parameters(builder.result(), per_stage_parameters)
 
 
-#: The slack penalty (R$/MWh) an RHE constraint falls back to when its own
-#: ``valor_penalidade`` is missing or non-positive — mirrors the source
-#: model's VminOP ``penalty <= 0 -> 1000.0`` fallback
-#: (``converters/constraints.py::convert_vminop_constraints``).
-_RHE_DEFAULT_PENALTY = 1000.0
-
-
 def _emit_rhe_hydraulic_coupling(
     couplings: Sequence[RheCoupling], names: Mapping[int, str]
 ) -> None:
@@ -1077,6 +1076,7 @@ def _emit_rhe_findings(
     default_penalty: Sequence[list[object]],
     unknown_tipo: Sequence[list[object]],
     ez_cap_unmodeled: Sequence[list[object]],
+    big_m: float,
 ) -> None:
     """Emit one WARNING per kind of RHE finding, each listing its constraints."""
     if no_storage:
@@ -1113,8 +1113,11 @@ def _emit_rhe_findings(
                 ),
                 summary=(
                     "The listed HE records give a penalty that is missing or not "
-                    "positive, so the conversion penalizes their violation at "
-                    f"{_RHE_DEFAULT_PENALTY:g} R$/MWh instead."
+                    "positive, so the conversion penalizes their violation at the "
+                    "big-M of DECOMP's hard limits, 850 times the largest CD "
+                    f"deficit cost plus 50: {big_m:g} R$/MWh. DECOMP's own price "
+                    "for such a record is not known, so the case may hold these "
+                    "limits harder than DECOMP does."
                 ),
                 table=DiagnosticTable(
                     columns=["Constraint", "Declared penalty", "Applied penalty"],
@@ -1211,14 +1214,12 @@ def emit_rhe_generics(
       converted to MWh with the stage's hours into the parquet bound; any
       other value is treated the same way, with a WARNING.
 
-    The slack follows the record's violation flag (``HE`` field 9). At ``0``
-    or blank the source model treats a violation as an infeasibility, so the
-    slack is priced at *big_m*, as for every other hard constraint. At ``1``
-    a violation is a priced resource: the penalty is
-    ``record.he_meta.valor_penalidade`` (R$/MWh) when positive, else
-    :data:`_RHE_DEFAULT_PENALTY` with a WARNING (mirroring the source model's
-    ``penalty <= 0 -> 1000.0`` fallback). Either way it is ``per_unit``, a
-    price per MWh of violation on weekly and monthly stages alike.
+    The slack penalty is ``record.he_meta.valor_penalidade`` (R$/MWh) when
+    positive, else *big_m* with a WARNING, as the source model's own price for
+    a record without a penalty is not known. It is ``per_unit``, a price per MWh
+    of violation on weekly and monthly stages alike. ``HE`` field 9 is how the
+    source model reports a violation as an infeasibility; it does not change
+    the price.
 
     Reads no ``dadger``; *hydro_to_ree* and *ez_fractions* arrive from the
     caller. *allocator* defaults to a fresh :class:`ConstraintIdAllocator`
@@ -1252,16 +1253,14 @@ def emit_rhe_generics(
             no_storage.append([record.constraint_id, rees])
             continue
 
-        if record.he_meta is None or record.he_meta.violation_is_infeasible:
+        if record.he_meta is None:
             penalty = big_m
         else:
             penalty = record.he_meta.valor_penalidade
             if penalty is None or penalty <= 0.0:
                 declared = "missing" if penalty is None else f"{penalty:g}"
-                default_penalty.append(
-                    [record.constraint_id, declared, f"{_RHE_DEFAULT_PENALTY:g}"]
-                )
-                penalty = _RHE_DEFAULT_PENALTY
+                default_penalty.append([record.constraint_id, declared, f"{big_m:g}"])
+                penalty = big_m
 
         tipo_limite = record.tipo_limite
         if tipo_limite not in (1, 2):
@@ -1336,6 +1335,7 @@ def emit_rhe_generics(
         default_penalty=default_penalty,
         unknown_tipo=unknown_tipo,
         ez_cap_unmodeled=ez_cap_unmodeled,
+        big_m=big_m,
     )
     return _with_parameters(
         builder.result(), per_stage_parameters, expression_parameters
@@ -1377,3 +1377,151 @@ def emit_itaipu_ande_generic(
         ],
     )
     return builder.result()
+
+
+class SharedEmitterInputs(NamedTuple):
+    """The inputs the generic-constraint emitters share, built once."""
+
+    big_m: float
+    flow_penalty: float
+    volume_penalty: float
+    line_map: dict[tuple[int, int], int]
+    hydro_to_ree: dict[int, int]
+    allocator: ConstraintIdAllocator
+
+
+def shared_emitter_inputs(
+    dadger: Dadger, deficit_cost: float, rho_max: float, lines_doc: dict
+) -> SharedEmitterInputs:
+    """The hard-tier slack prices per MWh, per m³/s·h and per hm³, the FI line
+    map, the operated hydro -> REE map and a fresh 0-based constraint-id allocator.
+
+    Raises
+    ------
+    ValueError
+        If the deck has no ``UH`` records.
+    """
+    line_map = build_fi_line_map(lines_doc["lines"])
+    uh = as_frame(dadger.uh(df=True))
+    if uh is None:
+        raise ValueError("the deck has no UH records; cannot map hydros to REEs")
+    operated_uh = plants.operated_uh(uh)
+    hydro_to_ree = {
+        int(row["codigo_usina"]): int(row["codigo_ree"])
+        for _, row in operated_uh.iterrows()
+    }
+    return SharedEmitterInputs(
+        hard_tier_cost(deficit_cost),
+        flow_slack_cost(deficit_cost, rho_max),
+        volume_slack_cost(deficit_cost, rho_max),
+        line_map,
+        hydro_to_ree,
+        ConstraintIdAllocator(),
+    )
+
+
+class SpecialGenerics(NamedTuple):
+    """The generic constraints of the deck's ``RE``, ``RHQ``/``RHV`` and
+    ``RHE`` restrictions, in that emitter order, and of the ``RI`` ANDE
+    load, with the scalar parameters the expressions of the former may
+    reference, unwritten (:func:`emit_special_generics`)."""
+
+    special: list[DecompGenericResult]
+    ande: GenericConstraintResult | None
+    parameters: dict
+
+    @property
+    def emitted(self) -> list[DecompGenericResult | GenericConstraintResult]:
+        """Every result, the ANDE one last."""
+        return [*self.special, *([] if self.ande is None else [self.ande])]
+
+    @property
+    def reserved(self) -> frozenset[str]:
+        """The names the scalar parameters declare."""
+        return frozenset(
+            entry["name"] for entry in self.parameters["scalar_parameters"]
+        )
+
+    @property
+    def taken(self) -> frozenset[int]:
+        """The ids of the generic constraints of every result."""
+        return frozenset(
+            constraint["id"]
+            for result in self.emitted
+            for constraint in result.constraints
+        )
+
+
+def emit_special_generics(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    shared: SharedEmitterInputs,
+    *,
+    census: ConstraintCensus,
+    pumping_ids: Mapping[int, int],
+    contracts: Sequence[Contract],
+    effective: EffectiveCadastro,
+    ande_bus_load: tuple[int, Mapping[int, Sequence[float]]] | None,
+) -> SpecialGenerics:
+    """Emit the generic constraints of *census* over *shared*'s allocator, then
+    the one of *ande_bus_load*, the ``(bus id, load)`` of
+    :func:`~novomodelo_bridge.decomp.converters.libs_electrical.ande_bus_load`,
+    last so the ids of the deck's own restrictions do not move."""
+    re_generics = emit_re_generics(
+        case,
+        id_map,
+        census=census,
+        line_map=shared.line_map,
+        contract_tokens=build_contract_token_map(contracts),
+        big_m=shared.big_m,
+        allocator=shared.allocator,
+    )
+    rhq_rhv_generics = emit_rhq_rhv_generics(
+        case,
+        id_map,
+        census=census,
+        pumping_station_ids=pumping_ids,
+        effective=effective,
+        flow_penalty=shared.flow_penalty,
+        volume_penalty=shared.volume_penalty,
+        allocator=shared.allocator,
+    )
+    rhe_generics = emit_rhe_generics(
+        case,
+        id_map,
+        census=census,
+        effective=effective,
+        hydro_to_ree=shared.hydro_to_ree,
+        ez_fractions=read_ez_fractions(case.dadger),
+        big_m=shared.big_m,
+        allocator=shared.allocator,
+    )
+    special = [
+        result
+        for result in (re_generics, rhq_rhv_generics, rhe_generics)
+        if result is not None
+    ]
+    ande = None
+    if ande_bus_load is not None:
+        bus_id, carga_ande = ande_bus_load
+        ande = emit_itaipu_ande_generic(
+            id_map.hydro_id(_ITAIPU_CODE),
+            bus_id,
+            carga_ande,
+            big_m=shared.big_m,
+            allocator=shared.allocator,
+        )
+    parameters = build_decomp_scalar_parameters(
+        [id_map.hydro_id(code) for code in id_map.hydro_codes],
+        per_stage={
+            name: values
+            for result in special
+            for name, values in result.per_stage_parameters.items()
+        },
+        expressions={
+            name: body
+            for result in special
+            for name, body in result.expression_parameters.items()
+        },
+    )
+    return SpecialGenerics(special, ande, parameters)

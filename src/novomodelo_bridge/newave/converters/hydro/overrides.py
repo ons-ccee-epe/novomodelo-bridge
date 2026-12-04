@@ -17,7 +17,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import pandas as pd
@@ -50,7 +50,11 @@ from novomodelo_bridge.core.diagnostics import (
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import as_float, as_int
 from novomodelo_bridge.newave.case import NewaveCase
-from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, seasonal_step_function
+from novomodelo_bridge.newave.horizon import (
+    POST_STUDY_YEAR,
+    StudyHorizon,
+    seasonal_step_function,
+)
 
 if TYPE_CHECKING:
     from cfinterface.components.register import Register
@@ -69,9 +73,9 @@ _TEMPORAL_VALUE_ATTR = {
     "TURBMINT": "turbinamento",
     "TURBMAXT": "turbinamento",
 }
-_TEMPORAL_OVERRIDE_TYPES = frozenset(_TEMPORAL_VALUE_ATTR)
+TEMPORAL_OVERRIDE_TYPES = frozenset(_TEMPORAL_VALUE_ATTR)
 # Every temporal record but VAZMINT carries a required start date and no PRE/POS marker.
-_DATED_OVERRIDE_TYPES = _TEMPORAL_OVERRIDE_TYPES - {"VAZMINT"}
+_DATED_OVERRIDE_TYPES = TEMPORAL_OVERRIDE_TYPES - {"VAZMINT"}
 
 type _DatedRecord = VMAXT | VMINT | CFUGA | CMONT | TURBMINT | TURBMAXT
 
@@ -279,7 +283,7 @@ def _apply_permanent_overrides(
             type_name = type(rec).__name__
 
             # Temporal records and CDESVIO are converted elsewhere, not into the cadastro.
-            if type_name in _TEMPORAL_OVERRIDE_TYPES or _is_record(rec, CDESVIO):
+            if type_name in TEMPORAL_OVERRIDE_TYPES or _is_record(rec, CDESVIO):
                 continue
 
             if _is_record(rec, VAZMIN):
@@ -586,11 +590,7 @@ def _extract_temporal_overrides(
 
 
 def _read_ghmin_per_stage(
-    case: NewaveCase,
-    start_year: int,
-    start_month: int,
-    study_months: int,
-    total_stages: int,
+    case: NewaveCase, horizon: StudyHorizon
 ) -> dict[int, dict[int, float]]:
     """Read GHMIN.DAT and expand into ``{plant_code: {stage_0based: min_gen_mw}}``.
 
@@ -599,8 +599,9 @@ def _read_ghmin_per_stage(
     the value from that stage forward until the next record overrides it (step
     function).  Records with ``year == 9999`` are post-study seasonal entries: each
     calendar month they appear for becomes the value used in every post-study stage with
-    that calendar month, falling back to a seasonal repeat of the last study year for
-    unspecified months.
+    that calendar month, falling back to a seasonal repeat of the last 12 study stages
+    for unspecified months. A shortened horizon ignores them: they describe the deck's
+    own post-study, so every post-study stage takes the seasonal repeat.
 
     Only ``patamar == 0`` rows are used — they represent the all-blocks
     mean, which matches the per-stage granularity of
@@ -612,12 +613,9 @@ def _read_ghmin_per_stage(
     ----------
     case:
         Parsed the source model case.
-    start_year, start_month:
-        Study start (Novomodelo stage 0 corresponds to this calendar month).
-    study_months:
-        Number of in-study stages.
-    total_stages:
-        Total number of stages (study + post-study).
+    horizon:
+        Novomodelo stage 0 corresponds to its start calendar month; stages from
+        ``study_months`` on are post-study.
     """
     ghmin = case.ghmin
     if ghmin is None:
@@ -643,11 +641,10 @@ def _read_ghmin_per_stage(
             mo = int(dt.month)
             value = float(row["geracao"])
             if yr == POST_STUDY_YEAR:
-                pos_by_month[mo] = value
+                if not horizon.is_shortened:
+                    pos_by_month[mo] = value
                 continue
-            sid = (yr - start_year) * 12 + (mo - start_month)
-            if sid < 0:
-                sid = 0
+            sid = max(horizon.stage_of(yr, mo), 0)
             study_changes.append((sid, value))
         study_changes.sort()
 
@@ -657,7 +654,7 @@ def _read_ghmin_per_stage(
             first_stage = study_changes[0][0]
             cp_idx = 0
             current: float | None = None
-            for stage_id in range(first_stage, study_months):
+            for stage_id in range(first_stage, horizon.study_months):
                 while (
                     cp_idx < len(study_changes) and study_changes[cp_idx][0] <= stage_id
                 ):
@@ -669,15 +666,16 @@ def _read_ghmin_per_stage(
         # Seasonal pattern for post-study: prefer explicit POS entries
         # for each calendar month; fall back to the last study year's
         # value for that calendar month.
-        if total_stages > study_months:
+        if horizon.total_stages > horizon.study_months:
             last_year_seasonal: dict[int, float] = {}
-            for stage_id in range(max(0, study_months - 12), study_months):
-                if stage_id in per_stage:
-                    cal = ((start_month - 1 + stage_id) % 12) + 1
-                    last_year_seasonal[cal] = per_stage[stage_id]
+            for stage_id in range(horizon.study_months, horizon.study_months + 12):
+                source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+                if source is not None and source in per_stage:
+                    cal = horizon.year_month(stage_id)[1]
+                    last_year_seasonal[cal] = per_stage[source]
 
-            for stage_id in range(study_months, total_stages):
-                cal = ((start_month - 1 + stage_id) % 12) + 1
+            for stage_id in range(horizon.study_months, horizon.total_stages):
+                cal = horizon.year_month(stage_id)[1]
                 if cal in pos_by_month:
                     per_stage[stage_id] = pos_by_month[cal]
                 elif cal in last_year_seasonal:
@@ -712,7 +710,6 @@ def _per_stage_drop_overrides(
     if not drop_overrides:
         return [(None, None)] * total_stages
 
-    horizon = replace(case.horizon, total_stages=total_stages)
     seasonalize = int(getattr(case.dger, "sazonaliza_cfuga_cmont", 0) or 0) == 1
 
     def levels(kind: str) -> list[float | None]:
@@ -724,7 +721,7 @@ def _per_stage_drop_overrides(
             ],
             float,
             seasonalize=seasonalize,
-            horizon=horizon,
+            horizon=case.horizon,
         )
         return [by_stage.get(stage_id) for stage_id in range(total_stages)]
 

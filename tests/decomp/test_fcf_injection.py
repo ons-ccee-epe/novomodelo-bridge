@@ -178,16 +178,16 @@ def test_import_boundary_fcf_patches_config_and_emits_no_output_warning(
     test: that `import_boundary_fcf` returns `case_dir / "boundary"` and
     patches `config.json`'s `policy.boundary` to the date-driven
     `{"path": "boundary"}` block (no stage/pool index — novomodelo selects the
-    source by calendar date), leaving `initial_conditions.json` byte-for-byte
+    source by calendar date), leaving `boundary_conditions.json` byte-for-byte
     as the pipeline wrote it.
     """
     case_dir = tmp_path / "case"
     case_dir.mkdir()
-    initial_conditions_path = case_dir / "initial_conditions.json"
-    initial_conditions_path.write_bytes(
-        b'{"storage": [], "recent_observations": [{"hydro_id": 1}]}\n'
+    boundary_conditions_path = case_dir / "boundary_conditions.json"
+    boundary_conditions_path.write_bytes(
+        b'{"hydros": [{"hydro_id": 1, "recent_inflows": []}], "thermals": []}\n'
     )
-    initial_conditions_before = initial_conditions_path.read_bytes()
+    boundary_conditions_before = boundary_conditions_path.read_bytes()
 
     # A real (if minimal) `BoundaryCuts`/`MappingResult` pair, not a bare
     # `SimpleNamespace` — `_emit_import_diagnostics` (called between
@@ -231,7 +231,8 @@ def test_import_boundary_fcf_patches_config_and_emits_no_output_warning(
         )
 
     assert boundary_dir == case_dir / "boundary"
-    assert initial_conditions_path.read_bytes() == initial_conditions_before
+    assert boundary_conditions_path.read_bytes() == boundary_conditions_before
+    assert not (case_dir / "initial_conditions.json").exists()
 
     patched_config = json.loads((case_dir / "config.json").read_text(encoding="utf-8"))
     assert patched_config["policy"]["boundary"] == {"path": "boundary"}

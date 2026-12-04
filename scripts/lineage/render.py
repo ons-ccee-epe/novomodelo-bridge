@@ -49,8 +49,7 @@ CANONICAL_ORDER = (
     "config.json",
     "stages.json",
     "penalties.json",
-    "initial_conditions.json",
-    "post_study_stages.json",
+    "boundary_conditions.json",
     "buses.json",
     "lines.json",
     "thermals.json",
@@ -407,8 +406,7 @@ class _Page:
         self.outputs()
         self.source_index()
         self.backlog()
-        text = "\n".join(self.lines).rstrip() + "\n"
-        return text
+        return "\n".join(self.lines).rstrip() + "\n"
 
 
 def render(lineage: Lineage) -> str:

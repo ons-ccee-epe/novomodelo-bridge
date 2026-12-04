@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from novomodelo_bridge.core.diagnostics import counted
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.hydro_units import build_mirror_unit_group
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame
 from novomodelo_bridge.core.turbine import MachineSet
@@ -29,7 +31,7 @@ from novomodelo_bridge.decomp.bounds_accumulator import BoundContribution
 from novomodelo_bridge.decomp.group_bounds import GroupBoundEntry
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
@@ -51,6 +53,9 @@ _ITAIPU_CODE = 66
 #: group 0; the ``RI`` limits and the frequency-tagged ``RE`` bounds both key
 #: on this map.
 ITAIPU_GROUP_BY_FREQUENCY_HZ: dict[float, int] = {50.0: 0, 60.0: 1}
+
+_DADGER = "dadger.rvN"
+_FREQUENCY_FIELD = "MP/FD frequencia"
 
 
 def split_plant_group_id(code: int, frequency_hz: float) -> int:
@@ -247,56 +252,107 @@ def _split_plant_frequencies(
     is pinned for determinism, not derived from any frequency-to-conjunto
     label in the registry (``hidr.dat`` carries none).
 
-    The conjunto-count/frequency-count agreement check below deliberately
-    uses the plant's **stage-0** effective conjunto count
-    (``effective.machine_conjunto_count(code, 0)``), never a per-stage
-    value: no reference deck exercises a mid-horizon ``NUMCON`` change on
-    the split plant specifically, and the ``MP``/``FD`` frequency rows
-    themselves carry no per-stage cardinality to validate against. Tracked
-    non-goal, not a silent branch (Itaipu carries no ``NUMCON`` override on
-    rv3, so this is base-count = 2 there regardless).
+    The machine-set check reads the stage-0 count only (:func:`_conjunto_count`
+    at stage 0): the ``MP`` and ``FD`` rows carry no per-stage halves, so a
+    later stage's ``AC NUMCON`` is not checked against them.
 
     A register row without ``frequencia`` applies to the whole plant, so to
     every group (manual §3.4.6.13: the frequency field is optional).
 
     Raises
     ------
-    ValueError
-        Naming *code*, if the ``MP`` and ``FD`` registers disagree on the
-        set of declared frequencies, either has no row for the plant,
-        neither declares a frequency, or one mixes a plant-wide row with
-        per-frequency rows — no silent single-group fallback for a
-        mismatched registry — or if the stage-0 AC-adjusted conjunto count
-        does not equal the number of declared frequencies.
+    FieldParseError
+        As :func:`_declared_frequencies`; naming ``MP/FD frequencia`` if the
+        registers declare other than two frequencies, one per half of
+        :data:`ITAIPU_GROUP_BY_FREQUENCY_HZ`, or ``AC NUMCON`` if the stage-0
+        AC-adjusted conjunto count is not two — no silent single-group
+        fallback for a mismatched registry.
     """
-
-    mp_freqs, mp_plant_wide = _register_frequencies(mp, code)
-    fd_freqs, fd_plant_wide = _register_frequencies(fd, code)
-    if (mp_freqs and mp_plant_wide) or (fd_freqs and fd_plant_wide):
-        raise ValueError(
-            f"plant {code}: an MP or FD register mixes a row without "
-            "frequencia with per-frequency rows"
+    name = str(hreg["nome_usina"]).strip()
+    frequencies = _declared_frequencies(code, name, mp, fd)
+    halves = len(ITAIPU_GROUP_BY_FREQUENCY_HZ)
+    if len(frequencies) != halves:
+        raise FieldParseError(
+            f"dadger.rvN's MP and FD rows give plant {code} ({name}) "
+            f"{counted(len(frequencies), 'frequency', 'frequencies')} "
+            f"({_hz(frequencies)}) in frequencia, but the plant has two "
+            f"frequency halves, {_hz(ITAIPU_GROUP_BY_FREQUENCY_HZ)}. Give its "
+            "MP and FD rows those two frequencies.",
+            path=_DADGER,
+            field=_FREQUENCY_FIELD,
         )
-    if (
-        not (mp_freqs or mp_plant_wide)
-        or not (fd_freqs or fd_plant_wide)
-        or not (mp_freqs or fd_freqs)
-        or (mp_freqs and fd_freqs and mp_freqs != fd_freqs)
-    ):
-        raise ValueError(
-            f"plant {code}: MP frequencia rows {sorted(mp_freqs)} and FD "
-            f"frequencia rows {sorted(fd_freqs)} must agree, and at least "
-            "one register must declare them, for the per-frequency split plant"
-        )
-    frequencies = sorted(mp_freqs or fd_freqs)
-
     n_sets = _conjunto_count(hreg, code, effective, 0)
-    if n_sets != len(frequencies):
-        raise ValueError(
-            f"plant {code}: numero_conjuntos_maquinas ({n_sets}) does not "
-            f"match the number of MP/FD frequencia rows ({len(frequencies)})"
+    if n_sets != halves:
+        raise FieldParseError(
+            f"hidr.dat, with dadger.rvN's AC NUMCON, gives plant {code} "
+            f"({name}) {counted(n_sets, 'machine set')}, but its MP and FD rows "
+            "split it into two frequency halves, one machine set each. Give it "
+            "two machine sets with AC NUMCON.",
+            path=_DADGER,
+            field="AC NUMCON",
         )
     return frequencies
+
+
+def _declared_frequencies(
+    code: int, name: str, mp: pd.DataFrame | None, fd: pd.DataFrame | None
+) -> list[float]:
+    """The frequencies plant *code*'s ``MP`` and ``FD`` rows declare,
+    ascending: those of the register that declares them, the same in both.
+
+    Raises
+    ------
+    FieldParseError
+        Naming the ``MP`` or ``FD`` record if it has no row for the plant or
+        mixes a row without ``frequencia`` with per-frequency rows, or
+        ``MP/FD frequencia`` if neither declares a frequency or the two
+        declare different ones.
+    """
+    declared: dict[str, set[float]] = {}
+    for record, table in (("MP", mp), ("FD", fd)):
+        frequencies, plant_wide = _register_frequencies(table, code)
+        if not (frequencies or plant_wide):
+            raise FieldParseError(
+                f"dadger.rvN has no {record} row for plant {code} ({name}), "
+                "which the conversion splits into frequency halves. Give it "
+                f"one {record} row per half, or one without frequencia for the "
+                "whole plant.",
+                path=_DADGER,
+                field=f"{record} frequencia",
+            )
+        if frequencies and plant_wide:
+            raise FieldParseError(
+                f"dadger.rvN gives plant {code} ({name}) {record} rows both "
+                f"with and without frequencia. Give it one {record} row per "
+                "frequency half, or one without frequencia for the whole plant.",
+                path=_DADGER,
+                field=f"{record} frequencia",
+            )
+        declared[record] = frequencies
+    mp_freqs, fd_freqs = declared["MP"], declared["FD"]
+    if not (mp_freqs or fd_freqs):
+        raise FieldParseError(
+            f"dadger.rvN gives plant {code} ({name}) no MP or FD row with a "
+            "frequencia, so its frequency halves are not declared. Give its MP "
+            "or FD records one row per half.",
+            path=_DADGER,
+            field=_FREQUENCY_FIELD,
+        )
+    if mp_freqs and fd_freqs and mp_freqs != fd_freqs:
+        raise FieldParseError(
+            f"dadger.rvN gives plant {code} ({name}) MP rows at "
+            f"{_hz(mp_freqs)} and FD rows at {_hz(fd_freqs)} in frequencia. "
+            "Give both records the same frequencies.",
+            path=_DADGER,
+            field=_FREQUENCY_FIELD,
+        )
+    return sorted(mp_freqs or fd_freqs)
+
+
+def _hz(frequencies: Iterable[float]) -> str:
+    """*frequencies* ascending, in prose: ``"50 and 60 Hz"``."""
+    *head, last = (f"{f:g}" for f in sorted(frequencies))
+    return f"{', '.join(head)} and {last} Hz" if head else f"{last} Hz"
 
 
 def _register_frequencies(

@@ -8,6 +8,7 @@ from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts._shared import _build_interactive_detail_html
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import COLOR_NOVOMODELO
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.ui.html.document import escape_text, folded_table
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
@@ -138,6 +139,7 @@ def productivity_per_stage_chart(
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-plant realized productivity (generation / turbined) across stages.
 
@@ -180,7 +182,13 @@ def productivity_per_stage_chart(
 
     variables = [(var_key, "Realized productivity — Gen / Turbined (MW per m³/s)")]
     return _build_interactive_detail_html(
-        js_plants, variables, "prodstage", "Reservoir", reference_label, names=names
+        js_plants,
+        variables,
+        "prodstage",
+        "Reservoir",
+        reference_label,
+        names=names,
+        transition=transition,
     )
 
 

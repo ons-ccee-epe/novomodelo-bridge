@@ -38,8 +38,10 @@ from novomodelo_bridge.newave.converters import temporal as temporal_conv
 from novomodelo_bridge.newave.converters import thermal as thermal_conv
 from novomodelo_bridge.newave.files import unindexed_libs_diagnostic
 from novomodelo_bridge.newave.id_map import NewaveIdMap
+from novomodelo_bridge.newave.transition_census import transition_diagnostics
 from novomodelo_bridge.novomodelo import scalar_parameters as scalar_params_conv
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
+from novomodelo_bridge.novomodelo.boundary_conditions import plant_keyed_boundary
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 
 logger = logging.getLogger(__name__)
@@ -78,7 +80,7 @@ def _compute_per_stage_sin_productivities(
       ITAIPU's cascade, which carries no CFUGA/CMONT override, so it never moves.
       (See :func:`constraints.compute_max_prodtacum_sin`.)
 
-    Both lists span the full horizon (``_total_study_stages``, incl. post-study).
+    Both lists span the full horizon (``case.horizon.total_stages``, incl. post-study).
     ``None`` when the case has no existing plants.
     """
     rho_avg = hydro_conv.compute_per_stage_prodt_sin_mean(case)
@@ -175,7 +177,7 @@ class _ConstraintArtifacts:
     """What the ``step("Converting constraints")`` phase produces."""
 
     vminop: constraints_conv.VminopResult | None
-    electric: GenericConstraintResult | None
+    electric: constraints_conv.ElectricConstraintResult | None
     agrint: GenericConstraintResult | None
     load_factors: dict
     line_bounds: pa.Table
@@ -188,20 +190,31 @@ class _ConstraintArtifacts:
     thermal_bounds: pa.Table | None
 
 
-def _discover(src: Path) -> tuple[NewaveCase, NewaveIdMap]:
+def _discover(
+    src: Path, study_months: int | None, post_study_months: int | None
+) -> tuple[NewaveCase, NewaveIdMap]:
     """The ``step("Discovering files")`` phase: bind *src* into one
     :class:`NewaveCase`, emit its deck-hygiene diagnostics, and build its id map.
     """
     logger.debug("Discovering NEWAVE files from %s", src)
     # Build the parsed-case object once; every converter reads its parsed inputs from
     # ``case`` (each source-model file parsed once and cached).
-    case = NewaveCase.from_directory(src)
+    case = NewaveCase.from_directory(
+        src, study_months=study_months, post_study_months=post_study_months
+    )
     tabs = tab_character_diagnostic(case.files.fixed_column_files)
     if tabs is not None:
         dx.emit(tabs, logger=logger)
     unindexed = unindexed_libs_diagnostic(case.files)
     if unindexed is not None:
         dx.emit(unindexed, logger=logger)
+    # After the diagnostics above, so a dger.dat a tab breaks still reports the tab;
+    # before the id map and every converter, so a *study_months* above the deck
+    # stops here with no converter diagnostic ahead of it, and a shortened
+    # study's summary leads the converters' diagnostics.
+    case.horizon
+    for diagnostic in transition_diagnostics(case):
+        dx.emit(diagnostic, logger=logger)
 
     logger.debug("Building NewaveIdMap from %s", src)
     return case, case.id_map
@@ -325,15 +338,11 @@ def _convert_temporal_and_stochastic(
     )
 
 
-def _convert_constraints(
-    case: NewaveCase, id_map: NewaveIdMap, load_stats: pa.Table
-) -> _ConstraintArtifacts:
+def _convert_constraints(case: NewaveCase, id_map: NewaveIdMap) -> _ConstraintArtifacts:
     """The ``step("Converting constraints")`` phase: the VminOP, electric and
     AGRINT generic constraints over one shared :class:`ConstraintIdAllocator`,
     plus the load factors, line and thermal bounds, non-controllable sources,
     production models, energy-productivity overrides, and tailrace curves.
-    The electric constraints' demand terms read *load_stats* on the load
-    blocks.
     """
     allocator = ConstraintIdAllocator()
 
@@ -347,12 +356,7 @@ def _convert_constraints(
 
     logger.debug("Converting electric constraints")
     electric_result = constraints_conv.convert_electric_constraints(
-        case,
-        id_map,
-        allocator=allocator,
-        block_loads=stochastic_conv.block_loads(
-            load_stats, load_factors_dict, case.patamar.numero_patamares or 1
-        ),
+        case, id_map, allocator=allocator
     )
 
     logger.debug("Converting AGRINT group constraints")
@@ -501,7 +505,12 @@ def _write_json_outputs(
     writer.write_json("config.json", temporal.config)
     writer.write_json("stages.json", temporal.stages)
     writer.write_json("penalties.json", entities.penalties)
-    writer.write_json("initial_conditions.json", temporal.initial_conditions)
+    writer.write_json(
+        "boundary_conditions.json",
+        plant_keyed_boundary(
+            temporal.initial_conditions, None, temporal.stages
+        ).boundary_conditions,
+    )
     writer.write_json("system/hydros.json", entities.hydros)
     if entities.thermals["thermals"]:
         writer.write_json("system/thermals.json", entities.thermals)
@@ -609,9 +618,11 @@ def _write_generic_constraints(
     writer: CaseWriter, constraints: _ConstraintArtifacts
 ) -> None:
     """Merge the VminOP, electric and AGRINT generic constraints into one
-    ``generic_constraints.json`` and one bounds parquet."""
+    ``generic_constraints.json``, with the expressions the electric
+    constraints read, and one bounds parquet."""
     all_constraints: list[dict] = []
     bounds_tables: list[pa.Table] = []
+    expressions: list[dict] = []
 
     vminop_result = constraints.vminop
     if vminop_result is not None:
@@ -622,6 +633,7 @@ def _write_generic_constraints(
     if electric_result is not None:
         all_constraints.extend(electric_result.constraints)
         bounds_tables.append(electric_result.bounds)
+        expressions = electric_result.expressions
 
     agrint_result = constraints.agrint
     if agrint_result is not None:
@@ -629,13 +641,12 @@ def _write_generic_constraints(
         bounds_tables.append(agrint_result.bounds)
 
     if all_constraints:
-        merged_dict = {
-            "$schema": novomodelo_schemas.schema_url_for(
-                "constraints/generic_constraints.json"
+        writer.write_json(
+            "constraints/generic_constraints.json",
+            novomodelo_schemas.generic_constraints_document(
+                all_constraints, expressions
             ),
-            "constraints": all_constraints,
-        }
-        writer.write_json("constraints/generic_constraints.json", merged_dict)
+        )
 
         if bounds_tables:
             merged_bounds = pa.concat_tables(bounds_tables)
@@ -667,6 +678,8 @@ def convert_newave_case(
     on_phase: Callable[[str], None] | None = None,
     dry_run: bool = False,
     float_digits: int | None = DEFAULT_FLOAT_DIGITS,
+    study_months: int | None = None,
+    post_study_months: int | None = None,
 ) -> ConversionReport:
     """Convert a source-model case directory to a Novomodelo case directory.
 
@@ -688,6 +701,12 @@ def convert_newave_case(
     float_digits:
         Significant digits of the floats in the case's JSON files; ``None``
         keeps full precision.
+    study_months:
+        Number of study stages to convert, counted from the deck's start month;
+        the deck's own study months when ``None``.
+    post_study_months:
+        Number of post-study months, the deck's 12 × ``num_anos_pos_estudo`` when
+        ``None``.
 
     Returns
     -------
@@ -708,10 +727,18 @@ def convert_newave_case(
     ~novomodelo_bridge.core.errors.OutputExistsError
         A ``FileExistsError``: *dst* already holds files and ``force`` is not
         set.
+    ~novomodelo_bridge.core.errors.StudyMonthsError
+        A ``ValueError``: *study_months* is above the deck's study months.
     """
     return run_conversion(
         lambda: _convert_newave_case_impl(
-            src, dst, on_phase, dry_run=dry_run, float_digits=float_digits
+            src,
+            dst,
+            on_phase,
+            dry_run=dry_run,
+            float_digits=float_digits,
+            study_months=study_months,
+            post_study_months=post_study_months,
         ),
         dst,
         NEWAVE_CLEARED_ARTIFACTS,
@@ -727,6 +754,8 @@ def _convert_newave_case_impl(
     *,
     dry_run: bool = False,
     float_digits: int | None = DEFAULT_FLOAT_DIGITS,
+    study_months: int | None = None,
+    post_study_months: int | None = None,
 ) -> ConversionReport:
     """Run the conversion pipeline (warning capture handled by the wrapper).
 
@@ -741,7 +770,7 @@ def _convert_newave_case_impl(
     step = on_phase if on_phase is not None else (lambda _label: None)
 
     step("Discovering files")
-    case, id_map = _discover(src)
+    case, id_map = _discover(src, study_months, post_study_months)
 
     step("Converting entities")
     entities = _convert_core_entities(case, id_map)
@@ -750,7 +779,7 @@ def _convert_newave_case_impl(
     temporal = _convert_temporal_and_stochastic(case, id_map)
 
     step("Converting constraints")
-    constraints = _convert_constraints(case, id_map, entities.load_stats)
+    constraints = _convert_constraints(case, id_map)
     hydro_bounds_table = _resolve_hydro_bounds(
         entities.hydros, temporal, id_map, case.files.modif
     )
@@ -778,6 +807,7 @@ NEWAVE_CLEARED_ARTIFACTS = ClearedArtifacts(
         "config.json",
         "stages.json",
         "penalties.json",
+        "boundary_conditions.json",
         "initial_conditions.json",
         "conversion_manifest.json",
     ),

@@ -83,6 +83,18 @@ _RHV_VOLUME_LINES = (
     "CV  119   1     1         1.0     VBOM",
 )
 
+#: ``HE 109`` (stage 4, violation flag 1) with its penalty blanked, same width.
+_BLANK_HE_109 = (
+    "HE  109  2          20.0  4     2400.0 0   1",
+    "HE  109  2          20.0  4            0   1",
+)
+
+#: Subsystem 3's ``CD`` at 10000 on every block, so the largest is not the first bus.
+_RAISED_CD_3 = (
+    "CD   1    3   1PDEF      1     100   8291.25  100   8291.25  100   8291.25",
+    "CD   1    3   1PDEF      1     100   10000.0  100   10000.0  100   10000.0",
+)
+
 #: DECOMP plant codes: BELO MONTE carries a converted ``tailrace_flow``; P. ESTRELA is an
 #: FPHA plant without one.
 _BELO_MONTE, _PORTO_ESTRELA = 288, 135
@@ -449,7 +461,7 @@ def test_decomp_mini_micro_tier_keeps_its_order(
     assert max(h["spillage_cost"], h["diversion_cost"]) < violation_floor
 
 
-def test_decomp_mini_prices_every_hard_slack_at_the_source_model_big_m(
+def test_decomp_mini_prices_rhe_at_its_own_penalty_and_other_hard_slacks_at_the_source_model_big_m(
     decomp_mini_deck: Path, tmp_path: Path
 ) -> None:
     dst = tmp_path / "converted"
@@ -505,11 +517,7 @@ def test_decomp_mini_prices_every_hard_slack_at_the_source_model_big_m(
 
     rhe = slacks["RHE"]
     assert all(slack["penalty_basis"] == "per_unit" for slack in rhe)
-    assert (
-        sum(slack["penalty"] == pytest.approx(7047612.5, rel=1e-12) for slack in rhe)
-        == 7
-    )
-    assert sum(slack["penalty"] == 2400.0 for slack in rhe) == 7
+    assert all(slack["penalty"] == 2400.0 for slack in rhe)
 
     assert all(
         s["penalty"] == hydro["evaporation_violation_cost"] for s in slacks["HQ"]
@@ -519,6 +527,57 @@ def test_decomp_mini_prices_every_hard_slack_at_the_source_model_big_m(
     )
 
     assert config["modeling"]["inflow_non_negativity"]["method"] == "penalty"
+
+
+def test_decomp_mini_blank_he_penalty_takes_the_largest_deficit_big_m(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    deck = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck)
+    dadger = deck / "dadger.rv2"
+    text = dadger.read_text(encoding="latin-1")
+    for old, new in (_BLANK_HE_109, _RAISED_CD_3):
+        assert len(old) == len(new)
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    dadger.write_text(text, encoding="latin-1")
+
+    dst = tmp_path / "converted"
+    report = convert_decomp_case(deck, dst, force=True)
+
+    constraints = json.loads(
+        (dst / "constraints" / "generic_constraints.json").read_text(encoding="utf-8")
+    )["constraints"]
+    slack = {c["name"]: c["slack"] for c in constraints if c["name"].startswith("RHE_")}
+    assert slack["RHE_109"] == {
+        "enabled": True,
+        "penalty": 8500050.0,
+        "penalty_basis": "per_unit",
+    }
+    for name in (
+        "RHE_100",
+        "RHE_101",
+        "RHE_105",
+        "RHE_106",
+        "RHE_108",
+        "RHE_112",
+        "RHE_113",
+        "RHE_114",
+        "RHE_115",
+        "RHE_118",
+        "RHE_119",
+        "RHE_122",
+        "RHE_123",
+    ):
+        assert slack[name]["penalty"] == 2400.0, name
+        assert slack[name]["penalty_basis"] == "per_unit", name
+
+    defaulted = [
+        d for d in report.diagnostics if d.code == "decomp-rhe-default-penalty"
+    ]
+    assert len(defaulted) == 1
+    assert defaulted[0].table is not None
+    assert defaulted[0].table.rows == [[109, "missing", "8.50005e+06"]]
 
 
 def test_decomp_mini_halves_exchange_only_on_lines_touching_marketless_buses(
@@ -546,7 +605,7 @@ def test_decomp_mini_halves_exchange_only_on_lines_touching_marketless_buses(
 #: decomp_mini's one ``NW`` plant: no initial volume, run-of-river, draining
 #: into SALTO.
 _ESTRELA = 260
-_NW_CASE_FILES = ("initial_conditions.json",)
+_NW_CASE_FILES = ("boundary_conditions.json",)
 _NW_CASE_DIRS = ("system", "scenarios", "constraints")
 
 
@@ -579,8 +638,10 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     assert estrela["downstream_id"] == salto["id"]
     assert "entry_stage_id" not in salto
 
-    initial = json.loads((dst / "initial_conditions.json").read_text(encoding="utf-8"))
-    storage = {e["hydro_id"]: e["value_hm3"] for e in initial["storage"]}
+    boundary = json.loads(
+        (dst / "boundary_conditions.json").read_text(encoding="utf-8")
+    )
+    storage = {e["hydro_id"]: e["storage_hm3"] for e in boundary["hydros"]}
     reference = float(decomp_mini_case.hidr.loc[_ESTRELA, "volume_referencia"])
     assert storage[estrela["id"]] == pytest.approx(reference)
 
@@ -726,8 +787,8 @@ def test_boundary_cuts_bind_the_dormant_nw_plant_and_the_case_runs(
     assert cut["coefficients"][position] != 0.0
 
     config = json.loads((case_dir / "config.json").read_text(encoding="utf-8"))
-    initial_conditions = json.loads(
-        (case_dir / "initial_conditions.json").read_text(encoding="utf-8")
+    boundary_conditions = json.loads(
+        (case_dir / "boundary_conditions.json").read_text(encoding="utf-8")
     )
     _patch_policy_boundary(CaseWriter(case_dir), config)
 
@@ -748,7 +809,7 @@ def test_boundary_cuts_bind_the_dormant_nw_plant_and_the_case_runs(
     operation = read_novomodelo_hydro_block_operation(output_dir)
     rows = operation.filter(operation["hydro_id"] == estrela).to_dicts()
     assert rows
-    stored = {e["hydro_id"]: e["value_hm3"] for e in initial_conditions["storage"]}
+    stored = {e["hydro_id"]: e["storage_hm3"] for e in boundary_conditions["hydros"]}
     for row in rows:
         assert row["turbined_m3s"] == 0.0
         assert row["generation_mw"] == 0.0
@@ -773,7 +834,7 @@ _AUXILIARY_FILES = (
     "system/hydros.json",
     "system/hydro_production_models.json",
     "system/hydro_energy_productivity.parquet",
-    "initial_conditions.json",
+    "boundary_conditions.json",
     "scenarios/inflow_seasonal_stats.parquet",
     "scenarios/external_inflow_scenarios.parquet",
 )
@@ -813,8 +874,8 @@ def _auxiliary_ids(case_dir: Path) -> dict[str, set[int]]:
         "system/hydro_production_models.json": document(
             "system/hydro_production_models.json", "production_models", "hydro_id"
         ),
-        "initial_conditions.json": document(
-            "initial_conditions.json", "storage", "hydro_id"
+        "boundary_conditions.json": document(
+            "boundary_conditions.json", "hydros", "hydro_id"
         ),
         **{
             name: column(name) for name in _AUXILIARY_FILES if name.endswith(".parquet")
@@ -850,17 +911,20 @@ def test_convert_decomp_case_writes_the_planned_auxiliary_into_every_case_file(
     assert fcf_inputs.coupling_auxiliaries == (
         (_SALTO_AUXILIARY,) if boundary_fcf else ()
     )
-    windows = json.loads((dst / "initial_conditions.json").read_text(encoding="utf-8"))[
-        "recent_observations"
-    ]
-    auxiliary_windows = [
-        w for w in windows if w["hydro_id"] == _SALTO_AUXILIARY.hydro_id
-    ]
+    boundary_hydros = json.loads(
+        (dst / "boundary_conditions.json").read_text(encoding="utf-8")
+    )["hydros"]
+    inflows = {
+        entry["hydro_id"]: entry.get("recent_inflows", []) for entry in boundary_hydros
+    }
+    auxiliary_windows = inflows.get(_SALTO_AUXILIARY.hydro_id, [])
     assert len(auxiliary_windows) == (13 if boundary_fcf else 0)
     assert {w["value_m3s"] for w in auxiliary_windows} == (
         {0.0} if boundary_fcf else set()
     )
-    assert windows == sorted(windows, key=lambda w: (w["hydro_id"], w["start_date"]))
+    assert list(inflows) == sorted(inflows)
+    for windows in inflows.values():
+        assert windows == sorted(windows, key=lambda w: w["start_date"])
     noted = "boundary-fcf-coupling-auxiliary-plants" in {
         diagnostic.code for diagnostic in report.diagnostics
     }

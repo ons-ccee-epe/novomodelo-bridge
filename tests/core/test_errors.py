@@ -11,6 +11,7 @@ from novomodelo_bridge.core.errors import (
     NovomodeloOutputError,
     NovomodeloPartitionMissingError,
     SourceFileError,
+    StudyMonthsError,
     UnsupportedSourceError,
     diagnostic_from_exception,
 )
@@ -34,6 +35,10 @@ class TestExceptionHierarchy:
         assert isinstance(exc, BridgeError)
         assert exc.path == "/out/sim/x"
         assert str(exc) == "partition not found"
+
+    def test_study_months_error_is_valueerror(self) -> None:
+        assert issubclass(StudyMonthsError, ValueError)
+        assert issubclass(StudyMonthsError, BridgeError)
 
 
 class TestDiagnosticFromException:
@@ -119,6 +124,15 @@ class TestDiagnosticFromException:
         assert isinstance(exc, ValueError)
         assert diag.code == "case-deck-mismatch"
         assert diag.remediation
+
+    def test_study_months_error_has_its_own_code(self) -> None:
+        exc = StudyMonthsError("--study-months 54 is above the deck's 53 study months")
+        diag = diagnostic_from_exception(exc, context="Conversion")
+        assert diag.code == "study-months-out-of-range"
+        assert diag.severity is Severity.ERROR
+        assert diag.summary == str(exc)
+        assert diag.remediation is not None
+        assert "--study-months" in diag.remediation
 
     def test_novomodelo_partition_missing_error_category(self) -> None:
         exc = NovomodeloPartitionMissingError(

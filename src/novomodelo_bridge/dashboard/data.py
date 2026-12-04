@@ -29,6 +29,7 @@ from novomodelo_bridge.core.errors import NovomodeloOutputError
 from novomodelo_bridge.novomodelo.case_io import resolve_hydro_productivities
 from novomodelo_bridge.novomodelo.constraint_expr import (
     ResolvedGenericConstraints,
+    fixed_bounds,
 )
 from novomodelo_bridge.novomodelo.readers import (
     SPLIT_PLANT_COLUMNS,
@@ -1174,8 +1175,9 @@ class GenericConstraintData:
     ``constraints`` dicts carry no ``sense`` key, and ``bounds`` has nullable
     ``bound_lower``/``bound_upper`` endpoint columns instead of a single
     ``bound`` column (see
-    :mod:`novomodelo_bridge.core.generic_constraint_format`). Readers derive the
-    displayed direction from the endpoints via
+    :mod:`novomodelo_bridge.core.generic_constraint_format`), holding the
+    endpoints :func:`~novomodelo_bridge.novomodelo.constraint_expr.fixed_bounds`
+    keeps. Readers derive the displayed direction from the endpoints via
     :func:`novomodelo_bridge.dashboard.tabs.constraints_utils.derive_constraint_shape`.
     """
 
@@ -1187,7 +1189,7 @@ class GenericConstraintData:
 
     @property
     def bounds(self) -> pd.DataFrame:
-        return self.resolved.bounds.to_pandas()
+        return fixed_bounds(self.resolved.bounds).to_pandas()
 
 
 def load_generic_constraints(case_dir: Path) -> GenericConstraintData:

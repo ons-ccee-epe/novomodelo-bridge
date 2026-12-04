@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from novomodelo_bridge.core.penalties import FlowMicroCosts
@@ -23,6 +24,8 @@ from novomodelo_bridge.decomp.converters.penalties import (
     flow_slack_cost,
     hard_tier_cost,
     inflow_slack_cost,
+    largest_deficit_cost,
+    max_equivalent_productivity,
     max_productivity,
     volume_slack_cost,
     with_fictitious_exchange_cost,
@@ -133,12 +136,29 @@ def test_hard_tier_cost_is_the_source_model_big_m() -> None:
     assert hard_tier_cost(8291.25) == 7047612.5
     assert hard_tier_cost(4500.0) == 3825050.0
     assert hard_tier_cost(0.0) == 50.0
+    assert hard_tier_cost(10000.0) == 8500050.0
 
 
 def test_max_productivity_is_order_free_and_defaults_to_one() -> None:
     assert max_productivity([0.0, 6.3, 2.1]) == 6.3
     assert max_productivity([2.1, 6.3, 0.0]) == 6.3
     assert max_productivity([]) == 1.0
+
+
+def test_largest_deficit_cost_is_the_highest_bus_cost_or_zero() -> None:
+    assert largest_deficit_cost({0: 4500.0, 1: 8291.25, 2: 0.0}) == 8291.25
+    assert largest_deficit_cost({}) == 0.0
+
+
+def test_max_equivalent_productivity_reads_the_equivalent_column() -> None:
+    table = pa.table(
+        {
+            "hydro_id": [0, 1, 2],
+            "equivalent_productivity_mw_per_m3s": [2.1, 6.3, 0.0],
+        }
+    )
+
+    assert max_equivalent_productivity(table) == 6.3
 
 
 def test_inflow_slack_cost_follows_the_largest_flow_slack() -> None:
