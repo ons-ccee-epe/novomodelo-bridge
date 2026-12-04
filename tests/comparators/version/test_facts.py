@@ -119,8 +119,8 @@ class TestBuildFacts:
     def test_output_dirs_are_stored_as_given_and_never_resolved(self) -> None:
         facts = _facts()
 
-        assert facts.baseline_output_dir == "base/output"
-        assert facts.candidate_output_dir == "cand/output"
+        assert facts.baseline_output_dir == str(Path("base/output"))
+        assert facts.candidate_output_dir == str(Path("cand/output"))
 
     def test_one_sided_names_keep_the_alignment_order_in_both_lists(self) -> None:
         facts = build_facts(

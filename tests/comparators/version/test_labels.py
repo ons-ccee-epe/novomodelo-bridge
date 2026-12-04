@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,10 @@ class TestDefaults:
 
         assert side_labels((None, None), dirs) == ("jan-26", "fev-26")
 
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows drops a path component's trailing blanks: no name is blank",
+    )
     def test_a_directory_with_no_usable_name_is_numbered(self, tmp_path: Path) -> None:
         dirs = (tmp_path / "   " / "output", Path("/"))
 
@@ -131,6 +136,8 @@ class TestCleaning:
     def test_unsafe_characters_in_a_directory_become_underscores(
         self, tmp_path: Path, char: str
     ) -> None:
+        if char == "\\" and sys.platform == "win32":
+            pytest.skip("a backslash separates path components on Windows")
         labels = side_labels((None, None), _dirs(tmp_path, f"a{char}b"))
 
         assert labels[0] == "a_b"

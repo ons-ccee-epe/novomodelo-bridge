@@ -621,11 +621,32 @@ def test_non_object_manifest_is_unreadable(
     )
 
 
-def test_too_deeply_nested_manifest_is_unreadable(tmp_path: Path) -> None:
+def test_deeply_nested_manifest_is_unreadable(tmp_path: Path) -> None:
     depth = 100_000
     (tmp_path / "conversion_manifest.json").write_text(
         "[" * depth + "]" * depth, encoding="utf-8"
     )
+
+    horizon = _read_recorded(tmp_path)
+
+    # Whether this depth exhausts the parser's recursion depends on the
+    # platform's stack since Python 3.14; either way the manifest is unreadable.
+    assert isinstance(horizon.unreadable, ValueError)
+    assert (horizon.command, horizon.study_months, horizon.post_study_months) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_manifest_nested_past_the_recursion_limit_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def nested_too_deeply(_text: str) -> object:
+        raise RecursionError
+
+    (tmp_path / "conversion_manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(conversion_manifest.json, "loads", nested_too_deeply)
 
     horizon = _read_recorded(tmp_path)
 
