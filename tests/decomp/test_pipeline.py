@@ -2740,8 +2740,7 @@ class TestDryRun:
         self, tmp_path: Path
     ) -> None:
         """The DECOMP set clears the shared artifacts, both generations of the
-        boundary file, its own root-level ``post_study_stages.json`` and the
-        ``boundary/`` tree."""
+        boundary file and the ``boundary/`` tree."""
         from novomodelo_bridge.core.conversion import clear_dst_contents
         from novomodelo_bridge.decomp.pipeline import DECOMP_CLEARED_ARTIFACTS
 
@@ -2773,15 +2772,13 @@ class TestDryRun:
     def test_newave_cleared_set_leaves_decomp_only_artifacts(
         self, tmp_path: Path
     ) -> None:
-        """Regression: the NEWAVE set does not name
-        DECOMP-only artifacts, so they survive a NEWAVE-set clear."""
+        """Regression: the NEWAVE set does not name the DECOMP-only
+        ``boundary/`` tree, so it survives a NEWAVE-set clear."""
         from novomodelo_bridge.core.conversion import clear_dst_contents
         from novomodelo_bridge.newave.pipeline import NEWAVE_CLEARED_ARTIFACTS
 
         dst = tmp_path / "dst"
         dst.mkdir()
-        post_study = dst / "post_study_stages.json"
-        post_study.write_text("{}", encoding="utf-8")
         boundary = dst / "boundary"
         boundary.mkdir()
         (boundary / "metadata.json").write_text("{}", encoding="utf-8")
@@ -2790,7 +2787,6 @@ class TestDryRun:
 
         clear_dst_contents(dst, NEWAVE_CLEARED_ARTIFACTS)
 
-        assert post_study.exists()
         assert boundary.exists()
         assert not config.exists()
 

@@ -52,6 +52,15 @@ class ClearedArtifacts:
     files: tuple[str, ...]
 
 
+#: The deprecated boundary-condition files no track writes. A --force re-run must
+#: clear both on either track: novomodelo refuses a case holding either one beside
+#: ``boundary_conditions.json``.
+LEGACY_BOUNDARY_FILES: tuple[str, ...] = (
+    "initial_conditions.json",
+    "post_study_stages.json",
+)
+
+
 def clear_dst_contents(dst: Path, artifacts: ClearedArtifacts) -> None:
     """Remove *artifacts*' known output subdirectories and top-level files from dst.
 
