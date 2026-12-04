@@ -136,6 +136,7 @@ def test_hard_tier_cost_is_the_source_model_big_m() -> None:
     assert hard_tier_cost(8291.25) == 7047612.5
     assert hard_tier_cost(4500.0) == 3825050.0
     assert hard_tier_cost(0.0) == 50.0
+    assert hard_tier_cost(10000.0) == 8500050.0
 
 
 def test_max_productivity_is_order_free_and_defaults_to_one() -> None:

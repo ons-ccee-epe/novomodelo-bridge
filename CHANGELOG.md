@@ -87,6 +87,7 @@ links are cobre-bridge's.
   with many workers waits less. Results change; reconvert NEWAVE cases.
 
 #### DECOMP
+
 - **BREAKING: `convert decomp` writes the deck's pre-study inflows to
   `boundary_conditions.json` in every case** and notes a deck with none.
   `novomodelo validate` may warn on negative values and a partly observed
@@ -106,8 +107,9 @@ links are cobre-bridge's.
   electrical file that declares its own `carga_ande`** and reads the Itaipu
   submarket or system load beside an `RI` ANDE load. Rename the declaration.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
-  times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
-  is unchanged. Results change; reconvert DECOMP cases.
+  times the deficit cost, and an `HE` record at its own positive penalty
+  whatever its field 9:** one without a penalty takes the big-M, and `HV`
+  slacks are charged per hm³. Results change; reconvert DECOMP cases.
 
 #### Check
 

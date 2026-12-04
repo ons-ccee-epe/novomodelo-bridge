@@ -522,7 +522,7 @@ def test_he_violation_flag_blank_and_zero_agree_across_stages() -> None:
     )
     rec = _only(read_constraints(dadger).by_family["HE"], 7)
     assert rec.he_meta is not None
-    assert rec.he_meta.violation_is_infeasible
+    assert rec.he_meta.tipo_penalidade is None
 
 
 def test_he_violation_flag_changing_between_stages_raises() -> None:

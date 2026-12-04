@@ -173,7 +173,7 @@ class HeMeta:
     ``forma_calculo_produtibilidades``/``tipo_valores_produtibilidades``/
     ``arquivo_produtibilidades`` describe how the REE cascade's productivity
     feeds the energy sum; ``valor_penalidade`` is the violation price and
-    ``tipo_penalidade`` (field 9) how DECOMP treats a violation. This reader
+    ``tipo_penalidade`` (field 9) how DECOMP reports a violation. This reader
     only captures them raw; the RHE emitter interprets them
     (percentage-vs-absolute RHS, energy factor, penalty).
     """
@@ -183,12 +183,6 @@ class HeMeta:
     arquivo_produtibilidades: str | None = None
     valor_penalidade: float | None = None
     tipo_penalidade: int | None = None
-
-    @property
-    def violation_is_infeasible(self) -> bool:
-        """Field 9 at ``0`` or blank: DECOMP treats a violation as an
-        infeasibility; at ``1`` it prices it as a resource, like a deficit."""
-        return self.tipo_penalidade != 1
 
 
 @dataclass(frozen=True)

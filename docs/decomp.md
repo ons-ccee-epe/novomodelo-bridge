@@ -444,9 +444,10 @@ order or numbers, so Novomodelo then makes the same choice. `check decomp` and
 Every hard-limit slack is priced from DECOMP's big-M, 850 times the largest
 deficit cost plus 50 $/MWh: hydro floors and ceilings, evaporation, withdrawal,
 storage floor, FPHA, and the `RE`, `HQ`, `HV`, `RHE`, `RI_ANDE` and LIBs
-constraints, except an `RHE` or LIBs one with its own penalty. Flow and volume
-slacks scale with the operated plants' largest equivalent productivity, and `HV`
-slacks are charged per hm³. `convert newave` keeps ten times the deficit cost.
+constraints, except an `RHE` or LIBs one with its own positive penalty. Flow and
+volume slacks scale with the operated plants' largest equivalent productivity,
+and `HV` slacks are charged per hm³. `convert newave` keeps ten times the
+deficit cost.
 
 A term that is zero in DECOMP too is left out of the sum with a note, and the
 rest of the restriction is kept. A plant whose `UH` record gives no initial
