@@ -226,3 +226,46 @@ def test_a_load_of_the_ande_bus_at_a_named_block_fails(load: str) -> None:
         MalformedElectricalExpression, match="wrong number of arguments"
     ):
         _outputs(net_ande_load(model, _ANDE_SUBMARKETS))
+
+
+_KEPT = re_inequacao((101, "ger_usih(6)", "<=", "val_demanda(1)"))
+
+
+@pytest.mark.parametrize(
+    ("frames", "where"),
+    [
+        (
+            {
+                "restricao_eletrica_inequacao": re_inequacao(
+                    (102, "ger_usih(6)", "<=", "val_demanda(1) +")
+                ),
+            },
+            "restriction 102",
+        ),
+        (
+            {
+                "expressao_eletrica": expressao((1, "LOAD_SE", "val_demanda(1) +")),
+                "restricao_eletrica_inequacao": _KEPT,
+            },
+            "expression LOAD_SE",
+        ),
+        (
+            {
+                "restricao_eletrica_inequacao": _KEPT,
+                "restricao_eletrica_regra_ativacao": regra((201, "demanda_sin >")),
+                "restricao_eletrica_habilita": habilita((101, 201)),
+            },
+            "activation rule 201",
+        ),
+    ],
+    ids=["restriction", "expression", "rule"],
+)
+def test_a_text_that_does_not_parse_names_where_it_is_written(
+    frames: Frames, where: str
+) -> None:
+    model = _model(frames)
+
+    with pytest.raises(
+        MalformedElectricalExpression, match=f"^{where}: electrical expression "
+    ):
+        net_ande_load(model, _ANDE_SUBMARKETS)

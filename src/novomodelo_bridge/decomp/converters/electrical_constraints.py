@@ -52,6 +52,7 @@ from novomodelo_bridge.core.electrical_translate import (
     Translation,
     Translator,
     load_term_diagnostic,
+    parse_in_context,
     reject_cycles,
 )
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
@@ -357,7 +358,8 @@ def net_ande_load(
     argument is left as written: the translation refuses it.
 
     Raises:
-        MalformedElectricalExpression: a text does not parse.
+        MalformedElectricalExpression: a text does not parse; the message
+            names the restriction, expression or activation rule that writes it.
     """
     if not ande_submarkets:
         return model
@@ -385,43 +387,52 @@ def net_ande_load(
             case _:
                 return node
 
-    def rewrite(text: str, parse: Callable[[str], Node]) -> str:
-        tree = parse(text)
+    def rewrite(text: str, parse: Callable[[str], Node], context: str) -> str:
+        tree = parse_in_context(parse, text, context)
         netted = net(tree)
         return text if netted == tree else render(netted)
 
-    def expression(text: str) -> str:
-        return rewrite(text, parse_expression)
+    def restriction_texts(
+        code: int, restriction: ElectricalRestriction
+    ) -> ElectricalRestriction:
+        def expression(text: str) -> str:
+            return rewrite(text, parse_expression, f"restriction {code}")
 
-    def optional(text: str | None) -> str | None:
-        return None if text is None else expression(text)
+        def optional(text: str | None) -> str | None:
+            return None if text is None else expression(text)
+
+        return dataclasses.replace(
+            restriction,
+            lhs=optional(restriction.lhs),
+            rhs=optional(restriction.rhs),
+            overrides=tuple(
+                dataclasses.replace(
+                    row, lhs=expression(row.lhs), rhs=expression(row.rhs)
+                )
+                for row in restriction.overrides
+            ),
+            formula_overrides=tuple(
+                dataclasses.replace(row, formula=expression(row.formula))
+                for row in restriction.formula_overrides
+            ),
+        )
 
     return dataclasses.replace(
         model,
         expressions={
-            name: dataclasses.replace(entry, formula=expression(entry.formula))
+            name: dataclasses.replace(
+                entry,
+                formula=rewrite(entry.formula, parse_expression, f"expression {name}"),
+            )
             for name, entry in model.expressions.items()
         },
         restrictions={
-            code: dataclasses.replace(
-                restriction,
-                lhs=optional(restriction.lhs),
-                rhs=optional(restriction.rhs),
-                overrides=tuple(
-                    dataclasses.replace(
-                        row, lhs=expression(row.lhs), rhs=expression(row.rhs)
-                    )
-                    for row in restriction.overrides
-                ),
-                formula_overrides=tuple(
-                    dataclasses.replace(row, formula=expression(row.formula))
-                    for row in restriction.formula_overrides
-                ),
-            )
+            code: restriction_texts(code, restriction)
             for code, restriction in model.restrictions.items()
         },
         rules={
-            code: rewrite(rule, parse_condition) for code, rule in model.rules.items()
+            code: rewrite(rule, parse_condition, f"activation rule {code}")
+            for code, rule in model.rules.items()
         },
     )
 
