@@ -129,6 +129,9 @@ links are cobre-bridge's.
   times the deficit cost, and an `HE` record at its own positive penalty
   whatever its field 9:** one without a penalty takes the big-M, and `HV`
   slacks are charged per hm³. Results change; reconvert DECOMP cases.
+- **The bridge requires idecomp 1.19.0 or newer**, which reads `dadger.rvN`
+  fields in the columns of the DECOMP manual, as DECOMP does. `convert decomp`
+  results change for decks the older releases read otherwise; reconvert them.
 - **`convert decomp` and `compare decomp` take several `dadger.rvN` `CD` deficit
   curves per subsystem, and limits below 100 %.** Each curve is one deficit
   segment, and compare prices the deficit curve by curve. Limits that add up to
