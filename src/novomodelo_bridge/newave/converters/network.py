@@ -161,7 +161,7 @@ def mean_bus_load_mw(load_table: pa.Table, horizon: StudyHorizon) -> dict[int, f
         load_table["mean_mw"].to_pylist(),
         strict=True,
     ):
-        if stage_id >= horizon.study_months:
+        if horizon.is_post_study(stage_id):
             continue
         weight = stage_hours[stage_id]
         totals[bus_id] = totals.get(bus_id, 0.0) + mean_mw * weight
@@ -586,6 +586,44 @@ _RHO_SCALED_HYDRO_COLUMNS: tuple[str, ...] = (
 )
 
 
+def hard_tier_cost(max_deficit: float) -> float:
+    """The source model's hard-slack price in R$/MWh.
+
+    Ten times the largest deficit cost (manual p.87, K = 10).
+    """
+    return 10.0 * max_deficit
+
+
+# inflow_nonnegativity_cost prices the inflow slack at ``water_withdrawal_violation_cost
+# + 1`` (R$/m³/s). The slack *generates* water where every other flow slack only
+# *absorbs* a violation, so pricing it even infinitesimally below withdrawal would
+# make lifting the inflow a cheaper substitute for failing the withdrawal
+# schedule; the +1 offset breaks that tie deterministically.
+_INFLOW_NN_OFFSET_R_PER_M3S = 1.0
+
+
+def hydro_penalty_block(
+    *,
+    rho_avg: float,
+    rho_max_acum: float,
+    penalid_costs: Mapping[str, float],
+    max_deficit_cost: float,
+) -> dict[str, float]:
+    """The 13-key ``penalties.json:hydro`` block, in file order."""
+    costs = hydro_penalty_costs(
+        hard_tier_price=hard_tier_cost(max_deficit_cost),
+        flow_slack_rho=rho_avg,
+        rho_max_acum=rho_max_acum,
+        penalid_costs=penalid_costs,
+        max_deficit_cost=max_deficit_cost,
+    )
+    return {
+        **costs,
+        "inflow_nonnegativity_cost": costs["water_withdrawal_violation_cost"]
+        + _INFLOW_NN_OFFSET_R_PER_M3S,
+    }
+
+
 def convert_penalties(
     case: NewaveCase,
     *,
@@ -608,7 +646,7 @@ def convert_penalties(
       zero instead, so curtailment comes first.
     - Evaporation, storage-floor and filling-target slots without a PENALID
       source are DERIVED from the deficit cost via ``ρ_max_acum``, by
-      :func:`~novomodelo_bridge.core.penalties.hydro_penalty_costs`.
+      :func:`hydro_penalty_block`.
     - ``hydro.fpha_violation_cost`` has no PENALID source either: the manual p.87
       FPHA folga tier, raised above the deficit plus GHMIN where that is higher.
 
@@ -637,8 +675,8 @@ def convert_penalties(
     # The ρ-scaled hydro penalty block is computed by a pure helper so the
     # global (base) penalties.json and the per-stage override parquet built by
     # ``convert_hydro_penalty_overrides`` apply byte-identical formulas — see
-    # ``hydro_penalty_costs``.
-    hydro_costs = hydro_penalty_costs(
+    # ``hydro_penalty_block``.
+    hydro_costs = hydro_penalty_block(
         rho_avg=prod_media_sin,
         rho_max_acum=max_accumulated_productivity,
         penalid_costs=penalid_costs,
@@ -744,7 +782,7 @@ def convert_hydro_penalty_overrides(
     # columns that differ from the global base (sparse-override contract).
     stage_overrides: list[tuple[int, dict[str, float]]] = []
     for s in range(n_stages):
-        stage_costs = hydro_penalty_costs(
+        stage_costs = hydro_penalty_block(
             rho_avg=per_stage_rho_avg[s],
             rho_max_acum=per_stage_rho_max_acum[s],
             penalid_costs=penalid_costs,
@@ -1011,6 +1049,17 @@ class _LineBoundRows:
         )
 
 
+def _rows_before_cutoff(frame: pd.DataFrame, horizon: StudyHorizon) -> pd.DataFrame:
+    """Rows dated before the cutoff of a horizon that differs from the deck's, and
+    the year-9999 post-study rows unless the study is shortened; the frame itself
+    otherwise."""
+    if not horizon.differs_from_deck or frame.empty:
+        return frame
+    return frame[
+        frame["data"].map(lambda dt: not horizon.drops_record(dt.year, dt.month))
+    ]
+
+
 def convert_line_bounds(
     case: NewaveCase,
     id_map: NewaveIdMap,
@@ -1039,7 +1088,9 @@ def convert_line_bounds(
     that freeze: they seasonally repeat the last study year's per-calendar-
     month pattern instead, so a post-study stage can still carry a non-trivial
     block override even though its base bounds are frozen at the (possibly
-    zero) freeze-point value.
+    zero) freeze-point value. On a resized horizon the limits and factors
+    dated at or after the cutoff are left out, and a shortened study also
+    leaves out the year-9999 post-study ones.
 
     Parameters
     ----------
@@ -1074,33 +1125,28 @@ def convert_line_bounds(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
 
-    # Study end boundary: first month *after* the study horizon.
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
-
     pair_to_line_id = line_ids(case)
-    caps = _InterchangeCaps.from_limites(limites_df)
-    factors = _ExchangeBlockFactors.from_patamar(case.patamar.intercambio_patamares)
+    caps = _InterchangeCaps.from_limites(_rows_before_cutoff(limites_df, horizon))
+    factors_df = case.patamar.intercambio_patamares
+    if factors_df is not None:
+        factors_df = _rows_before_cutoff(factors_df, horizon)
+    factors = _ExchangeBlockFactors.from_patamar(factors_df)
 
     rows = _LineBoundRows()
 
     # Last study stage's (year, calendar month). Interchange limits have no
     # seasonalize flag, so the post-study tail freezes at this stage's value
     # rather than repeating the last study year's seasonal pattern.
-    ls_y = start_year + (start_month - 1 + study_months - 1) // 12
-    ls_m = ((start_month - 1 + study_months - 1) % 12) + 1
+    ls_y, ls_m = horizon.year_month(horizon.last_study_stage)
 
     for pair, line_id in sorted(pair_to_line_id.items(), key=lambda x: x[1]):
         src, tgt = pair
         freeze_caps = caps.frozen_at(src, tgt, ls_y, ls_m)
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
             stage_caps = freeze_caps if is_post_study else caps.at(src, tgt, y, m)
             rows.add_stage(
                 line_id,
@@ -1125,11 +1171,11 @@ def convert_line_bounds(
     return rows.to_table()
 
 
-def _in_study_horizon(
-    dt: object, start_year: int, start_month: int, total_stages: int
-) -> bool:
-    """Return True if *dt* falls within the study + post-study horizon.
+def _in_study_horizon(dt: object, horizon: StudyHorizon) -> bool:
+    """Return True if *dt* falls within the deck's study + post-study horizon.
 
+    Bounded by ``deck_total_stages``, not ``total_stages``: the entity set and its
+    ids come from the whole deck at every study length.
     Year == ``POST_STUDY_YEAR`` marks a post-study entry (inewave convention).
     """
     if not isinstance(dt, date) or is_na(dt):
@@ -1137,8 +1183,7 @@ def _in_study_horizon(
     yr = dt.year
     if yr == POST_STUDY_YEAR:
         return True
-    stage_id = (yr - start_year) * 12 + (dt.month - start_month)
-    return 0 <= stage_id < total_stages
+    return 0 <= horizon.stage_of(yr, dt.month) < horizon.deck_total_stages
 
 
 def _build_ncs_group_to_id(
@@ -1158,14 +1203,9 @@ def _build_ncs_group_to_id(
         return {}
 
     horizon = case.horizon
-    start_month = horizon.start_month
-    start_year = horizon.start_year
-    total_stages = horizon.total_stages
 
     df_filtered = df_ncs[
-        df_ncs["data"].apply(
-            lambda dt: _in_study_horizon(dt, start_year, start_month, total_stages)
-        )
+        df_ncs["data"].apply(lambda dt: _in_study_horizon(dt, horizon))
     ].copy()
     groups = df_filtered.groupby(["codigo_submercado", "indice_bloco"], sort=True)
 
@@ -1219,16 +1259,11 @@ def convert_non_controllable_sources(
         }
 
     horizon = case.horizon
-    start_month = horizon.start_month
-    start_year = horizon.start_year
-    total_stages = horizon.total_stages
 
     # Filter to study + post-study horizon only.
     # Rows with year == 9999 are post-study entries in inewave convention.
     df_filtered = df_ncs[
-        df_ncs["data"].apply(
-            lambda dt: _in_study_horizon(dt, start_year, start_month, total_stages)
-        )
+        df_ncs["data"].apply(lambda dt: _in_study_horizon(dt, horizon))
     ].copy()
 
     # The source model carries no per-source commissioning date for the aggregated
@@ -1351,18 +1386,10 @@ def convert_ncs_factors(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
 
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
-
     # Filter to study + post-study horizon (year == 9999 is post-study).
-    df = df[
-        df["data"].apply(
-            lambda dt: _in_study_horizon(dt, start_year, start_month, total_stages)
-        )
-    ].copy()
+    df = df[df["data"].apply(lambda dt: _in_study_horizon(dt, horizon))].copy()
 
     if df.empty:
         return {
@@ -1385,7 +1412,7 @@ def convert_ncs_factors(
     NcsKey = tuple  # (sub_code, bloco, yr, cal_month, block_id)
     factor_map: dict[NcsKey, float] = {}
 
-    for _, row in df.iterrows():
+    for _, row in _rows_before_cutoff(df, horizon).iterrows():
         sub_code = int(row["codigo_submercado"])
         bloco = int(row["indice_bloco"])
         block_id = (int(row["patamar"]) - 1) % num_blocks
@@ -1416,9 +1443,7 @@ def convert_ncs_factors(
     for (sub_code, bloco), ncs_id in sorted(ncs_group_map.items(), key=lambda x: x[1]):
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
 
             block_factors: list[dict] = []
             for block_id in range(num_blocks):
@@ -1455,6 +1480,28 @@ def convert_ncs_factors(
         ),
         "non_controllable_factors": results,
     }
+
+
+def _ncs_bounds_by_month(
+    frame: pd.DataFrame,
+) -> dict[tuple[int, int, int, int], float]:
+    """``(sub_code, bloco, year, cal_month)`` -> MW of the listed rows; year 9999
+    keeps its own key, the post-study entries."""
+    bounds: dict[tuple[int, int, int, int], float] = {}
+    for _, row in frame.iterrows():
+        val_raw = row["valor"]
+        if is_na(val_raw):
+            continue
+        dt = row["data"]
+        bounds[
+            (
+                int(row["codigo_submercado"]),
+                int(row["indice_bloco"]),
+                int(dt.year),
+                int(dt.month),
+            )
+        ] = float(val_raw)
+    return bounds
 
 
 def convert_ncs_stats(
@@ -1509,30 +1556,10 @@ def convert_ncs_stats(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
 
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
-
-    # Columns: codigo_submercado, indice_bloco, fonte, data, valor
-    # Build per-(sub_code, bloco, yr, cal_month) -> valor lookup.
-    # year == 9999 rows are stored with key yr=9999 for post-study seasonal
-    # repeat logic handled below.
-    BoundsKey = tuple  # (sub_code, bloco, yr, cal_month)
-    bounds_map: dict[BoundsKey, float] = {}
-
-    for _, row in df_raw.iterrows():
-        val_raw = row["valor"]
-        if is_na(val_raw):
-            continue
-        val = float(val_raw)
-        sub_code = int(row["codigo_submercado"])
-        bloco = int(row["indice_bloco"])
-        dt = row["data"]
-        yr = int(dt.year)
-        cal_month = int(dt.month)
-        bounds_map[(sub_code, bloco, yr, cal_month)] = val
+    deck_bounds = _ncs_bounds_by_month(df_raw)
+    bounds_map = _ncs_bounds_by_month(_rows_before_cutoff(df_raw, horizon))
 
     # Build last-year seasonal fallback (for post-study and missing study stages).
     # Use year == 9999 rows preferentially as post-study entries; otherwise use
@@ -1551,12 +1578,13 @@ def convert_ncs_stats(
     # Use the shared canonical NCS group -> ID mapping.
     ncs_group_map = _build_ncs_group_to_id(case, id_map)
 
-    # Compute max_generation_mw per NCS entity.
+    # Capacity is the entity's max_generation_mw: it reads the whole deck, not the
+    # rows before the cutoff, so it does not shrink with the horizon.
     max_gen_per_ncs: dict[int, float] = {}
     for (sub_code, bloco), ncs_id in ncs_group_map.items():
         vals = [
             v
-            for (sc, bl, _yr, _cm), v in bounds_map.items()
+            for (sc, bl, _yr, _cm), v in deck_bounds.items()
             if sc == sub_code and bl == bloco
         ]
         max_gen_per_ncs[ncs_id] = max(vals) if vals else 0.0
@@ -1568,12 +1596,11 @@ def convert_ncs_stats(
 
     for (sub_code, bloco), ncs_id in sorted(ncs_group_map.items(), key=lambda x: x[1]):
         max_gen = max_gen_per_ncs[ncs_id]
+        rows_before_block = len(rows_ncs_id)
 
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
 
             if is_post_study:
                 gen_mw = last_bounds.get((sub_code, bloco, m))
@@ -1581,6 +1608,10 @@ def convert_ncs_stats(
                 gen_mw = bounds_map.get((sub_code, bloco, y, m))
                 if gen_mw is None:
                     gen_mw = last_bounds.get((sub_code, bloco, m))
+
+            # Dated only after the transition: must not generate in the post-study.
+            if gen_mw is None and horizon.after_transition(stage_id):
+                gen_mw = 0.0
 
             if gen_mw is not None:
                 mean = gen_mw / max_gen if max_gen > 0 else 0.0
@@ -1594,6 +1625,13 @@ def convert_ncs_stats(
             if m > 12:
                 m = 1
                 y += 1
+
+        if horizon.differs_from_deck and len(rows_ncs_id) == rows_before_block:
+            # novomodelo runs a source with no stats row at its installed capacity.
+            rows_ncs_id += [ncs_id] * total_stages
+            rows_stage_id += range(total_stages)
+            rows_mean += [0.0] * total_stages
+            rows_std += [0.0] * total_stages
 
     return pa.table(
         {

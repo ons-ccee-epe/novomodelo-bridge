@@ -39,7 +39,9 @@ from novomodelo_bridge.decomp.converters.anticipated import (
     commanded_gnl_generation,
     convert_gnl,
     fill_undeclared_block_hours,
+    first_gnl_thermal_id,
     gnl_block_commitments,
+    gnl_thermal_ids,
     is_gnl_enabled,
     operative_week_months,
     read_gnl_model,
@@ -774,6 +776,23 @@ def test_convert_gnl_emitted_lead_reaches_each_plants_class4_end() -> None:
     assert santa["bus_id"] == 0
     assert santa["cost_per_mwh"] == 199.22
     assert santa["generation"] == {"min_mw": 0.0, "max_mw": 500.0}
+
+
+def test_gnl_thermal_ids_are_the_ids_convert_gnl_creates() -> None:
+    model = _emit_model()
+    e = convert_gnl(
+        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+    )
+
+    assert gnl_thermal_ids(model, first_thermal_id=94) == e.thermal_id_by_code
+    assert e.thermal_id_by_code == {
+        t.code: t_id for t, t_id in zip(model.thermals, (94, 95), strict=True)
+    }
+
+
+def test_first_gnl_thermal_id_is_one_above_every_thermal_id() -> None:
+    assert first_gnl_thermal_id([{"id": 3}, {"id": 7}, {"id": 5}]) == 8
+    assert first_gnl_thermal_id([]) == 0
 
 
 def test_convert_gnl_left_boundary_tiles_the_lead_derived_leading_stages() -> None:

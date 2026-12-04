@@ -27,6 +27,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.libs_electrical import (
+    ande_bus_load,
     ande_load,
     read_carga_ande,
 )
@@ -36,6 +37,7 @@ from novomodelo_bridge.decomp.converters.network import (
     _itaipu_60hz_capacity_mw,
     append_iv_se_line,
     convert_lines,
+    convert_lines_with_itaipu_link,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.load import convert_load_factors, convert_load_stats
@@ -534,3 +536,62 @@ class TestAndeLoad:
         )
 
         assert ande_load(self._case(dadger, id_map)) is None
+
+    def test_bus_load_is_the_series_on_the_bus_of_its_submarket(self) -> None:
+        dadger = _StubDadger(ri=_ri_frame())
+
+        bus_load = ande_bus_load(self._case(dadger, _ID_MAP_ITAIPU), _ID_MAP_ITAIPU)
+
+        assert bus_load == (
+            _ID_MAP_ITAIPU.bus_id(1),
+            read_carga_ande(dadger, _calendar()),
+        )
+
+    def test_no_bus_load_without_an_ri_register(self) -> None:
+        case = self._case(_StubDadger(), _ID_MAP_ITAIPU)
+
+        assert ande_bus_load(case, _ID_MAP_ITAIPU) is None
+
+
+class TestLinesWithItaipuLink:
+    """``convert_lines_with_itaipu_link`` -- the deck's lines, plus the IV-SE
+    line when Itaipu is operated."""
+
+    @staticmethod
+    def _case(id_map: DecompIdMap) -> DecompCase:
+        return make_decomp_case(
+            Path("unused"),
+            dadger=_StubDadger(ia=_ia_frame(), ri=_ri_frame()),
+            calendar=_calendar(),
+            id_map=id_map,
+            hidr=TestAndeLoad._HIDR,
+        )
+
+    def test_an_operated_itaipu_adds_the_iv_se_line(self) -> None:
+        case = self._case(_ID_MAP_ITAIPU)
+        lines_doc, line_bounds = convert_lines(case, _ID_MAP_ITAIPU)
+        expected_doc, expected_bounds = append_iv_se_line(
+            case,
+            lines_doc=lines_doc,
+            line_bounds=line_bounds,
+            source_bus_id=_ID_MAP_ITAIPU.transhipment_bus_id,
+            target_bus_id=_ID_MAP_ITAIPU.bus_id(1),
+            capacity_mw=_itaipu_60hz_capacity_mw(case.dadger),
+        )
+
+        linked_doc, linked_bounds = convert_lines_with_itaipu_link(case, _ID_MAP_ITAIPU)
+
+        assert linked_doc == expected_doc
+        assert linked_bounds.equals(expected_bounds)
+        assert linked_doc["lines"][-1]["name"] == "IV-SE"
+
+    def test_without_itaipu_the_lines_are_the_decks(self) -> None:
+        case = self._case(_ID_MAP_NO_ITAIPU)
+        lines_doc, line_bounds = convert_lines(case, _ID_MAP_NO_ITAIPU)
+
+        linked_doc, linked_bounds = convert_lines_with_itaipu_link(
+            case, _ID_MAP_NO_ITAIPU
+        )
+
+        assert linked_doc == lines_doc
+        assert linked_bounds.equals(line_bounds)

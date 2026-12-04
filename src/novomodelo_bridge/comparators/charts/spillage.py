@@ -5,6 +5,7 @@ from __future__ import annotations
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -20,6 +21,8 @@ def system_spillage_energy_chart(
     results: list[ResultComparison],
     novomodelo_spill_energy: pl.DataFrame,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Three-panel chart of system spillage in MWmes.
 
@@ -98,7 +101,7 @@ def system_spillage_energy_chart(
             {
                 "x": all_stages,
                 "y": cb_y,
-                "name": "Novomodelo",
+                "name": names.candidate,
                 "type": "scatter",
                 "mode": "lines",
                 "line": {"color": COLOR_NOVOMODELO, "width": 2},

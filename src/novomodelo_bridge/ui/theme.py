@@ -71,6 +71,9 @@ COST_OTHER_COLOR: str = "#6B7280"
 #: Colour of the expected total cost.
 COST_TOTAL_COLOR: str = "#374151"
 
+#: The dotted line that marks where the compared case's study ends.
+TRANSITION_LINE_COLOR: str = "#374151"
+
 BUS_COLORS: list[str] = ["#4A90B8", "#F5A623", "#4A8B6F", "#DC4C4C", "#B87333"]
 
 COMPARISON_COLORS: dict[str, str] = {

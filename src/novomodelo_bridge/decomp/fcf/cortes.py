@@ -235,6 +235,14 @@ def read_patamar_fractions(
     return fractions
 
 
+def patamar_fractions_at(
+    path: Path | None,
+) -> dict[tuple[int, int], tuple[float, ...]] | None:
+    """:func:`read_patamar_fractions` of the ``cortesh.dat`` at *path*;
+    ``None`` without one."""
+    return None if path is None else read_patamar_fractions(Cortesh.read(str(path)))
+
+
 def read_cortesh(path: Path) -> CortesHeader:
     """Read ``cortesh.dat`` into a :class:`CortesHeader`.
 

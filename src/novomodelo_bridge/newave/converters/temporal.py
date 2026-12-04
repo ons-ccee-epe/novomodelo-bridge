@@ -35,7 +35,7 @@ from novomodelo_bridge.core.season_calendar import (
     monthly_season_definitions,
 )
 from novomodelo_bridge.newave.case import NewaveCase, hydro_plant_table
-from novomodelo_bridge.newave.horizon import stage_dates_for, study_horizon, study_start
+from novomodelo_bridge.newave.horizon import stage_dates_for, study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
@@ -68,8 +68,12 @@ def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
     post-study stages in order.
 
     ``patamar.dat`` lists the study years; a later year repeats the last listed
-    year, and a block with no duration takes an equal share, with a warning.
+    year, and a block with no duration takes an equal share, with a warning. On a
+    resized horizon the rows dated at or after the cutoff are left out. A shortened
+    study also leaves out the year-9999 post-study rows, and its post-study stages
+    repeat the stage :meth:`StudyHorizon.post_study_source_stage` names.
     """
+    horizon = case.horizon
     df_pat = case.patamar.duracao_mensal_patamares
     num_patamares: int = case.patamar.numero_patamares or 1
     lookup: dict[tuple[int, int, int], float] = {}
@@ -77,15 +81,21 @@ def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
     if df_pat is not None and not df_pat.empty:
         for _, row in df_pat.iterrows():
             cal_year = int(row["data"].year)
-            lookup[(cal_year, int(row["data"].month), int(row["patamar"]))] = float(
-                row["valor"]
-            )
+            cal_month = int(row["data"].month)
+            if horizon.drops_record(cal_year, cal_month):
+                continue
+            lookup[(cal_year, cal_month, int(row["patamar"]))] = float(row["valor"])
             if last_year is None or cal_year > last_year:
                 last_year = cal_year
 
     fractions: list[tuple[float, ...]] = []
     missing: list[list[object]] = []
-    for stage_id, stage_date in enumerate(stage_dates_for(case.horizon)):
+    for stage_id, stage_date in enumerate(stage_dates_for(horizon)):
+        if horizon.after_transition(stage_id):
+            source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+            assert source is not None  # None only below the 12-stage study-months floor
+            fractions.append(fractions[source])
+            continue
         year, month = stage_date.year, stage_date.month
         stage: list[float] = []
         for pat_idx in range(1, num_patamares + 1):
@@ -339,7 +349,8 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     """Convert the source model temporal configuration to a Novomodelo ``stages.json`` dict.
 
     Reads ``dger.dat`` and ``patamar.dat`` from *case* and produces a
-    dict that conforms to ``stages.schema.json``.
+    dict that conforms to ``stages.schema.json``. On a shortened horizon a
+    post-study stage takes its risk measure from the stage it repeats.
 
     Parameters
     ----------
@@ -382,15 +393,16 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     transitions: list[dict] = []
 
     horizon = case.horizon
-    # Study runs from mes_inicio to December of (ano_inicio + num_anos - 1).
-    study_months = horizon.study_months
-    # Post-study adds num_anos_pos full calendar years after that.
-    pos_months = horizon.pos_months
-    total_months = study_months + pos_months
+    total_months = horizon.total_stages
 
     year = start_year
     month = start_month
     for stage_id in range(total_months):
+        risk_date = (year, month)
+        if horizon.after_transition(stage_id):
+            source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+            assert source is not None  # None only below the 12-stage study-months floor
+            risk_date = horizon.year_month(source)
         stages.append(
             _study_stage(
                 stage_id,
@@ -399,7 +411,7 @@ def convert_stages(case: NewaveCase, id_map: NewaveIdMap) -> dict:
                 fractions[stage_id],
                 names,
                 num_openings=num_scenarios,
-                risk_measure=risk_policy.for_month(year, month),
+                risk_measure=risk_policy.for_month(*risk_date),
                 deterministic=deterministic,
             )
         )
@@ -490,20 +502,17 @@ def _historical_years_from_shist(
       emit as an array.
     - ``shist.varredura == 1`` — range starting at ``ano_inicio_varredura``;
       the end is the most recent historical year for which a scenario still
-      has enough forward data to cover the full simulation horizon
-      (``num_anos_estudo + num_anos_pos_estudo``).  Computed as
-      ``ano_inicio_estudo − 1 − horizon_years + 1 = ano_inicio_estudo
-      − horizon_years``: the last historical year is taken to be
-      ``ano_inicio_estudo − 1`` and the scenario must fit inside it.
+      has enough forward data to cover the converted horizon, whose span is
+      its ``calendar_years``.  Computed as ``ano_inicio_estudo − 1 −
+      calendar_years + 1 = ano_inicio_estudo − calendar_years``: the last
+      historical year is taken to be ``ano_inicio_estudo − 1`` and the
+      scenario must fit inside it.
 
     When ``shist.dat`` is absent, fall back to the default of
     ``{from: ano_inicial_historico + 1, to: ano_inicio_estudo - 1}`` so the
     output remains valid even for cases that ship without an Shist file.
     """
     ano_inicio: int = int(dger.ano_inicio_estudo or 2020)
-    horizon = study_horizon(dger)
-    num_anos = horizon.num_anos
-    num_anos_pos = horizon.num_anos_pos
 
     shist = case.shist
     if shist is None:
@@ -541,11 +550,9 @@ def _historical_years_from_shist(
             return [ano_inicio - 1]
         return [int(y) for y in years_raw]
 
-    # varredura == 1 → range.  The most recent valid start year is
-    # ano_inicio_estudo - horizon_years so the scenario fits in history.
-    horizon_years = num_anos + num_anos_pos
+    horizon = case.horizon
     range_from = int(shist.ano_inicio_varredura or (dger.ano_inicial_historico or 1931))
-    range_to = ano_inicio - horizon_years
+    range_to = ano_inicio - horizon.calendar_years
     if range_to < range_from:
         emit(
             Diagnostic(
@@ -555,7 +562,7 @@ def _historical_years_from_shist(
                 title="Historical simulation range starts too late",
                 summary=(
                     f"shist.dat starts the historical range in {range_from}, but "
-                    f"a {horizon_years}-year sequence must end before the study "
+                    f"a {horizon.calendar_years}-year sequence must end before the study "
                     f"starts, so the latest start year is {range_to}. The case "
                     f"simulates the one sequence starting in {range_from}, and "
                     "its simulated statistics differ from NEWAVE's."

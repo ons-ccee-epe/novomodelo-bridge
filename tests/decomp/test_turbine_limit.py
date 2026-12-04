@@ -20,6 +20,7 @@ import pytest
 from idecomp.decomp.modelos.dadger import ACALTEFE
 
 from novomodelo_bridge.core.diagnostics import collect
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.tailrace import TailraceFamily, TailraceSegment
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.cadastro import (
@@ -549,25 +550,35 @@ def _three_stage_case(dadger: _FakeDadger, hidr: pd.DataFrame) -> DecompCase:
     )
 
 
-def _itaipu_split_case(fd: pd.DataFrame) -> tuple[DecompCase, EffectiveCadastro]:
-    """Itaipu with two identical 1000 MW conjuntos, per-frequency ``MP`` rows
-    at 1.0 and the given ``FD`` register."""
+def _frequency_rows(column: str, frequencies: Sequence[float | None]) -> pd.DataFrame:
+    """Itaipu ``MP`` (*column* ``manutencao``) or ``FD`` (``fator``) rows at
+    1.0 on every stage, one per entry of *frequencies*, ``None`` for a row
+    without ``frequencia``."""
+    return pd.DataFrame(
+        [
+            {"codigo_usina": 66, "frequencia": frequency}
+            | {f"{column}_{stage}": 1.0 for stage in (1, 2, 3)}
+            for frequency in frequencies
+        ]
+    )
+
+
+def _itaipu_split_case(
+    fd: pd.DataFrame, *, mp: pd.DataFrame | None = None, conjuntos: int = 2
+) -> tuple[DecompCase, EffectiveCadastro]:
+    """Itaipu with *conjuntos* identical 1000 MW conjuntos, the given ``FD``
+    register and *mp*, by default per-frequency 50 and 60 Hz rows at 1.0."""
     hidr = _hidr_frame(
         {
             66: _plant_row(
                 name="ITAIPU",
                 tipo_regulacao="S",
-                conjuntos=((1, 100.0, 1000.0, 80.0), (1, 100.0, 1000.0, 80.0)),
+                conjuntos=((1, 100.0, 1000.0, 80.0),) * conjuntos,
             )
         }
     )
-    mp = pd.DataFrame(
-        [
-            {"codigo_usina": 66, "frequencia": frequency}
-            | {f"manutencao_{stage}": 1.0 for stage in (1, 2, 3)}
-            for frequency in (50.0, 60.0)
-        ]
-    )
+    if mp is None:
+        mp = _frequency_rows("manutencao", (50.0, 60.0))
     dadger = _FakeDadger(uh=_uh_frame([66]), mp=mp, fd=fd)
     effective = EffectiveCadastro(base=hidr, n_stages=3, stage_varying={})
     return _three_stage_case(dadger, hidr), effective
@@ -644,18 +655,96 @@ def test_plant_available_power_rejects_a_per_block_generation_ceiling() -> None:
         plant_available_power(values)
 
 
-def test_itaipu_fd_mixing_plant_wide_and_frequency_rows_raises() -> None:
-    fd = pd.DataFrame(
-        [
-            {"codigo_usina": 66, "frequencia": frequency}
-            | {f"fator_{stage}": 1.0 for stage in (1, 2, 3)}
-            for frequency in (None, 50.0)
-        ]
+@pytest.mark.parametrize(
+    ("mp", "fd", "conjuntos", "field", "message"),
+    [
+        pytest.param(
+            (None, 60.0),
+            (50.0, 60.0),
+            2,
+            "MP frequencia",
+            "MP rows both with and without frequencia",
+            id="MP mixes rows with and without frequencia",
+        ),
+        pytest.param(
+            (50.0, 60.0),
+            (None, 50.0),
+            2,
+            "FD frequencia",
+            "FD rows both with and without frequencia",
+            id="FD mixes rows with and without frequencia",
+        ),
+        pytest.param((), (50.0, 60.0), 2, "MP frequencia", "no MP row", id="no MP row"),
+        pytest.param((50.0, 60.0), (), 2, "FD frequencia", "no FD row", id="no FD row"),
+        pytest.param(
+            (None,),
+            (None,),
+            2,
+            "MP/FD frequencia",
+            "no MP or FD row with a frequencia",
+            id="neither declares a frequency",
+        ),
+        pytest.param(
+            (50.0, 60.0),
+            (50.0, 55.0),
+            2,
+            "MP/FD frequencia",
+            "MP rows at 50 and 60 Hz and FD rows at 50 and 55 Hz",
+            id="MP and FD disagree",
+        ),
+        pytest.param(
+            (50.0,),
+            (50.0,),
+            1,
+            "MP/FD frequencia",
+            r"1 frequency \(50 Hz\)",
+            id="one frequency",
+        ),
+        pytest.param(
+            (50.0, 55.0, 60.0),
+            (None,),
+            3,
+            "MP/FD frequencia",
+            r"3 frequencies \(50, 55 and 60 Hz\)",
+            id="three frequencies",
+        ),
+        pytest.param(
+            (50.0, 60.0),
+            (50.0, 60.0),
+            1,
+            "AC NUMCON",
+            "1 machine set",
+            id="one machine set",
+        ),
+        pytest.param(
+            (50.0, 60.0),
+            (50.0, 60.0),
+            3,
+            "AC NUMCON",
+            "3 machine sets",
+            id="three machine sets",
+        ),
+    ],
+)
+def test_itaipu_rows_that_do_not_split_it_in_two_halves_are_refused(
+    mp: Sequence[float | None],
+    fd: Sequence[float | None],
+    conjuntos: int,
+    field: str,
+    message: str,
+) -> None:
+    case, effective = _itaipu_split_case(
+        _frequency_rows("fator", fd),
+        mp=_frequency_rows("manutencao", mp),
+        conjuntos=conjuntos,
     )
-    case, effective = _itaipu_split_case(fd)
 
-    with pytest.raises(ValueError, match="mixes a row without frequencia"):
+    with pytest.raises(FieldParseError, match=message) as raised:
         stage_availability_factors(case, _ITAIPU_ID_MAP, effective=effective)
+
+    assert (raised.value.path, raised.value.field) == ("dadger.rvN", field)
+    assert "dadger.rvN" in str(raised.value)
+    assert "plant 66 (ITAIPU)" in str(raised.value)
 
 
 def test_single_group_plant_without_mp_or_fd_has_unit_factors() -> None:

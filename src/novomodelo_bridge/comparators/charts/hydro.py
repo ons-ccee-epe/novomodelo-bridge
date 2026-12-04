@@ -12,12 +12,15 @@ from novomodelo_bridge.comparators.charts._shared import (
     _BAND_LINE,
     _REAL_SUBMARKET_ORDER,
     _aggregate_percentile_traces,
+    mark_transition,
 )
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.ui.html.plotly import facet_grid
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
@@ -35,6 +38,8 @@ def novomodelo_aggregate_chart(
     nw_offset: int = 0,
     matched_ids: set[int] | None = None,
     reference_label: str = "NEWAVE",
+    names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """System-aggregate chart for a Novomodelo per-hydro variable.
 
@@ -84,13 +89,15 @@ def novomodelo_aggregate_chart(
 
     stages = sorted(set(novomodelo_by_stage) | set(nw_by_stage))
 
-    traces = _aggregate_percentile_traces(pct_df, variable, stages, matched_ids)
+    traces = _aggregate_percentile_traces(
+        pct_df, variable, stages, matched_ids, names=names
+    )
     if nw_by_stage:
         traces.append(
             {
                 "x": stages,
                 "y": [nw_by_stage.get(s, 0) for s in stages],
-                "name": f"{reference_label} SIN",
+                "name": f"{reference_label} {names.system_total}",
                 "type": "scatter",
                 "mode": "lines",
                 "line": {"color": COLOR_NEWAVE, "width": 2},
@@ -100,7 +107,7 @@ def novomodelo_aggregate_chart(
         {
             "x": stages,
             "y": [novomodelo_by_stage.get(s, 0) for s in stages],
-            "name": "Novomodelo Mean",
+            "name": f"{names.candidate} Mean",
             "type": "scatter",
             "mode": "lines",
             "line": {"color": COLOR_NOVOMODELO, "width": 2},
@@ -113,6 +120,7 @@ def novomodelo_aggregate_chart(
         "yaxis": {"title": f"{title} ({unit})"},
     }
 
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout)
 
 
@@ -124,6 +132,9 @@ def hydro_per_bus_chart(
     hydro_meta: dict[int, dict],
     bus_meta: dict[int, dict],
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-bus faceted hydro comparison for *variable*.
 
@@ -212,7 +223,7 @@ def hydro_per_bus_chart(
                     "fill": "toself",
                     "fillcolor": _BAND_FILL,
                     "line": {"color": _BAND_LINE},
-                    "name": "Novomodelo P10–P90",
+                    "name": f"{names.candidate} P10–P90",
                     "hoverinfo": "skip",
                     "type": "scatter",
                     "xaxis": xa,
@@ -240,7 +251,7 @@ def hydro_per_bus_chart(
             {
                 "x": stages,
                 "y": cb,
-                "name": "Novomodelo Mean",
+                "name": f"{names.candidate} Mean",
                 "type": "scatter",
                 "mode": "lines",
                 "line": {"color": COLOR_NOVOMODELO, "width": 2},
@@ -252,6 +263,7 @@ def hydro_per_bus_chart(
         )
         first = False
 
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=max(nrows * 300 + 80, 360))
 
 
@@ -261,6 +273,9 @@ def hydro_aggregate_chart(
     title: str,
     pct_df: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Aggregate hydro comparison by stage with optional p10-p90 band."""
     hydro_data = [
@@ -275,7 +290,9 @@ def hydro_aggregate_chart(
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
 
     # Band traces first (rendered behind the lines).
-    traces = _aggregate_percentile_traces(pct_df, variable, stages, matched_ids)
+    traces = _aggregate_percentile_traces(
+        pct_df, variable, stages, matched_ids, names=names
+    )
 
     traces.extend(
         [
@@ -290,7 +307,7 @@ def hydro_aggregate_chart(
             {
                 "x": stages,
                 "y": [cb_by_stage.get(s, 0) for s in stages],
-                "name": "Novomodelo Mean",
+                "name": f"{names.candidate} Mean",
                 "type": "scatter",
                 "mode": "lines",
                 "line": {"color": COLOR_NOVOMODELO, "width": 2},
@@ -304,6 +321,7 @@ def hydro_aggregate_chart(
         "yaxis": {"title": variable},
     }
 
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout)
 
 
@@ -330,6 +348,9 @@ def hydro_slack_aggregate_chart(
     matched_ids: set[int] | None = None,
     unit: str = "m³/s",
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """SIN-total slack chart from per-(entity_id, stage_id) frames.
 
@@ -346,7 +367,9 @@ def hydro_slack_aggregate_chart(
         return f"<p>No {variable} data available.</p>"
 
     stages = sorted(set(novomodelo_by_stage) | set(nw_by_stage))
-    traces = _aggregate_percentile_traces(pct_df, variable, stages, matched_ids)
+    traces = _aggregate_percentile_traces(
+        pct_df, variable, stages, matched_ids, names=names
+    )
     if nw_by_stage:
         traces.append(
             {
@@ -362,7 +385,7 @@ def hydro_slack_aggregate_chart(
         {
             "x": stages,
             "y": [novomodelo_by_stage.get(s, 0) for s in stages],
-            "name": "Novomodelo Mean",
+            "name": f"{names.candidate} Mean",
             "type": "scatter",
             "mode": "lines",
             "line": {"color": COLOR_NOVOMODELO, "width": 2},
@@ -374,6 +397,7 @@ def hydro_slack_aggregate_chart(
         "xaxis": {"title": "Stage"},
         "yaxis": {"title": f"{title} ({unit})"},
     }
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout)
 
 
@@ -387,6 +411,9 @@ def hydro_slack_per_bus_chart(
     bus_meta: dict[int, dict],
     matched_ids: set[int] | None = None,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None = None,
 ) -> str:
     """Per-bus faceted slack chart from per-(entity_id, stage_id) frames.
 
@@ -471,7 +498,7 @@ def hydro_slack_per_bus_chart(
                     "fill": "toself",
                     "fillcolor": _BAND_FILL,
                     "line": {"color": _BAND_LINE},
-                    "name": "Novomodelo P10–P90",
+                    "name": f"{names.candidate} P10–P90",
                     "hoverinfo": "skip",
                     "type": "scatter",
                     "xaxis": xa,
@@ -500,7 +527,7 @@ def hydro_slack_per_bus_chart(
             {
                 "x": stages,
                 "y": [cb_map.get(s, 0.0) for s in stages],
-                "name": "Novomodelo Mean",
+                "name": f"{names.candidate} Mean",
                 "type": "scatter",
                 "mode": "lines",
                 "line": {"color": COLOR_NOVOMODELO, "width": 2},
@@ -512,4 +539,5 @@ def hydro_slack_per_bus_chart(
         )
         first = False
 
+    mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=max(nrows * 300 + 80, 360))

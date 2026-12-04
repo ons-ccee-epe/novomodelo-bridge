@@ -11,6 +11,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.pandas_utils import as_float
+from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import hydro_with_group, modif_mock
 from tests.newave.conftest import (
@@ -627,6 +628,185 @@ class TestConvertHydros:
         assert not any(d.code == "ne-filling-plant" for d in collected)
 
 
+class TestFillingOnShortenedHorizon:
+    """JURUENA fills from stage 1 on a Sep-2024 deck of 28 study months and one
+    post-study year; a 12-month study ends at stage 12 and has 24 stages."""
+
+    @staticmethod
+    def _juruena(
+        tmp_path,
+        *,
+        duracao: int,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
+        filling_start: str | None = None,
+    ) -> dict:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        exph = _make_ne_exph_mock(duracao=duracao)
+        if filling_start is not None:
+            exph.expansoes.loc[0, "data_inicio_enchimento"] = pd.Timestamp(
+                filling_start
+            )
+        case = _hydro_case(
+            tmp_path,
+            cadastro=_make_ne_cadastro(),
+            confhd=_make_ne_confhd_df(),
+            dger=_make_hydro_dger_mock(
+                start_year=2024, start_month=9, num_anos=3, num_anos_pos=1
+            ),
+            exph=exph,
+        )
+        if study_months is not None or post_study_months is not None:
+            case.__dict__["horizon"] = study_horizon(
+                case.dger,
+                study_months=study_months,
+                post_study_months=post_study_months,
+            )
+        result = convert_hydros(case, _ne_filling_id_map())
+        return next(h for h in result["hydros"] if h["name"] == "JURUENA")
+
+    @pytest.mark.parametrize(
+        "duracao", [11, 14], ids=["entering-at-the-transition", "entering-after-it"]
+    )
+    def test_filling_in_progress_enters_at_the_horizon_end(
+        self, tmp_path, duracao: int
+    ) -> None:
+        deck = self._juruena(tmp_path, duracao=duracao)
+        cut = self._juruena(tmp_path, duracao=duracao, study_months=12)
+
+        assert deck["entry_stage_id"] == 1 + duracao
+        assert cut["entry_stage_id"] == 24
+        assert cut["filling"]["start_stage_id"] == 1
+        assert cut["filling"] == deck["filling"]
+        assert cut["operational_start_date"] == deck["operational_start_date"]
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_filling_not_started_has_no_filling_block(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        cut = self._juruena(
+            tmp_path, duracao=14, study_months=12, filling_start=filling_start
+        )
+
+        assert cut["entry_stage_id"] == 24
+        assert cut["filling"] is None
+
+    def test_filling_finished_before_the_transition_is_unchanged(
+        self, tmp_path
+    ) -> None:
+        deck = self._juruena(tmp_path, duracao=5)
+        cut = self._juruena(tmp_path, duracao=5, study_months=12)
+
+        assert deck["entry_stage_id"] == 6
+        assert cut == deck
+
+    def test_report_row_keeps_the_deck_schedule(self, tmp_path) -> None:
+        with dx.collect() as collected:
+            self._juruena(tmp_path, duracao=14, study_months=12)
+
+        diag = next(d for d in collected if d.code == "ne-filling-plant")
+        assert diag.table is not None
+        row = dict(zip(diag.table.columns, diag.table.rows[0]))
+        assert (row["Fill start"], row["Operates from"]) == (1, 15)
+
+    @pytest.mark.parametrize(
+        ("duracao", "post_study_months", "horizon_end"),
+        [(27, 0, 28), (30, 0, 28), (36, 6, 34)],
+        ids=[
+            "entering-at-the-horizon-end",
+            "entering-after-it",
+            "part-year-entering-after-it",
+        ],
+    )
+    def test_filling_in_progress_past_fewer_post_study_months_enters_at_the_horizon_end(
+        self, tmp_path, duracao: int, post_study_months: int, horizon_end: int
+    ) -> None:
+        cut = self._juruena(
+            tmp_path, duracao=duracao, post_study_months=post_study_months
+        )
+
+        assert cut["entry_stage_id"] == horizon_end
+        assert cut["filling"]["start_stage_id"] == 1
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2027-01-01", "2027-03-01"],
+        ids=["starting-at-the-horizon-end", "starting-after-it"],
+    )
+    def test_filling_not_started_before_fewer_post_study_months_has_no_filling_block(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        cut = self._juruena(
+            tmp_path, duracao=3, post_study_months=0, filling_start=filling_start
+        )
+
+        assert cut["entry_stage_id"] == 28
+        assert cut["filling"] is None
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "horizon_end"),
+        [(24, 52), (18, 46)],
+        ids=["two-years", "part-year"],
+    )
+    def test_filling_in_the_added_post_study_months_has_no_filling_block(
+        self, tmp_path, post_study_months: int, horizon_end: int
+    ) -> None:
+        cut = self._juruena(
+            tmp_path,
+            duracao=3,
+            post_study_months=post_study_months,
+            filling_start="2028-01-01",
+        )
+
+        assert cut["entry_stage_id"] == horizon_end
+        assert cut["filling"] is None
+
+    def test_filling_entering_in_the_added_post_study_months_keeps_the_deck_rate(
+        self, tmp_path
+    ) -> None:
+        added = self._juruena(tmp_path, duracao=41, post_study_months=24)
+        entering_before_the_end = self._juruena(
+            tmp_path, duracao=41, post_study_months=36
+        )
+        clamped = self._juruena(tmp_path, duracao=41, post_study_months=0)
+
+        assert added["entry_stage_id"] == 52
+        assert added["filling"]["start_stage_id"] == 1
+        rate = added["filling"]["filling_min_rate_m3s"]
+        assert rate == entering_before_the_end["filling"]["filling_min_rate_m3s"]
+        assert rate != clamped["filling"]["filling_min_rate_m3s"]
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "start_stage", "entry_stage"),
+        [(12, 28, 31), (0, None, 28)],
+        ids=["deck-post-study", "one-year-less"],
+    )
+    def test_filling_in_the_decks_post_study_follows_the_post_study_gate(
+        self,
+        tmp_path,
+        post_study_months: int,
+        start_stage: int | None,
+        entry_stage: int,
+    ) -> None:
+        cut = self._juruena(
+            tmp_path,
+            duracao=3,
+            post_study_months=post_study_months,
+            filling_start="2027-01-01",
+        )
+
+        assert cut["entry_stage_id"] == entry_stage
+        if start_stage is None:
+            assert cut["filling"] is None
+        else:
+            assert cut["filling"]["start_stage_id"] == start_stage
+
+
 # ---------------------------------------------------------------------------
 # convert_hydros integration tests
 # ---------------------------------------------------------------------------
@@ -1033,6 +1213,69 @@ class TestExpansionPlantAdmission:
         with dx.collect() as collected:
             ee = self._plant_b(case)
         assert ee["generation"]["max_generation_mw"] == pytest.approx(690.0)
+        assert [d for d in collected if d.code == "ee-expansion-ramped"] == []
+
+
+class TestExpansionOnShortenedHorizon:
+    """Plant 2 (conjunto 1: 3 x 150 MW, conjunto 2: 2 x 120 MW, no ``NUMMAQ``) on a
+    Jan-2024 deck of 36 study months; a 24-month study ends at stage 24, so a
+    machine dated from Jan 2026 never enters."""
+
+    def _plant_b(
+        self,
+        tmp_path,
+        *entries: str,
+        study_months: int | None = 24,
+        post_study_months: int | None = None,
+    ) -> tuple[dict, list[dx.Diagnostic]]:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        case = _ee_expansion_case(
+            tmp_path, dger=_make_hydro_dger_mock(num_anos=3, num_anos_pos=1)
+        )
+        case.exph.expansoes["data_entrada_operacao"] = [
+            pd.Timestamp(entry) for entry in entries
+        ]
+        case.__dict__["horizon"] = study_horizon(
+            case.dger,
+            study_months=study_months,
+            post_study_months=post_study_months,
+        )
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1, 2], thermal_codes=[])
+        with dx.collect() as collected:
+            hydros = convert_hydros(case, id_map)["hydros"]
+        return next(h for h in hydros if h["name"] == "USINA_B"), collected
+
+    def test_a_machine_dated_after_the_transition_never_enters(self, tmp_path) -> None:
+        ee, collected = self._plant_b(tmp_path, "2024-07-01", "2026-03-01")
+
+        assert ee["generation"]["max_generation_mw"] == pytest.approx(570.0)
+        (ramp,) = [d for d in collected if d.code == "ee-expansion-ramped"]
+        assert ramp.table is not None
+        assert ramp.table.rows == [[2, "USINA_B", "450.0", "570.0", 1, 6]]
+
+    def test_a_machine_past_fewer_post_study_months_never_enters(
+        self, tmp_path
+    ) -> None:
+        ee, collected = self._plant_b(
+            tmp_path,
+            "2024-07-01",
+            "2027-03-01",
+            study_months=None,
+            post_study_months=0,
+        )
+
+        assert ee["generation"]["max_generation_mw"] == pytest.approx(570.0)
+        (ramp,) = [d for d in collected if d.code == "ee-expansion-ramped"]
+        assert ramp.table is not None
+        assert ramp.table.rows == [[2, "USINA_B", "450.0", "570.0", 1, 6]]
+
+    def test_every_machine_dated_after_the_transition_leaves_the_start_configuration(
+        self, tmp_path
+    ) -> None:
+        ee, collected = self._plant_b(tmp_path, "2026-03-01", "2026-03-01")
+
+        assert ee["generation"]["max_generation_mw"] == pytest.approx(450.0)
         assert [d for d in collected if d.code == "ee-expansion-ramped"] == []
 
 

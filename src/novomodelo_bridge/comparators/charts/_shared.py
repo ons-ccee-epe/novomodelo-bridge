@@ -1,22 +1,24 @@
 """Cross-subject chart render helpers: layer 0 of the ``charts`` package.
 
-Imports only external modules (``analyze``, ``core.agreement``,
-``ui.html.document``, ``html_report`` colors, ``ui.html.plotly``) — never a
-sibling subject submodule, so every
-subject can depend on this module without risking a cycle.
+Imports no sibling subject submodule, so every subject can depend on this
+module without risking a cycle.
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core import agreement
+from novomodelo_bridge.core.compared_horizon import ComparedHorizon, month_label
 from novomodelo_bridge.ui.html.document import (
     escape_attr,
     escape_text,
@@ -24,10 +26,73 @@ from novomodelo_bridge.ui.html.document import (
 )
 from novomodelo_bridge.ui.html.plotly import LEGEND_DEFAULTS as _LEGEND
 from novomodelo_bridge.ui.html.plotly import MARGIN_DEFAULTS as _MARGIN
-from novomodelo_bridge.ui.theme import BAND_FILL, BAND_LINE
+from novomodelo_bridge.ui.theme import BAND_FILL, BAND_LINE, TRANSITION_LINE_COLOR
 
 _BAND_FILL = BAND_FILL
 _BAND_LINE = BAND_LINE
+
+
+def _x_axis_suffixes(layout: dict) -> list[str]:
+    numbered = []
+    for key in layout:
+        if key == "xaxis":
+            numbered.append((1, ""))
+        elif key.startswith("xaxis") and key[5:].isdigit():
+            numbered.append((int(key[5:]), key[5:]))
+    return [s for _, s in sorted(numbered)] or [""]
+
+
+def mark_transition(
+    layout: dict,
+    transition: ComparedHorizon | None,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> None:
+    """Mark where a shortened study ends on every x axis of *layout*, in place."""
+    if transition is None or not transition.is_shortened:
+        return
+    x = transition.study_months - 0.5
+    suffixes = _x_axis_suffixes(layout)
+    shapes = layout.setdefault("shapes", [])
+    for s in suffixes:
+        shapes.append(
+            {
+                "type": "line",
+                "xref": f"x{s}",
+                "yref": f"y{s} domain",
+                "x0": x,
+                "x1": x,
+                "y0": 0,
+                "y1": 1,
+                "line": {"color": TRANSITION_LINE_COLOR, "width": 1.5, "dash": "dot"},
+            }
+        )
+    s = suffixes[0]
+    layout.setdefault("annotations", []).append(
+        {
+            "xref": f"x{s}",
+            "yref": f"y{s} domain",
+            "x": x,
+            "y": 1,
+            "xanchor": (
+                "right"
+                if transition.study_months >= transition.post_study_months
+                else "left"
+            ),
+            "yanchor": "top",
+            "text": f"{names.candidate} study ends",
+            "showarrow": False,
+            "font": {"color": TRANSITION_LINE_COLOR, "size": 11},
+            "bgcolor": "rgba(255, 255, 255, 0.8)",
+            "hovertext": (
+                f"The {names.candidate} study ends before "
+                f"{month_label(transition.transition_month)} "
+                f"(stage {transition.study_months}); the deck's study ends in "
+                f"{month_label(transition.deck_study_end_month)}."
+            ),
+        }
+    )
+
 
 #: The four real Brazilian submarket buses, for a clean 2x2 facet grid. Shared
 #: by ``compare newave`` and ``compare decomp``, whose decks name the same
@@ -57,6 +122,8 @@ def _aggregate_percentile_traces(
     variable: str,
     stages: list[int],
     entity_ids: set[int] | None = None,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> list[dict]:
     """Build p10-p90 band + p10/p90 line traces from aggregate percentiles.
 
@@ -86,7 +153,7 @@ def _aggregate_percentile_traces(
             "fill": "toself",
             "fillcolor": _BAND_FILL,
             "line": {"color": _BAND_LINE},
-            "name": "Novomodelo P10–P90",
+            "name": f"{names.candidate} P10–P90",
             "type": "scatter",
             "legendgroup": "band",
             "showlegend": True,
@@ -98,7 +165,7 @@ def _aggregate_percentile_traces(
         {
             "x": stages,
             "y": p10,
-            "name": "Novomodelo P10",
+            "name": f"{names.candidate} P10",
             "type": "scatter",
             "mode": "lines",
             "line": {"color": COLOR_NOVOMODELO, "width": 1, "dash": "dot"},
@@ -108,7 +175,7 @@ def _aggregate_percentile_traces(
         {
             "x": stages,
             "y": p90,
-            "name": "Novomodelo P90",
+            "name": f"{names.candidate} P90",
             "type": "scatter",
             "mode": "lines",
             "line": {"color": COLOR_NOVOMODELO, "width": 1, "dash": "dot"},
@@ -198,6 +265,8 @@ def _plant_gap_table(
     tolerance: float,
     reference_label: str = "NEWAVE",
     note: str | None = None,
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Per-plant gap table: one row per plant, one column per variable.
 
@@ -248,7 +317,7 @@ def _plant_gap_table(
         '<div class="gap-scroll">'
         f'<table class="cost-breakdown-table gap-table" data-prefix="{prefix}">'
         f"<caption>{group} plants: gap over stages, "
-        f"Σ|Novomodelo − {reference_label}| / Σ|{reference_label}|, "
+        f"Σ|{names.candidate} − {reference_label}| / Σ|{reference_label}|, "
         f"Σ|{reference_label}| no smaller than the mean plant's"
         f' <span class="cb-caption-note">— {escape_text(caption_note)}</span>'
         "</caption>"
@@ -265,9 +334,20 @@ def _build_interactive_detail_html(
     prefix: str,
     label: str,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+    transition: ComparedHorizon | None,
 ) -> str:
-    """Build the HTML/JS for interactive per-plant detail charts."""
+    """Build the HTML/JS for interactive per-plant detail charts.
+
+    *transition* marks a shortened study's end on every chart.
+    """
     data_json = json_for_script(js_plants)
+    marks: dict[str, Any] = {}
+    mark_transition(marks, transition, names=names)
+    mark_js = "".join(
+        f"{key}: {json_for_script(value)}, " for key, value in marks.items()
+    )
 
     # Build chart divs.
     chart_divs: list[str] = []
@@ -309,7 +389,7 @@ def _build_interactive_detail_html(
                     fill: 'toself',
                     fillcolor: '{_BAND_FILL}',
                     line: {{color: '{_BAND_LINE}'}},
-                    name: 'Novomodelo P10\u2013P90',
+                    name: '{names.candidate} P10\u2013P90',
                     type: 'scatter',
                     legendgroup: 'band',
                     showlegend: true,
@@ -321,13 +401,13 @@ def _build_interactive_detail_html(
                 }});
                 traces.push({{
                     x: s, y: p10,
-                    name: 'Novomodelo P10', type: 'scatter', mode: 'lines',
+                    name: '{names.candidate} P10', type: 'scatter', mode: 'lines',
                     line: {{color: '{COLOR_NOVOMODELO}', width: 1, dash: 'dot'}},
                     legendgroup: 'band', showlegend: false
                 }});
                 traces.push({{
                     x: s, y: p90,
-                    name: 'Novomodelo P90', type: 'scatter', mode: 'lines',
+                    name: '{names.candidate} P90', type: 'scatter', mode: 'lines',
                     line: {{color: '{COLOR_NOVOMODELO}', width: 1, dash: 'dot'}},
                     legendgroup: 'band', showlegend: false
                 }});
@@ -336,11 +416,11 @@ def _build_interactive_detail_html(
                 traces.push({{x: s, y: nw, name: '{reference_label}', type: 'scatter',
                     mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}});
             }}
-            traces.push({{x: s, y: cb, name: 'Novomodelo Mean', type: 'scatter',
+            traces.push({{x: s, y: cb, name: '{names.candidate} Mean', type: 'scatter',
                 mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}});
             var maxCb = d['{var_key}_max_cb'];
             if (maxCb && maxCb.length > 0) {{
-                traces.push({{x: s, y: maxCb, name: 'Novomodelo LP gen_max',
+                traces.push({{x: s, y: maxCb, name: '{names.candidate} LP gen_max',
                     type: 'scatter', mode: 'lines',
                     line: {{color: '{COLOR_NOVOMODELO}', width: 1.5, dash: 'dash'}}}});
             }}
@@ -370,7 +450,7 @@ def _build_interactive_detail_html(
                 margin: {json_for_script(_MARGIN)},
                 template: 'plotly_white',
                 hovermode: 'x unified',
-                height: 350
+                {mark_js}height: 350
             }}, {{responsive: true}});
         }})();""")
 
