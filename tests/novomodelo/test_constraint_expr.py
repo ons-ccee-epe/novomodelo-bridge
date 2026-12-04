@@ -14,17 +14,26 @@ import pytest
 
 from novomodelo_bridge.novomodelo.constraint_expr import (
     BLOCK_HOURS_SCHEMA,
+    BOUND_FLAGS,
     BOUNDS_SCHEMA,
+    RESOLVED_BOUNDS_SCHEMA,
+    GenericConstraintEcho,
     evaluate_lhs,
+    fixed_bounds,
     resolve_generic_constraints,
     stage_weighted_bounds,
     stage_weighted_lhs,
+    undrawn_bound_rows,
 )
 from novomodelo_bridge.novomodelo.readers import read_novomodelo_generic_constraint_echo
-from tests.conftest import EchoTerm, write_generic_constraint_echo
+from tests.conftest import (
+    EchoTerm,
+    generic_constraint_echo,
+    write_generic_constraint_echo,
+)
 
 
-def _echo(tmp_path: Path, terms: list[EchoTerm]) -> pl.DataFrame:
+def _echo(tmp_path: Path, terms: list[EchoTerm]) -> GenericConstraintEcho:
     write_generic_constraint_echo(tmp_path, terms)
     echo = read_novomodelo_generic_constraint_echo(tmp_path)
     assert echo is not None
@@ -167,6 +176,96 @@ class TestResolveGenericConstraints:
         assert [c["name"] for c in resolved.constraints] == ["VminOP_SUDESTE"]
         assert resolved.terms.is_empty()
         assert resolved.bounds.is_empty()
+        assert resolved.bounds.schema == RESOLVED_BOUNDS_SCHEMA
+
+    def test_term_ids_are_read_from_the_id_columns(self) -> None:
+        echo = generic_constraint_echo(
+            [
+                (
+                    0,
+                    "RE_1",
+                    0,
+                    0,
+                    "hydro_generation(id=3, bus=all, block=0)",
+                    1.0,
+                    None,
+                    100.0,
+                )
+            ]
+        )
+        echo = echo._replace(
+            terms=echo.terms.with_columns(
+                variable_entity_id=pl.lit(7, pl.Int32),
+                variable_block_id=pl.lit(None, pl.Int32),
+                variable_bus_id=pl.lit(2, pl.Int32),
+            )
+        )
+
+        resolved = resolve_generic_constraints([{"id": 0, "name": "RE_1"}], echo, {})
+
+        assert resolved.terms.select("entity_id", "term_block_id", "bus_id").rows() == [
+            (7, None, 2)
+        ]
+
+    def test_each_row_carries_its_bound_flags(self) -> None:
+        echo = generic_constraint_echo(
+            [
+                (0, "RE_1", 0, None, "hydro_storage(id=0)", 1.0, None, 100.0),
+                (1, "RE_2", 0, None, "hydro_storage(id=1)", 1.0, None, 80.0),
+            ],
+            flags={1: (True, False, True)},
+        )
+
+        resolved = resolve_generic_constraints(
+            [{"id": 0, "name": "RE_1"}, {"id": 1, "name": "RE_2"}], echo, {}
+        )
+
+        assert resolved.bounds.select("constraint_id", *BOUND_FLAGS).rows() == [
+            (0, False, False, False),
+            (1, True, False, True),
+        ]
+
+
+class TestFixedBounds:
+    @staticmethod
+    def _bounds(flags: dict[int, tuple[bool, bool, bool]]) -> pl.DataFrame:
+        echo = generic_constraint_echo(
+            [
+                (0, "RE_1", 0, None, "hydro_storage(id=0)", 1.0, 20.0, 100.0),
+                (1, "RE_2", 0, None, "hydro_storage(id=1)", 1.0, 30.0, 90.0),
+                (2, "RE_3", 0, None, "hydro_storage(id=2)", 1.0, None, 80.0),
+            ],
+            flags=flags,
+        )
+        return resolve_generic_constraints(
+            [{"id": i, "name": f"RE_{i + 1}"} for i in range(3)], echo, {}
+        ).bounds
+
+    def test_a_conditional_row_keeps_no_endpoint(self) -> None:
+        bounds = fixed_bounds(
+            self._bounds({1: (False, False, True), 2: (True, False, False)})
+        )
+
+        assert bounds.schema == BOUNDS_SCHEMA
+        assert bounds.select("constraint_id", "bound_lower", "bound_upper").rows() == [
+            (0, 20.0, 100.0),
+            (1, None, None),
+            (2, None, 80.0),
+        ]
+
+    def test_undrawn_rows_list_each_flagged_constraint_once_with_its_flags(
+        self,
+    ) -> None:
+        bounds = self._bounds({1: (False, True, False)})
+        later = bounds.filter(pl.col("constraint_id") == 1).with_columns(
+            stage_id=pl.lit(1, pl.Int32),
+            upper_per_solve=pl.lit(False),
+            has_active_when=pl.lit(True),
+        )
+
+        undrawn = undrawn_bound_rows(pl.concat([bounds, later]))
+
+        assert undrawn.rows() == [(1, False, True, True)]
 
 
 class TestEvaluateLhs:

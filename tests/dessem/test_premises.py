@@ -9,6 +9,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.premises import (
     P11,
     P12,
     P14,
+    P17,
     PREMISES,
 )
 
@@ -17,8 +18,8 @@ class TestPremises:
     """Test the PREMISES tuple and individual premise constants."""
 
     def test_premises_count(self) -> None:
-        """PREMISES contains exactly 16 premises."""
-        assert len(PREMISES) == 16
+        """PREMISES contains exactly 17 premises."""
+        assert len(PREMISES) == 17
 
     def test_premises_are_strings(self) -> None:
         """All premises are non-empty strings."""
@@ -68,6 +69,23 @@ class TestPremises:
     def test_p14_states_the_drop_without_folding_it_into_the_intercept(self) -> None:
         assert "intercept" in P14
         assert "counted" in P14
+
+    def test_p17_writes_the_rhs_in_useful_volume_from_each_plants_minimum(
+        self,
+    ) -> None:
+        assert "useful volume" in P17
+        assert "intercept" in P17
+        assert "reservoir.min_storage_hm3" in P17
+        assert "system/hydros.json" in P17
+        assert "before P2's division" in P17
+        assert "run-of-river" in P17
+        assert "P16" in P17
+
+    def test_p17_measures_a_reservoir_from_the_minimum_in_force_at_its_stage(
+        self,
+    ) -> None:
+        assert "in force" in P17
+        assert "AC VOLMIN" in P17
 
     def test_premises_numbered_correctly(self) -> None:
         """Each premise starts with its number (P1, P2, etc.)."""

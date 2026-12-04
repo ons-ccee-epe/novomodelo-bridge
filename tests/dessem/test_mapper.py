@@ -1,4 +1,4 @@
-"""Tests for dessem/exporters/fcf/mapper.py."""
+"""Tests for dessem/exporters/fcf/core/mapper.py."""
 
 import json
 import logging
@@ -39,7 +39,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     check_never_active_hydros,
     discount_factors,
     downstream_positions,
-    frozen_storage_offset,
+    folded_storage_term,
     gnl_block,
     gnl_committed_costs,
     gnl_drop_audit,
@@ -55,6 +55,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     submarket_for_bus,
     to_decomp_cost,
     to_decomp_costs,
+    written_min_storage_hm3,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     AffinePieceRecord,
@@ -181,6 +182,65 @@ def _never_active(hydro_id: int, downstream_id: int | None = None) -> HydroInfo:
     return replace(_hydro(hydro_id, downstream_id), entry_stage_id=3)
 
 
+class TestFoldedStorageTerm:
+    """Premises P16 and P17: storage valued at a known volume joins the intercept."""
+
+    def test_each_mapped_hydro_adds_its_coefficient_times_its_volume(self) -> None:
+        slots = [_slot(ENTITY_TYPE_HYDRO_STORAGE, hydro_id) for hydro_id in (7, 5, 6)]
+        piece = _piece([1.0, 2.0, 3.0])
+
+        assert folded_storage_term(piece, slots, {5: 10.0}) == 20.0
+        assert folded_storage_term(piece, slots, {5: 10.0, 6: 0.5}) == 21.5
+        assert folded_storage_term(piece, slots, {}) == 0.0
+        assert (
+            folded_storage_term(piece, slots, {7: 20.0, 5: 12.5, 6: 150.0})
+            == 1.0 * 20.0 + 2.0 * 12.5 + 3.0 * 150.0
+        )
+
+    def test_reads_storage_axes_only(self) -> None:
+        slots = [
+            _slot(ENTITY_TYPE_HYDRO_STORAGE, 5),
+            _slot(ENTITY_TYPE_HYDRO_TRANSIT_BUCKET, 5),
+        ]
+
+        assert folded_storage_term(_piece([2.0, 9.0]), slots, {5: 10.0}) == 20.0
+
+
+class TestWrittenMinStorage:
+    """Premise P17: the minimum each written plant's useful volume starts from."""
+
+    def test_a_reservoir_takes_its_minimum_at_the_stage_and_any_other_plant_its_own(
+        self,
+    ) -> None:
+        hydros = [
+            replace(_hydro(1, None), min_storage_hm3=40.0),
+            replace(_hydro(2, None), min_storage_hm3=150.0),
+        ]
+        reservoirs = {1: (100.0, 100.0, 40.0)}
+
+        for stage, expected in enumerate((100.0, 100.0, 40.0)):
+            assert written_min_storage_hm3(hydros, (1, 2), reservoirs, stage, 3) == {
+                1: expected,
+                2: 150.0,
+            }
+
+    def test_only_the_written_plants_are_returned(self) -> None:
+        hydros = [_hydro(1, None), _hydro(2, None), _hydro(3, None)]
+
+        assert written_min_storage_hm3(hydros, (3, 1), {}, 0, 3).keys() == {1, 3}
+
+    @pytest.mark.parametrize("stage", [-1, 3])
+    def test_a_stage_outside_the_case_raises(self, stage: int) -> None:
+        with pytest.raises(MappingError, match=rf"stage {stage}, which is not one of"):
+            written_min_storage_hm3([_hydro(1, None)], (1,), {1: (1.0,) * 3}, stage, 3)
+
+    def test_a_deck_with_another_number_of_stages_raises(self) -> None:
+        with pytest.raises(
+            MappingError, match=r"holds 2 stages but the case holds 3 stages"
+        ):
+            written_min_storage_hm3([_hydro(1, None)], (1,), {1: (1.0, 2.0)}, 0, 3)
+
+
 class TestNeverActiveHydros:
     """Premise P16: a hydro that never enters the horizon leaves the pair, frozen."""
 
@@ -259,24 +319,6 @@ class TestNeverActiveHydros:
 
         refuse_priced_dropped_buckets(pools, (0, 1), {2})
         refuse_priced_dropped_buckets(pools, (0, 1, 2), {1})
-
-    def test_frozen_storage_offset_is_the_dropped_coefficients_times_their_storage(
-        self,
-    ) -> None:
-        slots = [_slot(ENTITY_TYPE_HYDRO_STORAGE, hydro_id) for hydro_id in (7, 5, 6)]
-        piece = _piece([1.0, 2.0, 3.0])
-
-        assert frozen_storage_offset(piece, slots, {5: 10.0}) == 20.0
-        assert frozen_storage_offset(piece, slots, {5: 10.0, 6: 0.5}) == 21.5
-        assert frozen_storage_offset(piece, slots, {}) == 0.0
-
-    def test_frozen_storage_offset_reads_storage_axes_only(self) -> None:
-        slots = [
-            _slot(ENTITY_TYPE_HYDRO_STORAGE, 5),
-            _slot(ENTITY_TYPE_HYDRO_TRANSIT_BUCKET, 5),
-        ]
-
-        assert frozen_storage_offset(_piece([2.0, 9.0]), slots, {5: 10.0}) == 20.0
 
     def test_storage_coefficients_skip_only_the_dropped_axes(self) -> None:
         slots = [_slot(ENTITY_TYPE_HYDRO_STORAGE, hydro_id) for hydro_id in (7, 5, 6)]
@@ -1018,8 +1060,10 @@ class TestGnlCommittedCosts:
 
         with pytest.raises(
             MappingError,
-            match=rf"GNL thermal {missing} has no commitment window in "
-            r"past_anticipated_commitments of initial_conditions\.json",
+            match=rf"GNL thermal {missing} has no commitment window in the case's "
+            r"commitment windows \(`thermals\[\]\.commitments` of "
+            r"boundary_conditions\.json, or `past_anticipated_commitments` of the "
+            r"deprecated initial_conditions\.json\)",
         ):
             gnl_committed_costs(_weekly_stages(), thermals, windows)
 

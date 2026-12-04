@@ -77,9 +77,9 @@ properties".
 
 ### A DECOMP deck with electrical-constraint files (`decomp-abr-26-lpp`), plus a novomodelo binary
 
-| Test (in git history) | Verified |
+| Check | Needs |
 | --- | --- |
-| One test each in `test_libs_electrical_emit.py` and `test_libs_electrical_pipeline.py` | Conversion emits at least one `LIBS_ELEC_*` generic constraint with matching bound rows, the unresolved-operand census stays below 20, and `novomodelo validate` exits 0 on the converted case. |
+| Translation of the LIBs electrical-constraint file | Convert the deck: every term of every formula, inequality, override, expression and activation-rule condition translates without a conversion error. The constraints and expressions the file adds to `constraints/generic_constraints.json`, its rows of `constraints/generic_constraint_bounds.parquet` and its entries of `constraints/generic_parameters.json` hold none of the deck's term names (`ger_usih`, `ener_interc`, `se`, `re` and the rest of the table in [the DECOMP track](decomp.md#electrical-constraints)) and no DECOMP code where an entity id belongs; the names the deck gives its expressions, aliases and data terms stay. Then `novomodelo validate` on the converted case exits 0. The conversion needs only the deck, the validation the novomodelo binary. |
 
 ### A DECOMP deck carrying `VI` water travel time, plus a novomodelo binary
 
@@ -94,6 +94,24 @@ Four tests in `tests/decomp/test_contracts.py` read novomodelo's
 copies vendored under `tests/fixtures/novomodelo_schemas/` and
 `tests/fixtures/novomodelo_d41/`, so the tests run everywhere. Refresh both
 copies from the novomodelo repository whenever `MIN_NOVOMODELO_VERSION` moves.
+
+`tests/fixtures/novomodelo_contracts/` holds the contract fixtures that
+novomodelo owns and its own loader accepts, `generic_constraints_contract.json`
+and `generic_constraint_bounds_contract.parquet`, and
+`tests/fixtures/novomodelo_schemas/` holds novomodelo's
+`generic_constraints.schema.json` and `generic_parameters.schema.json`.
+`tests/decomp/test_generic_constraints_contract.py` converts synthetic cards,
+in their long and their short forms, and checks that the generic-constraints
+document equals the JSON fixture byte for byte, that the bounds table equals
+the Parquet fixture column by column (names, types, nullability and values,
+since the Parquet bytes carry the writer's version), that the fixture, the
+document and the parameter entries validate against the two schemas, and that
+every `@name` the texts cite is a declared expression or parameter. These four
+files are `cp` copies from the novomodelo repository: when novomodelo changes
+one, copy it again; never edit it here or generate it from the emitter. A
+failing contract test means the two repositories now disagree on the format,
+not that a fixture is out of date and needs regenerating: settle the change in
+whichever repository is wrong.
 
 ## Checks run by hand
 
@@ -142,6 +160,7 @@ These checks are run by hand and recorded so they can be repeated.
 | --- | --- |
 | Dated `AC` records against DECOMP's `oper_disp_usih.csv` | On the January 2026 PMO, whose `DT` week starts on 27/12/2025, the dated `AC` records name January weeks 1 to 6 and February week 1, all with the year. Each plant's available generation on each stage, the sum of its unit groups' `max_generation_mw` read from `hydro_unit_group_bounds.parquet` or else the group's envelope in `hydros.json`, matches the `GhidrMax` column of DECOMP's `oper_disp_usih.csv` to its print resolution on every plant and stage. That includes the first week, where `AC NUMMAQ` takes Tucuruí's third set from 11 to 9 machines. Itaipu's rows are per block and also carry its `RE` ceilings, so its availability is read with those ceilings set apart. A three-iteration `novomodelo run` of the converted case loads the same per-stage unit-group limits, as its `training/dictionaries/bounds.parquet` shows; no full run is needed for this check. The unit tests in `tests/decomp/test_cadastro_calendar.py` and `tests/decomp/test_cadastro_machine.py` pin the same week resolution on a synthetic January calendar. Captured with DECOMP 32.0.1 and novomodelo 0.19.1 in November 2026. |
 | Boundary future cost against `relato2.rvN` | On the January 2026 PMO, whose `vazoes.rvN` holds eleven monthly observations and no weekly ones, `convert decomp` writes the `recent_observations` of `initial_conditions.json` from February to December 2025, the last ending at the study start, for every hydro. The converted boundary cuts are evaluated, as in the reduced-deck row "Boundary cost against the converted cuts", at the state each scenario leaves the last stage in, with each hydro's storage replaced by DECOMP's end storage (`VutilFim` of `dec_oper_usih.csv` plus the plant's minimum) and the first inflow lag raised by the last-stage inflow of the plants whose cut inflow is read on another posto. Divided by the last stage's discount factor, 1.12^(22/365.25), the largest cut gives the "Valor esperado do custo futuro" of `relato2.rvN` within a relative 1×10⁻⁴ in each scenario, and it is the cut DECOMP binds. With the observations dated from the `DT` month instead, the same evaluation is about 1% off. Captured with DECOMP 32.0.1 and a novomodelo 0.20.0 build in November 2026, before the conversion wrote the auxiliary plants of the note `boundary-fcf-coupling-auxiliary-plants`, which carry that last-stage inflow in a converted case; the raised lag stands in for them. |
+| `export dessem` right-hand sides in useful volume against a `cortdeco` shifted by hand | `convert decomp` on the January 2026 PMO, `novomodelo run` on the case and `export dessem --audit-csv` gave a total-volume `cortdeco`, which a standalone script then shifted: it added to each record's right-hand side, after the division by 1000, each written plant's `pi_varm` times its `reservoir.min_storage_hm3` in `system/hydros.json`, and checked the result against the intercepts of the ECO CSVs. `export dessem` with premise P17, run on the same case with `--output` set to a new directory, writes 925 records whose right-hand sides agree with the shifted file's within a relative 1.1×10⁻¹⁵, 597 of them bit for bit; the others differ only by where the division by 1000 falls. Every other byte of every record equals the total-volume export's, and so do `mapcut` and the ECO CSVs. All 168 written plants have a positive minimum, and 102 of them run of the river, their minimum equal to their maximum. The 19 coupling auxiliary plants, priced in every cut, have a zero minimum, so leaving them out of the shift changes nothing. The plant marked `NW` has a zero storage coefficient in every cut, so the check does not exercise P16's frozen storage beside the shift; `TestUsefulVolumeRhs` in `tests/dessem/test_pipeline_integration.py` does. The deck's dated `AC VOLMIN` records name two run-of-river plants, which keep their `reservoir.min_storage_hm3`, so no reservoir's minimum varies across the stages and the check does not reach the per-stage minimum that `TestStageMinimumRhs` in `tests/dessem/test_pipeline_integration.py` pins. The reference is the bridge's own convention, not a DESSEM run. Captured with novomodelo 0.22.0 in December 2026. |
 
 ### A NEWAVE FPHA run with every plant's nwlistop tables, plus its solved novomodelo case
 
@@ -160,18 +179,6 @@ These checks are run by hand and recorded so they can be repeated.
 | Check | Verified |
 | --- | --- |
 | `PEE-CONFIG-PER` operating state against curtailment | The deck's `PEE-CONFIG-PER` declares each park `centralizado` or `fixo`. Matching each park to its converted source by name, every `centralizado` park and no other carries `allow_curtailment: true`; the `fixo` parks and every `PQ` series stay must-run, and `penalties.json` prices curtailment at `PCORTEOL`. Captured in October 2026. |
-
-### Two LIBs DECOMP decks, with `peq_` terms, period-only inequalities and load-driven activation rules
-
-| Check | Verified |
-| --- | --- |
-| LIBs electrical restrictions | Every restriction of the shadow-process deck's `lib_restricao-eletrica-especial.csv` converts, among them the ones reading `peq_<name>_<subsystem>` series and the ones declared only by `RESTRICAO-ELETRICA-INEQUACAO-PERIODO-PATAMAR` rows. On a copy of `DEC_ONS_062026_RV0_VE_LPPs_COMPLETAS`, whose `RESTRICAO-ELETRICA-HABILITA` rules compare the `DP` load and aliases, the restrictions the conversion leaves inactive are the ones an independent evaluation of every rule, stage and block finds inactive, and the restrictions whose limit is `1E+31` convert with that side unbounded. Captured in October 2026. |
-
-### The same copy of the complete deck, with the GNL plant's `GL` generation varied
-
-| Check | Verified |
-| --- | --- |
-| GNL `ger_usit` abated with its `GL` commanded generation | On the copy of `DEC_ONS_062026_RV0_VE_LPPs_COMPLETAS`, the restrictions whose `GPC`/`GPC2` expressions include the `ger_usit` of the `dadgnl` GNL plant convert, and their bound is the deck's limit less the formula coefficient times the plant's commanded generation. A further copy with that plant's `GL` generation made different per block, and in one week of the monthly stage, moves each such bound in every active cell by its formula coefficient times the change in the block's commanded value, the monthly stage taking the `duracao`-weighted mean of its `GL` weeks; no other restriction moves. Captured in October 2026. |
 
 ### A DECOMP deck with GNL plants, exported back to DECOMP's cut files
 
@@ -215,6 +222,7 @@ the deck's `NW` codes, then `none` or the `UE` rows that name one of them:
 | Conversion and preflight | The October 2026 RV4 and the November 2026 RV0 and RV2 PMOs give their GNL plants `TG` records for the months after the study horizon. On each, as published and with its last stage's openings cut to two, `novomodelo-bridge convert decomp <deck> <case> --validate --json` exits 0 and the converted case validates with no errors, and `novomodelo-bridge check decomp <deck> --json` exits 0 with every check passed. Captured with a novomodelo 0.20.0 build in November 2026. |
 | `TG` stages past the horizon | `TG` stage n+1 of an n-stage study is the month that begins at the horizon end, and each later stage the month after it. On the November RV0, whose six stages end on 01/01/2027, DECOMP's published `relgnl.rv0` lists SANTA CRUZ's `TG` stages 7 and 8 at zero capacity and cost and PSERGIPE I's at 1593 MW and 494.03. The converted case's `post_study_stages.json` gives each plant those values on every post-study stage of January and February 2027. On all three decks, the GNL dispatch the `GL` records command before the study, in `initial_conditions.json`, is week for week the block-hour mean of the `GL` listing in `relgnl.rvN`. Captured with the published DECOMP results of November 2026, DECOMP 32.0.1 on the October deck and a novomodelo 0.20.0 build in November 2026. |
 | `GS` month of a post-study week | The October 2026 RV4 PMO's `GS` records give December six intervals, the last starting on 02/01/2027. On a copy that sets SANTA CRUZ's December `TG` cost to 1.00, and on one that sets it to 2.00, DECOMP commits SANTA CRUZ at 350 MW in both the 26/12/2026 and the 02/01/2027 weeks, and `relgnl.rv4` gives each week the patamar hours 21.60, 53.51 and 46.64: 121.75 h, a sixth of 730.5 h. Each week's cost doubles with the price. Converted from the deck as published, with its last stage's openings cut to two, the case's `post_study_stages.json` gives SANTA CRUZ both weeks at 350 MW and 199.15, December's `TG` values, and `convert decomp` lists both in `decomp-gnl-post-study-interval-hours` at 121.75 h for DECOMP and 168 h for the case. Captured with DECOMP 32.0.1 and a novomodelo 0.20.0 build in November 2026. |
+| Clamp month of a committed post-horizon week | `convert decomp` clamps each committed GNL week after the study horizon into the `TG` range of the last study stage, not of the month `GS` books the week to: `convert_gnl` clamps every committed window that `classify_gnl_windows` places after the horizon against the last study stage's range. That rests on the converter's code, since no deck run has reached it. On the November 2026 RV0, `novomodelo-bridge convert decomp <deck> <case> --no-fcf --diagnostics-json <file>` exits 0 and the deck commits no GNL week after the horizon: its six stages end on 01/01/2027, SANTA CRUZ's and PSERGIPE I's last `GL` week starts on 26/12/2026, and DECOMP's published `relgnl.rv0` lists their weeks from 02/01/2027 as signaled at zero. The only window either plant has past the horizon is the 0 MW stub from 01/01/2027 to 02/01/2027, which lies inside the last study stage's `TG` range of each, 0 to 350 MW and 0 to 1593 MW. The conversion reported no `anticipated-commitment-clamped` finding, so the run did not show which month the clamp reads for a committed week, or whether that month would change a value. Captured in November 2026 with a novomodelo-bridge build of the `boundary_conditions.json` converter changes, before their release, and the published DECOMP results of November 2026. |
 
 ### A DECOMP deck whose only operative week ends on the first of a month
 
@@ -236,11 +244,38 @@ The deck is a copy of `DEC_ONS_112026_RV0_VE`, run without its boundary FCF (`--
 
 Captured with a novomodelo 0.21.0 build that accepts the `spillage` object, in November 2026.
 
+### Three full DECOMP decks, converted before and after the hard-slack price change
+
+| Check | Verified |
+| --- | --- |
+| Hard-slack prices against hand-priced cases, and trained runs | The decks are the November 2026 RV0 PMO, a copy of it with several hard constraints forced past feasibility, and the October 2026 RV2 PMO. Each is converted with the previous release and with this version. A hand-priced case takes the previous release's conversion and sets every hard-slack price to 850 times the largest deficit cost plus 50 $/MWh, 7047612.5 on all three decks, with the flow slacks scaled by the largest equivalent productivity of the operated plants and the `HV` slack charged per hm³. The hard slacks are eight prices in `penalties.json` (generation floor, outflow floor and ceiling, turbined-flow floor, evaporation, water withdrawal, inflow non-negativity and FPHA), and in `constraints/generic_constraints.json` 3 `HQ`, 1 `HV`, 7 `RHE` without their own penalty and 1 `RI_ANDE` slacks, plus 45 `LIBS_ELEC_*` slacks on the two November decks and 58 `RE` slacks on the October deck. Every price the hand-priced case sets equals its value in this version's conversion within relative 1e-12, the largest difference being 3.7e-15. The 7 `RHE` slacks with their own penalty and every other key of `penalties.json` are equal to the hand-priced case's exactly. The storage floor is the one price that differs by design: the hand-priced case left it at the previous price, and this version charges it per hm³ at the same big-M times the largest equivalent productivity, times 1e6/3600, and matches that product within relative 1e-12. Nothing else changed. In `constraints/generic_constraints.json` only the `slack` objects differ from the previous conversion, and every other file is byte-identical to it apart from the output directory, commit and time in `conversion_manifest.json` and the creation time in `boundary/manifest.bin`. `novomodelo.io.validate` reports each case valid with no errors, and the same number of warnings and the same diagnostic codes as the previous conversion. Trained to a 0.001 % gap, all three cases converge, in 30, 31 and 19 iterations, against 27, 31 and 17 for the hand-priced cases. Their final lower and upper bounds are within relative 1e-5 of the hand-priced cases' runs, by at most 2.5e-6 on a lower bound and 1.2e-6 on an upper bound, and are not equal to them: the prices differ in their last digits, and the training path follows. A run of the hand-priced case with only its storage floor changed to this version's value reproduces the hand-priced run exactly, in iterations and in both bounds, so the storage floor has no effect on these decks. Captured with novomodelo 0.22.0 in November 2026, before the conversion priced an `HE` record at its own positive penalty whatever its field 9: the 7 `RHE` slacks priced at the big-M above now carry their own penalty, and on the forced copy `RHE_109`, flag 1 with no penalty, takes the big-M instead of 1000. |
+
 ### A full NEWAVE case with its `parpvaz.dat`, converted and run by Novomodelo
 
 | Check | Verified |
 | --- | --- |
 | Inflow statistics against NEWAVE's `parpvaz.dat` | `convert newave` on a January 2026 case, then `novomodelo run` on the converted case with one training iteration and `exports.stochastic` on. For every plant and calendar month, the mean and standard deviation in `output/stochastic/inflow_seasonal_stats.parquet` equal the first `MEDIA AMOSTRAL DAS VAZOES` and `DESVIO PADRAO AMOSTRAL DAS VAZOES` tables of that plant's section of `parpvaz.dat` within 0.005 m³/s, the print resolution: 159 plants, 1908 plant-months. They include the 91 plant-months NEWAVE holds at a constant, with a standard deviation of 0, among them Xingó in every month, Fontes from June to October and Belo Monte in April at 13900 m³/s; NEWAVE's own forward scenarios hold the same values in every stage. Captured with a novomodelo 0.21.0 build in November 2026. |
+
+### Two solved Novomodelo cases of one deck, from two novomodelo releases
+
+No run of this check is recorded yet; the row says what a run verifies.
+
+| Check | Verifies |
+| --- | --- |
+| `compare novomodelo` on two real outputs | One deck is converted with two bridge releases, each into a new directory, and each case is solved by the novomodelo release its bridge pairs with. `novomodelo-bridge compare novomodelo <older case>/output <newer case>/output --format all --out-dir <new directory>` then exits 0. The terminal header and the report title carry each run's version. Plants, buses and lines pair by name, with none reported on one side only. The per-stage bound lines of the plant detail and the line limits of the network tab are drawn from `constraints/hydro_bounds.parquet` and `constraints/line_bounds.parquet`, which only a real case holds. A result the older release did not write is listed under Results unavailable and does not stop the run. The final lower bounds and gaps of the Overview tab equal the last rows of each run's `training/convergence.parquet`. The newer output compared with itself gives the `--json` status `ok` and the `same-output-compared` note. An existing `comparison_artifacts/` in either output is left as it was. |
+
+### A NEWAVE case with entries past its 36th study month, converted with each horizon option
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+Both rows use the same deck and the same NEWAVE run: a case with its published results and nwlistop tables, whose `exph.dat` or `expt.dat` hold entries dated after its 36th study month and within its post-study. Each case is converted into a new directory and solved by the novomodelo release the bridge pairs with before `compare newave --format all` runs against the NEWAVE run.
+
+| Check | Verifies |
+| --- | --- |
+| `--study-months 36` | `stages.json` holds 36 study stages plus the deck's post-study stages. The shortened-study summary and the table of entries kept from operating list the entries the deck dates after month 36. `compare newave` exits 0 with no mismatch warning, states 36 study months beside the deck's on the console and the Overview tab, and draws the study-end line on the stage charts, Hydro Detail and Thermal Detail included, which only a real result deck draws. A run records how many NEWAVE months are published past the case's last month. |
+| `--post-study-months Q`, with Q below 12 times the deck's `num_anos_pos_estudo` and not a multiple of 12 (a part year, such as 18) | A run states Q against the deck's post-study months, the months cut, and whether Q is a whole number of years. `stages.json` holds the deck's study months plus Q stages. The table of entries kept from operating lists the entries dated in the months cut. `compare newave` states both post-study lengths with no mismatch warning. A run records how many NEWAVE months are published past the case's last month, the novomodelo version and the capture month. |
+
+When a run finds a published tail long enough to mislead on the charts, the comparison gains a case-end mark in a change of its own.
 
 ### A full NEWAVE case with two deficit tiers, converted and run by Novomodelo with and without its deficit depth file
 

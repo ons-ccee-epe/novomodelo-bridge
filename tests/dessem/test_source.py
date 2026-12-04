@@ -109,6 +109,65 @@ def test_deck_without_uh_records_has_no_dormant_codes(
     assert read_source_deck(deck_dir).dormant_codes == ()
 
 
+def test_reservoir_minimum_volumes_follow_the_dated_ac_volmin_records(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    deck_dir = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck_dir)
+    dadger = next(deck_dir.glob("dadger.*"))
+    lines = dadger.read_text(encoding="latin-1").splitlines(keepends=True)
+    third_week = next(
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("AC  288  VOLMIN") and "MAR  3 2026" in line
+    )
+    lines.insert(
+        third_week + 1,
+        lines[third_week].replace("AC  288", "AC    1").replace("2236.88", " 100.00"),
+    )
+    dadger.write_text("".join(lines), encoding="latin-1")
+
+    deck = read_source_deck(deck_dir)
+
+    assert deck.hydros[0].code == 1
+    assert deck.reservoir_min_storage_hm3[0] == (120.0, 120.0, 100.0, 100.0)
+
+
+def test_only_reservoirs_carry_minimum_volumes_of_every_stage(
+    decomp_mini_deck: Path,
+) -> None:
+    deck = read_source_deck(decomp_mini_deck)
+    regulation = DecompCase.from_directory(decomp_mini_deck).hidr["tipo_regulacao"]
+
+    reservoir_ids = {
+        hydro_id
+        for hydro_id, plant in deck.hydros.items()
+        if str(regulation[plant.code]).strip() in ("M", "S")
+    }
+    assert reservoir_ids
+    assert reservoir_ids < deck.hydros.keys()
+    assert deck.reservoir_min_storage_hm3.keys() == reservoir_ids
+    assert {len(stages) for stages in deck.reservoir_min_storage_hm3.values()} == {4}
+
+
+def test_the_smallest_stage_minimum_is_the_one_convert_writes_to_hydros_json(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    from novomodelo_bridge.decomp.pipeline import convert_decomp_case
+
+    case_dir = tmp_path / "case"
+    convert_decomp_case(decomp_mini_deck, case_dir, force=True)
+    deck = read_source_deck(decomp_mini_deck)
+
+    written = {
+        hydro.id: hydro.min_storage_hm3 for hydro in read_case_inputs(case_dir).hydros
+    }
+
+    assert deck.reservoir_min_storage_hm3
+    for hydro_id, stages in deck.reservoir_min_storage_hm3.items():
+        assert min(stages) == pytest.approx(written[hydro_id], rel=1e-12)
+
+
 def test_deck_without_gnl_dispatch_has_no_gnl_plants(decomp_mini_deck: Path) -> None:
     assert read_source_deck(decomp_mini_deck).gnl_thermals == ()
 

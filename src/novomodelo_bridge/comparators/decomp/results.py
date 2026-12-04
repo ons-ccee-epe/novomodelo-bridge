@@ -64,6 +64,7 @@ from novomodelo_bridge.comparators.decomp.ree_energy import (
     ReeEnergyRule,
     build_ree_energy_rule,
 )
+from novomodelo_bridge.comparators.hydro_derived import MIN_TURBINED_M3S
 from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
@@ -147,12 +148,6 @@ def _emit_unreadable(
         report_file_unreadable_diagnostic(file_name, decomp_dir, effect, exc),
         logger=_LOG,
     )
-
-
-#: Turbined flow (m³/s) at or below which generation/turbined is an undefined
-#: 0/0; mirrors
-#: :data:`novomodelo_bridge.comparators.newave.results._PRODUCTIVITY_TURB_EPS`.
-_PRODUCTIVITY_TURBINED_EPS: float = 1.0e-6
 
 
 @dataclass(frozen=True)
@@ -443,10 +438,10 @@ def _hydro_productivity_results(
     the hydro rows of :func:`_result_comparisons`.
 
     A plant/stage whose turbined flow is at or below
-    :data:`_PRODUCTIVITY_TURBINED_EPS` on either side, or missing on one, is
-    dropped, never null-kept, as in the NEWAVE comparator's
-    ``_compare_hydros``. Append the rows to the main ``results`` list: no
-    ``PercentileData`` field holds them, and
+    :data:`~novomodelo_bridge.comparators.hydro_derived.MIN_TURBINED_M3S` on
+    either side, or missing on one, is dropped, never null-kept, as in the NEWAVE
+    comparator's ``_compare_hydros``. Append the rows to the main ``results``
+    list: no ``PercentileData`` field holds them, and
     :func:`novomodelo_bridge.comparators.analyze.build_results_dataset`
     filters ``results`` for ``variable == "productivity_mw_per_m3s"``.
     """
@@ -472,10 +467,7 @@ def _hydro_productivity_results(
         if turb is None:
             continue
         nw_turb, cb_turb = turb
-        if (
-            nw_turb <= _PRODUCTIVITY_TURBINED_EPS
-            or cb_turb <= _PRODUCTIVITY_TURBINED_EPS
-        ):
+        if nw_turb <= MIN_TURBINED_M3S or cb_turb <= MIN_TURBINED_M3S:
             continue
         nw_code, stage = key
         nw_value = nw_gen / nw_turb

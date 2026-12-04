@@ -156,6 +156,31 @@ def compare_summary(verdict: CompareVerdict) -> dict[str, object]:
     }
 
 
+def _study_horizon_summary(dataset: ComparisonDataset) -> dict[str, object] | None:
+    """The dataset's study-horizon record as a fresh dict, never the metadata's own
+    object; ``None`` when the dataset holds none."""
+    from novomodelo_bridge.core.compared_horizon import compared_horizon_of
+
+    record = compared_horizon_of(dataset.metadata)
+    return None if record is None else record.to_dict()
+
+
+def newave_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
+    """The ``compare newave`` command's dataset-sourced ``summary`` block.
+
+    Returns the headline fields from :func:`compare_summary`, sourced via
+    :func:`~novomodelo_bridge.comparators.verdict.build_compare_verdict`, then
+    ``study_horizon`` last: the dataset's
+    :class:`~novomodelo_bridge.core.compared_horizon.ComparedHorizon` record as
+    its ``to_dict()``, or null when the dataset holds none.
+    """
+    from novomodelo_bridge.comparators.verdict import build_compare_verdict
+
+    summary = compare_summary(build_compare_verdict(dataset))
+    summary["study_horizon"] = _study_horizon_summary(dataset)
+    return summary
+
+
 def _coerce_unmapped_code(
     code: _Code | list[_Code] | tuple[_Code, ...],
 ) -> int | list[int]:
@@ -184,7 +209,8 @@ def decomp_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
     ``dataset.tidy["stage"]`` values), ``variables``
     (``dataset.summary.to_dicts()`` verbatim), and ``unmapped``
     (``dataset.metadata["unmapped"]``, with every entity id coerced to
-    ``int``).
+    ``int``) -- then ``study_horizon`` as in :func:`newave_dataset_summary`,
+    null since a DECOMP dataset holds no record.
     """
     from novomodelo_bridge.comparators.verdict import build_compare_verdict
 
@@ -200,6 +226,39 @@ def decomp_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
         level: [_coerce_unmapped_code(code) for code in codes]
         for level, codes in unmapped.items()
     }
+    summary["study_horizon"] = _study_horizon_summary(dataset)
+    return summary
+
+
+def version_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
+    """The ``compare novomodelo`` command's dataset-sourced ``summary`` block.
+
+    Returns the headline from :func:`compare_summary`, sourced via
+    :func:`~novomodelo_bridge.comparators.verdict.build_compare_verdict`, with keys
+    of the dataset's facts record
+    (:func:`~novomodelo_bridge.comparators.version.facts.facts_of`) appended after
+    it unchanged. A gap is in percent and ``gap_delta_pp`` in percentage points;
+    each is null when undefined.
+
+    The ``final_bounds`` rows count in the headline beside the operation
+    variables, so ``no-comparable-rows`` means neither kind of row was compared.
+
+    Raises:
+        TypeError: *dataset* holds no facts record.
+    """
+    from novomodelo_bridge.comparators.verdict import build_compare_verdict
+    from novomodelo_bridge.comparators.version.facts import facts_of
+
+    summary = compare_summary(build_compare_verdict(dataset))
+    facts = facts_of(dataset)
+    summary["baseline_version"] = facts.baseline_version
+    summary["candidate_version"] = facts.candidate_version
+    summary["only_in_baseline"] = facts.only_in_baseline
+    summary["only_in_candidate"] = facts.only_in_candidate
+    summary["upper_bound_comparable"] = facts.upper_bound_comparable
+    summary["baseline_gap_percent"] = facts.baseline_gap_percent
+    summary["candidate_gap_percent"] = facts.candidate_gap_percent
+    summary["gap_delta_pp"] = facts.gap_delta_pp
     return summary
 
 

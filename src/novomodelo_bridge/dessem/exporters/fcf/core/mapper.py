@@ -6,6 +6,7 @@ documented and revertible. Nothing here performs I/O.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from collections.abc import Collection, Mapping, Sequence
@@ -571,8 +572,6 @@ def first_node_per_stage(manifest: PolicyManifest) -> tuple[int, ...]:
             f"node ids must be contiguous 0..{len(node_ids) - 1}; got {node_ids[:8]}..."
         )
 
-    import itertools
-
     stage_sequence = [node.stage_id for node in manifest.nodes]
     for prev_stage, next_stage in itertools.pairwise(stage_sequence):
         if next_stage < prev_stage:
@@ -758,22 +757,67 @@ def refuse_priced_dropped_buckets(
                 )
 
 
-def frozen_storage_offset(
+# ---------------------------------------------------------------------------
+# Premises P16 and P17: storage folded into the intercept
+# ---------------------------------------------------------------------------
+
+
+def folded_storage_term(
     piece: AffinePieceRecord,
     slots: Sequence[EntitySlotRecord],
-    frozen_storage_hm3: Mapping[int, float],
+    folded_storage_hm3: Mapping[int, float],
 ) -> float:
-    """The cut's constant term from hydros held at *frozen_storage_hm3*, in R$.
+    """The cut's storage term at *folded_storage_hm3*, which joins its intercept.
 
-    Each coefficient is in R$/hm³, so the sum is added to the intercept as it
-    stands, before premise P2's division.
+    R$/hm³ × hm³ = R$, so the term is added before premise P2's division by 1000.
     """
     return sum(
         float(piece.coefficients[position])
-        * frozen_storage_hm3[slots[position].entity_id]
+        * folded_storage_hm3[slots[position].entity_id]
         for position in index_slots(slots).storage
-        if slots[position].entity_id in frozen_storage_hm3
+        if slots[position].entity_id in folded_storage_hm3
     )
+
+
+def written_min_storage_hm3(
+    hydros: Sequence[HydroInfo],
+    plant_ids: Collection[int],
+    reservoir_min_storage_hm3: Mapping[int, Sequence[float]],
+    stage: int,
+    n_stages: int,
+) -> dict[int, float]:
+    """Each written plant's minimum storage at the end of *stage*, in hm³.
+
+    A cut pool prices the storage at the end of its stage, so a reservoir takes
+    the minimum in force at that stage from *reservoir_min_storage_hm3*, its
+    per-stage minima keyed by hydro id; any other plant keeps its
+    `reservoir.min_storage_hm3`.
+
+    Raises:
+        MappingError: *stage* is not one of the case's *n_stages*, or the deck
+            holds another number of stages.
+    """
+    if not 0 <= stage < n_stages:
+        raise MappingError(
+            f"a cut pool belongs to stage {stage}, which is not one of the "
+            f"case's {counted(n_stages, 'stage')}"
+        )
+    for minima in reservoir_min_storage_hm3.values():
+        if len(minima) != n_stages:
+            raise MappingError(
+                f"the deck holds {counted(len(minima), 'stage')} but the case "
+                f"holds {counted(n_stages, 'stage')}; export from the deck the "
+                "case was converted from"
+            )
+    return {
+        hydro.id: (
+            reservoir_min_storage_hm3[hydro.id][stage]
+            if hydro.id in reservoir_min_storage_hm3
+            else hydro.min_storage_hm3
+        )
+        for hydro in hydros
+        if hydro.id in plant_ids
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -813,15 +857,19 @@ def _refuse_window_set(
             raise MappingError(
                 f"a commitment window from {window.start_date} to {window.end_date} "
                 f"names thermal {thermal_id}, which is not a GNL thermal of the "
-                "case; past_anticipated_commitments in initial_conditions.json "
-                "holds windows only for GNL thermals"
+                "case; the case's commitment windows (`thermals[].commitments` of "
+                "boundary_conditions.json, or `past_anticipated_commitments` of "
+                "the deprecated initial_conditions.json) hold windows only for "
+                "GNL thermals"
             )
     for thermal in gnl_thermals:
         if thermal.id not in by_thermal:
             raise MappingError(
                 f"GNL thermal {thermal.id} ({thermal.name}) has no commitment "
-                "window in past_anticipated_commitments of initial_conditions.json; "
-                "a solved case holds one for every GNL thermal"
+                "window in the case's commitment windows (`thermals[].commitments` "
+                "of boundary_conditions.json, or `past_anticipated_commitments` of "
+                "the deprecated initial_conditions.json); a solved case holds one "
+                "for every GNL thermal"
             )
     horizon_end = parse_end_date(stages[-1])
     for thermal in gnl_thermals:

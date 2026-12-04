@@ -5,18 +5,30 @@ from __future__ import annotations
 import shutil
 from dataclasses import fields
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.core.diagnostics import Severity, collect
+from novomodelo_bridge.core.errors import BridgeError, diagnostic_from_exception
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
-from novomodelo_bridge.core.preflight import PreflightResult, PreflightVerdict
+from novomodelo_bridge.core.preflight import (
+    CheckItem,
+    PreflightResult,
+    PreflightVerdict,
+)
 from novomodelo_bridge.newave import preflight
 from novomodelo_bridge.newave.case import NewaveCase
+from novomodelo_bridge.newave.converters.constraints import (
+    convert_electric_constraints,
+)
 from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.newave.preflight import run_preflight
 from novomodelo_bridge.newave.switches import DgerSwitches
+from novomodelo_bridge.newave.transition_census import (
+    horizon_summaries,
+    shortened_horizon_diagnostic,
+)
 from tests.conftest import make_nw_files
 
 # Optional field names derived the same way the module does, so the "all present"
@@ -365,3 +377,346 @@ class TestDeficitCurveCheck:
         assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
             "source-field-parse"
         ]
+
+
+def _study_codes(result: PreflightResult) -> list[str]:
+    return [d.code for d in result.diagnostics if d.code.startswith("study-")]
+
+
+def _horizon_checks(result: PreflightResult) -> list[CheckItem]:
+    return [c for c in result.checks if c.label == "Study horizon"]
+
+
+class TestHorizonAdvisory:
+    """``check newave`` reads the horizon of --study-months and
+    --post-study-months as ``convert newave`` does, and reports the summaries
+    ``convert newave`` reports, without the per-file counts."""
+
+    def test_without_the_options_no_horizon_check_runs(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = run_preflight(newave_mini_deck)
+
+        assert _horizon_checks(result) == []
+        assert _study_codes(result) == []
+
+    @pytest.mark.parametrize(
+        "post_study_months", [None, 24], ids=["n-only", "with-post-study"]
+    )
+    def test_study_months_above_the_deck_will_not_convert(
+        self, newave_mini_deck: Path, post_study_months: int | None
+    ) -> None:
+        result = run_preflight(
+            newave_mini_deck, study_months=54, post_study_months=post_study_months
+        )
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert failed.label == "Study horizon"
+        assert failed.detail is not None
+        assert "53" in failed.detail
+        [error] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert error.code == "study-months-out-of-range"
+        assert not any(c.startswith("study-horizon-") for c in _study_codes(result))
+
+    def test_shortened_study_reports_the_summary_without_counts(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = run_preflight(newave_mini_deck, study_months=36)
+
+        assert result.verdict is run_preflight(newave_mini_deck).verdict
+        [check] = _horizon_checks(result)
+        assert check.passed
+        assert check.detail == "36 of the deck's 53 study months"
+        assert _study_codes(result) == ["study-horizon-shortened"]
+        [summary] = [d for d in result.diagnostics if d.code.startswith("study-")]
+        assert summary.severity is Severity.INFO
+        horizon = NewaveCase.from_directory(newave_mini_deck, study_months=36).horizon
+        assert summary.summary == shortened_horizon_diagnostic(horizon, None).summary
+        assert "Changes dated" not in summary.summary
+
+    def test_study_months_at_the_deck_length_reports_no_summary(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = run_preflight(newave_mini_deck, study_months=53)
+
+        [check] = _horizon_checks(result)
+        assert check.passed
+        assert check.detail == "53 of the deck's 53 study months"
+        assert _study_codes(result) == []
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "detail"),
+        [
+            pytest.param(0, "0 post-study months where the deck has 60", id="q-zero"),
+            pytest.param(24, "24 post-study months where the deck has 60", id="q-cut"),
+            pytest.param(
+                18, "18 post-study months where the deck has 60", id="q-part-year"
+            ),
+        ],
+    )
+    def test_post_study_months_reports_the_summary_without_counts(
+        self, newave_mini_deck: Path, post_study_months: int, detail: str
+    ) -> None:
+        result = run_preflight(newave_mini_deck, post_study_months=post_study_months)
+
+        assert result.verdict is run_preflight(newave_mini_deck).verdict
+        [check] = _horizon_checks(result)
+        assert check.passed
+        assert check.detail == detail
+        assert _study_codes(result) == ["study-horizon-post-study-changed"]
+        [summary] = [d for d in result.diagnostics if d.code.startswith("study-")]
+        assert summary.severity is Severity.INFO
+        horizon = NewaveCase.from_directory(
+            newave_mini_deck, post_study_months=post_study_months
+        ).horizon
+        assert summary.summary == horizon_summaries(horizon, None)[0].summary
+        assert "Changes dated" not in summary.summary
+
+    def test_post_study_months_at_the_decks_value_reports_no_summary(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = run_preflight(newave_mini_deck, post_study_months=60)
+
+        [check] = _horizon_checks(result)
+        assert check.passed
+        assert check.detail == "60 post-study months where the deck has 60"
+        assert _study_codes(result) == []
+
+    def test_both_options_report_each_summary_once(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = run_preflight(newave_mini_deck, study_months=36, post_study_months=24)
+
+        [check] = _horizon_checks(result)
+        assert check.passed
+        assert check.detail == (
+            "36 of the deck's 53 study months; "
+            "24 post-study months where the deck has 60"
+        )
+        assert _study_codes(result) == [
+            "study-horizon-shortened",
+            "study-horizon-post-study-changed",
+        ]
+        assert not any(
+            "Changes dated" in d.summary
+            for d in result.diagnostics
+            if d.code.startswith("study-")
+        )
+
+
+def _restriction(code: int, formula: str, limits: str = "0;5000") -> str:
+    """The restricao-eletrica.csv records of constraint *code*: *formula*
+    from 2026/08 to 2026/12, between the lower and upper limit of *limits* on
+    block 1."""
+    return (
+        f"RE;{code};{formula}\n"
+        f"RE-HORIZ-PER;{code};2026/08;2026/12\n"
+        f"RE-LIM-FORM-PER-PAT;{code};2026/08;2026/12;1;{limits}\n"
+    )
+
+
+#: Constraints ``convert newave`` refuses, each with the problem its message names.
+_REFUSED = [
+    pytest.param(
+        _restriction(1, "ger_usih(4) + FLUXO"),
+        "unknown name 'FLUXO'",
+        id="unknown-name",
+    ),
+    pytest.param(
+        _restriction(1, "ger_usih(4, 2)"),
+        "wrong number of arguments",
+        id="wrong-arity",
+    ),
+    pytest.param(
+        _restriction(1, "se(demanda(1) > 10, ger_usih(4), ger_usih(20))"),
+        "novomodelo accepts a se whose branches differ only in constants and data",
+        id="se-branches-with-different-terms",
+    ),
+    pytest.param(
+        _restriction(1, "se(ger_usih(4) > 0, 1, 0) + ger_usih(20)"),
+        "a condition reads input data only, not a decision variable",
+        id="condition-on-a-decision-variable",
+    ),
+    pytest.param(
+        _restriction(1, "ger_usih(4) * ger_usih(20)"),
+        "a product of two LP terms is not linear",
+        id="not-linear",
+    ),
+    pytest.param(
+        _restriction(1, "re(2) + ger_usih(4)")
+        + _restriction(2, "re(1) + ger_usih(20)"),
+        "electrical expressions form a cycle",
+        id="cycle",
+    ),
+    pytest.param(
+        _restriction(1, "ger_usih(4)", ";se(demanda(1) < 1000, 10000, 8500)"),
+        "a limit written as an expression",
+        id="limit-written-as-an-expression",
+    ),
+]
+
+
+class TestElectricTranslation:
+    """``check newave`` runs ``convert newave``'s electric-constraint step
+    on a restricao-eletrica.csv that holds records, writing nothing: it fails
+    where the step stops, with the step's diagnostic, and warns as the step
+    warns."""
+
+    @staticmethod
+    def _deck(newave_mini_deck: Path, tmp_path: Path, text: str) -> Path:
+        """A copy of the mini deck whose indices.csv names a
+        restricao-eletrica.csv holding *text*."""
+        deck = tmp_path / "deck"
+        shutil.copytree(newave_mini_deck, deck)
+        with (deck / "indices.csv").open("a", encoding="utf-8") as index:
+            index.write("RESTRICAO-ELETRICA-ESPECIAL ; ; restricao-eletrica.csv\n")
+        (deck / "restricao-eletrica.csv").write_text(text, encoding="utf-8")
+        return deck
+
+    @pytest.mark.parametrize(("text", "problem"), _REFUSED)
+    def test_a_constraint_convert_refuses_fails_with_the_refusal(
+        self, newave_mini_deck: Path, tmp_path: Path, text: str, problem: str
+    ) -> None:
+        deck = self._deck(newave_mini_deck, tmp_path, text)
+        case = NewaveCase.from_directory(deck)
+        with pytest.raises(BridgeError) as refused:
+            convert_electric_constraints(case, case.id_map)
+        converted = diagnostic_from_exception(refused.value, context="Conversion")
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert (failed.label, failed.detail) == (
+            "LIBS electrical restrictions translatable",
+            str(refused.value),
+        )
+        [checked] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert (checked.code, checked.summary, checked.notes) == (
+            converted.code,
+            converted.summary,
+            converted.notes,
+        )
+        assert problem in checked.summary
+
+    def test_constraints_convert_converts_pass(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck, tmp_path, _restriction(1, "ger_usih(4) + ger_usih(20)")
+        )
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.OK
+        assert all(check.passed for check in result.checks)
+
+    def test_the_warnings_convert_raises_are_raised(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck,
+            tmp_path,
+            _restriction(1, "ger_usih(4) + ger_usih(9999)")
+            + _restriction(2, "ger_usih(20) + demanda(1)")
+            + _restriction(3, "disp_usih(4) * ger_usih(4)"),
+        )
+        case = NewaveCase.from_directory(deck)
+        id_map = case.id_map
+        with collect() as converted:
+            convert_electric_constraints(case, id_map)
+
+        result = run_preflight(deck)
+
+        assert [d.code for d in converted] == [
+            "electric-constraint-hydro-unmapped",
+            "electric-constraint-term-unsupported",
+            "electric-constraint-demand-in-cmo",
+        ]
+        assert [
+            d for d in result.diagnostics if d.code.startswith("electric-constraint-")
+        ] == converted
+        assert result.verdict is PreflightVerdict.WARNINGS
+
+    def test_a_note_the_step_raises_again_is_reported_once(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck,
+            tmp_path,
+            "re;9;ger_usih(4)\n" + _restriction(1, "ger_usih(4) + ger_usih(20)"),
+        )
+
+        result = run_preflight(deck)
+
+        assert [d.code for d in result.diagnostics].count(UNREAD_LINES_CODE) == 1
+        assert result.verdict is PreflightVerdict.WARNINGS
+
+    def test_an_input_the_step_reports_switched_off_is_reported_once(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck, tmp_path, _restriction(1, "ger_usih(4) + ger_usih(20)")
+        )
+        (deck / "re.dat").write_text("", encoding="utf-8")
+        dger = deck / "dger.dat"
+        dger.write_bytes(
+            dger.read_bytes().replace(
+                b"RESTRICOES ELETRICAS    1", b"RESTRICOES ELETRICAS    0"
+            )
+        )
+
+        result = run_preflight(deck)
+
+        assert [d.code for d in result.diagnostics].count("dger-switch-off") == 1
+
+    def test_study_months_above_the_deck_skips_the_translation(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck, tmp_path, _restriction(1, "ger_usih(4) + ger_usih(20)")
+        )
+
+        result = run_preflight(deck, study_months=54)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [error] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert error.code == "study-months-out-of-range"
+        labels = [c.label for c in result.checks]
+        assert "LIBS electrical restrictions translatable" not in labels
+        assert "dger.dat switches" in labels
+
+    def test_the_translation_runs_on_the_shortened_horizon(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck, tmp_path, _restriction(1, "ger_usih(4) + ger_usih(20)")
+        )
+
+        with patch(
+            "novomodelo_bridge.newave.converters.constraints.convert_electric_constraints",
+            wraps=convert_electric_constraints,
+        ) as spy:
+            run_preflight(deck, study_months=36)
+
+        spy.assert_called_once()
+        assert spy.call_args.args[0].horizon.study_months == 36
+
+    def test_the_translation_runs_on_the_post_study_horizon(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck, tmp_path, _restriction(1, "ger_usih(4) + ger_usih(20)")
+        )
+
+        with patch(
+            "novomodelo_bridge.newave.converters.constraints.convert_electric_constraints",
+            wraps=convert_electric_constraints,
+        ) as spy:
+            run_preflight(deck, post_study_months=18)
+
+        spy.assert_called_once()
+        case = spy.call_args.args[0]
+        assert case.post_study_months == 18
+        assert case.horizon.total_stages == 71

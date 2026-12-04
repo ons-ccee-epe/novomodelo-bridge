@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import shutil
@@ -111,7 +112,7 @@ class TestConvertNewaweCasePipeline:
             dst / "config.json",
             dst / "stages.json",
             dst / "penalties.json",
-            dst / "initial_conditions.json",
+            dst / "boundary_conditions.json",
             dst / "system" / "hydros.json",
             dst / "system" / "thermals.json",
             dst / "system" / "buses.json",
@@ -128,6 +129,23 @@ class TestConvertNewaweCasePipeline:
         ]
         for f in expected:
             assert f.exists(), f"Expected output file not found: {f}"
+        assert not (dst / "initial_conditions.json").exists()
+
+    def test_cleared_set_removes_both_boundary_file_generations(
+        self, tmp_path: Path
+    ) -> None:
+        """A forced reconversion over an older bridge's output must not leave
+        both file sets (novomodelo refuses a mixed set)."""
+        from novomodelo_bridge.core.conversion import clear_dst_contents
+        from novomodelo_bridge.newave.pipeline import NEWAVE_CLEARED_ARTIFACTS
+
+        for name in ("boundary_conditions.json", "initial_conditions.json"):
+            (tmp_path / name).write_text("{}", encoding="utf-8")
+
+        clear_dst_contents(tmp_path, NEWAVE_CLEARED_ARTIFACTS)
+
+        assert not (tmp_path / "boundary_conditions.json").exists()
+        assert not (tmp_path / "initial_conditions.json").exists()
 
     def test_exchange_factors_json_is_not_written(self, tmp_path: Path) -> None:
         """The per-block exchange factors are folded into line_bounds.parquet;
@@ -233,10 +251,8 @@ class TestConvertNewaweCasePipeline:
         }
 
         fake_id_map = MagicMock()
-        # Use ExitStack for correct LIFO teardown to avoid mock leakage.
-        import contextlib
-
         patches = _all_converter_patches(fake_id_map)
+        # Use ExitStack for correct LIFO teardown to avoid mock leakage.
         with contextlib.ExitStack() as stack:
             for p in patches:
                 stack.enter_context(p)
@@ -288,8 +304,6 @@ class TestConvertNewaweCasePipeline:
 
     def test_dry_run_does_not_call_write_table(self, tmp_path: Path) -> None:
         """``dry_run=True`` writes nothing yet records the would-write paths."""
-        import contextlib
-
         from novomodelo_bridge.core.conversion import ConversionReport
         from novomodelo_bridge.newave.pipeline import convert_newave_case
 
@@ -410,8 +424,6 @@ class TestConvertNewaweCasePipeline:
 class TestOptionalLinesAndThermals:
     @staticmethod
     def _run(tmp_path: Path, *, thermals: list, lines: list) -> Path:
-        import contextlib
-
         from novomodelo_bridge.newave.pipeline import convert_newave_case
 
         src = _make_fake_newave_dir(tmp_path)
@@ -482,8 +494,6 @@ class TestEmissionCheckWiring:
         """A hydro_bounds row above the plant's declared max_turbined_m3s is
         clamped back to the declaration and reported as a note, so the
         convert verdict stays "ok" instead of erroring on novomodelo rule 43."""
-        import contextlib
-
         from novomodelo_bridge.cli.verdict import _convert_status
         from novomodelo_bridge.core.diagnostics import Severity
         from novomodelo_bridge.newave.pipeline import convert_newave_case
@@ -561,8 +571,6 @@ class TestEmissionCheckWiring:
         """novomodelo holds a non-filling plant's storage floor as a bound, so a
         VMINT above the reservoir would leave the stage with no solution: the
         conversion stops before writing, naming modif.dat."""
-        import contextlib
-
         from novomodelo_bridge.core.errors import FieldParseError
         from novomodelo_bridge.newave.pipeline import convert_newave_case
 
@@ -593,6 +601,7 @@ class TestEmissionCheckWiring:
         fake_id_map.hydro_id.side_effect = {6: 0}.__getitem__
         fake_case = MagicMock()
         fake_case.id_map = fake_id_map
+        fake_case.horizon.differs_from_deck = False
         fake_case.files.modif = modif
         with contextlib.ExitStack() as stack:
             for p in _all_converter_patches(fake_id_map):
@@ -679,9 +688,9 @@ class TestEmissionCheckWiring:
             "gate",
         ]
 
-    def test_the_block_loads_are_computed_once_and_shared(self, tmp_path: Path) -> None:
-        """The electric constraints and the deficit-depth override read one
-        load definition, computed once."""
+    def test_the_block_loads_are_computed_once_for_the_deficit_depths(
+        self, tmp_path: Path
+    ) -> None:
         import contextlib
 
         from novomodelo_bridge.newave.pipeline import convert_newave_case
@@ -699,12 +708,6 @@ class TestEmissionCheckWiring:
                     return_value=loads,
                 )
             )
-            electric = stack.enter_context(
-                patch(
-                    "novomodelo_bridge.newave.pipeline.constraints_conv.convert_electric_constraints",
-                    return_value=None,
-                )
-            )
             deficit = stack.enter_context(
                 patch(
                     "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
@@ -714,7 +717,6 @@ class TestEmissionCheckWiring:
             convert_newave_case(src, dst, dry_run=True)
 
         assert block_loads.call_count == 1
-        assert electric.call_args.kwargs["block_loads"] is loads
         assert deficit.call_args.kwargs["block_loads"] is loads
 
     @pytest.mark.parametrize(
@@ -874,6 +876,8 @@ class TestConversionWarningCapture:
             *,
             dry_run: bool = False,
             float_digits: int | None = None,
+            study_months: int | None = None,
+            post_study_months: int | None = None,
         ) -> ConversionReport:
             dx.emit(_warning("a", "vazpast.dat could not be read"), logger=_LOG)
             dx.emit(_warning("a", "vazpast.dat could not be read"), logger=_LOG)
@@ -920,6 +924,8 @@ class TestConversionWarningCapture:
             *,
             dry_run: bool = False,
             float_digits: int | None = None,
+            study_months: int | None = None,
+            post_study_months: int | None = None,
         ) -> object:
             # Simulate a write phase that got partway: a top-level JSON and a
             # system/ subdir were written before the failure.
@@ -987,6 +993,8 @@ class TestConversionWarningCapture:
             *,
             dry_run: bool = False,
             float_digits: int | None = None,
+            study_months: int | None = None,
+            post_study_months: int | None = None,
         ) -> object:
             raise RuntimeError("boom")
 
@@ -1033,6 +1041,8 @@ def test_convert_newave_case_threads_on_phase(tmp_path: Path) -> None:
         *,
         dry_run: bool = False,
         float_digits: int | None = None,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
     ) -> ConversionReport:
         if on_phase is not None:
             on_phase("Discovering files")
@@ -1042,3 +1052,92 @@ def test_convert_newave_case_threads_on_phase(tmp_path: Path) -> None:
         convert_newave_case(tmp_path, tmp_path, on_phase=received.append)
 
     assert received == ["Discovering files"]
+
+
+def test_convert_newave_case_threads_post_study_months(tmp_path: Path) -> None:
+    from novomodelo_bridge.core.conversion import ConversionReport
+    from novomodelo_bridge.newave import pipeline
+    from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+    received: list[int | None] = []
+
+    def fake_impl(
+        src: Path,
+        dst: Path,
+        on_phase: Callable[[str], None] | None = None,
+        *,
+        dry_run: bool = False,
+        float_digits: int | None = None,
+        study_months: int | None = None,
+        post_study_months: int | None = None,
+    ) -> ConversionReport:
+        received.append(post_study_months)
+        return ConversionReport()
+
+    with patch.object(pipeline, "_convert_newave_case_impl", side_effect=fake_impl):
+        convert_newave_case(tmp_path, tmp_path, post_study_months=24)
+
+    assert received == [24]
+
+
+def test_discover_builds_the_case_with_the_post_study_months(
+    newave_mini_deck: Path,
+) -> None:
+    from novomodelo_bridge.core import diagnostics as dx
+    from novomodelo_bridge.newave import pipeline
+
+    with dx.collect() as baseline:
+        pipeline._discover(newave_mini_deck, None, None)
+    with dx.collect() as emitted:
+        case, _ = pipeline._discover(newave_mini_deck, None, 24)
+
+    assert case.horizon.total_stages == 77
+    assert [d.code for d in emitted] == [
+        "study-horizon-post-study-changed",
+        *(d.code for d in baseline),
+    ]
+
+
+def test_study_months_above_the_deck_stops_at_discovery_with_no_diagnostic(
+    newave_mini_deck: Path, tmp_path: Path
+) -> None:
+    from novomodelo_bridge.core import diagnostics as dx
+    from novomodelo_bridge.core.errors import StudyMonthsError
+    from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+    dst = tmp_path / "out"
+    phases: list[str] = []
+
+    with dx.collect() as emitted, pytest.raises(StudyMonthsError, match="53"):
+        convert_newave_case(
+            newave_mini_deck, dst, study_months=54, on_phase=phases.append
+        )
+
+    assert phases == ["Discovering files"]
+    assert list(emitted) == []
+    assert not dst.exists() or not any(dst.iterdir())
+
+
+def test_unreadable_study_start_month_still_reports_the_tab_that_broke_it(
+    newave_mini_deck: Path, tmp_path: Path
+) -> None:
+    from novomodelo_bridge.core import diagnostics as dx
+    from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+    src = tmp_path / "deck"
+    shutil.copytree(newave_mini_deck, src)
+    dger = src / "dger.dat"
+    dger.write_text(
+        dger.read_text(encoding="utf-8").replace(
+            "MES INICIO DO ESTUDO    8", "MES INICIO DO ESTUDO\t8"
+        ),
+        encoding="utf-8",
+    )
+
+    with (
+        dx.collect() as emitted,
+        pytest.raises(ValueError, match="no study start month"),
+    ):
+        convert_newave_case(src, tmp_path / "out")
+
+    assert "source-tab-character" in {d.code for d in emitted}

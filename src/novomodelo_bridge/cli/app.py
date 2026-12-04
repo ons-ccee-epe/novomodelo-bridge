@@ -15,11 +15,14 @@ from novomodelo_bridge import __version__
 from novomodelo_bridge.cli.args import (
     CheckArgs,
     CompareArgs,
-    ConvertArgs,
     DashboardArgs,
+    DecompConvertArgs,
+    NewaveCheckArgs,
+    NewaveConvertArgs,
 )
 from novomodelo_bridge.cli.check import _run_check, _run_decomp_check
 from novomodelo_bridge.cli.compare import _run_decomp_comparison, _run_newave_comparison
+from novomodelo_bridge.cli.compare_version import _run_novomodelo_comparison
 from novomodelo_bridge.cli.convert import _run_decomp_conversion, _run_newave_conversion
 from novomodelo_bridge.cli.dashboard import _run_dashboard
 from novomodelo_bridge.cli.export import export_app
@@ -33,6 +36,7 @@ from novomodelo_bridge.cli.logging_config import restore_log_file_handler
 from novomodelo_bridge.cli.validate import (
     _partition_validation_warnings as _partition_validation_warnings,
 )
+from novomodelo_bridge.newave.horizon import MIN_STUDY_MONTHS
 from novomodelo_bridge.novomodelo.case_writer import (
     DEFAULT_FLOAT_DIGITS,
     MAX_FLOAT_DIGITS,
@@ -94,6 +98,38 @@ _JsonFloatDigitsOpt = Annotated[
         ),
     ),
 ]
+_StudyMonthsOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--study-months",
+        metavar="N",
+        min=MIN_STUDY_MONTHS,
+        help=(
+            f"Keep only the first N study months ({MIN_STUDY_MONTHS} up to the "
+            "deck's study months in dger.dat). Below the deck's, the post-study "
+            "months follow month N and take their values from the last study "
+            "year in place of the deck's POS records, and plants that enter "
+            "from month N on stay in the case without operating. Results "
+            "differ from the NEWAVE run of the same deck unless N equals the "
+            "deck's study months."
+        ),
+    ),
+]
+_PostStudyMonthsOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--post-study-months",
+        metavar="Q",
+        min=0,
+        help=(
+            "Use Q post-study months in place of the 12 x num_anos_pos_estudo "
+            "in dger.dat; plants that enter in the months cut stay in the case "
+            "without operating, and added months repeat the post-study values "
+            "month by month. Results differ from the NEWAVE run of the same "
+            "deck unless Q equals 12 x num_anos_pos_estudo."
+        ),
+    ),
+]
 _FormatOpt = Annotated[
     list[str] | None,
     typer.Option(
@@ -117,6 +153,18 @@ _OutDirOpt = Annotated[
             "Directory for file artifacts. Overridable via NOVOMODELO_BRIDGE_OUT_DIR "
             "or novomodelo-bridge.toml. "
             "(default: <novomodelo_output_dir>/comparison_artifacts)."
+        ),
+    ),
+]
+_VersionOutDirOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--out-dir",
+        envvar="NOVOMODELO_BRIDGE_OUT_DIR",
+        help=(
+            "Directory for file artifacts. Overridable via NOVOMODELO_BRIDGE_OUT_DIR "
+            "or novomodelo-bridge.toml. "
+            "(default: <candidate_output>/version_comparison_artifacts)."
         ),
     ),
 ]
@@ -152,7 +200,8 @@ app = typer.Typer(
 )
 convert_app = typer.Typer(help="Convert data from a source format to Novomodelo JSON.")
 compare_app = typer.Typer(
-    help="Compare source model inputs/results against Novomodelo."
+    help="Compare source model inputs/results against Novomodelo, "
+    "or two Novomodelo outputs against each other."
 )
 check_app = typer.Typer(help="Validate source-model inputs without converting.")
 app.add_typer(convert_app, name="convert")
@@ -225,6 +274,8 @@ def _convert_newave(
         ),
     ] = False,
     json_float_digits: _JsonFloatDigitsOpt = DEFAULT_FLOAT_DIGITS,
+    study_months: _StudyMonthsOpt = None,
+    post_study_months: _PostStudyMonthsOpt = None,
     verbose: _VerboseOpt = 0,
     log_file: _LogFileOpt = None,
     no_color: _NoColorOpt = False,
@@ -233,7 +284,7 @@ def _convert_newave(
     """Convert a NEWAVE case directory to a Novomodelo case directory."""
     _configure_logging(verbose, log_file)
     _run_newave_conversion(
-        ConvertArgs(
+        NewaveConvertArgs(
             src=src,
             dst=dst,
             validate=validate,
@@ -242,6 +293,8 @@ def _convert_newave(
             json_output=json_output,
             dry_run=dry_run,
             json_float_digits=json_float_digits,
+            study_months=study_months,
+            post_study_months=post_study_months,
             verbose=verbose,
             log_file=log_file,
             no_color=no_color,
@@ -321,7 +374,7 @@ def _convert_decomp(
     """
     _configure_logging(verbose, log_file)
     _run_decomp_conversion(
-        ConvertArgs(
+        DecompConvertArgs(
             src=src,
             dst=dst,
             force=force,
@@ -434,10 +487,80 @@ def _compare_newave(
     )
 
 
+@compare_app.command("novomodelo")
+def _compare_novomodelo(
+    baseline_output: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to the Novomodelo output directory of the baseline run."
+        ),
+    ],
+    candidate_output: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to the Novomodelo output directory of the candidate run."
+        ),
+    ],
+    baseline_label: Annotated[
+        str | None,
+        typer.Option(
+            "--baseline-label",
+            help=(
+                "Name of the baseline run in the report and the terminal "
+                "(default: Novomodelo <version> when the versions differ, else "
+                "the case directory name)."
+            ),
+        ),
+    ] = None,
+    candidate_label: Annotated[
+        str | None,
+        typer.Option(
+            "--candidate-label",
+            help="Name of the candidate run, defaulting as --baseline-label.",
+        ),
+    ] = None,
+    tolerance: _ToleranceOpt = None,
+    fmt: _FormatOpt = None,
+    out_dir: _VersionOutDirOpt = None,
+    json_output: _JsonOpt = False,
+    verbose: _VerboseOpt = 0,
+    log_file: _LogFileOpt = None,
+    no_color: _NoColorOpt = False,
+    quiet: _QuietOpt = False,
+) -> None:
+    """Compare the results of two Novomodelo runs.
+
+    The first directory is the baseline and the second the candidate; the two
+    runs may come from different novomodelo versions or from the same one.
+
+    Informational: divergences never change the exit code. Exits 1 if an output
+    directory is not found or lacks its hydro or bus list, and 2 if a directory
+    is not a Novomodelo output or one of its files cannot be read.
+    """
+    _configure_logging(verbose, log_file)
+    _run_novomodelo_comparison(
+        CompareArgs(
+            source_dir=baseline_output,
+            novomodelo_output_dir=candidate_output,
+            tolerance=tolerance,
+            format=fmt,
+            out_dir=out_dir,
+            json_output=json_output,
+            verbose=verbose,
+            log_file=log_file,
+            no_color=no_color,
+            quiet=quiet,
+        ),
+        labels=(baseline_label, candidate_label),
+    )
+
+
 @check_app.command("newave")
 def _check_newave(
     src: Annotated[Path, typer.Argument(help="Path to the NEWAVE case directory.")],
     json_output: _JsonOpt = False,
+    study_months: _StudyMonthsOpt = None,
+    post_study_months: _PostStudyMonthsOpt = None,
     verbose: _VerboseOpt = 0,
     log_file: _LogFileOpt = None,
     no_color: _NoColorOpt = False,
@@ -446,9 +569,11 @@ def _check_newave(
     """Validate a NEWAVE case directory without converting or writing any files."""
     _configure_logging(verbose, log_file)
     _run_check(
-        CheckArgs(
+        NewaveCheckArgs(
             src=src,
             json_output=json_output,
+            study_months=study_months,
+            post_study_months=post_study_months,
             verbose=verbose,
             log_file=log_file,
             no_color=no_color,

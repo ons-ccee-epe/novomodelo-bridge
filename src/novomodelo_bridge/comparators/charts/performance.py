@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import polars as pl
 
+from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -16,6 +17,8 @@ def performance_metric_cards(
     nw_tim_stages: dict[str, float],
     novomodelo_training_seconds: float,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Headline timing KPIs: The source model total / training, Novomodelo total, speedup."""
     from novomodelo_bridge.comparators.html_report import metric_card, metrics_grid
@@ -46,17 +49,18 @@ def performance_metric_cards(
         ),
         metric_card(
             _fmt_dur(nw_policy),
-            f"{reference_label} Policy Training",
+            f"{reference_label} {names.training}",
             color=COMPARISON_COLORS.get("newave"),
         ),
         metric_card(
             _fmt_dur(cb_total),
-            "Novomodelo Training",
+            f"{names.candidate} Training",
             color=COMPARISON_COLORS.get("novomodelo"),
         ),
         metric_card(
             _fmt_x(speedup),
-            f"Speedup ({reference_label} policy ÷ Novomodelo training)",
+            f"Speedup ({reference_label} {names.training_in_speedup} ÷ "
+            f"{names.candidate} training)",
             color=COMPARISON_COLORS.get("match"),
         ),
     ]
@@ -67,6 +71,8 @@ def performance_iteration_chart(
     nw_tim_iterations: pl.DataFrame,
     novomodelo_convergence: pl.DataFrame,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Line chart of total seconds per training iteration.
 
@@ -126,7 +132,7 @@ def performance_iteration_chart(
             {
                 "x": it_col,
                 "y": secs,
-                "name": "Novomodelo",
+                "name": names.candidate,
                 "type": "scatter",
                 "mode": "lines+markers",
                 "line": {"color": COLOR_NOVOMODELO, "width": 2},
@@ -153,6 +159,8 @@ def performance_fwd_bwd_split_chart(
     nw_tim_iterations: pl.DataFrame,
     novomodelo_convergence: pl.DataFrame,
     reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> str:
     """Stacked forward / backward split per iteration, the source model vs Novomodelo.
 
@@ -198,7 +206,7 @@ def performance_fwd_bwd_split_chart(
         it = df["iteration"].to_list()
         bw = [float(v) / 1000.0 for v in df["time_backward_ms"].to_list()]
         fw = [float(v) / 1000.0 for v in df["time_forward_ms"].to_list()]
-        panels.append(("Novomodelo", it, bw, fw))
+        panels.append((names.candidate, it, bw, fw))
         all_secs.extend(bw + fw)
 
     nrows = len(panels)

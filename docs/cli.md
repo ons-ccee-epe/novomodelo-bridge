@@ -90,6 +90,8 @@ $ novomodelo-bridge convert newave [OPTIONS] {src} {dst}
 * `--json`: Emit a single machine-readable JSON verdict to stdout and suppress the human-readable (Rich) output.
 * `--dry-run`: Run the full conversion in memory and report what would be written, without creating or modifying the destination directory.
 * `--json-float-digits N`: Write every float in the case&#x27;s JSON files with N significant digits (1-17); 17 keeps full precision. Parquet files are unaffected. Below 10 digits novomodelo may reject the case, since it cross-checks JSON values against Parquet tables and unit-group sums to a 1e-9 relative tolerance.  [default: 15; 1&lt;=x&lt;=17]
+* `--study-months N`: Keep only the first N study months (12 up to the deck&#x27;s study months in dger.dat). Below the deck&#x27;s, the post-study months follow month N and take their values from the last study year in place of the deck&#x27;s POS records, and plants that enter from month N on stay in the case without operating. Results differ from the NEWAVE run of the same deck unless N equals the deck&#x27;s study months.  [x&gt;=12]
+* `--post-study-months Q`: Use Q post-study months in place of the 12 x num_anos_pos_estudo in dger.dat; plants that enter in the months cut stay in the case without operating, and added months repeat the post-study values month by month. Results differ from the NEWAVE run of the same deck unless Q equals 12 x num_anos_pos_estudo.  [x&gt;=0]
 * `-v, --verbose`: Print warnings and notes in full and raise the console log level (-v INFO, -vv DEBUG).  [default: 0]
 * `--log-file PATH`: Write the full DEBUG log to PATH (the console verbosity is unaffected).
 * `--no-color`: Disable coloured output (also honoured via the NO_COLOR env var).
@@ -133,7 +135,7 @@ $ novomodelo-bridge convert decomp [OPTIONS] {src} {dst}
 
 ## `novomodelo-bridge compare`
 
-Compare source model inputs/results against Novomodelo.
+Compare source model inputs/results against Novomodelo, or two Novomodelo outputs against each other.
 
 **Usage**:
 
@@ -149,6 +151,7 @@ $ novomodelo-bridge compare [OPTIONS] COMMAND [ARGS]...
 
 * `decomp`: Compare a DECOMP run&#x27;s published operation...
 * `newave`: Compare NEWAVE published results against...
+* `novomodelo`: Compare the results of two Novomodelo runs.
 
 ### `novomodelo-bridge compare decomp`
 
@@ -219,6 +222,42 @@ $ novomodelo-bridge compare newave [OPTIONS] {newave_dir} {novomodelo_output_dir
 * `--quiet`: Suppress the summary and info notes; warnings/errors still show.
 * `--help`: Show this message and exit.
 
+### `novomodelo-bridge compare novomodelo`
+
+Compare the results of two Novomodelo runs.
+
+The first directory is the baseline and the second the candidate; the two
+runs may come from different novomodelo versions or from the same one.
+
+Informational: divergences never change the exit code. Exits 1 if an output
+directory is not found or lacks its hydro or bus list, and 2 if a directory
+is not a Novomodelo output or one of its files cannot be read.
+
+**Usage**:
+
+```console
+$ novomodelo-bridge compare novomodelo [OPTIONS] {baseline_output} {candidate_output}
+```
+
+**Arguments**:
+
+* `baseline_output <path>`: Path to the Novomodelo output directory of the baseline run.  [required]
+* `candidate_output <path>`: Path to the Novomodelo output directory of the candidate run.  [required]
+
+**Options**:
+
+* `--baseline-label <str>`: Name of the baseline run in the report and the terminal (default: Novomodelo &lt;version&gt; when the versions differ, else the case directory name).
+* `--candidate-label <str>`: Name of the candidate run, defaulting as --baseline-label.
+* `--tolerance <float>`: Largest gap, as a fraction, at which a variable counts as close (default 0.05); beyond four times it a variable is far. Overridable via NOVOMODELO_BRIDGE_RESULTS_TOLERANCE or novomodelo-bridge.toml.  [env var: NOVOMODELO_BRIDGE_RESULTS_TOLERANCE]
+* `--format FORMAT`: Output formats: console,html,csv,parquet,json,all. Comma-separated and/or repeatable. Overridable via NOVOMODELO_BRIDGE_FORMAT or novomodelo-bridge.toml. (default: console,parquet,json)  [env var: NOVOMODELO_BRIDGE_FORMAT]
+* `--out-dir <path>`: Directory for file artifacts. Overridable via NOVOMODELO_BRIDGE_OUT_DIR or novomodelo-bridge.toml. (default: &lt;candidate_output&gt;/version_comparison_artifacts).  [env var: NOVOMODELO_BRIDGE_OUT_DIR]
+* `--json`: Emit a single machine-readable JSON verdict to stdout and suppress the human-readable (Rich) output.
+* `-v, --verbose`: Print warnings and notes in full and raise the console log level (-v INFO, -vv DEBUG).  [default: 0]
+* `--log-file PATH`: Write the full DEBUG log to PATH (the console verbosity is unaffected).
+* `--no-color`: Disable coloured output (also honoured via the NO_COLOR env var).
+* `--quiet`: Suppress the summary and info notes; warnings/errors still show.
+* `--help`: Show this message and exit.
+
 ## `novomodelo-bridge check`
 
 Validate source-model inputs without converting.
@@ -255,6 +294,8 @@ $ novomodelo-bridge check newave [OPTIONS] {src}
 **Options**:
 
 * `--json`: Emit a single machine-readable JSON verdict to stdout and suppress the human-readable (Rich) output.
+* `--study-months N`: Keep only the first N study months (12 up to the deck&#x27;s study months in dger.dat). Below the deck&#x27;s, the post-study months follow month N and take their values from the last study year in place of the deck&#x27;s POS records, and plants that enter from month N on stay in the case without operating. Results differ from the NEWAVE run of the same deck unless N equals the deck&#x27;s study months.  [x&gt;=12]
+* `--post-study-months Q`: Use Q post-study months in place of the 12 x num_anos_pos_estudo in dger.dat; plants that enter in the months cut stay in the case without operating, and added months repeat the post-study values month by month. Results differ from the NEWAVE run of the same deck unless Q equals 12 x num_anos_pos_estudo.  [x&gt;=0]
 * `-v, --verbose`: Print warnings and notes in full and raise the console log level (-v INFO, -vv DEBUG).  [default: 0]
 * `--log-file PATH`: Write the full DEBUG log to PATH (the console verbosity is unaffected).
 * `--no-color`: Disable coloured output (also honoured via the NO_COLOR env var).
@@ -325,9 +366,9 @@ hours. The policy&#x27;s other GNL coefficients are left out and counted in the
 export notes. A plant with no coefficient for that delivery, or a
 coefficient of exactly zero, gets 0.0 and a warning. Each stage&#x27;s mapcut
 register 10 also carries the cost of the GNL generation committed before
-the study, from the case&#x27;s initial_conditions.json, in 10³ R$. Every export
-warns that mapcut&#x27;s physical records and register 10&#x27;s other cost parcels
-are written as zeros.
+the study, from the case&#x27;s boundary_conditions.json (or the deprecated
+initial_conditions.json), in 10³ R$. Every export warns that mapcut&#x27;s
+physical records and register 10&#x27;s other cost parcels are written as zeros.
 
 **Usage**:
 

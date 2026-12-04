@@ -574,7 +574,36 @@ def test_emit_rhe_generics_negative_cm_sign_subtracts() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_emit_rhe_generics_non_positive_penalty_falls_back_and_warns() -> None:
+@pytest.mark.parametrize(
+    ("big_m", "rendered"),
+    [
+        pytest.param(7047612.5, "7.04761e+06", id="deficit-8291.25"),
+        pytest.param(8500050.0, "8.50005e+06", id="deficit-10000"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("valor_penalidade", "declared"),
+    [
+        pytest.param(None, "missing", id="missing"),
+        pytest.param(0.0, "0", id="zero"),
+        pytest.param(-5.0, "-5", id="negative"),
+    ],
+)
+@pytest.mark.parametrize(
+    "tipo_penalidade",
+    [
+        pytest.param(0, id="flag-0"),
+        pytest.param(None, id="flag-blank"),
+        pytest.param(1, id="flag-1"),
+    ],
+)
+def test_emit_rhe_generics_without_a_positive_penalty_is_priced_at_big_m_whatever_the_violation_flag(
+    valor_penalidade: float | None,
+    declared: str,
+    big_m: float,
+    rendered: str,
+    tipo_penalidade: int | None,
+) -> None:
     id_map, effective = _single_reservoir()
     record = _he_record(
         constraint_id=108,
@@ -582,7 +611,56 @@ def test_emit_rhe_generics_non_positive_penalty_falls_back_and_warns() -> None:
         coefficient=1.0,
         bounds={0: StageBounds(lower=(50.0,), upper=(None,))},
         tipo_limite=1,
-        valor_penalidade=0.0,
+        valor_penalidade=valor_penalidade,
+        tipo_penalidade=tipo_penalidade,
+    )
+
+    with dx.collect() as collected:
+        result = emit_rhe_generics(
+            _case([_stage(0, 730.0)]),
+            id_map,
+            census=_census(record),
+            effective=effective,
+            hydro_to_ree={5: 1},
+            ez_fractions={},
+            big_m=big_m,
+        )
+
+    assert result is not None
+    assert result.constraints[0]["slack"] == {
+        "enabled": True,
+        "penalty": big_m,
+        "penalty_basis": "per_unit",
+    }
+    warnings = [d for d in collected if d.severity is Severity.WARNING]
+    assert len(warnings) == 1
+    assert warnings[0].code == "decomp-rhe-default-penalty"
+    assert warnings[0].category == "Special constraints"
+    assert warnings[0].table is not None
+    assert warnings[0].table.rows == [[108, declared, rendered]]
+    assert rendered in warnings[0].summary
+
+
+@pytest.mark.parametrize(
+    "tipo_penalidade",
+    [
+        pytest.param(0, id="flag-0"),
+        pytest.param(None, id="flag-blank"),
+        pytest.param(1, id="flag-1"),
+    ],
+)
+def test_emit_rhe_generics_positive_penalty_is_kept_whatever_the_violation_flag(
+    tipo_penalidade: int | None,
+) -> None:
+    id_map, effective = _single_reservoir()
+    record = _he_record(
+        constraint_id=109,
+        ree_code=1,
+        coefficient=1.0,
+        bounds={0: StageBounds(lower=(50.0,), upper=(None,))},
+        tipo_limite=1,
+        valor_penalidade=250.0,
+        tipo_penalidade=tipo_penalidade,
     )
 
     with dx.collect() as collected:
@@ -597,29 +675,26 @@ def test_emit_rhe_generics_non_positive_penalty_falls_back_and_warns() -> None:
         )
 
     assert result is not None
-    assert result.constraints[0]["slack"]["penalty"] == 1000.0
-    warnings = [d for d in collected if d.severity is Severity.WARNING]
-    assert len(warnings) == 1
-    assert warnings[0].code == "decomp-rhe-default-penalty"
-    assert warnings[0].table is not None
-    assert warnings[0].table.rows == [[108, "0", "1000"]]
+    assert result.constraints[0]["slack"] == {
+        "enabled": True,
+        "penalty": 250.0,
+        "penalty_basis": "per_unit",
+    }
+    assert not [d for d in collected if d.code == "decomp-rhe-default-penalty"]
 
 
-@pytest.mark.parametrize("tipo_penalidade", [0, None])
-def test_emit_rhe_generics_infeasibility_flag_prices_the_slack_at_big_m(
-    tipo_penalidade: int | None,
-) -> None:
-    """HE field 9 at 0 or blank: DECOMP treats a violation as an infeasibility,
-    so the record's own penalty, even a non-positive one, is not used."""
+def test_emit_rhe_generics_record_without_he_meta_is_priced_at_big_m_silently() -> None:
     id_map, effective = _single_reservoir()
-    record = _he_record(
+    record = ConstraintRecord(
+        family="HE",
         constraint_id=114,
-        ree_code=1,
-        coefficient=1.0,
+        stage_start=0,
+        stage_end=0,
+        terms=(ConstraintTerm(code=1, coefficient=1.0, variable="energy"),),
         bounds={0: StageBounds(lower=(50.0,), upper=(None,))},
+        per_block=False,
         tipo_limite=1,
-        valor_penalidade=0.0,
-        tipo_penalidade=tipo_penalidade,
+        he_meta=None,
     )
 
     with dx.collect() as collected:

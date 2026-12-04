@@ -22,7 +22,6 @@ from novomodelo_bridge.decomp.constraint_registers import (
     ConstraintTerm,
     StageBounds,
     bound_conflicts_diagnostic,
-    detect_libs_electrical,
     detect_unconverted_rha,
     drop_unknown_entities,
     lowers_to_bound,
@@ -368,7 +367,8 @@ def test_hq_qbom_no_double_emission() -> None:
         census=census,
         pumping_station_ids={},
         effective=effective,
-        big_m=0.0,
+        flow_penalty=0.0,
+        volume_penalty=0.0,
     )
 
     assert result is None
@@ -522,7 +522,7 @@ def test_he_violation_flag_blank_and_zero_agree_across_stages() -> None:
     )
     rec = _only(read_constraints(dadger).by_family["HE"], 7)
     assert rec.he_meta is not None
-    assert rec.he_meta.violation_is_infeasible
+    assert rec.he_meta.tipo_penalidade is None
 
 
 def test_he_violation_flag_changing_between_stages_raises() -> None:
@@ -649,18 +649,6 @@ def test_rha_registers_warn_naming_their_constraint_ids() -> None:
 
 def test_deck_without_rha_registers_has_no_rha_finding() -> None:
     assert detect_unconverted_rha(_FakeDadger(re=_decl((10, 1, 2)))) is None
-
-
-def test_libs_electrical_warns_only_when_the_deck_declares_the_file(
-    tmp_path: Path,
-) -> None:
-    diagnostic = detect_libs_electrical(
-        tmp_path / "lib_restricao-eletrica-especial.csv"
-    )
-    assert diagnostic is not None
-    assert diagnostic.severity is Severity.WARNING
-
-    assert detect_libs_electrical(None) is None
 
 
 def test_stage_varying_coefficient_reads_a_schedule() -> None:
@@ -873,7 +861,8 @@ def test_conflicting_flow_restrictions_emit_two_soft_generic_constraints() -> No
         census=census,
         pumping_station_ids={},
         effective=effective,
-        big_m=45000.0,
+        flow_penalty=45000.0,
+        volume_penalty=12_500_000.0,
     )
 
     assert result is not None

@@ -47,7 +47,9 @@ def convert_load_factors(
     entry per patamar.
 
     For post-study stages (beyond the study horizon), the last available
-    year's factors are repeated seasonally (calendar-month match).
+    year's factors are repeated seasonally (calendar-month match). When the
+    study is shortened, the post-study repeats the 12 stages before the
+    transition.
 
     Parameters
     ----------
@@ -70,12 +72,7 @@ def convert_load_factors(
     horizon = case.horizon
     start_month = horizon.start_month
     start_year = horizon.start_year
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
-
-    # Study end boundary: first month *after* the study horizon.
-    study_end_year = start_year + (start_month - 1 + study_months) // 12
-    study_end_month = ((start_month - 1 + study_months) % 12) + 1
 
     if df_carga is None or df_carga.empty:
         # A single block's load factor is 1 by definition, which an empty list
@@ -123,13 +120,14 @@ def convert_load_factors(
         dt = row["data"]
         cal_month = int(dt.month)
         yr = int(dt.year)
+        if horizon.drops_record(yr, cal_month):
+            continue
         block = (int(row["patamar"]) - 1) % num_patamares + 1
         val = float(row["valor"])
         study_lookup[(sub, yr, cal_month, block)] = val
 
     # Build last-year lookup: for each (sub, cal_month, patamar), take the value
     # from the last study year that has data for that calendar month.
-    # Group by (sub, cal_month, pat) and pick the max year.
     last_year_per_key: dict[tuple[int, int, int], tuple[int, float]] = {}
     for (sub, yr, cal_month, pat), val in study_lookup.items():
         key = (sub, cal_month, pat)
@@ -139,35 +137,29 @@ def convert_load_factors(
 
     last_year_lookup = {k: v for k, (_, v) in last_year_per_key.items()}
 
-    # Determine the unique subsystem codes (num_patamares computed above).
     subsystem_codes = sorted(df_carga["codigo_submercado"].unique())
 
     load_factors: list[dict] = []
     undeclared: list[int] = []
 
     for sub_code in subsystem_codes:
+        sub_int = int(sub_code)
         try:
-            bus_id = id_map.bus_id(int(sub_code))
+            bus_id = id_map.bus_id(sub_int)
         except KeyError:
-            undeclared.append(int(sub_code))
+            undeclared.append(sub_int)
             continue
 
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = (y > study_end_year) or (
-                y == study_end_year and m >= study_end_month
-            )
+            is_post_study = horizon.is_post_study(stage_id)
 
             block_factors: list[dict] = []
             for pat_idx in range(1, num_patamares + 1):
                 if is_post_study:
-                    factor = last_year_lookup.get((int(sub_code), m, pat_idx))
-                    if factor is None:
-                        factor = 1.0
+                    factor = last_year_lookup.get((sub_int, m, pat_idx), 1.0)
                 else:
-                    factor = study_lookup.get((int(sub_code), y, m, pat_idx))
-                    if factor is None:
-                        factor = 1.0
+                    factor = study_lookup.get((sub_int, y, m, pat_idx), 1.0)
 
                 block_factors.append({"block_id": pat_idx - 1, "factor": factor})
 
@@ -269,6 +261,8 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
     The ``mercado_energia`` values from inewave are in average MW (the
     inewave library already converts from MWmonth to average MW), so no
     unit conversion is applied.  C_ADIC values are likewise in average MW.
+    When the study is shortened, the post-study repeats the 12 stages before
+    the transition, market and additional load together.
 
     Parameters
     ----------
@@ -294,7 +288,6 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
     start_month = horizon.start_month
     start_year = horizon.start_year
     num_anos = horizon.num_anos
-    study_months = horizon.study_months
     total_stages = horizon.total_stages
 
     # Load optional C_ADIC additions: {(sub_code, year_or_9999, cal_month) -> mw}.
@@ -354,18 +347,24 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
             else:
                 study_values[(y, m)] = float(val)
 
-        # Emit one row per stage.
         y, m = start_year, start_month
         for stage_id in range(total_stages):
-            is_post_study = stage_id >= study_months
-            if is_post_study:
-                val = pos_values.get(m)
-                if val is None:
-                    val = study_values.get((start_year + num_anos - 1, m), 0.0)
-                # C_ADIC post-study: use the post-study sentinel year.
-                val = (val or 0.0) + cadical_lookup.get(
-                    (sub_int, POST_STUDY_YEAR, m), 0.0
-                )
+            if horizon.is_post_study(stage_id):
+                if horizon.is_shortened:
+                    source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+                    assert (
+                        source is not None
+                    )  # None only below the 12-stage study-months floor
+                    source_year, source_month = horizon.year_month(source)
+                    val = study_values.get(
+                        (source_year, source_month), 0.0
+                    ) + cadical_lookup.get((sub_int, source_year, source_month), 0.0)
+                else:
+                    val = pos_values.get(m)
+                    if val is None:
+                        val = study_values.get((start_year + num_anos - 1, m), 0.0)
+                    # C_ADIC post-study: use the post-study sentinel year.
+                    val += cadical_lookup.get((sub_int, POST_STUDY_YEAR, m), 0.0)
             else:
                 val = study_values.get((y, m), 0.0)
                 val += cadical_lookup.get((sub_int, y, m), 0.0)

@@ -27,6 +27,7 @@ from novomodelo_bridge.core.diagnostics import (
     format_stage_ranges,
     unreadable_file_diagnostic,
 )
+from novomodelo_bridge.core.inflow_windows import month_window
 from novomodelo_bridge.core.pandas_utils import as_int, as_timestamp
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.anticipated import read_anticipated_dispatch
@@ -54,7 +55,7 @@ def thermal_generation_bounds(case: NewaveCase) -> dict[int, tuple[float, float]
     These are the plant-level (non-stage-varying) bounds written to
     ``thermals.json`` as ``generation.min_mw`` / ``generation.max_mw``, and the
     interval Novomodelo's semantic validator enforces on each
-    ``past_anticipated_commitments.values_mw`` entry.
+    ``thermals[].commitments[].value_mw`` of ``boundary_conditions.json``.
 
     The pair is the **envelope** of the per-stage bounds
     :func:`convert_thermal_bounds` writes: the smallest minimum and the largest
@@ -194,10 +195,7 @@ def _apply_maint_to_capacity(
         for stage_idx, stage_start in enumerate(stage_dates):
             _, days_in_month = calendar.monthrange(stage_start.year, stage_start.month)
             # First day of the following month (exclusive upper bound).
-            if stage_start.month == 12:
-                stage_end = date(stage_start.year + 1, 1, 1)
-            else:
-                stage_end = date(stage_start.year, stage_start.month + 1, 1)
+            _, stage_end = month_window(stage_start.year, stage_start.month)
 
             maint_start_date = start_dt.date()
             maint_end_date = end_dt.date()
@@ -219,18 +217,18 @@ def _apply_maint_to_capacity(
 def _stage_to_study_year(
     stage_idx: int,
     first_year_stages: int,
-    num_anos: int,
+    last_study_stage: int,
 ) -> int:
     """Map a 0-based stage index to a 1-based ``indice_ano_estudo``.
 
     The first study year covers ``first_year_stages`` months (``13 -
     start_month``).  Subsequent years cover 12 months each.  Post-study
-    stages are clamped to the last study year.
+    stages take the year of ``last_study_stage``.
     """
+    stage_idx = min(stage_idx, last_study_stage)
     if stage_idx < first_year_stages:
         return 1
-    year = (stage_idx - first_year_stages) // 12 + 2
-    return min(year, num_anos)
+    return (stage_idx - first_year_stages) // 12 + 2
 
 
 @dataclass
@@ -256,21 +254,23 @@ def _step4_apply_expt_overrides(
     state: _StageInputs,
     overrides: list[dict],
     ref_date: date,
-    is_post_study: bool,
+    blanket_open_ended: bool,
     last_stage_date: date,
 ) -> None:
     """Step 4: apply EXPT overrides (POTEF/FCMAX/TEIFT/GTMIN/IPTER) in file order.
 
-    Closed windows test against ``ref_date`` (frozen at the last study stage in
-    the post-study tail); an open-ended override blankets the whole tail and,
-    coming last in file order, wins over any per-month window for the stage.
+    Windows test against ``ref_date`` (frozen at the last study stage in the
+    post-study tail). With ``blanket_open_ended`` an open-ended override
+    blankets the whole tail and, coming last in file order, wins over any
+    per-month window for the stage; without it the override applies only when it
+    started at or before ``ref_date``.
     """
     for override in overrides:
         ov_start = as_timestamp(override["data_inicio"]).date()
         ov_end_raw = override["data_fim"]
         open_ended = pd.isna(ov_end_raw)
         ov_end = last_stage_date if open_ended else as_timestamp(ov_end_raw).date()
-        if open_ended and is_post_study:
+        if open_ended and blanket_open_ended:
             applies = True
         else:
             applies = ov_start <= ref_date <= ov_end
@@ -429,6 +429,10 @@ class _StageBoundsModel:
 
     stage_dates: list[date]
     study_months: int
+    snapshot_idx: int
+    """0-based stage a plant that comes online in the post-study freezes at: the
+    stage before the cutoff."""
+    is_shortened: bool
     first_year_stages: int
     maint_end_stage: int
     codes: frozenset[int]
@@ -438,7 +442,9 @@ class _StageBoundsModel:
     base_by_code_month: dict[tuple[int, int], dict[str, float]]
     base_default: dict[int, dict[str, float]]
     gen_min_other_years: dict[int, float]
-    expt_by_code: dict[int, list[dict]]
+    step4_by_code: dict[int, list[dict]]
+    """The EXPT records step 4 applies; on a horizon that differs from the deck's,
+    those dated before the cutoff."""
     potef_windows: dict[int, list[tuple[date, date]]]
     gtmin_windows: dict[int, list[tuple[date, date]]]
     manutt_by_code: dict[int, pd.DataFrame]
@@ -452,6 +458,10 @@ class _StageBoundsModel:
         # start year.  For a March 2026 start with 1 maintenance year, the
         # period covers March-December 2026 (10 stages), not 12.
         maint_end_stage = num_maint_years * 12 + (1 - horizon.start_month)
+        # Only a shortened study clamps: at the deck's length a window longer than
+        # the study still reaches the post-study.
+        if horizon.is_shortened:
+            maint_end_stage = min(maint_end_stage, horizon.study_months)
         stage_dates = build_stage_dates(
             horizon.start_year, horizon.start_month, horizon.total_stages
         )
@@ -564,9 +574,27 @@ class _StageBoundsModel:
             for code, grp in manutt_df.groupby("codigo_usina"):
                 manutt_by_code[as_int(code)] = grp.reset_index(drop=True)
 
+        # Only step 4 leaves the cut records out: the windows, `codes` and
+        # `codes_without_potef` keep every record, so the plant set and the
+        # `thermal-expt-without-potef` note do not depend on the horizon.
+        step4_by_code = {
+            code: [
+                o
+                for o in records
+                if not horizon.after_cutoff(
+                    horizon.stage_of(
+                        (start := as_timestamp(o["data_inicio"])).year, start.month
+                    )
+                )
+            ]
+            for code, records in expt_by_code.items()
+        }
+
         return cls(
             stage_dates=stage_dates,
             study_months=horizon.study_months,
+            snapshot_idx=horizon.cutoff_stage - 1,
+            is_shortened=horizon.is_shortened,
             first_year_stages=horizon.first_year_stages,
             maint_end_stage=maint_end_stage,
             codes=frozenset(
@@ -577,7 +605,7 @@ class _StageBoundsModel:
             base_by_code_month=base_by_code_month,
             base_default=base_default,
             gen_min_other_years=gen_min_other_years,
-            expt_by_code=expt_by_code,
+            step4_by_code=step4_by_code,
             potef_windows=potef_windows,
             gtmin_windows=gtmin_windows,
             manutt_by_code=manutt_by_code,
@@ -606,7 +634,7 @@ class _StageBoundsModel:
 
     def bounds_for(self, code: int) -> _PlantStageBounds:
         """Run the per-stage bound steps for one plant over every stage."""
-        overrides = self.expt_by_code.get(code, [])
+        overrides = self.step4_by_code.get(code, [])
         nullified = code in self.nullified_codes
         potef_windows = self.potef_windows.get(code)
 
@@ -622,18 +650,26 @@ class _StageBoundsModel:
 
         # The source model's "período estático final" freezes the post-study tail
         # at one December snapshot (min, max and cost; maintenance ignored): the
-        # last study stage, or the terminal stage for a plant whose POTEF brings
-        # it online only in the tail. Evaluating each tail stage at its own date
-        # instead would repeat the last year's seasonal pattern across the tail.
+        # last study stage, or the snapshot stage (the stage before the cutoff) for
+        # a plant whose POTEF brings it online only in the tail. Evaluating each
+        # tail stage at its own date instead would repeat the last year's seasonal
+        # pattern across the tail. A shortened study always freezes at its last
+        # stage: a plant dated after the transition never comes online.
         last_study_idx = self.study_months - 1
-        comes_online_in_post_study = not _potef_online_at(
-            potef_windows, nullified=nullified, when=self.stage_dates[last_study_idx]
-        ) and _potef_online_at(
-            potef_windows, nullified=nullified, when=self.stage_dates[-1]
+        comes_online_in_post_study = (
+            not self.is_shortened
+            and not _potef_online_at(
+                potef_windows,
+                nullified=nullified,
+                when=self.stage_dates[last_study_idx],
+            )
+            and _potef_online_at(
+                potef_windows,
+                nullified=nullified,
+                when=self.stage_dates[self.snapshot_idx],
+            )
         )
-        freeze_idx = (
-            len(self.stage_dates) - 1 if comes_online_in_post_study else last_study_idx
-        )
+        freeze_idx = self.snapshot_idx if comes_online_in_post_study else last_study_idx
 
         min_mw: list[float] = []
         max_mw: list[float] = []
@@ -642,11 +678,19 @@ class _StageBoundsModel:
         for stage_idx, stage_date in enumerate(self.stage_dates):
             is_post_study = stage_idx >= self.study_months
             ref_date = self.stage_dates[freeze_idx] if is_post_study else stage_date
-            state = _StageInputs(**self._base(code, ref_date.month, stage_idx))
+            # The deck's own tail picks its minimum by its own stage's year.
+            base_stage_idx = (
+                freeze_idx if is_post_study and self.is_shortened else stage_idx
+            )
+            state = _StageInputs(**self._base(code, ref_date.month, base_stage_idx))
 
             _step1_zero_ip_before_maintenance(state, stage_idx, self.maint_end_stage)
             _step4_apply_expt_overrides(
-                state, overrides, ref_date, is_post_study, self.stage_dates[-1]
+                state,
+                overrides,
+                ref_date,
+                is_post_study and not self.is_shortened,
+                self.stage_dates[-1],
             )
             _step4b_apply_potef_availability(
                 state, potef_windows, ref_date, nullified=nullified
@@ -764,6 +808,7 @@ def convert_thermal_bounds(
     """
     num_anos = case.horizon.num_anos
     first_year_stages = case.horizon.first_year_stages
+    last_study_stage = case.horizon.last_study_stage
 
     clast = case.clast
     clast_df = clast.usinas
@@ -869,12 +914,14 @@ def convert_thermal_bounds(
         for stage_idx, ref_date in enumerate(plant.ref_dates):
             stage_cost: float | None = None
             if newave_code in cost_varies:
-                year_idx = _stage_to_study_year(stage_idx, first_year_stages, num_anos)
+                year_idx = _stage_to_study_year(
+                    stage_idx, first_year_stages, last_study_stage
+                )
                 stage_cost = cost_by_code_year.get((newave_code, year_idx))
                 # Apply clast.modificacoes overrides in file order; later entries win
                 # when windows overlap, matching the source model's sequential
                 # application of the modification block. Tested against ``ref_date`` so
-                # the post-study tail freezes at the last study stage's cost (December)
+                # the post-study tail freezes at the last study stage's cost
                 # instead of letting a future-dated modification leak into the static
                 # final period.
                 for modif in modif_by_code.get(newave_code, []):

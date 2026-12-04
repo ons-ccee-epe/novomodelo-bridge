@@ -103,7 +103,7 @@ _CLAMP_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("max_storage_hm3", "reservoir", "min_storage_hm3"),
 )
 
-_CLAMP_LIMIT_LABELS: dict[str, str] = {
+BOUND_LIMIT_LABELS: dict[str, str] = {
     "max_turbined_m3s": "Max turbined flow (m³/s)",
     "max_generation_mw": "Max generation (MW)",
     "max_outflow_m3s": "Max outflow (m³/s)",
@@ -835,7 +835,7 @@ def _clamp_table(
             [
                 source_codes[hydro_id],
                 names.get(hydro_id, ""),
-                _CLAMP_LIMIT_LABELS[column],
+                BOUND_LIMIT_LABELS[column],
                 *([", ".join(finding.constraints)] if labelled else []),
                 format_stage_ranges(stage for stage, _, _ in finding.occurrences),
                 round(value, 6),

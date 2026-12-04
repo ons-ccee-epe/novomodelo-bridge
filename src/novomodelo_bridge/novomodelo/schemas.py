@@ -4,7 +4,8 @@ Every ``$schema`` value emitted by either conversion track reads
 :func:`schema_url_for`, keyed by the case-relative output path, so both
 tracks share one canonical source instead of duplicating per-module
 constants. ``tests/novomodelo/test_novomodelo_schemas.py`` pins the registry's shape and its
-16-entry coverage.
+per-file coverage. Both tracks write ``constraints/generic_constraints.json``
+as :func:`generic_constraints_document` lays it out.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ SCHEMA_URLS: dict[str, str] = {
     "config.json": _url("config"),
     "stages.json": _url("stages"),
     "penalties.json": _url("penalties"),
-    "initial_conditions.json": _url("initial_conditions"),
+    "boundary_conditions.json": _url("boundary_conditions"),
     "system/buses.json": _url("buses"),
     "system/lines.json": _url("lines"),
     "system/thermals.json": _url("thermals"),
@@ -45,3 +46,17 @@ def schema_url_for(relpath: str) -> str:
         KeyError: `relpath` has no registered schema URL.
     """
     return SCHEMA_URLS[relpath]
+
+
+def generic_constraints_document(
+    constraints: list[dict], expressions: list[dict]
+) -> dict:
+    """The ``constraints/generic_constraints.json`` document of *constraints*,
+    with the ``expressions`` key only when *expressions* is not empty."""
+    document: dict = {
+        "$schema": schema_url_for("constraints/generic_constraints.json"),
+        "constraints": constraints,
+    }
+    if expressions:
+        document["expressions"] = expressions
+    return document

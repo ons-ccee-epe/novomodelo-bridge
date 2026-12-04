@@ -20,6 +20,12 @@ from novomodelo_bridge.core.agreement import (
     is_policy_row,
     variable_label,
 )
+from novomodelo_bridge.core.compared_horizon import (
+    ComparedHorizon,
+    compared_horizon_of,
+    month_label,
+)
+from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.summary_counts import footer_counts
 from novomodelo_bridge.ui.console import (
     BAND_STYLE,
@@ -97,6 +103,52 @@ def _money(value: float | None) -> str:
     return "—" if value is None else f"{value / 1e9:,.3f}"
 
 
+def _print_horizon(
+    target: Console,
+    record: ComparedHorizon,
+    reference_label: str,
+    candidate_label: str,
+) -> None:
+    """The case's resized horizon: a value line per option that differs, a dim
+    sentence per option in the same order, then the case's end and its scope."""
+    study = counted(record.study_months, "study month")
+    post = counted(record.post_study_months, "post-study month")
+    policy = f"the policy differs from {reference_label}'s in every stage"
+    if record.is_shortened:
+        target.print(
+            f"Study months: {record.study_months}, where the deck has "
+            f"{record.deck_study_months}",
+            soft_wrap=True,
+            markup=False,
+        )
+    if record.post_study_changed:
+        target.print(
+            f"Post-study months: {record.post_study_months}, where the deck has "
+            f"{record.deck_post_study_months}",
+            soft_wrap=True,
+            markup=False,
+        )
+    sentences: list[str] = []
+    if record.is_shortened:
+        onset = (
+            f", most of all from {month_label(record.transition_month)} on, where "
+            f"the {candidate_label} post-study starts"
+            if record.post_study_months > 0
+            else ""
+        )
+        sentences.append(f"With {study} {policy}{onset}.")
+    if record.post_study_changed:
+        sentences.append(f"With {post} {policy}, most of all in the last study years.")
+    sentences.append(
+        f"This {candidate_label} case ends in {month_label(record.case_end_month)}. "
+        f"Only the months both runs have count in the gaps and the agreement; "
+        f"{reference_label} months published after the case's end are drawn "
+        f"without a {candidate_label} pair."
+    )
+    for sentence in sentences:
+        target.print(sentence, soft_wrap=True, markup=False, style="dim")
+
+
 def print_results_summary_from_dataset(
     dataset: ComparisonDataset,
     newave_dir: Path,
@@ -105,6 +157,7 @@ def print_results_summary_from_dataset(
     verdict: CompareVerdict,
     training: Sequence[PairedCost] = (),
     reference_label: str = "NEWAVE",
+    candidate_label: str = "Novomodelo",
     console: Console | None = None,
     verbose: bool = False,
 ) -> None:
@@ -135,6 +188,10 @@ def print_results_summary_from_dataset(
         Display name for the reference model in the printed header/labels.
         Defaults to ``"NEWAVE"`` (``compare newave``); ``compare decomp``
         overrides it with ``"DECOMP"``.
+    candidate_label:
+        Display name for the candidate model in the title, the output line,
+        the bounds-table header and the legend. Defaults to ``"Novomodelo"``.
+        Printed verbatim, brackets included.
     console:
         The stdout console to render through. Defaults to :func:`get_console`
         so direct callers (tests) keep working unchanged; the CLI passes its
@@ -148,15 +205,20 @@ def print_results_summary_from_dataset(
 
     target.print()
     target.print(
-        f"Novomodelo vs {reference_label} Results Comparison",
+        f"{candidate_label} vs {reference_label} Results Comparison",
         soft_wrap=True,
         markup=False,
     )
     target.print("=" * 88, soft_wrap=True)
     target.print(f"{reference_label} case:  {newave_dir}", soft_wrap=True, markup=False)
     target.print(
-        f"Novomodelo output: {novomodelo_output_dir}", soft_wrap=True, markup=False
+        f"{candidate_label} output: {novomodelo_output_dir}",
+        soft_wrap=True,
+        markup=False,
     )
+    record = compared_horizon_of(dataset.metadata)
+    if record is not None and record.differs_from_deck:
+        _print_horizon(target, record, reference_label, candidate_label)
 
     excl_ties = dataset.summary["gap_excl_ties"].is_not_null().any()
     rows, row_styles = _agreement_rows(dataset, excl_ties=excl_ties)
@@ -175,14 +237,19 @@ def print_results_summary_from_dataset(
         )
         if verbose:
             _print_legend(
-                target, dataset, verdict, reference_label, excl_ties=excl_ties
+                target,
+                dataset,
+                verdict,
+                reference_label,
+                candidate_label,
+                excl_ties=excl_ties,
             )
 
     if training:
         target.print()
         target.print(
             make_table(
-                ["Bounds and cost (10⁹ R$)", reference_label, "Novomodelo", "Δ%"],
+                ["Bounds and cost (10⁹ R$)", reference_label, candidate_label, "Δ%"],
                 [
                     [
                         row.label,
@@ -218,12 +285,13 @@ def _print_legend(
     dataset: ComparisonDataset,
     verdict: CompareVerdict,
     reference_label: str,
+    candidate_label: str,
     *,
     excl_ties: bool,
 ) -> None:
     """Explain the agreement table's gap columns and the rows left out of it."""
     target.print(
-        f"Gap = Σ|Novomodelo − {reference_label}| / Σ|{reference_label}| over "
+        f"Gap = Σ|{candidate_label} − {reference_label}| / Σ|{reference_label}| over "
         f"every stage and entity: close up to {format_gap(verdict.tolerance)}, "
         f"far beyond {format_gap(FAR_FACTOR * verdict.tolerance)}.",
         style="dim",

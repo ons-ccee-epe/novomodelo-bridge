@@ -81,10 +81,7 @@ _LOG = logging.getLogger(__name__)
 
 
 def _unit_ramp_summary(
-    exph_df: pd.DataFrame,
-    newave_code: int,
-    start_year: int,
-    start_month: int,
+    exph_df: pd.DataFrame, newave_code: int, horizon: StudyHorizon
 ) -> str:
     """One-line summary of the units coming online for a filling plant.
 
@@ -93,9 +90,7 @@ def _unit_ramp_summary(
     when the plant has no parsable unit row.
     """
     by_conjunto: dict[int, list[int]] = {}
-    for conjunto, stage in exph_unit_rows(
-        exph_df, newave_code, start_year, start_month
-    ):
+    for conjunto, stage in exph_unit_rows(exph_df, newave_code, horizon):
         by_conjunto.setdefault(conjunto, []).append(stage)
     if not by_conjunto:
         return "—"
@@ -353,6 +348,12 @@ def _filling_phase(
     half-open window ``[start_sid, entry_sid)``, then enters operation at
     ``entry_sid``. EX plants never enter this branch (filling_codes is the
     NE-with-exph set), so their entry/exit/filling stay None.
+
+    On a resized horizon an entry dated at or after the cutoff (the stage from
+    which the deck's records are left out) is written as
+    ``horizon.total_stages``, so the plant stays in the case without operating;
+    a filling that starts at or after the cutoff is then dropped, one already
+    under way keeps its block and its deck rate.
     """
     exph_df = context.exph_df
     # filling_codes is empty without an exph (the admission predicate
@@ -386,12 +387,7 @@ def _filling_phase(
         start_sid,
         entry_sid,
         f"{volume_morto:.1f}",
-        _unit_ramp_summary(
-            exph_df,
-            newave_code,
-            horizon.start_year,
-            horizon.start_month,
-        ),
+        _unit_ramp_summary(exph_df, newave_code, horizon),
     ]
     filling: dict | None = None
     if entry_sid > start_sid:
@@ -402,23 +398,14 @@ def _filling_phase(
         # novomodelo's LP layout builder before shipping a non-trivial
         # (multi-stage) filling rate.
         #
-        # Rate clamp: a plant whose filling completes past the
-        # study horizon (``entry_sid > horizon.total_stages``) is a VALID
-        # case — it fills but never operates within the study, yet is still
-        # emitted with its true ``entry_stage_id``. The rate is summed only
-        # over in-horizon stages, so clamp the entry passed to
-        # ``filling_min_rate_m3s`` to the horizon: post-study stages have no
-        # ``stage_dates`` entry (and thus no ζ to sum), and novomodelo handles the
-        # remaining out-of-horizon fill. The true (unclamped) ``entry_sid``
-        # stays on the hydro record. If ``start_sid >= total_stages``
-        # too, ``rate_entry`` collapses to ``start_sid``, giving an empty
-        # window → ``filling_min_rate_m3s`` returns 0.0 (no crash).
-        rate_entry = min(entry_sid, horizon.total_stages)
+        # The deck's window cut to the dated stages, not the entry written
+        # below: that one can differ and would spread the same fill over other
+        # stages.
         rate = filling_min_rate_m3s(
             vol_min,
             volume_morto,
             start_sid,
-            rate_entry,
+            min(entry_sid, horizon.total_stages),
             context.stage_year_month,
         )
         filling = {
@@ -428,7 +415,12 @@ def _filling_phase(
     # entry_sid == start_sid (duracao 0): keep filling None but still set
     # entry_stage_id — novomodelo rejects start_stage_id >= entry_stage_id, so
     # no degenerate filling block is emitted.
-    return _FillingPhase(entry_sid, filling, operational_start_date, report_row)
+    entry_stage_id = entry_sid
+    if horizon.after_cutoff(entry_sid):
+        entry_stage_id = horizon.total_stages
+        if horizon.after_cutoff(start_sid):
+            filling = None
+    return _FillingPhase(entry_stage_id, filling, operational_start_date, report_row)
 
 
 class _GenerationCaps(NamedTuple):
@@ -472,7 +464,7 @@ def _generation_caps(
         else max(max_turbined_reference, envelope_value)
     )
     max_generation = rated_capacity(hreg_declared)[1]
-    if config is None:
+    if config is None or not config.unit_rows:
         return _GenerationCaps(max_turbined, max_generation, None)
 
     start_generation = rated_capacity(config.hreg_at(hreg, 0))[1]

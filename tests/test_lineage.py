@@ -24,11 +24,11 @@ _TRACKS = model.TRACKS
 _PINNED_TRACED_OUTPUTS: dict[str, frozenset[str]] = {
     "newave": frozenset(
         {
+            "boundary_conditions.json",
             "config.json",
             "constraints/line_bounds.parquet",
             "constraints/penalty_overrides_bus.parquet",
             "constraints/penalty_overrides_bus_deficit.parquet",
-            "initial_conditions.json",
             "penalties.json",
             "scenarios/inflow_history.parquet",
             "scenarios/load_factors.json",
@@ -45,10 +45,10 @@ _PINNED_TRACED_OUTPUTS: dict[str, frozenset[str]] = {
     ),
     "decomp": frozenset(
         {
+            "boundary_conditions.json",
             "config.json",
             "constraints/penalty_overrides_bus_deficit.parquet",
             "penalties.json",
-            "post_study_stages.json",
             "scenarios/external_inflow_scenarios.parquet",
             "scenarios/external_load_scenarios.parquet",
             "scenarios/external_ncs_scenarios.parquet",

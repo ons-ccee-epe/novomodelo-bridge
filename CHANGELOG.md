@@ -16,45 +16,196 @@ links are cobre-bridge's.
 
 ### Added
 
+#### Both tracks
+
 - **`convert newave` and `convert decomp` check the deficit depths they write
   to `constraints/penalty_overrides_bus_deficit.parquet`.** A missing or extra
   segment (`bus-deficit-curve-incomplete`) or a curve Novomodelo rejects
   (`bus-deficit-curve-invalid`) stops the conversion; report it with the deck.
 
+#### NEWAVE
+
+- **`convert newave --study-months N` keeps only the first N study months.**
+  The post-study follows month N, ignores the POS records and keeps later
+  entries from operating; an N above the deck's study months stops it with
+  `study-months-out-of-range`. Results differ from the NEWAVE run of the deck.
+- **`convert newave --post-study-months Q` sets the post-study to Q months.**
+  Plants entering in months cut stay without operating; added months repeat
+  the post-study values month by month, and nothing dated from the deck's end
+  on enters. Results differ from NEWAVE's unless Q is 12 x num_anos_pos_estudo.
+
+#### DECOMP
+
+- **`convert decomp` notes when the boundary cuts price an inflow month before
+  the study** that `vazoes.rvN` does not carry.
+- **`convert decomp` reads the short names of the electrical-constraint
+  records** (`RE`, `RE-HORIZ-PER`, `ALIAS-ELET` and the rest) as their long
+  forms. It also reads the horizon and limit cards by date, the formula cards by
+  period and by date, and the per-period violation treatment.
+- **`convert decomp` reports how it translates the electrical constraints.** It
+  lists what it converted, the restrictions split or renumbered, the names
+  changed or declared twice, the unread cells written as 0.0, the unreached
+  records left out and the ignored `hard` costs.
+- **`convert decomp` warns when it leaves out an electrical constraint on a
+  machine set that shares its bus with another set of the plant.** The case
+  runs without that limit.
+
+#### Check
+
+- **`check newave` takes `--study-months` and `--post-study-months`** and
+  gives the verdict `convert newave` gives on that horizon, including the
+  refusal of an N above the deck's study months.
+
+#### Compare and dashboard
+
+- **`compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` compares two solved
+  Novomodelo runs** of the same or different novomodelo versions. It warns about
+  what only one output holds and writes to
+  `CANDIDATE_OUTPUT/version_comparison_artifacts/`.
+- **`compare newave` reads the case's study and post-study months from its
+  `conversion_manifest.json`**, states them in every format and marks a
+  shortened study's end on the charts. Without the manifest, or when it does
+  not fit `stages.json`, it compares on the deck's horizon and says so.
+
 ### Changed
 
-- **BREAKING: `convert decomp`, `check decomp` and `compare decomp` refuse more
-  `dadger.rvN` `CD` curves.** A blank, zero or non-increasing cost or a stage
-  outside the study gives `source-field-parse`; a curve starting after stage 1
-  or a loaded subsystem with no `CD` gives `source-unsupported`. Fix the deck.
-- **BREAKING: `convert newave` and `check newave` stop with `source-field-parse`
-  on a `sistema.dat` deficit curve with an unpriced declared tier, a blank or
-  negative depth, or non-increasing costs.** So does an unreadable submarket
-  code. Fix the deck.
+#### Both tracks
+
+- **BREAKING: `convert newave` and `convert decomp` write
+  `boundary_conditions.json`** and the post-study lists of `stages.json`, not
+  `initial_conditions.json` and `post_study_stages.json`. Run the case on
+  novomodelo 0.23 and update old readers; results hold.
 - **`convert newave` and `convert decomp` write per-stage, per-load-block
   deficit depths to `constraints/penalty_overrides_bus_deficit.parquet`.**
   Results change for NEWAVE decks with two or more deficit tiers; reconvert
   them.
+- **`convert newave` and `convert decomp` convert an electrical-constraint term
+  multiplied or divided by a number written after it** (`ger_usih(66) * 2`),
+  which they refused.
+
+#### NEWAVE
+
+- **BREAKING: `convert newave` stops with `source-unsupported` on a
+  `restricao-eletrica.csv` limit written as an expression, and with
+  `source-field-parse` on one that is neither a number nor an expression**, not
+  with `source-file-missing`. Update a script that reads the error id.
+- **BREAKING: `convert newave` converts `se` in `restricao-eletrica.csv`.** An
+  unknown name or a condition on an LP term stops it (`source-field-parse`), as
+  do `se` branches of different terms (`source-unsupported`); an undeclared
+  subsystem's `ener_interc` drops its constraint. Results change; reconvert.
+- **BREAKING: `convert newave` and `check newave` stop with `source-field-parse`
+  on a `sistema.dat` deficit curve with an unpriced declared tier, a blank or
+  negative depth, or non-increasing costs.** So does an unreadable submarket
+  code. Fix the deck.
+- **`convert newave` splits each backward trial point into at most five
+  opening blocks in `config.json`, instead of two:** the backward pass of a run
+  with many workers waits less. Results change; reconvert NEWAVE cases.
 - **`convert newave` ignores priced `sistema.dat` deficit tiers past the
   declared count.** Results change for decks that price them; reconvert those
   NEWAVE cases.
+
+#### DECOMP
+
+- **BREAKING: `convert decomp` writes the deck's pre-study inflows to
+  `boundary_conditions.json` in every case** and notes a deck with none.
+  `novomodelo validate` may warn on negative values and a partly observed
+  month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
+- **BREAKING: `convert decomp` writes each LIBS electrical restriction as
+  `constraint_<code>`, split into `constraint_<code>_<k>`, not `LIBS_ELEC_*`.**
+  A `hard` one has no slack, a `soft` one without a cost pays DECOMP's big-M;
+  one it cannot translate stops it: fix the deck. Results change; reconvert.
+- **BREAKING: `convert decomp` stops with `source-field-parse` on an
+  electrical-constraint card whose range ends before it starts or gives a period
+  outside the study.** It dropped or kept the range, or gave `unexpected-error`
+  on the period. Correct the file and field the error names.
+- **BREAKING: `convert decomp` stops with `source-field-parse` on a
+  `dadger.rvN` whose `CI` and `CE` records share a contract number.** Give
+  each contract its own number.
+- **BREAKING: `convert decomp`, `check decomp` and `compare decomp` refuse more
+  `dadger.rvN` `CD` curves.** A blank, zero or non-increasing cost or a stage
+  outside the study gives `source-field-parse`; a curve starting after stage 1
+  or a loaded subsystem with no `CD` gives `source-unsupported`. Fix the deck.
+- **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
+  times the deficit cost, and an `HE` record at its own positive penalty
+  whatever its field 9:** one without a penalty takes the big-M, and `HV`
+  slacks are charged per hm³. Results change; reconvert DECOMP cases.
 - **`convert decomp` and `compare decomp` take several `dadger.rvN` `CD` deficit
   curves per subsystem, and limits below 100 %.** Each curve is one deficit
   segment, and compare prices the deficit curve by curve. Limits that add up to
   under 100 % of a load block are refused; make them reach 100 %.
+
+#### Check
+
+- **`check newave` and `check decomp` fail on an electrical constraint that
+  `convert` refuses**, with the same error, and warn about the constraints as
+  `convert` does.
+
+#### Compare and dashboard
+
+- **BREAKING: `compare newave`, `compare decomp`, `compare novomodelo` and
+  `dashboard` read novomodelo 0.23's `generic_constraints/rows.parquet` and
+  `terms.parquet`.** Rerun a 0.22 case with novomodelo 0.23. A bound evaluated
+  in each solve or held under an activation condition is not drawn.
+
+#### DESSEM export
+
+- **`export dessem` writes each `cortdeco` cut's right-hand side in useful
+  volume,** measured from each plant's minimum storage in force at the cut's
+  stage. Results change; run `export dessem` again.
+- **`export dessem` reads a case holding `boundary_conditions.json` or the
+  deprecated `initial_conditions.json`**, and refuses a case holding both.
+  Delete the one you do not use.
 
 ### Removed
 
 - **BREAKING: `convert newave` no longer reports
   `deficit-depth-from-mean-load`:** the converted deficit depths follow each
   stage's load. Update scripts that filter on it.
+- **`convert decomp` reports its electrical translation as
+  `decomp-libs-electrical-translated`**, no longer as
+  `decomp-libs-electrical-converted` or `decomp-libs-electrical-present`.
+- **`convert decomp` translates `disp_usih` and `ener_comerc`.** It no longer
+  emits `decomp-electrical-disp-usih-substituted`,
+  `decomp-electrical-disp-usih-unresolved` or
+  `decomp-electrical-ener-comerc-deferred`.
+- **`convert decomp` translates GNL plant generation and activation rules and no
+  longer emits** `decomp-electrical-gnl-patamar-values` or
+  `decomp-electrical-restriction-inactive`.
+- **`convert decomp` stops on an undeclared name or a data term without a value
+  and no longer emits** `decomp-electrical-bucket-b-unresolved` or
+  `decomp-electrical-unrecognized-token`.
 
 ### Fixed
 
+#### NEWAVE
+
+- **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
+  until all its machines were in** and let an expanding plant exceed its
+  machines in service. The limits now hold within those machines; a VAZMINT
+  before filling starts is left out with a note. Results change; reconvert.
+- **`convert newave` let Novomodelo draw the years of a historical final
+  simulation (`tipo_simulacao_final` 2) at random**, repeating some and leaving
+  others out. Each start year is now simulated once, as in NEWAVE. Results
+  change; reconvert NEWAVE cases.
 - **`convert newave` priced deficit at a fictitious submarket at the first
   submarket's first deficit tier** on decks with two or more tiers.
   Deficit and excess there now cost the highest deficit cost of the real
   submarkets, so results change for those decks; reconvert them.
+
+#### DECOMP
+
+- **`convert decomp` stopped with `unexpected-error`, and `check decomp` passed,
+  on Itaipu `MP`/`FD` rows that do not cut it into two frequency halves.** Both
+  now stop with `source-field-parse` naming the record; correct the deck.
+
+#### Check
+
+- **`check decomp` stopped on a `dadgnl.rvN` week inside the study that
+  declares no patamar durations**, which `convert decomp` converts; it now
+  reads the week as the conversion does.
+
+#### Compare and dashboard
+
 - **`compare newave` crashed with a traceback on a deck `convert newave`
   refuses**, such as one with an unreadable `sistema.dat` submarket code. It
   now exits 1 with the error, inside the `--json` envelope too.

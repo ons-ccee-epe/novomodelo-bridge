@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from novomodelo_bridge.decomp.case_identity import SourceHydro, deck_hydros
@@ -18,6 +18,9 @@ class SourceDeck:
     GNL dispatch. *travel_time_codes* are the plant codes of the deck's `VI`
     records, in record order, the order DECOMP numbers travel-time plants in.
     *dormant_codes* ascend and are the codes of the `UH` records marked `NW`.
+    *reservoir_min_storage_hm3* holds each reservoir plant's minimum storage in
+    force at each stage, in hm³, keyed by novomodelo hydro id; a run-of-river
+    plant is absent.
     """
 
     directory: Path
@@ -26,13 +29,19 @@ class SourceDeck:
     gnl_thermals: tuple[SourceGnlThermal, ...]
     travel_time_codes: tuple[int, ...] = ()
     dormant_codes: tuple[int, ...] = ()
+    reservoir_min_storage_hm3: Mapping[int, tuple[float, ...]] = field(
+        default_factory=dict
+    )
 
 
 def read_source_deck(directory: Path) -> SourceDeck:
     """Read the revision named by *directory*'s `caso.dat`, its hydro and GNL plants.
 
     Hydro ids come from `DecompIdMap.hydro_id` and names from `hidr.dat`, the
-    same sources `convert decomp` writes `hydros.json` from.
+    same sources `convert decomp` writes `hydros.json` from. A reservoir's
+    minimum storage at each stage is its `hidr.dat` `volume_minimo` with the
+    dated `AC VOLMIN` records applied; `convert decomp` writes the smallest of
+    these to `hydros.json`.
 
     Raises:
         SourceFileError: *directory* is not a deck directory.
@@ -41,10 +50,15 @@ def read_source_deck(directory: Path) -> SourceDeck:
     """
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.anticipated import read_gnl_model
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        build_effective_cadastro,
+        is_reservoir,
+    )
     from novomodelo_bridge.decomp.converters.travel_time import read_travel_times
 
     case = DecompCase.from_directory(directory)
     hydros = deck_hydros(case)
+    effective, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
     dadgnl = case.dadgnl
     gnl_model = None if dadgnl is None else read_gnl_model(dadgnl)
     gnl_thermals = (
@@ -66,4 +80,9 @@ def read_source_deck(directory: Path) -> SourceDeck:
         gnl_thermals=gnl_thermals,
         travel_time_codes=tuple(read_travel_times(case.dadger)),
         dormant_codes=case.id_map.dormant_hydro_codes,
+        reservoir_min_storage_hm3={
+            hydro_id: tuple(effective.series(plant.code, "volume_minimo"))
+            for hydro_id, plant in hydros.items()
+            if is_reservoir(effective, plant.code)
+        },
     )

@@ -23,6 +23,9 @@ directory.
 - the hydro plants `convert decomp` converts: the `UH` records with an initial
   volume and those marked `NW`;
 - their `hidr.dat` codes, which label the plants in `mapcut`;
+- each reservoir's minimum volume at every stage, its `hidr.dat` minimum
+  with the dated `AC VOLMIN` records applied, which sets the useful volume
+  of premise P17;
 - each GNL plant's lag in months, from its `NL` record in `dadgnl`, which
   `mapcut` carries per GNL plant;
 - the order of its `VI` records, which numbers the plants with a water travel
@@ -30,7 +33,8 @@ directory.
 
 The deck must hold exactly the case's hydro plants, under the names the
 case gives them. Otherwise the export fails with a message naming the first
-difference. Novomodelo hydro id `i` is the `i`-th smallest of those plant codes,
+difference. It fails too when the deck holds another number of stages than
+the case. Novomodelo hydro id `i` is the `i`-th smallest of those plant codes,
 the numbering `convert decomp` uses. Premise P16 describes the `NW` plants,
 which the export leaves out of the cuts. Likewise the deck's GNL plants, in
 ascending code order, must match the case's anticipated thermals in id order
@@ -41,7 +45,8 @@ holds its policy checkpoint. The checkpoint is read through `novomodelo-python`,
 it must have been written by the novomodelo release this bridge pairs with; an
 older checkpoint is refused with an error naming its format version, and so is
 one that holds no cut past its warm-start cuts, from a run that trained none. The
-export also reads the case's `stages.json`, `initial_conditions.json`,
+export also reads the case's `stages.json`, `boundary_conditions.json` (or the
+deprecated `initial_conditions.json`; a case holding both is refused),
 `system/hydros.json`, `system/thermals.json`, and `system/buses.json`.
 
 A plant whose `hydros.json` entry carries `travel_time_hours` is one of
@@ -65,7 +70,9 @@ the first cut-building node is not at the case's first stage.
 
 `mapcut` register 10 carries, for each study stage, the cost of the GNL
 generation committed before the study (premise P11). For every GNL plant, the
-export takes the commitment windows in the case's `initial_conditions.json`.
+export takes the commitment windows in the case's `boundary_conditions.json`
+(`thermals[].commitments`), or in the deprecated `initial_conditions.json`
+(`past_anticipated_commitments`).
 It multiplies the MW of each window that covers the whole stage by the sum of
 the stage's load-block hours in `stages.json` and by the plant's
 `cost_per_mwh` in `system/thermals.json`. It sums the plants and writes the
@@ -84,9 +91,18 @@ study's end, counts for no stage and adds nothing.
 
 Novomodelo stores cut values in the run's scaled cost units and records the scale
 in each pool's `cost_scale_factor`. The export multiplies every intercept and
-coefficient by that factor to get R$. It then divides the intercepts and the
-storage and in-transit water coefficients by 1000 for DECOMP's 10³ R$; the GNL
-coefficients are written in R$/MWh and are not divided.
+coefficient by that factor to get R$. Novomodelo builds the cuts in total
+volume, and DESSEM couples them to useful volume, the storage above each
+plant's minimum. The export therefore writes each cut's right-hand side in
+useful volume (premise P17): it adds to the intercept, for every plant it
+writes, run-of-river plants included, the plant's storage coefficient times
+its minimum storage. A reservoir's minimum is the one in force at the end of
+the stage the cut's pool belongs to, which the deck gives as its `hidr.dat`
+minimum with the dated `AC VOLMIN` records applied. A run-of-river plant takes
+its `reservoir.min_storage_hm3` in `system/hydros.json`. It then divides the
+right-hand sides and the storage and in-transit water coefficients by 1000
+for DECOMP's 10³ R$; the GNL coefficients are written in R$/MWh and are not
+divided.
 
 ## Options
 
@@ -106,9 +122,9 @@ coefficients are written in R$/MWh and are not divided.
 | Artifact | Description |
 |----------|-------------|
 | `mapcut.<rev>` | DECOMP cut-header binary: iteration and cut counts, hydro plant codes in Novomodelo's plant order, each plant's downstream plant (as its 1-based position in that list, as DECOMP writes it), the node tree, discount factors, the per-node cut-chain heads, and, per travel-time plant, the share of each stage's release that arrives in each later stage. Per GNL plant it also holds the submarket, the lag in months and the load-block hours of the delivery the GNL coefficients price. Each stage's register 10 holds the discount factor and the cost of the GNL generation committed before the study, in 10³ R$. |
-| `cortdeco.<rev>` | DECOMP cut binary: one record per cut with its right-hand side, storage coefficients, coefficients of the water released and still in transit, and GNL coefficients. |
-| `eco/*.csv` | With `--audit-csv`: one CSV per pool with every cut as read from the checkpoint, already converted to R$. |
-| `content/*.csv` | With `--audit-csv`: the values actually written to `mapcut` and `cortdeco`, read back from the binaries. `mapcut` register 9's GNL hours take one row per GNL plant and load block. |
+| `cortdeco.<rev>` | DECOMP cut binary: one record per cut with its right-hand side in useful volume (premise P17), storage coefficients, coefficients of the water released and still in transit, and GNL coefficients. |
+| `eco/*.csv` | With `--audit-csv`: one CSV per pool with every cut as read from the checkpoint, already converted to R$, its intercept still in total volume. |
+| `content/*.csv` | With `--audit-csv`: the values actually written to `mapcut` and `cortdeco`, read back from the binaries, so each `cortdeco` right-hand side is in useful volume. `mapcut` register 9's GNL hours take one row per GNL plant and load block. |
 | `export_manifest.json` | Provenance: tool and library versions, the case and deck paths, settings, the full text of every premise applied, output paths, and status. |
 
 A successful export writes `export_manifest.json` with `"status": "ok"`. A
@@ -143,7 +159,8 @@ and every export copies it into `export_manifest.json`. In brief:
 | P13 | `cortdeco` holds one extra record duplicating the last cut. |
 | P14 | The first cut-building node's cuts carry each GNL plant's coefficient for the delivery of the case's second stage, divided by that stage's hours; the other GNL coefficients are dropped and counted in the `dessem-fcf-gnl-coefficients-exported` note. |
 | P15 | GNL lag months are read from the deck's `NL` records; a GNL plant with no `NL` record is refused. |
-| P16 | A hydro that never enters the case's horizon is left out of `mapcut` and `cortdeco`, and each cut's intercept takes its storage coefficient times its initial storage. The export is refused unless these hydros are exactly the deck's `NW` plants, and when another plant drains into one, a cut prices a transit bucket of one, or `initial_conditions.json` gives one no storage. |
+| P16 | A hydro that never enters the case's horizon is left out of `mapcut` and `cortdeco`, and each cut's intercept takes its storage coefficient times its initial storage. The export is refused unless these hydros are exactly the deck's `NW` plants, and when another plant drains into one, a cut prices a transit bucket of one, or `boundary_conditions.json` (or the deprecated `initial_conditions.json`) gives one no storage. |
+| P17 | Each cut's right-hand side is written in useful volume: its intercept takes, for every plant written to the pair, the plant's storage coefficient times its minimum storage, run-of-river plants included. A reservoir's minimum is the one in force at the end of the stage the cut's pool belongs to, from the deck's `hidr.dat` and dated `AC VOLMIN` records; a run-of-river plant's is its `reservoir.min_storage_hm3` in `system/hydros.json`. The coefficients are unchanged, and the hydros P16 leaves out take no such term. The export is refused when the deck holds another number of stages than the case. |
 
 ## Exit codes
 
@@ -188,6 +205,12 @@ and every export copies it into `export_manifest.json`. In brief:
    written by DECOMP carries those of an average month. How DESSEM combines
    these hours with the GNL coefficients is not documented.
 6. **Terminal pool excluded (P7).** DESSEM supplies its own terminal value.
+7. **Run-of-river plants keep one minimum volume (P17).** A run-of-river
+   plant's useful volume is measured from its `reservoir.min_storage_hm3` in
+   `system/hydros.json` at every stage. How DESSEM reads the minimum volume of
+   such a plant is not documented. Where it is another value, the
+   right-hand side differs from the one DESSEM expects by the plant's
+   storage coefficient times the difference.
 
 ## See also
 

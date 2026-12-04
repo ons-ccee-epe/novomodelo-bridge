@@ -23,7 +23,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
-from novomodelo_bridge.newave.converters.stochastic import block_loads
+from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
 
@@ -322,6 +322,54 @@ class TestConvertStagesSingleBlock:
             assert stage["risk_measure"] == "expectation"
         assert [d.code for d in found] == ["cvar-file-absent"]
 
+    def test_shortened_post_study_cvar_repeats_the_window(self, tmp_path) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1, cvar=2)
+        deck = study_horizon(dger)
+
+        def percent_rows(base: float) -> pd.DataFrame:
+            return pd.DataFrame(
+                {
+                    "data": datetime.datetime(*deck.year_month(stage), 1),
+                    "valor": base + stage,
+                }
+                for stage in range(deck.study_months)
+            )
+
+        cvar_mock = MagicMock()
+        cvar_mock.valores_constantes = [25.0, 35.0]
+        cvar_mock.alfa_variavel = percent_rows(10)
+        cvar_mock.lambda_variavel = percent_rows(20)
+
+        from novomodelo_bridge.newave.converters.temporal import convert_stages
+
+        def risk_cvars(study_months: int | None) -> list[dict]:
+            case = make_case(
+                tmp_path,
+                dger=dger,
+                patamar=_make_patamar_mock_single(),
+                cvar=cvar_mock,
+                horizon=study_horizon(dger, study_months=study_months),
+            )
+            stages = convert_stages(case, _make_id_map_hydros([]))["stages"]
+            return [stage["risk_measure"]["cvar"] for stage in stages]
+
+        for study_months in (20, 35):
+            horizon = study_horizon(dger, study_months=study_months)
+            cvars = risk_cvars(study_months)
+
+            assert len(cvars) == horizon.total_stages
+            for stage in range(study_months):
+                assert cvars[stage]["alpha"] == pytest.approx((10 + stage) / 100)
+            for stage in range(study_months, horizon.total_stages):
+                source = horizon.post_study_source_stage(stage, seasonalize=True)
+                assert source is not None
+                assert cvars[stage]["alpha"] == pytest.approx((10 + source) / 100)
+                assert cvars[stage]["lambda"] == pytest.approx((20 + source) / 100)
+
+        for cvar in risk_cvars(None)[36:48]:
+            assert cvar["alpha"] == pytest.approx(0.25)
+            assert cvar["lambda"] == pytest.approx(0.35)
+
     def test_zero_study_years_raises_value_error(self, tmp_path) -> None:
         dger = _make_dger_mock(num_anos=0)
         patamar = _make_patamar_mock_single()
@@ -398,6 +446,170 @@ class TestBlockFractions:
             fractions = block_fractions(case)
         assert fractions[0] == pytest.approx((1 / 3, 1 / 3, 1 / 3))
         assert fractions[1] == (0.3, 0.4, 0.3)
+        assert [d.code for d in found] == ["patamar-duration-missing"]
+
+    @staticmethod
+    def _per_stage_durations(
+        dger: MagicMock, listed_stages: Sequence[int]
+    ) -> MagicMock:
+        """Three blocks; in deck stage s the first lasts 0.1 + s/1000, the second 0.3."""
+        deck = study_horizon(dger)
+        rows = []
+        for stage in listed_stages:
+            first = 0.1 + stage / 1000
+            month_start = datetime.datetime(*deck.year_month(stage), 1)
+            rows += [
+                {"data": month_start, "patamar": block, "valor": value}
+                for block, value in enumerate((first, 0.3, 1 - first - 0.3), start=1)
+            ]
+        patamar = MagicMock(numero_patamares=3)
+        patamar.duracao_mensal_patamares = pd.DataFrame(rows)
+        return patamar
+
+    @staticmethod
+    def _fractions(
+        tmp_path: Path,
+        dger: MagicMock,
+        patamar: MagicMock,
+        study_months: int | None = None,
+        *,
+        post_study_months: int | None = None,
+    ) -> list[tuple[float, ...]]:
+        from novomodelo_bridge.newave.converters.temporal import block_fractions
+
+        horizon = study_horizon(
+            dger, study_months=study_months, post_study_months=post_study_months
+        )
+        case = make_case(tmp_path, dger=dger, patamar=patamar, horizon=horizon)
+        return block_fractions(case)
+
+    def test_shortened_post_study_repeats_the_window(self, tmp_path) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._per_stage_durations(dger, range(36))
+
+        for study_months in (20, 35):
+            horizon = study_horizon(dger, study_months=study_months)
+            fractions = self._fractions(tmp_path, dger, patamar, study_months)
+
+            assert len(fractions) == horizon.total_stages
+            for stage in range(study_months):
+                assert fractions[stage][0] == pytest.approx(0.1 + stage / 1000)
+            for stage in range(study_months, horizon.total_stages):
+                source = horizon.post_study_source_stage(stage, seasonalize=True)
+                assert source is not None
+                assert fractions[stage] == fractions[source]
+                assert fractions[stage][0] == pytest.approx(0.1 + source / 1000)
+
+        deck = self._fractions(tmp_path, dger, patamar)
+        assert deck[36:48] == deck[24:36]
+
+    def test_a_deck_length_study_reads_the_years_the_deck_lists_after_it(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._per_stage_durations(dger, range(48))
+
+        for study_months in (None, 36):
+            fractions = self._fractions(tmp_path, dger, patamar, study_months)
+
+            assert len(fractions) == 48
+            for stage in range(48):
+                assert fractions[stage][0] == pytest.approx(0.1 + stage / 1000)
+
+    def test_mid_year_transition_leaves_no_duration_missing(self, tmp_path) -> None:
+        dger = _make_dger_mock(
+            mes_inicio=7, ano_inicio=2024, num_anos=3, num_anos_pos=1
+        )
+        patamar = self._per_stage_durations(dger, range(30))
+
+        with dx.collect() as found:
+            fractions = self._fractions(tmp_path, dger, patamar, 20)
+
+        assert [d.code for d in found] == []
+        assert len(fractions) == 32
+        for k in range(12):
+            assert fractions[20 + k] == fractions[8 + k]
+
+    def test_a_study_month_without_a_duration_ignores_rows_after_the_transition(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        march_2025 = 14
+        patamar = self._per_stage_durations(
+            dger, [stage for stage in range(36) if stage != march_2025]
+        )
+
+        with dx.collect() as found:
+            fractions = self._fractions(tmp_path, dger, patamar, 20)
+
+        assert fractions[march_2025] == pytest.approx((1 / 3, 1 / 3, 1 / 3))
+        assert [d.code for d in found] == ["patamar-duration-missing"]
+
+    def test_added_post_study_months_ignore_durations_listed_past_the_decks_end(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._per_stage_durations(dger, range(60))
+
+        fractions = self._fractions(tmp_path, dger, patamar, post_study_months=24)
+
+        assert len(fractions) == 60
+        assert fractions[36][0] == pytest.approx(0.1 + 36 / 1000)
+        assert fractions[48:60] == fractions[36:48]
+
+    @staticmethod
+    def _with_post_study_durations(patamar: MagicMock) -> MagicMock:
+        """Adds the year-9999 rows of the deck's post-study: 0.5, 0.3, 0.2 in every month."""
+        post_study = pd.DataFrame(
+            [
+                {
+                    "data": datetime.datetime(POST_STUDY_YEAR, month, 1),
+                    "patamar": block,
+                    "valor": value,
+                }
+                for month in range(1, 13)
+                for block, value in enumerate((0.5, 0.3, 0.2), start=1)
+            ]
+        )
+        patamar.duracao_mensal_patamares = pd.concat(
+            [patamar.duracao_mensal_patamares, post_study], ignore_index=True
+        )
+        return patamar
+
+    @pytest.mark.parametrize(
+        "post_study_months",
+        [pytest.param(6, id="below-the-deck"), pytest.param(24, id="above-the-deck")],
+    )
+    def test_post_study_durations_are_kept_when_only_the_post_study_length_changes(
+        self, tmp_path, post_study_months
+    ) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        patamar = self._with_post_study_durations(
+            self._per_stage_durations(dger, range(36))
+        )
+
+        fractions = self._fractions(
+            tmp_path, dger, patamar, post_study_months=post_study_months
+        )
+
+        assert len(fractions) == 36 + post_study_months
+        assert fractions[35][0] == pytest.approx(0.1 + 35 / 1000)
+        for stage in range(36, 36 + post_study_months):
+            assert fractions[stage] == pytest.approx((0.5, 0.3, 0.2))
+
+    def test_a_shortened_study_ignores_the_post_study_durations(self, tmp_path) -> None:
+        dger = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        march_2025 = 14
+        patamar = self._with_post_study_durations(
+            self._per_stage_durations(
+                dger, [stage for stage in range(36) if stage != march_2025]
+            )
+        )
+
+        with dx.collect() as found:
+            fractions = self._fractions(tmp_path, dger, patamar, 20)
+
+        assert fractions[march_2025] == pytest.approx((1 / 3, 1 / 3, 1 / 3))
         assert [d.code for d in found] == ["patamar-duration-missing"]
 
 
@@ -572,8 +784,8 @@ class TestConvertConfig:
         assert rules[0]["type"] == "iteration_limit"
         assert rules[0]["limit"] == 200
 
-    def test_backward_scheduler_by_node_half_openings(self, tmp_path) -> None:
-        # block_size is ceil(num_aberturas / 2): even count halves exactly.
+    def test_backward_scheduler_by_node_five_blocks(self, tmp_path) -> None:
+        # block_size is ceil(num_aberturas / 5): 20 openings give 5 blocks of 4.
         dger = _make_dger_mock(num_aberturas=20)
         case = make_case(tmp_path, dger=dger)
 
@@ -581,10 +793,10 @@ class TestConvertConfig:
 
         result = convert_config(case)
         scheduler = result["training"]["parallelism"]["backward_scheduler"]
-        assert scheduler == {"method": "by_node", "block_size": 10}
+        assert scheduler == {"method": "by_node", "block_size": 4}
 
     def test_backward_scheduler_block_size_rounds_up(self, tmp_path) -> None:
-        # An odd opening count rounds up: ceil(21 / 2) == 11.
+        # A count that 5 does not divide rounds up: ceil(21 / 5) == 5.
         dger = _make_dger_mock(num_aberturas=21)
         case = make_case(tmp_path, dger=dger)
 
@@ -592,7 +804,7 @@ class TestConvertConfig:
 
         result = convert_config(case)
         scheduler = result["training"]["parallelism"]["backward_scheduler"]
-        assert scheduler["block_size"] == 11
+        assert scheduler["block_size"] == 5
 
     def test_backward_scheduler_single_opening(self, tmp_path) -> None:
         # A single backward opening yields block_size 1 (the schema minimum).
@@ -817,7 +1029,7 @@ class TestConvertConfig:
         assert src["historical_years"] == [1983]
         # Simulation side stays consistent.
         assert result["simulation"]["scenario_source"]["historical_years"] == [1983]
-        assert result["simulation"]["selection"]["num_scenarios"] == 1
+        assert result["simulation"]["selection"] == {"method": "replay"}
         # Deterministic mode also forces estimation.max_order = 0 (workaround
         # for novomodelo's SDDP negative-gap regression when lag-state is present)
         # and pins order_selection to "pacf" to avoid the residual annual
@@ -1084,6 +1296,80 @@ class TestConvertConfig:
         assert src["inflow"]["scheme"] == "historical"
         assert src["historical_years"] == {"from": 1932, "to": 2018}
 
+    @pytest.mark.parametrize(("study_months", "range_to"), [(None, 2018), (12, 2019)])
+    def test_shist_range_follows_the_study_months(
+        self, tmp_path, study_months, range_to
+    ) -> None:
+        """shist.varredura=1 → the range ends ano_inicio_estudo minus the
+        calendar years the converted horizon touches, so a shortened study
+        reaches a later start year."""
+        dger = _make_dger_mock(
+            tipo_execucao=1,
+            tipo_simulacao_final=2,
+            mes_inicio=8,
+            ano_inicio=2024,
+            num_anos=3,
+            num_anos_pos=3,
+        )
+
+        mock_shist = MagicMock()
+        mock_shist.varredura = 1
+        mock_shist.ano_inicio_varredura = 1932
+        mock_shist.anos_inicio_simulacoes = []
+        case = make_case(
+            tmp_path,
+            dger=dger,
+            shist=mock_shist,
+            horizon=study_horizon(dger, study_months=study_months),
+        )
+
+        from novomodelo_bridge.newave.converters.temporal import convert_config
+
+        result = convert_config(case)
+        src = result["simulation"]["scenario_source"]
+        assert src["historical_years"] == {"from": 1932, "to": range_to}
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "range_to"),
+        [
+            pytest.param(None, 2018, id="deck"),
+            pytest.param(0, 2021, id="q-zero"),
+            pytest.param(6, 2020, id="q-part-year-less"),
+            pytest.param(42, 2017, id="q-part-year-more"),
+            pytest.param(60, 2016, id="q-added"),
+        ],
+    )
+    def test_shist_range_follows_the_post_study_months(
+        self, tmp_path, post_study_months, range_to
+    ) -> None:
+        """shist.varredura=1 → the range ends ano_inicio_estudo minus the
+        calendar years the stages touch, a part of a year counting as one."""
+        dger = _make_dger_mock(
+            tipo_execucao=1,
+            tipo_simulacao_final=2,
+            mes_inicio=8,
+            ano_inicio=2024,
+            num_anos=3,
+            num_anos_pos=3,
+        )
+
+        mock_shist = MagicMock()
+        mock_shist.varredura = 1
+        mock_shist.ano_inicio_varredura = 1932
+        mock_shist.anos_inicio_simulacoes = []
+        case = make_case(
+            tmp_path,
+            dger=dger,
+            shist=mock_shist,
+            horizon=study_horizon(dger, post_study_months=post_study_months),
+        )
+
+        from novomodelo_bridge.newave.converters.temporal import convert_config
+
+        result = convert_config(case)
+        src = result["simulation"]["scenario_source"]
+        assert src["historical_years"] == {"from": 1932, "to": range_to}
+
     def test_shist_varredura_1_range_collapse_clamps(self, tmp_path) -> None:
         """When the horizon is wider than the gap between ano_inicio_varredura
         and ano_inicio_estudo, the range collapses to a single year — clamp
@@ -1155,11 +1441,12 @@ class TestConvertConfig:
         src = result["simulation"]["scenario_source"]
         assert src["historical_years"] == {"from": 1932, "to": 2025}
 
-    def test_historical_num_scenarios_matches_explicit_list(self, tmp_path) -> None:
-        """In historical mode, num_scenarios is overridden to the number of
-        distinct start-years — not the synthetic num_series_sinteticas."""
+    @pytest.mark.parametrize("tipo_execucao", [0, 1])
+    def test_historical_simulation_replays_each_listed_start_year_once(
+        self, tmp_path, tipo_execucao: int
+    ) -> None:
         dger = _make_dger_mock(
-            tipo_execucao=1,
+            tipo_execucao=tipo_execucao,
             tipo_simulacao_final=2,
             num_series=2000,
             ano_inicio=2024,
@@ -1175,38 +1462,13 @@ class TestConvertConfig:
 
         from novomodelo_bridge.newave.converters.temporal import convert_config
 
-        result = convert_config(case)
-        assert result["simulation"]["selection"]["num_scenarios"] == 3
+        simulation = convert_config(case)["simulation"]
+        assert simulation["selection"] == {"method": "replay"}
+        assert simulation["scenario_source"]["historical_years"] == [1983, 1985, 1990]
 
-    def test_historical_num_scenarios_matches_range_length(self, tmp_path) -> None:
-        """For a range historical_years, num_scenarios = to - from + 1."""
-        # Horizon 6 → range [1932, 2018] → 87 years.
-        dger = _make_dger_mock(
-            tipo_execucao=1,
-            tipo_simulacao_final=2,
-            num_series=2000,
-            ano_inicio=2024,
-            num_anos=3,
-            num_anos_pos=3,
-        )
-
-        mock_shist = MagicMock()
-        mock_shist.varredura = 1
-        mock_shist.ano_inicio_varredura = 1932
-        mock_shist.anos_inicio_simulacoes = []
-        case = make_case(tmp_path, dger=dger, shist=mock_shist)
-
-        from novomodelo_bridge.newave.converters.temporal import convert_config
-
-        result = convert_config(case)
-        assert result["simulation"]["selection"]["num_scenarios"] == 2018 - 1932 + 1
-
-    def test_non_historical_num_scenarios_uses_num_series_sinteticas(
+    def test_non_historical_simulation_samples_num_series_sinteticas(
         self, tmp_path
     ) -> None:
-        """When simulation is not historical, num_scenarios stays
-        dger.num_series_sinteticas — the override only applies in historical
-        mode where the pool size is fixed."""
         dger = _make_dger_mock(
             tipo_execucao=1,
             tipo_simulacao_final=1,  # out_of_sample
@@ -1217,7 +1479,10 @@ class TestConvertConfig:
         from novomodelo_bridge.newave.converters.temporal import convert_config
 
         result = convert_config(case)
-        assert result["simulation"]["selection"]["num_scenarios"] == 2000
+        assert result["simulation"]["selection"] == {
+            "method": "sampled",
+            "num_scenarios": 2000,
+        }
 
     # -- considera_reamostragem_cenarios / training.scenario_source --
 
@@ -1636,6 +1901,77 @@ class TestConvertLoadStats:
         assert bus0_means[0] == pytest.approx(3000.0)
         assert bus0_means[1] == pytest.approx(2800.0)
 
+    @staticmethod
+    def _market_and_additional_load_means(
+        tmp_path, mock_cadic_cls, study_months: int | None
+    ) -> list[float]:
+        from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
+
+        market = [
+            {
+                "codigo_submercado": 1,
+                "data": datetime.datetime(2024 + stage // 12, stage % 12 + 1, 1),
+                "valor": 100.0 + stage,
+            }
+            for stage in range(36)
+        ] + [
+            {
+                "codigo_submercado": 1,
+                "data": datetime.datetime(9999, month, 1),
+                "valor": 500.0,
+            }
+            for month in range(1, 13)
+        ]
+        sistema = MagicMock()
+        sistema.mercado_energia = pd.DataFrame(market)
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
+            [
+                {
+                    "codigo_submercado": 1,
+                    "nome_submercado": "SE",
+                    "razao": "X",
+                    "data": datetime.datetime(year, month, 1),
+                    "valor": value,
+                }
+                for year, month, value in [(2025, 3, 7.0)]
+                + [(9999, month, 9.0) for month in range(1, 13)]
+            ]
+        )
+        dger = _make_load_stats_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+        case = make_case(
+            make_nw_files(tmp_path, c_adic=tmp_path / "c_adic.dat"),
+            sistema=sistema,
+            dger=dger,
+            horizon=study_horizon(dger, study_months=study_months),
+        )
+        return convert_load_stats(case, _make_id_map_buses([1])).to_pydict()["mean_mw"]
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_shortened_post_study_repeats_the_window(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        means = self._market_and_additional_load_means(tmp_path, mock_cadic_cls, 20)
+
+        assert means[:20] == [
+            pytest.approx(100 + stage + (7.0 if stage == 14 else 0.0))
+            for stage in range(20)
+        ]
+        assert means[20:] == [
+            pytest.approx(100 + 8 + k + (7.0 if k == 6 else 0.0)) for k in range(12)
+        ]
+        assert not {500.0, 509.0} & set(means)
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_shortened_post_study_ignores_pos(self, mock_cadic_cls, tmp_path) -> None:
+        deck = self._market_and_additional_load_means(tmp_path, mock_cadic_cls, None)
+
+        assert deck[36:] == [pytest.approx(509.0)] * 12
+
+        shortened = self._market_and_additional_load_means(tmp_path, mock_cadic_cls, 35)
+
+        assert shortened[35:] == [pytest.approx(100 + 23 + k) for k in range(12)]
+        assert 509.0 not in shortened
+
 
 def _make_cadic_mock(rows: list[dict]) -> MagicMock:
     """Build a Cadic mock whose ``cargas`` matches inewave's schema."""
@@ -1850,33 +2186,144 @@ class TestLoadFactorsWithoutBlockFactors:
         assert undeclared.table.rows == [[9]]
 
 
-def test_block_loads_scale_the_mean_load_by_each_block_factor() -> None:
-    load_stats = pa.table(
-        {
-            "bus_id": pa.array([0, 0, 1], type=pa.int32()),
-            "stage_id": pa.array([0, 1, 0], type=pa.int32()),
-            "mean_mw": [100.0, 200.0, 50.0],
-            "std_mw": [0.0, 0.0, 0.0],
-        }
-    )
-    factors = {
-        "load_factors": [
-            {
-                "bus_id": 0,
-                "stage_id": 0,
-                "block_factors": [
-                    {"block_id": 0, "factor": 1.2},
-                    {"block_id": 1, "factor": 0.8},
-                ],
-            }
-        ]
-    }
+class TestLoadFactorsOnShortenedHorizon:
+    """A study shortened to N stages repeats the 12 stages before N, never a later year or POS."""
 
-    assert block_loads(load_stats, factors, 2) == {
-        (0, 0): [120.0, 80.0],
-        (0, 1): [200.0, 200.0],
-        (1, 0): [50.0, 50.0],
-    }
+    _ID_MAP = NewaveIdMap(subsystem_ids=[1], hydro_codes=[], thermal_codes=[])
+    _DGER = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+    _DGER_TWO_POS_YEARS = _make_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=2)
+
+    def _block_0_factors(
+        self,
+        tmp_path,
+        study_months: int | None,
+        *,
+        pos_factor: float | None = None,
+        post_study_months: int | None = None,
+        dger: MagicMock = _DGER,
+        listed_stages: int = 36,
+    ) -> dict[int, float]:
+        from novomodelo_bridge.newave.converters.stochastic import convert_load_factors
+
+        rows = [
+            {
+                "codigo_submercado": 1,
+                "data": datetime.datetime(2024 + stage // 12, stage % 12 + 1, 1),
+                "patamar": 1,
+                "valor": 1 + stage / 100,
+            }
+            for stage in range(listed_stages)
+        ]
+        if pos_factor is not None:
+            rows += [
+                {
+                    "codigo_submercado": 1,
+                    "data": datetime.datetime(9999, month, 1),
+                    "patamar": 1,
+                    "valor": pos_factor,
+                }
+                for month in range(1, 13)
+            ]
+        patamar = MagicMock(numero_patamares=1, carga_patamares=pd.DataFrame(rows))
+        case = make_case(
+            tmp_path,
+            patamar=patamar,
+            dger=dger,
+            horizon=study_horizon(
+                dger, study_months=study_months, post_study_months=post_study_months
+            ),
+        )
+        result = convert_load_factors(case, self._ID_MAP)
+        return {
+            entry["stage_id"]: entry["block_factors"][0]["factor"]
+            for entry in result["load_factors"]
+        }
+
+    def test_post_study_repeats_the_window(self, tmp_path) -> None:
+        horizon = study_horizon(self._DGER, study_months=20)
+
+        factors = self._block_0_factors(tmp_path, 20)
+
+        assert len(factors) == 32
+        for stage in range(20):
+            assert factors[stage] == pytest.approx(1 + stage / 100)
+        for stage in range(20, 32):
+            source = horizon.post_study_source_stage(stage, seasonalize=True)
+            assert source is not None
+            assert factors[stage] == pytest.approx(1 + source / 100)
+
+    def test_pos_is_read_only_at_the_deck_length(self, tmp_path) -> None:
+        deck = self._block_0_factors(tmp_path, None, pos_factor=2.0)
+
+        assert [deck[stage] for stage in range(36, 48)] == [pytest.approx(2.0)] * 12
+
+        horizon = study_horizon(self._DGER, study_months=35)
+        shortened = self._block_0_factors(tmp_path, 35, pos_factor=2.0)
+
+        assert len(shortened) == 47
+        for stage in range(35, 47):
+            source = horizon.post_study_source_stage(stage, seasonalize=True)
+            assert source is not None
+            assert shortened[stage] == pytest.approx(1 + source / 100)
+        assert 2.0 not in shortened.values()
+
+    def test_post_study_ignores_factors_listed_in_the_cut_months(
+        self, tmp_path
+    ) -> None:
+        factors = self._block_0_factors(
+            tmp_path,
+            None,
+            post_study_months=12,
+            dger=self._DGER_TWO_POS_YEARS,
+            listed_stages=60,
+        )
+
+        assert len(factors) == 48
+        for stage in range(36, 48):
+            assert factors[stage] == pytest.approx(1 + stage / 100)
+        assert set(factors.values()).isdisjoint(1 + s / 100 for s in range(48, 60))
+
+    @pytest.mark.parametrize(
+        ("post_study_months", "latest_year_first_stage"),
+        [
+            pytest.param(24, 48, id="deck-post-study"),
+            pytest.param(12, 36, id="one-year-less"),
+        ],
+    )
+    def test_post_study_factors_follow_the_post_study_gate(
+        self, tmp_path, post_study_months, latest_year_first_stage
+    ) -> None:
+        deck_options = {"dger": self._DGER_TWO_POS_YEARS, "listed_stages": 60}
+
+        deck = self._block_0_factors(tmp_path, None, **deck_options)
+        factors = self._block_0_factors(
+            tmp_path, None, post_study_months=post_study_months, **deck_options
+        )
+
+        assert len(factors) == 36 + post_study_months
+        for stage in range(36):
+            assert factors[stage] == pytest.approx(1 + stage / 100)
+        for stage in range(36, 36 + post_study_months):
+            source = latest_year_first_stage + (stage - 36) % 12
+            assert factors[stage] == pytest.approx(1 + source / 100)
+        if post_study_months == 24:
+            assert factors == deck
+
+    @pytest.mark.parametrize(
+        "post_study_months",
+        [pytest.param(6, id="below-the-deck"), pytest.param(24, id="above-the-deck")],
+    )
+    def test_post_study_factors_are_kept_when_only_the_post_study_length_changes(
+        self, tmp_path, post_study_months
+    ) -> None:
+        factors = self._block_0_factors(
+            tmp_path, None, pos_factor=2.0, post_study_months=post_study_months
+        )
+
+        assert len(factors) == 36 + post_study_months
+        assert factors[35] == pytest.approx(1 + 35 / 100)
+        for stage in range(36, 36 + post_study_months):
+            assert factors[stage] == pytest.approx(2.0)
 
 
 class TestLoadInputFindings:

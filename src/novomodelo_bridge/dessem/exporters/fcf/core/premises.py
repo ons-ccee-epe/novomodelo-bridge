@@ -84,8 +84,9 @@ P10 = (
 P11 = (
     "P11: mapcut reg 10's geracao_termica_minima_gerada_gnl holds, per stage, the "
     "cost of the GNL generation committed before the study: for each GNL thermal, "
-    "the value_mw of the initial_conditions.json commitment window that covers the "
-    "stage, times the stage's block hours from stages.json, times the thermal's "
+    "the value_mw of the boundary_conditions.json commitment window that covers the "
+    "stage (the deprecated initial_conditions.json is also read), times the "
+    "stage's block hours from stages.json, times the thermal's "
     "cost_per_mwh from thermals.json, summed, converted to 10^3 R$ as in P2 and "
     "not discounted. Novomodelo treats these commitments as sunk, so its cut "
     "intercepts leave this cost out. parcela_custo_geracao_termica_minima, "
@@ -145,14 +146,32 @@ P15 = (
 P16 = (
     "P16: mapcut and cortdeco leave out every hydro that never enters the "
     "horizon, one whose entry_stage_id is at or past the stage count. Its "
-    "storage stays at its initial_conditions.json value, so its term in a cut "
+    "storage stays at its boundary_conditions.json value (the deprecated "
+    "initial_conditions.json is also read), so its term in a cut "
     "is a constant: the export adds each cut's coefficient on that storage "
     "times the value to the cut's intercept, in R$ and hm3 before P2's "
     "division, and leaves every other coefficient unchanged. The hydros left "
     "out must be exactly the source deck's NW plants, the plants DECOMP leaves "
     "out of its own pair. The export is refused when they are not, when a kept "
     "hydro drains into one, when a cut-building pool prices a transit bucket "
-    "of one, or when one has no initial storage in initial_conditions.json."
+    "of one, or when one has no initial storage in boundary_conditions.json "
+    "(or the deprecated initial_conditions.json)."
+)
+
+P17 = (
+    "P17: each cut's right-hand side is written in useful volume, the storage "
+    "above the plant's minimum, to which DESSEM couples the cuts; Novomodelo "
+    "builds them in total volume. The export adds to each cut's "
+    "intercept, for every plant written to mapcut and cortdeco, the plant's "
+    "storage coefficient times its minimum storage, in R$ and hm3 before P2's "
+    "division. A reservoir's minimum is the one in force at the end of the "
+    "stage the cut's pool belongs to, from the deck's hidr.dat and its dated "
+    "AC VOLMIN records; the export is refused when the deck holds another "
+    "number of stages than the case. A run-of-river plant, whose minimum "
+    "equals its maximum, takes its reservoir.min_storage_hm3 in "
+    "system/hydros.json. The coefficients are unchanged. The hydros P16 leaves "
+    "out take no such term: their storage is already a constant in the "
+    "intercept."
 )
 
 
@@ -173,4 +192,5 @@ PREMISES: tuple[str, ...] = (
     P14,
     P15,
     P16,
+    P17,
 )

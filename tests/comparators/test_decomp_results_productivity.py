@@ -13,11 +13,11 @@ import polars as pl
 import pytest
 
 from novomodelo_bridge.comparators.decomp.results import (
-    _PRODUCTIVITY_TURBINED_EPS,
     _AlignedDecompFrames,
     _hydro_productivity_results,
     build_decomp_dataset,
 )
+from novomodelo_bridge.comparators.hydro_derived import MIN_TURBINED_M3S
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
 from tests.comparators.conftest import (
@@ -107,7 +107,7 @@ class TestHydroProductivityResults:
         undefined 0/0, not a genuinely tiny but real ratio."""
         rows = self._hydro_pair(
             nw_gen=100.0,
-            nw_turb=_PRODUCTIVITY_TURBINED_EPS / 2,
+            nw_turb=MIN_TURBINED_M3S / 2,
             cb_gen=90.0,
             cb_turb=45.0,
         )
