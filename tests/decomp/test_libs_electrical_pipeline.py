@@ -993,18 +993,21 @@ class TestDataTerms:
         extra_bus_loads = mocks[_LOAD_STATS_TARGET].call_args.kwargs["extra_bus_loads"]
         assert extra_bus_loads == {(0, stage): list(_ANDE_MW) for stage in range(3)}
 
-    def test_the_load_of_the_itaipu_bus_excludes_the_ande_load(
+    def test_only_the_load_of_the_itaipu_bus_excludes_the_ande_load(
         self, tmp_path: Path
     ) -> None:
         dst = _run_translated(
-            tmp_path, _model("ger_usih(1) - val_demanda(1) - 0.01*val_demanda_sin")
+            tmp_path,
+            _model(
+                "ger_usih(1) - val_demanda(1) - val_demanda(2) - 0.01*val_demanda_sin"
+            ),
         )
 
-        expression = _constraint(dst, 601)["expression"]
-        assert expression.startswith(
-            "hydro_generation(0) - (bus_load_value(0) - @carga_ande) - 0.01 * (("
+        assert _constraint(dst, 601)["expression"] == (
+            "hydro_generation(0) - (bus_load_value(0) - @carga_ande) "
+            "- bus_load_value(1) - 0.01 * ((bus_load_value(0) + bus_load_value(1) "
+            "+ bus_load_value(2)) - @carga_ande)"
         )
-        assert expression.endswith(") - @carga_ande)")
         parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
         assert [p["name"] for p in parameters[len(_HYDRO_PARAMETERS) :]] == [
             "carga_ande"

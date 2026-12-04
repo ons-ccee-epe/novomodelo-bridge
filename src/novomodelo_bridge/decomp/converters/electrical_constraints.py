@@ -318,7 +318,7 @@ def data_term_aliases(
     """
     aliases: dict[str, dict[tuple[int, int], float]] = {}
     if ande is not None:
-        aliases["carga_ande"] = _cells(ande[1].items())
+        aliases[ANDE_DATA_TERM] = _cells(ande[1].items())
     series_of: dict[str, tuple[int, str]] = {}
     for (code, name), per_stage in pq.items():
         alias = f"peq_{name}_{id_map.bus_names[id_map.bus_id(code)]}"
