@@ -188,6 +188,16 @@ class _ConstraintArtifacts:
     hydro_energy_productivity: pa.Table
     tailrace: pa.Table | None
     thermal_bounds: pa.Table | None
+    block_loads: dict[tuple[int, int], list[float]]
+
+
+@dataclass(frozen=True)
+class _PenaltyOverrideArtifacts:
+    """The penalty-override tables the "Converting constraints" step builds."""
+
+    bus: pa.Table | None
+    bus_deficit: pa.Table | None
+    hydro: pa.Table | None
 
 
 def _discover(
@@ -338,11 +348,14 @@ def _convert_temporal_and_stochastic(
     )
 
 
-def _convert_constraints(case: NewaveCase, id_map: NewaveIdMap) -> _ConstraintArtifacts:
+def _convert_constraints(
+    case: NewaveCase, id_map: NewaveIdMap, load_stats: pa.Table
+) -> _ConstraintArtifacts:
     """The ``step("Converting constraints")`` phase: the VminOP, electric and
     AGRINT generic constraints over one shared :class:`ConstraintIdAllocator`,
     plus the load factors, line and thermal bounds, non-controllable sources,
     production models, energy-productivity overrides, and tailrace curves.
+    *load_stats* gives the load blocks the bus deficit depths are sized on.
     """
     allocator = ConstraintIdAllocator()
 
@@ -352,6 +365,10 @@ def _convert_constraints(case: NewaveCase, id_map: NewaveIdMap) -> _ConstraintAr
     logger.debug("Converting VminOP constraints")
     vminop_result = constraints_conv.convert_vminop_constraints(
         case, id_map, allocator=allocator
+    )
+
+    block_loads = stochastic_conv.block_loads(
+        load_stats, load_factors_dict, case.patamar.numero_patamares or 1
     )
 
     logger.debug("Converting electric constraints")
@@ -403,6 +420,7 @@ def _convert_constraints(case: NewaveCase, id_map: NewaveIdMap) -> _ConstraintAr
         hydro_energy_productivity=hydro_energy_productivity_table,
         tailrace=tailrace_table,
         thermal_bounds=thermal_bounds_table,
+        block_loads=block_loads,
     )
 
 
@@ -436,17 +454,57 @@ def _resolve_hydro_bounds(
     )
 
 
+def _convert_penalty_overrides(
+    case: NewaveCase,
+    id_map: NewaveIdMap,
+    entities: _EntityArtifacts,
+    block_loads: dict[tuple[int, int], list[float]],
+) -> _PenaltyOverrideArtifacts:
+    """Build the per-bus, per-bus deficit-depth and per-stage hydro penalty
+    overrides."""
+    # Per-bus excess-cost override: forbid energy excess at fictitious
+    # submarkets (pure transshipment nodes) by pricing it prohibitively.
+    bus_penalty_table = network_conv.convert_bus_penalty_overrides(case, id_map)
+
+    bus_deficit_table = network_conv.convert_bus_deficit_overrides(
+        case, id_map, block_loads=block_loads
+    )
+
+    # Per-stage hydro penalty override: PROD_MEDIA_SIN moves with the temporal
+    # (CFUGA/CMONT) productivity overrides, so the ρ_avg-scaled flow-domain hydro
+    # penalties vary by stage. Emitted sparsely (only stages/columns that differ
+    # from penalties.json).
+    hydro_penalty_table = None
+    per_stage_sin = _compute_per_stage_sin_productivities(case)
+    if per_stage_sin is not None:
+        per_stage_rho_avg, per_stage_rho_max_acum = per_stage_sin
+        hydro_ids = [
+            int(h["id"]) for h in entities.hydros.get("hydros", []) if "id" in h
+        ]
+        hydro_penalty_table = network_conv.convert_hydro_penalty_overrides(
+            case,
+            hydro_ids,
+            entities.penalties["hydro"],
+            per_stage_rho_avg,
+            per_stage_rho_max_acum,
+        )
+    return _PenaltyOverrideArtifacts(
+        bus=bus_penalty_table, bus_deficit=bus_deficit_table, hydro=hydro_penalty_table
+    )
+
+
 def _run_emission_checks(
     entities: _EntityArtifacts,
     temporal: _TemporalStochasticArtifacts,
     constraints: _ConstraintArtifacts,
     hydro_bounds_table: pa.Table | None,
+    overrides: _PenaltyOverrideArtifacts,
 ) -> None:
     """Gate the write phase on the post-emission self-checks.
 
-    They mirror cheap novomodelo load invariants (rules 43, 41, 36, and the
-    block_id-range rule) over the in-memory artifacts before anything is
-    written. See novomodelo_bridge.core.emission_checks for the rule scope.
+    They mirror cheap novomodelo load invariants over the in-memory artifacts
+    before anything is written. ``novomodelo_bridge.core.emission_checks`` owns
+    the rule list.
     """
     hydros_dict = entities.hydros
     bound_families = [
@@ -455,6 +513,13 @@ def _run_emission_checks(
             "Thermal", "thermal_id", constraints.thermal_bounds
         ),
         emission_checks.BoundFamily("Line", "line_id", constraints.line_bounds),
+        emission_checks.BoundFamily(
+            "Bus deficit",
+            "bus_id",
+            overrides.bus_deficit,
+            group_column="segment_index",
+            key_only=True,
+        ),
     ]
 
     def _run_checks() -> None:
@@ -462,6 +527,7 @@ def _run_emission_checks(
         emission_checks.check_unit_group_envelope(hydros_dict)
         emission_checks.check_bound_row_uniqueness(bound_families)
         emission_checks.check_bound_block_id_range(temporal.stages, bound_families)
+        emission_checks.check_bus_deficit_curves(entities.buses, overrides.bus_deficit)
         emission_checks.check_diversion_has_channel(hydros_dict, hydro_bounds_table)
 
     emission_checks.run_and_gate(_run_checks)
@@ -577,41 +643,20 @@ def _write_parquet_outputs(
 
 
 def _write_penalty_overrides(
-    writer: CaseWriter,
-    case: NewaveCase,
-    id_map: NewaveIdMap,
-    entities: _EntityArtifacts,
+    writer: CaseWriter, overrides: _PenaltyOverrideArtifacts
 ) -> None:
-    """Convert and write the per-bus and per-stage hydro penalty overrides."""
-    # Per-bus excess-cost override: forbid energy excess at fictitious
-    # submarkets (pure transshipment nodes) by pricing it prohibitively.
-    bus_penalty_table = network_conv.convert_bus_penalty_overrides(case, id_map)
-    if bus_penalty_table is not None:
+    """Write the per-bus, per-bus deficit-depth and per-stage hydro penalty
+    overrides."""
+    if overrides.bus is not None:
+        writer.write_parquet("constraints/penalty_overrides_bus.parquet", overrides.bus)
+    if overrides.bus_deficit is not None:
         writer.write_parquet(
-            "constraints/penalty_overrides_bus.parquet", bus_penalty_table
+            "constraints/penalty_overrides_bus_deficit.parquet", overrides.bus_deficit
         )
-
-    # Per-stage hydro penalty override: PROD_MEDIA_SIN moves with the temporal
-    # (CFUGA/CMONT) productivity overrides, so the ρ_avg-scaled flow-domain hydro
-    # penalties vary by stage. Emitted sparsely (only stages/columns that differ
-    # from penalties.json).
-    per_stage_sin = _compute_per_stage_sin_productivities(case)
-    if per_stage_sin is not None:
-        per_stage_rho_avg, per_stage_rho_max_acum = per_stage_sin
-        hydro_ids = [
-            int(h["id"]) for h in entities.hydros.get("hydros", []) if "id" in h
-        ]
-        hydro_penalty_table = network_conv.convert_hydro_penalty_overrides(
-            case,
-            hydro_ids,
-            entities.penalties["hydro"],
-            per_stage_rho_avg,
-            per_stage_rho_max_acum,
+    if overrides.hydro is not None:
+        writer.write_parquet(
+            "constraints/penalty_overrides_hydro.parquet", overrides.hydro
         )
-        if hydro_penalty_table is not None:
-            writer.write_parquet(
-                "constraints/penalty_overrides_hydro.parquet", hydro_penalty_table
-            )
 
 
 def _write_generic_constraints(
@@ -648,11 +693,10 @@ def _write_generic_constraints(
             ),
         )
 
-        if bounds_tables:
-            merged_bounds = pa.concat_tables(bounds_tables)
-            writer.write_parquet(
-                "constraints/generic_constraint_bounds.parquet", merged_bounds
-            )
+        merged_bounds = pa.concat_tables(bounds_tables)
+        writer.write_parquet(
+            "constraints/generic_constraint_bounds.parquet", merged_bounds
+        )
 
 
 def _build_report(
@@ -779,11 +823,14 @@ def _convert_newave_case_impl(
     temporal = _convert_temporal_and_stochastic(case, id_map)
 
     step("Converting constraints")
-    constraints = _convert_constraints(case, id_map)
+    constraints = _convert_constraints(case, id_map, entities.load_stats)
     hydro_bounds_table = _resolve_hydro_bounds(
         entities.hydros, temporal, id_map, case.files.modif
     )
-    _run_emission_checks(entities, temporal, constraints, hydro_bounds_table)
+    overrides = _convert_penalty_overrides(
+        case, id_map, entities, constraints.block_loads
+    )
+    _run_emission_checks(entities, temporal, constraints, hydro_bounds_table, overrides)
 
     # Every output path is routed through one ``CaseWriter`` so the
     # would-write listing, the byte format, and the dry-run gate live in
@@ -795,7 +842,7 @@ def _convert_newave_case_impl(
 
     step("Writing Parquet")
     _write_parquet_outputs(writer, entities, temporal, constraints, hydro_bounds_table)
-    _write_penalty_overrides(writer, case, id_map, entities)
+    _write_penalty_overrides(writer, overrides)
     _write_generic_constraints(writer, constraints)
 
     return _build_report(entities, temporal, writer)

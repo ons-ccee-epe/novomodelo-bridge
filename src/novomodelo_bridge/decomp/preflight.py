@@ -111,7 +111,7 @@ def _verdict(
 
 
 _CALENDAR_LABEL = "Operative calendar (operative weeks, then whole months)"
-_DEFICIT_LABEL = "Deficit cost is one full-depth CD curve per subsystem"
+_DEFICIT_LABEL = "CD deficit curves are convertible"
 _TREE_SHAPE_LABEL = "Tree shape is a trunk with one terminal fan"
 _TAILRACE_LABEL = "VL/VU/VA tailrace lateral-flow records"
 _SPLIT_PLANT_LABEL = "Split plant frequency halves resolvable"
@@ -154,14 +154,17 @@ def _calendar_check(
     )
 
 
-def _deficit_check(dadger: Dadger) -> tuple[CheckItem, list[Diagnostic]]:
-    """Price each subsystem's deficit from its ``CD`` records as ``convert
-    decomp`` does."""
-    from novomodelo_bridge.decomp.converters.network import bus_deficit_costs
+def _deficit_check(
+    dadger: Dadger, calendar: list[OperativeStage], id_map: DecompIdMap
+) -> tuple[CheckItem, list[Diagnostic]]:
+    """Read each subsystem's ``CD`` curves as ``convert decomp`` does."""
+    from novomodelo_bridge.decomp.converters.network import deficit_curves
+    from novomodelo_bridge.decomp.load import dp_block_loads
 
     try:
-        costs = bus_deficit_costs(dadger)
-    except (ValueError, KeyError, AttributeError) as exc:
+        dp_loads = dp_block_loads(dadger, id_map, calendar)
+        curves = deficit_curves(dadger, calendar, dp_loads, id_map)
+    except (BridgeError, ValueError, KeyError, AttributeError) as exc:
         return (
             CheckItem(label=_DEFICIT_LABEL, passed=False, detail=str(exc)),
             _typed_failure_diagnostics(exc),
@@ -170,7 +173,7 @@ def _deficit_check(dadger: Dadger) -> tuple[CheckItem, list[Diagnostic]]:
         CheckItem(
             label=_DEFICIT_LABEL,
             passed=True,
-            detail=f"{counted(len(costs), 'subsystem')} priced",
+            detail=f"{counted(len(curves.subsystems), 'subsystem')} priced",
         ),
         [],
     )
@@ -238,10 +241,11 @@ def _tree_shape_check(
 
 def _load_factor_check(case: DecompCase, id_map: DecompIdMap) -> CheckItem:
     """The per-(bus, stage) identity ``Σ_b f_b·h_b = H`` (matrix row 17)."""
-    from novomodelo_bridge.decomp.load import convert_load_factors
+    from novomodelo_bridge.decomp.load import convert_load_factors, dp_block_loads
 
     try:
-        document = convert_load_factors(case, id_map)
+        dp_loads = dp_block_loads(case.dadger, id_map, case.calendar)
+        document = convert_load_factors(case, dp_loads)
     except (ValueError, KeyError, AttributeError) as exc:
         return CheckItem(label="Load block factors", passed=False, detail=str(exc))
 
@@ -603,10 +607,12 @@ def _translation_inputs(
         thermal,
     )
     from novomodelo_bridge.decomp.converters.contracts import read_contracts
+    from novomodelo_bridge.decomp.load import dp_block_loads
 
     dadger = case.dadger
-    deficit_costs = network.bus_deficit_costs(dadger)
-    deficit_cost = penalties.largest_deficit_cost(deficit_costs)
+    curves = network.deficit_curves(
+        dadger, calendar, dp_block_loads(dadger, id_map, calendar), id_map
+    )
     productivity = hydro.convert_energy_productivity(
         effective,
         id_map,
@@ -614,11 +620,11 @@ def _translation_inputs(
     )
     lines_doc, _ = network.convert_lines_with_itaipu_link(case, id_map)
     lines_doc = penalties.with_fictitious_exchange_cost(
-        lines_doc, network.fictitious_bus_ids(deficit_costs, id_map)
+        lines_doc, network.fictitious_bus_ids(curves, id_map)
     )
     shared = constraints.shared_emitter_inputs(
         dadger,
-        deficit_cost,
+        curves.max_cost,
         penalties.max_equivalent_productivity(productivity),
         lines_doc,
     )
@@ -882,8 +888,8 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
 
     A discovery failure is terminal and returns immediately; everything after
     it needs the resolved files. Later checks degrade independently — a
-    malformed calendar blocks the tree and load checks (both need it) but
-    still reports alongside the inventory.
+    malformed calendar blocks the deficit, tree and load checks (all need it)
+    but still reports alongside the inventory.
     """
     from idecomp.decomp import Dadger, Vazoes
 
@@ -966,15 +972,15 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
         )
     )
 
-    deficit_check, deficit_diags = _deficit_check(dadger)
-    checks.append(deficit_check)
-    diagnostics.extend(deficit_diags)
-
     calendar_check, calendar, calendar_diags = _calendar_check(dadger)
     checks.append(calendar_check)
     diagnostics.extend(calendar_diags)
 
     if calendar_check.passed:
+        deficit_check, deficit_diags = _deficit_check(dadger, calendar, id_map)
+        checks.append(deficit_check)
+        diagnostics.extend(deficit_diags)
+
         checks.append(_load_factor_check(case, id_map))
         try:
             vazoes = Vazoes.read(str(files.vazoes))

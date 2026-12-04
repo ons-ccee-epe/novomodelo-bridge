@@ -124,6 +124,13 @@ DECOMP_CONVERSION_PHASE_LABELS: tuple[str, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class _PenaltyOverrideArtifacts:
+    """The penalty-override tables the "Converting entities" step builds."""
+
+    bus_deficit: pa.Table | None
+
+
 @dataclass
 class DecompCaseArtifacts:
     """In-memory artifacts threaded across the six conversion phases.
@@ -156,6 +163,8 @@ class DecompCaseArtifacts:
     lines_doc: dict | None = None
     line_bounds: pa.Table | None = None
     deficit_cost: float | None = None
+    dp_block_loads: Mapping[tuple[int, int], tuple[float, ...]] | None = None
+    penalty_overrides: _PenaltyOverrideArtifacts | None = None
     rho_max: float | None = None
     fpha_codes: set[int] | None = None
     turbine_limits: hydro_conv.TurbineLimits | None = None
@@ -1269,13 +1278,22 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     productivity_parquet = hydro_conv.convert_hydro_energy_productivity(
         effective, id_map, initial_volumes, fpha_codes
     )
-    deficit_costs = network_conv.bus_deficit_costs(dadger)
-    deficit_cost = penalties_conv.largest_deficit_cost(deficit_costs)
-    artifacts.deficit_cost = deficit_cost
+    artifacts.dp_block_loads = load_conv.dp_block_loads(
+        dadger, id_map, artifacts.calendar
+    )
+    curves = network_conv.deficit_curves(
+        dadger, artifacts.calendar, artifacts.dp_block_loads, id_map
+    )
+    artifacts.penalty_overrides = _PenaltyOverrideArtifacts(
+        bus_deficit=network_conv.convert_bus_deficit_overrides(
+            curves, artifacts.dp_block_loads, id_map, artifacts.calendar
+        )
+    )
+    artifacts.deficit_cost = curves.max_cost
     rho_max = penalties_conv.max_equivalent_productivity(productivity)
     artifacts.rho_max = rho_max
     writer.write_json(
-        "penalties.json", config_conv.convert_penalties(deficit_cost, rho_max)
+        "penalties.json", config_conv.convert_penalties(curves.max_cost, rho_max)
     )
     # week_hours is stage 0's own duration, never a hardcoded 168: a deck whose
     # first stage is not a full operative week still tiles past_defluences exactly.
@@ -1296,7 +1314,9 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     if past_defluences:
         initial_conditions_doc["past_defluences"] = past_defluences
 
-    buses_doc = network_conv.convert_buses(case, id_map)
+    buses_doc = network_conv.convert_buses(
+        case, id_map, curves, artifacts.dp_block_loads
+    )
     artifacts.buses_doc = buses_doc
     writer.write_json("system/buses.json", buses_doc)
     artifacts.hydros_dict = hydro_conv.convert_hydros(
@@ -1318,7 +1338,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     # diversion channels follow the resolved diversion bounds.
     lines_doc, line_bounds = network_conv.convert_lines_with_itaipu_link(case, id_map)
     lines_doc = penalties_conv.with_fictitious_exchange_cost(
-        lines_doc, network_conv.fictitious_bus_ids(deficit_costs, id_map)
+        lines_doc, network_conv.fictitious_bus_ids(curves, id_map)
     )
     artifacts.lines_doc = lines_doc
     artifacts.line_bounds = line_bounds
@@ -1404,13 +1424,15 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
             (ande_bus, stage_index): values
             for stage_index, values in carga_ande.items()
         }
+    dp_loads = artifacts.dp_block_loads
+    assert dp_loads is not None
     load_stats = load_conv.convert_load_stats(
-        case, id_map, extra_bus_loads=extra_bus_loads
+        case, id_map, dp_loads, extra_bus_loads=extra_bus_loads
     )
     writer.write_parquet("scenarios/load_seasonal_stats.parquet", load_stats)
     writer.write_json(
         "scenarios/load_factors.json",
-        load_conv.convert_load_factors(case, id_map, extra_bus_loads=extra_bus_loads),
+        load_conv.convert_load_factors(case, dp_loads, extra_bus_loads=extra_bus_loads),
     )
     ncs_stats = ncs_conv.convert_ncs_stats(case, id_map)
     writer.write_parquet("scenarios/non_controllable_stats.parquet", ncs_stats)
@@ -2266,17 +2288,18 @@ class _BoundTables(NamedTuple):
 
 
 def _run_emission_self_checks(
-    bounds: _BoundTables, *, hydros_dict: dict, thermals_dict: dict, stages_dict: dict
+    bounds: _BoundTables,
+    *,
+    hydros_dict: dict,
+    thermals_dict: dict,
+    stages_dict: dict,
+    overrides: _PenaltyOverrideArtifacts,
+    buses_doc: dict,
 ) -> None:
     """Raise on an ``ERROR``-severity self-check finding, via
     ``emission_checks.run_and_gate``."""
-    # Post-emission self-checks: mirror cheap novomodelo load invariants (rules 43,
-    # 41, 45, 38, 36, and the block_id-range rule) over the in-memory artifacts
-    # before the constraint tables are written. rule 43 is reachable because
-    # hydro_bounds carries max_turbined_m3s/max_generation_mw whenever a
-    # single-term special constraint (e.g. an RE FU generation ceiling) lowers
-    # to one; it raises when such a bound exceeds the entity's own declared
-    # capacity. See novomodelo_bridge.core.emission_checks for the rule scope.
+    # A single-term special constraint (e.g. an RE FU generation ceiling) lowers
+    # to a hydro_bounds cap, so one above the plant's declared capacity is reachable.
     bound_families = [
         emission_checks.BoundFamily("Hydro", "hydro_id", bounds.hydro),
         emission_checks.BoundFamily("Thermal", "thermal_id", bounds.thermal),
@@ -2289,6 +2312,13 @@ def _run_emission_self_checks(
         ),
         emission_checks.BoundFamily("Contract", "contract_id", bounds.contract),
         emission_checks.BoundFamily("Pumping", "pumping_station_id", bounds.pumping),
+        emission_checks.BoundFamily(
+            "Bus deficit",
+            "bus_id",
+            overrides.bus_deficit,
+            group_column="segment_index",
+            key_only=True,
+        ),
     ]
 
     def _run_emission_checks() -> None:
@@ -2297,6 +2327,7 @@ def _run_emission_self_checks(
         emission_checks.check_group_bound_envelope(hydros_dict, bounds.group)
         emission_checks.check_bound_row_uniqueness(bound_families)
         emission_checks.check_bound_block_id_range(stages_dict, bound_families)
+        emission_checks.check_bus_deficit_curves(buses_doc, overrides.bus_deficit)
         emission_checks.check_block_id_not_on_anticipated_thermal(
             thermals_dict, bounds.thermal
         )
@@ -2328,6 +2359,17 @@ def _write_bound_tables(
         writer.write_json("system/energy_contracts.json", energy_contracts_doc)
     if bounds.contract.num_rows:
         writer.write_parquet("constraints/contract_bounds.parquet", bounds.contract)
+
+
+def _write_penalty_overrides(
+    writer: CaseWriter, overrides: _PenaltyOverrideArtifacts
+) -> None:
+    """Write the bus deficit-depth penalty overrides when any bus has them."""
+    if overrides.bus_deficit is not None:
+        writer.write_parquet(
+            "constraints/penalty_overrides_bus_deficit.parquet",
+            overrides.bus_deficit,
+        )
 
 
 def _write_generic_constraints(
@@ -2431,6 +2473,8 @@ def _emit_and_write(
     assert thermals_dict is not None
     buses_doc = artifacts.buses_doc
     assert buses_doc is not None
+    overrides = artifacts.penalty_overrides
+    assert overrides is not None
     lines_doc = artifacts.lines_doc
     assert lines_doc is not None
     stages_dict = artifacts.stages_dict
@@ -2454,10 +2498,13 @@ def _emit_and_write(
         hydros_dict=hydros_dict,
         thermals_dict=thermals_dict,
         stages_dict=stages_dict,
+        overrides=overrides,
+        buses_doc=buses_doc,
     )
     _write_bound_tables(
         writer, bounds, contracts=contracts, energy_contracts_doc=energy_contracts_doc
     )
+    _write_penalty_overrides(writer, overrides)
 
     shared = constraints_conv.shared_emitter_inputs(
         dadger, deficit_cost, rho_max, lines_doc

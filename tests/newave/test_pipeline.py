@@ -11,17 +11,57 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from tests.conftest import (
+    _FAKE_BUSES,
     _FAKE_LOAD_FACTORS,
     _FAKE_NCS_FACTORS,
+    _FAKE_STAGES,
     _all_converter_patches,
     _make_fake_newave_dir,
 )
 from tests.newave.conftest import _run_with_all_mocks
 
 _LOG = logging.getLogger(__name__)
+
+
+def _deficit_table(*rows: tuple[int, int, int, int, float | None]) -> pa.Table:
+    """Rows are ``(bus_id, stage_id, block_id, segment_index, depth_mw)``."""
+    from novomodelo_bridge.core.bound_schemas import BUS_DEFICIT_OVERRIDE_SCHEMA
+
+    names = BUS_DEFICIT_OVERRIDE_SCHEMA.names
+    return pa.Table.from_pylist(
+        [dict(zip(names, row, strict=True)) for row in rows],
+        schema=BUS_DEFICIT_OVERRIDE_SCHEMA,
+    )
+
+
+def _two_row_deficit_table() -> pa.Table:
+    return _deficit_table((0, 0, 0, 0, 125.0), (0, 0, 0, 1, None))
+
+
+def _two_tier_buses() -> dict:
+    return {
+        **_FAKE_BUSES,
+        "buses": [
+            {
+                "id": 0,
+                "deficit_segments": [
+                    {"depth_mw": 100.0, "cost": 500.0},
+                    {"depth_mw": None, "cost": 5000.0},
+                ],
+            }
+        ],
+    }
+
+
+def _one_block_stages() -> dict:
+    return {
+        **_FAKE_STAGES,
+        "stages": [{"id": i, "blocks": [{"id": 0, "hours": 730.0}]} for i in range(12)],
+    }
 
 
 class TestConversionReport:
@@ -164,8 +204,6 @@ class TestConvertNewaweCasePipeline:
             assert data is not None, f"Invalid JSON: {json_path}"
 
     def test_parquet_files_are_readable(self, tmp_path: Path) -> None:
-        import pyarrow.parquet as pq
-
         src = _make_fake_newave_dir(tmp_path)
         dst = tmp_path / "novomodelo_case"
 
@@ -291,6 +329,96 @@ class TestConvertNewaweCasePipeline:
         assert report.would_write_paths
         assert str(dst / "config.json") in report.would_write_paths
         assert str(dst / "system" / "hydros.json") in report.would_write_paths
+
+    def test_bus_deficit_overrides_are_written_as_built(self, tmp_path: Path) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+        table = _two_row_deficit_table()
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.temporal_conv.convert_stages",
+                    return_value=_one_block_stages(),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=table,
+                )
+            )
+            convert_newave_case(src, dst)
+
+        written = pq.read_table(
+            dst / "constraints" / "penalty_overrides_bus_deficit.parquet"
+        )
+        assert written.equals(table)
+
+    def test_no_bus_deficit_override_table_writes_no_file(self, tmp_path: Path) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=None,
+                )
+            )
+            convert_newave_case(src, dst)
+
+        assert not (
+            dst / "constraints" / "penalty_overrides_bus_deficit.parquet"
+        ).exists()
+
+    def test_dry_run_lists_the_bus_deficit_override_file(self, tmp_path: Path) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        with (
+            patch(
+                "novomodelo_bridge.novomodelo.case_writer.pq.write_table"
+            ) as write_table,
+            contextlib.ExitStack() as stack,
+        ):
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.temporal_conv.convert_stages",
+                    return_value=_one_block_stages(),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=_two_row_deficit_table(),
+                )
+            )
+            report = convert_newave_case(src, dst, dry_run=True)
+
+        assert (
+            str(dst / "constraints" / "penalty_overrides_bus_deficit.parquet")
+            in report.would_write_paths
+        )
+        assert write_table.call_count == 0
 
 
 class TestOptionalLinesAndThermals:
@@ -503,6 +631,205 @@ class TestEmissionCheckWiring:
 
         assert err.value.path == str(modif)
         assert not (dst / "constraints").exists()
+
+    def test_penalty_overrides_are_built_before_the_emission_gate(
+        self, tmp_path: Path
+    ) -> None:
+        """Both penalty-override builders run before the self-checks, so the
+        gate sees every table that will be written."""
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+        calls: list[str] = []
+
+        def record(label: str) -> Callable[..., None]:
+            def _record(*_args: object, **_kwargs: object) -> None:
+                calls.append(label)
+
+            return _record
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.hydro_conv.compute_per_stage_prodt_sin_mean",
+                    return_value=[1.0],
+                )
+            )
+            for target, label in (
+                (
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_penalty_overrides",
+                    "bus override",
+                ),
+                (
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    "bus deficit override",
+                ),
+                (
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_hydro_penalty_overrides",
+                    "hydro override",
+                ),
+                (
+                    "novomodelo_bridge.newave.pipeline.emission_checks.run_and_gate",
+                    "gate",
+                ),
+            ):
+                stack.enter_context(patch(target, side_effect=record(label)))
+            convert_newave_case(src, dst, dry_run=True)
+
+        assert calls == [
+            "bus override",
+            "bus deficit override",
+            "hydro override",
+            "gate",
+        ]
+
+    def test_the_block_loads_are_computed_once_for_the_deficit_depths(
+        self, tmp_path: Path
+    ) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+        loads: dict[tuple[int, int], list[float]] = {(0, 0): [1.0]}
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            block_loads = stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.stochastic_conv.block_loads",
+                    return_value=loads,
+                )
+            )
+            deficit = stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=None,
+                )
+            )
+            convert_newave_case(src, dst, dry_run=True)
+
+        assert block_loads.call_count == 1
+        assert deficit.call_args.kwargs["block_loads"] is loads
+
+    @pytest.mark.parametrize(
+        ("break_table", "code"),
+        [
+            pytest.param(
+                lambda table: pa.concat_tables([table, table.slice(1)]),
+                "bound-row-duplicate",
+                id="duplicate-key",
+            ),
+            pytest.param(
+                lambda table: table.set_column(
+                    table.column_names.index("block_id"),
+                    "block_id",
+                    pa.array([1, 1], type=pa.int32()),
+                ),
+                "bound-block-id-out-of-range",
+                id="block-out-of-range",
+            ),
+            pytest.param(
+                lambda _: _deficit_table((0, 0, 0, 0, 100.0)),
+                "bus-deficit-curve-incomplete",
+                id="incomplete-curve",
+            ),
+            pytest.param(
+                lambda _: _deficit_table((0, 0, 0, 0, -1.0), (0, 0, 0, 1, None)),
+                "bus-deficit-curve-invalid",
+                id="invalid-curve",
+            ),
+        ],
+    )
+    def test_a_bus_deficit_defect_stops_the_conversion_before_writing(
+        self,
+        tmp_path: Path,
+        break_table: Callable[[pa.Table], pa.Table],
+        code: str,
+    ) -> None:
+        """A deficit table that repeats a key, uses a block its stage lacks,
+        or breaks its bus's curve stops the conversion before any file is
+        written."""
+        import contextlib
+
+        from novomodelo_bridge.core.errors import EmissionCheckError
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.temporal_conv.convert_stages",
+                    return_value=_one_block_stages(),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_buses",
+                    return_value=_two_tier_buses(),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=break_table(_two_row_deficit_table()),
+                )
+            )
+            with pytest.raises(EmissionCheckError, match=code):
+                convert_newave_case(src, dst)
+
+        assert not (dst / "constraints").exists()
+        assert not (dst / "system" / "buses.json").exists()
+
+    def test_a_valid_bus_deficit_curve_is_written_as_built(
+        self, tmp_path: Path
+    ) -> None:
+        import contextlib
+
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+        table = _deficit_table((0, 0, 0, 0, 100.0), (0, 0, 0, 1, None))
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.temporal_conv.convert_stages",
+                    return_value=_one_block_stages(),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_buses",
+                    return_value=_two_tier_buses(),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=table,
+                )
+            )
+            convert_newave_case(src, dst)
+
+        written = pq.read_table(
+            dst / "constraints" / "penalty_overrides_bus_deficit.parquet"
+        )
+        assert written.equals(table)
 
 
 # ---------------------------------------------------------------------------

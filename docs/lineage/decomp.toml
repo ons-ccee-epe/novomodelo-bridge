@@ -328,13 +328,13 @@ summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertime
   [[output.field]]
   path = "bus.deficit_segments[].cost"
   from = [ { file = "dadger", register = "CD", item = "custo" } ]
-  how = "O maior custo de déficit entre os submercados de `CD` (cada submercado deve ter um único custo, uniforme entre patamares e estágios). É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo."
+  how = "O maior custo de déficit entre todas as curvas de `CD` de todos os submercados (cada curva deve ter um único custo, uniforme entre patamares de carga e estágios). Um deck sem nenhum registro `CD` interrompe a conversão, então o custo é sempre positivo. É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo."
 
   [[output.field]]
   path = "bus.deficit_segments[].depth_mw"
   from = []
   status = "null"
-  how = "Sempre nulo: segmento único de profundidade total (`CD` deve declarar `limite_superior` = 100 %)."
+  how = "Sempre nulo: a curva global tem um único segmento, de profundidade ilimitada. As profundidades por curva, dadas pelo `limite_superior` de `CD`, ficam em `system/buses.json`."
 
   [[output.field]]
   path = "bus.excess_cost"
@@ -603,14 +603,17 @@ summary = "Uma barra por submercado de `SB` (inclusive o fictício), mais uma ba
 
   [[output.field]]
   path = "buses[].deficit_segments[].cost"
-  from = [ { file = "dadger", register = "CD", item = "custo" } ]
-  how = "Custo de déficit do submercado em `CD`, exigido único (uma curva, um valor uniforme entre patamares e estágios). Submercados sem `CD` (o fictício, a barra `IV`) omitem o bloco e herdam o padrão global de `penalties.json`."
+  from = [ { file = "dadger", register = "CD", item = "codigo_curva" }, { file = "dadger", register = "CD", item = "custo" }, { file = "dadger", register = "CD", item = "estagio" } ]
+  how = "Um segmento por curva `CD` do submercado, em ordem crescente de `codigo_curva`, cada um com o custo único da sua curva, em R$/MWh, direto. Uma curva cujo custo varia entre patamares de carga ou estágios interrompe a conversão, assim como um custo não positivo ou que não cresce de uma curva para a seguinte. Um submercado com `CD` mantém seus segmentos mesmo com toda a carga `DP` (demanda do submercado) zerada. Submercados sem `CD` (os fictícios, com toda a carga `DP` zerada, e a barra `IV`) omitem o bloco e herdam a curva global de `penalties.json`. Um submercado com carga `DP` e sem `CD`, e um deck sem nenhum `CD`, interrompem a conversão. Um registro `CD` em estágio fora do calendário, ou uma curva declarada pela primeira vez depois do estágio 1, também interrompe a conversão."
 
   [[output.field]]
   path = "buses[].deficit_segments[].depth_mw"
-  from = []
-  status = "null"
-  how = "Sempre nulo: segmento único de profundidade total; um `limite_superior` diferente de 100 % em `CD` é rejeitado."
+  from = [
+    { file = "dadger", register = "CD", item = "limite_superior" },
+    { file = "dadger", register = "DP", item = "carga" },
+    { file = "dadger", register = "DP", item = "duracao" },
+  ]
+  how = "Profundidade-base do segmento: o `limite_superior` da curva `CD`, em % da carga, vezes a carga `DP` do submercado, em MW, sem a carga da ANDE (a estatal paraguaia de eletricidade) que o `RI` declara para Itaipu. É a média ponderada pelas horas de patamar sobre todos os estágios e patamares de carga do calendário de uma vez, não uma média das médias por estágio. Nulo no último segmento e em um submercado de uma só curva. Os `limite_superior` das curvas de cada estágio e patamar de carga devem somar ao menos 100 % da carga, contando o da última curva; uma soma menor interrompe a conversão. Um `limite_superior` ou custo em branco em qualquer curva, ou um `limite_superior` negativo ou não finito antes da última curva, também interrompe a conversão."
 
 # ---------------------------------------------------------------------------
 # system/lines.json
@@ -1161,6 +1164,52 @@ summary = "Limites de vazão bombeada por estação, estágio e patamar, oriundo
   path = "max_m3s"
   from = [ { file = "dadger", register = "LQ", item = "limite_superior" }, { file = "dadger", register = "CQ", item = "coeficiente" } ]
   how = "`limite_superior_k` da `LQ`; nulo quando em branco ou no sentinela ilimitado. Com mais de uma restrição sobre a mesma estação, o menor dos limites superiores."
+
+# ---------------------------------------------------------------------------
+# constraints/penalty_overrides_bus_deficit.parquet (conditional)
+# ---------------------------------------------------------------------------
+[[output]]
+path = "constraints/penalty_overrides_bus_deficit.parquet"
+kind = "parquet"
+when = "somente quando algum submercado declara duas ou mais curvas `CD`"
+module = "src/novomodelo_bridge/decomp/converters/network.py"
+reads = [
+  { file = "dadger", register = "CD" },
+  { file = "dadger", register = "DP" },
+]
+summary = "Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de déficit de `system/buses.json`, mantidos os custos."
+
+  [[output.field]]
+  path = "bus_id"
+  from = [ { file = "dadger", register = "CD", item = "codigo_submercado" }, { file = "dadger", register = "CD", item = "codigo_curva" } ]
+  status = "derived"
+  how = "Id Novomodelo de cada submercado com duas ou mais curvas `CD`, em ordem crescente de id. Um submercado de uma só curva, os fictícios e a barra `IV` não têm linhas e seguem a curva de `system/buses.json`."
+
+  [[output.field]]
+  path = "stage_id"
+  from = [ { file = "dadger", register = "DP", item = "estagio" } ]
+  status = "derived"
+  how = "`estagio - 1` de todo estágio do calendário, por barra, patamar de carga e segmento; nenhum estágio de pós-estudo."
+
+  [[output.field]]
+  path = "block_id"
+  from = [ { file = "dadger", register = "DP", item = "numero_patamares" } ]
+  status = "derived"
+  how = "Índice 0-based de cada patamar de carga do estágio, por barra, estágio e segmento."
+
+  [[output.field]]
+  path = "segment_index"
+  from = [ { file = "dadger", register = "CD", item = "codigo_curva" } ]
+  status = "derived"
+  how = "Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por curva `CD` do submercado, em ordem crescente de `codigo_curva`."
+
+  [[output.field]]
+  path = "depth_mw"
+  from = [
+    { file = "dadger", register = "CD", item = "limite_superior" },
+    { file = "dadger", register = "DP", item = "carga" },
+  ]
+  how = "Profundidade em MW: o `limite_superior` da curva, em % da carga, no registro `CD` em vigor no estágio (o último declarado até ele), vezes a carga `DP` do submercado no estágio e patamar, sem a carga da ANDE que o `RI` declara para Itaipu; nula no último segmento de cada barra (ilimitado)."
 
 # ---------------------------------------------------------------------------
 # system/energy_contracts.json (conditional)

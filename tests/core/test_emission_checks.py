@@ -20,6 +20,7 @@ from novomodelo_bridge.core.emission_checks import (
     check_block_id_not_on_anticipated_thermal,
     check_bound_block_id_range,
     check_bound_row_uniqueness,
+    check_bus_deficit_curves,
     check_diversion_has_channel,
     check_group_bound_envelope,
     check_hydro_bounds_no_raising,
@@ -90,6 +91,35 @@ def _stages(*block_counts: int) -> dict:
             for i, count in enumerate(block_counts)
         ]
     }
+
+
+def _deficit_rows(
+    *rows: tuple[int, int, int | None, int, float | None],
+) -> pa.Table:
+    """The deficit override table over ``(bus, stage, block, segment, depth)`` rows."""
+    columns = list(zip(*rows, strict=True))
+    return pa.table(
+        {
+            "bus_id": pa.array(columns[0], type=pa.int32()),
+            "stage_id": pa.array(columns[1], type=pa.int32()),
+            "block_id": pa.array(columns[2], type=pa.int32()),
+            "segment_index": pa.array(columns[3], type=pa.int32()),
+            "depth_mw": pa.array(columns[4], type=pa.float64()),
+        }
+    )
+
+
+def _deficit_family(
+    *rows: tuple[int, int, int | None, int, float | None],
+) -> BoundFamily:
+    """The ``Bus deficit`` family over ``(bus, stage, block, segment, depth)`` rows."""
+    return BoundFamily(
+        "Bus deficit",
+        "bus_id",
+        _deficit_rows(*rows),
+        group_column="segment_index",
+        key_only=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1154,6 +1184,29 @@ class TestBoundRowUniqueness:
         assert row[2] == 0
         assert row[4] == "max_turbined_m3s"
 
+    def test_table_names_stage_and_block_and_carries_the_caption(self) -> None:
+        table = pa.table(
+            {
+                "hydro_id": pa.array([0, 0], type=pa.int32()),
+                "stage_id": pa.array([0, 0], type=pa.int32()),
+                "max_turbined_m3s": pa.array([10.0, 20.0], type=pa.float64()),
+            }
+        )
+
+        with dx.collect() as collected:
+            check_bound_row_uniqueness([BoundFamily("Hydro", "hydro_id", table)])
+
+        assert len(collected) == 1
+        assert collected[0].table is not None
+        assert collected[0].table.columns == [
+            "Family",
+            "Entity ID",
+            "Stage",
+            "Block",
+            "Column",
+        ]
+        assert collected[0].table.caption == "Stage and block ids are 0-based."
+
     def test_stage_wide_row_and_per_block_rows_coexist(self) -> None:
         """A None-block base row plus Some(b) per-block rows on the same
         (entity, stage, column) is legal usage (the line_bounds
@@ -1197,6 +1250,47 @@ class TestBoundRowUniqueness:
 
         assert collected == []
 
+    @pytest.mark.parametrize("copies", [2, 3])
+    def test_a_repeated_bus_deficit_key_is_one_finding_whatever_its_depth(
+        self, copies: int
+    ) -> None:
+        """The key alone repeats: the last segment's depth is null, and a null
+        value must not hide the repeat; a key repeated more than twice is
+        still one finding."""
+        family = _deficit_family((0, 0, 0, 0, 125.0), *[(0, 0, 0, 1, None)] * copies)
+
+        with dx.collect() as collected:
+            check_bound_row_uniqueness([family])
+
+        assert len(collected) == 1
+        assert collected[0].code == "bound-row-duplicate"
+        assert collected[0].severity is Severity.ERROR
+        table = collected[0].table
+        assert table is not None
+        assert table.columns == [
+            "Family",
+            "Entity ID",
+            "Group ID",
+            "Stage",
+            "Block",
+            "Column",
+        ]
+        assert table.rows == [["Bus deficit", 0, 1, 0, 0, "-"]]
+
+    def test_bus_deficit_keys_that_differ_do_not_repeat(self) -> None:
+        family = _deficit_family(
+            (0, 0, 0, 0, 125.0),
+            (0, 0, 0, 1, None),
+            (0, 0, 1, 1, None),
+            (0, 1, 0, 1, None),
+            (1, 0, 0, 1, None),
+        )
+
+        with dx.collect() as collected:
+            check_bound_row_uniqueness([family])
+
+        assert collected == []
+
 
 # ---------------------------------------------------------------------------
 # block_id range — check_bound_block_id_range
@@ -1224,6 +1318,14 @@ class TestBoundBlockIdRange:
         diag = errors[0]
         assert diag.code == "bound-block-id-out-of-range"
         assert diag.table is not None
+        assert diag.table.columns == [
+            "Family",
+            "Entity ID",
+            "Stage",
+            "Block",
+            "Declared blocks",
+        ]
+        assert diag.table.caption == "Stage and block ids are 0-based."
         row = diag.table.rows[0]
         assert row[0] == "Line"
         assert row[1] == 1  # entity
@@ -1281,6 +1383,89 @@ class TestBoundBlockIdRange:
 
         assert collected == []
 
+    def test_a_bus_deficit_key_out_of_range_is_one_finding_not_one_per_segment(
+        self,
+    ) -> None:
+        family = _deficit_family((0, 0, 3, 0, 125.0), (0, 0, 3, 1, None))
+
+        with dx.collect() as collected:
+            check_bound_block_id_range(_stages(3), [family])
+
+        assert len(collected) == 1
+        assert collected[0].code == "bound-block-id-out-of-range"
+        table = collected[0].table
+        assert table is not None
+        assert table.columns == [
+            "Family",
+            "Entity ID",
+            "Stage",
+            "Block",
+            "Declared blocks",
+        ]
+        assert table.rows == [["Bus deficit", 0, 0, 3, 3]]
+
+    def test_each_bus_deficit_key_out_of_range_is_reported_once(self) -> None:
+        family = _deficit_family(
+            (0, 0, 3, 0, 125.0),
+            (0, 0, 3, 1, None),
+            (0, 0, 4, 0, 125.0),
+            (0, 0, 4, 1, None),
+            (1, 0, 3, 0, 125.0),
+        )
+
+        with dx.collect() as collected:
+            check_bound_block_id_range(_stages(3), [family])
+
+        assert len(collected) == 1
+        table = collected[0].table
+        assert table is not None
+        assert table.rows == [
+            ["Bus deficit", 0, 0, 3, 3],
+            ["Bus deficit", 0, 0, 4, 3],
+            ["Bus deficit", 1, 0, 3, 3],
+        ]
+
+    def test_bus_deficit_rows_without_a_block_are_skipped(self) -> None:
+        family = _deficit_family((0, 0, None, 0, 125.0), (0, 0, None, 1, None))
+
+        with dx.collect() as collected:
+            check_bound_block_id_range(_stages(3), [family])
+
+        assert collected == []
+
+    def test_a_bus_deficit_finding_shows_a_dash_under_another_familys_group_id(
+        self,
+    ) -> None:
+        group_bounds = pa.table(
+            {
+                "hydro_id": pa.array([0], type=pa.int32()),
+                "hydro_unit_group_id": pa.array([2], type=pa.int32()),
+                "stage_id": pa.array([0], type=pa.int32()),
+                "block_id": pa.array([3], type=pa.int32()),
+                "max_generation_mw": pa.array([10.0], type=pa.float64()),
+            }
+        )
+        families = [
+            _deficit_family((0, 0, 3, 0, 125.0), (0, 0, 3, 1, None)),
+            BoundFamily(
+                "Hydro unit group",
+                "hydro_id",
+                group_bounds,
+                group_column="hydro_unit_group_id",
+            ),
+        ]
+
+        with dx.collect() as collected:
+            check_bound_block_id_range(_stages(3), families)
+
+        table = collected[0].table
+        assert table is not None
+        assert table.columns[2] == "Group ID"
+        assert table.rows == [
+            ["Bus deficit", 0, "-", 0, 3, 3],
+            ["Hydro unit group", 0, 2, 0, 3, 3],
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Rule 38 — check_block_id_not_on_anticipated_thermal
@@ -1309,6 +1494,8 @@ class TestBlockIdNotOnAnticipatedThermal:
         assert diag.severity is Severity.ERROR
         assert diag.code == "thermal-bound-block-id-on-anticipated"
         assert diag.table is not None
+        assert diag.table.columns == ["Thermal ID", "Stage", "Block"]
+        assert diag.table.caption == "Stage and block ids are 0-based."
         row = diag.table.rows[0]
         assert row[0] == 0  # thermal id
         assert row[1] == 2  # stage
@@ -1478,6 +1665,301 @@ class TestDiversionHasChannel:
         assert "hydro-diversion-without-channel" in str(exc_info.value)
 
 
+def _buses(*curves: list[float] | None) -> dict:
+    """``buses.json`` whose bus ``i`` lists the ``i``-th curve of costs as its
+    own ``deficit_segments``, or none when that curve is ``None``."""
+    entries: list[dict] = []
+    for bus_id, costs in enumerate(curves):
+        entry: dict = {"id": bus_id, "name": f"Bus {bus_id}"}
+        if costs is not None:
+            entry["deficit_segments"] = [
+                {"depth_mw": None if i == len(costs) - 1 else 100.0, "cost": cost}
+                for i, cost in enumerate(costs)
+            ]
+        entries.append(entry)
+    return {"buses": entries}
+
+
+_TWO_TIER = [500.0, 5000.0]
+_NAN = float("nan")
+_INF = float("inf")
+
+
+def _curve_findings(buses: dict, bus_deficit: pa.Table | None) -> list[dx.Diagnostic]:
+    with dx.collect() as collected:
+        check_bus_deficit_curves(buses, bus_deficit)
+    return list(collected)
+
+
+class TestBusDeficitCurves:
+    @pytest.mark.parametrize(
+        ("curves", "rows"),
+        [
+            pytest.param(
+                [_TWO_TIER],
+                [(0, 0, None, 0, 100.0), (0, 0, None, 1, None)],
+                id="valid-curve",
+            ),
+            pytest.param(
+                [_TWO_TIER],
+                [(0, 0, None, 0, 0.0), (0, 0, None, 1, None)],
+                id="zero-depth",
+            ),
+            pytest.param(
+                [_TWO_TIER],
+                [(9, 0, None, 0, -5.0)],
+                id="undeclared-bus-is-skipped",
+            ),
+            pytest.param(
+                [_TWO_TIER, None],
+                [(1, 0, None, 0, -5.0)],
+                id="bus-without-its-own-list-is-skipped",
+            ),
+            pytest.param(
+                [[500.0, _NAN]],
+                [(0, 0, None, 0, 100.0), (0, 0, None, 1, None)],
+                id="nan-cost",
+            ),
+            pytest.param(
+                [[500.0, _INF]],
+                [(0, 0, None, 0, 100.0), (0, 0, None, 1, None)],
+                id="infinite-cost",
+            ),
+        ],
+    )
+    def test_a_curve_novomodelo_accepts_gives_no_finding(
+        self, curves: list[list[float] | None], rows: list[tuple]
+    ) -> None:
+        assert _curve_findings(_buses(*curves), _deficit_rows(*rows)) == []
+
+    def test_no_table_gives_no_finding(self) -> None:
+        assert _curve_findings(_buses(_TWO_TIER), None) == []
+
+    def test_an_empty_table_gives_no_finding(self) -> None:
+        empty = _deficit_rows((0, 0, None, 0, 100.0)).slice(0, 0)
+
+        assert _curve_findings(_buses(_TWO_TIER), empty) == []
+
+    @pytest.mark.parametrize(
+        ("rows", "listed"),
+        [
+            pytest.param([(0, 0, None, 0, 100.0)], "0", id="missing"),
+            pytest.param(
+                [(0, 0, None, 0, 100.0), (0, 0, None, 2, None)], "0, 2", id="gapped"
+            ),
+            pytest.param(
+                [(0, 0, None, 0, 100.0), (0, 0, None, 1, 200.0), (0, 0, None, 2, None)],
+                "0, 1, 2",
+                id="extra",
+            ),
+        ],
+    )
+    def test_a_key_that_lacks_or_adds_a_segment_is_incomplete(
+        self, rows: list[tuple], listed: str
+    ) -> None:
+        findings = _curve_findings(_buses(_TWO_TIER), _deficit_rows(*rows))
+
+        assert [(d.code, d.severity) for d in findings] == [
+            ("bus-deficit-curve-incomplete", Severity.ERROR)
+        ]
+        assert findings[0].table is not None
+        assert findings[0].table.rows == [[0, 0, "stage-wide", listed, 2]]
+
+    def test_an_incomplete_key_is_not_curve_checked(self) -> None:
+        findings = _curve_findings(
+            _buses(_TWO_TIER), _deficit_rows((0, 0, None, 0, -5.0))
+        )
+
+        assert [d.code for d in findings] == ["bus-deficit-curve-incomplete"]
+
+    def test_a_repeated_segment_is_left_to_the_duplicate_check(self) -> None:
+        """Indices 0, 1, 1 cover the curve, and the repeat is the duplicate
+        check's; the negative depth would be a defect if the key were curve-checked."""
+        rows = _deficit_rows(
+            (0, 0, None, 0, -5.0), (0, 0, None, 1, None), (0, 0, None, 1, None)
+        )
+
+        assert _curve_findings(_buses(_TWO_TIER), rows) == []
+
+    @pytest.mark.parametrize("block", [None, 2])
+    @pytest.mark.parametrize(
+        ("costs", "depths", "segment", "words"),
+        [
+            pytest.param(
+                [500.0, 0.0],
+                (100.0, None),
+                1,
+                "Cost not positive",
+                id="cost-not-positive",
+            ),
+            pytest.param(
+                [500.0, 5000.0],
+                (100.0, 200.0),
+                1,
+                "Depth on the last segment",
+                id="depth-on-the-last-segment",
+            ),
+            pytest.param(
+                [500.0, 5000.0, 4000.0],
+                (100.0, 200.0, None),
+                2,
+                "Cost not above the previous segment",
+                id="cost-not-above-the-previous",
+            ),
+            pytest.param(
+                [500.0, 5000.0, 9000.0],
+                (100.0, None, None),
+                1,
+                "No depth before the last segment",
+                id="no-depth-before-the-last",
+            ),
+            pytest.param(
+                [500.0, 5000.0],
+                (_INF, None),
+                0,
+                "Depth not finite",
+                id="infinite-depth",
+            ),
+            pytest.param(
+                [500.0, 5000.0],
+                (_NAN, None),
+                0,
+                "Depth not finite",
+                id="nan-depth",
+            ),
+            pytest.param(
+                [500.0, 5000.0],
+                (-5.0, None),
+                0,
+                "Depth below zero",
+                id="depth-below-zero",
+            ),
+            pytest.param(
+                [0.0, 5000.0],
+                (-5.0, None),
+                0,
+                "Cost not positive",
+                id="cost-outranks-depth",
+            ),
+            pytest.param(
+                [5000.0, 500.0],
+                (-5.0, None),
+                1,
+                "Cost not above the previous segment",
+                id="cost-order-outranks-depth",
+            ),
+        ],
+    )
+    def test_a_curve_novomodelo_rejects_names_its_first_defect(
+        self,
+        costs: list[float],
+        depths: tuple[float | None, ...],
+        segment: int,
+        words: str,
+        block: int | None,
+    ) -> None:
+        rows = _deficit_rows(
+            *((0, 0, block, index, depth) for index, depth in enumerate(depths))
+        )
+
+        findings = _curve_findings(_buses(costs), rows)
+
+        assert [(d.code, d.severity) for d in findings] == [
+            ("bus-deficit-curve-invalid", Severity.ERROR)
+        ]
+        assert findings[0].table is not None
+        cell = "stage-wide" if block is None else block
+        assert findings[0].table.rows == [[0, 0, cell, segment, words]]
+
+    def test_a_segment_the_rows_list_out_of_order_is_paired_with_its_own_cost(
+        self,
+    ) -> None:
+        rows = _deficit_rows((0, 0, None, 1, None), (0, 0, None, 0, -5.0))
+
+        findings = _curve_findings(_buses(_TWO_TIER), rows)
+
+        assert findings[0].table is not None
+        assert findings[0].table.rows == [[0, 0, "stage-wide", 0, "Depth below zero"]]
+
+    @pytest.mark.parametrize(
+        "buses",
+        [
+            pytest.param({}, id="no-bus-list"),
+            pytest.param({"buses": None}, id="bus-list-not-a-list"),
+            pytest.param({"buses": ["bus 0"]}, id="entry-not-a-mapping"),
+            pytest.param(
+                {"buses": [{"id": "0", "deficit_segments": [{"cost": 500.0}]}]},
+                id="id-not-an-int",
+            ),
+            pytest.param(
+                {"buses": [{"id": 0, "deficit_segments": "none"}]},
+                id="segments-not-a-list",
+            ),
+            pytest.param(
+                {"buses": [{"id": 0, "deficit_segments": [{"depth_mw": None}]}]},
+                id="segment-without-a-cost",
+            ),
+        ],
+    )
+    def test_a_malformed_bus_entry_is_skipped(self, buses: dict) -> None:
+        rows = _deficit_rows((0, 0, None, 0, -5.0))
+
+        assert _curve_findings(buses, rows) == []
+
+    def test_each_finding_leads_with_ids_and_follows_the_sorted_key_order(
+        self,
+    ) -> None:
+        """Rows come block 1 before the stage-wide key, and a key's segments
+        in reverse; each table lists the stage-wide key first."""
+        rows = _deficit_rows(
+            (0, 1, 1, 1, None),
+            (0, 1, 1, 0, -5.0),
+            (0, 1, None, 0, -5.0),
+            (0, 1, None, 1, None),
+            (0, 0, 1, 0, 100.0),
+            (0, 0, None, 0, 100.0),
+        )
+
+        findings = _curve_findings(_buses(_TWO_TIER), rows)
+
+        assert [d.code for d in findings] == [
+            "bus-deficit-curve-incomplete",
+            "bus-deficit-curve-invalid",
+        ]
+        assert [d.title for d in findings] == [
+            "Deficit depth curves with a segment missing or extra (2)",
+            "Deficit depth curves Novomodelo rejects (2)",
+        ]
+        for finding in findings:
+            assert finding.severity is Severity.ERROR
+            assert finding.category == "Converted case checks"
+            assert (
+                "constraints/penalty_overrides_bus_deficit.parquet" in finding.summary
+            )
+            assert "system/buses.json" in finding.summary
+            assert finding.table is not None
+            assert finding.table.caption == "Stage and block ids are 0-based."
+        incomplete, invalid = (d.table for d in findings)
+        assert incomplete is not None
+        assert incomplete.columns == [
+            "Bus ID",
+            "Stage",
+            "Block",
+            "Segments listed",
+            "Segments on the bus",
+        ]
+        assert incomplete.rows == [
+            [0, 0, "stage-wide", "0", 2],
+            [0, 0, 1, "0", 2],
+        ]
+        assert invalid is not None
+        assert invalid.columns == ["Bus ID", "Stage", "Block", "Segment", "Defect"]
+        assert invalid.rows == [
+            [0, 1, "stage-wide", 0, "Depth below zero"],
+            [0, 1, 1, 0, "Depth below zero"],
+        ]
+
+
 # ---------------------------------------------------------------------------
 # run_and_gate
 # ---------------------------------------------------------------------------
@@ -1528,62 +2010,3 @@ class TestRunAndGate:
             )
 
         assert run_and_gate(run_checks) is None
-
-
-# ---------------------------------------------------------------------------
-# run_and_gate over the NEWAVE pipeline's four-check closure
-# ---------------------------------------------------------------------------
-
-
-class TestNewaveEmissionGate:
-    """Mirrors pipeline.py's ``_run_checks`` closure order: rule 43, rule 41,
-    rule 36, then the block_id-range rule."""
-
-    def _run_checks(
-        self,
-        hydros: dict,
-        stages: dict,
-        bound_families: list[BoundFamily],
-        hydro_bounds: pa.Table | None,
-    ) -> None:
-        check_hydro_bounds_no_raising(hydros, hydro_bounds)
-        check_unit_group_envelope(hydros)
-        check_bound_row_uniqueness(bound_families)
-        check_bound_block_id_range(stages, bound_families)
-
-    def test_duplicate_bound_row_raises_emission_check_error(self) -> None:
-        hydros = _hydros(_hydro(0, max_turbined_m3s=100.0, max_generation_mw=50.0))
-        stages = _stages(2)
-        hydro_bounds = pa.table(
-            {
-                "hydro_id": pa.array([0, 0], type=pa.int32()),
-                "stage_id": pa.array([0, 0], type=pa.int32()),
-                "max_turbined_m3s": pa.array([10.0, 20.0], type=pa.float64()),
-            }
-        )
-        bound_families = [BoundFamily("Hydro", "hydro_id", hydro_bounds)]
-
-        with pytest.raises(EmissionCheckError) as exc_info:
-            run_and_gate(
-                lambda: self._run_checks(hydros, stages, bound_families, hydro_bounds)
-            )
-
-        assert "bound-row-duplicate" in str(exc_info.value)
-
-    def test_clean_bound_set_returns_none(self) -> None:
-        hydros = _hydros(_hydro(0, max_turbined_m3s=100.0, max_generation_mw=50.0))
-        stages = _stages(2)
-        hydro_bounds = pa.table(
-            {
-                "hydro_id": pa.array([0], type=pa.int32()),
-                "stage_id": pa.array([0], type=pa.int32()),
-                "max_turbined_m3s": pa.array([10.0], type=pa.float64()),
-            }
-        )
-        bound_families = [BoundFamily("Hydro", "hydro_id", hydro_bounds)]
-
-        result = run_and_gate(
-            lambda: self._run_checks(hydros, stages, bound_families, hydro_bounds)
-        )
-
-        assert result is None

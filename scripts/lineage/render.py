@@ -77,6 +77,7 @@ CANONICAL_ORDER = (
     "pumping_bounds.parquet",
     "contract_bounds.parquet",
     "penalty_overrides_bus.parquet",
+    "penalty_overrides_bus_deficit.parquet",
     "penalty_overrides_hydro.parquet",
     "generic_constraints.json",
     "generic_constraint_bounds.parquet",

@@ -26,13 +26,20 @@ semantic validation layer):
   ``unit_groups[]`` entry for that ``(hydro_id, hydro_unit_group_id)``
   declares.
 - Rule 36 — :func:`check_bound_row_uniqueness`
-  (``block_bounds.rs::check_duplicate_bound_rows``).
+  (``block_bounds.rs::check_duplicate_bound_rows``; for the bus deficit
+  family, on the key alone,
+  ``block_bounds.rs::check_duplicate_bus_deficit_rows``).
 - The ``block_id``-range rule — :func:`check_bound_block_id_range`
-  (``block_bounds.rs::check_bound_block_id_range``).
+  (``block_bounds.rs::check_bound_block_id_range``; for the bus deficit
+  family, once per key).
 - Rule 38 — :func:`check_block_id_not_on_anticipated_thermal`
   (``block_bounds.rs::check_block_id_on_anticipated_thermal``).
 - Rule 46 — :func:`check_diversion_has_channel`
   (``hydro.rs::check_diversion_requires_channel``).
+- The bus deficit curve rules — :func:`check_bus_deficit_curves`
+  (``bus_deficit_overrides.rs::check_override_key_completeness`` and
+  ``bus_deficit_overrides.rs::check_override_curves``, the latter through
+  ``deficit_curve.rs::check_deficit_curve``).
 
 This module must not import either pipeline — they import it — so it stays
 unit-testable against hand-built artifacts.
@@ -40,6 +47,7 @@ unit-testable against hand-built artifacts.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -48,6 +56,10 @@ from typing import NamedTuple
 
 import pyarrow as pa
 
+from novomodelo_bridge.core.bus_deficit import (
+    DeficitCurveDefect,
+    deficit_curve_violation,
+)
 from novomodelo_bridge.core.diagnostics import (
     ColumnJustify,
     Diagnostic,
@@ -68,6 +80,8 @@ _LOG = logging.getLogger(__name__)
 _CATEGORY = "Converted case checks"
 
 _REJECTED = "Novomodelo rejects such a case when it loads it, so the conversion stops."
+
+_STAGE_BLOCK_CAPTION = "Stage and block ids are 0-based."
 
 #: For a finding only a conversion defect can produce: the deck is not at fault.
 _DEFECT_REMEDIATION = (
@@ -142,12 +156,18 @@ class BoundFamily:
     hydro_unit_group_id, stage_id, block_id, column)``.
     ``None`` (the default) keys on *entity_column*, ``stage_id`` and
     ``block_id`` alone.
+
+    *key_only*, when true, makes both row-level checks treat each row as a key
+    alone: a repeated key is reported once whatever the value columns hold,
+    null included, and an out-of-range key is reported once however many
+    consecutive rows share it.
     """
 
     label: str
     entity_column: str
     table: pa.Table | None
     group_column: str | None = None
+    key_only: bool = False
 
 
 def _hydro_declared(hydros: Mapping[str, object]) -> dict[int, dict[str, float]]:
@@ -1207,7 +1227,7 @@ def check_bound_row_uniqueness(families: Sequence[BoundFamily]) -> None:
         if family.group_column is not None:
             key_columns.add(family.group_column)
         value_columns = [c for c in table.column_names if c not in key_columns]
-        if not value_columns:
+        if not value_columns and not family.key_only:
             continue
 
         entity_ids = table[family.entity_column].to_pylist()
@@ -1222,6 +1242,28 @@ def check_bound_row_uniqueness(families: Sequence[BoundFamily]) -> None:
             if family.group_column is not None
             else [None] * table.num_rows
         )
+        if family.key_only:
+            seen_keys: set[tuple[int, int | None, int, int | None]] = set()
+            reported_keys: set[tuple[int, int | None, int, int | None]] = set()
+            for entity_id, group_id, stage_id, block_id in zip(
+                entity_ids, group_ids, stage_ids, block_ids, strict=True
+            ):
+                key = (entity_id, group_id, stage_id, block_id)
+                if key in seen_keys and key not in reported_keys:
+                    reported_keys.add(key)
+                    raw_findings.append(
+                        _RowUniquenessFinding(
+                            label=family.label,
+                            entity_id=entity_id,
+                            group_id=group_id,
+                            has_group=family.group_column is not None,
+                            stage_id=stage_id,
+                            block_id=block_id,
+                            column="-",
+                        )
+                    )
+                seen_keys.add(key)
+            continue
         column_values = {c: table[c].to_pylist() for c in value_columns}
 
         seen: set[tuple[int, int | None, int, int | None, str]] = set()
@@ -1287,6 +1329,7 @@ def check_bound_row_uniqueness(families: Sequence[BoundFamily]) -> None:
             table=DiagnosticTable(
                 columns=columns,
                 rows=findings,
+                caption=_STAGE_BLOCK_CAPTION,
             ),
             remediation=_DEFECT_REMEDIATION,
         ),
@@ -1354,14 +1397,16 @@ def check_bound_block_id_range(
         if "block_id" not in table.column_names:
             continue
 
+        has_group = family.group_column is not None and not family.key_only
         entity_ids = table[family.entity_column].to_pylist()
         stage_ids = table["stage_id"].to_pylist()
         block_ids = table["block_id"].to_pylist()
         group_ids = (
             table[family.group_column].to_pylist()
-            if family.group_column is not None
+            if has_group
             else [None] * table.num_rows
         )
+        reported: set[tuple[int, int, int]] = set()
         for entity_id, group_id, stage_id, block_id in zip(
             entity_ids, group_ids, stage_ids, block_ids, strict=True
         ):
@@ -1371,12 +1416,16 @@ def check_bound_block_id_range(
             if declared_count is None:
                 continue
             if block_id < 0 or block_id >= declared_count:
+                key = (entity_id, stage_id, block_id)
+                if family.key_only and key in reported:
+                    continue
+                reported.add(key)
                 raw_findings.append(
                     _BlockIdRangeFinding(
                         label=family.label,
                         entity_id=entity_id,
                         group_id=group_id,
-                        has_group=family.group_column is not None,
+                        has_group=has_group,
                         stage_id=stage_id,
                         block_id=block_id,
                         declared_count=declared_count,
@@ -1392,7 +1441,7 @@ def check_bound_block_id_range(
     if show_group:
         columns.append("Group ID")
         justify.append("right")
-    columns.extend(["Stage", "block_id", "Declared blocks"])
+    columns.extend(["Stage", "Block", "Declared blocks"])
     justify.extend(["right", "right", "right"])
 
     findings: list[list[object]] = []
@@ -1418,6 +1467,7 @@ def check_bound_block_id_range(
                 columns=columns,
                 rows=findings,
                 justify=justify,
+                caption=_STAGE_BLOCK_CAPTION,
             ),
             remediation=_DEFECT_REMEDIATION,
         ),
@@ -1495,9 +1545,10 @@ def check_block_id_not_on_anticipated_thermal(
                 f"stage. {_REJECTED}"
             ),
             table=DiagnosticTable(
-                columns=["Thermal ID", "Stage", "block_id"],
+                columns=["Thermal ID", "Stage", "Block"],
                 rows=rows,
                 justify=["right", "right", "right"],
+                caption=_STAGE_BLOCK_CAPTION,
             ),
             remediation=_DEFECT_REMEDIATION,
         ),
@@ -1586,6 +1637,156 @@ def check_diversion_has_channel(
         ),
         logger=_LOG,
     )
+
+
+def _bus_deficit_costs(buses: Mapping[str, object]) -> dict[int, list[float]]:
+    """``{bus_id: [cost, ...]}`` for every ``buses.json`` entry that lists its
+    own ``deficit_segments``, each segment with a numeric cost."""
+    costs: dict[int, list[float]] = {}
+    raw_buses = buses.get("buses")
+    if not isinstance(raw_buses, list):
+        return costs
+    for bus in raw_buses:
+        if not isinstance(bus, Mapping) or not isinstance(bus.get("id"), int):
+            continue
+        segments = bus.get("deficit_segments")
+        if not isinstance(segments, list):
+            continue
+        curve: list[float] = []
+        for segment in segments:
+            cost = segment.get("cost") if isinstance(segment, Mapping) else None
+            if not isinstance(cost, int | float):
+                break
+            curve.append(float(cost))
+        else:
+            costs[bus["id"]] = curve
+    return costs
+
+
+_DEFECT_WORDS: dict[DeficitCurveDefect, str] = {
+    DeficitCurveDefect.COST_NOT_POSITIVE: "Cost not positive",
+    DeficitCurveDefect.DEPTH_ON_LAST: "Depth on the last segment",
+    DeficitCurveDefect.COST_NOT_INCREASING: "Cost not above the previous segment",
+    DeficitCurveDefect.DEPTH_MISSING: "No depth before the last segment",
+    DeficitCurveDefect.DEPTH_NOT_FINITE: "Depth not finite",
+    DeficitCurveDefect.DEPTH_NEGATIVE: "Depth below zero",
+}
+
+
+def check_bus_deficit_curves(
+    buses: Mapping[str, object],
+    bus_deficit: pa.Table | None,
+) -> None:
+    """Mirror of novomodelo's two bus-deficit override rules on *bus_deficit*
+    against each bus's curve in *buses*
+    (``bus_deficit_overrides.rs::check_override_key_completeness`` and
+    ``bus_deficit_overrides.rs::check_override_curves``, the latter through
+    ``deficit_curve.rs::check_deficit_curve``): every ``(bus, stage, block)``
+    key must list each segment of the bus's curve exactly once, and its
+    depths, paired with the bus's costs, must form a valid curve.
+
+    The curve is the bus's own ``deficit_segments`` in *buses*. A bus without
+    that list, or not declared there, is skipped, although novomodelo resolves
+    the first to the ``penalties.json`` curve: both tracks write override rows
+    only for a bus that lists its own segments. A track that writes override
+    rows for a bus without its own list must read that curve here too.
+
+    A key that repeats a segment is :func:`check_bound_row_uniqueness`'s, so it
+    is not reported here; a key reported as incomplete is not curve-checked.
+    """
+    if bus_deficit is None or bus_deficit.num_rows == 0:
+        return
+    curves = _bus_deficit_costs(buses)
+    rows = sorted(
+        zip(
+            bus_deficit["bus_id"].to_pylist(),
+            bus_deficit["stage_id"].to_pylist(),
+            bus_deficit["block_id"].to_pylist(),
+            bus_deficit["segment_index"].to_pylist(),
+            bus_deficit["depth_mw"].to_pylist(),
+            strict=True,
+        ),
+        key=lambda row: (row[0], row[1], row[2] is not None, row[2] or 0, row[3]),
+    )
+
+    incomplete: list[list[object]] = []
+    invalid: list[list[object]] = []
+    for (bus_id, stage_id, block_id), keyed in itertools.groupby(
+        rows, key=lambda row: row[:3]
+    ):
+        costs = curves.get(bus_id)
+        if costs is None:
+            continue
+        key_rows = list(keyed)
+        listed = sorted({row[3] for row in key_rows})
+        block = "stage-wide" if block_id is None else block_id
+        if listed != list(range(len(costs))):
+            incomplete.append(
+                [bus_id, stage_id, block, ", ".join(map(str, listed)), len(costs)]
+            )
+        elif len(key_rows) == len(costs):
+            violation = deficit_curve_violation(costs, [row[4] for row in key_rows])
+            if violation is not None:
+                invalid.append(
+                    [
+                        bus_id,
+                        stage_id,
+                        block,
+                        violation.segment,
+                        _DEFECT_WORDS[violation.kind],
+                    ]
+                )
+
+    if incomplete:
+        emit(
+            Diagnostic(
+                code="bus-deficit-curve-incomplete",
+                severity=Severity.ERROR,
+                category=_CATEGORY,
+                title=f"Deficit depth curves with a segment missing or extra ({len(incomplete)})",
+                summary=(
+                    "The listed deficit depth curves in "
+                    "constraints/penalty_overrides_bus_deficit.parquet do not "
+                    "list each segment of the bus's curve in system/buses.json "
+                    f"exactly once. {_REJECTED}"
+                ),
+                table=DiagnosticTable(
+                    columns=[
+                        "Bus ID",
+                        "Stage",
+                        "Block",
+                        "Segments listed",
+                        "Segments on the bus",
+                    ],
+                    rows=incomplete,
+                    caption=_STAGE_BLOCK_CAPTION,
+                ),
+                remediation=_DEFECT_REMEDIATION,
+            ),
+            logger=_LOG,
+        )
+    if invalid:
+        emit(
+            Diagnostic(
+                code="bus-deficit-curve-invalid",
+                severity=Severity.ERROR,
+                category=_CATEGORY,
+                title=f"Deficit depth curves Novomodelo rejects ({len(invalid)})",
+                summary=(
+                    "The listed deficit depth curves in "
+                    "constraints/penalty_overrides_bus_deficit.parquet break a "
+                    "rule a curve must meet, given the costs of the bus's curve "
+                    f"in system/buses.json. {_REJECTED}"
+                ),
+                table=DiagnosticTable(
+                    columns=["Bus ID", "Stage", "Block", "Segment", "Defect"],
+                    rows=invalid,
+                    caption=_STAGE_BLOCK_CAPTION,
+                ),
+                remediation=_DEFECT_REMEDIATION,
+            ),
+            logger=_LOG,
+        )
 
 
 def run_and_gate(run_checks: Callable[[], None]) -> None:

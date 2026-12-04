@@ -28,11 +28,6 @@ FLOW_SLACK_KEYS = (
 )
 
 
-def largest_deficit_cost(deficit_costs: Mapping[int, float]) -> float:
-    """The largest of the buses' deficit costs in R$/MWh, the tiers' ``max_deficit``, or 0.0 without one."""
-    return max(deficit_costs.values(), default=0.0)
-
-
 def hard_tier_cost(max_deficit: float) -> float:
     """The source model's big-M in R$/MWh: 850 times the largest deficit cost plus 50."""
     return 850.0 * max_deficit + 50.0

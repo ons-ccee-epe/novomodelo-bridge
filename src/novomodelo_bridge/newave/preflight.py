@@ -10,10 +10,10 @@ structured :class:`PreflightResult` — a ``✓/✗`` :class:`CheckItem` list pl
 
 It contains no Typer code and writes no file, so it is unit-testable with mocks
 and reusable by both the CLI command and, later, the ``--dry-run`` path. It reads
-the contents of ``dger.dat`` and of the electrical-constraint file, and runs
-``convert newave``'s electric-constraint step on a file that holds records;
-the inputs that step does not read are checked only at the discovery/structural
-level.
+the contents of ``dger.dat``, of the deficit curves of ``sistema.dat`` and of
+the electrical-constraint file, and runs ``convert newave``'s electric-constraint
+step on a file that holds records; the inputs those steps do not read are
+checked only at the discovery/structural level.
 
 The verdict is ``WILL_NOT_CONVERT`` if any check failed, else ``WARNINGS`` if any
 ``WARNING`` diagnostic was emitted, else ``OK``.
@@ -31,7 +31,7 @@ from novomodelo_bridge.core.diagnostics import (
     counted,
     finalize_diagnostics,
 )
-from novomodelo_bridge.core.errors import diagnostic_from_exception
+from novomodelo_bridge.core.errors import BridgeError, diagnostic_from_exception
 from novomodelo_bridge.core.libs_index import unread_lines_diagnostic
 from novomodelo_bridge.core.preflight import (
     CheckItem,
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
 _DISCOVERY_LABEL = "File discovery (caso.dat → arquivos.dat)"
 _PREFLIGHT_CONTEXT = "Preflight"
+_DEFICIT_LABEL = "Deficit curve of each submarket in sistema.dat"
 
 
 def _structural_checks(src: Path, files: NewaveFiles) -> list[CheckItem]:
@@ -102,9 +103,10 @@ def run_preflight(
     :class:`Diagnostic` and the result is returned immediately with verdict
     ``WILL_NOT_CONVERT`` — nothing propagates. On successful discovery it adds the
     required-files-present check, a per-absent-optional advisory (``INFO``),
-    the ``dger.dat`` advisories and structural sanity checks, then computes the
-    verdict. *study_months* and *post_study_months* are ``convert newave``'s
-    options as given; ``None`` checks the deck's study and post-study.
+    the ``dger.dat`` advisories, the ``sistema.dat`` deficit-curve check and
+    structural sanity checks, then computes the verdict. *study_months* and
+    *post_study_months* are ``convert newave``'s options as given; ``None``
+    checks the deck's study and post-study.
 
     This function writes no file and raises nothing for a missing input.
     """
@@ -145,6 +147,10 @@ def run_preflight(
     dger_checks, dger_diags = _dger_advisories(case)
     checks.extend(dger_checks)
     diagnostics.extend(dger_diags)
+
+    deficit_check, deficit_diags = _deficit_curve_check(case)
+    checks.append(deficit_check)
+    diagnostics.extend(deficit_diags)
 
     checks.extend(_structural_checks(src, files))
 
@@ -296,6 +302,29 @@ def _electric_translation(
             diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT),
         ]
     return [], found
+
+
+def _deficit_curve_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]:
+    """The deficit curves read as ``convert newave`` reads them: a failed check
+    carrying the conversion's diagnostic for a curve it refuses."""
+    from novomodelo_bridge.newave.converters.network import deficit_curves
+
+    try:
+        curves = deficit_curves(case)
+    except BridgeError as exc:
+        return (
+            CheckItem(label=_DEFICIT_LABEL, passed=False, detail=str(exc)),
+            [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)],
+        )
+    real = sum(not curve.fictitious for curve in curves.submarkets)
+    return (
+        CheckItem(
+            label=_DEFICIT_LABEL,
+            passed=True,
+            detail=f"{counted(real, 'submarket')} priced",
+        ),
+        [],
+    )
 
 
 def _discovery_failure(exc: Exception) -> PreflightResult:

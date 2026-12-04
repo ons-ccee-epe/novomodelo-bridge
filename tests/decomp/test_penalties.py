@@ -24,7 +24,6 @@ from novomodelo_bridge.decomp.converters.penalties import (
     flow_slack_cost,
     hard_tier_cost,
     inflow_slack_cost,
-    largest_deficit_cost,
     max_equivalent_productivity,
     max_productivity,
     volume_slack_cost,
@@ -143,11 +142,6 @@ def test_max_productivity_is_order_free_and_defaults_to_one() -> None:
     assert max_productivity([0.0, 6.3, 2.1]) == 6.3
     assert max_productivity([2.1, 6.3, 0.0]) == 6.3
     assert max_productivity([]) == 1.0
-
-
-def test_largest_deficit_cost_is_the_highest_bus_cost_or_zero() -> None:
-    assert largest_deficit_cost({0: 4500.0, 1: 8291.25, 2: 0.0}) == 8291.25
-    assert largest_deficit_cost({}) == 0.0
 
 
 def test_max_equivalent_productivity_reads_the_equivalent_column() -> None:

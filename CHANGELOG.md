@@ -16,6 +16,13 @@ links are cobre-bridge's.
 
 ### Added
 
+#### Both tracks
+
+- **`convert newave` and `convert decomp` check the deficit depths they write
+  to `constraints/penalty_overrides_bus_deficit.parquet`.** A missing or extra
+  segment (`bus-deficit-curve-incomplete`) or a curve Novomodelo rejects
+  (`bus-deficit-curve-invalid`) stops the conversion; report it with the deck.
+
 #### NEWAVE
 
 - **`convert newave --study-months N` keeps only the first N study months.**
@@ -68,6 +75,10 @@ links are cobre-bridge's.
   `boundary_conditions.json`** and the post-study lists of `stages.json`, not
   `initial_conditions.json` and `post_study_stages.json`. Run the case on
   novomodelo 0.23 and update old readers; results hold.
+- **`convert newave` and `convert decomp` write per-stage, per-load-block
+  deficit depths to `constraints/penalty_overrides_bus_deficit.parquet`.**
+  Results change for NEWAVE decks with two or more deficit tiers; reconvert
+  them.
 - **`convert newave` and `convert decomp` convert an electrical-constraint term
   multiplied or divided by a number written after it** (`ger_usih(66) * 2`),
   which they refused.
@@ -82,9 +93,16 @@ links are cobre-bridge's.
   unknown name or a condition on an LP term stops it (`source-field-parse`), as
   do `se` branches of different terms (`source-unsupported`); an undeclared
   subsystem's `ener_interc` drops its constraint. Results change; reconvert.
+- **BREAKING: `convert newave` and `check newave` stop with `source-field-parse`
+  on a `sistema.dat` deficit curve with an unpriced declared tier, a blank or
+  negative depth, or non-increasing costs.** So does an unreadable submarket
+  code. Fix the deck.
 - **`convert newave` splits each backward trial point into at most five
   opening blocks in `config.json`, instead of two:** the backward pass of a run
   with many workers waits less. Results change; reconvert NEWAVE cases.
+- **`convert newave` ignores priced `sistema.dat` deficit tiers past the
+  declared count.** Results change for decks that price them; reconvert those
+  NEWAVE cases.
 
 #### DECOMP
 
@@ -106,10 +124,21 @@ links are cobre-bridge's.
 - **BREAKING: `convert decomp` stops with `source-unsupported` on a LIBS
   electrical file that declares its own `carga_ande`** and reads the Itaipu
   submarket or system load beside an `RI` ANDE load. Rename the declaration.
+- **BREAKING: `convert decomp`, `check decomp` and `compare decomp` refuse more
+  `dadger.rvN` `CD` curves.** A blank, zero or non-increasing cost or a stage
+  outside the study gives `source-field-parse`; a curve starting after stage 1
+  or a loaded subsystem with no `CD` gives `source-unsupported`. Fix the deck.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
   times the deficit cost, and an `HE` record at its own positive penalty
   whatever its field 9:** one without a penalty takes the big-M, and `HV`
   slacks are charged per hm³. Results change; reconvert DECOMP cases.
+- **The bridge requires idecomp 1.19.0 or newer**, which reads `dadger.rvN`
+  fields in the columns of the DECOMP manual, as DECOMP does. `convert decomp`
+  results change for decks the older releases read otherwise; reconvert them.
+- **`convert decomp` and `compare decomp` take several `dadger.rvN` `CD` deficit
+  curves per subsystem, and limits below 100 %.** Each curve is one deficit
+  segment, and compare prices the deficit curve by curve. Limits that add up to
+  under 100 % of a load block are refused; make them reach 100 %.
 
 #### Check
 
@@ -135,6 +164,9 @@ links are cobre-bridge's.
 
 ### Removed
 
+- **BREAKING: `convert newave` no longer reports
+  `deficit-depth-from-mean-load`:** the converted deficit depths follow each
+  stage's load. Update scripts that filter on it.
 - **`convert decomp` reports its electrical translation as
   `decomp-libs-electrical-translated`**, no longer as
   `decomp-libs-electrical-converted` or `decomp-libs-electrical-present`.
@@ -151,6 +183,8 @@ links are cobre-bridge's.
 
 ### Fixed
 
+#### NEWAVE
+
 - **`convert newave` dropped a filling plant's modif.dat and ghmin.dat limits
   until all its machines were in** and let an expanding plant exceed its
   machines in service. The limits now hold within those machines; a VAZMINT
@@ -159,12 +193,28 @@ links are cobre-bridge's.
   simulation (`tipo_simulacao_final` 2) at random**, repeating some and leaving
   others out. Each start year is now simulated once, as in NEWAVE. Results
   change; reconvert NEWAVE cases.
-- **`check decomp` stopped on a `dadgnl.rvN` week inside the study that
-  declares no patamar durations**, which `convert decomp` converts; it now
-  reads the week as the conversion does.
+- **`convert newave` priced deficit at a fictitious submarket at the first
+  submarket's first deficit tier** on decks with two or more tiers.
+  Deficit and excess there now cost the highest deficit cost of the real
+  submarkets, so results change for those decks; reconvert them.
+
+#### DECOMP
+
 - **`convert decomp` stopped with `unexpected-error`, and `check decomp` passed,
   on Itaipu `MP`/`FD` rows that do not cut it into two frequency halves.** Both
   now stop with `source-field-parse` naming the record; correct the deck.
+
+#### Check
+
+- **`check decomp` stopped on a `dadgnl.rvN` week inside the study that
+  declares no patamar durations**, which `convert decomp` converts; it now
+  reads the week as the conversion does.
+
+#### Compare and dashboard
+
+- **`compare newave` crashed with a traceback on a deck `convert newave`
+  refuses**, such as one with an unreadable `sistema.dat` submarket code. It
+  now exits 1 with the error, inside the `--json` envelope too.
 
 ## [0.22.1] - 2026-11-24
 

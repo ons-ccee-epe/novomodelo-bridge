@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case
 from tests.newave.conftest import (
     _hydro_case,
     _make_confhd_df,
+    _make_deficit_df,
     _make_sistema_mock,
     _make_thermal_dger,
     _thermal_readers,
@@ -247,14 +250,18 @@ def _fict_cadastro(rho: dict[int, float]) -> pd.DataFrame:
     ).set_index("codigo_usina")
 
 
-def _build_from_frames(confhd_df: pd.DataFrame, cadastro: pd.DataFrame) -> NewaveIdMap:
+def _build_from_frames(
+    confhd_df: pd.DataFrame,
+    cadastro: pd.DataFrame,
+    deficit_df: pd.DataFrame | None = None,
+) -> NewaveIdMap:
     """Build the id map from in-memory frames with the structural fictitious set."""
     from novomodelo_bridge.newave.id_map import build_id_map_from_readers
     from novomodelo_bridge.newave.plants import fictitious_codes
 
     confhd = MagicMock(usinas=confhd_df)
     conft = MagicMock(usinas=pd.DataFrame({"codigo_usina": []}))
-    sistema = MagicMock(custo_deficit=None)
+    sistema = MagicMock(custo_deficit=deficit_df)
     ree_file = MagicMock(rees=None)
     fictitious = fictitious_codes(
         confhd_df, cadastro, pumping_related_codes=frozenset()
@@ -320,3 +327,39 @@ class TestBuildIdMap:
 
         assert 1 in id_map.all_hydro_codes
         assert 2 in id_map.all_hydro_codes
+
+
+def _deficit_with_unreadable_code(unreadable: float | None) -> pd.DataFrame:
+    deficit = _make_deficit_df(n_patamares=2).astype({"codigo_submercado": object})
+    deficit.loc[deficit["codigo_submercado"] == 2, "codigo_submercado"] = unreadable
+    return deficit
+
+
+class TestDeficitBlockCodes:
+    def test_the_codes_follow_the_row_order(self) -> None:
+        from novomodelo_bridge.newave.id_map import deficit_block_codes
+
+        deficit = _make_deficit_df(n_patamares=2).iloc[::-1]
+
+        assert deficit_block_codes(deficit) == [99, 99, 2, 2, 1, 1]
+
+    @pytest.mark.parametrize("unreadable", [None, math.nan], ids=["none", "nan"])
+    def test_a_row_without_a_readable_code_is_refused(
+        self, unreadable: float | None
+    ) -> None:
+        from novomodelo_bridge.newave.id_map import deficit_block_codes
+
+        with pytest.raises(FieldParseError) as refused:
+            deficit_block_codes(_deficit_with_unreadable_code(unreadable))
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "NUM"
+        assert "submarket named 'S' no readable code" in str(refused.value)
+
+    def test_the_id_map_refuses_a_row_without_a_readable_code(self) -> None:
+        with pytest.raises(FieldParseError, match="submarket named 'S' no readable"):
+            _build_from_frames(
+                _make_confhd_df(),
+                pd.DataFrame(),
+                deficit_df=_deficit_with_unreadable_code(None),
+            )

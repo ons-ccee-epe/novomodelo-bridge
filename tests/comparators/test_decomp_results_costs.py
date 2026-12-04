@@ -23,6 +23,8 @@ from novomodelo_bridge.comparators.decomp.results import (
     _bus_side,
     _cost_frames,
     _decomp_convergence_frame,
+    _deficit_step_cost,
+    _overview_cost_fields,
     _probability_weighted_stage_cost,
     _ree_result_comparisons,
     _scenario_probabilities,
@@ -33,6 +35,9 @@ from novomodelo_bridge.comparators.decomp.results import (
 )
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.bus_deficit import BusDeficitCurve
+from novomodelo_bridge.core.errors import UnsupportedSourceError
+from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.comparators.conftest import (
     _balance_fixture,
@@ -130,6 +135,11 @@ def _dec_oper_sist_frame(
 
 def _no_deficit_frame() -> pl.DataFrame:
     return _dec_oper_sist_frame([(1, 1, 1, 1, 168.0, 0.0)])
+
+
+def _one_curve(cost: float) -> BusDeficitCurve:
+    """A one-curve subsystem over the one-stage, two-block frames below."""
+    return BusDeficitCurve(0, (cost,), (((None,), (None,)),))
 
 
 class TestCostFrames:
@@ -275,12 +285,83 @@ class TestCostFrames:
         )
         self._patch(monkeypatch, sist=sist)
 
-        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: 1000.0, 2: 2000.0})
+        nw_costs, _nw_sin, _gnl = _cost_frames(
+            tmp_path, {1: _one_curve(1000.0), 2: _one_curve(2000.0)}
+        )
 
         # (10 * 5 + 2 * 10) MWh x 1000 $/MWh = 70 k$ in scenario 1 of stage 1,
         # 35 k$ as the stage expectation.
         assert nw_costs["DEFICIT"] == pytest.approx(35_000.0)
         assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(703_000.0)
+
+    def test_the_deficit_fills_the_curves_in_cost_order(self) -> None:
+        assert _deficit_step_cost((1000.0,), (None,), 7.0) == pytest.approx(7000.0)
+        assert _deficit_step_cost(
+            (1.0, 2.0, 4.0), (2.0, 3.0, None), 10.0
+        ) == pytest.approx(28.0)
+        assert _deficit_step_cost(
+            (1.0, 2.0, 4.0), (2.0, 3.0, None), 1.5
+        ) == pytest.approx(1.5)
+        assert _deficit_step_cost((1.0, 2.0), (0.0, None), 5.0) == pytest.approx(10.0)
+
+    def test_a_two_curve_deficit_fills_the_cheap_curve_first(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        sist = _dec_oper_sist_frame([(1, 1, 1, 1, 5.0, 10.0), (1, 1, 2, 1, 10.0, 2.0)])
+        self._patch(monkeypatch, sist=sist)
+        two_curves = BusDeficitCurve(0, (1000.0, 3000.0), (((4.0, None), (4.0, None)),))
+
+        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: two_curves})
+
+        # Block 1: (4 x 1000 + 6 x 3000) $/h x 5 h = 110 k$; block 2: 2 MW x
+        # 1000 $/MWh x 10 h = 20 k$; 130 k$ in scenario 1, 65 k$ expected.
+        assert nw_costs["DEFICIT"] == pytest.approx(65_000.0)
+
+    def test_the_deficit_is_priced_when_the_block_number_is_read_as_a_float(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        sist = _dec_oper_sist_frame(
+            [
+                (1, 1, 1, 1, 5.0, 10.0),
+                (1, 1, 2, 1, 10.0, 2.0),
+                (1, 1, None, 1, 15.0, 4.666),
+            ]
+        ).with_columns(pl.col("patamar").cast(pl.Float64))
+        self._patch(monkeypatch, sist=sist)
+        two_curves = BusDeficitCurve(0, (1000.0, 3000.0), (((4.0, None), (4.0, None)),))
+
+        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: two_curves})
+
+        assert nw_costs["DEFICIT"] == pytest.approx(65_000.0)
+
+    def test_a_deficit_outside_the_calendar_leaves_the_slack_with_one_finding(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        sist = _dec_oper_sist_frame([(1, 1, 1, 1, 5.0, 10.0), (1, 1, 3, 1, 5.0, 4.0)])
+        self._patch(monkeypatch, sist=sist)
+
+        with dx.collect() as collected:
+            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: _one_curve(1000.0)})
+
+        assert "DEFICIT" not in nw_costs
+        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
+        [diag] = collected
+        assert diag.code == "report-file-unreadable"
+        assert "subsystem 1 a deficit at estagio 1, patamar 3" in " ".join(diag.notes)
+
+    def test_a_float_block_number_outside_the_calendar_is_named_as_an_integer(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        sist = _dec_oper_sist_frame([(1, 1, 3, 1, 5.0, 4.0)]).with_columns(
+            pl.col("patamar").cast(pl.Float64)
+        )
+        self._patch(monkeypatch, sist=sist)
+
+        with dx.collect() as collected:
+            _cost_frames(tmp_path, {1: _one_curve(1000.0)})
+
+        [diag] = collected
+        assert "estagio 1, patamar 3, which" in " ".join(diag.notes)
 
     def test_deficit_without_a_cd_cost_is_reported_and_stays_in_the_slack(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -289,7 +370,7 @@ class TestCostFrames:
         self._patch(monkeypatch, sist=sist)
 
         with dx.collect() as collected:
-            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: 1000.0})
+            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: _one_curve(1000.0)})
 
         assert "DEFICIT" not in nw_costs
         assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
@@ -520,7 +601,7 @@ class TestCostFrames:
         )
 
         with dx.collect() as collected:
-            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: 1000.0})
+            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: _one_curve(1000.0)})
 
         assert "DEFICIT" not in nw_costs
         assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
@@ -1141,14 +1222,6 @@ class TestBuildDecompDatasetCosts:
 
     def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_aligned_frames(monkeypatch, _balance_fixture())
-        # ``_patch_aligned_frames`` stubs ``_cost_frames`` itself to an
-        # empty default (see its own docstring) -- re-point it back to the
-        # real function (the module-level name this test file imported,
-        # unaffected by that stub) so patching ``read_relato_costs`` below
-        # actually takes effect through it.
-        monkeypatch.setattr(
-            "novomodelo_bridge.comparators.decomp.results._cost_frames", _cost_frames
-        )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.read_relato_costs",
             lambda *_args, **_kwargs: _relato_costs_frame(),
@@ -1252,3 +1325,57 @@ class TestBuildDecompDatasetCosts:
         assert "NEWAVE Thermal Cost" in html
         assert "Novomodelo Thermal Cost" in html
         assert "Plotly.newPlot" in html
+
+    def test_the_mini_deck_deficit_is_priced_from_its_cd_curves(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        decomp_mini_deck: Path,
+    ) -> None:
+        """Subsystem 1's first curve is 1 % of its 51259.0 MW load in stage 1,
+        block 1: 512.59 MW at the first cost, the other 87.41 MW at the last."""
+        results = "novomodelo_bridge.comparators.decomp.results"
+        monkeypatch.setattr(
+            f"{results}.read_relato_costs", lambda *_a, **_k: _relato_costs_frame()
+        )
+        monkeypatch.setattr(
+            f"{results}.read_dec_oper_sist",
+            lambda *_a, **_k: _dec_oper_sist_frame([(1, 1, 1, 1, 10.0, 600.0)]),
+        )
+        monkeypatch.setattr(
+            f"{results}.novomodelo_readers.read_novomodelo_cost_breakdown",
+            lambda *_a, **_k: _novomodelo_cost_breakdown_fixture(),
+        )
+        monkeypatch.setattr(
+            f"{results}.novomodelo_readers.read_novomodelo_stage_costs",
+            lambda *_a, **_k: _novomodelo_stage_costs_fixture(),
+        )
+
+        fields = _overview_cost_fields(
+            DecompCase.from_directory(decomp_mini_deck),
+            decomp_mini_deck,
+            tmp_path,
+            pl.DataFrame(),
+        )
+
+        assert fields["nw_costs"]["DEFICIT"] == pytest.approx(14_248_733.221, rel=1e-9)
+
+    def test_a_deck_the_cd_reader_refuses_stops_the_build(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._patch(monkeypatch)
+        refusal = UnsupportedSourceError(
+            "refused", path="dadger.rvN", field="CD estagio"
+        )
+
+        def _refuse(*_args: object, **_kwargs: object) -> None:
+            raise refusal
+
+        monkeypatch.setattr(
+            "novomodelo_bridge.decomp.converters.network.deficit_curves", _refuse
+        )
+
+        with pytest.raises(UnsupportedSourceError) as raised:
+            build_decomp_dataset(tmp_path, tmp_path)
+
+        assert raised.value is refusal

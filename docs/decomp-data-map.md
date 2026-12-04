@@ -98,48 +98,48 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 
 ### `constraints/`
 
-| Arquivo do deck | `hydro_bounds.parquet` | `hydro_unit_group_bounds.parquet` | `thermal_bounds.parquet` | `line_bounds.parquet` | `pumping_bounds.parquet` | `contract_bounds.parquet` | `generic_constraints.json` | `generic_constraint_bounds.parquet` | `generic_parameters.json` |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `dadger.rvN` › `AC` | ● | ● |  |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `CD` |  |  |  |  |  |  | ● | ● |  |
-| `dadger.rvN` › `CE` |  |  |  |  |  | ● | ● | ● |  |
-| `dadger.rvN` › `CI` |  |  |  |  |  | ● | ● | ● |  |
-| `dadger.rvN` › `CM` |  |  |  |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `CQ` | ● |  |  |  | ● |  | ● | ● | ● |
-| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● | ● | ● | ● |  |
-| `dadger.rvN` › `CV` | ● |  |  |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● | ● | ● | ● |  |
-| `dadger.rvN` › `EZ` |  |  |  |  |  |  | ● |  | ● |
-| `dadger.rvN` › `FD` | ● | ● |  |  |  |  | ● |  |  |
-| `dadger.rvN` › `FE` |  |  |  |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `FI` | ● |  | ● |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `FT` | ● |  | ● |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `FU` | ● | ● | ● |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `HE` |  |  |  |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `HQ` | ● |  |  |  | ● |  | ● | ● |  |
-| `dadger.rvN` › `HV` | ● |  |  |  |  |  | ● | ● |  |
-| `dadger.rvN` › `IA` |  |  |  | ● |  |  | ● | ● |  |
-| `dadger.rvN` › `LQ` | ● |  |  |  | ● |  | ● | ● |  |
-| `dadger.rvN` › `LU` | ● | ● | ● |  |  |  | ● | ● |  |
-| `dadger.rvN` › `LV` | ● |  |  |  |  |  | ● | ● |  |
-| `dadger.rvN` › `MP` | ● | ● |  |  |  |  | ● |  |  |
-| `dadger.rvN` › `PQ` |  |  |  |  |  |  | ● |  | ● |
-| `dadger.rvN` › `RE` | ● | ● | ● |  |  |  | ● | ● |  |
-| `dadger.rvN` › `RI` |  | ● |  | ● |  |  | ● | ● | ● |
-| `dadger.rvN` › `RQ` | ● |  |  |  |  |  |  |  |  |
-| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `TI` | ● |  |  |  |  |  |  |  |  |
-| `dadger.rvN` › `UE` |  |  |  |  | ● |  | ● | ● |  |
-| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `VE` | ● |  |  |  |  |  |  |  |  |
-| `vazoes.rvN` | ● | ● |  |  |  |  |  |  |  |
-| `hidr.dat` | ● | ● |  | ● |  |  | ● | ● | ● |
-| `dadgnl.rvN` › `GL` (opcional) | ● |  | ● |  |  |  |  | ● |  |
-| `dadgnl.rvN` › `TG` (opcional) | ● |  | ● |  |  |  | ● | ● |  |
-| `renovaveis*` (opcional) |  |  |  |  |  |  | ● |  |  |
-| `polinjus.csv` (opcional) | ● | ● |  |  |  |  |  |  |  |
-| `lib_restricao-eletrica-especial*.csv` (opcional) |  |  |  |  |  |  | ● | ● | ● |
+| Arquivo do deck | `hydro_bounds.parquet` | `hydro_unit_group_bounds.parquet` | `thermal_bounds.parquet` | `line_bounds.parquet` | `pumping_bounds.parquet` | `contract_bounds.parquet` | `penalty_overrides_bus_deficit.parquet` | `generic_constraints.json` | `generic_constraint_bounds.parquet` | `generic_parameters.json` |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `dadger.rvN` › `AC` | ● | ● |  |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `CD` |  |  |  |  |  |  | ● | ● | ● |  |
+| `dadger.rvN` › `CE` |  |  |  |  |  | ● |  | ● | ● |  |
+| `dadger.rvN` › `CI` |  |  |  |  |  | ● |  | ● | ● |  |
+| `dadger.rvN` › `CM` |  |  |  |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `CQ` | ● |  |  |  | ● |  |  | ● | ● | ● |
+| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● | ● |  | ● | ● |  |
+| `dadger.rvN` › `CV` | ● |  |  |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● | ● |  | ● | ● |  |
+| `dadger.rvN` › `EZ` |  |  |  |  |  |  |  | ● |  | ● |
+| `dadger.rvN` › `FD` | ● | ● |  |  |  |  |  | ● |  |  |
+| `dadger.rvN` › `FE` |  |  |  |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `FI` | ● |  | ● |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `FT` | ● |  | ● |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `FU` | ● | ● | ● |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `HE` |  |  |  |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `HQ` | ● |  |  |  | ● |  |  | ● | ● |  |
+| `dadger.rvN` › `HV` | ● |  |  |  |  |  |  | ● | ● |  |
+| `dadger.rvN` › `IA` |  |  |  | ● |  |  |  | ● | ● |  |
+| `dadger.rvN` › `LQ` | ● |  |  |  | ● |  |  | ● | ● |  |
+| `dadger.rvN` › `LU` | ● | ● | ● |  |  |  |  | ● | ● |  |
+| `dadger.rvN` › `LV` | ● |  |  |  |  |  |  | ● | ● |  |
+| `dadger.rvN` › `MP` | ● | ● |  |  |  |  |  | ● |  |  |
+| `dadger.rvN` › `PQ` |  |  |  |  |  |  |  | ● |  | ● |
+| `dadger.rvN` › `RE` | ● | ● | ● |  |  |  |  | ● | ● |  |
+| `dadger.rvN` › `RI` |  | ● |  | ● |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `RQ` | ● |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● | ● |  | ● | ● | ● |
+| `dadger.rvN` › `TI` | ● |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `UE` |  |  |  |  | ● |  |  | ● | ● |  |
+| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● | ● |  | ● | ● | ● |
+| `dadger.rvN` › `VE` | ● |  |  |  |  |  |  |  |  |  |
+| `vazoes.rvN` | ● | ● |  |  |  |  |  |  |  |  |
+| `hidr.dat` | ● | ● |  | ● |  |  |  | ● | ● | ● |
+| `dadgnl.rvN` › `GL` (opcional) | ● |  | ● |  |  |  |  |  | ● |  |
+| `dadgnl.rvN` › `TG` (opcional) | ● |  | ● |  |  |  |  | ● | ● |  |
+| `renovaveis*` (opcional) |  |  |  |  |  |  |  | ● |  |  |
+| `polinjus.csv` (opcional) | ● | ● |  |  |  |  |  |  |  |  |
+| `lib_restricao-eletrica-especial*.csv` (opcional) |  |  |  |  |  |  |  | ● | ● | ● |
 
 ### `boundary/`
 
@@ -238,8 +238,8 @@ Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertimento, turbin
 
 | Campo | Origem | Transformação |
 | --- | --- | --- |
-| `bus.deficit_segments[].cost` | `dadger.rvN` › `CD` › `custo` | O maior custo de déficit entre os submercados de `CD` (cada submercado deve ter um único custo, uniforme entre patamares e estágios). É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo. |
-| `bus.deficit_segments[].depth_mw` | — *(sempre nulo)* | Sempre nulo: segmento único de profundidade total (`CD` deve declarar `limite_superior` = 100 %). |
+| `bus.deficit_segments[].cost` | `dadger.rvN` › `CD` › `custo` | O maior custo de déficit entre todas as curvas de `CD` de todos os submercados (cada curva deve ter um único custo, uniforme entre patamares de carga e estágios). Um deck sem nenhum registro `CD` interrompe a conversão, então o custo é sempre positivo. É o `MAX_CUSTO_DEFICIT` que ancora as penalidades hidráulicas abaixo. |
+| `bus.deficit_segments[].depth_mw` | — *(sempre nulo)* | Sempre nulo: a curva global tem um único segmento, de profundidade ilimitada. As profundidades por curva, dadas pelo `limite_superior` de `CD`, ficam em `system/buses.json`. |
 | `bus.excess_cost` | — *(constante)* | Micro-penalidade fixa `0.000355` R$/MWh (excesso de energia, manual do modelo de origem). |
 | `hydro.spillage_cost` | — *(constante)* | Sempre 0.1 R$/hm³ × 0.0036 = 0.00036 R$/(m³/s·h): vertimento padrão do DECOMP, igual para todas as usinas, com e sem reservatório, sem fator de produtibilidade. |
 | `hydro.turbined_cost` | — *(constante)* | Sempre 0.11 R$/hm³ × 0.0036 = 0.000396 R$/(m³/s·h): turbinamento padrão do DECOMP, igual para todas as usinas, sem fator de produtibilidade. |
@@ -298,8 +298,8 @@ Uma barra por submercado de `SB` (inclusive o fictício), mais uma barra de tran
 | `buses[].id` | `dadger.rvN` › `SB` › `codigo_submercado` *(derivado)* | Id 0-based denso na ordem crescente de `codigo_submercado`; a barra de transbordo `IV` recebe o último id. |
 | `buses[].name` | `dadger.rvN` › `SB` › `nome_submercado` | Nome do submercado sem espaços laterais; `IV` para a barra de transbordo (o nome é reservado e não pode aparecer em `SB`). |
 | `buses[].operational_start_date` | `dadger.rvN` › `DT` › `dia, mes, ano` *(derivado)* | Data de início do estudo; submercados não têm data de entrada, o valor serve apenas à ordenação canônica. |
-| `buses[].deficit_segments[].cost` | `dadger.rvN` › `CD` › `custo` | Custo de déficit do submercado em `CD`, exigido único (uma curva, um valor uniforme entre patamares e estágios). Submercados sem `CD` (o fictício, a barra `IV`) omitem o bloco e herdam o padrão global de `penalties.json`. |
-| `buses[].deficit_segments[].depth_mw` | — *(sempre nulo)* | Sempre nulo: segmento único de profundidade total; um `limite_superior` diferente de 100 % em `CD` é rejeitado. |
+| `buses[].deficit_segments[].cost` | `dadger.rvN` › `CD` › `codigo_curva`, `dadger.rvN` › `CD` › `custo`, `dadger.rvN` › `CD` › `estagio` | Um segmento por curva `CD` do submercado, em ordem crescente de `codigo_curva`, cada um com o custo único da sua curva, em R$/MWh, direto. Uma curva cujo custo varia entre patamares de carga ou estágios interrompe a conversão, assim como um custo não positivo ou que não cresce de uma curva para a seguinte. Um submercado com `CD` mantém seus segmentos mesmo com toda a carga `DP` (demanda do submercado) zerada. Submercados sem `CD` (os fictícios, com toda a carga `DP` zerada, e a barra `IV`) omitem o bloco e herdam a curva global de `penalties.json`. Um submercado com carga `DP` e sem `CD`, e um deck sem nenhum `CD`, interrompem a conversão. Um registro `CD` em estágio fora do calendário, ou uma curva declarada pela primeira vez depois do estágio 1, também interrompe a conversão. |
+| `buses[].deficit_segments[].depth_mw` | `dadger.rvN` › `CD` › `limite_superior`, `dadger.rvN` › `DP` › `carga`, `dadger.rvN` › `DP` › `duracao` | Profundidade-base do segmento: o `limite_superior` da curva `CD`, em % da carga, vezes a carga `DP` do submercado, em MW, sem a carga da ANDE (a estatal paraguaia de eletricidade) que o `RI` declara para Itaipu. É a média ponderada pelas horas de patamar sobre todos os estágios e patamares de carga do calendário de uma vez, não uma média das médias por estágio. Nulo no último segmento e em um submercado de uma só curva. Os `limite_superior` das curvas de cada estágio e patamar de carga devem somar ao menos 100 % da carga, contando o da última curva; uma soma menor interrompe a conversão. Um `limite_superior` ou custo em branco em qualquer curva, ou um `limite_superior` negativo ou não finito antes da última curva, também interrompe a conversão. |
 
 ### `system/lines.json`
 
@@ -761,6 +761,22 @@ Limites e preço de cada contrato por estágio (estágios não declarados herdam
 | `max_mw` | `dadger.rvN` › `CI` › `limite_superior`, `dadger.rvN` › `CE` › `limite_superior`, `dadger.rvN` › `DP` › `duracao` | Linha de base: `limite_superior_k` ponderado pelas horas de patamar; linhas por patamar: o valor exato do patamar. |
 | `price_per_mwh` | `dadger.rvN` › `CI` › `custo`, `dadger.rvN` › `CE` › `custo`, `dadger.rvN` › `DP` › `duracao` | Linha de base: `custo_k` ponderado pelas horas de patamar; linhas por patamar: o custo exato do patamar. Negativo nas exportações, positivo nas importações. |
 
+### `constraints/penalty_overrides_bus_deficit.parquet`
+
+**Lê:** `dadger.rvN` (`CD`, `DP`)  
+**Quando:** somente quando algum submercado declara duas ou mais curvas `CD`  
+**Código:** `src/novomodelo_bridge/decomp/converters/network.py`
+
+Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de déficit de `system/buses.json`, mantidos os custos.
+
+| Coluna | Origem | Transformação |
+| --- | --- | --- |
+| `bus_id` | `dadger.rvN` › `CD` › `codigo_submercado`, `dadger.rvN` › `CD` › `codigo_curva` *(derivado)* | Id Novomodelo de cada submercado com duas ou mais curvas `CD`, em ordem crescente de id. Um submercado de uma só curva, os fictícios e a barra `IV` não têm linhas e seguem a curva de `system/buses.json`. |
+| `stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | `estagio - 1` de todo estágio do calendário, por barra, patamar de carga e segmento; nenhum estágio de pós-estudo. |
+| `block_id` | `dadger.rvN` › `DP` › `numero_patamares` *(derivado)* | Índice 0-based de cada patamar de carga do estágio, por barra, estágio e segmento. |
+| `segment_index` | `dadger.rvN` › `CD` › `codigo_curva` *(derivado)* | Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por curva `CD` do submercado, em ordem crescente de `codigo_curva`. |
+| `depth_mw` | `dadger.rvN` › `CD` › `limite_superior`, `dadger.rvN` › `DP` › `carga` | Profundidade em MW: o `limite_superior` da curva, em % da carga, no registro `CD` em vigor no estágio (o último declarado até ele), vezes a carga `DP` do submercado no estágio e patamar, sem a carga da ANDE que o `RI` declara para Itaipu; nula no último segmento de cada barra (ilimitado). |
+
 ### `constraints/generic_constraints.json`
 
 **Lê:** `lib_restricao-eletrica-especial*.csv` (opcional), `dadger.rvN` (`SB`, `CT`, `UH`, `MP`, `FD`, `PQ`, `DP`, `DT`, `RE`, `LU`, `FU`, `FT`, `FI`, `FE`, `CI`, `CE`, `HQ`, `LQ`, `CQ`, `HV`, `LV`, `CV`, `HE`, `EZ`, `CM`, `CD`, `IA`, `UE`, `RI`, `AC`), `dadgnl.rvN` (opcional) (`TG`), `renovaveis*` (opcional), `hidr.dat`  
@@ -978,7 +994,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `CD`
 
-**Estado:** convertido em parte. **Lido por:** `constraints/generic_constraint_bounds.parquet`, `constraints/generic_constraints.json`, `penalties.json`, `system/buses.json`, `system/lines.json`.
+**Estado:** convertido em parte. **Lido por:** `constraints/generic_constraint_bounds.parquet`, `constraints/generic_constraints.json`, `constraints/penalty_overrides_bus_deficit.parquet`, `penalties.json`, `system/buses.json`, `system/lines.json`.
 
 - `custo` → `penalties.json` › `bus.deficit_segments[].cost`
 - `custo` → `penalties.json` › `hydro.storage_violation_below_cost`
@@ -991,8 +1007,15 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `custo` → `penalties.json` › `hydro.evaporation_violation_cost`
 - `custo` → `penalties.json` › `hydro.water_withdrawal_violation_cost`
 - `custo` → `penalties.json` › `hydro.inflow_nonnegativity_cost`
+- `codigo_curva` → `system/buses.json` › `buses[].deficit_segments[].cost`
 - `custo` → `system/buses.json` › `buses[].deficit_segments[].cost`
+- `estagio` → `system/buses.json` › `buses[].deficit_segments[].cost`
+- `limite_superior` → `system/buses.json` › `buses[].deficit_segments[].depth_mw`
 - `codigo_submercado` → `system/lines.json` › `lines[].exchange_cost`
+- `codigo_submercado` → `constraints/penalty_overrides_bus_deficit.parquet` › `bus_id`
+- `codigo_curva` → `constraints/penalty_overrides_bus_deficit.parquet` › `bus_id`
+- `codigo_curva` → `constraints/penalty_overrides_bus_deficit.parquet` › `segment_index`
+- `limite_superior` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
 - `custo` → `constraints/generic_constraints.json` › `constraints[].slack.penalty`
 - `nome_curva` — *não lido.* Nome da curva de déficit. Não lido; apenas identificação.
 
@@ -1135,7 +1158,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `DP`
 
-**Estado:** convertido. **Lido por:** 31 arquivos gerados; ver a visão geral.
+**Estado:** convertido. **Lido por:** 32 arquivos gerados; ver a visão geral.
 
 - `estagio` → `stages.json` › `policy_graph.nodes[].id`
 - `estagio` → `stages.json` › `policy_graph.nodes[].stage_id`
@@ -1155,6 +1178,8 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `duracao` → `boundary_conditions.json` › `thermals[].post_study_bounds[].cost_per_mwh`
 - `duracao` → `boundary_conditions.json` › `thermals[].post_study_bounds[].min_mw`
 - `duracao` → `boundary_conditions.json` › `thermals[].post_study_bounds[].max_mw`
+- `carga` → `system/buses.json` › `buses[].deficit_segments[].depth_mw`
+- `duracao` → `system/buses.json` › `buses[].deficit_segments[].depth_mw`
 - `duracao` → `system/thermals.json` › `thermals[].cost_per_mwh`
 - `duracao` → `system/thermals.json` › `thermals[].generation.min_mw`
 - `duracao` → `system/thermals.json` › `thermals[].generation.max_mw`
@@ -1165,6 +1190,9 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `duracao` → `constraints/thermal_bounds.parquet` › `max_generation_mw`
 - `duracao` → `constraints/thermal_bounds.parquet` › `cost_per_mwh`
 - `numero_patamares` → `constraints/pumping_bounds.parquet` › `block_id`
+- `estagio` → `constraints/penalty_overrides_bus_deficit.parquet` › `stage_id`
+- `numero_patamares` → `constraints/penalty_overrides_bus_deficit.parquet` › `block_id`
+- `carga` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
 - `duracao` → `system/energy_contracts.json` › `contracts[].price_per_mwh`
 - `duracao` → `system/energy_contracts.json` › `contracts[].limits.min_mw`
 - `duracao` → `system/energy_contracts.json` › `contracts[].limits.max_mw`
@@ -2412,8 +2440,7 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 
 ### Campos do Novomodelo sem origem no deck
 
-- `penalties.json` › `bus.deficit_segments[].depth_mw` — Sempre nulo: segmento único de profundidade total (`CD` deve declarar `limite_superior` = 100 %).
-- `system/buses.json` › `buses[].deficit_segments[].depth_mw` — Sempre nulo: segmento único de profundidade total; um `limite_superior` diferente de 100 % em `CD` é rejeitado.
+- `penalties.json` › `bus.deficit_segments[].depth_mw` — Sempre nulo: a curva global tem um único segmento, de profundidade ilimitada. As profundidades por curva, dadas pelo `limite_superior` de `CD`, ficam em `system/buses.json`.
 - `system/thermals.json` › `thermals[].entry_stage_id` — Sempre nulo: térmicas GNL estão ativas em todo o horizonte. Térmicas de `CT` omitem o campo.
 - `system/thermals.json` › `thermals[].exit_stage_id` — Sempre nulo: térmicas GNL não saem dentro do horizonte. Térmicas de `CT` omitem o campo.
 - `system/hydros.json` › `hydros[].outflow.max_outflow_m3s` — Sempre nulo: o DECOMP não declara defluência máxima cadastral. Um teto de `QDEF` (RHQ de termo único) vai para `constraints/hydro_bounds.parquet`.

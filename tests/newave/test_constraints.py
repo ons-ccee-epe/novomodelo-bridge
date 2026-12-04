@@ -51,7 +51,7 @@ from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo.scalar_parameters import build_scalar_parameters
 from tests.conftest import make_case, make_nw_files
-from tests.newave.conftest import assert_no_repo_internal_leaks
+from tests.newave.conftest import _make_deficit_df, assert_no_repo_internal_leaks
 
 
 def _make_cadastro() -> pd.DataFrame:
@@ -975,7 +975,7 @@ def _make_electric_re_case(
     """Return a ``(case, id_map)`` pair whose ``restricao-eletrica.csv`` is
     *re_text*, by default a two-sided ``[50, 200]`` limit on ``ger_usih(10)``
     over 2020, with ``dger``/``sistema`` mocked to a 1-year 2020 study carrying
-    no exchange/deficit data. *patamar*, *re_dat* and *ree* replace the
+    no exchange data and a one-tier deficit curve. *patamar*, *re_dat* and *ree* replace the
     one-block patamar.dat, the absent re.dat and the REE-less ree.dat; *idle*
     are the confhd.dat plants the case leaves out as generating nothing.
     """
@@ -990,7 +990,8 @@ def _make_electric_re_case(
 
     sistema = MagicMock()
     sistema.limites_intercambio = None
-    sistema.custo_deficit = None
+    sistema.custo_deficit = _make_deficit_df(n_patamares=1)
+    sistema.numero_patamares_deficit = 1
 
     parsed: dict[str, object] = {
         "dger": dger,
@@ -1189,6 +1190,51 @@ class TestConvertElectricConstraints:
             ["re;2;1.0ger_usih(10)"],
             ["RESTRICAO-ELETRICA-FORMULA;3;ger_usih(10)"],
         ]
+
+    def test_the_electric_fallback_is_ten_times_the_maximum_declared_deficit_cost(
+        self, tmp_path: Path
+    ) -> None:
+        case, id_map = _make_electric_re_case(tmp_path)
+        priced_past_the_count = pd.DataFrame(
+            [
+                {
+                    "codigo_submercado": 1,
+                    "nome_submercado": "SE",
+                    "ficticio": 0,
+                    "patamar_deficit": 3,
+                    "custo": 9999.0,
+                    "corte": None,
+                }
+            ]
+        )
+        case.sistema.custo_deficit = pd.concat(
+            [_make_deficit_df(n_patamares=2), priced_past_the_count],
+            ignore_index=True,
+        )
+        case.sistema.numero_patamares_deficit = 2
+
+        result = convert_electric_constraints(case, id_map)
+
+        assert result is not None
+        assert result.constraints
+        for c in result.constraints:
+            assert c["slack"] == {
+                "enabled": True,
+                "penalty": 10000.0,
+                "penalty_basis": "per_hour",
+            }
+
+    def test_a_refused_deficit_curve_stops_the_electric_conversion(
+        self, tmp_path: Path
+    ) -> None:
+        case, id_map = _make_electric_re_case(tmp_path)
+        case.sistema.custo_deficit = _make_deficit_df(n_patamares=2)
+        case.sistema.numero_patamares_deficit = 0
+
+        with pytest.raises(FieldParseError) as refused:
+            convert_electric_constraints(case, id_map)
+
+        assert refused.value.field == "NUMERO DE PATAMARES DE DEFICIT"
 
 
 def _valid_ree_reader(*, end_month: int = 12, end_year: int = 2020):
@@ -1594,7 +1640,8 @@ class TestConvertElectricConstraintsEmission:
 
         sistema = MagicMock()
         sistema.limites_intercambio = None
-        sistema.custo_deficit = None
+        sistema.custo_deficit = _make_deficit_df(n_patamares=1)
+        sistema.numero_patamares_deficit = 1
 
         case = make_case(
             make_nw_files(tmp_path, restricao_eletrica=re_path),
@@ -1630,13 +1677,14 @@ class TestConvertElectricConstraintsEmission:
             "RE-LIM-FORM-PER-PAT;1;2020/01;2020/12;1;;200.\n",
             ree=_valid_ree_reader(),
         )
-        case.sistema.custo_deficit = pd.DataFrame({"custo": [500.0, 1200.0]})
+        case.sistema.custo_deficit = _make_deficit_df(n_patamares=2)
+        case.sistema.numero_patamares_deficit = 2
 
         result = convert_electric_constraints(case, id_map)
 
         assert result is not None
         [constraint] = result.constraints
-        assert constraint["slack"] == soft_slack(12000.0, "per_hour")
+        assert constraint["slack"] == soft_slack(10000.0, "per_hour")
 
     def test_electric_penalty_unreadable_records_exception_text(
         self, tmp_path: Path
@@ -1654,7 +1702,8 @@ class TestConvertElectricConstraintsEmission:
 
         sistema = MagicMock()
         sistema.limites_intercambio = None
-        sistema.custo_deficit = None
+        sistema.custo_deficit = _make_deficit_df(n_patamares=1)
+        sistema.numero_patamares_deficit = 1
 
         re_path = tmp_path / "restricao-eletrica.csv"
         files = make_nw_files(
@@ -1707,7 +1756,8 @@ class TestConvertElectricConstraintsEmission:
 
         sistema = MagicMock()
         sistema.limites_intercambio = None
-        sistema.custo_deficit = None
+        sistema.custo_deficit = _make_deficit_df(n_patamares=1)
+        sistema.numero_patamares_deficit = 1
 
         files = make_nw_files(
             tmp_path, re_dat=tmp_path / "RE.DAT", restricao_eletrica=re_path
@@ -1754,7 +1804,8 @@ class TestConvertElectricConstraintsEmission:
 
         sistema = MagicMock()
         sistema.limites_intercambio = None
-        sistema.custo_deficit = None
+        sistema.custo_deficit = _make_deficit_df(n_patamares=1)
+        sistema.numero_patamares_deficit = 1
 
         empty_ree = MagicMock()
         empty_ree.rees = pd.DataFrame()
@@ -2711,7 +2762,11 @@ def test_restricao_eletrica_bounds_stop_at_the_declared_end(tmp_path: Path) -> N
         num_anos_estudo=3,
         num_anos_pos_estudo=0,
     )
-    sistema = MagicMock(limites_intercambio=None, custo_deficit=None)
+    sistema = MagicMock(
+        limites_intercambio=None,
+        custo_deficit=_make_deficit_df(n_patamares=1),
+        numero_patamares_deficit=1,
+    )
     case = make_case(
         make_nw_files(tmp_path, restricao_eletrica=re_path),
         dger=dger,

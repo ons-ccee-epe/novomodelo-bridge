@@ -42,28 +42,61 @@ def _edit_dadger(deck: Path, edit: Callable[[str], str]) -> None:
 
 
 def _half_deficit_depth(deck: Path) -> AbstractContextManager[None]:
-    """Subsystem 1's deficit curve covers 50 % of the load on its first block."""
+    """Subsystem 1's deficit curve 2 covers 50 % of the load on its first block."""
     _edit_dadger(
         deck,
         lambda text: _replace(
             text,
-            "CD   1    1   1PDEF      1     100   8291.25",
-            "CD   1    1   1PDEF      1      50   8291.25",
+            "CD   2    1   2PDEF      1     100   8291.25",
+            "CD   2    1   2PDEF      1      50   8291.25",
         ),
     )
     return nullcontext()
 
 
 def _block_varying_deficit_cost(deck: Path) -> AbstractContextManager[None]:
-    """Subsystem 1's deficit costs more on its first block."""
+    """Subsystem 1's deficit curve 2 costs more on its first block."""
     _edit_dadger(
         deck,
         lambda text: _replace(
             text,
-            "CD   1    1   1PDEF      1     100   8291.25",
-            "CD   1    1   1PDEF      1     100   9000.00",
+            "CD   2    1   2PDEF      1     100   8291.25",
+            "CD   2    1   2PDEF      1     100   9000.00",
         ),
     )
+    return nullcontext()
+
+
+def _late_deficit_curve(deck: Path) -> AbstractContextManager[None]:
+    """Subsystem 1's second deficit curve is first declared at stage 2."""
+    _edit_dadger(
+        deck,
+        lambda text: _replace(
+            text,
+            "CD   2    1   2PDEF      1     100",
+            "CD   2    1   2PDEF      2     100",
+        ),
+    )
+    return nullcontext()
+
+
+def _without_cd_lines(deck: Path, keep: Callable[[str], bool]) -> None:
+    _edit_dadger(
+        deck,
+        lambda text: "\n".join(line for line in text.split("\n") if keep(line)),
+    )
+
+
+def _loaded_subsystem_without_cd(deck: Path) -> AbstractContextManager[None]:
+    """Subsystem 2 has DP load but no CD deficit curve."""
+    _without_cd_lines(
+        deck, lambda line: not (line.startswith("CD ") and line.split()[2] == "2")
+    )
+    return nullcontext()
+
+
+def _deck_without_cd(deck: Path) -> AbstractContextManager[None]:
+    _without_cd_lines(deck, lambda line: not line.startswith("CD "))
     return nullcontext()
 
 
@@ -150,6 +183,24 @@ _REFUSALS: dict[str, _Refusal] = {
         "CD custo",
         not_converted_yet=False,
     ),
+    "deficit curve declared late": _Refusal(
+        _late_deficit_curve,
+        "dadger.rvN",
+        "CD estagio",
+        not_converted_yet=True,
+    ),
+    "loaded subsystem without a deficit curve": _Refusal(
+        _loaded_subsystem_without_cd,
+        "dadger.rvN",
+        "CD codigo_submercado",
+        not_converted_yet=True,
+    ),
+    "deck without deficit curves": _Refusal(
+        _deck_without_cd,
+        "dadger.rvN",
+        "CD codigo_submercado",
+        not_converted_yet=True,
+    ),
     "subsystem named IV": _Refusal(
         _reserved_subsystem_name,
         "dadger.rvN",
@@ -195,9 +246,18 @@ def test_the_edits_parse_as_intended(decomp_mini_deck: Path, tmp_path: Path) -> 
         return Dadger.read(str(edited(edit, name) / "dadger.rv2"))
 
     cd = dadger(_half_deficit_depth, "depth").cd(df=True)
+    cd = cd[cd["codigo_curva"] == 2]
     assert cd["limite_superior_1"].tolist() == [50.0, 100.0, 100.0, 100.0]
     cd = dadger(_block_varying_deficit_cost, "cost").cd(df=True)
+    cd = cd[cd["codigo_curva"] == 2]
     assert cd["custo_1"].tolist() == [9000.0, 8291.25, 8291.25, 8291.25]
+    cd = dadger(_late_deficit_curve, "late").cd(df=True)
+    cd = cd[(cd["codigo_curva"] == 2) & (cd["codigo_submercado"] == 1)]
+    assert cd["estagio"].tolist() == [2]
+    cd = dadger(_loaded_subsystem_without_cd, "uncovered").cd(df=True)
+    assert len(cd) == 6
+    assert set(cd["codigo_submercado"]) == {1, 3, 4}
+    assert dadger(_deck_without_cd, "no-cd").cd(df=True).empty
     sb = dadger(_reserved_subsystem_name, "sb").sb(df=True)
     assert sb["nome_submercado"].str.strip().tolist() == ["SE", "S", "NE", "N", "IV"]
     dp = dadger(_summer_time_week, "dp").dp(df=True)

@@ -89,7 +89,11 @@ from novomodelo_bridge.core.stored_energy import (
 )
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.hydro import _apply_permanent_overrides
-from novomodelo_bridge.newave.converters.network import hard_tier_cost, line_ids
+from novomodelo_bridge.newave.converters.network import (
+    deficit_curves,
+    hard_tier_cost,
+    line_ids,
+)
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import active_hydros
 from novomodelo_bridge.newave.switches import switch_off_diagnostic
@@ -1614,9 +1618,7 @@ def convert_electric_constraints(
 
     eletri_penalty = _resolve_eletri_penalty(case)
     slack_config = (
-        soft_slack(eletri_penalty, "per_hour")
-        if eletri_penalty is not None and eletri_penalty > 0.0
-        else hard_slack()
+        soft_slack(eletri_penalty, "per_hour") if eletri_penalty > 0.0 else hard_slack()
     )
 
     allocator = allocator or ConstraintIdAllocator()
@@ -1777,8 +1779,13 @@ def _read_electric_sources(
     return sources, _ElectricGrid(horizon, num_patamares, cutoff)
 
 
-def _resolve_eletri_penalty(case: NewaveCase) -> float | None:
-    """The electric slack penalty in R$/MWh, or ``None`` when none is readable."""
+def _resolve_eletri_penalty(case: NewaveCase) -> float:
+    """The electric slack penalty in R$/MWh.
+
+    Raises:
+        FieldParseError: no ELETRI is read and :func:`deficit_curves` refuses
+            the deficit curve.
+    """
     # Read ELETRI penalty from PENALID.DAT for slack costs. The source model manual v29
     # §3.24: ELETRI is energy-domain (R$/MWh) and applies only in individualized
     # periods. When absent in PENALID.DAT, the source model considers the constraint
@@ -1808,8 +1815,7 @@ def _resolve_eletri_penalty(case: NewaveCase) -> float | None:
                     summary=(
                         "The ELETRI penalty of penalid.dat could not be read, "
                         "so the conversion prices violations of the electric "
-                        "constraints at ten times the highest deficit cost, or "
-                        "makes them hard limits when sistema.dat gives none."
+                        "constraints at ten times the highest deficit cost."
                     ),
                     notes=[f"Reason: {exception_reason(exc)}"],
                 ),
@@ -1817,14 +1823,7 @@ def _resolve_eletri_penalty(case: NewaveCase) -> float | None:
             )
 
     if eletri_penalty is None:
-        try:
-            _sis = case.sistema
-            _def_df = _sis.custo_deficit
-            if _def_df is not None and not _def_df.empty:
-                eletri_penalty = hard_tier_cost(float(_def_df["custo"].max()))
-        except (OSError, ValueError, KeyError):
-            pass  # no default either: None makes the RE_* constraints hard
-
+        return hard_tier_cost(deficit_curves(case).max_cost)
     return eletri_penalty
 
 

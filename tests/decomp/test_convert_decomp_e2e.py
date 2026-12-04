@@ -1,10 +1,11 @@
-"""End-to-end schema-load gate for the DECOMP conversion track.
+"""End-to-end tests of the DECOMP conversion track on the committed mini deck.
 
-Tier-2 (needs the ``novomodelo-python`` wheel, no solver binary): runs the real
-``convert_decomp_case`` against the committed ``tests/decks/decomp_mini/``
-deck and then the real ``novomodelo.io.validate`` on the produced case, so a
-schema-shape regression that makes converted output unloadable fails CI
-instead of passing silently.
+Each test runs the real ``convert_decomp_case`` on ``tests/decks/decomp_mini/``
+or an edited copy of it. The tests marked ``requires_novomodelo_python`` are
+tier 2 (they need the ``novomodelo-python`` wheel, no solver binary): they also
+run the real ``novomodelo.io.validate`` on the produced case, so a schema-shape
+regression that makes converted output unloadable fails CI instead of passing
+silently. The others are tier 1.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import pytest
 from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core import emission_checks
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.case import DecompCase
@@ -47,6 +49,7 @@ from tests._fcf_fixtures import (
 from tests.conftest import (
     FloatDigitsKwargs,
     case_json_floats,
+    requires_bus_deficit_overrides,
     requires_novomodelo_python,
     requires_writer_binding,
 )
@@ -89,10 +92,11 @@ _BLANK_HE_109 = (
     "HE  109  2          20.0  4            0   1",
 )
 
-#: Subsystem 3's ``CD`` at 10000 on every block, so the largest is not the first bus.
+#: Subsystem 3's last ``CD`` curve at 10000 on every block, so the largest is not
+#: the first bus.
 _RAISED_CD_3 = (
-    "CD   1    3   1PDEF      1     100   8291.25  100   8291.25  100   8291.25",
-    "CD   1    3   1PDEF      1     100   10000.0  100   10000.0  100   10000.0",
+    "CD   2    3   2PDEF      1     100   8291.25  100   8291.25  100   8291.25",
+    "CD   2    3   2PDEF      1     100   10000.0  100   10000.0  100   10000.0",
 )
 
 #: DECOMP plant codes: BELO MONTE carries a converted ``tailrace_flow``; P. ESTRELA is an
@@ -157,10 +161,7 @@ def test_uh_spillage_ceiling_reaches_hydros_and_validates(
     dst = tmp_path / "converted"
     convert_decomp_case(decomp_mini_deck, dst, force=True)
 
-    hydros = {
-        h["name"]: h
-        for h in json.loads((dst / "system" / "hydros.json").read_text())["hydros"]
-    }
+    hydros = {h["name"]: h for h in _hydros(dst)}
     guarapiranga, lajes = hydros["GUARAPIRANGA"], hydros["LAJES"]
     assert guarapiranga["spillage"] == {
         "min_spillage_m3s": None,
@@ -289,10 +290,7 @@ def test_rhv_volume_tipos_write_stage_level_generic_rows(
     dst = tmp_path / "converted"
     convert_decomp_case(deck, dst, force=True)
 
-    hydros = json.loads((dst / "system" / "hydros.json").read_text(encoding="utf-8"))[
-        "hydros"
-    ]
-    (vermelha,) = [h for h in hydros if h["name"] == "A. VERMELHA"]
+    vermelha = _hydro_named(_hydros(dst), "A. VERMELHA")
     document = json.loads(
         (dst / "constraints" / "generic_constraints.json").read_text(encoding="utf-8")
     )
@@ -325,10 +323,7 @@ def test_itaipu_50hz_generation_is_held_at_or_above_the_ande_load(
     dst = tmp_path / "converted"
     convert_decomp_case(decomp_mini_deck, dst, force=True)
 
-    hydros = json.loads((dst / "system" / "hydros.json").read_text(encoding="utf-8"))[
-        "hydros"
-    ]
-    (itaipu,) = [h for h in hydros if h["name"] == "ITAIPU"]
+    itaipu = _hydro_named(_hydros(dst), "ITAIPU")
     group_50hz_bus = itaipu["unit_groups"][0]["bus_id"]
     document = json.loads(
         (dst / "constraints" / "generic_constraints.json").read_text(encoding="utf-8")
@@ -368,6 +363,170 @@ def test_decomp_mini_deck_writes_json_floats_at_requested_digits(
     floats = case_json_floats(dst)
     assert floats
     assert all(value == float(f"{value:.{digits}g}") for value in floats)
+
+
+_BUS_DEFICIT_OVERRIDES = "constraints/penalty_overrides_bus_deficit.parquet"
+
+_TWO_CURVES = (
+    "CD   1    {s}   1PDEF      1       1   4145.63    1   4145.63    1   4145.63\n"
+    "CD   2    {s}   2PDEF      1     100   8291.25  100   8291.25  100   8291.25\n"
+)
+_ONE_CURVE = (
+    "CD   1    {s}   1PDEF      1     100   8291.25  100   8291.25  100   8291.25\n"
+)
+
+
+def _single_curve_deck(deck: Path, tmp_path: Path) -> Path:
+    copy = tmp_path / "deck"
+    shutil.copytree(deck, copy)
+    dadger = copy / "dadger.rv2"
+    text = dadger.read_text(encoding="latin-1")
+    for subsystem in (1, 2, 3, 4):
+        two_curves = _TWO_CURVES.format(s=subsystem)
+        assert text.count(two_curves) == 1
+        text = text.replace(two_curves, _ONE_CURVE.format(s=subsystem))
+    dadger.write_text(text, encoding="latin-1")
+    return copy
+
+
+def test_a_one_curve_decomp_deck_gates_but_writes_no_bus_deficit_override(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    with (
+        patch.object(
+            emission_checks,
+            "check_bound_row_uniqueness",
+            wraps=emission_checks.check_bound_row_uniqueness,
+        ) as uniqueness,
+        patch.object(
+            emission_checks,
+            "check_bus_deficit_curves",
+            wraps=emission_checks.check_bus_deficit_curves,
+        ) as curves,
+    ):
+        report = convert_decomp_case(
+            _single_curve_deck(decomp_mini_deck, tmp_path), dst
+        )
+
+    written = {
+        Path(path).relative_to(dst).as_posix() for path in report.would_write_paths
+    }
+    assert _BUS_DEFICIT_OVERRIDES not in written
+    assert not (dst / _BUS_DEFICIT_OVERRIDES).exists()
+    [call] = uniqueness.call_args_list
+    [deficit] = [family for family in call.args[0] if family.label == "Bus deficit"]
+    assert deficit.table is None
+    curves.assert_called_once()
+    assert curves.call_args.args[1] is None
+    buses = json.loads((dst / "system" / "buses.json").read_text(encoding="utf-8"))[
+        "buses"
+    ]
+    assert [bus.get("deficit_segments") for bus in buses] == [
+        [{"depth_mw": None, "cost": 8291.25}]
+    ] * 4 + [None, None]
+
+
+def test_decomp_mini_deck_writes_a_deficit_depth_per_curve_bus_stage_block_and_segment(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst)
+    buses = json.loads((dst / "system" / "buses.json").read_text(encoding="utf-8"))[
+        "buses"
+    ]
+    stages = json.loads((dst / "stages.json").read_text(encoding="utf-8"))["stages"]
+    rows = pq.read_table(dst / _BUS_DEFICIT_OVERRIDES).to_pylist()
+    loads = (
+        Dadger.read(str(decomp_mini_deck / "dadger.rv2"))
+        .dp(df=True)
+        .set_index(["estagio", "codigo_submercado"])
+    )
+    hours = {
+        (stage["id"], block["id"]): block["hours"]
+        for stage in stages
+        for block in stage["blocks"]
+    }
+
+    assert len(rows) == 96
+    assert {
+        (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
+        for row in rows
+    } == {
+        (bus_id, stage["id"], block["id"], segment)
+        for bus_id in (0, 1, 2, 3)
+        for stage in stages
+        for block in stage["blocks"]
+        for segment in (0, 1)
+    }
+    for row in rows:
+        if row["segment_index"] == 1:
+            assert row["depth_mw"] is None
+            continue
+        load = loads.loc[
+            (row["stage_id"] + 1, row["bus_id"] + 1), f"carga_{row['block_id'] + 1}"
+        ]
+        assert row["depth_mw"] == pytest.approx(0.01 * load, rel=1e-12)
+    [first] = [
+        row
+        for row in rows
+        if (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
+        == (0, 0, 0, 0)
+    ]
+    assert first["depth_mw"] == pytest.approx(512.59, rel=1e-12)
+    for bus in buses[:4]:
+        segments = bus["deficit_segments"]
+        depths = [
+            (row["depth_mw"], hours[(row["stage_id"], row["block_id"])])
+            for row in rows
+            if row["bus_id"] == bus["id"] and row["segment_index"] == 0
+        ]
+        assert [segment["cost"] for segment in segments] == [4145.63, 8291.25]
+        assert segments[0]["depth_mw"] == pytest.approx(
+            sum(depth * h for depth, h in depths) / sum(h for _, h in depths),
+            rel=1e-12,
+        )
+
+
+def test_decomp_mini_deck_writes_the_same_deficit_depths_on_every_run(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    convert_decomp_case(decomp_mini_deck, first)
+    convert_decomp_case(decomp_mini_deck, second)
+    table = pq.read_table(first / _BUS_DEFICIT_OVERRIDES)
+    stages = json.loads((first / "stages.json").read_text(encoding="utf-8"))["stages"]
+    keys = list(
+        zip(
+            *(
+                table.column(name).to_pylist()
+                for name in ("bus_id", "stage_id", "block_id", "segment_index")
+            ),
+            strict=True,
+        )
+    )
+
+    assert table.equals(pq.read_table(second / _BUS_DEFICIT_OVERRIDES))
+    assert keys == sorted(keys)
+    assert set(table.column("stage_id").to_pylist()) == {
+        stage["id"] for stage in stages
+    }
+
+
+@requires_novomodelo_python
+@requires_bus_deficit_overrides
+def test_decomp_mini_deck_validates_with_its_deficit_depth_file(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True)
+
+    assert (dst / _BUS_DEFICIT_OVERRIDES).is_file()
+    result = novomodelo.io.validate(str(dst))
+    assert result["valid"] is True
+    assert result["errors"] == []
 
 
 def test_differing_ct_cvus_write_exact_block_cost_rows(

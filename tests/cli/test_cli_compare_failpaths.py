@@ -1,7 +1,7 @@
 """``compare`` early-exit fail-paths routed through ``_fail``.
 
 Covers the compare failures ``_load_compare_context`` (source-model case
-missing, exit 1), ``_resolve_compare_formats`` (bad ``--format``, exit 2), the
+missing or refused, exit 1), ``_resolve_compare_formats`` (bad ``--format``, exit 2), the
 two compare handlers' read-error ``except`` blocks (exit 2; ``compare
 decomp`` exits 1 on a source-side failure) and ``compare decomp``'s refusal of
 a case converted from another deck (exit 2). Each emits a valid ``--json``
@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -157,6 +158,58 @@ class TestCompareNewaveMissingSourceCase:
         assert code == 1
         assert stdout == ""
         assert "caso.dat not found" in stderr
+
+
+class TestCompareNewaveRefusedSourceCase:
+    """A ``BridgeError`` from the source-side reads -> ``_fail(..., 1)``."""
+
+    @staticmethod
+    def _refused_deck_and_empty_output(
+        newave_mini_deck: Path, tmp_path: Path
+    ) -> tuple[Path, Path]:
+        deck = tmp_path / "nw"
+        shutil.copytree(newave_mini_deck, deck)
+        sistema = deck / "sistema.dat"
+        text = sistema.read_text(encoding="latin-1")
+        assert text.count(" 2   SUL ") == 1
+        sistema.write_text(text.replace(" 2   SUL ", " ab  SUL "), encoding="latin-1")
+        novomodelo_dir = tmp_path / "novomodelo"
+        novomodelo_dir.mkdir()
+        return deck, novomodelo_dir
+
+    def test_json_emits_error_envelope_exit_1(
+        self, newave_mini_deck: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deck, novomodelo_dir = self._refused_deck_and_empty_output(
+            newave_mini_deck, tmp_path
+        )
+
+        code, stdout, stderr = _invoke_main(
+            ["compare", "newave", str(deck), str(novomodelo_dir), "--json"],
+            monkeypatch,
+        )
+
+        assert code == 1
+        document = json.loads(stdout)
+        assert document["command"] == "compare newave"
+        assert document["status"] == "error"
+        assert document["diagnostics"][0]["code"] == "source-field-parse"
+        assert stderr == ""
+
+    def test_plain_empty_stdout_stderr_diagnostic_exit_1(
+        self, newave_mini_deck: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deck, novomodelo_dir = self._refused_deck_and_empty_output(
+            newave_mini_deck, tmp_path
+        )
+
+        code, stdout, stderr = _invoke_main(
+            ["compare", "newave", str(deck), str(novomodelo_dir)], monkeypatch
+        )
+
+        assert code == 1
+        assert stdout == ""
+        assert "sistema.dat" in stderr
 
 
 def _never_compared(**_kwargs: object) -> object:

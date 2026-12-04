@@ -46,6 +46,12 @@ def _make_fake_decomp_dir_with_cuts(tmp_path: Path) -> Path:
     return decomp_dir
 
 
+def _unfolded(text: str) -> str:
+    """*text* with each line's padding stripped and the lines joined, so a path
+    the console folded across lines reads whole."""
+    return "".join(line.strip() for line in text.splitlines())
+
+
 def _warn_then_fail(*_args: object, **_kwargs: object) -> None:
     from novomodelo_bridge.core import diagnostics as dx
 
@@ -962,7 +968,7 @@ class TestCliInProcess:
         # No destination directory is created and nothing is written.
         assert not dst.exists() or list(dst.iterdir()) == []
         assert "Dry run — no files written" in stdout
-        assert "config.json" in stdout
+        assert str(dst / "config.json") in _unfolded(stdout)
 
     def test_dry_run_converter_error_exits_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1836,7 +1842,7 @@ class TestCliInProcess:
         # No destination directory is created and nothing is written.
         assert not dst.exists() or list(dst.iterdir()) == []
         assert "Dry run — no files written" in stdout
-        assert "config.json" in stdout
+        assert str(dst / "config.json") in _unfolded(stdout)
 
     def test_convert_decomp_dry_run_json_document_is_deterministic(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

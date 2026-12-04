@@ -9,13 +9,22 @@ import pandas as pd
 import pytest
 
 from novomodelo_bridge.core.errors import UnsupportedSourceError
+from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.network import (
+    DecompDeficitCurves,
+    SubsystemDeficitCurve,
+    bus_deficit_curves,
     convert_buses,
     convert_lines,
+    deficit_curves,
     fictitious_bus_ids,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
-from novomodelo_bridge.decomp.load import convert_load_factors, convert_load_stats
+from novomodelo_bridge.decomp.load import (
+    convert_load_factors,
+    convert_load_stats,
+    dp_block_loads,
+)
 from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
 from tests.conftest import make_decomp_case
 
@@ -74,11 +83,12 @@ def _cd_frame(
     cost: float = 7810.62,
     limit: float = 100.0,
     codes: tuple[int, ...] = (1, 2, 3, 4),
+    curve: int = 1,
 ) -> pd.DataFrame:
     return pd.DataFrame(
         [
             {
-                "codigo_curva": 1,
+                "codigo_curva": curve,
                 "codigo_submercado": code,
                 "estagio": 1,
                 "nome_curva": "1PDEF",
@@ -115,6 +125,10 @@ def _dp_frame(calendar_stages: int = 3) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _dp_loads(case: DecompCase) -> dict[tuple[int, int], tuple[float, ...]]:
+    return dp_block_loads(case.dadger, _ID_MAP, case.calendar)
+
+
 class TestDecompIdMap:
     def test_deterministic_ids_and_transhipment(self) -> None:
         assert _ID_MAP.bus_id(1) == 0
@@ -146,7 +160,8 @@ class TestConvertBuses:
             dadger=dadger,
             calendar=_single_stage_calendar(date(2024, 8, 31)),
         )
-        doc = convert_buses(case, _ID_MAP)
+        curves = deficit_curves(case.dadger, case.calendar, {}, _ID_MAP)
+        doc = convert_buses(case, _ID_MAP, curves, {})
         buses = doc["buses"]
         assert [b["id"] for b in buses] == [0, 1, 2, 3, 4, 5]
         assert buses[0]["deficit_segments"] == [{"depth_mw": None, "cost": 7810.62}]
@@ -155,69 +170,100 @@ class TestConvertBuses:
         assert "deficit_segments" not in buses[5]
         assert buses[0]["operational_start_date"] == "2024-08-31"
 
-    def test_rejects_non_full_depth(self) -> None:
-        dadger = _StubDadger(cd=_cd_frame(limit=95.0))
+    def test_two_curves_give_two_segments_with_the_hours_weighted_base_depth(
+        self,
+    ) -> None:
+        cd = pd.concat(
+            [
+                _cd_frame(cost=4145.63, limit=1.0, codes=(1, 2)),
+                _cd_frame(cost=8291.25, limit=100.0, codes=(1, 2), curve=2),
+            ],
+            ignore_index=True,
+        )
         case = make_decomp_case(
             Path("unused"),
-            dadger=dadger,
-            calendar=_single_stage_calendar(date(2024, 8, 31)),
+            dadger=_StubDadger(cd=cd, dp=_dp_frame()),
+            calendar=_calendar_rv3(),
         )
-        with pytest.raises(UnsupportedSourceError, match="95 % of the load") as raised:
-            convert_buses(case, _ID_MAP)
-        assert (raised.value.path, raised.value.field) == (
-            "dadger.rvN",
-            "CD limite_superior",
+        loads = _dp_loads(case)
+        curves = deficit_curves(case.dadger, case.calendar, loads, _ID_MAP)
+
+        buses = convert_buses(case, _ID_MAP, curves, loads)["buses"]
+
+        assert buses[0]["deficit_segments"] == [
+            {"depth_mw": pytest.approx(364.0), "cost": 4145.63},
+            {"depth_mw": None, "cost": 8291.25},
+        ]
+        assert buses[1]["deficit_segments"] == [
+            {"depth_mw": pytest.approx(136.5), "cost": 4145.63},
+            {"depth_mw": None, "cost": 8291.25},
+        ]
+        assert "deficit_segments" not in buses[4]
+
+    def test_a_zero_load_subsystem_with_a_cd_curve_stays_a_real_bus(self) -> None:
+        cd = pd.concat(
+            [
+                _cd_frame(cost=4145.63, limit=1.0, codes=(1, 2)),
+                _cd_frame(cost=8291.25, limit=100.0, codes=(1, 2), curve=2),
+            ],
+            ignore_index=True,
+        )
+        case = make_decomp_case(
+            Path("unused"),
+            dadger=_StubDadger(cd=cd, dp=_dp_frame()),
+            calendar=_calendar_rv3(),
+        )
+        s_bus = _ID_MAP.bus_id(2)
+        loads = {
+            key: (0.0,) * len(load) if key[0] == s_bus else load
+            for key, load in _dp_loads(case).items()
+        }
+        curves = deficit_curves(case.dadger, case.calendar, loads, _ID_MAP)
+
+        buses = convert_buses(case, _ID_MAP, curves, loads)["buses"]
+
+        assert s_bus not in fictitious_bus_ids(curves, _ID_MAP)
+        assert buses[s_bus]["deficit_segments"] == [
+            {"depth_mw": 0.0, "cost": 4145.63},
+            {"depth_mw": None, "cost": 8291.25},
+        ]
+        (s_curve,) = (
+            curve
+            for curve in bus_deficit_curves(curves, loads, _ID_MAP, case.calendar)
+            if curve.bus_id == s_bus
+        )
+        assert all(
+            depth == 0.0
+            for stage in s_curve.depths_mw
+            for depths in stage
+            for depth in depths[:-1]
         )
 
-    def test_rejects_block_varying_cost(self) -> None:
-        cd = _cd_frame()
-        cd.loc[0, "custo_2"] = 9000.0
-        case = make_decomp_case(
-            Path("unused"),
-            dadger=_StubDadger(cd=cd),
-            calendar=_single_stage_calendar(date(2024, 8, 31)),
-        )
-        with pytest.raises(
-            UnsupportedSourceError,
-            match=r"different CD deficit costs .*\(7810.62, 9000\)",
-        ) as raised:
-            convert_buses(case, _ID_MAP)
-        assert (raised.value.path, raised.value.field) == ("dadger.rvN", "CD custo")
 
-    def test_rejects_multi_segment_curves(self) -> None:
-        cd = pd.concat([_cd_frame(), _cd_frame(cost=9000.0)], ignore_index=True)
-        cd.loc[cd.index[-4:], "codigo_curva"] = 2
-        case = make_decomp_case(
-            Path("unused"),
-            dadger=_StubDadger(cd=cd),
-            calendar=_single_stage_calendar(date(2024, 8, 31)),
-        )
-        with pytest.raises(
-            UnsupportedSourceError, match=r"2 CD deficit curves \(1, 2\)"
-        ) as raised:
-            convert_buses(case, _ID_MAP)
-        assert (raised.value.path, raised.value.field) == (
-            "dadger.rvN",
-            "CD codigo_curva",
-        )
+def _curves(*codes: int) -> DecompDeficitCurves:
+    return DecompDeficitCurves(
+        subsystems=tuple(
+            SubsystemDeficitCurve(code=code, costs=(1.0,), limits=(((None,),),))
+            for code in codes
+        ),
+        max_cost=1.0,
+    )
 
 
 class TestFictitiousBusIds:
     def test_fictitious_buses_are_cd_less_subsystems_and_the_transhipment_bus(
         self,
     ) -> None:
-        costs = {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0}
-        assert fictitious_bus_ids(costs, _ID_MAP) == frozenset({4, 5})
+        assert fictitious_bus_ids(_curves(1, 2, 3, 4), _ID_MAP) == frozenset({4, 5})
 
     def test_cd_code_outside_sb_is_ignored(self) -> None:
-        costs = {code: 1.0 for code in _ID_MAP.bus_codes} | {99: 1.0}
-        assert fictitious_bus_ids(costs, _ID_MAP) == frozenset(
+        curves = _curves(*_ID_MAP.bus_codes, 99)
+        assert fictitious_bus_ids(curves, _ID_MAP) == frozenset(
             {_ID_MAP.transhipment_bus_id}
         )
 
     def test_no_cd_marks_every_bus_fictitious(self) -> None:
-        id_map = DecompIdMap(bus_codes=(1, 2), bus_names=("SE", "S"))
-        assert fictitious_bus_ids({}, id_map) == frozenset({0, 1, 2})
+        assert fictitious_bus_ids(_curves(), _ID_MAP) == frozenset({0, 1, 2, 3, 4, 5})
 
 
 class TestConvertLoad:
@@ -225,7 +271,7 @@ class TestConvertLoad:
         case = make_decomp_case(
             Path("unused"), dadger=_StubDadger(dp=_dp_frame()), calendar=_calendar_rv3()
         )
-        table = convert_load_stats(case, _ID_MAP)
+        table = convert_load_stats(case, _ID_MAP, _dp_loads(case))
         df = table.to_pandas()
         assert len(df) == 6 * 3
         assert set(df["std_mw"]) == {0.0}
@@ -240,7 +286,7 @@ class TestConvertLoad:
         case = make_decomp_case(
             Path("unused"), dadger=_StubDadger(dp=_dp_frame()), calendar=calendar
         )
-        doc = convert_load_factors(case, _ID_MAP)
+        doc = convert_load_factors(case, _dp_loads(case))
         entries = doc["load_factors"]
         assert {e["bus_id"] for e in entries} == {0, 1}
         for entry in entries:
@@ -258,7 +304,7 @@ class TestConvertLoad:
             Path("unused"), dadger=_StubDadger(dp=dp), calendar=_calendar_rv3()
         )
         with pytest.raises(ValueError, match="blocks"):
-            convert_load_stats(case, _ID_MAP)
+            convert_load_stats(case, _ID_MAP, _dp_loads(case))
 
     def test_rejects_stage_outside_calendar(self) -> None:
         dp = _dp_frame(calendar_stages=4)
@@ -266,7 +312,7 @@ class TestConvertLoad:
             Path("unused"), dadger=_StubDadger(dp=dp), calendar=_calendar_rv3()
         )
         with pytest.raises(ValueError, match="outside the calendar"):
-            convert_load_stats(case, _ID_MAP)
+            convert_load_stats(case, _ID_MAP, _dp_loads(case))
 
     def test_extra_bus_loads_add_to_existing_dp_row(self) -> None:
         """``extra_bus_loads`` on a bus ``DP`` already declares (Itaipu's SE
@@ -280,9 +326,9 @@ class TestConvertLoad:
         extra = {0: [500.0, 400.0, 300.0], 1: [10.0, 10.0, 10.0], 2: [0.0, 0.0, 0.0]}
         extra_bus_loads = {(0, stage): values for stage, values in extra.items()}
 
-        dp_only = convert_load_stats(case, _ID_MAP).to_pandas()
+        dp_only = convert_load_stats(case, _ID_MAP, _dp_loads(case)).to_pandas()
         combined = convert_load_stats(
-            case, _ID_MAP, extra_bus_loads=extra_bus_loads
+            case, _ID_MAP, _dp_loads(case), extra_bus_loads=extra_bus_loads
         ).to_pandas()
 
         dp_se = dp_only[dp_only["bus_id"] == 0].set_index("stage_id")["mean_mw"]
@@ -318,7 +364,7 @@ class TestConvertLoad:
         extra_bus_loads = {(iv_bus, stage): values for stage, values in extra.items()}
 
         combined = convert_load_stats(
-            case, _ID_MAP, extra_bus_loads=extra_bus_loads
+            case, _ID_MAP, _dp_loads(case), extra_bus_loads=extra_bus_loads
         ).to_pandas()
         iv_rows = combined[combined["bus_id"] == iv_bus]
         assert (iv_rows["mean_mw"] > 0).all()
@@ -334,7 +380,65 @@ class TestConvertLoad:
         extra_bus_loads = {(0, 0): [500.0, 400.0]}  # 2 values vs DP's 3
 
         with pytest.raises(ValueError, match="block"):
-            convert_load_stats(case, _ID_MAP, extra_bus_loads=extra_bus_loads)
+            convert_load_stats(
+                case, _ID_MAP, _dp_loads(case), extra_bus_loads=extra_bus_loads
+            )
+
+    def test_dp_block_loads_leave_ande_to_the_writers(self) -> None:
+        calendar = _calendar_rv3()
+        case = make_decomp_case(
+            Path("unused"), dadger=_StubDadger(dp=_dp_frame()), calendar=calendar
+        )
+
+        loads = _dp_loads(case)
+        assert loads[(0, 0)] == (48000.0, 40000.0, 32000.0)
+
+        table = convert_load_stats(
+            case, _ID_MAP, loads, extra_bus_loads={(0, 0): [1000.0] * 3}
+        ).to_pandas()
+        se_mean = table[(table["bus_id"] == 0) & (table["stage_id"] == 0)][
+            "mean_mw"
+        ].iloc[0]
+        assert se_mean == pytest.approx(6128000 / 168 + 1000)
+
+    @pytest.mark.parametrize(
+        "writer",
+        [
+            pytest.param(
+                lambda case, loads, extra: convert_load_stats(
+                    case, _ID_MAP, loads, extra_bus_loads=extra
+                ),
+                id="load-stats",
+            ),
+            pytest.param(
+                lambda case, loads, extra: convert_load_factors(
+                    case, loads, extra_bus_loads=extra
+                ),
+                id="load-factors",
+            ),
+        ],
+    )
+    def test_extra_bus_loads_never_mutate_the_dp_mapping(self, writer) -> None:
+        """The ``dp_block_loads`` result is shared with the deficit depths;
+        ANDE leaking into it would deepen the deficit."""
+        case = make_decomp_case(
+            Path("unused"),
+            dadger=_StubDadger(dp=_dp_frame()),
+            calendar=_calendar_rv3(),
+        )
+        dp_loads = _dp_loads(case)
+        before = dict(dp_loads)
+
+        writer(
+            case,
+            dp_loads,
+            {
+                (0, 0): [1000.0] * 3,
+                (_ID_MAP.transhipment_bus_id, 1): [5.0] * 3,
+            },
+        )
+
+        assert dp_loads == before
 
 
 def _ia_zero_block_frame() -> pd.DataFrame:

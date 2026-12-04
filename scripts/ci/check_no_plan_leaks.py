@@ -20,9 +20,9 @@ Three HARD scopes (any non-empty ⇒ exit 1):
 Prose in these repositories is English or Portuguese, so the Portuguese plan
 word (``épico``) is matched next to the English ones.
 
-``--all`` prints every src hit (for triage); otherwise the top offender files.
+``--all`` prints every src and tests hit (for triage); otherwise the top offender files.
 
-Exit codes: 0 = clean; 1 = leaks in either scope (details printed).
+Exit codes: 0 = clean; 1 = leaks in any scope (details printed).
 """
 
 from __future__ import annotations
@@ -36,8 +36,8 @@ from _scan import REPO_ROOT, SRC_ROOT, TEST_ROOTS, iter_prose, iter_py_files, re
 PATTERN = re.compile(
     r"\b[Ee]pics?\b|\b[ÉéEe]picos?\b|\b[Tt]ickets?\b|\b[Ss]prints?\b|\bT0[0-9][0-9]\b"
     r"|\bAC: |\bAC-[0-9]\b|\b[Dd]ecision [A-Z][0-9]+\b"
-    # Roadmap finding-ids (audit registry lives under the gitignored plans/):
-    # CONV-08, CMP-06, CLI-12, TST-04, GHA-2, ... a pip reader cannot resolve them.
+    # Roadmap finding-ids (CONV-08, CMP-06, CLI-12, TST-04, GHA-2, ...) that a
+    # pip reader cannot resolve.
     r"|\b(?:CONV|CMP|CLI|TST|GHA)-[0-9]+\b"
     # All-caps hyphenated plan-token form (TICKET-012, EPIC-08, SPRINT-3, ...).
     r"|\b(?:TICKET|EPIC|SPRINT)-[0-9]+\b"
