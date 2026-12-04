@@ -546,7 +546,7 @@ def test_decomp_mini_halves_exchange_only_on_lines_touching_marketless_buses(
 #: decomp_mini's one ``NW`` plant: no initial volume, run-of-river, draining
 #: into SALTO.
 _ESTRELA = 260
-_NW_CASE_FILES = ("initial_conditions.json",)
+_NW_CASE_FILES = ("boundary_conditions.json",)
 _NW_CASE_DIRS = ("system", "scenarios", "constraints")
 
 
@@ -579,8 +579,10 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     assert estrela["downstream_id"] == salto["id"]
     assert "entry_stage_id" not in salto
 
-    initial = json.loads((dst / "initial_conditions.json").read_text(encoding="utf-8"))
-    storage = {e["hydro_id"]: e["value_hm3"] for e in initial["storage"]}
+    boundary = json.loads(
+        (dst / "boundary_conditions.json").read_text(encoding="utf-8")
+    )
+    storage = {e["hydro_id"]: e["storage_hm3"] for e in boundary["hydros"]}
     reference = float(decomp_mini_case.hidr.loc[_ESTRELA, "volume_referencia"])
     assert storage[estrela["id"]] == pytest.approx(reference)
 
@@ -726,8 +728,8 @@ def test_boundary_cuts_bind_the_dormant_nw_plant_and_the_case_runs(
     assert cut["coefficients"][position] != 0.0
 
     config = json.loads((case_dir / "config.json").read_text(encoding="utf-8"))
-    initial_conditions = json.loads(
-        (case_dir / "initial_conditions.json").read_text(encoding="utf-8")
+    boundary_conditions = json.loads(
+        (case_dir / "boundary_conditions.json").read_text(encoding="utf-8")
     )
     _patch_policy_boundary(CaseWriter(case_dir), config)
 
@@ -748,7 +750,7 @@ def test_boundary_cuts_bind_the_dormant_nw_plant_and_the_case_runs(
     operation = read_novomodelo_hydro_block_operation(output_dir)
     rows = operation.filter(operation["hydro_id"] == estrela).to_dicts()
     assert rows
-    stored = {e["hydro_id"]: e["value_hm3"] for e in initial_conditions["storage"]}
+    stored = {e["hydro_id"]: e["storage_hm3"] for e in boundary_conditions["hydros"]}
     for row in rows:
         assert row["turbined_m3s"] == 0.0
         assert row["generation_mw"] == 0.0
@@ -773,7 +775,7 @@ _AUXILIARY_FILES = (
     "system/hydros.json",
     "system/hydro_production_models.json",
     "system/hydro_energy_productivity.parquet",
-    "initial_conditions.json",
+    "boundary_conditions.json",
     "scenarios/inflow_seasonal_stats.parquet",
     "scenarios/external_inflow_scenarios.parquet",
 )
@@ -813,8 +815,8 @@ def _auxiliary_ids(case_dir: Path) -> dict[str, set[int]]:
         "system/hydro_production_models.json": document(
             "system/hydro_production_models.json", "production_models", "hydro_id"
         ),
-        "initial_conditions.json": document(
-            "initial_conditions.json", "storage", "hydro_id"
+        "boundary_conditions.json": document(
+            "boundary_conditions.json", "hydros", "hydro_id"
         ),
         **{
             name: column(name) for name in _AUXILIARY_FILES if name.endswith(".parquet")
@@ -850,17 +852,20 @@ def test_convert_decomp_case_writes_the_planned_auxiliary_into_every_case_file(
     assert fcf_inputs.coupling_auxiliaries == (
         (_SALTO_AUXILIARY,) if boundary_fcf else ()
     )
-    windows = json.loads((dst / "initial_conditions.json").read_text(encoding="utf-8"))[
-        "recent_observations"
-    ]
-    auxiliary_windows = [
-        w for w in windows if w["hydro_id"] == _SALTO_AUXILIARY.hydro_id
-    ]
+    boundary_hydros = json.loads(
+        (dst / "boundary_conditions.json").read_text(encoding="utf-8")
+    )["hydros"]
+    inflows = {
+        entry["hydro_id"]: entry.get("recent_inflows", []) for entry in boundary_hydros
+    }
+    auxiliary_windows = inflows.get(_SALTO_AUXILIARY.hydro_id, [])
     assert len(auxiliary_windows) == (13 if boundary_fcf else 0)
     assert {w["value_m3s"] for w in auxiliary_windows} == (
         {0.0} if boundary_fcf else set()
     )
-    assert windows == sorted(windows, key=lambda w: (w["hydro_id"], w["start_date"]))
+    assert list(inflows) == sorted(inflows)
+    for windows in inflows.values():
+        assert windows == sorted(windows, key=lambda w: w["start_date"])
     noted = "boundary-fcf-coupling-auxiliary-plants" in {
         diagnostic.code for diagnostic in report.diagnostics
     }

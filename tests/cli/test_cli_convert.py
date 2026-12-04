@@ -2244,6 +2244,7 @@ class TestCliInProcess:
         kwargs = mock_import.call_args.kwargs
         assert kwargs["config"] == {"config": True}
         assert "initial_conditions" not in kwargs
+        assert "boundary_conditions" not in kwargs
         assert kwargs["coupling_auxiliaries"] == (sentinel.auxiliary,)
 
     def test_convert_decomp_missing_cortes_skips_fcf(

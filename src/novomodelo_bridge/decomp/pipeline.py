@@ -90,6 +90,7 @@ from novomodelo_bridge.decomp.files import (
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
+from novomodelo_bridge.novomodelo.boundary_conditions import plant_keyed_boundary
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 from novomodelo_bridge.novomodelo.scalar_parameters import append_scalar_parameters
 
@@ -101,6 +102,7 @@ DECOMP_CLEARED_ARTIFACTS = ClearedArtifacts(
         "config.json",
         "stages.json",
         "penalties.json",
+        "boundary_conditions.json",
         "initial_conditions.json",
         "conversion_manifest.json",
         # DECOMP-only, conditional, root-level artifacts a re-run may not
@@ -1030,8 +1032,9 @@ def _cadastro_overrides_diagnostic(
 def _convert_config_and_stages(
     artifacts: DecompCaseArtifacts, writer: CaseWriter
 ) -> None:
-    """Write ``config.json`` and ``stages.json``, carrying the deck's CVaR risk
-    measure onto every stage, and store both dicts on *artifacts*."""
+    """Write ``config.json`` and build the ``stages.json`` dict, carrying the
+    deck's CVaR risk measure onto every stage, and store both dicts on
+    *artifacts*; the boundary write site writes ``stages.json``."""
     case = artifacts.case
     # DECOMP risk aversion (CVaR): resolve the AR register / FCF-header CVaR
     # into a per-stage novomodelo risk measure, emitted uniformly across all stages
@@ -1068,7 +1071,6 @@ def _convert_config_and_stages(
         cvar=cvar,
     )
     artifacts.stages_dict = stages_dict
-    writer.write_json("stages.json", stages_dict)
 
 
 def _fpha_stage_models(
@@ -1116,17 +1118,17 @@ def _fpha_stage_models(
 
 def _convert_thermals_with_gnl(
     artifacts: DecompCaseArtifacts,
-    writer: CaseWriter,
     initial_conditions_doc: dict,
     travel_time_hours: Mapping[int, float],
-) -> tuple[dict, anticipated_conv.GnlCommitmentModel | None]:
-    """The thermal registry with the dadgnl GNL fleet spliced in, and the GNL
-    commitment model (``None`` when the deck has no dadgnl file).
+) -> tuple[dict, anticipated_conv.GnlCommitmentModel | None, dict | None]:
+    """The thermal registry with the dadgnl GNL fleet spliced in, the GNL
+    commitment model (``None`` when the deck has no dadgnl file), and the
+    post-study calendars (``None`` when the deck has none).
 
-    Extends *initial_conditions_doc* with the GNL left boundary, writes
-    ``post_study_stages.json`` once: the GNL thermal calendar when the deck
-    declares a GS calendar, plus the water calendar of a deck with a
-    travel-time arc, and stores the GNL code -> thermal id map on *artifacts*.
+    Extends *initial_conditions_doc* with the GNL left boundary and stores the
+    GNL code -> thermal id map on *artifacts*. The calendars are the GNL thermal
+    calendar when the deck declares a GS calendar, plus the water calendar of a
+    deck with a travel-time arc.
     """
     case = artifacts.case
     id_map = artifacts.id_map
@@ -1137,7 +1139,7 @@ def _convert_thermals_with_gnl(
     # the created thermals plus their anticipated ring: the mandatory left
     # boundary (past_anticipated_commitments, including any já-comandada
     # post-horizon run) and, when the deck declares a GS calendar, the
-    # post-study thermal_bounds carrier (post_study_stages.json).
+    # post-study thermal_bounds carrier.
     gnl_model = (
         anticipated_conv.read_gnl_model(case.dadgnl)
         if case.dadgnl is not None
@@ -1173,9 +1175,7 @@ def _convert_thermals_with_gnl(
     )
     if water_bucket_stages is not None:
         post_study_stages["water_bucket_stages"] = water_bucket_stages
-    if post_study_stages:
-        writer.write_json("post_study_stages.json", post_study_stages)
-    return thermals_dict, gnl_model
+    return thermals_dict, gnl_model, post_study_stages or None
 
 
 def _write_hydro_production_files(
@@ -1210,7 +1210,7 @@ def _write_hydro_production_files(
 
 def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     """The ``step("Converting entities")`` phase: CVaR, ``config``/``stages``,
-    FPHA configs, productivity, penalties, the ``initial_conditions`` doc,
+    FPHA configs, productivity, penalties, the boundary-conditions doc,
     buses, hydros (kept on *artifacts*, not written -- the bounds phase defers
     ``hydros.json`` for the diversion-channel coupling), lines (+ the Itaipu
     SE<->IV line), pumping, thermals + the GNL splice, production models,
@@ -1287,7 +1287,6 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     # it with the left/right temporal-boundary arrays, and those need the thermal
     # ids assigned when thermals.json is built.
     initial_conditions_doc: dict = {
-        "$schema": novomodelo_schemas.schema_url_for("initial_conditions.json"),
         "storage": [
             *hydro_conv.convert_initial_storage(case, id_map, effective=effective),
             *auxiliary_conv.auxiliary_initial_storage(artifacts.coupling_auxiliaries),
@@ -1329,8 +1328,8 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
         "system/pumping_stations.json",
         network_conv.convert_pumping_stations(case, id_map),
     )
-    thermals_dict, gnl_model = _convert_thermals_with_gnl(
-        artifacts, writer, initial_conditions_doc, travel_time_hours
+    thermals_dict, gnl_model, post_study = _convert_thermals_with_gnl(
+        artifacts, initial_conditions_doc, travel_time_hours
     )
     artifacts.thermals_dict = thermals_dict
     artifacts.gnl_model = gnl_model
@@ -1348,7 +1347,12 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
         ]
     else:
         dx.emit(scenarios_conv.inflow_history_absent_diagnostic(), logger=_LOG)
-    writer.write_json("initial_conditions.json", initial_conditions_doc)
+    stages_dict = artifacts.stages_dict
+    assert stages_dict is not None
+    boundary = plant_keyed_boundary(initial_conditions_doc, post_study, stages_dict)
+    artifacts.stages_dict = boundary.stages
+    writer.write_json("stages.json", boundary.stages)
+    writer.write_json("boundary_conditions.json", boundary.boundary_conditions)
     _write_hydro_production_files(artifacts, writer, stage_models, productivity_parquet)
 
     ncs_registry = ncs_conv.convert_non_controllable_sources(case, id_map)

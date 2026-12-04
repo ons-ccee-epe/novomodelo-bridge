@@ -27,6 +27,7 @@ from novomodelo_bridge.core.diagnostics import (
     format_stage_ranges,
     unreadable_file_diagnostic,
 )
+from novomodelo_bridge.core.inflow_windows import month_window
 from novomodelo_bridge.core.pandas_utils import as_int, as_timestamp
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.anticipated import read_anticipated_dispatch
@@ -54,7 +55,7 @@ def thermal_generation_bounds(case: NewaveCase) -> dict[int, tuple[float, float]
     These are the plant-level (non-stage-varying) bounds written to
     ``thermals.json`` as ``generation.min_mw`` / ``generation.max_mw``, and the
     interval Novomodelo's semantic validator enforces on each
-    ``past_anticipated_commitments.values_mw`` entry.
+    ``thermals[].commitments[].value_mw`` of ``boundary_conditions.json``.
 
     The pair is the **envelope** of the per-stage bounds
     :func:`convert_thermal_bounds` writes: the smallest minimum and the largest
@@ -194,10 +195,7 @@ def _apply_maint_to_capacity(
         for stage_idx, stage_start in enumerate(stage_dates):
             _, days_in_month = calendar.monthrange(stage_start.year, stage_start.month)
             # First day of the following month (exclusive upper bound).
-            if stage_start.month == 12:
-                stage_end = date(stage_start.year + 1, 1, 1)
-            else:
-                stage_end = date(stage_start.year, stage_start.month + 1, 1)
+            _, stage_end = month_window(stage_start.year, stage_start.month)
 
             maint_start_date = start_dt.date()
             maint_end_date = end_dt.date()

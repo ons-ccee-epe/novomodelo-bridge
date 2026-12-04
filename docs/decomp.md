@@ -401,13 +401,14 @@ is absent or does not cover the month, the last study stage's patamar hours are
 used instead, with a warning; a week that commits different MW per patamar is
 also reported.
 
-`initial_conditions.json` carries the inflows the deck observed before the
-study, read from `vazoes.rvN`: each calendar month before the operative month
-and, in a revision that starts after the first day of the month, the weeks of
-the operative month that have already passed. They are read on each plant's
-coupling gauge, the one an `AC NPOSNW` register names, otherwise the
-`hidr.dat` gauge, and negative values are kept as the deck gives them. A deck
-whose `vazoes.rvN` carries no observations converts without them.
+Each plant's `recent_inflows` in `boundary_conditions.json` carry the inflows
+the deck observed before the study, read from `vazoes.rvN`: each calendar
+month before the operative month and, in a revision that starts after the
+first day of the month, the weeks of the operative month that have already
+passed. They are read on each plant's coupling gauge, the one an `AC NPOSNW`
+register names, otherwise the `hidr.dat` gauge, and negative values are kept
+as the deck gives them. A deck whose `vazoes.rvN` carries no observations
+converts without them.
 
 The `VL`, `VU` and `VA` registers become `tailrace_flow` in
 `system/hydros.json` on FPHA plants, so the tailrace level rises with the
@@ -548,21 +549,21 @@ inputs follow DECOMP:
   machine under maintenance, gets a zero constant productivity in place of
   the production function. DECOMP builds no planes for such a stage.
 
-The calendars Novomodelo keeps past the study horizon go to
-`post_study_stages.json`. A deck with `GS` deliveries in `dadgnl` gets the
-thermal calendar there (`thermal_stages` and `thermal_bounds`). A GNL plant's
-capacity, minimum and cost in a post-study week come from the `TG` record of
-the month `GS` books the week to, as in DECOMP, even when the week ends in the
-next month or starts after the month it is booked to. DECOMP gives each `GS`
-interval of a month an equal share of a 730.5-hour month, while the case holds
-each post-study stage over its calendar hours; `convert decomp` warns with
-`decomp-gnl-post-study-interval-hours`, listing both per stage. A deck with
-`VI` travel times gets `water_bucket_stages`: one stage from the end of the
+The calendars Novomodelo keeps past the study horizon go to `stages.json`
+(`post_study_thermal_stages`, `post_study_water_stages`). A deck with `GS`
+deliveries in `dadgnl` gets the thermal calendar there and the GNL post-study
+bounds in `boundary_conditions.json` (`thermals[].post_study_bounds`). A GNL
+plant's capacity, minimum and cost in a post-study week come from the `TG`
+record of the month `GS` books the week to, as in DECOMP, even when the week
+ends in the next month or starts after the month it is booked to. DECOMP gives
+each `GS` interval of a month an equal share of a 730.5-hour month, while the
+case holds each post-study stage over its calendar hours; `convert decomp` warns
+with `decomp-gnl-post-study-interval-hours`, listing both per stage. A deck with
+`VI` travel times gets `post_study_water_stages`: one stage from the end of the
 last operative stage to the end of that month, so a horizon that ends on the
 first of a month gives the whole month. A `VI` travel time longer than that
-stage fails the conversion, naming the plant: a water calendar of more than
-one stage is not converted yet. A deck with neither writes no
-`post_study_stages.json`.
+stage fails the conversion, naming the plant: a water calendar of more than one
+stage is not converted yet. A deck with neither writes no post-study list.
 
 Evaporation takes the monthly coefficients of `hidr.dat` with the deck's
 `AC COFEVA` overrides, linearized at the reference volume the `EV` record
@@ -634,8 +635,8 @@ DECOMP. The import couples them plant by plant, as DECOMP does:
   operates on. Over the stages before the last one, the difference between
   the two is known at conversion and is folded into each cut's constant
   term, as are the lag terms of cut plants that no converted plant takes.
-  The past inflows the conversion writes to `initial_conditions.json` are read
-  on the same coupling gauges.
+  The past inflows the conversion writes to `boundary_conditions.json`
+  (`hydros[].recent_inflows`) are read on the same coupling gauges.
 - An `NW` plant takes its own row, and its inflow series is split from the first
   operated plant downstream as NEWAVE splits it: the `NW` plant carries its
   coupling-gauge inflow and that operated plant carries the rest of its

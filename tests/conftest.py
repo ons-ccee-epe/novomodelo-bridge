@@ -947,7 +947,7 @@ _FAKE_CONFIG = {
         "selection": {"method": "sampled", "num_scenarios": 200},
     },
 }
-_FAKE_IC = {"$schema": "http://example", "storage": [], "filling_storage": []}
+_FAKE_IC = {"storage": [], "filling_storage": []}
 _FAKE_INFLOW_HISTORY_TABLE = pa.table(
     {
         "hydro_id": pa.array([0], type=pa.int32()),

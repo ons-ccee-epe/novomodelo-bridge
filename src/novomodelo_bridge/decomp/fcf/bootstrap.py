@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import shutil
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from novomodelo_bridge.core.policy_dates import UNDATED
 
@@ -115,10 +115,10 @@ def _flatten_terminal_fan(case_dir: Path, variant_dir: Path) -> None:
     instead of the real case's terminal-fan leaves — see
     :func:`bootstrap_terminal_manifest`'s docstring for why a single-node
     terminal is what the bootstrap run needs. Every other file (``config``,
-    ``system``, ``scenarios``, ``constraints``, ``post_study_stages.json``,
-    ``initial_conditions.json``) is copied verbatim, so the terminal state
-    layout read back from this variant is the real case's own. ``case_dir``
-    itself is only ever read, never written.
+    ``system``, ``scenarios``, ``constraints``, ``boundary_conditions.json``)
+    and the post-study lists of ``stages.json`` are copied verbatim, so the
+    terminal state layout read back from this variant is the real case's own.
+    ``case_dir`` itself is only ever read, never written.
 
     Every stage additionally gets ``num_openings: 1``: novomodelo's schema
     requires an explicit per-stage opening count once ``nodes[]`` is empty
@@ -142,6 +142,12 @@ def _flatten_terminal_fan(case_dir: Path, variant_dir: Path) -> None:
     with stages_path.open("w", encoding="utf-8") as handle:
         json.dump(stages_doc, handle, indent=2, ensure_ascii=False)
         handle.write("\n")
+
+
+def _terminal_int(terminal: dict[str, Any], key: str, output_dir: Path) -> int:
+    if key not in terminal:
+        raise RuntimeError(f"checkpoint at {output_dir} terminal pool has no {key}")
+    return int(terminal[key])
 
 
 def bootstrap_terminal_manifest(case_dir: Path, *, work_dir: Path) -> TerminalManifest:
@@ -236,26 +242,16 @@ def bootstrap_terminal_manifest(case_dir: Path, *, work_dir: Path) -> TerminalMa
             f"checkpoint at {output_dir} has an empty terminal entity_manifest"
         )
 
-    if "node_id" not in terminal:
-        raise RuntimeError(f"checkpoint at {output_dir} terminal pool has no node_id")
-    node_id = int(terminal["node_id"])
+    node_id = _terminal_int(terminal, "node_id", output_dir)
     if node_id == -1:
         raise RuntimeError(
             f"checkpoint at {output_dir} terminal pool node_id is -1, the "
             "shared-pool sentinel (no real single node)"
         )
 
-    if "graph_stage_id" not in terminal:
-        raise RuntimeError(
-            f"checkpoint at {output_dir} terminal pool has no graph_stage_id"
-        )
-    graph_stage_id = int(terminal["graph_stage_id"])
+    graph_stage_id = _terminal_int(terminal, "graph_stage_id", output_dir)
 
-    if "priced_state_date" not in terminal:
-        raise RuntimeError(
-            f"checkpoint at {output_dir} terminal pool has no priced_state_date"
-        )
-    priced_state_date = int(terminal["priced_state_date"])
+    priced_state_date = _terminal_int(terminal, "priced_state_date", output_dir)
     if priced_state_date == UNDATED:
         raise RuntimeError(
             f"checkpoint at {output_dir} terminal pool priced_state_date is the "

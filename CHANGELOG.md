@@ -64,6 +64,10 @@ links are cobre-bridge's.
 
 #### Both tracks
 
+- **BREAKING: `convert newave` and `convert decomp` write
+  `boundary_conditions.json`** and the post-study lists of `stages.json`, not
+  `initial_conditions.json` and `post_study_stages.json`. Run the case on
+  novomodelo 0.23 and update old readers; results hold.
 - **`convert newave` and `convert decomp` convert an electrical-constraint term
   multiplied or divided by a number written after it** (`ger_usih(66) * 2`),
   which they refused.
@@ -83,9 +87,8 @@ links are cobre-bridge's.
   with many workers waits less. Results change; reconvert NEWAVE cases.
 
 #### DECOMP
-
 - **BREAKING: `convert decomp` writes the deck's pre-study inflows to
-  `initial_conditions.json` in every case** and notes a deck with none.
+  `boundary_conditions.json` in every case** and notes a deck with none.
   `novomodelo validate` may warn on negative values and a partly observed
   month. Update a reader that adds its own past inflows; reconvert DECOMP cases.
 - **BREAKING: `convert decomp` writes each LIBS electrical restriction as
@@ -118,6 +121,12 @@ links are cobre-bridge's.
   `dashboard` read novomodelo 0.23's `generic_constraints/rows.parquet` and
   `terms.parquet`.** Rerun a 0.22 case with novomodelo 0.23. A bound evaluated
   in each solve or held under an activation condition is not drawn.
+
+#### DESSEM export
+
+- **`export dessem` reads a case holding `boundary_conditions.json` or the
+  deprecated `initial_conditions.json`**, and refuses a case holding both.
+  Delete the one you do not use.
 
 ### Removed
 

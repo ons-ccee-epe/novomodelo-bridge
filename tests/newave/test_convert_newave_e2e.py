@@ -422,15 +422,15 @@ def test_cut_months_overlay_writes_the_never_operating_encodings(
         hydro["name"]: hydro
         for hydro in _read_json(cut_months_case / "system" / "hydros.json")["hydros"]
     }
-    initial = _read_json(cut_months_case / "initial_conditions.json")
+    boundary = _read_json(cut_months_case / "boundary_conditions.json")
 
     estrela, foz = hydros["ESTRELA"], hydros["FOZ DO PRATA"]
     assert estrela["entry_stage_id"] == 65
     assert estrela.get("filling") is None
     assert foz["entry_stage_id"] == 65
     assert foz["filling"]["start_stage_id"] == 62
-    assert estrela["id"] in {seed["hydro_id"] for seed in initial["storage"]}
-    assert [seed["hydro_id"] for seed in initial["filling_storage"]] == [foz["id"]]
+    seeded = {seed["hydro_id"] for seed in boundary["hydros"] if "storage_hm3" in seed}
+    assert {estrela["id"], foz["id"]} <= seeded
 
 
 @requires_novomodelo_python
