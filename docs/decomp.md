@@ -105,10 +105,10 @@ reads: no term takes a block argument.
 | `ger_usit(c)` | `thermal_generation(id)` | thermal plants |
 | `ger_pee(c)` | `non_controllable_generation(id)` | renewable parks |
 | `disp_usih(c)` | `hydro_availability(id)` | hydro plants |
-| `val_demanda(s)` | `bus_load_value(id)` | submarkets |
-| `val_demanda_sin`, with or without `()` | the sum of `bus_load_value(id)` over every bus of the submarket table, in parentheses, in ascending id order | none |
-| `demanda(s)` | `bus_load_value(id)` | submarkets |
-| `demanda_sin`, with or without `()` | the same sum as `val_demanda_sin` | none |
+| `val_demanda(s)` | `bus_load_value(id)`; `(bus_load_value(id) - @carga_ande)` on the bus that carries the ANDE load | submarkets |
+| `val_demanda_sin`, with or without `()` | the sum of `bus_load_value(id)` over every bus of the submarket table, in parentheses, in ascending id order; `(sum - @carga_ande)` when a bus carries the ANDE load | none |
+| `demanda(s)` | as `val_demanda(s)` | submarkets |
+| `demanda_sin`, with or without `()` | as `val_demanda_sin` | none |
 | `ener_comerc(c)` | `contract_import(id)` or `contract_export(id)`, by the contract's declared kind | contracts |
 | `ener_interc(x, y)` | `line_flow(source_bus=id(x), target_bus=id(y))` | submarkets |
 | `ger_conjh(c, n)` | `hydro_generation(id(c), bus=b)`, `b` the bus of machine set `n` | hydro plants, then the plant's machine sets |
@@ -135,6 +135,19 @@ outside a condition the multiplier does not enter the marginal cost. The
 whose relation writes one of them outside a condition, directly or through
 the expressions it cites there, with the term; where the multiplier should not
 count, write `val_demanda` or `val_demanda_sin` in its place.
+
+The conversion adds the ANDE load of the `RI` register to the load of the bus
+of Itaipu's submarket, while in DECOMP the load of that submarket and the
+system load exclude it. So, when Itaipu is operated and the `RI` register gives
+the ANDE load, every load term that reads that bus is written as itself minus
+`@carga_ande`, in parentheses: `val_demanda` and `demanda` citing a code of
+that bus, and every `val_demanda_sin` and `demanda_sin`, in a constraint, an
+expression and an activation rule alike. The `carga_ande` parameter is then
+written over the cells that read it. The bus itself keeps the ANDE load, which
+its energy balance needs. A file that declares its own `carga_ande`, as an
+alias or an expression, would take the place of that parameter, so a text with
+one of those load terms then stops the conversion, as not converted yet: rename
+the declaration where the file declares and cites it.
 
 novomodelo selects between the branches of a `se` only where they differ in
 constants and data: both branches must write the same LP terms with the same
