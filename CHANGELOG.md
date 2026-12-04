@@ -150,6 +150,10 @@ links are cobre-bridge's.
   until all its machines were in** and let an expanding plant exceed its
   machines in service. The limits now hold within those machines; a VAZMINT
   before filling starts is left out with a note. Results change; reconvert.
+- **`convert newave` let Novomodelo draw the years of a historical final
+  simulation (`tipo_simulacao_final` 2) at random**, repeating some and leaving
+  others out. Each start year is now simulated once, as in NEWAVE. Results
+  change; reconvert NEWAVE cases.
 - **`check decomp` stopped on a `dadgnl.rvN` week inside the study that
   declares no patamar durations**, which `convert decomp` converts; it now
   reads the week as the conversion does.

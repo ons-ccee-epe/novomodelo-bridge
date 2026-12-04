@@ -122,9 +122,9 @@ Parâmetros de treinamento e simulação do Novomodelo derivados dos flags de `d
 | `modeling.inflow_non_negativity.method` | — *(constante)* | Sempre `truncation` (a conversão DECOMP usa `penalty`), o tratamento do NEWAVE: o PL vê a afluência incremental negativa como zero, sem custo, e as defasagens mantêm o valor original. |
 | `modeling.inflow_residual.distribution` | `dger.dat` › `tipo_simulacao_final`, `dger.dat` › `tipo_execucao`, `dger.dat` › `num_forwards`, `dger.dat` › `num_aberturas`, `shist.dat` › `varredura`, `shist.dat` › `anos_inicio_simulacoes` *(condicional: somente quando o deck não é determinístico e a simulação final não é histórica)* | `lognormal_3p`, a lognormal de três parâmetros de onde o NEWAVE sorteia o ruído de afluência. Fica ausente, e vale o `normal` do Novomodelo, quando nada é sorteado (modo determinístico, ou `tipo_execucao` = 0 com simulação final histórica) e quando o treinamento é seguido de simulação final histórica (`tipo_simulacao_final` = 2), que o Novomodelo recusa combinar com `lognormal_3p`; só neste último caso a conversão emite um aviso. |
 | `simulation.enabled` | `dger.dat` › `tipo_execucao`, `dger.dat` › `tipo_simulacao_final` | `true` quando `tipo_execucao` = 0 (somente simulação); caso contrário `true` se `tipo_simulacao_final` ≠ 0. |
-| `simulation.selection.method` | — *(constante)* | Sempre `sampled`. |
+| `simulation.selection.method` | `dger.dat` › `tipo_simulacao_final` | `replay` na simulação histórica (`tipo_simulacao_final` = 2), que simula uma vez cada ano inicial do `shist.dat`, como o NEWAVE; `sampled` nos demais casos. |
 | `simulation.cut_set` | — *(constante)* | Sempre `active`: a simulação usa os cortes ativos ao fim do treinamento, os que a seleção Level-1 manteve quando a seleção de cortes está ligada e todos os gerados quando está desligada. Com `all`, a simulação carregaria também os cortes desativados pela seleção, e seus PLs ficariam maiores que os do treinamento. A janela de cortes (`janela_de_cortes` = 1 em `dger.dat`), que descarta os cortes não usados nas iterações recentes, não tem equivalente no Novomodelo: a conversão emite um aviso e mantém todos os cortes, a política exata que a janela aproxima. |
-| `simulation.selection.num_scenarios` | `dger.dat` › `num_series_sinteticas`, `shist.dat` › `anos_inicio_simulacoes`, `shist.dat` › `ano_inicio_varredura` | `num_series_sinteticas` (200 quando ausente). Na simulação histórica (`tipo_simulacao_final` = 2) é substituído pelo número de anos iniciais do `shist.dat`, pois cada cenário histórico é um ano de partida. |
+| `simulation.selection.num_scenarios` | `dger.dat` › `num_series_sinteticas` *(condicional: somente quando a simulação final não é histórica)* | `num_series_sinteticas` (200 quando ausente). |
 | `simulation.scenario_source.seed` | — *(constante; condicional: somente quando a simulação está habilitada)* | Sempre 42; o NEWAVE não expõe semente equivalente. |
 | `simulation.scenario_source.inflow.scheme` | `dger.dat` › `tipo_simulacao_final`, `dger.dat` › `considera_reamostragem_cenarios` *(condicional: somente quando a simulação está habilitada)* | `tipo_simulacao_final` = 2 → `historical`; senão `considera_reamostragem_cenarios` = 1 → `out_of_sample`, caso contrário `in_sample`. |
 | `simulation.scenario_source.historical_years` | `shist.dat` › `varredura`, `shist.dat` › `anos_inicio_simulacoes`, `shist.dat` › `ano_inicio_varredura`, `dger.dat` › `ano_inicial_historico`, `dger.dat` › `ano_inicio_estudo` *(condicional: somente quando `tipo_simulacao_final` = 2 (simulação histórica))* | `varredura` = 0 → lista explícita de `anos_inicio_simulacoes`; `varredura` = 1 → intervalo de `ano_inicio_varredura` até `ano_inicio_estudo` − (anos civis que o horizonte do caso abrange). Sem `shist.dat`: intervalo de `ano_inicial_historico` + 1 até `ano_inicio_estudo` − 1. |
@@ -720,6 +720,7 @@ O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações
 - `num_aberturas` → `config.json` › `modeling.inflow_residual.distribution`
 - `tipo_execucao` → `config.json` › `simulation.enabled`
 - `tipo_simulacao_final` → `config.json` › `simulation.enabled`
+- `tipo_simulacao_final` → `config.json` › `simulation.selection.method`
 - `num_series_sinteticas` → `config.json` › `simulation.selection.num_scenarios`
 - `tipo_simulacao_final` → `config.json` › `simulation.scenario_source.inflow.scheme`
 - `considera_reamostragem_cenarios` → `config.json` › `simulation.scenario_source.inflow.scheme`
@@ -1652,8 +1653,6 @@ Lido integralmente. `varredura`, `ano_inicio_varredura` e `anos_inicio_simulacoe
 
 - `varredura` → `config.json` › `modeling.inflow_residual.distribution`
 - `anos_inicio_simulacoes` → `config.json` › `modeling.inflow_residual.distribution`
-- `anos_inicio_simulacoes` → `config.json` › `simulation.selection.num_scenarios`
-- `ano_inicio_varredura` → `config.json` › `simulation.selection.num_scenarios`
 - `varredura` → `config.json` › `simulation.scenario_source.historical_years`
 - `anos_inicio_simulacoes` → `config.json` › `simulation.scenario_source.historical_years`
 - `ano_inicio_varredura` → `config.json` › `simulation.scenario_source.historical_years`

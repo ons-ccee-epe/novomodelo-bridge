@@ -1029,7 +1029,7 @@ class TestConvertConfig:
         assert src["historical_years"] == [1983]
         # Simulation side stays consistent.
         assert result["simulation"]["scenario_source"]["historical_years"] == [1983]
-        assert result["simulation"]["selection"]["num_scenarios"] == 1
+        assert result["simulation"]["selection"] == {"method": "replay"}
         # Deterministic mode also forces estimation.max_order = 0 (workaround
         # for novomodelo's SDDP negative-gap regression when lag-state is present)
         # and pins order_selection to "pacf" to avoid the residual annual
@@ -1441,11 +1441,12 @@ class TestConvertConfig:
         src = result["simulation"]["scenario_source"]
         assert src["historical_years"] == {"from": 1932, "to": 2025}
 
-    def test_historical_num_scenarios_matches_explicit_list(self, tmp_path) -> None:
-        """In historical mode, num_scenarios is overridden to the number of
-        distinct start-years — not the synthetic num_series_sinteticas."""
+    @pytest.mark.parametrize("tipo_execucao", [0, 1])
+    def test_historical_simulation_replays_each_listed_start_year_once(
+        self, tmp_path, tipo_execucao: int
+    ) -> None:
         dger = _make_dger_mock(
-            tipo_execucao=1,
+            tipo_execucao=tipo_execucao,
             tipo_simulacao_final=2,
             num_series=2000,
             ano_inicio=2024,
@@ -1461,38 +1462,13 @@ class TestConvertConfig:
 
         from novomodelo_bridge.newave.converters.temporal import convert_config
 
-        result = convert_config(case)
-        assert result["simulation"]["selection"]["num_scenarios"] == 3
+        simulation = convert_config(case)["simulation"]
+        assert simulation["selection"] == {"method": "replay"}
+        assert simulation["scenario_source"]["historical_years"] == [1983, 1985, 1990]
 
-    def test_historical_num_scenarios_matches_range_length(self, tmp_path) -> None:
-        """For a range historical_years, num_scenarios = to - from + 1."""
-        # Horizon 6 → range [1932, 2018] → 87 years.
-        dger = _make_dger_mock(
-            tipo_execucao=1,
-            tipo_simulacao_final=2,
-            num_series=2000,
-            ano_inicio=2024,
-            num_anos=3,
-            num_anos_pos=3,
-        )
-
-        mock_shist = MagicMock()
-        mock_shist.varredura = 1
-        mock_shist.ano_inicio_varredura = 1932
-        mock_shist.anos_inicio_simulacoes = []
-        case = make_case(tmp_path, dger=dger, shist=mock_shist)
-
-        from novomodelo_bridge.newave.converters.temporal import convert_config
-
-        result = convert_config(case)
-        assert result["simulation"]["selection"]["num_scenarios"] == 2018 - 1932 + 1
-
-    def test_non_historical_num_scenarios_uses_num_series_sinteticas(
+    def test_non_historical_simulation_samples_num_series_sinteticas(
         self, tmp_path
     ) -> None:
-        """When simulation is not historical, num_scenarios stays
-        dger.num_series_sinteticas — the override only applies in historical
-        mode where the pool size is fixed."""
         dger = _make_dger_mock(
             tipo_execucao=1,
             tipo_simulacao_final=1,  # out_of_sample
@@ -1503,7 +1479,10 @@ class TestConvertConfig:
         from novomodelo_bridge.newave.converters.temporal import convert_config
 
         result = convert_config(case)
-        assert result["simulation"]["selection"]["num_scenarios"] == 2000
+        assert result["simulation"]["selection"] == {
+            "method": "sampled",
+            "num_scenarios": 2000,
+        }
 
     # -- considera_reamostragem_cenarios / training.scenario_source --
 
