@@ -102,6 +102,9 @@ links are cobre-bridge's.
 - **BREAKING: `convert decomp` stops with `source-field-parse` on a
   `dadger.rvN` whose `CI` and `CE` records share a contract number.** Give
   each contract its own number.
+- **BREAKING: `convert decomp` stops with `source-unsupported` on a LIBS
+  electrical file that declares its own `carga_ande`** and reads the Itaipu
+  submarket or system load beside an `RI` ANDE load. Rename the declaration.
 - **`convert decomp` prices every hard-limit slack at DECOMP's big-M, not ten
   times the deficit cost:** `HV` slacks are charged per hm³. `convert newave`
   is unchanged. Results change; reconvert DECOMP cases.
