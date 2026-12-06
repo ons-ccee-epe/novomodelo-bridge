@@ -14,6 +14,20 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+- **`convert newave` converts `modif.dat` VAZMAXT into
+  `constraints/hydro_bounds.parquet`**, only when `dger.dat` REST. DEFL. MAXIMA
+  is 1; a missing value counts as 0. Reconvert NEWAVE cases whose `modif.dat`
+  has VAZMAXT; results change.
+
+### Changed
+
+- **`convert newave` skips the `modif.dat` block of a plant whose `confhd.dat`
+  MODIF is 0**, as NEWAVE does, and warns with the plant and the records left
+  out. Set MODIF to 1 in `confhd.dat` for a block that should apply, then
+  reconvert; results change for a deck with blocks under MODIF 0.
+
 ### Fixed
 
 - **`convert newave --force` removes a `post_study_stages.json` left in the

@@ -56,15 +56,35 @@ as `CONSIDERA GHMIN` for `ghmin.dat`, `AGRUPAMENTO LIVRE` for `agrint.dat`,
 `CONS. CARGA ADICIONAL` for `c_adic.dat`, the two `RESTRICOES ELETRICAS`
 lines for `re.dat` and `restricao-eletrica.csv`, `DESCONSIDERA VAZMIN` for
 minimum outflow, `REST. TURBINAMENTO` for the dated turbining records of
-`modif.dat`, and `CANAL DE DESVIO` for its `CDESVIO` records. A file that is present but switched off is ignored, as NEWAVE
-ignores it, and both `check newave` and `convert newave` say so with an
-informational diagnostic. A switch line absent from `dger.dat` counts as on.
+`modif.dat`, `REST. DEFL. MAXIMA` for its `VAZMAXT` records, and
+`CANAL DE DESVIO` for its `CDESVIO` records. A file that is present but
+switched off is ignored, as NEWAVE ignores it, and both `check newave` and
+`convert newave` say so with an informational diagnostic. A switch line absent
+from `dger.dat` counts as on, except `REST. DEFL. MAXIMA`: a missing value
+reads as 0, as NEWAVE reads it, so the `VAZMAXT` records are off.
+
+`convert newave` converts the dated `VAZMAXT` records of `modif.dat` into the
+per-stage maximum outflow of `constraints/hydro_bounds.parquet`, only when
+`REST. DEFL. MAXIMA` in `dger.dat` is 1. Each value holds from its month until
+the plant's next `VAZMAXT` record, and a value of 99999.0 means no limit, so
+the plant has no maximum outflow from that month. A cap below the stage's
+minimum outflow is raised to that minimum, with the
+`hydro-bounds-raised-to-declared-minimum` warning. With the switch off, the
+records are ignored and the informational diagnostic names the plants whose
+records it turns off.
 
 `modif.dat` is read one `USINA` block per plant, as the NEWAVE manual allows.
 The records of a later block for the same plant, and any record before the
 first `USINA` record, are ignored, and `convert newave` lists them in a
 `modif-records-ignored` warning; merge each plant's records into one block to
 keep them.
+
+A plant's `modif.dat` block applies only when its `confhd.dat` MODIF flag is 1,
+as in NEWAVE. With MODIF 0, `convert newave` skips the whole block, the plant
+keeps its `hidr.dat` data, and the `modif-block-skipped-unmodified-plant`
+warning names the plant and the records left out. A plant with MODIF 1 and no
+block gets the informational `modif-flag-without-block` note. To make a block
+apply, set the plant's MODIF to 1 in `confhd.dat` and reconvert.
 
 NEWAVE's text files are read by fixed columns, so a tab where the layout
 expects spaces shifts every field after it on its line, and a data line can

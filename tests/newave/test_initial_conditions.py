@@ -110,7 +110,7 @@ class TestConvertInitialConditions:
         mock_hidr = MagicMock()
         mock_hidr.cadastro = _make_hidr_cadastro()
         mock_confhd = MagicMock()
-        mock_confhd.usinas = _make_confhd_df()
+        mock_confhd.usinas = _make_confhd_df(modified=[1])
         case = make_case(tmp_path, hidr=mock_hidr, confhd=mock_confhd, modif=mock_modif)
 
         result = convert_initial_conditions(case, self._make_id_map())

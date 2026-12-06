@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Collection
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -40,18 +41,23 @@ def assert_no_repo_internal_leaks(collected: list[dx.Diagnostic]) -> None:
                 assert leak not in s, f"diagnostic {diag.code!r} leaks {leak!r}: {s!r}"
 
 
-def _make_confhd_df() -> pd.DataFrame:
-    """Two hydros: plant 1 upstream of plant 2, in REE 1 (subsystem 1)."""
+def _make_confhd_df(*, modified: Collection[int] = ()) -> pd.DataFrame:
+    """Two hydros: plant 1 upstream of plant 2, in REE 1 (subsystem 1).
+
+    The plants in *modified* carry ``usina_modificada`` 1: the codes of the plants
+    the test gives a ``modif.dat`` block.
+    """
+    codes = [1, 2]
     return pd.DataFrame(
         {
-            "codigo_usina": [1, 2],
+            "codigo_usina": codes,
             "nome_usina": ["USINA_A", "USINA_B"],
             "posto": [1, 2],
             "codigo_usina_jusante": [pd.NA, 1],
             "ree": [1, 1],
             "volume_inicial_percentual": [50.0, 75.0],
             "usina_existente": ["EX", "EX"],
-            "usina_modificada": [0, 0],
+            "usina_modificada": [int(code in modified) for code in codes],
         }
     )
 

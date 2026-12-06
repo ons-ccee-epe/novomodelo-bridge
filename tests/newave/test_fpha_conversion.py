@@ -317,7 +317,9 @@ class TestFphaConverters:
         modif = modif_mock((1, [nummaq_rec]))
 
         with dx.collect() as collected:
-            codes = fpha_eligible_codes(self._case(tmp_path, modif=modif))
+            codes = fpha_eligible_codes(
+                self._case(tmp_path, modif=modif, confhd=_make_confhd_df(modified=[1]))
+            )
 
         assert codes == set()
         [diagnostic] = [d for d in collected if d.code == "fpha-zero-capacity"]
@@ -335,7 +337,7 @@ class TestFphaConverters:
         nummaq_rec.conjunto = 1
         nummaq_rec.numero_maquinas = 0
         modif = modif_mock((1, [nummaq_rec]))
-        confhd = _make_confhd_df()
+        confhd = _make_confhd_df(modified=[1])
         confhd["usina_existente"] = ["EE", "EX"]
         case = self._case(
             tmp_path,
@@ -413,7 +415,11 @@ class TestFphaConverters:
     def test_hydros_report_a_plant_without_a_forebay_curve_before_its_cmont(
         self, tmp_path: Path
     ) -> None:
-        case = self._case(tmp_path, modif=modif_mock((2, [self._cmont(2025, 7)])))
+        case = self._case(
+            tmp_path,
+            modif=modif_mock((2, [self._cmont(2025, 7)])),
+            confhd=_make_confhd_df(modified=[2]),
+        )
 
         with dx.collect() as collected:
             convert_hydros(case, self._id_map())
@@ -425,7 +431,11 @@ class TestFphaConverters:
     def test_hydros_do_not_report_a_plant_whose_cmont_covers_the_study(
         self, tmp_path: Path
     ) -> None:
-        case = self._case(tmp_path, modif=modif_mock((2, [self._cmont(2025, 1)])))
+        case = self._case(
+            tmp_path,
+            modif=modif_mock((2, [self._cmont(2025, 1)])),
+            confhd=_make_confhd_df(modified=[2]),
+        )
 
         with dx.collect() as collected:
             convert_hydros(case, self._id_map())
@@ -440,7 +450,9 @@ class TestFphaConverters:
         modif = modif_mock(
             (1, [self._undated_vazmint()]), (2, [self._undated_vazmint()])
         )
-        case = self._case(tmp_path, modif=modif)
+        case = self._case(
+            tmp_path, modif=modif, confhd=_make_confhd_df(modified=[1, 2])
+        )
 
         with dx.collect() as collected:
             convert_hydros(case, self._id_map())
@@ -519,7 +531,11 @@ class TestFphaConverters:
 
         def turbined(fpha: bool) -> list[float | None]:
             case = self._case(
-                tmp_path, fpha=fpha, modif=modif_mock((1, [cfuga])), plant_1=_OUTAGES
+                tmp_path,
+                fpha=fpha,
+                modif=modif_mock((1, [cfuga])),
+                confhd=_make_confhd_df(modified=[1]),
+                plant_1=_OUTAGES,
             )
             table = convert_per_stage_capacity_caps(case, self._id_map())
             assert table is not None
@@ -541,7 +557,7 @@ class TestFphaConverters:
         type(nummaq_rec).__name__ = "NUMMAQ"
         nummaq_rec.conjunto = 1
         nummaq_rec.numero_maquinas = 1
-        confhd = _make_confhd_df()
+        confhd = _make_confhd_df(modified=[1])
         confhd["usina_existente"] = ["EE", "EX"]
         case = self._case(
             tmp_path,
@@ -825,7 +841,7 @@ class TestFphaConverters:
         type(nummaq_rec).__name__ = "NUMMAQ"
         nummaq_rec.conjunto = 1
         nummaq_rec.numero_maquinas = 0
-        confhd = _make_confhd_df()
+        confhd = _make_confhd_df(modified=[1])
         confhd["usina_existente"] = ["EE", "EX"]
         case = self._case(
             tmp_path,

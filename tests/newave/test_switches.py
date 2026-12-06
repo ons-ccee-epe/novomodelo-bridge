@@ -21,6 +21,7 @@ _PLAIN = {
     "c_adic": "considera_carga_adicional",
     "canal_desvio": "canal_desvio",
     "ghmin": "considera_ghmin",
+    "max_outflow": "restricao_defluencia",
     "re_dat": "restricoes_eletricas",
     "restricao_eletrica": "restricoes_eletricas_especiais",
 }
@@ -43,10 +44,21 @@ def _dger(**values: object) -> MagicMock:
 class TestFromDger:
     def test_absent_lines_count_as_on(self) -> None:
         switches = DgerSwitches.from_dger(_dger())
-        for name in (*_PLAIN, "min_outflow", "turbined_max", "turbined_min"):
+        plain = (name for name in _PLAIN if name != "max_outflow")
+        for name in (*plain, "min_outflow", "turbined_max", "turbined_min"):
             switch = getattr(switches, name)
             assert switch.on, name
             assert switch.value is None
+
+    @pytest.mark.parametrize("dger", [_dger(), MagicMock()], ids=["absent", "double"])
+    def test_a_missing_max_outflow_value_reads_as_zero_and_off(
+        self, dger: MagicMock
+    ) -> None:
+        """NEWAVE reads a missing REST. DEFL. MAXIMA as 0, which is off."""
+        switches = DgerSwitches.from_dger(dger)
+        assert switches.max_outflow.value == 0
+        assert switches.max_outflow.on is False
+        assert switches.ghmin.on
 
     def test_a_test_double_attribute_counts_as_absent(self) -> None:
         """A MagicMock attribute is not a number, so it reads as an absent line."""
@@ -89,6 +101,23 @@ class TestSwitchOffDiagnostic:
         assert "CONSIDERA GHMIN = 0" in diag.title
         assert diag.notes == []
         assert diag.remediation is None
+        assert diag.table is None
+
+    @pytest.mark.parametrize(
+        "plants", [[(5, "FURNAS")], [(7, "ITUMBIARA"), (5, "FURNAS")]]
+    )
+    def test_plants_become_a_code_name_table_and_a_count_in_the_title(
+        self, plants: list[tuple[int, str]]
+    ) -> None:
+        switch = DgerSwitches.from_dger(_dger(restricao_defluencia=0)).max_outflow
+        bare = switch_off_diagnostic(switch)
+        diag = switch_off_diagnostic(switch, plants)
+        assert diag.severity is Severity.INFO
+        assert diag.table is not None
+        assert diag.table.columns == ["Code", "Name"]
+        assert diag.table.rows == [list(plant) for plant in plants]
+        assert diag.title == f"{bare.title} ({len(plants)})"
+        assert diag.summary == bare.summary
 
 
 class TestSwitchedOffInputs:
@@ -103,6 +132,7 @@ class TestSwitchedOffInputs:
                 considera_ghmin=0,
                 agrupamento_livre=0,  # agrint.dat absent: not reported
                 restricao_turbinamento=3,  # modif present: TURBMAXT reported
+                restricao_defluencia=1,  # VAZMAXT considered: not reported
                 canal_desvio=0,  # modif present, CDESVIO unknown: not reported
                 restricoes_eletricas_especiais=0,  # csv absent: not reported
             )
@@ -127,6 +157,15 @@ class TestSwitchedOffInputs:
             "restricao-eletrica.csv",
             "minimum outflow (VAZMIN, VAZMINT)",
         ]
+
+    @pytest.mark.parametrize("value", [0, None], ids=["zero", "missing"])
+    def test_max_outflow_is_reported_only_when_modif_is_present(
+        self, tmp_path: Path, value: int | None
+    ) -> None:
+        switches = DgerSwitches.from_dger(_dger(restricao_defluencia=value))
+        with_modif = make_nw_files(tmp_path, modif=tmp_path / "modif.dat")
+        assert switched_off_inputs(with_modif, switches) == [switches.max_outflow]
+        assert switched_off_inputs(make_nw_files(tmp_path), switches) == []
 
 
 # ---------------------------------------------------------------------------

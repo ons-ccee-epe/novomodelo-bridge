@@ -645,16 +645,21 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
 _RECORD_SWITCH = {
     "TURBMAXT": "turbined_max",
     "TURBMINT": "turbined_min",
+    "VAZMAXT": "max_outflow",
     "VAZMINT": "min_outflow",
 }
 
 
 def _drop_switched_off_records(
-    overrides: dict[int, list[dict]], switches: DgerSwitches
+    overrides: dict[int, list[dict]],
+    switches: DgerSwitches,
+    hydro_plants: pd.DataFrame,
 ) -> dict[int, list[dict]]:
     """MODIF.DAT dated records whose ``dger.dat`` switch is off, removed and
-    reported once per record type."""
+    reported once per record type; the report of VAZMAXT lists the plants
+    whose records go, named from *hydro_plants* (``confhd.dat``'s table)."""
     dropped: set[str] = set()
+    max_outflow_plants: set[int] = set()
     kept: dict[int, list[dict]] = {}
     for code, records in overrides.items():
         survivors = []
@@ -662,12 +667,24 @@ def _drop_switched_off_records(
             name = _RECORD_SWITCH.get(record["type"])
             if name is not None and not getattr(switches, name).on:
                 dropped.add(name)
+                if name == "max_outflow":
+                    max_outflow_plants.add(code)
                 continue
             survivors.append(record)
         if survivors:
             kept[code] = survivors
+    plants: list[tuple[int, str]] = []
+    if max_outflow_plants:
+        names = {
+            int(code): str(name).strip()
+            for code, name in zip(
+                hydro_plants["codigo_usina"], hydro_plants["nome_usina"], strict=True
+            )
+        }
+        plants = [(code, names[code]) for code in sorted(max_outflow_plants)]
     for name in sorted(dropped):
-        emit(switch_off_diagnostic(getattr(switches, name)), logger=_LOG)
+        listed = plants if name == "max_outflow" else []
+        emit(switch_off_diagnostic(getattr(switches, name), listed), logger=_LOG)
     return kept
 
 
@@ -681,6 +698,7 @@ class _BoundRow(NamedTuple):
     min_turbined_m3s: float | None = None
     max_turbined_m3s: float | None = None
     min_outflow_m3s: float | None = None
+    max_outflow_m3s: float | None = None
     min_generation_mw: float | None = None
     max_generation_mw: float | None = None
     filling_min_rate_m3s: float | None = None
@@ -747,9 +765,12 @@ def _modif_ghmin_rows(
         turbmaxt = [o for o in overrides if o["type"] == "TURBMAXT"]
         turbmint = [o for o in overrides if o["type"] == "TURBMINT"]
         vazmint = [o for o in overrides if o["type"] == "VAZMINT"]
+        vazmaxt = [o for o in overrides if o["type"] == "VAZMAXT"]
         ghmin_by_stage = ghmin_by_plant_stage.get(newave_code, {})
 
-        if not any((vmaxt, vmint, turbmaxt, turbmint, vazmint, ghmin_by_stage)):
+        if not any(
+            (vmaxt, vmint, turbmaxt, turbmint, vazmint, vazmaxt, ghmin_by_stage)
+        ):
             continue
 
         try:
@@ -780,6 +801,7 @@ def _modif_ghmin_rows(
 
         # Outflow bounds (absolute m³/s) — no seasonalize flag → freeze.
         vazmint_by_stage = _step_function(vazmint, horizon, seasonalize=False)
+        vazmaxt_by_stage = _step_function(vazmaxt, horizon, seasonalize=False)
 
         all_stages = sorted(
             set(vmaxt_by_stage)
@@ -787,6 +809,7 @@ def _modif_ghmin_rows(
             | set(turbmaxt_by_stage)
             | set(turbmint_by_stage)
             | set(vazmint_by_stage)
+            | set(vazmaxt_by_stage)
             | set(ghmin_by_stage)
         )
         rows.extend(
@@ -798,6 +821,7 @@ def _modif_ghmin_rows(
                 min_turbined_m3s=turbmint_by_stage.get(stage_id),
                 max_turbined_m3s=turbmaxt_by_stage.get(stage_id),
                 min_outflow_m3s=vazmint_by_stage.get(stage_id),
+                max_outflow_m3s=vazmaxt_by_stage.get(stage_id),
                 min_generation_mw=ghmin_by_stage.get(stage_id),
             )
             for stage_id in all_stages
@@ -1162,7 +1186,11 @@ def _hold_at_dead_volume(
 
 
 def _bounds_table(
-    rows: list[_BoundRow], *, with_max_generation: bool, with_filling_rate: bool
+    rows: list[_BoundRow],
+    *,
+    with_max_generation: bool,
+    with_max_outflow: bool,
+    with_filling_rate: bool,
 ) -> pa.Table:
     columns = {
         "hydro_id": pa.array([r.hydro_id for r in rows], type=pa.int32()),
@@ -1193,6 +1221,10 @@ def _bounds_table(
         columns["max_generation_mw"] = pa.array(
             [r.max_generation_mw for r in rows], type=pa.float64()
         )
+    if with_max_outflow:
+        columns["max_outflow_m3s"] = pa.array(
+            [r.max_outflow_m3s for r in rows], type=pa.float64()
+        )
     if with_filling_rate:
         columns["filling_min_rate_m3s"] = pa.array(
             [r.filling_min_rate_m3s for r in rows], type=pa.float64()
@@ -1208,33 +1240,31 @@ def convert_storage_bounds(
 ) -> pa.Table | None:
     """Build per-stage hydro bounds from MODIF.DAT temporal overrides.
 
-    Handles four override types:
+    Handles these override types:
 
     - **VMAXT / VMINT**: storage volume overrides, in hm³ (unit ``h``) or as a
       percentage of the useful volume (unit ``%``, vol_max - vol_min).  Flood
       control and operational minimums.
     - **TURBMAXT / TURBMINT**: turbined flow overrides in absolute m³/s.
       Values of 99999 mean "no limit" (restore default).
-    - **VAZMINT**: minimum outflow overrides in absolute m³/s.
+    - **VAZMINT / VAZMAXT**: minimum and maximum outflow overrides in absolute
+      m³/s. A VAZMAXT of 99999 means no limit; the ``max_outflow_m3s`` column
+      is written only when a plant has a VAZMAXT value.
 
     Each override acts as a step function: the value persists from its
     effective date until the next override for the same plant.
 
     Post-study extrapolation is per-quantity: VMINT/VMAXT repeat the last study
     year's seasonal pattern only when their dger ``sazonaliza_*`` flag is set
-    (e.g. flood-control "volume de espera"); outflow (VAZMINT) and turbined
-    (TURBMINT/TURBMAXT) have no seasonalize flag and freeze the last study
-    stage value.
+    (e.g. flood-control "volume de espera"); outflow (VAZMINT/VAZMAXT) and
+    turbined (TURBMINT/TURBMAXT) have no seasonalize flag and freeze the last
+    study stage value.
 
     Returns ``None`` if MODIF.DAT is absent or contains no relevant records.
     """
     dger = case.dger
     horizon = case.horizon
 
-    # Post-study seasonalize flags (dger). VMINT/VMAXT repeat the last study
-    # year's seasonal pattern only when their flag is set (e.g. flood-control
-    # "volume de espera"); outflow (VAZMINT) and turbined (TURBMINT/TURBMAXT)
-    # have no such flag and always freeze the last study stage value.
     sazonaliza_vmaxt = int(getattr(dger, "sazonaliza_vmaxt", 0) or 0) == 1
     sazonaliza_vmint = int(getattr(dger, "sazonaliza_vmint", 0) or 0) == 1
 
@@ -1255,7 +1285,9 @@ def convert_storage_bounds(
         temporal_overrides: dict[int, list[dict]] = {}
     else:
         temporal_overrides = _drop_switched_off_records(
-            _extract_temporal_overrides(case, confhd_codes), switches
+            _extract_temporal_overrides(case, confhd_codes),
+            switches,
+            case.hydro_plants,
         )
 
     # GHMIN.DAT per-stage minimums.  These are not MODIF.DAT overrides
@@ -1291,5 +1323,6 @@ def convert_storage_bounds(
     return _bounds_table(
         rows,
         with_max_generation=any(row.max_generation_mw is not None for row in rows),
+        with_max_outflow=any(row.max_outflow_m3s is not None for row in rows),
         with_filling_rate=any(row.filling_min_rate_m3s is not None for row in rows),
     )

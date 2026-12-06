@@ -22,6 +22,7 @@ from tests.newave.conftest import (
     _make_cfuga_rec,
     _make_confhd_df,
     _make_dger_mock,
+    _make_hidr_cadastro,
     _make_hydro_dger_mock,
     _make_ne_cadastro,
     _make_ne_confhd_df,
@@ -29,6 +30,7 @@ from tests.newave.conftest import (
     _make_ree_df,
     _ne_filling_case,
     _ne_filling_id_map,
+    _read_modif,
     assert_no_repo_internal_leaks,
 )
 
@@ -161,7 +163,7 @@ class TestConvertHydrosMaxTurbinedEnvelope:
         return _hydro_case(
             tmp_path,
             cadastro=_head_corrected_two_plant_cadastro(),
-            confhd=_make_confhd_df(),
+            confhd=_make_confhd_df(modified=[1]),
             rees=_make_ree_df(),
             modif=modif,
             dger=_make_hydro_dger_mock(
@@ -636,6 +638,148 @@ class TestConvertStorageBoundsPostStudy:
         assert df.loc[0, "max_storage_hm3"] == pytest.approx(250.0)
         assert df.loc[0, "min_storage_hm3"] == pytest.approx(120.0)
         assert df.loc[5, "min_storage_hm3"] == pytest.approx(150.0)
+
+
+class TestConvertStorageBoundsVazmaxt:
+    """``VAZMAXT`` records become the per-stage ``max_outflow_m3s`` of
+    ``hydro_bounds.parquet`` when ``REST. DEFL. MAXIMA`` is on, from the
+    record's month until the plant's next one; the horizon is Jan-2024 with 12
+    study stages and 12 post-study stages."""
+
+    _USINA_A = " USINA      1                               USINA_A"
+    _TURBMAXT = " TURBMAXT".ljust(10) + " 3 2024  400.0"
+
+    @staticmethod
+    def _line(record: str, month: int, year: int, value: float) -> str:
+        return f" {record}".ljust(10) + f"{month:2d} {year:4d} {value:7.1f}"
+
+    def _id_map(self) -> NewaveIdMap:
+        return NewaveIdMap(subsystem_ids=[1], hydro_codes=[1, 2], thermal_codes=[])
+
+    def _case(self, tmp_path, *lines: str, restricao_defluencia: int | None = 1):
+        hidr = MagicMock()
+        hidr.cadastro = _make_hidr_cadastro()
+        confhd = MagicMock()
+        confhd.usinas = _make_confhd_df(modified=[1])
+        ree = MagicMock()
+        ree.rees = _make_ree_df()
+        dger = _make_hydro_dger_mock(
+            start_year=2024, start_month=1, num_anos=1, num_anos_pos=1
+        )
+        dger.restricao_defluencia = restricao_defluencia
+        return make_case(
+            make_nw_files(tmp_path, modif=tmp_path / "modif.dat"),
+            hidr=hidr,
+            confhd=confhd,
+            ree=ree,
+            dger=dger,
+            modif=_read_modif(tmp_path, self._USINA_A, *lines),
+            exph=None,
+        )
+
+    def _bounds(self, case) -> pa.Table | None:
+        from novomodelo_bridge.newave.converters.hydro import convert_storage_bounds
+
+        return convert_storage_bounds(case, self._id_map())
+
+    def _caps(self, table: pa.Table, column: str = "max_outflow_m3s") -> list:
+        """The plant's ``column`` on each of the 24 stages, ``None`` where
+        the table carries no value."""
+        hydro_id = self._id_map().hydro_id(1)
+        by_stage = {
+            row["stage_id"]: row[column]
+            for row in table.to_pylist()
+            if row["hydro_id"] == hydro_id
+        }
+        return [by_stage.get(stage) for stage in range(24)]
+
+    def test_each_record_holds_from_its_month_until_the_next(self, tmp_path) -> None:
+        case = self._case(
+            tmp_path,
+            self._line("VAZMAXT", 3, 2024, 300.0),
+            self._line("VAZMAXT", 6, 2024, 250.0),
+        )
+        table = self._bounds(case)
+        assert table is not None
+        assert self._caps(table) == [None, None, 300.0, 300.0, 300.0] + [250.0] * 19
+
+    @pytest.mark.parametrize("switch", [0, None], ids=["zero", "missing"])
+    def test_switch_off_leaves_the_records_out_and_names_the_plant(
+        self, tmp_path, switch
+    ) -> None:
+        case = self._case(
+            tmp_path,
+            self._line("VAZMAXT", 3, 2024, 300.0),
+            self._TURBMAXT,
+            restricao_defluencia=switch,
+        )
+        with dx.collect() as collected:
+            table = self._bounds(case)
+        assert table is not None
+        assert "max_outflow_m3s" not in table.column_names
+        [diag] = [d for d in collected if d.code == "dger-switch-off"]
+        assert diag.severity is Severity.INFO
+        assert "REST. DEFL. MAXIMA = 0" in diag.title
+        assert diag.table is not None
+        assert diag.table.columns == ["Code", "Name"]
+        assert diag.table.rows == [[1, "USINA_A"]]
+
+    def test_a_no_limit_record_ends_the_earlier_cap(self, tmp_path) -> None:
+        case = self._case(
+            tmp_path,
+            self._line("VAZMAXT", 3, 2024, 300.0),
+            self._line("VAZMAXT", 5, 2024, 99999.0),
+        )
+        table = self._bounds(case)
+        assert table is not None
+        assert self._caps(table) == [None, None, 300.0, 300.0] + [None] * 20
+
+    def test_a_deck_without_vazmaxt_keeps_the_schema(self, tmp_path) -> None:
+        table = self._bounds(self._case(tmp_path, self._TURBMAXT))
+        assert table is not None
+        assert (
+            table.column_names
+            == TestConvertStorageBoundsMaxGenColumn._EXPECTED_8_COLUMNS
+        )
+
+    def test_a_cap_below_the_stage_floor_is_raised_to_it_with_a_warning(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.core.emission_checks import (
+            clamp_hydro_bounds_to_declared,
+        )
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        case = self._case(
+            tmp_path,
+            self._line("VAZMINT", 3, 2024, 120.0),
+            self._line("VAZMINT", 7, 2024, 10.0),
+            self._line("VAZMAXT", 3, 2024, 100.0),
+            self._line("VAZMAXT", 7, 2024, 400.0),
+        )
+        id_map = self._id_map()
+        table = self._bounds(case)
+        assert table is not None
+        assert self._caps(table)[2:8] == [100.0] * 4 + [400.0] * 2
+
+        with dx.collect() as collected:
+            hydros = convert_hydros(case, id_map)
+            clamped = clamp_hydro_bounds_to_declared(
+                hydros,
+                table,
+                source_codes={id_map.hydro_id(1): 1, id_map.hydro_id(2): 2},
+                raise_to_minimum=True,
+            )
+        assert clamped is not None
+        assert self._caps(clamped)[2:8] == [120.0] * 4 + [400.0] * 2
+        [diag] = [
+            d for d in collected if d.code == "hydro-bounds-raised-to-declared-minimum"
+        ]
+        assert diag.severity is Severity.WARNING
+        assert diag.table is not None
+        assert diag.table.rows == [
+            [1, "USINA_A", "Max outflow (m³/s)", "2-5", 100.0, 120.0]
+        ]
 
 
 class TestConvertStorageBoundsMaxGenColumn:

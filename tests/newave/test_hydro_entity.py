@@ -17,6 +17,7 @@ from tests.conftest import hydro_with_group, modif_mock
 from tests.newave.conftest import (
     _ee_expansion_case,
     _hydro_case,
+    _make_confhd_df,
     _make_ee_confhd_df,
     _make_ee_exph_mock,
     _make_hidr_cadastro,
@@ -58,7 +59,10 @@ class TestConvertHydros:
         with dx.collect():
             base = convert_hydros(_hydro_case(tmp_path), self._make_id_map())["hydros"]
             overridden = convert_hydros(
-                _hydro_case(tmp_path, modif=mock_modif), self._make_id_map()
+                _hydro_case(
+                    tmp_path, confhd=_make_confhd_df(modified=[1]), modif=mock_modif
+                ),
+                self._make_id_map(),
             )["hydros"]
 
         # Plant 1 runs 4 machines in conjunto 1, declared at 200 MW each.
@@ -119,6 +123,42 @@ class TestConvertHydros:
         assert all(h["outflow"]["min_outflow_m3s"] == 0.0 for h in result["hydros"])
         [switch] = [d for d in collected if d.code == "dger-switch-off"]
         assert switch.severity is Severity.INFO
+
+    def test_a_vazmin_under_modif_flag_0_keeps_the_registry_minimum_outflow(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        cadastro = _make_hidr_cadastro()
+        cadastro["vazao_minima_historica"] = [30.0, 0.0]
+        modif = _read_modif(
+            tmp_path,
+            " USINA      1                               USINA_A",
+            " VAZMIN       75",
+        )
+
+        def convert(modified):
+            case = _hydro_case(
+                tmp_path,
+                cadastro=cadastro,
+                confhd=_make_confhd_df(modified=modified),
+                modif=modif,
+            )
+            with dx.collect() as collected:
+                hydros = convert_hydros(case, self._make_id_map())["hydros"]
+            floors = {h["name"]: h["outflow"]["min_outflow_m3s"] for h in hydros}
+            return floors, dx.finalize_diagnostics(collected)
+
+        applied, _ = convert([1])
+        assert applied["USINA_A"] == pytest.approx(75.0)
+
+        kept, found = convert([])
+        assert kept["USINA_A"] == pytest.approx(30.0)
+        (warning,) = [
+            d for d in found if d.code == "modif-block-skipped-unmodified-plant"
+        ]
+        assert warning.table is not None
+        assert [list(row) for row in warning.table.rows] == [[1, "USINA_A", "1 VAZMIN"]]
 
     def test_hydro_ids_are_zero_based_and_sorted(self, tmp_path) -> None:
         case = _hydro_case(tmp_path)
@@ -1284,11 +1324,12 @@ class TestConvertHydrosDiversion:
 
     _USINA_A = " USINA      1                               USINA_A"
 
-    def _convert(self, tmp_path, *lines: str, cadastro=None, dger=None):
+    def _convert(self, tmp_path, *lines: str, cadastro=None, dger=None, modified=(1,)):
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
 
         case = _hydro_case(
             tmp_path,
+            confhd=_make_confhd_df(modified=modified),
             modif=_read_modif(tmp_path, *lines),
             cadastro=cadastro,
             dger=dger,
@@ -1370,6 +1411,7 @@ class TestConvertHydrosDiversion:
             tmp_path,
             " USINA      9                               OUTRA",
             " CDESVIO 2 100.",
+            modified=(),
         )
         assert channels == {"USINA_A": None, "USINA_B": None}
         assert not [d for d in collected if d.category == "Diversion channels"]

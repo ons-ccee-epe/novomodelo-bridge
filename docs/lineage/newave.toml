@@ -1623,7 +1623,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
   path = "hydros[].outflow.max_outflow_m3s"
   from = []
   status = "null"
-  how = "Sempre nulo: o NEWAVE não impõe vazão defluente máxima estática; o registro `VAZMAXT` de `modif.dat` não é convertido."
+  how = "Sempre nulo: o NEWAVE não impõe vazão defluente máxima estática; os registros `VAZMAXT` de `modif.dat` vão, por estágio, para `max_outflow_m3s` em `constraints/hydro_bounds.parquet`."
 
   [[output.field]]
   path = "hydros[].generation.model"
@@ -2452,7 +2452,7 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
 
   [[output.field]]
   path = "min_storage_hm3"
-  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
+  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT`/`VAZMAXT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
   from = [
     { file = "modif", item = "VMINT · volume, unidade" },
     { file = "modif", item = "VMINT · data_inicio" },
@@ -2466,7 +2466,7 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
 
   [[output.field]]
   path = "max_storage_hm3"
-  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
+  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT`/`VAZMAXT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
   from = [
     { file = "modif", item = "VMAXT · volume, unidade" },
     { file = "modif", item = "VMAXT · data_inicio" },
@@ -2480,7 +2480,7 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
 
   [[output.field]]
   path = "min_turbined_m3s"
-  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
+  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT`/`VAZMAXT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
   from = [
     { file = "dger", item = "restricao_turbinamento" },
     { file = "modif", item = "TURBMINT · turbinamento" },
@@ -2517,7 +2517,7 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
 
   [[output.field]]
   path = "min_outflow_m3s"
-  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
+  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT`/`VAZMAXT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
   from = [
     { file = "dger", item = "desconsidera_vazao_minima" },
     { file = "modif", item = "VAZMINT · vazao" },
@@ -2528,8 +2528,18 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
   how = "Vazão defluente mínima (m³/s) de `VAZMINT`, valor absoluto em função degrau a partir de `data_inicio`; valor maior ou igual a 99990 (família 99999) restaura o padrão. Registros com ano `PRE` ou `POS` formam degraus sobre um ano que se repete: o valor `PRE` vigente no mês anterior ao início do estudo vale até o primeiro registro datado, e os degraus `POS` definem cada mês do pós-estudo. Sem `POS`, o pós-estudo congela o último estágio de estudo. Para usina NE em enchimento, os estágios antes do início do enchimento ficam sem o `VAZMINT`, com a nota `hydro-bounds-outflow-before-filling-dropped`: até lá o rio passa pelo local sem alteração, e o mínimo não restringe."
 
   [[output.field]]
+  path = "max_outflow_m3s"
+  when = "somente quando `modif.dat` tem registro `VAZMAXT` de usina com MODIF 1 em `confhd.dat` e `restricao_defluencia` de `dger.dat` vale 1 (a coluna é omitida nos demais casos)"
+  from = [
+    { file = "dger", item = "restricao_defluencia" },
+    { file = "modif", item = "VAZMAXT · vazao" },
+    { file = "modif", item = "VAZMAXT · data_inicio" },
+  ]
+  how = "Vazão defluente máxima (m³/s) de `VAZMAXT`, valor absoluto em função degrau a partir de `data_inicio` até o próximo registro da usina; valor maior ou igual a 99990 (família 99999) vale sem limite, e a usina fica sem valor a partir dali. No pós-estudo congela o último estágio de estudo. Abaixo do piso do estágio (o `VAZMINT` da própria linha ou, na falta, o mínimo declarado da usina), é elevado a ele, com o aviso `hydro-bounds-raised-to-declared-minimum`. Com `restricao_defluencia = 0` em `dger.dat`, ou sem o valor, os registros são ignorados e reportados com as usinas (diagnóstico `dger-switch-off`)."
+
+  [[output.field]]
   path = "min_generation_mw"
-  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
+  when = "somente quando o caso tem registro temporal `VMAXT`/`VMINT`/`TURBMAXT`/`TURBMINT`/`VAZMINT`/`VAZMAXT` em `modif.dat`, linha em `ghmin.dat`, usina NE com enchimento ou usina EE com entrada de máquinas em `exph.dat` (a coluna é omitida nos demais casos)"
   from = [
     { file = "dger", item = "considera_ghmin" },
     { file = "ghmin", item = "codigo_usina" },
@@ -3291,9 +3301,9 @@ note = "O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, ite
   note = "O Novomodelo estima o PAR(p) a partir de `scenarios/inflow_history.parquet` com sua própria seleção de ordem (`estimation.order_selection`); só `ordem_maxima_parp`, `consideracao_media_anual_afluencias`, `num_series_sinteticas` e `considera_reamostragem_cenarios` são espelhados. A tendência hidrológica é sempre emitida (`hydros[].recent_inflows` de `boundary_conditions.json`) quando `vazpast.dat` existe, sem consultar os flags."
 
   [[source.item]]
-  item = "flags de recursos não convertidos (restricao_defluencia, restricao_itaipu, restricoes_rhq, restricoes_rhv, restricao_lpp_*, restricoes_emissao_gee, restricoes_fornecimento_gas, sar, bid, modif_automatica_adterm, sazonaliza_vminp, correcao_desvio)"
+  item = "flags de recursos não convertidos (restricao_itaipu, restricoes_rhq, restricoes_rhv, restricao_lpp_*, restricoes_emissao_gee, restricoes_fornecimento_gas, sar, bid, modif_automatica_adterm, sazonaliza_vminp, correcao_desvio)"
   status = "unread"
-  note = "Ativam recursos que o conversor não converte (vazão máxima `VAZMAXT`, RHQ/RHV, LPP, SAR, GEE, gás, ADTERM automático), logo não há o que ligar ou desligar. Os flags de `ghmin.dat`, `c_adic.dat`, `agrint.dat`, `re.dat`, `restricao-eletrica.csv`, vazão mínima, turbinamento e canal de desvio são honrados: um arquivo ou registro presente com o flag desligado é ignorado e reportado (diagnóstico `dger-switch-off`); linha ausente conta como ligada."
+  note = "Ativam recursos que o conversor não converte (RHQ/RHV, LPP, SAR, GEE, gás, ADTERM automático), logo não há o que ligar ou desligar. Os flags de `ghmin.dat`, `c_adic.dat`, `agrint.dat`, `re.dat`, `restricao-eletrica.csv`, vazão mínima, vazão máxima (`restricao_defluencia`, registros `VAZMAXT` de `modif.dat`), turbinamento e canal de desvio são honrados: um arquivo ou registro presente com o flag desligado é ignorado e reportado (diagnóstico `dger-switch-off`); linha ausente conta como ligada, exceto `restricao_defluencia`, cujo valor ausente conta como 0 (desligado), como o NEWAVE lê um campo vazio."
 
   [[source.item]]
   item = "operação e penalidades internas (perdas_rede_transmissao, considera_geracao_eolica, penalidade_corte_geracao_eolica, estacoes_bombeamento, representacao_submotorizacao, calcula_volume_inicial, volume_inicial_subsistema, ordenacao_automatica, calcula_prodt_media_sin, racionamento_preventivo, primeira_profundidade_risco_deficit, segunda_profundidade_risco_deficit, equalizacao_penal_intercambio)"
@@ -3302,7 +3312,7 @@ note = "O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, ite
 
 [[source]]
 file = "confhd"
-note = "Entram no caso as usinas em operação e não fictícias — `usina_existente` igual a `EX` ou a `EE` (existente em expansão) —, mais as usinas `NE` com registro de enchimento de volume morto em `exph.dat`. A usina `EE` opera desde o primeiro estágio e sua capacidade cresce conforme as máquinas de `exph.dat` entram."
+note = "Entram no caso as usinas em operação e não fictícias — `usina_existente` igual a `EX` ou a `EE` (existente em expansão) —, mais as usinas `NE` com registro de enchimento de volume morto em `exph.dat`. A usina `EE` opera desde o primeiro estágio e sua capacidade cresce conforme as máquinas de `exph.dat` entram. O flag `usina_modificada` (MODIF) liga o bloco da usina em `modif.dat`: só com 1 o bridge o aplica; com 0, ignora o bloco inteiro e avisa com `modif-block-skipped-unmodified-plant`."
 
   [[source.item]]
   item = "usinas fictícias (produtibilidade_especifica = 0 no mesmo posto de uma usina geradora)"
@@ -3313,11 +3323,6 @@ note = "Entram no caso as usinas em operação e não fictícias — `usina_exis
   item = "usinas NE sem registro de enchimento em exph.dat e usinas NC"
   status = "unread"
   note = "Não entram no LP; a cascata é religada através delas (log informativo apenas). Converter uma expansão sem enchimento exigiria `entry_stage_id` sem bloco `filling`."
-
-  [[source.item]]
-  item = "usina_modificada"
-  status = "unread"
-  note = "Indica se a usina tem registros em `modif.dat`; o bridge aplica os registros de `modif.dat` a toda usina cadastrada, sem consultar o flag."
 
 [[source]]
 file = "conft"
@@ -3391,17 +3396,12 @@ note = "Cadastro binário lido integralmente pelo `inewave`; as colunas abaixo n
 
 [[source]]
 file = "modif"
-note = "Registros permanentes `VAZMIN`, `VOLMAX`, `VOLMIN`, `NUMCNJ`, `NUMMAQ`, `POTEFE`, `VOLCOTA`, `COTAREA` são aplicados ao cadastro; `VMAXT`, `VMINT`, `TURBMAXT`, `TURBMINT`, `VAZMINT` viram limites por estágio, `CFUGA`/`CMONT` alteram a produtibilidade por estágio e `CDESVIO` declara o canal de desvio da usina (`hydros[].diversion`). Só o primeiro bloco `USINA` de cada usina é lido, como admite o manual do NEWAVE; os registros de um bloco repetido e os anteriores ao primeiro `USINA` são ignorados e listados no diagnóstico `modif-records-ignored`."
+note = "Registros permanentes `VAZMIN`, `VOLMAX`, `VOLMIN`, `NUMCNJ`, `NUMMAQ`, `POTEFE`, `VOLCOTA`, `COTAREA` são aplicados ao cadastro; `VMAXT`, `VMINT`, `TURBMAXT`, `TURBMINT`, `VAZMINT`, `VAZMAXT` viram limites por estágio, `CFUGA`/`CMONT` alteram a produtibilidade por estágio e `CDESVIO` declara o canal de desvio da usina (`hydros[].diversion`). Só o primeiro bloco `USINA` de cada usina é lido, como admite o manual do NEWAVE; os registros de um bloco repetido e os anteriores ao primeiro `USINA` são ignorados e listados no diagnóstico `modif-records-ignored`. O bloco de uma usina só é aplicado quando o `usina_modificada` dela em `confhd.dat` vale 1, como no NEWAVE (manual v30, p. 64): com 0, o bloco inteiro é ignorado, a usina mantém os dados de `hidr.dat` e o diagnóstico `modif-block-skipped-unmodified-plant` lista os registros deixados de fora; a usina com flag 1 e sem bloco, ou sem `modif.dat`, é listada no diagnóstico informativo `modif-flag-without-block`. O flag não filtra uma usina de `modif.dat` que o `confhd.dat` não declara."
 
   [[source.item]]
   item = "VMINP"
   status = "deferred"
   note = "Volume mínimo com penalidade (meta operativa suave por estágio). Reportado por `modif-permanent-override-unsupported` e ignorado; converter exigiria uma restrição genérica com folga sobre `hydro_storage_final` penalizada pelo custo VOLMIN de `penalid.dat`, honrando `sazonaliza_vminp`."
-
-  [[source.item]]
-  item = "VAZMAXT"
-  status = "deferred"
-  note = "Defluência máxima por período. Reportado por `modif-permanent-override-unsupported` e ignorado; o Novomodelo aceita `max_outflow_m3s`, mas o bridge escreve sempre nulo em `hydros.json` e não emite coluna correspondente em `constraints/hydro_bounds.parquet`."
 
 [[source]]
 file = "ghmin"

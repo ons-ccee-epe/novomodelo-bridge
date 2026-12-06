@@ -29,7 +29,7 @@ import logging
 import re
 import shutil
 import tempfile
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypedDict
@@ -505,6 +505,48 @@ def write_post_study_copy(dst: Path, years: int) -> Path:
     return dst
 
 
+def write_vazmaxt_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``modif.dat`` that caps SERRA
+    FACAO (21) at 300 m³/s from 2027-01 and at 200 m³/s from 2027-07, MODIF 1 for
+    it in ``confhd.dat`` and ``REST. DEFL. MAXIMA`` 1 in ``dger.dat``.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    modif = (
+        " P.CHAVE  MODIFICACOES E INDICES",
+        " XXXXXXXX XXXXXXXXXXXXXXXXXXXXX",
+        _fixed(80, (0, " USINA"), (9, "  21"), (14, "SERRA FACAO")),
+        *(
+            _fixed(
+                80,
+                (0, " VAZMAXT"),
+                (10, f"{month:>2}"),
+                (13, f"{year}"),
+                (18, f"{cap:7.2f}"),
+            )
+            for month, year, cap in ((1, 2027, 300.0), (7, 2027, 200.0))
+        ),
+    )
+    (dst / "modif.dat").write_text("\n".join(modif) + "\n", encoding="utf-8")
+    for name, prefix, start in (
+        ("confhd.dat", "   21 SERRA FACAO", 49),  # start column of the 4-wide flag
+        ("dger.dat", "REST. DEFL. MAXIMA", 21),
+    ):
+        path = dst / name
+        lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+        (index,) = (i for i, line in enumerate(lines) if line.startswith(prefix))
+        lines[index] = f"{lines[index][:start]}{1:>4}{lines[index][start + 4 :]}"
+        path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
+
+
+# Overlay decks ``test_every_emitted_field_is_documented`` converts after each
+# track's mini deck, so a field only an overlay writes must be documented.
+LINEAGE_OVERLAYS: dict[str, tuple[Callable[[Path], Path], ...]] = {
+    "newave": (write_vazmaxt_overlay,),
+    "decomp": (),
+}
+
+
 @pytest.fixture
 def dumb_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force a plain, fixed-width terminal for tests that read Typer's Rich output.
@@ -630,6 +672,10 @@ def make_case(files_or_tmp: NewaveFiles | Path, **parsed: Any) -> NewaveCase:
     cached-property slot directly, so accessing e.g. ``case.dger`` returns the
     supplied object without parsing. Pass ``cvar=None`` to force an optional
     reader to the absent state.
+
+    Passing ``modif`` without ``confhd`` installs a ``confhd`` listing one plant
+    per ``modif`` block code with ``usina_modificada`` 1, since NEWAVE applies a
+    ``modif.dat`` block only to a plant flagged modified.
     """
     files = (
         files_or_tmp
@@ -648,6 +694,17 @@ def make_case(files_or_tmp: NewaveFiles | Path, **parsed: Any) -> NewaveCase:
         default_hidr = MagicMock()
         default_hidr.cadastro = pd.DataFrame()
         case.__dict__["hidr"] = default_hidr
+    if "confhd" not in parsed and parsed.get("modif") is not None:
+        blocks = parsed["modif"].usina(df=True).drop_duplicates("codigo")
+        default_confhd = MagicMock()
+        default_confhd.usinas = pd.DataFrame(
+            {
+                "codigo_usina": blocks["codigo"].astype(int).to_numpy(),
+                "nome_usina": blocks["nome"].to_numpy(),
+                "usina_modificada": 1,
+            }
+        )
+        case.__dict__["confhd"] = default_confhd
     return case
 
 

@@ -303,6 +303,27 @@ The deck is a copy of a DECOMP deck whose `dadger.rvN` `CD` records are edited t
 
 Not yet captured; replace this sentence with the capture line (the novomodelo build and the month) once the check is run.
 
+### A full NEWAVE case whose `modif.dat` blocks all sit under MODIF 1
+
+No run of this check is recorded yet; the row says what a run verifies.
+
+The deck is a whole NEWAVE case, with its `confhd.dat` and `modif.dat`, in which every plant that has a `modif.dat` block has MODIF 1 in `confhd.dat`. It is converted with the release before the MODIF gate and with the release that has it, each into a new directory.
+
+| Check | Verifies |
+| --- | --- |
+| `convert newave` before and after the MODIF gate | Both conversions exit 0, and the two directories hold the same case files, compared file by file. The comparison covers, for every plant with a `modif.dat` block (identified by its `confhd.dat` code), the `hydros.json` reservoir bounds, minimum outflow, installed power and turbined flow, and the rows of `constraints/hydro_bounds.parquet`. The conversion with the gate raises no `modif-block-skipped-unmodified-plant` warning. A run records the novomodelo-bridge versions compared and the capture month. |
+
+### A full NEWAVE case with `modif.dat` VAZMAXT records
+
+No run of this check is recorded yet; the row says what a run verifies.
+
+The deck is a whole NEWAVE case whose `dger.dat` has REST. DEFL. MAXIMA at 1 and whose `modif.dat` has `VAZMAXT` records, converted into a new directory. A second whole case with no `VAZMAXT` record is converted with the release before the VAZMAXT conversion and with the release that has it.
+
+| Check | Verifies |
+| --- | --- |
+| `max_outflow_m3s` against the records | For every plant with `VAZMAXT` records (identified by its `confhd.dat` code), `max_outflow_m3s` in `constraints/hydro_bounds.parquet` at each stage equals an independent reading of the records: the value of the latest record dated at or before the stage, held until the next record, and null from a record of 99999.0. A value below the stage's floor reads as the floor. A run records the capture month. |
+| A deck without `VAZMAXT` | Both conversions exit 0, and the two directories hold the same case files, compared file by file. |
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

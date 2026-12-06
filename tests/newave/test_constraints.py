@@ -90,6 +90,7 @@ def _make_confhd_df() -> pd.DataFrame:
             "ree": [1, 1, 1],
             "posto": [1, 2, 3],
             "volume_inicial_percentual": [50.0, 50.0, 50.0],
+            "usina_modificada": [0, 0, 0],
         }
     )
 
@@ -447,6 +448,7 @@ def _make_vminop_no_hydro_case(tmp_path: Path) -> tuple[NewaveCase, NewaveIdMap]
             "ree",
             "posto",
             "volume_inicial_percentual",
+            "usina_modificada",
         ]
     )
 
@@ -2627,6 +2629,7 @@ def _make_coupled_vminop_case(tmp_path: Path) -> tuple[NewaveCase, NewaveIdMap]:
             "ree": [1, 1, 2, 2, 2],
             "posto": [1, 2, 1, 2, 5],
             "volume_inicial_percentual": [50.0] * 5,
+            "usina_modificada": [0] * 5,
         }
     )
 

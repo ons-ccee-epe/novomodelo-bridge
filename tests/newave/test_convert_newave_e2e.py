@@ -40,6 +40,7 @@ from tests.conftest import (
     write_cut_months_overlay,
     write_dormant_overlay,
     write_post_study_copy,
+    write_vazmaxt_overlay,
 )
 
 _BUS_DEFICIT_OVERRIDES = "constraints/penalty_overrides_bus_deficit.parquet"
@@ -279,6 +280,8 @@ def converted(
                     src = NEWAVE_MINI_DECK
                 case "cut-months":
                     src = write_cut_months_overlay(root / "deck")
+                case "vazmaxt":
+                    src = write_vazmaxt_overlay(root / "deck")
                 case _ if deck.startswith("copy-"):
                     src = write_post_study_copy(
                         root / "deck", int(deck.removeprefix("copy-"))
@@ -603,6 +606,50 @@ def test_cut_months_overlay_validates(cut_months_case: Path) -> None:
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['ESTRELA']}"
     ]
+
+
+@pytest.fixture(scope="module")
+def vazmaxt_case(converted: Callable[..., _StudyCase]) -> Path:
+    return converted("vazmaxt").dst
+
+
+def test_vazmaxt_overlay_writes_the_stage_maximum_outflow(vazmaxt_case: Path) -> None:
+    hydro_ids = {
+        hydro["name"]: hydro["id"]
+        for hydro in _read_json(vazmaxt_case / "system" / "hydros.json")["hydros"]
+    }
+    stage_ids = {
+        stage["start_date"][:7]: stage["id"]
+        for stage in _read_json(vazmaxt_case / "stages.json")["stages"]
+        if stage["id"] >= 0
+    }
+    rows = pq.read_table(
+        vazmaxt_case / "constraints" / "hydro_bounds.parquet"
+    ).to_pylist()
+    capped = hydro_ids["SERRA FACAO"]
+
+    first, second = stage_ids["2027-01"], stage_ids["2027-07"]
+    assert {
+        row["stage_id"]: row["max_outflow_m3s"]
+        for row in rows
+        if row["hydro_id"] == capped
+    } == {
+        stage_id: None if stage_id < first else 300.0 if stage_id < second else 200.0
+        for stage_id in stage_ids.values()
+    }
+    assert {row["max_outflow_m3s"] for row in rows if row["hydro_id"] != capped} == {
+        None
+    }
+
+
+@requires_novomodelo_python
+def test_vazmaxt_overlay_case_validates(vazmaxt_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    result = novomodelo.io.validate(str(vazmaxt_case))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
 
 
 @pytest.mark.parametrize(

@@ -102,6 +102,9 @@ class TestRunPreflight:
     ) -> None:
         files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+        # modif.dat is present, and a dger.dat without REST. DEFL. MAXIMA reads as off.
+        switches = TestSwitchAdvisory._switches(restricao_defluencia=1)
+        monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
 
         result = run_preflight(tmp_path)
 
@@ -115,6 +118,8 @@ class TestRunPreflight:
         files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
         files.clast.write_text("    1 A\n\t2 B\n", encoding="utf-8")
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+        switches = TestSwitchAdvisory._switches(restricao_defluencia=1)
+        monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
 
         result = run_preflight(tmp_path)
 
@@ -226,7 +231,7 @@ class TestSwitchAdvisory:
         """An INFO advisory never turns the verdict."""
         files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
-        switches = self._switches(agrupamento_livre=0)
+        switches = self._switches(agrupamento_livre=0, restricao_defluencia=1)
         monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
 
         result = run_preflight(tmp_path)

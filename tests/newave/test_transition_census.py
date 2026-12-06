@@ -7,7 +7,7 @@ overlay of dated ``exph.dat`` and ``expt.dat`` entries, without novomodelo.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -296,12 +296,14 @@ def _case(
     *,
     switch_on: bool = True,
     horizon: StudyHorizon | None = None,
+    modified: Collection[int] = (1, 2),
 ) -> NewaveCase:
     """A case holding *readers*, each at its deck file's path, at *horizon* or
     else at 36 study months.
 
     The switches read as on unless *switch_on* is false, which turns every
-    switch of `INPUTS` off.
+    switch of `INPUTS` off. Plants 1 and 2 carry MODIF 1 in confhd.dat when
+    they are in *modified*.
     """
     paths = {
         field: tmp_path / name
@@ -310,7 +312,15 @@ def _case(
     }
     switch_fields = {switch for _, _, switch in INPUTS.values() if switch}
     dger = SimpleNamespace(**{field: int(switch_on) for field in switch_fields})
-    hydro_plants = SimpleNamespace(usinas=pd.DataFrame({"codigo_usina": [1, 2]}))
+    hydro_plants = SimpleNamespace(
+        usinas=pd.DataFrame(
+            {
+                "codigo_usina": [1, 2],
+                "nome_usina": ["USINA_A", "USINA_B"],
+                "usina_modificada": [int(code in modified) for code in (1, 2)],
+            }
+        )
+    )
     return make_case(
         make_nw_files(tmp_path, **paths),
         horizon=_horizon(36) if horizon is None else horizon,
@@ -354,6 +364,16 @@ def test_counts_the_changes_dated_from_the_transition(
     assert diagnostic.summary.endswith(
         f" Changes dated from 2029-08 on that the case leaves out: 2 in {file_name}."
     )
+
+
+def test_counts_no_change_of_a_plant_without_the_modif_flag(tmp_path: Path) -> None:
+    case = _case(tmp_path, {"modif": _modif_reader()}, modified=(2,))
+
+    with collect() as found:
+        [diagnostic] = transition_diagnostics(case)
+
+    assert diagnostic.summary.endswith("leaves out: 1 in modif.dat.")
+    assert found == []
 
 
 @pytest.mark.parametrize(

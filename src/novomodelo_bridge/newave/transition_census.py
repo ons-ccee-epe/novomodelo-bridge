@@ -19,7 +19,10 @@ from novomodelo_bridge.core.diagnostics import (
     counted,
 )
 from novomodelo_bridge.core.pandas_utils import as_frame, require_frame
-from novomodelo_bridge.newave.converters.hydro.overrides import TEMPORAL_OVERRIDE_TYPES
+from novomodelo_bridge.newave.converters.hydro.overrides import (
+    TEMPORAL_OVERRIDE_TYPES,
+    modif_plant_blocks,
+)
 from novomodelo_bridge.newave.filling import exph_machine_stages, filling_schedule
 from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, StudyHorizon
 from novomodelo_bridge.newave.plants import filling_hydro_codes
@@ -70,16 +73,14 @@ def _re_dat_starts(table: object) -> list[_Start] | None:
 
 
 def _modif_starts(case: NewaveCase) -> list[_Start] | None:
-    modif = case.modif
-    if modif is None:
-        return None
-    usinas = as_frame(modif.usina(df=True))
-    if usinas is None:
+    if case.modif is None:
         return None
     declared = {int(code) for code in case.hydro_plants["codigo_usina"]}
     starts: list[_Start] = []
-    for code in {int(code) for code in usinas["codigo"].dropna()} & declared:
-        for record in modif.modificacoes_usina(code) or []:
+    for code, _, records in modif_plant_blocks(case).kept:
+        if code not in declared:
+            continue
+        for record in records:
             start = getattr(record, "data_inicio", None)
             if type(record).__name__ in TEMPORAL_OVERRIDE_TYPES and start is not None:
                 starts.append((code, start.year, start.month))

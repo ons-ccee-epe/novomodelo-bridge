@@ -32,6 +32,7 @@ from inewave.newave.modelos.modif import (
     TURBMAXT,
     TURBMINT,
     USINA,
+    VAZMAXT,
     VAZMIN,
     VAZMINT,
     VMAXT,
@@ -66,6 +67,7 @@ _LOG = logging.getLogger(__name__)
 # Temporal (dated) MODIF.DAT record types and the attribute holding each value.
 _TEMPORAL_VALUE_ATTR = {
     "VAZMINT": "vazao",
+    "VAZMAXT": "vazao",
     "VMAXT": "volume",
     "VMINT": "volume",
     "CFUGA": "nivel",
@@ -77,7 +79,7 @@ TEMPORAL_OVERRIDE_TYPES = frozenset(_TEMPORAL_VALUE_ATTR)
 # Every temporal record but VAZMINT carries a required start date and no PRE/POS marker.
 _DATED_OVERRIDE_TYPES = TEMPORAL_OVERRIDE_TYPES - {"VAZMINT"}
 
-type _DatedRecord = VMAXT | VMINT | CFUGA | CMONT | TURBMINT | TURBMAXT
+type _DatedRecord = VMAXT | VMINT | CFUGA | CMONT | TURBMINT | TURBMAXT | VAZMAXT
 
 
 def _is_record[R: Register](rec: Register, kind: type[R]) -> TypeGuard[R]:
@@ -147,7 +149,137 @@ def _emit_unknown_volume_units(
     )
 
 
-def _plant_blocks(modif: Modif) -> list[tuple[int, str, list[Register]]]:
+type _Block = tuple[int, str, list[Register]]
+
+
+@dataclass(frozen=True)
+class ModifPlantBlocks:
+    """The plant blocks of ``modif.dat``, split by each plant's MODIF flag in
+    ``confhd.dat``; the findings are values, emitted by the converters.
+
+    ``kept`` holds the ``(code, USINA name, records)`` of the blocks the
+    conversion applies: a plant with MODIF 1, or one ``confhd.dat`` does not
+    declare. ``skipped_rows`` is ``[code, name, records skipped]`` for each MODIF 0
+    plant whose block holds records, ``flag_without_block_rows`` is
+    ``[code, confhd name]`` for each MODIF 1 plant with no block, and ``ignored``
+    is the ``modif-records-ignored`` diagnostic over the MODIF 1 and undeclared
+    plants, or ``None``.
+    """
+
+    kept: list[_Block]
+    skipped_rows: list[list[object]]
+    flag_without_block_rows: list[list[object]]
+    ignored: Diagnostic | None
+
+
+def modif_plant_blocks(case: NewaveCase) -> ModifPlantBlocks:
+    """Split ``modif.dat``'s plant blocks by the MODIF flag of ``confhd.dat``.
+
+    NEWAVE applies a plant's block only when its MODIF flag is 1 and keeps the
+    ``hidr.dat`` data otherwise, so a MODIF 0 plant's whole block stays out of
+    ``kept``. Pure: it emits nothing, so a reader outside the conversion can use
+    it; the converters emit the findings.
+
+    Raises:
+        FieldParseError: a ``USINA`` record has no plant code.
+        ValueError: ``confhd.dat`` has no plant table.
+    """
+    plants = case.hydro_plants
+    modif = case.modif
+    blocks = [] if modif is None else _read_blocks(modif)
+    with_block = {code for code, _, _ in blocks}
+    modified: dict[int, bool] = {}
+    flag_without_block_rows: list[list[object]] = []
+    for code, name, flag in zip(
+        plants["codigo_usina"],
+        plants["nome_usina"],
+        plants["usina_modificada"],
+        strict=True,
+    ):
+        modified[as_int(code)] = as_int(flag) != 0
+        if modified[as_int(code)] and as_int(code) not in with_block:
+            flag_without_block_rows.append([as_int(code), str(name).strip()])
+    kept: list[_Block] = []
+    skipped_rows: list[list[object]] = []
+    for block in blocks:
+        code, name, records = block
+        if modified.get(code, True):
+            kept.append(block)
+        elif kinds := _record_kinds(records):
+            skipped_rows.append([code, name, _format_kinds(kinds)])
+    ignored = (
+        None
+        if modif is None
+        else _ignored_records(
+            modif,
+            {code: name for code, name, _ in blocks},
+            {code for code, flagged in modified.items() if not flagged},
+        )
+    )
+    return ModifPlantBlocks(kept, skipped_rows, flag_without_block_rows, ignored)
+
+
+def _emit_modif_findings(found: ModifPlantBlocks) -> None:
+    """Emit what :func:`modif_plant_blocks` found. Every converter that reads the
+    blocks emits it, with the same summaries and rows, so the sink keeps one copy
+    of each finding."""
+    if found.ignored is not None:
+        emit(found.ignored, logger=_LOG)
+    if found.skipped_rows:
+        emit(
+            Diagnostic(
+                code="modif-block-skipped-unmodified-plant",
+                severity=Severity.WARNING,
+                category="Cadastro overrides",
+                title=(
+                    "modif.dat blocks skipped: MODIF 0 in confhd.dat "
+                    f"({len(found.skipped_rows)})"
+                ),
+                summary=(
+                    "The listed plants have a modif.dat block but MODIF 0 in "
+                    "confhd.dat. The NEWAVE manual defines MODIF 0 as keeping the "
+                    "plant's hidr.dat data, so the conversion leaves the whole "
+                    "block out and each plant keeps its hidr.dat data."
+                ),
+                table=DiagnosticTable(
+                    columns=["Code", "Name", "Records skipped"],
+                    rows=found.skipped_rows,
+                    justify=["right", "left", "left"],
+                ),
+                remediation=(
+                    "Set MODIF to 1 in confhd.dat for each plant whose modif.dat "
+                    "block should apply."
+                ),
+            ),
+            logger=_LOG,
+        )
+    if found.flag_without_block_rows:
+        emit(
+            Diagnostic(
+                code="modif-flag-without-block",
+                severity=Severity.INFO,
+                category="Cadastro overrides",
+                title=(
+                    "MODIF 1 in confhd.dat without a modif.dat block "
+                    f"({len(found.flag_without_block_rows)})"
+                ),
+                summary=(
+                    "The listed plants have MODIF 1 in confhd.dat but no block in "
+                    "modif.dat, or the deck has no modif.dat, so the conversion "
+                    "applies nothing to them and they keep their hidr.dat data, as "
+                    "NEWAVE does."
+                ),
+                table=DiagnosticTable(
+                    columns=["Code", "Name"],
+                    rows=found.flag_without_block_rows,
+                    justify=["right", "left"],
+                ),
+            ),
+            logger=_LOG,
+        )
+
+
+def _read_blocks(modif: Modif) -> list[_Block]:
     """Each plant's code, ``USINA`` name and ``modif.dat`` records, in the order
     the plants first appear.
 
@@ -166,21 +298,37 @@ def _plant_blocks(modif: Modif) -> list[tuple[int, str, list[Register]]]:
     names: dict[int, str] = {}
     for code, name in zip(usinas["codigo"], usinas["nome"], strict=True):
         names.setdefault(as_int(code), str(name).strip())
-    _emit_ignored_records(modif, names)
     return [
         (code, name, modif.modificacoes_usina(code) or [])
         for code, name in names.items()
     ]
 
 
-def _emit_ignored_records(modif: Modif, names: dict[int, str]) -> None:
-    """Warn about the records outside every plant's first ``USINA`` block.
+def _record_kinds(records: Sequence[Register]) -> Counter[str]:
+    """The count of each record kind in *records*; header and comment lines read as
+    ``DefaultRegister``, not as records."""
+    return Counter(
+        kind for rec in records if (kind := type(rec).__name__) != "DefaultRegister"
+    )
+
+
+def _format_kinds(kinds: Counter[str]) -> str:
+    return ", ".join(f"{count} {kind}" for kind, count in kinds.items())
+
+
+def _ignored_records(
+    modif: Modif, names: dict[int, str], unmodified: set[int]
+) -> Diagnostic | None:
+    """The ``modif-records-ignored`` diagnostic for the records outside every plant's
+    first ``USINA`` block, or ``None``; the plants in *unmodified* are left out,
+    as the conversion reads none of their blocks.
 
     The NEWAVE manual allows one block per plant, so a repeated plant's later
     blocks are ignored, and a record before the first ``USINA`` record belongs
-    to no plant. Header and comment lines read as ``DefaultRegister``, not as
-    records.
+    to no plant.
     """
+    if not names:
+        return None
     ignored: dict[int | None, Counter[str]] = {}
     plant: int | None = None
     in_first_block = False
@@ -190,41 +338,41 @@ def _emit_ignored_records(modif: Modif, names: dict[int, str]) -> None:
             plant = register.codigo
             in_first_block = plant not in seen
             seen.add(plant)
-        elif not in_first_block and type(register).__name__ != "DefaultRegister":
+        elif (
+            not in_first_block
+            and plant not in unmodified
+            and type(register).__name__ != "DefaultRegister"
+        ):
             ignored.setdefault(plant, Counter())[type(register).__name__] += 1
     if not ignored:
-        return
+        return None
     total = sum(counts.total() for counts in ignored.values())
-    emit(
-        Diagnostic(
-            code="modif-records-ignored",
-            severity=Severity.WARNING,
-            category="Cadastro overrides",
-            title=f"modif.dat records ignored ({total})",
-            summary=(
-                "The listed modif.dat records lie outside a plant's first USINA "
-                "block, so the conversion leaves them out: the NEWAVE manual "
-                "allows one block per plant, and a record before the first USINA "
-                "record belongs to no plant."
-            ),
-            table=DiagnosticTable(
-                columns=["Code", "Name", "Records ignored"],
-                rows=[
-                    [
-                        "" if code is None else code,
-                        "before the first USINA" if code is None else names[code],
-                        ", ".join(f"{count} {kind}" for kind, count in counts.items()),
-                    ]
-                    for code, counts in ignored.items()
-                ],
-                justify=["right", "left", "left"],
-            ),
-            remediation=(
-                "Move the listed records into the plant's first USINA block in "
-                "modif.dat."
-            ),
+    return Diagnostic(
+        code="modif-records-ignored",
+        severity=Severity.WARNING,
+        category="Cadastro overrides",
+        title=f"modif.dat records ignored ({total})",
+        summary=(
+            "The listed modif.dat records lie outside a plant's first USINA "
+            "block, so the conversion leaves them out: the NEWAVE manual "
+            "allows one block per plant, and a record before the first USINA "
+            "record belongs to no plant."
         ),
-        logger=_LOG,
+        table=DiagnosticTable(
+            columns=["Code", "Name", "Records ignored"],
+            rows=[
+                [
+                    "" if code is None else code,
+                    "before the first USINA" if code is None else names[code],
+                    _format_kinds(counts),
+                ]
+                for code, counts in ignored.items()
+            ],
+            justify=["right", "left", "left"],
+        ),
+        remediation=(
+            "Move the listed records into the plant's first USINA block in modif.dat."
+        ),
     )
 
 
@@ -233,9 +381,9 @@ def _apply_permanent_overrides(
 ) -> pd.DataFrame:
     """Apply MODIF.DAT permanent overrides to the hidr.dat cadastro.
 
-    Reads ``MODIF.DAT`` from *case* and applies its permanent (undated)
-    override records to a *copy* of *cadastro*.  The original DataFrame is
-    not mutated.
+    Reads ``MODIF.DAT`` from *case* and applies the permanent (undated)
+    override records of the plants :func:`modif_plant_blocks` keeps to a *copy*
+    of *cadastro*.  The original DataFrame is not mutated.
 
     Parameters
     ----------
@@ -249,8 +397,9 @@ def _apply_permanent_overrides(
     pd.DataFrame
         A new DataFrame with permanent overrides applied.
     """
-    modif = case.modif
-    if modif is None:
+    found = modif_plant_blocks(case)
+    _emit_modif_findings(found)
+    if case.modif is None:
         _LOG.debug("MODIF.DAT not found; skipping permanent overrides.")
         return cadastro
 
@@ -274,7 +423,7 @@ def _apply_permanent_overrides(
     unsupported_perm: list[tuple[int, str, str]] = []
     unit_unknown: list[tuple[int, str, str, str]] = []
 
-    for code, name, records in _plant_blocks(modif):
+    for code, name, records in found.kept:
         if code not in result.index:
             uncadastred.append((code, name))
             continue
@@ -400,7 +549,8 @@ class DiversionRecord:
 
 
 def read_diversion_records(case: NewaveCase) -> dict[int, DiversionRecord]:
-    """``{plant code: its CDESVIO record}`` from ``modif.dat``.
+    """``{plant code: its CDESVIO record}`` from the ``modif.dat`` blocks
+    :func:`modif_plant_blocks` keeps.
 
     A plant whose block has more than one keeps the last, as with the other
     permanent records. A flow inewave cannot parse reads as no flow given.
@@ -409,11 +559,10 @@ def read_diversion_records(case: NewaveCase) -> dict[int, DiversionRecord]:
         FieldParseError: a record without an integer target code, diverting to
             its own plant, or with a negative or infinite flow.
     """
-    modif = case.modif
-    if modif is None:
-        return {}
+    found = modif_plant_blocks(case)
+    _emit_modif_findings(found)
     records: dict[int, DiversionRecord] = {}
-    for plant, _, registers in _plant_blocks(modif):
+    for plant, _, registers in found.kept:
         for register in registers:
             if _is_record(register, CDESVIO):
                 records[plant] = _diversion_record(plant, register)
@@ -476,8 +625,8 @@ def _extract_temporal_overrides(
     marker, is skipped and reported.
 
     For CFUGA/CMONT the ``"value"`` field is the level in metres.  For
-    TURBMINT/TURBMAXT it is the turbined flow in m³/s and for VAZMINT the flow
-    in m³/s.  For VMAXT/VMINT it is the volume as stored in the record, with a
+    TURBMINT/TURBMAXT it is the turbined flow in m³/s and for VAZMINT/VAZMAXT
+    the outflow in m³/s.  For VMAXT/VMINT it is the volume as stored in the record, with a
     ``"unit"`` key saying how to read it: ``"h"`` (hm³) or ``"%"`` (percent of
     the useful volume); a record with no recognisable unit is taken as ``"%"``
     and reported.
@@ -496,8 +645,9 @@ def _extract_temporal_overrides(
         Temporal override records per plant code.  Empty dict if MODIF.DAT is
         absent.
     """
-    modif = case.modif
-    if modif is None:
+    found = modif_plant_blocks(case)
+    _emit_modif_findings(found)
+    if case.modif is None:
         _LOG.debug("MODIF.DAT not found; no temporal overrides extracted.")
         return {}
 
@@ -508,7 +658,7 @@ def _extract_temporal_overrides(
     undated: list[tuple[int, str, str]] = []
     unit_unknown: list[tuple[int, str, str, str]] = []
 
-    for code, name, records in _plant_blocks(modif):
+    for code, name, records in found.kept:
         if code not in confhd_set:
             continue
 
