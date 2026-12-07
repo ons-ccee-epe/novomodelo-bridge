@@ -305,48 +305,56 @@ Not yet captured; replace this sentence with the capture line (the novomodelo bu
 
 ### A full NEWAVE case whose `modif.dat` blocks all sit under MODIF 1
 
-No run of this check is recorded yet; the row says what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The deck is a whole NEWAVE case, with its `confhd.dat` and `modif.dat`, in which every plant that has a `modif.dat` block has MODIF 1 in `confhd.dat`. It is converted with the release before the MODIF gate and with the release that has it, each into a new directory.
 
 | Check | Verifies |
 | --- | --- |
-| `convert newave` before and after the MODIF gate | Both conversions exit 0, and the two directories hold the same case files, compared file by file. The comparison covers, for every plant with a `modif.dat` block (identified by its `confhd.dat` code), the `hydros.json` reservoir bounds, minimum outflow, installed power and turbined flow, and the rows of `constraints/hydro_bounds.parquet`. The conversion with the gate raises no `modif-block-skipped-unmodified-plant` warning. A run records the novomodelo-bridge versions compared and the capture month. |
+| `convert newave` before and after the MODIF gate | Both conversions exit 0, and the two directories hold the same case files, compared file by file. The comparison covers, for every plant with a `modif.dat` block (identified by its `confhd.dat` code), the `hydros.json` reservoir bounds, minimum outflow, installed power and turbined flow, and the rows of `constraints/hydro_bounds.parquet`. The conversion with the gate raises no `modif-block-skipped-unmodified-plant` warning. A run records the novomodelo-bridge versions compared and the capture month. At capture, both conversions of a January 2026 NEWAVE deck exited 0 and the two directories held the same case files; its 100 plants with a `modif.dat` block all have MODIF 1, and the conversion with the gate raised no `modif-block-skipped-unmodified-plant` warning. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### A full NEWAVE case with `modif.dat` VAZMAXT records
 
-No run of this check is recorded yet; the row says what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The deck is a whole NEWAVE case whose `dger.dat` has REST. DEFL. MAXIMA at 1 and whose `modif.dat` has `VAZMAXT` records, converted into a new directory. A second whole case with no `VAZMAXT` record is converted with the release before the VAZMAXT conversion and with the release that has it.
 
 | Check | Verifies |
 | --- | --- |
-| `max_outflow_m3s` against the records | For every plant with `VAZMAXT` records (identified by its `confhd.dat` code), `max_outflow_m3s` in `constraints/hydro_bounds.parquet` at each stage equals an independent reading of the records: the value of the latest record dated at or before the stage, held until the next record, and null from a record of 99999.0. A value below the stage's floor reads as the floor. A run records the capture month. |
-| A deck without `VAZMAXT` | Both conversions exit 0, and the two directories hold the same case files, compared file by file. |
+| `max_outflow_m3s` against the records | For every plant with `VAZMAXT` records (identified by its `confhd.dat` code), `max_outflow_m3s` in `constraints/hydro_bounds.parquet` at each stage equals an independent reading of the records: the value of the latest record dated at or before the stage, held until the next record, and null from a record of 99999.0. A value below the stage's floor reads as the floor. A run records the capture month. At capture, an independent reading of `modif.dat` with `inewave` gave, for the 39 plants of the guide deck with `VAZMAXT` records (78 records), the same `max_outflow_m3s` at all 2808 plant-stages of its 72 stages, and no cap at the plants without a record; 148 plant-stages carry a cap, the 39 plants at their first two stages and one plant to the last stage, and the other 2660 are null from a record of 99999.0; no cap fell below its floor, so the raise to the floor was not exercised. |
+| A deck without `VAZMAXT` | Both conversions exit 0, and the two directories hold the same case files, compared file by file. At capture, both conversions of an October 2026 NEWAVE deck with REST. DEFL. MAXIMA at 0 and no `VAZMAXT` record exited 0 and the two directories held the same case files. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### The guide's NEWAVE deck and a January 2026 NEWAVE deck, with `restricao-vazao.csv` flow constraints
 
-No run of this check is recorded yet; the rows say what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The first deck, the guide deck, is the team's NEWAVE deck prepared for the guide of the hydro-coupling experiments run on novomodelo, with seven canal plants; its `restricao-vazao.csv` holds the `RHQ_1` constraint. The second is a whole January 2026 NEWAVE case with no flow constraint. Each is converted into a new directory.
 
 | Check | Verifies |
 | --- | --- |
-| The guide deck with `REST.HID. VAZAO(RHQ)` at 1 | The conversion exits 0, and `constraints/generic_constraints.json` holds `RHQ_1`: the `hydro_outflow` of Foz do Chapecó plus Quebra Queixo at 125 m³/s or more in every block of each stage before the month in `ree.dat` from which the plants stop being represented individually. A run records the capture month. |
-| The January 2026 deck | The conversion exits 0 and writes no `RHQ_` constraint, and the case files equal those of the release before the RHQ conversion, compared file by file. |
-| The guide deck with the switch at 0 | The conversion exits 0, writes no `RHQ_` constraint and reports the informational diagnostic that the file is switched off. |
+| The guide deck with `REST.HID. VAZAO(RHQ)` at 1 | The conversion exits 0, and `constraints/generic_constraints.json` holds `RHQ_1`: the `hydro_outflow` of Foz do Chapecó plus Quebra Queixo at 125 m³/s or more in every block of each stage before the month in `ree.dat` from which the plants stop being represented individually. A run records the capture month. At capture, the conversion exited 0 and `RHQ_1` is `hydro_outflow` of Foz do Chapecó plus Quebra Queixo at 125 m³/s or more, with no upper bound, in each of the 3 blocks of all 72 stages, since the `ree.dat` month is January 2032, after the last stage. |
+| The January 2026 deck | The conversion exits 0 and writes no `RHQ_` constraint, and the case files equal those of the release before the RHQ conversion, compared file by file. At capture, the conversion of the January 2026 deck exited 0 and wrote no `RHQ_` constraint, and its case files equal those of the source just before the change. |
+| The guide deck with the switch at 0 | The conversion exits 0, writes no `RHQ_` constraint and reports the informational diagnostic that the file is switched off. At capture, the conversion of a copy of the guide deck with the line at 0 exited 0, wrote no `RHQ_` constraint, reported the informational `dger-switch-off` diagnostic for `restricao-vazao.csv`, and differs from the conversion with the line at 1 only in `constraints/generic_constraints.json` and `constraints/generic_constraint_bounds.parquet`. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### The guide's NEWAVE deck and a January 2026 NEWAVE deck, with canal plants that have a minimum outflow
 
-No run of this check is recorded yet; the rows say what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experiments' guide described above. The second is a whole January 2026 NEWAVE case. Each is converted into a new directory and checked with `check newave`.
 
 | Check | Verifies |
 | --- | --- |
-| The guide deck, `convert newave` | The conversion exits 0 and warns `hydro-canal-plant-outflow-floor` at JORDAO, LAJES and PIMENTAL, and at no plant whose floor is 0. A run records the capture month. |
-| The guide deck, `check newave` | The command exits 1 with the same rows. |
-| The January 2026 deck | The conversion gives no `hydro-canal-plant-outflow-floor` warning. |
+| The guide deck, `convert newave` | The conversion exits 0 and warns `hydro-canal-plant-outflow-floor` at JORDAO, LAJES and PIMENTAL, and at no plant whose floor is 0. A run records the capture month. At capture, the conversion exited 0 and warned at JORDAO (10 m³/s, `VAZMIN`), LAJES (5.5 m³/s, `VAZMINT`) and PIMENTAL (6000 m³/s, `VAZMINT`); BILLINGS, MOXOTO, TOCOS and VIGARIO, the other plants that divert flow, have a floor of 0 and are not listed. |
+| The guide deck, `check newave` | The command exits 1 with the same rows. At capture, the command exited 1 with the same three rows. |
+| The January 2026 deck | The conversion gives no `hydro-canal-plant-outflow-floor` warning. At capture, the conversion exited 0 with no such warning, and `check newave` exited 0. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### `decomp-jan-26` and the guide's DECOMP deck built from it, converted with `--no-fcf`, for the terminal-stage unit-group cap
 
@@ -406,25 +414,29 @@ Each deck is converted into a new directory with `--no-fcf` and again with its c
 
 ### A NEWAVE case converted with `--study-months` so that a filling starts after the cutoff
 
-No run of this check is recorded yet; the row says what a run verifies.
+A run is recorded for the rows that say what it found; the others say why they wait.
 
 The deck is a whole NEWAVE case whose `exph.dat` has a filling plant that starts after the cutoff chosen with `--study-months`. It is converted into a new directory.
 
 | Check | Verifies |
 | --- | --- |
-| Storage of the filling plant | The plant's initial storage equals its `exph.dat` dead-volume share of its minimum storage, and its minimum storage equals that initial storage. `novomodelo validate` on the converted case exits 0. |
-| A held plant with a `modif.dat` `VMINT` above its seed | The plant stays at its seed storage and the conversion keeps the stage floor that `VMINT` gives, which sits above the initial storage. Passing means the case validates and trains: `novomodelo validate` exits 0 and a short `novomodelo run` completes its first iteration, since no test or run covers whether novomodelo accepts that floor at stage 0. A run records the novomodelo version and the capture month. |
+| Storage of the filling plant | The plant's initial storage equals its `exph.dat` dead-volume share of its minimum storage, and its minimum storage equals that initial storage. `novomodelo validate` on the converted case exits 0. At capture, on a November 2026 NEWAVE deck converted with `--study-months 24`, FOZ DO PRATA, whose filling starts at stage 33 with 0 % of its dead volume filled, started at 0 hm³ with a minimum storage of 0 hm³, which is 0 % of the deck's 17 hm³, and `convert newave --validate` exited 0 with warnings and no error, where the source just before the change started the plant at 17 hm³ with a minimum storage of 17 hm³. |
+| A held plant with a `modif.dat` `VMINT` above its seed | The plant stays at its seed storage and the conversion keeps the stage floor that `VMINT` gives, which sits above the initial storage. Passing means the case validates and trains: `novomodelo validate` exits 0 and a short `novomodelo run` completes its first iteration, since no test or run covers whether novomodelo accepts that floor at stage 0. A run records the novomodelo version and the capture month. Not run at capture: it needs `novomodelo run`, and the novomodelo binary at hand prints 0.23.0, not 0.23.1. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### The guide's NEWAVE deck with SAZ. GTMIN E GTMAX at 1 and a January 2026 NEWAVE deck without the line
 
-No run of this check is recorded yet; the rows say what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experiments' guide described above, whose `dger.dat` has SAZ. GTMIN E GTMAX at 1. The second is a whole January 2026 NEWAVE case whose `dger.dat` has no such line; it is converted with the release before this change and with the one that has it, each into a new directory.
 
 | Check | Verifies |
 | --- | --- |
-| Post-study thermal limits on the guide deck | For every thermal plant (identified by its `conft.dat` code) that operates in the last study year (2028 on that deck), `min_generation_mw` and `max_generation_mw` in `constraints/thermal_bounds.parquet` at each post-study stage equal those at the stage of the same calendar month in the last study year, and `cost_per_mwh`, where set, equals the last study month's. A run records the capture month. |
-| A deck without the line | Both conversions exit 0, and `constraints/thermal_bounds.parquet` and `system/thermals.json` hold the same values in both directories. A run records the novomodelo-bridge versions compared. |
+| Post-study thermal limits on the guide deck | For every thermal plant (identified by its `conft.dat` code) that operates in the last study year (2028 on that deck), `min_generation_mw` and `max_generation_mw` in `constraints/thermal_bounds.parquet` at each post-study stage equal those at the stage of the same calendar month in the last study year, and `cost_per_mwh`, where set, equals the last study month's. A run records the capture month. At capture, `min_generation_mw` and `max_generation_mw` equal those of the same calendar month of 2028 at all 3852 post-study plant-stages of the 107 thermal plants, which all operate in 2028, and `cost_per_mwh` equals the last study month's at the 2772 plant-stages where that month sets it; the same deck with the line at 0 differs from the 2028 months at 360 of the 3852 plant-stages. |
+| A deck without the line | Both conversions exit 0, and `constraints/thermal_bounds.parquet` and `system/thermals.json` hold the same values in both directories. A run records the novomodelo-bridge versions compared. At capture, both conversions exited 0 and the two directories held the same case files, `constraints/thermal_bounds.parquet` and `system/thermals.json` among them. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### The guide's DECOMP deck and `decomp-jan-26`, converted with `--no-fcf`, for the cost of diverted flow
 
@@ -450,18 +462,20 @@ The deck is a whole NEWAVE case whose `exph.dat` has a plant that is still filli
 
 ### The guide's NEWAVE deck with and without `micropenalidades.dat` and a January 2026 NEWAVE deck without the file
 
-No run of this check is recorded yet; the rows say what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experiments' guide described above, whose `micropenalidades.dat` gives NEWAVE's defaults except a 0 diverted-flow entry. It is also used as a copy without that file. The second is a whole January 2026 NEWAVE case that has no `micropenalidades.dat`. Each conversion goes into a new directory.
 
 | Check | Verifies |
 | --- | --- |
-| The guide deck and its copy without the file, `convert newave` with the same release | The two cases differ only in the diverted-flow cost, 0 with the file, in `penalties.json` and, when written, `constraints/penalty_overrides_hydro.parquet`. |
-| `check newave` on the guide deck | It passes its micro-penalty check and lists the file's eight entries. |
-| `novomodelo validate` on the converted guide deck | It exits 0. |
-| The January 2026 deck, converted with the release before this change and with the one that has it | Both conversions write the same `penalties.json`, and `check newave` lists `micropenalidades.dat` among the absent optional inputs. |
+| The guide deck and its copy without the file, `convert newave` with the same release | The two cases differ only in the diverted-flow cost, 0 with the file, in `penalties.json` and, when written, `constraints/penalty_overrides_hydro.parquet`. At capture, both conversions exited 0 and the cases differed only in the diverted-flow cost, which is 0 in `penalties.json` with the file and the spillage cost, about 1.8 × 10⁻⁴, without it; without the file `constraints/penalty_overrides_hydro.parquet` also holds that cost as one more column, `diversion_cost`, and every other value is equal. |
+| `check newave` on the guide deck | It passes its micro-penalty check and lists the file's eight entries. At capture, the command passed its micro-penalty check and listed the eight entries of the file, and exited 1 on the canal-plant warning of the guide deck. |
+| `novomodelo validate` on the converted guide deck | It exits 0. At capture, the conversion with `--validate` exited 0, and the validation of novomodelo-python 0.23.1 reported warnings and no error. |
+| The January 2026 deck, converted with the release before this change and with the one that has it | Both conversions write the same `penalties.json`, and `check newave` lists `micropenalidades.dat` among the absent optional inputs. At capture, both conversions exited 0 and wrote the same `penalties.json`, the two directories holding the same case files, and `check newave` listed `micropenalidades.dat` among the absent optional inputs and exited 0. |
 
 A run records the novomodelo version and the capture month.
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### A DECOMP deck with cut files and a `VMORTOINI` plant filling past the study, run by DECOMP with its coupling report
 
