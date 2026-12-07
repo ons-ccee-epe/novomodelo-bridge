@@ -221,14 +221,15 @@ class EffectiveCadastro:
     def coupling_gauge(self, code: int) -> int:
         """The ``posto`` whose inflows *code* couples to the boundary cut with.
 
-        ``AC NPOSNW`` in force at the last stage, where the cut attaches, else
-        the base ``posto`` — never the ``AC NUMPOS`` operation gauge
-        (:meth:`inflow_gauge`), which the source model does not use for the
-        coupling.
+        The first declared of ``AC NPOSNW``, ``AC NUMPOS`` and the base ``posto``,
+        each in force at the last stage, where the cut attaches. Without an
+        ``AC NPOSNW`` this is :meth:`inflow_gauge` at the last stage, not at
+        every stage: a dated ``AC NUMPOS`` can make the stage-0 gauge the
+        operation readers use differ from it.
         """
-        if code not in self.coupling_gauges:
-            return int(self.base.loc[code, "posto"])
-        return self.coupling_gauges[code][-1]
+        if code in self.coupling_gauges:
+            return self.coupling_gauges[code][-1]
+        return self.inflow_gauge(code, self.n_stages - 1)
 
 
 def effective_storage_range(

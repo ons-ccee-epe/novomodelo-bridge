@@ -79,11 +79,10 @@ from novomodelo_bridge.decomp.converters.scalar_parameters import (
     write_scalar_parameters,
 )
 from novomodelo_bridge.decomp.fcf import auxiliary as auxiliary_conv
-from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at, read_cortesh
+from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
 from novomodelo_bridge.decomp.fcf.coupling import (
     CouplingAuxiliary,
-    plan_coupling_auxiliaries,
-    read_complexo_components,
+    plan_case_coupling_auxiliaries,
 )
 from novomodelo_bridge.decomp.files import (
     REGISTER_COMMENT_PREFIX,
@@ -959,20 +958,9 @@ def _plan_coupling_auxiliaries(
 ) -> tuple[CouplingAuxiliary, ...]:
     """The auxiliary coupling plants the boundary cuts need, and their note;
     none unless *boundary_fcf* and the deck has cut files."""
-    cut_files = case.files.boundary_cut_files()
-    if not boundary_fcf or cut_files is None:
+    if not boundary_fcf:
         return ()
-    # TRACKED NOVOMODELO-GAP (C26): novomodelo's lag state follows each hydro's
-    # own inflow, so a cut row's last-stage coupling inflow that differs from
-    # it rides on an auxiliary plant's inflow.
-    auxiliaries = plan_coupling_auxiliaries(
-        vazoes,
-        effective,
-        case.id_map,
-        case.calendar,
-        read_cortesh(cut_files[0]).plant_codes,
-        read_complexo_components(case.dadger),
-    )
+    auxiliaries = plan_case_coupling_auxiliaries(case, vazoes, effective)
     if auxiliaries:
         dx.emit(
             auxiliary_conv.coupling_auxiliary_diagnostic(

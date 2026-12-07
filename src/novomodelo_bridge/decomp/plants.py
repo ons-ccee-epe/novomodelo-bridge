@@ -24,6 +24,9 @@ from __future__ import annotations
 
 import pandas as pd
 
+#: The storage (hm³) DECOMP's ``NW`` plants start at, whatever their ``UH`` record gives.
+NW_STORAGE_HM3 = 0.0
+
 
 def _is_dormant(uh: pd.DataFrame) -> pd.Series:
     if "configuracao_newave" not in uh.columns:

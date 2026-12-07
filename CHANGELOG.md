@@ -23,6 +23,9 @@ links are cobre-bridge's.
 
 ### Changed
 
+- **`convert decomp` starts a plant marked `NW` at 0 hm3** and accepts an `NW`
+  reservoir whose `UH` row gives a volume, which it refused; the volume is
+  ignored, as in DECOMP. Reconvert DECOMP cases; results change.
 - **`convert newave` skips the `modif.dat` block of a plant whose `confhd.dat`
   MODIF is 0**, as NEWAVE does, and warns with the plant and the records left
   out. Set MODIF to 1 in `confhd.dat` for a block that should apply, then
@@ -30,9 +33,24 @@ links are cobre-bridge's.
 
 ### Fixed
 
+- **`convert newave --study-months` and `--post-study-months`** started a plant
+  whose filling begins at or after the cutoff with its dead volume full; it now
+  starts at its `exph.dat` dead volume. Reconvert such NEWAVE cases; results
+  change.
+- **`convert newave` wrote a case that did not pass `novomodelo validate`** when
+  an `exph.dat` filling plant had its dead volume already full (100 % or more).
+  The plant now starts at its minimum storage with no filling and is listed in
+  a note. Reconvert such NEWAVE cases.
 - **`convert newave --force` removes a `post_study_stages.json` left in the
   output directory by an earlier `convert decomp`**, which made novomodelo
   refuse the case.
+- **`convert decomp` couples a plant that has `AC NUMPOS` and no `AC NPOSNW` on
+  its `NUMPOS` posto**. It used the `hidr.dat` posto, for both the boundary cuts
+  and the recent inflows in `boundary_conditions.json`. Reconvert DECOMP cases;
+  results change for those plants.
+- **`check decomp` now fails a deck whose boundary cuts need a coupling
+  auxiliary plant that `convert decomp` refuses**, instead of passing it.
+  Convert such a deck with `--no-fcf`.
 
 ## [0.23.0] - 2026-12-04
 

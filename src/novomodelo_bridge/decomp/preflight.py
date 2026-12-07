@@ -61,6 +61,7 @@ from novomodelo_bridge.decomp.converters.tailrace_flow import (
     piecewise_tailrace_codes,
     resolve_tailrace_flow,
 )
+from novomodelo_bridge.decomp.fcf.coupling import plan_case_coupling_auxiliaries
 from novomodelo_bridge.decomp.files import (
     REGISTER_COMMENT_PREFIX,
     discover_decomp_files,
@@ -115,6 +116,7 @@ _DEFICIT_LABEL = "CD deficit curves are convertible"
 _TREE_SHAPE_LABEL = "Tree shape is a trunk with one terminal fan"
 _TAILRACE_LABEL = "VL/VU/VA tailrace lateral-flow records"
 _SPLIT_PLANT_LABEL = "Split plant frequency halves resolvable"
+_COUPLING_AUXILIARIES_LABEL = "Coupling auxiliaries"
 
 
 def _typed_failure_diagnostics(exc: Exception) -> list[Diagnostic]:
@@ -769,16 +771,48 @@ def _split_plant_unit_groups(
         return None, [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
 
 
+def _coupling_auxiliaries_check(
+    case: DecompCase, vazoes: Vazoes, effective: EffectiveCadastro
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """Plan the auxiliary coupling plants the boundary cuts need, as the default
+    conversion (the one that imports the cuts) does: a refusal fails the check
+    with the text ``convert decomp`` reports. No item without cut files."""
+    if case.files.boundary_cut_files() is None:
+        return [], []
+    try:
+        auxiliaries = plan_case_coupling_auxiliaries(case, vazoes, effective)
+    except (FieldParseError, ValueError) as exc:
+        detail = str(exc)
+        if "--no-fcf" not in detail:
+            detail += (
+                "; convert decomp --no-fcf converts the deck without the boundary cuts"
+            )
+        failed = CheckItem(
+            label=_COUPLING_AUXILIARIES_LABEL, passed=False, detail=detail
+        )
+        return [failed], _typed_failure_diagnostics(exc)
+    detail = (
+        f"{counted(len(auxiliaries), 'coupling auxiliary', 'coupling auxiliaries')}"
+        " planned"
+        if auxiliaries
+        else "no coupling auxiliary is needed"
+    )
+    planned = CheckItem(label=_COUPLING_AUXILIARIES_LABEL, passed=True, detail=detail)
+    return [planned], []
+
+
 def _cadastro_and_constraint_checks(
     case: DecompCase,
     dadger: Dadger,
     id_map: DecompIdMap,
     calendar: list[OperativeStage],
+    vazoes: Vazoes | None,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """The checks that read the cadastro and the split plant's frequency
     halves, the LIBS electrical file, ``dadgnl`` and the special constraints,
     then :func:`_libs_electrical_translation`, which needs what they read and
-    runs only when all of them read it."""
+    runs only when all of them read it. The coupling auxiliaries need the
+    effective cadastro and *vazoes* (``None`` when unreadable)."""
     from novomodelo_bridge.decomp.converters.cadastro import (
         build_effective_cadastro,
     )
@@ -831,6 +865,13 @@ def _cadastro_and_constraint_checks(
         )
         checks.extend(split_checks)
         diagnostics.extend(split_diags)
+
+        if vazoes is not None:
+            coupling_checks, coupling_diags = _coupling_auxiliaries_check(
+                case, vazoes, effective
+            )
+            checks.extend(coupling_checks)
+            diagnostics.extend(coupling_diags)
 
     model, electrical_checks, electrical_diags = _libs_electrical_read(case, calendar)
     checks.extend(electrical_checks)
@@ -982,6 +1023,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
         diagnostics.extend(deficit_diags)
 
         checks.append(_load_factor_check(case, id_map))
+        vazoes: Vazoes | None = None
         try:
             vazoes = Vazoes.read(str(files.vazoes))
         except Exception as exc:
@@ -995,7 +1037,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
             diagnostics.extend(shape_diags)
 
         content_checks, content_diags = _cadastro_and_constraint_checks(
-            case, dadger, id_map, calendar
+            case, dadger, id_map, calendar, vazoes
         )
         checks.extend(content_checks)
         diagnostics.extend(content_diags)

@@ -72,6 +72,7 @@ _PLANTS = {
     901: ("D", 901, 0, 0.0),  # a cut plant not converted
     501: ("D", 501, 502, 0.0),  # an NW plant draining to 502
     502: ("D", 502, 0, 0.0),
+    503: ("M", 503, 0, 80.0),  # a reservoir
 }
 
 
@@ -79,6 +80,7 @@ def _effective(
     *,
     stage_varying: Mapping[tuple[int, str], tuple[float, ...]] | None = None,
     coupling_gauges: Mapping[int, tuple[int, ...]] | None = None,
+    inflow_gauges: Mapping[int, tuple[int, ...]] | None = None,
 ) -> EffectiveCadastro:
     base = pd.DataFrame.from_dict(
         _PLANTS,
@@ -92,6 +94,7 @@ def _effective(
         n_stages=len(_CALENDAR),
         stage_varying={} if stage_varying is None else stage_varying,
         coupling_gauges={} if coupling_gauges is None else coupling_gauges,
+        inflow_gauges={} if inflow_gauges is None else inflow_gauges,
     )
 
 
@@ -162,6 +165,26 @@ def test_an_nw_plant_binds_to_its_own_cut_row(decomp_mini_case: DecompCase) -> N
     assert HydroCoupling(id_map.hydro_id(estrela), 0, None) in resolution.couplings
     assert estrela not in resolution.unowned
     assert all(owner.plant_code != estrela for owner in resolution.borrowed)
+
+
+def test_a_reservoir_the_case_does_not_operate_takes_no_storage_term() -> None:
+    resolution = resolve_couplings(
+        (503,), _id_map(503, dormant=(503,)), _effective(), {}
+    )
+
+    assert resolution.couplings == (HydroCoupling(0, 0, None),)
+
+
+def test_a_dormant_reservoir_takes_no_storage_term_at_any_last_stage_minimum() -> None:
+    effective = _effective(
+        stage_varying={(503, "volume_minimo"): (80.0, 80.0, 80.0, 120.0)}
+    )
+
+    held = resolve_couplings((503,), _id_map(503, dormant=(503,)), effective, {})
+    operated = resolve_couplings((503,), _id_map(503), effective, {})
+
+    assert held.couplings == (HydroCoupling(0, 0, None),)
+    assert operated.couplings == (HydroCoupling(0, 0, 120.0),)
 
 
 def _trunk(column: str, values: tuple[float, ...]) -> pd.DataFrame:
@@ -642,6 +665,78 @@ def test_a_fallback_group_auxiliaries_carry_both_coupling_inflows() -> None:
     assert [
         (a.plant_code, a.shift_m3s, a.terminal_inflows_m3s) for a in auxiliaries
     ] == [(501, 0.0, (100.0, 150.0)), (502, 151.5, (51.5, 0.0))]
+
+
+#: Plant 1's dated ``AC NUMPOS``: posto 50 until the last stage, posto 60 from it.
+#: With no ``AC NPOSNW`` it operates on posto 50 at stage 0 and couples on posto 60.
+_DATED_NUMPOS = {1: (50, 50, 50, 60)}
+
+
+def _dated_numpos_vazoes() -> SimpleNamespace:
+    """Each table also carries the other posto's column with a value nothing
+    should read, so a read on the wrong posto changes the result."""
+    fan = pd.DataFrame({"estagio": [4, 4], "cenario": [1, 2]})
+    return SimpleNamespace(
+        previsoes_com_postos_artificiais=pd.DataFrame(
+            {"estagio": [1, 2, 3], "60": [10.0, 20.0, 30.0], "50": [999.0] * 3}
+        ),
+        previsoes=pd.DataFrame(
+            {"estagio": [1, 2, 3], "50": [4.0] * 3, "60": [888.0] * 3}
+        ),
+        cenarios_calculados_com_postos_artificiais=fan.assign(
+            **{"60": [100.0, 150.0], "50": [999.0, 999.0]}
+        ),
+        cenarios_gerados=fan.assign(**{"50": [90.0, 170.0], "60": [888.0, 888.0]}),
+    )
+
+
+def test_a_dated_numpos_offsets_the_coupling_inflow_from_the_stage_0_operation_inflow() -> (
+    None
+):
+    offsets = coupling_lag_offsets(
+        _dated_numpos_vazoes(),
+        _effective(inflow_gauges=_DATED_NUMPOS),
+        _id_map(1),
+        _CALENDAR,
+        _MONTHS,
+        (HydroCoupling(0, 0, 0.0),),
+    )
+
+    # Coupling posto 60 (10, 20, 30) less operation posto 50 (4, 4, 4) leaves 6,
+    # 16 and 26 on the three weeks; the last week holds 4 March days and 3 of
+    # April's 30, and the first two weeks 7 March days each.
+    april, march, *rest = offsets[0]
+    assert april == pytest.approx(3 / 30 * 26.0)
+    assert march == pytest.approx((7 * 6.0 + 7 * 16.0 + 4 * 26.0) / 31)
+    assert rest == [0.0] * 10
+
+
+def test_a_dated_numpos_plans_an_auxiliary_for_the_gap_between_its_two_postos() -> None:
+    auxiliaries = plan_coupling_auxiliaries(
+        _dated_numpos_vazoes(),
+        _effective(inflow_gauges=_DATED_NUMPOS),
+        _id_map(1),
+        _CALENDAR,
+        (1,),
+        {},
+    )
+
+    # The terminal scenarios read 100 and 150 on posto 60 while the case carries
+    # 90 and 170 from posto 50: gaps of 10 and -20, so the shift is 20 and the
+    # auxiliary carries 30 and 0.
+    assert auxiliaries == (
+        CouplingAuxiliary(
+            plant_code=1,
+            hydro_id=1001,
+            name="ACOPL-1 PLANT 1",
+            plant_index=0,
+            coupling_posto=60,
+            operation_posto=50,
+            shift_m3s=20.0,
+            terminal_inflows_m3s=(30.0, 0.0),
+            max_gap_m3s=20.0,
+        ),
+    )
 
 
 def test_decomp_mini_gives_salto_an_auxiliary_for_its_terminal_gap_only(

@@ -404,9 +404,10 @@ class TestCVaRRiskMeasure:
 class TestConvertConfigStoppingRules:
     """``convert_config`` emits the deck's GP as a relative gap stopping rule
     (with the NI iteration backstop) unconditionally — the faithful analogue of
-    DECOMP's ``Zsup/Zinf-1 <= GP`` convergence. It is admissible under CVaR too:
-    novomodelo computes the exact risk-adjusted upper bound under enumerated forwards,
-    and ``stage_records`` emits CVaR uniformly so the measure is stage-uniform."""
+    DECOMP's ``100 * (Zsup/Zinf - 1) <= GP`` convergence, ``GP`` in percent. It
+    is admissible under CVaR too: novomodelo computes the exact risk-adjusted
+    upper bound under enumerated forwards, and ``stage_records`` emits CVaR
+    uniformly so the measure is stage-uniform."""
 
     @staticmethod
     def _dadger() -> MagicMock:

@@ -111,8 +111,11 @@ the same output.
   marks it in service — either already operating (`EX`) or operating with an
   expansion still to come (`EE`). Plants that do not yet exist are left out,
   except a future plant whose `exph.dat` schedule has it filling its dead
-  volume during the horizon. NEWAVE's fictitious accounting plants are also
-  removed. They are identified structurally, as a zero-productivity plant
+  volume during the horizon. A future plant whose `exph.dat` dead volume is
+  already full starts at its minimum storage, fills nothing and operates
+  from its `exph.dat` entry, as DECOMP does for a filling whose initial volume
+  reaches the dead volume; `convert newave` lists the plant in a note.
+  NEWAVE's fictitious accounting plants are also removed. They are identified structurally, as a zero-productivity plant
   sharing its inflow gauge with a generating plant, rather than by the `FICT.`
   name prefix, so a cascade reduced to a subset of plants still classifies
   correctly. Cascade links that ran through a removed plant are rewired to the
@@ -146,7 +149,10 @@ the same output.
     case's last stage, so it holds back more water from the plants downstream
     in the last stages than the deck's filling does. `convert newave` lists
     those entries in a table and counts the dated changes to operating
-    entries it leaves out.
+    entries it leaves out. A plant whose filling starts at or after the cutoff
+    starts at its `exph.dat` dead-volume percentage of its minimum storage
+    (empty when the percentage is zero), its minimum storage is lowered to that
+    start, and a note lists the plant.
   - The months added (`--post-study-months` above the deck's): the added
     months repeat the post-study values month by month, and nothing the deck
     dates from its horizon end on enters the case.

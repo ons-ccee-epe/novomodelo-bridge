@@ -23,6 +23,7 @@ from idecomp.decomp.modelos.dadger import (
     ACVOLMIN,
 )
 
+from novomodelo_bridge.core.coupling_auxiliary import coupling_auxiliary_id
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, collect
 from novomodelo_bridge.core.errors import (
     BridgeError,
@@ -73,6 +74,7 @@ from novomodelo_bridge.decomp.preflight import (
     _SpecialConstraintRegisters,
     run_decomp_preflight,
 )
+from tests._fcf_fixtures import make_cortes_header
 from tests.conftest import branching_vazoes, make_decomp_case
 from tests.decomp.conftest import (
     StubRestricoes,
@@ -521,6 +523,148 @@ class TestEmptyHydroRegistry:
         assert check.detail is not None
         assert check.detail.startswith("hidr.dat holds no hydro plant records")
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+
+_COUPLING_LABEL = "Coupling auxiliaries"
+_COUPLING_PLANNER = "novomodelo_bridge.decomp.preflight.plan_case_coupling_auxiliaries"
+
+
+def _deck_with_cut_files(decomp_mini_deck: Path, tmp_path: Path) -> Path:
+    deck = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck)
+    (deck / "cortesh.dat").touch()
+    (deck / "cortes.dat").touch()
+    return deck
+
+
+def _coupling_checks(result: PreflightResult) -> list[CheckItem]:
+    return [c for c in result.checks if c.label == _COUPLING_LABEL]
+
+
+class TestCouplingAuxiliariesCheck:
+    def test_a_deck_with_cut_files_reports_the_auxiliaries_convert_plans(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with patch(
+            "novomodelo_bridge.decomp.fcf.coupling.read_cortesh",
+            return_value=make_cortes_header((260, 262)),
+        ):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert (check.passed, check.detail) == (True, "1 coupling auxiliary planned")
+
+    def test_a_deck_whose_cuts_need_no_auxiliary_says_so(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with patch(
+            "novomodelo_bridge.decomp.fcf.coupling.read_cortesh",
+            return_value=make_cortes_header((260,)),
+        ):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert (check.passed, check.detail) == (
+            True,
+            "no coupling auxiliary is needed",
+        )
+
+    def test_a_refused_planning_fails_with_the_text_convert_reports_and_the_remedy(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        refusal = UnsupportedSourceError("x is not converted yet")
+
+        with patch(_COUPLING_PLANNER, side_effect=refusal):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert check.passed is False
+        assert check.detail == (
+            "x is not converted yet; convert decomp --no-fcf converts the deck "
+            "without the boundary cuts"
+        )
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-unsupported"]
+        assert diagnostic.summary == str(refusal)
+
+    def test_the_refusal_that_already_names_the_remedy_does_not_repeat_it(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        with pytest.raises(UnsupportedSourceError) as refused:
+            coupling_auxiliary_id(1000)
+
+        with patch(_COUPLING_PLANNER, side_effect=refused.value):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert check.passed is False
+        assert check.detail == str(refused.value)
+        assert check.detail.count("--no-fcf") == 1
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+    def test_a_field_parse_refusal_fails_the_item_and_the_other_checks_still_run(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        refusal = FieldParseError(
+            "the inflow file has no terminal coupling fan "
+            "(cenarios_calculados_com_postos_artificiais)",
+            path="vazoes.rv0",
+            field="cenarios_calculados_com_postos_artificiais",
+        )
+
+        with patch(_COUPLING_PLANNER, side_effect=refusal):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert check.passed is False
+        assert check.detail == (
+            f"{refusal}; convert decomp --no-fcf converts the deck "
+            "without the boundary cuts"
+        )
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert diagnostic.summary == str(refusal)
+        assert result.checks.index(check) < len(result.checks) - 1
+
+    def test_a_deck_without_cut_files_has_no_item(self, decomp_mini_deck: Path) -> None:
+        with patch(_COUPLING_PLANNER) as planner:
+            result = run_decomp_preflight(decomp_mini_deck)
+
+        assert _coupling_checks(result) == []
+        planner.assert_not_called()
+
+    def test_without_an_effective_cadastro_the_item_is_skipped(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        (deck / "hidr.dat").write_bytes(b"")
+
+        with patch(_COUPLING_PLANNER) as planner, pytest.warns(UserWarning):
+            result = run_decomp_preflight(deck)
+
+        assert _coupling_checks(result) == []
+        planner.assert_not_called()
+
+    def test_without_a_readable_scenario_tree_the_item_is_skipped(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with (
+            patch(_COUPLING_PLANNER) as planner,
+            patch("idecomp.decomp.Vazoes.read", side_effect=ValueError("unreadable")),
+        ):
+            result = run_decomp_preflight(deck)
+
+        assert _coupling_checks(result) == []
+        planner.assert_not_called()
 
 
 class TestOptionalInputAdvisory:

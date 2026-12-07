@@ -17,8 +17,9 @@ m³/s, so:
 
 - intercept ``× MEAN_MONTH_HOURS``;
 - storage ``× MEAN_MONTH_HOURS``, with ``MEAN_MONTH_HOURS·PIVARM·Vmin`` taken
-  off the intercept, and only on a plant the importer marks as a reservoir —
-  the source model gives a run-of-river plant no storage term;
+  off the intercept, and only on a reservoir the importer finds operating at
+  the cut's stage (:func:`~novomodelo_bridge.decomp.fcf.coupling.resolve_couplings`)
+  — the source model gives a run-of-river plant no storage term;
 - inflow lag ``× MEAN_MONTH_HOURS × C_M3S2HM3`` (the hm³ a 1 m³/s flow carries
   over a mean month);
 - GNL on a ring slot ``Σ_p pi_gnl[s, p, lag] · h_slot · f_p``: ``h_slot`` is the

@@ -33,6 +33,11 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
     format_stage_ranges,
 )
+from novomodelo_bridge.core.dormant_storage import (
+    HeldStorage,
+    held_minimum_hm3,
+    held_storage_diagnostic,
+)
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.generic_constraint_builder import is_bounded
 from novomodelo_bridge.core.hydro_units import build_mirror_unit_group
@@ -48,7 +53,6 @@ from novomodelo_bridge.decomp import plants
 from novomodelo_bridge.decomp.converters.cadastro import (
     EVAPORATION_MONTH_COLUMNS,
     effective_storage_range,
-    is_reservoir,
     storage_envelope,
 )
 from novomodelo_bridge.decomp.converters.hydro.bounds import (
@@ -340,8 +344,9 @@ def _evaporation_references(
     (no ``EV`` record, or model 0).
 
     ``INI`` is the plant's initial storage and ``MED`` the middle of its useful
-    volume, both at stage 0 (:func:`_initial_volume_hm3`); DECOMP linearizes
-    every stage at that one volume.
+    volume, both at stage 0 (:func:`_initial_volume_hm3`; a dormant plant's
+    ``INI`` is the volume its ``UH`` record resolves to, not the 0 it starts at);
+    DECOMP linearizes every stage at that one volume.
 
     Raises
     ------
@@ -640,14 +645,15 @@ def _fpha_fields(code: int, effective: EffectiveCadastro) -> dict:
 class _PlantEntry(NamedTuple):
     """A plant's ``hydros.json`` entry, whether ``storage_envelope``
     collapsed its run-of-river registry band to the reference volume, and the
-    rows it adds to :func:`convert_hydros`'s capped-FPHA-efficiency and
-    invalid-cascade-link reports."""
+    rows it adds to :func:`convert_hydros`'s capped-FPHA-efficiency,
+    invalid-cascade-link and held-storage reports."""
 
     entry: dict
     runofriver_collapsed: bool
     efficiency_row: list[object] | None
     invalid_link_row: list[object] | None
     evaporation_varies_rows: list[list[object]]
+    held_storage: HeldStorage | None
 
 
 def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _PlantEntry:
@@ -661,6 +667,14 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
         effective, code, context.converted_codes, 0
     )
     min_storage_hm3, max_storage_hm3 = storage_envelope(effective, code)
+    held_storage: HeldStorage | None = None
+    if dormant:
+        deck_minimum_hm3 = min_storage_hm3
+        min_storage_hm3 = held_minimum_hm3(deck_minimum_hm3, plants.NW_STORAGE_HM3)
+        if min_storage_hm3 < deck_minimum_hm3:
+            held_storage = HeldStorage(
+                code, name, plants.NW_STORAGE_HM3, deck_minimum_hm3
+            )
     runofriver_collapsed = str(hreg.get("tipo_regulacao", "")).strip() == "D" and float(
         hreg["volume_minimo"]
     ) != float(hreg["volume_maximo"])
@@ -734,6 +748,7 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
         efficiency_row,
         invalid_link_row,
         evaporation_varies_rows,
+        held_storage,
     )
 
 
@@ -742,13 +757,12 @@ def _refuse_unsupported_dormant_plants(
 ) -> None:
     """Refuse the plants marked ``NW`` whose conversion would misstate the case.
 
-    Each refusal names the plant: one named by a ``VI`` record; an operated
+    Each refusal names the plant: one named by a ``VI`` record, or an operated
     plant whose ``VI`` record delays an arc that ends at a dormant plant, which
-    ``novomodelo validate`` refuses; and a reservoir whose ``UH`` record gives an
-    initial volume above its stage-0 minimum.
+    ``novomodelo validate`` refuses.
 
     Raises:
-        UnsupportedSourceError: any of the three.
+        UnsupportedSourceError: either.
     """
     dormant = set(id_map.dormant_hydro_codes)
     if not dormant:
@@ -783,28 +797,6 @@ def _refuse_unsupported_dormant_plants(
                     path=_DADGER,
                     field="VI codigo_usina",
                 )
-
-    for _, row in _converted_uh(case.dadger).iterrows():
-        code = int(row["codigo_usina"])
-        if code not in dormant or pd.isna(row["volume_inicial"]):
-            continue
-        if not is_reservoir(effective, code):
-            continue
-        v_min, _ = effective_storage_range(effective, code, 0)
-        volume_pct = _deck_volume_pct(row)
-        if _initial_volume_hm3(effective, code, volume_pct) > v_min:
-            # TRACKED NOVOMODELO-GAP (C42): novomodelo has no settled initial
-            # storage for a reservoir that enters after the horizon. Remove when
-            # novomodelo defines it.
-            raise UnsupportedSourceError(
-                f"UH plant {code} ({_registry_name(hidr, code)}) is a reservoir "
-                "marked NW whose UH record gives an initial volume of "
-                f"{volume_pct:g}% above its minimum storage: novomodelo has no "
-                "settled initial storage for a reservoir that enters after the "
-                "horizon, so clear the volume or the NW mark.",
-                path=_DADGER,
-                field="UH volume_inicial",
-            )
 
 
 def _report_machine_set_overrides(
@@ -852,11 +844,12 @@ def convert_hydros(
     A dormant plant carries ``entry_stage_id`` = the stage count and
     ``operational_start_date`` = the horizon end, so novomodelo keeps it filling
     at every stage and passes its inflow to the first operating plant below. A
-    plant marked ``NW`` that is a reservoir with a deck volume above its minimum
-    storage, or is named by a ``VI`` record, and an operated plant whose ``VI``
-    arc ends at a dormant plant, raise
+    plant marked ``NW`` that is named by a ``VI`` record, and an operated plant whose
+    ``VI`` arc ends at a dormant plant, raise
     :class:`~novomodelo_bridge.core.errors.UnsupportedSourceError` before any
-    entry is built.
+    entry is built. A dormant plant starts at :data:`~novomodelo_bridge.decomp.plants.NW_STORAGE_HM3`
+    (:func:`convert_initial_storage`), so its reservoir minimum is lowered to that
+    storage and the plants it lowers it for are reported once.
 
     *fpha_codes* (from :func:`novomodelo_bridge.decomp.converters.fpha.fpha_eligible_codes`)
     selects the plants emitted with novomodelo's computed-FPHA generation model:
@@ -936,6 +929,7 @@ def convert_hydros(
     invalid_link_rows: list[list[object]] = []
     evaporation_varies_rows: list[list[object]] = []
     outside_lp_rows: list[list[object]] = []
+    held_rows: list[HeldStorage] = []
     for code in id_map.hydro_codes:
         plant = _hydro_entry(code, context, id_map)
         hydros.append(plant.entry)
@@ -948,6 +942,8 @@ def convert_hydros(
             efficiency_rows.append(plant.efficiency_row)
         if plant.invalid_link_row is not None:
             invalid_link_rows.append(plant.invalid_link_row)
+        if plant.held_storage is not None:
+            held_rows.append(plant.held_storage)
         no_curve = [
             stage.index
             for stage in case.calendar
@@ -966,6 +962,9 @@ def convert_hydros(
         emit(forebay_curve_missing_diagnostic(no_curve_rows), logger=_LOG)
     if invalid_link_rows:
         emit(_cascade_link_invalid_diagnostic(invalid_link_rows), logger=_LOG)
+    held = held_storage_diagnostic(held_rows)
+    if held is not None:
+        emit(held, logger=_LOG)
     if evaporation_varies_rows:
         emit(_evaporation_varies_diagnostic(evaporation_varies_rows), logger=_LOG)
     if outside_lp_rows:
@@ -990,9 +989,9 @@ def _initial_volume_hm3(effective: EffectiveCadastro, code: int, pct: float) -> 
     stage-0 range is already the single-point collapse
     ``(vol_ref, vol_ref)``, so its initial
     value is ``vol_ref`` regardless of *pct*. Shared by
-    :func:`convert_initial_storage` (the initial condition) and
-    :func:`converted_initial_volumes` (the generation-productivity anchor) so
-    both resolve a plant's initial volume identically.
+    :func:`convert_initial_storage` (the initial condition of an operated plant)
+    and :func:`converted_initial_volumes` (the generation-productivity anchor)
+    so both resolve an operated plant's initial volume identically.
     """
     v_min, v_max = effective_storage_range(effective, code, 0)
     return min(max(v_min + (pct / 100.0) * (v_max - v_min), v_min), v_max)
@@ -1004,8 +1003,9 @@ def converted_initial_volumes(
     """``{code: initial reservoir volume hm³}`` for every converted ``UH`` plant.
 
     The volume :func:`convert_energy_productivity` anchors each plant's
-    generation productivity on — the same value :func:`convert_initial_storage`
-    emits as the initial condition (both via :func:`_initial_volume_hm3`).
+    generation productivity on. For an operated plant it is the value
+    :func:`convert_initial_storage` emits as the initial condition; a dormant
+    plant starts empty but keeps the anchor its ``UH`` record resolves to.
     """
     return {
         code: _initial_volume_hm3(effective, code, pct)
@@ -1023,22 +1023,64 @@ def convert_initial_storage(
 
     The percentage is resolved by :func:`_initial_volume_hm3` against the
     stage-0 effective useful volume (run-of-river plants collapse to their
-    reference volume). A dormant plant takes its deck volume, or its minimum
-    storage when the record gives none.
+    reference volume). A dormant plant starts at
+    :data:`~novomodelo_bridge.decomp.plants.NW_STORAGE_HM3` whatever its
+    record gives, and the volumes it ignores are reported once.
     """
+    dormant = set(id_map.dormant_hydro_codes)
     storage: list[dict] = []
     filling: list[list[object]] = []
+    ignored: list[list[object]] = []
     for _, row in _converted_uh(case.dadger).iterrows():
         code = int(row["codigo_usina"])
-        value = _initial_volume_hm3(effective, code, _deck_volume_pct(row))
-        storage.append({"hydro_id": id_map.hydro_id(code), "value_hm3": value})
+        volume_pct = row["volume_inicial"]
         dead = row.get("volume_morto_inicial")
-        if not pd.isna(dead):
-            filling.append([code, _registry_name(case.hidr, code), float(dead)])
+        if code in dormant:
+            value = plants.NW_STORAGE_HM3
+            if not (pd.isna(volume_pct) and pd.isna(dead)):
+                ignored.append(
+                    [
+                        code,
+                        _registry_name(case.hidr, code),
+                        "" if pd.isna(volume_pct) else float(volume_pct),
+                        "" if pd.isna(dead) else float(dead),
+                    ]
+                )
+        else:
+            value = _initial_volume_hm3(effective, code, _deck_volume_pct(row))
+            if not pd.isna(dead):
+                filling.append([code, _registry_name(case.hidr, code), float(dead)])
+        storage.append({"hydro_id": id_map.hydro_id(code), "value_hm3": value})
     storage.sort(key=lambda e: e["hydro_id"])
+    if ignored:
+        emit(_dormant_volume_ignored_diagnostic(ignored), logger=_LOG)
     if filling:
         emit(_dead_volume_filling_diagnostic(filling), logger=_LOG)
     return storage
+
+
+def _dormant_volume_ignored_diagnostic(rows: list[list[object]]) -> Diagnostic:
+    return Diagnostic(
+        code="decomp-dormant-plant-volume-ignored",
+        severity=Severity.INFO,
+        category="Initial conditions",
+        title=f"UH volumes ignored for plants marked NW ({len(rows)})",
+        summary=(
+            "DECOMP's NW plants start empty, so the case starts each listed "
+            "plant at 0 hm³ and ignores the initial volume and the initial "
+            "dead volume its UH record gives."
+        ),
+        table=DiagnosticTable(
+            columns=[
+                "Code",
+                "Name",
+                "Initial volume (%)",
+                "Initial dead volume (hm³)",
+            ],
+            rows=rows,
+            justify=["right", "left", "right", "right"],
+        ),
+    )
 
 
 def _dead_volume_filling_diagnostic(rows: list[list[object]]) -> Diagnostic:

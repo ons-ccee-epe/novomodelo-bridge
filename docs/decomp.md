@@ -379,12 +379,15 @@ production planes where the deck uses them.
 
 A `UH` row with an initial volume is an operated plant. A row marked `NW`
 (`configuracao_newave`) is a plant that enters after the study: the case holds
-it as a hydro that enters after the last stage, with its minimum volume as its
-initial storage. It does not operate over the study, and its inflow passes to
-the plants below it. The hydro ids number the operated and the `NW` plants
-together, in ascending plant code order. The conversion refuses an `NW`
-reservoir whose `UH` row gives a volume above its minimum, an `NW` plant that
-`hidr.dat` lacks, an `NW` plant that a `VI` record names, and an operated plant
+it as a hydro that enters after the last stage, starting at 0 hm3 as DECOMP's
+`NW` plants start empty. A volume in its `UH` row (the initial volume or the
+dead volume) is ignored, and the conversion lists the plant in a note. Its
+minimum storage is lowered to 0 so that the case accepts the empty start,
+which cannot bind before the plant enters. It does not operate over the study,
+and its inflow passes to the plants below it. The hydro ids number the operated
+and the `NW` plants together, in ascending plant code order. The conversion
+refuses an `NW` plant that `hidr.dat` lacks, an `NW` plant that a `VI` record
+names, and an operated plant
 whose `VI` travel time drains into an `NW` plant. An operated plant with no
 travel time that drains into an `NW` plant converts, its water passing through
 the `NW` plant; `export dessem` refuses such a case.
@@ -405,9 +408,11 @@ Each plant's `recent_inflows` in `boundary_conditions.json` carry the inflows
 the deck observed before the study, read from `vazoes.rvN`: each calendar
 month before the operative month and, in a revision that starts after the
 first day of the month, the weeks of the operative month that have already
-passed. They are read on each plant's coupling gauge, the one an `AC NPOSNW`
-register names, otherwise the `hidr.dat` gauge, and negative values are kept
-as the deck gives them. A deck whose `vazoes.rvN` carries no observations
+passed. They are read on each plant's coupling gauge: the one an `AC NPOSNW`
+register names, otherwise the one its `AC NUMPOS` register names, otherwise
+the `hidr.dat` gauge, each as in force at the last stage. The same gauge
+serves the boundary cuts, and the rule holds with and without `--no-fcf`.
+Negative values are kept as the deck gives them. A deck whose `vazoes.rvN` carries no observations
 converts without them.
 
 The `VL`, `VU` and `VA` registers become `tailrace_flow` in
@@ -629,11 +634,16 @@ DECOMP. The import couples them plant by plant, as DECOMP does:
   water no value.
 - Only a reservoir (`tipo_regulacao` `M` or `S` in `hidr.dat`) takes a
   storage term, through its own row or its complex's, and the term prices
-  the storage above the plant's minimum volume.
+  the storage above the plant's minimum volume. An `NW` reservoir takes no
+  storage term, as it does not operate when the cut applies, while its inflow
+  terms stay. The cut values at its empty start do not move, so the default
+  route agrees with `--no-fcf`.
 - The inflow-lag terms are read on each plant's coupling gauge: the one an
-  `AC NPOSNW` register names, otherwise the `hidr.dat` gauge, with the
-  artificial gauges computed. Novomodelo's lag state follows the inflow the plant
-  operates on. Over the stages before the last one, the difference between
+  `AC NPOSNW` register names, otherwise the one its `AC NUMPOS` register
+  names, otherwise the `hidr.dat` gauge, each as in force at the last stage,
+  with the artificial gauges computed. Novomodelo's lag state follows the
+  inflow the plant operates on. Over the stages before the last one, the
+  difference between
   the two is known at conversion and is folded into each cut's constant
   term, as are the lag terms of cut plants that no converted plant takes.
   The past inflows the conversion writes to `boundary_conditions.json`
@@ -669,8 +679,9 @@ inflow is the difference (or the absent plant's coupling inflow) raised by a
 constant that keeps it non-negative, a constant the cuts take back. The
 auxiliary takes its plant's cut row, so the cuts price that inflow as DECOMP
 does. Its id is 1000 plus the plant's deck code and its name is
-`ACOPL-<code> <name>`; a deck with a plant coded 1000 or above that needs one
-is refused, and converts with `--no-fcf`. `compare`, `dashboard` and
+`ACOPL-<code> <name>`; `convert decomp` refuses a deck with a plant coded 1000
+or above that needs one, `check decomp` reports that deck as one that will not
+convert, and `--no-fcf` converts it. `compare`, `dashboard` and
 `export dessem` leave the auxiliaries out, and `convert decomp` lists them,
 with each one's largest gap, in the note `boundary-fcf-coupling-auxiliary-plants`.
 

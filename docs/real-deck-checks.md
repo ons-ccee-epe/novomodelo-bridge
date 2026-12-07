@@ -324,6 +324,58 @@ The deck is a whole NEWAVE case whose `dger.dat` has REST. DEFL. MAXIMA at 1 and
 | `max_outflow_m3s` against the records | For every plant with `VAZMAXT` records (identified by its `confhd.dat` code), `max_outflow_m3s` in `constraints/hydro_bounds.parquet` at each stage equals an independent reading of the records: the value of the latest record dated at or before the stage, held until the next record, and null from a record of 99999.0. A value below the stage's floor reads as the floor. A run records the capture month. |
 | A deck without `VAZMAXT` | Both conversions exit 0, and the two directories hold the same case files, compared file by file. |
 
+### A DECOMP deck with plants that declare `AC NUMPOS` and no `AC NPOSNW`, converted with `--no-fcf`
+
+No run of this check is recorded yet; the row says what a run verifies.
+
+The deck is a whole DECOMP deck, with its `vazoes.rvN` and `hidr.dat`, in which some plants declare `AC NUMPOS` without `AC NPOSNW`. It is converted with `--no-fcf` with the release before the `NUMPOS` fallback and with the release that has it, each into a new directory.
+
+| Check | Verifies |
+| --- | --- |
+| `recent_inflows` on the `NUMPOS` posto | For every plant that declares `AC NUMPOS` without `NPOSNW` (identified by its `hidr.dat` code), `hydros[].recent_inflows` in `boundary_conditions.json` equals the `vazoes.rvN` observations of its `NUMPOS` posto. Every other value in the case files equals the previous release's conversion, compared file by file. A run records the novomodelo-bridge versions compared and the capture month. |
+
+### A DECOMP deck with cut files and plants coupled on `NUMPOS`, run by DECOMP with its coupling report
+
+No run of this check is recorded yet; the row says what a run verifies.
+
+The deck is a whole DECOMP deck with its cut files, in which every posto rule occurs: plants with `AC NPOSNW`, plants with `AC NUMPOS` only (ITIQUIRA II on posto 300 on the decks studied), and plants with neither. It is converted into a new directory and run by DECOMP with `IR ACOPLA` added to a copy of `dadger.rvN`.
+
+| Check | Verifies |
+| --- | --- |
+| Plants with `NPOSNW` | Every plant with `AC NPOSNW` couples on the same posto as in the release before the `NUMPOS` fallback. |
+| Plants coupled on `NUMPOS` | Each plant with `AC NUMPOS` and no `NPOSNW` couples on its `NUMPOS` posto, and that posto equals the one DECOMP's `IR ACOPLA` output lists for the plant. A run records the DECOMP version and the capture month. |
+
+### Two full DECOMP decks with plants marked `NW`, converted with `--no-fcf` and with their cuts
+
+No run of this check is recorded yet; the row says what a run verifies.
+
+Each deck is converted into a new directory with `--no-fcf` and again with its cut files, with the release before the `NW` plants start at 0 hm3 and with the release that has it.
+
+#### `decomp-jan-26`, with ESTRELA marked `NW`
+
+| Check | Verifies |
+| --- | --- |
+| ESTRELA (260) in `hydros.json` | The plant's initial storage is 0.0, its minimum storage 0.0, its maximum storage 232.54 and its `entry_stage_id` 7. Every other value in the case files equals the previous release's conversion, compared file by file, except the `boundary/cuts/` of the conversion with the cut files, which now carry no storage term for an `NW` reservoir a cut couples. |
+| `novomodelo validate` | Both converted cases are valid, with no errors. |
+
+#### `decomp-ago-26`, with ESTRELA and FOZ DO PRATA marked `NW`
+
+| Check | Verifies |
+| --- | --- |
+| FOZ DO PRATA (96) and ESTRELA in `boundary_conditions.json` | Both plants start at 0 hm3. A run records the novomodelo-bridge versions compared and the capture month. |
+| `novomodelo validate` | Both converted cases are valid, with no errors. |
+
+### A NEWAVE case converted with `--study-months` so that a filling starts after the cutoff
+
+No run of this check is recorded yet; the row says what a run verifies.
+
+The deck is a whole NEWAVE case whose `exph.dat` has a filling plant that starts after the cutoff chosen with `--study-months`. It is converted into a new directory.
+
+| Check | Verifies |
+| --- | --- |
+| Storage of the filling plant | The plant's initial storage equals its `exph.dat` dead-volume share of its minimum storage, and its minimum storage equals that initial storage. `novomodelo validate` on the converted case exits 0. |
+| A held plant with a `modif.dat` `VMINT` above its seed | The plant stays at its seed storage and the conversion keeps the stage floor that `VMINT` gives, which sits above the initial storage. Passing means the case validates and trains: `novomodelo validate` exits 0 and a short `novomodelo run` completes its first iteration, since no test or run covers whether novomodelo accepts that floor at stage 0. A run records the novomodelo version and the capture month. |
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

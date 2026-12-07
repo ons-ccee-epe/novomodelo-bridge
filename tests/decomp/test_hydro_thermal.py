@@ -656,6 +656,39 @@ def _nw_uh_frame(nw_volume: float | None = None) -> pd.DataFrame:
     )
 
 
+_NW_RIVER_CODE = 25
+
+
+def _two_nw_inputs() -> tuple[pd.DataFrame, pd.DataFrame, DecompIdMap]:
+    """The ``NW`` fixture with a second ``NW`` plant, run-of-river and with no
+    volume, between the ``NW`` reservoir (which carries 60 %) and plant 30."""
+    hidr = _nw_hidr_frame()
+    hidr.loc[_NW_CODE, "codigo_usina_jusante"] = _NW_RIVER_CODE
+    hidr.loc[_NW_RIVER_CODE] = pd.Series(
+        {**_plant_row("NWRIVER", 1, 30, 5.0, 9.0), "tipo_regulacao": "D"}
+    )
+    hidr.loc[_NW_RIVER_CODE, "volume_referencia"] = 7.0
+    river = pd.DataFrame(
+        [
+            {
+                "codigo_usina": _NW_RIVER_CODE,
+                "configuracao_newave": "NW",
+                "volume_inicial": None,
+                "vazao_defluente_minima": None,
+                "volume_morto_inicial": None,
+            }
+        ]
+    )
+    uh = pd.concat([_nw_uh_frame(nw_volume=60.0), river], ignore_index=True)
+    id_map = DecompIdMap(
+        bus_codes=(1,),
+        bus_names=("SE",),
+        hydro_codes=(10, _NW_CODE, _NW_RIVER_CODE, 30),
+        dormant_hydro_codes=(_NW_CODE, _NW_RIVER_CODE),
+    )
+    return hidr, uh, id_map
+
+
 def _vi_frame(*codes: int) -> pd.DataFrame:
     return pd.DataFrame(
         {
@@ -761,7 +794,7 @@ class TestNwPlants:
     """A ``UH`` plant marked ``NW`` is converted as a hydro that enters after
     the horizon: DECOMP does not operate it, but the boundary cuts price it."""
 
-    def test_nw_plant_enters_after_the_horizon_with_storage_at_vmin(self) -> None:
+    def test_nw_plant_enters_after_the_horizon_starting_empty(self) -> None:
         hidr = _nw_hidr_frame()
         id_map = _nw_id_map()
         case = _case(_StubDadger(uh=_nw_uh_frame()), hidr)
@@ -783,6 +816,7 @@ class TestNwPlants:
         assert nw["id"] == id_map.hydro_id(_NW_CODE)
         assert nw["entry_stage_id"] == len(case.calendar)
         assert nw["operational_start_date"] == case.calendar[-1].end_date.isoformat()
+        assert nw["reservoir"] == {"min_storage_hm3": 0.0, "max_storage_hm3": 250.0}
         assert nw["outflow"]["min_outflow_m3s"] == 0.0
         assert nw["generation"]["model"] == "constant_productivity"
         for operated in (hydros["UP"], hydros["DOWN"]):
@@ -790,12 +824,11 @@ class TestNwPlants:
             assert operated["operational_start_date"] == case.start_date.isoformat()
         assert hydros["UP"]["outflow"]["min_outflow_m3s"] == 30.0
         by_id = {e["hydro_id"]: e["value_hm3"] for e in storage}
-        assert by_id[nw["id"]] == pytest.approx(50.0)
+        assert by_id[nw["id"]] == 0.0
         assert by_id[hydros["UP"]["id"]] == pytest.approx(100.0 + 0.5 * 400.0)
+        assert hydros["UP"]["reservoir"]["min_storage_hm3"] == 100.0
 
-    def test_nw_run_of_river_with_a_deck_volume_takes_its_reference_volume(
-        self,
-    ) -> None:
+    def test_nw_run_of_river_with_a_deck_volume_starts_empty(self) -> None:
         hidr = _nw_hidr_frame(nw_regulation="D")
         hidr.loc[_NW_CODE, "volume_referencia"] = 120.0
         case = _case(_StubDadger(uh=_nw_uh_frame(nw_volume=40.0)), hidr)
@@ -807,21 +840,105 @@ class TestNwPlants:
         doc = _convert_nw_hydros(hidr, nw_volume=40.0)
 
         nw_id = id_map.hydro_id(_NW_CODE)
-        assert {e["hydro_id"]: e["value_hm3"] for e in storage}[nw_id] == 120.0
+        assert {e["hydro_id"]: e["value_hm3"] for e in storage}[nw_id] == 0.0
+        assert doc["hydros"][nw_id]["reservoir"] == {
+            "min_storage_hm3": 0.0,
+            "max_storage_hm3": 120.0,
+        }
         assert doc["hydros"][nw_id]["entry_stage_id"] == len(case.calendar)
 
-    def test_nw_reservoir_with_a_deck_volume_above_vmin_is_unsupported(self) -> None:
+    def test_nw_plants_start_empty_and_the_ignored_volume_is_named(self) -> None:
+        hidr, uh, id_map = _two_nw_inputs()
+        case = _case(_StubDadger(uh=uh), hidr)
+        effective = _no_override_effective(hidr)
+
+        with dx.collect() as collected:
+            hydros = {
+                h["name"]: h
+                for h in convert_hydros(
+                    case,
+                    id_map,
+                    effective=effective,
+                    turbine_limits=flat_turbine_limits(id_map, 3),
+                )["hydros"]
+            }
+            storage = {
+                e["hydro_id"]: e["value_hm3"]
+                for e in convert_initial_storage(case, id_map, effective=effective)
+            }
+
+        for name, maximum in (("NWPLANT", 250.0), ("NWRIVER", 7.0)):
+            assert storage[hydros[name]["id"]] == 0.0
+            assert hydros[name]["reservoir"] == {
+                "min_storage_hm3": 0.0,
+                "max_storage_hm3": maximum,
+            }
+            assert hydros[name]["entry_stage_id"] == len(case.calendar)
+        (ignored,) = [
+            d for d in collected if d.code == "decomp-dormant-plant-volume-ignored"
+        ]
+        assert ignored.severity is Severity.INFO
+        assert ignored.table is not None
+        assert ignored.table.rows == [[_NW_CODE, "NWPLANT", 60.0, ""]]
+        (held,) = [d for d in collected if d.code == "hydro-dormant-storage-held"]
+        assert held.severity is Severity.INFO
+        assert held.table is not None
+        assert held.table.rows == [
+            [_NW_CODE, "NWPLANT", 0.0, 50.0],
+            [_NW_RIVER_CODE, "NWRIVER", 0.0, 7.0],
+        ]
+
+    def test_nw_dead_volume_is_ignored_not_reported_as_unconverted_filling(
+        self,
+    ) -> None:
         hidr = _nw_hidr_frame()
+        uh = _nw_uh_frame()
+        uh.loc[uh["codigo_usina"] == _NW_CODE, "volume_morto_inicial"] = 4.5
+        case = _case(_StubDadger(uh=uh), hidr)
 
-        with pytest.raises(
-            UnsupportedSourceError, match=r"plant 20 \(NWPLANT\)"
-        ) as raised:
-            _convert_nw_hydros(hidr, nw_volume=40.0)
+        with dx.collect() as collected:
+            storage = convert_initial_storage(
+                case, _nw_id_map(), effective=_no_override_effective(hidr)
+            )
 
-        assert raised.value.path == "dadger.rvN"
-        assert raised.value.field == "UH volume_inicial"
-        doc = _convert_nw_hydros(hidr, nw_volume=0.0)
-        assert doc["hydros"][_nw_id_map().hydro_id(_NW_CODE)]["entry_stage_id"] == 3
+        assert {e["hydro_id"]: e["value_hm3"] for e in storage}[
+            _nw_id_map().hydro_id(_NW_CODE)
+        ] == 0.0
+        (ignored,) = collected
+        assert ignored.code == "decomp-dormant-plant-volume-ignored"
+        assert ignored.table is not None
+        assert ignored.table.rows == [[_NW_CODE, "NWPLANT", "", 4.5]]
+
+    def test_nw_plant_without_a_volume_ignores_nothing(self) -> None:
+        hidr = _nw_hidr_frame()
+        case = _case(_StubDadger(uh=_nw_uh_frame()), hidr)
+
+        with dx.collect() as collected:
+            convert_initial_storage(
+                case, _nw_id_map(), effective=_no_override_effective(hidr)
+            )
+
+        assert list(collected) == []
+
+    def test_nw_plant_whose_minimum_is_already_zero_is_not_reported_as_held(
+        self,
+    ) -> None:
+        hidr = _nw_hidr_frame()
+        hidr.loc[_NW_CODE, "volume_minimo"] = 0.0
+        id_map = _nw_id_map()
+        case = _case(_StubDadger(uh=_nw_uh_frame()), hidr)
+
+        with dx.collect() as collected:
+            doc = convert_hydros(
+                case,
+                id_map,
+                effective=_no_override_effective(hidr),
+                turbine_limits=flat_turbine_limits(id_map, 3),
+            )
+
+        nw = doc["hydros"][id_map.hydro_id(_NW_CODE)]
+        assert nw["reservoir"]["min_storage_hm3"] == 0.0
+        assert "hydro-dormant-storage-held" not in {d.code for d in collected}
 
     def test_nw_plant_named_by_a_vi_record_is_not_converted_yet(self) -> None:
         with pytest.raises(

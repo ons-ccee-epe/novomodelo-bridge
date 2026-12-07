@@ -22,7 +22,7 @@ from novomodelo_bridge.newave.converters.hydro import (
     read_cadastro,
 )
 from novomodelo_bridge.newave.converters.thermal import thermal_generation_bounds
-from novomodelo_bridge.newave.filling import filling_schedule
+from novomodelo_bridge.newave.filling import filling_schedule, filling_seed_hm3
 from novomodelo_bridge.newave.horizon import study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import filling_hydro_codes
@@ -94,10 +94,11 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     # A filling plant (an ``NE`` plant with an exph dead-volume filling row) is seeded
     # in exactly one of ``filling_storage`` (its filling block exists) and ``storage``
-    # (the filling starts at or after the cutoff, so the block is dropped) — novomodelo's
-    # IC reader rejects a hydro that appears in both arrays.  Computed once here from
-    # the same admission predicate ``case.active_hydros`` uses; ``set()`` when there is
-    # no filling plant, so the in-loop guard below never fires.
+    # (the block is dropped: the filling starts at or after the cutoff, or the dead
+    # volume is already full) — novomodelo's IC reader rejects a hydro that appears in
+    # both arrays.  Computed once here from the same admission predicate
+    # ``case.active_hydros`` uses; ``set()`` when there is no filling plant, so the
+    # in-loop guard below never fires.
     exph_df = case.exph.expansoes if case.exph is not None else None
     filling = filling_hydro_codes(case.hydro_plants, exph_df)
 
@@ -117,8 +118,8 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         hreg = cadastro.loc[newave_code]
         vol_min = float(hreg["volume_minimo"])
 
-        # ``NE``-with-filling plant: seed ``filling_storage`` with the already-impounded
-        # fraction of the dead volume at filling start.
+        # ``NE``-with-filling plant: seed the already-impounded fraction of the dead
+        # volume.
         # ``volume_morto`` (a percentage) lives on the plant's exph schedule row;
         # the seed is that fraction of the hidr ``volume_minimo`` floor.  Routed
         # here *before* the 'S'/'D' anchored branch so a run-of-river filling plant
@@ -126,7 +127,7 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         # because ``newave_code in filling`` implies the admission predicate had
         # an exph row to admit it.
         if newave_code in filling:
-            assert exph_df is not None  # filling membership implies exph present
+            assert exph_df is not None
             filling_row = _filling_row(exph_df, newave_code)
             start = filling_row["data_inicio_enchimento"]
             horizon = case.horizon
@@ -137,27 +138,23 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
                 horizon.start_year,
                 horizon.start_month,
             )
-            # A filling that starts at or after the cutoff has no filling block, so
-            # it is seeded in ``storage`` at the minimum storage a dormant plant holds.
-            if horizon.after_cutoff(start_stage):
-                storage.append(
-                    {"hydro_id": id_map.hydro_id(newave_code), "value_hm3": vol_min}
-                )
-                continue
             morto = float(filling_row["volume_morto"])
-            if morto < 0.0 or morto > 100.0:
-                used = max(0.0, min(100.0, morto))
-                clamped.append([newave_code, name, "exph.dat dead volume", morto, used])
-                morto = used
-            filling_storage.append(
-                {
-                    "hydro_id": id_map.hydro_id(newave_code),
-                    # novomodelo-io's ``RawHydroStorage`` keys both ``storage`` and
-                    # ``filling_storage`` on ``value_hm3``; this must match the
-                    # ``storage`` entries' key below or novomodelo fails to deserialize.
-                    "value_hm3": (morto / 100.0) * vol_min,
-                }
-            )
+            seed = filling_seed_hm3(morto, vol_min)
+            if seed.used_pct != morto:
+                clamped.append(
+                    [newave_code, name, "exph.dat dead volume", morto, seed.used_pct]
+                )
+            seeded = {
+                "hydro_id": id_map.hydro_id(newave_code),
+                # novomodelo-io's ``RawHydroStorage`` keys both ``storage`` and
+                # ``filling_storage`` on ``value_hm3``; this must match the
+                # ``storage`` entries' key below or novomodelo fails to deserialize.
+                "value_hm3": seed.value_hm3,
+            }
+            if horizon.after_cutoff(start_stage) or seed.dead_volume_full:
+                storage.append(seeded)
+            else:
+                filling_storage.append(seeded)
             continue
 
         # A daily or run-of-river plant's storage is collapsed to its held
@@ -184,12 +181,10 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
                 ]
             )
 
-        value_hm3 = initial_storage_hm3(hreg, pct)
-
         storage.append(
             {
                 "hydro_id": id_map.hydro_id(newave_code),
-                "value_hm3": value_hm3,
+                "value_hm3": initial_storage_hm3(hreg, pct),
             }
         )
 

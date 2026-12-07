@@ -21,7 +21,7 @@ from unittest.mock import patch
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from idecomp.decomp import Dadger
+from idecomp.decomp import Dadger, Vazoes
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core import emission_checks
@@ -29,6 +29,7 @@ from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.cadastro import build_effective_cadastro
+from novomodelo_bridge.decomp.converters.hydro import converted_initial_volumes
 from novomodelo_bridge.decomp.converters.penalties import FICTITIOUS_EXCHANGE_FACTOR
 from novomodelo_bridge.decomp.fcf.bootstrap import bootstrap_terminal_manifest
 from novomodelo_bridge.decomp.fcf.coupling import (
@@ -783,7 +784,7 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     decomp_mini_deck: Path, decomp_mini_case: DecompCase, tmp_path: Path
 ) -> None:
     dst = tmp_path / "converted"
-    convert_decomp_case(decomp_mini_deck, dst, force=True)
+    report = convert_decomp_case(decomp_mini_deck, dst, force=True, boundary_fcf=False)
 
     hydros = _hydros(dst)
     estrela = _hydro_named(hydros, "ESTRELA")
@@ -801,8 +802,25 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
         (dst / "boundary_conditions.json").read_text(encoding="utf-8")
     )
     storage = {e["hydro_id"]: e["storage_hm3"] for e in boundary["hydros"]}
+    assert storage[id_map.hydro_id(_ESTRELA)] == 0.0
+    assert estrela["reservoir"]["min_storage_hm3"] == 0.0
+    (held,) = [d for d in report.diagnostics if d.code == "hydro-dormant-storage-held"]
+    assert held.table is not None
+    assert [row[0] for row in held.table.rows] == [_ESTRELA]
+
+
+def test_decomp_mini_anchors_estrela_on_its_reference_volume_not_its_empty_start(
+    decomp_mini_case: DecompCase,
+) -> None:
+    effective, _ = build_effective_cadastro(
+        decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
+    )
+
+    anchors = converted_initial_volumes(decomp_mini_case, effective=effective)
+
     reference = float(decomp_mini_case.hidr.loc[_ESTRELA, "volume_referencia"])
-    assert storage[estrela["id"]] == pytest.approx(reference)
+    assert reference > 0.0
+    assert anchors[_ESTRELA] == pytest.approx(reference)
 
 
 def test_decomp_mini_writes_no_operation_bounds_for_estrela(
@@ -969,6 +987,7 @@ def test_boundary_cuts_bind_the_dormant_nw_plant_and_the_case_runs(
     rows = operation.filter(operation["hydro_id"] == estrela).to_dicts()
     assert rows
     stored = {e["hydro_id"]: e["storage_hm3"] for e in boundary_conditions["hydros"]}
+    assert stored[estrela] == 0.0
     for row in rows:
         assert row["turbined_m3s"] == 0.0
         assert row["generation_mw"] == 0.0
@@ -1009,11 +1028,11 @@ def _deck_planning_the_salto_auxiliary() -> Generator[None]:
             return_value=(Path("cortesh.dat"), Path("cortes.dat")),
         ),
         patch(
-            "novomodelo_bridge.decomp.pipeline.read_cortesh",
+            "novomodelo_bridge.decomp.fcf.coupling.read_cortesh",
             return_value=SimpleNamespace(plant_codes=(_SALTO,)),
         ),
         patch(
-            "novomodelo_bridge.decomp.pipeline.plan_coupling_auxiliaries",
+            "novomodelo_bridge.decomp.fcf.coupling.plan_coupling_auxiliaries",
             return_value=(_SALTO_AUXILIARY,),
         ),
     ):
@@ -1103,3 +1122,50 @@ def test_a_case_with_a_coupling_auxiliary_validates(
     result = novomodelo.io.validate(str(dst))
     assert result["valid"] is True
     assert result["errors"] == []
+
+
+#: A marker on the artificial posto 300's pre-study observations, which the deck
+#: gives as 0.
+_POSTO_300_MARKER = 123.0
+
+
+class _MarkedPosto300:
+    """An inflow file whose pre-study observations carry
+    ``_POSTO_300_MARKER`` on posto 300."""
+
+    def __init__(self, vazoes: Vazoes) -> None:
+        self._vazoes = vazoes
+        self.observacoes_mensais = vazoes.observacoes_mensais.assign(
+            **{"300": _POSTO_300_MARKER}
+        )
+        self.observacoes_semanais = vazoes.observacoes_semanais.assign(
+            **{"300": _POSTO_300_MARKER}
+        )
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._vazoes, name)
+
+
+def test_a_plant_with_numpos_and_no_nposnw_reads_its_recent_inflows_on_the_numpos_posto(
+    decomp_mini_deck: Path, decomp_mini_case: DecompCase, tmp_path: Path
+) -> None:
+    real_read = Vazoes.read
+    dst = tmp_path / "converted"
+
+    with patch.object(
+        Vazoes, "read", side_effect=lambda path: _MarkedPosto300(real_read(path))
+    ):
+        convert_decomp_case(decomp_mini_deck, dst, force=True, boundary_fcf=False)
+
+    boundary_hydros = json.loads(
+        (dst / "boundary_conditions.json").read_text(encoding="utf-8")
+    )["hydros"]
+    windows = {entry["hydro_id"]: entry["recent_inflows"] for entry in boundary_hydros}
+    itiquira_ii, henry_borden = (
+        decomp_mini_case.id_map.hydro_id(c) for c in (305, 119)
+    )
+    # Itiquira II has AC NUMPOS 300 and no AC NPOSNW, so it takes posto 300
+    # instead of its hidr.dat posto; Henry Borden's AC NPOSNW 318 wins over its
+    # own AC NUMPOS 300.
+    assert {w["value_m3s"] for w in windows[itiquira_ii]} == {_POSTO_300_MARKER}
+    assert _POSTO_300_MARKER not in {w["value_m3s"] for w in windows[henry_borden]}

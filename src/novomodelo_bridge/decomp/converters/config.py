@@ -2,12 +2,12 @@
 
 ``config.json`` carries the deck's ``GP`` convergence criterion as a
 **relative** ``Gap`` stopping rule (``relative_tolerance``, matching DECOMP's
-``Zsup/Zinf - 1 <= GP`` convergence; novomodelo auto-injects a ``BoundStalling``
-companion so an unattainable tolerance degrades to a diagnosed stall), the
-deck-faithful ``NI`` iteration backstop, the external scenario schemes, and the
-``penalty`` inflow non-negativity method. Its inflow correction is an ordinary
-priced LP slack with no upper limit, so it cannot lift the lower bound above
-the upper bound and the ``gap`` rule stays sound under it.
+``100 * (Zsup/Zinf - 1) <= GP`` convergence, ``GP`` in percent; novomodelo
+auto-injects a ``BoundStalling`` companion so an unattainable tolerance degrades
+to a diagnosed stall), the deck-faithful ``NI`` iteration backstop, the external
+scenario schemes, and the ``penalty`` inflow non-negativity method. Its inflow
+correction is an ordinary priced LP slack with no upper limit, so it cannot lift
+the lower bound above the upper bound and the ``gap`` rule stays sound under it.
 
 No ``state_space.inflow_lag_depth`` is emitted. Under a deferred boundary FCF
 the external white-noise inflow model contributes no inflow-lag state, so novomodelo
@@ -49,11 +49,12 @@ def convert_config(case: DecompCase) -> dict:
     sources, simulation on.
 
     The ``gap`` stopping rule (relative ``GP``) is emitted unconditionally —
-    the faithful analogue of DECOMP's own ``Zsup/Zinf − 1 ≤ GP`` convergence,
-    which is itself risk-adjusted. It is admissible under a CVaR risk measure
-    too: under enumerated forwards novomodelo computes the exact *risk-adjusted*
-    upper bound, which brackets the risk-adjusted lower bound, provided the risk
-    measure is **uniform across all stages** — which
+    the faithful analogue of DECOMP's own ``100 * (Zsup/Zinf - 1) <= GP``
+    convergence (``GP`` in percent), which is itself risk-adjusted. It is
+    admissible under a CVaR risk measure too: under enumerated forwards
+    novomodelo computes the exact *risk-adjusted* upper bound, which brackets
+    the risk-adjusted lower bound, provided the risk measure is **uniform across
+    all stages** — which
     :func:`novomodelo_bridge.decomp.temporal.stage_records` guarantees by emitting
     the CVaR measure on every stage (``setup/mod.rs::reject_gap_under_nonuniform_risk``).
 
@@ -86,8 +87,9 @@ def convert_config(case: DecompCase) -> dict:
     gp = float(gp_register.data[0])
     _LOG.info(
         "emitting the deck's GP=%g as a relative Gap stopping rule "
-        "(relative_tolerance, DECOMP's Zsup/Zinf-1 <= GP convergence); novomodelo "
-        "auto-injects a BoundStalling companion, with the NI=%d iteration backstop",
+        "(relative_tolerance, DECOMP's 100 * (Zsup/Zinf - 1) <= GP convergence, "
+        "GP in percent); novomodelo auto-injects a BoundStalling companion, "
+        "with the NI=%d iteration backstop",
         gp,
         ni,
     )

@@ -680,7 +680,7 @@ summary = "Condições de contorno por usina: o armazenamento inicial de cada us
     { file = "exph", item = "expansoes · data_inicio_enchimento" },
     { file = "exph", item = "expansoes · volume_morto" },
   ]
-  how = "Duas rotas, nunca as duas para a mesma usina. Usina sem enchimento: percentual `volume_inicial_percentual` (limitado a [0, 100]) do volume útil `volume_maximo` − `volume_minimo`, somado ao mínimo, após VOLMIN/VOLMAX permanentes de `modif.dat`; usinas `tipo_regulacao` D e S ancoram em `volume_referencia`, como o colapso de fio d'água dos limites, e sem `volume_referencia` seguem o percentual. Usina NE com linha de enchimento de volume morto em `exph.dat` (`data_inicio_enchimento` não nula): `volume_morto` (percentual, limitado a [0, 100]) / 100 × `volume_minimo`, a fração do volume morto já represada no início do enchimento."
+  how = "Duas rotas, nunca as duas para a mesma usina. Usina sem enchimento: percentual `volume_inicial_percentual` (limitado a [0, 100]) do volume útil `volume_maximo` − `volume_minimo`, somado ao mínimo, após VOLMIN/VOLMAX permanentes de `modif.dat`; usinas `tipo_regulacao` D e S ancoram em `volume_referencia`, como o colapso de fio d'água dos limites, e sem `volume_referencia` seguem o percentual. Usina NE com linha de enchimento de volume morto em `exph.dat` (`data_inicio_enchimento` não nula): `volume_morto` (percentual, limitado a [0, 100]) / 100 × `volume_minimo`, a fração do volume morto já represada no início do enchimento. A mesma semente vale para o enchimento que um horizonte redimensionado (`--study-months`, `--post-study-months`) corta, o que começa no corte ou depois e por isso fica sem bloco de enchimento, em vez do `volume_minimo` inteiro. A usina com `volume_morto` de 100 ou mais tem o volume morto cheio: não tem bloco de enchimento e começa em `volume_minimo`, em `storage` e não em `filling_storage`."
 
   [[output.field]]
   path = "hydros[].recent_inflows[].start_date"
@@ -1595,8 +1595,10 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "hidr", item = "tipo_regulacao" },
     { file = "hidr", item = "volume_referencia" },
     { file = "modif", item = "VOLMIN · volume, unidade" },
+    { file = "exph", item = "data_inicio_enchimento" },
+    { file = "exph", item = "volume_morto" },
   ]
-  how = "`volume_minimo` do cadastro (sobrescrito pelo registro permanente `VOLMIN` de `modif.dat`, em hm³ com `unidade` = h ou, com `%`, como percentual do volume útil do cadastro). Usinas `tipo_regulacao` D e S recebem `volume_referencia`, colapsando a faixa útil a um ponto (faixa completa se ausente)."
+  how = "`volume_minimo` do cadastro (sobrescrito pelo registro permanente `VOLMIN` de `modif.dat`, em hm³ com `unidade` = h ou, com `%`, como percentual do volume útil do cadastro). Usinas `tipo_regulacao` D e S recebem `volume_referencia`, colapsando a faixa útil a um ponto (faixa completa se ausente). O enchimento que começa no corte de um horizonte redimensionado (`--study-months`, `--post-study-months`) ou depois dele não opera no caso, e o Novomodelo recusa um armazenamento inicial abaixo do mínimo do reservatório: o mínimo da usina desce então ao armazenamento inicial dela (`volume_morto` % de `volume_minimo`, ver `hydros[].storage_hm3` em `boundary_conditions.json`) quando este é menor, e o aviso informativo `hydro-dormant-storage-held` lista a usina. O máximo e o resto da entrada não mudam, e a usina com `volume_morto` de 100 ou mais começa no próprio mínimo, que fica como está."
 
   [[output.field]]
   path = "hydros[].reservoir.max_storage_hm3"
@@ -1817,12 +1819,13 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
   from = [
     { file = "exph", item = "data_inicio_enchimento" },
     { file = "exph", item = "duracao_enchimento" },
+    { file = "exph", item = "volume_morto" },
   ]
-  how = "Nulo para usinas existentes e para usina NE cujo `duracao_enchimento` é zero; usina NE admitida com enchimento de volume morto recebe o bloco com `start_stage_id` e `filling_min_rate_m3s`."
+  how = "Nulo para usinas existentes e para usina NE cujo `duracao_enchimento` é zero; usina NE admitida com enchimento de volume morto recebe o bloco com `start_stage_id` e `filling_min_rate_m3s`. Também é nulo para a usina NE com `volume_morto` de 100 ou mais, de volume morto já cheio, que nada tem a encher (aviso informativo `ne-filling-dead-volume-full`, no lugar de `ne-filling-plant`), e para o enchimento que começa no corte de um horizonte redimensionado ou depois dele; nos dois casos a usina mantém o `entry_stage_id`."
 
   [[output.field]]
   path = "hydros[].filling.start_stage_id"
-  when = "somente para usina NE com registro de enchimento em `exph.dat` e `duracao_enchimento` maior que zero"
+  when = "somente para usina NE com registro de enchimento em `exph.dat`, `duracao_enchimento` maior que zero e `volume_morto` menor que 100"
   from = [
     { file = "exph", item = "data_inicio_enchimento" },
     { file = "dger", item = "ano_inicio_estudo" },
@@ -1833,7 +1836,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
 
   [[output.field]]
   path = "hydros[].filling.filling_min_rate_m3s"
-  when = "somente para usina NE com registro de enchimento em `exph.dat` e `duracao_enchimento` maior que zero"
+  when = "somente para usina NE com registro de enchimento em `exph.dat`, `duracao_enchimento` maior que zero e `volume_morto` menor que 100"
   from = [
     { file = "exph", item = "volume_morto" },
     { file = "exph", item = "data_inicio_enchimento" },
@@ -1904,7 +1907,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "dger", item = "mes_inicio_estudo" },
   ]
   status = "derived"
-  how = "Nulo para usinas existentes. Usina NE em enchimento: estágio 0-based em que o enchimento termina (`data_inicio_enchimento` mais `duracao_enchimento` meses, nunca antes de `start_stage_id`), podendo cair além do horizonte do deck; entrada no corte de um horizonte que não é o do deck, ou depois dele, é escrita no fim do horizonte do caso."
+  how = "Nulo para usinas existentes. Usina NE em enchimento: estágio 0-based em que o enchimento termina (`data_inicio_enchimento` mais `duracao_enchimento` meses, nunca antes de `start_stage_id`), podendo cair além do horizonte do deck; entrada no corte de um horizonte que não é o do deck, ou depois dele, é escrita no fim do horizonte do caso. A usina de volume morto já cheio (`volume_morto` de 100 ou mais), sem bloco `filling`, mantém o mesmo estágio."
 
   [[output.field]]
   path = "hydros[].exit_stage_id"

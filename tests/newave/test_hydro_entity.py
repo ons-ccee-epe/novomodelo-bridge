@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -11,6 +12,7 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.pandas_utils import as_float
+from novomodelo_bridge.newave.filling import zeta
 from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import hydro_with_group, modif_mock
@@ -673,17 +675,16 @@ class TestFillingOnShortenedHorizon:
     post-study year; a 12-month study ends at stage 12 and has 24 stages."""
 
     @staticmethod
-    def _juruena(
+    def _case(
         tmp_path,
         *,
         duracao: int,
         study_months: int | None = None,
         post_study_months: int | None = None,
         filling_start: str | None = None,
-    ) -> dict:
-        from novomodelo_bridge.newave.converters.hydro import convert_hydros
-
-        exph = _make_ne_exph_mock(duracao=duracao)
+        volume_morto: float = 0.0,
+    ):
+        exph = _make_ne_exph_mock(duracao=duracao, volume_morto=volume_morto)
         if filling_start is not None:
             exph.expansoes.loc[0, "data_inicio_enchimento"] = pd.Timestamp(
                 filling_start
@@ -703,8 +704,18 @@ class TestFillingOnShortenedHorizon:
                 study_months=study_months,
                 post_study_months=post_study_months,
             )
+        return case
+
+    @staticmethod
+    def _hydro(case) -> dict:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
         result = convert_hydros(case, _ne_filling_id_map())
         return next(h for h in result["hydros"] if h["name"] == "JURUENA")
+
+    @classmethod
+    def _juruena(cls, tmp_path, **case_kwargs: Any) -> dict:
+        return cls._hydro(cls._case(tmp_path, **case_kwargs))
 
     @pytest.mark.parametrize(
         "duracao", [11, 14], ids=["entering-at-the-transition", "entering-after-it"]
@@ -735,6 +746,8 @@ class TestFillingOnShortenedHorizon:
 
         assert cut["entry_stage_id"] == 24
         assert cut["filling"] is None
+        assert cut["reservoir"]["min_storage_hm3"] == 0.0
+        assert cut["reservoir"]["max_storage_hm3"] == pytest.approx(2.93)
 
     def test_filling_finished_before_the_transition_is_unchanged(
         self, tmp_path
@@ -787,6 +800,8 @@ class TestFillingOnShortenedHorizon:
 
         assert cut["entry_stage_id"] == 28
         assert cut["filling"] is None
+        assert cut["reservoir"]["min_storage_hm3"] == 0.0
+        assert cut["reservoir"]["max_storage_hm3"] == pytest.approx(2.93)
 
     @pytest.mark.parametrize(
         ("post_study_months", "horizon_end"),
@@ -805,6 +820,8 @@ class TestFillingOnShortenedHorizon:
 
         assert cut["entry_stage_id"] == horizon_end
         assert cut["filling"] is None
+        assert cut["reservoir"]["min_storage_hm3"] == 0.0
+        assert cut["reservoir"]["max_storage_hm3"] == pytest.approx(2.93)
 
     def test_filling_entering_in_the_added_post_study_months_keeps_the_deck_rate(
         self, tmp_path
@@ -845,6 +862,173 @@ class TestFillingOnShortenedHorizon:
             assert cut["filling"] is None
         else:
             assert cut["filling"]["start_stage_id"] == start_stage
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_held_minimum_is_the_storage_the_initial_conditions_seed(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        case = self._case(
+            tmp_path,
+            duracao=14,
+            study_months=12,
+            filling_start=filling_start,
+            volume_morto=50.0,
+        )
+        with dx.collect():
+            held = self._hydro(case)["reservoir"]["min_storage_hm3"]
+            storage = convert_initial_conditions(case, _ne_filling_id_map())["storage"]
+
+        assert held == pytest.approx(1.465)
+        assert held == {s["hydro_id"]: s["value_hm3"] for s in storage}[2]
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_filling_cut_by_the_horizon_is_reported_as_held(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        with dx.collect() as collected:
+            self._juruena(
+                tmp_path, duracao=14, study_months=12, filling_start=filling_start
+            )
+
+        [held] = [d for d in collected if d.code == "hydro-dormant-storage-held"]
+        assert held.severity is Severity.INFO
+        assert held.table is not None
+        assert held.table.rows == [[309, "JURUENA", 0.0, pytest.approx(2.93)]]
+
+    @pytest.mark.parametrize(
+        ("duracao", "study_months"),
+        [(5, None), (5, 12), (14, 12)],
+        ids=["full-horizon", "finished-before-the-transition", "in-progress-at-it"],
+    )
+    def test_filling_started_within_the_case_holds_no_storage(
+        self, tmp_path, duracao: int, study_months: int | None
+    ) -> None:
+        with dx.collect() as collected:
+            juruena = self._juruena(
+                tmp_path, duracao=duracao, study_months=study_months
+            )
+
+        assert juruena["filling"] is not None
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        assert not any(d.code == "hydro-dormant-storage-held" for d in collected)
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_full_dead_volume_cut_by_the_horizon_holds_nothing_and_keeps_the_clamp_row(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        case = self._case(
+            tmp_path,
+            duracao=14,
+            study_months=12,
+            filling_start=filling_start,
+            volume_morto=150.0,
+        )
+        with dx.collect() as collected:
+            juruena = self._hydro(case)
+            convert_initial_conditions(case, _ne_filling_id_map())
+
+        clamped = [
+            row
+            for d in collected
+            if d.code == "initial-storage-clamped" and d.table is not None
+            for row in d.table.rows
+        ]
+        assert [row[0] for row in clamped] == [309]
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        assert not any(d.code == "hydro-dormant-storage-held" for d in collected)
+        assert juruena["filling"] is None
+        assert juruena["entry_stage_id"] == 24
+        [full] = [d for d in collected if d.code == "ne-filling-dead-volume-full"]
+        assert full.table is not None
+        assert full.table.rows == [[309, "JURUENA", 24, "150.0"]]
+
+    def test_full_dead_volume_of_a_filling_in_progress_enters_at_the_horizon_end(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            juruena = self._juruena(
+                tmp_path, duracao=14, study_months=12, volume_morto=100.0
+            )
+
+        assert juruena["filling"] is None
+        assert juruena["entry_stage_id"] == 24
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        [full] = [d for d in collected if d.code == "ne-filling-dead-volume-full"]
+        assert full.table is not None
+        assert full.table.rows == [[309, "JURUENA", 24, "100.0"]]
+
+    @pytest.mark.parametrize(
+        ("volume_morto", "filled_at_start"),
+        [(150.0, "150.0"), (100.0, "100.0")],
+        ids=["above-full", "exactly-full"],
+    )
+    def test_full_dead_volume_has_no_filling_block_and_keeps_its_entry(
+        self, tmp_path, volume_morto: float, filled_at_start: str
+    ) -> None:
+        partly_filled = self._juruena(tmp_path, duracao=3, volume_morto=50.0)
+        with dx.collect() as collected:
+            juruena = self._juruena(tmp_path, duracao=3, volume_morto=volume_morto)
+
+        assert juruena["filling"] is None
+        assert juruena["entry_stage_id"] == partly_filled["entry_stage_id"] == 4
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        [full] = [d for d in collected if d.code == "ne-filling-dead-volume-full"]
+        assert full.severity is Severity.INFO
+        assert full.table is not None
+        row = dict(zip(full.table.columns, full.table.rows[0]))
+        assert (row["Code"], row["Operates from"]) == (309, 4)
+        assert row["Filled at start (%)"] == filled_at_start
+        assert not any(d.code == "ne-filling-plant" for d in collected)
+
+    def test_exactly_full_dead_volume_is_not_reported_as_clamped(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        case = self._case(tmp_path, duracao=3, volume_morto=100.0)
+        with dx.collect() as collected:
+            self._hydro(case)
+            convert_initial_conditions(case, _ne_filling_id_map())
+
+        assert any(d.code == "ne-filling-dead-volume-full" for d in collected)
+        assert not any(d.code == "initial-storage-clamped" for d in collected)
+
+    def test_dead_volume_below_full_keeps_its_filling_block_and_rate(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            juruena = self._juruena(tmp_path, duracao=3, volume_morto=50.0)
+
+        window_zeta = sum(zeta(2024, month) for month in (10, 11, 12))
+        assert juruena["filling"]["filling_min_rate_m3s"] == pytest.approx(
+            2.93 * (1 - 50 / 100) / window_zeta
+        )
+        [filling] = [d for d in collected if d.code == "ne-filling-plant"]
+        assert filling.table is not None
+        assert [row[0] for row in filling.table.rows] == [309]
+        assert not any(d.code == "ne-filling-dead-volume-full" for d in collected)
 
 
 # ---------------------------------------------------------------------------

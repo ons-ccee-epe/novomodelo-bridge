@@ -200,6 +200,18 @@ def _numjus_override(
     )
 
 
+def _gauge_row(
+    code: int, posto: int, *, mes: str = "", semana: float | None = None
+) -> dict:
+    return {
+        "codigo_usina": code,
+        "codigo_posto": posto,
+        "mes": mes,
+        "semana": float("nan") if semana is None else semana,
+        "ano": float("nan") if mes == "" else 2026.0,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Ingestion + accessors (ACNUMJUS relinks A's downstream, B falls through).
 # ---------------------------------------------------------------------------
@@ -318,17 +330,7 @@ def test_no_topology_override_is_identical() -> None:
 def test_numpos_override_changes_station() -> None:
     hidr = _hidr_frame({1: _plant_row(jusante=0, posto=11, name="A")})
     id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1,))
-    numpos = pd.DataFrame(
-        [
-            {
-                "codigo_usina": 1,
-                "codigo_posto": 99,
-                "mes": "",
-                "semana": float("nan"),
-                "ano": float("nan"),
-            }
-        ]
-    )
+    numpos = pd.DataFrame([_gauge_row(1, 99)])
     dadger = _FakeDadger({ACNUMPOS: numpos})
     calendar = _calendar()
     effective, report = build_effective_cadastro(dadger, hidr, calendar)
@@ -348,17 +350,7 @@ def test_numpos_override_changes_station() -> None:
 def test_nposnw_override_sets_the_coupling_gauge_only() -> None:
     """The last stage's ``ACNPOSNW`` is the coupling gauge; the operation
     gauge and a plant without the record keep the ``hidr.dat`` posto."""
-    nposnw = pd.DataFrame(
-        [
-            {
-                "codigo_usina": 1,
-                "codigo_posto": 99,
-                "mes": "AGO",
-                "semana": 1.0,
-                "ano": 2026.0,
-            }
-        ]
-    )
+    nposnw = pd.DataFrame([_gauge_row(1, 99, mes="AGO", semana=1.0)])
     effective, report = build_effective_cadastro(
         _FakeDadger({ACNPOSNW: nposnw}), _abc_hidr(), _calendar()
     )
@@ -368,6 +360,49 @@ def test_nposnw_override_sets_the_coupling_gauge_only() -> None:
     assert effective.inflow_gauge(1, 2) == 11
     assert topology_varies_diagnostic(effective) is None
     assert effective.coupling_gauge(2) == 12
+
+
+def test_coupling_gauge_prefers_nposnw_over_numpos() -> None:
+    dadger = _FakeDadger(
+        {
+            ACNPOSNW: pd.DataFrame([_gauge_row(1, 99)]),
+            ACNUMPOS: pd.DataFrame([_gauge_row(1, 50)]),
+        }
+    )
+    effective, _ = build_effective_cadastro(dadger, _abc_hidr(), _calendar())
+
+    assert effective.coupling_gauge(1) == 99
+    assert effective.inflow_gauge(1, 0) == 50
+
+
+def test_coupling_gauge_falls_back_to_numpos_without_nposnw() -> None:
+    dadger = _FakeDadger({ACNUMPOS: pd.DataFrame([_gauge_row(1, 50)])})
+    effective, _ = build_effective_cadastro(dadger, _abc_hidr(), _calendar())
+
+    assert effective.coupling_gauge(1) == 50
+    assert effective.coupling_gauge(1) == effective.inflow_gauge(
+        1, effective.n_stages - 1
+    )
+    assert effective.coupling_gauge(2) == 12
+
+
+def test_coupling_gauge_is_the_hidr_posto_without_nposnw_or_numpos() -> None:
+    effective, _ = build_effective_cadastro(_FakeDadger({}), _abc_hidr(), _calendar())
+
+    assert [effective.coupling_gauge(code) for code in (1, 2, 3)] == [11, 12, 13]
+
+
+def test_a_dated_numpos_couples_on_the_last_stage_gauge_not_the_first() -> None:
+    numpos = pd.DataFrame([_gauge_row(1, 50), _gauge_row(1, 60, mes="AGO", semana=1.0)])
+    effective, _ = build_effective_cadastro(
+        _FakeDadger({ACNUMPOS: numpos}), _abc_hidr(), _calendar()
+    )
+
+    assert effective.inflow_gauge(1, 0) == 50
+    assert effective.coupling_gauge(1) == 60
+    assert effective.coupling_gauge(1) == effective.inflow_gauge(
+        1, effective.n_stages - 1
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -462,17 +497,7 @@ def test_temporal_gauge_is_reported_and_uses_stage0() -> None:
     gauge is used for the whole horizon.
     """
     hidr = _abc_hidr()
-    numpos = pd.DataFrame(
-        [
-            {
-                "codigo_usina": 1,
-                "codigo_posto": 99,
-                "mes": "AGO",
-                "semana": 1.0,
-                "ano": 2026.0,
-            }
-        ]
-    )
+    numpos = pd.DataFrame([_gauge_row(1, 99, mes="AGO", semana=1.0)])
     dadger = _FakeDadger({ACNUMPOS: numpos})
     effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
 
