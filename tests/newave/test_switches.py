@@ -239,11 +239,6 @@ class TestSwitchedOffInputs:
         assert switched_off_inputs(make_nw_files(tmp_path), switches) == []
 
 
-# ---------------------------------------------------------------------------
-# Pumping station (bombeamento) switch
-# ---------------------------------------------------------------------------
-
-
 class TestBombeamentoSwitch:
     def test_bombeamento_switch_uses_plain_pattern(self) -> None:
         """bombeamento switch follows plain() pattern: off at 0, on otherwise."""

@@ -1715,16 +1715,7 @@ def convert_ncs_factors(
         factor_map[(sub_code, bloco, yr, cal_month, block_id)] = val
 
     # Last-year seasonal fallback.
-    last_yr_map: dict[tuple[int, int, int, int], tuple[int, float]] = {}
-    for (sub_code, bloco, yr, cal_month, block_id), val in factor_map.items():
-        k4 = (sub_code, bloco, cal_month, block_id)
-        existing = last_yr_map.get(k4)
-        if existing is None or yr > existing[0]:
-            last_yr_map[k4] = (yr, val)
-
-    last_factor: dict[tuple[int, int, int, int], float] = {
-        k: v for k, (_, v) in last_yr_map.items()
-    }
+    last_factor = _latest_year_values(factor_map)
 
     # Use the shared canonical NCS group -> ID mapping to guarantee consistency
     # with convert_non_controllable_sources and convert_ncs_stats.
@@ -1856,16 +1847,7 @@ def convert_ncs_stats(
     # Build last-year seasonal fallback (for post-study and missing study stages).
     # Use year == 9999 rows preferentially as post-study entries; otherwise use
     # the highest real year available.
-    last_yr_bounds: dict[tuple[int, int, int], tuple[int, float]] = {}
-    for (sub_code, bloco, yr, cal_month), val in bounds_map.items():
-        k3 = (sub_code, bloco, cal_month)
-        existing = last_yr_bounds.get(k3)
-        if existing is None or yr > existing[0]:
-            last_yr_bounds[k3] = (yr, val)
-
-    last_bounds: dict[tuple[int, int, int], float] = {
-        k: v for k, (_, v) in last_yr_bounds.items()
-    }
+    last_bounds = _latest_year_values(bounds_map)
 
     # Use the shared canonical NCS group -> ID mapping.
     ncs_group_map = _build_ncs_group_to_id(case, id_map)

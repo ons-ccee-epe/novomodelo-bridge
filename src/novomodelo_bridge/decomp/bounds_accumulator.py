@@ -595,15 +595,6 @@ class BoundTables(NamedTuple):
     pumping: pa.Table
 
 
-def _empty(schema: pa.Schema) -> pa.Table:
-    """A 0-row table honouring *schema* exactly (mirrors
-    ``decomp/converters/bounds.py``)."""
-    return pa.table(
-        {field.name: pa.array([], type=field.type) for field in schema},
-        schema=schema,
-    )
-
-
 def build_bound_tables(rows: Sequence[ResolvedRow]) -> BoundTables:
     """Fan *rows* out into the three per-family novomodelo bound tables.
 
@@ -616,8 +607,7 @@ def build_bound_tables(rows: Sequence[ResolvedRow]) -> BoundTables:
     bound and a turbined bound on the same plant/stage/block — from ever
     becoming two parquet rows, which novomodelo rejects as a duplicate cell.
 
-    A family with no rows returns a 0-row table with the correct schema
-    (see :func:`_empty`).
+    A family with no rows returns a 0-row table with the correct schema.
 
     Raises
     ------
@@ -643,14 +633,9 @@ def build_bound_tables(rows: Sequence[ResolvedRow]) -> BoundTables:
 
     tables: dict[str, pa.Table] = {}
     for family, schema in _FAMILY_SCHEMAS.items():
-        items = per_family[family]
-        if not items:
-            tables[family] = _empty(schema)
-            continue
-
         id_column = _FAMILY_ID_COLUMNS[family]
         columns: dict[str, list[object]] = {field.name: [] for field in schema}
-        for (_, entity_id, stage_id, block_id), cell in items:
+        for (_, entity_id, stage_id, block_id), cell in per_family[family]:
             columns[id_column].append(entity_id)
             columns["stage_id"].append(stage_id)
             columns["block_id"].append(block_id)

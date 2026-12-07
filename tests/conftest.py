@@ -1110,7 +1110,6 @@ def _empty_fake_dataset() -> ComparisonDataset:
 # newave pipeline tests (via ``_all_converter_patches``).
 # ---------------------------------------------------------------------------
 
-# Fake data for converter functions.
 _FAKE_LOAD_FACTORS: dict = {"load_factors": []}
 _FAKE_LINE_BOUNDS_TABLE = pa.table(
     {
@@ -1204,7 +1203,6 @@ def _make_fake_newave_dir(tmp_path: Path) -> Path:
     return newave_dir
 
 
-# Canned return values used across pipeline tests.
 _FAKE_HYDROS = {"$schema": "http://example", "hydros": [{"id": 0}, {"id": 1}]}
 _FAKE_THERMALS = {"$schema": "http://example", "thermals": [{"id": 0}]}
 _FAKE_BUSES = {"$schema": "http://example", "buses": [{"id": 0}, {"id": 1}, {"id": 2}]}

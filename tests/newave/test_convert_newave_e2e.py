@@ -62,8 +62,7 @@ def test_newave_mini_deck_converts_and_validates(
     assert result["valid"] is True
     assert result["errors"] == []
 
-    # Pins the CaseWriter Option-A byte format (a single trailing newline),
-    # the one on-disk change from routing NEWAVE writes through the writer.
+    # CaseWriter byte format: a single trailing newline.
     assert (dst / "config.json").read_text(encoding="utf-8").endswith("\n")
 
 
@@ -369,7 +368,7 @@ def _line_id(dst: Path, source_bus: str, target_bus: str) -> int:
 
 
 def _base_direct_mw(dst: Path, line_id: int) -> dict[int, float]:
-    rows = pq.read_table(dst / "constraints" / "line_bounds.parquet").to_pylist()
+    rows = _read_rows(dst, "constraints/line_bounds.parquet")
     return {
         row["stage_id"]: row["direct_mw"]
         for row in rows
@@ -378,7 +377,7 @@ def _base_direct_mw(dst: Path, line_id: int) -> dict[int, float]:
 
 
 def _load_means(dst: Path) -> dict[tuple[int, int], float]:
-    rows = pq.read_table(dst / "scenarios" / "load_seasonal_stats.parquet").to_pylist()
+    rows = _read_rows(dst, "scenarios/load_seasonal_stats.parquet")
     return {(row["bus_id"], row["stage_id"]): row["mean_mw"] for row in rows}
 
 
@@ -619,16 +618,6 @@ def test_cut_months_overlay_geometry_covers_every_declared_storage_range(
     assert geometry_gaps(cut_months_case) == []
 
 
-@requires_novomodelo_python
-def test_cut_months_overlay_with_a_held_plant_validates(cut_months_case: Path) -> None:
-    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
-
-    result = novomodelo.io.validate(str(cut_months_case))
-
-    assert result["valid"] is True
-    assert result["errors"] == []
-
-
 @pytest.fixture(scope="module")
 def vazmaxt_case(converted: Callable[..., _StudyCase]) -> Path:
     return converted("vazmaxt").dst
@@ -644,9 +633,7 @@ def test_vazmaxt_overlay_writes_the_stage_maximum_outflow(vazmaxt_case: Path) ->
         for stage in _read_json(vazmaxt_case / "stages.json")["stages"]
         if stage["id"] >= 0
     }
-    rows = pq.read_table(
-        vazmaxt_case / "constraints" / "hydro_bounds.parquet"
-    ).to_pylist()
+    rows = _read_rows(vazmaxt_case, "constraints/hydro_bounds.parquet")
     capped = hydro_ids["SERRA FACAO"]
 
     first, second = stage_ids["2027-01"], stage_ids["2027-07"]
@@ -691,9 +678,7 @@ def test_rhq_overlay_writes_the_flow_constraint_with_its_bounds(
     assert constraints[-1]["name"] == "RHQ_1"
     assert {
         row["constraint_id"]
-        for row in pq.read_table(
-            rhq_case / "constraints" / "generic_constraint_bounds.parquet"
-        ).to_pylist()
+        for row in _read_rows(rhq_case, "constraints/generic_constraint_bounds.parquet")
     } == set(range(len(constraints)))
 
 

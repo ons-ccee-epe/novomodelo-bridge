@@ -278,12 +278,6 @@ class Lineage:
     outputs: tuple[Output, ...]
     sources: tuple[Source, ...]
 
-    def output(self, path: str) -> Output:
-        for out in self.outputs:
-            if out.path == path:
-                return out
-        raise KeyError(path)
-
 
 @dataclass
 class _Reader:
@@ -591,10 +585,6 @@ def validate(lineage: Lineage) -> list[str]:
                     "[[source]] (directly or via `covers`)"
                 )
     return problems
-
-
-def field_tokens(out: Output) -> set[tuple[str, str | None]]:
-    return {ref.token for f in out.fields for ref in f.from_}
 
 
 def used_items_by_token(

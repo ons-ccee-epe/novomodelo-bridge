@@ -20,10 +20,6 @@ from tests.newave.conftest import (
     _ne_filling_id_map,
 )
 
-# ---------------------------------------------------------------------------
-# Initial conditions conversion
-# ---------------------------------------------------------------------------
-
 
 class TestConvertInitialConditions:
     def _make_id_map(self) -> NewaveIdMap:
@@ -71,7 +67,6 @@ class TestConvertInitialConditions:
             convert_initial_conditions,
         )
 
-        # Should not raise; pct is clamped to 100.
         result = convert_initial_conditions(
             _ic_case(tmp_path, pct_b=120.0), self._make_id_map()
         )
@@ -145,8 +140,6 @@ class TestConvertInitialConditions:
 
         result = convert_initial_conditions(case, self._make_id_map())
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        # 'S' plant anchored to volume_referencia (700), NOT Vmin (100) nor the
-        # percentual 550.
         assert storage[0] == pytest.approx(700.0)
 
     def _ne_filling_ic_case(

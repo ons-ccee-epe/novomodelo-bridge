@@ -19,6 +19,8 @@ from inewave.libs.restricoes import Restricoes
 
 from novomodelo_bridge.core.errors import SourceFileError
 from novomodelo_bridge.core.libs_index import (
+    ESTACAO_BOMBEAMENTO,
+    ESTACAO_BOMBEAMENTO_SUBMERCADO,
     HIDRELETRICA_CURVAJUSANTE,
     HIDRELETRICA_FPHA_REDUCAO_CORTES,
     RESTRICAO_VAZAO,
@@ -291,11 +293,6 @@ def test_a_listed_restricao_vazao_missing_from_the_deck_is_an_error(
 
 def test_pumping_files_resolved_from_indices(tmp_path: Path) -> None:
     """indices.csv listing pumping keys resolves both fields."""
-    from novomodelo_bridge.core.libs_index import (
-        ESTACAO_BOMBEAMENTO,
-        ESTACAO_BOMBEAMENTO_SUBMERCADO,
-    )
-
     deck = _mini_deck(
         tmp_path,
         f"{ESTACAO_BOMBEAMENTO} ; ; estacao-bombeamento.csv\n"
@@ -340,6 +337,5 @@ def test_pumping_files_unindexed_note(tmp_path: Path) -> None:
 
     assert diagnostic is not None
     assert diagnostic.table is not None
-    # Should report the pumping file as unindexed
     file_names = [row[0] for row in diagnostic.table.rows]
     assert "estacao-bombeamento.csv" in file_names

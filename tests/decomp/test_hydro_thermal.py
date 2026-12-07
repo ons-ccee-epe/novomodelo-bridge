@@ -1298,8 +1298,7 @@ class TestItaipuBusRelabel:
     :func:`_split_plant_frequencies`) is unconditionally relocated to the
     ``IV`` transshipment bus -- the corridor into Ivaiporã; the 50 Hz group
     (group id 0) stays on the plant's own SE submercado bus, where its HVDC
-    Elo delivers directly and the ``carga_ande`` load nets in. Pure/synthetic,
-    deck-independent — no ``example/`` read.
+    Elo delivers directly and the ``carga_ande`` load nets in.
     """
 
     def test_50hz_group_on_se_60hz_group_on_iv(self) -> None:

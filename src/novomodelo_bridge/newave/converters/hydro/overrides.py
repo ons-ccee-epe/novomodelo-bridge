@@ -626,21 +626,9 @@ def _cdesvio_error(reason: str) -> FieldParseError:
 
 
 def read_cadastro(case: NewaveCase) -> pd.DataFrame:
-    """Read ``hidr.dat`` and apply permanent MODIF.DAT overrides.
-
-    Parameters
-    ----------
-    case:
-        Parsed the source model case.
-
-    Returns
-    -------
-    pd.DataFrame
-        The ``Hidr.cadastro`` DataFrame indexed by ``codigo_usina`` with all
-        permanent MODIF.DAT overrides already applied.
-    """
-    cadastro = case.hidr.cadastro
-    return _apply_permanent_overrides(cadastro, case)
+    """The ``Hidr.cadastro`` DataFrame of ``hidr.dat``, indexed by ``codigo_usina``,
+    with all permanent MODIF.DAT overrides already applied."""
+    return _apply_permanent_overrides(case.hidr.cadastro, case)
 
 
 @dataclass(frozen=True)
@@ -851,7 +839,6 @@ def _read_ghmin_per_stage(
         study_changes.sort()
 
         per_stage: dict[int, float] = {}
-        # Step function across the study period.
         if study_changes:
             first_stage = study_changes[0][0]
             cp_idx = 0

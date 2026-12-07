@@ -435,8 +435,8 @@ passed. They are read on each plant's coupling gauge: the one an `AC NPOSNW`
 register names, otherwise the one its `AC NUMPOS` register names, otherwise
 the `hidr.dat` gauge, each as in force at the last stage. The same gauge
 serves the boundary cuts, and the rule holds with and without `--no-fcf`.
-Negative values are kept as the deck gives them. A deck whose `vazoes.rvN` carries no observations
-converts without them.
+Negative values are kept as the deck gives them. A deck whose `vazoes.rvN`
+carries no observations converts without them.
 
 The `VL`, `VU` and `VA` registers become `tailrace_flow` in
 `system/hydros.json` on FPHA plants, so the tailrace level rises with the
@@ -475,8 +475,9 @@ exits 1.
 
 A restriction register on one plant variable, such as an `HQ` on `QDEF`,
 becomes a bound on that plant. Two such `HQ` restrictions on the same plant
-variable that no value meets at once, such as a 0 m³/s ceiling and a 6 m³/s floor, become generic constraints
-instead, each with its own slack at the same penalty. DECOMP prices every
+variable that no value meets at once, such as a 0 m³/s ceiling and a 6 m³/s
+floor, become generic constraints instead, each with its own slack at the same
+penalty. DECOMP prices every
 `RHQ` violation per unit and violates the cheaper restriction, whatever their
 order or numbers, so Novomodelo then makes the same choice. `check decomp` and
 `convert decomp` list these pairs in one warning.

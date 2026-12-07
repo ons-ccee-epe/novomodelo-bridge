@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -15,6 +16,7 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.electrical_translate import Translation
 from novomodelo_bridge.core.errors import (
+    BridgeError,
     FieldParseError,
     SourceFileError,
     UnsupportedSourceError,
@@ -149,24 +151,18 @@ class TestNonFixaPenalizationWarning:
     expected."""
 
     def test_fixa_does_not_warn(self, caplog) -> None:
-        import logging
-
         with caplog.at_level(logging.WARNING):
             fired = _warn_if_non_fixa_penalization([0, 11, 1])
         assert fired is False
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     def test_fixa_logs_info_confirmation(self, caplog) -> None:
-        import logging
-
         with caplog.at_level(logging.INFO):
             _warn_if_non_fixa_penalization([0, 11, 1])
         assert "FIXA" in caplog.text
         assert "matches" in caplog.text
 
     def test_non_fixa_emits_warning(self, caplog) -> None:
-        import logging
-
         with caplog.at_level(logging.WARNING):
             fired = _warn_if_non_fixa_penalization([1, 11, 1])
         assert fired is True
@@ -211,8 +207,6 @@ class TestNonFixaPenalizationWarning:
     def test_non_fixa_no_sink_fallback_logs_one_warning(self, caplog) -> None:
         """With no active collect() sink, emit() degrades to a single logging
         record."""
-        import logging
-
         with caplog.at_level(logging.WARNING):
             _warn_if_non_fixa_penalization([1, 11, 1])
 
@@ -433,8 +427,6 @@ class TestConvertVminopConstraints:
 
 def _make_vminop_no_hydro_case(tmp_path: Path) -> tuple[NewaveCase, NewaveIdMap]:
     """A VminOP case where REE 1 has a curva.dat entry but zero hydro plants."""
-    from datetime import datetime as _dt
-
     dger = MagicMock()
     dger.mes_inicio_estudo = 1
     dger.ano_inicio_estudo = 2020
@@ -444,7 +436,7 @@ def _make_vminop_no_hydro_case(tmp_path: Path) -> tuple[NewaveCase, NewaveIdMap]
 
     curva = MagicMock()
     curva.curva_seguranca = pd.DataFrame(
-        {"codigo_ree": [1], "data": [_dt(2020, 1, 1)], "valor": [50.0]}
+        {"codigo_ree": [1], "data": [datetime(2020, 1, 1)], "valor": [50.0]}
     )
     curva.configuracoes_penalizacao = [0, 11, 1]
     curva.custos_penalidades = None
@@ -505,8 +497,6 @@ class TestConvertVminopConstraintsEmission:
         assert_no_repo_internal_leaks(collected)
 
     def test_nonpositive_penalty_emits_clamp_diagnostic(self, tmp_path: Path) -> None:
-        from datetime import datetime as _dt
-
         cadastro = _make_cadastro()
         cadastro["tipo_regulacao"] = "M"  # stored-energy reservoirs (EARM set)
         confhd_df = _make_confhd_df()
@@ -520,7 +510,7 @@ class TestConvertVminopConstraintsEmission:
 
         curva = MagicMock()
         curva.curva_seguranca = pd.DataFrame(
-            {"codigo_ree": [1], "data": [_dt(2020, 1, 1)], "valor": [50.0]}
+            {"codigo_ree": [1], "data": [datetime(2020, 1, 1)], "valor": [50.0]}
         )
         curva.configuracoes_penalizacao = [0, 11, 1]
         curva.custos_penalidades = pd.DataFrame(
@@ -2407,9 +2397,6 @@ class TestNewaveCrossEmitterAllocatorContiguity:
         assert electric_result is not None and agrint_result is not None
         electric_ids = [c["id"] for c in electric_result.constraints]
         agrint_ids = [c["id"] for c in agrint_result.constraints]
-        # The two-sided bound still yields two single-sided ids under the
-        # shared allocator (Req 3's byte-preservation is unaffected by Req 5's
-        # id-threading change).
         assert len(electric_ids) == 2
         assert min(agrint_ids) == max(electric_ids) + 1
 
@@ -3397,9 +3384,6 @@ class TestConstraintsOnShortenedHorizon:
 
 def test_cascade_sum_detects_cycle() -> None:
     """A cycle in the downstream map raises BridgeError with the path."""
-    from novomodelo_bridge.core.errors import BridgeError
-
-    # Crafted cycle: 1 → 2 → 1
     downstream_map: dict[int, int | None] = {1: 2, 2: 1}
     values = {1: 10.0, 2: 20.0}
 
@@ -3409,8 +3393,6 @@ def test_cascade_sum_detects_cycle() -> None:
 
 def test_cascade_sum_cycle_path_is_ordered_and_excludes_the_approach() -> None:
     """The message names the cycle in flow order, without the plant above it."""
-    from novomodelo_bridge.core.errors import BridgeError
-
     downstream_map: dict[int, int | None] = {5: 1, 1: 2, 2: 3, 3: 1}
 
     with pytest.raises(BridgeError, match=r"detected: 1 → 2 → 3 → 1\."):

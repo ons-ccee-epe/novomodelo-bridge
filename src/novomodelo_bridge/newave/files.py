@@ -170,7 +170,6 @@ class NewaveFiles:
         from inewave.libs import Indices
         from inewave.newave import Arquivos, Caso
 
-        # --- Step 1: read caso.dat (case-insensitive) --------------------------
         caso_path = find_case_insensitive(directory, "caso.dat")
         if caso_path is None:
             raise SourceFileError(
@@ -189,7 +188,6 @@ class NewaveFiles:
             )
         _LOG.debug("caso.dat -> Arquivos file: %s", arq_filename)
 
-        # --- Step 2: read the Arquivos file ------------------------------------
         arq_path = find_case_insensitive(directory, arq_filename)
         if arq_path is None:
             raise SourceFileError(
@@ -201,7 +199,6 @@ class NewaveFiles:
 
         arq = Arquivos.read(str(arq_path))
 
-        # --- Step 3: resolve required files from Arquivos ----------------------
         def _req(attr: str) -> Path:
             """Resolve a required Arquivos attribute to an existing Path."""
             fname: str = getattr(arq, attr)
@@ -216,11 +213,9 @@ class NewaveFiles:
         ree = _req("ree")
         patamar = _req("patamar")
 
-        # --- Step 4: binary files (not in Arquivos) ----------------------------
         hidr = _resolve_required(directory, "hidr.dat")
         vazoes = _resolve_required(directory, "vazoes.dat")
 
-        # --- Step 4b: LIBS files, only those indices.csv declares ---------------
         libs_index = find_case_insensitive(directory, INDEX_FILENAME)
         libs = read_libs_index(directory, libs_index, Indices.read)
         polinjus = libs.path(HIDRELETRICA_CURVAJUSANTE)
@@ -232,7 +227,6 @@ class NewaveFiles:
         estacao_bombeamento = libs.path(ESTACAO_BOMBEAMENTO)
         estacao_bombeamento_submercado = libs.path(ESTACAO_BOMBEAMENTO_SUBMERCADO)
 
-        # --- Step 5: optional files from Arquivos ------------------------------
         def _opt(attr: str) -> Path | None:
             """Resolve an optional Arquivos attribute, returning None if absent."""
             try:

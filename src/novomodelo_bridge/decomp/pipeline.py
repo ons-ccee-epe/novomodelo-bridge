@@ -1078,13 +1078,12 @@ def _convert_config_and_stages(
         )
     artifacts.config = config_conv.convert_config(case)
     writer.write_json("config.json", artifacts.config)
-    stages_dict = temporal_conv.convert_stages(
+    artifacts.stages_dict = temporal_conv.convert_stages(
         case,
         annual_discount_rate=artifacts.tx,
         fan_probabilities=artifacts.fan_probabilities,
         cvar=cvar,
     )
-    artifacts.stages_dict = stages_dict
 
 
 def _fpha_stage_models(
@@ -1227,13 +1226,10 @@ def _write_hydro_production_files(
 
 
 def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
-    """The ``step("Converting entities")`` phase: CVaR, ``config``/``stages``,
-    FPHA configs, productivity, penalties, the boundary-conditions doc,
-    buses, hydros (kept on *artifacts*, not written -- the bounds phase defers
-    ``hydros.json`` for the diversion-channel coupling), lines (+ the Itaipu
-    SE<->IV line), pumping, thermals + the GNL splice, production models,
-    energy-productivity parquet, geometry, tailrace, and the
-    non-controllable-source registry. Populates *artifacts*' entity fields.
+    """The ``step("Converting entities")`` phase: convert and write every
+    entity file and populate *artifacts*' entity fields. The hydros stay on
+    *artifacts* unwritten: the bounds phase defers ``hydros.json`` for the
+    diversion-channel coupling.
     """
     case = artifacts.case
     id_map = artifacts.id_map
@@ -1400,11 +1396,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
 
 
 def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
-    """The ``step("Converting scenarios")`` phase: inflow stats, external
-    inflows, the Itaipu ``carga_ande`` extra bus loads, load stats/factors,
-    non-controllable-source stats/factors, and the deterministic external
-    non-controllable-source/load scenarios.
-    """
+    """The ``step("Converting scenarios")`` phase: write the scenario files."""
     case = artifacts.case
     id_map = artifacts.id_map
     calendar = artifacts.calendar
@@ -2701,7 +2693,7 @@ def _convert_decomp_case_impl(
 
     # Every output path is routed through one ``CaseWriter`` so the
     # would-write listing, the byte format, and the dry-run gate live in
-    # exactly one place, rather than guarding ~24 individual write sites.
+    # exactly one place, rather than guarding each write site.
     writer = CaseWriter(dst, dry_run=dry_run, float_digits=float_digits)
 
     step("Converting entities")

@@ -87,13 +87,6 @@ class TestNewaveIdMap:
 class TestCrossReferenceConsistency:
     """Verify bus_id values in hydros and thermals match the buses output."""
 
-    def _make_id_map(self) -> NewaveIdMap:
-        return NewaveIdMap(
-            subsystem_ids=[1, 2],
-            hydro_codes=[1, 2],
-            thermal_codes=[10, 20, 30],
-        )
-
     def test_all_bus_ids_are_valid(self, tmp_path) -> None:
         hydro_case = _hydro_case(tmp_path)
 

@@ -270,8 +270,8 @@ class TestConvertHydros:
 
         result = convert_hydros(case, self._make_id_map())
         for h in result["hydros"]:
-            # Both plants are in REE 1 -> subsystem 1 -> bus 0. bus_id now
-            # lives on the mirror unit group, not top-level.
+            # Both plants are in REE 1 -> subsystem 1 -> bus 0. bus_id lives
+            # on the mirror unit group, not top-level.
             assert h["unit_groups"][0]["bus_id"] == 0
 
     def test_generation_values_match_machine_sets(self, tmp_path) -> None:
@@ -1043,7 +1043,7 @@ class TestFillingOnShortenedHorizon:
 class TestConvertHydrosGhmin:
     """Integration tests for GHMIN handling.
 
-    GHMIN values are now emitted per-stage in ``hydro_bounds.parquet``
+    GHMIN values are emitted per-stage in ``hydro_bounds.parquet``
     and the static ``hydros.json:generation.min_generation_mw`` is
     always 0.0.  These tests pin both halves of that contract.
     """

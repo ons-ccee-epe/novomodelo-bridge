@@ -6,12 +6,6 @@
 # não converte. Chaves em inglês; prosa em pt-BR. Validado por tests/test_lineage.py.
 track = "newave"
 
-# ===== frag_A_nw_root_network =====
-# Fragmento A — NEWAVE: raiz do caso (config, stages, penalties, boundary_conditions),
-# rede (buses, lines, non_controllable_sources), térmicas, parâmetros escalares e
-# as tabelas parquet de limites de intercâmbio, limites térmicos e sobrescritas de
-# penalidade. A chave `track` é escrita pelo montador.
-
 # =============================================================================
 # config.json
 # =============================================================================
@@ -1533,11 +1527,6 @@ summary = "Recalcula o bloco `hydro` de `penalties.json` com a PROD_MEDIA_SIN de
   when = "somente quando o valor do estágio difere de `penalties.json`"
   how = "`water_withdrawal_violation_cost` do estágio + 1; segue a constante MAX_PRODTACUM_SIN, logo na prática não emitida."
 
-# ===== frag_B_nw_hydro =====
-# Fragment B — NEWAVE hydro outputs (hydros.json, hydro_production_models.json,
-# hydro_geometry.parquet, hydro_energy_productivity.parquet, tailrace_curves.parquet,
-# constraints/hydro_bounds.parquet). The top-level `track` key is written by the assembler.
-
 # ---------------------------------------------------------------------------
 # system/hydros.json
 # ---------------------------------------------------------------------------
@@ -2585,10 +2574,6 @@ summary = "Limites por (usina, estágio) que apertam o envelope de `hydros.json`
   ]
   how = "Potência disponível (MW) das máquinas em operação, em todo estágio de toda usina, sob FPHA e sob produtibilidade constante: soma de `n_online · potencia_nominal_conjunto` por conjunto, multiplicada pela disponibilidade `(1 − teif/100) · (1 − ip/100)`. O NEWAVE limita a geração à potência disponível, abaixo da potência nominal que `hydros.json` declara como teto do ajuste da FPHA. Para usina NE, 0 antes do fim do enchimento; para usina EE, a configuração de `modif.dat` no início do estudo mais as máquinas de `exph.dat` já entradas. Valores acima do declarado em `hydros.json` são reduzidos ao declarado, e valores abaixo do piso do estágio (o mínimo da própria linha ou, na falta, o declarado) são elevados a ele, no máximo até o declarado, com o aviso `hydro-bounds-raised-to-declared-minimum`."
 
-# ===== frag_C_nw_scenarios_constraints =====
-# Fragment C — NEWAVE: scenarios/* e constraints/generic_constraint*.
-# Sem a chave `track` (escrita pelo assembler).
-
 # ---------------------------------------------------------------------------
 # scenarios/inflow_history.parquet
 # ---------------------------------------------------------------------------
@@ -3219,10 +3204,9 @@ summary = "Limites de vazão bombeada por estágio e patamar."
   from = [ { file = "estacao_bombeamento", item = "limite_superior" } ]
   how = "Vazão máxima bombeável no patamar."
 
-# ===== frag_G_nw_inventory =====
-# Fragmento G — inventário de fontes NEWAVE: arquivos e registros/colunas que o
-# bridge NÃO converte. Itens convertidos são derivados dos fragmentos de campos e
-# não aparecem aqui.
+# Inventário de fontes NEWAVE: arquivos e registros/colunas que o bridge NÃO
+# converte. Itens convertidos são derivados das tabelas de campos acima e não
+# aparecem aqui.
 
 # ---------------------------------------------------------------------------
 # Arquivos de entrada que o bridge não resolve nem lê

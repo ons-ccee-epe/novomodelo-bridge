@@ -399,7 +399,6 @@ class TestCVaRRiskMeasure:
         d.data.of_type.return_value = [] if ar is None else [ar]
         return d
 
-    # ---- stage_records emission ----
     def test_stage_records_applies_cvar_uniformly(self) -> None:
         # Emitted on EVERY stage (uniform), regardless of the AR starting
         # period: CVaR collapses to expectation on the deterministic trunk, and
@@ -415,7 +414,6 @@ class TestCVaRRiskMeasure:
         records = stage_records(self._calendar(), None)
         assert all(r["risk_measure"] == "expectation" for r in records)
 
-    # ---- resolve_cvar ----
     def test_no_ar_register_is_expectation(self) -> None:
         assert resolve_cvar(self._dadger_with_ar(None), None) is None
 

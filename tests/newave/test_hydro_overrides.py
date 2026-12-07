@@ -61,7 +61,6 @@ class TestApplyPermanentOverrides:
 
         # Build MODIF mock: plant 1 gets VOLMAX=2000.
         volmax_rec = MagicMock()
-        volmax_rec.__class__.__name__ = "VOLMAX"
         type(volmax_rec).__name__ = "VOLMAX"
         volmax_rec.volume = 2000.0
         volmax_rec.unidade = "h"
@@ -634,7 +633,7 @@ class TestExtractTemporalOverrides:
 class TestReadGhminPerStage:
     """Unit tests for ``_read_ghmin_per_stage``.
 
-    GHMIN values are time-varying and now live in
+    GHMIN values are time-varying and live in
     ``hydro_bounds.parquet:min_generation_mw`` rather than the static
     ``hydros.json:generation.min_generation_mw``.  This helper expands
     each (plant, month, year) record into a per-(plant, stage_0based)

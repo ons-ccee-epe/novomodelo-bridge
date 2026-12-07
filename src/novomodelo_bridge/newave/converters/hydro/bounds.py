@@ -284,15 +284,12 @@ def _operational_caps(
 def _reduced_caps(hreg: pd.Series, online: dict[int, int]) -> tuple[float, float]:
     """Return ``(max_turbined, max_generation)`` over the online machine subset.
 
-    Computes the :func:`_operational_caps` of a filling plant at a ramp stage
-    where only ``online`` of its machines are in service. Rather than threading
-    an override count through the load-bearing shared helpers, it copies the
-    cadastro ``hreg`` Series and rewrites each ``maquinas_conjunto_{c}`` (for
-    ``c`` in ``1..numero_conjuntos_maquinas``) to the online count (``0`` for any
-    group absent from the dict), then re-runs the exact full-capacity helpers — so
-    the all-online stage equals the base cap by construction. With an empty
-    ``online`` dict every count is ``0`` and both caps are ``0.0`` (an explicit
-    zero-capacity stage, not a skip).
+    The :func:`_operational_caps` of a filling plant at a ramp stage where only
+    ``online`` of its machines are in service (a group absent from the dict
+    counts ``0``). The online counts are written into a copy of ``hreg`` and the
+    exact full-capacity helpers re-run, so the all-online stage equals the base
+    cap by construction. With an empty ``online`` dict both caps are ``0.0`` (an
+    explicit zero-capacity stage, not a skip).
     """
     n_sets = int(hreg["numero_conjuntos_maquinas"])
     hreg_copy = hreg_with_machines(
@@ -476,13 +473,6 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
     the sign is negated to convert the source model's "withdrawal = negative valor"
     convention into Novomodelo's positive ``water_withdrawal_m3s``.
 
-    Parameters
-    ----------
-    case:
-        Parsed the source model case.
-    id_map:
-        Pre-built entity ID map.
-
     Returns
     -------
     pa.Table | None
@@ -588,13 +578,11 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
         # Build per-plant template: hydro_id -> {calendar_month: value}.
         plant_by_date: dict[int, dict[tuple[int, int], float]] = {}
         for hid, sid, val in zip(hydro_ids, stage_ids, values):
-            # Recover calendar (year, month) from stage_id.
             total_month = start_month + sid  # 1-based month offset from year start
             cal_year = start_year + (total_month - 1) // 12
             cal_month = (total_month - 1) % 12 + 1
             plant_by_date.setdefault(hid, {})[(cal_year, cal_month)] = val
 
-        # Build per-plant set of stages that already have data.
         existing_stages: dict[int, set[int]] = {}
         for hid, sid in zip(hydro_ids, stage_ids):
             existing_stages.setdefault(hid, set()).add(sid)
@@ -1303,7 +1291,6 @@ def convert_storage_bounds(
     # Read hidr.dat with permanent overrides for vol_min/vol_max.
     cadastro = read_cadastro(case)
 
-    # Read confhd for the list of active plant codes.
     confhd_codes = case.active_hydro_codes
 
     exph_df = case.exph.expansoes if case.exph is not None else None
