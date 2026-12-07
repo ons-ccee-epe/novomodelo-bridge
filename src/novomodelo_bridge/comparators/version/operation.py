@@ -4,7 +4,7 @@ lines and system spillage.
 Each side's values come from the readers' native-unit frames, so two identical
 runs differ by exactly zero; nothing is converted or rounded. The hydro frame
 folds the evaporation and withdrawal slacks into realized flows and derives the
-productivity with ``comparators.hydro_derived``, as the track comparators do.
+productivity with ``novomodelo.hydro_derived``, as the track comparators do.
 The functions emit no Diagnostic of their own: those of the readers reach the
 enclosing sink tagged with the side.
 """
@@ -17,10 +17,6 @@ from typing import cast
 
 import polars as pl
 
-from novomodelo_bridge.comparators.hydro_derived import (
-    MIN_TURBINED_M3S,
-    with_realized_slack_flows,
-)
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.comparators.version.alignment import (
     AlignedPair,
@@ -39,6 +35,10 @@ from novomodelo_bridge.comparators.version.requirements import (
 )
 from novomodelo_bridge.comparators.version.rows import paired_stage_rows
 from novomodelo_bridge.comparators.version.sides import SideInputs, side_tagged
+from novomodelo_bridge.novomodelo.hydro_derived import (
+    MIN_TURBINED_M3S,
+    with_realized_slack_flows,
+)
 from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_bus_means,
     read_novomodelo_hydro_means,

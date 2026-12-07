@@ -149,16 +149,23 @@ AXES: Mapping[tuple[str, str], AxisSpec] = {
         upper_column="max_spillage_m3s",
         block_eligible=True,
     ),
-    # The `TI` irrigation-withdrawal register (`convert_irrigation_withdrawal`)
-    # supplies a compulsory removal, not a movable range — modeled lower-only
-    # (like `outflow`'s RQ/VAZMIN floor), never upper.
-    # `water_withdrawal_m3s` is not a column of `HYDRO_BOUNDS_SCHEMA` (mirrors
-    # `thermal`'s `cost_per_mwh`): it rides its own side-table joined onto
+    # The two side axes below are not columns of `HYDRO_BOUNDS_SCHEMA` (mirrors
+    # `thermal`'s `cost_per_mwh`): they ride their own side-table joined onto
     # `hydro_bounds` outside `build_bound_tables`, whose hydro fan-out covers
-    # only the axes `HYDRO_BOUNDS_SCHEMA` declares.
+    # only the axes `HYDRO_BOUNDS_SCHEMA` declares. Each supplies a compulsory
+    # flow, not a movable range — modeled lower-only (like `outflow`'s
+    # RQ/VAZMIN floor), never upper: the `TI` irrigation withdrawal
+    # (`convert_irrigation_withdrawal`) and the `VM` filling rate
+    # (`convert_filling_rates`).
     ("hydro", "water_withdrawal"): AxisSpec(
         family="hydro",
         lower_column="water_withdrawal_m3s",
+        upper_column=None,
+        block_eligible=False,
+    ),
+    ("hydro", "filling"): AxisSpec(
+        family="hydro",
+        lower_column="filling_min_rate_m3s",
         upper_column=None,
         block_eligible=False,
     ),
@@ -233,6 +240,41 @@ def axis_spec(family: str, axis: str) -> AxisSpec:
         raise ValueError(
             f"unregistered bound axis: family={family!r}, axis={axis!r}"
         ) from err
+
+
+#: Contributor prefix of a special-constraint bound -> the register its
+#: report names, followed by the constraint id.
+_SPECIAL_CONSTRAINT_REGISTERS: Mapping[str, str] = {
+    "RE": "RE",
+    "HQ": "RHQ",
+    "HV": "RHV",
+}
+
+#: Every other bound contributor that can meet another -> the deck record or
+#: limit a report names.
+_BOUND_SOURCE_LABELS: Mapping[str, str] = {
+    "RQ": "RQ",
+    "UH": "UH",
+    "UH_vert": "UH",
+    "VE": "VE",
+    "CT": "CT",
+    "DF": "DF",
+    "storage-envelope": "AC VOLMIN/VOLMAX",
+    "turbine_limit": "turbined-flow limit",
+    "split_plant_availability": "available power",
+    "group_bounds": "available power or RI",
+    "convert_contract_bounds": "CI/CE",
+}
+
+
+def bound_source_label(contributor: str) -> str:
+    """The deck constraint or limit a bound *contributor* stands for, as a
+    report names it."""
+    prefix, _, constraint_id = contributor.partition("_")
+    register = _SPECIAL_CONSTRAINT_REGISTERS.get(prefix)
+    if register is not None and constraint_id.isdigit():
+        return f"{register} {constraint_id}"
+    return _BOUND_SOURCE_LABELS[contributor]
 
 
 def _effective(value: float | None) -> float | None:
@@ -553,15 +595,6 @@ class BoundTables(NamedTuple):
     pumping: pa.Table
 
 
-def _empty(schema: pa.Schema) -> pa.Table:
-    """A 0-row table honouring *schema* exactly (mirrors
-    ``decomp/converters/bounds.py``)."""
-    return pa.table(
-        {field.name: pa.array([], type=field.type) for field in schema},
-        schema=schema,
-    )
-
-
 def build_bound_tables(rows: Sequence[ResolvedRow]) -> BoundTables:
     """Fan *rows* out into the three per-family novomodelo bound tables.
 
@@ -574,8 +607,7 @@ def build_bound_tables(rows: Sequence[ResolvedRow]) -> BoundTables:
     bound and a turbined bound on the same plant/stage/block — from ever
     becoming two parquet rows, which novomodelo rejects as a duplicate cell.
 
-    A family with no rows returns a 0-row table with the correct schema
-    (see :func:`_empty`).
+    A family with no rows returns a 0-row table with the correct schema.
 
     Raises
     ------
@@ -601,14 +633,9 @@ def build_bound_tables(rows: Sequence[ResolvedRow]) -> BoundTables:
 
     tables: dict[str, pa.Table] = {}
     for family, schema in _FAMILY_SCHEMAS.items():
-        items = per_family[family]
-        if not items:
-            tables[family] = _empty(schema)
-            continue
-
         id_column = _FAMILY_ID_COLUMNS[family]
         columns: dict[str, list[object]] = {field.name: [] for field in schema}
-        for (_, entity_id, stage_id, block_id), cell in items:
+        for (_, entity_id, stage_id, block_id), cell in per_family[family]:
             columns[id_column].append(entity_id)
             columns["stage_id"].append(stage_id)
             columns["block_id"].append(block_id)

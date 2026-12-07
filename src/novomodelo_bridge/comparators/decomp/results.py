@@ -64,7 +64,6 @@ from novomodelo_bridge.comparators.decomp.ree_energy import (
     ReeEnergyRule,
     build_ree_energy_rule,
 )
-from novomodelo_bridge.comparators.hydro_derived import MIN_TURBINED_M3S
 from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
@@ -92,6 +91,7 @@ from novomodelo_bridge.decomp.converters.libs_electrical import ande_load
 from novomodelo_bridge.decomp.temporal import hours_weighted
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
+from novomodelo_bridge.novomodelo.hydro_derived import MIN_TURBINED_M3S
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
@@ -438,7 +438,7 @@ def _hydro_productivity_results(
     the hydro rows of :func:`_result_comparisons`.
 
     A plant/stage whose turbined flow is at or below
-    :data:`~novomodelo_bridge.comparators.hydro_derived.MIN_TURBINED_M3S` on
+    :data:`~novomodelo_bridge.novomodelo.hydro_derived.MIN_TURBINED_M3S` on
     either side, or missing on one, is dropped, never null-kept, as in the NEWAVE
     comparator's ``_compare_hydros``. Append the rows to the main ``results``
     list: no ``PercentileData`` field holds them, and

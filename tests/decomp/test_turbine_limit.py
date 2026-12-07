@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from idecomp.decomp import Dadger
 from idecomp.decomp.modelos.dadger import ACALTEFE
 
 from novomodelo_bridge.core.diagnostics import collect
@@ -757,3 +758,47 @@ def test_single_group_plant_without_mp_or_fd_has_unit_factors() -> None:
         effective=EffectiveCadastro(base=hidr, n_stages=3, stage_varying={}),
     )
     assert factors == {(1, 0, s): 1.0 for s in range(3)}
+
+
+_MP_MID = "MP    1    1.0       0.8"
+_FD_MID = "FD    1   0.95       0.9"
+_MP_SHORT = "MP    1    1.0  0.9"
+
+
+def _single_plant_factors(
+    tmp_path: Path, line: str, register: str
+) -> dict[tuple[int, int, int], float]:
+    path = tmp_path / "dadger.rv0"
+    path.write_text(line + "\n", encoding="latin-1")
+    frame = getattr(Dadger.read(str(path)), register)(df=True)
+    hidr = _hidr_frame({1: _plant_row()})
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1,))
+    case = _three_stage_case(_FakeDadger(uh=_uh_frame([1]), **{register: frame}), hidr)
+    return stage_availability_factors(
+        case,
+        id_map,
+        effective=EffectiveCadastro(base=hidr, n_stages=3, stage_varying={}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "register", "expected"),
+    [
+        pytest.param(_MP_MID, "mp", (1.0, 1.0, 0.8), id="MP"),
+        pytest.param(_FD_MID, "fd", (0.95, 1.0, 0.9), id="FD"),
+    ],
+)
+def test_a_blank_mp_or_fd_stage_factor_reads_the_manual_default_of_1(
+    tmp_path: Path, line: str, register: str, expected: tuple[float, ...]
+) -> None:
+    factors = _single_plant_factors(tmp_path, line, register)
+
+    assert factors == pytest.approx({(1, 0, s): f for s, f in enumerate(expected)})
+
+
+def test_an_mp_record_short_of_the_stage_count_reads_its_missing_stages_as_1(
+    tmp_path: Path,
+) -> None:
+    factors = _single_plant_factors(tmp_path, _MP_SHORT, "mp")
+
+    assert factors == pytest.approx({(1, 0, 0): 1.0, (1, 0, 1): 0.9, (1, 0, 2): 1.0})

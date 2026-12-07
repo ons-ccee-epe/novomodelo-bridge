@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
 from novomodelo_bridge.core.errors import FieldParseError
-from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.newave.id_map import NewaveIdMap
-from tests.conftest import make_case
+from tests.conftest import make_case, make_nw_files
 from tests.newave.conftest import (
     _hydro_case,
     _make_confhd_df,
@@ -21,68 +19,6 @@ from tests.newave.conftest import (
     _make_thermal_dger,
     _thermal_readers,
 )
-
-
-def _make_nw_files(
-    tmp_path: Path,
-    *,
-    modif: Path | None = None,
-    ghmin: Path | None = None,
-    penalid: Path | None = None,
-    vazpast: Path | None = None,
-    dsvagua: Path | None = None,
-    curva: Path | None = None,
-    expt: Path | None = None,
-    manutt: Path | None = None,
-    c_adic: Path | None = None,
-    cvar: Path | None = None,
-    agrint: Path | None = None,
-    volref_saz: Path | None = None,
-    shist: Path | None = None,
-) -> NewaveFiles:
-    """Construct a ``NewaveFiles`` with sentinel paths under *tmp_path*.
-
-    All required file paths point to ``tmp_path / "<name>.dat"`` regardless
-    of whether the files actually exist on disk — the inewave I/O is mocked
-    in the tests that use this helper.  Optional paths are passed through as-is
-    (default ``None``).
-    """
-    return NewaveFiles(
-        directory=tmp_path,
-        dger=tmp_path / "dger.dat",
-        confhd=tmp_path / "confhd.dat",
-        conft=tmp_path / "conft.dat",
-        sistema=tmp_path / "sistema.dat",
-        clast=tmp_path / "clast.dat",
-        term=tmp_path / "term.dat",
-        ree=tmp_path / "ree.dat",
-        patamar=tmp_path / "patamar.dat",
-        hidr=tmp_path / "hidr.dat",
-        vazoes=tmp_path / "vazoes.dat",
-        modif=modif,
-        ghmin=ghmin,
-        penalid=penalid,
-        vazpast=vazpast,
-        dsvagua=dsvagua,
-        curva=curva,
-        expt=expt,
-        exph=None,
-        manutt=manutt,
-        c_adic=c_adic,
-        cvar=cvar,
-        agrint=agrint,
-        re_dat=None,
-        volref_saz=volref_saz,
-        shist=shist,
-        adterm=None,
-        libs_index=None,
-        polinjus=None,
-        volumes_referencia=None,
-        tratamento_fpha=None,
-        restricao_eletrica=None,
-        estacao_bombeamento=None,
-        estacao_bombeamento_submercado=None,
-    )
 
 
 class TestNewaveIdMap:
@@ -151,18 +87,11 @@ class TestNewaveIdMap:
 class TestCrossReferenceConsistency:
     """Verify bus_id values in hydros and thermals match the buses output."""
 
-    def _make_id_map(self) -> NewaveIdMap:
-        return NewaveIdMap(
-            subsystem_ids=[1, 2],
-            hydro_codes=[1, 2],
-            thermal_codes=[10, 20, 30],
-        )
-
     def test_all_bus_ids_are_valid(self, tmp_path) -> None:
         hydro_case = _hydro_case(tmp_path)
 
         conft, clast, term = _thermal_readers()
-        nw_files = _make_nw_files(tmp_path)
+        nw_files = make_nw_files(tmp_path)
         thermal_case = make_case(
             nw_files, conft=conft, clast=clast, term=term, dger=_make_thermal_dger()
         )

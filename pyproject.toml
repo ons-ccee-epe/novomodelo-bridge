@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "novomodelo-bridge"
-version = "0.23.0"
+version = "0.23.1"
 description = "Convert NEWAVE and DECOMP cases to Novomodelo input format and compare the results"
 readme = "README.md"
 license = "Apache-2.0"
@@ -22,13 +22,17 @@ dependencies = [
     # 1.18.3: the DECOMP 32.9 dec_oper_sist.csv layout, with its ANDE column.
     # 1.19.0: dadger fields read in the DECOMP manual's columns (UH minimum
     # outflow, RQ past the eighth stage, four-digit RE codes).
-    "idecomp>=1.19.0",
+    # 1.21.0: dadger lists keep a mid-record blank at its position; VM and DF
+    # registers; dadgnl GL and relgnl read 1 to 5 blocks.
+    "idecomp>=1.21.0",
     # 1.17.0: sistema.dat's separate `flag` column, and the typed readers the
     # bridge relies on (CDESVIO, cut partition dates, newave.tim, Agrint).
     # 1.17.1: Restricoes reads a record only when the line's first field is its
     # identifier.
     # 1.17.2: curva.dat REE lines padded with trailing spaces read as REEs.
-    "inewave>=1.17.2",
+    # 1.18.0: micropenalidades.dat (Micropenalidades) and the dger.dat line SAZ.
+    # GTMIN E GTMAX (Dger.sazonaliza_gtmin_gtmax).
+    "inewave>=1.18.0",
     "pyarrow>=26.0.0",
     "pandas>=3.1.0",
     "plotly>=7.1.0",
@@ -39,7 +43,7 @@ dependencies = [
     # boundary FCF by default and `convert --validate` / `compare` load novomodelo
     # output, so `import novomodelo` must work out of the box. Pinned exactly to
     # MIN_NOVOMODELO_VERSION in novomodelo/compat.py, which documents why.
-    "novomodelo-python==0.23.0",
+    "novomodelo-python==0.23.1",
 ]
 
 [dependency-groups]

@@ -59,6 +59,7 @@ from novomodelo_bridge.core.electrical_translate import (
     reference_code,
     reject_cycles,
     restriction_formula_name,
+    translate_flow_formula,
 )
 from novomodelo_bridge.core.errors import (
     BridgeError,
@@ -72,6 +73,7 @@ from novomodelo_bridge.core.generic_constraint_builder import (
     GenericConstraintResult,
     Slot,
     hard_slack,
+    is_bounded,
     soft_slack,
 )
 from novomodelo_bridge.core.generic_constraint_format import render_expression
@@ -93,6 +95,11 @@ from novomodelo_bridge.newave.converters.network import (
     deficit_curves,
     hard_tier_cost,
     line_ids,
+    rhq_slack_cost,
+)
+from novomodelo_bridge.newave.converters.pumping import (
+    pumping_station_id_map,
+    read_pumping_inputs,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import active_hydros
@@ -936,7 +943,8 @@ _ELECTRIC_FIELD_LABELS = {
 
 
 class _ElectricLimit(NamedTuple):
-    """One ``RE-LIM-FORM-PER-PAT`` row; a ``None`` limit is unbounded."""
+    """One ``RE-LIM-FORM-PER-PAT`` or ``RHQ-LIM-FORM-PER-PAT`` row; a ``None``
+    limit is unbounded."""
 
     first: _YearMonth
     last: _YearMonth
@@ -1252,6 +1260,77 @@ def _cited_constraints(
         and (code := reference_code(node)) is not None
         and code in formulas
     )
+
+
+def translate_flow_formulas(
+    case: NewaveCase, id_map: NewaveIdMap
+) -> dict[int, Translation]:
+    """restricao-vazao.csv's ``RHQ`` formulas translated into the case's
+    vocabulary and ids (:func:`translate_flow_formula`), by constraint code;
+    empty when the deck has no such file.
+
+    The ``RHQ-LS-LPP-VOLI`` lines are refused first, in restricao-vazao.csv and
+    then in restricao-vazao-limites-lpp.csv, whichever of them holds the
+    lines; the manual places them in the second.
+
+    Raises:
+        UnsupportedSourceError: a file holds ``RHQ-LS-LPP-VOLI`` lines, the LPP
+            flow constraints.
+        SourceFileError: a line lacks a field the conversion needs.
+        FieldParseError: a formula is malformed, holds anything but numbers,
+            signs and flow terms, or is not linear.
+    """
+    path, reader = case.files.restricao_vazao, case.restricao_vazao
+    for file, source in (
+        (path, reader),
+        (case.files.restricao_vazao_limites_lpp, case.restricao_vazao_limites_lpp),
+    ):
+        if file is None or source is None:
+            continue
+        lines = _electric_rows(
+            source.rhq_ls_lpp_voli(df=True),
+            "RHQ-LS-LPP-VOLI",
+            ("codigo_restricao",),
+            file,
+        )
+        if lines:
+            codes = sorted({as_int(row["codigo_restricao"]) for row in lines})
+            raise UnsupportedSourceError(
+                f"{file.name}: the LPP flow constraints "
+                f"{', '.join(map(str, codes))} (RHQ-LS-LPP-VOLI) are not converted yet",
+                path=str(file),
+                field="RHQ-LS-LPP-VOLI",
+            )
+    if path is None or reader is None:
+        return {}
+    inputs = read_pumping_inputs(case)
+    tables = EntityTables(
+        code_map={
+            "hydros": _entity_tables(id_map, {}, frozenset()).code_map["hydros"],
+            "pumping_stations": {}
+            if inputs is None
+            else pumping_station_id_map(inputs),
+        },
+        machine_sets={},
+        contract_kinds={},
+        lines=frozenset(),
+        idle={},
+    )
+    formulas = {
+        as_int(row["codigo_restricao"]): str(row["formula"])
+        for row in _electric_rows(
+            reader.rhq(df=True), "RHQ", ("codigo_restricao", "formula"), path
+        )
+    }
+    translations: dict[int, Translation] = {}
+    for code, text in sorted(formulas.items()):
+        try:
+            translations[code] = translate_flow_formula(
+                text, tables, context=f"{path.name}: RHQ {code} formula"
+            )
+        except MalformedElectricalExpression as err:
+            raise FieldParseError(str(err), path=str(path), field="RHQ") from err
+    return translations
 
 
 class _ElectricExpression(NamedTuple):
@@ -2164,6 +2243,282 @@ def _emit_electric_constraint_skips(skips: list[_ElectricConstraintSkip]) -> Non
                 table=DiagnosticTable(
                     columns=["Constraint"],
                     rows=[[code] for code in unbounded],
+                    justify=["right"],
+                ),
+            ),
+            logger=_LOG,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Flow constraints from restricao-vazao.csv
+# ---------------------------------------------------------------------------
+
+
+def _flow_limit(value: object, cod: int, path: Path) -> float | None:
+    """An ``RHQ-LIM-FORM-PER-PAT`` limit in m³/s, ``None`` when unbounded: a
+    blank field or a value at or past the unbounded sentinel (manual §3.47.2).
+
+    Raises:
+        FieldParseError: the limit is not a number.
+    """
+    if is_na(value) or not str(value).strip():
+        return None
+    text = str(value).strip()
+    try:
+        limit = float(text)
+    except ValueError as err:
+        raise FieldParseError(
+            f"{path.name}: constraint {cod} has the RHQ-LIM-FORM-PER-PAT limit "
+            f"{text!r}, which is not a number",
+            path=str(path),
+            field="RHQ-LIM-FORM-PER-PAT",
+        ) from err
+    return limit if is_bounded(limit) else None
+
+
+def _flow_row_code(
+    row: dict[str, object], record: str, codes: AbstractSet[int], path: Path
+) -> int:
+    """The constraint code of one *record* line of restricao-vazao.csv.
+
+    Raises:
+        FieldParseError: no ``RHQ`` line of *codes* gives the constraint a formula.
+    """
+    cod = as_int(row["codigo_restricao"])
+    if cod not in codes:
+        raise FieldParseError(
+            f"{path.name} has a {record} line whose constraint {cod} has no "
+            "formula in the file; it needs an RHQ line",
+            path=str(path),
+            field=record,
+        )
+    return cod
+
+
+def _read_flow_limits(
+    restricoes: Restricoes, path: Path, codes: AbstractSet[int]
+) -> tuple[dict[int, tuple[_YearMonth, _YearMonth]], dict[int, list[_ElectricLimit]]]:
+    """restricao-vazao.csv's horizons (``RHQ-HORIZ-PER``) and limits
+    (``RHQ-LIM-FORM-PER-PAT``), by constraint code.
+
+    Raises:
+        SourceFileError: a record lacks a field the conversion needs.
+        FieldParseError: a record names a constraint outside *codes*, the codes
+            of the ``RHQ`` lines, or a limit is not a number.
+    """
+    horizons: dict[int, tuple[_YearMonth, _YearMonth]] = {}
+    for row in _electric_rows(
+        restricoes.rhq_horiz_per(df=True),
+        "RHQ-HORIZ-PER",
+        ("codigo_restricao", "data_inicio", "data_fim"),
+        path,
+    ):
+        cod = _flow_row_code(row, "RHQ-HORIZ-PER", codes, path)
+        horizons[cod] = (_year_month(row["data_inicio"]), _year_month(row["data_fim"]))
+    limits: dict[int, list[_ElectricLimit]] = defaultdict(list)
+    for row in _electric_rows(
+        restricoes.rhq_lim_form_per_pat(df=True),
+        "RHQ-LIM-FORM-PER-PAT",
+        ("codigo_restricao", "data_inicio", "data_fim", "patamar"),
+        path,
+    ):
+        cod = _flow_row_code(row, "RHQ-LIM-FORM-PER-PAT", codes, path)
+        limits[cod].append(
+            _ElectricLimit(
+                first=_year_month(row["data_inicio"]),
+                last=_year_month(row["data_fim"]),
+                block=as_int(row["patamar"]),
+                lower=_flow_limit(row["limite_inferior"], cod, path),
+                upper=_flow_limit(row["limite_superior"], cod, path),
+            )
+        )
+    return horizons, dict(limits)
+
+
+def _flow_slots(
+    limits: list[_ElectricLimit],
+    window: tuple[_YearMonth, _YearMonth],
+    horizon: StudyHorizon,
+    cutoff: int,
+) -> list[Slot]:
+    """One slot per (stage, block) the *limits* cover within *window*, stage-major.
+
+    Only stages before *cutoff*, the first stage after the individualized
+    period, are written: NEWAVE applies RHQ constraints in that period only. On
+    a stage and block more than one limit covers, the later row wins.
+    """
+    cells: dict[tuple[int, int], tuple[float | None, float | None]] = {}
+    for limit in limits:
+        for sid in _stage_ids_between(
+            max(limit.first, window[0]),
+            min(limit.last, window[1]),
+            start_year=horizon.start_year,
+            start_month=horizon.start_month,
+        ):
+            if (
+                0 <= sid < horizon.total_stages
+                and sid < cutoff
+                and not horizon.after_cutoff(sid)
+            ):
+                cells[(sid, limit.block - 1)] = (limit.lower, limit.upper)
+    return [
+        (sid, block_id, lower, upper)
+        for (sid, block_id), (lower, upper) in sorted(cells.items())
+    ]
+
+
+def convert_flow_constraints(
+    case: NewaveCase,
+    id_map: NewaveIdMap,
+    allocator: ConstraintIdAllocator | None = None,
+    *,
+    prod_media_sin: float,
+) -> GenericConstraintResult | None:
+    """Convert restricao-vazao.csv's hydraulic flow constraints (``RHQ``) to
+    generic constraints.
+
+    Each constraint with a translatable formula and a limit becomes one
+    two-sided ``RHQ_{code}`` constraint, soft at :func:`rhq_slack_cost`, with
+    a bound row per (stage, block) its ``RHQ-LIM-FORM-PER-PAT`` limits cover
+    within its ``RHQ-HORIZ-PER`` window, the study years when it has none. A
+    blank limit, or one at or past the unbounded sentinel, is no limit.
+
+    Args:
+        allocator: The id source the pipeline threads across every emitter so
+            ids stay contiguous; a fresh one (ids from 0) when omitted.
+        prod_media_sin: Mean SIN productivity in MW/(m³/s), which turns the
+            slack price from R$/MWh into R$/(m³/s·h).
+
+    Returns:
+        The constraints and their bounds, or ``None`` when the deck has no
+        restricao-vazao.csv, ``dger.dat`` switches it off, or no constraint
+        is left to write. A constraint with a term on an entity the case does
+        not hold (``rhq-constraint-skipped``) or with no limit on any stage it
+        covers (``rhq-constraint-unbounded``) is left out and takes no id.
+
+    Raises:
+        UnsupportedSourceError: the file holds ``RHQ-LS-LPP-VOLI`` lines.
+        SourceFileError: a record lacks a field the conversion needs.
+        FieldParseError: a formula is malformed or not linear, a record names a
+            constraint with no ``RHQ`` line, or a limit is not a number.
+    """
+    path = case.files.restricao_vazao
+    if path is None:
+        return None
+    switch = case.switches.restricao_vazao
+    if not switch.on:
+        emit(switch_off_diagnostic(switch), logger=_LOG)
+        return None
+    if (restricoes := case.restricao_vazao) is None:
+        return None
+    unread = unread_lines_diagnostic(path, restricoes.data)
+    if unread is not None:
+        emit(unread, logger=_LOG)
+
+    translations = translate_flow_formulas(case, id_map)
+    horizons, limits = _read_flow_limits(restricoes, path, translations.keys())
+    if not translations:
+        return None
+
+    horizon = case.horizon
+    cutoff = _get_individualizado_cutoff(case, horizon.start_year, horizon.start_month)
+    study_years = (
+        (horizon.start_year, horizon.start_month),
+        (horizon.start_year + horizon.num_anos - 1, 12),
+    )
+    slack = soft_slack(rhq_slack_cost(case, prod_media_sin=prod_media_sin), "per_hour")
+    builder = GenericConstraintBuilder(allocator or ConstraintIdAllocator())
+
+    skipped: list[tuple[int, str, str]] = []
+    unbounded: list[int] = []
+    for cod, translation in translations.items():
+        if translation.drops_constraint:
+            skipped.extend(
+                (cod, hit.term, f"the case has no {hit.missing}")
+                for hit in translation.outside
+                if hit.cause.drops_constraint
+            )
+            continue
+        added = builder.add(
+            name=f"RHQ_{cod}",
+            description=f"Flow constraint {cod} of restricao-vazao.csv",
+            expression=translation.text,
+            slack=slack,
+            slots=_flow_slots(
+                limits.get(cod, []), horizons.get(cod, study_years), horizon, cutoff
+            ),
+        )
+        if added is None:
+            unbounded.append(cod)
+
+    _emit_flow_constraint_skips(skipped, unbounded)
+
+    result = builder.result()
+    if result is None:
+        return None
+
+    _LOG.info(
+        "Generated %d flow constraints with %d bounds "
+        "(individualizado cutoff at stage %d).",
+        len(result.constraints),
+        result.bounds.num_rows,
+        cutoff,
+    )
+    return result
+
+
+def _emit_flow_constraint_skips(
+    skipped: list[tuple[int, str, str]], unbounded: list[int]
+) -> None:
+    """Emit the flow constraints left out: those with a term on an entity the
+    case does not hold, one ``(constraint, term, reason)`` row per term
+    (``rhq-constraint-skipped``), and those with no limit
+    (``rhq-constraint-unbounded``)."""
+    if skipped:
+        rows = list(dict.fromkeys(skipped))
+        emit(
+            Diagnostic(
+                code="rhq-constraint-skipped",
+                severity=Severity.WARNING,
+                category=_CATEGORY,
+                title=(
+                    "Flow constraints with a term outside the case not converted "
+                    f"({len({cod for cod, _, _ in rows})})"
+                ),
+                summary=(
+                    "The listed flow constraints of restricao-vazao.csv have a "
+                    "term on an entity the case does not hold. The conversion "
+                    "leaves each constraint out rather than convert it without "
+                    "the term, so the case runs without these limits."
+                ),
+                table=DiagnosticTable(
+                    columns=["Constraint", "Term", "Reason"],
+                    rows=[list(row) for row in rows],
+                    justify=["right", "left", "left"],
+                ),
+                remediation=(
+                    "Correct each listed code in restricao-vazao.csv, or remove "
+                    "the term or the constraint."
+                ),
+            ),
+            logger=_LOG,
+        )
+    if unbounded:
+        emit(
+            Diagnostic(
+                code="rhq-constraint-unbounded",
+                severity=Severity.INFO,
+                category=_CATEGORY,
+                title=f"Flow constraints without a limit not converted ({len(unbounded)})",
+                summary=(
+                    "The listed flow constraints of restricao-vazao.csv have no "
+                    "limit on any stage of the individualized period, so they "
+                    "cannot bind and the conversion leaves them out."
+                ),
+                table=DiagnosticTable(
+                    columns=["Constraint"],
+                    rows=[[cod] for cod in unbounded],
                     justify=["right"],
                 ),
             ),

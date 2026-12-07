@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
@@ -21,9 +21,16 @@ from novomodelo_bridge.core.diagnostics import (
     format_stage_ranges,
 )
 from novomodelo_bridge.core.diversion import (
+    OutflowFloor,
+    canal_plant_outflow_floor_diagnostic,
     channel_flow_limit,
     is_unlimited_flow,
     unlimited_channels_diagnostic,
+)
+from novomodelo_bridge.core.dormant_storage import (
+    HeldStorage,
+    held_minimum_hm3,
+    held_storage_diagnostic,
 )
 from novomodelo_bridge.core.hydro_units import build_mirror_unit_group, rated_capacity
 from novomodelo_bridge.core.pandas_utils import is_na
@@ -39,6 +46,7 @@ from novomodelo_bridge.newave.converters.hydro.bounds import (
     _operational_caps,
     _per_stage_turbined_envelope,
     _report_outage_overshoots,
+    vazmint_stage_floors,
 )
 from novomodelo_bridge.newave.converters.hydro.geometry import (
     _EVAP_MONTHS,
@@ -47,10 +55,15 @@ from novomodelo_bridge.newave.converters.hydro.geometry import (
     operating_storage_range,
 )
 from novomodelo_bridge.newave.converters.hydro.overrides import (
+    DiversionRecord,
     _apply_permanent_overrides,
     _extract_temporal_overrides,
     _per_stage_drop_overrides,
+    diversion_records,
+    modif_plant_blocks,
+    permanent_overrides,
     read_diversion_records,
+    temporal_overrides,
 )
 from novomodelo_bridge.newave.converters.hydro.reference_volumes import (
     evaporation_reference_volumes,
@@ -61,10 +74,10 @@ from novomodelo_bridge.newave.filling import (
     filling_completion_date,
     filling_min_rate_m3s,
     filling_schedule,
+    filling_seed_hm3,
 )
 from novomodelo_bridge.newave.horizon import (
     StudyHorizon,
-    build_stage_dates,
     historical_start_date,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
@@ -102,6 +115,27 @@ def _unit_ramp_summary(
     return "; ".join(parts)
 
 
+def _split_channel_records(
+    records: Mapping[int, DiversionRecord], in_case: set[int]
+) -> tuple[dict[int, float], dict[int, str]]:
+    """The ``CDESVIO`` records of the plants of the case, as ``(converted, reasons)``:
+    the maximum flow in m³/s of each record that converts to a channel, and why
+    each other one converts to none. The one rule ``_diversion_channels`` converts
+    by and ``canal_plant_floor_finding`` reports by."""
+    converted: dict[int, float] = {}
+    reasons: dict[int, str] = {}
+    for code, record in records.items():
+        if code not in in_case:
+            continue
+        if record.target not in in_case:
+            reasons[code] = "target plant not in the case"
+        elif record.max_flow_m3s is None:
+            reasons[code] = "no maximum flow given"
+        else:
+            converted[code] = record.max_flow_m3s
+    return converted, reasons
+
+
 def _diversion_channels(
     case: NewaveCase, id_map: NewaveIdMap, cadastro: pd.DataFrame
 ) -> dict[int, dict]:
@@ -126,34 +160,25 @@ def _diversion_channels(
             return str(cadastro.loc[code, "nome_usina"]).strip()
         return ""
 
-    in_case = set(id_map.all_hydro_codes)
+    converted, reasons = _split_channel_records(records, set(id_map.all_hydro_codes))
     channels: dict[int, dict] = {}
     modeled: list[list[object]] = []
     unlimited: list[tuple[int, str, int, str, float]] = []
     dropped: list[list[object]] = []
     for code, record in sorted(records.items()):
-        if code not in in_case:
-            continue
         row: list[object] = [code, name(code), record.target, name(record.target)]
-        if record.target not in in_case:
-            dropped.append([*row, "target plant not in the case"])
-        elif record.max_flow_m3s is None:
-            dropped.append([*row, "no maximum flow given"])
-        else:
-            limit = channel_flow_limit(record.max_flow_m3s)
+        if code in reasons:
+            dropped.append([*row, reasons[code]])
+        elif code in converted:
+            max_flow = converted[code]
+            limit = channel_flow_limit(max_flow)
             channels[code] = {
                 "downstream_id": id_map.hydro_id(record.target),
                 "max_flow_m3s": limit,
             }
-            if is_unlimited_flow(record.max_flow_m3s):
+            if is_unlimited_flow(max_flow):
                 unlimited.append(
-                    (
-                        code,
-                        name(code),
-                        record.target,
-                        name(record.target),
-                        record.max_flow_m3s,
-                    )
+                    (code, name(code), record.target, name(record.target), max_flow)
                 )
             flow = (
                 "no limit" if limit is None else f"{limit:.2f}".rstrip("0").rstrip(".")
@@ -213,6 +238,54 @@ def _diversion_channels(
     return channels
 
 
+def canal_plant_floor_finding(
+    case: NewaveCase, id_map: NewaveIdMap
+) -> Diagnostic | None:
+    """The WARNING for the canal plants whose deck sets a positive minimum
+    outflow, or ``None`` when there is none.
+
+    A canal plant is a plant with a converted ``CDESVIO`` channel. Its floors are
+    the static one, from ``VAZMIN`` or else ``hidr.dat``, and the ``VAZMINT`` of
+    each stage. Built from the pure ``modif.dat`` readers, so ``check newave``
+    reports what ``convert newave`` does without its other findings.
+
+    Raises:
+        FieldParseError: a malformed ``CDESVIO`` record.
+    """
+    blocks = modif_plant_blocks(case)
+    records = diversion_records(blocks)
+    switches = case.switches
+    if not (switches.canal_desvio.on and switches.min_outflow.on):
+        return None
+    converted, _ = _split_channel_records(records, set(id_map.all_hydro_codes))
+    channels = {code: records[code].target for code in converted}
+    if not channels:
+        return None
+    permanent = permanent_overrides(case.hidr.cadastro, blocks)
+    cadastro = permanent.cadastro
+    floors = [
+        OutflowFloor(
+            code,
+            float(cadastro.loc[code, "vazao_minima_historica"]),
+            "VAZMIN" if code in permanent.vazmin_floors else "hidr.dat",
+        )
+        for code in channels
+    ]
+    dated = temporal_overrides(blocks, case.active_hydro_codes).records
+    channel_records = {code: dated[code] for code in channels if code in dated}
+    for code, stage_floors in vazmint_stage_floors(case, channel_records).items():
+        floors.extend(
+            OutflowFloor(code, floor, "VAZMINT")
+            for floor in stage_floors
+            if floor is not None
+        )
+    names = {
+        code: str(cadastro.loc[code, "nome_usina"]).strip()
+        for code in (*channels, *channels.values())
+    }
+    return canal_plant_outflow_floor_diagnostic(channels, floors, names)
+
+
 @dataclass(frozen=True)
 class _HydroContext:
     """The case-wide inputs every plant's ``hydros.json`` entry reads."""
@@ -228,14 +301,9 @@ class _HydroContext:
     expansion_configs: dict[int, ExpansionConfig]
     active_hydros: pd.DataFrame
     horizon: StudyHorizon
-    stage_dates: list[date]
     ree_to_submercado: dict[int, int]
     fpha_codes: set[int]
     existing_op_date: str
-
-    def stage_year_month(self, t: int) -> tuple[int, int]:
-        d = self.stage_dates[t]
-        return d.year, d.month
 
 
 def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
@@ -289,15 +357,6 @@ def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
 
     active_hydros = case.active_hydros
 
-    # Per-stage (year, month) calendar over the study horizon, built once and
-    # passed into ``filling_min_rate_m3s`` for each filling plant.
-    # The exph DataFrame is only consulted when ``filling_codes`` is non-empty,
-    # which guarantees it is present there.
-    horizon = case.horizon
-    stage_dates = build_stage_dates(
-        horizon.start_year, horizon.start_month, horizon.total_stages
-    )
-
     ree_to_submercado: dict[int, int] = {}
     if ree_df is not None:
         for _, row in ree_df.iterrows():
@@ -322,8 +381,7 @@ def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
         turbined_envelope=turbined_envelope,
         expansion_configs=expansion_configs,
         active_hydros=active_hydros,
-        horizon=horizon,
-        stage_dates=stage_dates,
+        horizon=case.horizon,
         ree_to_submercado=ree_to_submercado,
         fpha_codes=fpha_codes,
         existing_op_date=existing_op_date,
@@ -331,17 +389,25 @@ def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
 
 
 class _FillingPhase(NamedTuple):
-    """A plant's FILLING-contract fields and its filling-plant report row
-    (``None`` for a plant that does not fill)."""
+    """A plant's FILLING-contract fields, its filling-plant report row
+    (``None`` for a plant that does not fill) or dead-volume-full report row
+    (``None`` for one whose dead volume is not full), and the seed (hm³) a
+    filling the horizon cuts is held at (``None`` for any other plant)."""
 
     entry_stage_id: int | None
     filling: dict | None
     operational_start_date: str
     report_row: list[object] | None
+    full_row: list[object] | None
+    held_seed_hm3: float | None
 
 
 def _filling_phase(
-    newave_code: int, name: str, vol_min: float, context: _HydroContext
+    newave_code: int,
+    name: str,
+    vol_min: float,
+    volume_minimo: float,
+    context: _HydroContext,
 ) -> _FillingPhase:
     """FILLING phase: an admitted NE plant fills its dead
     volume from its seeded storage up to ``min_storage_hm3`` over the
@@ -352,14 +418,19 @@ def _filling_phase(
     On a resized horizon an entry dated at or after the cutoff (the stage from
     which the deck's records are left out) is written as
     ``horizon.total_stages``, so the plant stays in the case without operating;
-    a filling that starts at or after the cutoff is then dropped, one already
-    under way keeps its block and its deck rate.
+    a filling that starts at or after the cutoff is then dropped and its plant is
+    held at its seed (``held_seed_hm3``), one already under way keeps its block
+    and its deck rate. A plant whose dead volume is already full
+    (:attr:`~novomodelo_bridge.newave.filling.FillingSeed.dead_volume_full`) takes
+    no filling block on either route and keeps its entry, and is reported as full
+    instead of as filling. *volume_minimo* is the ``hidr.dat`` minimum
+    ``convert_initial_conditions`` seeds from, *vol_min* the operating one.
     """
     exph_df = context.exph_df
     # filling_codes is empty without an exph (the admission predicate
     # requires one), so the exph_df test only narrows its type.
     if newave_code not in context.filling_codes or exph_df is None:
-        return _FillingPhase(None, None, context.existing_op_date, None)
+        return _FillingPhase(None, None, context.existing_op_date, None, None, None)
     horizon = context.horizon
     filling_row = exph_df.loc[
         (exph_df["codigo_usina"] == newave_code)
@@ -377,10 +448,28 @@ def _filling_phase(
     operational_start_date = filling_completion_date(
         ts.year, ts.month, duracao
     ).isoformat()
+    seed = filling_seed_hm3(volume_morto, volume_minimo)
+    # entry_sid == start_sid (duracao 0): keep filling None but still set
+    # entry_stage_id — novomodelo rejects start_stage_id >= entry_stage_id, so
+    # no degenerate filling block is emitted.
+    entry_stage_id = entry_sid
+    if horizon.after_cutoff(entry_sid):
+        entry_stage_id = horizon.total_stages
+    if seed.dead_volume_full:
+        full_row: list[object] = [
+            newave_code,
+            name,
+            entry_stage_id,
+            f"{volume_morto:.1f}",
+        ]
+        return _FillingPhase(
+            entry_stage_id, None, operational_start_date, None, full_row, None
+        )
     # One INFO-diagnostic row per filling plant (``_report_filling_plants``):
     # its filling window, seeded dead volume, and unit-ramp summary. Built
-    # for every filling plant, including the ``duracao == 0`` (no-filling-
-    # block) case, so the user always sees the admitted plant.
+    # for every filling plant whose dead volume is not full, including the
+    # ``duracao == 0`` (no-filling-block) case, so the user always sees the
+    # admitted plant.
     report_row: list[object] = [
         newave_code,
         name,
@@ -391,36 +480,25 @@ def _filling_phase(
     ]
     filling: dict | None = None
     if entry_sid > start_sid:
-        # JURUENA's single-stage window is anchor-insensitive: the soft
-        # target is pinned to ``min_storage_hm3`` regardless of the rate,
-        # so the exact per-stage ζ anchor (ζ_t vs ζ_{t+1}) does not matter.
-        # TODO(multi-stage-anchor): verify the multi-stage anchor against
-        # novomodelo's LP layout builder before shipping a non-trivial
-        # (multi-stage) filling rate.
-        #
-        # The deck's window cut to the dated stages, not the entry written
-        # below: that one can differ and would spread the same fill over other
-        # stages.
         rate = filling_min_rate_m3s(
-            vol_min,
-            volume_morto,
-            start_sid,
-            min(entry_sid, horizon.total_stages),
-            context.stage_year_month,
+            vol_min, volume_morto, start_sid, entry_sid, horizon.year_month
         )
         filling = {
             "start_stage_id": start_sid,
             "filling_min_rate_m3s": rate,
         }
-    # entry_sid == start_sid (duracao 0): keep filling None but still set
-    # entry_stage_id — novomodelo rejects start_stage_id >= entry_stage_id, so
-    # no degenerate filling block is emitted.
-    entry_stage_id = entry_sid
-    if horizon.after_cutoff(entry_sid):
-        entry_stage_id = horizon.total_stages
-        if horizon.after_cutoff(start_sid):
-            filling = None
-    return _FillingPhase(entry_stage_id, filling, operational_start_date, report_row)
+    held_seed_hm3: float | None = None
+    if horizon.after_cutoff(start_sid):
+        filling = None
+        held_seed_hm3 = seed.value_hm3
+    return _FillingPhase(
+        entry_stage_id,
+        filling,
+        operational_start_date,
+        report_row,
+        None,
+        held_seed_hm3,
+    )
 
 
 class _GenerationCaps(NamedTuple):
@@ -556,13 +634,15 @@ def _tailrace(hreg: pd.Series) -> dict | None:
 
 
 class _PlantEntry(NamedTuple):
-    """A plant's ``hydros.json`` entry and its filling, expansion and capped
-    FPHA efficiency report rows."""
+    """A plant's ``hydros.json`` entry and its filling, expansion, capped
+    FPHA efficiency, dead-volume-full and held-storage report rows."""
 
     entry: dict
     filling_row: list[object] | None
     expansion_row: list[object] | None
     efficiency_row: list[object] | None
+    full_row: list[object] | None
+    held_storage: HeldStorage | None
 
 
 def _hydro_entry(
@@ -583,7 +663,17 @@ def _hydro_entry(
     # store it in a phantom buffer and shift it across stages.
     vol_min, vol_max = operating_storage_range(hreg)
 
-    filling = _filling_phase(newave_code, name, vol_min, context)
+    filling = _filling_phase(
+        newave_code, name, vol_min, float(hreg["volume_minimo"]), context
+    )
+    min_storage_hm3 = vol_min
+    held_storage: HeldStorage | None = None
+    if filling.held_seed_hm3 is not None:
+        min_storage_hm3 = held_minimum_hm3(vol_min, filling.held_seed_hm3)
+        if min_storage_hm3 < vol_min:
+            held_storage = HeldStorage(
+                newave_code, name, filling.held_seed_hm3, vol_min
+            )
 
     novomodelo_hydro_id = id_map.hydro_id(newave_code)
     caps = _generation_caps(newave_code, name, hreg, novomodelo_hydro_id, context)
@@ -648,7 +738,7 @@ def _hydro_entry(
         "operational_start_date": filling.operational_start_date,
         "downstream_id": downstream_id,
         "reservoir": {
-            "min_storage_hm3": vol_min,
+            "min_storage_hm3": min_storage_hm3,
             "max_storage_hm3": vol_max,
         },
         "outflow": {
@@ -683,7 +773,14 @@ def _hydro_entry(
         "entry_stage_id": filling.entry_stage_id,
         "exit_stage_id": None,
     }
-    return _PlantEntry(entry, filling.report_row, caps.expansion_row, efficiency_row)
+    return _PlantEntry(
+        entry,
+        filling.report_row,
+        caps.expansion_row,
+        efficiency_row,
+        filling.full_row,
+        held_storage,
+    )
 
 
 def _report_filling_plants(rows: list[list[object]]) -> None:
@@ -711,6 +808,33 @@ def _report_filling_plants(rows: list[list[object]]) -> None:
                 ],
                 rows=rows,
                 justify=["right", "left", "right", "right", "right", "left"],
+                caption="Stage ids are 0-based.",
+            ),
+        ),
+        logger=_LOG,
+    )
+
+
+def _report_dead_volume_full(rows: list[list[object]]) -> None:
+    if not rows:
+        return
+    emit(
+        Diagnostic(
+            code="ne-filling-dead-volume-full",
+            severity=Severity.INFO,
+            category="Filling plants",
+            title=f"NE plants with their dead volume already full ({len(rows)})",
+            summary=(
+                "The listed plants marked NE in confhd.dat have an exph.dat "
+                "dead volume filled to 100 % or more. The case starts each at "
+                "its minimum storage with no filling and operates it from its "
+                "exph.dat entry; nothing is left to fill, so the results do not "
+                "differ."
+            ),
+            table=DiagnosticTable(
+                columns=["Code", "Name", "Operates from", "Filled at start (%)"],
+                rows=rows,
+                justify=["right", "left", "right", "right"],
                 caption="Stage ids are 0-based.",
             ),
         ),
@@ -811,18 +935,24 @@ def convert_hydros(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     context = _hydro_context(case, id_map)
     hydros: list[dict] = []
     filling_rows: list[list[object]] = []
+    full_rows: list[list[object]] = []
     expansion_rows: list[list[object]] = []
     efficiency_rows: list[list[object]] = []
+    held_rows: list[HeldStorage] = []
     no_curve: list[tuple[int, str]] = []
     for _, row in context.active_hydros.iterrows():
         plant = _hydro_entry(row, context, id_map)
         hydros.append(plant.entry)
         if plant.filling_row is not None:
             filling_rows.append(plant.filling_row)
+        if plant.full_row is not None:
+            full_rows.append(plant.full_row)
         if plant.expansion_row is not None:
             expansion_rows.append(plant.expansion_row)
         if plant.efficiency_row is not None:
             efficiency_rows.append(plant.efficiency_row)
+        if plant.held_storage is not None:
+            held_rows.append(plant.held_storage)
         code = int(row["codigo_usina"])
         hreg = context.cadastro.loc[code]
         if not has_forebay_curve([float(hreg[f"a{i}_volume_cota"]) for i in range(5)]):
@@ -830,18 +960,25 @@ def convert_hydros(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     hydros.sort(key=lambda h: h["id"])
 
-    # One INFO Diagnostic per plant kind (filling, expanding), each emitted only
-    # when such a plant was seen. The de-dup in ``finalize_diagnostics`` keys on
-    # ``(code, summary)``, so the per-plant detail rides on the table, not on N
-    # separate diagnostics.
+    # One INFO Diagnostic per plant kind (filling, dead volume full, expanding,
+    # held at its seed), each emitted only when such a plant was seen. The de-dup
+    # in ``finalize_diagnostics`` keys on ``(code, summary)``, so the per-plant
+    # detail rides on the table, not on N separate diagnostics.
     _report_filling_plants(filling_rows)
+    _report_dead_volume_full(full_rows)
     _report_expansion_plants(expansion_rows)
+    held = held_storage_diagnostic(held_rows)
+    if held is not None:
+        emit(held, logger=_LOG)
     if efficiency_rows:
         emit(fpha_efficiency_capped_diagnostic(efficiency_rows), logger=_LOG)
     _report_plants_without_forebay_curve(case, context.active_hydros, no_curve)
     _report_outage_overshoots(
         context.cadastro, (int(code) for code in context.active_hydros["codigo_usina"])
     )
+    canal_floors = canal_plant_floor_finding(case, id_map)
+    if canal_floors is not None:
+        emit(canal_floors, logger=_LOG)
 
     return {
         "$schema": novomodelo_schemas.schema_url_for("system/hydros.json"),

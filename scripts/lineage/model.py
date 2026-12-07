@@ -71,11 +71,14 @@ _NEWAVE_LABELS: dict[str, tuple[str, str | None]] = {
     "volref_saz": ("volref_saz.dat", "volume_referencia_sazonal"),
     "shist": ("shist.dat", "shist"),
     "adterm": ("adterm.dat", "adterm"),
+    "micropenalidades": ("micropenalidades.dat", None),
     "libs_index": ("indices.csv", None),
     "polinjus": ("polinjus.csv", None),
     "volumes_referencia": ("volumes-referencia.csv", None),
     "tratamento_fpha": ("tratamento-fpha.csv", None),
     "restricao_eletrica": ("restricao-eletrica.csv", None),
+    "restricao_vazao": ("restricao-vazao.csv", None),
+    "restricao_vazao_limites_lpp": ("restricao-vazao-limites-lpp.csv", None),
     "estacao_bombeamento": ("estacao-bombeamento.csv", None),
     "estacao_bombeamento_submercado": ("estacao-bombeamento-submercado.csv", None),
 }
@@ -274,12 +277,6 @@ class Lineage:
     track: str
     outputs: tuple[Output, ...]
     sources: tuple[Source, ...]
-
-    def output(self, path: str) -> Output:
-        for out in self.outputs:
-            if out.path == path:
-                return out
-        raise KeyError(path)
 
 
 @dataclass
@@ -588,10 +585,6 @@ def validate(lineage: Lineage) -> list[str]:
                     "[[source]] (directly or via `covers`)"
                 )
     return problems
-
-
-def field_tokens(out: Output) -> set[tuple[str, str | None]]:
-    return {ref.token for f in out.fields for ref in f.from_}
 
 
 def used_items_by_token(

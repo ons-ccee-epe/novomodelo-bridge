@@ -7,11 +7,14 @@ render() path using MagicMock data following the pattern in test_v2_overview.
 
 from __future__ import annotations
 
+import json
+import re
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import plotly.graph_objects as go
 import polars as pl
+import pytest
 
 import novomodelo_bridge.dashboard.tabs.energy_balance as energy_balance_mod
 from novomodelo_bridge.dashboard.tabs.energy_balance import (
@@ -23,8 +26,10 @@ from novomodelo_bridge.dashboard.tabs.energy_balance import (
     _chart_gen_mix_hero,
     _compute_total_gwh,
     _render_deficit_excess,
+    _render_hydro_flows,
     _render_ncs_curtailment,
     _render_reservoir_storage,
+    _stage_mean_hydro_flows,
     can_render,
     render,
 )
@@ -616,6 +621,123 @@ def test_render_generation_labels_present() -> None:
     assert "Hydro" in html
     assert "Thermal" in html
     assert "NCS" in html
+
+
+# ---------------------------------------------------------------------------
+# test_stage_mean_hydro_flows / test_render_hydro_flows
+# ---------------------------------------------------------------------------
+
+
+def _hydro_flows_lf(plants: dict[int, list[float]]) -> pl.LazyFrame:
+    """One scenario, stage 0, blocks 0 and 1: the withdrawal of each plant."""
+    return pl.DataFrame(
+        {
+            "scenario_id": [0] * 2 * len(plants),
+            "stage_id": [0] * 2 * len(plants),
+            "block_id": [0, 1] * len(plants),
+            "hydro_id": [h for h in plants for _ in range(2)],
+            "withdrawal_m3s": [v for values in plants.values() for v in values],
+        }
+    ).lazy()
+
+
+def _block_hours_100_300() -> pl.DataFrame:
+    return pl.DataFrame({"stage_id": [0, 0], "block_id": [0, 1], "_bh": [100.0, 300.0]})
+
+
+def test_hydro_flow_stage_means_weight_the_blocks_by_their_hours() -> None:
+    """The SIN sums every plant; a submarket sums the plants whose home bus it is."""
+    data = _make_mock_data(hydro_bus_map={0: 0, 1: 1})
+    data.hydros_lf = _hydro_flows_lf({0: [1.0, 2.0], 1: [3.0, 3.0], 2: [4.0, 0.0]})
+    data.bh_df = _block_hours_100_300()
+
+    sin = _stage_mean_hydro_flows(data, ["withdrawal_m3s"], by_bus=False)
+    by_bus = _stage_mean_hydro_flows(data, ["withdrawal_m3s"], by_bus=True)
+
+    assert sin.height == 1
+    assert sin["withdrawal_m3s"][0] == pytest.approx(5.75)
+    assert dict(zip(by_bus["bus_id"], by_bus["withdrawal_m3s"], strict=True)) == (
+        pytest.approx({0: 1.75, 1: 3.0})
+    )
+
+
+def test_hydro_flow_stage_means_by_bus_are_empty_when_no_plant_has_a_home_bus() -> None:
+    data = _make_mock_data(hydro_bus_map={})
+    data.hydros_lf = _hydro_flows_lf({0: [1.0, 2.0]})
+    data.bh_df = _block_hours_100_300()
+
+    assert _stage_mean_hydro_flows(data, ["withdrawal_m3s"], by_bus=True).is_empty()
+
+
+def test_render_hydro_flows_draws_a_card_per_flow_column() -> None:
+    data = _make_mock_data()
+    data.hydros_lf = _make_hydros_lf().with_columns(
+        pl.lit(0).alias("block_id"),
+        pl.lit(2.0).alias("withdrawal_m3s"),
+        pl.lit(0.5).alias("turbined_slack_m3s"),
+    )
+
+    html = _render_hydro_flows(data)
+
+    assert 'id="v2-energy-hydro-flows-section"' in html
+    assert 'id="v2-energy-hydro-withdrawal"' in html
+    assert 'id="v2-energy-hydro-turbined-minimum-slack"' in html
+    title = re.search(r'"text":"(Realized Withdrawal[^"]*)"', html)
+    assert title is not None
+    # Plotly writes the title into the page as a JSON string, escaping non-ASCII.
+    assert json.loads(f'"{title[1]}"') == (
+        "Realized Withdrawal — SIN P10–P50–P90 and Submarket P50 (m³/s)"
+    )
+    assert "v2-energy-hydro-pumped-out" not in html
+
+
+def test_render_hydro_flows_draws_a_p50_line_per_loaded_bus() -> None:
+    """The SIN band counts every plant; a plant at a bus outside the loaded
+    buses adds no submarket line."""
+    data = _make_mock_data(hydro_bus_map={0: 0, 1: 7})
+    data.hydros_lf = pl.DataFrame(
+        {
+            "scenario_id": [0] * 6,
+            "stage_id": [0, 1, 2] * 2,
+            "block_id": [0] * 6,
+            "hydro_id": [0] * 3 + [1] * 3,
+            "withdrawal_m3s": [2.0] * 3 + [3.0] * 3,
+        }
+    ).lazy()
+    figures: list[go.Figure] = []
+
+    def keep(fig: go.Figure, title: str, chart_id: str, height: int) -> str:
+        figures.append(fig)
+        return ""
+
+    with patch.object(energy_balance_mod, "make_chart_card", side_effect=keep):
+        _render_hydro_flows(data)
+
+    [fig] = figures
+    assert [trace.name for trace in fig.data] == ["P10", "P50", "P90", "Bus 0"]
+    assert fig.data[1].y == pytest.approx((5.0, 5.0, 5.0))
+    assert fig.data[3].y == pytest.approx((2.0, 2.0, 2.0))
+
+
+def test_render_hydro_flows_is_empty_without_a_flow_column() -> None:
+    assert _render_hydro_flows(_make_mock_data()) == ""
+
+
+def test_render_places_the_hydro_flows_after_the_inflow_energy() -> None:
+    data = _make_mock_data()
+    data.hydros_lf = _make_hydros_lf().with_columns(
+        pl.lit(0).alias("block_id"),
+        pl.lit(100.0).alias("incremental_inflow_energy_mw"),
+        pl.lit(2.0).alias("withdrawal_m3s"),
+    )
+
+    html = _render_lightweight(data)
+
+    assert (
+        html.index("v2-energy-ena-section")
+        < html.index("v2-energy-hydro-flows-section")
+        < html.index("NCS stub")
+    )
 
 
 # ---------------------------------------------------------------------------

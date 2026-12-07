@@ -35,11 +35,15 @@ from tests.conftest import (
     NEWAVE_MINI_DECK,
     FloatDigitsKwargs,
     case_json_floats,
+    geometry_gaps,
     requires_bus_deficit_overrides,
     requires_novomodelo_python,
     write_cut_months_overlay,
     write_dormant_overlay,
+    write_micropenalties_overlay,
     write_post_study_copy,
+    write_rhq_overlay,
+    write_vazmaxt_overlay,
 )
 
 _BUS_DEFICIT_OVERRIDES = "constraints/penalty_overrides_bus_deficit.parquet"
@@ -58,8 +62,7 @@ def test_newave_mini_deck_converts_and_validates(
     assert result["valid"] is True
     assert result["errors"] == []
 
-    # Pins the CaseWriter Option-A byte format (a single trailing newline),
-    # the one on-disk change from routing NEWAVE writes through the writer.
+    # CaseWriter byte format: a single trailing newline.
     assert (dst / "config.json").read_text(encoding="utf-8").endswith("\n")
 
 
@@ -279,6 +282,12 @@ def converted(
                     src = NEWAVE_MINI_DECK
                 case "cut-months":
                     src = write_cut_months_overlay(root / "deck")
+                case "vazmaxt":
+                    src = write_vazmaxt_overlay(root / "deck")
+                case "rhq":
+                    src = write_rhq_overlay(root / "deck")
+                case "micropenalties":
+                    src = write_micropenalties_overlay(root / "deck")
                 case _ if deck.startswith("copy-"):
                     src = write_post_study_copy(
                         root / "deck", int(deck.removeprefix("copy-"))
@@ -359,7 +368,7 @@ def _line_id(dst: Path, source_bus: str, target_bus: str) -> int:
 
 
 def _base_direct_mw(dst: Path, line_id: int) -> dict[int, float]:
-    rows = pq.read_table(dst / "constraints" / "line_bounds.parquet").to_pylist()
+    rows = _read_rows(dst, "constraints/line_bounds.parquet")
     return {
         row["stage_id"]: row["direct_mw"]
         for row in rows
@@ -368,7 +377,7 @@ def _base_direct_mw(dst: Path, line_id: int) -> dict[int, float]:
 
 
 def _load_means(dst: Path) -> dict[tuple[int, int], float]:
-    rows = pq.read_table(dst / "scenarios" / "load_seasonal_stats.parquet").to_pylist()
+    rows = _read_rows(dst, "scenarios/load_seasonal_stats.parquet")
     return {(row["bus_id"], row["stage_id"]): row["mean_mw"] for row in rows}
 
 
@@ -541,12 +550,11 @@ def test_study_months_overlay_validates(tmp_path: Path) -> None:
 
     assert result["valid"] is True
     assert result["errors"] == []
-    [filling] = [
+    assert not [
         warning
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['FOZ DO PRATA']}"
     ]
-    assert "never operates within this study" in filling["message"]
     assert not [
         warning
         for warning in result["warnings"]
@@ -592,17 +600,141 @@ def test_cut_months_overlay_validates(cut_months_case: Path) -> None:
 
     assert result["valid"] is True
     assert result["errors"] == []
-    [filling] = [
+    assert not [
         warning
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['FOZ DO PRATA']}"
     ]
-    assert "never operates within this study" in filling["message"]
     assert not [
         warning
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['ESTRELA']}"
     ]
+
+
+def test_cut_months_overlay_geometry_covers_every_declared_storage_range(
+    cut_months_case: Path,
+) -> None:
+    assert geometry_gaps(cut_months_case) == []
+
+
+@pytest.fixture(scope="module")
+def vazmaxt_case(converted: Callable[..., _StudyCase]) -> Path:
+    return converted("vazmaxt").dst
+
+
+def test_vazmaxt_overlay_writes_the_stage_maximum_outflow(vazmaxt_case: Path) -> None:
+    hydro_ids = {
+        hydro["name"]: hydro["id"]
+        for hydro in _read_json(vazmaxt_case / "system" / "hydros.json")["hydros"]
+    }
+    stage_ids = {
+        stage["start_date"][:7]: stage["id"]
+        for stage in _read_json(vazmaxt_case / "stages.json")["stages"]
+        if stage["id"] >= 0
+    }
+    rows = _read_rows(vazmaxt_case, "constraints/hydro_bounds.parquet")
+    capped = hydro_ids["SERRA FACAO"]
+
+    first, second = stage_ids["2027-01"], stage_ids["2027-07"]
+    assert {
+        row["stage_id"]: row["max_outflow_m3s"]
+        for row in rows
+        if row["hydro_id"] == capped
+    } == {
+        stage_id: None if stage_id < first else 300.0 if stage_id < second else 200.0
+        for stage_id in stage_ids.values()
+    }
+    assert {row["max_outflow_m3s"] for row in rows if row["hydro_id"] != capped} == {
+        None
+    }
+
+
+@requires_novomodelo_python
+def test_vazmaxt_overlay_case_validates(vazmaxt_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    result = novomodelo.io.validate(str(vazmaxt_case))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
+
+
+@pytest.fixture(scope="module")
+def rhq_case(converted: Callable[..., _StudyCase]) -> Path:
+    return converted("rhq").dst
+
+
+def test_rhq_overlay_writes_the_flow_constraint_with_its_bounds(
+    rhq_case: Path,
+) -> None:
+    constraints = _read_json(rhq_case / "constraints" / "generic_constraints.json")[
+        "constraints"
+    ]
+
+    assert [constraint["id"] for constraint in constraints] == list(
+        range(len(constraints))
+    )
+    assert constraints[-1]["name"] == "RHQ_1"
+    assert {
+        row["constraint_id"]
+        for row in _read_rows(rhq_case, "constraints/generic_constraint_bounds.parquet")
+    } == set(range(len(constraints)))
+
+
+@requires_novomodelo_python
+def test_rhq_overlay_case_validates(rhq_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    result = novomodelo.io.validate(str(rhq_case))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
+
+
+@pytest.fixture(scope="module")
+def micropenalties_case(converted: Callable[..., _StudyCase]) -> Path:
+    return converted("micropenalties").dst
+
+
+def test_micropenalties_overlay_writes_the_file_values(
+    micropenalties_case: Path, converted: Callable[..., _StudyCase]
+) -> None:
+    mini = _read_json(converted("mini").dst / "penalties.json")
+    penalties = _read_json(micropenalties_case / "penalties.json")
+
+    assert penalties["line"]["exchange_cost"] == pytest.approx(0.000280)
+    assert penalties["bus"]["excess_cost"] == pytest.approx(0.000360)
+    assert penalties["hydro"]["diversion_cost"] == 0.0
+    assert penalties["hydro"]["spillage_cost"] == pytest.approx(
+        mini["hydro"]["spillage_cost"] * 0.000310 / 0.000300
+    )
+    assert penalties["hydro"]["turbined_cost"] == pytest.approx(
+        mini["hydro"]["turbined_cost"] * 0.000340 / 0.000333
+    )
+    assert (
+        penalties["non_controllable_source"]["curtailment_cost"]
+        == mini["non_controllable_source"]["curtailment_cost"]
+    )
+
+    lines = _read_json(micropenalties_case / "system" / "lines.json")["lines"]
+    fictitious = [line["exchange_cost"] for line in lines if "exchange_cost" in line]
+    assert fictitious
+    assert fictitious == pytest.approx([0.000140] * len(fictitious))
+
+    overrides = micropenalties_case / "constraints" / "penalty_overrides_hydro.parquet"
+    if overrides.exists():
+        assert set(pq.read_table(overrides)["diversion_cost"].to_pylist()) == {0.0}
+
+
+@requires_novomodelo_python
+def test_micropenalties_overlay_case_validates(micropenalties_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    result = novomodelo.io.validate(str(micropenalties_case))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
 
 
 @pytest.mark.parametrize(

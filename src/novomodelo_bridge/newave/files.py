@@ -24,6 +24,8 @@ from novomodelo_bridge.core.libs_index import (
     HIDRELETRICA_FPHA_REDUCAO_CORTES,
     INDEX_FILENAME,
     RESTRICAO_ELETRICA_ESPECIAL,
+    RESTRICAO_VAZAO,
+    RESTRICAO_VAZAO_LIMITES_LPP,
     ConventionalFile,
     ignored_files,
     read_libs_index,
@@ -45,6 +47,8 @@ _NOT_FIXED_COLUMN = frozenset(
         "volumes_referencia",
         "tratamento_fpha",
         "restricao_eletrica",
+        "restricao_vazao",
+        "restricao_vazao_limites_lpp",
         "estacao_bombeamento",
         "estacao_bombeamento_submercado",
     }
@@ -120,12 +124,15 @@ class NewaveFiles:
     volref_saz: Path | None
     shist: Path | None
     adterm: Path | None
+    micropenalidades: Path | None  # not listed in Arquivos; fixed name, any case
     # LIBS files, declared by ``indices.csv`` (None when the index lists none)
     libs_index: Path | None
     polinjus: Path | None
     volumes_referencia: Path | None
     tratamento_fpha: Path | None
     restricao_eletrica: Path | None
+    restricao_vazao: Path | None
+    restricao_vazao_limites_lpp: Path | None
     estacao_bombeamento: Path | None
     estacao_bombeamento_submercado: Path | None
 
@@ -163,7 +170,6 @@ class NewaveFiles:
         from inewave.libs import Indices
         from inewave.newave import Arquivos, Caso
 
-        # --- Step 1: read caso.dat (case-insensitive) --------------------------
         caso_path = find_case_insensitive(directory, "caso.dat")
         if caso_path is None:
             raise SourceFileError(
@@ -182,7 +188,6 @@ class NewaveFiles:
             )
         _LOG.debug("caso.dat -> Arquivos file: %s", arq_filename)
 
-        # --- Step 2: read the Arquivos file ------------------------------------
         arq_path = find_case_insensitive(directory, arq_filename)
         if arq_path is None:
             raise SourceFileError(
@@ -194,7 +199,6 @@ class NewaveFiles:
 
         arq = Arquivos.read(str(arq_path))
 
-        # --- Step 3: resolve required files from Arquivos ----------------------
         def _req(attr: str) -> Path:
             """Resolve a required Arquivos attribute to an existing Path."""
             fname: str = getattr(arq, attr)
@@ -209,21 +213,20 @@ class NewaveFiles:
         ree = _req("ree")
         patamar = _req("patamar")
 
-        # --- Step 4: binary files (not in Arquivos) ----------------------------
         hidr = _resolve_required(directory, "hidr.dat")
         vazoes = _resolve_required(directory, "vazoes.dat")
 
-        # --- Step 4b: LIBS files, only those indices.csv declares ---------------
         libs_index = find_case_insensitive(directory, INDEX_FILENAME)
         libs = read_libs_index(directory, libs_index, Indices.read)
         polinjus = libs.path(HIDRELETRICA_CURVAJUSANTE)
         volumes_referencia = libs.path(HIDRELETRICA_CADASTRO_RESERVATORIO)
         tratamento_fpha = libs.path(HIDRELETRICA_FPHA_REDUCAO_CORTES)
         restricao_eletrica = libs.path(RESTRICAO_ELETRICA_ESPECIAL)
+        restricao_vazao = libs.path(RESTRICAO_VAZAO)
+        restricao_vazao_limites_lpp = libs.path(RESTRICAO_VAZAO_LIMITES_LPP)
         estacao_bombeamento = libs.path(ESTACAO_BOMBEAMENTO)
         estacao_bombeamento_submercado = libs.path(ESTACAO_BOMBEAMENTO_SUBMERCADO)
 
-        # --- Step 5: optional files from Arquivos ------------------------------
         def _opt(attr: str) -> Path | None:
             """Resolve an optional Arquivos attribute, returning None if absent."""
             try:
@@ -250,6 +253,7 @@ class NewaveFiles:
         volref_saz = _opt("volume_referencia_sazonal")
         shist = _opt("shist")
         adterm = _opt("adterm")
+        micropenalidades = find_case_insensitive(directory, "micropenalidades.dat")
 
         return cls(
             directory=directory,
@@ -279,11 +283,14 @@ class NewaveFiles:
             volref_saz=volref_saz,
             shist=shist,
             adterm=adterm,
+            micropenalidades=micropenalidades,
             libs_index=libs_index,
             polinjus=polinjus,
             volumes_referencia=volumes_referencia,
             tratamento_fpha=tratamento_fpha,
             restricao_eletrica=restricao_eletrica,
+            restricao_vazao=restricao_vazao,
+            restricao_vazao_limites_lpp=restricao_vazao_limites_lpp,
             estacao_bombeamento=estacao_bombeamento,
             estacao_bombeamento_submercado=estacao_bombeamento_submercado,
         )
@@ -309,6 +316,11 @@ def unindexed_libs_diagnostic(files: NewaveFiles) -> Diagnostic | None:
             "restricao-eletrica.csv",
             RESTRICAO_ELETRICA_ESPECIAL,
             files.restricao_eletrica,
+        ),
+        ConventionalFile(
+            "restricao-vazao.csv",
+            RESTRICAO_VAZAO,
+            files.restricao_vazao,
         ),
         ConventionalFile(
             "estacao-bombeamento.csv",

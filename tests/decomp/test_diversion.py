@@ -17,12 +17,20 @@ import pandas as pd
 import pytest
 from idecomp.decomp.modelos.dadger import ACDESVIO, ACVMDESV, ACVSVERT
 
+from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.decomp import pipeline
+from novomodelo_bridge.decomp.bounds_accumulator import (
+    BoundContribution,
+    bound_source_label,
+)
+from novomodelo_bridge.decomp.converters.bounds import canal_plant_floor_finding
 from novomodelo_bridge.decomp.converters.cadastro import (
     DiversionChannel,
     EffectiveCadastro,
     OutOfHorizon,
     build_effective_cadastro,
 )
+from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
 
 
@@ -219,3 +227,98 @@ def test_effective_cadastro_diversions_defaults_to_empty_mapping() -> None:
     assert effective.diversions == {}
     assert effective.has_diversion(1) is False
     assert effective.diversion(1, 0) is None
+
+
+def _canal_cadastro(
+    diversions: dict[int, tuple[DiversionChannel | None, ...]],
+) -> EffectiveCadastro:
+    base = pd.DataFrame(
+        {"nome_usina": ["I. SOLTEIRA", "TRES IRMAOS", "ILHA"]},
+        index=pd.Index([34, 43, 50], name="codigo_usina"),
+    )
+    return EffectiveCadastro(
+        base=base, n_stages=2, stage_varying={}, diversions=diversions
+    )
+
+
+_CANAL_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(34, 43, 50))
+_CANAL_43_TO_34: dict[int, tuple[DiversionChannel | None, ...]] = {
+    43: (None, DiversionChannel(downstream=34, limit=None))
+}
+
+
+def _outflow(
+    entity_id: int, lower: float | None, contributor: str, *, axis: str = "outflow"
+) -> BoundContribution:
+    return BoundContribution(
+        family="hydro",
+        entity_id=entity_id,
+        stage_id=0,
+        block_id=None,
+        axis=axis,
+        lower=lower,
+        upper=None,
+        contributor=contributor,
+    )
+
+
+def test_canal_plant_floor_finding_lists_each_record_behind_a_plant_floor() -> None:
+    finding = canal_plant_floor_finding(
+        [_outflow(1, 12.0, "UH"), _outflow(1, 30.0, "HQ_164")],
+        _canal_cadastro(_CANAL_43_TO_34),
+        _CANAL_ID_MAP,
+    )
+
+    assert finding is not None
+    assert (finding.code, finding.severity) == (
+        "hydro-canal-plant-outflow-floor",
+        Severity.WARNING,
+    )
+    assert finding.table is not None
+    assert finding.table.rows == [
+        [43, "TRES IRMAOS", 34, "I. SOLTEIRA", 30.0, "RHQ 164"],
+        [43, "TRES IRMAOS", 34, "I. SOLTEIRA", 12.0, "UH"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("diversions", "contributions"),
+    [
+        pytest.param(
+            {}, [_outflow(2, 12.0, "UH")], id="a-plant-without-a-diversion-target"
+        ),
+        pytest.param(_CANAL_43_TO_34, [_outflow(1, 0.0, "UH")], id="a-floor-of-zero"),
+        pytest.param(
+            _CANAL_43_TO_34,
+            [_outflow(1, 12.0, "UH", axis="turbined")],
+            id="a-bound-on-another-axis",
+        ),
+        pytest.param(
+            {43: (DiversionChannel(downstream=99, limit=None), None)},
+            [_outflow(1, 12.0, "UH")],
+            id="a-target-outside-the-case",
+        ),
+    ],
+)
+def test_canal_plant_floor_finding_is_none_without_a_canal_plant_floor(
+    diversions: dict[int, tuple[DiversionChannel | None, ...]],
+    contributions: list[BoundContribution],
+) -> None:
+    assert (
+        canal_plant_floor_finding(
+            contributions, _canal_cadastro(diversions), _CANAL_ID_MAP
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("contributor", "label"),
+    [("RQ", "RQ"), ("UH_vert", "UH"), ("HQ_164", "RHQ 164"), ("DF", "DF")],
+)
+def test_bound_source_label_names_the_deck_record(contributor: str, label: str) -> None:
+    assert bound_source_label(contributor) == label
+
+
+def test_the_pipeline_keeps_no_copy_of_the_bound_source_label() -> None:
+    assert not hasattr(pipeline, "_bound_source_label")

@@ -14,11 +14,129 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-07
+
+Pairs the bridge with the **novomodelo 0.23.1** release and pins
+`novomodelo-python` to it; convert NEWAVE and DECOMP cases again and run
+novomodelo on them, as both releases change the results.
+
+### Added
+
+#### NEWAVE
+
+- **BREAKING: `convert newave` and `check newave` read `micropenalidades.dat`**
+  and use its micro-penalties, listed in a note; a blank value counts as 0.
+  They stop on a negative entry, or a 0 in INTERCAMBIO, VERTIMENTO EM PERIODOS
+  INDIV. or EXCESSO DE ENERGIA: fix the deck. Results change; reconvert.
+- **`convert newave` converts `modif.dat` VAZMAXT into
+  `constraints/hydro_bounds.parquet`**, only when `dger.dat` REST. DEFL. MAXIMA
+  is 1; a missing value counts as 0. Reconvert NEWAVE cases whose `modif.dat`
+  has VAZMAXT; results change.
+- **`convert newave` converts the flow constraints of `restricao-vazao.csv`**
+  when `dger.dat` REST.HID. VAZAO(RHQ) is 1; a missing value counts as 0.
+  `convert newave` and `check newave` refuse piecewise-linear constraints or
+  an unknown term. Reconvert NEWAVE cases that carry the file; results change.
+
+#### DECOMP
+
+- **`convert decomp` converts the dead-volume filling of `UH` plants**: a plant
+  with an initial dead volume starts at it, fills at its `VM` rates and `DF`
+  outflows, and operates from `UH` field 7. A plant without `VM` rates is still
+  warned about. Reconvert DECOMP cases with a dead volume; results change.
+
+#### Check
+
+- **BREAKING: `check newave` and `check decomp` now exit 1 on a deck with a
+  canal plant whose outflow has a floor**, which they report as the warning
+  `hydro-canal-plant-outflow-floor`. A script that reads the exit code must
+  expect it; DECOMP decks with a diversion and a minimum outflow show it too.
+
+#### Compare and dashboard
+
+- **`dashboard`'s Plant Explorer plots each plant's total inflow**, realized
+  withdrawal, diverted and pumped flows, and its evaporation, minimum turbined
+  flow and minimum outflow violations. The Energy Balance tab sums all but the
+  total inflow for the SIN and for each submarket.
+
+### Changed
+
+#### NEWAVE
+
+- **`convert newave` skips the `modif.dat` block of a plant whose `confhd.dat`
+  MODIF is 0**, as NEWAVE does, and warns with the plant and the records left
+  out. Set MODIF to 1 in `confhd.dat` for a block that should apply, then
+  reconvert; results change for a deck with blocks under MODIF 0.
+- **`convert newave` fills a plant still filling its dead volume at the case's
+  end at its `exph.dat` rate**; it raised the rate to reach the minimum storage
+  by the last stage. The case now ends with the plant partly filled. Reconvert
+  such NEWAVE cases; results change.
+- **`convert newave` repeats the last study year's minimum and maximum thermal
+  generation in the post-study months when `dger.dat` SAZ. GTMIN E GTMAX is 1**,
+  in `constraints/thermal_bounds.parquet`. At 0 or with no such line they stay
+  at the last study month's. Reconvert those NEWAVE cases; results change.
+
+#### DECOMP
+
+- **BREAKING: `convert decomp` and `check decomp` refuse a filling that cannot
+  complete**: `UH` field 7 blank or 1, a second `VM` or `DF` record, or `VM`
+  rates short of the dead volume by field 7. Lengthen `VM`, move field 7 later
+  or merge the records.
+- **`convert decomp` starts a plant marked `NW` at 0 hm3** and gives it no
+  storage value in the boundary cuts. It accepts an `NW` reservoir whose `UH`
+  row gives a volume, which it refused, and ignores the volume, as DECOMP does.
+  Reconvert DECOMP cases; results change.
+- **`convert decomp` writes no cost on the flow a plant diverts (`QDES`)**, as
+  DECOMP does; it used the spillage cost. Reconvert DECOMP cases with a
+  diversion; results change.
+- **`convert decomp` gives a plant still filling its dead volume when the study
+  ends no storage value in the boundary cuts**, as for a plant marked `NW`, and
+  warns, naming it. Reconvert such DECOMP cases with their cuts; results change.
+
+#### Compare and dashboard
+
+- **`dashboard`'s generic-constraint chart plots the violation's P50 and P90**
+  on a second axis. It shades each stage by the share of scenarios that violate
+  it, where it shaded every stage that any scenario violated.
+
+#### All commands
+
+- **The bridge requires inewave 1.18.0 and idecomp 1.21.0 or newer**, the
+  releases that read `micropenalidades.dat`, the `dger.dat` line SAZ. GTMIN E
+  GTMAX and the `dadger.rvN` records VM and DF; installing the bridge into an
+  existing environment upgrades them.
+
 ### Fixed
 
+#### NEWAVE
+
+- **`convert newave --study-months` and `--post-study-months`** started a plant
+  whose filling begins at or after the cutoff with its dead volume full; it now
+  starts at its `exph.dat` dead volume. Reconvert such NEWAVE cases; results
+  change.
+- **`convert newave` wrote a case that did not pass `novomodelo validate`** when
+  an `exph.dat` filling plant had its dead volume already full (100 % or more).
+  The plant now starts at its minimum storage with no filling and is listed in
+  a note. Reconvert such NEWAVE cases.
 - **`convert newave --force` removes a `post_study_stages.json` left in the
   output directory by an earlier `convert decomp`**, which made novomodelo
   refuse the case.
+
+#### DECOMP
+
+- **`convert decomp` reads a blank field inside a `dadger.rvN` or `dadgnl.rvN`
+  record as DECOMP does.** Such decks converted with the later values one stage
+  or block early; a blank `DP` duration or `CD` limit is now refused. Reconvert
+  such DECOMP cases; results change.
+- **`convert decomp` couples a plant that has `AC NUMPOS` and no `AC NPOSNW` on
+  its `NUMPOS` posto**. It used the `hidr.dat` posto, for both the boundary cuts
+  and the recent inflows in `boundary_conditions.json`. Reconvert DECOMP cases;
+  results change for those plants.
+
+#### Check
+
+- **`check decomp` now fails a deck whose boundary cuts need a coupling
+  auxiliary plant that `convert decomp` refuses**, instead of passing it.
+  Convert such a deck with `--no-fcf`.
 
 ## [0.23.0] - 2026-12-04
 

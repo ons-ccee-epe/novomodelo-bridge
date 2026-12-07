@@ -1,4 +1,4 @@
-"""Diversion-channel flow limits, shared by both conversion tracks.
+"""Diversion-channel flow limits and canal-plant outflow floors, shared by both tracks.
 
 The source models write :data:`UNLIMITED_FLOW_M3S` m³/s as a diversion
 channel's flow limit when the channel has none. A novomodelo channel without a
@@ -8,7 +8,9 @@ converted to ``None`` rather than emitted as a finite bound.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Final
 
 from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
@@ -58,5 +60,76 @@ def unlimited_channels_diagnostic(
             columns=["Code", "Name", "Target code", "Target name", "Given (m³/s)"],
             rows=rows,
             justify=["right", "left", "right", "left", "right"],
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class OutflowFloor:
+    """One minimum outflow, in m³/s, that a deck record sets on a plant.
+
+    ``record`` is the deck name the user knows: NEWAVE ``hidr.dat``, ``VAZMIN``,
+    ``VAZMINT``; DECOMP ``UH``, ``RQ``, ``RHQ <n>``.
+    """
+
+    code: int
+    floor_m3s: float
+    record: str
+
+
+def _natural_key(text: str) -> list[str | int]:
+    parts = re.split(r"(\d+)", text.casefold())
+    return [int(part) if index % 2 else part for index, part in enumerate(parts)]
+
+
+def canal_plant_outflow_floor_diagnostic(
+    channels: Mapping[int, int],
+    floors: Iterable[OutflowFloor],
+    names: Mapping[int, str],
+) -> Diagnostic | None:
+    """WARNING listing the canal plants whose deck gives a positive outflow floor.
+
+    ``channels`` maps a canal plant's code to its target's code; ``names`` holds
+    the name of every plant in ``channels``, keys and targets. A row is one
+    (plant, record) with that record's largest floor. ``None`` when no floor
+    of a canal plant is positive.
+    """
+    largest: dict[tuple[int, str], float] = {}
+    for floor in floors:
+        if floor.code in channels and floor.floor_m3s > 0:
+            key = (floor.code, floor.record)
+            largest[key] = max(largest.get(key, 0.0), floor.floor_m3s)
+    if not largest:
+        return None
+    rows = [
+        [code, names[code], channels[code], names[channels[code]], floor, record]
+        for (code, record), floor in sorted(
+            largest.items(), key=lambda item: (item[0][0], _natural_key(item[0][1]))
+        )
+    ]
+    plants = len({code for code, _ in largest})
+    return Diagnostic(
+        code="hydro-canal-plant-outflow-floor",
+        severity=Severity.WARNING,
+        category="Diversion channels",
+        title=f"Canal plants with a minimum outflow ({plants})",
+        summary=(
+            "Each listed plant diverts water through a channel and has a minimum "
+            "outflow. The floor binds the plant's river outflow, its turbined "
+            "plus spilled flow, and not the flow it sends down the channel, so "
+            "the converted case releases at least the floor to the river "
+            "whatever the plant diverts."
+        ),
+        table=DiagnosticTable(
+            columns=[
+                "Code",
+                "Name",
+                "Target code",
+                "Target name",
+                "Floor (m³/s)",
+                "Record",
+            ],
+            rows=rows,
+            justify=["right", "left", "right", "left", "right", "left"],
         ),
     )

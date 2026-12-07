@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from novomodelo_bridge.core.diagnostics import Severity, collect
-from novomodelo_bridge.core.errors import BridgeError, diagnostic_from_exception
+from novomodelo_bridge.core.errors import (
+    BridgeError,
+    FieldParseError,
+    UnsupportedSourceError,
+    diagnostic_from_exception,
+)
 from novomodelo_bridge.core.libs_index import UNREAD_LINES_CODE
 from novomodelo_bridge.core.preflight import (
     CheckItem,
@@ -21,6 +26,11 @@ from novomodelo_bridge.newave import preflight
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.constraints import (
     convert_electric_constraints,
+    convert_flow_constraints,
+)
+from novomodelo_bridge.newave.converters.hydro import convert_hydros
+from novomodelo_bridge.newave.converters.hydro.productivity import (
+    compute_prodt_sin_mean,
 )
 from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.newave.preflight import run_preflight
@@ -29,7 +39,14 @@ from novomodelo_bridge.newave.transition_census import (
     horizon_summaries,
     shortened_horizon_diagnostic,
 )
-from tests.conftest import make_nw_files
+from tests.conftest import (
+    MICROPENALIDADES_GUIDE_ENTRIES,
+    make_nw_files,
+    write_canal_floor_deck,
+    write_flag,
+    write_micropenalidades,
+    write_rhq_overlay,
+)
 
 # Optional field names derived the same way the module does, so the "all present"
 # fixture and the assertions stay in sync with the discovery dataclass.
@@ -50,13 +67,35 @@ def _copy_mini_sistema(tmp_path: Path) -> Path:
 def _all_optionals_present(tmp_path: Path) -> dict[str, Path | None]:
     """Every optional input resolved to a path under *tmp_path* (none absent).
 
-    The electrical-constraint file, the one optional input whose contents
-    preflight reads, is written empty; ``sistema.dat``, whose deficit curves
-    preflight reads, is the mini deck's.
+    The electrical-constraint file and ``micropenalidades.dat``, optional inputs
+    whose contents preflight reads, are written empty (an empty
+    ``micropenalidades.dat`` reads as NEWAVE's defaults); ``sistema.dat``,
+    whose deficit curves preflight reads, is the mini deck's.
     """
     _copy_mini_sistema(tmp_path)
     (tmp_path / "restricao_eletrica.dat").touch()
+    (tmp_path / "micropenalidades.dat").touch()
     return {name: tmp_path / f"{name}.dat" for name in _OPTIONAL_FIELDS}
+
+
+@pytest.fixture
+def translations_stubbed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub the flow translation and the canal-plant floor check for decks of
+    stub files, which hold no confhd.dat to build the id map or the productivity
+    from; TestFlowTranslation and TestCanalFloorCheck run them on real decks."""
+    monkeypatch.setattr(NewaveCase, "id_map", property(lambda _case: None))
+    monkeypatch.setattr(
+        "novomodelo_bridge.newave.converters.hydro.entity.canal_plant_floor_finding",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "novomodelo_bridge.newave.converters.hydro.productivity.compute_prodt_sin_mean",
+        lambda _case: 1.0,
+    )
+    monkeypatch.setattr(
+        "novomodelo_bridge.newave.converters.constraints.convert_flow_constraints",
+        lambda *_args, **_kwargs: None,
+    )
 
 
 class TestRunPreflight:
@@ -72,6 +111,7 @@ class TestRunPreflight:
         assert "source-file-missing" in error_codes
         assert any(not check.passed for check in result.checks)
 
+    @pytest.mark.usefixtures("translations_stubbed")
     def test_absent_optional_yields_ok_with_info_advisory(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -97,11 +137,18 @@ class TestRunPreflight:
         assert "optional-file-absent" not in warning_codes
         assert all(check.passed for check in result.checks)
 
+    @pytest.mark.usefixtures("translations_stubbed")
     def test_complete_case_yields_ok(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+        # modif.dat and restricao-vazao.csv are present, and a dger.dat without
+        # REST. DEFL. MAXIMA or REST.HID. VAZAO(RHQ) reads as off.
+        switches = TestSwitchAdvisory._switches(
+            restricao_defluencia=1, restricoes_rhq=1
+        )
+        monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
 
         result = run_preflight(tmp_path)
 
@@ -109,12 +156,17 @@ class TestRunPreflight:
         assert result.diagnostics == []
         assert all(check.passed for check in result.checks)
 
+    @pytest.mark.usefixtures("translations_stubbed")
     def test_tab_in_a_fixed_column_file_yields_warnings(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
         files.clast.write_text("    1 A\n\t2 B\n", encoding="utf-8")
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+        switches = TestSwitchAdvisory._switches(
+            restricao_defluencia=1, restricoes_rhq=1
+        )
+        monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
 
         result = run_preflight(tmp_path)
 
@@ -220,13 +272,16 @@ class TestSwitchAdvisory:
         assert any(d.severity is Severity.ERROR for d in result.diagnostics)
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
 
+    @pytest.mark.usefixtures("translations_stubbed")
     def test_run_preflight_stays_ok_with_a_switched_off_input(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An INFO advisory never turns the verdict."""
         files = make_nw_files(tmp_path, **_all_optionals_present(tmp_path))
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
-        switches = self._switches(agrupamento_livre=0)
+        switches = self._switches(
+            agrupamento_livre=0, restricao_defluencia=1, restricoes_rhq=1
+        )
         monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
 
         result = run_preflight(tmp_path)
@@ -318,6 +373,7 @@ class TestElectricFileAdvisory:
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
 
 
+@pytest.mark.usefixtures("translations_stubbed")
 class TestDeficitCurveCheck:
     """``check newave`` prices the deficit curves as ``convert newave`` does."""
 
@@ -376,6 +432,93 @@ class TestDeficitCurveCheck:
         assert "no readable code" in check.detail
         assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
             "source-field-parse"
+        ]
+
+
+@pytest.mark.usefixtures("translations_stubbed")
+class TestMicropenaltyCheck:
+    """``check newave`` reads ``micropenalidades.dat`` as ``convert newave`` does."""
+
+    _LABEL = "Micro-penalties in micropenalidades.dat"
+
+    @staticmethod
+    def _guide_entries_with(label: str, value: str) -> list[tuple[str, str]]:
+        return [
+            (entry, value if entry == label else given)
+            for entry, given in MICROPENALIDADES_GUIDE_ENTRIES
+        ]
+
+    @staticmethod
+    def _run(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        entries: list[tuple[str, str]] | None,
+    ) -> PreflightResult:
+        present = _all_optionals_present(tmp_path)
+        if entries is None:
+            present["micropenalidades"] = None
+        else:
+            write_micropenalidades(tmp_path / "micropenalidades.dat", entries)
+        files = make_nw_files(tmp_path, **present)
+        monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+        switches = TestSwitchAdvisory._switches(
+            restricao_defluencia=1, restricoes_rhq=1
+        )
+        monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
+        return run_preflight(tmp_path)
+
+    def test_a_zero_exchange_micro_penalty_will_not_convert(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entries = self._guide_entries_with("INTERCAMBIO", ".000000")
+
+        result = self._run(tmp_path, monkeypatch, entries)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is False
+        assert check.detail is not None
+        assert "INTERCAMBIO" in check.detail
+        assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
+            "source-unsupported"
+        ]
+
+    def test_a_negative_micro_penalty_will_not_convert(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entries = self._guide_entries_with("VERTIMENTO FIO DAGUA", "-.00010")
+
+        result = self._run(tmp_path, monkeypatch, entries)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is False
+        assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
+            "source-field-parse"
+        ]
+
+    def test_the_guide_deck_micro_penalties_pass_and_are_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result = self._run(tmp_path, monkeypatch, list(MICROPENALIDADES_GUIDE_ENTRIES))
+
+        assert result.verdict is PreflightVerdict.OK
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is True
+        assert [(d.code, d.severity) for d in result.diagnostics] == [
+            ("newave-micropenalties-read", Severity.INFO)
+        ]
+
+    def test_an_absent_micropenalidades_file_adds_no_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result = self._run(tmp_path, monkeypatch, None)
+
+        assert all(c.label != self._LABEL for c in result.checks)
+        assert not [
+            d.code
+            for d in result.diagnostics
+            if d.code.startswith(("micropenalidades-", "newave-micropenalties-"))
         ]
 
 
@@ -720,3 +863,227 @@ class TestElectricTranslation:
         case = spy.call_args.args[0]
         assert case.post_study_months == 18
         assert case.horizon.total_stages == 71
+
+
+class TestFlowTranslation:
+    """``check newave`` runs ``convert newave``'s flow-constraint step on a
+    restricao-vazao.csv that ``dger.dat`` switches on, writing nothing: it
+    fails where the step stops, with the step's diagnostic, and warns as the
+    step warns."""
+
+    _LABEL = "LIBS flow restrictions translatable"
+    _LPP = (
+        "&RHQ-LS-LPP-VOLI; cod_rest; indice_reta; coef_angular; coef_linear\n"
+        "RHQ-LS-LPP-VOLI ; 1; 1; 0.5; 100.0\n"
+    )
+
+    @staticmethod
+    def _deck(
+        tmp_path: Path, *, formula: str | None = None, extra: str = "", switch: int = 1
+    ) -> Path:
+        """The RHQ overlay deck with constraint 1's formula replaced by
+        *formula*, *extra* appended to its restricao-vazao.csv and
+        ``REST.HID. VAZAO(RHQ)`` set to *switch*, each when given."""
+        deck = write_rhq_overlay(tmp_path / "deck")
+        flow = deck / "restricao-vazao.csv"
+        text = flow.read_text(encoding="utf-8")
+        if formula is not None:
+            text = text.replace("qdef(20) + qdef(21)", formula)
+        flow.write_text(text + extra, encoding="utf-8")
+        write_flag(deck / "dger.dat", "REST.HID. VAZAO(RHQ)", 21, switch)
+        return deck
+
+    @staticmethod
+    def _convert(deck: Path) -> None:
+        case = NewaveCase.from_directory(deck)
+        convert_flow_constraints(
+            case, case.id_map, prod_media_sin=compute_prodt_sin_mean(case)
+        )
+
+    def test_a_constraint_convert_refuses_fails_with_the_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        deck = self._deck(tmp_path, formula="ger_usih(4)")
+        with pytest.raises(FieldParseError) as refused:
+            self._convert(deck)
+        converted = diagnostic_from_exception(refused.value, context="Conversion")
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert (failed.label, failed.detail) == (self._LABEL, str(refused.value))
+        [checked] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert (checked.code, checked.summary, checked.notes) == (
+            converted.code,
+            converted.summary,
+            converted.notes,
+        )
+
+    def test_lpp_flow_constraints_fail_as_not_converted_yet(
+        self, tmp_path: Path
+    ) -> None:
+        deck = self._deck(tmp_path, extra=self._LPP)
+        with pytest.raises(UnsupportedSourceError) as refused:
+            self._convert(deck)
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert (failed.label, failed.detail) == (self._LABEL, str(refused.value))
+        assert failed.detail is not None
+        assert "not converted yet" in failed.detail
+
+    def test_a_constraint_convert_accepts_adds_no_item_and_no_finding(
+        self, tmp_path: Path
+    ) -> None:
+        result = run_preflight(self._deck(tmp_path))
+
+        assert self._LABEL not in [c.label for c in result.checks]
+        assert not [
+            d for d in result.diagnostics if d.code.startswith("rhq-constraint-")
+        ]
+
+    def test_the_warnings_convert_raises_are_raised(self, tmp_path: Path) -> None:
+        deck = self._deck(tmp_path, formula="qdef(20) + qdef(9999)")
+        with collect() as converted:
+            self._convert(deck)
+        raised = [d for d in converted if d.code.startswith("rhq-constraint-")]
+
+        result = run_preflight(deck)
+
+        assert [d.code for d in raised] == ["rhq-constraint-skipped"]
+        assert [
+            d for d in result.diagnostics if d.code.startswith("rhq-constraint-")
+        ] == raised
+        assert result.verdict is PreflightVerdict.WARNINGS
+
+    def test_a_file_switched_off_in_dger_is_not_translated(
+        self, tmp_path: Path
+    ) -> None:
+        result = run_preflight(self._deck(tmp_path, formula="ger_usih(4)", switch=0))
+
+        assert self._LABEL not in [c.label for c in result.checks]
+        [off] = [d for d in result.diagnostics if d.code == "dger-switch-off"]
+        assert "restricao-vazao.csv" in off.title
+
+    def test_the_mini_deck_adds_no_item(self, newave_mini_deck: Path) -> None:
+        result = run_preflight(newave_mini_deck)
+
+        assert self._LABEL not in [c.label for c in result.checks]
+
+    def test_study_months_above_the_deck_skips_the_translation(
+        self, tmp_path: Path
+    ) -> None:
+        result = run_preflight(
+            self._deck(tmp_path, formula="ger_usih(4)"), study_months=54
+        )
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert self._LABEL not in [c.label for c in result.checks]
+
+
+class TestCanalFloorCheck:
+    """``check newave`` reports the canal plants with a minimum outflow as
+    ``convert newave`` does, reading ``modif.dat`` without the findings the
+    conversion raises about it, and fails where the ``CDESVIO`` records cannot
+    be read."""
+
+    _LABEL = "modif.dat diversion records readable"
+    _CODE = "hydro-canal-plant-outflow-floor"
+    _BILLINGS = " USINA    118                               BILLINGS"
+    _SERRA_FACAO = " USINA     21                               SERRA FACAO"
+    _ROW = [118, "BILLINGS", 119, "HENRY BORDEN", 15.0, "VAZMIN"]
+
+    def test_a_canal_plant_with_a_floor_is_warned_as_convert_warns(
+        self, tmp_path: Path
+    ) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck",
+            self._BILLINGS,
+            " VAZMIN       15",
+            " CDESVIO 119 100.",
+            " NUMBAS        3",
+            self._SERRA_FACAO,
+            " VAZMIN        7",
+        )
+        case = NewaveCase.from_directory(deck)
+        with collect() as converted:
+            convert_hydros(case, case.id_map)
+
+        result = run_preflight(deck)
+
+        [warning] = [d for d in result.diagnostics if d.code == self._CODE]
+        assert warning.severity is Severity.WARNING
+        assert warning.table is not None
+        assert warning.table.rows == [self._ROW]
+        assert [d for d in converted if d.code == self._CODE] == [warning]
+        assert {d.code for d in converted} >= {
+            "modif-block-skipped-unmodified-plant",
+            "modif-permanent-override-unsupported",
+        }
+        assert not [
+            d for d in result.diagnostics if d.code.startswith(("modif-", "diversion-"))
+        ]
+        assert result.verdict is PreflightVerdict.WARNINGS
+
+    def test_a_canal_switch_off_in_dger_is_not_warned(self, tmp_path: Path) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck",
+            self._BILLINGS,
+            " VAZMIN       15",
+            " CDESVIO 119 100.",
+            canal_desvio=0,
+        )
+
+        result = run_preflight(deck)
+
+        assert self._CODE not in {d.code for d in result.diagnostics}
+        assert all(check.passed for check in result.checks)
+
+    @pytest.mark.parametrize("canal_desvio", [1, 0])
+    def test_a_record_convert_refuses_fails_with_the_refusal(
+        self, tmp_path: Path, canal_desvio: int
+    ) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck",
+            self._BILLINGS,
+            " CDESVIO 118 100.",
+            canal_desvio=canal_desvio,
+        )
+        case = NewaveCase.from_directory(deck)
+        with pytest.raises(FieldParseError) as refused:
+            convert_hydros(case, case.id_map)
+        converted = diagnostic_from_exception(refused.value, context="Conversion")
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert (failed.label, failed.detail) == (self._LABEL, str(refused.value))
+        assert "diverts to itself" in str(refused.value)
+        [checked] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert (checked.code, checked.summary, checked.notes) == (
+            converted.code,
+            converted.summary,
+            converted.notes,
+        )
+
+    def test_study_months_above_the_deck_skips_the_check(self, tmp_path: Path) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck", self._BILLINGS, " CDESVIO 118 100."
+        )
+
+        result = run_preflight(deck, study_months=54)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert self._LABEL not in [c.label for c in result.checks]
+
+    def test_the_mini_deck_is_not_warned_and_adds_no_item(
+        self, newave_mini_deck: Path
+    ) -> None:
+        result = run_preflight(newave_mini_deck)
+
+        assert self._CODE not in {d.code for d in result.diagnostics}
+        assert self._LABEL not in [c.label for c in result.checks]

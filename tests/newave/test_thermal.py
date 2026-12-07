@@ -532,6 +532,166 @@ class TestConvertThermalBoundsClastModificacoes:
         assert a.loc[12:23, "min_generation_mw"].tolist() == pytest.approx([80.0] * 12)
 
 
+class TestThermalBoundsSeasonalPostStudy:
+    """SAZ. GTMIN E GTMAX at 1 repeats the last study year's months over the
+    post-study; 0 or absent freezes December. The cost stays frozen either way."""
+
+    _ID_MAP = NewaveIdMap(
+        subsystem_ids=[1, 2], hydro_codes=[], thermal_codes=[10, 20, 30]
+    )
+    _MIN_BY_MONTH = [30.0] * 4 + [0.0] * 4 + [30.0] * 4
+    _MAX_BY_MONTH = [100.0 * 0.5 * 0.9995] * 4 + [100.0 * 0.9 * 0.9995] * 8
+
+    @staticmethod
+    def _expt(*rows: tuple[str, float, datetime, datetime | None]) -> MagicMock:
+        """EXPT.DAT overrides of plant 10 as (type, value, start, end)."""
+        expt = MagicMock()
+        expt.expansoes = pd.DataFrame(
+            {
+                "codigo_usina": [10] * len(rows),
+                "tipo": [row[0] for row in rows],
+                "modificacao": [row[1] for row in rows],
+                "data_inicio": [row[2] for row in rows],
+                "data_fim": [row[3] if row[3] else pd.NaT for row in rows],
+            }
+        )
+        return expt
+
+    def _seasonal_expt(self) -> MagicMock:
+        """Plant 10 with GTMIN over January-April and September-December 2023, and
+        an FCMAX of 50 over January-April 2023 so the maximum varies too."""
+        return self._expt(
+            ("POTEF", 100.0, datetime(2023, 1, 1), None),
+            ("FCMAX", 50.0, datetime(2023, 1, 1), datetime(2023, 4, 1)),
+            ("GTMIN", 30.0, datetime(2023, 1, 1), datetime(2023, 4, 1)),
+            ("GTMIN", 30.0, datetime(2023, 9, 1), datetime(2023, 12, 1)),
+        )
+
+    def _rows(
+        self,
+        tmp_path,
+        flag: int | None,
+        expt: MagicMock,
+        *,
+        study_years: int = 1,
+        study_months: int | None = None,
+        modificacoes: pd.DataFrame | None = None,
+    ) -> pd.DataFrame:
+        """Plant 10 (EE) over its study years plus one post-study year, by stage."""
+        from novomodelo_bridge.newave.converters.thermal import convert_thermal_bounds
+
+        conft, clast, term = _thermal_readers()
+        conft.usinas.loc[conft.usinas["codigo_usina"] == 10, "usina_existente"] = "EE"
+        clast.modificacoes = modificacoes
+        dger = _make_thermal_dger()
+        dger.num_anos_estudo = study_years
+        dger.num_anos_pos_estudo = 1
+        dger.num_anos_manutencao_utes = 0
+        dger.sazonaliza_gtmin_gtmax = flag
+        case = make_case(
+            make_nw_files(tmp_path, expt=tmp_path / "expt.dat"),
+            conft=conft,
+            clast=clast,
+            term=term,
+            dger=dger,
+            expt=expt,
+            horizon=study_horizon(dger, study_months=study_months),
+        )
+        table = convert_thermal_bounds(case, self._ID_MAP)
+        assert table is not None
+        df = table.to_pandas()
+        return (
+            df[df["thermal_id"] == self._ID_MAP.thermal_id(10)]
+            .sort_values("stage_id")
+            .set_index("stage_id")
+        )
+
+    def test_the_switch_on_repeats_the_last_study_years_months(self, tmp_path) -> None:
+        rows = self._rows(tmp_path, 1, self._seasonal_expt())
+
+        assert len(rows) == 24
+        assert rows.loc[12:23, "min_generation_mw"].tolist() == pytest.approx(
+            self._MIN_BY_MONTH
+        )
+        assert rows.loc[12:23, "max_generation_mw"].tolist() == pytest.approx(
+            self._MAX_BY_MONTH
+        )
+        assert rows.loc[12:23, "min_generation_mw"].tolist() == pytest.approx(
+            rows.loc[0:11, "min_generation_mw"].tolist()
+        )
+        assert rows.loc[12:23, "max_generation_mw"].tolist() == pytest.approx(
+            rows.loc[0:11, "max_generation_mw"].tolist()
+        )
+
+    @pytest.mark.parametrize("flag", [0, None], ids=["zero", "absent"])
+    def test_the_switch_off_keeps_the_december_freeze(
+        self, tmp_path, flag: int | None
+    ) -> None:
+        rows = self._rows(tmp_path, flag, self._seasonal_expt())
+
+        assert rows.loc[12:23, "min_generation_mw"].tolist() == pytest.approx(
+            [30.0] * 12
+        )
+        assert rows.loc[12:23, "max_generation_mw"].tolist() == pytest.approx(
+            [100.0 * 0.9 * 0.9995] * 12
+        )
+
+    def test_the_cost_stays_frozen_at_december_with_the_switch_on(
+        self, tmp_path
+    ) -> None:
+        modificacoes = pd.DataFrame(
+            {
+                "codigo_usina": [10],
+                "nome_usina": ["TERMO_A"],
+                "data_inicio": [datetime(2024, 3, 1)],
+                "data_fim": [pd.NaT],
+                "custo": [999.0],
+            }
+        )
+
+        rows = self._rows(tmp_path, 1, self._seasonal_expt(), modificacoes=modificacoes)
+
+        assert rows.loc[11:23, "cost_per_mwh"].tolist() == pytest.approx([50.0] * 13)
+        assert rows.loc[12:23, "min_generation_mw"].tolist() == pytest.approx(
+            self._MIN_BY_MONTH
+        )
+
+    def test_a_post_study_entrant_repeats_its_snapshot_years_months(
+        self, tmp_path
+    ) -> None:
+        expt = self._expt(
+            ("POTEF", 100.0, datetime(2024, 1, 1), None),
+            ("GTMIN", 30.0, datetime(2024, 1, 1), datetime(2024, 5, 1)),
+            ("GTMIN", 80.0, datetime(2024, 6, 1), None),
+        )
+
+        rows = self._rows(tmp_path, 1, expt)
+
+        assert rows.loc[0:11, "max_generation_mw"].tolist() == pytest.approx([0.0] * 12)
+        assert rows.loc[12:23, "min_generation_mw"].tolist() == pytest.approx(
+            [30.0] * 5 + [80.0] * 7
+        )
+        assert (rows.loc[12:23, "max_generation_mw"] > 0.0).all()
+
+    def test_a_shortened_study_repeats_the_twelve_stages_before_its_end(
+        self, tmp_path
+    ) -> None:
+        rows = self._rows(
+            tmp_path, 1, self._seasonal_expt(), study_years=2, study_months=18
+        )
+
+        assert len(rows) == 30
+        assert rows.loc[18:29, "min_generation_mw"].tolist() == pytest.approx(
+            [0.0, 0.0, 30.0, 30.0, 30.0, 30.0] + [0.0] * 6
+        )
+        assert rows.loc[18:29, "min_generation_mw"].tolist() == pytest.approx(
+            rows.loc[6:17, "min_generation_mw"].tolist()
+        )
+        assert rows.loc[18:29, "max_generation_mw"].tolist() == pytest.approx(
+            rows.loc[6:17, "max_generation_mw"].tolist()
+        )
+
+
 # ---------------------------------------------------------------------------
 # TERM.DAT minimum-generation regimes and table emission
 # ---------------------------------------------------------------------------

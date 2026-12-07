@@ -120,6 +120,14 @@ def test_hydro_water_withdrawal_axis_is_lower_only_stage_level() -> None:
     assert spec.block_eligible is False
 
 
+def test_hydro_filling_axis_is_lower_only_stage_level() -> None:
+    spec = axis_spec("hydro", "filling")
+    assert spec.family == "hydro"
+    assert spec.lower_column == "filling_min_rate_m3s"
+    assert spec.upper_column is None
+    assert spec.block_eligible is False
+
+
 def test_hydro_thermal_pumping_axes_resolve_to_their_specs() -> None:
     """Each hydro, thermal and pumping axis resolves to its :class:`AxisSpec`
     columns and block eligibility."""

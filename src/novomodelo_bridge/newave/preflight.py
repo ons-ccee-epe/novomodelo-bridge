@@ -12,8 +12,10 @@ It contains no Typer code and writes no file, so it is unit-testable with mocks
 and reusable by both the CLI command and, later, the ``--dry-run`` path. It reads
 the contents of ``dger.dat``, of the deficit curves of ``sistema.dat`` and of
 the electrical-constraint file, and runs ``convert newave``'s electric-constraint
-step on a file that holds records; the inputs those steps do not read are
-checked only at the discovery/structural level.
+step on a file that holds records, its flow-constraint step on a
+restricao-vazao.csv that ``dger.dat`` switches on, and its report of the canal
+plants with a minimum outflow on a modif.dat; the inputs those steps do not read
+are checked only at the discovery/structural level.
 
 The verdict is ``WILL_NOT_CONVERT`` if any check failed, else ``WARNINGS`` if any
 ``WARNING`` diagnostic was emitted, else ``OK``.
@@ -55,6 +57,7 @@ if TYPE_CHECKING:
 _DISCOVERY_LABEL = "File discovery (caso.dat → arquivos.dat)"
 _PREFLIGHT_CONTEXT = "Preflight"
 _DEFICIT_LABEL = "Deficit curve of each submarket in sistema.dat"
+_MICROPENALTY_LABEL = "Micro-penalties in micropenalidades.dat"
 
 
 def _structural_checks(src: Path, files: NewaveFiles) -> list[CheckItem]:
@@ -103,8 +106,9 @@ def run_preflight(
     :class:`Diagnostic` and the result is returned immediately with verdict
     ``WILL_NOT_CONVERT`` — nothing propagates. On successful discovery it adds the
     required-files-present check, a per-absent-optional advisory (``INFO``),
-    the ``dger.dat`` advisories, the ``sistema.dat`` deficit-curve check and
-    structural sanity checks, then computes the verdict. *study_months* and
+    the ``dger.dat`` advisories, the ``sistema.dat`` deficit-curve check, the
+    ``micropenalidades.dat`` check and structural sanity checks, then computes
+    the verdict. *study_months* and
     *post_study_months* are ``convert newave``'s options as given; ``None``
     checks the deck's study and post-study.
 
@@ -152,6 +156,10 @@ def run_preflight(
     checks.append(deficit_check)
     diagnostics.extend(deficit_diags)
 
+    micropenalty_checks, micropenalty_diags = _micropenalty_check(case)
+    checks.extend(micropenalty_checks)
+    diagnostics.extend(micropenalty_diags)
+
     checks.extend(_structural_checks(src, files))
 
     return PreflightResult(
@@ -176,13 +184,32 @@ def _dger_advisories(
         )
     horizon_checks, horizon_diags = _horizon_advisory(case)
     switch_checks, switch_diags = _switch_advisory(case.files, switches)
+    horizon_passed = all(check.passed for check in horizon_checks)
     electric_checks, electric_diags = (
         _electric_file_advisory(case, switches.restricao_eletrica)
-        if all(check.passed for check in horizon_checks)
+        if horizon_passed
         else ([], [])
     )
-    return [*horizon_checks, *switch_checks, *electric_checks], finalize_diagnostics(
-        [*horizon_diags, *switch_diags, *electric_diags]
+    flow_checks, flow_diags = (
+        _flow_translation(case)
+        if horizon_passed
+        and case.files.restricao_vazao is not None
+        and switches.restricao_vazao.on
+        else ([], [])
+    )
+    canal_checks, canal_diags = (
+        _canal_floor_check(case)
+        if horizon_passed and case.files.modif is not None
+        else ([], [])
+    )
+    return [
+        *horizon_checks,
+        *switch_checks,
+        *electric_checks,
+        *flow_checks,
+        *canal_checks,
+    ], finalize_diagnostics(
+        [*horizon_diags, *switch_diags, *electric_diags, *flow_diags, *canal_diags]
     )
 
 
@@ -304,6 +331,66 @@ def _electric_translation(
     return [], found
 
 
+def _flow_translation(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The flow constraints converted as ``convert newave`` converts them,
+    writing nothing: the diagnostics the conversion raises, and a failed check
+    with its diagnostic where it stops. What building the id map reports is
+    left to the conversion."""
+    from novomodelo_bridge.newave.converters.constraints import (
+        convert_flow_constraints,
+    )
+    from novomodelo_bridge.newave.converters.hydro.productivity import (
+        compute_prodt_sin_mean,
+    )
+
+    found: list[Diagnostic] = []
+    try:
+        with collect():
+            id_map = case.id_map
+        with collect() as found:
+            convert_flow_constraints(
+                case, id_map, prod_media_sin=compute_prodt_sin_mean(case)
+            )
+    except Exception as exc:
+        failed = CheckItem(
+            label="LIBS flow restrictions translatable",
+            passed=False,
+            detail=str(exc),
+        )
+        return [failed], [
+            *found,
+            diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT),
+        ]
+    return [], found
+
+
+def _canal_floor_check(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The canal plants with a minimum outflow, found as ``convert newave`` finds
+    them, writing nothing: the WARNING, and a failed check with its diagnostic
+    where the ``CDESVIO`` records cannot be read. What building the id map
+    reports is left to the conversion."""
+    from novomodelo_bridge.newave.converters.hydro.entity import (
+        canal_plant_floor_finding,
+    )
+
+    try:
+        with collect():
+            id_map = case.id_map
+        finding = canal_plant_floor_finding(case, id_map)
+    except Exception as exc:
+        failed = CheckItem(
+            label="modif.dat diversion records readable",
+            passed=False,
+            detail=str(exc),
+        )
+        return [failed], [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)]
+    return [], [] if finding is None else [finding]
+
+
 def _deficit_curve_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]:
     """The deficit curves read as ``convert newave`` reads them: a failed check
     carrying the conversion's diagnostic for a curve it refuses."""
@@ -324,6 +411,37 @@ def _deficit_curve_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]
             detail=f"{counted(real, 'submarket')} priced",
         ),
         [],
+    )
+
+
+def _micropenalty_check(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The micro-penalties of ``micropenalidades.dat`` read as ``convert newave``
+    reads them, writing nothing: what the read reports, and a failed check with
+    its diagnostic for an entry the conversion refuses. No check without the
+    file."""
+    from novomodelo_bridge.newave.converters.network import micropenalty_values
+
+    if case.files.micropenalidades is None:
+        return [], []
+    try:
+        with collect() as found:
+            micropenalty_values(case)
+    except BridgeError as exc:
+        return (
+            [CheckItem(label=_MICROPENALTY_LABEL, passed=False, detail=str(exc))],
+            [*found, diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)],
+        )
+    return (
+        [
+            CheckItem(
+                label=_MICROPENALTY_LABEL,
+                passed=True,
+                detail="every entry convertible",
+            )
+        ],
+        found,
     )
 
 

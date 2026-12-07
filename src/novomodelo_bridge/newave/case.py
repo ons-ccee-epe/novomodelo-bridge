@@ -45,6 +45,7 @@ from inewave.newave import (
     Ghmin,
     Hidr,
     Manutt,
+    Micropenalidades,
     Modif,
     Patamar,
     Penalid,
@@ -232,8 +233,23 @@ class NewaveCase:
         return Adterm.read(str(path)) if path is not None else None
 
     @cached_property
+    def micropenalidades(self) -> Micropenalidades | None:
+        path = self.files.micropenalidades
+        return Micropenalidades.read(str(path)) if path is not None else None
+
+    @cached_property
     def restricao_eletrica(self) -> Restricoes | None:
         path = self.files.restricao_eletrica
+        return Restricoes.read(str(path)) if path is not None else None
+
+    @cached_property
+    def restricao_vazao(self) -> Restricoes | None:
+        path = self.files.restricao_vazao
+        return Restricoes.read(str(path)) if path is not None else None
+
+    @cached_property
+    def restricao_vazao_limites_lpp(self) -> Restricoes | None:
+        path = self.files.restricao_vazao_limites_lpp
         return Restricoes.read(str(path)) if path is not None else None
 
     @cached_property

@@ -28,6 +28,10 @@ listed, for the track to leave its constraint out.
 A condition's connectives ``&`` and ``|`` are written ``and`` and ``or``, the
 only ones novomodelo reads.
 
+A hydraulic flow formula has its own entry point,
+:func:`translate_flow_formula`, and its own terms (:data:`FLOW_TERMS`): a linear
+combination of flows, with no condition, name, reference or data term.
+
 Every other name a text cites, and the formula of the restriction an
 ``re(R)`` cites, translates to the node the track's
 :class:`TranslationScope` gives. The translated text inlines, folds and
@@ -149,6 +153,16 @@ TERMS: Mapping[str, TermRule] = {
     "ger_conjh": TermRule("hydro_generation", TermShape.MACHINE_SET, "hydros"),
 }
 
+#: The terms of a hydraulic flow formula. They stay out of :data:`TERMS`: an
+#: electrical formula would otherwise accept them.
+FLOW_TERMS: Mapping[str, TermRule] = {
+    "qtur": TermRule("hydro_turbined", TermShape.ENTITY, "hydros"),
+    "qver": TermRule("hydro_spillage", TermShape.ENTITY, "hydros"),
+    "qdef": TermRule("hydro_outflow", TermShape.ENTITY, "hydros"),
+    "qdes": TermRule("hydro_diversion", TermShape.ENTITY, "hydros"),
+    "qbom": TermRule("pumping_flow", TermShape.ENTITY, "pumping_stations"),
+}
+
 #: The entity each ``code_map`` table holds, as an outside term names what the
 #: case lacks.
 ENTITY_KINDS: Mapping[str, str] = {
@@ -157,6 +171,7 @@ ENTITY_KINDS: Mapping[str, str] = {
     "ncs_pee": "renewable park",
     "submarkets": "submarket",
     "contracts": "contract",
+    "pumping_stations": "pumping station",
 }
 
 #: Each load term that is an LP term in the source model, with the term that
@@ -277,6 +292,10 @@ def translate_call(
     if (reason := tables.not_converted.get(call.name)) is not None:
         term.check_arguments()
         return NotConverted(render(call), reason)
+    return _neutral_or_outside(term, rule)
+
+
+def _neutral_or_outside(term: _TermCall, rule: TermRule) -> Node | OutsideHit:
     try:
         return _neutral_call(term, rule)
     except _Outside as outside:
@@ -319,6 +338,64 @@ def _neutral_call(term: _TermCall, rule: TermRule) -> Node:
                 ),
             )
     raise term.malformed("wrong number of arguments")
+
+
+def translate_flow_formula(
+    text: str, tables: EntityTables, *, context: str
+) -> Translation:
+    """Translate a hydraulic flow formula: numbers, signs, ``+ - * /`` and
+    parentheses around :data:`FLOW_TERMS` calls, each call translated as
+    :func:`translate_call` translates a source term.
+
+    A call on an entity outside *tables* is written as ``0`` and listed in
+    :attr:`Translation.outside`. *context* names where the formula is written
+    (``"restricao-vazao.csv: RHQ 4 formula"``); every error message starts
+    with it.
+
+    Raises
+    ------
+    MalformedElectricalExpression
+        *text* does not parse; it holds any other construct, such as a call
+        outside :data:`FLOW_TERMS`, a name, a ``se`` or an ``re``; a call is
+        malformed (:func:`translate_call`); or the result is not linear
+        (:func:`~novomodelo_bridge.core.electrical_lowering.check_lowering`).
+    """
+    source = parse_in_context(parse_expression, text, context)
+    where = _where(text, context)
+    outside: dict[OutsideHit, None] = {}
+
+    def translate(node: Node) -> Node:
+        match node:
+            case Number():
+                return node
+            case Unary(op, operand):
+                return Unary(op, translate(operand))
+            case Binary(op, left, right):
+                return Binary(op, translate(left), translate(right))
+            case Group(inner):
+                return Group(translate(inner))
+            case Call(name) if name in FLOW_TERMS:
+                rule = FLOW_TERMS[name]
+                translated = _neutral_or_outside(
+                    _TermCall(node, rule.shape, tables, where), rule
+                )
+                if isinstance(translated, OutsideHit):
+                    outside[translated] = None
+                    return Number("0")
+                return translated
+        raise MalformedElectricalExpression(
+            f"{where}: {render(node)} is not a flow term; a flow formula holds "
+            f"numbers, + - * / and the terms {', '.join(FLOW_TERMS)}"
+        )
+
+    translated = translate(source)
+    check_lowering(translated, source, where, lambda _name: None)
+    return Translation(
+        render(translated),
+        tuple(outside),
+        any(isinstance(node, Call) for node in iter_nodes(translated)),
+        (),
+    )
 
 
 def bus_load_sum(tables: EntityTables) -> Node:

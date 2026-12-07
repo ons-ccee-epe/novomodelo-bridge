@@ -11,16 +11,20 @@ The source model couples its boundary cut plant by plant:
 
 Only a reservoir (``tipo_regulacao`` ``M``/``S``) takes a storage term, priced
 above its minimum volume. The inflow-lag terms are evaluated on each plant's
-coupling posto (``AC NPOSNW``, else the ``hidr.dat`` posto) and on the
-``vazoes`` tables with the artificial postos computed, while novomodelo's lag state
-follows the inflow the case carries: the plant's operation inflow, except for
-the plants of an NW group that takes NEWAVE's split
+coupling posto (``AC NPOSNW``, else ``AC NUMPOS``, else the ``hidr.dat`` posto,
+each in force at the last stage) and on the ``vazoes`` tables with the
+artificial postos computed, while novomodelo's lag state follows the inflow the
+case carries: the plant's operation inflow, except for the plants of an NW
+group that takes NEWAVE's split
 (:class:`~novomodelo_bridge.decomp.scenarios.NwInflowSplit`), which carry that
-split. Over the stages before the last one, which have a single scenario, the
-difference is returned as a per-depth offset for the mapper to fold
-(:func:`coupling_lag_offsets`). In the last stage it varies by scenario, so a
-plant whose coupling inflow differs there gets an auxiliary hydro that carries
-the difference (:func:`plan_coupling_auxiliaries`).
+split. The coupling posto is the operation posto of the last stage wherever no
+``AC NPOSNW`` is declared, not of every stage: the operation inflow reads the
+stage-0 posto, which a dated ``AC NUMPOS`` can change. Over the stages before
+the last one, which have a single scenario, the difference is returned as a
+per-depth offset for the mapper to fold (:func:`coupling_lag_offsets`). In the
+last stage it varies by scenario, so a plant whose coupling inflow differs there
+gets an auxiliary hydro that carries the difference
+(:func:`plan_coupling_auxiliaries`).
 """
 
 from __future__ import annotations
@@ -36,7 +40,9 @@ from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.inflow_windows import month_window
 from novomodelo_bridge.core.pandas_utils import as_int
 from novomodelo_bridge.decomp.converters.cadastro import is_reservoir
+from novomodelo_bridge.decomp.fcf.cortes import read_cortesh
 from novomodelo_bridge.decomp.fcf.mapper import HydroCoupling
+from novomodelo_bridge.decomp.filling import read_filling
 from novomodelo_bridge.decomp.scenarios import (
     VAZOES_FILE,
     ObservationTables,
@@ -48,12 +54,13 @@ from novomodelo_bridge.decomp.scenarios import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
     from datetime import date
 
     import pandas as pd
-    from idecomp.decomp import Dadger
+    from idecomp.decomp import Dadger, Vazoes
 
+    from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
     from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
@@ -95,11 +102,16 @@ class BorrowedOwner:
 
 @dataclass(frozen=True)
 class CouplingResolution:
-    """Every converted hydro's coupling, plus the plants that borrow or have none."""
+    """Every converted hydro's coupling, plus the plants that borrow or have none.
+
+    ``unpriced_fillings`` holds the codes whose storage term the past-case rule
+    alone withholds (see :func:`resolve_couplings`), in ``id_map.hydro_codes`` order.
+    """
 
     couplings: tuple[HydroCoupling, ...]
     borrowed: tuple[BorrowedOwner, ...]
     unowned: tuple[int, ...]
+    unpriced_fillings: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -146,11 +158,16 @@ def resolve_couplings(
     id_map: DecompIdMap,
     effective: EffectiveCadastro,
     complexo_components: Mapping[int, Sequence[int]],
+    *,
+    past_case_fillings: Collection[int],
 ) -> CouplingResolution:
     """Resolve the cut row each converted hydro takes.
 
     The downstream walk and the storage floor read the last stage, where the
-    cut attaches. A walk that reaches a complex component stops at the
+    cut attaches. A reservoir that does not operate at the last stage (an
+    ``NW`` plant, or a filling plant in *past_case_fillings*, the codes of
+    :attr:`~novomodelo_bridge.decomp.filling.DeckFilling.past_case_codes`) takes
+    no storage term. A walk that reaches a complex component stops at the
     complex. A plant whose walk finds no row is left uncoupled and listed in
     ``unowned``.
     """
@@ -162,10 +179,13 @@ def resolve_couplings(
         for component in components
     }
     stage = effective.n_stages - 1
+    dormant = set(id_map.dormant_hydro_codes)
+    past_case = set(past_case_fillings)
 
     couplings: list[HydroCoupling] = []
     borrowed: list[BorrowedOwner] = []
     unowned: list[int] = []
+    unpriced: list[int] = []
     for hydro_id, code in enumerate(id_map.hydro_codes):
         if code in row_of:
             owner, via_complex = code, False
@@ -180,7 +200,14 @@ def resolve_couplings(
             borrowed.append(BorrowedOwner(code, owner, via_complex=False))
         if via_complex:
             borrowed.append(BorrowedOwner(code, owner, via_complex=True))
-        takes_storage = (owner == code or via_complex) and is_reservoir(effective, code)
+        would_take_storage = (
+            (owner == code or via_complex)
+            and code not in dormant
+            and is_reservoir(effective, code)
+        )
+        takes_storage = would_take_storage and code not in past_case
+        if would_take_storage and not takes_storage:
+            unpriced.append(code)
         couplings.append(
             HydroCoupling(
                 hydro_id=hydro_id,
@@ -192,7 +219,9 @@ def resolve_couplings(
                 ),
             )
         )
-    return CouplingResolution(tuple(couplings), tuple(borrowed), tuple(unowned))
+    return CouplingResolution(
+        tuple(couplings), tuple(borrowed), tuple(unowned), tuple(unpriced)
+    )
 
 
 def _first_downstream_owner(
@@ -476,7 +505,10 @@ def plan_coupling_auxiliaries(
             path=VAZOES_FILE,
             field=coupling_name,
         )
-    resolution = resolve_couplings(plant_codes, id_map, effective, complexo_components)
+    # The plan reads only the row each hydro takes, which no storage rule changes.
+    resolution = resolve_couplings(
+        plant_codes, id_map, effective, complexo_components, past_case_fillings=()
+    )
 
     auxiliaries: list[CouplingAuxiliary] = []
 
@@ -523,6 +555,53 @@ def plan_coupling_auxiliaries(
         if index not in coupled and code in effective.base.index:
             add(code, index, None, [0.0] * len(fan))
     return tuple(sorted(auxiliaries, key=lambda auxiliary: auxiliary.hydro_id))
+
+
+def plan_case_coupling_auxiliaries(
+    case: DecompCase, vazoes: Vazoes, effective: EffectiveCadastro
+) -> tuple[CouplingAuxiliary, ...]:
+    """The auxiliary coupling plants the deck's boundary cuts need; none when
+    the deck has no cut files. Plans only: the caller reports them.
+
+    Raises
+    ------
+    FieldParseError, UnsupportedSourceError
+        As :func:`plan_coupling_auxiliaries`.
+    """
+    cut_files = case.files.boundary_cut_files()
+    if cut_files is None:
+        return ()
+    # TRACKED NOVOMODELO-GAP (C26): novomodelo's lag state follows each hydro's
+    # own inflow, so a cut row's last-stage coupling inflow that differs from
+    # it rides on an auxiliary plant's inflow.
+    return plan_coupling_auxiliaries(
+        vazoes,
+        effective,
+        case.id_map,
+        case.calendar,
+        read_cortesh(cut_files[0]).plant_codes,
+        read_complexo_components(case.dadger),
+    )
+
+
+def resolve_case_couplings(
+    case: DecompCase, effective: EffectiveCadastro, plant_codes: Sequence[int]
+) -> CouplingResolution:
+    """Resolve the cut row each converted hydro of *case* takes, reading the
+    deck's ``CX`` complexes and its fillings past the case.
+
+    Raises
+    ------
+    FieldParseError
+        As :func:`~novomodelo_bridge.decomp.filling.read_filling`.
+    """
+    return resolve_couplings(
+        plant_codes,
+        case.id_map,
+        effective,
+        read_complexo_components(case.dadger),
+        past_case_fillings=read_filling(case, effective).past_case_codes,
+    )
 
 
 def coupling_auxiliary_lag_offsets(

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core.diagnostics import (
     Severity,
@@ -21,6 +22,7 @@ from novomodelo_bridge.decomp.converters.ncs import (
     convert_ncs_factors,
     convert_ncs_stats,
     convert_non_controllable_sources,
+    pq_block_generation,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
@@ -150,6 +152,30 @@ class TestRegistry:
             convert_non_controllable_sources(_case(_StubDadger(pq)), _ID_MAP)
 
 
+_PQ_MID = "PQ  SE_PCH     1    1    3000      2800  2.5"
+_PQ_SHORT = "PQ  S_PCH      2    1    1000"
+
+
+def _read_pq(tmp_path: Path, *lines: str) -> Dadger:
+    path = tmp_path / "dadger.rv0"
+    path.write_text("\n".join(lines) + "\n", encoding="latin-1")
+    return Dadger.read(str(path))
+
+
+class TestPqBlockGeneration:
+    def test_a_blank_pq_generation_reads_0_at_its_own_patamar(
+        self, tmp_path: Path
+    ) -> None:
+        generation = pq_block_generation(_read_pq(tmp_path, _PQ_MID), _calendar())
+        assert generation == {(1, "SE_PCH"): ((3000.0, 0.0, 2800.0),) * 3}
+
+    def test_a_pq_record_short_of_the_patamar_count_reads_its_missing_blocks_as_0(
+        self, tmp_path: Path
+    ) -> None:
+        generation = pq_block_generation(_read_pq(tmp_path, _PQ_SHORT), _calendar())
+        assert generation == {(2, "S_PCH"): ((1000.0, 0.0, 0.0),) * 3}
+
+
 class TestStats:
     def test_availability_fraction_with_inheritance(self) -> None:
         stats = convert_ncs_stats(_case(_StubDadger(_pq_frame())), _ID_MAP).to_pandas()
@@ -181,8 +207,6 @@ class TestFactors:
             assert weighted == pytest.approx(stage.total_hours, rel=1e-12)
 
     def test_an_idle_block_under_a_positive_mean_is_reported_per_source(self) -> None:
-        from novomodelo_bridge.core.diagnostics import collect
-
         frame = pd.DataFrame(
             [
                 {

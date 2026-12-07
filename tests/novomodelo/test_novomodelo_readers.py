@@ -39,6 +39,7 @@ from novomodelo_bridge.novomodelo.readers import (
     StageCount,
     _load_entity_bus_map,
     hydro_home_bus,
+    inflow_non_negativity_method,
     novomodelo_software_version,
     read_novomodelo_block_hours,
     read_novomodelo_bus_aggregates,
@@ -71,7 +72,9 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_lp_max_generation,
     read_novomodelo_network_lines,
     read_novomodelo_non_controllable_sources,
+    read_novomodelo_past_defluences,
     read_novomodelo_productivity_detail,
+    read_novomodelo_pumping_stations,
     read_novomodelo_required_entities,
     read_novomodelo_required_generic_constraints,
     read_novomodelo_scenario_weights,
@@ -1853,6 +1856,60 @@ class TestReadNovomodeloLines:
         assert warning.notes[-1].startswith(reason)
 
 
+class TestReadNovomodeloPumpingStations:
+    @staticmethod
+    def _write_stations(tmp_path: Path, stations: list[dict]) -> Path:
+        system_dir = tmp_path / "system"
+        system_dir.mkdir(parents=True)
+        (system_dir / "pumping_stations.json").write_text(
+            json.dumps({"pumping_stations": stations}), encoding="utf-8"
+        )
+        return tmp_path / "output"
+
+    def test_present_returns_the_stations(self, tmp_path: Path) -> None:
+        stations = [{"id": 0, "source_hydro_id": 1, "destination_hydro_id": 2}]
+        out = self._write_stations(tmp_path, stations)
+
+        with dx.collect() as collected:
+            assert read_novomodelo_pumping_stations(out) == stations
+
+        assert dx.finalize_diagnostics(collected) == []
+
+    def test_an_absent_file_is_a_case_without_pumping(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        with dx.collect() as collected:
+            assert read_novomodelo_pumping_stations(out) == []
+
+        assert dx.finalize_diagnostics(collected) == []
+
+    def test_a_station_without_a_source_or_destination_plant_is_no_stations_and_one_warning(
+        self, tmp_path: Path
+    ) -> None:
+        complete = {"id": 0, "source_hydro_id": 1, "destination_hydro_id": 2}
+        for index, broken in enumerate(
+            (
+                {"id": 1, "source_hydro_id": 1},
+                {"id": 1, "source_hydro_id": "1", "destination_hydro_id": 3},
+            )
+        ):
+            out = self._write_stations(tmp_path / str(index), [complete, broken])
+
+            with dx.collect() as collected:
+                assert read_novomodelo_pumping_stations(out) == []
+                assert read_novomodelo_pumping_stations(out) == []
+
+            [warning] = dx.finalize_diagnostics(collected)
+            assert warning.code == "report-file-unreadable"
+            assert warning.severity is Severity.WARNING
+            assert warning.title == "system/pumping_stations.json could not be read"
+            assert "shows no pumped flow at the plants" in warning.summary
+            assert warning.notes[-1] == (
+                "Reason: a pumping station without a source or destination plant"
+            )
+
+
 class TestReadNovomodeloFphaFitConfig:
     def test_reads_each_fit_range_per_stage(self, tmp_path: Path) -> None:
         write_stages_json(tmp_path, {0: [(0, 1.0)], 1: [(0, 1.0)]})
@@ -1956,6 +2013,39 @@ class TestReadNovomodeloHydroBlockOperation:
         assert frame["incremental_inflow_m3s"].to_list() == [-5.0, 7.0]
 
 
+class TestInflowNonNegativityMethod:
+    @pytest.mark.parametrize(
+        ("config", "method"),
+        [
+            ({"modeling": {"inflow_non_negativity": {"method": "penalty"}}}, "penalty"),
+            ({"modeling": {"inflow_non_negativity": {"method": "none"}}}, "none"),
+            ({"modeling": {"inflow_non_negativity": {}}}, "truncation_with_penalty"),
+            ({"modeling": {}}, "truncation_with_penalty"),
+            ({}, "truncation_with_penalty"),
+        ],
+    )
+    def test_a_config_gives_its_method_or_the_default(
+        self, config: dict[str, object], method: str
+    ) -> None:
+        assert inflow_non_negativity_method(config) == method
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"modeling": []},
+            {"modeling": None},
+            {"modeling": {"inflow_non_negativity": []}},
+            {"modeling": {"inflow_non_negativity": {"method": 3}}},
+            {"modeling": {"inflow_non_negativity": {"method": None}}},
+        ],
+    )
+    def test_a_malformed_section_raises_value_error(
+        self, config: dict[str, object]
+    ) -> None:
+        with pytest.raises(ValueError, match="modeling|inflow_non_negativity"):
+            inflow_non_negativity_method(config)
+
+
 class TestReadNovomodeloInflowNonNegativityMethod:
     @staticmethod
     def _write_config(directory: Path, text: str) -> None:
@@ -2020,6 +2110,221 @@ class TestReadNovomodeloInflowNonNegativityMethod:
 
         with pytest.raises(NovomodeloReadError, match="config.json"):
             read_novomodelo_inflow_non_negativity_method(out)
+
+
+class TestReadNovomodeloPastDefluences:
+    _WINDOW = {"start_date": "2026-03-07", "end_date": "2026-03-14", "value_m3s": 490.0}
+    _EFFECT_CLAUSE = "counts no water released before the study"
+
+    @staticmethod
+    def _write_boundary_conditions(directory: Path, content: object) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        text = content if isinstance(content, str) else json.dumps(content)
+        (directory / "boundary_conditions.json").write_text(text, encoding="utf-8")
+
+    def _read_one_warning(self, out: Path) -> dx.Diagnostic:
+        with dx.collect() as collected:
+            assert read_novomodelo_past_defluences(out, absence_is_finding=False) == {}
+            assert read_novomodelo_past_defluences(out, absence_is_finding=False) == {}
+
+        [warning] = dx.finalize_diagnostics(collected)
+        assert warning.code == "report-file-unreadable"
+        assert warning.severity is Severity.WARNING
+        assert self._EFFECT_CLAUSE in warning.summary
+        return warning
+
+    def test_present_returns_the_windows_by_releasing_plant(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+        earlier = {
+            "start_date": "2026-02-28",
+            "end_date": "2026-03-07",
+            "value_m3s": 444,
+        }
+        self._write_boundary_conditions(
+            tmp_path,
+            {
+                "hydros": [
+                    {"hydro_id": 5, "storage_hm3": 100.0},
+                    {"hydro_id": 109, "past_defluences": [self._WINDOW, earlier]},
+                ]
+            },
+        )
+
+        with dx.collect() as collected:
+            windows = read_novomodelo_past_defluences(out, absence_is_finding=True)
+
+        assert windows == {109: [self._WINDOW, {**earlier, "value_m3s": 444.0}]}
+        assert all(type(w["value_m3s"]) is float for w in windows[109])
+        assert dx.finalize_diagnostics(collected) == []
+
+    def test_a_plant_without_past_outflows_is_left_out(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+        self._write_boundary_conditions(
+            tmp_path,
+            {
+                "hydros": [
+                    {"hydro_id": 5, "past_defluences": []},
+                    {"hydro_id": 7, "storage_hm3": 100.0},
+                    {"hydro_id": 109, "past_defluences": [self._WINDOW]},
+                ]
+            },
+        )
+
+        assert read_novomodelo_past_defluences(out, absence_is_finding=False) == {
+            109: [self._WINDOW]
+        }
+
+    @pytest.mark.parametrize("asked", [True, False], ids=["asked", "not-asked"])
+    def test_an_absent_file_is_no_windows_and_a_note_only_when_asked(
+        self, tmp_path: Path, asked: bool
+    ) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        with dx.collect() as collected:
+            assert read_novomodelo_past_defluences(out, absence_is_finding=asked) == {}
+
+        found = dx.finalize_diagnostics(collected)
+        if not asked:
+            assert found == []
+            return
+        [note] = found
+        assert note.code == "report-file-missing"
+        assert note.severity is Severity.INFO
+        assert self._EFFECT_CLAUSE in note.summary
+        assert note.notes == [f"Path: {tmp_path / 'boundary_conditions.json'}"]
+
+    def test_a_file_that_is_not_json_is_no_windows_and_one_warning(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+        self._write_boundary_conditions(tmp_path, "{not json")
+
+        warning = self._read_one_warning(out)
+
+        assert warning.notes[0] == f"Path: {tmp_path / 'boundary_conditions.json'}"
+        assert warning.notes[-1].startswith("Reason: JSONDecodeError: ")
+
+    def test_a_window_without_its_dates_or_value_is_no_windows_and_one_warning(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+        no_end = {"start_date": "2026-03-07", "value_m3s": 490.0}
+        self._write_boundary_conditions(
+            tmp_path,
+            {
+                "hydros": [
+                    {"hydro_id": 109, "past_defluences": [self._WINDOW]},
+                    {"hydro_id": 110, "past_defluences": [self._WINDOW, no_end]},
+                ]
+            },
+        )
+
+        warning = self._read_one_warning(out)
+
+        assert warning.notes[-1] == (
+            "Reason: a past outflow window without its dates or value"
+        )
+
+    @pytest.mark.parametrize(
+        "window",
+        [
+            {"start_date": "2026-03-07", "end_date": "2026-03-14"},
+            {"start_date": "2026-03-07", "end_date": "2026-03-14", "value_m3s": "490"},
+            {"start_date": "2026-03-07", "end_date": "2026-03-14", "value_m3s": True},
+            {"start_date": "2026-03-07", "end_date": "2026-03-14", "value_m3s": None},
+            {"start_date": "07/03/2026", "end_date": "2026-03-14", "value_m3s": 490.0},
+            {"start_date": "2026-03-07", "end_date": 20260314, "value_m3s": 490.0},
+            "2026-03-07",
+        ],
+    )
+    def test_a_window_with_an_unusable_date_or_value_is_one_warning(
+        self, tmp_path: Path, window: object
+    ) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+        self._write_boundary_conditions(
+            tmp_path, {"hydros": [{"hydro_id": 109, "past_defluences": [window]}]}
+        )
+
+        warning = self._read_one_warning(out)
+
+        assert warning.notes[-1] == (
+            "Reason: a past outflow window without its dates or value"
+        )
+
+    @pytest.mark.parametrize(
+        ("content", "reason"),
+        [
+            ("[]", "no list of hydro plants"),
+            ({"hydros": {"hydro_id": 109}}, "no list of hydro plants"),
+            ({"hydros": [{"past_defluences": []}]}, "a hydro plant without an id"),
+            ({"hydros": [{"hydro_id": "109"}]}, "a hydro plant without an id"),
+            ({"hydros": [{"hydro_id": True}]}, "a hydro plant without an id"),
+            ({"hydros": [109]}, "a hydro plant without an id"),
+            (
+                {"hydros": [{"hydro_id": 109, "past_defluences": None}]},
+                "past outflows that are not a list of windows",
+            ),
+            (
+                {"hydros": [{"hydro_id": 109, "past_defluences": {"start_date": 1}}]},
+                "past outflows that are not a list of windows",
+            ),
+        ],
+    )
+    def test_a_file_without_a_list_of_plants_with_windows_is_one_warning(
+        self, tmp_path: Path, content: object, reason: str
+    ) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+        self._write_boundary_conditions(tmp_path, content)
+
+        assert self._read_one_warning(out).notes[-1] == f"Reason: {reason}"
+
+    @pytest.mark.parametrize("content", [{}, {"thermals": []}, {"hydros": []}])
+    def test_a_file_without_plants_is_no_windows_and_no_finding(
+        self, tmp_path: Path, content: dict[str, object]
+    ) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+        self._write_boundary_conditions(tmp_path, content)
+
+        with dx.collect() as collected:
+            assert read_novomodelo_past_defluences(out, absence_is_finding=True) == {}
+
+        assert dx.finalize_diagnostics(collected) == []
+
+    def test_reads_the_output_directory_file_when_the_case_root_has_none(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        self._write_boundary_conditions(
+            out, {"hydros": [{"hydro_id": 109, "past_defluences": [self._WINDOW]}]}
+        )
+
+        assert read_novomodelo_past_defluences(out, absence_is_finding=True) == {
+            109: [self._WINDOW]
+        }
+
+    def test_the_case_root_file_wins_over_the_output_directory_one(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        for directory, plant in ((tmp_path, 109), (out, 110)):
+            self._write_boundary_conditions(
+                directory,
+                {"hydros": [{"hydro_id": plant, "past_defluences": [self._WINDOW]}]},
+            )
+
+        assert read_novomodelo_past_defluences(out, absence_is_finding=True) == {
+            109: [self._WINDOW]
+        }
 
 
 class TestReadNovomodeloLineBounds:

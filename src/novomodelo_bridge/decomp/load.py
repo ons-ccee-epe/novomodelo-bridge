@@ -54,8 +54,9 @@ def dp_block_loads(
 ) -> dict[tuple[int, int], tuple[float, ...]]:
     """Read ``DP`` into ``{(bus_id, stage_index): (MW per block)}``, no ANDE.
 
-    Missing load values (the fictitious subsystem's blank fields) read as
-    0.0. Block counts must match the calendar's per-stage block structure.
+    A load no record gives (a blank field, as the fictitious subsystem leaves
+    them, or a column absent from ``DP``) reads as 0.0. Block counts must match
+    the calendar's per-stage block structure.
     """
     dp = as_frame(dadger.dp(df=True))
     if dp is None or dp.empty:
@@ -78,7 +79,7 @@ def dp_block_loads(
             )
         bus = id_map.bus_id(int(row["codigo_submercado"]))
         loads[(bus, stage_index)] = tuple(
-            0.0 if pd.isna(row[f"carga_{k}"]) else float(row[f"carga_{k}"])
+            0.0 if pd.isna(load := row.get(f"carga_{k}")) else float(load)
             for k in range(1, n_blocks + 1)
         )
     return loads

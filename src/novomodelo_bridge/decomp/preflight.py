@@ -56,16 +56,19 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     ac_register_table,
     ac_registers_present,
     topology_varies_diagnostic,
+    unregulated_runofriver_codes,
 )
 from novomodelo_bridge.decomp.converters.tailrace_flow import (
     piecewise_tailrace_codes,
     resolve_tailrace_flow,
 )
+from novomodelo_bridge.decomp.fcf.coupling import plan_case_coupling_auxiliaries
 from novomodelo_bridge.decomp.files import (
     REGISTER_COMMENT_PREFIX,
     discover_decomp_files,
     unindexed_libs_diagnostic,
 )
+from novomodelo_bridge.decomp.filling import filling_shortfall, read_filling
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -115,6 +118,8 @@ _DEFICIT_LABEL = "CD deficit curves are convertible"
 _TREE_SHAPE_LABEL = "Tree shape is a trunk with one terminal fan"
 _TAILRACE_LABEL = "VL/VU/VA tailrace lateral-flow records"
 _SPLIT_PLANT_LABEL = "Split plant frequency halves resolvable"
+_COUPLING_AUXILIARIES_LABEL = "Coupling auxiliaries"
+_FILLING_LABEL = "Dead-volume filling"
 
 
 def _typed_failure_diagnostics(exc: Exception) -> list[Diagnostic]:
@@ -769,16 +774,125 @@ def _split_plant_unit_groups(
         return None, [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
 
 
+def _coupling_auxiliaries_check(
+    case: DecompCase, vazoes: Vazoes, effective: EffectiveCadastro
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """Plan the auxiliary coupling plants the boundary cuts need, as the default
+    conversion (the one that imports the cuts) does: a refusal fails the check
+    with the text ``convert decomp`` reports. No item without cut files."""
+    if case.files.boundary_cut_files() is None:
+        return [], []
+    try:
+        auxiliaries = plan_case_coupling_auxiliaries(case, vazoes, effective)
+    except (FieldParseError, ValueError) as exc:
+        detail = str(exc)
+        if "--no-fcf" not in detail:
+            detail += (
+                "; convert decomp --no-fcf converts the deck without the boundary cuts"
+            )
+        failed = CheckItem(
+            label=_COUPLING_AUXILIARIES_LABEL, passed=False, detail=detail
+        )
+        return [failed], _typed_failure_diagnostics(exc)
+    detail = (
+        f"{counted(len(auxiliaries), 'coupling auxiliary', 'coupling auxiliaries')}"
+        " planned"
+        if auxiliaries
+        else "no coupling auxiliary is needed"
+    )
+    planned = CheckItem(label=_COUPLING_AUXILIARIES_LABEL, passed=True, detail=detail)
+    return [planned], []
+
+
+def _dead_volume_filling_check(
+    case: DecompCase, effective: EffectiveCadastro, calendar: list[OperativeStage]
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """Read the dead-volume filling and weigh its ``VM`` rates by the calendar's
+    stage hours, as ``convert decomp`` does: a refusal fails the check with the
+    text it reports. No item without a filling plant that enters inside the case."""
+    try:
+        filling = read_filling(case, effective)
+        filling_shortfall(
+            filling,
+            [stage.total_hours for stage in calendar],
+            names=effective.plant_names(),
+            path=case.files.dadger,
+        )
+    except (FieldParseError, UnsupportedSourceError) as exc:
+        failed = CheckItem(label=_FILLING_LABEL, passed=False, detail=str(exc))
+        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
+    in_case = len(filling.plants) - len(filling.past_case_codes)
+    if not in_case:
+        return [], []
+    filled = CheckItem(
+        label=_FILLING_LABEL,
+        passed=True,
+        detail=f"{counted(in_case, 'plant')} filled by the entry",
+    )
+    return [filled], []
+
+
+def _canal_plant_floor_check(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    *,
+    effective: EffectiveCadastro,
+    census: ConstraintCensus,
+    pumping_ids: Mapping[int, int],
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The canal plants with a minimum outflow, found as ``convert decomp`` finds
+    them from the same ``RQ``/``UH`` and single-plant ``HQ`` floors, writing
+    nothing: the WARNING, and a failed check where the floors cannot be read.
+    What the conversion reports while reading them is left to it."""
+    from novomodelo_bridge.decomp.converters.bounds import (
+        canal_plant_floor_finding,
+        convert_hydro_bounds,
+    )
+    from novomodelo_bridge.decomp.converters.single_term_bounds import (
+        single_term_bound_contributions,
+    )
+
+    try:
+        with collect():
+            default_floors = convert_hydro_bounds(
+                case,
+                id_map,
+                effective=effective,
+                unregulated_codes=unregulated_runofriver_codes(
+                    effective, id_map.operated_hydro_codes
+                ),
+            )
+            single_term = single_term_bound_contributions(
+                case,
+                id_map,
+                census=census,
+                pumping_station_ids=pumping_ids,
+                effective=effective,
+            )
+            finding = canal_plant_floor_finding(
+                [*default_floors, *single_term], effective, id_map
+            )
+    except Exception as exc:
+        failed = CheckItem(
+            label="Canal-plant outflow floors", passed=False, detail=str(exc)
+        )
+        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
+    return [], [] if finding is None else [finding]
+
+
 def _cadastro_and_constraint_checks(
     case: DecompCase,
     dadger: Dadger,
     id_map: DecompIdMap,
     calendar: list[OperativeStage],
+    vazoes: Vazoes | None,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """The checks that read the cadastro and the split plant's frequency
     halves, the LIBS electrical file, ``dadgnl`` and the special constraints,
-    then :func:`_libs_electrical_translation`, which needs what they read and
-    runs only when all of them read it."""
+    then :func:`_canal_plant_floor_check` and :func:`_libs_electrical_translation`,
+    which need what they read and run only when it was read. The coupling
+    auxiliaries need the effective cadastro and *vazoes* (``None`` when
+    unreadable)."""
     from novomodelo_bridge.decomp.converters.cadastro import (
         build_effective_cadastro,
     )
@@ -832,6 +946,19 @@ def _cadastro_and_constraint_checks(
         checks.extend(split_checks)
         diagnostics.extend(split_diags)
 
+        filling_checks, filling_diags = _dead_volume_filling_check(
+            case, effective, calendar
+        )
+        checks.extend(filling_checks)
+        diagnostics.extend(filling_diags)
+
+        if vazoes is not None:
+            coupling_checks, coupling_diags = _coupling_auxiliaries_check(
+                case, vazoes, effective
+            )
+            checks.extend(coupling_checks)
+            diagnostics.extend(coupling_diags)
+
     model, electrical_checks, electrical_diags = _libs_electrical_read(case, calendar)
     checks.extend(electrical_checks)
     diagnostics.extend(electrical_diags)
@@ -857,6 +984,17 @@ def _cadastro_and_constraint_checks(
     )
     checks.extend(sc_checks)
     diagnostics.extend(sc_diags)
+
+    if effective is not None and census is not None:
+        canal_checks, canal_diags = _canal_plant_floor_check(
+            case,
+            id_map,
+            effective=effective,
+            census=census,
+            pumping_ids=pumping_ids,
+        )
+        checks.extend(canal_checks)
+        diagnostics.extend(canal_diags)
 
     source = files.libs_restricao_eletrica
     if (
@@ -982,6 +1120,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
         diagnostics.extend(deficit_diags)
 
         checks.append(_load_factor_check(case, id_map))
+        vazoes: Vazoes | None = None
         try:
             vazoes = Vazoes.read(str(files.vazoes))
         except Exception as exc:
@@ -995,7 +1134,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
             diagnostics.extend(shape_diags)
 
         content_checks, content_diags = _cadastro_and_constraint_checks(
-            case, dadger, id_map, calendar
+            case, dadger, id_map, calendar, vazoes
         )
         checks.extend(content_checks)
         diagnostics.extend(content_diags)

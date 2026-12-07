@@ -67,6 +67,24 @@ def test_polinjus_parses_when_file_present(tmp_path: Path) -> None:
     mock_uh.read.assert_called_once_with(str(polinjus_path))
 
 
+def test_micropenalidades_is_none_when_file_absent(tmp_path: Path) -> None:
+    case = NewaveCase(files=make_nw_files(tmp_path))
+    with patch("novomodelo_bridge.newave.case.Micropenalidades") as mock_micro:
+        assert case.micropenalidades is None
+    mock_micro.read.assert_not_called()
+
+
+def test_micropenalidades_parses_once_when_file_present(tmp_path: Path) -> None:
+    path = tmp_path / "micropenalidades.dat"
+    case = NewaveCase(files=make_nw_files(tmp_path, micropenalidades=path))
+    with patch("novomodelo_bridge.newave.case.Micropenalidades") as mock_micro:
+        sentinel = object()
+        mock_micro.read.return_value = sentinel
+        assert case.micropenalidades is sentinel
+        assert case.micropenalidades is sentinel  # cached
+    mock_micro.read.assert_called_once_with(str(path))
+
+
 def test_newave_case_exph_none_when_absent(tmp_path: Path) -> None:
     case = NewaveCase(files=make_nw_files(tmp_path))  # exph defaults to None
     with patch("novomodelo_bridge.newave.case.Exph") as mock_exph:

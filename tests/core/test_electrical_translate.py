@@ -25,6 +25,7 @@ from novomodelo_bridge.core.electrical_language import (
     render,
 )
 from novomodelo_bridge.core.electrical_translate import (
+    FLOW_TERMS,
     EntityTables,
     NamedText,
     NotConverted,
@@ -33,9 +34,11 @@ from novomodelo_bridge.core.electrical_translate import (
     Translator,
     load_term_diagnostic,
     translate_call,
+    translate_flow_formula,
 )
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.core.outside_terms import OutsideTerm
+from novomodelo_bridge.novomodelo.constraint_expr import SUPPORTED_KINDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -699,3 +702,147 @@ def test_an_lp_term_is_a_call_other_than_data_through_the_cited_expressions(
     )
 
     assert _translator(scope).formula(text, context=_CONTEXT).has_lp_term is has_lp_term
+
+
+# A flow formula reads hydro and pumping flows: plants 1, 2 and 7 map to ids 0,
+# 1 and 3, and pumping station 7 to id 2.
+_FLOW_CONTEXT = "restricao-vazao.csv: RHQ 4 formula"
+
+_FLOW_TABLES = EntityTables(
+    code_map={"hydros": {1: 0, 2: 1, 7: 3}, "pumping_stations": {7: 2}},
+    machine_sets={},
+    contract_kinds={},
+    lines=frozenset(),
+    idle={},
+)
+
+
+def _flow(text: str) -> Translation:
+    return translate_flow_formula(text, _FLOW_TABLES, context=_FLOW_CONTEXT)
+
+
+@pytest.mark.parametrize(
+    ("source", "neutral"),
+    [
+        ("qtur(7)", "hydro_turbined(3)"),
+        ("qver(7)", "hydro_spillage(3)"),
+        ("qdef(7)", "hydro_outflow(3)"),
+        ("qdes(7)", "hydro_diversion(3)"),
+        ("qbom(7)", "pumping_flow(2)"),
+    ],
+)
+def test_each_flow_term_becomes_its_hydro_or_pumping_variable(
+    source: str, neutral: str
+) -> None:
+    assert _flow(source) == Translation(neutral, (), has_lp_term=True, load_terms=())
+
+
+def test_every_flow_variable_is_one_novomodelo_reads() -> None:
+    assert {rule.neutral for rule in FLOW_TERMS.values()} <= SUPPORTED_KINDS
+
+
+@pytest.mark.parametrize(
+    ("source", "neutral"),
+    [
+        (
+            "3qtur(1) + 1.5qver(2)",
+            "3 * hydro_turbined(0) + 1.5 * hydro_spillage(1)",
+        ),
+        ("2 qdef(1) - qdes(2)", "2 * hydro_outflow(0) - hydro_diversion(1)"),
+        (
+            "-(qdef(1) + qbom(7)) / 2",
+            "-(hydro_outflow(0) + pumping_flow(2)) / 2",
+        ),
+        ("qdef(1) * 0.5 + 10", "hydro_outflow(0) * 0.5 + 10"),
+    ],
+)
+def test_a_flow_formula_is_a_linear_combination_of_its_terms(
+    source: str, neutral: str
+) -> None:
+    translated = _flow(source)
+
+    assert translated.text == neutral
+    assert translated.outside == ()
+    assert translated.load_terms == ()
+    assert translated.not_converted == ()
+
+
+def test_a_flow_formula_without_a_term_has_no_lp_term() -> None:
+    assert not _flow("2 + 3").has_lp_term
+
+
+def test_the_flow_terms_are_not_electrical_terms() -> None:
+    with pytest.raises(MalformedElectricalExpression, match="unknown function 'qdef'"):
+        _translated("qdef(7)")
+
+
+@pytest.mark.parametrize(
+    "construct",
+    [
+        "ger_usih(1)",
+        "foo(3)",
+        "demanda_sin()",
+        "val_demanda(1)",
+        "re(4)",
+        "se(qdef(1) > 3, 1, 2)",
+        "carga_ande",
+    ],
+)
+def test_a_construct_that_is_no_flow_term_is_refused_naming_it(
+    construct: str,
+) -> None:
+    with pytest.raises(MalformedElectricalExpression) as err:
+        _flow(f"2 * qdef(1) + {construct}")
+
+    message = str(err.value)
+    assert message.startswith(_FLOW_CONTEXT)
+    assert f": {construct} " in message
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("qdef(1) * qdef(2)", "not linear"),
+        ("qdef(1) / qdef(2)", "not linear"),
+        ("qdef(1.5)", "expected qdef(code)"),
+        ("qdef(1, 2)", "expected qdef(code)"),
+        ("qdef()", "expected qdef(code)"),
+        ("qdef(", "expected an operand"),
+    ],
+)
+def test_a_malformed_flow_formula_is_refused_naming_the_context(
+    text: str, problem: str
+) -> None:
+    with pytest.raises(MalformedElectricalExpression) as err:
+        _flow(text)
+
+    message = str(err.value)
+    assert message.startswith(_FLOW_CONTEXT)
+    assert problem in message
+
+
+def test_a_flow_term_on_an_absent_entity_is_written_as_zero_and_drops_the_constraint() -> (
+    None
+):
+    translated = _flow("qdef(999) + qdef(7)")
+
+    assert translated.text == "0 + hydro_outflow(3)"
+    assert translated.outside == (OutsideHit("qdef(999)", _ABSENT, "hydro plant"),)
+    assert translated.drops_constraint
+    assert translated.has_lp_term
+
+
+def test_a_pumping_term_on_an_absent_station_names_the_station() -> None:
+    translated = _flow("qbom(9)")
+
+    assert translated.outside == (OutsideHit("qbom(9)", _ABSENT, "pumping station"),)
+    assert translated.drops_constraint
+    assert not translated.has_lp_term
+
+
+def test_a_flow_term_outside_the_case_is_listed_once_in_the_order_first_reached() -> (
+    None
+):
+    translated = _flow("qdef(999) + qbom(9) + 2qdef(999) + qtur(1)")
+
+    assert [hit.term for hit in translated.outside] == ["qdef(999)", "qbom(9)"]

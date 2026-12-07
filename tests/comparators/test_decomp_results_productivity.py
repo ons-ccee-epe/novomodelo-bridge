@@ -17,9 +17,9 @@ from novomodelo_bridge.comparators.decomp.results import (
     _hydro_productivity_results,
     build_decomp_dataset,
 )
-from novomodelo_bridge.comparators.hydro_derived import MIN_TURBINED_M3S
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
+from novomodelo_bridge.novomodelo.hydro_derived import MIN_TURBINED_M3S
 from tests.comparators.conftest import (
     _aligned_fixture,
     _extract_tab_content,

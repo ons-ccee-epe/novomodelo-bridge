@@ -466,22 +466,14 @@ def _single_group_factor_rows(records: pd.DataFrame | None) -> dict[int, pd.Seri
     return {int(row["codigo_usina"]): row for _, row in single.iterrows()}
 
 
-def _stage_register_factor(
-    row: pd.Series, prefix: str, code: int, stage_index: int
-) -> float:
-    """``row[f"{prefix}_{stage_index + 1}"]`` (1-based register columns).
-
-    Raises loudly if *row* is present but the declared stage's column is
-    missing or blank — a malformed register is never silently defaulted;
-    only a plant with *no* row at all defaults to factor ``1.0`` (the
-    caller's job, not this helper's).
+def _stage_register_factor(row: pd.Series, prefix: str, stage_index: int) -> float:
+    """``row[f"{prefix}_{stage_index + 1}"]`` (1-based register columns), or ``1.0``
+    where the stage is absent or blank (the ``MP``/``FD`` default, manual
+    observation 1).
     """
     column = f"{prefix}_{stage_index + 1}"
     if column not in row.index or pd.isna(row[column]):
-        raise ValueError(
-            f"plant {code}: {prefix} register has no value for stage "
-            f"{stage_index} (column {column!r} missing or blank)"
-        )
+        return 1.0
     return float(row[column])
 
 
@@ -525,12 +517,12 @@ def stage_availability_factors(
                 mp_factor = (
                     1.0
                     if mp_row is None
-                    else _stage_register_factor(mp_row, "manutencao", code, stage.index)
+                    else _stage_register_factor(mp_row, "manutencao", stage.index)
                 )
                 fd_factor = (
                     1.0
                     if fd_row is None
-                    else _stage_register_factor(fd_row, "fator", code, stage.index)
+                    else _stage_register_factor(fd_row, "fator", stage.index)
                 )
                 factors[(code, group_id, stage.index)] = mp_factor * fd_factor
     return factors

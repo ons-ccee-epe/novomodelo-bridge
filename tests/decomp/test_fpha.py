@@ -573,6 +573,23 @@ def test_convert_hydro_geometry_single_point_for_run_of_river() -> None:
     assert df.iloc[0]["volume_hm3"] == 250.0
 
 
+def test_convert_hydro_geometry_covers_a_declared_minimum_below_the_envelope() -> None:
+    eff = _effective({1: _plant_row(vmin=250.0, vmax=250.0, tipo_regulacao="D")})
+    id_map = _id_map((1,))
+    hydros = [
+        {
+            "id": id_map.hydro_id(1),
+            "reservoir": {"min_storage_hm3": 0.0, "max_storage_hm3": 250.0},
+        }
+    ]
+
+    df = convert_hydro_geometry(eff, id_map, hydros=hydros).to_pandas()
+
+    assert df["volume_hm3"].tolist() == [0.0, 250.0]
+    assert df["height_m"].tolist() == pytest.approx([250.0, 250.0])
+    assert df["area_km2"].tolist() == pytest.approx([3.5, 3.5])
+
+
 def test_convert_hydro_geometry_skips_degenerate_cota() -> None:
     eff = _effective({1: _plant_row(volume_cota=(0.0, 0.0, 0.0, 0.0, 0.0))})
     assert convert_hydro_geometry(eff, _id_map((1,))).num_rows == 0

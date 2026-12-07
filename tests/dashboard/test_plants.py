@@ -8,6 +8,9 @@ Uses real polars/pandas objects; never calls render() with Plotly generation.
 
 from __future__ import annotations
 
+import json
+import re
+from typing import Any
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -515,6 +518,300 @@ def test_build_hydro_explorer_normal_contains_expected_ids() -> None:
     assert "syncHover" in html
 
 
+_HYDRO_CHARTS_BY_SECTION = [
+    ("Water Balance", ["hp-stor", "hp-inflow", "hp-spill", "hp-evap"]),
+    ("Generation", ["hp-gen", "hp-turb", "hp-outflow", "hp-wv"]),
+    ("Energy", ["hp-earm", "hp-ena", "hp-rhoeq"]),
+    ("Operational Slacks", ["hp-wpos", "hp-wneg", "hp-innn"]),
+]
+
+
+def _normal_hydro_explorer_html(hydros_lf: pl.LazyFrame | None = None) -> str:
+    if hydros_lf is None:
+        hydros_lf = _make_hydros_lf(
+            n_scenarios=2, n_stages=3, n_blocks=1, hydro_ids=[0, 1]
+        )
+    return build_hydro_explorer(
+        weights=UNIFORM,
+        hydros_lf=hydros_lf,
+        hydro_meta=_make_hydro_meta([0, 1]),
+        bus_names={0: "Bus-A", 1: "Bus-B"},
+        stage_dates={0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"},
+        bh_df=_make_bh_df(n_stages=3, n_blocks=1),
+        hydro_bounds=_make_hydro_bounds(hydro_ids=[0], n_stages=3),
+        lp_bounds=_make_lp_bounds(hydro_ids=[0], n_stages=3),
+    )
+
+
+def _charts_by_section(html: str) -> list[tuple[str, list[str]]]:
+    placed: list[tuple[str, list[str]]] = []
+    for title, chart_id in re.findall(
+        r'data-collapsible="true">([^<]+)<'
+        r'|<div id="(hp-\w+)" style="width:100%;height:350px;">',
+        html,
+    ):
+        if title:
+            placed.append((title, []))
+        else:
+            placed[-1][1].append(chart_id)
+    return placed
+
+
+def test_hydro_explorer_places_its_charts_by_section() -> None:
+    """Each section title precedes its charts, which keep the table's order."""
+    html = _normal_hydro_explorer_html()
+
+    assert _charts_by_section(html) == _HYDRO_CHARTS_BY_SECTION
+
+
+def test_hydro_explorer_script_names_every_chart() -> None:
+    """Every chart placeholder id is named inside the explorer's script."""
+    html = _normal_hydro_explorer_html()
+
+    script = html[html.rfind("<script>") :]
+    for _, chart_ids in _HYDRO_CHARTS_BY_SECTION:
+        for chart_id in chart_ids:
+            assert chart_id in script
+
+
+def test_hydro_explorer_binds_hover_after_every_render() -> None:
+    """A chart purged and plotted again has lost its handlers, so each render binds anew."""
+    html = _normal_hydro_explorer_html()
+
+    script = html[html.rfind("<script>") :]
+    detail = script[
+        script.index("function renderHydroDetail") : script.index("var _HP_PALETTE")
+    ]
+    comparison = script[
+        script.index("function renderHydroComparison") : script.index(
+            "var _HP_CHART_IDS"
+        )
+    ]
+    assert "syncHover(_HP_CHART_IDS)" in detail
+    assert "syncHover(_HP_CHART_IDS)" in comparison
+    assert script.count("syncHover(_HP_CHART_IDS)") == 2
+
+
+_FLOW_COLUMNS: dict[str, float] = {
+    "total_inflow_m3s": 60.0,
+    "withdrawal_m3s": 2.0,
+    "diverted_outflow_m3s": 3.0,
+    "diverted_inflow_m3s": 4.0,
+    "pumped_out_m3s": 5.0,
+    "pumped_in_m3s": 6.0,
+}
+
+_TOTAL_INFLOW_NOTE = (
+    "Total inflow is derived from the run's flows: the incremental inflow, with "
+    "its non-negativity correction under a truncating inflow method, the "
+    "releases of the plants upstream, with their travel time, and the diverted "
+    "flow received. Pumped flow is shown apart."
+)
+
+
+def _flow_explorer_html(**columns: float | pl.Expr) -> str:
+    """The normal hydro explorer over rows that also carry *columns*."""
+    hydros_lf = _make_hydros_lf(
+        n_scenarios=2, n_stages=3, n_blocks=1, hydro_ids=[0, 1]
+    ).with_columns(**columns)
+    return _normal_hydro_explorer_html(hydros_lf)
+
+
+def _embedded(html: str, name: str) -> Any:
+    marker = f"var {name} = "
+    return json.JSONDecoder().raw_decode(html, html.index(marker) + len(marker))[0]
+
+
+def test_hydro_explorer_plots_the_new_flow_series() -> None:
+    html = _flow_explorer_html(**_FLOW_COLUMNS)
+
+    assert _charts_by_section(html) == [
+        ("Water Balance", ["hp-stor", "hp-inflow", "hp-qafl", "hp-spill", "hp-evap"]),
+        ("Generation", ["hp-gen", "hp-turb", "hp-outflow", "hp-wv"]),
+        (
+            "Withdrawal, Diversion and Pumping",
+            ["hp-wret", "hp-dout", "hp-din", "hp-pout", "hp-pin"],
+        ),
+        ("Energy", ["hp-earm", "hp-ena", "hp-rhoeq"]),
+        ("Operational Slacks", ["hp-wpos", "hp-wneg", "hp-innn"]),
+    ]
+    plant = _embedded(html, "HP")["0"]
+    for prefix, value in {
+        "qafl": 60.0,
+        "wret": 2.0,
+        "dout": 3.0,
+        "din": 4.0,
+        "pout": 5.0,
+        "pin": 6.0,
+    }.items():
+        for percentile in ("p10", "p50", "p90"):
+            assert plant[f"{prefix}_{percentile}"] == [value] * 3
+
+
+def test_a_case_without_a_new_flow_column_shows_no_chart_for_it() -> None:
+    no_pumping = {
+        name: value
+        for name, value in _FLOW_COLUMNS.items()
+        if not name.startswith("pumped_")
+    }
+    html = _flow_explorer_html(**no_pumping)
+
+    assert "hp-pout" not in html
+    assert "hp-pin" not in html
+    assert '"pout_p50"' not in html
+    assert "Withdrawal, Diversion and Pumping" in html
+
+    html = _flow_explorer_html(total_inflow_m3s=60.0)
+
+    assert "hp-qafl" in html
+    assert "Withdrawal, Diversion and Pumping" not in html
+    for chart_id in ("hp-wret", "hp-dout", "hp-din", "hp-pout", "hp-pin"):
+        assert chart_id not in html
+
+
+def test_a_plant_whose_total_inflow_is_null_has_no_total_inflow_series() -> None:
+    html = _flow_explorer_html(
+        **{
+            **_FLOW_COLUMNS,
+            "total_inflow_m3s": pl.when(pl.col("hydro_id") == 1)
+            .then(None)
+            .otherwise(60.0),
+        }
+    )
+
+    plants = _embedded(html, "HP")
+    assert "qafl_p50" in plants["0"]
+    assert not [key for key in plants["1"] if key.startswith("qafl_")]
+    assert plants["1"]["wret_p50"] == [2.0, 2.0, 2.0]
+
+
+def test_a_null_stage_of_a_flow_series_is_a_gap_not_a_zero() -> None:
+    html = _flow_explorer_html(
+        **{
+            **_FLOW_COLUMNS,
+            "total_inflow_m3s": pl.when(
+                (pl.col("hydro_id") == 1) & (pl.col("stage_id") == 1)
+            )
+            .then(None)
+            .otherwise(60.0),
+        }
+    )
+
+    plants = _embedded(html, "HP")
+    assert plants["1"]["qafl_p50"] == [60.0, None, 60.0]
+    assert plants["0"]["qafl_p50"] == [60.0, 60.0, 60.0]
+
+
+def test_the_total_inflow_chart_carries_its_derivation_note() -> None:
+    html = _flow_explorer_html(**_FLOW_COLUMNS)
+
+    assert html.count("Total inflow is derived from the run's flows") == 1
+    assert (
+        f'<div id="hp-qafl" style="width:100%;height:350px;"></div>'
+        f'<p class="fold-summary">{_TOTAL_INFLOW_NOTE}</p></div>'
+    ) in html
+    assert "Total inflow is derived" not in _flow_explorer_html(withdrawal_m3s=2.0)
+
+
+def test_the_incremental_inflow_chart_is_named_for_what_it_plots() -> None:
+    html = _flow_explorer_html(**_FLOW_COLUMNS)
+
+    charts = {chart["div_id"]: chart for chart in _embedded(html, "HP_CHARTS")}
+    assert (charts["hp-inflow"]["title"], charts["hp-inflow"]["unit"]) == (
+        "Incremental Inflow",
+        "m³/s",
+    )
+    assert (charts["hp-qafl"]["title"], charts["hp-qafl"]["unit"]) == (
+        "Total Inflow",
+        "m³/s",
+    )
+    assert "Incremental Inflow" in html
+
+
+def test_hydro_explorer_clears_a_skipped_optional_chart() -> None:
+    html = _flow_explorer_html(**_FLOW_COLUMNS)
+
+    detail = html[html.index("function renderHydroDetail") :]
+    detail = detail[: detail.index("function renderHydroComparison")]
+    comparison = html[html.index("function renderHydroComparison") :]
+    comparison = comparison[: comparison.index("var _HP_CHART_IDS")]
+    assert "Plotly.purge(c.div_id)" in detail
+    assert "Plotly.purge(c.div_id)" in comparison
+
+
+_VIOLATION_COLUMNS: dict[str, float] = {
+    "evaporation_violation_pos_m3s": 1.0,
+    "evaporation_violation_neg_m3s": 2.0,
+    "turbined_slack_m3s": 3.0,
+    "outflow_slack_below_m3s": 4.0,
+}
+
+
+def test_hydro_explorer_plots_the_violation_series() -> None:
+    html = _flow_explorer_html(**_VIOLATION_COLUMNS)
+
+    assert _charts_by_section(html)[-1] == (
+        "Operational Slacks",
+        ["hp-wpos", "hp-wneg", "hp-innn", "hp-epos", "hp-eneg", "hp-tmin", "hp-omin"],
+    )
+    charts = {chart["div_id"]: chart for chart in _embedded(html, "HP_CHARTS")}
+    for chart_id, title in {
+        "hp-epos": "Evaporation Slack Pos",
+        "hp-eneg": "Evaporation Slack Neg",
+        "hp-tmin": "Turbined Minimum Slack",
+        "hp-omin": "Outflow Minimum Slack",
+    }.items():
+        assert (charts[chart_id]["title"], charts[chart_id]["unit"]) == (title, "m³/s")
+        assert charts[chart_id]["optional"]
+    plant = _embedded(html, "HP")["0"]
+    for prefix, value in {"epos": 1.0, "eneg": 2.0, "tmin": 3.0, "omin": 4.0}.items():
+        for percentile in ("p10", "p50", "p90"):
+            assert plant[f"{prefix}_{percentile}"] == [value] * 3
+
+
+def test_a_case_without_a_violation_column_shows_no_chart_for_it() -> None:
+    no_outflow_slack = {
+        name: value
+        for name, value in _VIOLATION_COLUMNS.items()
+        if name != "outflow_slack_below_m3s"
+    }
+    html = _flow_explorer_html(**no_outflow_slack)
+
+    assert "hp-omin" not in html
+    assert '"omin_p50"' not in html
+    for chart_id in ("hp-epos", "hp-eneg", "hp-tmin"):
+        assert f'id="{chart_id}"' in html
+
+    html = _normal_hydro_explorer_html()
+
+    for chart_id in ("hp-epos", "hp-eneg", "hp-tmin", "hp-omin"):
+        assert chart_id not in html
+
+
+def test_the_violation_series_are_block_hours_weighted() -> None:
+    bh_df = pl.DataFrame(
+        {"stage_id": [0, 0], "block_id": [0, 1], "_bh": [100.0, 300.0]}
+    )
+    hydros_lf = _make_hydros_lf(
+        n_scenarios=1, n_stages=1, n_blocks=2, hydro_ids=[0]
+    ).with_columns(
+        turbined_slack_m3s=pl.when(pl.col("block_id") == 0).then(4.0).otherwise(0.0)
+    )
+
+    html = build_hydro_explorer(
+        weights=UNIFORM,
+        hydros_lf=hydros_lf,
+        hydro_meta=_make_hydro_meta([0]),
+        bus_names={0: "Bus-A"},
+        stage_dates={0: "2024-01-01"},
+        bh_df=bh_df,
+        hydro_bounds=_make_hydro_bounds(hydro_ids=[0], n_stages=1),
+        lp_bounds=_make_lp_bounds(hydro_ids=[0], n_stages=1),
+    )
+
+    assert _embedded(html, "HP")["0"]["tmin_p50"] == [1.0]
+
+
 def test_build_hydro_explorer_has_two_table_rows() -> None:
     """With 2 hydro plants, tbody must contain 2 <tr> elements."""
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, hydro_ids=[0, 1])
@@ -583,9 +880,12 @@ def test_build_hydro_explorer_bounds_json_embedded() -> None:
         lp_bounds=pd.DataFrame(),
     )
 
-    # The JSON blob "HP = {...}" must contain the bounds keys
-    assert '"stor_min"' in html
-    assert '"stor_max"' in html
+    # The JSON blob "HP = {...}" must carry the bounds arrays; the chart table
+    # also names the keys, so match the array, not the bare key.
+    assert '"stor_min":[]' not in html
+    assert '"stor_max":[]' not in html
+    assert '"stor_min":[' in html
+    assert '"stor_max":[' in html
 
 
 def test_build_hydro_explorer_empty_bounds_skips_bound_keys() -> None:

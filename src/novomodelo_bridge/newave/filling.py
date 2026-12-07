@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
 
@@ -131,6 +131,24 @@ def filling_completion_date(
     return date(total // 12, total % 12 + 1, 1)
 
 
+class FillingSeed(NamedTuple):
+    """Initial storage (hm³) of a dead-volume filling plant and the percentage it used."""
+
+    value_hm3: float
+    used_pct: float
+
+    @property
+    def dead_volume_full(self) -> bool:
+        """Whether the dead volume is already full, so the plant has no filling block."""
+        return self.used_pct >= 100.0
+
+
+def filling_seed_hm3(volume_morto_pct: float, min_storage_hm3: float) -> FillingSeed:
+    """Seed of a filling plant: *volume_morto_pct*, clamped to [0, 100], of *min_storage_hm3*."""
+    used_pct = max(0.0, min(100.0, volume_morto_pct))
+    return FillingSeed(used_pct / 100.0 * min_storage_hm3, used_pct)
+
+
 def filling_min_rate_m3s(
     min_storage_hm3: float,
     volume_morto_pct: float,
@@ -159,8 +177,10 @@ def filling_min_rate_m3s(
     Returns ``0.0`` for an empty window (``start_stage_id >= entry_stage_id``)
     rather than raising ``ZeroDivisionError`` — this is the "no Filling phase"
     signal, and the caller omits ``filling`` in that case. This helper
-    trusts its inputs: out-of-range ``volume_morto_pct`` is clamped upstream by
-    the initial-conditions converter, not here.
+    trusts its inputs: callers pass a ``volume_morto_pct`` below 100 (a plant
+    whose dead volume is full takes no filling block,
+    :attr:`FillingSeed.dead_volume_full`), and a negative percentage is used as
+    read.
     """
     remaining = min_storage_hm3 * (1.0 - volume_morto_pct / 100.0)
     denom = sum(

@@ -17,6 +17,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pandas as pd
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -28,9 +29,13 @@ from novomodelo_bridge.dashboard.data import (
     GenericConstraintData,
     _cut_selection_per_stage,
     _load_policy_metadata,
+    _with_pumped_flows,
+    _with_realized_withdrawal,
+    _with_total_inflow,
     load_temporal_context,
 )
 from novomodelo_bridge.novomodelo.constraint_expr import resolve_generic_constraints
+from novomodelo_bridge.novomodelo.hydro_derived import plant_total_inflow
 from tests.conftest import (
     generic_constraint_echo,
     hydro_with_group,
@@ -125,7 +130,7 @@ def _write_unparseable_config_case(case_dir: Path, stages: dict[str, Any]) -> No
 _ONE_STAGE = [{"id": 0, "blocks": [{"id": 0, "hours": 730.0}]}]
 
 
-def test_unparseable_config_json_is_no_finding_when_stages_json_has_the_rate(
+def test_unparseable_config_json_with_a_stages_json_rate_warns_of_the_total_inflow_only(
     tmp_path: Path,
 ) -> None:
     case_dir = tmp_path / "case"
@@ -138,7 +143,11 @@ def test_unparseable_config_json_is_no_finding_when_stages_json_has_the_rate(
         context = load_temporal_context(case_dir)
 
     assert context.discount_rate == 0.1
-    assert [d for d in found if d.title == "config.json could not be read"] == []
+    assert context.inflow_method is None
+    config_findings = [d for d in found if d.title == "config.json could not be read"]
+    assert [d.code for d in config_findings] == ["report-file-unreadable"]
+    assert "the Plant Explorer shows no total inflow" in config_findings[0].summary
+    assert "discount rate" not in config_findings[0].summary
 
 
 def test_unparseable_config_json_without_a_stages_json_rate_warns(
@@ -151,9 +160,71 @@ def test_unparseable_config_json_without_a_stages_json_rate_warns(
         context = load_temporal_context(case_dir)
 
     assert context.discount_rate == 0.0
+    assert context.inflow_method is None
     config_findings = [d for d in found if d.title == "config.json could not be read"]
     assert [d.code for d in config_findings] == ["report-file-unreadable"]
-    assert "0.0% discount rate" in config_findings[0].summary
+    assert (
+        "0.0% discount rate, and the Plant Explorer shows no total inflow"
+        in config_findings[0].summary
+    )
+
+
+class TestLoadTemporalContextInflowMethod:
+    @staticmethod
+    def _case(tmp_path: Path, config: dict[str, Any] | None) -> Path:
+        case_dir = tmp_path / "case"
+        _write_json(case_dir / "stages.json", {"stages": _ONE_STAGE})
+        if config is not None:
+            _write_json(case_dir / "config.json", config)
+        return case_dir
+
+    def test_the_configured_method_is_read(self, tmp_path: Path) -> None:
+        config = {"modeling": {"inflow_non_negativity": {"method": "penalty"}}}
+
+        with dx.collect() as found:
+            context = load_temporal_context(self._case(tmp_path, config))
+
+        assert context.inflow_method == "penalty"
+        assert list(found) == []
+
+    def test_a_config_without_the_key_has_the_default_method(
+        self, tmp_path: Path
+    ) -> None:
+        with dx.collect() as found:
+            context = load_temporal_context(self._case(tmp_path, {}))
+
+        assert context.inflow_method == "truncation_with_penalty"
+        assert list(found) == []
+
+    def test_an_absent_config_has_the_default_method(self, tmp_path: Path) -> None:
+        with dx.collect() as found:
+            context = load_temporal_context(self._case(tmp_path, None))
+
+        assert context.inflow_method == "truncation_with_penalty"
+        assert list(found) == []
+
+    def test_a_method_that_is_not_a_string_makes_the_config_unreadable(
+        self, tmp_path: Path
+    ) -> None:
+        config = {"modeling": {"inflow_non_negativity": {"method": 3}}}
+
+        with dx.collect() as found:
+            context = load_temporal_context(self._case(tmp_path, config))
+
+        assert context.inflow_method is None
+        assert context.discount_rate == 0.0
+        config_findings = [
+            d for d in found if d.title == "config.json could not be read"
+        ]
+        assert [d.code for d in config_findings] == ["report-file-unreadable"]
+        assert (
+            "0.0% discount rate, and the Plant Explorer shows no total inflow"
+            in config_findings[0].summary
+        )
+        assert (
+            "Reason: an inflow non-negativity method that is not a string"
+            in config_findings[0].notes
+        )
 
 
 _NOT_JSON = "{not json"
@@ -167,6 +238,7 @@ _NOT_JSON = "{not json"
         ("system/thermals.json", _NOT_JSON),
         ("system/non_controllable_sources.json", _NOT_JSON),
         ("system/buses.json", _NOT_JSON),
+        ("system/pumping_stations.json", _NOT_JSON),
         ("config.json", _NOT_JSON),
         ("config.json", '{"discount_rate": "ten"}'),
         ("scenarios/load_factors.json", _NOT_JSON),
@@ -612,6 +684,530 @@ def test_build_full_case_fixture_is_valid(tmp_path: Path, tree: bool) -> None:
     build_dashboard(case_dir, output_path)
 
     assert "failed to render" not in output_path.read_text(encoding="utf-8")
+
+
+_HYDRO_ROW_SCHEMA = {
+    "scenario_id": pl.Int64,
+    "stage_id": pl.Int32,
+    "block_id": pl.Int32,
+    "hydro_id": pl.Int32,
+    "turbined_m3s": pl.Float64,
+}
+_PUMPING_ROW_SCHEMA = {
+    "scenario_id": pl.Int64,
+    "stage_id": pl.Int32,
+    "block_id": pl.Int32,
+    "pumping_station_id": pl.Int32,
+    "pumped_flow_m3s": pl.Float64,
+}
+_PUMPED_COLUMNS = ["hydro_id", "block_id", "pumped_out_m3s", "pumped_in_m3s"]
+
+
+def _hydro_rows() -> pl.LazyFrame:
+    return pl.LazyFrame(
+        {
+            "scenario_id": [0] * 6,
+            "stage_id": [0] * 6,
+            "block_id": [0, 1] * 3,
+            "hydro_id": [1, 1, 2, 2, 3, 3],
+            "turbined_m3s": [10.0, 11.0, 20.0, 21.0, 30.0, 31.0],
+        },
+        schema=_HYDRO_ROW_SCHEMA,
+    )
+
+
+def _pumping_rows(rows: Sequence[tuple[int, int, float]]) -> pl.LazyFrame:
+    """Station rows of scenario 0 and stage 0, as (station, block, flow)."""
+    return pl.LazyFrame(
+        {
+            "scenario_id": [0] * len(rows),
+            "stage_id": [0] * len(rows),
+            "block_id": [block for _, block, _ in rows],
+            "pumping_station_id": [station for station, _, _ in rows],
+            "pumped_flow_m3s": [flow for _, _, flow in rows],
+        },
+        schema=_PUMPING_ROW_SCHEMA,
+    )
+
+
+def _pumped(frame: pl.LazyFrame) -> list[tuple[int, int, float, float]]:
+    return frame.sort("hydro_id", "block_id").select(_PUMPED_COLUMNS).collect().rows()
+
+
+_STATION_0 = {"id": 0, "source_hydro_id": 1, "destination_hydro_id": 2}
+_STATION_1 = {"id": 1, "source_hydro_id": 1, "destination_hydro_id": 3}
+_STATION_0_ROWS = [(0, 0, 3.0), (0, 1, 1.5)]
+_STATION_1_ROWS = [(1, 0, 2.0)]
+
+
+class TestPumpedFlows:
+    def test_a_station_pumps_out_of_its_source_and_into_its_destination(
+        self,
+    ) -> None:
+        frame = _with_pumped_flows(
+            _hydro_rows(), _pumping_rows(_STATION_0_ROWS), [_STATION_0]
+        )
+
+        assert _pumped(frame) == [
+            (1, 0, 3.0, 0.0),
+            (1, 1, 1.5, 0.0),
+            (2, 0, 0.0, 3.0),
+            (2, 1, 0.0, 1.5),
+            (3, 0, 0.0, 0.0),
+            (3, 1, 0.0, 0.0),
+        ]
+        assert frame.collect().height == 6
+
+    def test_two_stations_at_one_plant_add_up(self) -> None:
+        frame = _with_pumped_flows(
+            _hydro_rows(),
+            _pumping_rows(_STATION_0_ROWS + _STATION_1_ROWS),
+            [_STATION_0, _STATION_1],
+        )
+
+        assert _pumped(frame) == [
+            (1, 0, 5.0, 0.0),
+            (1, 1, 1.5, 0.0),
+            (2, 0, 0.0, 3.0),
+            (2, 1, 0.0, 1.5),
+            (3, 0, 0.0, 2.0),
+            (3, 1, 0.0, 0.0),
+        ]
+        assert frame.collect_schema().names()[: len(_HYDRO_ROW_SCHEMA)] == list(
+            _HYDRO_ROW_SCHEMA
+        )
+
+    def test_a_case_without_stations_keeps_the_hydro_rows_as_they_are(self) -> None:
+        hydros = _hydro_rows()
+        pumping = _pumping_rows(_STATION_0_ROWS)
+        without_flow_columns = pumping.select("scenario_id", "stage_id", "block_id")
+
+        for pumping_lf, stations in (
+            (pumping, []),
+            (pl.LazyFrame(), [_STATION_0]),
+            (without_flow_columns, [_STATION_0]),
+        ):
+            frame = _with_pumped_flows(hydros, pumping_lf, stations)
+
+            assert frame.collect().equals(hydros.collect())
+            assert frame.collect_schema().names() == list(_HYDRO_ROW_SCHEMA)
+        no_hydros = pl.LazyFrame()
+        assert _with_pumped_flows(no_hydros, pumping, [_STATION_0]) is no_hydros
+
+    def test_dashboard_data_attaches_the_pumped_flow_of_the_case(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _build_full_case(tmp_path, tree=False)
+        _write_json(
+            case_dir / "system" / "pumping_stations.json",
+            {
+                "pumping_stations": [
+                    {"id": 0, "source_hydro_id": 0, "destination_hydro_id": 5}
+                ]
+            },
+        )
+        for scenario_id in (0, 1):
+            partition = (
+                case_dir
+                / "output"
+                / "simulation"
+                / "pumping_stations"
+                / f"scenario_id={scenario_id:04d}"
+            )
+            partition.mkdir(parents=True)
+            pq.write_table(
+                pa.table(
+                    {
+                        "stage_id": pa.array([0], type=pa.int32()),
+                        "block_id": pa.array([0], type=pa.int32()),
+                        "pumping_station_id": pa.array([0], type=pa.int32()),
+                        "pumped_flow_m3s": pa.array([4.0], type=pa.float64()),
+                    }
+                ),
+                partition / "data.parquet",
+            )
+
+        data = DashboardData.load(case_dir)
+
+        rows = (
+            data.hydros_lf.filter(pl.col("hydro_id") == 0)
+            .sort("scenario_id", "stage_id")
+            .select("scenario_id", "stage_id", "pumped_out_m3s", "pumped_in_m3s")
+            .collect()
+            .rows()
+        )
+        assert rows == [
+            (0, 0, 4.0, 0.0),
+            (0, 1, 0.0, 0.0),
+            (1, 0, 4.0, 0.0),
+            (1, 1, 0.0, 0.0),
+        ]
+        assert data.simulation.hydros_lf is data.hydros_lf
+
+
+_LAGGED_STAGES: list[dict[str, Any]] = [
+    {"id": 0, "start_date": "2026-02-01", "end_date": "2026-02-08", "hours": 168.0},
+    {"id": 1, "start_date": "2026-02-08", "end_date": "2026-03-02", "hours": 528.0},
+]
+_LAGGED_PLANTS: list[dict[str, Any]] = [
+    {"id": 0, "downstream_id": 1, "travel_time_hours": 360},
+    {"id": 1},
+]
+_PAST_OUTFLOW = {
+    "start_date": "2026-01-01",
+    "end_date": "2026-02-01",
+    "value_m3s": 50.0,
+}
+
+
+def _write_lagged_case(
+    tmp_path: Path, *, last_end_date: bool = True, past_outflows: bool = True
+) -> Path:
+    """Plants 0 and 1 over two one-block stages, plant 0 flowing into plant 1
+    across a travel time, with the simulated flows of two scenarios; scenario 1
+    doubles plant 0's inflow and outflow. *last_end_date* False leaves the last
+    stage undated at its end, *past_outflows* False writes no
+    ``boundary_conditions.json``.
+    """
+    case_dir = tmp_path / "lagged_case"
+    stages = [
+        {
+            "id": stage["id"],
+            "start_date": stage["start_date"],
+            "end_date": stage["end_date"],
+            "blocks": [{"id": 0, "hours": stage["hours"]}],
+        }
+        for stage in _LAGGED_STAGES
+    ]
+    if not last_end_date:
+        del stages[-1]["end_date"]
+    _write_json(case_dir / "stages.json", {"stages": stages})
+    _write_json(
+        case_dir / "system" / "hydros.json",
+        {
+            "hydros": [
+                hydro_with_group(0, 0, downstream_id=1, travel_time_hours=360),
+                hydro_with_group(1, 0),
+            ]
+        },
+    )
+    if past_outflows:
+        _write_json(
+            case_dir / "boundary_conditions.json",
+            {"hydros": [{"hydro_id": 0, "past_defluences": [_PAST_OUTFLOW]}]},
+        )
+    for scenario_id in (0, 1):
+        scale = 1.0 + scenario_id
+        partition = (
+            case_dir
+            / "output"
+            / "simulation"
+            / "hydros"
+            / f"scenario_id={scenario_id:04d}"
+        )
+        partition.mkdir(parents=True)
+        pq.write_table(
+            pa.table(
+                {
+                    "stage_id": pa.array([0, 0, 1, 1], type=pa.int32()),
+                    "block_id": pa.array([0, 0, 0, 0], type=pa.int32()),
+                    "hydro_id": pa.array([0, 1, 0, 1], type=pa.int32()),
+                    "incremental_inflow_m3s": pa.array(
+                        [100.0 * scale, 10.0, 100.0 * scale, 10.0], type=pa.float64()
+                    ),
+                    "inflow_nonnegativity_slack_m3s": pa.array(
+                        [0.0] * 4, type=pa.float64()
+                    ),
+                    "diverted_inflow_m3s": pa.array([0.0] * 4, type=pa.float64()),
+                    "outflow_m3s": pa.array(
+                        [100.0 * scale, 0.0, 80.0 * scale, 0.0], type=pa.float64()
+                    ),
+                }
+            ),
+            partition / "data.parquet",
+        )
+    return case_dir
+
+
+def _total_inflows(frame: pl.LazyFrame) -> dict[tuple[int, int, int], float | None]:
+    rows = (
+        frame.select("scenario_id", "stage_id", "hydro_id", "total_inflow_m3s")
+        .collect()
+        .rows()
+    )
+    return {(scenario, stage, hydro): value for scenario, stage, hydro, value in rows}
+
+
+class TestTotalInflow:
+    def test_dashboard_data_attaches_the_total_inflow_of_each_plant(
+        self, tmp_path: Path
+    ) -> None:
+        data = DashboardData.load(_build_full_case(tmp_path, tree=False))
+
+        assert _total_inflows(data.simulation.hydros_lf) == pytest.approx(
+            {(0, 0, 0): 500.0, (0, 1, 0): 480.0, (1, 0, 0): 500.0, (1, 1, 0): 480.0}
+        )
+
+    def test_an_unusable_config_attaches_no_total_inflow(self, tmp_path: Path) -> None:
+        case_dir = _build_full_case(tmp_path, tree=False)
+        (case_dir / "config.json").write_text(_NOT_JSON, encoding="utf-8")
+
+        with dx.collect():
+            data = DashboardData.load(case_dir)
+
+        columns = data.simulation.hydros_lf.collect_schema().names()
+        assert "total_inflow_m3s" not in columns
+
+    def test_a_plant_below_a_travel_time_counts_the_past_outflows(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_lagged_case(tmp_path)
+
+        with dx.collect() as found:
+            data = DashboardData.load(case_dir)
+
+        rows = pl.scan_parquet(
+            str(case_dir / "output" / "simulation" / "hydros" / "**" / "*.parquet"),
+            hive_partitioning=True,
+        )
+        expected = plant_total_inflow(
+            rows,
+            pl.DataFrame(
+                {
+                    "stage_id": [stage["id"] for stage in _LAGGED_STAGES],
+                    "block_id": [0, 0],
+                    "hours": [stage["hours"] for stage in _LAGGED_STAGES],
+                }
+            ),
+            _LAGGED_PLANTS,
+            inflow_method="truncation_with_penalty",
+            stages=_LAGGED_STAGES,
+            past_defluences={0: [_PAST_OUTFLOW]},
+        )
+        totals = _total_inflows(data.simulation.hydros_lf)
+        assert totals == pytest.approx(_total_inflows(expected))
+        assert totals[(0, 0, 1)] == pytest.approx(60.0)
+        assert [
+            d.title
+            for d in found
+            if d.title.startswith(("stages.json", "boundary_conditions.json"))
+        ] == []
+
+    def test_a_stage_without_an_end_date_leaves_the_plants_below_a_travel_time_null_and_warns(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_lagged_case(tmp_path, last_end_date=False)
+
+        with dx.collect() as found:
+            data = DashboardData.load(case_dir)
+
+        totals = _total_inflows(data.simulation.hydros_lf)
+        assert {key: value for key, value in totals.items() if key[2] == 1} == {
+            (0, 0, 1): None,
+            (0, 1, 1): None,
+            (1, 0, 1): None,
+            (1, 1, 1): None,
+        }
+        assert totals[(0, 0, 0)] == pytest.approx(100.0)
+        assert totals[(1, 1, 0)] == pytest.approx(200.0)
+        unreadable = [d for d in found if d.code == "report-file-unreadable"]
+        assert [d.title for d in unreadable] == ["stages.json could not be read"]
+        assert (
+            "shows no total inflow for a plant below a travel time"
+            in unreadable[0].summary
+        )
+
+    def test_a_stage_before_the_study_needs_no_dates_for_the_plants_below_a_travel_time(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_lagged_case(tmp_path)
+        stages = json.loads((case_dir / "stages.json").read_text(encoding="utf-8"))
+        stages["stages"].insert(0, {"id": -1, "blocks": [{"id": 0, "hours": 24.0}]})
+        _write_json(case_dir / "stages.json", stages)
+
+        with dx.collect() as found:
+            data = DashboardData.load(case_dir)
+
+        totals = _total_inflows(data.simulation.hydros_lf)
+        assert totals[(0, 0, 1)] == pytest.approx(60.0)
+        assert [d for d in found if d.code == "report-file-unreadable"] == []
+
+    def test_a_row_of_a_stage_without_block_hours_keeps_a_null_total_inflow(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_lagged_case(tmp_path)
+        rows = pl.scan_parquet(
+            str(case_dir / "output" / "simulation" / "hydros" / "**" / "*.parquet"),
+            hive_partitioning=True,
+        )
+        undated = rows.filter(pl.col("stage_id") == 1).with_columns(
+            stage_id=pl.lit(7, pl.Int32)
+        )
+
+        result = _with_total_inflow(
+            case_dir, pl.concat([rows, undated]), load_temporal_context(case_dir)
+        )
+
+        totals = _total_inflows(result)
+        assert len(totals) == 12
+        assert totals[(0, 7, 0)] is None
+        assert totals[(1, 7, 1)] is None
+        assert totals[(0, 0, 1)] == pytest.approx(60.0)
+
+    def test_an_absent_boundary_conditions_file_is_a_note_only_with_a_travel_time(
+        self, tmp_path: Path
+    ) -> None:
+        with dx.collect() as found:
+            DashboardData.load(_build_full_case(tmp_path, tree=False))
+        assert [d for d in found if "boundary_conditions" in d.title] == []
+
+        with dx.collect() as found:
+            data = DashboardData.load(_write_lagged_case(tmp_path, past_outflows=False))
+
+        notes = [d for d in found if "boundary_conditions" in d.title]
+        assert [(d.code, d.title) for d in notes] == [
+            ("report-file-missing", "boundary_conditions.json not found")
+        ]
+        totals = _total_inflows(data.simulation.hydros_lf)
+        assert totals[(0, 0, 1)] == pytest.approx(10.0)
+
+
+def _write_hydro_bounds(case_dir: Path, rows: Sequence[tuple[int, int, float]]) -> None:
+    """The stage-level withdrawal targets of ``constraints/hydro_bounds.parquet``,
+    as (hydro, stage, target m³/s)."""
+    (case_dir / "constraints").mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.table(
+            {
+                "hydro_id": pa.array([r[0] for r in rows], type=pa.int32()),
+                "stage_id": pa.array([r[1] for r in rows], type=pa.int32()),
+                "block_id": pa.array([None] * len(rows), type=pa.int32()),
+                "water_withdrawal_m3s": pa.array(
+                    [r[2] for r in rows], type=pa.float64()
+                ),
+            }
+        ),
+        case_dir / "constraints" / "hydro_bounds.parquet",
+    )
+
+
+def _write_withdrawal_case(tmp_path: Path, plant_0: Mapping[str, Any]) -> Path:
+    """Plants 0 -> 1 over stages 0 and 1, withdrawing 2.0 and 3.0 m³/s at both;
+    *plant_0* adds the keys of ``hydros.json`` that make plant 0 pre-filling."""
+    case_dir = tmp_path / "withdrawal_case"
+    _write_json(
+        case_dir / "system" / "hydros.json",
+        {
+            "hydros": [
+                hydro_with_group(0, 0, downstream_id=1, **plant_0),
+                hydro_with_group(1, 0),
+            ]
+        },
+    )
+    _write_hydro_bounds(case_dir, [(0, 0, 2.0), (1, 0, 3.0), (0, 1, 2.0), (1, 1, 3.0)])
+    return case_dir
+
+
+_WITHDRAWAL_ROW_KEYS = {
+    "scenario_id": [0] * 4,
+    "stage_id": [0, 0, 1, 1],
+    "block_id": [0] * 4,
+    "hydro_id": [0, 1, 0, 1],
+}
+# Plant 1 could not withdraw 0.25 m³/s at stage 0 and withdrew 0.5 m³/s too much.
+_WITHDRAWAL_SLACKS = {
+    "water_withdrawal_violation_pos_m3s": [0.0, 0.5, 0.0, 0.0],
+    "water_withdrawal_violation_neg_m3s": [0.0, 0.25, 0.0, 0.0],
+}
+
+
+def _withdrawal_rows(**columns: list[float]) -> pl.LazyFrame:
+    return pl.LazyFrame(
+        {**_WITHDRAWAL_ROW_KEYS, **columns},
+        schema_overrides={key: pl.Int32 for key in _WITHDRAWAL_ROW_KEYS},
+    )
+
+
+def _withdrawals(frame: pl.LazyFrame) -> dict[tuple[int, int], float | None]:
+    rows = frame.select("stage_id", "hydro_id", "withdrawal_m3s").collect().rows()
+    return {(stage, hydro): value for stage, hydro, value in rows}
+
+
+class TestRealizedWithdrawal:
+    @pytest.mark.parametrize(
+        ("plant_0", "expected"),
+        [
+            pytest.param(
+                {"filling": {"start_stage_id": 1}},
+                {(0, 0): 0.0, (1, 0): 2.0, (0, 1): 5.25, (1, 1): 3.0},
+                id="newave-filling-start",
+            ),
+            pytest.param(
+                {"entry_stage_id": 5},
+                {(0, 0): 0.0, (1, 0): 0.0, (0, 1): 5.25, (1, 1): 5.0},
+                id="decomp-entry-past-the-horizon",
+            ),
+        ],
+    )
+    def test_the_realized_withdrawal_counts_the_routed_targets(
+        self,
+        tmp_path: Path,
+        plant_0: dict[str, Any],
+        expected: dict[tuple[int, int], float],
+    ) -> None:
+        case_dir = _write_withdrawal_case(tmp_path, plant_0)
+
+        result = _with_realized_withdrawal(
+            case_dir, _withdrawal_rows(**_WITHDRAWAL_SLACKS)
+        )
+
+        assert isinstance(result, pl.LazyFrame)
+        assert _withdrawals(result) == expected
+
+    def test_the_evaporation_stays_the_scheduled_one(self, tmp_path: Path) -> None:
+        case_dir = _write_withdrawal_case(tmp_path, {})
+        rows = _withdrawal_rows(
+            **_WITHDRAWAL_SLACKS,
+            evaporation_m3s=[1.0] * 4,
+            evaporation_violation_pos_m3s=[0.3] * 4,
+            evaporation_violation_neg_m3s=[0.1] * 4,
+        )
+
+        result = _with_realized_withdrawal(case_dir, rows).collect()
+
+        assert "withdrawal_m3s" in result.columns
+        assert result["evaporation_m3s"].to_list() == [1.0] * 4
+
+    def test_a_case_without_the_withdrawal_slacks_gets_no_column(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_withdrawal_case(tmp_path, {})
+        rows = _withdrawal_rows(
+            water_withdrawal_violation_pos_m3s=_WITHDRAWAL_SLACKS[
+                "water_withdrawal_violation_pos_m3s"
+            ]
+        )
+
+        result = _with_realized_withdrawal(case_dir, rows)
+
+        assert "withdrawal_m3s" not in result.collect_schema().names()
+
+    def test_dashboard_data_attaches_the_realized_withdrawal_of_each_plant(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _build_full_case(tmp_path, tree=False)
+        _write_hydro_bounds(case_dir, [(0, 0, 4.0), (0, 1, 5.0)])
+
+        data = DashboardData.load(case_dir)
+
+        rows = (
+            data.simulation.hydros_lf.select(
+                "scenario_id", "stage_id", "withdrawal_m3s"
+            )
+            .collect()
+            .rows()
+        )
+        assert sorted(rows) == [(0, 0, 4.0), (0, 1, 5.0), (1, 0, 4.0), (1, 1, 5.0)]
 
 
 class TestScenarioWeights:

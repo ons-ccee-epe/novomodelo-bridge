@@ -1301,6 +1301,7 @@ def _cadastro_uh_frame() -> pd.DataFrame:
                 "volume_inicial": 50.0,
                 "vazao_defluente_minima": None,
                 "volume_morto_inicial": None,
+                "estagio_inicio_producao": None,
                 # convert_decomp_case builds hydro_to_ree off this
                 "codigo_ree": 1,
             },
@@ -1309,6 +1310,7 @@ def _cadastro_uh_frame() -> pd.DataFrame:
                 "volume_inicial": 50.0,
                 "vazao_defluente_minima": None,
                 "volume_morto_inicial": None,
+                "estagio_inicio_producao": None,
                 "codigo_ree": 1,
             },
         ]
@@ -1367,6 +1369,12 @@ class _CadastroDadger:
         return None
 
     def va(self, df: bool = False) -> pd.DataFrame | None:
+        return None
+
+    def vm(self, df: bool = False) -> pd.DataFrame | None:
+        return None
+
+    def df_(self, df: bool = False) -> pd.DataFrame | None:
         return None
 
     def ti(self, df: bool = False) -> pd.DataFrame | None:

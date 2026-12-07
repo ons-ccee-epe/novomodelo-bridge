@@ -56,15 +56,36 @@ as `CONSIDERA GHMIN` for `ghmin.dat`, `AGRUPAMENTO LIVRE` for `agrint.dat`,
 `CONS. CARGA ADICIONAL` for `c_adic.dat`, the two `RESTRICOES ELETRICAS`
 lines for `re.dat` and `restricao-eletrica.csv`, `DESCONSIDERA VAZMIN` for
 minimum outflow, `REST. TURBINAMENTO` for the dated turbining records of
-`modif.dat`, and `CANAL DE DESVIO` for its `CDESVIO` records. A file that is present but switched off is ignored, as NEWAVE
-ignores it, and both `check newave` and `convert newave` say so with an
-informational diagnostic. A switch line absent from `dger.dat` counts as on.
+`modif.dat`, `REST. DEFL. MAXIMA` for its `VAZMAXT` records, and
+`CANAL DE DESVIO` for its `CDESVIO` records. A file that is present but
+switched off is ignored, as NEWAVE ignores it, and both `check newave` and
+`convert newave` say so with an informational diagnostic. A switch line absent
+from `dger.dat` counts as on, except `REST. DEFL. MAXIMA` and
+`REST.HID. VAZAO(RHQ)`: a missing value reads as 0, as NEWAVE reads it, so the
+`VAZMAXT` records and the `restricao-vazao.csv` flow constraints are off.
+
+`convert newave` converts the dated `VAZMAXT` records of `modif.dat` into the
+per-stage maximum outflow of `constraints/hydro_bounds.parquet`, only when
+`REST. DEFL. MAXIMA` in `dger.dat` is 1. Each value holds from its month until
+the plant's next `VAZMAXT` record, and a value of 99999.0 means no limit, so
+the plant has no maximum outflow from that month. A cap below the stage's
+minimum outflow is raised to that minimum, with the
+`hydro-bounds-raised-to-declared-minimum` warning. With the switch off, the
+records are ignored and the informational diagnostic names the plants whose
+records it turns off.
 
 `modif.dat` is read one `USINA` block per plant, as the NEWAVE manual allows.
 The records of a later block for the same plant, and any record before the
 first `USINA` record, are ignored, and `convert newave` lists them in a
 `modif-records-ignored` warning; merge each plant's records into one block to
 keep them.
+
+A plant's `modif.dat` block applies only when its `confhd.dat` MODIF flag is 1,
+as in NEWAVE. With MODIF 0, `convert newave` skips the whole block, the plant
+keeps its `hidr.dat` data, and the `modif-block-skipped-unmodified-plant`
+warning names the plant and the records left out. A plant with MODIF 1 and no
+block gets the informational `modif-flag-without-block` note. To make a block
+apply, set the plant's MODIF to 1 in `confhd.dat` and reconvert.
 
 NEWAVE's text files are read by fixed columns, so a tab where the layout
 expects spaces shifts every field after it on its line, and a data line can
@@ -91,8 +112,13 @@ the same output.
   marks it in service — either already operating (`EX`) or operating with an
   expansion still to come (`EE`). Plants that do not yet exist are left out,
   except a future plant whose `exph.dat` schedule has it filling its dead
-  volume during the horizon. NEWAVE's fictitious accounting plants are also
-  removed. They are identified structurally, as a zero-productivity plant
+  volume during the horizon. A future plant whose `exph.dat` dead volume is
+  already full starts at its minimum storage, fills nothing and operates
+  from its `exph.dat` entry, as DECOMP does for a filling whose initial volume
+  reaches the dead volume; `convert newave` lists the plant in a note.
+  A filling that ends after the case's last stage fills at its `exph.dat` rate,
+  and the case ends with the plant partly filled.
+  NEWAVE's fictitious accounting plants are also removed. They are identified structurally, as a zero-productivity plant
   sharing its inflow gauge with a generating plant, rather than by the `FICT.`
   name prefix, so a cascade reduced to a subset of plants still classifies
   correctly. Cascade links that ran through a removed plant are rewired to the
@@ -116,17 +142,24 @@ the same output.
   [CLI reference](cli.md). Data NEWAVE provides only for the study years
   (loads, block factors, some bounds) is extended into the post-study months
   by repeating the last study year's seasonal values.
+  - The thermal minimum and maximum generation follow `dger.dat` SAZ. GTMIN E
+    GTMAX. At 1, each post-study month repeats the same month of the last 12
+    study months. At 0, or with no such line (a missing value reads as 0, as
+    NEWAVE reads it), the post-study months hold the last study month's
+    values. The thermal cost holds the last study month's value either way. A
+    plant that enters only in the post-study takes the 12 months that end at
+    the last month the case shares with the deck's horizon.
   - A shortened study (`--study-months` below the deck's study months): the
     post-study starts after month N; each post-study month takes its values
     from the same month of the last 12 study months, or holds those of month
     N; the deck's POS records are ignored.
   - The months cut, by either option: an entity the deck dates in them stays
-    in the case with the same id and never operates. A plant still filling at
-    the case's end fills at the rate that reaches its minimum storage by the
-    case's last stage, so it holds back more water from the plants downstream
-    in the last stages than the deck's filling does. `convert newave` lists
+    in the case with the same id and never operates. `convert newave` lists
     those entries in a table and counts the dated changes to operating
-    entries it leaves out.
+    entries it leaves out. A plant whose filling starts at or after the cutoff
+    starts at its `exph.dat` dead-volume percentage of its minimum storage
+    (empty when the percentage is zero), its minimum storage is lowered to that
+    start, and a note lists the plant.
   - The months added (`--post-study-months` above the deck's): the added
     months repeat the post-study values month by month, and nothing the deck
     dates from its horizon end on enters the case.
@@ -151,7 +184,14 @@ the same output.
   a number), or whose target plant is not in the case, converts to no channel
   and is reported, and so the plant releases only to its downstream plant. The
   minimum storage for operating the channel (`volume_desvio` in `hidr.dat`) is
-  not converted.
+  not converted. A plant with a channel and a positive minimum outflow raises
+  the warning `hydro-canal-plant-outflow-floor`, which describes the converted
+  case and not an error in the deck. The floor binds the plant's river outflow,
+  its turbined plus spilled flow, and not the flow sent down the channel, so
+  the case releases at least the floor to the river whatever the plant
+  diverts. The table lists each plant and the record that sets its floor:
+  `hidr.dat`, `VAZMIN` or `VAZMINT` (its largest stage value). `check newave`
+  reports the warning too and then exits 1.
 - **Constraints.** The minimum-storage security curve (`curva.dat`), electric
   constraints (`restricao-eletrica.csv` and `re.dat`), and interchange group
   limits (`agrint.dat`) all become Novomodelo generic constraints: linear
@@ -187,12 +227,38 @@ the same output.
   term on a plant `confhd.dat` or `conft.dat` does not declare, or on an `NE`
   plant with unit rows but no filling row in `exph.dat`, which the case does
   not hold yet, leaves the whole constraint out with a warning naming the term.
+
+  The flow constraints of `restricao-vazao.csv` convert only when
+  `REST.HID. VAZAO(RHQ)` in `dger.dat` is 1; at 0 the file is not converted and
+  an informational diagnostic says so. Each formula is translated term by term:
+  `qtur` becomes `hydro_turbined`, `qver` `hydro_spillage`, `qdef`
+  `hydro_outflow`, `qdes` `hydro_diversion` and `qbom` `pumping_flow`. The
+  bounds come per stage and block from `RHQ-HORIZ-PER` and
+  `RHQ-LIM-FORM-PER-PAT`; a blank limit or 1.1e30 means no limit. Only the
+  stages before the month in `ree.dat` from which the plants stop being
+  represented individually carry the constraint, the only period in which
+  NEWAVE applies it. A violation is
+  priced at the RESTHQ value of `penalid.dat`, or at the VAZMIN price when
+  RESTHQ is absent, times the system's mean productivity, per hour. A formula
+  with a term that is not a flow, or a limit that is not a number, makes the
+  conversion fail with an error naming `restricao-vazao.csv`; a constraint with
+  a plant or pumping station the case lacks is left out with a warning. The
+  piecewise-linear flow constraints (`RHQ-LS-LPP-VOLI`) are not converted yet,
+  and a deck that holds them is refused by `convert newave` and `check newave`.
 - **Risk.** The CVaR setting in `dger.dat` selects expectation, constant CVaR,
   or per-stage CVaR from `cvar.dat`. If `dger.dat` asks for CVaR and
   `cvar.dat` is absent, the converter falls back to expectation and says so.
 - **Penalties.** NEWAVE's flow-domain penalties (`penalid.dat`) are converted
   to Novomodelo's cost basis with the same system-mean productivity NEWAVE applies,
-  so a violation is priced the same way in both models.
+  so a violation is priced the same way in both models. The micro-penalties
+  (interchange, energy excess, and the individualized spillage, turbined-flow
+  and diverted-flow entries) come from `micropenalidades.dat` when the case has
+  it and from NEWAVE's defaults otherwise, as in NEWAVE; a blank value reads as
+  0. The equivalent-reservoir spillage entries are not used, and wind
+  curtailment has no cost. `convert newave` and `check newave` stop on a
+  negative entry and on a 0 in INTERCAMBIO, VERTIMENTO EM PERIODOS INDIV. or
+  EXCESSO DE ENERGIA, which Novomodelo does not accept; a 0 diverted-flow entry
+  converts.
 - **Stochastic data.** Historical inflows (`vazoes.dat`, `vazpast.dat`), load
   (`sistema.dat`, `c_adic.dat`), and block factors (`patamar.dat`) are written
   under `scenarios/`, stage-varying tables as Parquet.
@@ -442,3 +508,15 @@ between that function and NEWAVE's printed `gh_fphexat` for each plant and
 stage. A point where NEWAVE's marginal cost (`cmarg`) is zero, or where
 Novomodelo's spot price or water value is, is a tie, handled as on the DECOMP
 report (see [the DECOMP guide](decomp.md#comparing-results)).
+
+The `dashboard`'s Plant Explorer derives each plant's total inflow, which
+Novomodelo does not write, from the run's flows: the incremental inflow, with
+its non-negativity correction under a truncating inflow method, the turbined
+and spilled flow of the plants directly upstream, which reaches the plant in
+the same stage, and the diverted flow the plant receives. A plant that is
+neither filling its dead volume nor operating at a stage, such as one whose
+`exph.dat` filling starts after the first stage, passes its inflow and the
+releases of the plants above it to the first operating plant below. The rest
+of the Plant Explorer, the Energy Balance tab's SIN and submarket sums and the
+Constraints tab read as on a DECOMP case (see
+[the DECOMP guide](decomp.md#comparing-results)).

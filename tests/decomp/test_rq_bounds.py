@@ -6,10 +6,10 @@ The ``RQ`` register carries one percentage per study stage (``vazao_1`` →
 stage 0, ``vazao_2`` → stage 1, …). For an ``RQ``-derived plant,
 ``convert_hydro_bounds`` contributes one stage-level (``block_id = None``)
 ``outflow`` floor per stage: the stage's percentage times the plant's
-effective ``vazao_minima_historica`` for that stage. The last declared
-percentage carries forward for any study stage beyond the register's own
-columns (seasonal carry-forward). A stage whose resulting floor is
-non-positive (or ``NaN``) emits nothing.
+effective ``vazao_minima_historica`` for that stage. A stage the register
+leaves blank, or does not reach, reads the manual's 80 % default
+(``TestRqRecordReadByIdecomp`` reads it from deck lines). A stage whose
+resulting floor is non-positive (or ``NaN``) emits nothing.
 
 A ``UH``-declared plant's own value takes priority over ``RQ`` and is a
 constant stage-level value every stage. A ``QDEF``-windowed plant still
@@ -26,6 +26,8 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+import pytest
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.bounds import convert_hydro_bounds
@@ -58,11 +60,11 @@ class TestSyntheticStageIndexedAndUhDeclared:
 
     Four plant classes share one stub deck: plant 1 is ``RQ``-derived with a
     fully-declared, stage-varying percentage vector; plant 2 is ``RQ``-derived
-    with a zero stage (exercises the non-positive gate); plant 3 is
-    ``UH``-declared; plant 4 is ``RQ``-derived and ``QDEF``-windowed (still
-    contributes). Carry-forward past the last declared column is covered in
-    ``test_bound_contributions.py`` (a single-REE frame, so no NaN column
-    padding masks it).
+    with a zero stage (exercises the non-positive gate) and blank stages
+    (NaN padding, read as the 80 % default); plant 3 is ``UH``-declared;
+    plant 4 is ``RQ``-derived and ``QDEF``-windowed (still contributes). A
+    stage past the last declared column of a single-REE frame is covered in
+    ``test_bound_contributions.py``.
     """
 
     _ID_MAP = DecompIdMap(
@@ -121,9 +123,10 @@ class TestSyntheticStageIndexedAndUhDeclared:
                     "vazao_4": 40.0,
                     "vazao_5": 20.0,
                 },
-                # REE 2 (plants 2, 4): fewer columns than stages (carry-forward)
-                # and a zero stage (non-positive gate). vazao_2 = 0 zeroes
-                # stage 1; vazao_3 = 50 carries forward to stages 3 and 4.
+                # REE 2 (plants 2, 4): fewer columns than stages and a zero
+                # stage (non-positive gate). vazao_2 = 0 zeroes stage 1;
+                # stages 3 and 4 are blank (NaN padding) and read the 80 %
+                # default.
                 {
                     "codigo_ree": 2,
                     "vazao_1": 100.0,
@@ -198,22 +201,24 @@ class TestSyntheticStageIndexedAndUhDeclared:
             4: 8.0,
         }
 
-    def test_nonpositive_and_blank_stages_emit_nothing(self) -> None:
+    def test_nonpositive_stages_emit_nothing_and_blank_stages_read_80_percent(
+        self,
+    ) -> None:
         calendar = self._calendar()
         contributions = convert_hydro_bounds(
             self._case(calendar), self._ID_MAP, effective=self._effective(calendar)
         )
 
         # Plant 2, REE 2: declared percentages 100, 0, 50; the frame is
-        # padded to REE 1's five columns with NaN (read as 0.0) at vazao_4/5.
-        # So per stage: 100, 0, 50, 0, 0 %. Only the strictly-positive stages
-        # emit a row (stage 0 -> 40, stage 2 -> 20); the 0 % stages (1, 3, 4)
-        # are gated out. (Carry-forward past the widest declared column is
-        # covered separately in test_bound_contributions.py.)
+        # padded to REE 1's five columns with NaN (blank fields) at vazao_4/5,
+        # which read the manual's 80 % default. So per stage: 100, 0, 50, 80,
+        # 80 %. The explicit 0 % stage (1) is gated out; the rest emit
+        # 40, 20, 32, 32. (A stage past the widest declared column is covered
+        # separately in test_bound_contributions.py.)
         plant2_id = self._ID_MAP.hydro_id(2)
         by_stage = self._by_stage(contributions, plant2_id)
-        assert by_stage == {0: 40.0, 2: 20.0}
-        assert 1 not in by_stage and 3 not in by_stage and 4 not in by_stage
+        assert by_stage == {0: 40.0, 2: 20.0, 3: 32.0, 4: 32.0}
+        assert 1 not in by_stage
 
     def test_uh_declared_is_constant_stage_level(self) -> None:
         calendar = self._calendar()
@@ -346,8 +351,9 @@ class TestRunOfRiverOutflowRelaxation:
         return build_operative_calendar(date(2026, 7, 4), weekly + aggregate)
 
     def _dadger(self) -> _StubDadger:
-        # Every plant is RQ-derived via REE 1 at 100% (so a non-relaxed plant
-        # would get a 40 m3/s floor); no UH-declared minimum.
+        # Every plant is RQ-derived via REE 1 (100% at stage 0, the 80 %
+        # default after), so a non-relaxed plant gets a floor; no UH-declared
+        # minimum.
         uh = pd.DataFrame(
             [
                 {
@@ -393,8 +399,9 @@ class TestRunOfRiverOutflowRelaxation:
         assert floored_codes == {30, 40, 60, 80, 90}
 
     def test_without_relaxed_set_all_plants_get_the_floor(self) -> None:
-        # The default (no relaxed_codes) is unchanged behaviour: every
-        # RQ-derived plant floors at 100% x 40 = 40 m3/s.
+        # Without unregulated_codes every RQ-derived plant has a floor
+        # (100% x 40 = 40 m3/s at stage 0, the 80 % default x 40 = 32 m3/s
+        # after).
         calendar = self._calendar()
         case = make_decomp_case(
             Path("unused"), dadger=self._dadger(), calendar=calendar
@@ -408,3 +415,62 @@ class TestRunOfRiverOutflowRelaxation:
             if any(c.entity_id == self._ID_MAP.hydro_id(code) for c in contributions)
         }
         assert floored_codes == set(self._CODES)
+
+
+class TestRqRecordReadByIdecomp:
+    """An ``RQ`` stage the record leaves blank, or does not reach, reads the
+    manual's 80 % default (DECOMP user manual, section 3.4.6.14: "Valor default
+    = 80%"). ``Dadger.read`` gives a blank field mid-record as ``NaN`` at its
+    own position and drops trailing blanks, so each test reads one deck line."""
+
+    _ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1,))
+
+    def _floors(self, tmp_path: Path, line: str) -> dict[int, float | None]:
+        dadger_path = tmp_path / "dadger.rv0"
+        dadger_path.write_text(f"{line}\n", encoding="latin-1")
+        rq = Dadger.read(str(dadger_path)).rq(df=True)
+        uh = pd.DataFrame(
+            [
+                {
+                    "codigo_usina": 1,
+                    "codigo_ree": 1,
+                    "volume_inicial": 50.0,
+                    "vazao_defluente_minima": None,
+                }
+            ]
+        )
+        calendar = build_operative_calendar(
+            date(2026, 7, 18), [[168.0]] * 2 + [[744.0]]
+        )
+        hidr = pd.DataFrame({1: {"vazao_minima_historica": 40.0}}).T
+        hidr.index.name = "codigo_usina"
+        contributions = convert_hydro_bounds(
+            make_decomp_case(
+                Path("unused"), dadger=_StubDadger(uh=uh, rq=rq), calendar=calendar
+            ),
+            self._ID_MAP,
+            effective=EffectiveCadastro(
+                base=hidr, n_stages=len(calendar), stage_varying={}
+            ),
+        )
+        assert all(c.block_id is None and c.axis == "outflow" for c in contributions)
+        assert {c.contributor for c in contributions} == {"RQ"}
+        return {c.stage_id: c.lower for c in contributions}
+
+    def test_a_blank_rq_stage_reads_the_80_percent_default(
+        self, tmp_path: Path
+    ) -> None:
+        assert self._floors(tmp_path, "RQ   1     50.       70.") == {
+            0: pytest.approx(20.0),
+            1: pytest.approx(32.0),
+            2: pytest.approx(28.0),
+        }
+
+    def test_a_stage_past_the_rq_record_reads_the_80_percent_default(
+        self, tmp_path: Path
+    ) -> None:
+        assert self._floors(tmp_path, "RQ   1     50.  60.") == {
+            0: pytest.approx(20.0),
+            1: pytest.approx(24.0),
+            2: pytest.approx(32.0),
+        }

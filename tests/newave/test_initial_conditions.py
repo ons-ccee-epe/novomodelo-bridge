@@ -20,10 +20,6 @@ from tests.newave.conftest import (
     _ne_filling_id_map,
 )
 
-# ---------------------------------------------------------------------------
-# Initial conditions conversion
-# ---------------------------------------------------------------------------
-
 
 class TestConvertInitialConditions:
     def _make_id_map(self) -> NewaveIdMap:
@@ -71,7 +67,6 @@ class TestConvertInitialConditions:
             convert_initial_conditions,
         )
 
-        # Should not raise; pct is clamped to 100.
         result = convert_initial_conditions(
             _ic_case(tmp_path, pct_b=120.0), self._make_id_map()
         )
@@ -110,7 +105,7 @@ class TestConvertInitialConditions:
         mock_hidr = MagicMock()
         mock_hidr.cadastro = _make_hidr_cadastro()
         mock_confhd = MagicMock()
-        mock_confhd.usinas = _make_confhd_df()
+        mock_confhd.usinas = _make_confhd_df(modified=[1])
         case = make_case(tmp_path, hidr=mock_hidr, confhd=mock_confhd, modif=mock_modif)
 
         result = convert_initial_conditions(case, self._make_id_map())
@@ -145,8 +140,6 @@ class TestConvertInitialConditions:
 
         result = convert_initial_conditions(case, self._make_id_map())
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        # 'S' plant anchored to volume_referencia (700), NOT Vmin (100) nor the
-        # percentual 550.
         assert storage[0] == pytest.approx(700.0)
 
     def _ne_filling_ic_case(
@@ -232,11 +225,13 @@ class TestConvertInitialConditions:
         seed = {s["hydro_id"]: s["value_hm3"] for s in result["filling_storage"]}
         assert seed[2] == pytest.approx(1.465)
 
-    def test_volume_morto_out_of_range_clamped(self, tmp_path) -> None:
-        """A ``volume_morto`` above 100 is clamped to 100% and reported.
+    def test_dead_volume_full_starts_in_storage_with_the_clamp_reported(
+        self, tmp_path
+    ) -> None:
+        """A ``volume_morto`` above 100 is clamped to a full dead volume and reported.
 
-        Synthetic ``volume_morto == 150`` clamps to 100%, giving the full
-        ``volume_minimo == 2.93`` hm³ seed.
+        The plant has no filling block, so it starts in ``storage`` at the whole
+        ``volume_minimo == 2.93`` hm³ and is absent from ``filling_storage``.
         """
         from novomodelo_bridge.newave.converters.initial_conditions import (
             convert_initial_conditions,
@@ -247,25 +242,48 @@ class TestConvertInitialConditions:
                 self._ne_filling_ic_case(tmp_path, volume_morto=150.0),
                 _ne_filling_id_map(),
             )
-        seed = {s["hydro_id"]: s["value_hm3"] for s in result["filling_storage"]}
-        assert seed[2] == pytest.approx(2.93)
+        storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
+        assert storage[2] == pytest.approx(2.93)
+        assert 2 not in {s["hydro_id"] for s in result["filling_storage"]}
         [clamped] = [d for d in found if d.code == "initial-storage-clamped"]
         assert clamped.table is not None
         [row] = clamped.table.rows
         assert (row[2], row[3], row[4]) == ("exph.dat dead volume", 150.0, 100.0)
 
+    def test_dead_volume_exactly_full_starts_in_storage_without_a_clamp(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        with collect() as found:
+            result = convert_initial_conditions(
+                self._ne_filling_ic_case(tmp_path, volume_morto=100.0),
+                _ne_filling_id_map(),
+            )
+        storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
+        assert storage[2] == pytest.approx(2.93)
+        assert 2 not in {s["hydro_id"] for s in result["filling_storage"]}
+        assert not any(d.code == "initial-storage-clamped" for d in found)
+
     @pytest.mark.parametrize(
-        "volume_morto",
-        [50.0, 150.0],
-        ids=["in-range-dead-volume", "out-of-range-dead-volume"],
+        ("volume_morto", "seed_hm3", "clamped_to"),
+        [(0.0, 0.0, None), (50.0, 1.465, None), (150.0, 2.93, 100.0)],
+        ids=["empty-dead-volume", "half-dead-volume", "out-of-range-dead-volume"],
     )
     @pytest.mark.parametrize(
         "filling_start",
         ["2025-09-01", "2025-10-01"],
         ids=["starting-at-the-transition", "starting-after-it"],
     )
-    def test_filling_not_started_is_seeded_in_storage(
-        self, tmp_path, filling_start: str, volume_morto: float
+    def test_filling_not_started_is_seeded_at_its_dead_volume_fraction(
+        self,
+        tmp_path,
+        filling_start: str,
+        volume_morto: float,
+        seed_hm3: float,
+        clamped_to: float | None,
     ) -> None:
         from novomodelo_bridge.newave.converters.initial_conditions import (
             convert_initial_conditions,
@@ -283,9 +301,20 @@ class TestConvertInitialConditions:
                 _ne_filling_id_map(),
             )
 
-        assert {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}[2] == 2.93
+        storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
+        assert storage[2] == pytest.approx(seed_hm3)
         assert result["filling_storage"] == []
-        assert not any(d.code == "initial-storage-clamped" for d in found)
+        rows = [
+            (row[2], row[3], row[4])
+            for d in found
+            if d.code == "initial-storage-clamped" and d.table is not None
+            for row in d.table.rows
+        ]
+        assert rows == (
+            []
+            if clamped_to is None
+            else [("exph.dat dead volume", volume_morto, clamped_to)]
+        )
 
     @pytest.mark.parametrize(
         ("filling_start", "post_study_months"),
@@ -310,7 +339,8 @@ class TestConvertInitialConditions:
             _ne_filling_id_map(),
         )
 
-        assert {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}[2] == 2.93
+        storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
+        assert storage[2] == pytest.approx(1.465)
         assert result["filling_storage"] == []
 
     @pytest.mark.parametrize(

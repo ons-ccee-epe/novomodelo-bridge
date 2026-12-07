@@ -29,7 +29,7 @@ import logging
 import re
 import shutil
 import tempfile
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypedDict
@@ -48,9 +48,11 @@ from novomodelo_bridge.comparators.dataset import (
     ComparisonDataset,
 )
 from novomodelo_bridge.core.hydro_units import build_mirror_unit_group
+from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.newave.case import NewaveCase
+from novomodelo_bridge.newave.converters.network import DEFAULT_MICRO_PENALTIES
 from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.novomodelo.case_writer import CaseWriter
 from novomodelo_bridge.novomodelo.constraint_expr import GenericConstraintEcho
@@ -199,6 +201,31 @@ def case_json_floats(case_dir: Path) -> list[float]:
     return floats
 
 
+def geometry_gaps(case_dir: Path) -> list[tuple[str, float, float, float, float]]:
+    """``(name, declared_min, declared_max, geometry_min, geometry_max)`` of each
+    hydro whose ``hydro_geometry.parquet`` rows do not span the storage range
+    its ``hydros.json`` entry declares, as novomodelo's 1e-9 relative rule reads it."""
+    geometry = pq.read_table(case_dir / "system" / "hydro_geometry.parquet")
+    sampled: dict[int, list[float]] = {}
+    for row in geometry.to_pylist():
+        sampled.setdefault(row["hydro_id"], []).append(row["volume_hm3"])
+    hydros = json.loads(
+        (case_dir / "system" / "hydros.json").read_text(encoding="utf-8")
+    )["hydros"]
+    gaps: list[tuple[str, float, float, float, float]] = []
+    for hydro in hydros:
+        if hydro["id"] not in sampled:
+            continue
+        low = hydro["reservoir"]["min_storage_hm3"]
+        high = hydro["reservoir"]["max_storage_hm3"]
+        first, last = min(sampled[hydro["id"]]), max(sampled[hydro["id"]])
+        below = low < first - relative_tolerance(first)
+        above = high > last + relative_tolerance(last)
+        if below or above:
+            gaps.append((hydro["name"], low, high, first, last))
+    return gaps
+
+
 def plotly_payloads(html: str) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
     """The traces and layout of every ``Plotly.newPlot(`` call in *html*, in order."""
     decoder = json.JSONDecoder()
@@ -258,13 +285,13 @@ def decomp_mini_deck() -> Path:
     ``convert_decomp_case`` and validates the result with the real
     ``novomodelo.io.validate`` — see ``tests/decomp/test_convert_decomp_e2e.py``.
     """
-    return Path(__file__).parent / "decks" / "decomp_mini"
+    return DECOMP_MINI_DECK
 
 
 @pytest.fixture(scope="session")
 def decomp_mini_case() -> DecompCase:
     """The DECOMP mini-deck parsed once per session; tests must not mutate it."""
-    return DecompCase.from_directory(Path(__file__).parent / "decks" / "decomp_mini")
+    return DecompCase.from_directory(DECOMP_MINI_DECK)
 
 
 class _BranchingVazoes:
@@ -306,6 +333,7 @@ def branching_vazoes() -> Generator[None]:
         yield
 
 
+DECOMP_MINI_DECK = Path(__file__).parent / "decks" / "decomp_mini"
 NEWAVE_MINI_DECK = Path(__file__).parent / "decks" / "newave_mini"
 
 
@@ -505,6 +533,164 @@ def write_post_study_copy(dst: Path, years: int) -> Path:
     return dst
 
 
+def write_flag(path: Path, prefix: str, start: int, value: int) -> None:
+    """Write *value* in the 4-wide field at column *start* of the line of the
+    fixed-column deck file *path* that begins with *prefix*."""
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (i for i, line in enumerate(lines) if line.startswith(prefix))
+    lines[index] = f"{lines[index][:start]}{value:>4}{lines[index][start + 4 :]}"
+    path.write_bytes("".join(lines).encode("latin-1"))
+
+
+def write_canal_floor_deck(
+    dst: Path, *lines: str, canal_desvio: int = 1, drop_vazmin: int = 0
+) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``modif.dat`` holding *lines*,
+    ``CANAL DE DESVIO`` set to *canal_desvio* and ``DESCONSIDERA VAZMIN`` to
+    *drop_vazmin* in ``dger.dat``. Plants 118 and 124 carry MODIF 1 in
+    ``confhd.dat``, plant 21 carries MODIF 0.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    header = (" P.CHAVE  MODIFICACOES E INDICES", " XXXXXXXX XXXXXXXXXXXXXXXXXXXXX")
+    (dst / "modif.dat").write_text(
+        "\n".join([*header, *lines]) + "\n", encoding="utf-8"
+    )
+    write_flag(dst / "dger.dat", "CANAL DE DESVIO", 21, canal_desvio)
+    write_flag(dst / "dger.dat", "DESCONSIDERA VAZMIN", 21, drop_vazmin)
+    return dst
+
+
+def write_vazmaxt_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``modif.dat`` that caps SERRA
+    FACAO (21) at 300 m³/s from 2027-01 and at 200 m³/s from 2027-07, MODIF 1 for
+    it in ``confhd.dat`` and ``REST. DEFL. MAXIMA`` 1 in ``dger.dat``.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    modif = (
+        " P.CHAVE  MODIFICACOES E INDICES",
+        " XXXXXXXX XXXXXXXXXXXXXXXXXXXXX",
+        _fixed(80, (0, " USINA"), (9, "  21"), (14, "SERRA FACAO")),
+        *(
+            _fixed(
+                80,
+                (0, " VAZMAXT"),
+                (10, f"{month:>2}"),
+                (13, f"{year}"),
+                (18, f"{cap:7.2f}"),
+            )
+            for month, year, cap in ((1, 2027, 300.0), (7, 2027, 200.0))
+        ),
+    )
+    (dst / "modif.dat").write_text("\n".join(modif) + "\n", encoding="utf-8")
+    for name, prefix, start in (
+        ("confhd.dat", "   21 SERRA FACAO", 49),  # start column of the 4-wide flag
+        ("dger.dat", "REST. DEFL. MAXIMA", 21),
+    ):
+        write_flag(dst / name, prefix, start, 1)
+    return dst
+
+
+def write_rhq_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``restricao-vazao.csv``, named
+    in ``indices.csv``, whose constraint 1 keeps the summed outflow of BATALHA
+    (20) and SERRA FACAO (21) at or above 125 m³/s in every block of the study
+    years, and ``REST.HID. VAZAO(RHQ)`` 1 in ``dger.dat``.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    rows = (
+        "&RHQ; cod_rest; formula",
+        "RHQ ; 1; qdef(20) + qdef(21)",
+        "&RHQ-HORIZ-PER; cod_rest; data_ini; data_fim",
+        "RHQ-HORIZ-PER ; 1; 2026/08; 2030/12",
+        "&RHQ-LIM-FORM-PER-PAT; cod_rest; data_ini; data_fim; patamar; lim_inf; lim_sup",
+        *(
+            f"RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; {block}; 125.0; 1.1e30"
+            for block in (1, 2, 3)
+        ),
+    )
+    (dst / "restricao-vazao.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    with (dst / "indices.csv").open("a", encoding="utf-8") as index:
+        index.write("RESTRICAO-VAZAO ; ; restricao-vazao.csv\n")
+    write_flag(dst / "dger.dat", "REST.HID. VAZAO(RHQ)", 21, 1)
+    return dst
+
+
+#: The eight (label, value) pairs of the ``micropenalidades.dat`` in the CEPEL
+#: user-guide NEWAVE deck, in file order, with the deck's ``TURBINMENTO`` spelling.
+MICROPENALIDADES_GUIDE_ENTRIES: tuple[tuple[str, str], ...] = (
+    ("INTERCAMBIO", ".000273"),
+    ("VERTIMENTO FIO DAGUA", ".000300"),
+    ("VERTIMENTO CONTROLAVEL", ".000327"),
+    ("VERTIMENTO EM PERIODOS INDIV.", ".000300"),
+    ("TURBINMENTO EM PERIODOS INDIV.", ".000333"),
+    ("CORTE DE GERACAO EOLICA", ".000344"),
+    ("EXCESSO DE ENERGIA", ".000355"),
+    ("VOLUME DESV. CANAL DE DESVIO", ".000000"),
+)
+
+
+def write_micropenalidades(path: Path, entries: Sequence[tuple[str, str]]) -> Path:
+    """Write a ``micropenalidades.dat`` at *path*: the header line, then each
+    ``(label, value)`` pair with the label padded to column 32 and the value text
+    as given, so a blank value or the guide deck's spelling can be written.
+    """
+    lines = [
+        "MICRO-PENALIDADES ($/MWh)       XX.XXXX",
+        *(label.ljust(32) + value for label, value in entries),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="iso-8859-1")
+    return path
+
+
+def write_micropenalties_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``micropenalidades.dat`` that
+    gives every micro-penalty the converter uses a value other than NEWAVE's
+    default, and 0 to ``VOLUME DESV. CANAL DE DESVIO``.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    write_micropenalidades(
+        dst / "micropenalidades.dat",
+        (
+            ("INTERCAMBIO", ".000280"),
+            ("VERTIMENTO FIO DAGUA", ".000300"),
+            ("VERTIMENTO CONTROLAVEL", ".000327"),
+            ("VERTIMENTO EM PERIODOS INDIV.", ".000310"),
+            ("TURBINAMENTO EM PERIODOS INDIV.", ".000340"),
+            ("CORTE DE GERACAO EOLICA", ".000344"),
+            ("EXCESSO DE ENERGIA", ".000360"),
+            ("VOLUME DESV. CANAL DE DESVIO", ".000000"),
+        ),
+    )
+    return dst
+
+
+def write_filling_overlay(dst: Path) -> Path:
+    """Copy the DECOMP mini deck to *dst* with CAMARGOS (1) starting below its
+    minimum storage: ``UH`` field 7 gives 3 and field 8 a dead volume of 60 hm³,
+    ``VM`` a filling rate of 60 m³/s in each of the first two stages, and ``DF``
+    a bottom outflow of 10 m³/s in each.
+    """
+    shutil.copytree(DECOMP_MINI_DECK, dst)
+    path = dst / "dadger.rv2"
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (i for i, line in enumerate(lines) if line.startswith("UH    1 "))
+    lines[index : index + 1] = [
+        "UH    1  10        96.13               1     3          60.\n",
+        "VM    1    60.  60.\n",
+        "DF    1    10.  10.\n",
+    ]
+    path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
+
+
+# Overlay decks ``test_every_emitted_field_is_documented`` converts after each
+# track's mini deck, so a field only an overlay writes must be documented.
+LINEAGE_OVERLAYS: dict[str, tuple[Callable[[Path], Path], ...]] = {
+    "newave": (write_vazmaxt_overlay, write_rhq_overlay, write_micropenalties_overlay),
+    "decomp": (write_filling_overlay,),
+}
+
+
 @pytest.fixture
 def dumb_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force a plain, fixed-width terminal for tests that read Typer's Rich output.
@@ -575,11 +761,14 @@ _OPTIONAL = (
     "volref_saz",
     "shist",
     "adterm",
+    "micropenalidades",
     "libs_index",
     "polinjus",
     "volumes_referencia",
     "tratamento_fpha",
     "restricao_eletrica",
+    "restricao_vazao",
+    "restricao_vazao_limites_lpp",
     "estacao_bombeamento",
     "estacao_bombeamento_submercado",
 )
@@ -630,6 +819,10 @@ def make_case(files_or_tmp: NewaveFiles | Path, **parsed: Any) -> NewaveCase:
     cached-property slot directly, so accessing e.g. ``case.dger`` returns the
     supplied object without parsing. Pass ``cvar=None`` to force an optional
     reader to the absent state.
+
+    Passing ``modif`` without ``confhd`` installs a ``confhd`` listing one plant
+    per ``modif`` block code with ``usina_modificada`` 1, since NEWAVE applies a
+    ``modif.dat`` block only to a plant flagged modified.
     """
     files = (
         files_or_tmp
@@ -648,6 +841,17 @@ def make_case(files_or_tmp: NewaveFiles | Path, **parsed: Any) -> NewaveCase:
         default_hidr = MagicMock()
         default_hidr.cadastro = pd.DataFrame()
         case.__dict__["hidr"] = default_hidr
+    if "confhd" not in parsed and parsed.get("modif") is not None:
+        blocks = parsed["modif"].usina(df=True).drop_duplicates("codigo")
+        default_confhd = MagicMock()
+        default_confhd.usinas = pd.DataFrame(
+            {
+                "codigo_usina": blocks["codigo"].astype(int).to_numpy(),
+                "nome_usina": blocks["nome"].to_numpy(),
+                "usina_modificada": 1,
+            }
+        )
+        case.__dict__["confhd"] = default_confhd
     return case
 
 
@@ -906,7 +1110,6 @@ def _empty_fake_dataset() -> ComparisonDataset:
 # newave pipeline tests (via ``_all_converter_patches``).
 # ---------------------------------------------------------------------------
 
-# Fake data for converter functions.
 _FAKE_LOAD_FACTORS: dict = {"load_factors": []}
 _FAKE_LINE_BOUNDS_TABLE = pa.table(
     {
@@ -1000,7 +1203,6 @@ def _make_fake_newave_dir(tmp_path: Path) -> Path:
     return newave_dir
 
 
-# Canned return values used across pipeline tests.
 _FAKE_HYDROS = {"$schema": "http://example", "hydros": [{"id": 0}, {"id": 1}]}
 _FAKE_THERMALS = {"$schema": "http://example", "thermals": [{"id": 0}]}
 _FAKE_BUSES = {"$schema": "http://example", "buses": [{"id": 0}, {"id": 1}, {"id": 2}]}
@@ -1091,6 +1293,10 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
             return_value={},
         ),
         patch(
+            "novomodelo_bridge.newave.pipeline.network_conv.micropenalty_values",
+            return_value=DEFAULT_MICRO_PENALTIES,
+        ),
+        patch(
             "novomodelo_bridge.newave.pipeline.network_conv.convert_lines",
             return_value=_FAKE_LINES,
         ),
@@ -1144,6 +1350,10 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
         ),
         patch(
             "novomodelo_bridge.newave.pipeline.constraints_conv.convert_electric_constraints",
+            return_value=None,
+        ),
+        patch(
+            "novomodelo_bridge.newave.pipeline.constraints_conv.convert_flow_constraints",
             return_value=None,
         ),
         patch(

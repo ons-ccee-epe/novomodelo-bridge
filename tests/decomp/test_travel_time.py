@@ -11,6 +11,7 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core.diagnostics import collect
 from novomodelo_bridge.decomp.converters.travel_time import (
@@ -22,6 +23,8 @@ from novomodelo_bridge.decomp.converters.travel_time import (
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 
 _START = date(2026, 3, 14)  # a Saturday; 168 h (one operative week) per prior window
+_VI_MID = "VI  156  240   500.      450. 400."
+_VI_FIVE = "VI  155   48   300. 310. 320. 330. 340."
 
 
 class _FakeDadger:
@@ -108,6 +111,30 @@ def test_read_travel_times_drops_nan_trailing_flows() -> None:
         ]
     )
     assert read_travel_times(_FakeDadger(vi))[162].prior_flows_m3s == (27.0, 30.0)
+
+
+def test_read_travel_times_reads_a_blank_mid_record_flow_as_0_at_its_week(
+    tmp_path: Path,
+) -> None:
+    dadger = tmp_path / "dadger.rv0"
+    dadger.write_text(f"{_VI_MID}\n", encoding="latin-1")
+
+    got = read_travel_times(Dadger.read(str(dadger)))
+
+    assert got[156].travel_time_hours == 240.0
+    assert got[156].prior_flows_m3s == (500.0, 0.0, 450.0, 400.0)
+
+
+def test_read_travel_times_drops_only_the_trailing_blanks_of_a_deck_record(
+    tmp_path: Path,
+) -> None:
+    dadger = tmp_path / "dadger.rv0"
+    dadger.write_text(f"{_VI_MID}\n{_VI_FIVE}\n", encoding="latin-1")
+
+    got = read_travel_times(Dadger.read(str(dadger)))
+
+    assert got[156].prior_flows_m3s == (500.0, 0.0, 450.0, 400.0)
+    assert got[155].prior_flows_m3s == (300.0, 310.0, 320.0, 330.0, 340.0)
 
 
 # ---------------------------------------------------------------------------

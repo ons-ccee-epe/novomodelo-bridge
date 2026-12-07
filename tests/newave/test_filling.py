@@ -17,6 +17,7 @@ from novomodelo_bridge.newave.filling import (
     filling_completion_date,
     filling_min_rate_m3s,
     filling_schedule,
+    filling_seed_hm3,
     online_machines,
     stage_id,
     zeta,
@@ -87,6 +88,30 @@ def test_fill_rate_nonzero_volume_morto() -> None:
     # 50% dead volume halves remaining: (2.93 * 0.5) / 2.6784.
     result = filling_min_rate_m3s(2.93, 50.0, 1, 2, lambda t: (2024, 10))
     assert abs(result - (2.93 * 0.5) / 2.6784) < 1e-6
+
+
+@pytest.mark.parametrize(
+    ("volume_morto_pct", "value_hm3", "used_pct", "dead_volume_full"),
+    [
+        (0.0, 0.0, 0.0, False),
+        (50.0, 1.465, 50.0, False),
+        (100.0, 2.93, 100.0, True),
+        (150.0, 2.93, 100.0, True),
+        (-5.0, 0.0, 0.0, False),
+    ],
+    ids=["empty", "half", "exactly-full", "above-full", "negative"],
+)
+def test_filling_seed_clamps_the_percentage_then_scales_the_minimum(
+    volume_morto_pct: float,
+    value_hm3: float,
+    used_pct: float,
+    dead_volume_full: bool,
+) -> None:
+    seed = filling_seed_hm3(volume_morto_pct, 2.93)
+
+    assert seed.value_hm3 == pytest.approx(value_hm3)
+    assert seed.used_pct == pytest.approx(used_pct)
+    assert seed.dead_volume_full is dead_volume_full
 
 
 def test_filling_schedule_juruena() -> None:

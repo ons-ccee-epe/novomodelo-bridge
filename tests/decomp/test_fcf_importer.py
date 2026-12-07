@@ -34,6 +34,7 @@ from novomodelo_bridge.decomp.fcf.importer import (
     _emit_coupling_diagnostics,
     _emit_import_diagnostics,
     _emit_transit_pricing,
+    _emit_unpriced_filling_storage,
     _gnl_targets_from,
     _plan_gnl_ring,
     _priced_lag_months,
@@ -712,6 +713,65 @@ def test_emit_transit_pricing_is_silent_without_transit_slots() -> None:
         _emit_transit_pricing(MappingResult(cuts=(), dropped=()), (156,), names={})
 
     assert sink == []
+
+
+def test_emit_unpriced_filling_storage_names_each_plant_and_its_representative_beta() -> (
+    None
+):
+    resolution = CouplingResolution(
+        (HydroCoupling(0, 0, 100.0), HydroCoupling(1, 1, None)),
+        (),
+        (),
+        unpriced_fillings=(20,),
+    )
+    cuts = make_boundary_cuts(
+        (10, 20),
+        (
+            make_cut_record(pi_varm=(0.4, 0.7)),
+            make_cut_record(pi_varm=(9.0, 9.0), cut_id=2),
+        ),
+    )
+
+    with dx.collect() as sink:
+        _emit_unpriced_filling_storage(
+            resolution,
+            cuts,
+            (10, 20),
+            names={10: "PLANT 10", 20: "PLANT 20"},
+        )
+
+    (unpriced,) = sink
+    assert unpriced.code == "boundary-fcf-filling-storage-unpriced"
+    assert unpriced.severity is dx.Severity.WARNING
+    assert unpriced.category == "Boundary FCF"
+    assert unpriced.title == "Storage of filling plants not valued at the boundary (1)"
+    assert unpriced.table is not None
+    assert unpriced.table.rows == [[20, "PLANT 20", 0.7]]
+
+
+def test_emit_unpriced_filling_storage_is_silent_without_an_unpriced_filling() -> None:
+    resolution = CouplingResolution((HydroCoupling(0, 0, 100.0),), (), ())
+    cuts = make_boundary_cuts((10,), (make_cut_record(pi_varm=(0.4,)),))
+
+    with dx.collect() as sink:
+        _emit_unpriced_filling_storage(resolution, cuts, (10,), names={})
+
+    assert sink == []
+
+
+def test_emit_unpriced_filling_storage_gives_a_zero_beta_without_cut_records() -> None:
+    resolution = CouplingResolution(
+        (HydroCoupling(0, 0, None),), (), (), unpriced_fillings=(20,)
+    )
+
+    with dx.collect() as sink:
+        _emit_unpriced_filling_storage(
+            resolution, make_boundary_cuts((20,), ()), (20,), names={}
+        )
+
+    (unpriced,) = sink
+    assert unpriced.table is not None
+    assert unpriced.table.rows == [[20, "", 0.0]]
 
 
 def test_priced_lag_months_keeps_only_depths_with_a_nonzero_coefficient() -> None:

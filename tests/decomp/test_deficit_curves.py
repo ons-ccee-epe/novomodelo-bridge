@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 
 import pandas as pd
 import pytest
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.decomp.converters.network import (
@@ -22,8 +23,7 @@ from tests.decomp.test_network_load import _calendar_rv3, _StubDadger
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-
-    from idecomp.decomp import Dadger
+    from pathlib import Path
 
 _BLOCKS = 3
 _NAN = float("nan")
@@ -465,6 +465,26 @@ def test_a_pair_no_record_of_the_deck_is_wide_enough_for_is_refused_as_blank(
 
     assert (raised.value.path, raised.value.field) == ("dadger.rvN", field)
     assert f"no {what} for load block 3 of stage 1" in str(raised.value)
+
+
+_CD_MID = "CD   1    1   1PDEF      1    100.   7810.62        7810.62 100.   7810.62"
+
+
+def test_a_blank_cd_limit_read_from_the_deck_is_refused_as_a_field_error(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "dadger.rv0"
+    path.write_text(_CD_MID + "\n", encoding="latin-1")
+    dadger = _StubDadger(cd=Dadger.read(str(path)).cd(df=True))
+
+    with pytest.raises(FieldParseError) as raised:
+        _read(dadger, _calendar_rv3())
+
+    assert (raised.value.path, raised.value.field) == (
+        "dadger.rvN",
+        "CD limite_superior",
+    )
+    assert "no limit for load block 2 of stage 1" in str(raised.value)
 
 
 def test_a_subsystem_whose_records_name_no_curve_is_refused_by_the_limit_sum() -> None:

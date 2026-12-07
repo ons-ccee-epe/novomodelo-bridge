@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import pandas as pd
 import pyarrow as pa
@@ -38,6 +38,10 @@ from novomodelo_bridge.core.diagnostics import (
     counted,
     emit,
     format_stage_ranges,
+)
+from novomodelo_bridge.core.hydro_geometry import (
+    cover_storage_range,
+    declared_storage_ranges,
 )
 from novomodelo_bridge.core.hydro_units import fpha_zero_capacity_diagnostic
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
@@ -456,7 +460,10 @@ def mlt_absent_diagnostic(plant_count: int) -> Diagnostic:
 
 
 def convert_hydro_geometry(
-    effective: EffectiveCadastro, id_map: DecompIdMap
+    effective: EffectiveCadastro,
+    id_map: DecompIdMap,
+    *,
+    hydros: Sequence[Mapping[str, Any]] = (),
 ) -> pa.Table:
     """Build ``system/hydro_geometry.parquet`` (volume→height→area VHA curves).
 
@@ -467,12 +474,15 @@ def convert_hydro_geometry(
     envelope. Emitted for every converted plant with a
     non-degenerate cota polynomial (so any plant is a valid backwater reference
     for its upstream FPHA neighbour); a run-of-river plant (``vmin == vmax``)
-    contributes a single point; heights/areas are clamped to ``>= 0``.
+    contributes a single point; heights/areas are clamped to ``>= 0``. The curve
+    also covers the storage range the *hydros* entries of ``hydros.json``
+    declare, with flat end rows.
     """
     hydro_ids: list[int] = []
     volumes: list[float] = []
     heights: list[float] = []
     areas: list[float] = []
+    declared = declared_storage_ranges(hydros)
 
     for code in id_map.hydro_codes:
         if code not in effective.base.index:
@@ -491,13 +501,16 @@ def convert_hydro_geometry(
             step = (vmax - vmin) / (_GEOMETRY_N_POINTS - 1)
             grid = [vmin + step * i for i in range(_GEOMETRY_N_POINTS)]
 
-        for v in grid:
-            h = max(evaluate_cota(vc_coeffs, v), 0.0)
-            a = max(evaluate_cota(ca_coeffs, h), 0.0)
-            hydro_ids.append(hydro_id)
-            volumes.append(v)
-            heights.append(h)
-            areas.append(a)
+        plant_heights = [max(evaluate_cota(vc_coeffs, v), 0.0) for v in grid]
+        plant_areas = [max(evaluate_cota(ca_coeffs, h), 0.0) for h in plant_heights]
+        if hydro_id in declared:
+            grid, plant_heights, plant_areas = cover_storage_range(
+                grid, plant_heights, plant_areas, declared[hydro_id]
+            )
+        hydro_ids.extend([hydro_id] * len(grid))
+        volumes.extend(grid)
+        heights.extend(plant_heights)
+        areas.extend(plant_areas)
 
     return pa.table(
         {

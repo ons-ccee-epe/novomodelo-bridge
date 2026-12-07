@@ -61,6 +61,9 @@ from novomodelo_bridge.decomp.converters.hydro.entity import (
     _evaporation_flag_codes as _evaporation_flag_codes,
 )
 from novomodelo_bridge.decomp.converters.hydro.entity import (
+    convert_filling_storage as convert_filling_storage,
+)
+from novomodelo_bridge.decomp.converters.hydro.entity import (
     convert_hydros as convert_hydros,
 )
 from novomodelo_bridge.decomp.converters.hydro.entity import (

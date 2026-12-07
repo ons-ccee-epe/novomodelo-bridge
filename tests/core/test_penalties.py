@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from novomodelo_bridge.core.penalties import FlowMicroCosts, hydro_penalty_costs
+from novomodelo_bridge.core.penalties import (
+    FlowMicroCosts,
+    FlowMicroPenalties,
+    hydro_penalty_costs,
+)
 from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
 
 _MICRO_KEYS = ("spillage_cost", "turbined_cost", "diversion_cost")
@@ -46,6 +50,33 @@ def test_flow_micro_costs_replace_only_the_three_micro_keys() -> None:
     assert {k: v for k, v in flat.items() if k not in _MICRO_KEYS} == {
         k: v for k, v in default.items() if k not in _MICRO_KEYS
     }
+
+
+def test_flow_micro_penalties_are_scaled_by_the_flow_productivity() -> None:
+    costs = hydro_penalty_costs(
+        hard_tier_price=82912.5,
+        flow_slack_rho=2.0,
+        rho_max_acum=0.9,
+        penalid_costs={},
+        max_deficit_cost=8291.25,
+        flow_micro_penalties=FlowMicroPenalties(0.0004, 0.0005, 0.0),
+    )
+
+    assert [costs[k] for k in _MICRO_KEYS] == [0.0008, 0.001, 0.0]
+
+
+def test_flow_micro_costs_win_over_flow_micro_penalties() -> None:
+    costs = hydro_penalty_costs(
+        hard_tier_price=82912.5,
+        flow_slack_rho=2.0,
+        rho_max_acum=0.9,
+        penalid_costs={},
+        max_deficit_cost=8291.25,
+        flow_micro_costs=FlowMicroCosts(1.0, 2.0, 3.0),
+        flow_micro_penalties=FlowMicroPenalties(0.0004, 0.0005, 0.0),
+    )
+
+    assert [costs[k] for k in _MICRO_KEYS] == [1.0, 2.0, 3.0]
 
 
 def test_hydro_block_key_order_is_unchanged() -> None:

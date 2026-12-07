@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 import pandas as pd
@@ -58,7 +58,11 @@ from novomodelo_bridge.newave.filling import (
 from novomodelo_bridge.newave.horizon import StudyHorizon, seasonal_step_function
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import filling_hydro_codes
-from novomodelo_bridge.newave.switches import DgerSwitches, switch_off_diagnostic
+from novomodelo_bridge.newave.switches import (
+    DgerSwitches,
+    PostStudyFlags,
+    switch_off_diagnostic,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -280,15 +284,12 @@ def _operational_caps(
 def _reduced_caps(hreg: pd.Series, online: dict[int, int]) -> tuple[float, float]:
     """Return ``(max_turbined, max_generation)`` over the online machine subset.
 
-    Computes the :func:`_operational_caps` of a filling plant at a ramp stage
-    where only ``online`` of its machines are in service. Rather than threading
-    an override count through the load-bearing shared helpers, it copies the
-    cadastro ``hreg`` Series and rewrites each ``maquinas_conjunto_{c}`` (for
-    ``c`` in ``1..numero_conjuntos_maquinas``) to the online count (``0`` for any
-    group absent from the dict), then re-runs the exact full-capacity helpers — so
-    the all-online stage equals the base cap by construction. With an empty
-    ``online`` dict every count is ``0`` and both caps are ``0.0`` (an explicit
-    zero-capacity stage, not a skip).
+    The :func:`_operational_caps` of a filling plant at a ramp stage where only
+    ``online`` of its machines are in service (a group absent from the dict
+    counts ``0``). The online counts are written into a copy of ``hreg`` and the
+    exact full-capacity helpers re-run, so the all-online stage equals the base
+    cap by construction. With an empty ``online`` dict both caps are ``0.0`` (an
+    explicit zero-capacity stage, not a skip).
     """
     n_sets = int(hreg["numero_conjuntos_maquinas"])
     hreg_copy = hreg_with_machines(
@@ -472,13 +473,6 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
     the sign is negated to convert the source model's "withdrawal = negative valor"
     convention into Novomodelo's positive ``water_withdrawal_m3s``.
 
-    Parameters
-    ----------
-    case:
-        Parsed the source model case.
-    id_map:
-        Pre-built entity ID map.
-
     Returns
     -------
     pa.Table | None
@@ -584,13 +578,11 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
         # Build per-plant template: hydro_id -> {calendar_month: value}.
         plant_by_date: dict[int, dict[tuple[int, int], float]] = {}
         for hid, sid, val in zip(hydro_ids, stage_ids, values):
-            # Recover calendar (year, month) from stage_id.
             total_month = start_month + sid  # 1-based month offset from year start
             cal_year = start_year + (total_month - 1) // 12
             cal_month = (total_month - 1) % 12 + 1
             plant_by_date.setdefault(hid, {})[(cal_year, cal_month)] = val
 
-        # Build per-plant set of stages that already have data.
         existing_stages: dict[int, set[int]] = {}
         for hid, sid in zip(hydro_ids, stage_ids):
             existing_stages.setdefault(hid, set()).add(sid)
@@ -645,16 +637,21 @@ def convert_water_withdrawal(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table 
 _RECORD_SWITCH = {
     "TURBMAXT": "turbined_max",
     "TURBMINT": "turbined_min",
+    "VAZMAXT": "max_outflow",
     "VAZMINT": "min_outflow",
 }
 
 
 def _drop_switched_off_records(
-    overrides: dict[int, list[dict]], switches: DgerSwitches
+    overrides: dict[int, list[dict]],
+    switches: DgerSwitches,
+    hydro_plants: pd.DataFrame,
 ) -> dict[int, list[dict]]:
     """MODIF.DAT dated records whose ``dger.dat`` switch is off, removed and
-    reported once per record type."""
+    reported once per record type; the report of VAZMAXT lists the plants
+    whose records go, named from *hydro_plants* (``confhd.dat``'s table)."""
     dropped: set[str] = set()
+    max_outflow_plants: set[int] = set()
     kept: dict[int, list[dict]] = {}
     for code, records in overrides.items():
         survivors = []
@@ -662,12 +659,24 @@ def _drop_switched_off_records(
             name = _RECORD_SWITCH.get(record["type"])
             if name is not None and not getattr(switches, name).on:
                 dropped.add(name)
+                if name == "max_outflow":
+                    max_outflow_plants.add(code)
                 continue
             survivors.append(record)
         if survivors:
             kept[code] = survivors
+    plants: list[tuple[int, str]] = []
+    if max_outflow_plants:
+        names = {
+            int(code): str(name).strip()
+            for code, name in zip(
+                hydro_plants["codigo_usina"], hydro_plants["nome_usina"], strict=True
+            )
+        }
+        plants = [(code, names[code]) for code in sorted(max_outflow_plants)]
     for name in sorted(dropped):
-        emit(switch_off_diagnostic(getattr(switches, name)), logger=_LOG)
+        listed = plants if name == "max_outflow" else []
+        emit(switch_off_diagnostic(getattr(switches, name), listed), logger=_LOG)
     return kept
 
 
@@ -681,6 +690,7 @@ class _BoundRow(NamedTuple):
     min_turbined_m3s: float | None = None
     max_turbined_m3s: float | None = None
     min_outflow_m3s: float | None = None
+    max_outflow_m3s: float | None = None
     min_generation_mw: float | None = None
     max_generation_mw: float | None = None
     filling_min_rate_m3s: float | None = None
@@ -707,6 +717,31 @@ def _step_function(
     )
 
 
+def vazmint_stage_floors(
+    case: NewaveCase, records: Mapping[int, list[dict]]
+) -> dict[int, list[float | None]]:
+    """The ``VAZMINT`` outflow floor of each study stage, in m³/s, per plant of
+    *records*; ``None`` where no record is in force.
+
+    The floor is the step function ``convert_storage_bounds`` writes to
+    ``hydro_bounds.parquet``, before the filling and ramp adjustments, and
+    follows the ``min_outflow`` switch: the result is empty when it is off. Pure:
+    it emits nothing, so a reader outside the conversion can use it.
+    """
+    if not getattr(case.switches, _RECORD_SWITCH["VAZMINT"]).on:
+        return {}
+    horizon = case.horizon
+    floors: dict[int, list[float | None]] = {}
+    for code, recs in records.items():
+        vazmint = [rec for rec in recs if rec["type"] == "VAZMINT"]
+        if vazmint:
+            by_stage = _step_function(vazmint, horizon, seasonalize=False)
+            floors[code] = [
+                by_stage.get(stage) for stage in range(horizon.total_stages)
+            ]
+    return floors
+
+
 def _storage_records_hm3(
     records: list[dict], vol_min: float, vol_max: float
 ) -> list[dict]:
@@ -730,6 +765,7 @@ def _storage_records_hm3(
 
 def _modif_ghmin_rows(
     temporal_overrides: dict[int, list[dict]],
+    vazmint_floors: Mapping[int, list[float | None]],
     ghmin_by_plant_stage: dict[int, dict[int, float]],
     cadastro: pd.DataFrame,
     id_map: NewaveIdMap,
@@ -747,9 +783,12 @@ def _modif_ghmin_rows(
         turbmaxt = [o for o in overrides if o["type"] == "TURBMAXT"]
         turbmint = [o for o in overrides if o["type"] == "TURBMINT"]
         vazmint = [o for o in overrides if o["type"] == "VAZMINT"]
+        vazmaxt = [o for o in overrides if o["type"] == "VAZMAXT"]
         ghmin_by_stage = ghmin_by_plant_stage.get(newave_code, {})
 
-        if not any((vmaxt, vmint, turbmaxt, turbmint, vazmint, ghmin_by_stage)):
+        if not any(
+            (vmaxt, vmint, turbmaxt, turbmint, vazmint, vazmaxt, ghmin_by_stage)
+        ):
             continue
 
         try:
@@ -779,7 +818,12 @@ def _modif_ghmin_rows(
         turbmint_by_stage = _step_function(turbmint, horizon, seasonalize=False)
 
         # Outflow bounds (absolute m³/s) — no seasonalize flag → freeze.
-        vazmint_by_stage = _step_function(vazmint, horizon, seasonalize=False)
+        vazmint_by_stage = {
+            stage: floor
+            for stage, floor in enumerate(vazmint_floors.get(newave_code, []))
+            if floor is not None
+        }
+        vazmaxt_by_stage = _step_function(vazmaxt, horizon, seasonalize=False)
 
         all_stages = sorted(
             set(vmaxt_by_stage)
@@ -787,6 +831,7 @@ def _modif_ghmin_rows(
             | set(turbmaxt_by_stage)
             | set(turbmint_by_stage)
             | set(vazmint_by_stage)
+            | set(vazmaxt_by_stage)
             | set(ghmin_by_stage)
         )
         rows.extend(
@@ -798,6 +843,7 @@ def _modif_ghmin_rows(
                 min_turbined_m3s=turbmint_by_stage.get(stage_id),
                 max_turbined_m3s=turbmaxt_by_stage.get(stage_id),
                 min_outflow_m3s=vazmint_by_stage.get(stage_id),
+                max_outflow_m3s=vazmaxt_by_stage.get(stage_id),
                 min_generation_mw=ghmin_by_stage.get(stage_id),
             )
             for stage_id in all_stages
@@ -1162,7 +1208,11 @@ def _hold_at_dead_volume(
 
 
 def _bounds_table(
-    rows: list[_BoundRow], *, with_max_generation: bool, with_filling_rate: bool
+    rows: list[_BoundRow],
+    *,
+    with_max_generation: bool,
+    with_max_outflow: bool,
+    with_filling_rate: bool,
 ) -> pa.Table:
     columns = {
         "hydro_id": pa.array([r.hydro_id for r in rows], type=pa.int32()),
@@ -1193,6 +1243,10 @@ def _bounds_table(
         columns["max_generation_mw"] = pa.array(
             [r.max_generation_mw for r in rows], type=pa.float64()
         )
+    if with_max_outflow:
+        columns["max_outflow_m3s"] = pa.array(
+            [r.max_outflow_m3s for r in rows], type=pa.float64()
+        )
     if with_filling_rate:
         columns["filling_min_rate_m3s"] = pa.array(
             [r.filling_min_rate_m3s for r in rows], type=pa.float64()
@@ -1208,40 +1262,35 @@ def convert_storage_bounds(
 ) -> pa.Table | None:
     """Build per-stage hydro bounds from MODIF.DAT temporal overrides.
 
-    Handles four override types:
+    Handles these override types:
 
     - **VMAXT / VMINT**: storage volume overrides, in hm³ (unit ``h``) or as a
       percentage of the useful volume (unit ``%``, vol_max - vol_min).  Flood
       control and operational minimums.
     - **TURBMAXT / TURBMINT**: turbined flow overrides in absolute m³/s.
       Values of 99999 mean "no limit" (restore default).
-    - **VAZMINT**: minimum outflow overrides in absolute m³/s.
+    - **VAZMINT / VAZMAXT**: minimum and maximum outflow overrides in absolute
+      m³/s. A VAZMAXT of 99999 means no limit; the ``max_outflow_m3s`` column
+      is written only when a plant has a VAZMAXT value.
 
     Each override acts as a step function: the value persists from its
     effective date until the next override for the same plant.
 
     Post-study extrapolation is per-quantity: VMINT/VMAXT repeat the last study
     year's seasonal pattern only when their dger ``sazonaliza_*`` flag is set
-    (e.g. flood-control "volume de espera"); outflow (VAZMINT) and turbined
-    (TURBMINT/TURBMAXT) have no seasonalize flag and freeze the last study
-    stage value.
+    (e.g. flood-control "volume de espera"); outflow (VAZMINT/VAZMAXT) and
+    turbined (TURBMINT/TURBMAXT) have no seasonalize flag and freeze the last
+    study stage value.
 
     Returns ``None`` if MODIF.DAT is absent or contains no relevant records.
     """
-    dger = case.dger
     horizon = case.horizon
 
-    # Post-study seasonalize flags (dger). VMINT/VMAXT repeat the last study
-    # year's seasonal pattern only when their flag is set (e.g. flood-control
-    # "volume de espera"); outflow (VAZMINT) and turbined (TURBMINT/TURBMAXT)
-    # have no such flag and always freeze the last study stage value.
-    sazonaliza_vmaxt = int(getattr(dger, "sazonaliza_vmaxt", 0) or 0) == 1
-    sazonaliza_vmint = int(getattr(dger, "sazonaliza_vmint", 0) or 0) == 1
+    flags = PostStudyFlags.from_dger(case.dger)
 
     # Read hidr.dat with permanent overrides for vol_min/vol_max.
     cadastro = read_cadastro(case)
 
-    # Read confhd for the list of active plant codes.
     confhd_codes = case.active_hydro_codes
 
     exph_df = case.exph.expansoes if case.exph is not None else None
@@ -1255,7 +1304,9 @@ def convert_storage_bounds(
         temporal_overrides: dict[int, list[dict]] = {}
     else:
         temporal_overrides = _drop_switched_off_records(
-            _extract_temporal_overrides(case, confhd_codes), switches
+            _extract_temporal_overrides(case, confhd_codes),
+            switches,
+            case.hydro_plants,
         )
 
     # GHMIN.DAT per-stage minimums.  These are not MODIF.DAT overrides
@@ -1269,12 +1320,13 @@ def convert_storage_bounds(
 
     rows = _modif_ghmin_rows(
         temporal_overrides,
+        vazmint_stage_floors(case, temporal_overrides),
         ghmin_by_plant_stage,
         cadastro,
         id_map,
         horizon,
-        seasonalize_vmaxt=sazonaliza_vmaxt,
-        seasonalize_vmint=sazonaliza_vmint,
+        seasonalize_vmaxt=flags.vmaxt,
+        seasonalize_vmint=flags.vmint,
     )
     ramp_caps: list[_RampCap] = []
     filling: list[_FillingPlant] = []
@@ -1291,5 +1343,6 @@ def convert_storage_bounds(
     return _bounds_table(
         rows,
         with_max_generation=any(row.max_generation_mw is not None for row in rows),
+        with_max_outflow=any(row.max_outflow_m3s is not None for row in rows),
         with_filling_rate=any(row.filling_min_rate_m3s is not None for row in rows),
     )

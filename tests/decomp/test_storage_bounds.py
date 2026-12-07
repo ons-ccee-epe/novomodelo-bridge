@@ -25,6 +25,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.bounds import (
@@ -166,19 +167,67 @@ def test_ve_emits_percent_of_useful_upper_only(
         _case(dadger, calendar), id_map, effective=effective
     )
     # stage 0: 50% tightens (135 < 250) -> emitted; stage 1: 100% is a no-op
-    # (ceiling == env_max); stage 2: blank -> skipped.
-    assert len(contribs) == 1
-    c = contribs[0]
-    assert (c.family, c.axis, c.entity_id, c.stage_id, c.block_id) == (
-        "hydro",
-        "storage",
-        0,
-        0,
-        None,
+    # (ceiling == env_max); stage 2: blank reads 0% -> ceiling at env_min (20).
+    assert [c.stage_id for c in contribs] == [0, 2]
+    for c in contribs:
+        assert (c.family, c.axis, c.entity_id, c.block_id) == (
+            "hydro",
+            "storage",
+            0,
+            None,
+        )
+        assert c.lower is None
+        assert c.contributor == "VE"
+    assert [c.upper for c in contribs] == [20.0 + 0.5 * 230.0, 20.0]
+
+
+def _read_dadger(tmp_path: Path, line: str) -> Dadger:
+    path = tmp_path / "dadger.rv0"
+    path.write_text(f"{line}\n", encoding="latin-1")
+    return Dadger.read(str(path))
+
+
+def _ve_ceilings(
+    dadger: Dadger,
+    effective: EffectiveCadastro,
+    id_map: DecompIdMap,
+    calendar: list[OperativeStage],
+) -> dict[int, float | None]:
+    contribs = convert_volume_espera_bounds(
+        _case(dadger, calendar), id_map, effective=effective
     )
-    assert c.lower is None
-    assert c.upper == 20.0 + 0.5 * 230.0
-    assert c.contributor == "VE"
+    for c in contribs:
+        assert (c.family, c.axis, c.entity_id, c.block_id) == (
+            "hydro",
+            "storage",
+            0,
+            None,
+        )
+        assert c.lower is None
+        assert c.contributor == "VE"
+    return {c.stage_id: c.upper for c in contribs}
+
+
+def test_ve_a_blank_stage_in_a_deck_record_reads_0_percent(
+    tmp_path: Path,
+    effective: EffectiveCadastro,
+    id_map: DecompIdMap,
+    calendar: list[OperativeStage],
+) -> None:
+    dadger = _read_dadger(tmp_path, "VE    1   55.1       60.")
+    got = _ve_ceilings(dadger, effective, id_map, calendar)
+    assert got == pytest.approx({0: 146.73, 1: 20.0, 2: 158.0})
+
+
+def test_ve_a_stage_past_a_deck_record_reads_0_percent(
+    tmp_path: Path,
+    effective: EffectiveCadastro,
+    id_map: DecompIdMap,
+    calendar: list[OperativeStage],
+) -> None:
+    dadger = _read_dadger(tmp_path, "VE    1   55.1  58.")
+    got = _ve_ceilings(dadger, effective, id_map, calendar)
+    assert got == pytest.approx({0: 146.73, 1: 153.4, 2: 20.0})
 
 
 def test_ve_full_percent_is_noop(
@@ -278,14 +327,36 @@ def test_ti_zero_and_blank_skipped(
     assert table.column("water_withdrawal_m3s").to_pylist() == [4.0]
 
 
-def test_ti_carry_forward_last_rate_for_extra_stages(
-    id_map: DecompIdMap, calendar: list[OperativeStage]
-) -> None:
-    # Only two taxa columns for a 3-stage calendar -> stage 2 repeats taxa_2.
-    dadger = _dadger_with_ti([{"codigo_usina": 1, "taxa_1": 5.0, "taxa_2": 7.0}])
+def _ti_rows(
+    dadger: Dadger, id_map: DecompIdMap, calendar: list[OperativeStage]
+) -> dict[tuple[int, int], float]:
     table = convert_irrigation_withdrawal(_case(dadger, calendar), id_map)
     assert table is not None
-    assert table.column("water_withdrawal_m3s").to_pylist() == [5.0, 7.0, 7.0]
+    return dict(
+        zip(
+            zip(
+                table.column("hydro_id").to_pylist(),
+                table.column("stage_id").to_pylist(),
+                strict=True,
+            ),
+            table.column("water_withdrawal_m3s").to_pylist(),
+            strict=True,
+        )
+    )
+
+
+def test_ti_a_blank_rate_in_a_deck_record_withdraws_nothing_at_its_stage(
+    tmp_path: Path, id_map: DecompIdMap, calendar: list[OperativeStage]
+) -> None:
+    dadger = _read_dadger(tmp_path, "TI    1   12.5       10.")
+    assert _ti_rows(dadger, id_map, calendar) == {(0, 0): 12.5, (0, 2): 10.0}
+
+
+def test_ti_a_stage_past_a_deck_record_withdraws_nothing(
+    tmp_path: Path, id_map: DecompIdMap, calendar: list[OperativeStage]
+) -> None:
+    dadger = _read_dadger(tmp_path, "TI    1   12.5  11.")
+    assert _ti_rows(dadger, id_map, calendar) == {(0, 0): 12.5, (0, 1): 11.0}
 
 
 def test_ti_absent_returns_none(

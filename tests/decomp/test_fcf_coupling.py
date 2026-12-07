@@ -17,6 +17,7 @@ import pytest
 from idecomp.decomp import Dadger, Vazoes
 
 from novomodelo_bridge.core.errors import FieldParseError
+from novomodelo_bridge.core.units import C_M3S2HM3, MEAN_MONTH_HOURS
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
@@ -30,13 +31,25 @@ from novomodelo_bridge.decomp.fcf.coupling import (
     lag_months,
     plan_coupling_auxiliaries,
     read_complexo_components,
+    resolve_case_couplings,
     resolve_couplings,
     source_only_lag_inflows,
     unseeded_lag_months,
 )
-from novomodelo_bridge.decomp.fcf.mapper import HydroCoupling
+from novomodelo_bridge.decomp.fcf.mapper import HydroCoupling, map_boundary_cuts
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
+from tests._fcf_fixtures import (
+    make_boundary_cuts,
+    make_cut_record,
+    make_manifest,
+    make_slot,
+)
+from tests.conftest import write_filling_overlay
+
+# novomodelo policy.fbs entity_type of a hydro's storage slot, restated as
+# test_fcf_mapper restates it.
+_HYDRO_STORAGE = 0
 
 
 def _stage(index: int, start: date, end: date) -> OperativeStage:
@@ -72,6 +85,7 @@ _PLANTS = {
     901: ("D", 901, 0, 0.0),  # a cut plant not converted
     501: ("D", 501, 502, 0.0),  # an NW plant draining to 502
     502: ("D", 502, 0, 0.0),
+    503: ("M", 503, 0, 80.0),  # a reservoir
 }
 
 
@@ -79,6 +93,7 @@ def _effective(
     *,
     stage_varying: Mapping[tuple[int, str], tuple[float, ...]] | None = None,
     coupling_gauges: Mapping[int, tuple[int, ...]] | None = None,
+    inflow_gauges: Mapping[int, tuple[int, ...]] | None = None,
 ) -> EffectiveCadastro:
     base = pd.DataFrame.from_dict(
         _PLANTS,
@@ -92,6 +107,7 @@ def _effective(
         n_stages=len(_CALENDAR),
         stage_varying={} if stage_varying is None else stage_varying,
         coupling_gauges={} if coupling_gauges is None else coupling_gauges,
+        inflow_gauges={} if inflow_gauges is None else inflow_gauges,
     )
 
 
@@ -120,7 +136,7 @@ def test_resolve_couplings_follows_own_row_complex_and_downstream_plant() -> Non
     id_map = _id_map(1, 2, 109, 146, 147, 305, 306, 400)
 
     resolution = resolve_couplings(
-        (1, 2, 132, 901), id_map, effective, {132: [147, 146]}
+        (1, 2, 132, 901), id_map, effective, {132: [147, 146]}, past_case_fillings=()
     )
 
     assert resolution.couplings == (
@@ -142,7 +158,11 @@ def test_resolve_couplings_follows_own_row_complex_and_downstream_plant() -> Non
 
 def test_resolve_couplings_ignores_a_complex_absent_from_the_cut() -> None:
     resolution = resolve_couplings(
-        (1,), _id_map(147), _effective(), {132: [147], 1: [999]}
+        (1,),
+        _id_map(147),
+        _effective(),
+        {132: [147], 1: [999]},
+        past_case_fillings=(),
     )
 
     assert resolution.couplings == ()
@@ -156,12 +176,150 @@ def test_an_nw_plant_binds_to_its_own_cut_row(decomp_mini_case: DecompCase) -> N
     )
     estrela = 260
 
-    resolution = resolve_couplings((estrela,), id_map, effective, {})
+    resolution = resolve_couplings(
+        (estrela,), id_map, effective, {}, past_case_fillings=()
+    )
 
     assert estrela in id_map.dormant_hydro_codes
     assert HydroCoupling(id_map.hydro_id(estrela), 0, None) in resolution.couplings
     assert estrela not in resolution.unowned
     assert all(owner.plant_code != estrela for owner in resolution.borrowed)
+
+
+def test_a_reservoir_the_case_does_not_operate_takes_no_storage_term() -> None:
+    resolution = resolve_couplings(
+        (503,), _id_map(503, dormant=(503,)), _effective(), {}, past_case_fillings=()
+    )
+
+    assert resolution.couplings == (HydroCoupling(0, 0, None),)
+
+
+def test_a_dormant_reservoir_takes_no_storage_term_at_any_last_stage_minimum() -> None:
+    effective = _effective(
+        stage_varying={(503, "volume_minimo"): (80.0, 80.0, 80.0, 120.0)}
+    )
+
+    held = resolve_couplings(
+        (503,), _id_map(503, dormant=(503,)), effective, {}, past_case_fillings=()
+    )
+    operated = resolve_couplings(
+        (503,), _id_map(503), effective, {}, past_case_fillings=()
+    )
+
+    assert held.couplings == (HydroCoupling(0, 0, None),)
+    assert operated.couplings == (HydroCoupling(0, 0, 120.0),)
+
+
+_FILLING_FLOORS = {(503, "volume_minimo"): (80.0, 80.0, 80.0, 120.0)}
+
+
+def test_a_filling_past_the_case_takes_no_storage_term_and_is_listed_as_unpriced() -> (
+    None
+):
+    resolution = resolve_couplings(
+        (503,),
+        _id_map(503),
+        _effective(stage_varying=_FILLING_FLOORS),
+        {},
+        past_case_fillings=(503,),
+    )
+
+    assert resolution.couplings == (HydroCoupling(0, 0, None),)
+    assert resolution.unpriced_fillings == (503,)
+
+
+def test_a_filling_inside_the_case_keeps_its_storage_floor() -> None:
+    resolution = resolve_couplings(
+        (503,),
+        _id_map(503),
+        _effective(stage_varying=_FILLING_FLOORS),
+        {},
+        past_case_fillings=(),
+    )
+
+    assert resolution.couplings == (HydroCoupling(0, 0, 120.0),)
+    assert resolution.unpriced_fillings == ()
+
+
+@pytest.mark.parametrize(
+    ("plant_codes", "id_map", "code"),
+    [
+        pytest.param((503,), _id_map(503, dormant=(503,)), 503, id="dormant"),
+        pytest.param((2,), _id_map(2), 2, id="run-of-river"),
+        pytest.param((1,), _id_map(109), 109, id="borrowed"),
+    ],
+)
+def test_a_past_case_code_without_a_storage_term_is_not_listed(
+    plant_codes: tuple[int, ...], id_map: DecompIdMap, code: int
+) -> None:
+    resolution = resolve_couplings(
+        plant_codes, id_map, _effective(), {}, past_case_fillings=(code,)
+    )
+
+    (coupling,) = resolution.couplings
+    assert coupling.storage_floor_hm3 is None
+    assert resolution.unpriced_fillings == ()
+
+
+def test_a_filling_past_the_case_maps_to_no_storage_term_and_keeps_its_inflow_lags() -> (
+    None
+):
+    resolution = resolve_couplings(
+        (503,),
+        _id_map(503),
+        _effective(stage_varying=_FILLING_FLOORS),
+        {},
+        past_case_fillings=(503,),
+    )
+    cuts = make_boundary_cuts(
+        (503,),
+        (make_cut_record(pi_varm=(2.0,), pi_qafl=((0.5,) + (0.0,) * 11,), rhs=7.0),),
+    )
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+
+    mapped = map_boundary_cuts(
+        cuts, manifest, resolution.couplings, inflow_lag_depth=1
+    ).cuts[0]
+
+    assert mapped.coefficients[0] == 0.0
+    assert mapped.intercept == pytest.approx(7.0 * MEAN_MONTH_HOURS)
+    assert mapped.inflow_lag_coefficients == {
+        0: pytest.approx((0.5 * MEAN_MONTH_HOURS * C_M3S2HM3,))
+    }
+
+
+_CAMARGOS_UH = "UH    1  10        96.13               1     {field_7}          60."
+
+
+@pytest.mark.parametrize(
+    ("field_7", "unpriced"),
+    [pytest.param(5, (1,), id="past-the-case"), pytest.param(3, (), id="inside")],
+)
+def test_resolve_case_couplings_reads_the_fillings_past_the_case_from_the_deck(
+    tmp_path: Path, field_7: int, unpriced: tuple[int, ...]
+) -> None:
+    deck = write_filling_overlay(tmp_path / "deck")
+    dadger = deck / "dadger.rv2"
+    dadger.write_bytes(
+        dadger.read_bytes()
+        .decode("latin-1")
+        .replace(_CAMARGOS_UH.format(field_7=3), _CAMARGOS_UH.format(field_7=field_7))
+        .encode("latin-1")
+    )
+    case = DecompCase.from_directory(deck)
+    effective, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
+
+    resolution = resolve_case_couplings(case, effective, (1,))
+
+    (camargos,) = (
+        coupling
+        for coupling in resolution.couplings
+        if case.id_map.hydro_codes[coupling.hydro_id] == 1
+    )
+    assert camargos.storage_floor_hm3 == (
+        None if unpriced else effective.value(1, "volume_minimo", 3)
+    )
+    assert resolution.unpriced_fillings == unpriced
 
 
 def _trunk(column: str, values: tuple[float, ...]) -> pd.DataFrame:
@@ -644,6 +802,78 @@ def test_a_fallback_group_auxiliaries_carry_both_coupling_inflows() -> None:
     ] == [(501, 0.0, (100.0, 150.0)), (502, 151.5, (51.5, 0.0))]
 
 
+#: Plant 1's dated ``AC NUMPOS``: posto 50 until the last stage, posto 60 from it.
+#: With no ``AC NPOSNW`` it operates on posto 50 at stage 0 and couples on posto 60.
+_DATED_NUMPOS = {1: (50, 50, 50, 60)}
+
+
+def _dated_numpos_vazoes() -> SimpleNamespace:
+    """Each table also carries the other posto's column with a value nothing
+    should read, so a read on the wrong posto changes the result."""
+    fan = pd.DataFrame({"estagio": [4, 4], "cenario": [1, 2]})
+    return SimpleNamespace(
+        previsoes_com_postos_artificiais=pd.DataFrame(
+            {"estagio": [1, 2, 3], "60": [10.0, 20.0, 30.0], "50": [999.0] * 3}
+        ),
+        previsoes=pd.DataFrame(
+            {"estagio": [1, 2, 3], "50": [4.0] * 3, "60": [888.0] * 3}
+        ),
+        cenarios_calculados_com_postos_artificiais=fan.assign(
+            **{"60": [100.0, 150.0], "50": [999.0, 999.0]}
+        ),
+        cenarios_gerados=fan.assign(**{"50": [90.0, 170.0], "60": [888.0, 888.0]}),
+    )
+
+
+def test_a_dated_numpos_offsets_the_coupling_inflow_from_the_stage_0_operation_inflow() -> (
+    None
+):
+    offsets = coupling_lag_offsets(
+        _dated_numpos_vazoes(),
+        _effective(inflow_gauges=_DATED_NUMPOS),
+        _id_map(1),
+        _CALENDAR,
+        _MONTHS,
+        (HydroCoupling(0, 0, 0.0),),
+    )
+
+    # Coupling posto 60 (10, 20, 30) less operation posto 50 (4, 4, 4) leaves 6,
+    # 16 and 26 on the three weeks; the last week holds 4 March days and 3 of
+    # April's 30, and the first two weeks 7 March days each.
+    april, march, *rest = offsets[0]
+    assert april == pytest.approx(3 / 30 * 26.0)
+    assert march == pytest.approx((7 * 6.0 + 7 * 16.0 + 4 * 26.0) / 31)
+    assert rest == [0.0] * 10
+
+
+def test_a_dated_numpos_plans_an_auxiliary_for_the_gap_between_its_two_postos() -> None:
+    auxiliaries = plan_coupling_auxiliaries(
+        _dated_numpos_vazoes(),
+        _effective(inflow_gauges=_DATED_NUMPOS),
+        _id_map(1),
+        _CALENDAR,
+        (1,),
+        {},
+    )
+
+    # The terminal scenarios read 100 and 150 on posto 60 while the case carries
+    # 90 and 170 from posto 50: gaps of 10 and -20, so the shift is 20 and the
+    # auxiliary carries 30 and 0.
+    assert auxiliaries == (
+        CouplingAuxiliary(
+            plant_code=1,
+            hydro_id=1001,
+            name="ACOPL-1 PLANT 1",
+            plant_index=0,
+            coupling_posto=60,
+            operation_posto=50,
+            shift_m3s=20.0,
+            terminal_inflows_m3s=(30.0, 0.0),
+            max_gap_m3s=20.0,
+        ),
+    )
+
+
 def test_decomp_mini_gives_salto_an_auxiliary_for_its_terminal_gap_only(
     decomp_mini_case: DecompCase,
 ) -> None:
@@ -653,7 +883,9 @@ def test_decomp_mini_gives_salto_an_auxiliary_for_its_terminal_gap_only(
     )
     vazoes = Vazoes.read(str(decomp_mini_case.files.vazoes))
     calendar = decomp_mini_case.calendar
-    resolution = resolve_couplings(id_map.hydro_codes, id_map, effective, {})
+    resolution = resolve_couplings(
+        id_map.hydro_codes, id_map, effective, {}, past_case_fillings=()
+    )
     months = lag_months(calendar[-1].start_date.year, calendar[-1].start_date.month)
     estrela, salto = id_map.hydro_id(260), id_map.hydro_id(262)
 

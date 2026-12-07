@@ -23,6 +23,7 @@ from idecomp.decomp.modelos.dadger import (
     ACVOLMIN,
 )
 
+from novomodelo_bridge.core.coupling_auxiliary import coupling_auxiliary_id
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, collect
 from novomodelo_bridge.core.errors import (
     BridgeError,
@@ -73,7 +74,8 @@ from novomodelo_bridge.decomp.preflight import (
     _SpecialConstraintRegisters,
     run_decomp_preflight,
 )
-from tests.conftest import branching_vazoes, make_decomp_case
+from tests._fcf_fixtures import make_cortes_header
+from tests.conftest import branching_vazoes, make_decomp_case, write_filling_overlay
 from tests.decomp.conftest import (
     StubRestricoes,
     re_formula,
@@ -331,6 +333,77 @@ class TestDeficitCheck:
         assert _DEFICIT_LABEL not in labels
 
 
+_FILLING_LABEL = "Dead-volume filling"
+_OVERLAY_VM = b"VM    1    60.  60."
+
+
+def _filling_check_of(result: PreflightResult) -> CheckItem:
+    return next(c for c in result.checks if c.label == _FILLING_LABEL)
+
+
+class TestDeadVolumeFillingCheck:
+    def test_a_short_filling_fails_as_convert_decomp_refuses_it(
+        self, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_dadger_record(
+            write_filling_overlay(tmp_path / "overlay"),
+            tmp_path,
+            _OVERLAY_VM,
+            b"VM    1    10.  10.",
+        )
+
+        with pytest.raises(UnsupportedSourceError) as raised:
+            convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        assert raised.value.field == "VM"
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _filling_check_of(result).passed is False
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-unsupported"]
+        assert diagnostic.summary == str(raised.value)
+        assert not (tmp_path / "out").exists()
+
+    def test_a_filling_that_reaches_its_minimum_passes_with_its_plant_count(
+        self, tmp_path: Path
+    ) -> None:
+        result = run_decomp_preflight(write_filling_overlay(tmp_path / "overlay"))
+
+        filling = _filling_check_of(result)
+        assert (filling.passed, filling.detail) == (
+            True,
+            "1 plant filled by the entry",
+        )
+        assert result.verdict is not PreflightVerdict.WILL_NOT_CONVERT
+
+    def test_a_duplicate_vm_record_fails_as_convert_decomp_refuses_it(
+        self, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_dadger_record(
+            write_filling_overlay(tmp_path / "overlay"),
+            tmp_path,
+            _OVERLAY_VM,
+            _OVERLAY_VM,
+            b"VM    1    30.",
+        )
+
+        with pytest.raises(FieldParseError) as raised:
+            convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        assert raised.value.field == "VM codigo_usina"
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _filling_check_of(result).passed is False
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert diagnostic.summary == str(raised.value)
+
+    def test_a_deck_without_a_filling_plant_has_no_item(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        result = run_decomp_preflight(decomp_mini_deck)
+
+        assert _FILLING_LABEL not in [c.label for c in result.checks]
+
+
 class TestTreeShapeCheck:
     def test_a_trunk_that_branches_fails_as_convert_decomp_refuses_it(
         self, decomp_mini_deck: Path, tmp_path: Path
@@ -473,6 +546,75 @@ class TestTailraceRecords:
         ] == [str(raised.value)]
 
 
+_CANAL_CODE = "hydro-canal-plant-outflow-floor"
+_CANAL_LABEL = "Canal-plant outflow floors"
+_AC_DESVIO_118 = b"AC  118  DESVIO      119    100.00"
+_AC_DESVIO_115 = b"AC  115  DESVIO      114    100.00"
+_CANAL_FLOOR_FINDER = (
+    "novomodelo_bridge.decomp.converters.bounds.canal_plant_floor_finding"
+)
+
+
+def _canal_rows(diagnostics: list[Diagnostic]) -> list[list[object]]:
+    [finding] = [d for d in diagnostics if d.code == _CANAL_CODE]
+    assert finding.table is not None
+    return [list(row) for row in finding.table.rows]
+
+
+def _deck_with_a_canal_plant(decomp_mini_deck: Path, tmp_path: Path) -> Path:
+    """The mini deck with an ``AC DESVIO`` from plant 115, whose ``RQ`` floor is
+    5 m³/s, to plant 114."""
+    return _deck_with_dadger_record(
+        decomp_mini_deck, tmp_path, _AC_DESVIO_118, _AC_DESVIO_118, _AC_DESVIO_115
+    )
+
+
+class TestCanalPlantFloors:
+    def test_an_ac_desvio_plant_with_a_minimum_outflow_warns(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_a_canal_plant(decomp_mini_deck, tmp_path)
+
+        result = run_decomp_preflight(deck)
+
+        rows = _canal_rows(result.diagnostics)
+        assert [115, "G.P. SOUZA", 114, "D. FRANCISCA", 5.0, "RQ"] in rows
+        baseline = _canal_rows(run_decomp_preflight(decomp_mini_deck).diagnostics)
+        assert {row[0] for row in rows} - {row[0] for row in baseline} == {115}
+        assert result.verdict is PreflightVerdict.WARNINGS
+        assert all(check.passed for check in result.checks)
+        assert "decomp-runofriver-outflow-relaxed" not in {
+            d.code for d in result.diagnostics
+        }
+
+    def test_convert_decomp_reports_the_rows_check_decomp_does(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_a_canal_plant(decomp_mini_deck, tmp_path)
+
+        report = convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+
+        assert _canal_rows(report.diagnostics) == _canal_rows(
+            run_decomp_preflight(deck).diagnostics
+        )
+
+    def test_a_floor_that_cannot_be_read_fails_the_item(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        refusal = FieldParseError(
+            "the RQ record gives no minimum outflow", path="dadger.rv2", field="RQ"
+        )
+
+        with patch(_CANAL_FLOOR_FINDER, side_effect=refusal):
+            result = run_decomp_preflight(decomp_mini_deck)
+
+        [item] = [c for c in result.checks if c.label == _CANAL_LABEL]
+        assert (item.passed, item.detail) == (False, str(refusal))
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert diagnostic.summary == str(refusal)
+
+
 class TestTabCharacterAdvisory:
     def test_tab_in_a_register_line_warns_and_one_in_a_comment_does_not(
         self, decomp_mini_deck: Path, tmp_path: Path
@@ -521,6 +663,148 @@ class TestEmptyHydroRegistry:
         assert check.detail is not None
         assert check.detail.startswith("hidr.dat holds no hydro plant records")
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+
+_COUPLING_LABEL = "Coupling auxiliaries"
+_COUPLING_PLANNER = "novomodelo_bridge.decomp.preflight.plan_case_coupling_auxiliaries"
+
+
+def _deck_with_cut_files(decomp_mini_deck: Path, tmp_path: Path) -> Path:
+    deck = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck)
+    (deck / "cortesh.dat").touch()
+    (deck / "cortes.dat").touch()
+    return deck
+
+
+def _coupling_checks(result: PreflightResult) -> list[CheckItem]:
+    return [c for c in result.checks if c.label == _COUPLING_LABEL]
+
+
+class TestCouplingAuxiliariesCheck:
+    def test_a_deck_with_cut_files_reports_the_auxiliaries_convert_plans(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with patch(
+            "novomodelo_bridge.decomp.fcf.coupling.read_cortesh",
+            return_value=make_cortes_header((260, 262)),
+        ):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert (check.passed, check.detail) == (True, "1 coupling auxiliary planned")
+
+    def test_a_deck_whose_cuts_need_no_auxiliary_says_so(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with patch(
+            "novomodelo_bridge.decomp.fcf.coupling.read_cortesh",
+            return_value=make_cortes_header((260,)),
+        ):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert (check.passed, check.detail) == (
+            True,
+            "no coupling auxiliary is needed",
+        )
+
+    def test_a_refused_planning_fails_with_the_text_convert_reports_and_the_remedy(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        refusal = UnsupportedSourceError("x is not converted yet")
+
+        with patch(_COUPLING_PLANNER, side_effect=refusal):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert check.passed is False
+        assert check.detail == (
+            "x is not converted yet; convert decomp --no-fcf converts the deck "
+            "without the boundary cuts"
+        )
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-unsupported"]
+        assert diagnostic.summary == str(refusal)
+
+    def test_the_refusal_that_already_names_the_remedy_does_not_repeat_it(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        with pytest.raises(UnsupportedSourceError) as refused:
+            coupling_auxiliary_id(1000)
+
+        with patch(_COUPLING_PLANNER, side_effect=refused.value):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert check.passed is False
+        assert check.detail == str(refused.value)
+        assert check.detail.count("--no-fcf") == 1
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+    def test_a_field_parse_refusal_fails_the_item_and_the_other_checks_still_run(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        refusal = FieldParseError(
+            "the inflow file has no terminal coupling fan "
+            "(cenarios_calculados_com_postos_artificiais)",
+            path="vazoes.rv0",
+            field="cenarios_calculados_com_postos_artificiais",
+        )
+
+        with patch(_COUPLING_PLANNER, side_effect=refusal):
+            result = run_decomp_preflight(deck)
+
+        [check] = _coupling_checks(result)
+        assert check.passed is False
+        assert check.detail == (
+            f"{refusal}; convert decomp --no-fcf converts the deck "
+            "without the boundary cuts"
+        )
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert diagnostic.summary == str(refusal)
+        assert result.checks.index(check) < len(result.checks) - 1
+
+    def test_a_deck_without_cut_files_has_no_item(self, decomp_mini_deck: Path) -> None:
+        with patch(_COUPLING_PLANNER) as planner:
+            result = run_decomp_preflight(decomp_mini_deck)
+
+        assert _coupling_checks(result) == []
+        planner.assert_not_called()
+
+    def test_without_an_effective_cadastro_the_item_is_skipped(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+        (deck / "hidr.dat").write_bytes(b"")
+
+        with patch(_COUPLING_PLANNER) as planner, pytest.warns(UserWarning):
+            result = run_decomp_preflight(deck)
+
+        assert _coupling_checks(result) == []
+        planner.assert_not_called()
+
+    def test_without_a_readable_scenario_tree_the_item_is_skipped(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with (
+            patch(_COUPLING_PLANNER) as planner,
+            patch("idecomp.decomp.Vazoes.read", side_effect=ValueError("unreadable")),
+        ):
+            result = run_decomp_preflight(deck)
+
+        assert _coupling_checks(result) == []
+        planner.assert_not_called()
 
 
 class TestOptionalInputAdvisory:
@@ -1404,7 +1688,9 @@ class TestLibsElectricalTranslation:
 
         result = run_decomp_preflight(deck)
 
-        assert result.verdict is PreflightVerdict.OK
+        assert {
+            d.code for d in result.diagnostics if d.severity is Severity.WARNING
+        } == {_CANAL_CODE}
         assert all(check.passed for check in result.checks)
 
     def test_the_warnings_convert_raises_are_raised(

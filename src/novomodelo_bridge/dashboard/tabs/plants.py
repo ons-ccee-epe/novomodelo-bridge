@@ -8,6 +8,8 @@ percentile bands.  Sub-tab switching is handled by SUB_TAB_JS.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -58,12 +60,23 @@ _FLOW_VARS: list[str] = [
     "water_withdrawal_violation_pos_m3s",
     "water_withdrawal_violation_neg_m3s",
     "inflow_nonnegativity_slack_m3s",
+    "evaporation_violation_pos_m3s",
+    "evaporation_violation_neg_m3s",
+    "turbined_slack_m3s",
+    "outflow_slack_below_m3s",
+    "withdrawal_m3s",
+    "diverted_outflow_m3s",
+    "diverted_inflow_m3s",
+    "pumped_out_m3s",
+    "pumped_in_m3s",
 ]
 
 # Stage-level variables: filter block_id == 0
 _STAGE_VARS: list[str] = [
     "storage_final_hm3",
     "inflow_m3s",
+    # The stage value on every block row of the stage: read once, not block-weighted.
+    "total_inflow_m3s",
     "water_value_per_hm3",
     # novomodelo HEAD energy columns: stage-level at block_id=0
     "stored_energy_final_mwh",
@@ -283,6 +296,12 @@ def _build_hydro_json(
     lp_index = _weighted_lp_generation_bounds(lp_bounds, 0, block_hours)
 
     all_vars = _FLOW_VARS + _STAGE_VARS
+    column_vars = {
+        chart.column
+        for _, charts in _HYDRO_CHART_SECTIONS
+        for chart in charts
+        if chart.column
+    }
 
     for hid, meta in sorted(hydro_meta.items()):
         name: str = meta.get("name", str(hid))
@@ -297,11 +316,21 @@ def _build_hydro_json(
             "vol_max": round(vol_max, 1),
         }
 
-        # Percentile arrays for each variable
+        # Percentile arrays for each variable. A variable a chart reads from a
+        # column the case may lack or leave null keeps a null stage as null (a gap,
+        # not a zero flow) and is left out of the entry when null at every stage.
         for var in all_vars:
             short = _var_short(var)
             for sfx in ["p10", "p50", "p90"]:
                 col = f"{var}_{sfx}"
+                if var in column_vars:
+                    series = [pct_index.get((hid, s), {}).get(col) for s in stages]
+                    if any(value is not None for value in series):
+                        entry[f"{short}_{sfx}"] = [
+                            None if value is None else round(float(value), 4)
+                            for value in series
+                        ]
+                    continue
                 entry[f"{short}_{sfx}"] = [
                     round(float(pct_index.get((hid, s), {}).get(col, 0) or 0), 4)
                     for s in stages
@@ -410,6 +439,16 @@ def _var_short(var: str) -> str:
         "water_withdrawal_violation_pos_m3s": "wpos",
         "water_withdrawal_violation_neg_m3s": "wneg",
         "inflow_nonnegativity_slack_m3s": "innn",
+        "evaporation_violation_pos_m3s": "epos",
+        "evaporation_violation_neg_m3s": "eneg",
+        "turbined_slack_m3s": "tmin",
+        "outflow_slack_below_m3s": "omin",
+        "total_inflow_m3s": "qafl",
+        "withdrawal_m3s": "wret",
+        "diverted_outflow_m3s": "dout",
+        "diverted_inflow_m3s": "din",
+        "pumped_out_m3s": "pout",
+        "pumped_in_m3s": "pin",
     }
     return _MAP.get(var, var)
 
@@ -581,17 +620,30 @@ def _explorer_table_pane(
     )
 
 
-def _chart_div(div_id: str) -> str:
-    """Empty chart placeholder that the detail render functions fill."""
-    return f'<div id="{div_id}" style="width:100%;height:350px;"></div>'
+def _chart_div(div_id: str, note: str = "") -> str:
+    """Empty chart placeholder that the detail render functions fill, then its *note*."""
+    caption = f'<p class="fold-summary">{escape_text(note)}</p>' if note else ""
+    return f'<div id="{div_id}" style="width:100%;height:350px;"></div>{caption}'
 
 
-def _charts_section(title: str, div_ids: list[str], *, single: bool = False) -> str:
-    """Collapsible section holding one chart placeholder per id."""
+def _charts_section(
+    title: str,
+    div_ids: list[str],
+    *,
+    single: bool = False,
+    notes: dict[str, str] | None = None,
+) -> str:
+    """Collapsible section holding one chart placeholder per id, with its entry of
+    *notes* (by id) under it."""
+    notes = notes or {}
     return collapsible_section(
         title,
         chart_grid(
-            [wrap_chart(_chart_div(div_id)) for div_id in div_ids], single=single
+            [
+                wrap_chart(_chart_div(div_id, notes.get(div_id, "")))
+                for div_id in div_ids
+            ],
+            single=single,
         ),
     )
 
@@ -832,21 +884,341 @@ def _hydro_table_pane(options: list[tuple[str, dict]]) -> str:
     return _explorer_table_pane("hp", columns, "".join(table_rows))
 
 
-def _hydro_detail_pane() -> str:
+@dataclass(frozen=True)
+class _HydroChart:
+    """One hydro explorer chart, handed to the render script as ``HP_CHARTS``.
+
+    ``key`` is the JSON prefix of the chart's _p10/_p50/_p90 arrays and ``refs``
+    the (key, colour, label) of each reference line, in drawing order.
+    ``named`` puts the plant name ahead of the detail title; ``optional`` draws
+    the chart only when the plant's P50 array is non-empty (in comparison, when
+    every plant has it), and clears it otherwise.
+
+    ``column`` is the hydro-rows column the chart reads when the case may lack
+    it: without the column the chart is left out of the pane and of ``HP_CHARTS``,
+    and its arrays keep a null stage as null. ``note`` is shown under the chart.
+    Neither reaches the script.
+    """
+
+    div_id: str
+    key: str
+    title: str
+    unit: str
+    color: str
+    band: str
+    named: bool = False
+    optional: bool = False
+    refs: tuple[tuple[str, str, str], ...] = ()
+    column: str | None = None
+    note: str = ""
+
+
+_TOTAL_INFLOW_NOTE = (
+    "Total inflow is derived from the run's flows: the incremental inflow, with its "
+    "non-negativity correction under a truncating inflow method, the releases of the "
+    "plants upstream, with their travel time, and the diverted flow received. Pumped "
+    "flow is shown apart."
+)
+
+_HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
+    (
+        "Water Balance",
+        (
+            _HydroChart(
+                "hp-stor",
+                "stor",
+                "Storage",
+                "hm³",
+                "#2196F3",
+                "rgba(33,150,243,0.15)",
+                named=True,
+                refs=(
+                    ("stor_min", "#4A8B6F", "Min Storage"),
+                    ("stor_max", "#DC4C4C", "Max Storage"),
+                ),
+            ),
+            _HydroChart(
+                "hp-inflow",
+                "inflow",
+                "Incremental Inflow",
+                "m³/s",
+                "#4CAF50",
+                "rgba(76,175,80,0.15)",
+            ),
+            _HydroChart(
+                "hp-qafl",
+                "qafl",
+                "Total Inflow",
+                "m³/s",
+                "#2E7D32",
+                "rgba(46,125,50,0.15)",
+                optional=True,
+                column="total_inflow_m3s",
+                note=_TOTAL_INFLOW_NOTE,
+            ),
+            _HydroChart(
+                "hp-spill",
+                "spill",
+                "Spillage",
+                "m³/s",
+                "#FF9800",
+                "rgba(255,152,0,0.15)",
+                refs=(
+                    ("spill_min", "#4A8B6F", "Min Spillage"),
+                    ("spill_max", "#DC4C4C", "Max Spillage"),
+                ),
+            ),
+            _HydroChart(
+                "hp-evap",
+                "evap",
+                "Evaporation",
+                "m³/s",
+                "#9C27B0",
+                "rgba(156,39,176,0.12)",
+            ),
+        ),
+    ),
+    (
+        "Generation",
+        (
+            _HydroChart(
+                "hp-gen",
+                "gen",
+                "Generation",
+                "MW",
+                "#F5A623",
+                "rgba(245,166,35,0.15)",
+                named=True,
+                refs=(
+                    ("gen_max", "#DC4C4C", "Gen Max (LP)"),
+                    ("gen_min", "#4A8B6F", "Gen Min (LP)"),
+                ),
+            ),
+            _HydroChart(
+                "hp-turb",
+                "turb",
+                "Turbined",
+                "m³/s",
+                "#03A9F4",
+                "rgba(3,169,244,0.15)",
+                refs=(
+                    ("turb_min", "#4A8B6F", "Min Turbined"),
+                    ("turb_max", "#DC4C4C", "Max Turbined"),
+                ),
+            ),
+            _HydroChart(
+                "hp-outflow",
+                "outflow",
+                "Outflow",
+                "m³/s",
+                "#00BCD4",
+                "rgba(0,188,212,0.15)",
+                refs=(
+                    ("outflow_min", "#4A8B6F", "Min Outflow"),
+                    ("outflow_max", "#DC4C4C", "Max Outflow"),
+                ),
+            ),
+            _HydroChart(
+                "hp-wv",
+                "wv",
+                "Water Value",
+                "R$/hm³",
+                "#E91E63",
+                "rgba(233,30,99,0.12)",
+            ),
+        ),
+    ),
+    (
+        "Withdrawal, Diversion and Pumping",
+        (
+            _HydroChart(
+                "hp-wret",
+                "wret",
+                "Realized Withdrawal",
+                "m³/s",
+                "#FFC107",
+                "rgba(255,193,7,0.18)",
+                optional=True,
+                column="withdrawal_m3s",
+            ),
+            _HydroChart(
+                "hp-dout",
+                "dout",
+                "Diverted Outflow",
+                "m³/s",
+                "#FF5722",
+                "rgba(255,87,34,0.15)",
+                optional=True,
+                column="diverted_outflow_m3s",
+            ),
+            _HydroChart(
+                "hp-din",
+                "din",
+                "Diverted Inflow",
+                "m³/s",
+                "#8BC34A",
+                "rgba(139,195,74,0.15)",
+                optional=True,
+                column="diverted_inflow_m3s",
+            ),
+            _HydroChart(
+                "hp-pout",
+                "pout",
+                "Pumped Out",
+                "m³/s",
+                "#607D8B",
+                "rgba(96,125,139,0.15)",
+                optional=True,
+                column="pumped_out_m3s",
+            ),
+            _HydroChart(
+                "hp-pin",
+                "pin",
+                "Pumped In",
+                "m³/s",
+                "#CDDC39",
+                "rgba(205,220,57,0.20)",
+                optional=True,
+                column="pumped_in_m3s",
+            ),
+        ),
+    ),
+    (
+        "Energy",
+        (
+            _HydroChart(
+                "hp-earm",
+                "earm",
+                "Stored Energy",
+                "MWh",
+                "#3F51B5",
+                "rgba(63,81,181,0.15)",
+                optional=True,
+            ),
+            _HydroChart(
+                "hp-ena",
+                "ena",
+                "Inflow Energy",
+                "MW",
+                "#009688",
+                "rgba(0,150,136,0.15)",
+                optional=True,
+            ),
+            _HydroChart(
+                "hp-rhoeq",
+                "rhoeq",
+                "Equivalent Productivity",
+                "MW/(m³/s)",
+                "#795548",
+                "rgba(121,85,72,0.15)",
+                optional=True,
+            ),
+        ),
+    ),
+    # wpos/wneg: water-withdrawal violation, positive = over-withdrew and
+    # negative = under-withdrew; innn: inflow non-negativity slack.
+    (
+        "Operational Slacks",
+        (
+            _HydroChart(
+                "hp-wpos",
+                "wpos",
+                "Withdrawal Slack Pos",
+                "m³/s",
+                "#F44336",
+                "rgba(244,67,54,0.15)",
+            ),
+            _HydroChart(
+                "hp-wneg",
+                "wneg",
+                "Withdrawal Slack Neg",
+                "m³/s",
+                "#F44336",
+                "rgba(244,67,54,0.15)",
+            ),
+            _HydroChart(
+                "hp-innn",
+                "innn",
+                "Inflow Non-Negativity Slack",
+                "m³/s",
+                "#9C27B0",
+                "rgba(156,39,176,0.15)",
+            ),
+            _HydroChart(
+                "hp-epos",
+                "epos",
+                "Evaporation Slack Pos",
+                "m³/s",
+                "#F44336",
+                "rgba(244,67,54,0.15)",
+                optional=True,
+                column="evaporation_violation_pos_m3s",
+            ),
+            _HydroChart(
+                "hp-eneg",
+                "eneg",
+                "Evaporation Slack Neg",
+                "m³/s",
+                "#F44336",
+                "rgba(244,67,54,0.15)",
+                optional=True,
+                column="evaporation_violation_neg_m3s",
+            ),
+            _HydroChart(
+                "hp-tmin",
+                "tmin",
+                "Turbined Minimum Slack",
+                "m³/s",
+                "#F44336",
+                "rgba(244,67,54,0.15)",
+                optional=True,
+                column="turbined_slack_m3s",
+            ),
+            _HydroChart(
+                "hp-omin",
+                "omin",
+                "Outflow Minimum Slack",
+                "m³/s",
+                "#F44336",
+                "rgba(244,67,54,0.15)",
+                optional=True,
+                column="outflow_slack_below_m3s",
+            ),
+        ),
+    ),
+)
+
+
+def _sections_for_columns(
+    columns: Collection[str],
+) -> tuple[tuple[str, tuple[_HydroChart, ...]], ...]:
+    """``_HYDRO_CHART_SECTIONS`` without the charts whose ``column`` is not in
+    *columns*, and without a section left with no chart."""
+    sections = (
+        (
+            title,
+            tuple(c for c in charts if c.column is None or c.column in columns),
+        )
+        for title, charts in _HYDRO_CHART_SECTIONS
+    )
+    return tuple((title, charts) for title, charts in sections if charts)
+
+
+def _hydro_detail_pane(
+    sections: tuple[tuple[str, tuple[_HydroChart, ...]], ...],
+) -> str:
     """Hydro detail pane: band toggle plus the charts ``renderHydroDetail`` fills."""
     return (
         '<div id="hp-detail" class="explorer-detail-pane">'
         + _BAND_TOGGLE_HTML
-        + _charts_section(
-            "Water Balance", ["hp-stor", "hp-inflow", "hp-spill", "hp-evap"]
+        + "".join(
+            _charts_section(
+                title,
+                [chart.div_id for chart in charts],
+                notes={chart.div_id: chart.note for chart in charts},
+            )
+            for title, charts in sections
         )
-        + _charts_section("Generation", ["hp-gen", "hp-turb", "hp-outflow", "hp-wv"])
-        + _charts_section("Energy", ["hp-earm", "hp-ena", "hp-rhoeq"])
-        # Operational slack columns: water-withdrawal violation in both
-        # directions (positive = over-withdrew, negative = under-withdrew)
-        # plus the inflow non-negativity slack — useful to localize which
-        # LP constraints were relaxed under stochastic noise.
-        + _charts_section("Operational Slacks", ["hp-wpos", "hp-wneg", "hp-innn"])
         + "</div>"
     )
 
@@ -865,193 +1237,28 @@ document.addEventListener('change', function(e) {
 function renderHydroDetail(containerId, d) {
   if (!d) { return; }
   var lbl = HP_DATES;
-
-  // Storage (hm3) — stage-level
-  var storBand = plotlyBand(lbl, d.stor_p10, d.stor_p90, 'rgba(33,150,243,0.15)', 'P10\u2013P90');
-  storBand.visible = _peBandVisible;
-  var storTraces = [
-    storBand,
-    plotlyLine(lbl, d.stor_p50, '#2196F3', 'P50'),
-    plotlyLine(lbl, d.stor_p10, '#2196F3', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.stor_p90, '#2196F3', 'P90', 1, 'dot'),
-  ];
-  if (d.stor_min && d.stor_min.length > 0 && d.stor_min.some(function(v){return v>0;})) {
-    storTraces.push(plotlyRef(lbl, d.stor_min, '#4A8B6F', 'Min Storage'));
-  }
-  if (d.stor_max && d.stor_max.length > 0 && d.stor_max.some(function(v){return v>0;})) {
-    storTraces.push(plotlyRef(lbl, d.stor_max, '#DC4C4C', 'Max Storage'));
-  }
-  Plotly.react('hp-stor', storTraces,
-    plotlyLayout({title: d.name + ' \u2014 Storage (hm\u00b3)', yaxis: {title: 'hm\u00b3'}}), _HC);
-
-  // Inflow (m3/s)
-  var inflowBand = plotlyBand(lbl, d.inflow_p10, d.inflow_p90, 'rgba(76,175,80,0.15)', 'P10\u2013P90');
-  inflowBand.visible = _peBandVisible;
-  Plotly.react('hp-inflow', [
-    inflowBand,
-    plotlyLine(lbl, d.inflow_p50, '#4CAF50', 'P50'),
-    plotlyLine(lbl, d.inflow_p10, '#4CAF50', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.inflow_p90, '#4CAF50', 'P90', 1, 'dot'),
-  ], plotlyLayout({title: 'Inflow (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
-
-  // Spillage (m3/s)
-  var spillBand = plotlyBand(lbl, d.spill_p10, d.spill_p90, 'rgba(255,152,0,0.15)', 'P10\u2013P90');
-  spillBand.visible = _peBandVisible;
-  var spillTraces = [
-    spillBand,
-    plotlyLine(lbl, d.spill_p50, '#FF9800', 'P50'),
-    plotlyLine(lbl, d.spill_p10, '#FF9800', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.spill_p90, '#FF9800', 'P90', 1, 'dot'),
-  ];
-  if (d.spill_min && d.spill_min.length > 0 && d.spill_min.some(function(v){return v>0;})) {
-    spillTraces.push(plotlyRef(lbl, d.spill_min, '#4A8B6F', 'Min Spillage'));
-  }
-  if (d.spill_max && d.spill_max.length > 0 && d.spill_max.some(function(v){return v>0;})) {
-    spillTraces.push(plotlyRef(lbl, d.spill_max, '#DC4C4C', 'Max Spillage'));
-  }
-  Plotly.react('hp-spill', spillTraces,
-    plotlyLayout({title: 'Spillage (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
-
-  // Evaporation (m3/s)
-  var evapBand = plotlyBand(lbl, d.evap_p10, d.evap_p90, 'rgba(156,39,176,0.12)', 'P10\u2013P90');
-  evapBand.visible = _peBandVisible;
-  Plotly.react('hp-evap', [
-    evapBand,
-    plotlyLine(lbl, d.evap_p50, '#9C27B0', 'P50'),
-    plotlyLine(lbl, d.evap_p10, '#9C27B0', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.evap_p90, '#9C27B0', 'P90', 1, 'dot'),
-  ], plotlyLayout({title: 'Evaporation (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
-
-  // Generation (MW) — flow variable
-  var genBand = plotlyBand(lbl, d.gen_p10, d.gen_p90, 'rgba(245,166,35,0.15)', 'P10\u2013P90');
-  genBand.visible = _peBandVisible;
-  var genTraces = [
-    genBand,
-    plotlyLine(lbl, d.gen_p50, '#F5A623', 'P50'),
-    plotlyLine(lbl, d.gen_p10, '#F5A623', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.gen_p90, '#F5A623', 'P90', 1, 'dot'),
-  ];
-  if (d.gen_max && d.gen_max.length > 0 && d.gen_max.some(function(v){return v>0;})) {
-    genTraces.push(plotlyRef(lbl, d.gen_max, '#DC4C4C', 'Gen Max (LP)'));
-  }
-  if (d.gen_min && d.gen_min.length > 0 && d.gen_min.some(function(v){return v>0;})) {
-    genTraces.push(plotlyRef(lbl, d.gen_min, '#4A8B6F', 'Gen Min (LP)'));
-  }
-  Plotly.react('hp-gen', genTraces,
-    plotlyLayout({title: d.name + ' \u2014 Generation (MW)', yaxis: {title: 'MW'}}), _HC);
-
-  // Turbined (m3/s)
-  var turbBand = plotlyBand(lbl, d.turb_p10, d.turb_p90, 'rgba(3,169,244,0.15)', 'P10\u2013P90');
-  turbBand.visible = _peBandVisible;
-  var turbTraces = [
-    turbBand,
-    plotlyLine(lbl, d.turb_p50, '#03A9F4', 'P50'),
-    plotlyLine(lbl, d.turb_p10, '#03A9F4', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.turb_p90, '#03A9F4', 'P90', 1, 'dot'),
-  ];
-  if (d.turb_min && d.turb_min.length > 0 && d.turb_min.some(function(v){return v>0;})) {
-    turbTraces.push(plotlyRef(lbl, d.turb_min, '#4A8B6F', 'Min Turbined'));
-  }
-  if (d.turb_max && d.turb_max.length > 0 && d.turb_max.some(function(v){return v>0;})) {
-    turbTraces.push(plotlyRef(lbl, d.turb_max, '#DC4C4C', 'Max Turbined'));
-  }
-  Plotly.react('hp-turb', turbTraces,
-    plotlyLayout({title: 'Turbined (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
-
-  // Outflow (m3/s) — derived turbined + spillage
-  var outflowBand = plotlyBand(lbl, d.outflow_p10, d.outflow_p90, 'rgba(0,188,212,0.15)', 'P10\u2013P90');
-  outflowBand.visible = _peBandVisible;
-  var outflowTraces = [
-    outflowBand,
-    plotlyLine(lbl, d.outflow_p50, '#00BCD4', 'P50'),
-    plotlyLine(lbl, d.outflow_p10, '#00BCD4', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.outflow_p90, '#00BCD4', 'P90', 1, 'dot'),
-  ];
-  if (d.outflow_min && d.outflow_min.length > 0 && d.outflow_min.some(function(v){return v>0;})) {
-    outflowTraces.push(plotlyRef(lbl, d.outflow_min, '#4A8B6F', 'Min Outflow'));
-  }
-  if (d.outflow_max && d.outflow_max.length > 0 && d.outflow_max.some(function(v){return v>0;})) {
-    outflowTraces.push(plotlyRef(lbl, d.outflow_max, '#DC4C4C', 'Max Outflow'));
-  }
-  Plotly.react('hp-outflow', outflowTraces,
-    plotlyLayout({title: 'Outflow (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
-
-  // Water Value (R$/hm3) — stage-level
-  var wvBand = plotlyBand(lbl, d.wv_p10, d.wv_p90, 'rgba(233,30,99,0.12)', 'P10\u2013P90');
-  wvBand.visible = _peBandVisible;
-  Plotly.react('hp-wv', [
-    wvBand,
-    plotlyLine(lbl, d.wv_p50, '#E91E63', 'P50'),
-    plotlyLine(lbl, d.wv_p10, '#E91E63', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.wv_p90, '#E91E63', 'P90', 1, 'dot'),
-  ], plotlyLayout({title: 'Water Value (R$/hm\u00b3)', yaxis: {title: 'R$/hm\u00b3'}}), _HC);
-
-  // Stored Energy (MWh) \u2014 EARM, stage-level. novomodelo HEAD column.
-  if (d.earm_p50 && d.earm_p50.length > 0) {
-    var earmBand = plotlyBand(lbl, d.earm_p10, d.earm_p90, 'rgba(63,81,181,0.15)', 'P10\u2013P90');
-    earmBand.visible = _peBandVisible;
-    Plotly.react('hp-earm', [
-      earmBand,
-      plotlyLine(lbl, d.earm_p50, '#3F51B5', 'P50'),
-      plotlyLine(lbl, d.earm_p10, '#3F51B5', 'P10', 1, 'dot'),
-      plotlyLine(lbl, d.earm_p90, '#3F51B5', 'P90', 1, 'dot'),
-    ], plotlyLayout({title: 'Stored Energy (MWh)', yaxis: {title: 'MWh'}}), _HC);
-  }
-
-  // Inflow Energy (MW) \u2014 ENA, stage-level. novomodelo HEAD column.
-  if (d.ena_p50 && d.ena_p50.length > 0) {
-    var enaBand = plotlyBand(lbl, d.ena_p10, d.ena_p90, 'rgba(0,150,136,0.15)', 'P10\u2013P90');
-    enaBand.visible = _peBandVisible;
-    Plotly.react('hp-ena', [
-      enaBand,
-      plotlyLine(lbl, d.ena_p50, '#009688', 'P50'),
-      plotlyLine(lbl, d.ena_p10, '#009688', 'P10', 1, 'dot'),
-      plotlyLine(lbl, d.ena_p90, '#009688', 'P90', 1, 'dot'),
-    ], plotlyLayout({title: 'Inflow Energy (MW)', yaxis: {title: 'MW'}}), _HC);
-  }
-
-  // Equivalent Productivity (MW/(m\u00b3/s)) \u2014 \u03c1_eq, stage-level. novomodelo HEAD column.
-  if (d.rhoeq_p50 && d.rhoeq_p50.length > 0) {
-    var rhoeqBand = plotlyBand(lbl, d.rhoeq_p10, d.rhoeq_p90, 'rgba(121,85,72,0.15)', 'P10\u2013P90');
-    rhoeqBand.visible = _peBandVisible;
-    Plotly.react('hp-rhoeq', [
-      rhoeqBand,
-      plotlyLine(lbl, d.rhoeq_p50, '#795548', 'P50'),
-      plotlyLine(lbl, d.rhoeq_p10, '#795548', 'P10', 1, 'dot'),
-      plotlyLine(lbl, d.rhoeq_p90, '#795548', 'P90', 1, 'dot'),
-    ], plotlyLayout({title: 'Equivalent Productivity (MW/(m\u00b3/s))', yaxis: {title: 'MW/(m\u00b3/s)'}}), _HC);
-  }
-
-  // Operational slacks (m\u00b3/s) \u2014 each is silent when the LP never
-  // touched it.  Plotted in the standard p10/p50/p90 idiom so the user
-  // can see at a glance whether a violation was a tail event (band
-  // wide, p50 near zero) or systematic (whole band non-zero).
-  var wposBand = plotlyBand(lbl, d.wpos_p10, d.wpos_p90, 'rgba(244,67,54,0.15)', 'P10\u2013P90');
-  wposBand.visible = _peBandVisible;
-  Plotly.react('hp-wpos', [
-    wposBand,
-    plotlyLine(lbl, d.wpos_p50, '#F44336', 'P50'),
-    plotlyLine(lbl, d.wpos_p10, '#F44336', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.wpos_p90, '#F44336', 'P90', 1, 'dot'),
-  ], plotlyLayout({title: 'Withdrawal Slack Pos (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
-
-  var wnegBand = plotlyBand(lbl, d.wneg_p10, d.wneg_p90, 'rgba(244,67,54,0.15)', 'P10\u2013P90');
-  wnegBand.visible = _peBandVisible;
-  Plotly.react('hp-wneg', [
-    wnegBand,
-    plotlyLine(lbl, d.wneg_p50, '#F44336', 'P50'),
-    plotlyLine(lbl, d.wneg_p10, '#F44336', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.wneg_p90, '#F44336', 'P90', 1, 'dot'),
-  ], plotlyLayout({title: 'Withdrawal Slack Neg (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
-
-  var innnBand = plotlyBand(lbl, d.innn_p10, d.innn_p90, 'rgba(156,39,176,0.15)', 'P10\u2013P90');
-  innnBand.visible = _peBandVisible;
-  Plotly.react('hp-innn', [
-    innnBand,
-    plotlyLine(lbl, d.innn_p50, '#9C27B0', 'P50'),
-    plotlyLine(lbl, d.innn_p10, '#9C27B0', 'P10', 1, 'dot'),
-    plotlyLine(lbl, d.innn_p90, '#9C27B0', 'P90', 1, 'dot'),
-  ], plotlyLayout({title: 'Inflow Non-Negativity Slack (m\u00b3/s)', yaxis: {title: 'm\u00b3/s'}}), _HC);
+  HP_CHARTS.forEach(function(c) {
+    var p50 = d[c.key + '_p50'];
+    if (c.optional && !(p50 && p50.length > 0)) { Plotly.purge(c.div_id); return; }
+    var band = plotlyBand(lbl, d[c.key + '_p10'], d[c.key + '_p90'], c.band, 'P10–P90');
+    band.visible = _peBandVisible;
+    var traces = [
+      band,
+      plotlyLine(lbl, p50, c.color, 'P50'),
+      plotlyLine(lbl, d[c.key + '_p10'], c.color, 'P10', 1, 'dot'),
+      plotlyLine(lbl, d[c.key + '_p90'], c.color, 'P90', 1, 'dot'),
+    ];
+    c.refs.forEach(function(ref) {
+      var v = d[ref[0]];
+      if (v && v.length > 0 && v.some(function(x){return x>0;})) {
+        traces.push(plotlyRef(lbl, v, ref[1], ref[2]));
+      }
+    });
+    var title = c.title + ' (' + c.unit + ')';
+    Plotly.react(c.div_id, traces,
+      plotlyLayout({title: c.named ? d.name + ' — ' + title : title, yaxis: {title: c.unit}}), _HC);
+  });
+  syncHover(_HP_CHART_IDS);
 }
 
 var _HP_PALETTE = ['#2196F3', '#FF9800', '#4CAF50'];
@@ -1059,54 +1266,20 @@ var _HP_PALETTE = ['#2196F3', '#FF9800', '#4CAF50'];
 function renderHydroComparison(entries, labels) {
   if (!entries || entries.length === 0) { return; }
   var lbl = labels || HP_DATES;
-
-  function _buildTraces(p50key) {
-    return entries.map(function(d, i) {
-      var c = _HP_PALETTE[i % _HP_PALETTE.length];
-      return plotlyLine(lbl, d[p50key] || [], c, d.name || ('Plant ' + i));
+  HP_CHARTS.forEach(function(c) {
+    var p50key = c.key + '_p50';
+    if (c.optional && !entries.every(function(d){return d && d[p50key];})) { Plotly.purge(c.div_id); return; }
+    var traces = entries.map(function(d, i) {
+      var color = _HP_PALETTE[i % _HP_PALETTE.length];
+      return plotlyLine(lbl, d[p50key] || [], color, d.name || ('Plant ' + i));
     });
-  }
-
-  Plotly.react('hp-stor', _buildTraces('stor_p50'),
-    plotlyLayout({title: 'Storage (hm\u00b3) \u2014 Comparison', yaxis: {title: 'hm\u00b3'}}), _HC);
-  Plotly.react('hp-inflow', _buildTraces('inflow_p50'),
-    plotlyLayout({title: 'Inflow (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
-  Plotly.react('hp-spill', _buildTraces('spill_p50'),
-    plotlyLayout({title: 'Spillage (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
-  Plotly.react('hp-evap', _buildTraces('evap_p50'),
-    plotlyLayout({title: 'Evaporation (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
-  Plotly.react('hp-gen', _buildTraces('gen_p50'),
-    plotlyLayout({title: 'Generation (MW) \u2014 Comparison', yaxis: {title: 'MW'}}), _HC);
-  Plotly.react('hp-turb', _buildTraces('turb_p50'),
-    plotlyLayout({title: 'Turbined (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
-  Plotly.react('hp-outflow', _buildTraces('outflow_p50'),
-    plotlyLayout({title: 'Outflow (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
-  Plotly.react('hp-wv', _buildTraces('wv_p50'),
-    plotlyLayout({title: 'Water Value (R$/hm\u00b3) \u2014 Comparison', yaxis: {title: 'R$/hm\u00b3'}}), _HC);
-
-  // Comparison mode for energy-domain charts; safe no-op if columns absent.
-  if (entries.every(function(d){return d && d.earm_p50;})) {
-    Plotly.react('hp-earm', _buildTraces('earm_p50'),
-      plotlyLayout({title: 'Stored Energy (MWh) \u2014 Comparison', yaxis: {title: 'MWh'}}), _HC);
-  }
-  if (entries.every(function(d){return d && d.ena_p50;})) {
-    Plotly.react('hp-ena', _buildTraces('ena_p50'),
-      plotlyLayout({title: 'Inflow Energy (MW) \u2014 Comparison', yaxis: {title: 'MW'}}), _HC);
-  }
-  if (entries.every(function(d){return d && d.rhoeq_p50;})) {
-    Plotly.react('hp-rhoeq', _buildTraces('rhoeq_p50'),
-      plotlyLayout({title: 'Equivalent Productivity \u2014 Comparison', yaxis: {title: 'MW/(m\u00b3/s)'}}), _HC);
-  }
-
-  // Slack-variable comparison mode (silent no-op when every selected
-  // plant has zero slack \u2014 the trace just shows a flat zero line).
-  Plotly.react('hp-wpos', _buildTraces('wpos_p50'),
-    plotlyLayout({title: 'Withdrawal Slack Pos (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
-  Plotly.react('hp-wneg', _buildTraces('wneg_p50'),
-    plotlyLayout({title: 'Withdrawal Slack Neg (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
-  Plotly.react('hp-innn', _buildTraces('innn_p50'),
-    plotlyLayout({title: 'Inflow Non-Negativity Slack (m\u00b3/s) \u2014 Comparison', yaxis: {title: 'm\u00b3/s'}}), _HC);
+    Plotly.react(c.div_id, traces,
+      plotlyLayout({title: c.title + ' (' + c.unit + ') — Comparison', yaxis: {title: c.unit}}), _HC);
+  });
+  syncHover(_HP_CHART_IDS);
 }
+
+var _HP_CHART_IDS = HP_CHARTS.map(function(c) { return c.div_id; });
 
 initPlantExplorer({
   tableId: 'hp-tbody',
@@ -1121,13 +1294,11 @@ initComparisonMode({
   tableId: 'hp-tbody',
   dataVar: 'HP',
   labelsVar: 'HP_DATES',
-  chartIds: ['hp-stor','hp-inflow','hp-spill','hp-evap','hp-gen','hp-turb','hp-outflow','hp-wv','hp-earm','hp-ena','hp-rhoeq','hp-wpos','hp-wneg','hp-innn'],
+  chartIds: _HP_CHART_IDS,
   renderComparison: renderHydroComparison,
   renderDetail: renderHydroDetail,
   maxCompare: 3
 });
-
-syncHover(['hp-stor','hp-inflow','hp-spill','hp-evap','hp-gen','hp-turb','hp-outflow','hp-wv','hp-earm','hp-ena','hp-rhoeq','hp-wpos','hp-wneg','hp-innn']);
 """
 
 
@@ -1166,14 +1337,27 @@ def build_hydro_explorer(
     if not options:
         return "<p>No hydro plant data available.</p>"
 
+    sections = _sections_for_columns(hydros_lf.collect_schema().names())
     explorer_html = (
         '<div class="explorer-container">'
         + _hydro_table_pane(options)
-        + _hydro_detail_pane()
+        + _hydro_detail_pane(sections)
         + "</div>"
     )
+    hydro_charts = [
+        {
+            key: value
+            for key, value in asdict(chart).items()
+            if key not in ("column", "note")
+        }
+        for _, charts in sections
+        for chart in charts
+    ]
     return explorer_html + _explorer_script(
-        "HP", hydro_data, xdates, _HYDRO_EXPLORER_JS
+        "HP",
+        hydro_data,
+        xdates,
+        f"var HP_CHARTS = {json_for_script(hydro_charts)};" + _HYDRO_EXPLORER_JS,
     )
 
 

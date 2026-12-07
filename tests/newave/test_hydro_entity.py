@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import math
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -11,12 +12,20 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.pandas_utils import as_float
+from novomodelo_bridge.newave.case import NewaveCase
+from novomodelo_bridge.newave.filling import zeta
 from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
-from tests.conftest import hydro_with_group, modif_mock
+from tests.conftest import (
+    NEWAVE_MINI_DECK,
+    hydro_with_group,
+    modif_mock,
+    write_canal_floor_deck,
+)
 from tests.newave.conftest import (
     _ee_expansion_case,
     _hydro_case,
+    _make_confhd_df,
     _make_ee_confhd_df,
     _make_ee_exph_mock,
     _make_hidr_cadastro,
@@ -58,7 +67,10 @@ class TestConvertHydros:
         with dx.collect():
             base = convert_hydros(_hydro_case(tmp_path), self._make_id_map())["hydros"]
             overridden = convert_hydros(
-                _hydro_case(tmp_path, modif=mock_modif), self._make_id_map()
+                _hydro_case(
+                    tmp_path, confhd=_make_confhd_df(modified=[1]), modif=mock_modif
+                ),
+                self._make_id_map(),
             )["hydros"]
 
         # Plant 1 runs 4 machines in conjunto 1, declared at 200 MW each.
@@ -119,6 +131,42 @@ class TestConvertHydros:
         assert all(h["outflow"]["min_outflow_m3s"] == 0.0 for h in result["hydros"])
         [switch] = [d for d in collected if d.code == "dger-switch-off"]
         assert switch.severity is Severity.INFO
+
+    def test_a_vazmin_under_modif_flag_0_keeps_the_registry_minimum_outflow(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        cadastro = _make_hidr_cadastro()
+        cadastro["vazao_minima_historica"] = [30.0, 0.0]
+        modif = _read_modif(
+            tmp_path,
+            " USINA      1                               USINA_A",
+            " VAZMIN       75",
+        )
+
+        def convert(modified):
+            case = _hydro_case(
+                tmp_path,
+                cadastro=cadastro,
+                confhd=_make_confhd_df(modified=modified),
+                modif=modif,
+            )
+            with dx.collect() as collected:
+                hydros = convert_hydros(case, self._make_id_map())["hydros"]
+            floors = {h["name"]: h["outflow"]["min_outflow_m3s"] for h in hydros}
+            return floors, dx.finalize_diagnostics(collected)
+
+        applied, _ = convert([1])
+        assert applied["USINA_A"] == pytest.approx(75.0)
+
+        kept, found = convert([])
+        assert kept["USINA_A"] == pytest.approx(30.0)
+        (warning,) = [
+            d for d in found if d.code == "modif-block-skipped-unmodified-plant"
+        ]
+        assert warning.table is not None
+        assert [list(row) for row in warning.table.rows] == [[1, "USINA_A", "1 VAZMIN"]]
 
     def test_hydro_ids_are_zero_based_and_sorted(self, tmp_path) -> None:
         case = _hydro_case(tmp_path)
@@ -222,8 +270,8 @@ class TestConvertHydros:
 
         result = convert_hydros(case, self._make_id_map())
         for h in result["hydros"]:
-            # Both plants are in REE 1 -> subsystem 1 -> bus 0. bus_id now
-            # lives on the mirror unit group, not top-level.
+            # Both plants are in REE 1 -> subsystem 1 -> bus 0. bus_id lives
+            # on the mirror unit group, not top-level.
             assert h["unit_groups"][0]["bus_id"] == 0
 
     def test_generation_values_match_machine_sets(self, tmp_path) -> None:
@@ -545,16 +593,16 @@ class TestConvertHydros:
         assert juruena["entry_stage_id"] == 1
         assert juruena["filling"] is None
 
-    def test_ne_plant_filling_past_horizon_no_crash(self, tmp_path) -> None:
-        """An NE plant whose filling completes past the horizon converts cleanly.
+    def test_ne_plant_filling_past_the_last_stage_takes_the_deck_rate(
+        self, tmp_path
+    ) -> None:
+        """A filling that completes after the last stage keeps the deck's rate.
 
-        Under a SHORT 3-stage horizon (Oct–Dec 2024) JURUENA's Oct-2024 filling
-        start maps to ``start_sid == 0`` and a 6-month ``duracao`` pushes the
-        entry to ``entry_sid == 6 > total_stages (3)`` — a valid case:
-        the plant fills but never operates within the study, yet is still emitted.
-        The rate is summed only over the in-horizon stages (the clamp in the
-        caller), so ``convert_hydros`` must NOT raise ``IndexError`` indexing the
-        per-stage date list, and the true unclamped ``entry_stage_id`` is emitted.
+        Under a 3-stage horizon (Oct-Dec 2024) JURUENA's Oct-2024 filling start
+        maps to ``start_sid == 0`` and a 6-month ``duracao`` puts the entry at
+        ``entry_sid == 6 > total_stages (3)``: the plant fills but never operates
+        within the study. Its rate sums ζ over the six months of the deck's
+        window, the three after the last stage included.
         """
         case = _hydro_case(
             tmp_path,
@@ -570,7 +618,6 @@ class TestConvertHydros:
         )
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
 
-        # Must not raise (the IndexError this fix guards against).
         result = convert_hydros(case, _ne_filling_id_map())
         juruena = next(h for h in result["hydros"] if h["name"] == "JURUENA")
 
@@ -578,13 +625,12 @@ class TestConvertHydros:
         assert juruena["entry_stage_id"] == 6
         assert juruena["entry_stage_id"] >= case.horizon.total_stages
 
-        # entry_sid (6) > start_sid (0) ⇒ a filling block is emitted; its rate is
-        # finite and non-negative (summed only over the in-horizon stages 0..2).
         filling = juruena["filling"]
         assert filling is not None
-        rate = filling["filling_min_rate_m3s"]
-        assert math.isfinite(rate)
-        assert rate >= 0.0
+        window_zeta = sum(zeta(2024, m) for m in (10, 11, 12)) + sum(
+            zeta(2025, m) for m in (1, 2, 3)
+        )
+        assert filling["filling_min_rate_m3s"] == pytest.approx(2.93 / window_zeta)
 
     def test_ne_plant_emits_filling_diagnostic(self, tmp_path) -> None:
         """A NE filling plant emits exactly one INFO ``ne-filling-plant`` finding.
@@ -633,17 +679,16 @@ class TestFillingOnShortenedHorizon:
     post-study year; a 12-month study ends at stage 12 and has 24 stages."""
 
     @staticmethod
-    def _juruena(
+    def _case(
         tmp_path,
         *,
         duracao: int,
         study_months: int | None = None,
         post_study_months: int | None = None,
         filling_start: str | None = None,
-    ) -> dict:
-        from novomodelo_bridge.newave.converters.hydro import convert_hydros
-
-        exph = _make_ne_exph_mock(duracao=duracao)
+        volume_morto: float = 0.0,
+    ):
+        exph = _make_ne_exph_mock(duracao=duracao, volume_morto=volume_morto)
         if filling_start is not None:
             exph.expansoes.loc[0, "data_inicio_enchimento"] = pd.Timestamp(
                 filling_start
@@ -663,8 +708,18 @@ class TestFillingOnShortenedHorizon:
                 study_months=study_months,
                 post_study_months=post_study_months,
             )
+        return case
+
+    @staticmethod
+    def _hydro(case) -> dict:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
         result = convert_hydros(case, _ne_filling_id_map())
         return next(h for h in result["hydros"] if h["name"] == "JURUENA")
+
+    @classmethod
+    def _juruena(cls, tmp_path, **case_kwargs: Any) -> dict:
+        return cls._hydro(cls._case(tmp_path, **case_kwargs))
 
     @pytest.mark.parametrize(
         "duracao", [11, 14], ids=["entering-at-the-transition", "entering-after-it"]
@@ -695,6 +750,8 @@ class TestFillingOnShortenedHorizon:
 
         assert cut["entry_stage_id"] == 24
         assert cut["filling"] is None
+        assert cut["reservoir"]["min_storage_hm3"] == 0.0
+        assert cut["reservoir"]["max_storage_hm3"] == pytest.approx(2.93)
 
     def test_filling_finished_before_the_transition_is_unchanged(
         self, tmp_path
@@ -747,6 +804,8 @@ class TestFillingOnShortenedHorizon:
 
         assert cut["entry_stage_id"] == 28
         assert cut["filling"] is None
+        assert cut["reservoir"]["min_storage_hm3"] == 0.0
+        assert cut["reservoir"]["max_storage_hm3"] == pytest.approx(2.93)
 
     @pytest.mark.parametrize(
         ("post_study_months", "horizon_end"),
@@ -765,6 +824,8 @@ class TestFillingOnShortenedHorizon:
 
         assert cut["entry_stage_id"] == horizon_end
         assert cut["filling"] is None
+        assert cut["reservoir"]["min_storage_hm3"] == 0.0
+        assert cut["reservoir"]["max_storage_hm3"] == pytest.approx(2.93)
 
     def test_filling_entering_in_the_added_post_study_months_keeps_the_deck_rate(
         self, tmp_path
@@ -773,13 +834,13 @@ class TestFillingOnShortenedHorizon:
         entering_before_the_end = self._juruena(
             tmp_path, duracao=41, post_study_months=36
         )
-        clamped = self._juruena(tmp_path, duracao=41, post_study_months=0)
+        no_post_study = self._juruena(tmp_path, duracao=41, post_study_months=0)
 
         assert added["entry_stage_id"] == 52
         assert added["filling"]["start_stage_id"] == 1
         rate = added["filling"]["filling_min_rate_m3s"]
         assert rate == entering_before_the_end["filling"]["filling_min_rate_m3s"]
-        assert rate != clamped["filling"]["filling_min_rate_m3s"]
+        assert rate == pytest.approx(no_post_study["filling"]["filling_min_rate_m3s"])
 
     @pytest.mark.parametrize(
         ("post_study_months", "start_stage", "entry_stage"),
@@ -806,6 +867,173 @@ class TestFillingOnShortenedHorizon:
         else:
             assert cut["filling"]["start_stage_id"] == start_stage
 
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_held_minimum_is_the_storage_the_initial_conditions_seed(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        case = self._case(
+            tmp_path,
+            duracao=14,
+            study_months=12,
+            filling_start=filling_start,
+            volume_morto=50.0,
+        )
+        with dx.collect():
+            held = self._hydro(case)["reservoir"]["min_storage_hm3"]
+            storage = convert_initial_conditions(case, _ne_filling_id_map())["storage"]
+
+        assert held == pytest.approx(1.465)
+        assert held == {s["hydro_id"]: s["value_hm3"] for s in storage}[2]
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_filling_cut_by_the_horizon_is_reported_as_held(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        with dx.collect() as collected:
+            self._juruena(
+                tmp_path, duracao=14, study_months=12, filling_start=filling_start
+            )
+
+        [held] = [d for d in collected if d.code == "hydro-dormant-storage-held"]
+        assert held.severity is Severity.INFO
+        assert held.table is not None
+        assert held.table.rows == [[309, "JURUENA", 0.0, pytest.approx(2.93)]]
+
+    @pytest.mark.parametrize(
+        ("duracao", "study_months"),
+        [(5, None), (5, 12), (14, 12)],
+        ids=["full-horizon", "finished-before-the-transition", "in-progress-at-it"],
+    )
+    def test_filling_started_within_the_case_holds_no_storage(
+        self, tmp_path, duracao: int, study_months: int | None
+    ) -> None:
+        with dx.collect() as collected:
+            juruena = self._juruena(
+                tmp_path, duracao=duracao, study_months=study_months
+            )
+
+        assert juruena["filling"] is not None
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        assert not any(d.code == "hydro-dormant-storage-held" for d in collected)
+
+    @pytest.mark.parametrize(
+        "filling_start",
+        ["2025-09-01", "2025-10-01"],
+        ids=["starting-at-the-transition", "starting-after-it"],
+    )
+    def test_full_dead_volume_cut_by_the_horizon_holds_nothing_and_keeps_the_clamp_row(
+        self, tmp_path, filling_start: str
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        case = self._case(
+            tmp_path,
+            duracao=14,
+            study_months=12,
+            filling_start=filling_start,
+            volume_morto=150.0,
+        )
+        with dx.collect() as collected:
+            juruena = self._hydro(case)
+            convert_initial_conditions(case, _ne_filling_id_map())
+
+        clamped = [
+            row
+            for d in collected
+            if d.code == "initial-storage-clamped" and d.table is not None
+            for row in d.table.rows
+        ]
+        assert [row[0] for row in clamped] == [309]
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        assert not any(d.code == "hydro-dormant-storage-held" for d in collected)
+        assert juruena["filling"] is None
+        assert juruena["entry_stage_id"] == 24
+        [full] = [d for d in collected if d.code == "ne-filling-dead-volume-full"]
+        assert full.table is not None
+        assert full.table.rows == [[309, "JURUENA", 24, "150.0"]]
+
+    def test_full_dead_volume_of_a_filling_in_progress_enters_at_the_horizon_end(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            juruena = self._juruena(
+                tmp_path, duracao=14, study_months=12, volume_morto=100.0
+            )
+
+        assert juruena["filling"] is None
+        assert juruena["entry_stage_id"] == 24
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        [full] = [d for d in collected if d.code == "ne-filling-dead-volume-full"]
+        assert full.table is not None
+        assert full.table.rows == [[309, "JURUENA", 24, "100.0"]]
+
+    @pytest.mark.parametrize(
+        ("volume_morto", "filled_at_start"),
+        [(150.0, "150.0"), (100.0, "100.0")],
+        ids=["above-full", "exactly-full"],
+    )
+    def test_full_dead_volume_has_no_filling_block_and_keeps_its_entry(
+        self, tmp_path, volume_morto: float, filled_at_start: str
+    ) -> None:
+        partly_filled = self._juruena(tmp_path, duracao=3, volume_morto=50.0)
+        with dx.collect() as collected:
+            juruena = self._juruena(tmp_path, duracao=3, volume_morto=volume_morto)
+
+        assert juruena["filling"] is None
+        assert juruena["entry_stage_id"] == partly_filled["entry_stage_id"] == 4
+        assert juruena["reservoir"]["min_storage_hm3"] == pytest.approx(2.93)
+        [full] = [d for d in collected if d.code == "ne-filling-dead-volume-full"]
+        assert full.severity is Severity.INFO
+        assert full.table is not None
+        row = dict(zip(full.table.columns, full.table.rows[0]))
+        assert (row["Code"], row["Operates from"]) == (309, 4)
+        assert row["Filled at start (%)"] == filled_at_start
+        assert not any(d.code == "ne-filling-plant" for d in collected)
+
+    def test_exactly_full_dead_volume_is_not_reported_as_clamped(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.initial_conditions import (
+            convert_initial_conditions,
+        )
+
+        case = self._case(tmp_path, duracao=3, volume_morto=100.0)
+        with dx.collect() as collected:
+            self._hydro(case)
+            convert_initial_conditions(case, _ne_filling_id_map())
+
+        assert any(d.code == "ne-filling-dead-volume-full" for d in collected)
+        assert not any(d.code == "initial-storage-clamped" for d in collected)
+
+    def test_dead_volume_below_full_keeps_its_filling_block_and_rate(
+        self, tmp_path
+    ) -> None:
+        with dx.collect() as collected:
+            juruena = self._juruena(tmp_path, duracao=3, volume_morto=50.0)
+
+        window_zeta = sum(zeta(2024, month) for month in (10, 11, 12))
+        assert juruena["filling"]["filling_min_rate_m3s"] == pytest.approx(
+            2.93 * (1 - 50 / 100) / window_zeta
+        )
+        [filling] = [d for d in collected if d.code == "ne-filling-plant"]
+        assert filling.table is not None
+        assert [row[0] for row in filling.table.rows] == [309]
+        assert not any(d.code == "ne-filling-dead-volume-full" for d in collected)
+
 
 # ---------------------------------------------------------------------------
 # convert_hydros integration tests
@@ -815,7 +1043,7 @@ class TestFillingOnShortenedHorizon:
 class TestConvertHydrosGhmin:
     """Integration tests for GHMIN handling.
 
-    GHMIN values are now emitted per-stage in ``hydro_bounds.parquet``
+    GHMIN values are emitted per-stage in ``hydro_bounds.parquet``
     and the static ``hydros.json:generation.min_generation_mw`` is
     always 0.0.  These tests pin both halves of that contract.
     """
@@ -1284,11 +1512,12 @@ class TestConvertHydrosDiversion:
 
     _USINA_A = " USINA      1                               USINA_A"
 
-    def _convert(self, tmp_path, *lines: str, cadastro=None, dger=None):
+    def _convert(self, tmp_path, *lines: str, cadastro=None, dger=None, modified=(1,)):
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
 
         case = _hydro_case(
             tmp_path,
+            confhd=_make_confhd_df(modified=modified),
             modif=_read_modif(tmp_path, *lines),
             cadastro=cadastro,
             dger=dger,
@@ -1370,6 +1599,154 @@ class TestConvertHydrosDiversion:
             tmp_path,
             " USINA      9                               OUTRA",
             " CDESVIO 2 100.",
+            modified=(),
         )
         assert channels == {"USINA_A": None, "USINA_B": None}
         assert not [d for d in collected if d.category == "Diversion channels"]
+
+
+class TestCanalPlantOutflowFloor:
+    """``convert newave`` warns about each plant with a converted ``CDESVIO``
+    channel whose deck sets a positive minimum outflow."""
+
+    _BILLINGS = " USINA    118                               BILLINGS"
+    _LAJES = " USINA    124                               LAJES"
+    _SERRA_FACAO = " USINA     21                               SERRA FACAO"
+    _CDESVIO = " CDESVIO 119 100."
+    _VAZMIN_ROW = [118, "BILLINGS", 119, "HENRY BORDEN", 15.0, "VAZMIN"]
+
+    @staticmethod
+    def _warnings(deck: Path) -> list[dx.Diagnostic]:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        case = NewaveCase.from_directory(deck)
+        with dx.collect() as found:
+            convert_hydros(case, case.id_map)
+        return [d for d in found if d.code == "hydro-canal-plant-outflow-floor"]
+
+    def test_a_vazmin_on_a_canal_plant_is_warned_with_its_target(
+        self, tmp_path
+    ) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck", self._BILLINGS, " VAZMIN       15", self._CDESVIO
+        )
+
+        (warning,) = self._warnings(deck)
+
+        assert warning.severity is Severity.WARNING
+        assert warning.title == "Canal plants with a minimum outflow (1)"
+        assert warning.table is not None
+        assert warning.table.rows == [self._VAZMIN_ROW]
+
+    def test_the_registry_minimum_is_warned_when_no_vazmin_replaces_it(
+        self, tmp_path
+    ) -> None:
+        deck = write_canal_floor_deck(tmp_path / "deck", self._BILLINGS, self._CDESVIO)
+
+        (warning,) = self._warnings(deck)
+
+        assert warning.table is not None
+        assert warning.table.rows == [
+            [118, "BILLINGS", 119, "HENRY BORDEN", 2.0, "hidr.dat"]
+        ]
+
+    def test_the_largest_vazmint_of_the_study_is_warned_beside_the_vazmin(
+        self, tmp_path
+    ) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck",
+            self._BILLINGS,
+            " VAZMIN       15",
+            self._CDESVIO,
+            " VAZMINT   8 2026    8.00",
+            " VAZMINT   1 2027   12.00",
+        )
+
+        (warning,) = self._warnings(deck)
+
+        assert warning.table is not None
+        assert warning.table.rows == [
+            self._VAZMIN_ROW,
+            [118, "BILLINGS", 119, "HENRY BORDEN", 12.0, "VAZMINT"],
+        ]
+
+    @pytest.mark.parametrize(
+        ("lines", "options"),
+        [
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", _CDESVIO),
+                {"canal_desvio": 0},
+                id="canal-desvio-switch-off",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", _CDESVIO),
+                {"drop_vazmin": 1},
+                id="min-outflow-switch-off",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN        0", _CDESVIO),
+                {},
+                id="vazmin-zero-replaces-the-registry-minimum",
+            ),
+            pytest.param(
+                (_LAJES, " CDESVIO 123 100."),
+                {},
+                id="registry-minimum-zero",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", " CDESVIO 9999 100."),
+                {},
+                id="target-outside-the-case",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", " CDESVIO 119"),
+                {},
+                id="no-maximum-flow",
+            ),
+            pytest.param(
+                (_SERRA_FACAO, " VAZMIN       15", " CDESVIO 20 100."),
+                {},
+                id="block-of-a-plant-with-modif-flag-0",
+            ),
+        ],
+    )
+    def test_a_deck_without_a_converted_channel_and_a_positive_floor_is_not_warned(
+        self, tmp_path, lines: tuple[str, ...], options: dict[str, int]
+    ) -> None:
+        assert (
+            self._warnings(write_canal_floor_deck(tmp_path / "deck", *lines, **options))
+            == []
+        )
+
+    def test_the_mini_deck_is_not_warned(self) -> None:
+        assert self._warnings(NEWAVE_MINI_DECK) == []
+
+    @pytest.mark.parametrize("drop_vazmin", [0, 1])
+    def test_the_vazmint_floors_hold_each_stage_and_follow_the_min_outflow_switch(
+        self, tmp_path, drop_vazmin: int
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro.bounds import (
+            vazmint_stage_floors,
+        )
+        from novomodelo_bridge.newave.converters.hydro.overrides import (
+            modif_plant_blocks,
+            temporal_overrides,
+        )
+
+        deck = write_canal_floor_deck(
+            tmp_path / "deck",
+            self._BILLINGS,
+            " VAZMINT   8 2026    8.00",
+            " VAZMINT   1 2027   12.00",
+            drop_vazmin=drop_vazmin,
+        )
+        case = NewaveCase.from_directory(deck)
+        dated = temporal_overrides(modif_plant_blocks(case), case.active_hydro_codes)
+
+        floors = vazmint_stage_floors(case, dated.records)
+
+        if drop_vazmin:
+            assert floors == {}
+            return
+        stages = case.horizon.total_stages
+        assert floors == {118: [8.0] * 5 + [12.0] * (stages - 5)}

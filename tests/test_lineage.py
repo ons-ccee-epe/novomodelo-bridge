@@ -3,9 +3,10 @@
 The pages are rendered from ``docs/lineage/<track>.toml``. Four things keep
 that TOML true: it validates against the files dataclasses and the idecomp
 register set; the committed page equals a fresh render; every leaf field a
-real conversion of the mini deck emits has an entry, and every entry names an
-emitted field; and every deck file or register the pipeline's code reads for
-an output is listed in that output's ``reads``.
+real conversion of a mini deck or of a registered overlay deck emits has an
+entry, and every entry names a field the mini deck emits; and every deck file
+or register the pipeline's code reads for an output is listed in that output's
+``reads``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import dataclasses
 import inspect
 import json
 import textwrap
+from functools import partial
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -24,6 +26,7 @@ from novomodelo_bridge.novomodelo.boundary_conditions import (
     plant_keyed_boundary,
 )
 from scripts.lineage import model, render, trace
+from tests.conftest import LINEAGE_OVERLAYS
 
 _TRACKS = model.TRACKS
 
@@ -92,15 +95,32 @@ def _leaf_paths(obj: object, prefix: str = "") -> set[str]:
 
 
 @pytest.fixture(scope="session")
-def converted(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """Both mini decks converted once per session (the boundary import is a CLI step, so none runs here)."""
+def converted(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[Path]]:
+    """Per track, its mini deck converted and then each registered overlay deck
+    (`LINEAGE_OVERLAYS`), once per session (the boundary import is a CLI step, so
+    none runs here)."""
     from novomodelo_bridge.decomp.pipeline import convert_decomp_case
     from novomodelo_bridge.newave.pipeline import convert_newave_case
 
+    convert = {
+        "newave": convert_newave_case,
+        "decomp": partial(convert_decomp_case, force=True),
+    }
     decks = Path(__file__).parent / "decks"
-    out = {t: tmp_path_factory.mktemp(f"lineage_{t}") for t in _TRACKS}
-    convert_newave_case(decks / "newave_mini", out["newave"])
-    convert_decomp_case(decks / "decomp_mini", out["decomp"], force=True)
+    out: dict[str, list[Path]] = {}
+    for track in _TRACKS:
+        sources = [
+            decks / f"{track}_mini",
+            *(
+                build(tmp_path_factory.mktemp(f"lineage_{track}_deck") / "deck")
+                for build in LINEAGE_OVERLAYS[track]
+            ),
+        ]
+        out[track] = []
+        for source in sources:
+            case_dir = tmp_path_factory.mktemp(f"lineage_{track}")
+            convert[track](source, case_dir)
+            out[track].append(case_dir)
     return out
 
 
@@ -124,14 +144,7 @@ def test_data_map_page_is_fresh(track: str) -> None:
     )
 
 
-@pytest.mark.parametrize("track", _TRACKS)
-def test_every_emitted_field_is_documented(
-    track: str, converted: dict[str, Path]
-) -> None:
-    lineage = model.load(track)
-    case_dir = converted[track]
-    documented = {out.path: out for out in lineage.outputs}
-    problems: list[str] = []
+def _emitted(case_dir: Path) -> dict[str, set[str]]:
     emitted: dict[str, set[str]] = {}
     for path in sorted(case_dir.rglob("*")):
         if path.is_dir() or path.name == "conversion_manifest.json":
@@ -141,24 +154,40 @@ def test_every_emitted_field_is_documented(
             emitted[rel] = _leaf_paths(json.loads(path.read_text(encoding="utf-8")))
         elif path.suffix == ".parquet":
             emitted[rel] = set(pq.read_schema(path).names)
-        else:
-            continue
+    return emitted
+
+
+@pytest.mark.parametrize("track", _TRACKS)
+def test_every_emitted_field_is_documented(
+    track: str, converted: dict[str, list[Path]]
+) -> None:
+    lineage = model.load(track)
+    documented = {out.path: out for out in lineage.outputs}
+    problems: list[str] = []
+    per_deck = [_emitted(case_dir) for case_dir in converted[track]]
+    # The mini deck alone answers "is it still written": the union would let an
+    # overlay hide a file or field the mini deck stopped writing.
+    mini = per_deck[0]
+    emitted: dict[str, set[str]] = {}
+    for found in per_deck:
+        for rel, fields in found.items():
+            emitted.setdefault(rel, set()).update(fields)
+    for rel in sorted(emitted):
         if rel not in documented:
             problems.append(f"{rel}: emitted but has no [[output]] entry")
     for out in lineage.outputs:
         if out.kind == "checkpoint":
             continue
-        if out.path not in emitted:
+        listed = {f.path for f in out.fields}
+        for missing in sorted(emitted.get(out.path, set()) - listed):
+            problems.append(f"{out.path}: emitted field {missing!r} is undocumented")
+        if out.path not in mini:
             if not out.conditional:
                 problems.append(
                     f"{out.path}: documented as always written but not emitted"
                 )
             continue
-        seen = emitted[out.path]
-        listed = {f.path for f in out.fields}
-        for missing in sorted(seen - listed):
-            problems.append(f"{out.path}: emitted field {missing!r} is undocumented")
-        for extra in sorted(listed - seen):
+        for extra in sorted(listed - mini[out.path]):
             field = next(f for f in out.fields if f.path == extra)
             if not field.when:
                 problems.append(

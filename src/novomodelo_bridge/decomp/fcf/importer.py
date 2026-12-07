@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
-from idecomp.decomp import Dadgnl, Vazoes
+from idecomp.decomp import Vazoes
 from inewave.newave import Cortesh
 
 from novomodelo_bridge.core import diagnostics as dx
@@ -53,8 +53,7 @@ from novomodelo_bridge.decomp.fcf.coupling import (
     coupling_auxiliary_lag_offsets,
     coupling_lag_offsets,
     lag_months,
-    read_complexo_components,
-    resolve_couplings,
+    resolve_case_couplings,
     source_only_lag_inflows,
     unseeded_lag_months,
 )
@@ -183,9 +182,9 @@ def _build_gnl_ring_plan(
     lag_maximo_gnl: int,
 ) -> GnlRingPlan | None:
     """The deck's GNL delivery calendar, or ``None`` when the deck has no GNL."""
-    if case.files.dadgnl is None or lag_maximo_gnl == 0:
+    if lag_maximo_gnl == 0 or (dadgnl := case.dadgnl) is None:
         return None
-    model = read_gnl_model(Dadgnl.read(str(case.files.dadgnl)))
+    model = read_gnl_model(dadgnl)
     if model is None:
         return None
     with (case_dir / "system" / "thermals.json").open(encoding="utf-8") as handle:
@@ -280,9 +279,7 @@ def _read_deck_coupling(
     effective, _ = build_effective_cadastro(case.dadger, case.hidr, calendar)
     vazoes = Vazoes.read(str(case.files.vazoes))
     plant_codes = cuts.header.plant_codes
-    resolution = resolve_couplings(
-        plant_codes, case.id_map, effective, read_complexo_components(case.dadger)
-    )
+    resolution = resolve_case_couplings(case, effective, plant_codes)
     coupled = {coupling.plant_index for coupling in resolution.couplings}
     source_only = source_only_lag_inflows(
         vazoes,
@@ -619,6 +616,59 @@ def _emit_coupling_diagnostics(
         )
 
 
+def _emit_unpriced_filling_storage(
+    resolution: CouplingResolution,
+    cuts: BoundaryCuts,
+    hydro_codes: Sequence[int],
+    *,
+    names: Mapping[int, str],
+) -> None:
+    """Surface the filling plants whose storage the boundary cost-to-go does not
+    value, with each one's ``pi_varm`` in the first cut record."""
+    if not resolution.unpriced_fillings:
+        return
+    row_of = {
+        hydro_codes[coupling.hydro_id]: coupling.plant_index
+        for coupling in resolution.couplings
+    }
+    representative = cuts.records[0].pi_varm if cuts.records else ()
+    dx.emit(
+        dx.Diagnostic(
+            code="boundary-fcf-filling-storage-unpriced",
+            severity=dx.Severity.WARNING,
+            category="Boundary FCF",
+            title=(
+                "Storage of filling plants not valued at the boundary "
+                f"({len(resolution.unpriced_fillings)})"
+            ),
+            summary=(
+                "The listed plants fill their dead volume from VM records until a "
+                "UH field 7 stage after the last stage of the study, so the case "
+                "does not operate them when the boundary cuts apply. The boundary "
+                "cost-to-go gives their storage no value and keeps their inflow "
+                "terms, as for a plant marked NW. Where DECOMP values that "
+                "storage, the boundary cost differs from DECOMP's by each plant's "
+                "β times its storage above its minimum volume."
+            ),
+            table=dx.DiagnosticTable(
+                columns=["Code", "Name", "β (pi_varm)"],
+                rows=[
+                    [
+                        code,
+                        names.get(code, ""),
+                        round(
+                            representative[row_of[code]] if representative else 0.0, 6
+                        ),
+                    ]
+                    for code in resolution.unpriced_fillings
+                ],
+                justify=["right", "left", "right"],
+            ),
+        ),
+        logger=_LOG,
+    )
+
+
 def _emit_unseeded_lag_diagnostic(months: Sequence[tuple[int, int]]) -> None:
     """Report the priced lag months the conversion reads as zero."""
     if not months:
@@ -722,7 +772,7 @@ def import_boundary_fcf(
        the case is never mutated) to read back its terminal state-vector
        layout.
     4. Resolves which converted hydro takes which cut plant's terms
-       (:func:`~novomodelo_bridge.decomp.fcf.coupling.resolve_couplings`), the
+       (:func:`~novomodelo_bridge.decomp.fcf.coupling.resolve_case_couplings`), the
        inflow-lag constants novomodelo's state cannot carry, and the deck's GNL
        delivery calendar (:func:`_build_gnl_ring_plan`), then maps every
        boundary cut onto that layout (:func:`~novomodelo_bridge.decomp.fcf.mapper.
@@ -808,6 +858,9 @@ def import_boundary_fcf(
     )
     _emit_transit_pricing(mapping, case.id_map.hydro_codes, names=coupling.names)
     _emit_coupling_diagnostics(coupling.resolution, names=coupling.names)
+    _emit_unpriced_filling_storage(
+        coupling.resolution, cuts, case.id_map.hydro_codes, names=coupling.names
+    )
     _emit_unseeded_lag_diagnostic(coupling.unseeded_lag_months)
 
     stage_cuts_payload = build_stage_cuts_payload(

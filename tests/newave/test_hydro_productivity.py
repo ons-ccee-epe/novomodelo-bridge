@@ -24,6 +24,8 @@ from tests.newave.conftest import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from inewave.newave import Dger
 
 # ---------------------------------------------------------------------------
@@ -543,6 +545,7 @@ class TestConvertProductionModels:
         tmp_path: Path,
         *,
         modif=None,
+        modified: Collection[int] = (),
         ano_inicio: int = 2025,
         mes_inicio: int = 1,
         num_anos: int = 5,
@@ -556,7 +559,7 @@ class TestConvertProductionModels:
         mock_hidr.cadastro = _make_hidr_cadastro()
 
         mock_confhd = MagicMock()
-        mock_confhd.usinas = _make_confhd_df()
+        mock_confhd.usinas = _make_confhd_df(modified=modified)
 
         mock_dger = _make_prod_model_dger_mock(
             ano_inicio=ano_inicio,
@@ -610,7 +613,7 @@ class TestConvertProductionModels:
 
         mock_modif = modif_mock((1, [vazmint_rec]))
 
-        case = self._base_case(tmp_path, modif=mock_modif)
+        case = self._base_case(tmp_path, modif=mock_modif, modified=[1])
 
         from novomodelo_bridge.newave.converters.hydro import convert_production_models
 
@@ -633,7 +636,12 @@ class TestConvertProductionModels:
 
         # Study: start Jan 2025, 5 years -> 60 stages total.
         case = self._base_case(
-            tmp_path, modif=mock_modif, ano_inicio=2025, mes_inicio=1, num_anos=5
+            tmp_path,
+            modif=mock_modif,
+            modified=[1],
+            ano_inicio=2025,
+            mes_inicio=1,
+            num_anos=5,
         )
 
         from novomodelo_bridge.newave.converters.hydro import convert_production_models
@@ -665,7 +673,12 @@ class TestConvertProductionModels:
         mock_modif = modif_mock((1, [cmont_rec]))
 
         case = self._base_case(
-            tmp_path, modif=mock_modif, ano_inicio=2025, mes_inicio=1, num_anos=5
+            tmp_path,
+            modif=mock_modif,
+            modified=[1],
+            ano_inicio=2025,
+            mes_inicio=1,
+            num_anos=5,
         )
 
         from novomodelo_bridge.newave.converters.hydro import convert_production_models
@@ -693,7 +706,12 @@ class TestConvertProductionModels:
         mock_modif = modif_mock((1, recs))
 
         case = self._base_case(
-            tmp_path, modif=mock_modif, ano_inicio=2025, mes_inicio=1, num_anos=5
+            tmp_path,
+            modif=mock_modif,
+            modified=[1],
+            ano_inicio=2025,
+            mes_inicio=1,
+            num_anos=5,
         )
 
         from novomodelo_bridge.newave.converters.hydro import convert_production_models
@@ -718,7 +736,12 @@ class TestConvertProductionModels:
         )
 
         case = self._base_case(
-            tmp_path, modif=mock_modif, ano_inicio=2025, mes_inicio=1, num_anos=5
+            tmp_path,
+            modif=mock_modif,
+            modified=[1, 2],
+            ano_inicio=2025,
+            mes_inicio=1,
+            num_anos=5,
         )
 
         from novomodelo_bridge.newave.converters.hydro import convert_production_models
@@ -751,6 +774,7 @@ class TestConvertHydroEnergyProductivity:
         tmp_path: Path,
         *,
         modif=None,
+        modified: Collection[int] = (),
         volref_volumes: pd.DataFrame | None = None,
         ano_inicio: int = 2025,
         mes_inicio: int = 1,
@@ -766,7 +790,7 @@ class TestConvertHydroEnergyProductivity:
         mock_hidr.cadastro = _make_hidr_cadastro()
 
         mock_confhd = MagicMock()
-        mock_confhd.usinas = _make_confhd_df()
+        mock_confhd.usinas = _make_confhd_df(modified=modified)
 
         mock_dger = _make_prod_model_dger_mock(
             ano_inicio=ano_inicio,
@@ -813,7 +837,12 @@ class TestConvertHydroEnergyProductivity:
         mock_modif = modif_mock((1, [cfuga_rec]))
 
         case = self._base_case(
-            tmp_path, modif=mock_modif, ano_inicio=2025, mes_inicio=1, num_anos=5
+            tmp_path,
+            modif=mock_modif,
+            modified=[1],
+            ano_inicio=2025,
+            mes_inicio=1,
+            num_anos=5,
         )
 
         from novomodelo_bridge.newave.converters.hydro import (
@@ -996,6 +1025,7 @@ class TestConvertHydroEnergyProductivity:
         case = self._base_case(
             tmp_path,
             modif=mock_modif,
+            modified=[1],
             volref_volumes=volref_df,
             ano_inicio=2025,
             mes_inicio=1,
@@ -1078,6 +1108,7 @@ class TestConvertHydroEnergyProductivity:
         case = self._base_case(
             tmp_path,
             modif=mock_modif,
+            modified=[1],
             volref_volumes=volref_df,
             ano_inicio=2025,
             mes_inicio=1,

@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from pathlib import Path
 from typing import TypedDict
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -47,6 +48,7 @@ from novomodelo_bridge.decomp.converters.anticipated import (
     read_gnl_model,
 )
 from novomodelo_bridge.decomp.temporal import OperativeStage
+from tests.conftest import make_decomp_case, make_decomp_files
 
 
 class _GlReg:
@@ -57,8 +59,8 @@ class _GlReg:
         codigo_usina: int,
         estagio: int,
         data_inicio: str | int,
-        duracao: list[float],
-        geracao: list[float],
+        duracao: list[float | None],
+        geracao: list[float | None],
         codigo_submercado: int = 1,
     ) -> None:
         self.codigo_usina = codigo_usina
@@ -305,6 +307,39 @@ def test_unparseable_gl_start_date_raises_naming_plant_and_stage(
     assert repr(data_inicio) in str(raised.value)
 
 
+def test_a_gl_week_with_every_duration_blank_reads_as_undeclared() -> None:
+    gl = [_GlReg(86, 1, "14032026", [None, None, None], [500.0, 500.0, 500.0])]
+    model = read_gnl_model(_StubDadgnl(gl, [_tg_row(86, "SANTA CRUZ")], []))
+
+    assert model is not None
+    [week] = model.commitments[86].stages
+    assert week.block_hours == ()
+    assert week.hours == 0.0
+    assert week.block_mw == (500.0, 500.0, 500.0)
+
+
+def test_a_blank_gl_generation_reads_0_mw() -> None:
+    gl = [_GlReg(86, 1, "14032026", [10.0, 20.0, 30.0], [500.0, None, 500.0])]
+    model = read_gnl_model(_StubDadgnl(gl, [_tg_row(86, "SANTA CRUZ")], []))
+
+    assert model is not None
+    [week] = model.commitments[86].stages
+    assert week.block_mw == (500.0, 0.0, 500.0)
+    assert week.block_hours == (10.0, 20.0, 30.0)
+    assert week.committed_mw == pytest.approx((500.0 * 10 + 500.0 * 30) / 60)
+
+
+def test_a_gl_week_with_some_durations_blank_reads_as_undeclared() -> None:
+    gl = [_GlReg(86, 1, "14032026", [10.0, None, 30.0], [500.0, 400.0, 300.0])]
+    model = read_gnl_model(_StubDadgnl(gl, [_tg_row(86, "SANTA CRUZ")], []))
+
+    assert model is not None
+    [week] = model.commitments[86].stages
+    assert week.block_hours == ()
+    assert week.hours == 0.0
+    assert week.block_mw == (500.0, 400.0, 300.0)
+
+
 @pytest.mark.parametrize(
     ("gs_rows", "nl_rows", "field", "what"),
     [
@@ -401,6 +436,32 @@ def _read_dadgnl_text(tmp_path: Path, text: str) -> Dadgnl:
     path = tmp_path / "dadgnl.rv0"
     path.write_text(text, encoding="utf-8")
     return Dadgnl.read(str(path))
+
+
+def test_a_gl_line_without_a_date_after_its_last_block_is_refused_as_a_field_error(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "dadgnl.rv0"
+    path.write_text(_ONE_GL_DADGNL.replace(" 01012026", ""), encoding="utf-8")
+    case = make_decomp_case(make_decomp_files(tmp_path, dadgnl=path))
+
+    with pytest.raises(
+        FieldParseError, match="GL record without a start date"
+    ) as raised:
+        _ = case.dadgnl
+
+    assert raised.value.path == "dadgnl.rvN"
+    assert raised.value.field == "GL start date"
+
+
+def test_an_unrelated_dadgnl_read_error_is_not_turned_into_a_field_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Dadgnl, "read", MagicMock(side_effect=ValueError("other")))
+    case = make_decomp_case(make_decomp_files(tmp_path, dadgnl=tmp_path / "dadgnl.rv0"))
+
+    with pytest.raises(ValueError, match="^other$"):
+        _ = case.dadgnl
 
 
 def test_tg_cost_without_decimal_point_reads_with_the_implied_decimals(

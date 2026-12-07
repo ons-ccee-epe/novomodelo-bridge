@@ -50,6 +50,7 @@ from novomodelo_bridge.decomp import (
     bounds_accumulator,
     constraint_registers,
 )
+from novomodelo_bridge.decomp import filling as filling_conv
 from novomodelo_bridge.decomp import group_bounds as group_bounds_conv
 from novomodelo_bridge.decomp import load as load_conv
 from novomodelo_bridge.decomp import scenarios as scenarios_conv
@@ -79,11 +80,10 @@ from novomodelo_bridge.decomp.converters.scalar_parameters import (
     write_scalar_parameters,
 )
 from novomodelo_bridge.decomp.fcf import auxiliary as auxiliary_conv
-from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at, read_cortesh
+from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
 from novomodelo_bridge.decomp.fcf.coupling import (
     CouplingAuxiliary,
-    plan_coupling_auxiliaries,
-    read_complexo_components,
+    plan_case_coupling_auxiliaries,
 )
 from novomodelo_bridge.decomp.files import (
     REGISTER_COMMENT_PREFIX,
@@ -166,6 +166,7 @@ class DecompCaseArtifacts:
     rho_max: float | None = None
     fpha_codes: set[int] | None = None
     turbine_limits: hydro_conv.TurbineLimits | None = None
+    filling: filling_conv.DeckFilling | None = None
     #: `(bus_id, {stage_index: [MW per block]})` of the `RI` ANDE load.
     ande_bus_load: tuple[int, dict[int, list[float]]] | None = None
     # Populated by `_resolve_bounds`.
@@ -563,22 +564,8 @@ def _next_operated(parents: Mapping[int, Sequence[int]]) -> dict[int, int]:
     return {child: parent for parent, children in parents.items() for child in children}
 
 
-#: The withdrawal axis's own side-table schema -- mirrors
-#: :func:`~novomodelo_bridge.decomp.converters.bounds.convert_irrigation_withdrawal`'s shape
-#: plus the ``block_id`` column :func:`_fan_resolved_rows` needs as a fan-out
-#: key (always ``None``: the axis is registered ``block_eligible=False``).
-_HYDRO_WITHDRAWAL_SCHEMA = pa.schema(
-    [
-        pa.field("hydro_id", pa.int32(), nullable=False),
-        pa.field("stage_id", pa.int32(), nullable=False),
-        pa.field("block_id", pa.int32(), nullable=True),
-        pa.field("water_withdrawal_m3s", pa.float64(), nullable=True),
-    ]
-)
-
-
 def _water_withdrawal_contributions(
-    withdrawal: pa.Table,
+    withdrawal: pa.Table | None,
 ) -> list[bounds_accumulator.BoundContribution]:
     """Base-only ``("hydro", "water_withdrawal")`` contributions from
     *withdrawal*
@@ -586,6 +573,8 @@ def _water_withdrawal_contributions(
     per-(hydro, stage) table) -- one ``block_id=None`` contribution per row,
     since irrigation withdrawal has no per-block dimension.
     """
+    if withdrawal is None:
+        return []
     return [
         bounds_accumulator.BoundContribution(
             family="hydro",
@@ -601,44 +590,73 @@ def _water_withdrawal_contributions(
     ]
 
 
-def _attach_water_withdrawal(
+def _attach_side_axes(
     hydro_bounds: pa.Table,
-    withdrawal: pa.Table | None,
+    contributions: Sequence[bounds_accumulator.BoundContribution],
     block_counts: Mapping[int, int],
 ) -> pa.Table:
-    """Fold the ``TI`` irrigation withdrawal into ``hydro_bounds``.
+    """Fold the side-axis *contributions* into ``hydro_bounds``.
 
-    Routes *withdrawal*
-    (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_irrigation_withdrawal`)
-    through the same ``BoundContribution`` -> :func:`bounds_accumulator.resolve`
-    primitive as every other hydro bound (so a withdrawal colliding with another
-    contributor on the axis loud-fails instead of one silently overwriting the
-    other), then attaches the resolved rows onto *hydro_bounds*.
-    ``water_withdrawal_m3s`` is not a ``HYDRO_BOUNDS_SCHEMA`` column (its axis
-    rides its own side-table, per that schema's own comment), so the resolved
-    rows fan out into their own table (:func:`_fan_resolved_rows`) and attach via
-    :func:`~novomodelo_bridge.core.bound_merge.merge_bound_tables` — mirroring
-    :func:`_rejoin_thermal_cost`'s ``-1`` block-id sentinel dance (polars' join
-    never matches null keys against each other), restored to null afterward.
-    Returns ``hydro_bounds`` unchanged when the deck declares no irrigation.
+    A side axis is a hydro axis whose columns are not
+    ``HYDRO_BOUNDS_SCHEMA`` columns, so :func:`bounds_accumulator.build_bound_tables`
+    does not fan it out. Every contribution resolves in one
+    :func:`bounds_accumulator.resolve` call (a collision on one cell loud-fails
+    instead of one contributor silently overwriting the other), and the
+    resolved rows fan into a table holding only the columns of the axes that
+    have rows, so a deck without a side axis gains no all-null column. The
+    table attaches through :func:`~novomodelo_bridge.core.bound_merge.merge_bound_tables`
+    on the block-id sentinel (polars' join never matches null keys against
+    each other), restored to null afterward. Returns ``hydro_bounds`` itself
+    when there is no contribution.
+
+    Raises
+    ------
+    ValueError
+        When a contribution is of another family or on an axis with a
+        ``HYDRO_BOUNDS_SCHEMA`` column (an internal invariant).
     """
-    if withdrawal is None or withdrawal.num_rows == 0:
+    if not contributions:
         return hydro_bounds
 
-    resolved = bounds_accumulator.resolve(
-        _water_withdrawal_contributions(withdrawal), block_counts
+    hydro_columns = set(bounds_accumulator.HYDRO_BOUNDS_SCHEMA.names)
+    for contribution in contributions:
+        spec = bounds_accumulator.axis_spec(contribution.family, contribution.axis)
+        if contribution.family != "hydro" or hydro_columns & {
+            spec.lower_column,
+            spec.upper_column,
+        }:
+            raise ValueError(
+                f"{contribution.family}.{contribution.axis} is not a hydro side "
+                "axis: its bounds do not attach as extra hydro_bounds columns"
+            )
+
+    resolved = bounds_accumulator.resolve(contributions, block_counts)
+    axes_with_rows = {row.axis for row in resolved}
+    schema = pa.schema(
+        [
+            pa.field("hydro_id", pa.int32(), nullable=False),
+            pa.field("stage_id", pa.int32(), nullable=False),
+            pa.field("block_id", pa.int32(), nullable=True),
+            *(
+                pa.field(column, pa.float64(), nullable=True)
+                for (family, axis), spec in bounds_accumulator.AXES.items()
+                if family == "hydro" and axis in axes_with_rows
+                for column in (spec.lower_column, spec.upper_column)
+                if column is not None
+            ),
+        ]
     )
-    withdrawal_bounds = _fan_resolved_rows(
+    side_bounds = _fan_resolved_rows(
         [((row.entity_id, row.stage_id, row.block_id), row) for row in resolved],
-        schema=_HYDRO_WITHDRAWAL_SCHEMA,
+        schema=schema,
         key_columns=("hydro_id", "stage_id", "block_id"),
     )
 
     key = ["hydro_id", "stage_id", "block_id"]
     hb = _fill_block_sentinel(pl.DataFrame(hydro_bounds))
-    w = _fill_block_sentinel(pl.DataFrame(withdrawal_bounds))
+    side = _fill_block_sentinel(pl.DataFrame(side_bounds))
     merged = _restore_block_null(
-        merge_bound_tables(hb, w, on=key, precedence="base")
+        merge_bound_tables(hb, side, on=key, precedence="base")
     ).sort(["hydro_id", "stage_id", "block_id"], nulls_last=False)
     return merged.to_arrow()
 
@@ -959,20 +977,9 @@ def _plan_coupling_auxiliaries(
 ) -> tuple[CouplingAuxiliary, ...]:
     """The auxiliary coupling plants the boundary cuts need, and their note;
     none unless *boundary_fcf* and the deck has cut files."""
-    cut_files = case.files.boundary_cut_files()
-    if not boundary_fcf or cut_files is None:
+    if not boundary_fcf:
         return ()
-    # TRACKED NOVOMODELO-GAP (C26): novomodelo's lag state follows each hydro's
-    # own inflow, so a cut row's last-stage coupling inflow that differs from
-    # it rides on an auxiliary plant's inflow.
-    auxiliaries = plan_coupling_auxiliaries(
-        vazoes,
-        effective,
-        case.id_map,
-        case.calendar,
-        read_cortesh(cut_files[0]).plant_codes,
-        read_complexo_components(case.dadger),
-    )
+    auxiliaries = plan_case_coupling_auxiliaries(case, vazoes, effective)
     if auxiliaries:
         dx.emit(
             auxiliary_conv.coupling_auxiliary_diagnostic(
@@ -1071,13 +1078,12 @@ def _convert_config_and_stages(
         )
     artifacts.config = config_conv.convert_config(case)
     writer.write_json("config.json", artifacts.config)
-    stages_dict = temporal_conv.convert_stages(
+    artifacts.stages_dict = temporal_conv.convert_stages(
         case,
         annual_discount_rate=artifacts.tx,
         fan_probabilities=artifacts.fan_probabilities,
         cvar=cvar,
     )
-    artifacts.stages_dict = stages_dict
 
 
 def _fpha_stage_models(
@@ -1195,6 +1201,8 @@ def _write_hydro_production_files(
     and the geometry and tailrace inputs of the FPHA fit."""
     case = artifacts.case
     id_map = artifacts.id_map
+    hydros_dict = artifacts.hydros_dict
+    assert hydros_dict is not None
     auxiliaries = artifacts.coupling_auxiliaries
     production_models = hydro_conv.convert_production_models(id_map, stage_models)
     production_models["production_models"].extend(
@@ -1208,7 +1216,9 @@ def _write_hydro_production_files(
     # FPHA geometry + tailrace inputs novomodelo fits the production function from.
     writer.write_parquet(
         "system/hydro_geometry.parquet",
-        fpha_conv.convert_hydro_geometry(artifacts.effective, id_map),
+        fpha_conv.convert_hydro_geometry(
+            artifacts.effective, id_map, hydros=hydros_dict["hydros"]
+        ),
     )
     tailrace_table = fpha_conv.convert_tailrace_curves(case, id_map)
     if tailrace_table is not None:
@@ -1216,19 +1226,24 @@ def _write_hydro_production_files(
 
 
 def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
-    """The ``step("Converting entities")`` phase: CVaR, ``config``/``stages``,
-    FPHA configs, productivity, penalties, the boundary-conditions doc,
-    buses, hydros (kept on *artifacts*, not written -- the bounds phase defers
-    ``hydros.json`` for the diversion-channel coupling), lines (+ the Itaipu
-    SE<->IV line), pumping, thermals + the GNL splice, production models,
-    energy-productivity parquet, geometry, tailrace, and the
-    non-controllable-source registry. Populates *artifacts*' entity fields.
+    """The ``step("Converting entities")`` phase: convert and write every
+    entity file and populate *artifacts*' entity fields. The hydros stay on
+    *artifacts* unwritten: the bounds phase defers ``hydros.json`` for the
+    diversion-channel coupling.
     """
     case = artifacts.case
     id_map = artifacts.id_map
     dadger = artifacts.dadger
     effective = artifacts.effective
 
+    filling = filling_conv.read_filling(case, effective)
+    artifacts.filling = filling
+    filling_conv.filling_shortfall(
+        filling,
+        [stage.total_hours for stage in artifacts.calendar],
+        names=effective.plant_names(),
+        path=case.files.dadger,
+    )
     _convert_config_and_stages(artifacts, writer)
 
     # Both the FPHA reference volume and the constant-productivity ρ_eq are
@@ -1304,10 +1319,12 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     # ids assigned when thermals.json is built.
     initial_conditions_doc: dict = {
         "storage": [
-            *hydro_conv.convert_initial_storage(case, id_map, effective=effective),
+            *hydro_conv.convert_initial_storage(
+                case, id_map, effective=effective, filling=filling
+            ),
             *auxiliary_conv.auxiliary_initial_storage(artifacts.coupling_auxiliaries),
         ],
-        "filling_storage": [],
+        "filling_storage": hydro_conv.convert_filling_storage(filling, id_map),
     }
     if past_defluences:
         initial_conditions_doc["past_defluences"] = past_defluences
@@ -1331,6 +1348,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
             fpha_codes=fpha_codes,
             effective=effective,
         ),
+        filling=filling,
     )
     # hydros.json is written after the bound tables are resolved (below): its
     # diversion channels follow the resolved diversion bounds.
@@ -1378,11 +1396,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
 
 
 def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
-    """The ``step("Converting scenarios")`` phase: inflow stats, external
-    inflows, the Itaipu ``carga_ande`` extra bus loads, load stats/factors,
-    non-controllable-source stats/factors, and the deterministic external
-    non-controllable-source/load scenarios.
-    """
+    """The ``step("Converting scenarios")`` phase: write the scenario files."""
     case = artifacts.case
     id_map = artifacts.id_map
     calendar = artifacts.calendar
@@ -1680,36 +1694,6 @@ def _resolve_line_bounds(
     ).sort_by([("line_id", "ascending"), *_BOUND_SORT_KEYS])
 
 
-#: Contributor prefix of a special-constraint bound -> the register its
-#: report names, followed by the constraint id.
-_SPECIAL_CONSTRAINT_REGISTERS: dict[str, str] = {"RE": "RE", "HQ": "RHQ", "HV": "RHV"}
-
-#: Every other bound contributor that can meet another -> the deck record or
-#: limit a report names.
-_BOUND_SOURCE_LABELS: dict[str, str] = {
-    "RQ": "RQ",
-    "UH": "UH",
-    "UH_vert": "UH",
-    "VE": "VE",
-    "CT": "CT",
-    "storage-envelope": "AC VOLMIN/VOLMAX",
-    "turbine_limit": "turbined-flow limit",
-    "split_plant_availability": "available power",
-    "group_bounds": "available power or RI",
-    "convert_contract_bounds": "CI/CE",
-}
-
-
-def _bound_source_label(contributor: str) -> str:
-    """The deck constraint or limit a bound *contributor* stands for, as a
-    report names it."""
-    prefix, _, constraint_id = contributor.partition("_")
-    register = _SPECIAL_CONSTRAINT_REGISTERS.get(prefix)
-    if register is not None and constraint_id.isdigit():
-        return f"{register} {constraint_id}"
-    return _BOUND_SOURCE_LABELS[contributor]
-
-
 def _hydro_bound_labels(
     contribs: Sequence[bounds_accumulator.BoundContribution],
 ) -> emission_checks.BoundLabels:
@@ -1719,7 +1703,7 @@ def _hydro_bound_labels(
     for contrib in contribs:
         if contrib.family != "hydro":
             continue
-        source = _bound_source_label(contrib.contributor)
+        source = bounds_accumulator.bound_source_label(contrib.contributor)
         spec = bounds_accumulator.axis_spec("hydro", contrib.axis)
         for column, value in (
             (spec.lower_column, contrib.lower),
@@ -1737,7 +1721,10 @@ def _source_list(sources: Iterable[tuple[str, float]]) -> str:
     """The deck constraints and limits behind *sources*' contributors, each
     named once."""
     return ", ".join(
-        dict.fromkeys(_bound_source_label(contributor) for contributor, _ in sources)
+        dict.fromkeys(
+            bounds_accumulator.bound_source_label(contributor)
+            for contributor, _ in sources
+        )
     )
 
 
@@ -1993,23 +1980,31 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     # two-rows-same-column parquet novomodelo rejects. The UH spillage
     # ceiling is the exception: hydros.json carries it, so it is added below
     # only on cells another contribution already bounds.
+    default_floors = bounds_conv.convert_hydro_bounds(
+        case, id_map, effective=effective, unregulated_codes=unregulated_codes
+    )
+    single_term = single_term_bounds.single_term_bound_contributions(
+        case,
+        id_map,
+        census=census,
+        pumping_station_ids=pumping_ids,
+        effective=effective,
+    )
     contribs = [
-        *bounds_conv.convert_hydro_bounds(
-            case, id_map, effective=effective, unregulated_codes=unregulated_codes
-        ),
+        *default_floors,
         *bounds_conv.convert_storage_bounds(case, id_map, effective=effective),
         *bounds_conv.convert_volume_espera_bounds(case, id_map, effective=effective),
+        *bounds_conv.convert_filling_bottom_outflows(artifacts.filling, id_map),
         *hydro_conv.plant_turbine_limit_contributions(turbine_limits, id_map),
         *hydro_conv.split_plant_generation_contributions(availability_values),
         *thermal_generation_contribs,
-        *single_term_bounds.single_term_bound_contributions(
-            case,
-            id_map,
-            census=census,
-            pumping_station_ids=pumping_ids,
-            effective=effective,
-        ),
+        *single_term,
     ]
+    canal_floors = bounds_conv.canal_plant_floor_finding(
+        [*default_floors, *single_term], effective, id_map
+    )
+    if canal_floors is not None:
+        dx.emit(canal_floors, logger=_LOG)
     declared_ceilings = {
         hydro["id"]: hydro["spillage"]["max_spillage_m3s"]
         for hydro in hydros_dict["hydros"]
@@ -2067,10 +2062,17 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     # Fold in the TI irrigation withdrawal (a consumptive water use novomodelo reads
     # from hydro_bounds.water_withdrawal_m3s): water lost to irrigation is
     # unavailable for generation, so omitting it lets novomodelo turbine the extra
-    # flow and over-generate. Mirrors the source model's dsvagua path.
-    hydro_bounds = _attach_water_withdrawal(
+    # flow and over-generate. Mirrors the source model's dsvagua path. The VM
+    # filling rates ride the same pass (hydro_bounds.filling_min_rate_m3s). A deck
+    # without TI or a filling plant keeps hydro_bounds as it is.
+    hydro_bounds = _attach_side_axes(
         hydro_bounds,
-        bounds_conv.convert_irrigation_withdrawal(case, id_map),
+        [
+            *_water_withdrawal_contributions(
+                bounds_conv.convert_irrigation_withdrawal(case, id_map)
+            ),
+            *bounds_conv.convert_filling_rates(artifacts.filling, id_map),
+        ],
         block_counts,
     )
     hydro_bounds = _couple_diversion_channels(
@@ -2691,7 +2693,7 @@ def _convert_decomp_case_impl(
 
     # Every output path is routed through one ``CaseWriter`` so the
     # would-write listing, the byte format, and the dry-run gate live in
-    # exactly one place, rather than guarding ~24 individual write sites.
+    # exactly one place, rather than guarding each write site.
     writer = CaseWriter(dst, dry_run=dry_run, float_digits=float_digits)
 
     step("Converting entities")

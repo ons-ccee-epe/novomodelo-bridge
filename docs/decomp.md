@@ -379,15 +379,41 @@ production planes where the deck uses them.
 
 A `UH` row with an initial volume is an operated plant. A row marked `NW`
 (`configuracao_newave`) is a plant that enters after the study: the case holds
-it as a hydro that enters after the last stage, with its minimum volume as its
-initial storage. It does not operate over the study, and its inflow passes to
-the plants below it. The hydro ids number the operated and the `NW` plants
-together, in ascending plant code order. The conversion refuses an `NW`
-reservoir whose `UH` row gives a volume above its minimum, an `NW` plant that
-`hidr.dat` lacks, an `NW` plant that a `VI` record names, and an operated plant
+it as a hydro that enters after the last stage, starting at 0 hm3 as DECOMP's
+`NW` plants start empty. A volume in its `UH` row (the initial volume or the
+dead volume) is ignored, and the conversion lists the plant in a note. Its
+minimum storage is lowered to 0 so that the case accepts the empty start,
+which cannot bind before the plant enters. It does not operate over the study,
+and its inflow passes to the plants below it. The hydro ids number the operated
+and the `NW` plants together, in ascending plant code order. The conversion
+refuses an `NW` plant that `hidr.dat` lacks, an `NW` plant that a `VI` record
+names, and an operated plant
 whose `VI` travel time drains into an `NW` plant. An operated plant with no
 travel time that drains into an `NW` plant converts, its water passing through
 the `NW` plant; `export dessem` refuses such a case.
+
+A `UH` plant with an initial dead volume (field 8) starts the case at that
+volume, not at its field 4 percentage, and operates from its field 7 stage,
+counted from 1, as DECOMP does. A field 7 stage after the last stage keeps the
+plant in the case without operating it. The dead volume is the minimum volume
+of `hidr.dat`. When the plant starts below it and its `VM` record gives
+filling rates, the case fills the plant at those rates, one per stage before
+its entry (a blank or missing rate reads 0), with the bottom outflows of its
+`DF` record as minimum outflows on those stages, and lists it in a note. When
+the dead volume is already at or above the minimum, the plant starts at that
+volume held in its storage range, fills nothing, operates from field 7 and is
+listed in a note. When the plant starts below its minimum with no `VM` record
+or only zero rates, the filling is not converted: the plant starts at its
+minimum volume and the conversion warns
+(`decomp-dead-volume-filling-unconverted`). The case ignores the `VM` and
+`DF` records of a plant that does not fill and lists them in a note.
+
+The conversion refuses a plant that starts below its minimum with `UH` field 7
+blank or 1, as no stage is left to fill in; a plant with a second `VM` or
+`DF` record; and a plant whose `VM` rates fill less than its minimum volume
+by its field 7 stage, as Novomodelo refuses such a filling. The last message
+gives the volume stored and the shortfall: lengthen the `VM` record or move
+field 7 later. `check decomp` reports the same refusals.
 
 The committed weeks of a fuel-constrained thermal (the `GL` register) belong
 to the study or to a month after it by their position in the `GS` register, not
@@ -405,10 +431,12 @@ Each plant's `recent_inflows` in `boundary_conditions.json` carry the inflows
 the deck observed before the study, read from `vazoes.rvN`: each calendar
 month before the operative month and, in a revision that starts after the
 first day of the month, the weeks of the operative month that have already
-passed. They are read on each plant's coupling gauge, the one an `AC NPOSNW`
-register names, otherwise the `hidr.dat` gauge, and negative values are kept
-as the deck gives them. A deck whose `vazoes.rvN` carries no observations
-converts without them.
+passed. They are read on each plant's coupling gauge: the one an `AC NPOSNW`
+register names, otherwise the one its `AC NUMPOS` register names, otherwise
+the `hidr.dat` gauge, each as in force at the last stage. The same gauge
+serves the boundary cuts, and the rule holds with and without `--no-fcf`.
+Negative values are kept as the deck gives them. A deck whose `vazoes.rvN`
+carries no observations converts without them.
 
 The `VL`, `VU` and `VA` registers become `tailrace_flow` in
 `system/hydros.json` on FPHA plants, so the tailrace level rises with the
@@ -432,11 +460,24 @@ or more, gets a channel without one, as in DECOMP, and the `QDES` bounds
 still apply stage by stage. When that target is not in the case, a diversion
 ceiling is closed and reported, so the water stays in the plant's own river;
 a positive diversion floor cannot be closed, and the conversion fails.
+The diverted flow costs nothing, as in DECOMP, whose `PE` record prices
+spillage, interchange and `DA` withdrawals but no diverted flow.
+
+A plant with a diversion channel and a positive minimum outflow raises the
+warning `hydro-canal-plant-outflow-floor`, which describes the converted case
+and not an error in the deck. The floor binds the plant's river outflow, its
+turbined plus spilled flow, and not the flow sent down the channel, so the case
+releases at least the floor to the river whatever the plant diverts. The table
+lists each plant and the record that sets its floor: `UH`, `RQ` or `RHQ <n>`
+(an `HQ` record). A plant whose `QDES` restriction holds its diversion at 0 is
+listed too. `check decomp` reports the warning as `convert decomp` does and then
+exits 1.
 
 A restriction register on one plant variable, such as an `HQ` on `QDEF`,
 becomes a bound on that plant. Two such `HQ` restrictions on the same plant
-variable that no value meets at once, such as a 0 m³/s ceiling and a 6 m³/s floor, become generic constraints
-instead, each with its own slack at the same penalty. DECOMP prices every
+variable that no value meets at once, such as a 0 m³/s ceiling and a 6 m³/s
+floor, become generic constraints instead, each with its own slack at the same
+penalty. DECOMP prices every
 `RHQ` violation per unit and violates the cheaper restriction, whatever their
 order or numbers, so Novomodelo then makes the same choice. `check decomp` and
 `convert decomp` list these pairs in one warning.
@@ -518,6 +559,25 @@ before the optimization. The rule:
   registers; the turbined-flow limit leaves them out, although the FPHA model
   carries them. A plant with such a register, such as Itaipu or Belo Monte,
   may therefore turbine slightly more than DECOMP allows.
+
+The `max_turbined_m3s` column of `constraints/hydro_unit_group_bounds.parquet`
+holds this limit for each unit group and stage, so the terminal stage's cap
+reads the same deck inputs as any other stage's: the `hidr.dat` machine sets
+and the `AC` records that override them, the `UH` initial storage, the tailrace
+curves, the `MP` and `FD` records, and the inflow of the plant and of the
+run-of-river plants above it in `vazoes.rvN`. The inflow moves the cap only for
+a plant whose inflow, less the room in its reservoir, exceeds the head-limited
+flow, and only while the head-limited flow at that outflow is below the flow
+its available power allows. A weekly stage reads the deck's single forecast
+there, and the terminal stage reads the mean of its scenarios weighted by the
+probabilities in `vazoes.rvN`. Two decks with the same `dadger.rvN` can
+therefore give different terminal-stage caps when their `vazoes.rvN` fans
+differ, for example when one was regenerated with GEVAZP, while their weekly
+caps agree as long as their weekly forecasts do. An `AC NUMPOS` record moves a
+cap only by changing the `vazoes.rvN` column its plant reads, and an
+`AC NPOSNW` record only by changing how the inflow of an `NW` plant and of the
+plant below it is split. The cap has one value per stage, whichever scenario
+Novomodelo draws.
 
 Novomodelo fits the planes of the hydro production function (FPHA) itself. These
 inputs follow DECOMP:
@@ -629,11 +689,19 @@ DECOMP. The import couples them plant by plant, as DECOMP does:
   water no value.
 - Only a reservoir (`tipo_regulacao` `M` or `S` in `hidr.dat`) takes a
   storage term, through its own row or its complex's, and the term prices
-  the storage above the plant's minimum volume.
+  the storage above the plant's minimum volume. An `NW` reservoir and a
+  reservoir still filling its dead volume when the study ends (its `UH` field 7
+  stage after the last stage) take no storage term, as neither operates when
+  the cut applies, while their inflow terms stay. The cut values at the empty
+  start of an `NW` plant do not move, so the default route agrees with
+  `--no-fcf` for both. The import warns, naming each filling plant with its
+  cut coefficient, since DECOMP may value that storage at the coupling.
 - The inflow-lag terms are read on each plant's coupling gauge: the one an
-  `AC NPOSNW` register names, otherwise the `hidr.dat` gauge, with the
-  artificial gauges computed. Novomodelo's lag state follows the inflow the plant
-  operates on. Over the stages before the last one, the difference between
+  `AC NPOSNW` register names, otherwise the one its `AC NUMPOS` register
+  names, otherwise the `hidr.dat` gauge, each as in force at the last stage,
+  with the artificial gauges computed. Novomodelo's lag state follows the
+  inflow the plant operates on. Over the stages before the last one, the
+  difference between
   the two is known at conversion and is folded into each cut's constant
   term, as are the lag terms of cut plants that no converted plant takes.
   The past inflows the conversion writes to `boundary_conditions.json`
@@ -669,8 +737,9 @@ inflow is the difference (or the absent plant's coupling inflow) raised by a
 constant that keeps it non-negative, a constant the cuts take back. The
 auxiliary takes its plant's cut row, so the cuts price that inflow as DECOMP
 does. Its id is 1000 plus the plant's deck code and its name is
-`ACOPL-<code> <name>`; a deck with a plant coded 1000 or above that needs one
-is refused, and converts with `--no-fcf`. `compare`, `dashboard` and
+`ACOPL-<code> <name>`; `convert decomp` refuses a deck with a plant coded 1000
+or above that needs one, `check decomp` reports that deck as one that will not
+convert, and `--no-fcf` converts it. `compare`, `dashboard` and
 `export dessem` leave the auxiliaries out, and `convert decomp` lists them,
 with each one's largest gap, in the note `boundary-fcf-coupling-auxiliary-plants`.
 
@@ -773,9 +842,29 @@ takes its means, spreads and P10–P90 bands across scenarios the same way.
 Itaipu's 60 Hz units sit at the transshipment bus, which has no load, and its
 50 Hz units at its submarket's bus. The per-bus charts of `compare decomp`
 count the whole plant at the submarket's bus, where DECOMP reports it, and so
-do the `dashboard`'s per-bus storage, stored-energy and inflow charts. The
-`dashboard`'s generation by bus counts each bus's own share, and the 60 Hz
-output reaches the submarket's bus as an import over the transshipment line.
+do the `dashboard`'s per-bus storage, stored-energy and inflow charts and its
+submarket sums of the plant flows. The `dashboard`'s generation by bus counts
+each bus's own share, and the 60 Hz output reaches the submarket's bus as an
+import over the transshipment line.
+
+The `dashboard`'s Plant Explorer plots each plant's total inflow, which
+Novomodelo does not write, so the dashboard derives it from the run's flows and
+says so under the chart: the incremental inflow, with its non-negativity
+correction under a truncating inflow method, the turbined and spilled flow of
+the plants directly upstream, delayed by their `VI` travel time, and the
+diverted flow the plant receives. In the first stages the delayed releases
+include the outflows before the study that the case's
+`boundary_conditions.json` gives. A plant that is neither filling its dead
+volume nor operating at a stage passes its inflow and the releases of the
+plants above it to the first operating plant below, as Novomodelo's water
+balance does. The pumped flow is plotted apart, at each station's source and
+destination plants, and the withdrawal is the one the run realized, its target
+corrected by the withdrawal violations. The Energy Balance tab sums these flows
+and the plant violations for the SIN and for each submarket, but not the total
+inflow, which a sum would count once at every plant the water passes. The
+Constraints tab plots a constraint's violation, its P50 and P90 over the
+scenarios in the constraint's own unit, on a second axis, and shades each stage
+by the share of scenarios that violate it.
 
 The overview's cost breakdown is at present value on both sides. DECOMP's
 cost report prints each stage's parcels at their nominal value and the stage

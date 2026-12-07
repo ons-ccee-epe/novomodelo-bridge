@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -21,6 +22,10 @@ from novomodelo_bridge.core.diagnostics import (
     DiagnosticTable,
     Severity,
     emit,
+)
+from novomodelo_bridge.core.hydro_geometry import (
+    cover_storage_range,
+    declared_storage_ranges,
 )
 from novomodelo_bridge.core.hydro_units import (
     fpha_zero_capacity_diagnostic,
@@ -89,8 +94,10 @@ def held_volume(hreg: pd.Series) -> float | None:
 
 def operating_storage_range(hreg: pd.Series) -> tuple[float, float]:
     """``(min, max)`` storage the plant operates over, in hm³: the
-    :func:`held_volume` when there is one, else the hidr range. The reservoir
-    bounds, the VHA geometry and the FPHA volume window all read this one range.
+    :func:`held_volume` when there is one, else the hidr range. The VHA geometry
+    samples it, the FPHA volume window reads it, and the reservoir bounds start
+    from it; a held plant's bounds are then lowered, so ``hydros.json`` can
+    declare a wider range.
     """
     held = held_volume(hreg)
     if held is not None:
@@ -303,6 +310,8 @@ def generate_hydro_geometry(
     cadastro: pd.DataFrame,
     id_map: NewaveIdMap,
     reference_volumes: Mapping[int, Sequence[float]] | None = None,
+    *,
+    hydros: Sequence[Mapping[str, Any]] = (),
 ) -> pa.Table:
     """Generate a VHA curve table for all hydro plants in *id_map*.
 
@@ -324,6 +333,9 @@ def generate_hydro_geometry(
     reported via a diagnostic.  Negative height or area values produced by the
     polynomials are clamped to 0.0.
 
+    The curve also covers the storage range ``hydros.json`` declares for the plant,
+    with flat end rows.
+
     Parameters
     ----------
     cadastro:
@@ -335,6 +347,9 @@ def generate_hydro_geometry(
     reference_volumes:
         :func:`~novomodelo_bridge.newave.converters.hydro.reference_volumes.fpha_reference_volumes`
         of the case, keyed by plant code.
+    hydros:
+        The converted ``hydros.json`` entries, whose ``reservoir`` bounds give each
+        plant's declared storage range.
 
     Returns
     -------
@@ -352,6 +367,7 @@ def generate_hydro_geometry(
     # after the loop so both skip causes survive finalize_diagnostics' de-dup.
     geometry_skips: list[tuple[int, str, str]] = []
     extended: list[list[object]] = []
+    declared = declared_storage_ranges(hydros)
 
     for newave_code in id_map.all_hydro_codes:
         if newave_code not in cadastro.index:
@@ -396,10 +412,19 @@ def generate_hydro_geometry(
         vol_grid, height_arr, area_arr = _vha_points(
             vc_coeffs, ca_coeffs, vol_min, vol_max
         )
-        hydro_ids.extend([novomodelo_id] * len(vol_grid))
-        volumes.extend(vol_grid.tolist())
-        heights.extend(height_arr.tolist())
-        areas.extend(area_arr.tolist())
+        plant_volumes, plant_heights, plant_areas = (
+            vol_grid.tolist(),
+            height_arr.tolist(),
+            area_arr.tolist(),
+        )
+        if novomodelo_id in declared:
+            plant_volumes, plant_heights, plant_areas = cover_storage_range(
+                plant_volumes, plant_heights, plant_areas, declared[novomodelo_id]
+            )
+        hydro_ids.extend([novomodelo_id] * len(plant_volumes))
+        volumes.extend(plant_volumes)
+        heights.extend(plant_heights)
+        areas.extend(plant_areas)
 
     _report_geometry_skips(geometry_skips)
     _report_geometry_extensions(extended)
