@@ -40,9 +40,11 @@ from novomodelo_bridge.newave.transition_census import (
     shortened_horizon_diagnostic,
 )
 from tests.conftest import (
+    MICROPENALIDADES_GUIDE_ENTRIES,
     make_nw_files,
     write_canal_floor_deck,
     write_flag,
+    write_micropenalidades,
     write_rhq_overlay,
 )
 
@@ -65,12 +67,14 @@ def _copy_mini_sistema(tmp_path: Path) -> Path:
 def _all_optionals_present(tmp_path: Path) -> dict[str, Path | None]:
     """Every optional input resolved to a path under *tmp_path* (none absent).
 
-    The electrical-constraint file, the one optional input whose contents
-    preflight reads, is written empty; ``sistema.dat``, whose deficit curves
-    preflight reads, is the mini deck's.
+    The electrical-constraint file and ``micropenalidades.dat``, optional inputs
+    whose contents preflight reads, are written empty (an empty
+    ``micropenalidades.dat`` reads as NEWAVE's defaults); ``sistema.dat``,
+    whose deficit curves preflight reads, is the mini deck's.
     """
     _copy_mini_sistema(tmp_path)
     (tmp_path / "restricao_eletrica.dat").touch()
+    (tmp_path / "micropenalidades.dat").touch()
     return {name: tmp_path / f"{name}.dat" for name in _OPTIONAL_FIELDS}
 
 
@@ -428,6 +432,93 @@ class TestDeficitCurveCheck:
         assert "no readable code" in check.detail
         assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
             "source-field-parse"
+        ]
+
+
+@pytest.mark.usefixtures("translations_stubbed")
+class TestMicropenaltyCheck:
+    """``check newave`` reads ``micropenalidades.dat`` as ``convert newave`` does."""
+
+    _LABEL = "Micro-penalties in micropenalidades.dat"
+
+    @staticmethod
+    def _guide_entries_with(label: str, value: str) -> list[tuple[str, str]]:
+        return [
+            (entry, value if entry == label else given)
+            for entry, given in MICROPENALIDADES_GUIDE_ENTRIES
+        ]
+
+    @staticmethod
+    def _run(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        entries: list[tuple[str, str]] | None,
+    ) -> PreflightResult:
+        present = _all_optionals_present(tmp_path)
+        if entries is None:
+            present["micropenalidades"] = None
+        else:
+            write_micropenalidades(tmp_path / "micropenalidades.dat", entries)
+        files = make_nw_files(tmp_path, **present)
+        monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
+        switches = TestSwitchAdvisory._switches(
+            restricao_defluencia=1, restricoes_rhq=1
+        )
+        monkeypatch.setattr(NewaveCase, "switches", property(lambda _case: switches))
+        return run_preflight(tmp_path)
+
+    def test_a_zero_exchange_micro_penalty_will_not_convert(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entries = self._guide_entries_with("INTERCAMBIO", ".000000")
+
+        result = self._run(tmp_path, monkeypatch, entries)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is False
+        assert check.detail is not None
+        assert "INTERCAMBIO" in check.detail
+        assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
+            "source-unsupported"
+        ]
+
+    def test_a_negative_micro_penalty_will_not_convert(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entries = self._guide_entries_with("VERTIMENTO FIO DAGUA", "-.00010")
+
+        result = self._run(tmp_path, monkeypatch, entries)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is False
+        assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
+            "source-field-parse"
+        ]
+
+    def test_the_guide_deck_micro_penalties_pass_and_are_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result = self._run(tmp_path, monkeypatch, list(MICROPENALIDADES_GUIDE_ENTRIES))
+
+        assert result.verdict is PreflightVerdict.OK
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is True
+        assert [(d.code, d.severity) for d in result.diagnostics] == [
+            ("newave-micropenalties-read", Severity.INFO)
+        ]
+
+    def test_an_absent_micropenalidades_file_adds_no_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result = self._run(tmp_path, monkeypatch, None)
+
+        assert all(c.label != self._LABEL for c in result.checks)
+        assert not [
+            d.code
+            for d in result.diagnostics
+            if d.code.startswith(("micropenalidades-", "newave-micropenalties-"))
         ]
 
 

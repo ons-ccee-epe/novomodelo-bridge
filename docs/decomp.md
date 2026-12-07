@@ -437,6 +437,8 @@ or more, gets a channel without one, as in DECOMP, and the `QDES` bounds
 still apply stage by stage. When that target is not in the case, a diversion
 ceiling is closed and reported, so the water stays in the plant's own river;
 a positive diversion floor cannot be closed, and the conversion fails.
+The diverted flow costs nothing, as in DECOMP, whose `PE` record prices
+spillage, interchange and `DA` withdrawals but no diverted flow.
 
 A plant with a diversion channel and a positive minimum outflow raises the
 warning `hydro-canal-plant-outflow-floor`, which describes the converted case

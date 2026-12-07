@@ -71,6 +71,7 @@ _NEWAVE_LABELS: dict[str, tuple[str, str | None]] = {
     "volref_saz": ("volref_saz.dat", "volume_referencia_sazonal"),
     "shist": ("shist.dat", "shist"),
     "adterm": ("adterm.dat", "adterm"),
+    "micropenalidades": ("micropenalidades.dat", None),
     "libs_index": ("indices.csv", None),
     "polinjus": ("polinjus.csv", None),
     "volumes_referencia": ("volumes-referencia.csv", None),

@@ -124,6 +124,7 @@ class NewaveFiles:
     volref_saz: Path | None
     shist: Path | None
     adterm: Path | None
+    micropenalidades: Path | None  # not listed in Arquivos; fixed name, any case
     # LIBS files, declared by ``indices.csv`` (None when the index lists none)
     libs_index: Path | None
     polinjus: Path | None
@@ -258,6 +259,7 @@ class NewaveFiles:
         volref_saz = _opt("volume_referencia_sazonal")
         shist = _opt("shist")
         adterm = _opt("adterm")
+        micropenalidades = find_case_insensitive(directory, "micropenalidades.dat")
 
         return cls(
             directory=directory,
@@ -287,6 +289,7 @@ class NewaveFiles:
             volref_saz=volref_saz,
             shist=shist,
             adterm=adterm,
+            micropenalidades=micropenalidades,
             libs_index=libs_index,
             polinjus=polinjus,
             volumes_referencia=volumes_referencia,

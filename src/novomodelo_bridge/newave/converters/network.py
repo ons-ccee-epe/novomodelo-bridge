@@ -11,6 +11,17 @@ from datetime import date, datetime
 
 import pandas as pd
 import pyarrow as pa
+from inewave.newave.modelos.micropenalidades import (
+    BlocoCorteGeracaoEolica,
+    BlocoExcessoEnergia,
+    BlocoIntercambio,
+    BlocoMicropenalidade,
+    BlocoTurbinamentoPeriodosIndividualizados,
+    BlocoVertimentoControlavel,
+    BlocoVertimentoFioDagua,
+    BlocoVertimentoPeriodosIndividualizados,
+    BlocoVolumeDesviadoCanalDesvio,
+)
 
 from novomodelo_bridge.core.bus_deficit import (
     BusDeficitCurve,
@@ -26,9 +37,16 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
     unreadable_file_diagnostic,
 )
-from novomodelo_bridge.core.errors import FieldParseError
+from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import is_na
-from novomodelo_bridge.core.penalties import PCORTEOL, PEXC, PINT, hydro_penalty_costs
+from novomodelo_bridge.core.penalties import (
+    PCORTEOL,
+    PEXC,
+    PINT,
+    SOURCE_FLOW_MICRO_PENALTIES,
+    FlowMicroPenalties,
+    hydro_penalty_costs,
+)
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.filling import month_hours
 from novomodelo_bridge.newave.horizon import (
@@ -132,7 +150,7 @@ _LOG = logging.getLogger(__name__)
 # accumulate twice the penalty of an equivalent direct real → real link. The 0.5
 # discount restores cost-parity between the two topologies.  Emitted as the per-line
 # `exchange_cost` override defined in lines.schema.json; absence falls back to the
-# global `PINT` value.
+# global exchange cost.
 _PINT_FICTITIOUS_DISCOUNT = 0.5
 
 
@@ -533,7 +551,9 @@ def _assign_flow_direction(
             caps["direct_mw"] = valor
 
 
-def convert_lines(case: NewaveCase, id_map: NewaveIdMap) -> dict:
+def convert_lines(
+    case: NewaveCase, id_map: NewaveIdMap, *, micro_penalties: MicroPenalties
+) -> dict:
     """Convert the source model interchange limits to a Novomodelo ``lines.json`` dict.
 
     Reads ``sistema.dat`` from *case*.  Each directional interchange
@@ -546,6 +566,8 @@ def convert_lines(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         Parsed the source model case.
     id_map:
         Pre-built ID mapping for bus IDs.
+    micro_penalties:
+        The exchange cost a line carries, halved on a fictitious submarket's.
     """
     limites_df = case.interchange_limits
 
@@ -616,7 +638,9 @@ def convert_lines(case: NewaveCase, id_map: NewaveIdMap) -> dict:
             },
         }
         if src in fictitious_codes or tgt in fictitious_codes:
-            line_entry["exchange_cost"] = PINT * _PINT_FICTITIOUS_DISCOUNT
+            line_entry["exchange_cost"] = (
+                micro_penalties.exchange * _PINT_FICTITIOUS_DISCOUNT
+            )
         lines.append(line_entry)
 
     return {
@@ -665,6 +689,162 @@ def _read_penalid_costs(case: NewaveCase) -> dict[str, float]:
     return out
 
 
+@dataclass(frozen=True)
+class MicroPenalties:
+    """The micro-penalties a conversion prices in R$/MWh, before the ×ρ that
+    makes the flow ones R$/(m³/s·h)."""
+
+    exchange: float
+    excess: float
+    flow: FlowMicroPenalties
+
+
+DEFAULT_MICRO_PENALTIES = MicroPenalties(PINT, PEXC, SOURCE_FLOW_MICRO_PENALTIES)
+
+# (block, label, what the conversion prices with it), in file order. `None` marks
+# an entry the conversion leaves out: the equivalent-reservoir spillage entries,
+# and wind curtailment, which stays `PCORTEOL`, not the file's value.
+_MICRO_PENALTY_ENTRIES: tuple[
+    tuple[type[BlocoMicropenalidade], str, str | None], ...
+] = (
+    (BlocoIntercambio, "INTERCAMBIO", "Exchange between submarkets"),
+    (BlocoVertimentoFioDagua, "VERTIMENTO FIO DAGUA", None),
+    (BlocoVertimentoControlavel, "VERTIMENTO CONTROLAVEL", None),
+    (
+        BlocoVertimentoPeriodosIndividualizados,
+        "VERTIMENTO EM PERIODOS INDIV.",
+        "Spillage at every hydro",
+    ),
+    (
+        BlocoTurbinamentoPeriodosIndividualizados,
+        "TURBINAMENTO EM PERIODOS INDIV.",
+        "Turbining at every hydro",
+    ),
+    (BlocoCorteGeracaoEolica, "CORTE DE GERACAO EOLICA", None),
+    (
+        BlocoExcessoEnergia,
+        "EXCESSO DE ENERGIA",
+        "Excess energy at every real submarket",
+    ),
+    (
+        BlocoVolumeDesviadoCanalDesvio,
+        "VOLUME DESV. CANAL DE DESVIO",
+        "Diverted water at every hydro",
+    ),
+)
+
+_ZERO_REFUSED_MICRO_PENALTIES: frozenset[type[BlocoMicropenalidade]] = frozenset(
+    {
+        # TRACKED NOVOMODELO-GAP (C51): novomodelo refuses a 0 exchange cost on a
+        # line. Remove when novomodelo accepts a 0 in that field.
+        BlocoIntercambio,
+        # TRACKED NOVOMODELO-GAP (C52): novomodelo refuses a 0 spillage cost at a
+        # hydro. Remove when novomodelo accepts a 0 in that field.
+        BlocoVertimentoPeriodosIndividualizados,
+        # TRACKED NOVOMODELO-GAP (C53): novomodelo refuses a 0 excess cost at a
+        # bus. Remove when novomodelo accepts a 0 in that field.
+        BlocoExcessoEnergia,
+    }
+)
+
+
+def micropenalty_values(case: NewaveCase) -> MicroPenalties:
+    """The micro-penalties of ``micropenalidades.dat`` in R$/MWh, before the ×ρ
+    of the flow ones.
+
+    An absent file, an unreadable one (with a WARNING) and an entry the file
+    lacks take NEWAVE's default; a blank value reads 0. An INFO lists the entries
+    the file gives.
+
+    Raises:
+        FieldParseError: an entry is below 0.
+        UnsupportedSourceError: an entry that novomodelo prices only above 0 is 0.
+    """
+    try:
+        micropenalidades = case.micropenalidades
+    except (OSError, ValueError) as exc:
+        emit(
+            unreadable_file_diagnostic(
+                code="micropenalidades-unreadable",
+                file_name="micropenalidades.dat",
+                category="Penalties",
+                effect=(
+                    "the conversion uses NEWAVE's default micro-penalties in "
+                    "place of the file's, and the penalty costs can differ from "
+                    "NEWAVE's."
+                ),
+                exc=exc,
+            ),
+            logger=_LOG,
+        )
+        return DEFAULT_MICRO_PENALTIES
+    if micropenalidades is None:
+        return DEFAULT_MICRO_PENALTIES
+
+    given: dict[type[BlocoMicropenalidade], float] = {}
+    rows: list[list[object]] = []
+    for block, label, used_for in _MICRO_PENALTY_ENTRIES:
+        entry = next(micropenalidades.data.of_type(block), None)
+        if entry is None:
+            continue
+        value = 0.0 if entry.valor is None else entry.valor
+        if value < 0:
+            raise FieldParseError(
+                f"micropenalidades.dat gives {label} a value of {value:g}; a "
+                "micro-penalty must be 0 or more.",
+                path="micropenalidades.dat",
+                field=label,
+            )
+        if value == 0 and block in _ZERO_REFUSED_MICRO_PENALTIES:
+            raise UnsupportedSourceError(
+                f"micropenalidades.dat gives {label} a value of 0 (a blank field "
+                "reads as 0), which novomodelo does not accept. Give it a "
+                "positive value.",
+                path="micropenalidades.dat",
+                field=label,
+            )
+        given[block] = value
+        rows.append([label, value, used_for or "Not used"])
+
+    if rows:
+        emit(
+            Diagnostic(
+                code="newave-micropenalties-read",
+                severity=Severity.INFO,
+                category="Penalties",
+                title=f"Micro-penalties taken from micropenalidades.dat ({len(rows)})",
+                summary=(
+                    "micropenalidades.dat gives the listed micro-penalties, and "
+                    "the conversion uses each one in place of NEWAVE's default, "
+                    "as NEWAVE does. The entries marked Not used are left out: "
+                    "the equivalent-reservoir spillage entries, and wind "
+                    "curtailment, which a converted case does not price."
+                ),
+                table=DiagnosticTable(
+                    columns=["Entry", "Value (R$/MWh)", "Used for"],
+                    rows=rows,
+                    justify=["left", "right", "left"],
+                ),
+            ),
+            logger=_LOG,
+        )
+
+    default = DEFAULT_MICRO_PENALTIES
+    return MicroPenalties(
+        exchange=given.get(BlocoIntercambio, default.exchange),
+        excess=given.get(BlocoExcessoEnergia, default.excess),
+        flow=FlowMicroPenalties(
+            spillage=given.get(
+                BlocoVertimentoPeriodosIndividualizados, default.flow.spillage
+            ),
+            turbined=given.get(
+                BlocoTurbinamentoPeriodosIndividualizados, default.flow.turbined
+            ),
+            diversion=given.get(BlocoVolumeDesviadoCanalDesvio, default.flow.diversion),
+        ),
+    )
+
+
 # Hydro penalty columns that scale with ρ_avg or ρ_max_acum, so they can differ
 # per stage. ``generation_violation_below_cost`` and ``fpha_violation_cost`` are
 # energy-domain, never differ per stage, and are excluded.
@@ -705,6 +885,7 @@ def hydro_penalty_block(
     rho_max_acum: float,
     penalid_costs: Mapping[str, float],
     max_deficit_cost: float,
+    flow_micro_penalties: FlowMicroPenalties,
 ) -> dict[str, float]:
     """The 13-key ``penalties.json:hydro`` block, in file order."""
     costs = hydro_penalty_costs(
@@ -713,6 +894,7 @@ def hydro_penalty_block(
         rho_max_acum=rho_max_acum,
         penalid_costs=penalid_costs,
         max_deficit_cost=max_deficit_cost,
+        flow_micro_penalties=flow_micro_penalties,
     )
     return {
         **costs,
@@ -741,6 +923,7 @@ def convert_penalties(
     *,
     max_accumulated_productivity: float,
     prod_media_sin: float,
+    micro_penalties: MicroPenalties,
 ) -> dict:
     """Generate a Novomodelo ``penalties.json`` dict from the source model data.
 
@@ -753,8 +936,9 @@ def convert_penalties(
       coefficient slot via ``× ρ`` (where ρ is ``PROD_MEDIA_SIN`` or
       ``MAX_PRODTACUM_SIN`` per source-model conversion table on page 87).
     - The micro-penalties (``pINT``, ``pEVERT``, ``pTURB``, ``pEXC``, ``pCDESV``)
-      are the source model's hard-coded internal defaults (page 88, current v30
-      values). They are written directly to novomodelo and preserve the source
+      are *micro_penalties*: the values of ``micropenalidades.dat``, else the
+      source model's internal defaults (page 88, current v30 values). They are
+      written directly to novomodelo and, as defaults, preserve the source
       model's merit order: exchange < spillage < FPHA < excess. ``pCORTEOL`` is
       zero instead, so curtailment comes first.
     - Evaporation, storage-floor and filling-target slots without a PENALID
@@ -771,6 +955,8 @@ def convert_penalties(
         ``MAX_PRODTACUM_SIN`` (see ``constraints.compute_max_prodtacum_sin``).
     prod_media_sin:
         ``PROD_MEDIA_SIN`` (see ``hydro.compute_prodt_sin_mean``).
+    micro_penalties:
+        The R$/MWh micro-penalties (see :func:`micropenalty_values`).
     """
     curves = deficit_curves(case)
     lowest_code_real = min(
@@ -789,15 +975,14 @@ def convert_penalties(
         rho_max_acum=max_accumulated_productivity,
         penalid_costs=penalid_costs,
         max_deficit_cost=curves.max_cost,
+        flow_micro_penalties=micro_penalties.flow,
     )
 
-    # -------------------------------------------------------------------- The source
-    # model micro-penalty defaults (page 88, current v30) — energy-domain (R$/MWh), pass
-    # through directly (no productivity multiplier, hence not stage-varying and not part
-    # of the hydro override).
-    # --------------------------------------------------------------------
-    excess_cost = PEXC
-    exchange_cost = PINT
+    # The energy-domain micro-penalties (R$/MWh) pass through directly: no
+    # productivity multiplier, hence not stage-varying and not part of the hydro
+    # override.
+    excess_cost = micro_penalties.excess
+    exchange_cost = micro_penalties.exchange
     curtailment_cost = PCORTEOL
 
     return {
@@ -827,6 +1012,8 @@ def convert_hydro_penalty_overrides(
     base_hydro_penalties: Mapping[str, float],
     per_stage_rho_avg: Sequence[float],
     per_stage_rho_max_acum: Sequence[float],
+    *,
+    micro_penalties: MicroPenalties,
 ) -> pa.Table | None:
     """Build ``constraints/penalty_overrides_hydro.parquet`` (per-stage ρ).
 
@@ -860,6 +1047,8 @@ def convert_hydro_penalty_overrides(
         ``PROD_MEDIA_SIN[s]`` — mean own ρ over online plants at stage ``s``.
     per_stage_rho_max_acum:
         ``MAX_PRODTACUM_SIN[s]`` — max accumulated cascade ρ at stage ``s``.
+    micro_penalties:
+        The R$/MWh micro-penalties; their flow ones are scaled by each stage's ρ.
 
     Returns
     -------
@@ -889,6 +1078,7 @@ def convert_hydro_penalty_overrides(
             rho_max_acum=per_stage_rho_max_acum[s],
             penalid_costs=penalid_costs,
             max_deficit_cost=max_deficit_cost,
+            flow_micro_penalties=micro_penalties.flow,
         )
         diff: dict[str, float] = {}
         for col in _RHO_SCALED_HYDRO_COLUMNS:

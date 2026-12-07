@@ -29,7 +29,7 @@ import logging
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypedDict
@@ -52,6 +52,7 @@ from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.newave.case import NewaveCase
+from novomodelo_bridge.newave.converters.network import DEFAULT_MICRO_PENALTIES
 from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.novomodelo.case_writer import CaseWriter
 from novomodelo_bridge.novomodelo.constraint_expr import GenericConstraintEcho
@@ -613,10 +614,59 @@ def write_rhq_overlay(dst: Path) -> Path:
     return dst
 
 
+#: The eight (label, value) pairs of the ``micropenalidades.dat`` in the CEPEL
+#: user-guide NEWAVE deck, in file order, with the deck's ``TURBINMENTO`` spelling.
+MICROPENALIDADES_GUIDE_ENTRIES: tuple[tuple[str, str], ...] = (
+    ("INTERCAMBIO", ".000273"),
+    ("VERTIMENTO FIO DAGUA", ".000300"),
+    ("VERTIMENTO CONTROLAVEL", ".000327"),
+    ("VERTIMENTO EM PERIODOS INDIV.", ".000300"),
+    ("TURBINMENTO EM PERIODOS INDIV.", ".000333"),
+    ("CORTE DE GERACAO EOLICA", ".000344"),
+    ("EXCESSO DE ENERGIA", ".000355"),
+    ("VOLUME DESV. CANAL DE DESVIO", ".000000"),
+)
+
+
+def write_micropenalidades(path: Path, entries: Sequence[tuple[str, str]]) -> Path:
+    """Write a ``micropenalidades.dat`` at *path*: the header line, then each
+    ``(label, value)`` pair with the label padded to column 32 and the value text
+    as given, so a blank value or the guide deck's spelling can be written.
+    """
+    lines = [
+        "MICRO-PENALIDADES ($/MWh)       XX.XXXX",
+        *(label.ljust(32) + value for label, value in entries),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="iso-8859-1")
+    return path
+
+
+def write_micropenalties_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``micropenalidades.dat`` that
+    gives every micro-penalty the converter uses a value other than NEWAVE's
+    default, and 0 to ``VOLUME DESV. CANAL DE DESVIO``.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    write_micropenalidades(
+        dst / "micropenalidades.dat",
+        (
+            ("INTERCAMBIO", ".000280"),
+            ("VERTIMENTO FIO DAGUA", ".000300"),
+            ("VERTIMENTO CONTROLAVEL", ".000327"),
+            ("VERTIMENTO EM PERIODOS INDIV.", ".000310"),
+            ("TURBINAMENTO EM PERIODOS INDIV.", ".000340"),
+            ("CORTE DE GERACAO EOLICA", ".000344"),
+            ("EXCESSO DE ENERGIA", ".000360"),
+            ("VOLUME DESV. CANAL DE DESVIO", ".000000"),
+        ),
+    )
+    return dst
+
+
 # Overlay decks ``test_every_emitted_field_is_documented`` converts after each
 # track's mini deck, so a field only an overlay writes must be documented.
 LINEAGE_OVERLAYS: dict[str, tuple[Callable[[Path], Path], ...]] = {
-    "newave": (write_vazmaxt_overlay, write_rhq_overlay),
+    "newave": (write_vazmaxt_overlay, write_rhq_overlay, write_micropenalties_overlay),
     "decomp": (),
 }
 
@@ -691,6 +741,7 @@ _OPTIONAL = (
     "volref_saz",
     "shist",
     "adterm",
+    "micropenalidades",
     "libs_index",
     "polinjus",
     "volumes_referencia",
@@ -1222,6 +1273,10 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
         patch(
             "novomodelo_bridge.newave.pipeline.network_conv.mean_bus_load_mw",
             return_value={},
+        ),
+        patch(
+            "novomodelo_bridge.newave.pipeline.network_conv.micropenalty_values",
+            return_value=DEFAULT_MICRO_PENALTIES,
         ),
         patch(
             "novomodelo_bridge.newave.pipeline.network_conv.convert_lines",

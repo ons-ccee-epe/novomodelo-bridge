@@ -9,7 +9,6 @@ import logging
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
@@ -79,7 +78,6 @@ from novomodelo_bridge.newave.filling import (
 )
 from novomodelo_bridge.newave.horizon import (
     StudyHorizon,
-    build_stage_dates,
     historical_start_date,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
@@ -303,14 +301,9 @@ class _HydroContext:
     expansion_configs: dict[int, ExpansionConfig]
     active_hydros: pd.DataFrame
     horizon: StudyHorizon
-    stage_dates: list[date]
     ree_to_submercado: dict[int, int]
     fpha_codes: set[int]
     existing_op_date: str
-
-    def stage_year_month(self, t: int) -> tuple[int, int]:
-        d = self.stage_dates[t]
-        return d.year, d.month
 
 
 def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
@@ -364,15 +357,6 @@ def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
 
     active_hydros = case.active_hydros
 
-    # Per-stage (year, month) calendar over the study horizon, built once and
-    # passed into ``filling_min_rate_m3s`` for each filling plant.
-    # The exph DataFrame is only consulted when ``filling_codes`` is non-empty,
-    # which guarantees it is present there.
-    horizon = case.horizon
-    stage_dates = build_stage_dates(
-        horizon.start_year, horizon.start_month, horizon.total_stages
-    )
-
     ree_to_submercado: dict[int, int] = {}
     if ree_df is not None:
         for _, row in ree_df.iterrows():
@@ -397,8 +381,7 @@ def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
         turbined_envelope=turbined_envelope,
         expansion_configs=expansion_configs,
         active_hydros=active_hydros,
-        horizon=horizon,
-        stage_dates=stage_dates,
+        horizon=case.horizon,
         ree_to_submercado=ree_to_submercado,
         fpha_codes=fpha_codes,
         existing_op_date=existing_op_date,
@@ -497,22 +480,8 @@ def _filling_phase(
     ]
     filling: dict | None = None
     if entry_sid > start_sid:
-        # JURUENA's single-stage window is anchor-insensitive: the soft
-        # target is pinned to ``min_storage_hm3`` regardless of the rate,
-        # so the exact per-stage ζ anchor (ζ_t vs ζ_{t+1}) does not matter.
-        # TODO(multi-stage-anchor): verify the multi-stage anchor against
-        # novomodelo's LP layout builder before shipping a non-trivial
-        # (multi-stage) filling rate.
-        #
-        # The deck's window cut to the dated stages, not the entry written
-        # below: that one can differ and would spread the same fill over other
-        # stages.
         rate = filling_min_rate_m3s(
-            vol_min,
-            volume_morto,
-            start_sid,
-            min(entry_sid, horizon.total_stages),
-            context.stage_year_month,
+            vol_min, volume_morto, start_sid, entry_sid, horizon.year_month
         )
         filling = {
             "start_stage_id": start_sid,

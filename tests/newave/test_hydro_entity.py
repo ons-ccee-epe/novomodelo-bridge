@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -594,16 +593,16 @@ class TestConvertHydros:
         assert juruena["entry_stage_id"] == 1
         assert juruena["filling"] is None
 
-    def test_ne_plant_filling_past_horizon_no_crash(self, tmp_path) -> None:
-        """An NE plant whose filling completes past the horizon converts cleanly.
+    def test_ne_plant_filling_past_the_last_stage_takes_the_deck_rate(
+        self, tmp_path
+    ) -> None:
+        """A filling that completes after the last stage keeps the deck's rate.
 
-        Under a SHORT 3-stage horizon (Oct–Dec 2024) JURUENA's Oct-2024 filling
-        start maps to ``start_sid == 0`` and a 6-month ``duracao`` pushes the
-        entry to ``entry_sid == 6 > total_stages (3)`` — a valid case:
-        the plant fills but never operates within the study, yet is still emitted.
-        The rate is summed only over the in-horizon stages (the clamp in the
-        caller), so ``convert_hydros`` must NOT raise ``IndexError`` indexing the
-        per-stage date list, and the true unclamped ``entry_stage_id`` is emitted.
+        Under a 3-stage horizon (Oct-Dec 2024) JURUENA's Oct-2024 filling start
+        maps to ``start_sid == 0`` and a 6-month ``duracao`` puts the entry at
+        ``entry_sid == 6 > total_stages (3)``: the plant fills but never operates
+        within the study. Its rate sums ζ over the six months of the deck's
+        window, the three after the last stage included.
         """
         case = _hydro_case(
             tmp_path,
@@ -619,7 +618,6 @@ class TestConvertHydros:
         )
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
 
-        # Must not raise (the IndexError this fix guards against).
         result = convert_hydros(case, _ne_filling_id_map())
         juruena = next(h for h in result["hydros"] if h["name"] == "JURUENA")
 
@@ -627,13 +625,12 @@ class TestConvertHydros:
         assert juruena["entry_stage_id"] == 6
         assert juruena["entry_stage_id"] >= case.horizon.total_stages
 
-        # entry_sid (6) > start_sid (0) ⇒ a filling block is emitted; its rate is
-        # finite and non-negative (summed only over the in-horizon stages 0..2).
         filling = juruena["filling"]
         assert filling is not None
-        rate = filling["filling_min_rate_m3s"]
-        assert math.isfinite(rate)
-        assert rate >= 0.0
+        window_zeta = sum(zeta(2024, m) for m in (10, 11, 12)) + sum(
+            zeta(2025, m) for m in (1, 2, 3)
+        )
+        assert filling["filling_min_rate_m3s"] == pytest.approx(2.93 / window_zeta)
 
     def test_ne_plant_emits_filling_diagnostic(self, tmp_path) -> None:
         """A NE filling plant emits exactly one INFO ``ne-filling-plant`` finding.
@@ -837,13 +834,13 @@ class TestFillingOnShortenedHorizon:
         entering_before_the_end = self._juruena(
             tmp_path, duracao=41, post_study_months=36
         )
-        clamped = self._juruena(tmp_path, duracao=41, post_study_months=0)
+        no_post_study = self._juruena(tmp_path, duracao=41, post_study_months=0)
 
         assert added["entry_stage_id"] == 52
         assert added["filling"]["start_stage_id"] == 1
         rate = added["filling"]["filling_min_rate_m3s"]
         assert rate == entering_before_the_end["filling"]["filling_min_rate_m3s"]
-        assert rate != clamped["filling"]["filling_min_rate_m3s"]
+        assert rate == pytest.approx(no_post_study["filling"]["filling_min_rate_m3s"])
 
     @pytest.mark.parametrize(
         ("post_study_months", "start_stage", "entry_stage"),

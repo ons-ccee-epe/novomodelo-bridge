@@ -40,6 +40,7 @@ from tests.conftest import (
     requires_novomodelo_python,
     write_cut_months_overlay,
     write_dormant_overlay,
+    write_micropenalties_overlay,
     write_post_study_copy,
     write_rhq_overlay,
     write_vazmaxt_overlay,
@@ -286,6 +287,8 @@ def converted(
                     src = write_vazmaxt_overlay(root / "deck")
                 case "rhq":
                     src = write_rhq_overlay(root / "deck")
+                case "micropenalties":
+                    src = write_micropenalties_overlay(root / "deck")
                 case _ if deck.startswith("copy-"):
                     src = write_post_study_copy(
                         root / "deck", int(deck.removeprefix("copy-"))
@@ -699,6 +702,51 @@ def test_rhq_overlay_case_validates(rhq_case: Path) -> None:
     import novomodelo.io  # tier-2: guarded import inside the body, never module scope
 
     result = novomodelo.io.validate(str(rhq_case))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
+
+
+@pytest.fixture(scope="module")
+def micropenalties_case(converted: Callable[..., _StudyCase]) -> Path:
+    return converted("micropenalties").dst
+
+
+def test_micropenalties_overlay_writes_the_file_values(
+    micropenalties_case: Path, converted: Callable[..., _StudyCase]
+) -> None:
+    mini = _read_json(converted("mini").dst / "penalties.json")
+    penalties = _read_json(micropenalties_case / "penalties.json")
+
+    assert penalties["line"]["exchange_cost"] == pytest.approx(0.000280)
+    assert penalties["bus"]["excess_cost"] == pytest.approx(0.000360)
+    assert penalties["hydro"]["diversion_cost"] == 0.0
+    assert penalties["hydro"]["spillage_cost"] == pytest.approx(
+        mini["hydro"]["spillage_cost"] * 0.000310 / 0.000300
+    )
+    assert penalties["hydro"]["turbined_cost"] == pytest.approx(
+        mini["hydro"]["turbined_cost"] * 0.000340 / 0.000333
+    )
+    assert (
+        penalties["non_controllable_source"]["curtailment_cost"]
+        == mini["non_controllable_source"]["curtailment_cost"]
+    )
+
+    lines = _read_json(micropenalties_case / "system" / "lines.json")["lines"]
+    fictitious = [line["exchange_cost"] for line in lines if "exchange_cost" in line]
+    assert fictitious
+    assert fictitious == pytest.approx([0.000140] * len(fictitious))
+
+    overrides = micropenalties_case / "constraints" / "penalty_overrides_hydro.parquet"
+    if overrides.exists():
+        assert set(pq.read_table(overrides)["diversion_cost"].to_pylist()) == {0.0}
+
+
+@requires_novomodelo_python
+def test_micropenalties_overlay_case_validates(micropenalties_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    result = novomodelo.io.validate(str(micropenalties_case))
 
     assert result["valid"] is True
     assert result["errors"] == []

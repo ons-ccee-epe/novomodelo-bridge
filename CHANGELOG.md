@@ -28,6 +28,10 @@ links are cobre-bridge's.
   when `dger.dat` REST.HID. VAZAO(RHQ) is 1; a missing value counts as 0.
   `convert newave` and `check newave` refuse piecewise-linear constraints or
   an unknown term. Reconvert NEWAVE cases that carry the file; results change.
+- **BREAKING: `convert newave` and `check newave` read `micropenalidades.dat`**
+  and use its micro-penalties, listed in a note; a blank value counts as 0.
+  They stop on a negative entry, or a 0 in INTERCAMBIO, VERTIMENTO EM PERIODOS
+  INDIV. or EXCESSO DE ENERGIA: fix the deck. Results change; reconvert.
 
 ### Changed
 
@@ -38,6 +42,13 @@ links are cobre-bridge's.
   MODIF is 0**, as NEWAVE does, and warns with the plant and the records left
   out. Set MODIF to 1 in `confhd.dat` for a block that should apply, then
   reconvert; results change for a deck with blocks under MODIF 0.
+- **`convert decomp` writes no cost on the flow a plant diverts (`QDES`)**, as
+  DECOMP does; it used the spillage cost. Reconvert DECOMP cases with a
+  diversion; results change.
+- **`convert newave` fills a plant still filling its dead volume at the case's
+  end at its `exph.dat` rate**; it raised the rate to reach the minimum storage
+  by the last stage. The case now ends with the plant partly filled. Reconvert
+  such NEWAVE cases; results change.
 - **The bridge requires inewave 1.18.0 or newer**, the release that reads
   `micropenalidades.dat` and the `dger.dat` line SAZ. GTMIN E GTMAX;
   installing the bridge into an existing environment upgrades it.

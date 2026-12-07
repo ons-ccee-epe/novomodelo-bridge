@@ -158,6 +158,7 @@ class _EntityArtifacts:
     pumping: dict
     pumping_bounds: pa.Table | None
     penalties: dict
+    micro_penalties: network_conv.MicroPenalties
     prod_media_sin: float
     """Mean SIN productivity in MW/(m³/s), as the penalties and the flow
     constraints' slack price read it."""
@@ -265,8 +266,12 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
         reference_load_mw=network_conv.mean_bus_load_mw(load_table, case.horizon),
     )
 
+    micro_penalties = network_conv.micropenalty_values(case)
+
     logger.debug("Converting lines")
-    lines_dict = network_conv.convert_lines(case, id_map)
+    lines_dict = network_conv.convert_lines(
+        case, id_map, micro_penalties=micro_penalties
+    )
 
     logger.debug("Converting pumping stations")
     pumping_inputs = pumping_conv.read_pumping_inputs(case)
@@ -291,6 +296,7 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
         case,
         max_accumulated_productivity=constraints_conv.compute_max_prodtacum_sin(case),
         prod_media_sin=prod_media_sin,
+        micro_penalties=micro_penalties,
     )
 
     return _EntityArtifacts(
@@ -303,6 +309,7 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
         pumping=pumping_dict,
         pumping_bounds=pumping_bounds_table,
         penalties=penalties_dict,
+        micro_penalties=micro_penalties,
         prod_media_sin=prod_media_sin,
     )
 
@@ -507,6 +514,7 @@ def _convert_penalty_overrides(
             entities.penalties["hydro"],
             per_stage_rho_avg,
             per_stage_rho_max_acum,
+            micro_penalties=entities.micro_penalties,
         )
     return _PenaltyOverrideArtifacts(
         bus=bus_penalty_table, bus_deficit=bus_deficit_table, hydro=hydro_penalty_table

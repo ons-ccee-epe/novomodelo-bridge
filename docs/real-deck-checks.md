@@ -426,6 +426,43 @@ The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experime
 | Post-study thermal limits on the guide deck | For every thermal plant (identified by its `conft.dat` code) that operates in the last study year (2028 on that deck), `min_generation_mw` and `max_generation_mw` in `constraints/thermal_bounds.parquet` at each post-study stage equal those at the stage of the same calendar month in the last study year, and `cost_per_mwh`, where set, equals the last study month's. A run records the capture month. |
 | A deck without the line | Both conversions exit 0, and `constraints/thermal_bounds.parquet` and `system/thermals.json` hold the same values in both directories. A run records the novomodelo-bridge versions compared. |
 
+### The guide's DECOMP deck and `decomp-jan-26`, converted with `--no-fcf`, for the cost of diverted flow
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The first deck is the guide deck, the DECOMP deck of the hydro-coupling experiments' guide described above. The second is `decomp-jan-26`. Each is converted with `--no-fcf` into a new directory.
+
+| Check | Verifies |
+| --- | --- |
+| The guide deck, `convert decomp --no-fcf` | The conversion exits 0 and writes a 0 diversion cost. Every other value equals the previous release's conversion of the same deck, and `novomodelo validate` on the converted case exits 0. |
+| `decomp-jan-26`, `convert decomp --no-fcf` | The seven plants that divert flow (JORDAO, BILLINGS, LAJES, MOXOTO, TOCOS, VIGARIO and PIMENTAL) get a 0 diversion cost, and `novomodelo validate` on the converted case exits 0. |
+
+### A NEWAVE deck with a plant filling its dead volume at the case's end, converted with the deck's horizon and with `--study-months`
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The deck is a whole NEWAVE case whose `exph.dat` has a plant that is still filling its dead volume at the end of the case. It is converted twice into new directories: with the deck's horizon, and with `--study-months` set so that the cutoff falls inside the filling.
+
+| Check | Verifies |
+| --- | --- |
+| `filling_min_rate_m3s` of the plant | The value for the plant in `system/hydros.json` is the same in both converted cases. |
+| `novomodelo validate` | It exits 0 on each converted case. |
+
+### The guide's NEWAVE deck with and without `micropenalidades.dat` and a January 2026 NEWAVE deck without the file
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experiments' guide described above, whose `micropenalidades.dat` gives NEWAVE's defaults except a 0 diverted-flow entry. It is also used as a copy without that file. The second is a whole January 2026 NEWAVE case that has no `micropenalidades.dat`. Each conversion goes into a new directory.
+
+| Check | Verifies |
+| --- | --- |
+| The guide deck and its copy without the file, `convert newave` with the same release | The two cases differ only in the diverted-flow cost, 0 with the file, in `penalties.json` and, when written, `constraints/penalty_overrides_hydro.parquet`. |
+| `check newave` on the guide deck | It passes its micro-penalty check and lists the file's eight entries. |
+| `novomodelo validate` on the converted guide deck | It exits 0. |
+| The January 2026 deck, converted with the release before this change and with the one that has it | Both conversions write the same `penalties.json`, and `check newave` lists `micropenalidades.dat` among the absent optional inputs. |
+
+A run records the novomodelo version and the capture month.
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

@@ -358,7 +358,7 @@ summary = "Custo de déficit de `CD`, micro-penalidades fixas do DECOMP (vertime
   path = "hydro.diversion_cost"
   from = []
   status = "constant"
-  how = "Igual ao vertimento: 0.1 R$/hm³ × 0.0036 = 0.00036 R$/(m³/s·h), sem fator de produtibilidade."
+  how = "Sempre 0, como no DECOMP: o registro PE (Manual do Usuário do DECOMP, seção 3.4.8.8) altera só as penalidades de vertimento, intercâmbio e desvios de água DA, sem penalidade para a vazão desviada QDES."
 
   [[output.field]]
   path = "hydro.storage_violation_below_cost"

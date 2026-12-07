@@ -9,7 +9,7 @@ from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
 
 # --- the source model micro-penalties (page 88, current v30) -------------------------
 # Energy-domain (R$/MWh) — passed through to novomodelo without conversion. Flow-domain
-# (multiplied by ρ_avg before emission) — see `_PEVERT` group.
+# (multiplied by ρ_avg before emission) — see `SOURCE_FLOW_MICRO_PENALTIES`.
 #
 # These are the source model's v30 values verbatim: tiny (~1e-4 R$/MWh) regularization
 # costs whose only role is to break LP ties in a fixed merit order (exchange < spillage
@@ -20,15 +20,26 @@ PINT = 0.000273  # intercâmbio  → line.exchange_cost
 PCORTEOL = 0.0  # corte geração eólica → ncs.curtailment_cost
 PEXC = 0.000355  # excesso de energia → bus.excess_cost
 
+
+@dataclass(frozen=True)
+class FlowMicroPenalties:
+    """Flow-domain micro-penalties in R$/MWh, before the ×ρ that makes them
+    R$/(m³/s·h)."""
+
+    spillage: float  # vertimento → hydro.spillage_cost
+    turbined: float  # turbinamento → hydro.turbined_cost (applied to every hydro)
+    diversion: float  # volume desviado → hydro.diversion_cost
+
+
 # Flow-domain (R$/MWh equivalent, multiplied by ρ_avg before emission). Novomodelo's
 # `hydro.spillage_cost` covers ALL spillage (reservoir + run-of-river). In the
 # *individualized* model (manual §3.24, p.88, "the source model individualizado" column)
 # BOTH controllable (pEVERT) and run-of-river (pPFIO) spillage use the same base
 # 0.000300 — only the REE-aggregated ("the source model equivalente") column raises
 # pEVERT to 0.000327. Novomodelo cases are individualized, so anchor on 0.000300.
-_PEVERT = 0.000300  # vertimento controlável → hydro.spillage_cost
-_PTURB = 0.000333  # turbinamento → hydro.turbined_cost (applied to every hydro)
-_PCDESV = 0.000300  # volume desviado → hydro.diversion_cost
+SOURCE_FLOW_MICRO_PENALTIES = FlowMicroPenalties(
+    spillage=0.000300, turbined=0.000333, diversion=0.000300
+)
 
 #: Margin of ``hydro.fpha_violation_cost`` over the deficit plus the GHMIN floor.
 _FPHA_ABOVE_FLOOR_MULT = 1.01
@@ -79,6 +90,7 @@ def hydro_penalty_costs(
     penalid_costs: Mapping[str, float],
     max_deficit_cost: float,
     flow_micro_costs: FlowMicroCosts | None = None,
+    flow_micro_penalties: FlowMicroPenalties = SOURCE_FLOW_MICRO_PENALTIES,
 ) -> dict[str, float]:
     """Compute the hydro penalty block for one tier price and productivity pair.
 
@@ -100,8 +112,8 @@ def hydro_penalty_costs(
     - Without ``VOLMIN``, the storage floor is evaporation ``× HM3_TO_MWH_PER_RHO``,
       the largest hydro slot: the LP draws a reservoir below its floor only as a
       last resort.
-    - ``flow_slack_rho`` scales the default micro costs when ``flow_micro_costs`` is ``None``.
-      The defaults are ``pEVERT``, ``pTURB`` and ``pCDESV``; a given ``flow_micro_costs`` is flat.
+    - ``flow_slack_rho`` scales ``flow_micro_penalties`` (default ``pEVERT``, ``pTURB`` and
+      ``pCDESV``) when ``flow_micro_costs`` is ``None``; a given ``flow_micro_costs`` is flat.
 
     The returned dict preserves the key order of ``penalties.json:hydro``, without
     the inflow slack, which each track prices itself.
@@ -164,9 +176,9 @@ def hydro_penalty_costs(
     )
 
     if flow_micro_costs is None:
-        spillage_cost = _PEVERT * flow_slack_rho
-        turbined_cost = _PTURB * flow_slack_rho
-        diversion_cost = _PCDESV * flow_slack_rho
+        spillage_cost = flow_micro_penalties.spillage * flow_slack_rho
+        turbined_cost = flow_micro_penalties.turbined * flow_slack_rho
+        diversion_cost = flow_micro_penalties.diversion * flow_slack_rho
     else:
         spillage_cost = flow_micro_costs.spillage_cost
         turbined_cost = flow_micro_costs.turbined_cost

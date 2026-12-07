@@ -53,6 +53,7 @@ from novomodelo_bridge.newave.converters.constraints import (
     translate_flow_formulas,
 )
 from novomodelo_bridge.newave.converters.network import (
+    DEFAULT_MICRO_PENALTIES,
     convert_penalties,
     rhq_slack_cost,
 )
@@ -2269,7 +2270,9 @@ def test_an_agrint_term_lands_on_its_line_when_another_pair_appears_later(
     )
     id_map = NewaveIdMap(subsystem_ids=[1, 2, 99], hydro_codes=[], thermal_codes=[])
 
-    lines = convert_lines(case, id_map)["lines"]
+    lines = convert_lines(case, id_map, micro_penalties=DEFAULT_MICRO_PENALTIES)[
+        "lines"
+    ]
     line_1_99 = next(
         line["id"]
         for line in lines
@@ -3612,7 +3615,10 @@ class TestRhqSlackCost:
         with dx.collect():
             cost = rhq_slack_cost(case, prod_media_sin=self._RHO)
             hydro = convert_penalties(
-                case, max_accumulated_productivity=1.0, prod_media_sin=self._RHO
+                case,
+                max_accumulated_productivity=1.0,
+                prod_media_sin=self._RHO,
+                micro_penalties=DEFAULT_MICRO_PENALTIES,
             )["hydro"]
 
         assert cost == hydro["outflow_violation_below_cost"]

@@ -598,7 +598,7 @@ def test_decomp_mini_micro_tier_keeps_its_order(
     ]
     h = penalties["hydro"]
     assert h["turbined_cost"] > h["spillage_cost"] > 0
-    assert h["diversion_cost"] == h["spillage_cost"] > 0
+    assert h["diversion_cost"] == 0.0
 
     carrying = [line for line in lines if "exchange_cost" in line]
     (fictitious,) = {line["exchange_cost"] for line in carrying}

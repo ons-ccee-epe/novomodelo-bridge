@@ -478,8 +478,9 @@ reads = [
   { file = "exph" },
   { file = "dger" },
   { file = "estacao_bombeamento" },
+  { file = "micropenalidades" },
 ]
-summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalidades internas do NEWAVE (manual v30, §3.24) e penalidades de `penalid.dat` convertidas de R$/MWh para o domínio de vazão com as produtibilidades do SIN. O maior custo de déficit citado nos campos é o maior custo dos patamares declarados (1 a `numero_patamares_deficit`) dos submercados não fictícios."
+summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalidades de `micropenalidades.dat` (ou as internas do NEWAVE, manual v30 §3.24, no que o arquivo não traz) e penalidades de `penalid.dat` convertidas de R$/MWh para o domínio de vazão com as produtibilidades do SIN. O maior custo de déficit citado nos campos é o maior custo dos patamares declarados (1 a `numero_patamares_deficit`) dos submercados não fictícios."
 
   [[output.field]]
   path = "bus.deficit_segments[].cost"
@@ -498,15 +499,13 @@ summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalid
 
   [[output.field]]
   path = "bus.excess_cost"
-  from = []
-  status = "constant"
-  how = "Sempre 0.000355 R$/MWh (pEXC, excesso de energia). Domínio de energia, sem fator de produtibilidade."
+  from = [ { file = "micropenalidades", item = "excesso_energia" } ]
+  how = "A entrada EXCESSO DE ENERGIA de `micropenalidades.dat` em R$/MWh; sem a entrada ou sem o arquivo, 0.000355 (pEXC). Domínio de energia, sem fator de produtibilidade."
 
   [[output.field]]
   path = "line.exchange_cost"
-  from = []
-  status = "constant"
-  how = "Sempre 0.000273 R$/MWh (pINT, intercâmbio). Sem fator de produtibilidade."
+  from = [ { file = "micropenalidades", item = "intercambio" } ]
+  how = "A entrada INTERCAMBIO de `micropenalidades.dat` em R$/MWh; sem a entrada ou sem o arquivo, 0.000273 (pINT). Sem fator de produtibilidade."
 
   [[output.field]]
   path = "non_controllable_source.curtailment_cost"
@@ -521,8 +520,9 @@ summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalid
     { file = "hidr", item = "cadastro · volume_minimo" },
     { file = "hidr", item = "cadastro · volume_maximo" },
     { file = "hidr", item = "cadastro · canal_fuga_medio" },
+    { file = "micropenalidades", item = "vertimento_periodos_individualizados" },
   ]
-  how = "0.000300 (pEVERT, coluna NEWAVE individualizado) × PROD_MEDIA_SIN, a média da produtibilidade equivalente volume mínimo→máximo (PRODT) sobre as usinas ativas, zeros incluídos. Resultado em R$/(m³/s·h)."
+  how = "A entrada VERTIMENTO EM PERIODOS INDIV. de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000300 (pEVERT, coluna NEWAVE individualizado). Vezes PROD_MEDIA_SIN, a média da produtibilidade equivalente volume mínimo→máximo (PRODT) sobre as usinas ativas, zeros incluídos. Resultado em R$/(m³/s·h)."
 
   [[output.field]]
   path = "hydro.turbined_cost"
@@ -531,8 +531,9 @@ summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalid
     { file = "hidr", item = "cadastro · volume_minimo" },
     { file = "hidr", item = "cadastro · volume_maximo" },
     { file = "hidr", item = "cadastro · canal_fuga_medio" },
+    { file = "micropenalidades", item = "turbinamento_periodos_individualizados" },
   ]
-  how = "0.000333 (pTURB) × PROD_MEDIA_SIN."
+  how = "A entrada TURBINAMENTO EM PERIODOS INDIV. de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000333 (pTURB). Vezes PROD_MEDIA_SIN."
 
   [[output.field]]
   path = "hydro.diversion_cost"
@@ -541,8 +542,9 @@ summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalid
     { file = "hidr", item = "cadastro · volume_minimo" },
     { file = "hidr", item = "cadastro · volume_maximo" },
     { file = "hidr", item = "cadastro · canal_fuga_medio" },
+    { file = "micropenalidades", item = "volume_desviado_canal_desvio" },
   ]
-  how = "0.000300 (pCDESV, volume desviado) × PROD_MEDIA_SIN."
+  how = "A entrada VOLUME DESV. CANAL DE DESVIO de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000300 (pCDESV). Vezes PROD_MEDIA_SIN."
 
   [[output.field]]
   path = "hydro.turbined_violation_below_cost"
@@ -835,6 +837,7 @@ reads = [
   { file = "sistema" },
   { file = "dger" },
   { file = "ree" },
+  { file = "micropenalidades" },
 ]
 summary = "Uma linha por par não ordenado de submercados presente em `limites_intercambio`, com as capacidades do primeiro mês do estudo."
 
@@ -898,8 +901,11 @@ summary = "Uma linha por par não ordenado de submercados presente em `limites_i
 
   [[output.field]]
   path = "lines[].exchange_cost"
-  from = [ { file = "sistema", item = "custo_deficit · ficticio" } ]
-  how = "Presente só em linhas que tocam um submercado fictício: 0.000273 × 0.5, meia pINT, para que uma rota real→fictício→real custe o mesmo que o intercâmbio direto. Demais linhas usam o valor global de `penalties.json`."
+  from = [
+    { file = "sistema", item = "custo_deficit · ficticio" },
+    { file = "micropenalidades", item = "intercambio" },
+  ]
+  how = "Presente só em linhas que tocam um submercado fictício: metade (× 0.5) da entrada INTERCAMBIO de `micropenalidades.dat`, ou de 0.000273 (pINT) sem a entrada ou sem o arquivo, para que uma rota real→fictício→real custe o mesmo que o intercâmbio direto. Demais linhas usam o valor global de `penalties.json`."
 
 # =============================================================================
 # system/thermals.json
@@ -1389,6 +1395,7 @@ reads = [
   { file = "modif" },
   { file = "exph" },
   { file = "dger" },
+  { file = "micropenalidades" },
 ]
 summary = "Recalcula o bloco `hydro` de `penalties.json` com a PROD_MEDIA_SIN de cada estágio (uniforme para todas as usinas, como a constante única do NEWAVE) e emite só o que difere do valor global."
 
@@ -1414,9 +1421,10 @@ summary = "Recalcula o bloco `hydro` de `penalties.json` com a PROD_MEDIA_SIN de
     { file = "modif", item = "CFUGA" },
     { file = "modif", item = "CMONT" },
     { file = "hidr", item = "cadastro · produtibilidade_especifica" },
+    { file = "micropenalidades", item = "vertimento_periodos_individualizados" },
   ]
   when = "somente quando o valor do estágio difere de `penalties.json`"
-  how = "0.000300 × PROD_MEDIA_SIN do estágio (PRODT média com o canal de fuga/cota de montante de CFUGA/CMONT vigentes)."
+  how = "A mesma entrada de `micropenalidades.dat` (ou o 0.000300 padrão) × PROD_MEDIA_SIN do estágio (PRODT média com o canal de fuga/cota de montante de CFUGA/CMONT vigentes)."
 
   [[output.field]]
   path = "turbined_cost"
@@ -1424,9 +1432,10 @@ summary = "Recalcula o bloco `hydro` de `penalties.json` com a PROD_MEDIA_SIN de
     { file = "modif", item = "CFUGA" },
     { file = "modif", item = "CMONT" },
     { file = "hidr", item = "cadastro · produtibilidade_especifica" },
+    { file = "micropenalidades", item = "turbinamento_periodos_individualizados" },
   ]
   when = "somente quando o valor do estágio difere de `penalties.json`"
-  how = "0.000333 × PROD_MEDIA_SIN do estágio."
+  how = "A mesma entrada de `micropenalidades.dat` (ou o 0.000333 padrão) × PROD_MEDIA_SIN do estágio."
 
   [[output.field]]
   path = "diversion_cost"
@@ -1434,9 +1443,10 @@ summary = "Recalcula o bloco `hydro` de `penalties.json` com a PROD_MEDIA_SIN de
     { file = "modif", item = "CFUGA" },
     { file = "modif", item = "CMONT" },
     { file = "hidr", item = "cadastro · produtibilidade_especifica" },
+    { file = "micropenalidades", item = "volume_desviado_canal_desvio" },
   ]
   when = "somente quando o valor do estágio difere de `penalties.json`"
-  how = "0.000300 × PROD_MEDIA_SIN do estágio."
+  how = "A mesma entrada de `micropenalidades.dat` (ou o 0.000300 padrão) × PROD_MEDIA_SIN do estágio."
 
   [[output.field]]
   path = "turbined_violation_below_cost"
@@ -1847,7 +1857,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "dger", item = "ano_inicio_estudo" },
     { file = "dger", item = "mes_inicio_estudo" },
   ]
-  how = "Taxa constante (m³/s) que leva o armazenamento de `volume_morto` % de `min_storage_hm3` até `min_storage_hm3` ao longo da janela de enchimento: volume restante dividido pela soma, nos estágios da janela dentro do horizonte do caso, do fator hm³ por (m³/s) de cada mês civil. Enchimento ainda em curso no fim do caso enche à taxa que atinge `min_storage_hm3` no último estágio do caso."
+  how = "Taxa constante (m³/s) que leva o armazenamento de `volume_morto` % de `min_storage_hm3` até `min_storage_hm3` ao longo da janela de enchimento: volume restante dividido pela soma, sobre cada mês civil da janela de `exph.dat`, do fator hm³ por (m³/s), inclusive os meses depois do último estágio do caso. Enchimento ainda em curso no fim do caso mantém a taxa do deck, e o caso termina com a usina parcialmente cheia."
 
   [[output.field]]
   path = "hydros[].efficiency"
@@ -3303,6 +3313,26 @@ label = "eliminacao-cortes.dat"
 status = "unread"
 note = "Parâmetros do algoritmo de eliminação de cortes de Benders. O bridge espelha apenas o liga/desliga da seleção de cortes (`selecao_de_cortes_*` de `dger.dat`) em `config.json`; os parâmetros finos ficam nos defaults do Novomodelo."
 
+[[source]]
+file = "micropenalidades"
+label = "micropenalidades.dat"
+note = "Micropenalidades (R$/MWh) de intercâmbio, vertimento, vazão turbinada, corte de eólica, excesso de energia e vazão desviada. O NEWAVE lê o arquivo pelo nome fixo no diretório do caso, sem listá-lo em `arquivos.dat`, e usa seus valores padrão quando ele falta. O bridge lê o arquivo pelo mesmo nome; uma entrada ausente, ou o arquivo ausente, usa o valor padrão do NEWAVE."
+
+  [[source.item]]
+  item = "vertimento_fio_dagua"
+  status = "unread"
+  note = "Entrada de reservatório equivalente. O caso representa as usinas individualizadas, cujo vertimento usa a entrada de períodos individualizados."
+
+  [[source.item]]
+  item = "vertimento_controlavel"
+  status = "unread"
+  note = "Entrada de reservatório equivalente. O caso representa as usinas individualizadas, cujo vertimento usa a entrada de períodos individualizados."
+
+  [[source.item]]
+  item = "corte_geracao_eolica"
+  status = "unread"
+  note = "O corte de geração eólica fica em 0 em `penalties.json`, seja qual for o valor do arquivo, para o corte ser a saída de sobra mais barata."
+
 # ---------------------------------------------------------------------------
 # Arquivos resolvidos: registros/colunas não convertidos
 # ---------------------------------------------------------------------------
@@ -3334,7 +3364,7 @@ note = "O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, ite
   [[source.item]]
   item = "operação e penalidades internas (perdas_rede_transmissao, considera_geracao_eolica, penalidade_corte_geracao_eolica, estacoes_bombeamento, representacao_submotorizacao, calcula_volume_inicial, volume_inicial_subsistema, ordenacao_automatica, calcula_prodt_media_sin, racionamento_preventivo, primeira_profundidade_risco_deficit, segunda_profundidade_risco_deficit, equalizacao_penal_intercambio)"
   status = "unread"
-  note = "As micro-penalidades de intercâmbio, vertimento, turbinamento, corte de eólica e excesso são escritas com os defaults internos do manual NEWAVE v30, não com o valor de `penalidade_corte_geracao_eolica`. O volume inicial vem de `confhd.dat` (`volume_inicial_percentual`); `calcula_volume_inicial`/`volume_inicial_subsistema` não são lidos."
+  note = "As micro-penalidades de intercâmbio, vertimento, turbinamento, excesso e volume desviado vêm de `micropenalidades.dat` ou, sem ele, dos defaults internos do manual NEWAVE v30; o corte de eólica fica em 0, não no valor de `penalidade_corte_geracao_eolica`. O volume inicial vem de `confhd.dat` (`volume_inicial_percentual`); `calcula_volume_inicial`/`volume_inicial_subsistema` não são lidos."
 
 [[source]]
 file = "confhd"
@@ -3459,7 +3489,7 @@ note = "O bridge toma, por variável, o primeiro valor `R$/MWh` não nulo do pri
   [[source.item]]
   item = "variáveis além de DESVIO, VAZMIN, GHMIN, TURBMN, TURBMX, VOLMIN e ELETRI"
   status = "unread"
-  note = "Qualquer outra variável presente (por exemplo penalidades de intercâmbio ou de excesso) é ignorada; essas micro-penalidades são escritas com os defaults internos do NEWAVE."
+  note = "Qualquer outra variável presente (por exemplo penalidades de intercâmbio ou de excesso) é ignorada; essas micro-penalidades vêm de `micropenalidades.dat` ou, sem ele, dos defaults internos do NEWAVE."
 
 [[source]]
 file = "vazpast"

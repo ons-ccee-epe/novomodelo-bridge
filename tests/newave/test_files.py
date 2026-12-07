@@ -158,6 +158,26 @@ def test_without_indices_csv_the_deck_has_no_libs_files(tmp_path: Path) -> None:
     assert diagnostic.table.rows == [["polinjus.csv", HIDRELETRICA_CURVAJUSANTE]]
 
 
+def test_micropenalidades_is_located_by_its_fixed_name_in_any_case(
+    tmp_path: Path,
+) -> None:
+    deck = _mini_deck(tmp_path, None, "MICROPENALIDADES.DAT")
+
+    files = NewaveFiles.from_directory(deck)
+
+    assert files.micropenalidades == deck / "MICROPENALIDADES.DAT"
+    assert deck / "MICROPENALIDADES.DAT" in files.fixed_column_files
+
+
+def test_micropenalidades_is_none_when_the_deck_lacks_the_file(tmp_path: Path) -> None:
+    files = NewaveFiles.from_directory(_mini_deck(tmp_path, None))
+
+    assert files.micropenalidades is None
+    assert all(
+        p.name.lower() != "micropenalidades.dat" for p in files.fixed_column_files
+    )
+
+
 def test_a_listed_libs_file_missing_from_the_deck_is_an_error(tmp_path: Path) -> None:
     deck = _mini_deck(
         tmp_path, "RESTRICAO-ELETRICA-ESPECIAL; ; restricao-eletrica.csv\n"

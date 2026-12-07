@@ -116,6 +116,8 @@ the same output.
   already full starts at its minimum storage, fills nothing and operates
   from its `exph.dat` entry, as DECOMP does for a filling whose initial volume
   reaches the dead volume; `convert newave` lists the plant in a note.
+  A filling that ends after the case's last stage fills at its `exph.dat` rate,
+  and the case ends with the plant partly filled.
   NEWAVE's fictitious accounting plants are also removed. They are identified structurally, as a zero-productivity plant
   sharing its inflow gauge with a generating plant, rather than by the `FICT.`
   name prefix, so a cascade reduced to a subset of plants still classifies
@@ -152,10 +154,7 @@ the same output.
     from the same month of the last 12 study months, or holds those of month
     N; the deck's POS records are ignored.
   - The months cut, by either option: an entity the deck dates in them stays
-    in the case with the same id and never operates. A plant still filling at
-    the case's end fills at the rate that reaches its minimum storage by the
-    case's last stage, so it holds back more water from the plants downstream
-    in the last stages than the deck's filling does. `convert newave` lists
+    in the case with the same id and never operates. `convert newave` lists
     those entries in a table and counts the dated changes to operating
     entries it leaves out. A plant whose filling starts at or after the cutoff
     starts at its `exph.dat` dead-volume percentage of its minimum storage
@@ -251,7 +250,15 @@ the same output.
   `cvar.dat` is absent, the converter falls back to expectation and says so.
 - **Penalties.** NEWAVE's flow-domain penalties (`penalid.dat`) are converted
   to Novomodelo's cost basis with the same system-mean productivity NEWAVE applies,
-  so a violation is priced the same way in both models.
+  so a violation is priced the same way in both models. The micro-penalties
+  (interchange, energy excess, and the individualized spillage, turbined-flow
+  and diverted-flow entries) come from `micropenalidades.dat` when the case has
+  it and from NEWAVE's defaults otherwise, as in NEWAVE; a blank value reads as
+  0. The equivalent-reservoir spillage entries are not used, and wind
+  curtailment has no cost. `convert newave` and `check newave` stop on a
+  negative entry and on a 0 in INTERCAMBIO, VERTIMENTO EM PERIODOS INDIV. or
+  EXCESSO DE ENERGIA, which Novomodelo does not accept; a 0 diverted-flow entry
+  converts.
 - **Stochastic data.** Historical inflows (`vazoes.dat`, `vazpast.dat`), load
   (`sistema.dat`, `c_adic.dat`), and block factors (`patamar.dat`) are written
   under `scenarios/`, stage-varying tables as Parquet.

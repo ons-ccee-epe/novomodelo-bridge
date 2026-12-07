@@ -4,28 +4,45 @@ from __future__ import annotations
 
 import datetime
 import math
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pyarrow as pa
 import pytest
 
-from novomodelo_bridge.core.errors import FieldParseError
+from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.core.penalties import FlowMicroPenalties
 from novomodelo_bridge.newave.case import NewaveCase
+from novomodelo_bridge.newave.converters.network import (
+    DEFAULT_MICRO_PENALTIES,
+    MicroPenalties,
+)
 from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
-from tests.conftest import make_case, make_nw_files
+from tests.conftest import (
+    MICROPENALIDADES_GUIDE_ENTRIES,
+    make_case,
+    make_nw_files,
+    write_micropenalidades,
+)
 from tests.newave.conftest import (
     _make_deficit_df,
     _make_dger_mock,
     _make_sistema_mock,
 )
 
+if TYPE_CHECKING:
+    from novomodelo_bridge.core.diagnostics import Diagnostic
+
 _BUS_LOAD_MW = {0: 2000.0, 1: 1000.0, 2: 0.0}
 _DECKS_DIR = Path(__file__).parents[1] / "decks"
 _FIXTURES_DIR = Path(__file__).parents[1] / "fixtures"
+_GIVEN_MICRO_PENALTIES = MicroPenalties(
+    exchange=0.0004, excess=0.0006, flow=FlowMicroPenalties(0.0004, 0.0005, 0.0)
+)
 
 
 def _deficit_rows(
@@ -910,19 +927,31 @@ class TestConvertLines:
     def test_returns_lines_key(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_lines
 
-        result = convert_lines(self._make_case(tmp_path), self._make_id_map())
+        result = convert_lines(
+            self._make_case(tmp_path),
+            self._make_id_map(),
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
+        )
         assert "lines" in result
 
     def test_line_count_three_pairs(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_lines
 
-        result = convert_lines(self._make_case(tmp_path), self._make_id_map())
+        result = convert_lines(
+            self._make_case(tmp_path),
+            self._make_id_map(),
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
+        )
         assert len(result["lines"]) == 3
 
     def test_line_capacity_structure(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_lines
 
-        result = convert_lines(self._make_case(tmp_path), self._make_id_map())
+        result = convert_lines(
+            self._make_case(tmp_path),
+            self._make_id_map(),
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
+        )
         for line in result["lines"]:
             assert "capacity" in line
             assert "direct_mw" in line["capacity"]
@@ -933,14 +962,22 @@ class TestConvertLines:
     def test_line_ids_sequential(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_lines
 
-        result = convert_lines(self._make_case(tmp_path), self._make_id_map())
+        result = convert_lines(
+            self._make_case(tmp_path),
+            self._make_id_map(),
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
+        )
         ids = [ln["id"] for ln in result["lines"]]
         assert ids == list(range(len(ids)))
 
     def test_first_month_used_for_capacity(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_lines
 
-        result = convert_lines(self._make_case(tmp_path), self._make_id_map())
+        result = convert_lines(
+            self._make_case(tmp_path),
+            self._make_id_map(),
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
+        )
         line_12 = next(
             ln
             for ln in result["lines"]
@@ -957,7 +994,9 @@ class TestConvertLines:
         )
 
         id_map = self._make_id_map()
-        result = convert_lines(self._make_case(tmp_path), id_map)
+        result = convert_lines(
+            self._make_case(tmp_path), id_map, micro_penalties=DEFAULT_MICRO_PENALTIES
+        )
 
         fict_bus_id = id_map.bus_id(99)
         expected = PINT * _PINT_FICTITIOUS_DISCOUNT
@@ -969,6 +1008,25 @@ class TestConvertLines:
                 assert ln["exchange_cost"] == pytest.approx(expected)
             else:
                 assert "exchange_cost" not in ln
+
+    def test_a_fictitious_line_takes_half_the_given_exchange_cost(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import convert_lines
+
+        id_map = self._make_id_map()
+        result = convert_lines(
+            self._make_case(tmp_path), id_map, micro_penalties=_GIVEN_MICRO_PENALTIES
+        )
+
+        fict_bus_id = id_map.bus_id(99)
+        fictitious = [
+            ln
+            for ln in result["lines"]
+            if fict_bus_id in (ln["source_bus_id"], ln["target_bus_id"])
+        ]
+        assert fictitious
+        assert [ln["exchange_cost"] for ln in fictitious] == [0.0002] * len(fictitious)
 
     def test_a_submarket_without_a_readable_code_stops_the_line_conversion(
         self, tmp_path
@@ -986,7 +1044,9 @@ class TestConvertLines:
         case = make_case(tmp_path, sistema=_make_sistema_mock(frame), dger=dger)
 
         with pytest.raises(FieldParseError) as err:
-            convert_lines(case, self._make_id_map())
+            convert_lines(
+                case, self._make_id_map(), micro_penalties=DEFAULT_MICRO_PENALTIES
+            )
 
         assert err.value.field == "NUM"
         assert err.value.path == "sistema.dat"
@@ -1013,7 +1073,9 @@ class TestConvertLines:
             ],
         )
 
-        (line,) = convert_lines(case, self._make_id_map())["lines"]
+        (line,) = convert_lines(
+            case, self._make_id_map(), micro_penalties=DEFAULT_MICRO_PENALTIES
+        )["lines"]
         assert line["capacity"] == {"direct_mw": 3000.0, "reverse_mw": 2500.0}
 
     def test_minimum_interchange_record_is_not_read_as_a_limit(self, tmp_path) -> None:
@@ -1033,7 +1095,9 @@ class TestConvertLines:
         )
         case.__dict__["patamar"] = MagicMock(intercambio_patamares=None)
 
-        (line,) = convert_lines(case, self._make_id_map())["lines"]
+        (line,) = convert_lines(
+            case, self._make_id_map(), micro_penalties=DEFAULT_MICRO_PENALTIES
+        )["lines"]
         bounds = convert_line_bounds(case, self._make_id_map()).to_pandas()
 
         assert line["capacity"] == {"direct_mw": 3000.0, "reverse_mw": 2500.0}
@@ -1922,7 +1986,10 @@ class TestConvertPenalties:
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
         result = convert_penalties(
-            case, max_accumulated_productivity=1.0, prod_media_sin=1.0
+            case,
+            max_accumulated_productivity=1.0,
+            prod_media_sin=1.0,
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
         )
         for key in ("bus", "hydro", "line", "non_controllable_source"):
             assert key in result
@@ -1938,7 +2005,10 @@ class TestConvertPenalties:
         )
         case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
         result = convert_penalties(
-            case, max_accumulated_productivity=1.0, prod_media_sin=1.0
+            case,
+            max_accumulated_productivity=1.0,
+            prod_media_sin=1.0,
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
         )
         seg = result["bus"]["deficit_segments"][0]
         assert seg["cost"] == pytest.approx(500.0)
@@ -1955,7 +2025,10 @@ class TestConvertPenalties:
         def penalties(deficit: pd.DataFrame) -> dict:
             case = make_case(tmp_path, sistema=_make_sistema_mock(deficit, n_tiers=2))
             return convert_penalties(
-                case, max_accumulated_productivity=1.0, prod_media_sin=1.0
+                case,
+                max_accumulated_productivity=1.0,
+                prod_media_sin=1.0,
+                micro_penalties=DEFAULT_MICRO_PENALTIES,
             )
 
         assert penalties(with_tier_3) == penalties(frame)
@@ -1965,7 +2038,10 @@ class TestConvertPenalties:
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
         result = convert_penalties(
-            case, max_accumulated_productivity=1.0, prod_media_sin=1.0
+            case,
+            max_accumulated_productivity=1.0,
+            prod_media_sin=1.0,
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
         )
         required = {
             "spillage_cost",
@@ -1984,12 +2060,35 @@ class TestConvertPenalties:
         }
         assert required == set(result["hydro"].keys())
 
+    def test_the_given_micro_penalties_price_the_bus_line_and_hydro_costs(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import convert_penalties
+
+        case = make_case(tmp_path, sistema=_make_sistema_mock())
+        result = convert_penalties(
+            case,
+            max_accumulated_productivity=1.0,
+            prod_media_sin=2.0,
+            micro_penalties=_GIVEN_MICRO_PENALTIES,
+        )
+
+        hydro = result["hydro"]
+        assert result["bus"]["excess_cost"] == 0.0006
+        assert result["line"] == {"exchange_cost": 0.0004}
+        assert (hydro["spillage_cost"], hydro["turbined_cost"]) == (0.0008, 0.001)
+        assert hydro["diversion_cost"] == 0.0
+        assert result["non_controllable_source"] == {"curtailment_cost": 0.0}
+
     def test_ncs_curtailment_is_free(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_penalties
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
         result = convert_penalties(
-            case, max_accumulated_productivity=1.0, prod_media_sin=1.0
+            case,
+            max_accumulated_productivity=1.0,
+            prod_media_sin=1.0,
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
         )
         assert result["non_controllable_source"] == {"curtailment_cost": 0.0}
 
@@ -2006,17 +2105,27 @@ class TestHydroPenaltyCosts:
     """The pure ρ-scaling helper shared by the base and per-stage paths."""
 
     def test_flow_penalties_scale_linearly_with_rho_avg(self) -> None:
-        from novomodelo_bridge.core.penalties import _PEVERT
+        from novomodelo_bridge.core.penalties import SOURCE_FLOW_MICRO_PENALTIES
         from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
         single = hydro_penalty_block(
-            rho_avg=1.0, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=100.0
+            rho_avg=1.0,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         double = hydro_penalty_block(
-            rho_avg=2.0, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=100.0
+            rho_avg=2.0,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
-        # spillage_cost = _PEVERT * rho_avg → doubles with rho_avg.
-        assert single["spillage_cost"] == pytest.approx(_PEVERT * 1.0)
+        # spillage_cost = the spillage micro-penalty * rho_avg → doubles with rho_avg.
+        assert single["spillage_cost"] == pytest.approx(
+            SOURCE_FLOW_MICRO_PENALTIES.spillage * 1.0
+        )
         assert double["spillage_cost"] == pytest.approx(2.0 * single["spillage_cost"])
         # water_withdrawal uses rho_max_acum (held fixed) → unchanged.
         assert double["water_withdrawal_violation_cost"] == pytest.approx(
@@ -2027,10 +2136,18 @@ class TestHydroPenaltyCosts:
         from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
         low = hydro_penalty_block(
-            rho_avg=1.0, rho_max_acum=1.0, penalid_costs={}, max_deficit_cost=100.0
+            rho_avg=1.0,
+            rho_max_acum=1.0,
+            penalid_costs={},
+            max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         high = hydro_penalty_block(
-            rho_avg=1.0, rho_max_acum=3.0, penalid_costs={}, max_deficit_cost=100.0
+            rho_avg=1.0,
+            rho_max_acum=3.0,
+            penalid_costs={},
+            max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         assert high["water_withdrawal_violation_cost"] == pytest.approx(
             3.0 * low["water_withdrawal_violation_cost"]
@@ -2051,6 +2168,7 @@ class TestHydroPenaltyCosts:
             rho_max_acum=rho_max_acum,
             penalid_costs={},
             max_deficit_cost=max_deficit_cost,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         # storage == 10 × max_deficit × rho_max_acum × 277.78 (energy-equivalent).
         expected = hard_tier_cost(max_deficit_cost) * rho_max_acum * HM3_TO_MWH_PER_RHO
@@ -2071,6 +2189,7 @@ class TestHydroPenaltyCosts:
             rho_max_acum=rho_max_acum,
             penalid_costs={},
             max_deficit_cost=max_deficit_cost,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         expected = (
             _FILLING_TARGET_DEFICIT_FRACTION
@@ -2085,7 +2204,11 @@ class TestHydroPenaltyCosts:
         from novomodelo_bridge.newave.converters.network import hydro_penalty_block
 
         costs = hydro_penalty_block(
-            rho_avg=1.0, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=100.0
+            rho_avg=1.0,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         storage = costs["storage_violation_below_cost"]
         # The storage floor is the strictest deterrent: it dominates every other
@@ -2114,6 +2237,7 @@ class TestHydroPenaltyCosts:
             rho_max_acum=2.0,
             penalid_costs=penalid,
             max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         assert costs["storage_violation_below_cost"] == pytest.approx(
             volmin_rate * 2.0 * HM3_TO_MWH_PER_RHO
@@ -2124,6 +2248,7 @@ class TestHydroPenaltyCosts:
             rho_max_acum=2.0,
             penalid_costs=penalid,
             max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         assert moved_rho_avg["storage_violation_below_cost"] == pytest.approx(
             costs["storage_violation_below_cost"]
@@ -2134,6 +2259,7 @@ class TestHydroPenaltyCosts:
             rho_max_acum=4.0,
             penalid_costs=penalid,
             max_deficit_cost=100.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         assert doubled["storage_violation_below_cost"] == pytest.approx(
             2.0 * costs["storage_violation_below_cost"]
@@ -2148,7 +2274,7 @@ class TestConvertHydroPenaltyOverrides:
         return_value={},
     )
     def test_sin_uniform_sparse_per_stage(self, _mock_penalid, tmp_path) -> None:
-        from novomodelo_bridge.core.penalties import _PEVERT
+        from novomodelo_bridge.core.penalties import SOURCE_FLOW_MICRO_PENALTIES
         from novomodelo_bridge.newave.converters.network import (
             convert_hydro_penalty_overrides,
             hydro_penalty_block,
@@ -2159,7 +2285,11 @@ class TestConvertHydroPenaltyOverrides:
         # the mocked max_deficit_cost (max custo = 500*2 = 1000). Stage 1 then
         # uses exactly the base (ρ_avg=0.6, ρ_max_acum=2.0) → no override.
         base = hydro_penalty_block(
-            rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
+            rho_avg=0.6,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=1000.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         table = convert_hydro_penalty_overrides(
             case,
@@ -2167,6 +2297,7 @@ class TestConvertHydroPenaltyOverrides:
             base_hydro_penalties=base,
             per_stage_rho_avg=[0.5, 0.6, 0.55],
             per_stage_rho_max_acum=[2.0, 2.0, 2.0],
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
         )
         assert table is not None
         df = table.to_pandas()
@@ -2184,11 +2315,53 @@ class TestConvertHydroPenaltyOverrides:
         s0 = df[df["stage_id"] == 0]
         assert s0["hydro_id"].tolist() == [0, 1]
         assert s0["spillage_cost"].nunique() == 1
-        assert s0["spillage_cost"].iloc[0] == pytest.approx(_PEVERT * 0.5)
+        assert s0["spillage_cost"].iloc[0] == pytest.approx(
+            SOURCE_FLOW_MICRO_PENALTIES.spillage * 0.5
+        )
 
         # Output obeys the (hydro_id, stage_id) ordering contract.
         ordered = df.sort_values(["hydro_id", "stage_id"]).reset_index(drop=True)
         assert df.reset_index(drop=True).equals(ordered)
+
+    @patch(
+        "novomodelo_bridge.newave.converters.network._read_penalid_costs",
+        return_value={},
+    )
+    def test_the_given_flow_micro_penalties_follow_the_stage_rho(
+        self, _mock_penalid, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import (
+            convert_hydro_penalty_overrides,
+            hydro_penalty_block,
+        )
+
+        case = make_case(tmp_path, sistema=_make_sistema_mock())
+        default_base = hydro_penalty_block(
+            rho_avg=0.6,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=1000.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
+        )
+        table = convert_hydro_penalty_overrides(
+            case,
+            hydro_ids=[0],
+            base_hydro_penalties=default_base,
+            per_stage_rho_avg=[0.5, 0.6, 0.55],
+            per_stage_rho_max_acum=[2.0, 2.0, 2.0],
+            micro_penalties=_GIVEN_MICRO_PENALTIES,
+        )
+        assert table is not None
+        df = table.to_pandas()
+
+        assert df["stage_id"].tolist() == [0, 1, 2]
+        assert df["spillage_cost"].tolist() == [
+            pytest.approx(0.0004 * rho) for rho in (0.5, 0.6, 0.55)
+        ]
+        assert df["turbined_cost"].tolist() == [
+            pytest.approx(0.0005 * rho) for rho in (0.5, 0.6, 0.55)
+        ]
+        assert df["diversion_cost"].tolist() == [0.0, 0.0, 0.0]
 
     @patch(
         "novomodelo_bridge.newave.converters.network._read_penalid_costs",
@@ -2204,10 +2377,18 @@ class TestConvertHydroPenaltyOverrides:
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
         base = hydro_penalty_block(
-            rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
+            rho_avg=0.6,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=1000.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         moved = hydro_penalty_block(
-            rho_avg=0.6, rho_max_acum=3.0, penalid_costs={}, max_deficit_cost=1000.0
+            rho_avg=0.6,
+            rho_max_acum=3.0,
+            penalid_costs={},
+            max_deficit_cost=1000.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         table = convert_hydro_penalty_overrides(
             case,
@@ -2215,6 +2396,7 @@ class TestConvertHydroPenaltyOverrides:
             base_hydro_penalties=base,
             per_stage_rho_avg=[0.6, 0.6, 0.6],
             per_stage_rho_max_acum=[2.0, 2.0, 3.0],
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
         )
         assert table is not None
         df = table.to_pandas()
@@ -2250,7 +2432,11 @@ class TestConvertHydroPenaltyOverrides:
         case = make_case(tmp_path, sistema=_make_sistema_mock())
         # max_deficit_cost from the mocked deficit df (max custo = 500*2 = 1000).
         base = hydro_penalty_block(
-            rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
+            rho_avg=0.6,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=1000.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
         # Every stage uses exactly the base ρ → fully sparse → None.
         table = convert_hydro_penalty_overrides(
@@ -2259,6 +2445,7 @@ class TestConvertHydroPenaltyOverrides:
             base_hydro_penalties=base,
             per_stage_rho_avg=[0.6, 0.6],
             per_stage_rho_max_acum=[2.0, 2.0],
+            micro_penalties=DEFAULT_MICRO_PENALTIES,
         )
         assert table is None
 
@@ -2274,7 +2461,11 @@ class TestConvertHydroPenaltyOverrides:
         past_the_count = _deficit_rows((1, "SE", 0, [500.0, 1000.0, 9999.0])).iloc[[2]]
         with_tier_3 = pd.concat([frame, past_the_count], ignore_index=True)
         base = hydro_penalty_block(
-            rho_avg=0.6, rho_max_acum=2.0, penalid_costs={}, max_deficit_cost=1000.0
+            rho_avg=0.6,
+            rho_max_acum=2.0,
+            penalid_costs={},
+            max_deficit_cost=1000.0,
+            flow_micro_penalties=DEFAULT_MICRO_PENALTIES.flow,
         )
 
         def overrides(deficit: pd.DataFrame) -> pa.Table | None:
@@ -2285,6 +2476,7 @@ class TestConvertHydroPenaltyOverrides:
                 base_hydro_penalties=base,
                 per_stage_rho_avg=[0.5, 0.6, 0.55],
                 per_stage_rho_max_acum=[2.0, 2.0, 2.0],
+                micro_penalties=DEFAULT_MICRO_PENALTIES,
             )
 
         unchanged = overrides(frame)
@@ -2345,3 +2537,250 @@ class TestNetworkInputFindings:
             assert _read_penalid_costs(case) == {}
 
         assert [d.code for d in found] == ["penalid-unreadable"]
+
+
+# ---------------------------------------------------------------------------
+# Micro-penalty values
+# ---------------------------------------------------------------------------
+
+_ZERO_REFUSED_ENTRIES = (
+    "INTERCAMBIO",
+    "VERTIMENTO EM PERIODOS INDIV.",
+    "EXCESSO DE ENERGIA",
+)
+_UNUSED_ENTRIES = (
+    "VERTIMENTO FIO DAGUA",
+    "VERTIMENTO CONTROLAVEL",
+    "CORTE DE GERACAO EOLICA",
+)
+_ZERO_VALUE = ".000000"
+_BLANK_VALUE = ""
+_NEGATIVE_VALUE = "-.00010"  # the reader takes columns 33 to 39
+
+
+class TestMicropenaltyValues:
+    """``micropenalty_values``: the file's R$/MWh values, else NEWAVE's defaults."""
+
+    @staticmethod
+    def _values(
+        tmp_path: Path, entries: Sequence[tuple[str, str]]
+    ) -> tuple[MicroPenalties, list[Diagnostic]]:
+        from novomodelo_bridge.core.diagnostics import collect
+        from novomodelo_bridge.newave.converters.network import micropenalty_values
+
+        path = write_micropenalidades(tmp_path / "micropenalidades.dat", entries)
+        case = make_case(make_nw_files(tmp_path, micropenalidades=path))
+        with collect() as found:
+            return micropenalty_values(case), found
+
+    def test_a_deck_without_the_file_gets_the_defaults_silently(self, tmp_path) -> None:
+        from novomodelo_bridge.core.diagnostics import collect
+        from novomodelo_bridge.newave.converters.network import (
+            DEFAULT_MICRO_PENALTIES,
+            micropenalty_values,
+        )
+
+        with collect() as found:
+            result = micropenalty_values(make_case(tmp_path))
+
+        assert result == DEFAULT_MICRO_PENALTIES
+        assert found == []
+
+    def test_the_user_guide_values_are_used_and_reported(self, tmp_path) -> None:
+        from novomodelo_bridge.core.diagnostics import Severity
+        from novomodelo_bridge.core.penalties import FlowMicroPenalties
+        from novomodelo_bridge.newave.converters.network import MicroPenalties
+
+        result, [info] = self._values(tmp_path, MICROPENALIDADES_GUIDE_ENTRIES)
+
+        assert result == MicroPenalties(
+            exchange=0.000273,
+            excess=0.000355,
+            flow=FlowMicroPenalties(
+                spillage=0.000300, turbined=0.000333, diversion=0.0
+            ),
+        )
+        assert info.code == "newave-micropenalties-read"
+        assert info.severity is Severity.INFO
+        assert info.title == "Micro-penalties taken from micropenalidades.dat (8)"
+        assert info.remediation is None
+        assert info.table is not None
+        assert info.table.columns == ["Entry", "Value (R$/MWh)", "Used for"]
+        assert info.table.rows == [
+            ["INTERCAMBIO", 0.000273, "Exchange between submarkets"],
+            ["VERTIMENTO FIO DAGUA", 0.000300, "Not used"],
+            ["VERTIMENTO CONTROLAVEL", 0.000327, "Not used"],
+            ["VERTIMENTO EM PERIODOS INDIV.", 0.000300, "Spillage at every hydro"],
+            ["TURBINAMENTO EM PERIODOS INDIV.", 0.000333, "Turbining at every hydro"],
+            ["CORTE DE GERACAO EOLICA", 0.000344, "Not used"],
+            ["EXCESSO DE ENERGIA", 0.000355, "Excess energy at every real submarket"],
+            ["VOLUME DESV. CANAL DE DESVIO", 0.0, "Diverted water at every hydro"],
+        ]
+
+    def test_each_used_entry_feeds_its_own_value_and_the_others_feed_nothing(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.core.penalties import FlowMicroPenalties
+        from novomodelo_bridge.newave.converters.network import MicroPenalties
+
+        distinct = [
+            (label, f".0000{index}{index}")
+            for index, (label, _) in enumerate(MICROPENALIDADES_GUIDE_ENTRIES, start=1)
+        ]
+
+        result, _ = self._values(tmp_path, distinct)
+
+        assert result == MicroPenalties(
+            exchange=0.000011,
+            excess=0.000077,
+            flow=FlowMicroPenalties(
+                spillage=0.000044, turbined=0.000055, diversion=0.000088
+            ),
+        )
+
+    def test_an_absent_entry_keeps_its_default_and_a_blank_one_reads_zero(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.core.penalties import FlowMicroPenalties
+        from novomodelo_bridge.newave.converters.network import (
+            DEFAULT_MICRO_PENALTIES as default,
+        )
+        from novomodelo_bridge.newave.converters.network import MicroPenalties
+
+        result, [info] = self._values(
+            tmp_path,
+            [
+                ("INTERCAMBIO", ".000400"),
+                ("TURBINAMENTO EM PERIODOS INDIV.", _BLANK_VALUE),
+            ],
+        )
+
+        assert result == MicroPenalties(
+            exchange=0.0004,
+            excess=default.excess,
+            flow=FlowMicroPenalties(
+                spillage=default.flow.spillage,
+                turbined=0.0,
+                diversion=default.flow.diversion,
+            ),
+        )
+        assert info.title == "Micro-penalties taken from micropenalidades.dat (2)"
+        assert info.table is not None
+        assert [row[:2] for row in info.table.rows] == [
+            ["INTERCAMBIO", 0.0004],
+            ["TURBINAMENTO EM PERIODOS INDIV.", 0.0],
+        ]
+
+    def test_a_file_that_gives_no_entry_changes_nothing_and_is_silent(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import DEFAULT_MICRO_PENALTIES
+
+        result, found = self._values(tmp_path, [])
+
+        assert result == DEFAULT_MICRO_PENALTIES
+        assert found == []
+
+    @pytest.mark.parametrize(
+        "value", [_ZERO_VALUE, _BLANK_VALUE], ids=["zero", "blank"]
+    )
+    @pytest.mark.parametrize("entry", _ZERO_REFUSED_ENTRIES)
+    def test_a_zero_novomodelo_refuses_names_the_file_and_the_entry(
+        self, tmp_path, entry: str, value: str
+    ) -> None:
+        with pytest.raises(UnsupportedSourceError, match="positive") as raised:
+            self._values(tmp_path, [(entry, value)])
+
+        assert raised.value.path == "micropenalidades.dat"
+        assert raised.value.field == entry
+        assert "micropenalidades.dat" in str(raised.value)
+        assert entry in str(raised.value)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            *_ZERO_REFUSED_ENTRIES,
+            *_UNUSED_ENTRIES,
+            "TURBINAMENTO EM PERIODOS INDIV.",
+            "VOLUME DESV. CANAL DE DESVIO",
+        ],
+    )
+    def test_a_negative_value_is_malformed_in_every_entry(
+        self, tmp_path, entry: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as raised:
+            self._values(tmp_path, [(entry, _NEGATIVE_VALUE)])
+
+        assert raised.value.path == "micropenalidades.dat"
+        assert raised.value.field == entry
+        assert "micropenalidades.dat" in str(raised.value)
+        assert entry in str(raised.value)
+
+    def test_a_refusal_stops_the_conversion_even_when_the_other_entries_are_valid(
+        self, tmp_path
+    ) -> None:
+        entries = [
+            (
+                label,
+                _NEGATIVE_VALUE if label == "VOLUME DESV. CANAL DE DESVIO" else value,
+            )
+            for label, value in MICROPENALIDADES_GUIDE_ENTRIES
+        ]
+
+        with pytest.raises(FieldParseError, match="VOLUME DESV. CANAL DE DESVIO"):
+            self._values(tmp_path, entries)
+
+    @pytest.mark.parametrize("entry", _UNUSED_ENTRIES)
+    def test_a_zero_in_an_entry_the_conversion_does_not_use_changes_nothing(
+        self, tmp_path, entry: str
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import DEFAULT_MICRO_PENALTIES
+
+        result, _ = self._values(tmp_path, [(entry, _ZERO_VALUE)])
+
+        assert result == DEFAULT_MICRO_PENALTIES
+
+    @pytest.mark.parametrize(
+        ("entry", "field"),
+        [
+            ("TURBINAMENTO EM PERIODOS INDIV.", "turbined"),
+            ("VOLUME DESV. CANAL DE DESVIO", "diversion"),
+        ],
+    )
+    def test_a_zero_turbining_or_diversion_price_converts_as_zero(
+        self, tmp_path, entry: str, field: str
+    ) -> None:
+        from novomodelo_bridge.newave.converters.network import DEFAULT_MICRO_PENALTIES
+
+        result, _ = self._values(tmp_path, [(entry, _ZERO_VALUE)])
+
+        assert getattr(result.flow, field) == 0.0
+        assert result.exchange == DEFAULT_MICRO_PENALTIES.exchange
+        assert result.excess == DEFAULT_MICRO_PENALTIES.excess
+
+    def test_an_unreadable_file_falls_back_to_the_defaults_with_a_warning(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.core.diagnostics import Severity, collect
+        from novomodelo_bridge.newave.converters.network import (
+            DEFAULT_MICRO_PENALTIES,
+            micropenalty_values,
+        )
+
+        case = make_case(
+            make_nw_files(tmp_path, micropenalidades=tmp_path / "micropenalidades.dat")
+        )
+
+        with (
+            patch(
+                "novomodelo_bridge.newave.case.Micropenalidades.read",
+                side_effect=ValueError,
+            ),
+            collect() as found,
+        ):
+            result = micropenalty_values(case)
+
+        assert result == DEFAULT_MICRO_PENALTIES
+        [warning] = found
+        assert warning.code == "micropenalidades-unreadable"
+        assert warning.severity is Severity.WARNING

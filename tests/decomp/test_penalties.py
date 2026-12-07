@@ -45,7 +45,7 @@ _FLOW_SLACKS = {
 
 def test_default_flow_micro_costs_are_decomp_defaults() -> None:
     assert flow_micro_costs() == FlowMicroCosts(
-        spillage_cost=0.00036, turbined_cost=0.000396, diversion_cost=0.00036
+        spillage_cost=0.00036, turbined_cost=0.000396, diversion_cost=0.0
     )
 
 

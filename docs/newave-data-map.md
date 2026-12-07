@@ -30,6 +30,7 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 | `cvar.dat` (opcional) |  | ● |  |  |
 | `shist.dat` (opcional) | ● | ● |  |  |
 | `adterm.dat` (opcional) |  |  |  | ● |
+| `micropenalidades.dat` (opcional) |  |  | ● |  |
 | `estacao-bombeamento.csv` (opcional) |  |  | ● |  |
 
 ### `system/`
@@ -53,6 +54,7 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 | `c_adic.dat` (opcional) | ● |  |  |  |  |  |  |  |  |  |
 | `volref_saz.dat` (opcional) |  |  |  | ● |  |  | ● |  |  |  |
 | `adterm.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |
+| `micropenalidades.dat` (opcional) |  | ● |  |  |  |  |  |  |  |  |
 | `polinjus.csv` (opcional) |  |  |  |  | ● |  |  | ● |  |  |
 | `volumes-referencia.csv` (opcional) |  |  |  |  | ● | ● |  |  |  |  |
 | `tratamento-fpha.csv` (opcional) |  |  |  |  | ● |  |  |  |  |  |
@@ -97,6 +99,7 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 | `c_adic.dat` (opcional) |  |  |  |  |  | ● |  |  | ● |  |
 | `agrint.dat` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
 | `re.dat` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
+| `micropenalidades.dat` (opcional) |  |  |  |  |  |  | ● |  |  |  |
 | `restricao-eletrica.csv` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
 | `restricao-vazao.csv` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
 | `restricao-vazao-limites-lpp.csv` (opcional) |  |  |  |  |  |  |  | ● | ● |  |
@@ -185,22 +188,22 @@ Um estágio mensal por mês do horizonte do caso (estudo e pós-estudo), com blo
 
 ### `penalties.json`
 
-**Lê:** `sistema.dat`, `penalid.dat` (opcional), `hidr.dat`, `confhd.dat`, `modif.dat` (opcional), `exph.dat` (opcional), `dger.dat`, `estacao-bombeamento.csv` (opcional)  
+**Lê:** `sistema.dat`, `penalid.dat` (opcional), `hidr.dat`, `confhd.dat`, `modif.dat` (opcional), `exph.dat` (opcional), `dger.dat`, `estacao-bombeamento.csv` (opcional), `micropenalidades.dat` (opcional)  
 **Quando:** sempre.  
 **Esquema:** [penalties.schema.json](https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/penalties.schema.json) · **Código:** `src/novomodelo_bridge/newave/converters/network.py`
 
-Penalidades globais: custo de déficit de `sistema.dat`, micropenalidades internas do NEWAVE (manual v30, §3.24) e penalidades de `penalid.dat` convertidas de R$/MWh para o domínio de vazão com as produtibilidades do SIN. O maior custo de déficit citado nos campos é o maior custo dos patamares declarados (1 a `numero_patamares_deficit`) dos submercados não fictícios.
+Penalidades globais: custo de déficit de `sistema.dat`, micropenalidades de `micropenalidades.dat` (ou as internas do NEWAVE, manual v30 §3.24, no que o arquivo não traz) e penalidades de `penalid.dat` convertidas de R$/MWh para o domínio de vazão com as produtibilidades do SIN. O maior custo de déficit citado nos campos é o maior custo dos patamares declarados (1 a `numero_patamares_deficit`) dos submercados não fictícios.
 
 | Campo | Origem | Transformação |
 | --- | --- | --- |
 | `bus.deficit_segments[].cost` | `sistema.dat` › `custo_deficit · custo`, `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · ficticio` | Custo do primeiro patamar declarado do submercado não fictício de menor código, em R$/MWh, sem conversão. Um único segmento sem profundidade. |
 | `bus.deficit_segments[].depth_mw` | — *(sempre nulo)* | Sempre nulo: o segmento global é ilimitado; as profundidades por patamar ficam em `system/buses.json`. |
-| `bus.excess_cost` | — *(constante)* | Sempre 0.000355 R$/MWh (pEXC, excesso de energia). Domínio de energia, sem fator de produtibilidade. |
-| `line.exchange_cost` | — *(constante)* | Sempre 0.000273 R$/MWh (pINT, intercâmbio). Sem fator de produtibilidade. |
+| `bus.excess_cost` | `micropenalidades.dat` › `excesso_energia` | A entrada EXCESSO DE ENERGIA de `micropenalidades.dat` em R$/MWh; sem a entrada ou sem o arquivo, 0.000355 (pEXC). Domínio de energia, sem fator de produtibilidade. |
+| `line.exchange_cost` | `micropenalidades.dat` › `intercambio` | A entrada INTERCAMBIO de `micropenalidades.dat` em R$/MWh; sem a entrada ou sem o arquivo, 0.000273 (pINT). Sem fator de produtibilidade. |
 | `non_controllable_source.curtailment_cost` | — *(constante)* | Sempre 0 R$/MWh (pCORTEOL, corte de geração não simulada), no lugar do 0.000344 do modelo de origem, para o corte ser a saída de sobra mais barata. Sem fator de produtibilidade. |
-| `hydro.spillage_cost` | `hidr.dat` › `cadastro · produtibilidade_especifica`, `hidr.dat` › `cadastro · volume_minimo`, `hidr.dat` › `cadastro · volume_maximo`, `hidr.dat` › `cadastro · canal_fuga_medio` | 0.000300 (pEVERT, coluna NEWAVE individualizado) × PROD_MEDIA_SIN, a média da produtibilidade equivalente volume mínimo→máximo (PRODT) sobre as usinas ativas, zeros incluídos. Resultado em R$/(m³/s·h). |
-| `hydro.turbined_cost` | `hidr.dat` › `cadastro · produtibilidade_especifica`, `hidr.dat` › `cadastro · volume_minimo`, `hidr.dat` › `cadastro · volume_maximo`, `hidr.dat` › `cadastro · canal_fuga_medio` | 0.000333 (pTURB) × PROD_MEDIA_SIN. |
-| `hydro.diversion_cost` | `hidr.dat` › `cadastro · produtibilidade_especifica`, `hidr.dat` › `cadastro · volume_minimo`, `hidr.dat` › `cadastro · volume_maximo`, `hidr.dat` › `cadastro · canal_fuga_medio` | 0.000300 (pCDESV, volume desviado) × PROD_MEDIA_SIN. |
+| `hydro.spillage_cost` | `hidr.dat` › `cadastro · produtibilidade_especifica`, `hidr.dat` › `cadastro · volume_minimo`, `hidr.dat` › `cadastro · volume_maximo`, `hidr.dat` › `cadastro · canal_fuga_medio`, `micropenalidades.dat` › `vertimento_periodos_individualizados` | A entrada VERTIMENTO EM PERIODOS INDIV. de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000300 (pEVERT, coluna NEWAVE individualizado). Vezes PROD_MEDIA_SIN, a média da produtibilidade equivalente volume mínimo→máximo (PRODT) sobre as usinas ativas, zeros incluídos. Resultado em R$/(m³/s·h). |
+| `hydro.turbined_cost` | `hidr.dat` › `cadastro · produtibilidade_especifica`, `hidr.dat` › `cadastro · volume_minimo`, `hidr.dat` › `cadastro · volume_maximo`, `hidr.dat` › `cadastro · canal_fuga_medio`, `micropenalidades.dat` › `turbinamento_periodos_individualizados` | A entrada TURBINAMENTO EM PERIODOS INDIV. de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000333 (pTURB). Vezes PROD_MEDIA_SIN. |
+| `hydro.diversion_cost` | `hidr.dat` › `cadastro · produtibilidade_especifica`, `hidr.dat` › `cadastro · volume_minimo`, `hidr.dat` › `cadastro · volume_maximo`, `hidr.dat` › `cadastro · canal_fuga_medio`, `micropenalidades.dat` › `volume_desviado_canal_desvio` | A entrada VOLUME DESV. CANAL DE DESVIO de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000300 (pCDESV). Vezes PROD_MEDIA_SIN. |
 | `hydro.turbined_violation_below_cost` | `penalid.dat` › `TURBMN · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo`, `hidr.dat` › `cadastro · produtibilidade_especifica` | TURBMN (primeiro valor não nulo de `penalid.dat`; sem registro, 10 × maior custo de déficit) × PROD_MEDIA_SIN. |
 | `hydro.outflow_violation_below_cost` | `penalid.dat` › `VAZMIN · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo`, `hidr.dat` › `cadastro · produtibilidade_especifica` | VAZMIN (sem registro, 10 × maior custo de déficit) × PROD_MEDIA_SIN. |
 | `hydro.outflow_violation_above_cost` | `penalid.dat` › `TURBMX · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo`, `hidr.dat` › `cadastro · produtibilidade_especifica` | TURBMX (sem registro, 10 × maior custo de déficit) × PROD_MEDIA_SIN. |
@@ -251,7 +254,7 @@ Uma barra por submercado de `sistema.dat` (fictícios incluídos), com os patama
 
 ### `system/lines.json`
 
-**Lê:** `sistema.dat`, `dger.dat`, `ree.dat`  
+**Lê:** `sistema.dat`, `dger.dat`, `ree.dat`, `micropenalidades.dat` (opcional)  
 **Quando:** sempre.  
 **Esquema:** [lines.schema.json](https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/lines.schema.json) · **Código:** `src/novomodelo_bridge/newave/converters/network.py`
 
@@ -266,7 +269,7 @@ Uma linha por par não ordenado de submercados presente em `limites_intercambio`
 | `lines[].target_bus_id` | `sistema.dat` › `limites_intercambio · submercado_para` *(derivado)* | Id Novomodelo do maior código do par. |
 | `lines[].capacity.direct_mw` | `sistema.dat` › `limites_intercambio · valor`, `sistema.dat` › `limites_intercambio · sentido`, `sistema.dat` › `limites_intercambio · flag`, `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `ano_inicio_estudo` | Limite (MW) no sentido menor→maior código no mês de início do estudo (`sentido` 0 é de→para, 1 é para→de), só dos registros com `flag` 0. Sem linha nessa data usa a primeira data com valor; par sem linha recebe 0. |
 | `lines[].capacity.reverse_mw` | `sistema.dat` › `limites_intercambio · valor`, `sistema.dat` › `limites_intercambio · sentido`, `sistema.dat` › `limites_intercambio · flag`, `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `ano_inicio_estudo` | Limite (MW) no sentido maior→menor código, mesma regra de data. |
-| `lines[].exchange_cost` | `sistema.dat` › `custo_deficit · ficticio` | Presente só em linhas que tocam um submercado fictício: 0.000273 × 0.5, meia pINT, para que uma rota real→fictício→real custe o mesmo que o intercâmbio direto. Demais linhas usam o valor global de `penalties.json`. |
+| `lines[].exchange_cost` | `sistema.dat` › `custo_deficit · ficticio`, `micropenalidades.dat` › `intercambio` | Presente só em linhas que tocam um submercado fictício: metade (× 0.5) da entrada INTERCAMBIO de `micropenalidades.dat`, ou de 0.000273 (pINT) sem a entrada ou sem o arquivo, para que uma rota real→fictício→real custe o mesmo que o intercâmbio direto. Demais linhas usam o valor global de `penalties.json`. |
 
 ### `system/thermals.json`
 
@@ -329,7 +332,7 @@ Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operação — `EX
 | `hydros[].diversion` | `dger.dat` › `canal_desvio`, `modif.dat` › `CDESVIO · codigo_usina_jusante`, `modif.dat` › `CDESVIO · limite_vazao` | Canal de desvio declarado por `CDESVIO` no bloco `USINA` da usina, com `downstream_id` da usina de jusante do canal e `max_flow_m3s` igual à vazão máxima do registro, ou nulo (sem limite) quando ela vale 9 999 999 m³/s ou mais, o valor do NEWAVE para canal sem limite (diagnóstico `diversion-channel-unlimited`). Só `CDESVIO` declara canal: o código `desvio` de `hidr.dat` sozinho não declara. Nulo quando `canal_desvio` vale 0 (diagnóstico `dger-switch-off`) e quando o registro não tem vazão máxima (ou a traz ilegível) ou a usina de jusante do canal está fora do caso (diagnóstico `diversion-channel-dropped`). Os desvios de água de `dsvagua.dat` não são canais: viram retirada por estágio (`water_withdrawal_m3s` em `constraints/hydro_bounds.parquet`). |
 | `hydros[].filling` | `exph.dat` › `data_inicio_enchimento`, `exph.dat` › `duracao_enchimento`, `exph.dat` › `volume_morto` | Nulo para usinas existentes e para usina NE cujo `duracao_enchimento` é zero; usina NE admitida com enchimento de volume morto recebe o bloco com `start_stage_id` e `filling_min_rate_m3s`. Também é nulo para a usina NE com `volume_morto` de 100 ou mais, de volume morto já cheio, que nada tem a encher (aviso informativo `ne-filling-dead-volume-full`, no lugar de `ne-filling-plant`), e para o enchimento que começa no corte de um horizonte redimensionado ou depois dele; nos dois casos a usina mantém o `entry_stage_id`. |
 | `hydros[].filling.start_stage_id` | `exph.dat` › `data_inicio_enchimento`, `dger.dat` › `ano_inicio_estudo`, `dger.dat` › `mes_inicio_estudo` *(derivado; condicional: somente para usina NE com registro de enchimento em `exph.dat`, `duracao_enchimento` maior que zero e `volume_morto` menor que 100)* | Estágio 0-based do mês de `data_inicio_enchimento`, limitado a 0 quando anterior ao início do estudo. |
-| `hydros[].filling.filling_min_rate_m3s` | `exph.dat` › `volume_morto`, `exph.dat` › `data_inicio_enchimento`, `exph.dat` › `duracao_enchimento`, `hidr.dat` › `volume_minimo`, `dger.dat` › `ano_inicio_estudo`, `dger.dat` › `mes_inicio_estudo` *(condicional: somente para usina NE com registro de enchimento em `exph.dat`, `duracao_enchimento` maior que zero e `volume_morto` menor que 100)* | Taxa constante (m³/s) que leva o armazenamento de `volume_morto` % de `min_storage_hm3` até `min_storage_hm3` ao longo da janela de enchimento: volume restante dividido pela soma, nos estágios da janela dentro do horizonte do caso, do fator hm³ por (m³/s) de cada mês civil. Enchimento ainda em curso no fim do caso enche à taxa que atinge `min_storage_hm3` no último estágio do caso. |
+| `hydros[].filling.filling_min_rate_m3s` | `exph.dat` › `volume_morto`, `exph.dat` › `data_inicio_enchimento`, `exph.dat` › `duracao_enchimento`, `hidr.dat` › `volume_minimo`, `dger.dat` › `ano_inicio_estudo`, `dger.dat` › `mes_inicio_estudo` *(condicional: somente para usina NE com registro de enchimento em `exph.dat`, `duracao_enchimento` maior que zero e `volume_morto` menor que 100)* | Taxa constante (m³/s) que leva o armazenamento de `volume_morto` % de `min_storage_hm3` até `min_storage_hm3` ao longo da janela de enchimento: volume restante dividido pela soma, sobre cada mês civil da janela de `exph.dat`, do fator hm³ por (m³/s), inclusive os meses depois do último estágio do caso. Enchimento ainda em curso no fim do caso mantém a taxa do deck, e o caso termina com a usina parcialmente cheia. |
 | `hydros[].efficiency` | `dger.dat` › `funcao_producao_uhe`, `hidr.dat` › `produtibilidade_especifica`, `hidr.dat` › `a0_volume_cota … a4_volume_cota`, `modif.dat` › `VOLCOTA · coeficientes a0 a a4` | Nulo para usinas fora da FPHA (caso linear ou usina sem polinômio cota-volume / produtibilidade específica / capacidade nominal); para usinas `fpha`, o bloco com `type` e `value`. |
 | `hydros[].efficiency.type` | — *(constante)* | Sempre `constant`. |
 | `hydros[].efficiency.value` | `hidr.dat` › `produtibilidade_especifica` | Rendimento adimensional da turbina `produtibilidade_especifica / 0,00981` (ρ_esp do NEWAVE já embute g/1000), limitado a 1,0 com aviso quando o cadastro implica valor maior. |
@@ -645,7 +648,7 @@ Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de
 
 ### `constraints/penalty_overrides_hydro.parquet`
 
-**Lê:** `sistema.dat`, `penalid.dat` (opcional), `hidr.dat`, `confhd.dat`, `modif.dat` (opcional), `exph.dat` (opcional), `dger.dat`  
+**Lê:** `sistema.dat`, `penalid.dat` (opcional), `hidr.dat`, `confhd.dat`, `modif.dat` (opcional), `exph.dat` (opcional), `dger.dat`, `micropenalidades.dat` (opcional)  
 **Quando:** somente quando alguma usina ativa tem registro CFUGA ou CMONT em `modif.dat` que faça a PROD_MEDIA_SIN de algum estágio diferir da global; a tabela é esparsa e só carrega as colunas que diferem  
 **Código:** `src/novomodelo_bridge/newave/converters/network.py`
 
@@ -655,9 +658,9 @@ Recalcula o bloco `hydro` de `penalties.json` com a PROD_MEDIA_SIN de cada está
 | --- | --- | --- |
 | `hydro_id` | `confhd.dat` › `usinas · codigo_usina` *(derivado)* | Toda usina hidráulica ativa, em ordem crescente de id, repetida para cada estágio que difere. |
 | `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Somente os estágios em que ao menos uma coluna difere do valor global. |
-| `spillage_cost` | `modif.dat` › `CFUGA`, `modif.dat` › `CMONT`, `hidr.dat` › `cadastro · produtibilidade_especifica` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | 0.000300 × PROD_MEDIA_SIN do estágio (PRODT média com o canal de fuga/cota de montante de CFUGA/CMONT vigentes). |
-| `turbined_cost` | `modif.dat` › `CFUGA`, `modif.dat` › `CMONT`, `hidr.dat` › `cadastro · produtibilidade_especifica` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | 0.000333 × PROD_MEDIA_SIN do estágio. |
-| `diversion_cost` | `modif.dat` › `CFUGA`, `modif.dat` › `CMONT`, `hidr.dat` › `cadastro · produtibilidade_especifica` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | 0.000300 × PROD_MEDIA_SIN do estágio. |
+| `spillage_cost` | `modif.dat` › `CFUGA`, `modif.dat` › `CMONT`, `hidr.dat` › `cadastro · produtibilidade_especifica`, `micropenalidades.dat` › `vertimento_periodos_individualizados` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | A mesma entrada de `micropenalidades.dat` (ou o 0.000300 padrão) × PROD_MEDIA_SIN do estágio (PRODT média com o canal de fuga/cota de montante de CFUGA/CMONT vigentes). |
+| `turbined_cost` | `modif.dat` › `CFUGA`, `modif.dat` › `CMONT`, `hidr.dat` › `cadastro · produtibilidade_especifica`, `micropenalidades.dat` › `turbinamento_periodos_individualizados` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | A mesma entrada de `micropenalidades.dat` (ou o 0.000333 padrão) × PROD_MEDIA_SIN do estágio. |
+| `diversion_cost` | `modif.dat` › `CFUGA`, `modif.dat` › `CMONT`, `hidr.dat` › `cadastro · produtibilidade_especifica`, `micropenalidades.dat` › `volume_desviado_canal_desvio` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | A mesma entrada de `micropenalidades.dat` (ou o 0.000300 padrão) × PROD_MEDIA_SIN do estágio. |
 | `turbined_violation_below_cost` | `penalid.dat` › `TURBMN · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo`, `modif.dat` › `CFUGA`, `modif.dat` › `CMONT` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | TURBMN (ou 10 × maior custo de déficit) × PROD_MEDIA_SIN do estágio. |
 | `outflow_violation_below_cost` | `penalid.dat` › `VAZMIN · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo`, `modif.dat` › `CFUGA`, `modif.dat` › `CMONT` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | VAZMIN (ou 10 × maior custo de déficit) × PROD_MEDIA_SIN do estágio. |
 | `outflow_violation_above_cost` | `penalid.dat` › `TURBMX · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo`, `modif.dat` › `CFUGA`, `modif.dat` › `CMONT` *(condicional: somente quando o valor do estágio difere de `penalties.json`)* | TURBMX (ou 10 × maior custo de déficit) × PROD_MEDIA_SIN do estágio. |
@@ -907,7 +910,7 @@ O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações
 - `convergência e gestão de cortes (tolerancia, delta_zinf, delta_zsup, deltas_consecutivos, converge_no_zero, num_minimo_iteracoes, inicio_teste_convergencia, desconsidera_convergencia_estatistica, considera_zsup_min_convergencia, iteracao_para_simulacao_final, aproveitamento_bases_backward, janela_de_cortes, periodos_manutencao_cortes, eliminacao_cortes, fcf_pos_estudo, mes_inicio_pre_estudo)` — *não lido.* O bridge fixa apenas `iteration_limit` (de `num_max_iteracoes`) e o liga/desliga da seleção de cortes; critérios de parada por gap e janelas de cortes ficam nos defaults do Novomodelo. `num_anos_pre_estudo` é convertido em `pre_study_stages`, mas `mes_inicio_pre_estudo` não é lido.
 - `modelo estocástico de afluências (tipo_geracao_enas, matriz_correlacao_espacial, reducao_automatica_ordem, considera_tendencia_hidrologica_calculo_politica, considera_tendencia_hidrologica_sim_final, tipo_reamostragem_cenarios, passo_reamostragem_cenarios, momento_reamostragem, aberturas_variaveis, num_anos_pos_sim_final, agregacao_simulacao_final, simulacao_final_com_data, representacao_agregacao, el_nino, enso)` — *não lido.* O Novomodelo estima o PAR(p) a partir de `scenarios/inflow_history.parquet` com sua própria seleção de ordem (`estimation.order_selection`); só `ordem_maxima_parp`, `consideracao_media_anual_afluencias`, `num_series_sinteticas` e `considera_reamostragem_cenarios` são espelhados. A tendência hidrológica é sempre emitida (`hydros[].recent_inflows` de `boundary_conditions.json`) quando `vazpast.dat` existe, sem consultar os flags.
 - `flags de recursos não convertidos (restricao_itaipu, restricoes_rhv, restricao_lpp_*, restricoes_emissao_gee, restricoes_fornecimento_gas, sar, bid, modif_automatica_adterm, sazonaliza_vminp, correcao_desvio)` — *não lido.* Ativam recursos que o conversor não converte (RHV, LPP, SAR, GEE, gás, ADTERM automático), logo não há o que ligar ou desligar. Os flags de `ghmin.dat`, `c_adic.dat`, `agrint.dat`, `re.dat`, `restricao-eletrica.csv`, `restricao-vazao.csv` (`restricoes_rhq`), vazão mínima, vazão máxima (`restricao_defluencia`, registros `VAZMAXT` de `modif.dat`), turbinamento e canal de desvio são honrados: um arquivo ou registro presente com o flag desligado é ignorado e reportado (diagnóstico `dger-switch-off`); linha ausente conta como ligada, exceto `restricao_defluencia` e `restricoes_rhq`, cujo valor ausente conta como 0 (desligado), como o NEWAVE lê um campo vazio.
-- `operação e penalidades internas (perdas_rede_transmissao, considera_geracao_eolica, penalidade_corte_geracao_eolica, estacoes_bombeamento, representacao_submotorizacao, calcula_volume_inicial, volume_inicial_subsistema, ordenacao_automatica, calcula_prodt_media_sin, racionamento_preventivo, primeira_profundidade_risco_deficit, segunda_profundidade_risco_deficit, equalizacao_penal_intercambio)` — *não lido.* As micro-penalidades de intercâmbio, vertimento, turbinamento, corte de eólica e excesso são escritas com os defaults internos do manual NEWAVE v30, não com o valor de `penalidade_corte_geracao_eolica`. O volume inicial vem de `confhd.dat` (`volume_inicial_percentual`); `calcula_volume_inicial`/`volume_inicial_subsistema` não são lidos.
+- `operação e penalidades internas (perdas_rede_transmissao, considera_geracao_eolica, penalidade_corte_geracao_eolica, estacoes_bombeamento, representacao_submotorizacao, calcula_volume_inicial, volume_inicial_subsistema, ordenacao_automatica, calcula_prodt_media_sin, racionamento_preventivo, primeira_profundidade_risco_deficit, segunda_profundidade_risco_deficit, equalizacao_penal_intercambio)` — *não lido.* As micro-penalidades de intercâmbio, vertimento, turbinamento, excesso e volume desviado vêm de `micropenalidades.dat` ou, sem ele, dos defaults internos do manual NEWAVE v30; o corte de eólica fica em 0, não no valor de `penalidade_corte_geracao_eolica`. O volume inicial vem de `confhd.dat` (`volume_inicial_percentual`); `calcula_volume_inicial`/`volume_inicial_subsistema` não são lidos.
 
 ### `confhd.dat`
 
@@ -1494,7 +1497,7 @@ O bridge toma, por variável, o primeiro valor `R$/MWh` não nulo do primeiro pa
 - `codigo_ree_submercado` — *não lido.* Diferenciação da penalidade por REE ou submercado. O leitor por REE existe no código mas não é chamado; `penalties.json` recebe um único valor por variável.
 - `patamar_penalidade = 2` — *não lido.* Segundo patamar de penalidade (custo por violação adicional). O Novomodelo tem uma única folga linear por variável; só o primeiro patamar é lido.
 - `patamar_carga · valor_R$_hm3` — *não lido.* Penalidade específica por patamar de carga e o valor já convertido em R$/hm³. O bridge parte sempre de `valor_R$_MWh` e faz a própria conversão de unidades.
-- `variáveis além de DESVIO, VAZMIN, GHMIN, TURBMN, TURBMX, VOLMIN e ELETRI` — *não lido.* Qualquer outra variável presente (por exemplo penalidades de intercâmbio ou de excesso) é ignorada; essas micro-penalidades são escritas com os defaults internos do NEWAVE.
+- `variáveis além de DESVIO, VAZMIN, GHMIN, TURBMN, TURBMX, VOLMIN e ELETRI` — *não lido.* Qualquer outra variável presente (por exemplo penalidades de intercâmbio ou de excesso) é ignorada; essas micro-penalidades vêm de `micropenalidades.dat` ou, sem ele, dos defaults internos do NEWAVE.
 
 ### `vazpast.dat`
 
@@ -1731,6 +1734,25 @@ Lido integralmente quando `despacho_antecipado_gnl ≠ 0`; despachos por patamar
 - `despachos · patamar` → `boundary_conditions.json` › `thermals[].commitments[].value_mw`
 - `despachos · codigo_usina` → `system/thermals.json` › `thermals[].anticipated_config`
 - `despachos · lag` → `system/thermals.json` › `thermals[].anticipated_config.lead_stages`
+
+### `micropenalidades.dat`
+
+**Estado:** convertido em parte. **Lido por:** `constraints/penalty_overrides_hydro.parquet`, `penalties.json`, `system/lines.json`.
+
+Micropenalidades (R$/MWh) de intercâmbio, vertimento, vazão turbinada, corte de eólica, excesso de energia e vazão desviada. O NEWAVE lê o arquivo pelo nome fixo no diretório do caso, sem listá-lo em `arquivos.dat`, e usa seus valores padrão quando ele falta. O bridge lê o arquivo pelo mesmo nome; uma entrada ausente, ou o arquivo ausente, usa o valor padrão do NEWAVE.
+
+- `excesso_energia` → `penalties.json` › `bus.excess_cost`
+- `intercambio` → `penalties.json` › `line.exchange_cost`
+- `vertimento_periodos_individualizados` → `penalties.json` › `hydro.spillage_cost`
+- `turbinamento_periodos_individualizados` → `penalties.json` › `hydro.turbined_cost`
+- `volume_desviado_canal_desvio` → `penalties.json` › `hydro.diversion_cost`
+- `intercambio` → `system/lines.json` › `lines[].exchange_cost`
+- `vertimento_periodos_individualizados` → `constraints/penalty_overrides_hydro.parquet` › `spillage_cost`
+- `turbinamento_periodos_individualizados` → `constraints/penalty_overrides_hydro.parquet` › `turbined_cost`
+- `volume_desviado_canal_desvio` → `constraints/penalty_overrides_hydro.parquet` › `diversion_cost`
+- `vertimento_fio_dagua` — *não lido.* Entrada de reservatório equivalente. O caso representa as usinas individualizadas, cujo vertimento usa a entrada de períodos individualizados.
+- `vertimento_controlavel` — *não lido.* Entrada de reservatório equivalente. O caso representa as usinas individualizadas, cujo vertimento usa a entrada de períodos individualizados.
+- `corte_geracao_eolica` — *não lido.* O corte de geração eólica fica em 0 em `penalties.json`, seja qual for o valor do arquivo, para o corte ser a saída de sobra mais barata.
 
 ### `indices.csv`
 
@@ -1990,11 +2012,14 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 
 ### Registros e campos do deck não convertidos
 
+- `micropenalidades.dat` › `vertimento_fio_dagua` — *não lido.* Entrada de reservatório equivalente. O caso representa as usinas individualizadas, cujo vertimento usa a entrada de períodos individualizados.
+- `micropenalidades.dat` › `vertimento_controlavel` — *não lido.* Entrada de reservatório equivalente. O caso representa as usinas individualizadas, cujo vertimento usa a entrada de períodos individualizados.
+- `micropenalidades.dat` › `corte_geracao_eolica` — *não lido.* O corte de geração eólica fica em 0 em `penalties.json`, seja qual for o valor do arquivo, para o corte ser a saída de sobra mais barata.
 - `dger.dat` › `execução, impressão e memória (nome_caso, duracao_periodo, imprime_*, impressao_operacao/ena/convergencia/cortes_ativos_sim_final, gera_arquivo_cortes_unico, mantem_arquivos_*, alocacao_memoria_*, memoria_calculo_cortes, armazenamento_local_arquivos_temporarios, utiliza_gerenciamento_pls, comunicacao_dois_niveis, intervalo_para_gravar, tamanho_registro_arquivo_historico, consulta_fcf)` — *não lido.* Controles de relatório, disco e memória do executável NEWAVE. Não têm contraparte no caso Novomodelo.
 - `dger.dat` › `convergência e gestão de cortes (tolerancia, delta_zinf, delta_zsup, deltas_consecutivos, converge_no_zero, num_minimo_iteracoes, inicio_teste_convergencia, desconsidera_convergencia_estatistica, considera_zsup_min_convergencia, iteracao_para_simulacao_final, aproveitamento_bases_backward, janela_de_cortes, periodos_manutencao_cortes, eliminacao_cortes, fcf_pos_estudo, mes_inicio_pre_estudo)` — *não lido.* O bridge fixa apenas `iteration_limit` (de `num_max_iteracoes`) e o liga/desliga da seleção de cortes; critérios de parada por gap e janelas de cortes ficam nos defaults do Novomodelo. `num_anos_pre_estudo` é convertido em `pre_study_stages`, mas `mes_inicio_pre_estudo` não é lido.
 - `dger.dat` › `modelo estocástico de afluências (tipo_geracao_enas, matriz_correlacao_espacial, reducao_automatica_ordem, considera_tendencia_hidrologica_calculo_politica, considera_tendencia_hidrologica_sim_final, tipo_reamostragem_cenarios, passo_reamostragem_cenarios, momento_reamostragem, aberturas_variaveis, num_anos_pos_sim_final, agregacao_simulacao_final, simulacao_final_com_data, representacao_agregacao, el_nino, enso)` — *não lido.* O Novomodelo estima o PAR(p) a partir de `scenarios/inflow_history.parquet` com sua própria seleção de ordem (`estimation.order_selection`); só `ordem_maxima_parp`, `consideracao_media_anual_afluencias`, `num_series_sinteticas` e `considera_reamostragem_cenarios` são espelhados. A tendência hidrológica é sempre emitida (`hydros[].recent_inflows` de `boundary_conditions.json`) quando `vazpast.dat` existe, sem consultar os flags.
 - `dger.dat` › `flags de recursos não convertidos (restricao_itaipu, restricoes_rhv, restricao_lpp_*, restricoes_emissao_gee, restricoes_fornecimento_gas, sar, bid, modif_automatica_adterm, sazonaliza_vminp, correcao_desvio)` — *não lido.* Ativam recursos que o conversor não converte (RHV, LPP, SAR, GEE, gás, ADTERM automático), logo não há o que ligar ou desligar. Os flags de `ghmin.dat`, `c_adic.dat`, `agrint.dat`, `re.dat`, `restricao-eletrica.csv`, `restricao-vazao.csv` (`restricoes_rhq`), vazão mínima, vazão máxima (`restricao_defluencia`, registros `VAZMAXT` de `modif.dat`), turbinamento e canal de desvio são honrados: um arquivo ou registro presente com o flag desligado é ignorado e reportado (diagnóstico `dger-switch-off`); linha ausente conta como ligada, exceto `restricao_defluencia` e `restricoes_rhq`, cujo valor ausente conta como 0 (desligado), como o NEWAVE lê um campo vazio.
-- `dger.dat` › `operação e penalidades internas (perdas_rede_transmissao, considera_geracao_eolica, penalidade_corte_geracao_eolica, estacoes_bombeamento, representacao_submotorizacao, calcula_volume_inicial, volume_inicial_subsistema, ordenacao_automatica, calcula_prodt_media_sin, racionamento_preventivo, primeira_profundidade_risco_deficit, segunda_profundidade_risco_deficit, equalizacao_penal_intercambio)` — *não lido.* As micro-penalidades de intercâmbio, vertimento, turbinamento, corte de eólica e excesso são escritas com os defaults internos do manual NEWAVE v30, não com o valor de `penalidade_corte_geracao_eolica`. O volume inicial vem de `confhd.dat` (`volume_inicial_percentual`); `calcula_volume_inicial`/`volume_inicial_subsistema` não são lidos.
+- `dger.dat` › `operação e penalidades internas (perdas_rede_transmissao, considera_geracao_eolica, penalidade_corte_geracao_eolica, estacoes_bombeamento, representacao_submotorizacao, calcula_volume_inicial, volume_inicial_subsistema, ordenacao_automatica, calcula_prodt_media_sin, racionamento_preventivo, primeira_profundidade_risco_deficit, segunda_profundidade_risco_deficit, equalizacao_penal_intercambio)` — *não lido.* As micro-penalidades de intercâmbio, vertimento, turbinamento, excesso e volume desviado vêm de `micropenalidades.dat` ou, sem ele, dos defaults internos do manual NEWAVE v30; o corte de eólica fica em 0, não no valor de `penalidade_corte_geracao_eolica`. O volume inicial vem de `confhd.dat` (`volume_inicial_percentual`); `calcula_volume_inicial`/`volume_inicial_subsistema` não são lidos.
 - `confhd.dat` › `usinas fictícias (produtibilidade_especifica = 0 no mesmo posto de uma usina geradora)` — *adiado.* Excluídas do mapa de ids com o diagnóstico `fictitious-plants-excluded`. São nós contábeis de cascata energética; o bridge preserva a topologia religando `downstream_id` à próxima usina real e somando a produtibilidade da cadeia fictícia à usina de montante.
 - `confhd.dat` › `usinas NE sem registro de enchimento em exph.dat e usinas NC` — *não lido.* Não entram no LP; a cascata é religada através delas (log informativo apenas). Converter uma expansão sem enchimento exigiria `entry_stage_id` sem bloco `filling`.
 - `conft.dat` › `usina_existente · classe` — *não lido.* Toda usina listada vira uma térmica do Novomodelo; o estado `EX`/`NE`/`EE` e a classe térmica não são consultados. A disponibilidade efetiva vem das janelas POTEF de `expt.dat`.
@@ -2012,7 +2037,7 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 - `penalid.dat` › `codigo_ree_submercado` — *não lido.* Diferenciação da penalidade por REE ou submercado. O leitor por REE existe no código mas não é chamado; `penalties.json` recebe um único valor por variável.
 - `penalid.dat` › `patamar_penalidade = 2` — *não lido.* Segundo patamar de penalidade (custo por violação adicional). O Novomodelo tem uma única folga linear por variável; só o primeiro patamar é lido.
 - `penalid.dat` › `patamar_carga · valor_R$_hm3` — *não lido.* Penalidade específica por patamar de carga e o valor já convertido em R$/hm³. O bridge parte sempre de `valor_R$_MWh` e faz a própria conversão de unidades.
-- `penalid.dat` › `variáveis além de DESVIO, VAZMIN, GHMIN, TURBMN, TURBMX, VOLMIN e ELETRI` — *não lido.* Qualquer outra variável presente (por exemplo penalidades de intercâmbio ou de excesso) é ignorada; essas micro-penalidades são escritas com os defaults internos do NEWAVE.
+- `penalid.dat` › `variáveis além de DESVIO, VAZMIN, GHMIN, TURBMN, TURBMX, VOLMIN e ELETRI` — *não lido.* Qualquer outra variável presente (por exemplo penalidades de intercâmbio ou de excesso) é ignorada; essas micro-penalidades vêm de `micropenalidades.dat` ou, sem ele, dos defaults internos do NEWAVE.
 - `dsvagua.dat` › `considera_desvio_usina_NC` — *não lido.* Flag que decide se o desvio de uma usina `NC` é aplicado à usina existente a jusante. O bridge propaga sempre o desvio de uma usina fora do LP para a primeira usina existente a jusante, sem consultar o flag.
 - `dsvagua.dat` › `comentario` — *não lido.* Texto livre da linha; sem contraparte.
 - `curva.dat` › `configuracoes_penalizacao · TIPO DE PENALIZACAO ≠ 0` — *adiado.* Penalização iterativa/variável da curva (etapa 2). O bridge modela apenas a penalização FIXA e emite `vminop-penalization-not-fixa` quando o deck seleciona outro tipo; a diferença na penalidade de violação é esperada.

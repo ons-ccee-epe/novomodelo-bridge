@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 _DISCOVERY_LABEL = "File discovery (caso.dat → arquivos.dat)"
 _PREFLIGHT_CONTEXT = "Preflight"
 _DEFICIT_LABEL = "Deficit curve of each submarket in sistema.dat"
+_MICROPENALTY_LABEL = "Micro-penalties in micropenalidades.dat"
 
 
 def _structural_checks(src: Path, files: NewaveFiles) -> list[CheckItem]:
@@ -105,8 +106,9 @@ def run_preflight(
     :class:`Diagnostic` and the result is returned immediately with verdict
     ``WILL_NOT_CONVERT`` — nothing propagates. On successful discovery it adds the
     required-files-present check, a per-absent-optional advisory (``INFO``),
-    the ``dger.dat`` advisories, the ``sistema.dat`` deficit-curve check and
-    structural sanity checks, then computes the verdict. *study_months* and
+    the ``dger.dat`` advisories, the ``sistema.dat`` deficit-curve check, the
+    ``micropenalidades.dat`` check and structural sanity checks, then computes
+    the verdict. *study_months* and
     *post_study_months* are ``convert newave``'s options as given; ``None``
     checks the deck's study and post-study.
 
@@ -153,6 +155,10 @@ def run_preflight(
     deficit_check, deficit_diags = _deficit_curve_check(case)
     checks.append(deficit_check)
     diagnostics.extend(deficit_diags)
+
+    micropenalty_checks, micropenalty_diags = _micropenalty_check(case)
+    checks.extend(micropenalty_checks)
+    diagnostics.extend(micropenalty_diags)
 
     checks.extend(_structural_checks(src, files))
 
@@ -405,6 +411,37 @@ def _deficit_curve_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]
             detail=f"{counted(real, 'submarket')} priced",
         ),
         [],
+    )
+
+
+def _micropenalty_check(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The micro-penalties of ``micropenalidades.dat`` read as ``convert newave``
+    reads them, writing nothing: what the read reports, and a failed check with
+    its diagnostic for an entry the conversion refuses. No check without the
+    file."""
+    from novomodelo_bridge.newave.converters.network import micropenalty_values
+
+    if case.files.micropenalidades is None:
+        return [], []
+    try:
+        with collect() as found:
+            micropenalty_values(case)
+    except BridgeError as exc:
+        return (
+            [CheckItem(label=_MICROPENALTY_LABEL, passed=False, detail=str(exc))],
+            [*found, diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)],
+        )
+    return (
+        [
+            CheckItem(
+                label=_MICROPENALTY_LABEL,
+                passed=True,
+                detail="every entry convertible",
+            )
+        ],
+        found,
     )
 
 
