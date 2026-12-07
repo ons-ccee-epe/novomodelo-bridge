@@ -674,10 +674,11 @@ def write_filling_overlay(dst: Path) -> Path:
     path = dst / "dadger.rv2"
     lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
     (index,) = (i for i, line in enumerate(lines) if line.startswith("UH    1 "))
+    eol = "\r\n" if lines[index].endswith("\r\n") else "\n"
     lines[index : index + 1] = [
-        "UH    1  10        96.13               1     3          60.\n",
-        "VM    1    60.  60.\n",
-        "DF    1    10.  10.\n",
+        f"UH    1  10        96.13               1     3          60.{eol}",
+        f"VM    1    60.  60.{eol}",
+        f"DF    1    10.  10.{eol}",
     ]
     path.write_bytes("".join(lines).encode("latin-1"))
     return dst
