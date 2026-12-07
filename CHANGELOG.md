@@ -131,6 +131,8 @@ novomodelo on them, as both releases change the results.
   its `NUMPOS` posto**. It used the `hidr.dat` posto, for both the boundary cuts
   and the recent inflows in `boundary_conditions.json`. Reconvert DECOMP cases;
   results change for those plants.
+- **`convert decomp` and `check decomp` stopped on a `dadgnl.rvN` `GL` record
+  with a blank patamar duration** when idecomp 1.21.0 or newer was installed.
 
 #### Check
 
