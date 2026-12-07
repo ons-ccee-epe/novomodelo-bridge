@@ -242,7 +242,9 @@ def _canal_cadastro(
 
 
 _CANAL_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(34, 43, 50))
-_CANAL_43_TO_34 = {43: (None, DiversionChannel(downstream=34, limit=None))}
+_CANAL_43_TO_34: dict[int, tuple[DiversionChannel | None, ...]] = {
+    43: (None, DiversionChannel(downstream=34, limit=None))
+}
 
 
 def _outflow(

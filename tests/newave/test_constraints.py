@@ -3668,10 +3668,15 @@ class TestConvertFlowConstraints:
             id_map = case.id_map
         return case, id_map
 
-    def _convert(self, case: NewaveCase, id_map: NewaveIdMap, **kwargs: object):
+    def _convert(
+        self,
+        case: NewaveCase,
+        id_map: NewaveIdMap,
+        allocator: ConstraintIdAllocator | None = None,
+    ):
         with dx.collect() as collected:
             result = convert_flow_constraints(
-                case, id_map, prod_media_sin=self._RHO, **kwargs
+                case, id_map, allocator=allocator, prod_media_sin=self._RHO
             )
         return result, {d.code: d for d in collected}
 

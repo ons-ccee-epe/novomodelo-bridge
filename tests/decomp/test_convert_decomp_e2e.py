@@ -1176,12 +1176,10 @@ class _MarkedPosto300:
 
     def __init__(self, vazoes: Vazoes) -> None:
         self._vazoes = vazoes
-        self.observacoes_mensais = vazoes.observacoes_mensais.assign(
-            **{"300": _POSTO_300_MARKER}
-        )
-        self.observacoes_semanais = vazoes.observacoes_semanais.assign(
-            **{"300": _POSTO_300_MARKER}
-        )
+        mensais, semanais = vazoes.observacoes_mensais, vazoes.observacoes_semanais
+        assert mensais is not None and semanais is not None
+        self.observacoes_mensais = mensais.assign(**{"300": _POSTO_300_MARKER})
+        self.observacoes_semanais = semanais.assign(**{"300": _POSTO_300_MARKER})
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._vazoes, name)

@@ -192,7 +192,7 @@ def _ve_ceilings(
     effective: EffectiveCadastro,
     id_map: DecompIdMap,
     calendar: list[OperativeStage],
-) -> dict[int, float]:
+) -> dict[int, float | None]:
     contribs = convert_volume_espera_bounds(
         _case(dadger, calendar), id_map, effective=effective
     )

@@ -221,7 +221,7 @@ def _downstream_in(
     return _cascade_walk(effective, code, stops, stage_index)[0]
 
 
-def _cascade_link_invalid_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _cascade_link_invalid_diagnostic(rows: Sequence[Sequence[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-cascade-link-invalid",
         severity=Severity.WARNING,
@@ -315,7 +315,7 @@ def _evaporation_coefficients_mm(
     return coefficients, varies
 
 
-def _evaporation_varies_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _evaporation_varies_diagnostic(rows: Sequence[Sequence[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-ac-cofeva-varies-within-month",
         severity=Severity.WARNING,
@@ -372,7 +372,7 @@ def _evaporation_references(
     return {code: _initial_volume_hm3(effective, code, 50.0) for code in initial}
 
 
-def _evaporation_outside_lp_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _evaporation_outside_lp_diagnostic(rows: Sequence[Sequence[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-evaporation-outside-lp",
         severity=Severity.WARNING,
@@ -1150,7 +1150,7 @@ def convert_initial_storage(
     return storage
 
 
-def _dormant_volume_ignored_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _dormant_volume_ignored_diagnostic(rows: Sequence[Sequence[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-dormant-plant-volume-ignored",
         severity=Severity.INFO,
@@ -1211,7 +1211,7 @@ def _report_filling(hidr: pd.DataFrame, filling: DeckFilling) -> None:
         emit(_filling_records_unused_diagnostic(unused), logger=_LOG)
 
 
-def _dead_volume_filling_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _dead_volume_filling_diagnostic(rows: Sequence[Sequence[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-dead-volume-filling-unconverted",
         severity=Severity.WARNING,
@@ -1236,7 +1236,7 @@ def _dead_volume_filling_diagnostic(rows: list[list[object]]) -> Diagnostic:
     )
 
 
-def _filling_plant_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _filling_plant_diagnostic(rows: Sequence[Sequence[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-filling-plant",
         severity=Severity.INFO,
@@ -1262,7 +1262,9 @@ def _filling_plant_diagnostic(rows: list[list[object]]) -> Diagnostic:
     )
 
 
-def _filling_dead_volume_full_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _filling_dead_volume_full_diagnostic(
+    rows: Sequence[Sequence[object]],
+) -> Diagnostic:
     return Diagnostic(
         code="decomp-filling-dead-volume-full",
         severity=Severity.INFO,
@@ -1282,7 +1284,7 @@ def _filling_dead_volume_full_diagnostic(rows: list[list[object]]) -> Diagnostic
     )
 
 
-def _filling_records_unused_diagnostic(rows: list[list[object]]) -> Diagnostic:
+def _filling_records_unused_diagnostic(rows: Sequence[Sequence[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-filling-records-unused",
         severity=Severity.INFO,

@@ -43,13 +43,27 @@ _DP_S_BLANK_DURATION_2 = (
 )
 
 
-def _dp_stub(tmp_path: Path, *lines: str) -> SimpleNamespace:
+class _StudyStart:
+    dia, mes, ano = 31, 8, 2024
+
+
+class _DpStub:
+    """A deck stub whose ``DP`` register idecomp reads from a file."""
+
+    dt = _StudyStart()
+
+    def __init__(self, path: Path) -> None:
+        self._dadger = Dadger.read(str(path))
+
+    def dp(self, *, df: bool) -> object:
+        return self._dadger.dp(df=df)
+
+
+def _dp_stub(tmp_path: Path, *lines: str) -> _DpStub:
     """A deck stub whose ``DP`` register is read by idecomp from *lines*."""
     path = tmp_path / "dadger.rv0"
     path.write_text("\n".join(lines) + "\n", encoding="latin-1")
-    return SimpleNamespace(
-        dt=SimpleNamespace(dia=31, mes=8, ano=2024), dp=Dadger.read(str(path)).dp
-    )
+    return _DpStub(path)
 
 
 class TestBuildOperativeCalendar:

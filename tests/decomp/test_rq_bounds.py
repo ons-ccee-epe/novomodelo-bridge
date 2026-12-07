@@ -425,7 +425,7 @@ class TestRqRecordReadByIdecomp:
 
     _ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1,))
 
-    def _floors(self, tmp_path: Path, line: str) -> dict[int, float]:
+    def _floors(self, tmp_path: Path, line: str) -> dict[int, float | None]:
         dadger_path = tmp_path / "dadger.rv0"
         dadger_path.write_text(f"{line}\n", encoding="latin-1")
         rq = Dadger.read(str(dadger_path)).rq(df=True)
