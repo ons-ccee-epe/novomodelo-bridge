@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -31,17 +32,27 @@ from novomodelo_bridge.novomodelo.constraint_expr import (
     ResolvedGenericConstraints,
     fixed_bounds,
 )
+from novomodelo_bridge.novomodelo.hydro_derived import (
+    has_travel_time,
+    plant_total_inflow,
+    prefilling_targets,
+    with_realized_slack_flows,
+)
 from novomodelo_bridge.novomodelo.readers import (
     SPLIT_PLANT_COLUMNS,
     SPLIT_PLANT_SUMMARY,
     hydro_home_bus,
+    inflow_non_negativity_method,
     read_novomodelo_buses,
     read_novomodelo_coupling_auxiliary_count,
+    read_novomodelo_hydro_withdrawal,
     read_novomodelo_hydros,
     read_novomodelo_line_bounds,
     read_novomodelo_lines,
     read_novomodelo_load_bus_ids,
     read_novomodelo_non_controllable_sources,
+    read_novomodelo_past_defluences,
+    read_novomodelo_pumping_stations,
     read_novomodelo_resolved_generic_constraints,
     read_novomodelo_scenario_weights,
     read_novomodelo_thermals,
@@ -302,7 +313,9 @@ def load_hydro_bus_map(
                     "The listed hydro plants have no unit groups that name their "
                     "bus in system/hydros.json, which novomodelo rejects when it "
                     "loads a case. The dashboard leaves them out of the per-bus "
-                    "storage, stored-energy and inflow charts."
+                    "storage, stored-energy and inflow charts and of the "
+                    "submarket sums of the plant flows; the SIN sums include "
+                    "them."
                 ),
                 table=DiagnosticTable(
                     columns=["Hydro ID", "Name"],
@@ -322,7 +335,9 @@ def load_hydro_bus_map(
                 summary=(
                     f"{SPLIT_PLANT_SUMMARY} Their generation still counts at "
                     "each bus, but the dashboard leaves them out of the per-bus "
-                    "storage, stored-energy and inflow charts."
+                    "storage, stored-energy and inflow charts and of the "
+                    "submarket sums of the plant flows; the SIN sums include "
+                    "them."
                 ),
                 table=DiagnosticTable(
                     columns=SPLIT_PLANT_COLUMNS,
@@ -572,6 +587,7 @@ class TemporalContext:
     """Run configuration and stage/block time resolution."""
 
     config: dict
+    inflow_method: str | None
     discount_rate: float
     stages_data: dict
     stage_hours: dict[int, float]
@@ -587,6 +603,10 @@ def _config_problem(data: dict) -> str | None:
     rate = data.get("discount_rate")
     if rate is not None and not _is_number(rate):
         return "a discount rate that is not a number"
+    try:
+        inflow_non_negativity_method(data)
+    except ValueError:
+        return "an inflow non-negativity method that is not a string"
     return None
 
 
@@ -607,19 +627,22 @@ def load_temporal_context(case_dir: Path) -> TemporalContext:
             config_problem = _config_problem(config)
         if config_problem is not None:
             config = {}
+    inflow_method = (
+        None if config_problem is not None else inflow_non_negativity_method(config)
+    )
     discount_rate = float(config.get("discount_rate", 0.0))
 
     # stages.json policy_graph is the authoritative discount rate when present.
     pg_rate = stages_data.get("policy_graph", {}).get("annual_discount_rate")
     if pg_rate is not None:
         discount_rate = float(pg_rate)
-    elif config_problem is not None:
+    if config_problem is not None:
+        effect = "the Plant Explorer shows no total inflow."
+        if pg_rate is None:
+            effect = f"the Overview shows a 0.0% discount rate, and {effect}"
         emit(
             report_file_unreadable_diagnostic(
-                "config.json",
-                config_path,
-                "the Overview shows a 0.0% discount rate.",
-                config_problem,
+                "config.json", config_path, effect, config_problem
             ),
             logger=logger,
         )
@@ -646,6 +669,7 @@ def load_temporal_context(case_dir: Path) -> TemporalContext:
 
     return TemporalContext(
         config=config,
+        inflow_method=inflow_method,
         discount_rate=discount_rate,
         stages_data=stages_data,
         stage_hours=stage_hours,
@@ -751,6 +775,192 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
         costs=costs,
         gc_violations=gc_violations,
         scenario_weights=read_novomodelo_scenario_weights(case_dir / "output"),
+    )
+
+
+_FLOW_KEYS = ["scenario_id", "stage_id", "block_id"]
+
+
+def _with_pumped_flows(
+    hydros_lf: pl.LazyFrame, pumping_lf: pl.LazyFrame, stations: list[dict]
+) -> pl.LazyFrame:
+    """*hydros_lf* with the pumped flow (m³/s) of each plant per scenario, stage
+    and block: ``pumped_out_m3s`` summed over the stations it is the source of,
+    ``pumped_in_m3s`` over those it is the destination of, 0.0 where it has none.
+
+    *hydros_lf* as it is, with no new column, when there is no station or
+    either frame lacks the columns to join on.
+    """
+    hydro_schema = hydros_lf.collect_schema()
+    pumping_schema = pumping_lf.collect_schema()
+    if (
+        not stations
+        or not {*_FLOW_KEYS, "hydro_id"} <= set(hydro_schema.names())
+        or not {*_FLOW_KEYS, "pumping_station_id", "pumped_flow_m3s"}
+        <= set(pumping_schema.names())
+    ):
+        return hydros_lf
+    station_frame = pl.LazyFrame(
+        {
+            "pumping_station_id": [s["id"] for s in stations],
+            "source": [s["source_hydro_id"] for s in stations],
+            "destination": [s["destination_hydro_id"] for s in stations],
+        },
+        schema={
+            "pumping_station_id": pumping_schema["pumping_station_id"],
+            "source": hydro_schema["hydro_id"],
+            "destination": hydro_schema["hydro_id"],
+        },
+    )
+    flows = pumping_lf.join(station_frame, on="pumping_station_id")
+    attached = hydros_lf
+    for plant, column in (
+        ("source", "pumped_out_m3s"),
+        ("destination", "pumped_in_m3s"),
+    ):
+        summed = flows.group_by(*_FLOW_KEYS, pl.col(plant).alias("hydro_id")).agg(
+            pl.col("pumped_flow_m3s").sum().alias(column)
+        )
+        attached = attached.join(summed, on=[*_FLOW_KEYS, "hydro_id"], how="left")
+    return attached.with_columns(
+        pl.col("pumped_out_m3s", "pumped_in_m3s").fill_null(0.0)
+    )
+
+
+def _with_total_inflow(
+    case_dir: Path, hydros_lf: pl.LazyFrame, temporal: TemporalContext
+) -> pl.LazyFrame:
+    """*hydros_lf* with ``total_inflow_m3s``, each plant's total inflow per
+    scenario and stage (see :func:`plant_total_inflow`), on every block row of
+    the stage.
+
+    *hydros_lf* as it is, with no new column, when the run's inflow
+    non-negativity method is unknown, the case holds no plant, or the rows lack
+    the columns to join on. A plant below a travel time reads null when a stage
+    has no start or end date, with a ``report-file-unreadable`` warning.
+    ``boundary_conditions.json`` is read only when some plant is below a travel
+    time.
+    """
+    if temporal.inflow_method is None:
+        return hydros_lf
+    plants = read_novomodelo_hydros(case_dir / "output")
+    schema = hydros_lf.collect_schema()
+    if not plants or not {*_FLOW_KEYS, "hydro_id"} <= set(schema.names()):
+        return hydros_lf
+
+    plant_ids = {plant["id"] for plant in plants}
+    stages = None
+    past_defluences = None
+    if any(
+        plant.get("downstream_id") in plant_ids and has_travel_time(plant)
+        for plant in plants
+    ):
+        stages = [stage for stage in temporal.stages_data["stages"] if stage["id"] >= 0]
+        try:
+            for stage in stages:
+                date.fromisoformat(stage["start_date"])
+                date.fromisoformat(stage["end_date"])
+        except (KeyError, TypeError, ValueError):
+            emit(
+                report_file_unreadable_diagnostic(
+                    "stages.json",
+                    case_dir / "stages.json",
+                    "the Plant Explorer shows no total inflow for a plant below a "
+                    "travel time.",
+                    "a stage without a start or end date",
+                ),
+                logger=logger,
+            )
+            stages = None
+        past_defluences = read_novomodelo_past_defluences(
+            case_dir / "output", absence_is_finding=True
+        )
+
+    keys = ["scenario_id", "stage_id", "hydro_id"]
+    totals = plant_total_inflow(
+        hydros_lf,
+        temporal.bh_df.rename({"_bh": "hours"}),
+        plants,
+        inflow_method=temporal.inflow_method,
+        stages=stages,
+        past_defluences=past_defluences,
+    ).with_columns(pl.col(key).cast(schema[key]) for key in keys)
+    return hydros_lf.join(totals, on=keys, how="left")
+
+
+_WITHDRAWAL_SLACKS = (
+    "water_withdrawal_violation_pos_m3s",
+    "water_withdrawal_violation_neg_m3s",
+)
+
+
+def _with_realized_withdrawal(case_dir: Path, hydros_lf: pl.LazyFrame) -> pl.LazyFrame:
+    """*hydros_lf* with ``withdrawal_m3s``, each plant's realized water withdrawal
+    in m³/s: its effective target plus the positive and minus the negative
+    water-balance slack (see :func:`with_realized_slack_flows`).
+
+    The effective target at a stage is the plant's own ``hydro_bounds.parquet``
+    target, 0 while it is pre-filling, plus the targets of the pre-filling plants
+    that pass their flows to it (see :func:`prefilling_targets`). The slacks fold
+    on a frame of the row keys and the withdrawal only, so ``evaporation_m3s``
+    stays the scheduled one.
+
+    *hydros_lf* as it is, with no new column, when it lacks either withdrawal
+    slack.
+    """
+    schema = hydros_lf.collect_schema()
+    keys = [*_FLOW_KEYS, "hydro_id"]
+    if not {*keys, *_WITHDRAWAL_SLACKS} <= set(schema.names()):
+        return hydros_lf
+    output_dir = case_dir / "output"
+    targets = read_novomodelo_hydro_withdrawal(output_dir).select(
+        pl.col("stage_id").cast(pl.Int32),
+        pl.col("entity_id").cast(pl.Int32).alias("hydro_id"),
+        "withdrawal_m3s",
+    )
+    routes = prefilling_targets(
+        read_novomodelo_hydros(output_dir), targets["stage_id"].unique().to_list()
+    )
+    own = targets.join(
+        routes.select("stage_id", "hydro_id"), on=["stage_id", "hydro_id"], how="anti"
+    )
+    routed = (
+        routes.drop_nulls("target_id")
+        .join(targets, on=["stage_id", "hydro_id"])
+        .select("stage_id", pl.col("target_id").alias("hydro_id"), "withdrawal_m3s")
+    )
+    effective = (
+        pl.concat([own, routed])
+        .group_by("stage_id", "hydro_id")
+        .agg(pl.col("withdrawal_m3s").sum())
+        .cast({"stage_id": schema["stage_id"], "hydro_id": schema["hydro_id"]})
+    )
+    realized = with_realized_slack_flows(
+        hydros_lf.select(*keys, *_WITHDRAWAL_SLACKS).join(
+            effective.lazy(), on=["stage_id", "hydro_id"], how="left"
+        )
+    ).select(*keys, "withdrawal_m3s")
+    return hydros_lf.join(realized, on=keys, how="left")
+
+
+def _attach_hydro_flows(
+    case_dir: Path, simulation: SimulationData, temporal: TemporalContext
+) -> SimulationData:
+    """*simulation* with each derived hydro column attached to ``hydros_lf``
+    here, once, so every tab reads the same rows.
+
+    The pumping stations file is read on every load, so an unusable one is
+    reported even when the run wrote no pumping rows.
+    """
+    stations = read_novomodelo_pumping_stations(case_dir / "output")
+    pumped_lf = _with_pumped_flows(
+        simulation.hydros_lf, simulation.pumping_stations_lf, stations
+    )
+    return dataclasses.replace(
+        simulation,
+        hydros_lf=_with_realized_withdrawal(
+            case_dir, _with_total_inflow(case_dir, pumped_lf, temporal)
+        ),
     )
 
 
@@ -1277,7 +1487,9 @@ class DashboardData:
 
         temporal = load_temporal_context(case_dir)
         entities = load_entity_metadata(case_dir, temporal.stages_data)
-        simulation = load_simulation_data(case_dir)
+        simulation = _attach_hydro_flows(
+            case_dir, load_simulation_data(case_dir), temporal
+        )
         scenario = load_scenario_inputs(case_dir)
         performance = load_solver_performance(case_dir, conv)
         stochastic = load_stochastic_data(case_dir)

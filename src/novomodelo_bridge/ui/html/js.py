@@ -345,44 +345,57 @@ function plotlyLayout(overrides) {
     return result;
 }
 
-// Cross-chart hover synchronization with re-entrancy guard.
+// Cross-chart hover synchronization with re-entrancy guard. A div never plotted
+// has no handlers to bind and Plotly.purge drops a chart's: call again after
+// re-plotting; a repeat call replaces this chart's handlers, never stacks them.
 var _syncLock = false;
+var _syncHandlers = {};
 
 function syncHover(chartIds) {
     chartIds.forEach(function(sourceId) {
         var sourceDiv = document.getElementById(sourceId);
-        if (!sourceDiv) { return; }
+        if (!sourceDiv || typeof sourceDiv.on !== 'function') { return; }
 
-        sourceDiv.on('plotly_hover', function(eventData) {
-            if (_syncLock) { return; }
-            var pts = eventData && eventData.points;
-            if (!pts || pts.length === 0) { return; }
-            var pointIndex = pts[0].pointIndex;
-            _syncLock = true;
-            chartIds.forEach(function(targetId) {
-                if (targetId === sourceId) { return; }
-                var targetDiv = document.getElementById(targetId);
-                if (!targetDiv) { return; }
-                try {
-                    Plotly.Fx.hover(targetDiv, [{curveNumber: 0, pointNumber: pointIndex}]);
-                } catch (e) {}
-            });
-            _syncLock = false;
-        });
+        var previous = _syncHandlers[sourceId];
+        if (previous) {
+            sourceDiv.removeListener('plotly_hover', previous.hover);
+            sourceDiv.removeListener('plotly_unhover', previous.unhover);
+        }
 
-        sourceDiv.on('plotly_unhover', function() {
-            if (_syncLock) { return; }
-            _syncLock = true;
-            chartIds.forEach(function(targetId) {
-                if (targetId === sourceId) { return; }
-                var targetDiv = document.getElementById(targetId);
-                if (!targetDiv) { return; }
-                try {
-                    Plotly.Fx.hover(targetDiv, []);
-                } catch (e) {}
-            });
-            _syncLock = false;
-        });
+        var handlers = {
+            hover: function(eventData) {
+                if (_syncLock) { return; }
+                var pts = eventData && eventData.points;
+                if (!pts || pts.length === 0) { return; }
+                var pointIndex = pts[0].pointIndex;
+                _syncLock = true;
+                chartIds.forEach(function(targetId) {
+                    if (targetId === sourceId) { return; }
+                    var targetDiv = document.getElementById(targetId);
+                    if (!targetDiv) { return; }
+                    try {
+                        Plotly.Fx.hover(targetDiv, [{curveNumber: 0, pointNumber: pointIndex}]);
+                    } catch (e) {}
+                });
+                _syncLock = false;
+            },
+            unhover: function() {
+                if (_syncLock) { return; }
+                _syncLock = true;
+                chartIds.forEach(function(targetId) {
+                    if (targetId === sourceId) { return; }
+                    var targetDiv = document.getElementById(targetId);
+                    if (!targetDiv) { return; }
+                    try {
+                        Plotly.Fx.hover(targetDiv, []);
+                    } catch (e) {}
+                });
+                _syncLock = false;
+            }
+        };
+        _syncHandlers[sourceId] = handlers;
+        sourceDiv.on('plotly_hover', handlers.hover);
+        sourceDiv.on('plotly_unhover', handlers.unhover);
     });
 }
 

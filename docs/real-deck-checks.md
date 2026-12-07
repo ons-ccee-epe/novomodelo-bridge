@@ -486,6 +486,36 @@ The deck is a whole DECOMP deck in which a `UH` reservoir has an initial dead vo
 | The plant whose dead volume is full | It starts at its field 8 volume, held in its storage range, fills nothing and enters at its field 7 stage. |
 | `novomodelo validate` and a short `novomodelo run` | The case is valid and its first training iteration completes. A run records the novomodelo version and the capture month. |
 
+### A whole NEWAVE case solved by Novomodelo, opened with `dashboard`
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The case is converted into a new directory, its `config.json` set to a truncating inflow method (`truncation` or `truncation_with_penalty`), and solved by the novomodelo release the bridge pairs with; `novomodelo-bridge dashboard <case>` then exits 0. Under the `penalty` method the water balance also carries the inflow penalty slack, which the total inflow leaves out, so the storage row would not close. `tests/decks/newave_mini` has this shape, but its solve takes minutes, so the balance is checked here and not in the suite.
+
+| Check | Verifies |
+| --- | --- |
+| Storage balance | From the hydro rows `DashboardData.load` builds for the case, for every plant, stage and scenario except a plant that is neither filling nor operating at the stage: the final storage less the initial storage equals the total inflow less the outflow, the evaporation, the realized withdrawal, the diverted flow sent and the pumped flow out, plus the pumped flow in, each as a volume over the stage, within 1e-6 hm³. |
+| Plant Explorer | Each plant shows Total Inflow, with the note on how it is derived, beside Incremental Inflow; Realized Withdrawal, Diverted Outflow, Diverted Inflow, Pumped Out and Pumped In on the plants that have them; and the evaporation, minimum turbined flow and minimum outflow violation charts on the plants the run wrote them for. On a case with a plant whose `exph.dat` filling starts after the first stage, the first operating plant below counts its inflow until the filling starts. |
+| Energy Balance | The Hydro Flows and Violations section has one card per series the run wrote. On a run with one simulation scenario, each card's SIN line equals the sum of its submarket lines plus the plants that have no home bus. |
+| Constraints | For a generic constraint some scenario violates, a VminOP constraint when the case has one, the chart plots Violation P50 and P90 on a right axis in the constraint's unit; the P90 at a stage is the 90th percentile over the scenarios of that stage's slack in `violations/generic`, and a stage that k of n equally likely scenarios violate is shaded at k/n of the darkest red. In a browser, the block view's violation axes sit on their own panels. |
+
+A run records the novomodelo version, the solve time and the capture month.
+
+### A whole DECOMP deck with `VI` travel time and pumping stations, solved by Novomodelo and opened with `dashboard`
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The deck is converted into a new directory, its `config.json` set to a truncating inflow method as in the NEWAVE check above, and solved by the novomodelo release the bridge pairs with; `novomodelo-bridge dashboard <case>` then exits 0. `tests/decks/decomp_mini` closes the same balance in the suite; a whole deck adds the `VI` records, the pumping stations and the past outflows of a real case.
+
+| Check | Verifies |
+| --- | --- |
+| Storage balance | The storage row of the NEWAVE check above, on this case. A plant below a `VI` travel time counts the release of the plant above it from the stages the travel time spans, and in the first stages the outflows before the study that `boundary_conditions.json` gives. |
+| Plant Explorer | The Plant Explorer row of the NEWAVE check above; Pumped Out and Pumped In appear on each station's source and destination plants. |
+| Energy Balance | The Energy Balance row of the NEWAVE check above, with Itaipu counted at its submarket's bus. |
+| Constraints | The Constraints row of the NEWAVE check above, for a generic constraint of the deck that some scenario violates. |
+
+A run records the novomodelo version, the solve time and the capture month.
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

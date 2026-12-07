@@ -48,8 +48,6 @@ from novomodelo_bridge.ui.html.plotly import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from novomodelo_bridge.dashboard.data import DashboardData
 
 # ---------------------------------------------------------------------------
@@ -72,6 +70,7 @@ _COLOR_TYPES = "#4A8B6F"
 _SLACK_TOL = 1e-6
 
 _LHS_QUANTILES = {"lhs_p10": 0.1, "lhs_p50": 0.5, "lhs_p90": 0.9}
+_SLACK_QUANTILES = {"slack_p50": 0.5, "slack_p90": 0.9}
 _LHS_SCHEMA = pl.Schema(
     {
         "constraint_id": pl.Int32,
@@ -163,21 +162,6 @@ def _constraint_types(constraints: list[dict]) -> list[str]:
     return list(dict.fromkeys(_constraint_type(c) for c in constraints))
 
 
-def _violation_zones(violated: Sequence[int]) -> list[dict[str, int]]:
-    """Contiguous stage-index intervals where some scenario violates the row."""
-    zones: list[dict[str, int]] = []
-    start: int | None = None
-    for i, count in enumerate(violated):
-        if count and start is None:
-            start = i
-        elif not count and start is not None:
-            zones.append({"start": start, "end": i - 1})
-            start = None
-    if start is not None:
-        zones.append({"start": start, "end": len(violated) - 1})
-    return zones
-
-
 def _stage_series(
     frame: pl.DataFrame, column: str, stages: list[int]
 ) -> list[float | None]:
@@ -189,20 +173,52 @@ def _stage_series(
     ]
 
 
+def _stage_slack(violated: pl.DataFrame, block_hours: pl.DataFrame) -> pl.DataFrame:
+    """Hours-weighted stage slack per (constraint, scenario, stage), in the LHS's unit.
+
+    A block's ``abs(slack_value)`` weighs its hours over the hours of every
+    block of its stage in *block_hours*, so a block with no slack row counts 0
+    (``stage_weighted_lhs`` divides by the blocks present, which suits an LHS and
+    misreads a slack written only where it is nonzero). A stage-level row, its
+    ``block_id`` null, reads ``abs(slack_value)``.
+    """
+    stage_hours = block_hours.group_by("stage_id").agg(
+        pl.col("hours").sum().alias("stage_hours")
+    )
+    magnitude = pl.col("slack_value").abs()
+    return (
+        violated.join(block_hours, on=["stage_id", "block_id"], how="left")
+        .join(stage_hours, on="stage_id", how="left")
+        .group_by(["constraint_id", "scenario_id", "stage_id"])
+        .agg(
+            pl.when(pl.col("block_id").is_null())
+            .then(magnitude)
+            .otherwise(magnitude * pl.col("hours") / pl.col("stage_hours"))
+            .sum()
+            .alias("slack")
+        )
+    )
+
+
 def _chart_view(
     lhs: pl.DataFrame,
     bounds: pl.DataFrame,
     violated: pl.DataFrame,
     stages: list[int],
     weights: ScenarioWeights,
+    slack: pl.DataFrame,
+    scenario_ids: list[int],
 ) -> dict:
-    """One LHS-vs-bound view: across-scenario LHS percentiles, bounds and
-    violation counts per stage.
+    """One LHS-vs-bound view: across-scenario LHS and slack percentiles, bounds,
+    violation counts and the share of violating scenarios per stage.
 
     *lhs* holds ``scenario_id``/``stage_id``/``lhs_value``; *bounds*
     ``stage_id``/``bound_lower``/``bound_upper``; *violated* the
     ``scenario_id``/``stage_id`` of every nonzero slack the view covers. A
-    stage with no evaluated LHS reads ``None``, never zero.
+    stage with no evaluated LHS reads ``None``, never zero. *slack* holds
+    ``scenario_id``/``stage_id``/``slack``; its percentiles run over every
+    scenario of *scenario_ids*, one without a slack at a stage reading 0.0. The
+    share is the probability of the scenarios whose slack is above 0.
     """
     pcts = (
         weights.attach(lhs)
@@ -217,12 +233,33 @@ def _chart_view(
         .agg(pl.col("scenario_id").n_unique().alias("n"))
         .iter_rows()
     )
-    n_violated = [int(counts.get(s, 0)) for s in stages]
     view: dict = {key: _stage_series(pcts, key, stages) for key in _LHS_QUANTILES}
     view["bound_lower"] = _stage_series(bounds, "bound_lower", stages)
     view["bound_upper"] = _stage_series(bounds, "bound_upper", stages)
-    view["violated"] = n_violated
-    view["violations"] = _violation_zones(n_violated)
+    view["violated"] = [int(counts.get(s, 0)) for s in stages]
+    grid = (
+        pl.DataFrame({"scenario_id": scenario_ids}, schema={"scenario_id": pl.Int64})
+        .join(
+            pl.DataFrame({"stage_id": stages}, schema={"stage_id": pl.Int32}),
+            how="cross",
+        )
+        .join(slack, on=["scenario_id", "stage_id"], how="left")
+        .with_columns(pl.col("slack").fill_null(0.0))
+        .with_columns((pl.col("slack") > 0).cast(pl.Float64).alias("violated_share"))
+    )
+    grid_stats = (
+        weights.attach(grid)
+        .group_by("stage_id")
+        .agg(
+            weights.mean("violated_share"),
+            *(
+                weights.quantile("slack", q).alias(key)
+                for key, q in _SLACK_QUANTILES.items()
+            ),
+        )
+    )
+    for key in ("violated_share", *_SLACK_QUANTILES):
+        view[key] = _stage_series(grid_stats, key, stages)
     return view
 
 
@@ -243,8 +280,16 @@ def _build_constraint_lhs_data(
     :func:`~novomodelo_bridge.novomodelo.constraint_expr.stage_weighted_bounds`)
     and one ``blocks`` view per block it is bounded at (each block's LHS
     against its own bound; empty for a stage-level row). Violation counts
-    and zones come from the run's own nonzero slacks, not from the
+    and shares come from the run's own nonzero slacks, not from the
     percentile band.
+
+    A view holds ``lhs_p10``/``lhs_p50``/``lhs_p90``,
+    ``bound_lower``/``bound_upper``, ``violated`` (violating scenarios per
+    stage), ``violated_share`` (the probability of those scenarios, per stage)
+    and ``slack_p50``/``slack_p90``, the slack's percentiles over every
+    scenario in the LHS's unit, a scenario without a slack reading 0.0. The
+    stage view weighs each block's slack by its hours over the hours of the
+    whole stage (:func:`_stage_slack`).
 
     Args:
         constraints: Constraint dicts with keys ``id``, ``name``.
@@ -278,11 +323,10 @@ def _build_constraint_lhs_data(
         if not gc_violations.empty
         else pl.DataFrame(schema=_VIOLATION_SCHEMA)
     ).cast(_VIOLATION_SCHEMA)
-    n_scenarios = (
-        pl.concat([lhs["scenario_id"], violated["scenario_id"]]).n_unique()
-        if not (lhs.is_empty() and violated.is_empty())
-        else 0
+    scenario_ids = sorted(
+        set(lhs["scenario_id"].to_list()) | set(violated["scenario_id"].to_list())
     )
+    n_scenarios = len(scenario_ids)
     violated = violated.filter(pl.col("slack_value").abs() > _SLACK_TOL)
 
     all_stages = sorted(
@@ -290,6 +334,7 @@ def _build_constraint_lhs_data(
     )
     stage_lhs = stage_weighted_lhs(lhs_df, block_hours)
     stage_bounds = stage_weighted_bounds(bounds, block_hours)
+    stage_slack = _stage_slack(violated, block_hours)
 
     constraints_data: dict[str, dict] = {}
     for c in constraints:
@@ -302,6 +347,27 @@ def _build_constraint_lhs_data(
             .unique()
             .to_list()
         )
+        block_views = []
+        for b in blocks:
+            violated_b = violated_c.filter(pl.col("block_id") == b)
+            block_views.append(
+                {
+                    "label": _block_label(b, block_names),
+                    **_chart_view(
+                        lhs_c.filter(pl.col("block_id") == b),
+                        bounds_c.filter(pl.col("block_id") == b),
+                        violated_b,
+                        all_stages,
+                        weights,
+                        violated_b.select(
+                            "scenario_id",
+                            "stage_id",
+                            pl.col("slack_value").abs().alias("slack"),
+                        ),
+                        scenario_ids,
+                    ),
+                }
+            )
         constraints_data[str(cid)] = {
             "name": c["name"],
             "sense": derive_constraint_shape(bounds_c.to_pandas()),
@@ -312,20 +378,10 @@ def _build_constraint_lhs_data(
                 violated_c,
                 all_stages,
                 weights,
+                stage_slack.filter(pl.col("constraint_id") == cid),
+                scenario_ids,
             ),
-            "blocks": [
-                {
-                    "label": _block_label(b, block_names),
-                    **_chart_view(
-                        lhs_c.filter(pl.col("block_id") == b),
-                        bounds_c.filter(pl.col("block_id") == b),
-                        violated_c.filter(pl.col("block_id") == b),
-                        all_stages,
-                        weights,
-                    ),
-                }
-                for b in blocks
-            ],
+            "blocks": block_views,
         }
 
     return {
@@ -428,8 +484,9 @@ def _build_lhs_section(
     )
 
 
-#: Draws the selected constraint's view. Zones span half a stage either side
-#: of their stages, so a one-stage zone is visible on the date axis.
+#: Draws the selected constraint's view. A violated stage is shaded half a
+#: stage either side, so it is visible on the date axis, in a red whose
+#: opacity follows the share of scenarios that violate it.
 _LHS_CHART_JS = r"""
 function gcZoneEdge(xdates, i, side) {
   var t = Date.parse(xdates[i]);
@@ -483,15 +540,32 @@ function gcPanelTraces(view, xdates, yaxis, first) {
   return traces;
 }
 
-function gcPanelShapes(view, xdates, yref) {
-  return view.violations.map(function(v) {
+function gcViolationTraces(view, xdates, yaxis, first) {
+  return [
+    ['Violation P50', view.slack_p50, 'solid'],
+    ['Violation P90', view.slack_p90, 'dot']
+  ].map(function(s) {
     return {
-      type: 'rect', xref: 'x', yref: yref,
-      x0: gcZoneEdge(xdates, v.start, -1), x1: gcZoneEdge(xdates, v.end, 1),
-      y0: 0, y1: 1, fillcolor: 'rgba(220,76,76,0.12)', line: {width: 0},
-      layer: 'below'
+      x: xdates, y: s[1], name: s[0],
+      line: {color: '#7B3FA0', width: 1.5, dash: s[2]},
+      legendgroup: s[0], showlegend: first, yaxis: yaxis,
+      hovertemplate: '%{y:,.1f}<extra>' + s[0] + '</extra>'
     };
   });
+}
+
+function gcPanelShapes(view, xdates, yref) {
+  var shapes = [];
+  view.violated_share.forEach(function(share, i) {
+    if (!(share > 0)) return;
+    shapes.push({
+      type: 'rect', xref: 'x', yref: yref,
+      x0: gcZoneEdge(xdates, i, -1), x1: gcZoneEdge(xdates, i, 1),
+      y0: 0, y1: 1, fillcolor: 'rgba(220,76,76,' + (0.35 * share) + ')',
+      line: {width: 0}, layer: 'below'
+    });
+  });
+  return shapes;
 }
 
 function updateConstraintChart() {
@@ -520,12 +594,26 @@ function updateConstraintChart() {
     layout.grid = {rows: panels.length, columns: 1, pattern: 'coupled',
                    roworder: 'top to bottom', ygap: 0.3};
   }
+  var firstViolation = true;
   panels.forEach(function(view, i) {
     var suffix = i === 0 ? '' : String(i + 1);
     var yaxis = 'y' + suffix;
     traces = traces.concat(gcPanelTraces(view, xdates, yaxis, i === 0));
     shapes = shapes.concat(gcPanelShapes(view, xdates, yaxis + ' domain'));
     if (i > 0) layout['yaxis' + suffix] = {matches: 'y'};
+    if (view.slack_p90.some(function(v) { return v > 0; })) {
+      // Numbered past the grid's own axes and overlaying the panel's: inside
+      // y..y<n>, or with matches, the grid would draw it as a panel of its own.
+      var slackSuffix = String(panels.length + 1 + i);
+      traces = traces.concat(
+        gcViolationTraces(view, xdates, 'y' + slackSuffix, firstViolation));
+      firstViolation = false;
+      layout['yaxis' + slackSuffix] = {
+        overlaying: yaxis, side: 'right', anchor: 'x', rangemode: 'tozero',
+        showgrid: false, title: {text: 'Violation'}
+      };
+      layout.margin.r = 60;
+    }
     if (view.label) {
       annotations.push({
         text: view.label, showarrow: false, xref: 'paper',

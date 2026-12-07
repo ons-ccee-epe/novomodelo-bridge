@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
@@ -811,6 +812,29 @@ def read_novomodelo_hydro_block_operation(novomodelo_output_dir: Path) -> pl.Dat
     return frame.select(list(_HYDRO_BLOCK_COLUMNS)).cast(_HYDRO_BLOCK_COLUMNS)
 
 
+def inflow_non_negativity_method(config: Mapping[str, object]) -> str:
+    """``modeling.inflow_non_negativity.method`` of a parsed ``config.json``.
+
+    A config without the key has novomodelo's default, ``"truncation_with_penalty"``.
+
+    Raises:
+        ValueError: A section on the way to the key is not an object, or the
+            method is not a string.
+    """
+    modeling = config.get("modeling", {})
+    section = (
+        modeling.get("inflow_non_negativity", {})
+        if isinstance(modeling, Mapping)
+        else None
+    )
+    if not isinstance(section, Mapping):
+        raise ValueError("modeling.inflow_non_negativity is not a JSON object")
+    method = section.get("method", "truncation_with_penalty")
+    if not isinstance(method, str):
+        raise ValueError("modeling.inflow_non_negativity.method is not a string")
+    return method
+
+
 def read_novomodelo_inflow_non_negativity_method(
     novomodelo_output_dir: Path,
 ) -> str | None:
@@ -832,22 +856,120 @@ def read_novomodelo_inflow_non_negativity_method(
             config = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise NovomodeloReadError(f"Failed to read {path}") from exc
-        try:
-            method = (
-                config.get("modeling", {})
-                .get("inflow_non_negativity", {})
-                .get("method", "truncation_with_penalty")
-            )
-        except AttributeError as exc:
+        if not isinstance(config, Mapping):
             raise NovomodeloReadError(
                 f"{path} is not a JSON object with a modeling section"
-            ) from exc
-        if not isinstance(method, str):
-            raise NovomodeloReadError(
-                f"{path}: modeling.inflow_non_negativity.method is not a string"
             )
-        return method
+        try:
+            return inflow_non_negativity_method(config)
+        except ValueError as exc:
+            raise NovomodeloReadError(f"{path}: {exc}") from exc
     return None
+
+
+#: What a report loses when the past outflows cannot be read, the same from
+#: every finding of ``boundary_conditions.json`` so it is reported once.
+_PAST_DEFLUENCES_EFFECT = (
+    "the total inflow of a plant below a travel time counts no water released "
+    "before the study."
+)
+
+
+def _past_window(window: object) -> dict[str, object] | None:
+    """One past outflow window with ISO dates and a float ``value_m3s``, or
+    ``None`` when it lacks a date or a numeric value."""
+    if not isinstance(window, dict):
+        return None
+    try:
+        start = date.fromisoformat(window["start_date"])
+        end = date.fromisoformat(window["end_date"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    value = window.get("value_m3s")
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "value_m3s": float(value),
+    }
+
+
+def _past_windows_by_plant(
+    data: object,
+) -> dict[int, list[dict[str, object]]] | str:
+    """The windows of each plant of a parsed ``boundary_conditions.json``, or
+    what is wrong with it. A plant without windows is left out."""
+    hydros = data.get("hydros", []) if isinstance(data, dict) else None
+    if not isinstance(hydros, list):
+        return "no list of hydro plants"
+    if not all(isinstance(h, dict) and type(h.get("hydro_id")) is int for h in hydros):
+        return "a hydro plant without an id"
+    by_plant: dict[int, list[dict[str, object]]] = {}
+    for hydro in hydros:
+        raw_windows = hydro.get("past_defluences", [])
+        if not isinstance(raw_windows, list):
+            return "past outflows that are not a list of windows"
+        windows: list[dict[str, object]] = []
+        for raw_window in raw_windows:
+            window = _past_window(raw_window)
+            if window is None:
+                return "a past outflow window without its dates or value"
+            windows.append(window)
+        if windows:
+            by_plant[hydro["hydro_id"]] = windows
+    return by_plant
+
+
+def read_novomodelo_past_defluences(
+    novomodelo_output_dir: Path, *, absence_is_finding: bool
+) -> dict[int, list[dict[str, object]]]:
+    """The water each plant released before the study, from the run's
+    ``boundary_conditions.json``.
+
+    Returns each releasing plant's ``past_defluences`` windows keyed by its
+    ``hydro_id`` (the plant that released the water, not the one receiving it):
+    ``start_date`` and ``end_date`` as ISO strings, ``value_m3s`` in m³/s as a
+    float. A plant without windows is left out. The file is the case
+    directory's, else the output directory's.
+
+    Never raises: an absent file is ``{}``, with a ``report-file-missing`` note
+    when *absence_is_finding*; a file that does not parse, or holds a plant
+    without an integer ``hydro_id`` or a window without its dates or value, is
+    ``{}`` with one ``report-file-unreadable`` warning.
+    """
+    name = "boundary_conditions.json"
+    case_dir = case_dir_for(novomodelo_output_dir)
+    for directory in (case_dir, novomodelo_output_dir):
+        path = directory / name
+        if path.exists():
+            break
+    else:
+        if absence_is_finding:
+            emit(
+                report_file_missing_diagnostic(
+                    name, case_dir / name, _PAST_DEFLUENCES_EFFECT
+                ),
+                logger=_LOG,
+            )
+        else:
+            _LOG.debug("no %s near %s", name, novomodelo_output_dir)
+        return {}
+    try:
+        with path.open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        reason: Exception | str = exc
+    else:
+        found = _past_windows_by_plant(data)
+        if isinstance(found, dict):
+            return found
+        reason = found
+    emit(
+        report_file_unreadable_diagnostic(name, path, _PAST_DEFLUENCES_EFFECT, reason),
+        logger=_LOG,
+    )
+    return {}
 
 
 def read_novomodelo_bus_block_prices(novomodelo_output_dir: Path) -> pl.DataFrame:
@@ -2995,6 +3117,41 @@ def read_novomodelo_non_controllable_sources(
         entity=("non-controllable source", "non-controllable sources"),
         absence_is_finding=False,
     )[1]
+
+
+_PUMPING_STATIONS_EFFECT = "the report shows no pumped flow at the plants."
+
+
+def read_novomodelo_pumping_stations(novomodelo_output_dir: Path) -> list[dict]:
+    """``system/pumping_stations.json``'s stations, by :func:`_read_system_list`'s
+    contract; an absent file is a case without pumping.
+
+    A station without an integer ``source_hydro_id`` or ``destination_hydro_id``
+    makes the file unreadable: ``[]``, with a ``report-file-unreadable`` warning.
+    """
+    path, stations = _read_system_list(
+        novomodelo_output_dir,
+        "pumping_stations.json",
+        _PUMPING_STATIONS_EFFECT,
+        entity=("pumping station", "pumping stations"),
+        absence_is_finding=False,
+    )
+    if path is not None and any(
+        type(station.get(key)) is not int
+        for station in stations
+        for key in ("source_hydro_id", "destination_hydro_id")
+    ):
+        emit(
+            report_file_unreadable_diagnostic(
+                "system/pumping_stations.json",
+                path,
+                _PUMPING_STATIONS_EFFECT,
+                "a pumping station without a source or destination plant",
+            ),
+            logger=_LOG,
+        )
+        return []
+    return stations
 
 
 #: What a report loses when ``penalties.json`` cannot give the default line

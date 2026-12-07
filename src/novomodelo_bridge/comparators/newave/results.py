@@ -17,10 +17,6 @@ from typing import TYPE_CHECKING, TypedDict
 import pandas as pd
 import polars as pl
 
-from novomodelo_bridge.comparators.hydro_derived import (
-    MIN_TURBINED_M3S,
-    with_realized_slack_flows,
-)
 from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
@@ -40,6 +36,10 @@ from novomodelo_bridge.core.diagnostics import (
 )
 from novomodelo_bridge.core.pandas_utils import as_int
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
+from novomodelo_bridge.novomodelo.hydro_derived import (
+    MIN_TURBINED_M3S,
+    with_realized_slack_flows,
+)
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset

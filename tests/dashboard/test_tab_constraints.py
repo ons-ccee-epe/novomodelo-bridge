@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -23,7 +24,6 @@ from novomodelo_bridge.dashboard.tabs.constraints import (
     _build_constraint_lhs_data,
     _build_lhs_section,
     _build_metrics_row,
-    _violation_zones,
     can_render,
     render,
 )
@@ -33,7 +33,7 @@ from novomodelo_bridge.dashboard.tabs.constraints_utils import (
     derive_constraint_shape,
 )
 from novomodelo_bridge.novomodelo.constraint_expr import BLOCK_HOURS_SCHEMA
-from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM
+from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 # ---------------------------------------------------------------------------
 # Helpers / data factories
@@ -108,10 +108,11 @@ def _make_gc_bounds_range(
 
 
 def _make_gc_violations(
-    rows: list[tuple[int, int, int, int, float]] | None = None,
+    rows: Sequence[tuple[int, int, int, int | None, float]] | None = None,
 ) -> pd.DataFrame:
     """A ``violations/generic`` frame from ``(constraint_id, scenario_id,
-    stage_id, block_id, slack_value)`` rows; empty when *rows* is None."""
+    stage_id, block_id, slack_value)`` rows (``block_id`` None for a stage-level
+    row); empty when *rows* is None."""
     return pd.DataFrame(
         rows or [],
         columns=["constraint_id", "scenario_id", "stage_id", "block_id", "slack_value"],
@@ -353,23 +354,6 @@ def test_build_metrics_row_empty_violations_shows_zero_violated() -> None:
 
 
 # ---------------------------------------------------------------------------
-# test__violation_zones
-# ---------------------------------------------------------------------------
-
-
-def test_violation_zones_merge_contiguous_violated_stages() -> None:
-    assert _violation_zones([0, 2, 1, 0, 0, 3]) == [
-        {"start": 1, "end": 2},
-        {"start": 5, "end": 5},
-    ]
-
-
-def test_violation_zones_empty_without_violations() -> None:
-    assert _violation_zones([0, 0, 0]) == []
-    assert _violation_zones([]) == []
-
-
-# ---------------------------------------------------------------------------
 # test__build_constraint_lhs_data
 # ---------------------------------------------------------------------------
 
@@ -396,6 +380,7 @@ def _lhs_data(
     gc_violations: pd.DataFrame | None = None,
     block_hours: pl.DataFrame | None = None,
     block_names: dict[int, str] | None = None,
+    weights: ScenarioWeights = UNIFORM,
 ) -> dict:
     return _build_constraint_lhs_data(
         constraints,
@@ -405,7 +390,7 @@ def _lhs_data(
         block_hours if block_hours is not None else _hours(n_stages),
         block_names or {},
         {i: f"S{i}" for i in range(n_stages)},
-        UNIFORM,
+        weights,
     )
 
 
@@ -436,7 +421,9 @@ _VIEW_KEYS = {
     "bound_lower",
     "bound_upper",
     "violated",
-    "violations",
+    "violated_share",
+    "slack_p50",
+    "slack_p90",
 }
 
 
@@ -540,16 +527,41 @@ def test_build_constraint_lhs_data_violations_come_from_the_slacks() -> None:
         [(0, 0, 1, 0, 5.0), (0, 2, 1, 0, 1.0), (0, 1, 2, 0, 1e-9)]
     )
 
-    view = _lhs_data(
+    result = _lhs_data(
         [{"id": 0, "name": "VminOP_c0"}],
         lhs_df,
         _make_gc_bounds([0], n_stages=3, value=100.0),
         n_stages=3,
         gc_violations=gc_violations,
+    )
+    view = result["constraints"]["0"]["stage"]
+
+    assert result["n_scenarios"] == 3
+    assert view["violated"] == [0, 2, 0]
+    assert view["violated_share"] == pytest.approx([0.0, 2 / 3, 0.0], abs=1e-4)
+    # Stage 1 reads [5.0, 0.0, 1.0] over the scenarios; the 1e-9 slack is no violation.
+    assert view["slack_p50"] == pytest.approx([0.0, 1.0, 0.0])
+    assert view["slack_p90"] == pytest.approx([0.0, 4.2, 0.0])
+
+
+def test_build_constraint_lhs_data_violated_share_follows_the_scenario_weights() -> (
+    None
+):
+    """The share is the probability of the violating scenarios, not their count
+    over the scenarios: 0.5 + 0.2 here, where a count reads 2 / 3."""
+    lhs_df = _make_lhs_df([0], n_scenarios=3, n_stages=2, lhs_value=120.0)
+
+    view = _lhs_data(
+        [{"id": 0, "name": "VminOP_c0"}],
+        lhs_df,
+        _make_gc_bounds([0], n_stages=2, value=100.0),
+        n_stages=2,
+        gc_violations=_make_gc_violations([(0, 0, 1, 0, 5.0), (0, 2, 1, 0, 1.0)]),
+        weights=ScenarioWeights.from_probabilities([0, 1, 2], [0.5, 0.3, 0.2]),
     )["constraints"]["0"]["stage"]
 
-    assert view["violated"] == [0, 2, 0]
-    assert view["violations"] == [{"start": 1, "end": 1}]
+    assert view["violated"] == [0, 2]
+    assert view["violated_share"] == pytest.approx([0.0, 0.7])
 
 
 def test_build_constraint_lhs_data_block_violations_stay_on_their_block() -> None:
@@ -574,6 +586,77 @@ def test_build_constraint_lhs_data_block_violations_stay_on_their_block() -> Non
 
     assert entry["stage"]["violated"] == [1]
     assert [b["violated"] for b in entry["blocks"]] == [[1], [0]]
+    assert entry["stage"]["violated_share"] == [1.0]
+    assert [b["violated_share"] for b in entry["blocks"]] == [[1.0], [0.0]]
+    # The stage slack is the block's 10.0 weighted by 100 h of the stage's 400 h.
+    assert entry["stage"]["slack_p50"] == pytest.approx([2.5])
+    assert [b["slack_p50"] for b in entry["blocks"]] == [[10.0], [0.0]]
+
+
+def test_build_constraint_lhs_data_slack_percentiles_cover_every_scenario() -> None:
+    """A scenario without a slack row reads 0, so the P50 of a stage two of ten
+    scenarios violate is 0, not the median of the two slacks."""
+    lhs_df = _make_lhs_df([0], n_scenarios=10, n_stages=2)
+
+    result = _lhs_data(
+        [{"id": 0, "name": "VminOP_c0"}],
+        lhs_df,
+        _make_gc_bounds([0], n_stages=2),
+        n_stages=2,
+        gc_violations=_make_gc_violations([(0, 3, 1, 0, 10.0), (0, 7, 1, 0, 20.0)]),
+    )
+    view = result["constraints"]["0"]["stage"]
+
+    assert result["n_scenarios"] == 10
+    assert view["slack_p50"] == pytest.approx([0.0, 0.0])
+    # [0 x 8, 10, 20]: position 0.9 x 9 = 8.1 lies a tenth past the 10.
+    assert view["slack_p90"] == pytest.approx([0.0, 11.0])
+
+
+def test_build_constraint_lhs_data_stage_slack_weights_blocks_by_hours() -> None:
+    """A stage's slack divides by the hours of every block of the stage, a block
+    without a slack row counting 0, and reads a slack's magnitude."""
+    lhs_df = pd.DataFrame(
+        {
+            "constraint_id": [0] * 4,
+            "scenario_id": [0, 0, 1, 1],
+            "stage_id": [0] * 4,
+            "block_id": [0, 1, 0, 1],
+            "lhs_value": [50.0, 30.0, 50.0, 30.0],
+        }
+    )
+    # Scenario 0 violates block 0 only; scenario 1 violates both blocks.
+    gc_violations = _make_gc_violations(
+        [(0, 0, 0, 0, 10.0), (0, 1, 0, 0, 10.0), (0, 1, 0, 1, -20.0)]
+    )
+
+    view = _lhs_data(
+        [{"id": 0, "name": "RE_c0"}],
+        lhs_df,
+        _make_block_gc_bounds(0, n_stages=1, upper={0: 40.0, 1: 40.0}),
+        n_stages=1,
+        gc_violations=gc_violations,
+        block_hours=_hours(1, {0: 100.0, 1: 300.0}),
+    )["constraints"]["0"]["stage"]
+
+    # Scenario 0: 10 x 100 / 400 = 2.5; scenario 1: (10 x 100 + 20 x 300) / 400 = 17.5.
+    assert view["slack_p50"] == pytest.approx([10.0])
+    assert view["slack_p90"] == pytest.approx([16.0])
+
+
+def test_build_constraint_lhs_data_stage_level_slack_reads_its_magnitude() -> None:
+    lhs_df = _make_lhs_df([0], n_scenarios=1, n_stages=1)
+
+    view = _lhs_data(
+        [{"id": 0, "name": "RE_c0"}],
+        lhs_df,
+        _make_gc_bounds([0], n_stages=1, sense="<="),
+        n_stages=1,
+        gc_violations=_make_gc_violations([(0, 0, 0, None, -3.0)]),
+        block_hours=_hours(1, {0: 100.0, 1: 300.0}),
+    )["constraints"]["0"]["stage"]
+
+    assert view["slack_p50"] == pytest.approx([3.0])
 
 
 def test_build_constraint_lhs_data_unevaluated_lhs_reads_none_not_zero() -> None:
@@ -605,7 +688,7 @@ def test_build_constraint_lhs_data_missing_bounds_gives_none_bound() -> None:
 
     assert entry["stage"]["bound_lower"] == [None, None, None]
     assert entry["stage"]["bound_upper"] == [None, None, None]
-    assert entry["stage"]["violations"] == []
+    assert entry["stage"]["violated_share"] == [0.0, 0.0, 0.0]
     # No bounds -> the "<=" default shape.
     assert entry["sense"] == "<="
 
@@ -768,6 +851,51 @@ def test_build_lhs_section_escapes_constraint_names() -> None:
 
     assert "RE_&lt;b&gt;" in html
     assert '<option value="0">RE_<b>' not in html
+
+
+def test_build_lhs_section_draws_the_violation_on_a_second_axis() -> None:
+    constraints = _make_constraints(n=1)
+    data = _make_mock_data(
+        constraints=constraints,
+        gc_violations=_make_gc_violations([(0, 0, 1, 0, 5.0)]),
+        n_stages=3,
+    )
+
+    html = _section(data, _make_lhs_df([0], n_scenarios=2, n_stages=3), 3)
+
+    assert '"slack_p90":' in html
+    assert "Violation P50" in html
+    assert "Violation P90" in html
+    assert "overlaying" in html
+
+
+def test_build_lhs_section_legends_the_violation_on_the_first_panel_that_draws_it() -> (
+    None
+):
+    data = _make_mock_data(constraints=_make_constraints(n=1), n_stages=3)
+
+    html = _section(data, _make_lhs_df([0], n_stages=3), 3)
+
+    flag = re.search(
+        r"gcViolationTraces\(view, xdates, 'y' \+ slackSuffix, (\w+)\)", html
+    )
+    assert flag is not None
+    assert f"{flag.group(1)} = false;" in html
+    assert "gcPanelTraces(view, xdates, yaxis, i === 0)" in html
+
+
+def test_build_lhs_section_shades_by_the_share_of_violating_scenarios() -> None:
+    constraints = _make_constraints(n=1)
+    data = _make_mock_data(
+        constraints=constraints,
+        gc_violations=_make_gc_violations([(0, 0, 1, 0, 5.0), (0, 2, 1, 0, 1.0)]),
+        n_stages=3,
+    )
+
+    html = _section(data, _make_lhs_df([0], n_scenarios=3, n_stages=3), 3)
+
+    assert '"violated_share":[0.0,0.6667,0.0]' in html
+    assert '"violations":' not in html
 
 
 def test_build_lhs_section_range_data_and_lower_bound_trace_present() -> None:

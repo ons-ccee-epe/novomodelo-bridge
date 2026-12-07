@@ -36,6 +36,10 @@ links are cobre-bridge's.
   with an initial dead volume starts at it, fills at its `VM` rates and `DF`
   outflows, and operates from `UH` field 7. A plant without `VM` rates is still
   warned about. Reconvert DECOMP cases with a dead volume; results change.
+- **`dashboard`'s Plant Explorer plots each plant's total inflow**, realized
+  withdrawal, diverted and pumped flows, and its evaporation, minimum turbined
+  flow and minimum outflow violations. The Energy Balance tab sums all but the
+  total inflow for the SIN and for each submarket.
 
 ### Changed
 
@@ -68,6 +72,9 @@ links are cobre-bridge's.
 - **`convert decomp` gives a plant still filling its dead volume when the study
   ends no storage value in the boundary cuts**, as for a plant marked `NW`, and
   warns, naming it. Reconvert such DECOMP cases with their cuts; results change.
+- **`dashboard`'s generic-constraint chart plots the violation's P50 and P90**
+  on a second axis. It shades each stage by the share of scenarios that violate
+  it, where it shaded every stage that any scenario violated.
 
 ### Fixed
 

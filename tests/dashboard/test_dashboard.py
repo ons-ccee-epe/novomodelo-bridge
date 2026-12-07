@@ -276,6 +276,10 @@ def test_load_hydro_bus_map_omits_split_plant_without_one_loaded_bus(
     assert ambiguous_diags[0].severity is dx.Severity.WARNING
     assert ambiguous_diags[0].table is not None
     assert ambiguous_diags[0].table.rows == [[1, "X", "10, 20", loaded]]
+    assert (
+        "and of the submarket sums of the plant flows; the SIN sums include them."
+        in ambiguous_diags[0].summary
+    )
 
 
 def _orphan(**override: Any) -> dict:
@@ -309,6 +313,10 @@ def test_a_plant_without_unit_groups_has_no_bus_and_is_listed(
     [warning] = [d for d in found if d.code == "hydro-unit-groups-missing"]
     assert warning.severity is dx.Severity.WARNING
     assert warning.title == "Hydro plants without unit groups (1)"
+    assert (
+        "and of the submarket sums of the plant flows; the SIN sums include them."
+        in warning.summary
+    )
     assert warning.table is not None
     assert warning.table.rows == [[3, "ORPHAN"]]
 

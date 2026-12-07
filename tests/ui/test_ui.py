@@ -663,6 +663,31 @@ def test_plant_explorer_js_contains_sync_hover_and_comparison_mode() -> None:
     assert "initComparisonMode" in PLANT_EXPLORER_JS
 
 
+def _sync_hover_source() -> str:
+    start = PLANT_EXPLORER_JS.index("function syncHover(")
+    return PLANT_EXPLORER_JS[start : PLANT_EXPLORER_JS.index("\n}\n", start)]
+
+
+def test_sync_hover_skips_a_chart_that_is_not_plotted() -> None:
+    """A div never plotted, or purged, has no ``on``: binding it would throw."""
+    source = _sync_hover_source()
+
+    guard = source.index("typeof sourceDiv.on !== 'function'")
+    assert guard < source.index("sourceDiv.on('plotly_hover'")
+    assert guard < source.index("sourceDiv.on('plotly_unhover'")
+
+
+def test_sync_hover_replaces_its_handlers_instead_of_stacking_them() -> None:
+    """A re-plotted chart is bound again; one that kept its handlers is not bound twice."""
+    source = _sync_hover_source()
+
+    for event in ("plotly_hover", "plotly_unhover"):
+        name = event.removeprefix("plotly_")
+        removal = source.index(f"removeListener('{event}', previous.{name})")
+        binding = source.index(f"sourceDiv.on('{event}', handlers.{name})")
+        assert removal < binding
+
+
 def test_plant_explorer_css_contains_comparison_active_classes() -> None:
     """PLANT_EXPLORER_CSS must define compare-active-1, -2, and -3 selectors."""
     assert "compare-active-1" in PLANT_EXPLORER_CSS

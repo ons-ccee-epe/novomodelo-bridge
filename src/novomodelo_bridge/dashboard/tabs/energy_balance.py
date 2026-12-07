@@ -1,6 +1,6 @@
 """v2 Energy Balance tab — system-wide generation mix and per-bus breakdown.
 
-Implements six sections of the Energy Balance tab (Tab 4):
+Implements the sections of the Energy Balance tab (Tab 4):
   A. Metrics row — 6 cards (hydro, thermal, NCS GWh; deficit GWh;
      spillage m3/s; curtailment GWh).
   B. System generation mix hero chart — stacked area of hydro/thermal/NCS
@@ -13,6 +13,10 @@ Implements six sections of the Energy Balance tab (Tab 4):
      reference lines, plus per-bus storage as % useful volume.
   F. NCS & Curtailment — NCS generation vs available capacity (left),
      curtailment by source horizontal bar chart (right).
+  G. Stored Energy (EARM) — system p10/p50/p90 band plus per-bus bands.
+  H. Natural Inflow Energy (ENA) — system p10/p50/p90 band.
+  I. Hydro Flows and Violations — per plant flow or violation, the SIN
+     p10/p50/p90 band with a p50 line per submarket (m3/s).
 """
 
 from __future__ import annotations
@@ -1187,6 +1191,128 @@ def _render_inflow_energy(data: DashboardData) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Section I — Hydro Flows and Violations
+# ---------------------------------------------------------------------------
+
+# (column, label, chart id suffix); every column is a per-block rate in m³/s.
+# ``total_inflow_m3s`` is not listed: summed over the plants it counts the same
+# water at every plant it passes.
+_HYDRO_FLOWS: tuple[tuple[str, str, str], ...] = (
+    ("withdrawal_m3s", "Realized Withdrawal", "withdrawal"),
+    ("diverted_outflow_m3s", "Diverted Outflow", "diverted-outflow"),
+    ("diverted_inflow_m3s", "Diverted Inflow", "diverted-inflow"),
+    ("pumped_out_m3s", "Pumped Out", "pumped-out"),
+    ("pumped_in_m3s", "Pumped In", "pumped-in"),
+    ("evaporation_violation_pos_m3s", "Evaporation Slack Pos", "evaporation-slack-pos"),
+    ("evaporation_violation_neg_m3s", "Evaporation Slack Neg", "evaporation-slack-neg"),
+    ("turbined_slack_m3s", "Turbined Minimum Slack", "turbined-minimum-slack"),
+    ("outflow_slack_below_m3s", "Outflow Minimum Slack", "outflow-minimum-slack"),
+)
+
+
+def _stage_mean_hydro_flows(
+    data: DashboardData, columns: list[str], *, by_bus: bool
+) -> pl.DataFrame:
+    """Block-hours-weighted stage mean of the plant sum of each m³/s column.
+
+    Per (scenario, stage, block) the plants are summed, then the blocks are
+    weighed by hours (Σ(rate·hours)/Σ(hours)), never summed. With *by_bus* a
+    plant counts at its home bus, ``data.hydro_bus_map``, and one without a home
+    bus drops out; without it every plant counts.
+    """
+    keys = ["scenario_id", "stage_id"]
+    lf = data.hydros_lf
+    if by_bus:
+        keys.append("bus_id")
+        home_bus = pl.DataFrame(
+            {
+                "hydro_id": list(data.hydro_bus_map),
+                "bus_id": list(data.hydro_bus_map.values()),
+            },
+            schema={"hydro_id": pl.Int64, "bus_id": pl.Int64},
+        )
+        lf = lf.join(home_bus.lazy(), on="hydro_id")
+    return (
+        lf.group_by([*keys, "block_id"])
+        .agg(pl.col(columns).sum())
+        .join(data.bh_df.lazy(), on=["stage_id", "block_id"])
+        .group_by(keys)
+        .agg(
+            [
+                ((pl.col(c) * pl.col("_bh")).sum() / pl.col("_bh").sum()).alias(c)
+                for c in columns
+            ]
+        )
+        .collect(engine="streaming")
+    )
+
+
+def _render_hydro_flows(data: DashboardData) -> str:
+    """Hydro flows and violations section: one card per ``_HYDRO_FLOWS`` column.
+
+    Each card shows the SIN p10/p50/p90 band and one p50 line per non-fictitious
+    submarket, in m³/s. Returns an empty string when the hydros frame holds none
+    of the columns.
+    """
+    schema = data.hydros_lf.collect_schema()
+    flows = [flow for flow in _HYDRO_FLOWS if flow[0] in schema]
+    if not flows:
+        return ""
+
+    columns = [column for column, _, _ in flows]
+    sin_df = _stage_mean_hydro_flows(data, columns, by_bus=False)
+    bus_df = _stage_mean_hydro_flows(data, columns, by_bus=True)
+    bus_ids = sorted(
+        bus_id
+        for bus_id in bus_df["bus_id"].unique().to_list()
+        if bus_id in data.non_fictitious_bus_ids
+    )
+
+    cards: list[str] = []
+    for column, label, chart_id in flows:
+        fig = _energy_quantiles_fig(
+            sin_df,
+            column,
+            stage_labels=data.stage_labels,
+            stage_dates=data.stage_dates,
+            weights=data.scenario_weights,
+            y_title="m³/s",
+            color=COLORS["hydro"],
+        )
+        for idx, bus_id in enumerate(bus_ids):
+            pct = compute_percentiles(
+                bus_df.filter(pl.col("bus_id") == bus_id),
+                ["stage_id"],
+                column,
+                weights=data.scenario_weights,
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=stage_x_dates(pct["stage_id"].tolist(), data.stage_dates),
+                    y=pct["p50"].tolist(),
+                    name=data.bus_names.get(bus_id, str(bus_id)),
+                    mode="lines",
+                    line={"color": BUS_COLORS[idx % len(BUS_COLORS)], "width": 1.5},
+                )
+            )
+        cards.append(
+            make_chart_card(
+                fig,
+                f"{label} — SIN P10–P50–P90 and Submarket P50 (m³/s)",
+                f"v2-energy-hydro-{chart_id}",
+                height=420,
+            )
+        )
+
+    return collapsible_section(
+        "Hydro Flows and Violations",
+        chart_grid(cards),
+        section_id="v2-energy-hydro-flows-section",
+        default_collapsed=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Section F — NCS & Curtailment (collapsible, collapsed by default)
 # ---------------------------------------------------------------------------
 
@@ -1456,6 +1582,10 @@ def render(data: DashboardData) -> str:
          collapsed by default.
       F. NCS & Curtailment — generation vs available + curtailment bar,
          collapsed by default.
+      G. Stored Energy (EARM) — system band plus per-bus bands.
+      H. Natural Inflow Energy (ENA) — system band.
+      I. Hydro Flows and Violations — SIN band and submarket p50 lines of each
+         plant flow, collapsed by default.
 
     Args:
         data: Full :class:`~novomodelo_bridge.dashboard.data.DashboardData` instance.
@@ -1513,6 +1643,8 @@ def render(data: DashboardData) -> str:
     # Section H — natural inflow energy (ENA), new novomodelo HEAD column.
     ena_html = _render_inflow_energy(data)
 
+    hydro_flows_html = _render_hydro_flows(data)
+
     # Section F — NCS & curtailment (collapsible, default collapsed)
     ncs_html = _render_ncs_curtailment(data)
 
@@ -1524,5 +1656,6 @@ def render(data: DashboardData) -> str:
         + storage_html
         + earm_html
         + ena_html
+        + hydro_flows_html
         + ncs_html
     )

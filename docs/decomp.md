@@ -841,9 +841,29 @@ takes its means, spreads and P10–P90 bands across scenarios the same way.
 Itaipu's 60 Hz units sit at the transshipment bus, which has no load, and its
 50 Hz units at its submarket's bus. The per-bus charts of `compare decomp`
 count the whole plant at the submarket's bus, where DECOMP reports it, and so
-do the `dashboard`'s per-bus storage, stored-energy and inflow charts. The
-`dashboard`'s generation by bus counts each bus's own share, and the 60 Hz
-output reaches the submarket's bus as an import over the transshipment line.
+do the `dashboard`'s per-bus storage, stored-energy and inflow charts and its
+submarket sums of the plant flows. The `dashboard`'s generation by bus counts
+each bus's own share, and the 60 Hz output reaches the submarket's bus as an
+import over the transshipment line.
+
+The `dashboard`'s Plant Explorer plots each plant's total inflow, which
+Novomodelo does not write, so the dashboard derives it from the run's flows and
+says so under the chart: the incremental inflow, with its non-negativity
+correction under a truncating inflow method, the turbined and spilled flow of
+the plants directly upstream, delayed by their `VI` travel time, and the
+diverted flow the plant receives. In the first stages the delayed releases
+include the outflows before the study that the case's
+`boundary_conditions.json` gives. A plant that is neither filling its dead
+volume nor operating at a stage passes its inflow and the releases of the
+plants above it to the first operating plant below, as Novomodelo's water
+balance does. The pumped flow is plotted apart, at each station's source and
+destination plants, and the withdrawal is the one the run realized, its target
+corrected by the withdrawal violations. The Energy Balance tab sums these flows
+and the plant violations for the SIN and for each submarket, but not the total
+inflow, which a sum would count once at every plant the water passes. The
+Constraints tab plots a constraint's violation, its P50 and P90 over the
+scenarios in the constraint's own unit, on a second axis, and shades each stage
+by the share of scenarios that violate it.
 
 The overview's cost breakdown is at present value on both sides. DECOMP's
 cost report prints each stage's parcels at their nominal value and the stage
