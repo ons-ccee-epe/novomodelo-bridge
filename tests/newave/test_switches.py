@@ -34,6 +34,7 @@ def _dger(**values: object) -> MagicMock:
         *_PLAIN.values(),
         "desconsidera_vazao_minima",
         "restricao_turbinamento",
+        "restricoes_rhq",
     ):
         setattr(dger, field, None)
     for field, value in values.items():
@@ -70,6 +71,24 @@ class TestFromDger:
         assert not getattr(DgerSwitches.from_dger(_dger(**{field: 0})), name).on
         assert getattr(DgerSwitches.from_dger(_dger(**{field: 1})), name).on
         assert getattr(DgerSwitches.from_dger(_dger(**{field: 2})), name).on
+
+    @pytest.mark.parametrize(
+        ("dger", "on"),
+        [
+            (_dger(restricoes_rhq=1), True),
+            (_dger(restricoes_rhq=0), False),
+            (_dger(), False),
+            (MagicMock(), False),
+        ],
+        ids=["one", "zero", "absent", "double"],
+    )
+    def test_restricao_vazao_switch_reads_a_missing_value_as_zero(
+        self, dger: MagicMock, on: bool
+    ) -> None:
+        switch = DgerSwitches.from_dger(dger).restricao_vazao
+        assert switch.on is on
+        assert switch.label == "REST.HID. VAZAO(RHQ)"
+        assert switch.ignored == "restricao-vazao.csv"
 
     def test_min_outflow_switch_is_inverted(self) -> None:
         assert DgerSwitches.from_dger(_dger(desconsidera_vazao_minima=0)).min_outflow.on
@@ -157,6 +176,17 @@ class TestSwitchedOffInputs:
             "restricao-eletrica.csv",
             "minimum outflow (VAZMIN, VAZMINT)",
         ]
+
+    @pytest.mark.parametrize("value", [0, None], ids=["zero", "missing"])
+    def test_restricao_vazao_is_reported_only_when_the_index_lists_its_file(
+        self, tmp_path: Path, value: int | None
+    ) -> None:
+        switches = DgerSwitches.from_dger(_dger(restricoes_rhq=value))
+        with_file = make_nw_files(
+            tmp_path, restricao_vazao=tmp_path / "restricao-vazao.csv"
+        )
+        assert switched_off_inputs(with_file, switches) == [switches.restricao_vazao]
+        assert switched_off_inputs(make_nw_files(tmp_path), switches) == []
 
     @pytest.mark.parametrize("value", [0, None], ids=["zero", "missing"])
     def test_max_outflow_is_reported_only_when_modif_is_present(

@@ -438,6 +438,16 @@ still apply stage by stage. When that target is not in the case, a diversion
 ceiling is closed and reported, so the water stays in the plant's own river;
 a positive diversion floor cannot be closed, and the conversion fails.
 
+A plant with a diversion channel and a positive minimum outflow raises the
+warning `hydro-canal-plant-outflow-floor`, which describes the converted case
+and not an error in the deck. The floor binds the plant's river outflow, its
+turbined plus spilled flow, and not the flow sent down the channel, so the case
+releases at least the floor to the river whatever the plant diverts. The table
+lists each plant and the record that sets its floor: `UH`, `RQ` or `RHQ <n>`
+(an `HQ` record). A plant whose `QDES` restriction holds its diversion at 0 is
+listed too. `check decomp` reports the warning as `convert decomp` does and then
+exits 1.
+
 A restriction register on one plant variable, such as an `HQ` on `QDEF`,
 becomes a bound on that plant. Two such `HQ` restrictions on the same plant
 variable that no value meets at once, such as a 0 m³/s ceiling and a 6 m³/s floor, become generic constraints
@@ -523,6 +533,25 @@ before the optimization. The rule:
   registers; the turbined-flow limit leaves them out, although the FPHA model
   carries them. A plant with such a register, such as Itaipu or Belo Monte,
   may therefore turbine slightly more than DECOMP allows.
+
+The `max_turbined_m3s` column of `constraints/hydro_unit_group_bounds.parquet`
+holds this limit for each unit group and stage, so the terminal stage's cap
+reads the same deck inputs as any other stage's: the `hidr.dat` machine sets
+and the `AC` records that override them, the `UH` initial storage, the tailrace
+curves, the `MP` and `FD` records, and the inflow of the plant and of the
+run-of-river plants above it in `vazoes.rvN`. The inflow moves the cap only for
+a plant whose inflow, less the room in its reservoir, exceeds the head-limited
+flow, and only while the head-limited flow at that outflow is below the flow
+its available power allows. A weekly stage reads the deck's single forecast
+there, and the terminal stage reads the mean of its scenarios weighted by the
+probabilities in `vazoes.rvN`. Two decks with the same `dadger.rvN` can
+therefore give different terminal-stage caps when their `vazoes.rvN` fans
+differ, for example when one was regenerated with GEVAZP, while their weekly
+caps agree as long as their weekly forecasts do. An `AC NUMPOS` record moves a
+cap only by changing the `vazoes.rvN` column its plant reads, and an
+`AC NPOSNW` record only by changing how the inflow of an `NW` plant and of the
+plant below it is split. The cap has one value per stage, whichever scenario
+Novomodelo draws.
 
 Novomodelo fits the planes of the hydro production function (FPHA) itself. These
 inputs follow DECOMP:

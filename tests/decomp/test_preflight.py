@@ -475,6 +475,75 @@ class TestTailraceRecords:
         ] == [str(raised.value)]
 
 
+_CANAL_CODE = "hydro-canal-plant-outflow-floor"
+_CANAL_LABEL = "Canal-plant outflow floors"
+_AC_DESVIO_118 = b"AC  118  DESVIO      119    100.00"
+_AC_DESVIO_115 = b"AC  115  DESVIO      114    100.00"
+_CANAL_FLOOR_FINDER = (
+    "novomodelo_bridge.decomp.converters.bounds.canal_plant_floor_finding"
+)
+
+
+def _canal_rows(diagnostics: list[Diagnostic]) -> list[list[object]]:
+    [finding] = [d for d in diagnostics if d.code == _CANAL_CODE]
+    assert finding.table is not None
+    return [list(row) for row in finding.table.rows]
+
+
+def _deck_with_a_canal_plant(decomp_mini_deck: Path, tmp_path: Path) -> Path:
+    """The mini deck with an ``AC DESVIO`` from plant 115, whose ``RQ`` floor is
+    5 m³/s, to plant 114."""
+    return _deck_with_dadger_record(
+        decomp_mini_deck, tmp_path, _AC_DESVIO_118, _AC_DESVIO_118, _AC_DESVIO_115
+    )
+
+
+class TestCanalPlantFloors:
+    def test_an_ac_desvio_plant_with_a_minimum_outflow_warns(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_a_canal_plant(decomp_mini_deck, tmp_path)
+
+        result = run_decomp_preflight(deck)
+
+        rows = _canal_rows(result.diagnostics)
+        assert [115, "G.P. SOUZA", 114, "D. FRANCISCA", 5.0, "RQ"] in rows
+        baseline = _canal_rows(run_decomp_preflight(decomp_mini_deck).diagnostics)
+        assert {row[0] for row in rows} - {row[0] for row in baseline} == {115}
+        assert result.verdict is PreflightVerdict.WARNINGS
+        assert all(check.passed for check in result.checks)
+        assert "decomp-runofriver-outflow-relaxed" not in {
+            d.code for d in result.diagnostics
+        }
+
+    def test_convert_decomp_reports_the_rows_check_decomp_does(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_a_canal_plant(decomp_mini_deck, tmp_path)
+
+        report = convert_decomp_case(deck, tmp_path / "out", dry_run=True)
+
+        assert _canal_rows(report.diagnostics) == _canal_rows(
+            run_decomp_preflight(deck).diagnostics
+        )
+
+    def test_a_floor_that_cannot_be_read_fails_the_item(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        refusal = FieldParseError(
+            "the RQ record gives no minimum outflow", path="dadger.rv2", field="RQ"
+        )
+
+        with patch(_CANAL_FLOOR_FINDER, side_effect=refusal):
+            result = run_decomp_preflight(decomp_mini_deck)
+
+        [item] = [c for c in result.checks if c.label == _CANAL_LABEL]
+        assert (item.passed, item.detail) == (False, str(refusal))
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert diagnostic.summary == str(refusal)
+
+
 class TestTabCharacterAdvisory:
     def test_tab_in_a_register_line_warns_and_one_in_a_comment_does_not(
         self, decomp_mini_deck: Path, tmp_path: Path
@@ -1548,7 +1617,9 @@ class TestLibsElectricalTranslation:
 
         result = run_decomp_preflight(deck)
 
-        assert result.verdict is PreflightVerdict.OK
+        assert {
+            d.code for d in result.diagnostics if d.severity is Severity.WARNING
+        } == {_CANAL_CODE}
         assert all(check.passed for check in result.checks)
 
     def test_the_warnings_convert_raises_are_raised(

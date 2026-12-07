@@ -48,6 +48,7 @@ from novomodelo_bridge.comparators.dataset import (
     ComparisonDataset,
 )
 from novomodelo_bridge.core.hydro_units import build_mirror_unit_group
+from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.newave.case import NewaveCase
@@ -197,6 +198,31 @@ def case_json_floats(case_dir: Path) -> list[float]:
     for path in sorted(case_dir.rglob("*.json")):
         walk(json.loads(path.read_text(encoding="utf-8")))
     return floats
+
+
+def geometry_gaps(case_dir: Path) -> list[tuple[str, float, float, float, float]]:
+    """``(name, declared_min, declared_max, geometry_min, geometry_max)`` of each
+    hydro whose ``hydro_geometry.parquet`` rows do not span the storage range
+    its ``hydros.json`` entry declares, as novomodelo's 1e-9 relative rule reads it."""
+    geometry = pq.read_table(case_dir / "system" / "hydro_geometry.parquet")
+    sampled: dict[int, list[float]] = {}
+    for row in geometry.to_pylist():
+        sampled.setdefault(row["hydro_id"], []).append(row["volume_hm3"])
+    hydros = json.loads(
+        (case_dir / "system" / "hydros.json").read_text(encoding="utf-8")
+    )["hydros"]
+    gaps: list[tuple[str, float, float, float, float]] = []
+    for hydro in hydros:
+        if hydro["id"] not in sampled:
+            continue
+        low = hydro["reservoir"]["min_storage_hm3"]
+        high = hydro["reservoir"]["max_storage_hm3"]
+        first, last = min(sampled[hydro["id"]]), max(sampled[hydro["id"]])
+        below = low < first - relative_tolerance(first)
+        above = high > last + relative_tolerance(last)
+        if below or above:
+            gaps.append((hydro["name"], low, high, first, last))
+    return gaps
 
 
 def plotly_payloads(html: str) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
@@ -505,6 +531,33 @@ def write_post_study_copy(dst: Path, years: int) -> Path:
     return dst
 
 
+def write_flag(path: Path, prefix: str, start: int, value: int) -> None:
+    """Write *value* in the 4-wide field at column *start* of the line of the
+    fixed-column deck file *path* that begins with *prefix*."""
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (i for i, line in enumerate(lines) if line.startswith(prefix))
+    lines[index] = f"{lines[index][:start]}{value:>4}{lines[index][start + 4 :]}"
+    path.write_bytes("".join(lines).encode("latin-1"))
+
+
+def write_canal_floor_deck(
+    dst: Path, *lines: str, canal_desvio: int = 1, drop_vazmin: int = 0
+) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``modif.dat`` holding *lines*,
+    ``CANAL DE DESVIO`` set to *canal_desvio* and ``DESCONSIDERA VAZMIN`` to
+    *drop_vazmin* in ``dger.dat``. Plants 118 and 124 carry MODIF 1 in
+    ``confhd.dat``, plant 21 carries MODIF 0.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    header = (" P.CHAVE  MODIFICACOES E INDICES", " XXXXXXXX XXXXXXXXXXXXXXXXXXXXX")
+    (dst / "modif.dat").write_text(
+        "\n".join([*header, *lines]) + "\n", encoding="utf-8"
+    )
+    write_flag(dst / "dger.dat", "CANAL DE DESVIO", 21, canal_desvio)
+    write_flag(dst / "dger.dat", "DESCONSIDERA VAZMIN", 21, drop_vazmin)
+    return dst
+
+
 def write_vazmaxt_overlay(dst: Path) -> Path:
     """Copy the NEWAVE mini deck to *dst* with a ``modif.dat`` that caps SERRA
     FACAO (21) at 300 m³/s from 2027-01 and at 200 m³/s from 2027-07, MODIF 1 for
@@ -531,18 +584,39 @@ def write_vazmaxt_overlay(dst: Path) -> Path:
         ("confhd.dat", "   21 SERRA FACAO", 49),  # start column of the 4-wide flag
         ("dger.dat", "REST. DEFL. MAXIMA", 21),
     ):
-        path = dst / name
-        lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
-        (index,) = (i for i, line in enumerate(lines) if line.startswith(prefix))
-        lines[index] = f"{lines[index][:start]}{1:>4}{lines[index][start + 4 :]}"
-        path.write_bytes("".join(lines).encode("latin-1"))
+        write_flag(dst / name, prefix, start, 1)
+    return dst
+
+
+def write_rhq_overlay(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with a ``restricao-vazao.csv``, named
+    in ``indices.csv``, whose constraint 1 keeps the summed outflow of BATALHA
+    (20) and SERRA FACAO (21) at or above 125 m³/s in every block of the study
+    years, and ``REST.HID. VAZAO(RHQ)`` 1 in ``dger.dat``.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    rows = (
+        "&RHQ; cod_rest; formula",
+        "RHQ ; 1; qdef(20) + qdef(21)",
+        "&RHQ-HORIZ-PER; cod_rest; data_ini; data_fim",
+        "RHQ-HORIZ-PER ; 1; 2026/08; 2030/12",
+        "&RHQ-LIM-FORM-PER-PAT; cod_rest; data_ini; data_fim; patamar; lim_inf; lim_sup",
+        *(
+            f"RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; {block}; 125.0; 1.1e30"
+            for block in (1, 2, 3)
+        ),
+    )
+    (dst / "restricao-vazao.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    with (dst / "indices.csv").open("a", encoding="utf-8") as index:
+        index.write("RESTRICAO-VAZAO ; ; restricao-vazao.csv\n")
+    write_flag(dst / "dger.dat", "REST.HID. VAZAO(RHQ)", 21, 1)
     return dst
 
 
 # Overlay decks ``test_every_emitted_field_is_documented`` converts after each
 # track's mini deck, so a field only an overlay writes must be documented.
 LINEAGE_OVERLAYS: dict[str, tuple[Callable[[Path], Path], ...]] = {
-    "newave": (write_vazmaxt_overlay,),
+    "newave": (write_vazmaxt_overlay, write_rhq_overlay),
     "decomp": (),
 }
 
@@ -622,6 +696,8 @@ _OPTIONAL = (
     "volumes_referencia",
     "tratamento_fpha",
     "restricao_eletrica",
+    "restricao_vazao",
+    "restricao_vazao_limites_lpp",
     "estacao_bombeamento",
     "estacao_bombeamento_submercado",
 )
@@ -1201,6 +1277,10 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
         ),
         patch(
             "novomodelo_bridge.newave.pipeline.constraints_conv.convert_electric_constraints",
+            return_value=None,
+        ),
+        patch(
+            "novomodelo_bridge.newave.pipeline.constraints_conv.convert_flow_constraints",
             return_value=None,
         ),
         patch(

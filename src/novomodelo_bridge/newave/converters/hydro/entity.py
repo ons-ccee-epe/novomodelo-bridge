@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
@@ -21,6 +22,8 @@ from novomodelo_bridge.core.diagnostics import (
     format_stage_ranges,
 )
 from novomodelo_bridge.core.diversion import (
+    OutflowFloor,
+    canal_plant_outflow_floor_diagnostic,
     channel_flow_limit,
     is_unlimited_flow,
     unlimited_channels_diagnostic,
@@ -44,6 +47,7 @@ from novomodelo_bridge.newave.converters.hydro.bounds import (
     _operational_caps,
     _per_stage_turbined_envelope,
     _report_outage_overshoots,
+    vazmint_stage_floors,
 )
 from novomodelo_bridge.newave.converters.hydro.geometry import (
     _EVAP_MONTHS,
@@ -52,10 +56,15 @@ from novomodelo_bridge.newave.converters.hydro.geometry import (
     operating_storage_range,
 )
 from novomodelo_bridge.newave.converters.hydro.overrides import (
+    DiversionRecord,
     _apply_permanent_overrides,
     _extract_temporal_overrides,
     _per_stage_drop_overrides,
+    diversion_records,
+    modif_plant_blocks,
+    permanent_overrides,
     read_diversion_records,
+    temporal_overrides,
 )
 from novomodelo_bridge.newave.converters.hydro.reference_volumes import (
     evaporation_reference_volumes,
@@ -108,6 +117,27 @@ def _unit_ramp_summary(
     return "; ".join(parts)
 
 
+def _split_channel_records(
+    records: Mapping[int, DiversionRecord], in_case: set[int]
+) -> tuple[dict[int, float], dict[int, str]]:
+    """The ``CDESVIO`` records of the plants of the case, as ``(converted, reasons)``:
+    the maximum flow in m³/s of each record that converts to a channel, and why
+    each other one converts to none. The one rule ``_diversion_channels`` converts
+    by and ``canal_plant_floor_finding`` reports by."""
+    converted: dict[int, float] = {}
+    reasons: dict[int, str] = {}
+    for code, record in records.items():
+        if code not in in_case:
+            continue
+        if record.target not in in_case:
+            reasons[code] = "target plant not in the case"
+        elif record.max_flow_m3s is None:
+            reasons[code] = "no maximum flow given"
+        else:
+            converted[code] = record.max_flow_m3s
+    return converted, reasons
+
+
 def _diversion_channels(
     case: NewaveCase, id_map: NewaveIdMap, cadastro: pd.DataFrame
 ) -> dict[int, dict]:
@@ -132,34 +162,25 @@ def _diversion_channels(
             return str(cadastro.loc[code, "nome_usina"]).strip()
         return ""
 
-    in_case = set(id_map.all_hydro_codes)
+    converted, reasons = _split_channel_records(records, set(id_map.all_hydro_codes))
     channels: dict[int, dict] = {}
     modeled: list[list[object]] = []
     unlimited: list[tuple[int, str, int, str, float]] = []
     dropped: list[list[object]] = []
     for code, record in sorted(records.items()):
-        if code not in in_case:
-            continue
         row: list[object] = [code, name(code), record.target, name(record.target)]
-        if record.target not in in_case:
-            dropped.append([*row, "target plant not in the case"])
-        elif record.max_flow_m3s is None:
-            dropped.append([*row, "no maximum flow given"])
-        else:
-            limit = channel_flow_limit(record.max_flow_m3s)
+        if code in reasons:
+            dropped.append([*row, reasons[code]])
+        elif code in converted:
+            max_flow = converted[code]
+            limit = channel_flow_limit(max_flow)
             channels[code] = {
                 "downstream_id": id_map.hydro_id(record.target),
                 "max_flow_m3s": limit,
             }
-            if is_unlimited_flow(record.max_flow_m3s):
+            if is_unlimited_flow(max_flow):
                 unlimited.append(
-                    (
-                        code,
-                        name(code),
-                        record.target,
-                        name(record.target),
-                        record.max_flow_m3s,
-                    )
+                    (code, name(code), record.target, name(record.target), max_flow)
                 )
             flow = (
                 "no limit" if limit is None else f"{limit:.2f}".rstrip("0").rstrip(".")
@@ -217,6 +238,54 @@ def _diversion_channels(
             logger=_LOG,
         )
     return channels
+
+
+def canal_plant_floor_finding(
+    case: NewaveCase, id_map: NewaveIdMap
+) -> Diagnostic | None:
+    """The WARNING for the canal plants whose deck sets a positive minimum
+    outflow, or ``None`` when there is none.
+
+    A canal plant is a plant with a converted ``CDESVIO`` channel. Its floors are
+    the static one, from ``VAZMIN`` or else ``hidr.dat``, and the ``VAZMINT`` of
+    each stage. Built from the pure ``modif.dat`` readers, so ``check newave``
+    reports what ``convert newave`` does without its other findings.
+
+    Raises:
+        FieldParseError: a malformed ``CDESVIO`` record.
+    """
+    blocks = modif_plant_blocks(case)
+    records = diversion_records(blocks)
+    switches = case.switches
+    if not (switches.canal_desvio.on and switches.min_outflow.on):
+        return None
+    converted, _ = _split_channel_records(records, set(id_map.all_hydro_codes))
+    channels = {code: records[code].target for code in converted}
+    if not channels:
+        return None
+    permanent = permanent_overrides(case.hidr.cadastro, blocks)
+    cadastro = permanent.cadastro
+    floors = [
+        OutflowFloor(
+            code,
+            float(cadastro.loc[code, "vazao_minima_historica"]),
+            "VAZMIN" if code in permanent.vazmin_floors else "hidr.dat",
+        )
+        for code in channels
+    ]
+    dated = temporal_overrides(blocks, case.active_hydro_codes).records
+    channel_records = {code: dated[code] for code in channels if code in dated}
+    for code, stage_floors in vazmint_stage_floors(case, channel_records).items():
+        floors.extend(
+            OutflowFloor(code, floor, "VAZMINT")
+            for floor in stage_floors
+            if floor is not None
+        )
+    names = {
+        code: str(cadastro.loc[code, "nome_usina"]).strip()
+        for code in (*channels, *channels.values())
+    }
+    return canal_plant_outflow_floor_diagnostic(channels, floors, names)
 
 
 @dataclass(frozen=True)
@@ -938,6 +1007,9 @@ def convert_hydros(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     _report_outage_overshoots(
         context.cadastro, (int(code) for code in context.active_hydros["codigo_usina"])
     )
+    canal_floors = canal_plant_floor_finding(case, id_map)
+    if canal_floors is not None:
+        emit(canal_floors, logger=_LOG)
 
     return {
         "$schema": novomodelo_schemas.schema_url_for("system/hydros.json"),

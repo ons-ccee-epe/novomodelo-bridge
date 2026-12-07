@@ -56,6 +56,7 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     ac_register_table,
     ac_registers_present,
     topology_varies_diagnostic,
+    unregulated_runofriver_codes,
 )
 from novomodelo_bridge.decomp.converters.tailrace_flow import (
     piecewise_tailrace_codes,
@@ -801,6 +802,54 @@ def _coupling_auxiliaries_check(
     return [planned], []
 
 
+def _canal_plant_floor_check(
+    case: DecompCase,
+    id_map: DecompIdMap,
+    *,
+    effective: EffectiveCadastro,
+    census: ConstraintCensus,
+    pumping_ids: Mapping[int, int],
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The canal plants with a minimum outflow, found as ``convert decomp`` finds
+    them from the same ``RQ``/``UH`` and single-plant ``HQ`` floors, writing
+    nothing: the WARNING, and a failed check where the floors cannot be read.
+    What the conversion reports while reading them is left to it."""
+    from novomodelo_bridge.decomp.converters.bounds import (
+        canal_plant_floor_finding,
+        convert_hydro_bounds,
+    )
+    from novomodelo_bridge.decomp.converters.single_term_bounds import (
+        single_term_bound_contributions,
+    )
+
+    try:
+        with collect():
+            default_floors = convert_hydro_bounds(
+                case,
+                id_map,
+                effective=effective,
+                unregulated_codes=unregulated_runofriver_codes(
+                    effective, id_map.operated_hydro_codes
+                ),
+            )
+            single_term = single_term_bound_contributions(
+                case,
+                id_map,
+                census=census,
+                pumping_station_ids=pumping_ids,
+                effective=effective,
+            )
+            finding = canal_plant_floor_finding(
+                [*default_floors, *single_term], effective, id_map
+            )
+    except Exception as exc:
+        failed = CheckItem(
+            label="Canal-plant outflow floors", passed=False, detail=str(exc)
+        )
+        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
+    return [], [] if finding is None else [finding]
+
+
 def _cadastro_and_constraint_checks(
     case: DecompCase,
     dadger: Dadger,
@@ -810,9 +859,10 @@ def _cadastro_and_constraint_checks(
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """The checks that read the cadastro and the split plant's frequency
     halves, the LIBS electrical file, ``dadgnl`` and the special constraints,
-    then :func:`_libs_electrical_translation`, which needs what they read and
-    runs only when all of them read it. The coupling auxiliaries need the
-    effective cadastro and *vazoes* (``None`` when unreadable)."""
+    then :func:`_canal_plant_floor_check` and :func:`_libs_electrical_translation`,
+    which need what they read and run only when it was read. The coupling
+    auxiliaries need the effective cadastro and *vazoes* (``None`` when
+    unreadable)."""
     from novomodelo_bridge.decomp.converters.cadastro import (
         build_effective_cadastro,
     )
@@ -898,6 +948,17 @@ def _cadastro_and_constraint_checks(
     )
     checks.extend(sc_checks)
     diagnostics.extend(sc_diags)
+
+    if effective is not None and census is not None:
+        canal_checks, canal_diags = _canal_plant_floor_check(
+            case,
+            id_map,
+            effective=effective,
+            census=census,
+            pumping_ids=pumping_ids,
+        )
+        checks.extend(canal_checks)
+        diagnostics.extend(canal_diags)
 
     source = files.libs_restricao_eletrica
     if (

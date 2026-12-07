@@ -35,11 +35,13 @@ from tests.conftest import (
     NEWAVE_MINI_DECK,
     FloatDigitsKwargs,
     case_json_floats,
+    geometry_gaps,
     requires_bus_deficit_overrides,
     requires_novomodelo_python,
     write_cut_months_overlay,
     write_dormant_overlay,
     write_post_study_copy,
+    write_rhq_overlay,
     write_vazmaxt_overlay,
 )
 
@@ -282,6 +284,8 @@ def converted(
                     src = write_cut_months_overlay(root / "deck")
                 case "vazmaxt":
                     src = write_vazmaxt_overlay(root / "deck")
+                case "rhq":
+                    src = write_rhq_overlay(root / "deck")
                 case _ if deck.startswith("copy-"):
                     src = write_post_study_copy(
                         root / "deck", int(deck.removeprefix("copy-"))
@@ -544,12 +548,11 @@ def test_study_months_overlay_validates(tmp_path: Path) -> None:
 
     assert result["valid"] is True
     assert result["errors"] == []
-    [filling] = [
+    assert not [
         warning
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['FOZ DO PRATA']}"
     ]
-    assert "never operates within this study" in filling["message"]
     assert not [
         warning
         for warning in result["warnings"]
@@ -595,17 +598,32 @@ def test_cut_months_overlay_validates(cut_months_case: Path) -> None:
 
     assert result["valid"] is True
     assert result["errors"] == []
-    [filling] = [
+    assert not [
         warning
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['FOZ DO PRATA']}"
     ]
-    assert "never operates within this study" in filling["message"]
     assert not [
         warning
         for warning in result["warnings"]
         if warning["entity"] == f"Hydro {hydro_ids['ESTRELA']}"
     ]
+
+
+def test_cut_months_overlay_geometry_covers_every_declared_storage_range(
+    cut_months_case: Path,
+) -> None:
+    assert geometry_gaps(cut_months_case) == []
+
+
+@requires_novomodelo_python
+def test_cut_months_overlay_with_a_held_plant_validates(cut_months_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    result = novomodelo.io.validate(str(cut_months_case))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
 
 
 @pytest.fixture(scope="module")
@@ -647,6 +665,40 @@ def test_vazmaxt_overlay_case_validates(vazmaxt_case: Path) -> None:
     import novomodelo.io  # tier-2: guarded import inside the body, never module scope
 
     result = novomodelo.io.validate(str(vazmaxt_case))
+
+    assert result["valid"] is True
+    assert result["errors"] == []
+
+
+@pytest.fixture(scope="module")
+def rhq_case(converted: Callable[..., _StudyCase]) -> Path:
+    return converted("rhq").dst
+
+
+def test_rhq_overlay_writes_the_flow_constraint_with_its_bounds(
+    rhq_case: Path,
+) -> None:
+    constraints = _read_json(rhq_case / "constraints" / "generic_constraints.json")[
+        "constraints"
+    ]
+
+    assert [constraint["id"] for constraint in constraints] == list(
+        range(len(constraints))
+    )
+    assert constraints[-1]["name"] == "RHQ_1"
+    assert {
+        row["constraint_id"]
+        for row in pq.read_table(
+            rhq_case / "constraints" / "generic_constraint_bounds.parquet"
+        ).to_pylist()
+    } == set(range(len(constraints)))
+
+
+@requires_novomodelo_python
+def test_rhq_overlay_case_validates(rhq_case: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    result = novomodelo.io.validate(str(rhq_case))
 
     assert result["valid"] is True
     assert result["errors"] == []

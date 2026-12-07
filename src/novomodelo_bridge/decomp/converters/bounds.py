@@ -50,17 +50,25 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pyarrow as pa
 
+from novomodelo_bridge.core.diagnostics import Diagnostic
+from novomodelo_bridge.core.diversion import (
+    OutflowFloor,
+    canal_plant_outflow_floor_diagnostic,
+)
 from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.tolerances import floats_differ
 from novomodelo_bridge.decomp import plants
-from novomodelo_bridge.decomp.bounds_accumulator import BoundContribution
+from novomodelo_bridge.decomp.bounds_accumulator import (
+    BoundContribution,
+    bound_source_label,
+)
 from novomodelo_bridge.decomp.converters.cadastro import (
     effective_storage_range,
     storage_envelope,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
@@ -172,6 +180,43 @@ def convert_hydro_bounds(
             )
 
     return contributions
+
+
+def canal_plant_floor_finding(
+    contributions: Iterable[BoundContribution],
+    effective: EffectiveCadastro,
+    id_map: DecompIdMap,
+) -> Diagnostic | None:
+    """The WARNING for the canal plants whose deck sets a positive minimum
+    outflow, or ``None`` when there is none.
+
+    A canal plant is a plant of the case whose ``AC DESVIO`` or ``hidr.dat``
+    diversion, at its first stage with one, targets another plant of the case.
+    Its floors are the positive ``outflow`` lower bounds in *contributions*, each
+    named by the deck record behind it (``UH``, ``RQ`` or ``RHQ <n>``).
+    """
+    in_case = set(id_map.hydro_codes)
+    channels: dict[int, int] = {}
+    for code, per_stage in effective.diversions.items():
+        channel = next((c for c in per_stage if c is not None), None)
+        if code in in_case and channel is not None and channel.downstream in in_case:
+            channels[code] = channel.downstream
+    floors = [
+        OutflowFloor(
+            id_map.hydro_codes[c.entity_id],
+            c.lower,
+            bound_source_label(c.contributor),
+        )
+        for c in contributions
+        if c.family == "hydro"
+        and c.axis == "outflow"
+        and c.lower is not None
+        and c.lower > 0.0
+        and id_map.hydro_codes[c.entity_id] in channels
+    ]
+    return canal_plant_outflow_floor_diagnostic(
+        channels, floors, effective.plant_names()
+    )
 
 
 def convert_storage_bounds(

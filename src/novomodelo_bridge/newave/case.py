@@ -237,6 +237,16 @@ class NewaveCase:
         return Restricoes.read(str(path)) if path is not None else None
 
     @cached_property
+    def restricao_vazao(self) -> Restricoes | None:
+        path = self.files.restricao_vazao
+        return Restricoes.read(str(path)) if path is not None else None
+
+    @cached_property
+    def restricao_vazao_limites_lpp(self) -> Restricoes | None:
+        path = self.files.restricao_vazao_limites_lpp
+        return Restricoes.read(str(path)) if path is not None else None
+
+    @cached_property
     def polinjus(self) -> UsinasHidreletricas | None:
         """Downstream-level curve families (``polinjus``), or ``None`` if absent.
 

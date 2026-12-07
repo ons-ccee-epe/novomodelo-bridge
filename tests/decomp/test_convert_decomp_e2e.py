@@ -50,6 +50,7 @@ from tests._fcf_fixtures import (
 from tests.conftest import (
     FloatDigitsKwargs,
     case_json_floats,
+    geometry_gaps,
     requires_bus_deficit_overrides,
     requires_novomodelo_python,
     requires_writer_binding,
@@ -807,6 +808,15 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     (held,) = [d for d in report.diagnostics if d.code == "hydro-dormant-storage-held"]
     assert held.table is not None
     assert [row[0] for row in held.table.rows] == [_ESTRELA]
+
+
+def test_decomp_mini_geometry_covers_every_declared_storage_range(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, boundary_fcf=False)
+
+    assert geometry_gaps(dst) == []
 
 
 def test_decomp_mini_anchors_estrela_on_its_reference_volume_not_its_empty_start(

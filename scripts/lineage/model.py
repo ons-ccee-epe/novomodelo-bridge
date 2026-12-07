@@ -76,6 +76,8 @@ _NEWAVE_LABELS: dict[str, tuple[str, str | None]] = {
     "volumes_referencia": ("volumes-referencia.csv", None),
     "tratamento_fpha": ("tratamento-fpha.csv", None),
     "restricao_eletrica": ("restricao-eletrica.csv", None),
+    "restricao_vazao": ("restricao-vazao.csv", None),
+    "restricao_vazao_limites_lpp": ("restricao-vazao-limites-lpp.csv", None),
     "estacao_bombeamento": ("estacao-bombeamento.csv", None),
     "estacao_bombeamento_submercado": ("estacao-bombeamento-submercado.csv", None),
 }

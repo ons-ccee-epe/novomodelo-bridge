@@ -1183,6 +1183,8 @@ def _write_hydro_production_files(
     and the geometry and tailrace inputs of the FPHA fit."""
     case = artifacts.case
     id_map = artifacts.id_map
+    hydros_dict = artifacts.hydros_dict
+    assert hydros_dict is not None
     auxiliaries = artifacts.coupling_auxiliaries
     production_models = hydro_conv.convert_production_models(id_map, stage_models)
     production_models["production_models"].extend(
@@ -1196,7 +1198,9 @@ def _write_hydro_production_files(
     # FPHA geometry + tailrace inputs novomodelo fits the production function from.
     writer.write_parquet(
         "system/hydro_geometry.parquet",
-        fpha_conv.convert_hydro_geometry(artifacts.effective, id_map),
+        fpha_conv.convert_hydro_geometry(
+            artifacts.effective, id_map, hydros=hydros_dict["hydros"]
+        ),
     )
     tailrace_table = fpha_conv.convert_tailrace_curves(case, id_map)
     if tailrace_table is not None:
@@ -1668,36 +1672,6 @@ def _resolve_line_bounds(
     ).sort_by([("line_id", "ascending"), *_BOUND_SORT_KEYS])
 
 
-#: Contributor prefix of a special-constraint bound -> the register its
-#: report names, followed by the constraint id.
-_SPECIAL_CONSTRAINT_REGISTERS: dict[str, str] = {"RE": "RE", "HQ": "RHQ", "HV": "RHV"}
-
-#: Every other bound contributor that can meet another -> the deck record or
-#: limit a report names.
-_BOUND_SOURCE_LABELS: dict[str, str] = {
-    "RQ": "RQ",
-    "UH": "UH",
-    "UH_vert": "UH",
-    "VE": "VE",
-    "CT": "CT",
-    "storage-envelope": "AC VOLMIN/VOLMAX",
-    "turbine_limit": "turbined-flow limit",
-    "split_plant_availability": "available power",
-    "group_bounds": "available power or RI",
-    "convert_contract_bounds": "CI/CE",
-}
-
-
-def _bound_source_label(contributor: str) -> str:
-    """The deck constraint or limit a bound *contributor* stands for, as a
-    report names it."""
-    prefix, _, constraint_id = contributor.partition("_")
-    register = _SPECIAL_CONSTRAINT_REGISTERS.get(prefix)
-    if register is not None and constraint_id.isdigit():
-        return f"{register} {constraint_id}"
-    return _BOUND_SOURCE_LABELS[contributor]
-
-
 def _hydro_bound_labels(
     contribs: Sequence[bounds_accumulator.BoundContribution],
 ) -> emission_checks.BoundLabels:
@@ -1707,7 +1681,7 @@ def _hydro_bound_labels(
     for contrib in contribs:
         if contrib.family != "hydro":
             continue
-        source = _bound_source_label(contrib.contributor)
+        source = bounds_accumulator.bound_source_label(contrib.contributor)
         spec = bounds_accumulator.axis_spec("hydro", contrib.axis)
         for column, value in (
             (spec.lower_column, contrib.lower),
@@ -1725,7 +1699,10 @@ def _source_list(sources: Iterable[tuple[str, float]]) -> str:
     """The deck constraints and limits behind *sources*' contributors, each
     named once."""
     return ", ".join(
-        dict.fromkeys(_bound_source_label(contributor) for contributor, _ in sources)
+        dict.fromkeys(
+            bounds_accumulator.bound_source_label(contributor)
+            for contributor, _ in sources
+        )
     )
 
 
@@ -1981,23 +1958,30 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     # two-rows-same-column parquet novomodelo rejects. The UH spillage
     # ceiling is the exception: hydros.json carries it, so it is added below
     # only on cells another contribution already bounds.
+    default_floors = bounds_conv.convert_hydro_bounds(
+        case, id_map, effective=effective, unregulated_codes=unregulated_codes
+    )
+    single_term = single_term_bounds.single_term_bound_contributions(
+        case,
+        id_map,
+        census=census,
+        pumping_station_ids=pumping_ids,
+        effective=effective,
+    )
     contribs = [
-        *bounds_conv.convert_hydro_bounds(
-            case, id_map, effective=effective, unregulated_codes=unregulated_codes
-        ),
+        *default_floors,
         *bounds_conv.convert_storage_bounds(case, id_map, effective=effective),
         *bounds_conv.convert_volume_espera_bounds(case, id_map, effective=effective),
         *hydro_conv.plant_turbine_limit_contributions(turbine_limits, id_map),
         *hydro_conv.split_plant_generation_contributions(availability_values),
         *thermal_generation_contribs,
-        *single_term_bounds.single_term_bound_contributions(
-            case,
-            id_map,
-            census=census,
-            pumping_station_ids=pumping_ids,
-            effective=effective,
-        ),
+        *single_term,
     ]
+    canal_floors = bounds_conv.canal_plant_floor_finding(
+        [*default_floors, *single_term], effective, id_map
+    )
+    if canal_floors is not None:
+        dx.emit(canal_floors, logger=_LOG)
     declared_ceilings = {
         hydro["id"]: hydro["spillage"]["max_spillage_m3s"]
         for hydro in hydros_dict["hydros"]

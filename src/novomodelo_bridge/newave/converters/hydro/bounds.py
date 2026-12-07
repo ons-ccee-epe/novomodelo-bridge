@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 import pandas as pd
@@ -725,6 +725,31 @@ def _step_function(
     )
 
 
+def vazmint_stage_floors(
+    case: NewaveCase, records: Mapping[int, list[dict]]
+) -> dict[int, list[float | None]]:
+    """The ``VAZMINT`` outflow floor of each study stage, in m³/s, per plant of
+    *records*; ``None`` where no record is in force.
+
+    The floor is the step function ``convert_storage_bounds`` writes to
+    ``hydro_bounds.parquet``, before the filling and ramp adjustments, and
+    follows the ``min_outflow`` switch: the result is empty when it is off. Pure:
+    it emits nothing, so a reader outside the conversion can use it.
+    """
+    if not getattr(case.switches, _RECORD_SWITCH["VAZMINT"]).on:
+        return {}
+    horizon = case.horizon
+    floors: dict[int, list[float | None]] = {}
+    for code, recs in records.items():
+        vazmint = [rec for rec in recs if rec["type"] == "VAZMINT"]
+        if vazmint:
+            by_stage = _step_function(vazmint, horizon, seasonalize=False)
+            floors[code] = [
+                by_stage.get(stage) for stage in range(horizon.total_stages)
+            ]
+    return floors
+
+
 def _storage_records_hm3(
     records: list[dict], vol_min: float, vol_max: float
 ) -> list[dict]:
@@ -748,6 +773,7 @@ def _storage_records_hm3(
 
 def _modif_ghmin_rows(
     temporal_overrides: dict[int, list[dict]],
+    vazmint_floors: Mapping[int, list[float | None]],
     ghmin_by_plant_stage: dict[int, dict[int, float]],
     cadastro: pd.DataFrame,
     id_map: NewaveIdMap,
@@ -800,7 +826,11 @@ def _modif_ghmin_rows(
         turbmint_by_stage = _step_function(turbmint, horizon, seasonalize=False)
 
         # Outflow bounds (absolute m³/s) — no seasonalize flag → freeze.
-        vazmint_by_stage = _step_function(vazmint, horizon, seasonalize=False)
+        vazmint_by_stage = {
+            stage: floor
+            for stage, floor in enumerate(vazmint_floors.get(newave_code, []))
+            if floor is not None
+        }
         vazmaxt_by_stage = _step_function(vazmaxt, horizon, seasonalize=False)
 
         all_stages = sorted(
@@ -1301,6 +1331,7 @@ def convert_storage_bounds(
 
     rows = _modif_ghmin_rows(
         temporal_overrides,
+        vazmint_stage_floors(case, temporal_overrides),
         ghmin_by_plant_stage,
         cadastro,
         id_map,

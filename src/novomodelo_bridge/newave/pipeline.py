@@ -158,6 +158,9 @@ class _EntityArtifacts:
     pumping: dict
     pumping_bounds: pa.Table | None
     penalties: dict
+    prod_media_sin: float
+    """Mean SIN productivity in MW/(m³/s), as the penalties and the flow
+    constraints' slack price read it."""
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,7 @@ class _ConstraintArtifacts:
 
     vminop: constraints_conv.VminopResult | None
     electric: constraints_conv.ElectricConstraintResult | None
+    flow: GenericConstraintResult | None
     agrint: GenericConstraintResult | None
     load_factors: dict
     line_bounds: pa.Table
@@ -242,7 +246,10 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
     logger.debug("Generating hydro geometry")
     cadastro = hydro_conv.read_cadastro(case)
     geometry_table = hydro_conv.generate_hydro_geometry(
-        cadastro, id_map, hydro_conv.fpha_reference_volumes(case, cadastro)
+        cadastro,
+        id_map,
+        hydro_conv.fpha_reference_volumes(case, cadastro),
+        hydros=hydros_dict["hydros"],
     )
 
     logger.debug("Converting thermals")
@@ -279,10 +286,11 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
     # DESVIO ("outros usos") + evaporation use MAX_PRODTACUM_SIN (max accumulated ρ at
     # altura máxima, constant); VAZMIN/TURBMN/TURBMX use PROD_MEDIA_SIN (mean PRODT,
     # drifting per CFUGA/CMONT config).
+    prod_media_sin = hydro_conv.compute_prodt_sin_mean(case)
     penalties_dict = network_conv.convert_penalties(
         case,
         max_accumulated_productivity=constraints_conv.compute_max_prodtacum_sin(case),
-        prod_media_sin=hydro_conv.compute_prodt_sin_mean(case),
+        prod_media_sin=prod_media_sin,
     )
 
     return _EntityArtifacts(
@@ -295,6 +303,7 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
         pumping=pumping_dict,
         pumping_bounds=pumping_bounds_table,
         penalties=penalties_dict,
+        prod_media_sin=prod_media_sin,
     )
 
 
@@ -350,13 +359,17 @@ def _convert_temporal_and_stochastic(
 
 
 def _convert_constraints(
-    case: NewaveCase, id_map: NewaveIdMap, load_stats: pa.Table
+    case: NewaveCase,
+    id_map: NewaveIdMap,
+    load_stats: pa.Table,
+    prod_media_sin: float,
 ) -> _ConstraintArtifacts:
-    """The ``step("Converting constraints")`` phase: the VminOP, electric and
-    AGRINT generic constraints over one shared :class:`ConstraintIdAllocator`,
+    """The ``step("Converting constraints")`` phase: the VminOP, electric, flow
+    and AGRINT generic constraints over one shared :class:`ConstraintIdAllocator`,
     plus the load factors, line and thermal bounds, non-controllable sources,
     production models, energy-productivity overrides, and tailrace curves.
-    *load_stats* gives the load blocks the bus deficit depths are sized on.
+    *load_stats* gives the load blocks the bus deficit depths are sized on, and
+    *prod_media_sin* the flow constraints' slack price.
     """
     allocator = ConstraintIdAllocator()
 
@@ -375,6 +388,11 @@ def _convert_constraints(
     logger.debug("Converting electric constraints")
     electric_result = constraints_conv.convert_electric_constraints(
         case, id_map, allocator=allocator
+    )
+
+    logger.debug("Converting flow constraints")
+    flow_result = constraints_conv.convert_flow_constraints(
+        case, id_map, allocator=allocator, prod_media_sin=prod_media_sin
     )
 
     logger.debug("Converting AGRINT group constraints")
@@ -411,6 +429,7 @@ def _convert_constraints(
     return _ConstraintArtifacts(
         vminop=vminop_result,
         electric=electric_result,
+        flow=flow_result,
         agrint=agrint_result,
         load_factors=load_factors_dict,
         line_bounds=line_bounds_table,
@@ -663,7 +682,7 @@ def _write_penalty_overrides(
 def _write_generic_constraints(
     writer: CaseWriter, constraints: _ConstraintArtifacts
 ) -> None:
-    """Merge the VminOP, electric and AGRINT generic constraints into one
+    """Merge the VminOP, electric, flow and AGRINT generic constraints into one
     ``generic_constraints.json``, with the expressions the electric
     constraints read, and one bounds parquet."""
     all_constraints: list[dict] = []
@@ -680,6 +699,11 @@ def _write_generic_constraints(
         all_constraints.extend(electric_result.constraints)
         bounds_tables.append(electric_result.bounds)
         expressions = electric_result.expressions
+
+    flow_result = constraints.flow
+    if flow_result is not None:
+        all_constraints.extend(flow_result.constraints)
+        bounds_tables.append(flow_result.bounds)
 
     agrint_result = constraints.agrint
     if agrint_result is not None:
@@ -824,7 +848,9 @@ def _convert_newave_case_impl(
     temporal = _convert_temporal_and_stochastic(case, id_map)
 
     step("Converting constraints")
-    constraints = _convert_constraints(case, id_map, entities.load_stats)
+    constraints = _convert_constraints(
+        case, id_map, entities.load_stats, entities.prod_media_sin
+    )
     hydro_bounds_table = _resolve_hydro_bounds(
         entities.hydros, temporal, id_map, case.files.modif
     )

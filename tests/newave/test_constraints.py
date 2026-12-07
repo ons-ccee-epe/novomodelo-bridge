@@ -9,9 +9,11 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pyarrow as pa
 import pytest
+from inewave.libs.restricoes import Restricoes
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.core.electrical_translate import Translation
 from novomodelo_bridge.core.errors import (
     FieldParseError,
     SourceFileError,
@@ -21,6 +23,7 @@ from novomodelo_bridge.core.errors import (
 from novomodelo_bridge.core.generic_constraint_builder import (
     GENERIC_BOUNDS_SCHEMA,
     ConstraintIdAllocator,
+    GenericConstraintResult,
     soft_slack,
 )
 from novomodelo_bridge.core.generic_constraint_format import GENERIC_BOUNDS_COLUMNS
@@ -45,12 +48,19 @@ from novomodelo_bridge.newave.converters.constraints import (
     compute_accumulated_productivities,
     convert_agrint_constraints,
     convert_electric_constraints,
+    convert_flow_constraints,
     convert_vminop_constraints,
+    translate_flow_formulas,
 )
+from novomodelo_bridge.newave.converters.network import (
+    convert_penalties,
+    rhq_slack_cost,
+)
+from novomodelo_bridge.newave.converters.pumping import PumpingInputs
 from novomodelo_bridge.newave.horizon import StudyHorizon, study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.novomodelo.scalar_parameters import build_scalar_parameters
-from tests.conftest import make_case, make_nw_files
+from tests.conftest import make_case, make_nw_files, write_flag, write_rhq_overlay
 from tests.newave.conftest import _make_deficit_df, assert_no_repo_internal_leaks
 
 
@@ -2400,6 +2410,32 @@ class TestNewaveCrossEmitterAllocatorContiguity:
         assert len(electric_ids) == 2
         assert min(agrint_ids) == max(electric_ids) + 1
 
+    def test_electric_then_flow_share_contiguous_ids(self, tmp_path: Path) -> None:
+        electric_case, _ = _make_electric_re_case(tmp_path)
+        electric_id_map = NewaveIdMap(
+            subsystem_ids=[1, 3], hydro_codes=[10], thermal_codes=[]
+        )
+        flow_case = NewaveCase.from_directory(write_rhq_overlay(tmp_path / "flow"))
+
+        allocator = ConstraintIdAllocator()
+        with (
+            dx.collect(),
+            patch(
+                "novomodelo_bridge.newave.converters.constraints.line_ids",
+                return_value={(1, 3): 0},
+            ),
+        ):
+            electric_result = convert_electric_constraints(
+                electric_case, electric_id_map, allocator=allocator
+            )
+            flow_result = convert_flow_constraints(
+                flow_case, flow_case.id_map, allocator=allocator, prod_media_sin=0.9
+            )
+
+        assert electric_result is not None and flow_result is not None
+        electric_ids = [c["id"] for c in electric_result.constraints]
+        assert [c["id"] for c in flow_result.constraints] == [max(electric_ids) + 1]
+
 
 class TestConstraintResultTypes:
     """The constraint converters return named tuples (named + index access)."""
@@ -3388,3 +3424,495 @@ def test_cascade_sum_no_cycle() -> None:
 
     # result[3] = 30, result[2] = 20 + 30 = 50, result[1] = 10 + 50 = 60
     assert result == {1: 60.0, 2: 50.0, 3: 30.0}
+
+
+class TestTranslateFlowFormulas:
+    """restricao-vazao.csv's RHQ formulas translated onto the case's hydro
+    plants and pumping stations, and the refusal of its LPP lines."""
+
+    # Hydros 10, 20 and 30 map to ids 0, 1 and 2.
+    _ID_MAP = NewaveIdMap(subsystem_ids=[], hydro_codes=[10, 20, 30], thermal_codes=[])
+    _RHQ = "&RHQ; cod_rest; formula\n"
+    _LPP = (
+        "&RHQ-LS-LPP-VOLI; cod_rest; indice_reta; coef_angular; coef_linear\n"
+        "RHQ-LS-LPP-VOLI ; 3; 1; 0.5; 100.0\n"
+        "RHQ-LS-LPP-VOLI ; 1; 2; 0.7; 80.0\n"
+        "RHQ-LS-LPP-VOLI ; 1; 1; 0.5; 100.0\n"
+    )
+
+    @staticmethod
+    def _case(tmp_path: Path, flow: str | None, lpp: str | None = None) -> NewaveCase:
+        """A case whose restricao-vazao.csv is *flow* and whose
+        restricao-vazao-limites-lpp.csv is *lpp*, each absent when ``None``."""
+        paths: dict[str, Path] = {}
+        for key, name, text in (
+            ("restricao_vazao", "restricao-vazao.csv", flow),
+            ("restricao_vazao_limites_lpp", "restricao-vazao-limites-lpp.csv", lpp),
+        ):
+            if text is not None:
+                paths[key] = tmp_path / name
+                paths[key].write_text(text, encoding="utf-8")
+        return make_case(make_nw_files(tmp_path, **paths), dger=MagicMock())
+
+    def _translate(self, tmp_path: Path, formulas: str) -> dict[int, Translation]:
+        case = self._case(tmp_path, self._RHQ + formulas)
+        return translate_flow_formulas(case, self._ID_MAP)
+
+    def test_each_formula_is_translated_onto_novomodelo_ids(
+        self, tmp_path: Path
+    ) -> None:
+        translations = self._translate(
+            tmp_path,
+            "RHQ ; 2; 3qtur(20) + 1.5qver(10)\nRHQ ;        1;   qdef(10) + qdef(30)\n",
+        )
+
+        assert list(translations) == [1, 2]
+        assert translations[1].text == "hydro_outflow(0) + hydro_outflow(2)"
+        assert translations[1].outside == ()
+        assert translations[2].text == "3 * hydro_turbined(1) + 1.5 * hydro_spillage(0)"
+
+    def test_nothing_is_translated_without_a_flow_file(self, tmp_path: Path) -> None:
+        assert translate_flow_formulas(self._case(tmp_path, None), self._ID_MAP) == {}
+
+    def test_a_plant_outside_the_case_drops_its_constraint(
+        self, tmp_path: Path
+    ) -> None:
+        translations = self._translate(tmp_path, "RHQ ; 1; qdef(10) + qdef(99)\n")
+
+        assert translations[1].drops_constraint
+        assert [(hit.term, hit.missing) for hit in translations[1].outside] == [
+            ("qdef(99)", "hydro plant")
+        ]
+
+    def test_a_pumping_term_reads_the_pumping_station_ids(self, tmp_path: Path) -> None:
+        case = self._case(tmp_path, self._RHQ + "RHQ ; 1; qbom(5) - qbom(3)\n")
+        stations = pd.DataFrame({"codigo_estacao": [5, 3]})
+        inputs = PumpingInputs(stations=stations, limits=pd.DataFrame())
+
+        with patch(
+            "novomodelo_bridge.newave.converters.constraints.read_pumping_inputs",
+            return_value=inputs,
+        ):
+            translations = translate_flow_formulas(case, self._ID_MAP)
+
+        assert translations[1].text == "pumping_flow(1) - pumping_flow(0)"
+
+    def test_a_pumping_term_without_pumping_stations_drops_its_constraint(
+        self, tmp_path: Path
+    ) -> None:
+        translations = self._translate(tmp_path, "RHQ ; 1; qbom(5)\n")
+
+        assert translations[1].drops_constraint
+        assert [(hit.term, hit.missing) for hit in translations[1].outside] == [
+            ("qbom(5)", "pumping station")
+        ]
+
+    @pytest.mark.parametrize(
+        ("formula", "message"),
+        [
+            ("ger_usih(10)", "ger_usih(10)"),
+            ("qdef(10) + demanda_sin", "demanda_sin"),
+            ("qdef(10) * qdef(20)", "not linear"),
+        ],
+    )
+    def test_a_formula_that_is_not_a_flow_formula_is_a_field_parse_error(
+        self, tmp_path: Path, formula: str, message: str
+    ) -> None:
+        with pytest.raises(FieldParseError) as err:
+            self._translate(tmp_path, f"RHQ ; 1; {formula}\n")
+
+        assert err.value.path is not None
+        assert err.value.path.endswith("restricao-vazao.csv")
+        assert err.value.field == "RHQ"
+        assert str(err.value).startswith("restricao-vazao.csv: RHQ 1 formula")
+        assert message in str(err.value)
+
+    def test_lpp_lines_in_the_flow_file_are_not_converted_yet(
+        self, tmp_path: Path
+    ) -> None:
+        case = self._case(tmp_path, self._RHQ + "RHQ ; 1; qdef(10)\n" + self._LPP)
+
+        with pytest.raises(UnsupportedSourceError) as err:
+            translate_flow_formulas(case, self._ID_MAP)
+
+        assert str(err.value) == (
+            "restricao-vazao.csv: the LPP flow constraints 1, 3 (RHQ-LS-LPP-VOLI) "
+            "are not converted yet"
+        )
+        assert err.value.path is not None
+        assert err.value.path.endswith("restricao-vazao.csv")
+        assert err.value.field == "RHQ-LS-LPP-VOLI"
+
+    def test_lpp_lines_in_their_own_file_are_not_converted_yet(
+        self, tmp_path: Path
+    ) -> None:
+        case = self._case(tmp_path, self._RHQ + "RHQ ; 1; qdef(10)\n", self._LPP)
+
+        with pytest.raises(UnsupportedSourceError) as err:
+            translate_flow_formulas(case, self._ID_MAP)
+
+        assert "not converted yet" in str(err.value)
+        assert err.value.path is not None
+        assert err.value.path.endswith("restricao-vazao-limites-lpp.csv")
+
+    def test_lpp_lines_are_refused_without_a_flow_file(self, tmp_path: Path) -> None:
+        case = self._case(tmp_path, None, self._LPP)
+
+        with pytest.raises(UnsupportedSourceError, match="not converted yet"):
+            translate_flow_formulas(case, self._ID_MAP)
+
+    def test_lpp_lines_are_refused_before_the_formulas_are_read(
+        self, tmp_path: Path
+    ) -> None:
+        case = self._case(tmp_path, self._RHQ + "RHQ ; 1; ger_usih(10)\n", self._LPP)
+
+        with pytest.raises(UnsupportedSourceError):
+            translate_flow_formulas(case, self._ID_MAP)
+
+    def test_the_first_file_holding_lpp_lines_is_the_one_refused(
+        self, tmp_path: Path
+    ) -> None:
+        case = self._case(tmp_path, self._RHQ + self._LPP, self._LPP)
+
+        with pytest.raises(UnsupportedSourceError) as err:
+            translate_flow_formulas(case, self._ID_MAP)
+
+        assert err.value.path is not None
+        assert err.value.path.endswith("restricao-vazao.csv")
+
+
+class TestRhqSlackCost:
+    """The price of an RHQ slack, in R$/(m³/s·h): the RESTHQ price of
+    penalid.dat, else the outflow-floor (VAZMIN) price, times PROD_MEDIA_SIN."""
+
+    _RHO = 0.9  # PROD_MEDIA_SIN, MW/(m³/s)
+
+    @staticmethod
+    def _penalid_case(tmp_path: Path, prices: dict[str, float]) -> NewaveCase:
+        """A case whose penalid.dat gives *prices* (R$/MWh) and whose deficit
+        costs are 500 and 1000, so the hard-slack price is 10000."""
+        penalid = MagicMock()
+        penalid.penalidades = pd.DataFrame(
+            {"variavel": list(prices), "valor_R$_MWh": list(prices.values())}
+        )
+        sistema = MagicMock()
+        sistema.numero_patamares_deficit = 2
+        sistema.custo_deficit = _make_deficit_df(n_patamares=2)
+        return make_case(
+            make_nw_files(tmp_path, penalid=tmp_path / "penalid.dat"),
+            penalid=penalid,
+            sistema=sistema,
+        )
+
+    def test_without_a_penalid_price_it_is_the_outflow_floor_price(
+        self, tmp_path: Path
+    ) -> None:
+        case = NewaveCase.from_directory(write_rhq_overlay(tmp_path / "deck"))
+
+        with dx.collect():
+            cost = rhq_slack_cost(case, prod_media_sin=self._RHO)
+            hydro = convert_penalties(
+                case, max_accumulated_productivity=1.0, prod_media_sin=self._RHO
+            )["hydro"]
+
+        assert cost == hydro["outflow_violation_below_cost"]
+
+    @pytest.mark.parametrize(
+        ("prices", "price"),
+        [
+            ({"RESTHQ": 5000.0}, 5000.0),
+            ({"RESTHQ": 5000.0, "VAZMIN": 3000.0}, 5000.0),
+            ({"VAZMIN": 3000.0}, 3000.0),
+            ({"GHMIN": 3000.0}, 10000.0),
+        ],
+        ids=["resthq", "resthq-over-vazmin", "vazmin", "hard-slack"],
+    )
+    def test_the_price_is_scaled_by_the_mean_productivity(
+        self, tmp_path: Path, prices: dict[str, float], price: float
+    ) -> None:
+        case = self._penalid_case(tmp_path, prices)
+
+        assert rhq_slack_cost(case, prod_media_sin=self._RHO) == price * self._RHO
+
+
+class TestConvertFlowConstraints:
+    """restricao-vazao.csv's RHQ rows as generic constraints, converted from the
+    RHQ overlay deck through the real readers."""
+
+    _RHO = 0.9  # PROD_MEDIA_SIN, MW/(m³/s)
+    _STUDY_STAGES = 53  # 2026-08 through 2030-12
+    _BLOCKS = 3
+    _JAN_2027, _JUN_2027, _DEC_2027 = 5, 10, 16  # stage ids
+
+    @staticmethod
+    def _csv(*lines: str) -> str:
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _case(
+        tmp_path: Path,
+        csv: str | None = None,
+        *,
+        individualized_end: tuple[int, int] | None = None,
+        switch: int = 1,
+    ) -> tuple[NewaveCase, NewaveIdMap]:
+        """The RHQ overlay with *csv* as its restricao-vazao.csv, the end of
+        the individualized period in ree.dat as *individualized_end* (month,
+        year) and ``REST.HID. VAZAO(RHQ)`` as *switch*, each when given."""
+        deck = write_rhq_overlay(tmp_path / "deck")
+        if csv is not None:
+            (deck / "restricao-vazao.csv").write_text(csv, encoding="utf-8")
+        if individualized_end is not None:
+            month, year = individualized_end
+            ree = deck / "ree.dat"
+            lines = ree.read_text(encoding="latin-1").splitlines()
+            ree.write_text(
+                "\n".join(
+                    f"{line[:22]}{month:>3} {year}" if line.endswith(" 2036") else line
+                    for line in lines
+                )
+                + "\n",
+                encoding="latin-1",
+            )
+        write_flag(deck / "dger.dat", "REST.HID. VAZAO(RHQ)", 21, switch)
+        case = NewaveCase.from_directory(deck)
+        with dx.collect():
+            id_map = case.id_map
+        return case, id_map
+
+    def _convert(self, case: NewaveCase, id_map: NewaveIdMap, **kwargs: object):
+        with dx.collect() as collected:
+            result = convert_flow_constraints(
+                case, id_map, prod_media_sin=self._RHO, **kwargs
+            )
+        return result, {d.code: d for d in collected}
+
+    @staticmethod
+    def _stages(result: GenericConstraintResult) -> set[int]:
+        return {row["stage_id"] for row in result.bounds.to_pylist()}
+
+    def test_the_overlay_constraint_bounds_the_outflow_from_below_in_every_block(
+        self, tmp_path: Path
+    ) -> None:
+        case, id_map = self._case(tmp_path)
+
+        result, diagnostics = self._convert(case, id_map)
+
+        assert result is not None
+        assert "rhq-constraint-skipped" not in diagnostics
+        first, second = id_map.hydro_id(20), id_map.hydro_id(21)
+        price = rhq_slack_cost(case, prod_media_sin=self._RHO)
+        assert result.constraints == [
+            {
+                "id": 0,
+                "name": "RHQ_1",
+                "description": "Flow constraint 1 of restricao-vazao.csv",
+                "expression": f"hydro_outflow({first}) + hydro_outflow({second})",
+                "slack": soft_slack(price, "per_hour"),
+            }
+        ]
+        rows = result.bounds.to_pylist()
+        assert {(row["stage_id"], row["block_id"]) for row in rows} == {
+            (stage, block)
+            for stage in range(self._STUDY_STAGES)
+            for block in range(self._BLOCKS)
+        }
+        assert len(rows) == self._STUDY_STAGES * self._BLOCKS
+        assert {
+            (row["constraint_id"], row["bound_lower"], row["bound_upper"])
+            for row in rows
+        } == {(0, 125.0, None)}
+
+    def test_a_deck_without_the_flow_file_converts_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        case = make_case(tmp_path)
+
+        with dx.collect() as collected:
+            result = convert_flow_constraints(
+                case, NewaveIdMap([], [], []), prod_media_sin=self._RHO
+            )
+
+        assert result is None
+        assert list(collected) == []
+
+    def test_each_limit_side_is_written_only_where_it_is_a_number(
+        self, tmp_path: Path
+    ) -> None:
+        csv = self._csv(
+            "RHQ ; 1; qdef(20)",
+            "RHQ-HORIZ-PER ; 1; 2026/08; 2030/12",
+            "RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; 1; 125.0; 1.1e30",
+            "RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; 2; ; 300.0",
+            "RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; 3; 50.0; 300.0",
+        )
+        case, id_map = self._case(tmp_path, csv)
+
+        result, _ = self._convert(case, id_map)
+
+        assert result is not None
+        assert {
+            (row["block_id"], row["bound_lower"], row["bound_upper"])
+            for row in result.bounds.to_pylist()
+        } == {(0, 125.0, None), (1, None, 300.0), (2, 50.0, 300.0)}
+
+    def test_the_bounds_cover_only_the_months_of_the_horizon_row(
+        self, tmp_path: Path
+    ) -> None:
+        csv = self._csv(
+            "RHQ ; 1; qdef(20)",
+            "RHQ-HORIZ-PER ; 1; 2027/01; 2027/06",
+            "RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; 1; 125.0; 1.1e30",
+        )
+        case, id_map = self._case(tmp_path, csv)
+
+        result, _ = self._convert(case, id_map)
+
+        assert result is not None
+        assert self._stages(result) == set(range(self._JAN_2027, self._JUN_2027 + 1))
+
+    def test_the_bounds_cover_the_study_years_without_a_horizon_row(
+        self, tmp_path: Path
+    ) -> None:
+        csv = self._csv(
+            "RHQ ; 1; qdef(20)",
+            "RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2040/12; 1; 125.0; 1.1e30",
+        )
+        case, id_map = self._case(tmp_path, csv)
+
+        result, _ = self._convert(case, id_map)
+
+        assert result is not None
+        assert self._stages(result) == set(range(self._STUDY_STAGES))
+
+    def test_no_stage_is_written_from_the_end_of_the_individualized_period(
+        self, tmp_path: Path
+    ) -> None:
+        case, id_map = self._case(tmp_path, individualized_end=(12, 2027))
+
+        result, _ = self._convert(case, id_map)
+
+        assert result is not None
+        assert self._stages(result) == set(range(self._DEC_2027))
+
+    def test_a_switched_off_file_is_ignored_and_reported(self, tmp_path: Path) -> None:
+        case, id_map = self._case(tmp_path, switch=0)
+
+        result, diagnostics = self._convert(case, id_map)
+
+        assert result is None
+        assert list(diagnostics) == ["dger-switch-off"]
+        assert diagnostics["dger-switch-off"].severity is Severity.INFO
+        assert "REST.HID. VAZAO(RHQ)" in diagnostics["dger-switch-off"].title
+
+    def test_constraints_without_a_plant_or_a_limit_are_left_out_and_reported(
+        self, tmp_path: Path
+    ) -> None:
+        csv = self._csv(
+            "RHQ ; 1; qdef(20) + qdef(9999)",
+            "RHQ ; 2; qdef(21)",
+            "RHQ-HORIZ-PER ; 1; 2026/08; 2030/12",
+            "RHQ-HORIZ-PER ; 2; 2026/08; 2030/12",
+            "RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; 1; 125.0; 300.0",
+            "RHQ-LIM-FORM-PER-PAT ; 2; 2026/08; 2030/12; 1; ; 1.1e30",
+            "RHQ-LIM-FORM-PER-PAT ; 2; 2026/08; 2030/12; 2; -1.1e30; 1.1e30",
+            "RHQ-LIM-FORM-PER-PAT ; 2; 2026/08; 2030/12; 3; ;",
+        )
+        case, id_map = self._case(tmp_path, csv)
+
+        result, diagnostics = self._convert(case, id_map)
+
+        assert result is None
+        skipped = diagnostics["rhq-constraint-skipped"]
+        assert skipped.severity is Severity.WARNING
+        assert skipped.category == "Special constraints"
+        assert skipped.table is not None
+        assert skipped.table.columns == ["Constraint", "Term", "Reason"]
+        assert skipped.table.justify == ["right", "left", "left"]
+        assert [list(row) for row in skipped.table.rows] == [
+            [1, "qdef(9999)", "the case has no hydro plant"]
+        ]
+        unbounded = diagnostics["rhq-constraint-unbounded"]
+        assert unbounded.severity is Severity.INFO
+        assert unbounded.category == "Special constraints"
+        assert unbounded.table is not None
+        assert unbounded.table.columns == ["Constraint"]
+        assert [list(row) for row in unbounded.table.rows] == [[2]]
+        assert_no_repo_internal_leaks(list(diagnostics.values()))
+
+    def test_a_left_out_constraint_takes_no_id(self, tmp_path: Path) -> None:
+        csv = self._csv(
+            "RHQ ; 1; qdef(9999)",
+            "RHQ ; 2; qdef(20)",
+            "RHQ ; 3; qdef(21)",
+            "RHQ-LIM-FORM-PER-PAT ; 1; 2026/08; 2030/12; 1; 125.0; 300.0",
+            "RHQ-LIM-FORM-PER-PAT ; 3; 2026/08; 2030/12; 1; 125.0; 300.0",
+        )
+        case, id_map = self._case(tmp_path, csv)
+        allocator = ConstraintIdAllocator(next_id=4)
+
+        result, _ = self._convert(case, id_map, allocator=allocator)
+
+        assert result is not None
+        assert [(c["id"], c["name"]) for c in result.constraints] == [(4, "RHQ_3")]
+        assert {row["constraint_id"] for row in result.bounds.to_pylist()} == {4}
+        assert allocator.next_id == 5
+
+    @pytest.mark.parametrize(
+        ("row", "field"),
+        [
+            ("RHQ-HORIZ-PER ; 7; 2026/08; 2030/12", "RHQ-HORIZ-PER"),
+            (
+                "RHQ-LIM-FORM-PER-PAT ; 7; 2026/08; 2030/12; 1; 125.0; 300.0",
+                "RHQ-LIM-FORM-PER-PAT",
+            ),
+        ],
+    )
+    def test_a_row_of_a_constraint_without_a_formula_is_a_field_parse_error(
+        self, tmp_path: Path, row: str, field: str
+    ) -> None:
+        case, id_map = self._case(tmp_path, self._csv("RHQ ; 1; qdef(20)", row))
+
+        with pytest.raises(FieldParseError) as err:
+            self._convert(case, id_map)
+
+        assert (err.value.path, err.value.field) == (
+            str(tmp_path / "deck" / "restricao-vazao.csv"),
+            field,
+        )
+        assert "constraint 7 has no formula in the file" in str(err.value)
+
+    def test_a_limit_that_is_not_a_number_is_a_field_parse_error(
+        self, tmp_path: Path
+    ) -> None:
+        case, id_map = self._case(tmp_path)
+        limits = pd.DataFrame(
+            {
+                "codigo_restricao": [1],
+                "data_inicio": [datetime(2026, 8, 1)],
+                "data_fim": [datetime(2030, 12, 1)],
+                "patamar": [1],
+                "limite_inferior": ["abc"],
+                "limite_superior": [None],
+            }
+        )
+
+        with (
+            patch.object(Restricoes, "rhq_lim_form_per_pat", return_value=limits),
+            pytest.raises(FieldParseError) as err,
+        ):
+            self._convert(case, id_map)
+
+        assert err.value.field == "RHQ-LIM-FORM-PER-PAT"
+        assert "'abc'" in str(err.value)
+
+    def test_a_formula_the_translation_refuses_stops_the_conversion(
+        self, tmp_path: Path
+    ) -> None:
+        csv = self._csv("RHQ ; 1; ger_usih(20)")
+        case, id_map = self._case(tmp_path, csv)
+
+        with pytest.raises(FieldParseError) as err:
+            self._convert(case, id_map)
+
+        assert err.value.field == "RHQ"

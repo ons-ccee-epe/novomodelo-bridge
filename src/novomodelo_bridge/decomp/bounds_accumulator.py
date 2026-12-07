@@ -235,6 +235,40 @@ def axis_spec(family: str, axis: str) -> AxisSpec:
         ) from err
 
 
+#: Contributor prefix of a special-constraint bound -> the register its
+#: report names, followed by the constraint id.
+_SPECIAL_CONSTRAINT_REGISTERS: Mapping[str, str] = {
+    "RE": "RE",
+    "HQ": "RHQ",
+    "HV": "RHV",
+}
+
+#: Every other bound contributor that can meet another -> the deck record or
+#: limit a report names.
+_BOUND_SOURCE_LABELS: Mapping[str, str] = {
+    "RQ": "RQ",
+    "UH": "UH",
+    "UH_vert": "UH",
+    "VE": "VE",
+    "CT": "CT",
+    "storage-envelope": "AC VOLMIN/VOLMAX",
+    "turbine_limit": "turbined-flow limit",
+    "split_plant_availability": "available power",
+    "group_bounds": "available power or RI",
+    "convert_contract_bounds": "CI/CE",
+}
+
+
+def bound_source_label(contributor: str) -> str:
+    """The deck constraint or limit a bound *contributor* stands for, as a
+    report names it."""
+    prefix, _, constraint_id = contributor.partition("_")
+    register = _SPECIAL_CONSTRAINT_REGISTERS.get(prefix)
+    if register is not None and constraint_id.isdigit():
+        return f"{register} {constraint_id}"
+    return _BOUND_SOURCE_LABELS[contributor]
+
+
 def _effective(value: float | None) -> float | None:
     """*value* as an effective bound, or ``None`` for "no bound on that side".
 

@@ -324,6 +324,45 @@ The deck is a whole NEWAVE case whose `dger.dat` has REST. DEFL. MAXIMA at 1 and
 | `max_outflow_m3s` against the records | For every plant with `VAZMAXT` records (identified by its `confhd.dat` code), `max_outflow_m3s` in `constraints/hydro_bounds.parquet` at each stage equals an independent reading of the records: the value of the latest record dated at or before the stage, held until the next record, and null from a record of 99999.0. A value below the stage's floor reads as the floor. A run records the capture month. |
 | A deck without `VAZMAXT` | Both conversions exit 0, and the two directories hold the same case files, compared file by file. |
 
+### The guide's NEWAVE deck and a January 2026 NEWAVE deck, with `restricao-vazao.csv` flow constraints
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The first deck, the guide deck, is the team's NEWAVE deck prepared for the guide of the hydro-coupling experiments run on novomodelo, with seven canal plants; its `restricao-vazao.csv` holds the `RHQ_1` constraint. The second is a whole January 2026 NEWAVE case with no flow constraint. Each is converted into a new directory.
+
+| Check | Verifies |
+| --- | --- |
+| The guide deck with `REST.HID. VAZAO(RHQ)` at 1 | The conversion exits 0, and `constraints/generic_constraints.json` holds `RHQ_1`: the `hydro_outflow` of Foz do Chapecó plus Quebra Queixo at 125 m³/s or more in every block of each stage before the month in `ree.dat` from which the plants stop being represented individually. A run records the capture month. |
+| The January 2026 deck | The conversion exits 0 and writes no `RHQ_` constraint, and the case files equal those of the release before the RHQ conversion, compared file by file. |
+| The guide deck with the switch at 0 | The conversion exits 0, writes no `RHQ_` constraint and reports the informational diagnostic that the file is switched off. |
+
+### The guide's NEWAVE deck and a January 2026 NEWAVE deck, with canal plants that have a minimum outflow
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experiments' guide described above. The second is a whole January 2026 NEWAVE case. Each is converted into a new directory and checked with `check newave`.
+
+| Check | Verifies |
+| --- | --- |
+| The guide deck, `convert newave` | The conversion exits 0 and warns `hydro-canal-plant-outflow-floor` at JORDAO, LAJES and PIMENTAL, and at no plant whose floor is 0. A run records the capture month. |
+| The guide deck, `check newave` | The command exits 1 with the same rows. |
+| The January 2026 deck | The conversion gives no `hydro-canal-plant-outflow-floor` warning. |
+
+### `decomp-jan-26` and the guide's DECOMP deck built from it, converted with `--no-fcf`, for the terminal-stage unit-group cap
+
+A run is recorded; the rows say what it verifies and what it found.
+
+The guide deck of this section is the DECOMP deck of the same hydro-coupling experiments: `decomp-jan-26` with the guide's edits applied, which delete the `AC NUMPOS` and `AC NPOSNW` records among other lines, and with its `vazoes.rv0` replaced by the output of a GEVAZP run; every other file is the official deck's. Each deck is converted into a new directory with `--no-fcf`. Two more decks are built from the official one, each into its own directory: one with only the guide's `dadger.rv0` and one with only the guide's `vazoes.rv0`.
+
+| Check | Verifies |
+| --- | --- |
+| The two conversions, `constraints/hydro_unit_group_bounds.parquet` | Both exit 0 and the tables have the same rows. The cells differ only in `max_turbined_m3s` on the terminal stage, at plants whose terminal-stage inflow, less the room in their reservoir, exceeds the head-limited flow while the head-limited flow at that inflow is below the flow their available power allows. At capture they are SIMPLICIO (129), COARACY NUNES (280) and PONTE PEDRA (281), by `hidr.dat` code, differing by +0.0018, +0.0019 and −0.0005 m³/s on caps of about 289, 382 and 75 m³/s. |
+| The terminal-stage inflow behind those cells | The two decks' `vazoes.rv0` hold different terminal-stage probabilities, and the weighted mean inflow differs at most plants. A plant whose available power sets its cap keeps it, however its inflow moves, and every weekly stage's cap is equal in both. |
+| The official deck with only the guide's `vazoes.rv0` | The table equals the guide conversion's, cell by cell: the cells above move with the inflow fan. |
+| The official deck with only the guide's `dadger.rv0` | The table equals the official conversion's, cell by cell: the deleted `AC NUMPOS` and `AC NPOSNW` records move no cap on this deck. |
+
+Captured with the novomodelo-bridge source after 0.23.0, before the next release, in December 2026; no novomodelo run is involved. The unit test `test_inflow_above_the_limit_sets_the_limit_at_that_outflow` in `tests/decomp/test_turbine_limit.py` pins the rule behind the cells.
+
 ### A DECOMP deck with plants that declare `AC NUMPOS` and no `AC NPOSNW`, converted with `--no-fcf`
 
 No run of this check is recorded yet; the row says what a run verifies.

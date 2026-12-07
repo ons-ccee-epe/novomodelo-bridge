@@ -16,10 +16,18 @@ links are cobre-bridge's.
 
 ### Added
 
+- **BREAKING: `check newave` and `check decomp` now exit 1 on a deck with a
+  canal plant whose outflow has a floor**, which they report as the warning
+  `hydro-canal-plant-outflow-floor`. A script that reads the exit code must
+  expect it; DECOMP decks with a diversion and a minimum outflow show it too.
 - **`convert newave` converts `modif.dat` VAZMAXT into
   `constraints/hydro_bounds.parquet`**, only when `dger.dat` REST. DEFL. MAXIMA
   is 1; a missing value counts as 0. Reconvert NEWAVE cases whose `modif.dat`
   has VAZMAXT; results change.
+- **`convert newave` converts the flow constraints of `restricao-vazao.csv`**
+  when `dger.dat` REST.HID. VAZAO(RHQ) is 1; a missing value counts as 0.
+  `convert newave` and `check newave` refuse piecewise-linear constraints or
+  an unknown term. Reconvert NEWAVE cases that carry the file; results change.
 
 ### Changed
 

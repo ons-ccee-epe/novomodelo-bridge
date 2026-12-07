@@ -60,8 +60,9 @@ minimum outflow, `REST. TURBINAMENTO` for the dated turbining records of
 `CANAL DE DESVIO` for its `CDESVIO` records. A file that is present but
 switched off is ignored, as NEWAVE ignores it, and both `check newave` and
 `convert newave` say so with an informational diagnostic. A switch line absent
-from `dger.dat` counts as on, except `REST. DEFL. MAXIMA`: a missing value
-reads as 0, as NEWAVE reads it, so the `VAZMAXT` records are off.
+from `dger.dat` counts as on, except `REST. DEFL. MAXIMA` and
+`REST.HID. VAZAO(RHQ)`: a missing value reads as 0, as NEWAVE reads it, so the
+`VAZMAXT` records and the `restricao-vazao.csv` flow constraints are off.
 
 `convert newave` converts the dated `VAZMAXT` records of `modif.dat` into the
 per-stage maximum outflow of `constraints/hydro_bounds.parquet`, only when
@@ -177,7 +178,14 @@ the same output.
   a number), or whose target plant is not in the case, converts to no channel
   and is reported, and so the plant releases only to its downstream plant. The
   minimum storage for operating the channel (`volume_desvio` in `hidr.dat`) is
-  not converted.
+  not converted. A plant with a channel and a positive minimum outflow raises
+  the warning `hydro-canal-plant-outflow-floor`, which describes the converted
+  case and not an error in the deck. The floor binds the plant's river outflow,
+  its turbined plus spilled flow, and not the flow sent down the channel, so
+  the case releases at least the floor to the river whatever the plant
+  diverts. The table lists each plant and the record that sets its floor:
+  `hidr.dat`, `VAZMIN` or `VAZMINT` (its largest stage value). `check newave`
+  reports the warning too and then exits 1.
 - **Constraints.** The minimum-storage security curve (`curva.dat`), electric
   constraints (`restricao-eletrica.csv` and `re.dat`), and interchange group
   limits (`agrint.dat`) all become Novomodelo generic constraints: linear
@@ -213,6 +221,24 @@ the same output.
   term on a plant `confhd.dat` or `conft.dat` does not declare, or on an `NE`
   plant with unit rows but no filling row in `exph.dat`, which the case does
   not hold yet, leaves the whole constraint out with a warning naming the term.
+
+  The flow constraints of `restricao-vazao.csv` convert only when
+  `REST.HID. VAZAO(RHQ)` in `dger.dat` is 1; at 0 the file is not converted and
+  an informational diagnostic says so. Each formula is translated term by term:
+  `qtur` becomes `hydro_turbined`, `qver` `hydro_spillage`, `qdef`
+  `hydro_outflow`, `qdes` `hydro_diversion` and `qbom` `pumping_flow`. The
+  bounds come per stage and block from `RHQ-HORIZ-PER` and
+  `RHQ-LIM-FORM-PER-PAT`; a blank limit or 1.1e30 means no limit. Only the
+  stages before the month in `ree.dat` from which the plants stop being
+  represented individually carry the constraint, the only period in which
+  NEWAVE applies it. A violation is
+  priced at the RESTHQ value of `penalid.dat`, or at the VAZMIN price when
+  RESTHQ is absent, times the system's mean productivity, per hour. A formula
+  with a term that is not a flow, or a limit that is not a number, makes the
+  conversion fail with an error naming `restricao-vazao.csv`; a constraint with
+  a plant or pumping station the case lacks is left out with a warning. The
+  piecewise-linear flow constraints (`RHQ-LS-LPP-VOLI`) are not converted yet,
+  and a deck that holds them is refused by `convert newave` and `check newave`.
 - **Risk.** The CVaR setting in `dger.dat` selects expectation, constant CVaR,
   or per-stage CVaR from `cvar.dat`. If `dger.dat` asks for CVaR and
   `cvar.dat` is absent, the converter falls back to expectation and says so.

@@ -15,12 +15,16 @@ import shutil
 from pathlib import Path
 
 import pytest
+from inewave.libs.restricoes import Restricoes
 
 from novomodelo_bridge.core.errors import SourceFileError
 from novomodelo_bridge.core.libs_index import (
     HIDRELETRICA_CURVAJUSANTE,
     HIDRELETRICA_FPHA_REDUCAO_CORTES,
+    RESTRICAO_VAZAO,
+    RESTRICAO_VAZAO_LIMITES_LPP,
 )
+from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.files import (
     NewaveFiles,
     _resolve_required,
@@ -69,6 +73,8 @@ def test_fixed_column_files_leave_out_binary_delimited_and_absent_inputs(
         polinjus=tmp_path / "polinjus.csv",
         tratamento_fpha=tmp_path / "tratamento-fpha.csv",
         restricao_eletrica=tmp_path / "restricao-eletrica.csv",
+        restricao_vazao=tmp_path / "restricao-vazao.csv",
+        restricao_vazao_limites_lpp=tmp_path / "restricao-vazao-limites-lpp.csv",
     )
 
     names = {path.name for path in files.fixed_column_files}
@@ -160,6 +166,102 @@ def test_a_listed_libs_file_missing_from_the_deck_is_an_error(tmp_path: Path) ->
     with pytest.raises(SourceFileError) as err:
         NewaveFiles.from_directory(deck)
     assert err.value.field == "RESTRICAO-ELETRICA-ESPECIAL"
+
+
+# ---------------------------------------------------------------------------
+# Hydraulic flow constraints (RHQ): restricao-vazao.csv
+# ---------------------------------------------------------------------------
+
+_MINI_INDEX = (_MINI_DECK / "indices.csv").read_text(encoding="utf-8").rstrip("\n")
+
+_RESTRICAO_VAZAO = (
+    "&RHQ; cod_rest; formula\n"
+    "RHQ ;        1;   qdef(103) + qdef(95)\n"
+    "&RHQ-HORIZ-PER; cod_rest; PerIni; PerFin\n"
+    "RHQ-HORIZ-PER ;        1;2026/01;2031/12\n"
+    "&RHQ-LIM-FORM-PER-PAT; cod_rest;  PerIni;  PerFin;   Pat;    LimInf;  LimSup\n"
+    "RHQ-LIM-FORM-PER-PAT ;        1; 2026/01; 2031/12;     1;    125.00;   1.1e30\n"
+)
+
+
+def test_restricao_vazao_is_located_by_the_index_and_read_through_inewave(
+    tmp_path: Path,
+) -> None:
+    deck = _mini_deck(
+        tmp_path, f"{_MINI_INDEX}\n{RESTRICAO_VAZAO} ; ; restricao-vazao.csv\n"
+    )
+    (deck / "restricao-vazao.csv").write_text(_RESTRICAO_VAZAO, encoding="utf-8")
+
+    files = NewaveFiles.from_directory(deck)
+    case = NewaveCase(files)
+
+    assert files.restricao_vazao == deck / "restricao-vazao.csv"
+    assert case.restricao_vazao is not None
+    rhq = case.restricao_vazao.rhq(df=True)
+    assert rhq["codigo_restricao"].tolist() == [1]
+    assert [formula.strip() for formula in rhq["formula"]] == ["qdef(103) + qdef(95)"]
+    assert unindexed_libs_diagnostic(files) is None
+
+
+def test_restricao_vazao_files_are_none_when_the_index_lists_neither(
+    tmp_path: Path,
+) -> None:
+    deck = _mini_deck(tmp_path, _MINI_INDEX + "\n")
+
+    files = NewaveFiles.from_directory(deck)
+    case = NewaveCase(files)
+
+    assert files.restricao_vazao is None
+    assert case.restricao_vazao is None
+    assert files.restricao_vazao_limites_lpp is None
+    assert case.restricao_vazao_limites_lpp is None
+
+
+def test_restricao_vazao_limites_lpp_is_located_by_its_own_key(tmp_path: Path) -> None:
+    deck = _mini_deck(
+        tmp_path,
+        f"{_MINI_INDEX}\n{RESTRICAO_VAZAO_LIMITES_LPP} ; ; restricao-vazao-limites-lpp.csv\n",
+    )
+    (deck / "restricao-vazao-limites-lpp.csv").write_text(
+        "&RHQ-LS-LPP-VOLI; cod_rest; indice_reta; coef_angular; coef_linear\n"
+        "RHQ-LS-LPP-VOLI ; 1; 1; 0.5; 10.0\n",
+        encoding="utf-8",
+    )
+
+    files = NewaveFiles.from_directory(deck)
+    case = NewaveCase(files)
+
+    assert files.restricao_vazao is None
+    assert files.restricao_vazao_limites_lpp == deck / "restricao-vazao-limites-lpp.csv"
+    assert isinstance(case.restricao_vazao_limites_lpp, Restricoes)
+    assert case.restricao_vazao_limites_lpp.rhq_ls_lpp_voli(df=True)[
+        "codigo_restricao"
+    ].tolist() == [1]
+
+
+def test_a_restricao_vazao_file_the_index_does_not_list_is_reported(
+    tmp_path: Path,
+) -> None:
+    deck = _mini_deck(tmp_path, _MINI_INDEX + "\n", "restricao-vazao.csv")
+
+    files = NewaveFiles.from_directory(deck)
+
+    assert files.restricao_vazao is None
+    diagnostic = unindexed_libs_diagnostic(files)
+    assert diagnostic is not None and diagnostic.table is not None
+    assert diagnostic.table.rows == [["restricao-vazao.csv", RESTRICAO_VAZAO]]
+
+
+def test_a_listed_restricao_vazao_missing_from_the_deck_is_an_error(
+    tmp_path: Path,
+) -> None:
+    deck = _mini_deck(
+        tmp_path, f"{_MINI_INDEX}\n{RESTRICAO_VAZAO} ; ; restricao-vazao.csv\n"
+    )
+
+    with pytest.raises(SourceFileError) as err:
+        NewaveFiles.from_directory(deck)
+    assert err.value.field == RESTRICAO_VAZAO
 
 
 # ---------------------------------------------------------------------------

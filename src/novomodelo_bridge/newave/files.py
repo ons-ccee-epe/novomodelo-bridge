@@ -24,6 +24,8 @@ from novomodelo_bridge.core.libs_index import (
     HIDRELETRICA_FPHA_REDUCAO_CORTES,
     INDEX_FILENAME,
     RESTRICAO_ELETRICA_ESPECIAL,
+    RESTRICAO_VAZAO,
+    RESTRICAO_VAZAO_LIMITES_LPP,
     ConventionalFile,
     ignored_files,
     read_libs_index,
@@ -45,6 +47,8 @@ _NOT_FIXED_COLUMN = frozenset(
         "volumes_referencia",
         "tratamento_fpha",
         "restricao_eletrica",
+        "restricao_vazao",
+        "restricao_vazao_limites_lpp",
         "estacao_bombeamento",
         "estacao_bombeamento_submercado",
     }
@@ -126,6 +130,8 @@ class NewaveFiles:
     volumes_referencia: Path | None
     tratamento_fpha: Path | None
     restricao_eletrica: Path | None
+    restricao_vazao: Path | None
+    restricao_vazao_limites_lpp: Path | None
     estacao_bombeamento: Path | None
     estacao_bombeamento_submercado: Path | None
 
@@ -220,6 +226,8 @@ class NewaveFiles:
         volumes_referencia = libs.path(HIDRELETRICA_CADASTRO_RESERVATORIO)
         tratamento_fpha = libs.path(HIDRELETRICA_FPHA_REDUCAO_CORTES)
         restricao_eletrica = libs.path(RESTRICAO_ELETRICA_ESPECIAL)
+        restricao_vazao = libs.path(RESTRICAO_VAZAO)
+        restricao_vazao_limites_lpp = libs.path(RESTRICAO_VAZAO_LIMITES_LPP)
         estacao_bombeamento = libs.path(ESTACAO_BOMBEAMENTO)
         estacao_bombeamento_submercado = libs.path(ESTACAO_BOMBEAMENTO_SUBMERCADO)
 
@@ -284,6 +292,8 @@ class NewaveFiles:
             volumes_referencia=volumes_referencia,
             tratamento_fpha=tratamento_fpha,
             restricao_eletrica=restricao_eletrica,
+            restricao_vazao=restricao_vazao,
+            restricao_vazao_limites_lpp=restricao_vazao_limites_lpp,
             estacao_bombeamento=estacao_bombeamento,
             estacao_bombeamento_submercado=estacao_bombeamento_submercado,
         )
@@ -309,6 +319,11 @@ def unindexed_libs_diagnostic(files: NewaveFiles) -> Diagnostic | None:
             "restricao-eletrica.csv",
             RESTRICAO_ELETRICA_ESPECIAL,
             files.restricao_eletrica,
+        ),
+        ConventionalFile(
+            "restricao-vazao.csv",
+            RESTRICAO_VAZAO,
+            files.restricao_vazao,
         ),
         ConventionalFile(
             "estacao-bombeamento.csv",

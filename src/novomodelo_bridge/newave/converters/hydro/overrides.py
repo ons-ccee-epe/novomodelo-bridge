@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
@@ -123,7 +123,7 @@ def percent_of_useful_volume(percent: float, vol_min: float, vol_max: float) -> 
 
 
 def _emit_unknown_volume_units(
-    code: str, scope: str, records: list[tuple[int, str, str, str]], assumed: str
+    code: str, scope: str, records: Sequence[tuple[int, str, str, str]], assumed: str
 ) -> None:
     if not records:
         return
@@ -196,9 +196,10 @@ def modif_plant_blocks(case: NewaveCase) -> ModifPlantBlocks:
         plants["usina_modificada"],
         strict=True,
     ):
-        modified[as_int(code)] = as_int(flag) != 0
-        if modified[as_int(code)] and as_int(code) not in with_block:
-            flag_without_block_rows.append([as_int(code), str(name).strip()])
+        plant = as_int(code)
+        modified[plant] = as_int(flag) != 0
+        if modified[plant] and plant not in with_block:
+            flag_without_block_rows.append([plant, str(name).strip()])
     kept: list[_Block] = []
     skipped_rows: list[list[object]] = []
     for block in blocks:
@@ -376,33 +377,35 @@ def _ignored_records(
     )
 
 
-def _apply_permanent_overrides(
-    cadastro: pd.DataFrame, case: NewaveCase
-) -> pd.DataFrame:
-    """Apply MODIF.DAT permanent overrides to the hidr.dat cadastro.
+@dataclass(frozen=True)
+class PermanentOverrides:
+    """What :func:`permanent_overrides` read from the permanent ``modif.dat``
+    records; the findings are values, emitted by the converters.
 
-    Reads ``MODIF.DAT`` from *case* and applies the permanent (undated)
-    override records of the plants :func:`modif_plant_blocks` keeps to a *copy*
-    of *cadastro*.  The original DataFrame is not mutated.
-
-    Parameters
-    ----------
-    cadastro:
-        The ``Hidr.cadastro`` DataFrame indexed by ``codigo_usina``.
-    case:
-        Parsed the source model case.
-
-    Returns
-    -------
-    pd.DataFrame
-        A new DataFrame with permanent overrides applied.
+    ``cadastro`` is the overridden copy and ``vazmin_floors`` maps each plant whose
+    ``VAZMIN`` record set its minimum outflow to that value in m³/s. The rest are
+    the rows of ``modif-override-plant-uncadastred``,
+    ``modif-permanent-override-unsupported`` and
+    ``modif-permanent-volume-unit-unknown``: ``(code, name)``,
+    ``(code, name, record)`` and ``(code, name, record, unit)``.
     """
-    found = modif_plant_blocks(case)
-    _emit_modif_findings(found)
-    if case.modif is None:
-        _LOG.debug("MODIF.DAT not found; skipping permanent overrides.")
-        return cadastro
 
+    cadastro: pd.DataFrame
+    vazmin_floors: Mapping[int, float]
+    uncadastred: tuple[tuple[int, str], ...]
+    unsupported: tuple[tuple[int, str, str], ...]
+    unit_unknown: tuple[tuple[int, str, str, str], ...]
+
+
+def permanent_overrides(
+    cadastro: pd.DataFrame, blocks: ModifPlantBlocks
+) -> PermanentOverrides:
+    """Apply the permanent (undated) records of the *blocks* to a *copy* of *cadastro*.
+
+    *cadastro* is the ``Hidr.cadastro`` DataFrame indexed by ``codigo_usina``;
+    it is not mutated. Pure: it emits nothing, so a reader outside the conversion
+    can use it; the converters emit the findings.
+    """
     result = cadastro.copy()
 
     # Ensure float dtype for columns that permanent overrides may assign floats
@@ -417,13 +420,12 @@ def _apply_permanent_overrides(
         if _col in result.columns and result[_col].dtype.kind == "i":
             result[_col] = result[_col].astype(float)
 
-    # Loop-accumulate-then-emit-once: one record per skipped plant/record,
-    # emitted after the loop (see the module's finalize_diagnostics de-dup).
+    vazmin_floors: dict[int, float] = {}
     uncadastred: list[tuple[int, str]] = []
     unsupported_perm: list[tuple[int, str, str]] = []
     unit_unknown: list[tuple[int, str, str, str]] = []
 
-    for code, name, records in found.kept:
+    for code, name, records in blocks.kept:
         if code not in result.index:
             uncadastred.append((code, name))
             continue
@@ -436,7 +438,8 @@ def _apply_permanent_overrides(
                 continue
 
             if _is_record(rec, VAZMIN):
-                result.loc[code, "vazao_minima_historica"] = as_float(rec.vazao)
+                vazmin_floors[code] = as_float(rec.vazao)
+                result.loc[code, "vazao_minima_historica"] = vazmin_floors[code]
 
             elif _is_record(rec, VOLMAX) or _is_record(rec, VOLMIN):
                 unit = _volume_unit(rec)
@@ -492,13 +495,34 @@ def _apply_permanent_overrides(
             else:
                 unsupported_perm.append((code, name, type_name))
 
-    if uncadastred:
+    return PermanentOverrides(
+        result,
+        vazmin_floors,
+        tuple(uncadastred),
+        tuple(unsupported_perm),
+        tuple(unit_unknown),
+    )
+
+
+def _apply_permanent_overrides(
+    cadastro: pd.DataFrame, case: NewaveCase
+) -> pd.DataFrame:
+    """:func:`permanent_overrides` over the blocks of *case*, emitting the gate's
+    findings and the records'; *cadastro* itself when the case has no ``modif.dat``."""
+    found = modif_plant_blocks(case)
+    _emit_modif_findings(found)
+    if case.modif is None:
+        _LOG.debug("MODIF.DAT not found; skipping permanent overrides.")
+        return cadastro
+
+    applied = permanent_overrides(cadastro, found)
+    if applied.uncadastred:
         emit(
             Diagnostic(
                 code="modif-override-plant-uncadastred",
                 severity=Severity.INFO,
                 category="Cadastro overrides",
-                title=f"modif.dat plants not in hidr.dat ({len(uncadastred)})",
+                title=f"modif.dat plants not in hidr.dat ({len(applied.uncadastred)})",
                 summary=(
                     "The listed plants of modif.dat are not in "
                     "hidr.dat, so no plant of the case can take their records "
@@ -506,19 +530,19 @@ def _apply_permanent_overrides(
                 ),
                 table=DiagnosticTable(
                     columns=["Code", "Name"],
-                    rows=[[code, name] for code, name in uncadastred],
+                    rows=[[code, name] for code, name in applied.uncadastred],
                     justify=["right", "left"],
                 ),
             ),
             logger=_LOG,
         )
-    if unsupported_perm:
+    if applied.unsupported:
         emit(
             Diagnostic(
                 code="modif-permanent-override-unsupported",
                 severity=Severity.WARNING,
                 category="Cadastro overrides",
-                title=f"modif.dat records not converted ({len(unsupported_perm)})",
+                title=f"modif.dat records not converted ({len(applied.unsupported)})",
                 summary=(
                     "The listed modif.dat records are of a kind "
                     "the conversion does not read, so the case keeps the values "
@@ -526,17 +550,20 @@ def _apply_permanent_overrides(
                 ),
                 table=DiagnosticTable(
                     columns=["Code", "Name", "Record"],
-                    rows=[list(record) for record in unsupported_perm],
+                    rows=[list(record) for record in applied.unsupported],
                     justify=["right", "left", "left"],
                 ),
             ),
             logger=_LOG,
         )
     _emit_unknown_volume_units(
-        "modif-permanent-volume-unit-unknown", "permanent", unit_unknown, "hm³"
+        "modif-permanent-volume-unit-unknown",
+        "permanent",
+        applied.unit_unknown,
+        "hm³",
     )
 
-    return result
+    return applied.cadastro
 
 
 @dataclass(frozen=True)
@@ -548,25 +575,32 @@ class DiversionRecord:
     max_flow_m3s: float | None
 
 
-def read_diversion_records(case: NewaveCase) -> dict[int, DiversionRecord]:
-    """``{plant code: its CDESVIO record}`` from the ``modif.dat`` blocks
+def diversion_records(blocks: ModifPlantBlocks) -> dict[int, DiversionRecord]:
+    """``{plant code: its CDESVIO record}`` from the ``modif.dat`` *blocks*
     :func:`modif_plant_blocks` keeps.
 
     A plant whose block has more than one keeps the last, as with the other
-    permanent records. A flow inewave cannot parse reads as no flow given.
+    permanent records. A flow inewave cannot parse reads as no flow given. Pure:
+    it emits nothing, so a reader outside the conversion can use it.
 
     Raises:
         FieldParseError: a record without an integer target code, diverting to
             its own plant, or with a negative or infinite flow.
     """
-    found = modif_plant_blocks(case)
-    _emit_modif_findings(found)
     records: dict[int, DiversionRecord] = {}
-    for plant, _, registers in found.kept:
+    for plant, _, registers in blocks.kept:
         for register in registers:
             if _is_record(register, CDESVIO):
                 records[plant] = _diversion_record(plant, register)
     return records
+
+
+def read_diversion_records(case: NewaveCase) -> dict[int, DiversionRecord]:
+    """:func:`diversion_records` over the blocks of *case*, emitting the gate's
+    findings."""
+    found = modif_plant_blocks(case)
+    _emit_modif_findings(found)
+    return diversion_records(found)
 
 
 def _diversion_record(plant: int, register: CDESVIO) -> DiversionRecord:
@@ -608,13 +642,30 @@ def read_cadastro(case: NewaveCase) -> pd.DataFrame:
     return _apply_permanent_overrides(cadastro, case)
 
 
-def _extract_temporal_overrides(
-    case: NewaveCase, confhd_codes: list[int]
-) -> dict[int, list[dict]]:
-    """Extract MODIF.DAT temporal overrides for plants in *confhd_codes*.
+@dataclass(frozen=True)
+class TemporalOverrides:
+    """What :func:`temporal_overrides` read from the dated ``modif.dat`` records;
+    the findings are values, emitted by the converters.
 
-    Reads ``MODIF.DAT`` and returns a dict keyed by plant code.  Each value
-    is a list of override dicts in file order::
+    ``records`` maps each plant code to its override dicts in file order. The rest
+    are the rows of ``modif-temporal-override-undated`` and
+    ``modif-temporal-volume-unit-unknown``: ``(code, name, record)`` and
+    ``(code, name, record, unit)``.
+    """
+
+    records: dict[int, list[dict]]
+    undated: tuple[tuple[int, str, str], ...]
+    unit_unknown: tuple[tuple[int, str, str, str], ...]
+
+
+def temporal_overrides(
+    blocks: ModifPlantBlocks, confhd_codes: list[int]
+) -> TemporalOverrides:
+    """Extract the dated overrides of the plants in *confhd_codes* from the *blocks*.
+
+    Pure: it emits nothing, so a reader outside the conversion can use it; the
+    converters emit the findings. Each plant code of ``records`` holds a list of
+    override dicts in file order::
 
         {"type": str, "month": int, "year": int | None,
          "period": "PRE" | "POS" | None, "value": float}
@@ -622,43 +673,28 @@ def _extract_temporal_overrides(
     A VAZMINT record may mark its year field ``PRE`` (pre-study period) or
     ``POS`` (post-study period); it then carries ``year=None`` and that
     ``period``. A VAZMINT record with no month, or with neither a year nor a
-    marker, is skipped and reported.
+    marker, is skipped and listed in ``undated``.
 
     For CFUGA/CMONT the ``"value"`` field is the level in metres.  For
     TURBMINT/TURBMAXT it is the turbined flow in m³/s and for VAZMINT/VAZMAXT
     the outflow in m³/s.  For VMAXT/VMINT it is the volume as stored in the record, with a
     ``"unit"`` key saying how to read it: ``"h"`` (hm³) or ``"%"`` (percent of
     the useful volume); a record with no recognisable unit is taken as ``"%"``
-    and reported.
+    and listed in ``unit_unknown``.
 
     Parameters
     ----------
-    case:
-        Parsed the source model case.
     confhd_codes:
         List of plant codes present in the study (from confhd.dat).  Records
         for plants not in this list are excluded.
-
-    Returns
-    -------
-    dict[int, list[dict]]
-        Temporal override records per plant code.  Empty dict if MODIF.DAT is
-        absent.
     """
-    found = modif_plant_blocks(case)
-    _emit_modif_findings(found)
-    if case.modif is None:
-        _LOG.debug("MODIF.DAT not found; no temporal overrides extracted.")
-        return {}
-
     confhd_set = set(confhd_codes)
     result: dict[int, list[dict]] = {}
 
-    # Loop-accumulate-then-emit-once (see _apply_permanent_overrides above).
     undated: list[tuple[int, str, str]] = []
     unit_unknown: list[tuple[int, str, str, str]] = []
 
-    for code, name, records in found.kept:
+    for code, name, records in blocks.kept:
         if code not in confhd_set:
             continue
 
@@ -704,13 +740,28 @@ def _extract_temporal_overrides(
         if plant_overrides:
             result.setdefault(code, []).extend(plant_overrides)
 
-    if undated:
+    return TemporalOverrides(result, tuple(undated), tuple(unit_unknown))
+
+
+def _extract_temporal_overrides(
+    case: NewaveCase, confhd_codes: list[int]
+) -> dict[int, list[dict]]:
+    """:func:`temporal_overrides` over the blocks of *case*, emitting the gate's
+    findings and the records'; an empty dict when the case has no ``modif.dat``."""
+    found = modif_plant_blocks(case)
+    _emit_modif_findings(found)
+    if case.modif is None:
+        _LOG.debug("MODIF.DAT not found; no temporal overrides extracted.")
+        return {}
+
+    extracted = temporal_overrides(found, confhd_codes)
+    if extracted.undated:
         emit(
             Diagnostic(
                 code="modif-temporal-override-undated",
                 severity=Severity.WARNING,
                 category="Cadastro overrides",
-                title=f"Dated modif.dat records without a date ({len(undated)})",
+                title=f"Dated modif.dat records without a date ({len(extracted.undated)})",
                 summary=(
                     "The listed dated modif.dat records have no month, or "
                     "neither a year nor a PRE/POS marker, so the conversion "
@@ -719,7 +770,7 @@ def _extract_temporal_overrides(
                 ),
                 table=DiagnosticTable(
                     columns=["Code", "Name", "Record"],
-                    rows=[list(record) for record in undated],
+                    rows=[list(record) for record in extracted.undated],
                     justify=["right", "left", "left"],
                 ),
                 remediation=(
@@ -732,11 +783,11 @@ def _extract_temporal_overrides(
     _emit_unknown_volume_units(
         "modif-temporal-volume-unit-unknown",
         "dated",
-        unit_unknown,
+        extracted.unit_unknown,
         "a percentage of the useful volume",
     )
 
-    return result
+    return extracted.records
 
 
 def _read_ghmin_per_stage(

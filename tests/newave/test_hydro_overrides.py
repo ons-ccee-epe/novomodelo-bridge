@@ -1426,3 +1426,97 @@ class TestModifFlagGate:
 
         assert [(code, name) for code, name, _ in found.kept] == [(9, "OUTRA")]
         assert found.skipped_rows == [[1, "USINA_A", "1 VAZMIN"]]
+
+    def test_diversion_records_reads_the_kept_blocks_and_emits_nothing(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro.overrides import (
+            DiversionRecord,
+            diversion_records,
+            modif_plant_blocks,
+            read_diversion_records,
+        )
+
+        case = self._case(
+            tmp_path,
+            self._USINA_A,
+            self._RECORDS["CDESVIO"],
+            self._USINA_B,
+            " CDESVIO   1 50.",
+            modified=[1],
+        )
+        with dx.collect() as pure:
+            records = diversion_records(modif_plant_blocks(case))
+        with dx.collect() as wrapped:
+            read = read_diversion_records(case)
+
+        assert records == {1: DiversionRecord(2, 100.0)}
+        assert read == records
+        assert pure == []
+        assert [d.code for d in wrapped] == ["modif-block-skipped-unmodified-plant"]
+
+    def test_permanent_overrides_reads_the_kept_blocks_and_emits_nothing(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro import _apply_permanent_overrides
+        from novomodelo_bridge.newave.converters.hydro.overrides import (
+            modif_plant_blocks,
+            permanent_overrides,
+        )
+
+        case = self._case(
+            tmp_path,
+            self._USINA_A,
+            " VAZMIN       15",
+            " NUMBAS        3",
+            " USINA      9                               OUTRA",
+            " VAZMIN        3",
+            modified=[1],
+        )
+        with dx.collect() as pure:
+            applied = permanent_overrides(
+                _make_hidr_cadastro(), modif_plant_blocks(case)
+            )
+        with dx.collect() as wrapped:
+            cadastro = _apply_permanent_overrides(_make_hidr_cadastro(), case)
+
+        assert applied.vazmin_floors == {1: 15.0}
+        assert applied.unsupported == ((1, "USINA_A", "NUMBAS"),)
+        assert applied.uncadastred == ((9, "OUTRA"),)
+        assert applied.unit_unknown == ()
+        pd.testing.assert_frame_equal(applied.cadastro, cadastro)
+        assert pure == []
+        assert [d.code for d in wrapped] == [
+            "modif-override-plant-uncadastred",
+            "modif-permanent-override-unsupported",
+        ]
+
+    def test_temporal_overrides_reads_the_kept_blocks_and_emits_nothing(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro import (
+            _extract_temporal_overrides,
+        )
+        from novomodelo_bridge.newave.converters.hydro.overrides import (
+            modif_plant_blocks,
+            temporal_overrides,
+        )
+
+        case = self._case(
+            tmp_path,
+            self._USINA_A,
+            self._RECORDS["VAZMINT"],
+            " VAZMINT   3      900.00",
+            modified=[1],
+        )
+        with dx.collect() as pure:
+            extracted = temporal_overrides(modif_plant_blocks(case), [1, 2])
+        with dx.collect() as wrapped:
+            records = _extract_temporal_overrides(case, [1, 2])
+
+        assert [o["year"] for o in extracted.records[1]] == [2026]
+        assert extracted.records == records
+        assert extracted.undated == ((1, "USINA_A", "VAZMINT"),)
+        assert extracted.unit_unknown == ()
+        assert pure == []
+        assert [d.code for d in wrapped] == ["modif-temporal-override-undated"]

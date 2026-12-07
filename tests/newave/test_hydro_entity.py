@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -12,10 +13,16 @@ import pytest
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.pandas_utils import as_float
+from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.filling import zeta
 from novomodelo_bridge.newave.horizon import study_horizon
 from novomodelo_bridge.newave.id_map import NewaveIdMap
-from tests.conftest import hydro_with_group, modif_mock
+from tests.conftest import (
+    NEWAVE_MINI_DECK,
+    hydro_with_group,
+    modif_mock,
+    write_canal_floor_deck,
+)
 from tests.newave.conftest import (
     _ee_expansion_case,
     _hydro_case,
@@ -1599,3 +1606,150 @@ class TestConvertHydrosDiversion:
         )
         assert channels == {"USINA_A": None, "USINA_B": None}
         assert not [d for d in collected if d.category == "Diversion channels"]
+
+
+class TestCanalPlantOutflowFloor:
+    """``convert newave`` warns about each plant with a converted ``CDESVIO``
+    channel whose deck sets a positive minimum outflow."""
+
+    _BILLINGS = " USINA    118                               BILLINGS"
+    _LAJES = " USINA    124                               LAJES"
+    _SERRA_FACAO = " USINA     21                               SERRA FACAO"
+    _CDESVIO = " CDESVIO 119 100."
+    _VAZMIN_ROW = [118, "BILLINGS", 119, "HENRY BORDEN", 15.0, "VAZMIN"]
+
+    @staticmethod
+    def _warnings(deck: Path) -> list[dx.Diagnostic]:
+        from novomodelo_bridge.newave.converters.hydro import convert_hydros
+
+        case = NewaveCase.from_directory(deck)
+        with dx.collect() as found:
+            convert_hydros(case, case.id_map)
+        return [d for d in found if d.code == "hydro-canal-plant-outflow-floor"]
+
+    def test_a_vazmin_on_a_canal_plant_is_warned_with_its_target(
+        self, tmp_path
+    ) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck", self._BILLINGS, " VAZMIN       15", self._CDESVIO
+        )
+
+        (warning,) = self._warnings(deck)
+
+        assert warning.severity is Severity.WARNING
+        assert warning.title == "Canal plants with a minimum outflow (1)"
+        assert warning.table is not None
+        assert warning.table.rows == [self._VAZMIN_ROW]
+
+    def test_the_registry_minimum_is_warned_when_no_vazmin_replaces_it(
+        self, tmp_path
+    ) -> None:
+        deck = write_canal_floor_deck(tmp_path / "deck", self._BILLINGS, self._CDESVIO)
+
+        (warning,) = self._warnings(deck)
+
+        assert warning.table is not None
+        assert warning.table.rows == [
+            [118, "BILLINGS", 119, "HENRY BORDEN", 2.0, "hidr.dat"]
+        ]
+
+    def test_the_largest_vazmint_of_the_study_is_warned_beside_the_vazmin(
+        self, tmp_path
+    ) -> None:
+        deck = write_canal_floor_deck(
+            tmp_path / "deck",
+            self._BILLINGS,
+            " VAZMIN       15",
+            self._CDESVIO,
+            " VAZMINT   8 2026    8.00",
+            " VAZMINT   1 2027   12.00",
+        )
+
+        (warning,) = self._warnings(deck)
+
+        assert warning.table is not None
+        assert warning.table.rows == [
+            self._VAZMIN_ROW,
+            [118, "BILLINGS", 119, "HENRY BORDEN", 12.0, "VAZMINT"],
+        ]
+
+    @pytest.mark.parametrize(
+        ("lines", "options"),
+        [
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", _CDESVIO),
+                {"canal_desvio": 0},
+                id="canal-desvio-switch-off",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", _CDESVIO),
+                {"drop_vazmin": 1},
+                id="min-outflow-switch-off",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN        0", _CDESVIO),
+                {},
+                id="vazmin-zero-replaces-the-registry-minimum",
+            ),
+            pytest.param(
+                (_LAJES, " CDESVIO 123 100."),
+                {},
+                id="registry-minimum-zero",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", " CDESVIO 9999 100."),
+                {},
+                id="target-outside-the-case",
+            ),
+            pytest.param(
+                (_BILLINGS, " VAZMIN       15", " CDESVIO 119"),
+                {},
+                id="no-maximum-flow",
+            ),
+            pytest.param(
+                (_SERRA_FACAO, " VAZMIN       15", " CDESVIO 20 100."),
+                {},
+                id="block-of-a-plant-with-modif-flag-0",
+            ),
+        ],
+    )
+    def test_a_deck_without_a_converted_channel_and_a_positive_floor_is_not_warned(
+        self, tmp_path, lines: tuple[str, ...], options: dict[str, int]
+    ) -> None:
+        assert (
+            self._warnings(write_canal_floor_deck(tmp_path / "deck", *lines, **options))
+            == []
+        )
+
+    def test_the_mini_deck_is_not_warned(self) -> None:
+        assert self._warnings(NEWAVE_MINI_DECK) == []
+
+    @pytest.mark.parametrize("drop_vazmin", [0, 1])
+    def test_the_vazmint_floors_hold_each_stage_and_follow_the_min_outflow_switch(
+        self, tmp_path, drop_vazmin: int
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro.bounds import (
+            vazmint_stage_floors,
+        )
+        from novomodelo_bridge.newave.converters.hydro.overrides import (
+            modif_plant_blocks,
+            temporal_overrides,
+        )
+
+        deck = write_canal_floor_deck(
+            tmp_path / "deck",
+            self._BILLINGS,
+            " VAZMINT   8 2026    8.00",
+            " VAZMINT   1 2027   12.00",
+            drop_vazmin=drop_vazmin,
+        )
+        case = NewaveCase.from_directory(deck)
+        dated = temporal_overrides(modif_plant_blocks(case), case.active_hydro_codes)
+
+        floors = vazmint_stage_floors(case, dated.records)
+
+        if drop_vazmin:
+            assert floors == {}
+            return
+        stages = case.horizon.total_stages
+        assert floors == {118: [8.0] * 5 + [12.0] * (stages - 5)}

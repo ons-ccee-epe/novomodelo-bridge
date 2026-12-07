@@ -425,12 +425,12 @@ Uma entrada por usina convertida. As usinas elegíveis, sempre operadas, recebem
 **Quando:** sempre.  
 **Código:** `src/novomodelo_bridge/decomp/converters/fpha.py`
 
-Curva volume → cota → área amostrada em 100 pontos por usina convertida com polinômio cota-volume não nulo (também para as de produtibilidade constante, que servem de referência de remanso); usina a fio d'água contribui um único ponto.
+Curva volume → cota → área amostrada em 100 pontos por usina convertida com polinômio cota-volume não nulo (também para as de produtibilidade constante, que servem de referência de remanso); usina a fio d'água contribui um único ponto. Quando a faixa que `hydros.json` escreve para a usina vai além da malha (a usina `NW`, cujo mínimo desce a 0, `hydro-dormant-storage-held`), a curva ganha um ponto em cada extremo não coberto, com a cota e a área do ponto amostrado vizinho, de modo que a geometria cobre a faixa de armazenamento da usina e nenhuma cota lida dentro da malha muda.
 
 | Coluna | Origem | Transformação |
 | --- | --- | --- |
 | `hydro_id` | `dadger.rvN` › `UH` › `codigo_usina` *(derivado)* | Id Novomodelo da usina; usinas com polinômio cota-volume identicamente nulo não têm linhas. |
-| `volume_hm3` | `hidr.dat` › `volume_minimo`, `hidr.dat` › `volume_maximo`, `dadger.rvN` › `AC` › `VOLMIN`, `dadger.rvN` › `AC` › `VOLMAX`, `hidr.dat` › `tipo_regulacao`, `hidr.dat` › `volume_referencia` *(derivado)* | Malha uniforme de 100 volumes sobre a envoltória de armazenamento (menor `volume_minimo` e maior `volume_maximo` efetivos entre os estágios), a mesma faixa da janela de ajuste da FPHA; faixa degenerada (fio d'água) produz um único ponto. |
+| `volume_hm3` | `hidr.dat` › `volume_minimo`, `hidr.dat` › `volume_maximo`, `dadger.rvN` › `AC` › `VOLMIN`, `dadger.rvN` › `AC` › `VOLMAX`, `hidr.dat` › `tipo_regulacao`, `hidr.dat` › `volume_referencia` *(derivado)* | Malha uniforme de 100 volumes sobre a envoltória de armazenamento (menor `volume_minimo` e maior `volume_maximo` efetivos entre os estágios), a mesma faixa da janela de ajuste da FPHA; faixa degenerada (fio d'água) produz um único ponto. Quando a faixa que `hydros.json` escreve para a usina vai além da malha (a usina `NW`, cujo mínimo desce a 0, `hydro-dormant-storage-held`), a curva ganha um ponto em cada extremo não coberto, com a cota e a área do ponto amostrado vizinho, de modo que a geometria cobre a faixa de armazenamento da usina e nenhuma cota lida dentro da malha muda. |
 | `height_m` | `hidr.dat` › `a0_volume_cota..a4_volume_cota`, `dadger.rvN` › `AC` › `COTVOL` | Cota de montante do polinômio cota-volume efetivo (pós `AC COTVOL`, ordem 1..5 do registro mapeada em a0..a4) avaliado em cada volume da malha, truncada em 0. |
 | `area_km2` | `hidr.dat` › `a0_cota_area..a4_cota_area` | Área do reservatório pelo polinômio cota-área do `hidr.dat` avaliado na cota de cada ponto, truncada em 0. `AC COTARE` não é consumido. |
 

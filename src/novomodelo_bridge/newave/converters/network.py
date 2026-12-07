@@ -721,6 +721,21 @@ def hydro_penalty_block(
     }
 
 
+def rhq_slack_cost(case: NewaveCase, *, prod_media_sin: float) -> float:
+    """The price of an RHQ flow-constraint slack in R$/(m³/s·h), the unit of a
+    ``per_hour`` generic-constraint slack: the RESTHQ price of ``penalid.dat``
+    (R$/MWh), else the price of the outflow-floor slack (VAZMIN, or the hard-slack
+    price), times *prod_media_sin* (MW/(m³/s)) as :func:`hydro_penalty_block`
+    prices VAZMIN.
+    """
+    costs = _read_penalid_costs(case)
+    max_deficit = deficit_curves(case).max_cost
+    return (
+        costs.get("RESTHQ", costs.get("VAZMIN", hard_tier_cost(max_deficit)))
+        * prod_media_sin
+    )
+
+
 def convert_penalties(
     case: NewaveCase,
     *,

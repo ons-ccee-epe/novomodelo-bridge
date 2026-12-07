@@ -12,8 +12,10 @@ It contains no Typer code and writes no file, so it is unit-testable with mocks
 and reusable by both the CLI command and, later, the ``--dry-run`` path. It reads
 the contents of ``dger.dat``, of the deficit curves of ``sistema.dat`` and of
 the electrical-constraint file, and runs ``convert newave``'s electric-constraint
-step on a file that holds records; the inputs those steps do not read are
-checked only at the discovery/structural level.
+step on a file that holds records, its flow-constraint step on a
+restricao-vazao.csv that ``dger.dat`` switches on, and its report of the canal
+plants with a minimum outflow on a modif.dat; the inputs those steps do not read
+are checked only at the discovery/structural level.
 
 The verdict is ``WILL_NOT_CONVERT`` if any check failed, else ``WARNINGS`` if any
 ``WARNING`` diagnostic was emitted, else ``OK``.
@@ -176,13 +178,32 @@ def _dger_advisories(
         )
     horizon_checks, horizon_diags = _horizon_advisory(case)
     switch_checks, switch_diags = _switch_advisory(case.files, switches)
+    horizon_passed = all(check.passed for check in horizon_checks)
     electric_checks, electric_diags = (
         _electric_file_advisory(case, switches.restricao_eletrica)
-        if all(check.passed for check in horizon_checks)
+        if horizon_passed
         else ([], [])
     )
-    return [*horizon_checks, *switch_checks, *electric_checks], finalize_diagnostics(
-        [*horizon_diags, *switch_diags, *electric_diags]
+    flow_checks, flow_diags = (
+        _flow_translation(case)
+        if horizon_passed
+        and case.files.restricao_vazao is not None
+        and switches.restricao_vazao.on
+        else ([], [])
+    )
+    canal_checks, canal_diags = (
+        _canal_floor_check(case)
+        if horizon_passed and case.files.modif is not None
+        else ([], [])
+    )
+    return [
+        *horizon_checks,
+        *switch_checks,
+        *electric_checks,
+        *flow_checks,
+        *canal_checks,
+    ], finalize_diagnostics(
+        [*horizon_diags, *switch_diags, *electric_diags, *flow_diags, *canal_diags]
     )
 
 
@@ -302,6 +323,66 @@ def _electric_translation(
             diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT),
         ]
     return [], found
+
+
+def _flow_translation(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The flow constraints converted as ``convert newave`` converts them,
+    writing nothing: the diagnostics the conversion raises, and a failed check
+    with its diagnostic where it stops. What building the id map reports is
+    left to the conversion."""
+    from novomodelo_bridge.newave.converters.constraints import (
+        convert_flow_constraints,
+    )
+    from novomodelo_bridge.newave.converters.hydro.productivity import (
+        compute_prodt_sin_mean,
+    )
+
+    found: list[Diagnostic] = []
+    try:
+        with collect():
+            id_map = case.id_map
+        with collect() as found:
+            convert_flow_constraints(
+                case, id_map, prod_media_sin=compute_prodt_sin_mean(case)
+            )
+    except Exception as exc:
+        failed = CheckItem(
+            label="LIBS flow restrictions translatable",
+            passed=False,
+            detail=str(exc),
+        )
+        return [failed], [
+            *found,
+            diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT),
+        ]
+    return [], found
+
+
+def _canal_floor_check(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The canal plants with a minimum outflow, found as ``convert newave`` finds
+    them, writing nothing: the WARNING, and a failed check with its diagnostic
+    where the ``CDESVIO`` records cannot be read. What building the id map
+    reports is left to the conversion."""
+    from novomodelo_bridge.newave.converters.hydro.entity import (
+        canal_plant_floor_finding,
+    )
+
+    try:
+        with collect():
+            id_map = case.id_map
+        finding = canal_plant_floor_finding(case, id_map)
+    except Exception as exc:
+        failed = CheckItem(
+            label="modif.dat diversion records readable",
+            passed=False,
+            detail=str(exc),
+        )
+        return [failed], [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)]
+    return [], [] if finding is None else [finding]
 
 
 def _deficit_curve_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]:

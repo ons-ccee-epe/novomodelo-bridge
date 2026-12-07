@@ -4,9 +4,9 @@ NEWAVE consults a switch line before it reads several optional inputs, so a
 file that is present but switched off plays no part in its run. The converter
 mirrors that, so the converted case models what NEWAVE actually ran, and
 reports every input it leaves out for that reason. A switch line absent from
-``dger.dat`` counts as on, except REST. DEFL. MAXIMA: its legend is
-``=0 NAO CONSIDERA, =1 CONSIDERA`` and NEWAVE reads a missing value as 0, so
-the line counts as off.
+``dger.dat`` counts as on, except REST. DEFL. MAXIMA and REST.HID. VAZAO(RHQ):
+their legend is ``=0 NAO CONSIDERA, =1 CONSIDERA`` and NEWAVE reads a missing
+value as 0, so the line counts as off.
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ class DgerSwitches:
     ghmin: Switch
     re_dat: Switch
     restricao_eletrica: Switch
+    restricao_vazao: Switch
     max_outflow: Switch
     min_outflow: Switch
     turbined_max: Switch
@@ -74,6 +75,7 @@ class DgerSwitches:
         turbining = read("restricao_turbinamento")
         drop_min_outflow = read("desconsidera_vazao_minima")
         max_outflow = read("restricao_defluencia") or 0
+        restricao_vazao = read("restricoes_rhq") or 0
         return cls(
             agrint=plain("agrupamento_livre", "AGRUPAMENTO LIVRE", "agrint.dat"),
             bombeamento=plain(
@@ -91,6 +93,12 @@ class DgerSwitches:
                 "restricoes_eletricas_especiais",
                 "RESTRICOES ELETRICAS ESPECIAIS",
                 "restricao-eletrica.csv",
+            ),
+            restricao_vazao=Switch(
+                "REST.HID. VAZAO(RHQ)",
+                restricao_vazao,
+                restricao_vazao != 0,
+                "restricao-vazao.csv",
             ),
             max_outflow=Switch(
                 "REST. DEFL. MAXIMA",
@@ -168,6 +176,7 @@ def switched_off_inputs(files: NewaveFiles, switches: DgerSwitches) -> list[Swit
         "ghmin": files.ghmin is not None,
         "re_dat": files.re_dat is not None,
         "restricao_eletrica": files.restricao_eletrica is not None,
+        "restricao_vazao": files.restricao_vazao is not None,
         "max_outflow": files.modif is not None,
         "min_outflow": True,
         "turbined_max": files.modif is not None,

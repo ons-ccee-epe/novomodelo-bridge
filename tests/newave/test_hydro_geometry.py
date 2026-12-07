@@ -308,8 +308,97 @@ class TestGeometryCoversReferenceVolumes:
         assert table.column("volume_hm3").to_pylist() == [50.0]
 
 
+class TestGeometryCoversTheDeclaredStorageRange:
+    """The geometry spans the storage range ``hydros.json`` declares, with flat end
+    rows, which change no height or area read inside the sampled grid."""
+
+    @staticmethod
+    def _declared(
+        id_map: NewaveIdMap, code: int, low: float, high: float
+    ) -> list[dict]:
+        return [
+            {
+                "id": id_map.hydro_id(code),
+                "reservoir": {"min_storage_hm3": low, "max_storage_hm3": high},
+            }
+        ]
+
+    def test_held_single_volume_plant_gets_a_flat_row_at_its_declared_minimum(
+        self,
+    ) -> None:
+        from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry
+
+        cadastro = _make_geometry_cadastro()
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[2], thermal_codes=[])
+        hydros = self._declared(id_map, 2, 0.0, 50.0)
+        with dx.collect() as collected:
+            table = generate_hydro_geometry(cadastro, id_map, hydros=hydros)
+
+        assert table.column("volume_hm3").to_pylist() == [0.0, 50.0]
+        assert table.column("height_m").to_pylist() == pytest.approx([305.0, 305.0])
+        assert table.column("area_km2").to_pylist() == pytest.approx([152.5, 152.5])
+        assert [d for d in collected if d.code == "hydro-geometry-extended"] == []
+
+    def test_cover_rows_raise_no_geometry_extended_diagnostic(self) -> None:
+        from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry
+
+        cadastro = _make_geometry_cadastro()
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1], thermal_codes=[])
+        hydros = self._declared(id_map, 1, 50.0, 1200.0)
+        with dx.collect() as collected:
+            table = generate_hydro_geometry(cadastro, id_map, hydros=hydros)
+
+        volumes = table.column("volume_hm3").to_pylist()
+        assert (volumes[0], volumes[1], volumes[-2], volumes[-1]) == (
+            50.0,
+            100.0,
+            1000.0,
+            1200.0,
+        )
+        assert len(volumes) == 102
+        assert list(collected) == []
+
+    def test_cover_rows_stay_out_of_the_reference_extension(self) -> None:
+        from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry
+
+        cadastro = _make_geometry_cadastro()
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1], thermal_codes=[])
+        hydros = self._declared(id_map, 1, 50.0, 1200.0)
+        with dx.collect() as collected:
+            table = generate_hydro_geometry(
+                cadastro, id_map, {1: [300.0, 1100.0]}, hydros=hydros
+            )
+
+        volumes = table.column("volume_hm3").to_pylist()
+        assert (volumes[0], volumes[1], volumes[-2], volumes[-1]) == (
+            50.0,
+            100.0,
+            1100.0,
+            1200.0,
+        )
+        [diagnostic] = [d for d in collected if d.code == "hydro-geometry-extended"]
+        assert diagnostic.table is not None
+        assert [[row[0], *row[2:]] for row in diagnostic.table.rows] == [
+            [1, 100.0, 1000.0, 100.0, 1100.0]
+        ]
+
+    def test_covered_plant_keeps_its_sampled_rows(self) -> None:
+        from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry
+
+        cadastro = _make_geometry_cadastro()
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1, 2], thermal_codes=[])
+        hydros = self._declared(id_map, 1, 100.0, 1000.0) + self._declared(
+            id_map, 2, 50.0, 50.0
+        )
+
+        assert generate_hydro_geometry(cadastro, id_map, hydros=hydros).equals(
+            generate_hydro_geometry(cadastro, id_map)
+        )
+
+
 class TestOperatingStorageRange:
-    """The one storage range the reservoir bounds, geometry and FPHA window read."""
+    """The storage range the geometry samples, the FPHA window reads and the
+    reservoir bounds start from."""
 
     @pytest.mark.parametrize(
         ("tipo", "vref", "expected"),
