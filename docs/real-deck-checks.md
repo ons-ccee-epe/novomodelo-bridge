@@ -373,28 +373,32 @@ Captured with the novomodelo-bridge source after 0.23.0, before the next release
 
 ### A DECOMP deck with plants that declare `AC NUMPOS` and no `AC NPOSNW`, converted with `--no-fcf`
 
-No run of this check is recorded yet; the row says what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The deck is a whole DECOMP deck, with its `vazoes.rvN` and `hidr.dat`, in which some plants declare `AC NUMPOS` without `AC NPOSNW`. It is converted with `--no-fcf` with the release before the `NUMPOS` fallback and with the release that has it, each into a new directory.
 
 | Check | Verifies |
 | --- | --- |
-| `recent_inflows` on the `NUMPOS` posto | For every plant that declares `AC NUMPOS` without `NPOSNW` (identified by its `hidr.dat` code), `hydros[].recent_inflows` in `boundary_conditions.json` equals the `vazoes.rvN` observations of its `NUMPOS` posto. Every other value in the case files equals the previous release's conversion, compared file by file. A run records the novomodelo-bridge versions compared and the capture month. |
+| `recent_inflows` on the `NUMPOS` posto | For every plant that declares `AC NUMPOS` without `NPOSNW` (identified by its `hidr.dat` code), `hydros[].recent_inflows` in `boundary_conditions.json` equals the `vazoes.rvN` observations of its `NUMPOS` posto. Every other value in the case files equals the previous release's conversion, compared file by file. A run records the novomodelo-bridge versions compared and the capture month. At capture, on eleven whole 2026 DECOMP decks, `decomp-jan-26` among them, both conversions of each deck wrote, for the four plants that declare `AC NUMPOS` without `NPOSNW` (FONTES AB (147), P.AFONSO 4 (175), VIGARIO (182) and ITIQUIRA II (305)), the 11 monthly observations that an independent reading of `vazoes.rvN` with `idecomp` gives at their `NUMPOS` posto, 300; those observations are 0 at posto 300 and at posto 252, ITIQUIRA II's `hidr.dat` posto, so the reading does not tell the source just before the change from the one that has it, although the coupling posto of ITIQUIRA II moves from 252 to 300 between them; the two directories of each deck differ only in the initial and minimum storage of the plants marked `NW`, ESTRELA and, on seven of the decks, FOZ DO PRATA, which start at 0 hm3 with the source that has the change, as the changelog entry for `convert decomp` that starts a plant marked `NW` at 0 hm3 says, and every other value is equal. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### A DECOMP deck with cut files and plants coupled on `NUMPOS`, run by DECOMP with its coupling report
 
-No run of this check is recorded yet; the row says what a run verifies.
+A run is recorded for the rows that say what it found; the others say why they wait.
 
 The deck is a whole DECOMP deck with its cut files, in which every posto rule occurs: plants with `AC NPOSNW`, plants with `AC NUMPOS` only (ITIQUIRA II on posto 300 on the decks studied), and plants with neither. It is converted into a new directory and run by DECOMP with `IR ACOPLA` added to a copy of `dadger.rvN`.
 
 | Check | Verifies |
 | --- | --- |
-| Plants with `NPOSNW` | Every plant with `AC NPOSNW` couples on the same posto as in the release before the `NUMPOS` fallback. |
-| Plants coupled on `NUMPOS` | Each plant with `AC NUMPOS` and no `NPOSNW` couples on its `NUMPOS` posto, and that posto equals the one DECOMP's `IR ACOPLA` output lists for the plant. A run records the DECOMP version and the capture month. |
+| Plants with `NPOSNW` | Every plant with `AC NPOSNW` couples on the same posto as in the release before the `NUMPOS` fallback. At capture, with each source reading the coupling posto of every plant on twelve whole 2026 DECOMP decks, `decomp-jan-26` among them, the 27 plants with `AC NPOSNW` of each deck couple on the same posto in both, and ITIQUIRA II (305) is the only plant of any deck whose posto differs; the two conversions of `decomp-jan-26` with its cut files hold the same `boundary/cuts/`. |
+| Plants coupled on `NUMPOS` | Each plant with `AC NUMPOS` and no `NPOSNW` couples on its `NUMPOS` posto, and that posto equals the one DECOMP's `IR ACOPLA` output lists for the plant. A run records the DECOMP version and the capture month. At capture, the source that has the fallback couples ITIQUIRA II (305) on posto 300, its `NUMPOS` posto, where the source just before it coupled on posto 252, its `hidr.dat` posto; FONTES AB (147), P.AFONSO 4 (175) and VIGARIO (182), whose `hidr.dat` posto is 300 too, couple on it with both. Not run at capture: the comparison with the posto in DECOMP's listing needs a DECOMP run, and no DECOMP binary is at hand. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### Two full DECOMP decks with plants marked `NW`, converted with `--no-fcf` and with their cuts
 
-No run of this check is recorded yet; the row says what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 Each deck is converted into a new directory with `--no-fcf` and again with its cut files, with the release before the `NW` plants start at 0 hm3 and with the release that has it.
 
@@ -402,15 +406,17 @@ Each deck is converted into a new directory with `--no-fcf` and again with its c
 
 | Check | Verifies |
 | --- | --- |
-| ESTRELA (260) in `hydros.json` | The plant's initial storage is 0.0, its minimum storage 0.0, its maximum storage 232.54 and its `entry_stage_id` 7. Every other value in the case files equals the previous release's conversion, compared file by file, except the `boundary/cuts/` of the conversion with the cut files, which now carry no storage term for an `NW` reservoir a cut couples. |
-| `novomodelo validate` | Both converted cases are valid, with no errors. |
+| ESTRELA (260) in `hydros.json` | The plant's initial storage is 0.0, its minimum storage 0.0, its maximum storage 232.54 and its `entry_stage_id` 7. Every other value in the case files equals the previous release's conversion, compared file by file, except the `boundary/cuts/` of the conversion with the cut files, which now carry no storage term for an `NW` reservoir a cut couples. At capture, the conversions of the release source, with `--no-fcf` and with the cut files, gave ESTRELA an initial storage of 0.0, a minimum storage of 0.0, a maximum storage of 232.54 and an `entry_stage_id` of 7; against the source just before the change, each pair of directories differs only in ESTRELA's initial storage in `boundary_conditions.json` and its minimum storage in `system/hydros.json`, both 232.54 before; the two `boundary/cuts/` are identical, since ESTRELA is a run-of-river plant and takes no storage term in the cuts with either source, and `boundary/manifest.bin` differs only in the creation time it records, as it does between two conversions of the same source. |
+| `novomodelo validate` | Both converted cases are valid, with no errors. At capture, `convert decomp --validate` with the release source exited 0 on the conversion with `--no-fcf` and on the one with the cut files, with warnings and no error. |
 
 #### `decomp-ago-26`, with ESTRELA and FOZ DO PRATA marked `NW`
 
 | Check | Verifies |
 | --- | --- |
-| FOZ DO PRATA (96) and ESTRELA in `boundary_conditions.json` | Both plants start at 0 hm3. A run records the novomodelo-bridge versions compared and the capture month. |
-| `novomodelo validate` | Both converted cases are valid, with no errors. |
+| FOZ DO PRATA (96) and ESTRELA in `boundary_conditions.json` | Both plants start at 0 hm3. A run records the novomodelo-bridge versions compared and the capture month. At capture, the conversion of the source that has the change started FOZ DO PRATA (96) and ESTRELA at 0 hm3 in `boundary_conditions.json`, with a minimum storage of 0 hm3 in `system/hydros.json`, where the source just before the change started them at 17 and 232.54 hm3; no other value differs between the two directories; the deck's directory holds no cut file, so its conversion with its cuts imports none and holds the same case files as the one with `--no-fcf`, in the source just before the change, in the source that has it and in the release source. |
+| `novomodelo validate` | Both converted cases are valid, with no errors. At capture, `convert decomp --validate` with the release source exited 0 on the conversion with `--no-fcf` and on the one with its cuts, which imports none, with warnings and no error. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### A NEWAVE case converted with `--study-months` so that a filling starts after the cutoff
 
@@ -440,14 +446,16 @@ Captured with the novomodelo-bridge source of the 0.23.1 release, and for the be
 
 ### The guide's DECOMP deck and `decomp-jan-26`, converted with `--no-fcf`, for the cost of diverted flow
 
-No run of this check is recorded yet; the rows say what a run verifies.
+A run is recorded; the rows say what it verifies and what it found.
 
 The first deck is the guide deck, the DECOMP deck of the hydro-coupling experiments' guide described above. The second is `decomp-jan-26`. Each is converted with `--no-fcf` into a new directory.
 
 | Check | Verifies |
 | --- | --- |
-| The guide deck, `convert decomp --no-fcf` | The conversion exits 0 and writes a 0 diversion cost. Every other value equals the previous release's conversion of the same deck, and `novomodelo validate` on the converted case exits 0. |
-| `decomp-jan-26`, `convert decomp --no-fcf` | The seven plants that divert flow (JORDAO, BILLINGS, LAJES, MOXOTO, TOCOS, VIGARIO and PIMENTAL) get a 0 diversion cost, and `novomodelo validate` on the converted case exits 0. |
+| The guide deck, `convert decomp --no-fcf` | The conversion exits 0 and writes a 0 diversion cost. Every other value equals the previous release's conversion of the same deck, and `novomodelo validate` on the converted case exits 0. At capture, the conversion exited 0 and wrote a 0 diversion cost in `penalties.json`, where the source just before the change wrote 0.00036, the spillage cost; no other value differs between the two directories; `convert decomp --no-fcf --validate` with the release source exited 0 with warnings and no error. |
+| `decomp-jan-26`, `convert decomp --no-fcf` | The seven plants that divert flow (JORDAO, BILLINGS, LAJES, MOXOTO, TOCOS, VIGARIO and PIMENTAL) get a 0 diversion cost, and `novomodelo validate` on the converted case exits 0. At capture, the seven plants carry a diversion in `system/hydros.json`, and `penalties.json` holds one diversion cost for the whole case, 0, where the source just before the change wrote 0.00036; no other value differs between the two directories; `convert decomp --no-fcf --validate` with the release source exited 0 with warnings and no error. |
+
+Captured with the novomodelo-bridge source of the 0.23.1 release, and for the before-and-after rows with the source just before the change, with novomodelo-python 0.23.1, in December 2026; no novomodelo run is involved.
 
 ### A NEWAVE deck with a plant filling its dead volume at the case's end, converted with the deck's horizon and with `--study-months`
 
