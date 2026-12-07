@@ -1229,8 +1229,9 @@ summary = "Limites de geração por (térmica, estágio) seguindo a ordem do sin
     { file = "conft", item = "usinas · usina_existente" },
     { file = "dger", item = "ano_inicio_estudo" },
     { file = "dger", item = "mes_inicio_estudo" },
+    { file = "dger", item = "sazonaliza_gtmin_gtmax" },
   ]
-  how = "`geracao_minima` de `term.dat` em dois regimes: nos estágios do primeiro ano de estudo (o ano de `ano_inicio_estudo`), a coluna do mês calendário do estágio; nos anos seguintes, inclusive o pós-estudo, o valor único dos demais anos (que a inewave entrega como `mes = 13`), independentemente de `num_anos_manutencao_utes`. Usina com esse valor em branco conserva a coluna do mês calendário nos anos seguintes. Em cima disso entram as janelas GTMIN de `expt.dat`. Para usina `EE` ou `NE` em `conft.dat`, o NEWAVE descarta o mínimo de cadastro: fora das janelas, e para usina sem nenhuma janela, vale 0. Usina `EX` conserva o valor do `term.dat` onde o `expt.dat` não declara nada. No pós-estudo congela na configuração do último estágio de estudo (ou, para usina que só entra no pós-estudo, do último estágio que o caso partilha com o horizonte do deck)."
+  how = "`geracao_minima` de `term.dat` em dois regimes: nos estágios do primeiro ano de estudo (o ano de `ano_inicio_estudo`), a coluna do mês calendário do estágio; nos anos seguintes, inclusive o pós-estudo, o valor único dos demais anos (que a inewave entrega como `mes = 13`), independentemente de `num_anos_manutencao_utes`. Usina com esse valor em branco conserva a coluna do mês calendário nos anos seguintes. Em cima disso entram as janelas GTMIN de `expt.dat`. Para usina `EE` ou `NE` em `conft.dat`, o NEWAVE descarta o mínimo de cadastro: fora das janelas, e para usina sem nenhuma janela, vale 0. Usina `EX` conserva o valor do `term.dat` onde o `expt.dat` não declara nada. No pós-estudo, com `sazonaliza_gtmin_gtmax = 1`, cada estágio repete o estágio de mesmo mês calendário entre os 12 que terminam no último estágio de estudo (ou, para usina que só entra no pós-estudo, no último estágio que o caso partilha com o horizonte do deck); com 0 ou sem a linha, congela na configuração desse estágio."
 
   [[output.field]]
   path = "max_generation_mw"
@@ -1248,8 +1249,9 @@ summary = "Limites de geração por (térmica, estágio) seguindo a ordem do sin
     { file = "manutt", item = "manutencoes · potencia" },
     { file = "conft", item = "usinas · usina_existente" },
     { file = "dger", item = "num_anos_manutencao_utes" },
+    { file = "dger", item = "sazonaliza_gtmin_gtmax" },
   ]
-  how = "`potencia` × FCMAX/100 × (100 − IP)/100 × (100 − TEIF)/100, com POTEF/FCMAX/TEIFT/IPTER de `expt.dat` aplicados por janela. Para usina `EE` ou `NE` em `conft.dat`, o NEWAVE descarta a potência de cadastro: fora de toda janela POTEF, e sem nenhuma janela, a potência é 0; usina `EX` conserva a do `term.dat`. IP é zerado e a redução de `manutt.dat` (potência × fração do mês em manutenção) subtraída só nos estágios antes do fim de `num_anos_manutencao_utes`; se GTMIN excede a capacidade, o máximo é elevado ao mínimo com aviso."
+  how = "`potencia` × FCMAX/100 × (100 − IP)/100 × (100 − TEIF)/100, com POTEF/FCMAX/TEIFT/IPTER de `expt.dat` aplicados por janela. Para usina `EE` ou `NE` em `conft.dat`, o NEWAVE descarta a potência de cadastro: fora de toda janela POTEF, e sem nenhuma janela, a potência é 0; usina `EX` conserva a do `term.dat`. IP é zerado e a redução de `manutt.dat` (potência × fração do mês em manutenção) subtraída só nos estágios antes do fim de `num_anos_manutencao_utes`; se GTMIN excede a capacidade, o máximo é elevado ao mínimo com aviso. No pós-estudo segue a regra de `min_generation_mw`: sazonal com `sazonaliza_gtmin_gtmax = 1`, congelado com 0 ou sem a linha."
 
   [[output.field]]
   path = "cost_per_mwh"
@@ -1260,7 +1262,7 @@ summary = "Limites de geração por (térmica, estágio) seguindo a ordem do sin
     { file = "clast", item = "modificacoes · data_inicio" },
     { file = "clast", item = "modificacoes · data_fim" },
   ]
-  how = "Nulo para térmica de custo constante. Para as demais, o `valor` do ano de estudo do estágio, sobrescrito em ordem de arquivo pelas modificações cujo intervalo contém a data do estágio; o pós-estudo congela no custo do último estágio de estudo."
+  how = "Nulo para térmica de custo constante. Para as demais, o `valor` do ano de estudo do estágio, sobrescrito em ordem de arquivo pelas modificações cujo intervalo contém a data do estágio; o pós-estudo congela no custo do último estágio de estudo, qualquer que seja `sazonaliza_gtmin_gtmax`."
 
 # =============================================================================
 # constraints/penalty_overrides_bus.parquet
@@ -3307,7 +3309,7 @@ note = "Parâmetros do algoritmo de eliminação de cortes de Benders. O bridge 
 
 [[source]]
 file = "dger"
-note = "O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações, CVaR, curva de aversão, simulação final, reamostragem, seleção de cortes, GNL antecipado, FPHA, outros usos, sazonalização de VMAXT/VMINT/CFUGA-CMONT, estados dos cortes). Os demais flags são agrupados abaixo por tema."
+note = "O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações, CVaR, curva de aversão, simulação final, reamostragem, seleção de cortes, GNL antecipado, FPHA, outros usos, sazonalização de VMAXT/VMINT/CFUGA-CMONT/GTMIN-GTMAX, estados dos cortes). Os demais flags são agrupados abaixo por tema."
 
   [[source.item]]
   item = "execução, impressão e memória (nome_caso, duracao_periodo, imprime_*, impressao_operacao/ena/convergencia/cortes_ativos_sim_final, gera_arquivo_cortes_unico, mantem_arquivos_*, alocacao_memoria_*, memoria_calculo_cortes, armazenamento_local_arquivos_temporarios, utiliza_gerenciamento_pls, comunicacao_dois_niveis, intervalo_para_gravar, tamanho_registro_arquivo_historico, consulta_fcf)"

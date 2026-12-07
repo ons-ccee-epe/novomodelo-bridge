@@ -185,16 +185,16 @@ wheels = [
 
 [[package]]
 name = "inewave"
-version = "1.17.2"
+version = "1.18.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cfinterface" },
     { name = "numpy" },
     { name = "pandas" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c0/d7/bdb78529207108b776134b6772c5a5399621c06322a3aa062dd653a3f477/inewave-1.17.2.tar.gz", hash = "sha256:a1ca840525b2fc07a8cc78ca08ebcee336211f35b4cc739b96dce7a6d71caaf9", size = 14337701, upload-time = "2026-11-14T15:58:08.981Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e7/1f/79f2d0e9a09e961cd0b2bc32162f0bef2fae2a93631d19064fbe6a016759/inewave-1.18.0.tar.gz", hash = "sha256:e18a14fa85a8647e4b5a212559d854aa7a3dd9bca2e0ddb4a8a3e9f1f8043b23", size = 14368632, upload-time = "2026-12-06T14:49:01.483Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c5/71/6a25be570521725de1f9358b1b8baae5bcef59cf3eee9f5d540fcc7cadbd/inewave-1.17.2-py3-none-any.whl", hash = "sha256:347c7540414badf8f78762abff96f3c613c413713189d4deb20350270cb03208", size = 469729, upload-time = "2026-11-14T15:58:06.949Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/4a/2d0cf467b966e1788e5d283b1ccb77969e212dd677c84746d62101f362a1/inewave-1.18.0-py3-none-any.whl", hash = "sha256:8b0b061fe36bae53874ebe150aedcd5bbd917be5206b5f5da87f11c7725d509c", size = 477359, upload-time = "2026-12-06T14:48:59.377Z" },
 ]
 
 [[package]]
@@ -293,7 +293,7 @@ dev = [
 requires-dist = [
     { name = "cfinterface", specifier = ">=1.10.4" },
     { name = "idecomp", specifier = ">=1.19.0" },
-    { name = "inewave", specifier = ">=1.17.2" },
+    { name = "inewave", specifier = ">=1.18.0" },
     { name = "novomodelo-python", specifier = "==0.23.1" },
     { name = "pandas", specifier = ">=3.1.0" },
     { name = "plotly", specifier = ">=7.1.0" },

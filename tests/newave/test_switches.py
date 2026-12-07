@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,10 +14,14 @@ from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.newave.switches import (
     SWITCH_OFF_CODE,
     DgerSwitches,
+    PostStudyFlags,
     switch_off_diagnostic,
     switched_off_inputs,
 )
 from tests.conftest import make_nw_files
+
+if TYPE_CHECKING:
+    from inewave.newave import Dger
 
 _PLAIN = {
     "agrint": "agrupamento_livre",
@@ -25,6 +32,13 @@ _PLAIN = {
     "re_dat": "restricoes_eletricas",
     "restricao_eletrica": "restricoes_eletricas_especiais",
 }
+_POST_STUDY = {
+    "cfuga_cmont": "sazonaliza_cfuga_cmont",
+    "vmaxt": "sazonaliza_vmaxt",
+    "vmint": "sazonaliza_vmint",
+    "gtmin_gtmax": "sazonaliza_gtmin_gtmax",
+}
+_ALL_OFF = dict.fromkeys(_POST_STUDY, False)
 
 
 def _dger(**values: object) -> MagicMock:
@@ -40,6 +54,11 @@ def _dger(**values: object) -> MagicMock:
     for field, value in values.items():
         setattr(dger, field, value)
     return dger
+
+
+def _lines(**values: object) -> Dger:
+    """A dger carrying only the given lines, as inewave reads a sparse deck."""
+    return cast("Dger", SimpleNamespace(**values))
 
 
 class TestFromDger:
@@ -108,6 +127,28 @@ class TestFromDger:
         assert switches.turbined_max.on is max_on
         assert switches.turbined_min.on is min_on
         assert switches.turbined_max.ignored != switches.turbined_min.ignored
+
+
+class TestPostStudyFlags:
+    @pytest.mark.parametrize("field", sorted(_POST_STUDY))
+    def test_only_a_one_turns_a_flag_on(self, field: str) -> None:
+        line = _POST_STUDY[field]
+        on = PostStudyFlags.from_dger(_lines(**{line: 1}))
+        assert asdict(on) == {**_ALL_OFF, field: True}
+        for other in (0, 2):
+            off = PostStudyFlags.from_dger(_lines(**{line: other}))
+            assert asdict(off) == _ALL_OFF
+
+    @pytest.mark.parametrize(
+        "dger",
+        [_lines(), _lines(**dict.fromkeys(_POST_STUDY.values()))],
+        ids=["no-attribute", "none"],
+    )
+    def test_an_absent_line_counts_as_off(self, dger: Dger) -> None:
+        assert asdict(PostStudyFlags.from_dger(dger)) == _ALL_OFF
+
+    def test_a_test_double_attribute_counts_as_off(self) -> None:
+        assert asdict(PostStudyFlags.from_dger(MagicMock())) == _ALL_OFF
 
 
 class TestSwitchOffDiagnostic:

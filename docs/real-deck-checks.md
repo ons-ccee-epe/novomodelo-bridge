@@ -415,6 +415,17 @@ The deck is a whole NEWAVE case whose `exph.dat` has a filling plant that starts
 | Storage of the filling plant | The plant's initial storage equals its `exph.dat` dead-volume share of its minimum storage, and its minimum storage equals that initial storage. `novomodelo validate` on the converted case exits 0. |
 | A held plant with a `modif.dat` `VMINT` above its seed | The plant stays at its seed storage and the conversion keeps the stage floor that `VMINT` gives, which sits above the initial storage. Passing means the case validates and trains: `novomodelo validate` exits 0 and a short `novomodelo run` completes its first iteration, since no test or run covers whether novomodelo accepts that floor at stage 0. A run records the novomodelo version and the capture month. |
 
+### The guide's NEWAVE deck with SAZ. GTMIN E GTMAX at 1 and a January 2026 NEWAVE deck without the line
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experiments' guide described above, whose `dger.dat` has SAZ. GTMIN E GTMAX at 1. The second is a whole January 2026 NEWAVE case whose `dger.dat` has no such line; it is converted with the release before this change and with the one that has it, each into a new directory.
+
+| Check | Verifies |
+| --- | --- |
+| Post-study thermal limits on the guide deck | For every thermal plant (identified by its `conft.dat` code) that operates in the last study year (2028 on that deck), `min_generation_mw` and `max_generation_mw` in `constraints/thermal_bounds.parquet` at each post-study stage equal those at the stage of the same calendar month in the last study year, and `cost_per_mwh`, where set, equals the last study month's. A run records the capture month. |
+| A deck without the line | Both conversions exit 0, and `constraints/thermal_bounds.parquet` and `system/thermals.json` hold the same values in both directories. A run records the novomodelo-bridge versions compared. |
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

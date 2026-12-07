@@ -38,6 +38,13 @@ links are cobre-bridge's.
   MODIF is 0**, as NEWAVE does, and warns with the plant and the records left
   out. Set MODIF to 1 in `confhd.dat` for a block that should apply, then
   reconvert; results change for a deck with blocks under MODIF 0.
+- **The bridge requires inewave 1.18.0 or newer**, the release that reads
+  `micropenalidades.dat` and the `dger.dat` line SAZ. GTMIN E GTMAX;
+  installing the bridge into an existing environment upgrades it.
+- **`convert newave` repeats the last study year's minimum and maximum thermal
+  generation in the post-study months when `dger.dat` SAZ. GTMIN E GTMAX is 1**,
+  in `constraints/thermal_bounds.parquet`. At 0 or with no such line they stay
+  at the last study month's. Reconvert those NEWAVE cases; results change.
 
 ### Fixed
 

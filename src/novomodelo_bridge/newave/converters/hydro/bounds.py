@@ -58,7 +58,11 @@ from novomodelo_bridge.newave.filling import (
 from novomodelo_bridge.newave.horizon import StudyHorizon, seasonal_step_function
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import filling_hydro_codes
-from novomodelo_bridge.newave.switches import DgerSwitches, switch_off_diagnostic
+from novomodelo_bridge.newave.switches import (
+    DgerSwitches,
+    PostStudyFlags,
+    switch_off_diagnostic,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -1292,11 +1296,9 @@ def convert_storage_bounds(
 
     Returns ``None`` if MODIF.DAT is absent or contains no relevant records.
     """
-    dger = case.dger
     horizon = case.horizon
 
-    sazonaliza_vmaxt = int(getattr(dger, "sazonaliza_vmaxt", 0) or 0) == 1
-    sazonaliza_vmint = int(getattr(dger, "sazonaliza_vmint", 0) or 0) == 1
+    flags = PostStudyFlags.from_dger(case.dger)
 
     # Read hidr.dat with permanent overrides for vol_min/vol_max.
     cadastro = read_cadastro(case)
@@ -1336,8 +1338,8 @@ def convert_storage_bounds(
         cadastro,
         id_map,
         horizon,
-        seasonalize_vmaxt=sazonaliza_vmaxt,
-        seasonalize_vmint=sazonaliza_vmint,
+        seasonalize_vmaxt=flags.vmaxt,
+        seasonalize_vmint=flags.vmint,
     )
     ramp_caps: list[_RampCap] = []
     filling: list[_FillingPlant] = []

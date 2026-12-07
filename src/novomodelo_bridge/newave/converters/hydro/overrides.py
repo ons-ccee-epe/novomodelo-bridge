@@ -56,6 +56,7 @@ from novomodelo_bridge.newave.horizon import (
     StudyHorizon,
     seasonal_step_function,
 )
+from novomodelo_bridge.newave.switches import PostStudyFlags
 
 if TYPE_CHECKING:
     from cfinterface.components.register import Register
@@ -911,7 +912,7 @@ def _per_stage_drop_overrides(
     if not drop_overrides:
         return [(None, None)] * total_stages
 
-    seasonalize = int(getattr(case.dger, "sazonaliza_cfuga_cmont", 0) or 0) == 1
+    seasonalize = PostStudyFlags.from_dger(case.dger).cfuga_cmont
 
     def levels(kind: str) -> list[float | None]:
         by_stage = seasonal_step_function(

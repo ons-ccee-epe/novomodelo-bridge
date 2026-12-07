@@ -7,6 +7,11 @@ reports every input it leaves out for that reason. A switch line absent from
 ``dger.dat`` counts as on, except REST. DEFL. MAXIMA and REST.HID. VAZAO(RHQ):
 their legend is ``=0 NAO CONSIDERA, =1 CONSIDERA`` and NEWAVE reads a missing
 value as 0, so the line counts as off.
+
+The ``sazonaliza_*`` post-study flags, SAZ. GTMIN E GTMAX among them, gate no
+input and are read through ``PostStudyFlags``: 1 repeats the last study year's
+months in the post-study, any other value holds one stage, and an absent line
+counts as off because NEWAVE reads a missing value as 0.
 """
 
 from __future__ import annotations
@@ -42,6 +47,16 @@ class Switch:
     ignored: str
 
 
+def _read_line(dger: Dger, field: str) -> int | None:
+    value = getattr(dger, field, None)
+    # An absent line reads as None, and so does anything that is not
+    # a number (a blank field, a test double): the input is considered,
+    # except REST. DEFL. MAXIMA, which reads None as 0.
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return int(value)
+
+
 @dataclass(frozen=True)
 class DgerSwitches:
     agrint: Switch
@@ -59,23 +74,14 @@ class DgerSwitches:
 
     @classmethod
     def from_dger(cls, dger: Dger) -> DgerSwitches:
-        def read(field: str) -> int | None:
-            value = getattr(dger, field, None)
-            # An absent line reads as None, and so does anything that is not
-            # a number (a blank field, a test double): the input is considered,
-            # except REST. DEFL. MAXIMA, which reads None as 0.
-            if isinstance(value, bool) or not isinstance(value, int | float):
-                return None
-            return int(value)
-
         def plain(field: str, label: str, ignored: str) -> Switch:
-            value = read(field)
+            value = _read_line(dger, field)
             return Switch(label, value, value is None or value != 0, ignored)
 
-        turbining = read("restricao_turbinamento")
-        drop_min_outflow = read("desconsidera_vazao_minima")
-        max_outflow = read("restricao_defluencia") or 0
-        restricao_vazao = read("restricoes_rhq") or 0
+        turbining = _read_line(dger, "restricao_turbinamento")
+        drop_min_outflow = _read_line(dger, "desconsidera_vazao_minima")
+        max_outflow = _read_line(dger, "restricao_defluencia") or 0
+        restricao_vazao = _read_line(dger, "restricoes_rhq") or 0
         return cls(
             agrint=plain("agrupamento_livre", "AGRUPAMENTO LIVRE", "agrint.dat"),
             bombeamento=plain(
@@ -126,6 +132,32 @@ class DgerSwitches:
                 turbining is None or turbining in (1, 3),
                 "TURBMINT records of modif.dat",
             ),
+        )
+
+
+@dataclass(frozen=True)
+class PostStudyFlags:
+    """The ``dger.dat`` flags that repeat the last study year in the post-study.
+
+    Not a :class:`Switch`: a flag gates no input, so none emits a
+    ``dger-switch-off`` diagnostic.
+    """
+
+    cfuga_cmont: bool
+    vmaxt: bool
+    vmint: bool
+    gtmin_gtmax: bool
+
+    @classmethod
+    def from_dger(cls, dger: Dger) -> PostStudyFlags:
+        def on(field: str) -> bool:
+            return _read_line(dger, field) == 1
+
+        return cls(
+            cfuga_cmont=on("sazonaliza_cfuga_cmont"),
+            vmaxt=on("sazonaliza_vmaxt"),
+            vmint=on("sazonaliza_vmint"),
+            gtmin_gtmax=on("sazonaliza_gtmin_gtmax"),
         )
 
 

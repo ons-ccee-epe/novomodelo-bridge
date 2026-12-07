@@ -33,6 +33,7 @@ from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.anticipated import read_anticipated_dispatch
 from novomodelo_bridge.newave.horizon import build_stage_dates, historical_start_date
 from novomodelo_bridge.newave.id_map import NewaveIdMap
+from novomodelo_bridge.newave.switches import PostStudyFlags
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 _LOG = logging.getLogger(__name__)
@@ -259,11 +260,12 @@ def _step4_apply_expt_overrides(
 ) -> None:
     """Step 4: apply EXPT overrides (POTEF/FCMAX/TEIFT/GTMIN/IPTER) in file order.
 
-    Windows test against ``ref_date`` (frozen at the last study stage in the
-    post-study tail). With ``blanket_open_ended`` an open-ended override
-    blankets the whole tail and, coming last in file order, wins over any
-    per-month window for the stage; without it the override applies only when it
-    started at or before ``ref_date``.
+    Windows test against ``ref_date``: the stage's own date in the study; in the
+    post-study tail the freeze stage's date, or with SAZ. GTMIN E GTMAX at 1 the
+    date of the same month of the last study year. With ``blanket_open_ended`` an
+    open-ended override blankets the whole tail and, coming last in file order,
+    wins over any per-month window for the stage; without it the override
+    applies only when it started at or before ``ref_date``.
     """
     for override in overrides:
         ov_start = as_timestamp(override["data_inicio"]).date()
@@ -307,8 +309,9 @@ def _step4b_apply_potef_availability(
 
     ``nullified`` is the CONFT.DAT ``EE``/``NE`` status, for which the source
     model discards the TERM.DAT capacity and minimum; an ``EX`` plant keeps them
-    wherever EXPT declares nothing. ``stage_date`` is the post-study freeze date
-    in the tail, not the stage's own date.
+    wherever EXPT declares nothing. ``stage_date`` is the date the stage is
+    evaluated at, not its own date in the tail: the post-study freeze date, or
+    with SAZ. GTMIN E GTMAX at 1 the date of the repeated month.
     """
     if nullified and not _covers(windows, stage_date):
         state.potencia = 0.0
@@ -401,20 +404,31 @@ class _GtminRecord:
     capacity_mw: float
 
 
+def _seasonal_source_stage(freeze_idx: int, stage_idx: int) -> int:
+    """The stage in the 12 ending at ``freeze_idx`` that shares ``stage_idx``'s month.
+
+    A study shorter than 12 stages has none for some months: they take
+    ``freeze_idx``.
+    """
+    source_idx = freeze_idx - 11 + (stage_idx - freeze_idx - 1) % 12
+    return source_idx if source_idx >= 0 else freeze_idx
+
+
 @dataclass(frozen=True)
 class _PlantStageBounds:
     """One plant's per-stage bounds in MW, plus what the caller may want to surface.
 
-    ``ref_dates`` is the date each stage was evaluated at — the stage's own date
-    in-study and the frozen freeze-reference date in the post-study tail. Every
-    other date-dependent per-stage lookup (CLAST cost modifications) must test
-    against it, not against the stage date, or the tail re-applies the last
-    year's seasonal pattern.
+    ``cost_ref_dates`` is the date each stage's cost is tested at — the stage's own
+    date in-study and the freeze stage's date in the post-study tail, whatever
+    SAZ. GTMIN E GTMAX says: the cost stays frozen. Every date-dependent
+    per-stage cost lookup (CLAST cost modifications) must test against it, not
+    against the stage date, or the tail re-applies the last year's seasonal
+    pattern. The bounds use their own source stage and not this date.
     """
 
     min_mw: list[float]
     max_mw: list[float]
-    ref_dates: list[date]
+    cost_ref_dates: list[date]
     gtmin_records: list[_GtminRecord]
 
 
@@ -430,9 +444,13 @@ class _StageBoundsModel:
     stage_dates: list[date]
     study_months: int
     snapshot_idx: int
-    """0-based stage a plant that comes online in the post-study freezes at: the
-    stage before the cutoff."""
+    """0-based stage a plant that comes online in the post-study freezes at (or
+    repeats the 12 stages ending at): the stage before the cutoff."""
     is_shortened: bool
+    seasonal_post_study: bool
+    """SAZ. GTMIN E GTMAX is 1: the post-study repeats the last study year's months
+    for the minimum and maximum, where 0 or absent freezes them at December. The
+    cost freezes either way."""
     first_year_stages: int
     maint_end_stage: int
     codes: frozenset[int]
@@ -595,6 +613,7 @@ class _StageBoundsModel:
             study_months=horizon.study_months,
             snapshot_idx=horizon.cutoff_stage - 1,
             is_shortened=horizon.is_shortened,
+            seasonal_post_study=PostStudyFlags.from_dger(case.dger).gtmin_gtmax,
             first_year_stages=horizon.first_year_stages,
             maint_end_stage=maint_end_stage,
             codes=frozenset(
@@ -649,12 +668,13 @@ class _StageBoundsModel:
             maint_reduction = np.maximum(0.0, base_cap - effective)
 
         # The source model's "período estático final" freezes the post-study tail
-        # at one December snapshot (min, max and cost; maintenance ignored): the
-        # last study stage, or the snapshot stage (the stage before the cutoff) for
-        # a plant whose POTEF brings it online only in the tail. Evaluating each
-        # tail stage at its own date instead would repeat the last year's seasonal
-        # pattern across the tail. A shortened study always freezes at its last
-        # stage: a plant dated after the transition never comes online.
+        # at one December snapshot (cost always; min and max unless SAZ. GTMIN E
+        # GTMAX is 1; maintenance ignored): the last study stage, or the snapshot
+        # stage (the stage before the cutoff) for a plant whose POTEF brings it
+        # online only in the tail. With the flag on, min and max instead repeat
+        # the 12 stages ending at that freeze stage. A shortened study always
+        # freezes at its last stage: a plant dated after the transition never
+        # comes online.
         last_study_idx = self.study_months - 1
         comes_online_in_post_study = (
             not self.is_shortened
@@ -673,14 +693,28 @@ class _StageBoundsModel:
 
         min_mw: list[float] = []
         max_mw: list[float] = []
-        ref_dates: list[date] = []
+        cost_ref_dates: list[date] = []
         gtmin_records: list[_GtminRecord] = []
         for stage_idx, stage_date in enumerate(self.stage_dates):
             is_post_study = stage_idx >= self.study_months
-            ref_date = self.stage_dates[freeze_idx] if is_post_study else stage_date
+            if is_post_study and self.seasonal_post_study:
+                source_idx = _seasonal_source_stage(freeze_idx, stage_idx)
+            elif is_post_study:
+                source_idx = freeze_idx
+            else:
+                source_idx = stage_idx
+            ref_date = self.stage_dates[source_idx]
+            cost_ref_date = (
+                self.stage_dates[freeze_idx] if is_post_study else stage_date
+            )
             # The deck's own tail picks its minimum by its own stage's year.
             base_stage_idx = (
-                freeze_idx if is_post_study and self.is_shortened else stage_idx
+                source_idx if is_post_study and self.is_shortened else stage_idx
+            )
+            # With SAZ. GTMIN E GTMAX at 1 an open-ended record must not blanket the
+            # tail: it would override the windows of each repeated month.
+            blanket_open_ended = (
+                is_post_study and not self.is_shortened and not self.seasonal_post_study
             )
             state = _StageInputs(**self._base(code, ref_date.month, base_stage_idx))
 
@@ -689,7 +723,7 @@ class _StageBoundsModel:
                 state,
                 overrides,
                 ref_date,
-                is_post_study and not self.is_shortened,
+                blanket_open_ended,
                 self.stage_dates[-1],
             )
             _step4b_apply_potef_availability(
@@ -713,12 +747,12 @@ class _StageBoundsModel:
                 )
             min_mw.append(stage_min)
             max_mw.append(stage_max)
-            ref_dates.append(ref_date)
+            cost_ref_dates.append(cost_ref_date)
 
         return _PlantStageBounds(
             min_mw=min_mw,
             max_mw=max_mw,
-            ref_dates=ref_dates,
+            cost_ref_dates=cost_ref_dates,
             gtmin_records=gtmin_records,
         )
 
@@ -911,7 +945,7 @@ def convert_thermal_bounds(
     rows_cost: list[float | None] = []
 
     for newave_code, plant in plants.items():
-        for stage_idx, ref_date in enumerate(plant.ref_dates):
+        for stage_idx, cost_ref_date in enumerate(plant.cost_ref_dates):
             stage_cost: float | None = None
             if newave_code in cost_varies:
                 year_idx = _stage_to_study_year(
@@ -920,10 +954,10 @@ def convert_thermal_bounds(
                 stage_cost = cost_by_code_year.get((newave_code, year_idx))
                 # Apply clast.modificacoes overrides in file order; later entries win
                 # when windows overlap, matching the source model's sequential
-                # application of the modification block. Tested against ``ref_date`` so
-                # the post-study tail freezes at the last study stage's cost
-                # instead of letting a future-dated modification leak into the static
-                # final period.
+                # application of the modification block. Tested against
+                # ``cost_ref_date`` so the post-study tail freezes at the last study
+                # stage's cost, with SAZ. GTMIN E GTMAX at 1 too, instead of letting a
+                # future-dated modification leak into the static final period.
                 for modif in modif_by_code.get(newave_code, []):
                     mod_start = as_timestamp(modif["data_inicio"]).date()
                     mod_end_raw = modif["data_fim"]
@@ -931,7 +965,7 @@ def convert_thermal_bounds(
                         mod_end = model.stage_dates[-1]
                     else:
                         mod_end = as_timestamp(mod_end_raw).date()
-                    if mod_start <= ref_date <= mod_end:
+                    if mod_start <= cost_ref_date <= mod_end:
                         stage_cost = modif["custo"]
 
             rows_thermal_id.append(thermal_ids[newave_code])

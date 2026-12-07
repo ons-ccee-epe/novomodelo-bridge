@@ -140,6 +140,13 @@ the same output.
   [CLI reference](cli.md). Data NEWAVE provides only for the study years
   (loads, block factors, some bounds) is extended into the post-study months
   by repeating the last study year's seasonal values.
+  - The thermal minimum and maximum generation follow `dger.dat` SAZ. GTMIN E
+    GTMAX. At 1, each post-study month repeats the same month of the last 12
+    study months. At 0, or with no such line (a missing value reads as 0, as
+    NEWAVE reads it), the post-study months hold the last study month's
+    values. The thermal cost holds the last study month's value either way. A
+    plant that enters only in the post-study takes the 12 months that end at
+    the last month the case shares with the deck's horizon.
   - A shortened study (`--study-months` below the deck's study months): the
     post-study starts after month N; each post-study month takes its values
     from the same month of the last 12 study months, or holds those of month

@@ -28,7 +28,9 @@ dependencies = [
     # 1.17.1: Restricoes reads a record only when the line's first field is its
     # identifier.
     # 1.17.2: curva.dat REE lines padded with trailing spaces read as REEs.
-    "inewave>=1.17.2",
+    # 1.18.0: micropenalidades.dat (Micropenalidades) and the dger.dat line SAZ.
+    # GTMIN E GTMAX (Dger.sazonaliza_gtmin_gtmax).
+    "inewave>=1.18.0",
     "pyarrow>=26.0.0",
     "pandas>=3.1.0",
     "plotly>=7.1.0",
