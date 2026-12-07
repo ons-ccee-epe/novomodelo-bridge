@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import date
+from typing import overload
 
 import polars as pl
 
@@ -45,9 +46,13 @@ _REALIZED_FLOWS = (
 )
 
 
-def with_realized_slack_flows[Frame: (pl.DataFrame, pl.LazyFrame)](
-    frame: Frame,
-) -> Frame:
+@overload
+def with_realized_slack_flows(frame: pl.DataFrame) -> pl.DataFrame: ...
+@overload
+def with_realized_slack_flows(frame: pl.LazyFrame) -> pl.LazyFrame: ...
+def with_realized_slack_flows(
+    frame: pl.DataFrame | pl.LazyFrame,
+) -> pl.DataFrame | pl.LazyFrame:
     """*frame*, eager or lazy, with the evaporation and withdrawal slacks folded into
     their flows.
 
@@ -145,6 +150,247 @@ def prefilling_targets(
     )
 
 
+def _local_flows(
+    flows: pl.LazyFrame, columns: set[str], inflow_method: str
+) -> pl.LazyFrame:
+    counted = ["incremental_inflow_m3s"]
+    if inflow_method in TRUNCATING_INFLOW_METHODS:
+        counted.append("inflow_nonnegativity_slack_m3s")
+    counted.append("diverted_inflow_m3s")
+    local = pl.sum_horizontal(
+        pl.col(name).fill_null(0.0) for name in counted if name in columns
+    )
+    return flows.select(
+        pl.col(*_BLOCK_KEYS, "hydro_id").cast(pl.Int32),
+        local.alias("local_inflow_m3s"),
+        pl.col("outflow_m3s").fill_null(0.0),
+    )
+
+
+def _upstream_arrivals(
+    rows: pl.LazyFrame, arcs: Sequence[tuple[object, object, bool]]
+) -> pl.LazyFrame:
+    arcs_frame = pl.LazyFrame(
+        {
+            "upstream_id": [up for up, _, _ in arcs],
+            "hydro_id": [down for _, down, _ in arcs],
+            "lagged": [lagged for _, _, lagged in arcs],
+        },
+        schema={"upstream_id": pl.Int32, "hydro_id": pl.Int32, "lagged": pl.Boolean},
+    )
+    return (
+        rows.select(
+            *_BLOCK_KEYS,
+            pl.col("hydro_id").alias("upstream_id"),
+            pl.col("outflow_m3s").alias("upstream_m3s"),
+        )
+        .join(arcs_frame, on="upstream_id")
+        .group_by(*_BLOCK_KEYS, "hydro_id")
+        .agg(
+            pl.col("upstream_m3s").sum(),
+            pl.col("upstream_m3s")
+            .filter(~pl.col("lagged"))
+            .sum()
+            .alias("arriving_m3s"),
+        )
+    )
+
+
+def _block_flows(
+    rows: pl.LazyFrame, block_hours: pl.DataFrame, arriving: pl.LazyFrame
+) -> pl.LazyFrame:
+    hours = block_hours.lazy().select(
+        pl.col("stage_id", "block_id").cast(pl.Int32), pl.col("hours").cast(pl.Float64)
+    )
+    return (
+        rows.join(hours, on=["stage_id", "block_id"])
+        .join(arriving, on=[*_BLOCK_KEYS, "hydro_id"], how="left")
+        .with_columns(pl.col("upstream_m3s", "arriving_m3s").fill_null(0.0))
+    )
+
+
+def _prefilling_routed(
+    flows: pl.LazyFrame,
+    blocks: pl.LazyFrame,
+    plants: Sequence[Mapping[str, object]],
+) -> pl.LazyFrame:
+    stage_ids = flows.select(pl.col("stage_id").unique()).collect().to_series()
+    targets = (
+        prefilling_targets(plants, stage_ids.to_list())
+        .lazy()
+        .drop_nulls("target_id")
+        .select("stage_id", "hydro_id", pl.col("target_id").alias("target_hydro_id"))
+    )
+    return (
+        blocks.join(targets, on=["stage_id", "hydro_id"])
+        .group_by(*_BLOCK_KEYS, "target_hydro_id")
+        .agg(
+            (pl.col("local_inflow_m3s") + pl.col("upstream_m3s"))
+            .sum()
+            .alias("routed_m3s")
+        )
+        .rename({"target_hydro_id": "hydro_id"})
+    )
+
+
+def _stage_totals(blocks: pl.LazyFrame, routed: pl.LazyFrame) -> pl.LazyFrame:
+    return (
+        blocks.join(routed, on=[*_BLOCK_KEYS, "hydro_id"], how="left")
+        .with_columns(
+            (
+                pl.col("local_inflow_m3s")
+                + pl.col("arriving_m3s")
+                + pl.col("routed_m3s").fill_null(0.0)
+            ).alias("total_m3s")
+        )
+        .group_by("scenario_id", "stage_id", "hydro_id")
+        .agg(
+            (
+                (pl.col("total_m3s") * pl.col("hours")).sum() / pl.col("hours").sum()
+            ).alias("total_inflow_m3s"),
+            pl.col("hours").sum().alias("stage_hours"),
+        )
+    )
+
+
+def _released_hm3(
+    blocks: pl.LazyFrame, shifted: pl.DataFrame, spans: pl.DataFrame
+) -> pl.LazyFrame:
+    released = blocks.group_by(
+        "scenario_id",
+        pl.col("stage_id").alias("release_stage_id"),
+        pl.col("hydro_id").alias("upstream_id"),
+    ).agg(
+        ((pl.col("outflow_m3s") * pl.col("hours")).sum() / pl.col("hours").sum()).alias(
+            "released_m3s"
+        )
+    )
+    return (
+        shifted.join(
+            spans.rename(
+                {
+                    "stage_id": "release_stage_id",
+                    "start_h": "release_start_h",
+                    "end_h": "release_end_h",
+                }
+            ),
+            how="cross",
+        )
+        .lazy()
+        .join(released, on=["upstream_id", "release_stage_id"])
+        .group_by("scenario_id", "stage_id", "hydro_id")
+        .agg(
+            (
+                _overlap_hours(
+                    pl.col("start_h"),
+                    pl.col("end_h"),
+                    pl.col("release_start_h"),
+                    pl.col("release_end_h"),
+                )
+                * pl.col("released_m3s")
+                * HM3_PER_M3S_HOUR
+            )
+            .sum()
+            .alias("released_hm3")
+        )
+    )
+
+
+def _past_release_hm3(
+    shifted: pl.DataFrame,
+    origin: date,
+    past_defluences: Mapping[int, Sequence[Mapping[str, object]]],
+) -> pl.LazyFrame:
+    windows = pl.DataFrame(
+        [
+            (upstream_id, *_hours_span(origin, window), window["value_m3s"])
+            for upstream_id, upstream_windows in past_defluences.items()
+            for window in upstream_windows
+        ],
+        schema={
+            "upstream_id": pl.Int32,
+            "window_start_h": pl.Float64,
+            "window_end_h": pl.Float64,
+            "value_m3s": pl.Float64,
+        },
+        orient="row",
+    )
+    return (
+        shifted.join(windows, on="upstream_id")
+        .lazy()
+        .group_by("stage_id", "hydro_id")
+        .agg(
+            (
+                _overlap_hours(
+                    pl.col("start_h"),
+                    pl.col("end_h"),
+                    pl.col("window_start_h"),
+                    pl.col("window_end_h"),
+                )
+                * pl.col("value_m3s")
+                * HM3_PER_M3S_HOUR
+            )
+            .sum()
+            .alias("past_hm3")
+        )
+    )
+
+
+def _with_travel_arrivals(
+    totals: pl.LazyFrame,
+    blocks: pl.LazyFrame,
+    plants: Sequence[Mapping[str, object]],
+    stages: Sequence[Mapping[str, object]],
+    past_defluences: Mapping[int, Sequence[Mapping[str, object]]],
+) -> pl.LazyFrame:
+    origin = date.fromisoformat(str(stages[0]["start_date"]))
+    spans = pl.DataFrame(
+        [(stage["id"], *_hours_span(origin, stage)) for stage in stages],
+        schema={"stage_id": pl.Int32, "start_h": pl.Float64, "end_h": pl.Float64},
+        orient="row",
+    )
+    shifted = (
+        pl.DataFrame(
+            [
+                (plant["id"], plant["downstream_id"], plant["travel_time_hours"])
+                for plant in plants
+                if plant.get("downstream_id") is not None and has_travel_time(plant)
+            ],
+            schema={
+                "upstream_id": pl.Int32,
+                "hydro_id": pl.Int32,
+                "travel_hours": pl.Float64,
+            },
+            orient="row",
+        )
+        .join(spans, how="cross")
+        .select(
+            "upstream_id",
+            "hydro_id",
+            "stage_id",
+            pl.col("start_h") - pl.col("travel_hours"),
+            pl.col("end_h") - pl.col("travel_hours"),
+        )
+    )
+    released_hm3 = _released_hm3(blocks, shifted, spans)
+    past_hm3 = _past_release_hm3(shifted, origin, past_defluences)
+    return (
+        totals.join(
+            released_hm3, on=["scenario_id", "stage_id", "hydro_id"], how="left"
+        )
+        .join(past_hm3, on=["stage_id", "hydro_id"], how="left")
+        .with_columns(
+            pl.col("total_inflow_m3s")
+            + (
+                pl.col("released_hm3").fill_null(0.0)
+                + pl.col("past_hm3").fill_null(0.0)
+            )
+            / (pl.col("stage_hours") * HM3_PER_M3S_HOUR)
+        )
+        .drop("stage_hours", "released_hm3", "past_hm3")
+    )
+
+
 def plant_total_inflow(
     flows: pl.LazyFrame,
     block_hours: pl.DataFrame,
@@ -202,211 +448,20 @@ def plant_total_inflow(
         inflow_method,
     )
 
-    counted = ["incremental_inflow_m3s"]
-    if inflow_method in TRUNCATING_INFLOW_METHODS:
-        counted.append("inflow_nonnegativity_slack_m3s")
-    counted.append("diverted_inflow_m3s")
-    local = pl.sum_horizontal(
-        pl.col(name).fill_null(0.0) for name in counted if name in columns
-    )
-    rows = flows.select(
-        pl.col(*_BLOCK_KEYS, "hydro_id").cast(pl.Int32),
-        local.alias("local_inflow_m3s"),
-        pl.col("outflow_m3s").fill_null(0.0),
-    )
-
+    rows = _local_flows(flows, columns, inflow_method)
     arcs = [
         (plant["id"], plant["downstream_id"], has_travel_time(plant))
         for plant in plants
         if plant.get("downstream_id") is not None
     ]
-    arcs_frame = pl.LazyFrame(
-        {
-            "upstream_id": [up for up, _, _ in arcs],
-            "hydro_id": [down for _, down, _ in arcs],
-            "lagged": [lagged for _, _, lagged in arcs],
-        },
-        schema={"upstream_id": pl.Int32, "hydro_id": pl.Int32, "lagged": pl.Boolean},
-    )
-    lagged_receivers = [down for _, down, lagged in arcs if lagged]
-    arriving = (
-        rows.select(
-            *_BLOCK_KEYS,
-            pl.col("hydro_id").alias("upstream_id"),
-            pl.col("outflow_m3s").alias("upstream_m3s"),
-        )
-        .join(arcs_frame, on="upstream_id")
-        .group_by(*_BLOCK_KEYS, "hydro_id")
-        .agg(
-            pl.col("upstream_m3s").sum(),
-            pl.col("upstream_m3s")
-            .filter(~pl.col("lagged"))
-            .sum()
-            .alias("arriving_m3s"),
-        )
-    )
-    hours = block_hours.lazy().select(
-        pl.col("stage_id", "block_id").cast(pl.Int32), pl.col("hours").cast(pl.Float64)
-    )
-    blocks = (
-        rows.join(hours, on=["stage_id", "block_id"])
-        .join(arriving, on=[*_BLOCK_KEYS, "hydro_id"], how="left")
-        .with_columns(pl.col("upstream_m3s", "arriving_m3s").fill_null(0.0))
-    )
-    stage_ids = flows.select(pl.col("stage_id").unique()).collect().to_series()
-    targets = (
-        prefilling_targets(plants, stage_ids.to_list())
-        .lazy()
-        .drop_nulls("target_id")
-        .select("stage_id", "hydro_id", pl.col("target_id").alias("target_hydro_id"))
-    )
-    routed = (
-        blocks.join(targets, on=["stage_id", "hydro_id"])
-        .group_by(*_BLOCK_KEYS, "target_hydro_id")
-        .agg(
-            (pl.col("local_inflow_m3s") + pl.col("upstream_m3s"))
-            .sum()
-            .alias("routed_m3s")
-        )
-        .rename({"target_hydro_id": "hydro_id"})
-    )
-    totals = (
-        blocks.join(routed, on=[*_BLOCK_KEYS, "hydro_id"], how="left")
-        .with_columns(
-            (
-                pl.col("local_inflow_m3s")
-                + pl.col("arriving_m3s")
-                + pl.col("routed_m3s").fill_null(0.0)
-            ).alias("total_m3s")
-        )
-        .group_by("scenario_id", "stage_id", "hydro_id")
-        .agg(
-            (
-                (pl.col("total_m3s") * pl.col("hours")).sum() / pl.col("hours").sum()
-            ).alias("total_inflow_m3s"),
-            pl.col("hours").sum().alias("stage_hours"),
-        )
-    )
+    blocks = _block_flows(rows, block_hours, _upstream_arrivals(rows, arcs))
+    totals = _stage_totals(blocks, _prefilling_routed(flows, blocks, plants))
     if not stages:
+        lagged_receivers = [down for _, down, lagged in arcs if lagged]
         return totals.with_columns(
             pl.when(pl.col("hydro_id").is_in(lagged_receivers))
             .then(pl.lit(None, dtype=pl.Float64))
             .otherwise(pl.col("total_inflow_m3s"))
             .alias("total_inflow_m3s")
         ).drop("stage_hours")
-
-    origin = date.fromisoformat(str(stages[0]["start_date"]))
-    spans = pl.DataFrame(
-        [(stage["id"], *_hours_span(origin, stage)) for stage in stages],
-        schema={"stage_id": pl.Int32, "start_h": pl.Float64, "end_h": pl.Float64},
-        orient="row",
-    )
-    windows = pl.DataFrame(
-        [
-            (upstream_id, *_hours_span(origin, window), window["value_m3s"])
-            for upstream_id, upstream_windows in (past_defluences or {}).items()
-            for window in upstream_windows
-        ],
-        schema={
-            "upstream_id": pl.Int32,
-            "window_start_h": pl.Float64,
-            "window_end_h": pl.Float64,
-            "value_m3s": pl.Float64,
-        },
-        orient="row",
-    )
-    shifted = (
-        pl.DataFrame(
-            [
-                (plant["id"], plant["downstream_id"], plant["travel_time_hours"])
-                for plant in plants
-                if plant.get("downstream_id") is not None and has_travel_time(plant)
-            ],
-            schema={
-                "upstream_id": pl.Int32,
-                "hydro_id": pl.Int32,
-                "travel_hours": pl.Float64,
-            },
-            orient="row",
-        )
-        .join(spans, how="cross")
-        .select(
-            "upstream_id",
-            "hydro_id",
-            "stage_id",
-            pl.col("start_h") - pl.col("travel_hours"),
-            pl.col("end_h") - pl.col("travel_hours"),
-        )
-    )
-    released = blocks.group_by(
-        "scenario_id",
-        pl.col("stage_id").alias("release_stage_id"),
-        pl.col("hydro_id").alias("upstream_id"),
-    ).agg(
-        ((pl.col("outflow_m3s") * pl.col("hours")).sum() / pl.col("hours").sum()).alias(
-            "released_m3s"
-        )
-    )
-    released_hm3 = (
-        shifted.join(
-            spans.rename(
-                {
-                    "stage_id": "release_stage_id",
-                    "start_h": "release_start_h",
-                    "end_h": "release_end_h",
-                }
-            ),
-            how="cross",
-        )
-        .lazy()
-        .join(released, on=["upstream_id", "release_stage_id"])
-        .group_by("scenario_id", "stage_id", "hydro_id")
-        .agg(
-            (
-                _overlap_hours(
-                    pl.col("start_h"),
-                    pl.col("end_h"),
-                    pl.col("release_start_h"),
-                    pl.col("release_end_h"),
-                )
-                * pl.col("released_m3s")
-                * HM3_PER_M3S_HOUR
-            )
-            .sum()
-            .alias("released_hm3")
-        )
-    )
-    past_hm3 = (
-        shifted.join(windows, on="upstream_id")
-        .lazy()
-        .group_by("stage_id", "hydro_id")
-        .agg(
-            (
-                _overlap_hours(
-                    pl.col("start_h"),
-                    pl.col("end_h"),
-                    pl.col("window_start_h"),
-                    pl.col("window_end_h"),
-                )
-                * pl.col("value_m3s")
-                * HM3_PER_M3S_HOUR
-            )
-            .sum()
-            .alias("past_hm3")
-        )
-    )
-    return (
-        totals.join(
-            released_hm3, on=["scenario_id", "stage_id", "hydro_id"], how="left"
-        )
-        .join(past_hm3, on=["stage_id", "hydro_id"], how="left")
-        .with_columns(
-            pl.col("total_inflow_m3s")
-            + (
-                pl.col("released_hm3").fill_null(0.0)
-                + pl.col("past_hm3").fill_null(0.0)
-            )
-            / (pl.col("stage_hours") * HM3_PER_M3S_HOUR)
-        )
-        .drop("stage_hours", "released_hm3", "past_hm3")
-    )
+    return _with_travel_arrivals(totals, blocks, plants, stages, past_defluences or {})
