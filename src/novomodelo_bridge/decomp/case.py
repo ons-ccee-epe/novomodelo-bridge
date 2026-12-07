@@ -37,6 +37,7 @@ from idecomp.decomp import Dadger, Dadgnl, Mlt
 from idecomp.libs import Renovaveis
 from idecomp.libs.restricoes import Restricoes
 
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.files import discover_decomp_files
 
 if TYPE_CHECKING:
@@ -96,8 +97,28 @@ class DecompCase:
 
     @cached_property
     def dadgnl(self) -> Dadgnl | None:
+        """The parsed ``dadgnl``, or ``None`` when the deck has none.
+
+        Raises
+        ------
+        FieldParseError
+            If a ``GL`` record has no start date right after the duration of its
+            last patamar.
+        """
         path = self.files.dadgnl
-        return Dadgnl.read(str(path)) if path is not None else None
+        if path is None:
+            return None
+        try:
+            return Dadgnl.read(str(path))
+        except ValueError as exc:
+            if not str(exc).startswith("Registro GL"):
+                raise
+            raise FieldParseError(
+                "dadgnl.rvN has a GL record without a start date right after the "
+                f"duration of its last patamar: {exc}",
+                path="dadgnl.rvN",
+                field="GL start date",
+            ) from exc
 
     @cached_property
     def renovaveis(self) -> Renovaveis | None:

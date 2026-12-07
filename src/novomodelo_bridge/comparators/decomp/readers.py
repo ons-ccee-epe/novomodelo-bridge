@@ -425,8 +425,7 @@ def read_relgnl_operation(case_dir: Path) -> pl.DataFrame:
     One row per GNL plant and delivery period it signals: ``semana`` names the
     week or month, with a trailing ``*`` on a period committed before the
     study and ``MENSAL`` on the monthly summary line, and ``custo`` is the
-    cost of the generation signalled for it. Durations of 100 h or more are
-    not parsed (idecomp reads them into a 7-character field); ``custo`` is.
+    cost of the generation signalled for it.
 
     Costs are **native k$**, unconverted -- converted once in the analysis
     layer, see `results.reconcile_kdollars_to_reais`.

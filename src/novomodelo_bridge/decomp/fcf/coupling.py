@@ -42,6 +42,7 @@ from novomodelo_bridge.core.pandas_utils import as_int
 from novomodelo_bridge.decomp.converters.cadastro import is_reservoir
 from novomodelo_bridge.decomp.fcf.cortes import read_cortesh
 from novomodelo_bridge.decomp.fcf.mapper import HydroCoupling
+from novomodelo_bridge.decomp.filling import read_filling
 from novomodelo_bridge.decomp.scenarios import (
     VAZOES_FILE,
     ObservationTables,
@@ -53,7 +54,7 @@ from novomodelo_bridge.decomp.scenarios import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
     from datetime import date
 
     import pandas as pd
@@ -101,11 +102,16 @@ class BorrowedOwner:
 
 @dataclass(frozen=True)
 class CouplingResolution:
-    """Every converted hydro's coupling, plus the plants that borrow or have none."""
+    """Every converted hydro's coupling, plus the plants that borrow or have none.
+
+    ``unpriced_fillings`` holds the codes whose storage term the past-case rule
+    alone withholds (see :func:`resolve_couplings`), in ``id_map.hydro_codes`` order.
+    """
 
     couplings: tuple[HydroCoupling, ...]
     borrowed: tuple[BorrowedOwner, ...]
     unowned: tuple[int, ...]
+    unpriced_fillings: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -152,14 +158,18 @@ def resolve_couplings(
     id_map: DecompIdMap,
     effective: EffectiveCadastro,
     complexo_components: Mapping[int, Sequence[int]],
+    *,
+    past_case_fillings: Collection[int],
 ) -> CouplingResolution:
     """Resolve the cut row each converted hydro takes.
 
     The downstream walk and the storage floor read the last stage, where the
     cut attaches. A reservoir that does not operate at the last stage (an
-    ``NW`` plant) takes no storage term. A walk that reaches a complex
-    component stops at the complex. A plant whose walk finds no row is left
-    uncoupled and listed in ``unowned``.
+    ``NW`` plant, or a filling plant in *past_case_fillings*, the codes of
+    :attr:`~novomodelo_bridge.decomp.filling.DeckFilling.past_case_codes`) takes
+    no storage term. A walk that reaches a complex component stops at the
+    complex. A plant whose walk finds no row is left uncoupled and listed in
+    ``unowned``.
     """
     row_of = {code: index for index, code in enumerate(plant_codes)}
     complex_of = {
@@ -170,10 +180,12 @@ def resolve_couplings(
     }
     stage = effective.n_stages - 1
     dormant = set(id_map.dormant_hydro_codes)
+    past_case = set(past_case_fillings)
 
     couplings: list[HydroCoupling] = []
     borrowed: list[BorrowedOwner] = []
     unowned: list[int] = []
+    unpriced: list[int] = []
     for hydro_id, code in enumerate(id_map.hydro_codes):
         if code in row_of:
             owner, via_complex = code, False
@@ -188,11 +200,14 @@ def resolve_couplings(
             borrowed.append(BorrowedOwner(code, owner, via_complex=False))
         if via_complex:
             borrowed.append(BorrowedOwner(code, owner, via_complex=True))
-        takes_storage = (
+        would_take_storage = (
             (owner == code or via_complex)
             and code not in dormant
             and is_reservoir(effective, code)
         )
+        takes_storage = would_take_storage and code not in past_case
+        if would_take_storage and not takes_storage:
+            unpriced.append(code)
         couplings.append(
             HydroCoupling(
                 hydro_id=hydro_id,
@@ -204,7 +219,9 @@ def resolve_couplings(
                 ),
             )
         )
-    return CouplingResolution(tuple(couplings), tuple(borrowed), tuple(unowned))
+    return CouplingResolution(
+        tuple(couplings), tuple(borrowed), tuple(unowned), tuple(unpriced)
+    )
 
 
 def _first_downstream_owner(
@@ -488,7 +505,10 @@ def plan_coupling_auxiliaries(
             path=VAZOES_FILE,
             field=coupling_name,
         )
-    resolution = resolve_couplings(plant_codes, id_map, effective, complexo_components)
+    # The plan reads only the row each hydro takes, which no storage rule changes.
+    resolution = resolve_couplings(
+        plant_codes, id_map, effective, complexo_components, past_case_fillings=()
+    )
 
     auxiliaries: list[CouplingAuxiliary] = []
 
@@ -561,6 +581,26 @@ def plan_case_coupling_auxiliaries(
         case.calendar,
         read_cortesh(cut_files[0]).plant_codes,
         read_complexo_components(case.dadger),
+    )
+
+
+def resolve_case_couplings(
+    case: DecompCase, effective: EffectiveCadastro, plant_codes: Sequence[int]
+) -> CouplingResolution:
+    """Resolve the cut row each converted hydro of *case* takes, reading the
+    deck's ``CX`` complexes and its fillings past the case.
+
+    Raises
+    ------
+    FieldParseError
+        As :func:`~novomodelo_bridge.decomp.filling.read_filling`.
+    """
+    return resolve_couplings(
+        plant_codes,
+        case.id_map,
+        effective,
+        read_complexo_components(case.dadger),
+        past_case_fillings=read_filling(case, effective).past_case_codes,
     )
 
 

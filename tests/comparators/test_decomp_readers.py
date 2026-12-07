@@ -905,6 +905,40 @@ class TestReadRelgnlOperation:
             pytest.approx(0.520295),
         ]
 
+    def test_result_excerpt_reads_patamar_durations_of_100_h_or_more_in_full(
+        self,
+    ) -> None:
+        df = read_relgnl_operation(_RESULTS_EXCERPT)
+
+        assert {
+            "geracao_patamar_1",
+            "geracao_patamar_2",
+            "geracao_patamar_3",
+            "duracao_patamar_1",
+            "duracao_patamar_2",
+            "duracao_patamar_3",
+            "custo",
+        } <= set(df.columns)
+        monthly = df.filter(
+            (pl.col("nome_usina") == "SANTA CRUZ")
+            & (pl.col("cenario") == 1)
+            & pl.col("semana").is_in(["MENSAL", "Mes  4"])
+        ).select(
+            "estagio",
+            "semana",
+            "duracao_patamar_1",
+            "duracao_patamar_2",
+            "duracao_patamar_3",
+        )
+        expected = [
+            (1, "MENSAL", 63.92, 277.01, 389.58),
+            (4, "Mes  4", 67.72, 280.80, 381.98),
+        ]
+        rows = monthly.rows()
+        assert [row[:2] for row in rows] == [row[:2] for row in expected]
+        for row, want in zip(rows, expected, strict=True):
+            assert row[2:] == pytest.approx(want[2:])
+
     def test_missing_file_raises(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="relgnl"):
             read_relgnl_operation(tmp_path)

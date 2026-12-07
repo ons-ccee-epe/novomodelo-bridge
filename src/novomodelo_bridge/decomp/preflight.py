@@ -68,6 +68,7 @@ from novomodelo_bridge.decomp.files import (
     discover_decomp_files,
     unindexed_libs_diagnostic,
 )
+from novomodelo_bridge.decomp.filling import filling_shortfall, read_filling
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -118,6 +119,7 @@ _TREE_SHAPE_LABEL = "Tree shape is a trunk with one terminal fan"
 _TAILRACE_LABEL = "VL/VU/VA tailrace lateral-flow records"
 _SPLIT_PLANT_LABEL = "Split plant frequency halves resolvable"
 _COUPLING_AUXILIARIES_LABEL = "Coupling auxiliaries"
+_FILLING_LABEL = "Dead-volume filling"
 
 
 def _typed_failure_diagnostics(exc: Exception) -> list[Diagnostic]:
@@ -802,6 +804,34 @@ def _coupling_auxiliaries_check(
     return [planned], []
 
 
+def _dead_volume_filling_check(
+    case: DecompCase, effective: EffectiveCadastro, calendar: list[OperativeStage]
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """Read the dead-volume filling and weigh its ``VM`` rates by the calendar's
+    stage hours, as ``convert decomp`` does: a refusal fails the check with the
+    text it reports. No item without a filling plant that enters inside the case."""
+    try:
+        filling = read_filling(case, effective)
+        filling_shortfall(
+            filling,
+            [stage.total_hours for stage in calendar],
+            names=effective.plant_names(),
+            path=case.files.dadger,
+        )
+    except (FieldParseError, UnsupportedSourceError) as exc:
+        failed = CheckItem(label=_FILLING_LABEL, passed=False, detail=str(exc))
+        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
+    in_case = len(filling.plants) - len(filling.past_case_codes)
+    if not in_case:
+        return [], []
+    filled = CheckItem(
+        label=_FILLING_LABEL,
+        passed=True,
+        detail=f"{counted(in_case, 'plant')} filled by the entry",
+    )
+    return [filled], []
+
+
 def _canal_plant_floor_check(
     case: DecompCase,
     id_map: DecompIdMap,
@@ -915,6 +945,12 @@ def _cadastro_and_constraint_checks(
         )
         checks.extend(split_checks)
         diagnostics.extend(split_diags)
+
+        filling_checks, filling_diags = _dead_volume_filling_check(
+            case, effective, calendar
+        )
+        checks.extend(filling_checks)
+        diagnostics.extend(filling_diags)
 
         if vazoes is not None:
             coupling_checks, coupling_diags = _coupling_auxiliaries_check(

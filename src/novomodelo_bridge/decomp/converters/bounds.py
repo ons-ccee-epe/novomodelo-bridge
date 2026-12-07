@@ -7,9 +7,8 @@ Semantics pinned against the reference manual (§4.5.11):
   historical minimum flow (``vazao_minima_historica`` — *not* the
   long-term mean), after ``AC VAZMIN`` overrides patch that registry field.
   One percentage per study stage (``vazao_1`` → stage 0, ``vazao_2`` →
-  stage 1, …); the last declared percentage carries forward for any stage
-  beyond the register's own columns (seasonal carry-forward, as
-  ``convert_irrigation_withdrawal`` does for ``TI``);
+  stage 1, …); a blank stage, or one past the record, reads the manual's
+  80 % default;
 - a ``UH``-declared minimum has priority over ``RQ`` and is fixed for all
   stages;
 - a plant with an explicit defluence window in the flow-constraint family
@@ -72,7 +71,13 @@ if TYPE_CHECKING:
 
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+    from novomodelo_bridge.decomp.filling import DeckFilling
     from novomodelo_bridge.decomp.id_map import DecompIdMap
+
+# DECOMP user manual, section 3.4.6.14 (RQ): "Valor default = 80%"; a stage the
+# record leaves blank or does not reach reads it, not 0 % and not the last
+# declared percentage.
+_RQ_DEFAULT_PERCENT = 80.0
 
 
 def convert_hydro_bounds(
@@ -87,8 +92,8 @@ def convert_hydro_bounds(
     A ``UH``-declared plant contributes a constant stage-level
     (``block_id = None``) value every stage. An ``RQ``-derived plant
     contributes one stage-level (``block_id = None``) value per stage — the
-    REE's per-stage percentage (``vazao_1`` → stage 0, …, last declared
-    percentage carried forward past the register's columns) times the
+    REE's per-stage percentage (``vazao_1`` → stage 0, …; a blank stage, or
+    one past the record, reads the manual's 80 % default) times the
     plant's effective ``vazao_minima_historica`` for that stage. A plant
     with an explicit ``QDEF`` flow window still contributes its RQ/UH value
     here; the accumulator co-applies it with that window's own contribution
@@ -122,18 +127,19 @@ def convert_hydro_bounds(
         if declared is not None and not pd.isna(declared):
             uh_declared[code] = float(declared)
 
-    # ``pct_by_ree[ree]`` is the REE's per-stage percentage list of the
-    # historical minimum flow (``vazao_1`` → stage 0, ``vazao_2`` → stage 1,
-    # …).
-    pct_by_ree: dict[int, list[float]] = {}
+    # ``pct_by_ree[ree][stage]`` is the REE's percentage of the historical
+    # minimum flow at that stage (``vazao_1`` → stage 0, ``vazao_2`` → stage 1,
+    # …); a blank (NaN) field has no entry, so it keeps its own stage.
+    pct_by_ree: dict[int, dict[int, float]] = {}
     for _, row in rq.iterrows():
-        values = []
+        ree_pct_by_stage: dict[int, float] = {}
         k = 1
         while f"vazao_{k}" in rq.columns:
             value = row[f"vazao_{k}"]
-            values.append(0.0 if pd.isna(value) else float(value))
+            if not pd.isna(value):
+                ree_pct_by_stage[k - 1] = float(value)
             k += 1
-        pct_by_ree[int(row["codigo_ree"])] = values
+        pct_by_ree[int(row["codigo_ree"])] = ree_pct_by_stage
 
     contributions: list[BoundContribution] = []
     for code in id_map.operated_hydro_codes:
@@ -154,9 +160,7 @@ def convert_hydro_bounds(
             pct_by_stage = pct_by_ree[ree]
             per_stage = []
             for stage in calendar:
-                # Carry the last declared percentage forward for any stage
-                # past the register's own columns (a no-op when they align).
-                pct = pct_by_stage[min(stage.index, len(pct_by_stage) - 1)]
+                pct = pct_by_stage.get(stage.index, _RQ_DEFAULT_PERCENT)
                 base = effective.value(code, "vazao_minima_historica", stage.index)
                 per_stage.append(pct / 100.0 * base)
             contributor = "RQ"
@@ -288,24 +292,19 @@ def convert_volume_espera_bounds(
     accumulator's min-of-uppers so it only ever tightens the declared
     reservoir ceiling.
 
+    A stage the record leaves blank, or does not reach, reads 0 % (the manual
+    gives no default): a ceiling at the envelope minimum.
+
     Sparse by construction: a stage whose VE ceiling is not strictly below the
-    plant's storage envelope max (a ``VE = 100 %`` no-op, or a blank field)
-    contributes nothing, and neither does a plant absent from the register or
-    without a useful-volume reservoir.
+    plant's storage envelope max (a ``VE = 100 %`` no-op) contributes nothing,
+    and neither does a plant absent from the register or without a
+    useful-volume reservoir.
     """
     calendar = case.calendar
     ve = as_frame(case.dadger.ve(df=True))
     if ve is None or ve.empty:
         return []
 
-    stage_columns = [
-        column
-        for _, column in sorted(
-            (int(column.split("_")[1]), column)
-            for column in ve.columns
-            if column.startswith("volume_") and column.split("_")[1].isdigit()
-        )
-    ]
     operated = set(id_map.operated_hydro_codes)
     n_stages = len(calendar)
 
@@ -319,10 +318,10 @@ def convert_volume_espera_bounds(
         if useful <= 0.0:
             continue
         hydro_id = id_map.hydro_id(code)
-        for stage_index in range(min(n_stages, len(stage_columns))):
-            pct = row[stage_columns[stage_index]]
+        for stage_index in range(n_stages):
+            pct = row.get(f"volume_{stage_index + 1}")
             if pd.isna(pct):
-                continue
+                pct = 0.0
             ceiling = env_min + float(pct) / 100.0 * useful
             # Only tightens: a VE ≥ the envelope max is a no-op, and the
             # bound must never *raise* the declared ceiling.
@@ -412,10 +411,9 @@ def convert_irrigation_withdrawal(
 
     The ``TI`` rate is already a positive withdrawal, matching novomodelo's positive
     ``water_withdrawal_m3s`` convention (no sign flip — unlike the source model's
-    negative-``valor`` ``dsvagua`` convention). A stage beyond the register's own
-    ``taxa`` columns repeats the last declared rate (seasonal carry-forward,
-    matching the post-study extension the load/inflow converters use); a
-    zero-withdrawal ``(hydro, stage)`` contributes no row.
+    negative-``valor`` ``dsvagua`` convention). A stage the record leaves blank,
+    or does not reach, reads 0 m³/s (the manual gives no default), like a zero
+    rate: a ``(hydro, stage)`` with no withdrawal contributes no row.
 
     Returns the table sorted by ``(hydro_id, stage_id)`` with schema
     ``(hydro_id: int32, stage_id: int32, water_withdrawal_m3s: float64)``, or
@@ -425,17 +423,6 @@ def convert_irrigation_withdrawal(
     calendar = case.calendar
     ti = as_frame(case.dadger.ti(df=True))
     if ti is None or ti.empty:
-        return None
-
-    taxa_columns = [
-        column
-        for _, column in sorted(
-            (int(column.split("_")[1]), column)
-            for column in ti.columns
-            if column.startswith("taxa_") and column.split("_")[1].isdigit()
-        )
-    ]
-    if not taxa_columns:
         return None
 
     operated = set(id_map.operated_hydro_codes)
@@ -450,10 +437,7 @@ def convert_irrigation_withdrawal(
             continue
         hydro_id = id_map.hydro_id(code)
         for stage_index in range(n_stages):
-            # Carry the last declared rate forward for any stage past the
-            # register's own columns (a no-op when they already align).
-            column = taxa_columns[min(stage_index, len(taxa_columns) - 1)]
-            value = row[column]
+            value = row.get(f"taxa_{stage_index + 1}")
             if pd.isna(value) or float(value) == 0.0:
                 continue
             rows_hydro.append(hydro_id)
@@ -473,4 +457,64 @@ def convert_irrigation_withdrawal(
             ),
         },
         schema=_WATER_WITHDRAWAL_SCHEMA,
+    )
+
+
+def convert_filling_rates(
+    filling: DeckFilling | None,
+    id_map: DecompIdMap,
+) -> list[BoundContribution]:
+    """Stage-level ``filling`` rate (m³/s) of each filling plant from ``VM``.
+
+    One contribution per plant and stage before its entry, ascending by hydro
+    id then stage. A stage whose rate is 0.0 still contributes it, so every
+    filling stage carries a value.
+    """
+    if filling is None:
+        return []
+    return [
+        BoundContribution(
+            family="hydro",
+            entity_id=id_map.hydro_id(plant.code),
+            stage_id=stage_id,
+            block_id=None,
+            axis="filling",
+            lower=rate,
+            upper=None,
+            contributor="VM",
+        )
+        for plant in filling.plants
+        for stage_id, rate in enumerate(plant.rates_m3s)
+    ]
+
+
+def convert_filling_bottom_outflows(
+    filling: DeckFilling | None,
+    id_map: DecompIdMap,
+) -> list[BoundContribution]:
+    """Stage-level ``outflow`` floor (m³/s) of each filling plant from ``DF``.
+
+    One contribution per plant and stage before its entry whose ``DF`` value is
+    above 0.0, ascending by hydro id then stage. A blank or zero position is no
+    floor.
+    """
+    if filling is None:
+        return []
+    return sorted(
+        (
+            BoundContribution(
+                family="hydro",
+                entity_id=id_map.hydro_id(plant.code),
+                stage_id=stage_id,
+                block_id=None,
+                axis="outflow",
+                lower=floor,
+                upper=None,
+                contributor="DF",
+            )
+            for plant in filling.plants
+            for stage_id, floor in enumerate(plant.bottom_outflows_m3s)
+            if floor > 0.0
+        ),
+        key=lambda c: (c.entity_id, c.stage_id),
     )

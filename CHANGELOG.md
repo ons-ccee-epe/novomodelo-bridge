@@ -32,6 +32,10 @@ links are cobre-bridge's.
   and use its micro-penalties, listed in a note; a blank value counts as 0.
   They stop on a negative entry, or a 0 in INTERCAMBIO, VERTIMENTO EM PERIODOS
   INDIV. or EXCESSO DE ENERGIA: fix the deck. Results change; reconvert.
+- **`convert decomp` converts the dead-volume filling of `UH` plants**: a plant
+  with an initial dead volume starts at it, fills at its `VM` rates and `DF`
+  outflows, and operates from `UH` field 7. A plant without `VM` rates is still
+  warned about. Reconvert DECOMP cases with a dead volume; results change.
 
 ### Changed
 
@@ -49,15 +53,25 @@ links are cobre-bridge's.
   end at its `exph.dat` rate**; it raised the rate to reach the minimum storage
   by the last stage. The case now ends with the plant partly filled. Reconvert
   such NEWAVE cases; results change.
-- **The bridge requires inewave 1.18.0 or newer**, the release that reads
-  `micropenalidades.dat` and the `dger.dat` line SAZ. GTMIN E GTMAX;
-  installing the bridge into an existing environment upgrades it.
+- **The bridge requires inewave 1.18.0 and idecomp 1.21.0 or newer**, the
+  releases that read `micropenalidades.dat`, the `dger.dat` line SAZ. GTMIN E
+  GTMAX and the `dadger.rvN` records VM and DF; installing the bridge into an
+  existing environment upgrades them.
 - **`convert newave` repeats the last study year's minimum and maximum thermal
   generation in the post-study months when `dger.dat` SAZ. GTMIN E GTMAX is 1**,
   in `constraints/thermal_bounds.parquet`. At 0 or with no such line they stay
   at the last study month's. Reconvert those NEWAVE cases; results change.
+- **BREAKING: `convert decomp` and `check decomp` refuse a filling that cannot
+  complete**: `UH` field 7 blank or 1, a second `VM` or `DF` record, or `VM`
+  rates short of the dead volume by field 7. Lengthen `VM`, move field 7 later
+  or merge the records.
+- **`convert decomp` gives a plant still filling its dead volume when the study
+  ends no storage value in the boundary cuts**, as for a plant marked `NW`, and
+  warns, naming it. Reconvert such DECOMP cases with their cuts; results change.
 
 ### Fixed
+
+#### NEWAVE
 
 - **`convert newave --study-months` and `--post-study-months`** started a plant
   whose filling begins at or after the cutoff with its dead volume full; it now
@@ -70,10 +84,20 @@ links are cobre-bridge's.
 - **`convert newave --force` removes a `post_study_stages.json` left in the
   output directory by an earlier `convert decomp`**, which made novomodelo
   refuse the case.
+
+#### DECOMP
+
+- **`convert decomp` reads a blank field inside a `dadger.rvN` or `dadgnl.rvN`
+  record as DECOMP does.** Such decks converted with the later values one stage
+  or block early; a blank `DP` duration or `CD` limit is now refused. Reconvert
+  such DECOMP cases; results change.
 - **`convert decomp` couples a plant that has `AC NUMPOS` and no `AC NPOSNW` on
   its `NUMPOS` posto**. It used the `hidr.dat` posto, for both the boundary cuts
   and the recent inflows in `boundary_conditions.json`. Reconvert DECOMP cases;
   results change for those plants.
+
+#### Check
+
 - **`check decomp` now fails a deck whose boundary cuts need a coupling
   auxiliary plant that `convert decomp` refuses**, instead of passing it.
   Convert such a deck with `--no-fcf`.

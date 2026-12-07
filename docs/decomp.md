@@ -392,6 +392,29 @@ whose `VI` travel time drains into an `NW` plant. An operated plant with no
 travel time that drains into an `NW` plant converts, its water passing through
 the `NW` plant; `export dessem` refuses such a case.
 
+A `UH` plant with an initial dead volume (field 8) starts the case at that
+volume, not at its field 4 percentage, and operates from its field 7 stage,
+counted from 1, as DECOMP does. A field 7 stage after the last stage keeps the
+plant in the case without operating it. The dead volume is the minimum volume
+of `hidr.dat`. When the plant starts below it and its `VM` record gives
+filling rates, the case fills the plant at those rates, one per stage before
+its entry (a blank or missing rate reads 0), with the bottom outflows of its
+`DF` record as minimum outflows on those stages, and lists it in a note. When
+the dead volume is already at or above the minimum, the plant starts at that
+volume held in its storage range, fills nothing, operates from field 7 and is
+listed in a note. When the plant starts below its minimum with no `VM` record
+or only zero rates, the filling is not converted: the plant starts at its
+minimum volume and the conversion warns
+(`decomp-dead-volume-filling-unconverted`). The case ignores the `VM` and
+`DF` records of a plant that does not fill and lists them in a note.
+
+The conversion refuses a plant that starts below its minimum with `UH` field 7
+blank or 1, as no stage is left to fill in; a plant with a second `VM` or
+`DF` record; and a plant whose `VM` rates fill less than its minimum volume
+by its field 7 stage, as Novomodelo refuses such a filling. The last message
+gives the volume stored and the shortfall: lengthen the `VM` record or move
+field 7 later. `check decomp` reports the same refusals.
+
 The committed weeks of a fuel-constrained thermal (the `GL` register) belong
 to the study or to a month after it by their position in the `GS` register, not
 by their dates. From the second revision of a month on, the first committed
@@ -665,10 +688,13 @@ DECOMP. The import couples them plant by plant, as DECOMP does:
   water no value.
 - Only a reservoir (`tipo_regulacao` `M` or `S` in `hidr.dat`) takes a
   storage term, through its own row or its complex's, and the term prices
-  the storage above the plant's minimum volume. An `NW` reservoir takes no
-  storage term, as it does not operate when the cut applies, while its inflow
-  terms stay. The cut values at its empty start do not move, so the default
-  route agrees with `--no-fcf`.
+  the storage above the plant's minimum volume. An `NW` reservoir and a
+  reservoir still filling its dead volume when the study ends (its `UH` field 7
+  stage after the last stage) take no storage term, as neither operates when
+  the cut applies, while their inflow terms stay. The cut values at the empty
+  start of an `NW` plant do not move, so the default route agrees with
+  `--no-fcf` for both. The import warns, naming each filling plant with its
+  cut coefficient, since DECOMP may value that storage at the coupling.
 - The inflow-lag terms are read on each plant's coupling gauge: the one an
   `AC NPOSNW` register names, otherwise the one its `AC NUMPOS` register
   names, otherwise the `hidr.dat` gauge, each as in force at the last stage,

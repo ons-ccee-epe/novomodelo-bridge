@@ -28,6 +28,7 @@ from novomodelo_bridge.core import emission_checks
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.decomp.case import DecompCase
+from novomodelo_bridge.decomp.converters import bounds as bounds_conv
 from novomodelo_bridge.decomp.converters.cadastro import build_effective_cadastro
 from novomodelo_bridge.decomp.converters.hydro import converted_initial_volumes
 from novomodelo_bridge.decomp.converters.penalties import FICTITIOUS_EXCHANGE_FACTOR
@@ -54,10 +55,13 @@ from tests.conftest import (
     requires_bus_deficit_overrides,
     requires_novomodelo_python,
     requires_writer_binding,
+    write_filling_overlay,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+
+    from novomodelo_bridge.core.conversion import ConversionReport
 
 #: A ``CI`` import contract 7 in submarket 1, and an ``FE`` line putting it into
 #: ``RE 21`` with coefficient -0.5 (fixed-width columns per the DECOMP manual).
@@ -819,6 +823,32 @@ def test_decomp_mini_geometry_covers_every_declared_storage_range(
     assert geometry_gaps(dst) == []
 
 
+def test_decomp_mini_hydro_bounds_carry_the_ti_withdrawal_at_its_stage_rows(
+    decomp_mini_deck: Path, decomp_mini_case: DecompCase, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, boundary_fcf=False)
+
+    withdrawal = bounds_conv.convert_irrigation_withdrawal(
+        decomp_mini_case, decomp_mini_case.id_map
+    )
+    assert withdrawal is not None
+    expected = {
+        (row["hydro_id"], row["stage_id"]): row["water_withdrawal_m3s"]
+        for row in withdrawal.to_pylist()
+    }
+    rows = pq.read_table(dst / "constraints" / "hydro_bounds.parquet").to_pylist()
+    carried = [row for row in rows if row["water_withdrawal_m3s"] is not None]
+
+    assert expected
+    assert len(carried) == len(expected)
+    assert {
+        (row["hydro_id"], row["stage_id"]): row["water_withdrawal_m3s"]
+        for row in carried
+    } == expected
+    assert {row["block_id"] for row in carried} == {None}
+
+
 def test_decomp_mini_anchors_estrela_on_its_reference_volume_not_its_empty_start(
     decomp_mini_case: DecompCase,
 ) -> None:
@@ -952,6 +982,7 @@ def test_boundary_cuts_bind_the_dormant_nw_plant_and_the_case_runs(
         case.id_map,
         effective,
         read_complexo_components(case.dadger),
+        past_case_fillings=(),
     ).couplings
     assert [c.plant_index for c in couplings if c.hydro_id == estrela] == [0]
 
@@ -1179,3 +1210,163 @@ def test_a_plant_with_numpos_and_no_nposnw_reads_its_recent_inflows_on_the_numpo
     # own AC NUMPOS 300.
     assert {w["value_m3s"] for w in windows[itiquira_ii]} == {_POSTO_300_MARKER}
     assert _POSTO_300_MARKER not in {w["value_m3s"] for w in windows[henry_borden]}
+
+
+#: The plant ``write_filling_overlay`` starts at 60 hm³ of dead volume.
+_CAMARGOS = 1
+
+
+@pytest.fixture(scope="module")
+def filling_overlay(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, ConversionReport]:
+    root = tmp_path_factory.mktemp("filling_overlay")
+    dst = root / "converted"
+    report = convert_decomp_case(
+        write_filling_overlay(root / "deck"), dst, force=True, boundary_fcf=False
+    )
+    return dst, report
+
+
+@requires_novomodelo_python
+def test_decomp_filling_overlay_converts_and_validates(tmp_path: Path) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    dst = tmp_path / "converted"
+    convert_decomp_case(write_filling_overlay(tmp_path / "deck"), dst, force=True)
+
+    result = novomodelo.io.validate(str(dst))
+    assert result["valid"] is True
+    assert result["errors"] == []
+
+
+def test_decomp_filling_overlay_starts_camargos_in_filling_storage(
+    tmp_path: Path,
+    decomp_mini_case: DecompCase,
+    filling_overlay: tuple[Path, ConversionReport],
+) -> None:
+    dadger = Dadger.read(str(write_filling_overlay(tmp_path / "deck") / "dadger.rv2"))
+    uh = dadger.uh(df=True)
+    (camargos_uh,) = uh[uh["codigo_usina"] == _CAMARGOS].to_dict("records")
+    assert camargos_uh["estagio_inicio_producao"] == 3.0
+    assert camargos_uh["volume_morto_inicial"] == 60.0
+    assert len(dadger.vm(codigo_usina=_CAMARGOS, df=True)) == 1
+    assert len(dadger.df_(codigo_usina=_CAMARGOS, df=True)) == 1
+
+    dst, _ = filling_overlay
+    boundary = json.loads(
+        (dst / "boundary_conditions.json").read_text(encoding="utf-8")
+    )
+    hydro_id = decomp_mini_case.id_map.hydro_id(_CAMARGOS)
+    (seed,) = [e for e in boundary["hydros"] if e["hydro_id"] == hydro_id]
+    camargos = _hydro_named(_hydros(dst), "CAMARGOS")
+    assert seed["storage_hm3"] == 60.0
+    assert seed["storage_hm3"] < camargos["reservoir"]["min_storage_hm3"]
+
+
+def test_decomp_filling_overlay_enters_camargos_at_its_uh_field_7_stage(
+    filling_overlay: tuple[Path, ConversionReport],
+) -> None:
+    dst, _ = filling_overlay
+
+    camargos = _hydro_named(_hydros(dst), "CAMARGOS")
+
+    assert camargos["entry_stage_id"] == 2
+    assert camargos["filling"] == {"start_stage_id": 0, "filling_min_rate_m3s": 0.0}
+    assert camargos["operational_start_date"] == "2026-03-28"
+
+
+def test_decomp_filling_overlay_writes_the_vm_rates_beside_the_ti_withdrawal(
+    decomp_mini_case: DecompCase, filling_overlay: tuple[Path, ConversionReport]
+) -> None:
+    dst, _ = filling_overlay
+    hydro_id = decomp_mini_case.id_map.hydro_id(_CAMARGOS)
+
+    rows = pq.read_table(dst / "constraints" / "hydro_bounds.parquet").to_pylist()
+    rated = {
+        (row["hydro_id"], row["stage_id"]): row
+        for row in rows
+        if row["filling_min_rate_m3s"] is not None
+    }
+
+    assert set(rated) == {(hydro_id, 0), (hydro_id, 1)}
+    for row in rated.values():
+        assert row["block_id"] is None
+        assert row["filling_min_rate_m3s"] == 60.0
+        assert row["water_withdrawal_m3s"] == 0.4
+
+
+def test_decomp_filling_overlay_floors_the_filling_stages_at_the_df_outflow(
+    decomp_mini_deck: Path,
+    decomp_mini_case: DecompCase,
+    filling_overlay: tuple[Path, ConversionReport],
+    tmp_path: Path,
+) -> None:
+    dst, _ = filling_overlay
+    own = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, own, force=True, boundary_fcf=False)
+    hydro_id = decomp_mini_case.id_map.hydro_id(_CAMARGOS)
+
+    def floors(case_dir: Path) -> dict[tuple[int, int | None], float]:
+        rows = pq.read_table(case_dir / "constraints" / "hydro_bounds.parquet")
+        return {
+            (row["stage_id"], row["block_id"]): row["min_outflow_m3s"]
+            for row in rows.to_pylist()
+            if row["hydro_id"] == hydro_id
+            and row["stage_id"] < 2
+            and row["min_outflow_m3s"] is not None
+        }
+
+    mini_floors = floors(own)
+    assert mini_floors
+    assert floors(dst) == {key: max(10.0, v) for key, v in mini_floors.items()}
+
+
+def test_decomp_filling_overlay_df_above_the_deck_floor_raises_the_filling_stages(
+    decomp_mini_case: DecompCase, tmp_path: Path
+) -> None:
+    deck = write_filling_overlay(tmp_path / "deck")
+    dadger = deck / "dadger.rv2"
+    lines = dadger.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (i for i, line in enumerate(lines) if line.startswith("DF    1 "))
+    lines[index] = "DF    1    50.  50.\n"
+    dadger.write_bytes("".join(lines).encode("latin-1"))
+    dst = tmp_path / "converted"
+    convert_decomp_case(deck, dst, force=True, boundary_fcf=False)
+    hydro_id = decomp_mini_case.id_map.hydro_id(_CAMARGOS)
+
+    rows = pq.read_table(dst / "constraints" / "hydro_bounds.parquet")
+    floors = {
+        (row["stage_id"], row["min_outflow_m3s"])
+        for row in rows.to_pylist()
+        if row["hydro_id"] == hydro_id
+        and row["stage_id"] < 3
+        and row["min_outflow_m3s"] is not None
+    }
+
+    assert floors == {(0, 50.0), (1, 50.0), (2, 34.0)}
+
+
+def test_decomp_filling_overlay_lists_camargos_as_filling(
+    filling_overlay: tuple[Path, ConversionReport],
+) -> None:
+    _, report = filling_overlay
+
+    (plant,) = [d for d in report.diagnostics if d.code == "decomp-filling-plant"]
+
+    assert plant.table is not None
+    assert plant.table.rows == [[_CAMARGOS, "CAMARGOS", 2, 60.0, 120.0]]
+    assert "decomp-dead-volume-filling-unconverted" not in {
+        d.code for d in report.diagnostics
+    }
+
+
+def test_decomp_mini_hydro_bounds_have_no_filling_rate_column(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, boundary_fcf=False)
+
+    names = pq.read_schema(dst / "constraints" / "hydro_bounds.parquet").names
+
+    assert "filling_min_rate_m3s" not in names

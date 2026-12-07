@@ -171,16 +171,16 @@ wheels = [
 
 [[package]]
 name = "idecomp"
-version = "1.19.0"
+version = "1.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cfinterface" },
     { name = "numpy" },
     { name = "pandas" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3a/1d/00eb29cdc51f6dbb0c89d11823d13d83e0aecaa68c3a227f3d1174d6785f/idecomp-1.19.0.tar.gz", hash = "sha256:98ba63df80f806d9c49271ed57ca18717f2d0a2720426070ffef004f071c2257", size = 916958, upload-time = "2026-11-24T15:09:34.794Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/9e/4f5710d01869ee6678c4095069739feba5ddda483b1151f183681032ec67/idecomp-1.21.0.tar.gz", hash = "sha256:8ffd9d03d01990dfd7d6763af00c078f0e2b17fe2382da303b4d626a4a6b8b7f", size = 935044, upload-time = "2026-12-06T18:33:53.917Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/30/23/595b5d7cba54e8b9969b620e5a456e689b07cb01219df789bcdc28601ecf/idecomp-1.19.0-py3-none-any.whl", hash = "sha256:1c9b9088d208152fcf1c3774fe27fab19ead87545c96a9c9f0701debea3cade2", size = 156931, upload-time = "2026-11-24T15:09:33.218Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/e3/1ad36a8fe4eeb8cb4e478afc030e5bdba11a34bff5097121a9b766868bf7/idecomp-1.21.0-py3-none-any.whl", hash = "sha256:c40249ae540154f960adb39db8f9e8b3e0f0d847918eb5daf7707975a5d5f25a", size = 162234, upload-time = "2026-12-06T18:33:52.072Z" },
 ]
 
 [[package]]
@@ -292,7 +292,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cfinterface", specifier = ">=1.10.4" },
-    { name = "idecomp", specifier = ">=1.19.0" },
+    { name = "idecomp", specifier = ">=1.21.0" },
     { name = "inewave", specifier = ">=1.18.0" },
     { name = "novomodelo-python", specifier = "==0.23.1" },
     { name = "pandas", specifier = ">=3.1.0" },

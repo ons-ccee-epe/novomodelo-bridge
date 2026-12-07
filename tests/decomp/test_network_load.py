@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.decomp.case import DecompCase
@@ -127,6 +128,20 @@ def _dp_frame(calendar_stages: int = 3) -> pd.DataFrame:
 
 def _dp_loads(case: DecompCase) -> dict[tuple[int, int], tuple[float, ...]]:
     return dp_block_loads(case.dadger, _ID_MAP, case.calendar)
+
+
+_DP_SE = (
+    "DP   1    1   3       45000.0      40.0   44000.0      48.0   43000.0      80.0"
+)
+_DP_S_BLANK_LOADS_1_3 = (
+    "DP   1    2   3                    40.0   34000.0      48.0                80.0"
+)
+
+
+def _read_dp(tmp_path: Path, *lines: str) -> Dadger:
+    path = tmp_path / "dadger.rv0"
+    path.write_text("\n".join(lines) + "\n", encoding="latin-1")
+    return Dadger.read(str(path))
 
 
 class TestDecompIdMap:
@@ -296,6 +311,19 @@ class TestConvertLoad:
                 for bf in entry["block_factors"]
             )
             assert weighted == pytest.approx(stage.total_hours, rel=1e-12)
+
+    def test_a_blank_dp_load_reads_0_mw_at_its_own_patamar(
+        self, tmp_path: Path
+    ) -> None:
+        dadger = _read_dp(tmp_path, _DP_SE, _DP_S_BLANK_LOADS_1_3)
+        loads = dp_block_loads(dadger, _ID_MAP, _calendar_rv3())
+        assert loads[(1, 0)] == (0.0, 34000.0, 0.0)
+        assert loads[(0, 0)] == (45000.0, 44000.0, 43000.0)
+
+    def test_a_dp_load_no_record_gives_reads_0_mw(self, tmp_path: Path) -> None:
+        dadger = _read_dp(tmp_path, _DP_S_BLANK_LOADS_1_3)
+        loads = dp_block_loads(dadger, _ID_MAP, _calendar_rv3())
+        assert loads[(1, 0)] == (0.0, 34000.0, 0.0)
 
     def test_rejects_block_count_mismatch(self) -> None:
         dp = _dp_frame()

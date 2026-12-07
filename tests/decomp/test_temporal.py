@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from idecomp.decomp import Dadger
 
-from novomodelo_bridge.core.errors import UnsupportedSourceError
+from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.decomp.converters.config import convert_config, convert_penalties
 from novomodelo_bridge.decomp.temporal import (
     CVaRConfig,
@@ -27,6 +28,28 @@ from tests.conftest import make_decomp_case
 _RV0_WEEK = [40.0, 48.0, 80.0]
 _RV0_MONTH = [152.0, 184.0, 312.0]
 _RV0_HOURS = [_RV0_WEEK] * 5 + [_RV0_MONTH]
+
+_DP_SE = (
+    "DP   1    1   3       45000.0      40.0   44000.0      48.0   43000.0      80.0"
+)
+_DP_SE_BLANK_DURATION_2 = (
+    "DP   1    1   3       45000.0      40.0   44000.0             43000.0      80.0"
+)
+_DP_SE_NO_DURATION_3 = (
+    "DP   1    1   3       45000.0      40.0   44000.0      48.0   43000.0"
+)
+_DP_S_BLANK_DURATION_2 = (
+    "DP   1    2   3       15000.0      40.0   14000.0             13000.0      80.0"
+)
+
+
+def _dp_stub(tmp_path: Path, *lines: str) -> SimpleNamespace:
+    """A deck stub whose ``DP`` register is read by idecomp from *lines*."""
+    path = tmp_path / "dadger.rv0"
+    path.write_text("\n".join(lines) + "\n", encoding="latin-1")
+    return SimpleNamespace(
+        dt=SimpleNamespace(dia=31, mes=8, ano=2024), dp=Dadger.read(str(path)).dp
+    )
 
 
 class TestBuildOperativeCalendar:
@@ -331,6 +354,35 @@ class TestFromDadger:
 
         with pytest.raises(ValueError, match="differ across"):
             operative_calendar_from_dadger(_Dadger())
+
+    def test_a_blank_dp_duration_is_refused_naming_the_record(
+        self, tmp_path: Path
+    ) -> None:
+        stub = _dp_stub(tmp_path, _DP_SE_BLANK_DURATION_2)
+        with pytest.raises(FieldParseError) as raised:
+            operative_calendar_from_dadger(stub)
+        assert (raised.value.path, raised.value.field) == ("dadger.rvN", "DP duracao")
+        assert "subsystem 1 at stage 1 without the duration of patamar 2" in str(
+            raised.value
+        )
+
+    def test_a_dp_duration_no_record_gives_is_refused_naming_the_record(
+        self, tmp_path: Path
+    ) -> None:
+        stub = _dp_stub(tmp_path, _DP_SE_NO_DURATION_3)
+        with pytest.raises(FieldParseError) as raised:
+            operative_calendar_from_dadger(stub)
+        assert (raised.value.path, raised.value.field) == ("dadger.rvN", "DP duracao")
+        assert "subsystem 1 at stage 1 without the duration of patamar 3" in str(
+            raised.value
+        )
+
+    def test_a_blank_dp_duration_is_not_reported_as_a_subsystem_mismatch(
+        self, tmp_path: Path
+    ) -> None:
+        stub = _dp_stub(tmp_path, _DP_SE, _DP_S_BLANK_DURATION_2)
+        with pytest.raises(FieldParseError, match="subsystem 2 at stage 1 without"):
+            operative_calendar_from_dadger(stub)
 
 
 class TestCVaRRiskMeasure:

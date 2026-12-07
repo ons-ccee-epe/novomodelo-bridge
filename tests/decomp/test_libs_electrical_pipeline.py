@@ -144,6 +144,7 @@ def _uh_frame(second_plant_code: int = 2) -> pd.DataFrame:
                 "volume_inicial": 50.0,
                 "vazao_defluente_minima": None,
                 "volume_morto_inicial": None,
+                "estagio_inicio_producao": None,
                 "codigo_ree": 1,
             }
             for code in (1, second_plant_code)
@@ -227,6 +228,12 @@ class _MockDadger:
         return None
 
     def va(self, df: bool = False) -> pd.DataFrame | None:
+        return None
+
+    def vm(self, df: bool = False) -> pd.DataFrame | None:
+        return None
+
+    def df_(self, df: bool = False) -> pd.DataFrame | None:
         return None
 
     def ti(self, df: bool = False) -> pd.DataFrame | None:

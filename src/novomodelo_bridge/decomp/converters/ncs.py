@@ -99,8 +99,8 @@ def pq_block_generation(
     (subsystem code, name) and sorted by that key.
 
     Declared stages inherit forward (a stage without a record repeats the
-    last declared one); stage 1 must be declared. Missing generation
-    fields read as 0.0.
+    last declared one); stage 1 must be declared. A generation no record
+    gives, or a blank one, reads 0.0.
     """
     pq = as_frame(dadger.pq(df=True))
     if pq is None or pq.empty:
@@ -115,10 +115,8 @@ def pq_block_generation(
                 f"(1..{len(calendar)})"
             )
         n_blocks = len(calendar[stage_index].block_hours)
-        values = tuple(
-            0.0 if pd.isna(row[f"geracao_{k}"]) else float(row[f"geracao_{k}"])
-            for k in range(1, n_blocks + 1)
-        )
+        cells = (row.get(f"geracao_{k}") for k in range(1, n_blocks + 1))
+        values = tuple(0.0 if pd.isna(cell) else float(cell) for cell in cells)
         key = (int(row["codigo_submercado"]), str(row["nome"]).strip())
         declared.setdefault(key, {})[stage_index] = values
 

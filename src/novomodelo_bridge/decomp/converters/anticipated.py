@@ -73,7 +73,6 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.anticipated import commitment_clamped_diagnostic
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import (
-    as_float,
     as_frame,
     as_int,
     require_frame,
@@ -109,10 +108,10 @@ class _GlRegister(Protocol):
     def data_inicio(self) -> object: ...
 
     @property
-    def geracao(self) -> object: ...
+    def geracao(self) -> Sequence[float | None]: ...
 
     @property
-    def duracao(self) -> object: ...
+    def duracao(self) -> Sequence[float | None]: ...
 
 
 class _GnlRegisters(Protocol):
@@ -198,13 +197,12 @@ class GnlCommitmentModel:
     tg: pd.DataFrame
 
 
-def _as_floats(value: object) -> list[float]:
-    """Coerce a register field to a list of floats (scalar → 1-list, None → [])."""
-    if value is None:
-        return []
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes):
-        return [float(v) for v in value]
-    return [as_float(value)]
+def _gl_blocks(register: _GlRegister) -> tuple[list[float], list[float]]:
+    duracao = [float(v) for v in register.duracao if v is not None]
+    return (
+        [0.0 if v is None else float(v) for v in register.geracao],
+        duracao if len(duracao) == len(register.duracao) else [],
+    )
 
 
 def _gl_registers(dadgnl: _GnlRegisters) -> list[_GlRegister]:
@@ -322,7 +320,10 @@ def _read_gl_commitments(
 
     Iterates registers (never ``gl(df=True)`` — the ragged per-block lists make
     it unusable). Each register contributes one :class:`GnlStageCommitment` with
-    its parsed date and block-weighted committed MW.
+    its parsed date and block-weighted committed MW. A blank ``geracao`` reads 0 MW
+    and a week with any blank ``duracao`` reads as undeclared (empty
+    ``block_hours``), as DECOMP computes the durations of the weeks past its horizon
+    and ignores any given (user manual §3.5.4, GL observation 5).
     """
     by_code: dict[int, list[GnlStageCommitment]] = {}
     for register in _gl_registers(dadgnl):
@@ -342,8 +343,7 @@ def _read_gl_commitments(
                 f"whose start date {register.data_inicio!r} is not a ddmmyyyy date",
                 field="GL start date",
             ) from exc
-        geracao = _as_floats(register.geracao)
-        duracao = _as_floats(register.duracao)
+        geracao, duracao = _gl_blocks(register)
         by_code.setdefault(code, []).append(
             GnlStageCommitment(
                 estagio=estagio,

@@ -68,7 +68,9 @@ class _ViRegisters(Protocol):
 def read_travel_times(dadger: _ViRegisters) -> dict[int, TravelTime]:
     """Read the ``VI`` registers into ``{plant code: TravelTime}``.
 
-    Returns an empty map when the deck declares no ``VI`` register.
+    Returns an empty map when the deck declares no ``VI`` register. A blank week
+    inside a record reads 0 m³/s at its own position, as in DECOMP; trailing
+    blanks are no week.
     """
     vi = as_frame(dadger.vi(df=True))
     if vi is None or vi.empty:
@@ -79,7 +81,10 @@ def read_travel_times(dadger: _ViRegisters) -> dict[int, TravelTime]:
     )
     travel_times: dict[int, TravelTime] = {}
     for _, row in vi.iterrows():
-        flows = tuple(float(row[c]) for c in flow_columns if not pd.isna(row[c]))
+        values = [row[c] for c in flow_columns]
+        while values and pd.isna(values[-1]):
+            values.pop()
+        flows = tuple(0.0 if pd.isna(v) else float(v) for v in values)
         code = int(row["codigo_usina"])
         travel_times[code] = TravelTime(
             code=code,

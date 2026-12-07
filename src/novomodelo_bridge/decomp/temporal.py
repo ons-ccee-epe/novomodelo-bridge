@@ -35,9 +35,11 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Protocol
 
+import pandas as pd
+
 from novomodelo_bridge.core.diagnostics import counted
-from novomodelo_bridge.core.errors import UnsupportedSourceError
-from novomodelo_bridge.core.pandas_utils import as_frame, as_int
+from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
+from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
 from novomodelo_bridge.core.season_calendar import (
     block_names,
     monthly_season_definitions,
@@ -282,11 +284,28 @@ class _CalendarRegisters(Protocol):
     def dp(self, *, df: bool) -> object: ...
 
 
+def _dp_durations(row: pd.Series, n_blocks: int) -> list[float]:
+    durations: list[float] = []
+    for k in range(1, n_blocks + 1):
+        value = row.get(f"duracao_{k}")
+        if pd.isna(value):
+            raise FieldParseError(
+                "dadger.rvN has a DP record for subsystem "
+                f"{as_int(row['codigo_submercado'])} at stage "
+                f"{as_int(row['estagio'])} without the duration of patamar {k}",
+                path="dadger.rvN",
+                field="DP duracao",
+            )
+        durations.append(as_float(value))
+    return durations
+
+
 def operative_calendar_from_dadger(dadger: _CalendarRegisters) -> list[OperativeStage]:
     """Build the operative calendar from a deck's ``DT`` + ``DP`` records.
 
     Block durations must agree across subsystems for each stage (the deck
-    defines one temporal grid); a mismatch is a hard error.
+    defines one temporal grid); a mismatch is a hard error. A duration the
+    record leaves blank raises :class:`FieldParseError` before that comparison.
     """
     dt = dadger.dt
     if dt is None or dt.ano is None or dt.mes is None or dt.dia is None:
@@ -310,14 +329,13 @@ def operative_calendar_from_dadger(dadger: _CalendarRegisters) -> list[Operative
         expected += 1
 
         n_blocks = int(group["numero_patamares"].iloc[0])
-        columns = [f"duracao_{k}" for k in range(1, n_blocks + 1)]
         reference: list[float] | None = None
         for _, row in group.iterrows():
             if int(row["numero_patamares"]) != n_blocks:
                 raise ValueError(
                     f"stage {as_int(estagio)}: numero_patamares differs across subsystems"
                 )
-            values = [float(row[c]) for c in columns]
+            values = _dp_durations(row, n_blocks)
             if reference is None:
                 reference = values
             elif values != reference:

@@ -10,8 +10,8 @@ style). Covers:
   ``ThermalBounds`` pair (contributions + cost side-table) — no converter
   returns a ``pa.Table`` bound table.
 - ``RQ``/``UH`` outflow floors are stage-level (``block_id = None``): the
-  ``RQ`` register carries one percentage per stage, carried forward past its
-  columns. The replace-vs-intersect discipline (A.1/A.3) applies to the
+  ``RQ`` register carries one percentage per stage, and a stage past its
+  columns reads the manual's 80 % default. The replace-vs-intersect discipline (A.1/A.3) applies to the
   thermal ``CT`` axis: a block-uniform stage contributes one base
   contribution, a non-uniform stage per-block contributions only, never
   both.
@@ -37,6 +37,7 @@ import pyarrow as pa
 import pytest
 
 from novomodelo_bridge.decomp.bounds_accumulator import (
+    HYDRO_BOUNDS_SCHEMA,
     BoundContribution,
     build_bound_tables,
     resolve,
@@ -49,6 +50,8 @@ from novomodelo_bridge.decomp.constraint_registers import (
     StageBounds,
 )
 from novomodelo_bridge.decomp.converters.bounds import (
+    convert_filling_bottom_outflows,
+    convert_filling_rates,
     convert_hydro_bounds,
     convert_storage_bounds,
 )
@@ -64,8 +67,14 @@ from novomodelo_bridge.decomp.converters.thermal import (
     ThermalBounds,
     convert_thermal_bounds,
 )
+from novomodelo_bridge.decomp.filling import (
+    DeckFilling,
+    FillingPlant,
+    NonFillingPlant,
+)
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.pipeline import (
+    _attach_side_axes,
     _rejoin_thermal_cost,
     _row_group_contributions,
 )
@@ -250,10 +259,12 @@ class TestReplaceVsIntersectDiscipline:
         assert contribution.axis == "outflow"
         assert contribution.lower == pytest.approx(40.0)
 
-    def test_hydro_rq_carries_last_stage_percentage_forward(self) -> None:
+    def test_hydro_rq_stage_past_the_record_reads_the_80_percent_default(
+        self,
+    ) -> None:
         # One RQ column (50) over a two-stage calendar: stage 0 uses the
-        # declared 50%, stage 1 (past the register's columns) carries the
-        # last declared percentage forward — both stage-level.
+        # declared 50%, stage 1 (past the register's columns) reads the
+        # manual's 80 % default — both stage-level.
         calendar = [_stage(0, (168.0,)), _stage(1, (168.0,))]
         id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1,))
         effective = _effective(_hidr_frame(1, vazao_minima_historica=40.0), n_stages=2)
@@ -265,7 +276,7 @@ class TestReplaceVsIntersectDiscipline:
         assert len(contributions) == 2
         assert all(c.block_id is None and c.axis == "outflow" for c in contributions)
         by_stage = {c.stage_id: c.lower for c in contributions}
-        assert by_stage == {0: pytest.approx(20.0), 1: pytest.approx(20.0)}
+        assert by_stage == {0: pytest.approx(20.0), 1: pytest.approx(32.0)}
 
     def test_thermal_uniform_stage_emits_single_base_contribution(self) -> None:
         calendar = [_stage(0, (10.0, 20.0))]
@@ -640,19 +651,309 @@ class TestWaterWithdrawalBaseOnlyAxis:
         assert row.lower == pytest.approx(12.5)
         assert row.upper is None
 
-    def test_no_withdrawal_rows_is_a_noop(self) -> None:
-        """No accumulator resolution happens when the deck declares no
-        irrigation withdrawal -- ``hydro_bounds`` returns unchanged."""
-        from novomodelo_bridge.decomp.pipeline import _attach_water_withdrawal
 
-        hydro_bounds = pa.table(
-            {
-                "hydro_id": pa.array([1], pa.int32()),
-                "stage_id": pa.array([0], pa.int32()),
-                "block_id": pa.array([None], pa.int32()),
-            }
+def _withdrawal(hydro_id: int, value: float) -> BoundContribution:
+    return BoundContribution(
+        family="hydro",
+        entity_id=hydro_id,
+        stage_id=0,
+        block_id=None,
+        axis="water_withdrawal",
+        lower=value,
+        upper=None,
+        contributor="convert_irrigation_withdrawal",
+    )
+
+
+class TestSideAxisAttach:
+    """A hydro axis outside ``HYDRO_BOUNDS_SCHEMA`` resolves in one pass and
+    rides its own column onto ``hydro_bounds``; only an axis with rows adds
+    a column."""
+
+    _HYDRO_BOUNDS = pa.Table.from_pylist(
+        [
+            {"hydro_id": 1, "stage_id": 0, "block_id": None, "max_outflow_m3s": 100.0},
+            {"hydro_id": 1, "stage_id": 0, "block_id": 0, "max_outflow_m3s": 90.0},
+        ],
+        schema=HYDRO_BOUNDS_SCHEMA,
+    )
+
+    def test_no_side_axis_contribution_leaves_the_hydro_bounds_unchanged(
+        self,
+    ) -> None:
+        assert _attach_side_axes(self._HYDRO_BOUNDS, [], {0: 2}) is self._HYDRO_BOUNDS
+
+    def test_a_side_axis_value_rides_its_own_column_onto_the_stage_row(self) -> None:
+        attached = _attach_side_axes(self._HYDRO_BOUNDS, [_withdrawal(1, 2.5)], {0: 2})
+
+        assert attached.column_names == [
+            *HYDRO_BOUNDS_SCHEMA.names,
+            "water_withdrawal_m3s",
+        ]
+        stage_row, block_row = attached.to_pylist()
+        assert stage_row["block_id"] is None
+        assert stage_row["water_withdrawal_m3s"] == pytest.approx(2.5)
+        assert block_row["block_id"] == 0
+        assert block_row["water_withdrawal_m3s"] is None
+        assert (
+            attached.drop_columns("water_withdrawal_m3s").to_pylist()
+            == self._HYDRO_BOUNDS.to_pylist()
         )
-        assert _attach_water_withdrawal(hydro_bounds, None, {0: 1}) is hydro_bounds
+
+    def test_a_side_axis_value_for_an_unbounded_plant_adds_its_stage_row(
+        self,
+    ) -> None:
+        attached = _attach_side_axes(self._HYDRO_BOUNDS, [_withdrawal(2, 2.5)], {0: 2})
+
+        added = [row for row in attached.to_pylist() if row["hydro_id"] == 2]
+        assert len(added) == 1
+        assert added[0]["stage_id"] == 0
+        assert added[0]["block_id"] is None
+        assert added[0]["water_withdrawal_m3s"] == pytest.approx(2.5)
+        assert [added[0][name] for name in HYDRO_BOUNDS_SCHEMA.names[3:]] == [None] * (
+            len(HYDRO_BOUNDS_SCHEMA.names) - 3
+        )
+
+    @pytest.mark.parametrize("axis", ["outflow", "storage"])
+    def test_a_hydro_bounds_axis_is_refused_as_a_side_axis(self, axis: str) -> None:
+        contribution = BoundContribution(
+            family="hydro",
+            entity_id=1,
+            stage_id=0,
+            block_id=None,
+            axis=axis,
+            lower=1.0,
+            upper=None,
+            contributor="test",
+        )
+
+        with pytest.raises(ValueError, match=axis):
+            _attach_side_axes(self._HYDRO_BOUNDS, [contribution], {0: 2})
+
+    def test_another_family_is_refused_as_a_side_axis(self) -> None:
+        contribution = BoundContribution(
+            family="thermal",
+            entity_id=1,
+            stage_id=0,
+            block_id=None,
+            axis="generation",
+            lower=1.0,
+            upper=None,
+            contributor="test",
+        )
+
+        with pytest.raises(ValueError, match="thermal.*generation"):
+            _attach_side_axes(self._HYDRO_BOUNDS, [contribution], {0: 2})
+
+
+class TestFillingRates:
+    _ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, 2, 6))
+
+    @staticmethod
+    def _plant(code: int, rates: tuple[float, ...]) -> FillingPlant:
+        return FillingPlant(code, 0.0, 100.0, len(rates), rates, (0.0,) * len(rates))
+
+    @staticmethod
+    def _filling(*plants: FillingPlant) -> DeckFilling:
+        return DeckFilling(
+            n_stages=4, plants=plants, full=(), unconverted=(), unused_records=()
+        )
+
+    def test_each_filling_stage_contributes_its_vm_rate_as_written(self) -> None:
+        filling = self._filling(
+            self._plant(1, (50.0, 50.0)), self._plant(6, (20.0,) * 4)
+        )
+
+        contributions = convert_filling_rates(filling, self._ID_MAP)
+
+        assert [(c.entity_id, c.stage_id, c.lower) for c in contributions] == [
+            (0, 0, 50.0),
+            (0, 1, 50.0),
+            (2, 0, 20.0),
+            (2, 1, 20.0),
+            (2, 2, 20.0),
+            (2, 3, 20.0),
+        ]
+        assert {
+            (c.family, c.block_id, c.axis, c.upper, c.contributor)
+            for c in contributions
+        } == {("hydro", None, "filling", None, "VM")}
+
+    def test_a_blank_or_missing_vm_position_contributes_a_zero_rate(self) -> None:
+        contributions = convert_filling_rates(
+            self._filling(self._plant(1, (0.0, 30.0))), self._ID_MAP
+        )
+
+        assert [(c.stage_id, c.lower) for c in contributions] == [(0, 0.0), (1, 30.0)]
+
+    @pytest.mark.parametrize(
+        "filling",
+        [
+            pytest.param(None, id="no-reader"),
+            pytest.param(
+                DeckFilling(
+                    n_stages=4,
+                    plants=(),
+                    full=(NonFillingPlant(1, 120.0, 120.0, 0),),
+                    unconverted=(NonFillingPlant(2, 10.0, 100.0, 2),),
+                    unused_records=(),
+                ),
+                id="only-full-and-unconverted",
+            ),
+        ],
+    )
+    def test_no_filling_plant_contributes_no_rate(
+        self, filling: DeckFilling | None
+    ) -> None:
+        contributions = convert_filling_rates(filling, self._ID_MAP)
+        hydro_bounds = pa.Table.from_pylist(
+            [{"hydro_id": 1, "stage_id": 0, "block_id": None, "max_outflow_m3s": 9.0}],
+            schema=HYDRO_BOUNDS_SCHEMA,
+        )
+
+        assert contributions == []
+        assert _attach_side_axes(hydro_bounds, contributions, {0: 2}) is hydro_bounds
+
+    def test_the_filling_rate_rides_onto_the_stage_row_beside_the_withdrawal(
+        self,
+    ) -> None:
+        hydro_bounds = pa.Table.from_pylist(
+            [
+                {
+                    "hydro_id": 1,
+                    "stage_id": 0,
+                    "block_id": None,
+                    "max_outflow_m3s": 9.0,
+                },
+                {"hydro_id": 1, "stage_id": 0, "block_id": 0, "max_outflow_m3s": 8.0},
+            ],
+            schema=HYDRO_BOUNDS_SCHEMA,
+        )
+        filling = convert_filling_rates(
+            self._filling(self._plant(2, (40.0,))), self._ID_MAP
+        )
+
+        attached = _attach_side_axes(
+            hydro_bounds, [_withdrawal(1, 2.5), *filling], {0: 2}
+        )
+
+        assert attached.column_names == [
+            *HYDRO_BOUNDS_SCHEMA.names,
+            "water_withdrawal_m3s",
+            "filling_min_rate_m3s",
+        ]
+        stage_row, block_row = attached.to_pylist()
+        assert stage_row["water_withdrawal_m3s"] == pytest.approx(2.5)
+        assert stage_row["filling_min_rate_m3s"] == pytest.approx(40.0)
+        assert block_row["water_withdrawal_m3s"] is None
+        assert block_row["filling_min_rate_m3s"] is None
+
+
+class TestFillingBottomOutflows:
+    _ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, 2, 6))
+
+    @staticmethod
+    def _plant(code: int, bottom_outflows: tuple[float, ...]) -> FillingPlant:
+        return FillingPlant(
+            code,
+            0.0,
+            100.0,
+            len(bottom_outflows),
+            (50.0,) * len(bottom_outflows),
+            bottom_outflows,
+        )
+
+    @staticmethod
+    def _filling(*plants: FillingPlant) -> DeckFilling:
+        return DeckFilling(
+            n_stages=4, plants=plants, full=(), unconverted=(), unused_records=()
+        )
+
+    def test_each_filling_stage_with_a_df_value_contributes_an_outflow_floor(
+        self,
+    ) -> None:
+        filling = self._filling(
+            self._plant(6, (3.0, 3.0)), self._plant(1, (10.0, 0.0, 7.5))
+        )
+
+        contributions = convert_filling_bottom_outflows(filling, self._ID_MAP)
+
+        assert [(c.entity_id, c.stage_id, c.lower) for c in contributions] == [
+            (0, 0, 10.0),
+            (0, 2, 7.5),
+            (2, 0, 3.0),
+            (2, 1, 3.0),
+        ]
+        assert {
+            (c.family, c.block_id, c.axis, c.upper, c.contributor)
+            for c in contributions
+        } == {("hydro", None, "outflow", None, "DF")}
+
+    def test_a_zero_or_blank_df_position_contributes_no_floor(self) -> None:
+        filling = self._filling(
+            self._plant(1, (0.0, 30.0)), self._plant(2, (0.0, 0.0, 0.0))
+        )
+
+        contributions = convert_filling_bottom_outflows(filling, self._ID_MAP)
+
+        assert [(c.entity_id, c.stage_id, c.lower) for c in contributions] == [
+            (0, 1, 30.0)
+        ]
+
+    @pytest.mark.parametrize(
+        "filling",
+        [
+            pytest.param(None, id="no-reader"),
+            pytest.param(
+                DeckFilling(
+                    n_stages=4,
+                    plants=(),
+                    full=(NonFillingPlant(1, 120.0, 120.0, 0),),
+                    unconverted=(NonFillingPlant(2, 10.0, 100.0, 2),),
+                    unused_records=(),
+                ),
+                id="only-full-and-unconverted",
+            ),
+        ],
+    )
+    def test_no_filling_plant_contributes_no_floor(
+        self, filling: DeckFilling | None
+    ) -> None:
+        assert convert_filling_bottom_outflows(filling, self._ID_MAP) == []
+
+    @pytest.mark.parametrize(
+        ("uh_floor", "resolved"),
+        [
+            pytest.param(4.0, 10.0, id="df-higher"),
+            pytest.param(15.0, 15.0, id="uh-higher"),
+        ],
+    )
+    def test_a_df_floor_and_a_uh_floor_on_one_cell_resolve_to_the_higher(
+        self, uh_floor: float, resolved: float
+    ) -> None:
+        df_floors = convert_filling_bottom_outflows(
+            self._filling(self._plant(1, (10.0, 0.0))), self._ID_MAP
+        )
+        uh_floors = [
+            BoundContribution(
+                family="hydro",
+                entity_id=0,
+                stage_id=stage_id,
+                block_id=None,
+                axis="outflow",
+                lower=uh_floor,
+                upper=None,
+                contributor="UH",
+            )
+            for stage_id in (0, 1)
+        ]
+
+        rows = resolve([*uh_floors, *df_floors], {0: 2, 1: 2})
+
+        assert [(r.stage_id, r.block_id, r.lower) for r in rows] == [
+            (0, None, resolved),
+            (1, None, uh_floor),
+        ]
 
 
 class TestPumpingStationIdMapSingleAuthority:
@@ -754,11 +1055,11 @@ class TestByteIdenticalRegression:
         assert stage0["min_outflow_m3s"] == pytest.approx(20.0)
         assert stage0["min_storage_hm3"] == pytest.approx(20.0)
         assert stage0["max_storage_hm3"] == pytest.approx(100.0)
-        # Stage 1: only the RQ outflow contribution — its own storage range
-        # now equals the (widened) envelope, so it inherits it and
-        # contributes no storage row.
+        # Stage 1: only the RQ outflow contribution (the 80 % default, past
+        # the one declared column) — its own storage range now equals the
+        # (widened) envelope, so it inherits it and contributes no storage row.
         stage1 = hydro_rows[(0, 1, None)]
-        assert stage1["min_outflow_m3s"] == pytest.approx(20.0)
+        assert stage1["min_outflow_m3s"] == pytest.approx(32.0)
         assert stage1["min_storage_hm3"] is None
         assert stage1["max_storage_hm3"] is None
 

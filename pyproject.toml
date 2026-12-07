@@ -22,7 +22,9 @@ dependencies = [
     # 1.18.3: the DECOMP 32.9 dec_oper_sist.csv layout, with its ANDE column.
     # 1.19.0: dadger fields read in the DECOMP manual's columns (UH minimum
     # outflow, RQ past the eighth stage, four-digit RE codes).
-    "idecomp>=1.19.0",
+    # 1.21.0: dadger lists keep a mid-record blank at its position; VM and DF
+    # registers; dadgnl GL and relgnl read 1 to 5 blocks.
+    "idecomp>=1.21.0",
     # 1.17.0: sistema.dat's separate `flag` column, and the typed readers the
     # bridge relies on (CDESVIO, cut partition dates, newave.tim, Agrint).
     # 1.17.1: Restricoes reads a record only when the line's first field is its

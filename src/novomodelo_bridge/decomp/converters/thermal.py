@@ -55,6 +55,11 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 
+def _block_values(row: pd.Series, prefix: str, n_blocks: int) -> list[float]:
+    cells = (row.get(f"{prefix}_{k}") for k in range(1, n_blocks + 1))
+    return [0.0 if pd.isna(cell) else float(cell) for cell in cells]
+
+
 def dense_stage_records(
     frame: pd.DataFrame | None,
     calendar: Sequence[OperativeStage],
@@ -82,15 +87,6 @@ def dense_stage_records(
                 f"(1..{len(calendar)})"
             )
         n_blocks = len(calendar[stage_index].block_hours)
-
-        def _blocks(
-            prefix: str, row: pd.Series = row, n: int = n_blocks
-        ) -> list[float]:
-            return [
-                0.0 if pd.isna(row[f"{prefix}_{k}"]) else float(row[f"{prefix}_{k}"])
-                for k in range(1, n + 1)
-            ]
-
         code = int(row["codigo_usina"])
         plant = declared.setdefault(
             code,
@@ -101,9 +97,9 @@ def dense_stage_records(
             },
         )
         plant["declared"][stage_index] = {
-            "cvu": _blocks("cvu"),
-            "disp": _blocks("disponibilidade"),
-            "inflex": _blocks("inflexibilidade"),
+            "cvu": _block_values(row, "cvu", n_blocks),
+            "disp": _block_values(row, "disponibilidade", n_blocks),
+            "inflex": _block_values(row, "inflexibilidade", n_blocks),
         }
 
     for code, plant in declared.items():

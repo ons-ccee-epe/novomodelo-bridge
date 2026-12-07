@@ -312,7 +312,7 @@ def test_canal_plant_floor_finding_is_none_without_a_canal_plant_floor(
 
 @pytest.mark.parametrize(
     ("contributor", "label"),
-    [("RQ", "RQ"), ("UH_vert", "UH"), ("HQ_164", "RHQ 164")],
+    [("RQ", "RQ"), ("UH_vert", "UH"), ("HQ_164", "RHQ 164"), ("DF", "DF")],
 )
 def test_bound_source_label_names_the_deck_record(contributor: str, label: str) -> None:
     assert bound_source_label(contributor) == label

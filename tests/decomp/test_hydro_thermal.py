@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import pandas as pd
 import pytest
+from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
@@ -25,14 +27,22 @@ from novomodelo_bridge.decomp.converters.hydro import (
     convert_hydros,
     convert_initial_storage,
     convert_production_models,
+    converted_initial_volumes,
     outage_stage_model,
     read_hidr,
     unit_group_buses,
 )
+from novomodelo_bridge.decomp.converters.hydro.entity import convert_filling_storage
 from novomodelo_bridge.decomp.converters.thermal import (
     convert_thermal_bounds,
     convert_thermals,
     ct_submarkets,
+    dense_stage_records,
+)
+from novomodelo_bridge.decomp.filling import (
+    DeckFilling,
+    FillingPlant,
+    NonFillingPlant,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import build_operative_calendar
@@ -41,8 +51,6 @@ from tests.decomp.conftest import flat_turbine_limits
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-
-    from idecomp.decomp import Dadger
 
 _EVAPORATION_COLUMNS = (
     "evaporacao_JAN",
@@ -987,6 +995,303 @@ class TestNwPlants:
         assert table["hydro_id"].tolist() == [0, 2]
 
 
+_FILLING_ID_MAP = DecompIdMap(
+    bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, 2, 3, 4, 5, 7)
+)
+_FILLING_IDS = {code: _FILLING_ID_MAP.hydro_id(code) for code in (1, 2, 3, 4, 5, 7)}
+
+
+def _filling_hidr() -> pd.DataFrame:
+    """Plants 1 to 5 and 7 with the storage range [100, 300] hm³ and evaporation."""
+    hidr = pd.DataFrame(
+        {
+            code: _plant_row(f"P{code}", 1, 0, 100.0, 300.0)
+            for code in _FILLING_ID_MAP.hydro_codes
+        }
+    ).T
+    hidr.index.name = "codigo_usina"
+    for column in _EVAPORATION_COLUMNS:
+        hidr[column] = 10.0
+    return hidr
+
+
+def _dead_volume_uh(
+    *rows: tuple[int, float | None, float | None, float | None],
+) -> pd.DataFrame:
+    """A ``UH`` frame from ``(code, field 4 %, field 8 hm³, field 7 stage)`` rows."""
+    return pd.DataFrame(
+        [
+            {
+                "codigo_usina": code,
+                "volume_inicial": volume_pct,
+                "vazao_defluente_minima": None,
+                "volume_morto_inicial": dead_volume,
+                "estagio_inicio_producao": first_stage,
+            }
+            for code, volume_pct, dead_volume, first_stage in rows
+        ]
+    )
+
+
+def _filling_deck_uh() -> pd.DataFrame:
+    return _dead_volume_uh(
+        (1, None, 60.0, 3.0),
+        (2, None, 40.0, 4.0),
+        (3, None, 120.0, 2.0),
+        (4, None, 350.0, None),
+        (5, None, 10.0, 2.0),
+        (7, 50.0, None, None),
+    )
+
+
+def _filling_deck(n_stages: int) -> DeckFilling:
+    return DeckFilling(
+        n_stages=n_stages,
+        plants=(
+            FillingPlant(1, 60.0, 100.0, 2, (5.0, 5.0), (0.0, 0.0)),
+            FillingPlant(
+                2, 40.0, 100.0, n_stages, (5.0,) * n_stages, (0.0,) * n_stages
+            ),
+        ),
+        full=(
+            NonFillingPlant(3, 120.0, 120.0, 1),
+            NonFillingPlant(4, 350.0, 300.0, 0),
+        ),
+        unconverted=(NonFillingPlant(5, 10.0, 100.0, 1),),
+        unused_records=((7, "VM"),),
+    )
+
+
+class _FillingConversion(NamedTuple):
+    case: DecompCase
+    storage: dict[int, float]
+    filling_storage: list[dict]
+    hydros: dict[int, dict]
+
+
+def _convert_filling_deck() -> _FillingConversion:
+    hidr = _filling_hidr()
+    case = _case(_StubDadger(uh=_filling_deck_uh()), hidr)
+    n_stages = len(case.calendar)
+    filling = _filling_deck(n_stages)
+    effective = _no_override_effective(hidr, n_stages)
+    with dx.collect():
+        storage = convert_initial_storage(
+            case, _FILLING_ID_MAP, effective=effective, filling=filling
+        )
+        doc = convert_hydros(
+            case,
+            _FILLING_ID_MAP,
+            effective=effective,
+            turbine_limits=flat_turbine_limits(_FILLING_ID_MAP, n_stages),
+            filling=filling,
+        )
+    return _FillingConversion(
+        case,
+        {entry["hydro_id"]: entry["value_hm3"] for entry in storage},
+        convert_filling_storage(filling, _FILLING_ID_MAP),
+        {code: doc["hydros"][hydro_id] for code, hydro_id in _FILLING_IDS.items()},
+    )
+
+
+class TestDeadVolumeFillingPlants:
+    """A ``UH`` plant that gives an initial dead volume (field 8) is seeded in
+    ``filling_storage`` while it fills, and otherwise starts at that volume
+    clamped into its stage-0 storage range."""
+
+    def test_a_filling_plant_starts_in_filling_storage_at_its_dead_volume(
+        self,
+    ) -> None:
+        converted = _convert_filling_deck()
+
+        assert converted.filling_storage == [
+            {"hydro_id": _FILLING_IDS[1], "value_hm3": 60.0},
+            {"hydro_id": _FILLING_IDS[2], "value_hm3": 40.0},
+        ]
+        assert converted.storage == {
+            _FILLING_IDS[3]: 120.0,
+            _FILLING_IDS[4]: 300.0,
+            _FILLING_IDS[5]: 100.0,
+            _FILLING_IDS[7]: 200.0,
+        }
+        assert convert_filling_storage(None, _FILLING_ID_MAP) == []
+
+    def test_a_filling_plant_enters_operation_at_its_uh_field_7_stage(self) -> None:
+        converted = _convert_filling_deck()
+
+        plant = converted.hydros[1]
+        assert plant["entry_stage_id"] == 2
+        assert plant["filling"] == {"start_stage_id": 0, "filling_min_rate_m3s": 0.0}
+        assert plant["operational_start_date"] == (
+            converted.case.calendar[2].start_date.isoformat()
+        )
+
+    def test_a_filling_past_the_case_operates_from_the_horizon_end(self) -> None:
+        converted = _convert_filling_deck()
+
+        plant = converted.hydros[2]
+        assert plant["entry_stage_id"] == len(converted.case.calendar)
+        assert plant["filling"] == {"start_stage_id": 0, "filling_min_rate_m3s": 0.0}
+        assert plant["operational_start_date"] == (
+            converted.case.calendar[-1].end_date.isoformat()
+        )
+
+    @pytest.mark.parametrize(
+        ("code", "storage_hm3", "entry_stage"),
+        [
+            pytest.param(3, 120.0, 1, id="full"),
+            pytest.param(4, 300.0, None, id="above-max"),
+            pytest.param(5, 100.0, 1, id="unconverted"),
+        ],
+    )
+    def test_a_non_filling_dead_volume_starts_clamped_and_keeps_its_entry(
+        self, code: int, storage_hm3: float, entry_stage: int | None
+    ) -> None:
+        converted = _convert_filling_deck()
+
+        assert converted.storage[_FILLING_IDS[code]] == storage_hm3
+        assert _FILLING_IDS[code] not in {
+            entry["hydro_id"] for entry in converted.filling_storage
+        }
+        plant = converted.hydros[code]
+        assert "filling" not in plant
+        if entry_stage is None:
+            assert "entry_stage_id" not in plant
+            assert plant["operational_start_date"] == (
+                converted.case.start_date.isoformat()
+            )
+        else:
+            assert plant["entry_stage_id"] == entry_stage
+            assert plant["operational_start_date"] == (
+                converted.case.calendar[entry_stage].start_date.isoformat()
+            )
+
+    @pytest.mark.parametrize(
+        ("volume_pct", "dead_volume_hm3", "anchor_hm3"),
+        [
+            pytest.param(None, 60.0, 100.0, id="filling"),
+            pytest.param(None, 120.0, 120.0, id="full"),
+            pytest.param(94.7, 120.0, 120.0, id="field-4-ignored"),
+        ],
+    )
+    def test_the_initial_volume_anchors_read_the_dead_volume_clamped(
+        self, volume_pct: float | None, dead_volume_hm3: float, anchor_hm3: float
+    ) -> None:
+        hidr = _filling_hidr()
+        uh = _dead_volume_uh((1, volume_pct, dead_volume_hm3, 2.0))
+        uh["evaporacao"] = 1
+        ev = SimpleNamespace(modelo=1, volume_referencia="INI")
+        case = _case(_StubDadger(uh=uh, ev=ev), hidr)
+        id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1,))
+        effective = _no_override_effective(hidr, len(case.calendar))
+
+        with dx.collect():
+            doc = convert_hydros(
+                case,
+                id_map,
+                effective=effective,
+                turbine_limits=flat_turbine_limits(id_map, len(case.calendar)),
+            )
+
+        assert converted_initial_volumes(case, effective=effective) == {1: anchor_hm3}
+        assert doc["hydros"][0]["evaporation"]["reference_volumes_hm3"] == (
+            [anchor_hm3] * 12
+        )
+
+    def test_each_filling_finding_lists_its_plants_once(self) -> None:
+        hidr = _filling_hidr()
+        case = _case(_StubDadger(uh=_filling_deck_uh()), hidr)
+        n_stages = len(case.calendar)
+        filling = DeckFilling(
+            n_stages=n_stages,
+            plants=(FillingPlant(1, 60.0, 100.0, 2, (5.0, 5.0), (0.0, 0.0)),),
+            full=(NonFillingPlant(3, 120.0, 120.0, 1),),
+            unconverted=(NonFillingPlant(5, 10.0, 100.0, 1),),
+            unused_records=((7, "VM"),),
+        )
+
+        with dx.collect() as found:
+            convert_initial_storage(
+                case,
+                _FILLING_ID_MAP,
+                effective=_no_override_effective(hidr, n_stages),
+                filling=filling,
+            )
+
+        codes = [
+            "decomp-dead-volume-filling-unconverted",
+            "decomp-filling-plant",
+            "decomp-filling-dead-volume-full",
+            "decomp-filling-records-unused",
+        ]
+        assert Counter(d.code for d in found) == dict.fromkeys(codes, 1)
+        by_code = {d.code: d for d in found}
+        assert {d.category for d in found} == {"Filling plants"}
+        expected = {
+            codes[0]: (
+                Severity.WARNING,
+                "Dead-volume filling not converted (1)",
+                ["Code", "Name", "Initial dead volume (hm³)", "Operates from"],
+                [[5, "P5", 10.0, 1]],
+                "Stage ids are 0-based.",
+            ),
+            codes[1]: (
+                Severity.INFO,
+                "Plants filling their dead volume (1)",
+                [
+                    "Code",
+                    "Name",
+                    "Operates from",
+                    "Initial dead volume (hm³)",
+                    "Minimum storage (hm³)",
+                ],
+                [[1, "P1", 2, 60.0, 100.0]],
+                "Stage ids are 0-based.",
+            ),
+            codes[2]: (
+                Severity.INFO,
+                "Plants with their dead volume already full (1)",
+                ["Code", "Name", "Operates from", "Initial dead volume (hm³)"],
+                [[3, "P3", 1, 120.0]],
+                "Stage ids are 0-based.",
+            ),
+            codes[3]: (
+                Severity.INFO,
+                "VM and DF records of no filling plant (1)",
+                ["Code", "Name", "Record"],
+                [[7, "P7", "VM"]],
+                None,
+            ),
+        }
+        for code, (severity, title, columns, rows, caption) in expected.items():
+            finding = by_code[code]
+            assert finding.severity is severity
+            assert finding.title == title
+            assert finding.table is not None
+            assert finding.table.columns == columns
+            assert finding.table.rows == rows
+            assert finding.table.caption == caption
+        remediation = by_code[codes[0]].remediation
+        assert remediation is not None
+        assert "VM" in remediation
+        assert "dadger.rvN" in remediation
+
+    def test_a_deck_without_a_dead_volume_reports_no_filling_finding(self) -> None:
+        hidr = _filling_hidr()
+        case = _case(_StubDadger(uh=_dead_volume_uh((7, 50.0, None, None))), hidr)
+
+        with dx.collect() as found:
+            storage = convert_initial_storage(
+                case,
+                _FILLING_ID_MAP,
+                effective=_no_override_effective(hidr, len(case.calendar)),
+                filling=DeckFilling(len(case.calendar), (), (), (), ()),
+            )
+
+        assert storage == [{"hydro_id": _FILLING_IDS[7], "value_hm3": 200.0}]
+        assert list(found) == []
+
+
 class TestItaipuBusRelabel:
     """The per-frequency split plant's 60 Hz unit group (group id 1, the
     ascending-frequency convention pinned by
@@ -1201,6 +1506,41 @@ def _ct_frame() -> pd.DataFrame:
             row(20, "FLAT", 1, 50.0, (640.0, 640.0, 640.0), 640.0),
         ]
     )
+
+
+_CT_MID = "CT    1   1   ANGRA 1    1     100  640     20.12       640     20.12  100  640     20.12"
+_CT_SHORT = "CT    2   1   ANGRA 2    1     100 1350     20.12"
+
+
+def _read_ct(tmp_path: Path, *lines: str) -> pd.DataFrame:
+    path = tmp_path / "dadger.rv0"
+    path.write_text("\n".join(lines) + "\n", encoding="latin-1")
+    return Dadger.read(str(path)).ct(df=True)
+
+
+def _dense_ct(frame: pd.DataFrame) -> dict[int, dict]:
+    return dense_stage_records(
+        frame, _calendar(), register="CT", name_column="nome_usina"
+    )
+
+
+class TestDenseStageRecords:
+    def test_a_blank_ct_field_reads_0_at_its_own_patamar(self, tmp_path: Path) -> None:
+        stage = _dense_ct(_read_ct(tmp_path, _CT_MID))[1]["stages"][0]
+        assert stage["inflex"] == [100.0, 0.0, 100.0]
+        assert stage["disp"] == [640.0, 640.0, 640.0]
+        assert stage["cvu"] == [20.12, 20.12, 20.12]
+
+    def test_a_ct_record_short_of_the_patamar_count_reads_its_missing_blocks_as_0(
+        self, tmp_path: Path
+    ) -> None:
+        short = _dense_ct(_read_ct(tmp_path, _CT_SHORT))[2]
+        assert short["stages"][0] == {
+            "cvu": [20.12, 0.0, 0.0],
+            "disp": [1350.0, 0.0, 0.0],
+            "inflex": [100.0, 0.0, 0.0],
+        }
+        assert short == _dense_ct(_read_ct(tmp_path, _CT_MID, _CT_SHORT))[2]
 
 
 class TestConvertThermals:

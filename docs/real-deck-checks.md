@@ -463,6 +463,29 @@ The first deck is the guide deck, the NEWAVE deck of the hydro-coupling experime
 
 A run records the novomodelo version and the capture month.
 
+### A DECOMP deck with cut files and a `VMORTOINI` plant filling past the study, run by DECOMP with its coupling report
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The deck is a whole DECOMP deck with its cut files in which a `UH` reservoir has an initial dead volume (field 8), `VM` filling rates and a field 7 stage after the last stage. It is converted into a new directory with its cuts and again with `--no-fcf`, and run by DECOMP with `IR ACOPLA` added to a copy of `dadger.rvN`, which writes `memcal.xxx` and `energia_acopla.xxx` (DECOMP user manual, sections 3.4.8.6, 4.4.4.1 and 4.4.4.2).
+
+| Check | Verifies |
+| --- | --- |
+| The plant in the converted cuts | `convert decomp` lists the plant in `boundary-fcf-filling-storage-unpriced` with the β of its cut row, and `boundary/cuts/` carries no storage term for it and keeps its inflow terms. `novomodelo validate` passes on both converted cases. |
+| The plant in DECOMP's coupling | `memcal.xxx` and `energia_acopla.xxx` show whether DECOMP counts the plant's storage in the coupling energy. If DECOMP leaves it out, the boundary agrees with DECOMP's and the finding can become a note. A run records the DECOMP version and the capture month. |
+
+### A DECOMP deck with `UH` plants filling their dead volume, with `VM` and `DF` records, converted with `--no-fcf`
+
+No run of this check is recorded yet; the rows say what a run verifies.
+
+The deck is a whole DECOMP deck in which a `UH` reservoir has an initial dead volume (field 8) below its minimum volume, `VM` rates, `DF` bottom outflows and a field 7 stage inside the study, and another `UH` plant has an initial dead volume at or above its minimum. It is converted into a new directory with `--no-fcf` and trained by Novomodelo.
+
+| Check | Verifies |
+| --- | --- |
+| The filling plant in the case files | `boundary_conditions.json` starts the plant at its field 8 volume, `system/hydros.json` gives it the entry stage of field 7 counted from 1, and `constraints/hydro_bounds.parquet` carries its `VM` rate and its `DF` outflow floor on each stage before that entry. |
+| The plant whose dead volume is full | It starts at its field 8 volume, held in its storage range, fills nothing and enters at its field 7 stage. |
+| `novomodelo validate` and a short `novomodelo run` | The case is valid and its first training iteration completes. A run records the novomodelo version and the capture month. |
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

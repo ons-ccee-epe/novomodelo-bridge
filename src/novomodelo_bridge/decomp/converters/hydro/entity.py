@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     )
     from novomodelo_bridge.decomp.converters.hydro.turbine_limit import TurbineLimits
     from novomodelo_bridge.decomp.converters.tailrace_flow import TailraceFlowEntry
+    from novomodelo_bridge.decomp.filling import DeckFilling
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
 _LOG = logging.getLogger(__name__)
@@ -122,8 +123,8 @@ def _converted_uh(dadger: UhRegisters) -> pd.DataFrame:
 
 
 def _deck_volume_pct(row: pd.Series) -> float:
-    """A ``UH`` row's initial volume in % of useful volume; 0.0 for a dormant
-    row that gives none."""
+    """A ``UH`` row's initial volume (field 4) in % of useful volume; 0.0 for a row
+    that gives none: a dormant row, or one whose initial dead volume replaces it."""
     volume = row["volume_inicial"]
     return 0.0 if pd.isna(volume) else float(volume)
 
@@ -344,7 +345,7 @@ def _evaporation_references(
     (no ``EV`` record, or model 0).
 
     ``INI`` is the plant's initial storage and ``MED`` the middle of its useful
-    volume, both at stage 0 (:func:`_initial_volume_hm3`; a dormant plant's
+    volume, both at stage 0 (:func:`converted_initial_volumes`; a dormant plant's
     ``INI`` is the volume its ``UH`` record resolves to, not the 0 it starts at);
     DECOMP linearizes every stage at that one volume.
 
@@ -365,10 +366,10 @@ def _evaporation_references(
             f"'{reference}'; DECOMP accepts model 0, or model 1 with INI or MED",
             field="EV",
         )
-    return {
-        code: _initial_volume_hm3(effective, code, pct if reference == "INI" else 50.0)
-        for code, pct in initial_volume_percentages(case.dadger).items()
-    }
+    initial = converted_initial_volumes(case, effective=effective)
+    if reference == "INI":
+        return initial
+    return {code: _initial_volume_hm3(effective, code, 50.0) for code in initial}
 
 
 def _evaporation_outside_lp_diagnostic(rows: list[list[object]]) -> Diagnostic:
@@ -404,7 +405,7 @@ class _HydroContext:
     converted_codes: set[int]
     dormant_codes: set[int]
     n_stages: int
-    horizon_end: str
+    stage_dates: tuple[str, ...]
     min_outflow_by_code: dict[int, float]
     max_spillage_by_code: dict[int, float]
     mp: pd.DataFrame | None
@@ -416,6 +417,8 @@ class _HydroContext:
     travel_time_hours: dict[int, float] | None
     fpha_codes: set[int] | None
     tailrace_flows: Mapping[int, TailraceFlowEntry] | None
+    entry_stages: Mapping[int, int]
+    filling_codes: frozenset[int]
 
 
 def _hydro_context(
@@ -427,10 +430,14 @@ def _hydro_context(
     travel_time_hours: dict[int, float] | None,
     fpha_codes: set[int] | None,
     tailrace_flows: Mapping[int, TailraceFlowEntry] | None,
+    filling: DeckFilling | None,
 ) -> _HydroContext:
     """Read the operated plants' ``UH`` minimum outflows and spill ceilings,
     and every converted plant's evaporation flag (and, for Itaipu, the
-    ``MP``/``FD`` registers), noting every coupling-only ``UH`` registration."""
+    ``MP``/``FD`` registers), noting every coupling-only ``UH`` registration.
+
+    ``stage_dates`` holds each stage's start date and then the horizon end, so
+    the entry stage of a plant that enters past the case reads the horizon end."""
     dadger = case.dadger
     hidr = case.hidr
     start_date = case.start_date
@@ -462,7 +469,10 @@ def _hydro_context(
         converted_codes=converted_codes,
         dormant_codes=set(id_map.dormant_hydro_codes),
         n_stages=len(case.calendar),
-        horizon_end=case.calendar[-1].end_date.isoformat(),
+        stage_dates=(
+            *(stage.start_date.isoformat() for stage in case.calendar),
+            case.calendar[-1].end_date.isoformat(),
+        ),
         min_outflow_by_code=min_outflow_by_code,
         max_spillage_by_code=max_spillage_by_code,
         mp=mp,
@@ -474,6 +484,20 @@ def _hydro_context(
         travel_time_hours=travel_time_hours,
         fpha_codes=fpha_codes,
         tailrace_flows=tailrace_flows,
+        entry_stages=(
+            {}
+            if filling is None
+            else {
+                plant.code: plant.entry_stage_id
+                for plant in (*filling.plants, *filling.full, *filling.unconverted)
+                if plant.entry_stage_id > 0
+            }
+        ),
+        filling_codes=(
+            frozenset()
+            if filling is None
+            else frozenset(plant.code for plant in filling.plants)
+        ),
     )
 
 
@@ -663,6 +687,7 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
     name = str(hreg["nome_usina"]).strip()
     is_fpha = context.fpha_codes is not None and code in context.fpha_codes
     dormant = code in context.dormant_codes
+    entry_stage = context.n_stages if dormant else context.entry_stages.get(code)
     downstream, invalid_link = _cascade_walk(
         effective, code, context.converted_codes, 0
     )
@@ -684,7 +709,9 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
     entry: dict = {
         "id": id_map.hydro_id(code),
         "name": name,
-        "operational_start_date": (context.horizon_end if dormant else context.op_date),
+        "operational_start_date": (
+            context.op_date if entry_stage is None else context.stage_dates[entry_stage]
+        ),
         "downstream_id": (None if downstream is None else id_map.hydro_id(downstream)),
         "reservoir": {
             "min_storage_hm3": min_storage_hm3,
@@ -703,8 +730,10 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
         },
         "unit_groups": unit_groups,
     }
-    if dormant:
-        entry["entry_stage_id"] = context.n_stages
+    if entry_stage is not None:
+        entry["entry_stage_id"] = entry_stage
+    if code in context.filling_codes:
+        entry["filling"] = {"start_stage_id": 0, "filling_min_rate_m3s": 0.0}
     efficiency_row: list[object] | None = None
     if is_fpha:
         entry.update(_fpha_fields(code, effective))
@@ -837,6 +866,7 @@ def convert_hydros(
     travel_time_hours: dict[int, float] | None = None,
     fpha_codes: set[int] | None = None,
     tailrace_flows: Mapping[int, TailraceFlowEntry] | None = None,
+    filling: DeckFilling | None = None,
 ) -> dict:
     """Build ``hydros.json`` for the converted plants: the operated ones and
     the plants marked ``NW``, which enter after the horizon.
@@ -873,6 +903,14 @@ def convert_hydros(
     stamps each FPHA plant's ``tailrace_flow`` and replaces its constant ``tailrace``
     with the ``VL`` polynomial when the entry carries one; a plant absent from it, or
     the map being ``None``, leaves its entry unchanged.
+
+    *filling* (from :func:`~novomodelo_bridge.decomp.filling.read_filling`) gives
+    each plant filling its dead volume its ``entry_stage_id`` and a ``filling``
+    block that starts at stage 0 with no rate floor, and each plant with an
+    initial dead volume that enters after the first stage its ``entry_stage_id``
+    alone. ``operational_start_date`` is the start of the entry stage, or the
+    horizon end when the plant enters past the case. ``None`` converts no plant as
+    filling.
 
     ``max_generation_mw`` is the installed (un-derated, ``TEIF``/``IP``-free)
     max-over-stages envelope of the AC-adjusted rated unit-power sum,
@@ -921,6 +959,7 @@ def convert_hydros(
         travel_time_hours=travel_time_hours,
         fpha_codes=fpha_codes,
         tailrace_flows=tailrace_flows,
+        filling=filling,
     )
     hydros: list[dict] = []
     n_runofriver_collapsed = 0
@@ -989,12 +1028,28 @@ def _initial_volume_hm3(effective: EffectiveCadastro, code: int, pct: float) -> 
     stage-0 range is already the single-point collapse
     ``(vol_ref, vol_ref)``, so its initial
     value is ``vol_ref`` regardless of *pct*. Shared by
-    :func:`convert_initial_storage` (the initial condition of an operated plant)
-    and :func:`converted_initial_volumes` (the generation-productivity anchor)
-    so both resolve an operated plant's initial volume identically.
+    :func:`_row_initial_volume_hm3`, so :func:`convert_initial_storage` (the
+    initial condition of an operated plant) and :func:`converted_initial_volumes`
+    (the generation-productivity anchor) resolve an operated plant's initial
+    volume identically.
     """
     v_min, v_max = effective_storage_range(effective, code, 0)
     return min(max(v_min + (pct / 100.0) * (v_max - v_min), v_min), v_max)
+
+
+def _row_initial_volume_hm3(effective: EffectiveCadastro, row: pd.Series) -> float:
+    """A ``UH`` row's initial volume in hm³ at stage 0.
+
+    A row that gives an initial dead volume (field 8) starts at it clamped into
+    the stage-0 storage range, since DECOMP then ignores the initial volume
+    (field 4); any other row resolves its field 4 percentage.
+    """
+    code = int(row["codigo_usina"])
+    dead = row.get("volume_morto_inicial")
+    if dead is None or pd.isna(dead):
+        return _initial_volume_hm3(effective, code, _deck_volume_pct(row))
+    v_min, v_max = effective_storage_range(effective, code, 0)
+    return min(max(float(dead), v_min), v_max)
 
 
 def converted_initial_volumes(
@@ -1004,13 +1059,35 @@ def converted_initial_volumes(
 
     The volume :func:`convert_energy_productivity` anchors each plant's
     generation productivity on. For an operated plant it is the value
-    :func:`convert_initial_storage` emits as the initial condition; a dormant
-    plant starts empty but keeps the anchor its ``UH`` record resolves to.
+    :func:`convert_initial_storage` emits as the initial condition, or for a plant
+    filling its dead volume the one it holds when it enters; a dormant plant
+    starts empty but keeps the anchor its ``UH`` record resolves to.
     """
     return {
-        code: _initial_volume_hm3(effective, code, pct)
-        for code, pct in initial_volume_percentages(case.dadger).items()
+        int(row["codigo_usina"]): _row_initial_volume_hm3(effective, row)
+        for _, row in _converted_uh(case.dadger).iterrows()
     }
+
+
+def convert_filling_storage(
+    filling: DeckFilling | None, id_map: DecompIdMap
+) -> list[dict]:
+    """The ``filling_storage`` entries of the plants filling their dead volume,
+    ascending by ``hydro_id``; none for ``None``.
+
+    The value is the initial dead volume as ``UH`` gives it, below the plant's
+    minimum storage, which only ``filling_storage`` accepts. A plant sits in
+    exactly one of this list and :func:`convert_initial_storage`'s.
+    """
+    if filling is None:
+        return []
+    return sorted(
+        (
+            {"hydro_id": id_map.hydro_id(plant.code), "value_hm3": plant.seed_hm3}
+            for plant in filling.plants
+        ),
+        key=lambda entry: entry["hydro_id"],
+    )
 
 
 def convert_initial_storage(
@@ -1018,25 +1095,39 @@ def convert_initial_storage(
     id_map: DecompIdMap,
     *,
     effective: EffectiveCadastro,
+    filling: DeckFilling | None = None,
 ) -> list[dict]:
     """Initial reservoir volumes from ``UH`` (% of useful → hm³).
 
     The percentage is resolved by :func:`_initial_volume_hm3` against the
     stage-0 effective useful volume (run-of-river plants collapse to their
-    reference volume). A dormant plant starts at
-    :data:`~novomodelo_bridge.decomp.plants.NW_STORAGE_HM3` whatever its
+    reference volume), and a row that gives an initial dead volume starts at it
+    clamped into that range (:func:`_row_initial_volume_hm3`). A dormant plant
+    starts at :data:`~novomodelo_bridge.decomp.plants.NW_STORAGE_HM3` whatever its
     record gives, and the volumes it ignores are reported once.
+
+    *filling* (from :func:`~novomodelo_bridge.decomp.filling.read_filling`) leaves
+    the plants filling their dead volume out, which :func:`convert_filling_storage`
+    seeds instead, and gives the other plants with a dead volume the storage it
+    decided. The plants of each kind of ``UH`` dead volume are reported once.
     """
     dormant = set(id_map.dormant_hydro_codes)
+    filling_codes = set() if filling is None else {p.code for p in filling.plants}
+    decided = (
+        {}
+        if filling is None
+        else {p.code: p.storage_hm3 for p in (*filling.full, *filling.unconverted)}
+    )
     storage: list[dict] = []
-    filling: list[list[object]] = []
     ignored: list[list[object]] = []
     for _, row in _converted_uh(case.dadger).iterrows():
         code = int(row["codigo_usina"])
-        volume_pct = row["volume_inicial"]
-        dead = row.get("volume_morto_inicial")
+        if code in filling_codes:
+            continue
         if code in dormant:
             value = plants.NW_STORAGE_HM3
+            volume_pct = row["volume_inicial"]
+            dead = row.get("volume_morto_inicial")
             if not (pd.isna(volume_pct) and pd.isna(dead)):
                 ignored.append(
                     [
@@ -1046,16 +1137,16 @@ def convert_initial_storage(
                         "" if pd.isna(dead) else float(dead),
                     ]
                 )
+        elif code in decided:
+            value = decided[code]
         else:
-            value = _initial_volume_hm3(effective, code, _deck_volume_pct(row))
-            if not pd.isna(dead):
-                filling.append([code, _registry_name(case.hidr, code), float(dead)])
+            value = _row_initial_volume_hm3(effective, row)
         storage.append({"hydro_id": id_map.hydro_id(code), "value_hm3": value})
     storage.sort(key=lambda e: e["hydro_id"])
     if ignored:
         emit(_dormant_volume_ignored_diagnostic(ignored), logger=_LOG)
-    if filling:
-        emit(_dead_volume_filling_diagnostic(filling), logger=_LOG)
+    if filling is not None:
+        _report_filling(case.hidr, filling)
     return storage
 
 
@@ -1083,22 +1174,131 @@ def _dormant_volume_ignored_diagnostic(rows: list[list[object]]) -> Diagnostic:
     )
 
 
+_STAGE_CAPTION = "Stage ids are 0-based."
+
+
+def _report_filling(hidr: pd.DataFrame, filling: DeckFilling) -> None:
+    """Emit each kind of dead-volume finding once, one row per plant."""
+    unconverted = [
+        [p.code, _registry_name(hidr, p.code), p.dead_volume_hm3, p.entry_stage_id]
+        for p in filling.unconverted
+    ]
+    filling_rows = [
+        [
+            p.code,
+            _registry_name(hidr, p.code),
+            p.entry_stage_id,
+            p.seed_hm3,
+            p.min_storage_hm3,
+        ]
+        for p in filling.plants
+    ]
+    full = [
+        [p.code, _registry_name(hidr, p.code), p.entry_stage_id, p.dead_volume_hm3]
+        for p in filling.full
+    ]
+    unused = [
+        [code, _registry_name(hidr, code), register]
+        for code, register in filling.unused_records
+    ]
+    if unconverted:
+        emit(_dead_volume_filling_diagnostic(unconverted), logger=_LOG)
+    if filling_rows:
+        emit(_filling_plant_diagnostic(filling_rows), logger=_LOG)
+    if full:
+        emit(_filling_dead_volume_full_diagnostic(full), logger=_LOG)
+    if unused:
+        emit(_filling_records_unused_diagnostic(unused), logger=_LOG)
+
+
 def _dead_volume_filling_diagnostic(rows: list[list[object]]) -> Diagnostic:
     return Diagnostic(
         code="decomp-dead-volume-filling-unconverted",
         severity=Severity.WARNING,
-        category="Initial conditions",
+        category="Filling plants",
         title=f"Dead-volume filling not converted ({len(rows)})",
         summary=(
-            "The listed plants declare an initial dead volume in UH, which "
-            "DECOMP fills before the plant generates. The conversion does not "
-            "model the filling and starts each plant with its dead volume "
-            "full, so its storage and generation in the first stages differ "
-            "from DECOMP's."
+            "The listed plants give an initial dead volume in UH field 8 below "
+            "their minimum storage, but no VM filling rate before the stage "
+            "they operate from. The case starts each at its minimum storage as "
+            "if its dead volume were full, so the plant holds more water than "
+            "in DECOMP until it operates."
         ),
         table=DiagnosticTable(
-            columns=["Code", "Name", "Initial dead volume (hm³)"],
+            columns=["Code", "Name", "Initial dead volume (hm³)", "Operates from"],
             rows=rows,
-            justify=["right", "left", "right"],
+            justify=["right", "left", "right", "right"],
+            caption=_STAGE_CAPTION,
+        ),
+        remediation=(
+            "Give each listed plant a VM record with its filling rates in dadger.rvN."
+        ),
+    )
+
+
+def _filling_plant_diagnostic(rows: list[list[object]]) -> Diagnostic:
+    return Diagnostic(
+        code="decomp-filling-plant",
+        severity=Severity.INFO,
+        category="Filling plants",
+        title=f"Plants filling their dead volume ({len(rows)})",
+        summary=(
+            "The case fills each listed plant from the initial dead volume its "
+            "UH field 8 gives, at its VM filling rates and with its DF bottom "
+            "outflows, until the stage its UH field 7 gives, as DECOMP does."
+        ),
+        table=DiagnosticTable(
+            columns=[
+                "Code",
+                "Name",
+                "Operates from",
+                "Initial dead volume (hm³)",
+                "Minimum storage (hm³)",
+            ],
+            rows=rows,
+            justify=["right", "left", "right", "right", "right"],
+            caption=_STAGE_CAPTION,
+        ),
+    )
+
+
+def _filling_dead_volume_full_diagnostic(rows: list[list[object]]) -> Diagnostic:
+    return Diagnostic(
+        code="decomp-filling-dead-volume-full",
+        severity=Severity.INFO,
+        category="Filling plants",
+        title=f"Plants with their dead volume already full ({len(rows)})",
+        summary=(
+            "The initial dead volume UH field 8 gives each listed plant is at or "
+            "above its minimum storage, so nothing is left to fill and the "
+            "results do not differ from DECOMP's."
+        ),
+        table=DiagnosticTable(
+            columns=["Code", "Name", "Operates from", "Initial dead volume (hm³)"],
+            rows=rows,
+            justify=["right", "left", "right", "right"],
+            caption=_STAGE_CAPTION,
+        ),
+    )
+
+
+def _filling_records_unused_diagnostic(rows: list[list[object]]) -> Diagnostic:
+    return Diagnostic(
+        code="decomp-filling-records-unused",
+        severity=Severity.INFO,
+        category="Filling plants",
+        title=f"VM and DF records of no filling plant ({len(rows)})",
+        summary=(
+            "The manual defines the VM and DF records only for a plant filling "
+            "its dead volume, so the case ignores the listed ones."
+        ),
+        table=DiagnosticTable(
+            columns=["Code", "Name", "Record"],
+            rows=rows,
+            justify=["right", "left", "left"],
+        ),
+        remediation=(
+            "Remove the listed records from dadger.rvN, or give the plant its "
+            "initial dead volume in UH field 8."
         ),
     )

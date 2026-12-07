@@ -285,13 +285,13 @@ def decomp_mini_deck() -> Path:
     ``convert_decomp_case`` and validates the result with the real
     ``novomodelo.io.validate`` — see ``tests/decomp/test_convert_decomp_e2e.py``.
     """
-    return Path(__file__).parent / "decks" / "decomp_mini"
+    return DECOMP_MINI_DECK
 
 
 @pytest.fixture(scope="session")
 def decomp_mini_case() -> DecompCase:
     """The DECOMP mini-deck parsed once per session; tests must not mutate it."""
-    return DecompCase.from_directory(Path(__file__).parent / "decks" / "decomp_mini")
+    return DecompCase.from_directory(DECOMP_MINI_DECK)
 
 
 class _BranchingVazoes:
@@ -333,6 +333,7 @@ def branching_vazoes() -> Generator[None]:
         yield
 
 
+DECOMP_MINI_DECK = Path(__file__).parent / "decks" / "decomp_mini"
 NEWAVE_MINI_DECK = Path(__file__).parent / "decks" / "newave_mini"
 
 
@@ -663,11 +664,30 @@ def write_micropenalties_overlay(dst: Path) -> Path:
     return dst
 
 
+def write_filling_overlay(dst: Path) -> Path:
+    """Copy the DECOMP mini deck to *dst* with CAMARGOS (1) starting below its
+    minimum storage: ``UH`` field 7 gives 3 and field 8 a dead volume of 60 hm³,
+    ``VM`` a filling rate of 60 m³/s in each of the first two stages, and ``DF``
+    a bottom outflow of 10 m³/s in each.
+    """
+    shutil.copytree(DECOMP_MINI_DECK, dst)
+    path = dst / "dadger.rv2"
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    (index,) = (i for i, line in enumerate(lines) if line.startswith("UH    1 "))
+    lines[index : index + 1] = [
+        "UH    1  10        96.13               1     3          60.\n",
+        "VM    1    60.  60.\n",
+        "DF    1    10.  10.\n",
+    ]
+    path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
+
+
 # Overlay decks ``test_every_emitted_field_is_documented`` converts after each
 # track's mini deck, so a field only an overlay writes must be documented.
 LINEAGE_OVERLAYS: dict[str, tuple[Callable[[Path], Path], ...]] = {
     "newave": (write_vazmaxt_overlay, write_rhq_overlay, write_micropenalties_overlay),
-    "decomp": (),
+    "decomp": (write_filling_overlay,),
 }
 
 

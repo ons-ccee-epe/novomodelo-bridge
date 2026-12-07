@@ -149,16 +149,23 @@ AXES: Mapping[tuple[str, str], AxisSpec] = {
         upper_column="max_spillage_m3s",
         block_eligible=True,
     ),
-    # The `TI` irrigation-withdrawal register (`convert_irrigation_withdrawal`)
-    # supplies a compulsory removal, not a movable range — modeled lower-only
-    # (like `outflow`'s RQ/VAZMIN floor), never upper.
-    # `water_withdrawal_m3s` is not a column of `HYDRO_BOUNDS_SCHEMA` (mirrors
-    # `thermal`'s `cost_per_mwh`): it rides its own side-table joined onto
+    # The two side axes below are not columns of `HYDRO_BOUNDS_SCHEMA` (mirrors
+    # `thermal`'s `cost_per_mwh`): they ride their own side-table joined onto
     # `hydro_bounds` outside `build_bound_tables`, whose hydro fan-out covers
-    # only the axes `HYDRO_BOUNDS_SCHEMA` declares.
+    # only the axes `HYDRO_BOUNDS_SCHEMA` declares. Each supplies a compulsory
+    # flow, not a movable range — modeled lower-only (like `outflow`'s
+    # RQ/VAZMIN floor), never upper: the `TI` irrigation withdrawal
+    # (`convert_irrigation_withdrawal`) and the `VM` filling rate
+    # (`convert_filling_rates`).
     ("hydro", "water_withdrawal"): AxisSpec(
         family="hydro",
         lower_column="water_withdrawal_m3s",
+        upper_column=None,
+        block_eligible=False,
+    ),
+    ("hydro", "filling"): AxisSpec(
+        family="hydro",
+        lower_column="filling_min_rate_m3s",
         upper_column=None,
         block_eligible=False,
     ),
@@ -251,6 +258,7 @@ _BOUND_SOURCE_LABELS: Mapping[str, str] = {
     "UH_vert": "UH",
     "VE": "VE",
     "CT": "CT",
+    "DF": "DF",
     "storage-envelope": "AC VOLMIN/VOLMAX",
     "turbine_limit": "turbined-flow limit",
     "split_plant_availability": "available power",

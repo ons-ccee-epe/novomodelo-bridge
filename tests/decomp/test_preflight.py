@@ -75,7 +75,7 @@ from novomodelo_bridge.decomp.preflight import (
     run_decomp_preflight,
 )
 from tests._fcf_fixtures import make_cortes_header
-from tests.conftest import branching_vazoes, make_decomp_case
+from tests.conftest import branching_vazoes, make_decomp_case, write_filling_overlay
 from tests.decomp.conftest import (
     StubRestricoes,
     re_formula,
@@ -331,6 +331,77 @@ class TestDeficitCheck:
         labels = [c.label for c in result.checks]
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
         assert _DEFICIT_LABEL not in labels
+
+
+_FILLING_LABEL = "Dead-volume filling"
+_OVERLAY_VM = b"VM    1    60.  60."
+
+
+def _filling_check_of(result: PreflightResult) -> CheckItem:
+    return next(c for c in result.checks if c.label == _FILLING_LABEL)
+
+
+class TestDeadVolumeFillingCheck:
+    def test_a_short_filling_fails_as_convert_decomp_refuses_it(
+        self, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_dadger_record(
+            write_filling_overlay(tmp_path / "overlay"),
+            tmp_path,
+            _OVERLAY_VM,
+            b"VM    1    10.  10.",
+        )
+
+        with pytest.raises(UnsupportedSourceError) as raised:
+            convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        assert raised.value.field == "VM"
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _filling_check_of(result).passed is False
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-unsupported"]
+        assert diagnostic.summary == str(raised.value)
+        assert not (tmp_path / "out").exists()
+
+    def test_a_filling_that_reaches_its_minimum_passes_with_its_plant_count(
+        self, tmp_path: Path
+    ) -> None:
+        result = run_decomp_preflight(write_filling_overlay(tmp_path / "overlay"))
+
+        filling = _filling_check_of(result)
+        assert (filling.passed, filling.detail) == (
+            True,
+            "1 plant filled by the entry",
+        )
+        assert result.verdict is not PreflightVerdict.WILL_NOT_CONVERT
+
+    def test_a_duplicate_vm_record_fails_as_convert_decomp_refuses_it(
+        self, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_dadger_record(
+            write_filling_overlay(tmp_path / "overlay"),
+            tmp_path,
+            _OVERLAY_VM,
+            _OVERLAY_VM,
+            b"VM    1    30.",
+        )
+
+        with pytest.raises(FieldParseError) as raised:
+            convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        assert raised.value.field == "VM codigo_usina"
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert _filling_check_of(result).passed is False
+        [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert diagnostic.summary == str(raised.value)
+
+    def test_a_deck_without_a_filling_plant_has_no_item(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        result = run_decomp_preflight(decomp_mini_deck)
+
+        assert _FILLING_LABEL not in [c.label for c in result.checks]
 
 
 class TestTreeShapeCheck:

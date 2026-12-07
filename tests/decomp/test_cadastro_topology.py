@@ -34,6 +34,7 @@ from novomodelo_bridge.decomp.converters.hydro import (
     convert_hydros,
     convert_initial_storage,
 )
+from novomodelo_bridge.decomp.filling import DeckFilling, NonFillingPlant
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.pipeline import _topology_relink_diagnostic
 from novomodelo_bridge.decomp.scenarios import (
@@ -616,14 +617,21 @@ def test_a_declared_initial_dead_volume_is_reported() -> None:
     uh = _uh_frame((1, 2))
     uh.loc[uh["codigo_usina"] == 2, "volume_morto_inicial"] = 4.5
     case, id_map, effective = _two_plant_case(_abc_hidr().loc[[1, 2]], uh)
+    filling = DeckFilling(
+        n_stages=len(case.calendar),
+        plants=(),
+        full=(),
+        unconverted=(NonFillingPlant(2, 4.5, 10.0, 1),),
+        unused_records=(),
+    )
 
     with collect() as found:
-        convert_initial_storage(case, id_map, effective=effective)
+        convert_initial_storage(case, id_map, effective=effective, filling=filling)
 
     [diagnostic] = found
     assert diagnostic.code == "decomp-dead-volume-filling-unconverted"
     assert diagnostic.table is not None
-    assert diagnostic.table.rows == [[2, "B", 4.5]]
+    assert diagnostic.table.rows == [[2, "B", 4.5, 1]]
 
 
 def test_plants_on_the_artificial_gauge_are_reported() -> None:
