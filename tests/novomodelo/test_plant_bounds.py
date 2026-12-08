@@ -1,5 +1,6 @@
 """Tests for the plant bounds reader: the dump first, the case files for the
-rest, each stage's bound the hours-weighted mean of its blocks."""
+rest, each stage's bound the hours-weighted mean of its blocks, and a plant's
+pumped and diverted flows the sum of the bounds of the flows they aggregate."""
 
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from tests.novomodelo_output_builders import (
     write_stages_json,
 )
 
-HYDRO, THERMAL = 0, 1
+HYDRO, THERMAL, PUMPING = 0, 1, 4
 (
     STORAGE_MIN,
     STORAGE_MAX,
@@ -37,6 +38,7 @@ HYDRO, THERMAL = 0, 1
     GENERATION_MIN,
     GENERATION_MAX,
 ) = range(8)
+FLOW_MIN, FLOW_MAX = 8, 9
 
 _DUMP_FILE = "output/training/dictionaries/bounds.parquet"
 _DUMP_EFFECT = (
@@ -54,6 +56,10 @@ _DUMP_SCHEMA = {
 }
 _ONE_STAGE = {0: [(0, 744.0)]}
 _TWO_BLOCKS = [(0, 100.0), (1, 300.0)]
+_PUMPED_OUT = ("min_pumped_out_m3s", "max_pumped_out_m3s")
+_PUMPED_IN = ("min_pumped_in_m3s", "max_pumped_in_m3s")
+_DIVERTED_IN = ("min_diverted_inflow_m3s", "max_diverted_inflow_m3s")
+_NO_BOUND = (None, None)
 
 Row = tuple[int, int, int, int | None, int, float]
 
@@ -73,6 +79,24 @@ def _hydro(hydro_id: int, **extra: object) -> dict[str, object]:
         },
         **extra,
     }
+
+
+def _station(
+    station_id: int, source: int, destination: int, **flow: float | None
+) -> dict[str, object]:
+    return {
+        "id": station_id,
+        "name": f"P{station_id}",
+        "source_hydro_id": source,
+        "destination_hydro_id": destination,
+        "flow": flow,
+    }
+
+
+def _write_stations(case_dir: Path, stations: list[dict[str, object]]) -> None:
+    (case_dir / "system" / "pumping_stations.json").write_text(
+        json.dumps({"pumping_stations": stations}), encoding="utf-8"
+    )
 
 
 def _thermal(thermal_id: int) -> dict[str, object]:
@@ -170,6 +194,12 @@ def test_the_dump_gives_the_storage_turbined_outflow_and_generation_bounds_of_a_
         "max_spillage_m3s": None,
         "min_diverted_outflow_m3s": None,
         "max_diverted_outflow_m3s": 0.0,
+        "min_diverted_inflow_m3s": None,
+        "max_diverted_inflow_m3s": None,
+        "min_pumped_out_m3s": None,
+        "max_pumped_out_m3s": None,
+        "min_pumped_in_m3s": None,
+        "max_pumped_in_m3s": None,
     }
     assert collected == []
 
@@ -500,6 +530,12 @@ def test_without_the_dump_every_hydro_bound_comes_from_the_case_files(
         "max_spillage_m3s": 80.0,
         "min_diverted_outflow_m3s": None,
         "max_diverted_outflow_m3s": 30.0,
+        "min_diverted_inflow_m3s": None,
+        "max_diverted_inflow_m3s": None,
+        "min_pumped_out_m3s": None,
+        "max_pumped_out_m3s": None,
+        "min_pumped_in_m3s": None,
+        "max_pumped_in_m3s": None,
     }
     columns = (
         "min_storage_hm3",
@@ -623,6 +659,9 @@ def test_every_plant_and_stage_has_one_row(tmp_path: Path) -> None:
         "generation_mw",
         "spillage_m3s",
         "diverted_outflow_m3s",
+        "diverted_inflow_m3s",
+        "pumped_out_m3s",
+        "pumped_in_m3s",
     ]
     assert THERMAL_BOUND_COLUMNS == {
         "generation_mw": ("min_generation_mw", "max_generation_mw")
@@ -767,3 +806,234 @@ def test_an_absent_constraints_file_is_no_finding(tmp_path: Path) -> None:
 
     assert collected == []
     assert _cells(bounds.hydro, 1, 0, "max_turbined_m3s") == (60.0,)
+
+
+def test_a_station_bound_is_the_pumped_out_bound_of_its_source(tmp_path: Path) -> None:
+    output_dir = _case(tmp_path, hydros=[_hydro(1), _hydro(2)], stage_blocks=_ONE_STAGE)
+    _write_stations(tmp_path, [_station(7, 1, 2, min_m3s=3.0, max_m3s=100.0)])
+
+    bounds, _ = _read(output_dir)
+
+    assert _cells(bounds.hydro, 1, 0, *_PUMPED_OUT) == (3.0, 100.0)
+    assert _cells(bounds.hydro, 2, 0, *_PUMPED_OUT) == _NO_BOUND
+
+
+def test_a_station_bound_is_the_pumped_in_bound_of_its_destination(
+    tmp_path: Path,
+) -> None:
+    output_dir = _case(tmp_path, hydros=[_hydro(1), _hydro(2)], stage_blocks=_ONE_STAGE)
+    _write_stations(tmp_path, [_station(7, 1, 2, min_m3s=3.0, max_m3s=100.0)])
+
+    bounds, _ = _read(output_dir)
+
+    assert _cells(bounds.hydro, 2, 0, *_PUMPED_IN) == (3.0, 100.0)
+    assert _cells(bounds.hydro, 1, 0, *_PUMPED_IN) == _NO_BOUND
+
+
+def test_two_stations_at_one_plant_add_their_bounds(tmp_path: Path) -> None:
+    output_dir = _case(
+        tmp_path, hydros=[_hydro(1), _hydro(2), _hydro(3)], stage_blocks=_ONE_STAGE
+    )
+    _write_stations(
+        tmp_path,
+        [
+            _station(7, 1, 3, min_m3s=2.0, max_m3s=100.0),
+            _station(8, 1, 2, min_m3s=1.0, max_m3s=50.0),
+            _station(9, 2, 3, min_m3s=4.0, max_m3s=20.0),
+        ],
+    )
+
+    bounds, _ = _read(output_dir)
+
+    assert _cells(bounds.hydro, 1, 0, *_PUMPED_OUT) == (3.0, 150.0)
+    assert _cells(bounds.hydro, 3, 0, *_PUMPED_IN) == (6.0, 120.0)
+    assert _cells(bounds.hydro, 2, 0, *_PUMPED_OUT) == (4.0, 20.0)
+    assert _cells(bounds.hydro, 2, 0, *_PUMPED_IN) == (1.0, 50.0)
+
+
+def test_a_side_unbounded_at_one_summed_station_is_unbounded_at_the_plant(
+    tmp_path: Path,
+) -> None:
+    output_dir = _case(
+        tmp_path,
+        hydros=[_hydro(1), _hydro(2)],
+        stage_blocks={stage: [(0, 744.0)] for stage in range(3)},
+    )
+    _write_stations(
+        tmp_path,
+        [
+            _station(7, 1, 2, min_m3s=1.0, max_m3s=100.0),
+            _station(8, 1, 2, min_m3s=2.0, max_m3s=50.0),
+        ],
+    )
+    _write_constraints(
+        tmp_path,
+        "pumping_bounds",
+        [
+            {
+                "pumping_station_id": 8,
+                "stage_id": 1,
+                "block_id": None,
+                "max_m3s": 99999.0,
+            }
+        ],
+    )
+
+    bounds, _ = _read(output_dir)
+
+    expected = [(3.0, 150.0), (3.0, None), (3.0, 150.0)]
+    assert [_cells(bounds.hydro, 1, s, *_PUMPED_OUT) for s in range(3)] == expected
+    assert [_cells(bounds.hydro, 2, s, *_PUMPED_IN) for s in range(3)] == expected
+
+
+def test_the_dump_gives_the_flow_bounds_of_a_station_block_hours_weighted(
+    tmp_path: Path,
+) -> None:
+    output_dir = _case(
+        tmp_path, hydros=[_hydro(1), _hydro(2)], stage_blocks={0: _TWO_BLOCKS}
+    )
+    _write_stations(tmp_path, [_station(7, 1, 2, min_m3s=9.0, max_m3s=900.0)])
+    _write_dump(
+        tmp_path,
+        [
+            (PUMPING, 7, 0, None, FLOW_MIN, 2.0),
+            (PUMPING, 7, 0, None, FLOW_MAX, 100.0),
+            (PUMPING, 7, 0, 1, FLOW_MAX, 60.0),
+        ],
+    )
+    _write_constraints(
+        tmp_path,
+        "pumping_bounds",
+        [{"pumping_station_id": 7, "stage_id": 0, "block_id": None, "max_m3s": 5.0}],
+    )
+
+    bounds, collected = _read(output_dir)
+
+    expected = (2.0, (100 * 100.0 + 300 * 60.0) / 400)
+    assert _cells(bounds.hydro, 1, 0, *_PUMPED_OUT) == pytest.approx(expected)
+    assert _cells(bounds.hydro, 2, 0, *_PUMPED_IN) == pytest.approx(expected)
+    assert collected == []
+
+
+def test_without_the_dump_a_station_takes_its_case_bounds(tmp_path: Path) -> None:
+    output_dir = _case(
+        tmp_path,
+        hydros=[_hydro(1), _hydro(2)],
+        stage_blocks={stage: _TWO_BLOCKS for stage in range(3)},
+    )
+    _write_stations(tmp_path, [_station(7, 1, 2, min_m3s=1.0, max_m3s=80.0)])
+    _write_constraints(
+        tmp_path,
+        "pumping_bounds",
+        [
+            {"pumping_station_id": 7, "stage_id": 1, "block_id": None, "max_m3s": 60.0},
+            {
+                "pumping_station_id": 7,
+                "stage_id": 2,
+                "block_id": 1,
+                "min_m3s": 0.0,
+                "max_m3s": 20.0,
+            },
+        ],
+    )
+
+    bounds, _ = _read(output_dir)
+
+    assert _cells(bounds.hydro, 1, 0, *_PUMPED_OUT) == (1.0, 80.0)
+    assert _cells(bounds.hydro, 1, 1, *_PUMPED_OUT) == (1.0, 60.0)
+    assert _cells(bounds.hydro, 2, 2, *_PUMPED_IN) == pytest.approx(
+        ((100 * 1.0 + 300 * 0.0) / 400, (100 * 80.0 + 300 * 20.0) / 400)
+    )
+
+
+def test_a_plant_without_a_station_has_no_pumped_bound(tmp_path: Path) -> None:
+    output_dir = _case(
+        tmp_path,
+        hydros=[_hydro(1), _hydro(2), _hydro(3)],
+        stage_blocks={stage: [(0, 744.0)] for stage in range(2)},
+    )
+    _write_stations(tmp_path, [_station(7, 1, 2, min_m3s=3.0, max_m3s=100.0)])
+
+    bounds, _ = _read(output_dir)
+
+    for stage in range(2):
+        assert _cells(bounds.hydro, 3, stage, *_PUMPED_OUT, *_PUMPED_IN) == (
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+def test_the_diverted_inflow_bound_sums_the_channels_into_the_plant(
+    tmp_path: Path,
+) -> None:
+    output_dir = _case(
+        tmp_path,
+        hydros=[
+            _hydro(1, diversion={"downstream_id": 3, "max_flow_m3s": 20.0}),
+            _hydro(2, diversion={"downstream_id": 3, "max_flow_m3s": 30.0}),
+            _hydro(3),
+        ],
+        stage_blocks={stage: [(0, 744.0)] for stage in range(3)},
+    )
+    _write_dump(tmp_path, [])
+    _write_constraints(
+        tmp_path,
+        "hydro_bounds",
+        [
+            {"hydro_id": 1, "stage_id": 1, "block_id": None, "min_diversion_m3s": 5.0},
+            {"hydro_id": 2, "stage_id": 1, "block_id": None, "min_diversion_m3s": 2.0},
+            {"hydro_id": 1, "stage_id": 2, "block_id": None, "min_diversion_m3s": 5.0},
+        ],
+    )
+
+    bounds, _ = _read(output_dir)
+
+    assert [_cells(bounds.hydro, 3, s, *_DIVERTED_IN) for s in range(3)] == [
+        (None, 50.0),
+        (7.0, 50.0),
+        (None, 50.0),
+    ]
+    assert _cells(bounds.hydro, 1, 0, *_DIVERTED_IN) == _NO_BOUND
+
+
+def test_a_channel_without_a_maximum_leaves_the_diverted_inflow_unbounded(
+    tmp_path: Path,
+) -> None:
+    output_dir = _case(
+        tmp_path,
+        hydros=[
+            _hydro(1, diversion={"downstream_id": 3, "max_flow_m3s": None}),
+            _hydro(2, diversion={"downstream_id": 3, "max_flow_m3s": 30.0}),
+            _hydro(3),
+        ],
+        stage_blocks={stage: [(0, 744.0)] for stage in range(2)},
+    )
+    _write_dump(tmp_path, [])
+    _write_constraints(
+        tmp_path,
+        "hydro_bounds",
+        [{"hydro_id": 1, "stage_id": 1, "block_id": None, "max_diversion_m3s": 40.0}],
+    )
+
+    bounds, _ = _read(output_dir)
+
+    assert _cells(bounds.hydro, 3, 0, *_DIVERTED_IN) == _NO_BOUND
+    assert _cells(bounds.hydro, 3, 1, *_DIVERTED_IN) == (None, 70.0)
+
+
+def test_a_case_without_pumping_stations_is_no_finding(tmp_path: Path) -> None:
+    output_dir = _case(tmp_path, hydros=[_hydro(1), _hydro(2)], stage_blocks=_ONE_STAGE)
+    _write_dump(tmp_path, [])
+
+    bounds, collected = _read(output_dir)
+
+    assert collected == []
+    for plant in (1, 2):
+        assert _cells(bounds.hydro, plant, 0, *_PUMPED_OUT, *_PUMPED_IN) == (
+            None,
+            None,
+            None,
+            None,
+        )

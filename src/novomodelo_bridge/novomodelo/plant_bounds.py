@@ -12,14 +12,17 @@ block-hours-weighted mean of its blocks, the weighting of the simulated series
 it is drawn against, never the stage row alone and never a single block. A side
 with no value, or an unbounded one, in any block is unbounded for the stage: a
 null cell, drawn as no line. A plant without a diversion channel keeps a closed
-diversion whatever an override says.
+diversion whatever an override says. A plant's pumped-out, pumped-in and
+diverted-inflow bounds are the sums of the bounds of the flows it aggregates,
+its stations' (from the dump, else the case files) and its diversion channels',
+each side null when any summed flow is unbounded there or the plant has none.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +40,7 @@ from novomodelo_bridge.novomodelo.readers import (
     _missing_columns,
     read_novomodelo_block_hours,
     read_novomodelo_hydros,
+    read_novomodelo_pumping_stations,
     read_novomodelo_thermals,
 )
 
@@ -53,6 +57,9 @@ HYDRO_BOUND_COLUMNS: Mapping[str, tuple[str, str]] = {
         "min_diverted_outflow_m3s",
         "max_diverted_outflow_m3s",
     ),
+    "diverted_inflow_m3s": ("min_diverted_inflow_m3s", "max_diverted_inflow_m3s"),
+    "pumped_out_m3s": ("min_pumped_out_m3s", "max_pumped_out_m3s"),
+    "pumped_in_m3s": ("min_pumped_in_m3s", "max_pumped_in_m3s"),
 }
 
 #: Each thermal simulation column that has bounds, with its (min, max) bound columns.
@@ -60,7 +67,13 @@ THERMAL_BOUND_COLUMNS: Mapping[str, tuple[str, str]] = {
     "generation_mw": ("min_generation_mw", "max_generation_mw"),
 }
 
-_HYDRO_COLUMNS = [c for pair in HYDRO_BOUND_COLUMNS.values() for c in pair]
+_AGGREGATE_COLUMNS = ("diverted_inflow_m3s", "pumped_out_m3s", "pumped_in_m3s")
+_HYDRO_COLUMNS = [
+    c
+    for key, pair in HYDRO_BOUND_COLUMNS.items()
+    if key not in _AGGREGATE_COLUMNS
+    for c in pair
+]
 _THERMAL_COLUMNS = [c for pair in THERMAL_BOUND_COLUMNS.values() for c in pair]
 _STORAGE_COLUMNS = HYDRO_BOUND_COLUMNS["storage_final_hm3"]
 
@@ -76,7 +89,7 @@ _DUMP_REQUIRED = (
     "bound_type_code",
     "bound_value",
 )
-_DUMP_HYDRO, _DUMP_THERMAL = 0, 1
+_DUMP_HYDRO, _DUMP_THERMAL, _DUMP_PUMPING = 0, 1, 4
 _HYDRO_DUMP_CODES = {
     0: "min_storage_hm3",
     1: "max_storage_hm3",
@@ -88,6 +101,7 @@ _HYDRO_DUMP_CODES = {
     7: "max_generation_mw",
 }
 _THERMAL_DUMP_CODES = {6: "min_generation_mw", 7: "max_generation_mw"}
+_PUMPING_DUMP_CODES = {8: "min_flow_m3s", 9: "max_flow_m3s"}
 
 #: Bound column to its place in a plant of ``hydros.json`` / ``thermals.json``.
 _HYDRO_PLANT_VALUES: Mapping[str, tuple[str, str]] = {
@@ -107,19 +121,28 @@ _THERMAL_PLANT_VALUES: Mapping[str, tuple[str, str]] = {
     "min_generation_mw": ("generation", "min_mw"),
     "max_generation_mw": ("generation", "max_mw"),
 }
+_STATION_PLANT_VALUES: Mapping[str, tuple[str, str]] = {
+    "min_flow_m3s": ("flow", "min_m3s"),
+    "max_flow_m3s": ("flow", "max_m3s"),
+}
+_STATION_COLUMNS = list(_STATION_PLANT_VALUES)
 
 #: Constraints-file column to its bound column.
 _HYDRO_FILE_COLUMNS: Mapping[str, str] = {
     **{
         c: c
         for key, pair in HYDRO_BOUND_COLUMNS.items()
-        if key != "diverted_outflow_m3s"
+        if key not in ("diverted_outflow_m3s", *_AGGREGATE_COLUMNS)
         for c in pair
     },
     "min_diversion_m3s": "min_diverted_outflow_m3s",
     "max_diversion_m3s": "max_diverted_outflow_m3s",
 }
 _THERMAL_FILE_COLUMNS: Mapping[str, str] = {c: c for c in _THERMAL_COLUMNS}
+_PUMPING_FILE_COLUMNS: Mapping[str, str] = {
+    "min_m3s": "min_flow_m3s",
+    "max_m3s": "max_flow_m3s",
+}
 
 #: One bound value of one plant: ``block_id`` is null on a stage row.
 _OVERRIDE_SCHEMA = pl.Schema(
@@ -156,10 +179,13 @@ def read_novomodelo_plant_bounds(novomodelo_output_dir: Path) -> PlantBounds:
     An absent dump is one ``report-file-missing`` note, and one without a column
     the reader needs one ``report-file-unreadable`` warning; either way the case
     files give every bound. A dump or constraints file that does not parse raises
-    :class:`NovomodeloReadError`; an absent constraints file is no finding.
+    :class:`NovomodeloReadError`; an absent constraints file is no finding. The
+    pumping stations' findings are those of
+    :func:`read_novomodelo_pumping_stations`.
     """
     hydros = read_novomodelo_hydros(novomodelo_output_dir)
     thermals = read_novomodelo_thermals(novomodelo_output_dir)
+    stations = read_novomodelo_pumping_stations(novomodelo_output_dir)
     dump = _read_dump(novomodelo_output_dir)
     constraints_dir = case_dir_for(novomodelo_output_dir) / "constraints"
     hydro_case = _constraint_rows(
@@ -168,8 +194,14 @@ def read_novomodelo_plant_bounds(novomodelo_output_dir: Path) -> PlantBounds:
     thermal_case = _constraint_rows(
         constraints_dir / "thermal_bounds.parquet", "thermal_id", _THERMAL_FILE_COLUMNS
     )
+    pumping_case = _constraint_rows(
+        constraints_dir / "pumping_bounds.parquet",
+        "pumping_station_id",
+        _PUMPING_FILE_COLUMNS,
+    )
     hydro_dump = _dump_rows(dump, _DUMP_HYDRO, _HYDRO_DUMP_CODES)
     thermal_dump = _dump_rows(dump, _DUMP_THERMAL, _THERMAL_DUMP_CODES)
+    pumping_dump = _dump_rows(dump, _DUMP_PUMPING, _PUMPING_DUMP_CODES)
     stage_blocks = _stage_blocks(
         read_novomodelo_block_hours(novomodelo_output_dir),
         [pl.concat([hydro_dump, thermal_dump]), pl.concat([hydro_case, thermal_case])],
@@ -193,7 +225,19 @@ def read_novomodelo_plant_bounds(novomodelo_output_dir: Path) -> PlantBounds:
         thermal_case,
         stage_blocks,
     )
-    return PlantBounds(hydro=_close_missing_diversions(hydro, hydros), thermal=thermal)
+    station = _kind_bounds(
+        stations,
+        _STATION_COLUMNS,
+        _STATION_PLANT_VALUES,
+        pumping_dump,
+        _PUMPING_DUMP_CODES.values() if usable else (),
+        pumping_case,
+        stage_blocks,
+    )
+    hydro = _close_missing_diversions(hydro, hydros)
+    return PlantBounds(
+        hydro=_with_flow_sums(hydro, hydros, stations, station), thermal=thermal
+    )
 
 
 def _read_dump(novomodelo_output_dir: Path) -> pl.DataFrame | None:
@@ -328,8 +372,9 @@ def _kind_bounds(
     case_rows: pl.DataFrame,
     stage_blocks: pl.DataFrame,
 ) -> pl.DataFrame:
-    """One row per plant and stage of *columns*: those in *dump_columns* from
-    *dump_rows* alone, the rest from the plants' own values and *case_rows*."""
+    """One row per plant (or station) and stage of *columns*: those in
+    *dump_columns* from *dump_rows* alone, the rest from the plants' own values
+    and *case_rows*."""
     schema = pl.Schema(
         {
             "entity_id": pl.Int64,
@@ -428,4 +473,82 @@ def _close_missing_diversions(hydro: pl.DataFrame, hydros: list[dict]) -> pl.Dat
         .then(0.0)
         .otherwise(pl.col("max_diverted_outflow_m3s"))
         .alias("max_diverted_outflow_m3s")
+    )
+
+
+def _with_flow_sums(
+    hydro: pl.DataFrame,
+    hydros: list[dict],
+    stations: list[dict],
+    station: pl.DataFrame,
+) -> pl.DataFrame:
+    """*hydro* with the diverted-inflow, pumped-out and pumped-in bounds: the
+    sum over the diversion channels into a plant, the stations it is the source
+    of and the stations it is the destination of, from *station*'s flow bounds.
+
+    A station or channel whose plant is not in *hydro* sums into no plant.
+    """
+    channels = pl.DataFrame(
+        [
+            {"entity_id": plant["id"], "plant": plant["diversion"]["downstream_id"]}
+            for plant in hydros
+            if (plant.get("diversion") or {}).get("downstream_id") is not None
+        ],
+        schema={"entity_id": pl.Int64, "plant": pl.Int64},
+    )
+    links = pl.DataFrame(
+        [
+            {
+                "entity_id": s["id"],
+                "source": s["source_hydro_id"],
+                "destination": s["destination_hydro_id"],
+            }
+            for s in stations
+        ],
+        schema={"entity_id": pl.Int64, "source": pl.Int64, "destination": pl.Int64},
+    )
+    flows = station.join(links, on="entity_id")
+    sums = [
+        _flow_sums(
+            hydro.join(channels, on="entity_id"),
+            "plant",
+            HYDRO_BOUND_COLUMNS["diverted_outflow_m3s"],
+            HYDRO_BOUND_COLUMNS["diverted_inflow_m3s"],
+        ),
+        _flow_sums(
+            flows, "source", _STATION_COLUMNS, HYDRO_BOUND_COLUMNS["pumped_out_m3s"]
+        ),
+        _flow_sums(
+            flows,
+            "destination",
+            _STATION_COLUMNS,
+            HYDRO_BOUND_COLUMNS["pumped_in_m3s"],
+        ),
+    ]
+    for total in sums:
+        hydro = hydro.join(
+            total, on=["entity_id", "stage_id"], how="left", maintain_order="left"
+        )
+    return hydro
+
+
+def _flow_sums(
+    flows: pl.DataFrame, plant: str, bounds: Sequence[str], names: Sequence[str]
+) -> pl.DataFrame:
+    """The sum of each of *bounds* over the *flows* of each plant of the *plant*
+    column and stage, as the matching of *names*.
+
+    A side is null when any summed flow is null on it: a polars sum skips nulls,
+    which would read an unbounded flow as no flow.
+    """
+    return (
+        flows.group_by(plant, "stage_id")
+        .agg(
+            pl.when(pl.col(bound).is_null().any())
+            .then(None)
+            .otherwise(pl.col(bound).sum())
+            .alias(name)
+            for bound, name in zip(bounds, names, strict=True)
+        )
+        .rename({plant: "entity_id"})
     )
