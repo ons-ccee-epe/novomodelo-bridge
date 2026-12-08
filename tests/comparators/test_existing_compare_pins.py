@@ -122,7 +122,7 @@ _CONSOLE_SUMMARY_DECOMP = (
 )
 
 _REPORT_DECOMP_SHA256 = (
-    "71ec671f702ac1e762f4dfd726bae021ec89d190cefbdc1f9a967d26f2a12c56"
+    "11aa1dbfa409da87287876a201f3e5ba5091675c892517d809b79676d230ea33"
 )
 _REPORT_TITLE_NEWAVE = "Novomodelo vs NEWAVE Results Comparison"
 _REPORT_TITLE_DECOMP = "Novomodelo vs DECOMP Results Comparison"

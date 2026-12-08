@@ -166,8 +166,9 @@ class SolvedCaseSpec:
 
     Entity ids are ``id_offset`` plus the entity's position in its tuple, so two
     specs with equal names and different offsets disagree on every id. Every
-    hydro sits on the first bus and every thermal on the last. *lines* holds
-    ``(line name, source bus name, target bus name)``. ``"pre_0_14"`` selects
+    hydro sits on the first bus and every thermal on the last. From two hydros on,
+    one pumping station moves water from the first hydro to the second. *lines*
+    holds ``(line name, source bus name, target bus name)``. ``"pre_0_14"`` selects
     the convergence columns of novomodelo before 0.14. *scale* multiplies the
     convergence bounds and their standard deviation, and every simulated
     flow, price and cost. A simulated value depends on the entity's position,
@@ -209,7 +210,8 @@ _BLOCK_HOURS = 744.0
 def build_solved_case(case_dir: Path, spec: SolvedCaseSpec = SolvedCaseSpec()) -> Path:
     """Write the case-level files, training files, simulation partitions and
     FPHA hyperplanes of a solved case under *case_dir* and return
-    ``case_dir / "output"``.
+    ``case_dir / "output"``. A spec with two hydros or more also gets the
+    station of :class:`SolvedCaseSpec` and its simulated pumped flow.
 
     Raises :class:`ValueError` before writing when *spec* names a line bus
     outside ``spec.buses`` or a ``convergence_schema`` or ``version_key`` this
@@ -245,6 +247,22 @@ def _check_spec(spec: SolvedCaseSpec) -> None:
                 f"line {name!r} joins {source!r} to {target!r}, "
                 f"not both in spec.buses {spec.buses}"
             )
+
+
+def _pumping_stations(spec: SolvedCaseSpec) -> list[dict[str, Any]]:
+    if len(spec.hydros) < 2:
+        return []
+    return [
+        {
+            "id": spec.id_offset,
+            "name": "PUMP_A",
+            "bus_id": spec.id_offset,
+            "source_hydro_id": spec.id_offset,
+            "destination_hydro_id": spec.id_offset + 1,
+            "consumption_mw_per_m3s": 0.5,
+            "flow": {"min_m3s": 0.0, "max_m3s": 100.0},
+        }
+    ]
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -315,6 +333,8 @@ def _write_system(case_dir: Path, spec: SolvedCaseSpec) -> None:
     )
     _write_json(system / "thermals.json", {"thermals": thermals})
     _write_json(system / "lines.json", {"lines": lines})
+    if stations := _pumping_stations(spec):
+        _write_json(system / "pumping_stations.json", {"pumping_stations": stations})
     if spec.non_controllables:
         _write_json(
             system / "non_controllable_sources.json",
@@ -387,6 +407,10 @@ _HYDRO_BASES: dict[str, float] = {
     "water_withdrawal_violation_pos_m3s": 0.0,
     "water_withdrawal_violation_neg_m3s": 0.0,
     "inflow_nonnegativity_slack_m3s": 0.0,
+    "diverted_outflow_m3s": 0.0,
+    "diverted_inflow_m3s": 0.0,
+    "turbined_slack_m3s": 0.0,
+    "outflow_slack_below_m3s": 0.0,
 }
 _HYDRO_BUS_COLUMNS = (
     "stage_id",
@@ -397,6 +421,7 @@ _HYDRO_BUS_COLUMNS = (
     "generation_mwh",
 )
 _THERMAL_BASES: dict[str, float] = {"generation_mw": 150.0}
+_PUMPING_BASES: dict[str, float] = {"pumped_flow_m3s": 10.0}
 _BUS_BASES: dict[str, float] = {
     "spot_price": 100.0,
     "deficit_mw": 0.0,
@@ -526,6 +551,13 @@ def _write_simulation(output: Path, spec: SolvedCaseSpec) -> None:
                 len(spec.non_controllables),
                 "non_controllable_id",
                 _NON_CONTROLLABLE_BASES,
+            ),
+            "pumping_stations": _rows(
+                spec,
+                scenario,
+                len(_pumping_stations(spec)),
+                "pumping_station_id",
+                _PUMPING_BASES,
             ),
             "costs": _cost_rows(spec, scenario),
         }
