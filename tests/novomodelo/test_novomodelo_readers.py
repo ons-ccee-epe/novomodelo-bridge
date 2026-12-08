@@ -90,7 +90,7 @@ from novomodelo_bridge.novomodelo.readers import (
     scan_simulation_entity,
     split_plant_row,
 )
-from tests.conftest import hydro_with_group
+from tests.conftest import finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
     write_corrupt_parquet,
     write_corrupt_sim_parquet,
@@ -220,7 +220,7 @@ class TestCliExitCodeTwoOnNovomodeloReadError:
         from novomodelo_bridge.cli.compare import _run_newave_comparison
 
         args = CompareArgs(
-            source_dir=tmp_path / "newave",
+            source_dir=finished_run(tmp_path / "newave", "newave"),
             novomodelo_output_dir=tmp_path / "output",
             tolerance=1e-2,
             format=None,

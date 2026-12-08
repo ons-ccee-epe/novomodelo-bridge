@@ -55,6 +55,7 @@ from novomodelo_bridge.comparators.verdict import CompareVerdict, build_compare_
 from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 from tests import golden_utils
 from tests.comparators.conftest import _extract_tab_content
+from tests.conftest import finished_run
 from tests.dashboard.test_chart_helpers import (
     _report_fixture_pct,
     _report_fixture_results,
@@ -355,7 +356,7 @@ def _invoke_compare_newave(
     argv = [
         "compare",
         "newave",
-        str(novomodelo_dir.parent / "nw"),
+        str(finished_run(novomodelo_dir.parent / "nw", "newave")),
         str(novomodelo_dir),
         *argv_tail,
     ]

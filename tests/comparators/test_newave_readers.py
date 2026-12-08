@@ -37,8 +37,10 @@ from novomodelo_bridge.comparators.newave.readers import (
     read_pmo_convergence,
     read_pmo_cost_breakdown,
     read_pmo_productivity_detail,
+    require_run_results,
 )
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.errors import SourceRunIncompleteError
 from tests.conftest import make_nw_files
 
 
@@ -538,3 +540,26 @@ class TestNwlistopBlockCmo:
             ["cmarg001.out", "ValueError: bad table"],
             ["cmarg002.out", "ValueError: bad table"],
         ]
+
+
+class TestRequireRunResults:
+    """`require_run_results`: a NEWAVE directory without any ``MEDIAS-*.CSV``
+    has nothing to compare."""
+
+    def test_the_fixture_case_lets_the_comparison_run(self) -> None:
+        require_run_results(_FIXTURE_DIR)
+
+    def test_a_lowercase_table_counts(self, tmp_path: Path) -> None:
+        (tmp_path / "medias-ree.csv").touch()
+
+        require_run_results(tmp_path)
+
+    def test_pmo_alone_is_refused(self, tmp_path: Path) -> None:
+        (tmp_path / "pmo.dat").write_bytes((_FIXTURE_DIR / "pmo.dat").read_bytes())
+
+        with pytest.raises(
+            SourceRunIncompleteError, match=r"\(MEDIAS-\*\.CSV\)"
+        ) as exc:
+            require_run_results(tmp_path)
+
+        assert exc.value.path == str(tmp_path)

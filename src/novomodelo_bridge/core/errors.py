@@ -104,6 +104,14 @@ class NovomodeloPartitionMissingError(BridgeError):
         self.path = path
 
 
+class SourceRunIncompleteError(BridgeError):
+    """A source-model run left none of the result tables a comparison reads."""
+
+    def __init__(self, message: str, *, path: str | None = None) -> None:
+        super().__init__(message)
+        self.path = path
+
+
 class OutputWriteError(BridgeError):
     """A command could not write the file it produces."""
 
@@ -155,6 +163,11 @@ _TYPE_MAP: dict[type[BaseException], tuple[str, str | None]] = {
         "source-unsupported",
         "Change the named field as the message says: the source model accepts "
         "this value, but the conversion does not convert it.",
+    ),
+    SourceRunIncompleteError: (
+        "source-run-incomplete",
+        "Fix what stopped the run, run the source model on the deck again, and "
+        "compare once it finishes.",
     ),
     NovomodeloOutputError: (
         "novomodelo-output-unreadable",

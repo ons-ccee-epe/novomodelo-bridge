@@ -336,6 +336,37 @@ def branching_vazoes() -> Generator[None]:
 DECOMP_MINI_DECK = Path(__file__).parent / "decks" / "decomp_mini"
 NEWAVE_MINI_DECK = Path(__file__).parent / "decks" / "newave_mini"
 
+#: A result table a finished run of each track writes and ``compare`` does not
+#: read: an empty one passes ``require_run_results`` and leaves a comparison
+#: that runs for real unchanged.
+_UNREAD_RUN_TABLE = {"newave": "MEDIAS-REE.CSV", "decomp": "dec_oper_usie.csv"}
+
+
+def finished_run(directory: Path, track: str) -> Path:
+    """*directory*, created if absent, holding a result table of a finished
+    *track* run, as ``compare`` requires of its source directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / _UNREAD_RUN_TABLE[track]).touch()
+    return directory
+
+
+def finished_run_copy(deck: Path, destination: Path, track: str) -> Path:
+    """A copy of *deck* at *destination*, made a :func:`finished_run`."""
+    shutil.copytree(deck, destination)
+    return finished_run(destination, track)
+
+
+@pytest.fixture
+def decomp_mini_run(tmp_path: Path) -> Path:
+    """A copy of the DECOMP mini-deck holding a finished run's result table."""
+    return finished_run_copy(DECOMP_MINI_DECK, tmp_path / "decomp_run", "decomp")
+
+
+@pytest.fixture
+def newave_mini_run(tmp_path: Path) -> Path:
+    """A copy of the NEWAVE mini-deck holding a finished run's result table."""
+    return finished_run_copy(NEWAVE_MINI_DECK, tmp_path / "newave_run", "newave")
+
 
 @pytest.fixture
 def newave_mini_deck() -> Path:

@@ -98,6 +98,10 @@ novomodelo on them, as both releases change the results.
 
 #### Compare and dashboard
 
+- **BREAKING: `compare newave` and `compare decomp` exit 1 when the source run
+  left no results** (`source-run-incomplete`): no `MEDIAS-*.CSV` or
+  `dec_oper_*.csv`. They reported nothing and exited 0; `compare decomp` now
+  quotes the run's first `relato.rvN` error. Rerun the model, then compare.
 - **`dashboard`'s generic-constraint chart plots the violation's P50 and P90**
   on a second axis. It shades each stage by the share of scenarios that violate
   it, where it shaded every stage that any scenario violated.

@@ -779,6 +779,11 @@ the deck again.
 deterministic tree has too few scenarios to report a spread without
 synthesizing it.
 
+DECOMP writes the operation tables only when its run finishes. When
+`DECOMP_DIR` holds none, the command stops before parsing the deck or its
+reports, exits 1 with the `source-run-incomplete` error and quotes the first
+`ERRO` line of `relato.rvN`, which names what stopped the run.
+
 The case must have been converted from `DECOMP_DIR`: when its hydro plants or
 their names differ from the deck's, the command exits 2 and says how they
 differ. Plants marked `NW` are not compared, since DECOMP does not operate

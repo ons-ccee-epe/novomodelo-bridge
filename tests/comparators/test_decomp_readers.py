@@ -57,9 +57,11 @@ from novomodelo_bridge.comparators.decomp.readers import (
     read_relato_costs,
     read_relato_membership,
     read_relgnl_operation,
+    require_run_results,
 )
 from novomodelo_bridge.comparators.decomp.results import reconcile_kdollars_to_reais
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.errors import SourceRunIncompleteError
 
 _RESULTS_EXCERPT = Path(__file__).resolve().parents[1] / "fixtures" / "decomp_results"
 
@@ -587,6 +589,31 @@ class TestReadRelatoConvergenceDiscovery:
 
 class TestReadRelatoTable:
     """`_read_relato_table`: shared helper behind every relato reader."""
+
+    def test_a_report_is_parsed_once_until_it_changes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        relato = tmp_path / "relato.rv2"
+        relato.write_text("1", encoding="latin-1")
+        table = pd.DataFrame({"iteracao": [1]})
+        parsed: list[str] = []
+
+        def _read(path: str) -> _StubRelatoFile:
+            parsed.append(path)
+            return _StubRelatoFile(
+                convergencia=table,
+                relatorio_operacao_custos=table,
+                uhes_rees_submercados=table,
+            )
+
+        monkeypatch.setattr(Relato, "read", staticmethod(_read))
+        read_relato_convergence(tmp_path)
+        read_relato_costs(tmp_path)
+        read_relato_membership(tmp_path)
+        assert len(parsed) == 1
+        relato.write_text("12", encoding="latin-1")
+        read_relato_convergence(tmp_path)
+        assert len(parsed) == 2
 
     def test_missing_relato_raises(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="relato"):
@@ -1316,3 +1343,52 @@ class TestReadOrNote:
             dx.Severity.WARNING,
         )
         assert warning.summary == f"x.rvN could not be read, so {self._EFFECT}"
+
+
+class TestRequireRunResults:
+    """`require_run_results`: a deck directory without any ``dec_oper_*.csv``
+    is a DECOMP run that left nothing to compare."""
+
+    @pytest.mark.parametrize("name", ["dec_oper_usie.csv", "DEC_OPER_SIST.CSV"])
+    def test_any_operation_table_lets_the_comparison_run(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        (tmp_path / name).touch()
+
+        require_run_results(tmp_path)
+
+    def test_a_table_under_saidas_does_not_count(self, tmp_path: Path) -> None:
+        saidas = tmp_path / "saidas"
+        saidas.mkdir()
+        (saidas / "dec_oper_sist.csv").touch()
+
+        with pytest.raises(SourceRunIncompleteError, match=r"\(dec_oper_\*\.csv\)"):
+            require_run_results(tmp_path)
+
+    def test_without_a_report_no_error_is_quoted(self, tmp_path: Path) -> None:
+        with pytest.raises(SourceRunIncompleteError) as exc_info:
+            require_run_results(tmp_path)
+
+        assert str(exc_info.value).endswith("so there is nothing to compare.")
+        assert exc_info.value.path == str(tmp_path)
+
+    def test_quotes_the_first_error_line_of_the_report(self, tmp_path: Path) -> None:
+        (tmp_path / "relato.rv2").write_bytes(
+            "   LENDO ARQUIVO DE DADOS DE USINAS HIDRAULICAS ...\n"
+            "   ERRO: USINA   SEM  VOLUME MÁXIMO\n"
+            "    ERRO : TIPO DA USINA    2 NAO DEFINIDO\n".encode("latin-1")
+        )
+
+        with pytest.raises(
+            SourceRunIncompleteError,
+            match=r'relato\.rv2 reports is "ERRO: USINA SEM VOLUME MÁXIMO"\.$',
+        ):
+            require_run_results(tmp_path)
+
+    def test_a_report_without_errors_is_not_quoted(self, tmp_path: Path) -> None:
+        (tmp_path / "relato.rv2").write_bytes(b"   LENDO ARQUIVO ...\n   OK!\n")
+
+        with pytest.raises(SourceRunIncompleteError) as exc_info:
+            require_run_results(tmp_path)
+
+        assert "first error" not in str(exc_info.value)

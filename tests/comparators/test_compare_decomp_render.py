@@ -19,7 +19,7 @@ import pytest
 from typer.testing import CliRunner
 
 from novomodelo_bridge.core.errors import FieldParseError
-from tests.conftest import _empty_fake_dataset, _fake_dataset
+from tests.conftest import _empty_fake_dataset, _fake_dataset, finished_run
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
@@ -81,7 +81,13 @@ def _invoke(argv_tail: list[str], monkeypatch: pytest.MonkeyPatch, deck: Path) -
         "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
         lambda *_args, **_kwargs: _two_variable_dataset(),
     )
-    argv = ["compare", "decomp", str(deck), str(deck), *argv_tail]
+    argv = [
+        "compare",
+        "decomp",
+        str(finished_run(deck, "decomp")),
+        str(deck),
+        *argv_tail,
+    ]
     return CliRunner().invoke(app, argv)
 
 
@@ -156,7 +162,8 @@ class TestCompareDecompCommand:
         """The shared ``build_compare_verdict`` headline is the sole terminal
         summary: no per-variable table, no bounds table."""
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(tmp_path)], monkeypatch
+            ["compare", "decomp", str(finished_run(tmp_path, "decomp")), str(tmp_path)],
+            monkeypatch,
         )
         assert result.exit_code == 0
         assert "Operation comparison" not in result.stdout
@@ -168,7 +175,8 @@ class TestCompareDecompCommand:
         """The shared ``build_compare_verdict`` headline, from ``_fake_dataset``'s
         mismatch (``turbined_m3s`` far), is the first line of stdout."""
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(tmp_path)], monkeypatch
+            ["compare", "decomp", str(finished_run(tmp_path, "decomp")), str(tmp_path)],
+            monkeypatch,
         )
         assert result.exit_code == 0
         lines = result.stdout.splitlines()
@@ -178,7 +186,7 @@ class TestCompareDecompCommand:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(tmp_path)],
+            ["compare", "decomp", str(finished_run(tmp_path, "decomp")), str(tmp_path)],
             monkeypatch,
             dataset=_fake_dataset(all_close=True),
         )
@@ -192,7 +200,14 @@ class TestCompareDecompCommand:
         """``_fake_dataset``'s ``turbined_m3s`` row is far while
         ``generation_mw`` is close, so the default fixture reports a mismatch."""
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(tmp_path), "--json"], monkeypatch
+            [
+                "compare",
+                "decomp",
+                str(finished_run(tmp_path, "decomp")),
+                str(tmp_path),
+                "--json",
+            ],
+            monkeypatch,
         )
         assert result.exit_code == 0
         payload = json.loads(result.stdout)
@@ -243,7 +258,13 @@ class TestCompareDecompCommand:
         was already applied upstream when the caller built the dataset), the
         CLI reports ``ok``."""
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(tmp_path), "--json"],
+            [
+                "compare",
+                "decomp",
+                str(finished_run(tmp_path, "decomp")),
+                str(tmp_path),
+                "--json",
+            ],
             monkeypatch,
             dataset=_fake_dataset(all_close=True),
         )
@@ -256,7 +277,13 @@ class TestCompareDecompCommand:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(tmp_path), "--json"],
+            [
+                "compare",
+                "decomp",
+                str(finished_run(tmp_path, "decomp")),
+                str(tmp_path),
+                "--json",
+            ],
             monkeypatch,
             dataset=_empty_fake_dataset(),
         )
@@ -271,7 +298,7 @@ class TestCompareDecompCommand:
     def test_unreadable_output_exits_two(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        decomp_mini_deck: Path,
+        decomp_mini_run: Path,
         tmp_path: Path,
     ) -> None:
         def _boom(*_args: object, **_kwargs: object) -> ComparisonDataset:
@@ -283,14 +310,14 @@ class TestCompareDecompCommand:
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset", _boom
         )
         result = CliRunner().invoke(
-            app, ["compare", "decomp", str(decomp_mini_deck), str(tmp_path)]
+            app, ["compare", "decomp", str(decomp_mini_run), str(tmp_path)]
         )
         assert result.exit_code == 2
 
     def test_field_parse_error_from_dataset_build_exits_one(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        decomp_mini_deck: Path,
+        decomp_mini_run: Path,
         tmp_path: Path,
     ) -> None:
         """A malformed deck field raised inside ``build_decomp_dataset`` (no
@@ -309,7 +336,7 @@ class TestCompareDecompCommand:
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset", _boom
         )
         result = CliRunner().invoke(
-            app, ["compare", "decomp", str(decomp_mini_deck), str(tmp_path)]
+            app, ["compare", "decomp", str(decomp_mini_run), str(tmp_path)]
         )
         assert result.exit_code == 1
 
@@ -318,7 +345,12 @@ class TestCompareDecompCommand:
     ) -> None:
         novomodelo_output_dir = tmp_path / "novomodelo"
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(novomodelo_output_dir)],
+            [
+                "compare",
+                "decomp",
+                str(finished_run(tmp_path, "decomp")),
+                str(novomodelo_output_dir),
+            ],
             monkeypatch,
         )
         assert result.exit_code == 0
@@ -335,7 +367,7 @@ class TestCompareDecompCommand:
             [
                 "compare",
                 "decomp",
-                str(tmp_path),
+                str(finished_run(tmp_path, "decomp")),
                 str(novomodelo_output_dir),
                 "--format",
                 "json",
@@ -362,7 +394,7 @@ class TestCompareDecompCommand:
             [
                 "compare",
                 "decomp",
-                str(tmp_path),
+                str(finished_run(tmp_path, "decomp")),
                 str(tmp_path),
                 "--format",
                 "html",
@@ -389,7 +421,7 @@ class TestCompareDecompCommand:
             [
                 "compare",
                 "decomp",
-                str(tmp_path),
+                str(finished_run(tmp_path, "decomp")),
                 str(tmp_path),
                 "--format",
                 "html",
@@ -407,7 +439,7 @@ class TestCompareDecompCommand:
     def test_partition_missing_output_exits_two(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        decomp_mini_deck: Path,
+        decomp_mini_run: Path,
         tmp_path: Path,
     ) -> None:
         """Regression: NovomodeloPartitionMissingError is neither a
@@ -435,7 +467,7 @@ class TestCompareDecompCommand:
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset", _boom
         )
         result = CliRunner().invoke(
-            app, ["compare", "decomp", str(decomp_mini_deck), str(tmp_path)]
+            app, ["compare", "decomp", str(decomp_mini_run), str(tmp_path)]
         )
         # exit_code == 2 (not 1) proves this is the clean typer.Exit(code=2)
         # path, not an unhandled exception caught by CliRunner's default

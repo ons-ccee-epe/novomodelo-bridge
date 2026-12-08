@@ -28,6 +28,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.conftest import finished_run, finished_run_copy
+
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
 
@@ -167,8 +169,7 @@ class TestCompareNewaveRefusedSourceCase:
     def _refused_deck_and_empty_output(
         newave_mini_deck: Path, tmp_path: Path
     ) -> tuple[Path, Path]:
-        deck = tmp_path / "nw"
-        shutil.copytree(newave_mini_deck, deck)
+        deck = finished_run_copy(newave_mini_deck, tmp_path / "nw", "newave")
         sistema = deck / "sistema.dat"
         text = sistema.read_text(encoding="latin-1")
         assert text.count(" 2   SUL ") == 1
@@ -332,7 +333,7 @@ class TestCompareDecompReadError:
         raise NovomodeloReadError("bad parquet partition")
 
     def test_json_emits_error_envelope_exit_2(
-        self, decomp_mini_deck: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
@@ -340,7 +341,7 @@ class TestCompareDecompReadError:
         )
 
         code, stdout, stderr = _invoke_main(
-            ["compare", "decomp", str(decomp_mini_deck), str(tmp_path), "--json"],
+            ["compare", "decomp", str(decomp_mini_run), str(tmp_path), "--json"],
             monkeypatch,
         )
 
@@ -354,7 +355,7 @@ class TestCompareDecompReadError:
         assert stderr == ""
 
     def test_plain_empty_stdout_stderr_diagnostic_exit_2(
-        self, decomp_mini_deck: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
@@ -362,7 +363,7 @@ class TestCompareDecompReadError:
         )
 
         code, stdout, stderr = _invoke_main(
-            ["compare", "decomp", str(decomp_mini_deck), str(tmp_path)],
+            ["compare", "decomp", str(decomp_mini_run), str(tmp_path)],
             monkeypatch,
         )
 
@@ -394,9 +395,9 @@ class TestCompareDecompCaseIdentity:
         return _fake_decomp_dataset()
 
     def test_case_converted_from_another_deck_exits_2(
-        self, decomp_mini_deck: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        output_dir = self._converted_case_output(decomp_mini_deck, tmp_path)
+        output_dir = self._converted_case_output(decomp_mini_run, tmp_path)
         hydros_path = output_dir.parent / "system" / "hydros.json"
         document = json.loads(hydros_path.read_text(encoding="utf-8"))
         document["hydros"][0]["name"] = "ANOTHER-DECK-PLANT"
@@ -407,7 +408,7 @@ class TestCompareDecompCaseIdentity:
         )
 
         code, stdout, _ = _invoke_main(
-            ["compare", "decomp", str(decomp_mini_deck), str(output_dir), "--json"],
+            ["compare", "decomp", str(decomp_mini_run), str(output_dir), "--json"],
             monkeypatch,
         )
 
@@ -422,23 +423,23 @@ class TestCompareDecompCaseIdentity:
         assert "the deck the case was converted from" in diagnostic["remediation"]
 
     def test_case_converted_from_the_deck_is_compared(
-        self, decomp_mini_deck: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        output_dir = self._converted_case_output(decomp_mini_deck, tmp_path)
+        output_dir = self._converted_case_output(decomp_mini_run, tmp_path)
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
             self._fake_dataset,
         )
 
         code, _, _ = _invoke_main(
-            ["compare", "decomp", str(decomp_mini_deck), str(output_dir), "--json"],
+            ["compare", "decomp", str(decomp_mini_run), str(output_dir), "--json"],
             monkeypatch,
         )
 
         assert code == 0
 
     def test_output_without_a_case_skips_the_check(
-        self, decomp_mini_deck: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         output_dir = tmp_path / "output"
         output_dir.mkdir()
@@ -451,7 +452,7 @@ class TestCompareDecompCaseIdentity:
         )
 
         code, _, _ = _invoke_main(
-            ["compare", "decomp", str(decomp_mini_deck), str(output_dir), "--json"],
+            ["compare", "decomp", str(decomp_mini_run), str(output_dir), "--json"],
             monkeypatch,
         )
 
@@ -489,7 +490,7 @@ def _compare_failure(name: str) -> Exception:
 def test_compare_decomp_exits_1_on_the_source_and_2_on_the_output(
     name: str,
     exit_code: int,
-    decomp_mini_deck: Path,
+    decomp_mini_run: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,7 +504,7 @@ def test_compare_decomp_exits_1_on_the_source_and_2_on_the_output(
     )
 
     code, stdout, _ = _invoke_main(
-        ["compare", "decomp", str(decomp_mini_deck), str(tmp_path), "--json"],
+        ["compare", "decomp", str(decomp_mini_run), str(tmp_path), "--json"],
         monkeypatch,
     )
 
@@ -557,7 +558,7 @@ class TestCompareReportDiagnosticsReachTheRun:
                 "novomodelo_bridge.comparators.newave.results.compare_results",
                 lambda **k: _fake_results_dataset(),
             )
-            source = tmp_path / "nw"
+            source = finished_run(tmp_path / "nw", "newave")
         else:
             monkeypatch.setattr(
                 "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
@@ -585,12 +586,12 @@ class TestCompareReportDiagnosticsReachTheRun:
     def test_json_envelope_and_manifest_carry_it(
         self,
         track: str,
-        decomp_mini_deck: Path,
+        decomp_mini_run: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         code, stdout, _stderr, out_dir = self._invoke(
-            track, tmp_path, monkeypatch, decomp_mini_deck, "--json"
+            track, tmp_path, monkeypatch, decomp_mini_run, "--json"
         )
 
         assert code == 0
@@ -606,12 +607,12 @@ class TestCompareReportDiagnosticsReachTheRun:
     def test_plain_notes_show_it(
         self,
         track: str,
-        decomp_mini_deck: Path,
+        decomp_mini_run: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         code, _stdout, stderr, _out_dir = self._invoke(
-            track, tmp_path, monkeypatch, decomp_mini_deck
+            track, tmp_path, monkeypatch, decomp_mini_run
         )
 
         assert code == 0
@@ -623,12 +624,12 @@ class TestCompareReportDiagnosticsReachTheRun:
     def test_verbose_notes_show_it_in_full(
         self,
         track: str,
-        decomp_mini_deck: Path,
+        decomp_mini_run: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         code, _stdout, stderr, _out_dir = self._invoke(
-            track, tmp_path, monkeypatch, decomp_mini_deck, "-v"
+            track, tmp_path, monkeypatch, decomp_mini_run, "-v"
         )
 
         assert code == 0
@@ -650,7 +651,12 @@ class TestCompareNewaveSuccessStillExitsZero:
         novomodelo_dir.mkdir()
 
         code, _stdout, _stderr = _invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -697,7 +703,13 @@ class TestCompareNewaveSetupFindings:
         novomodelo_dir.mkdir()
 
         code, stdout, _stderr = _invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir), "--json"],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+                "--json",
+            ],
             monkeypatch,
         )
 
@@ -707,3 +719,118 @@ class TestCompareNewaveSetupFindings:
             ("line-bus-unmapped", "warning"),
             ("novomodelo-output-unreadable", "error"),
         ]
+
+
+def _never_built(*_args: object, **_kwargs: object) -> object:
+    raise AssertionError("the comparison was built for a run that left no results")
+
+
+class TestCompareSourceRunIncomplete:
+    """A source directory whose run left none of its result tables stops both
+    tracks with exit 1 before any comparison is built, and writes no report."""
+
+    @staticmethod
+    def _deck_without_results(track: str, tmp_path: Path) -> Path:
+        from tests.conftest import DECOMP_MINI_DECK, NEWAVE_MINI_DECK
+
+        deck = tmp_path / "deck"
+        mini = {"newave": NEWAVE_MINI_DECK, "decomp": DECOMP_MINI_DECK}[track]
+        shutil.copytree(mini, deck)
+        return deck
+
+    @staticmethod
+    def _invoke(
+        track: str,
+        deck: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *extra: str,
+    ) -> tuple[int, str, str, Path]:
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.newave.results.compare_results", _never_built
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
+            _never_built,
+        )
+        novomodelo_dir = tmp_path / "novomodelo"
+        novomodelo_dir.mkdir()
+        out_dir = tmp_path / "artifacts"
+        code, stdout, stderr = _invoke_main(
+            [
+                "compare",
+                track,
+                str(deck),
+                str(novomodelo_dir),
+                "--format",
+                "html,json",
+                "--out-dir",
+                str(out_dir),
+                *extra,
+            ],
+            monkeypatch,
+        )
+        return code, stdout, stderr, out_dir
+
+    @pytest.mark.parametrize(
+        ("track", "tables"), [("newave", "MEDIAS-*.CSV"), ("decomp", "dec_oper_*.csv")]
+    )
+    def test_json_emits_error_envelope_exit_1(
+        self, track: str, tables: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deck = self._deck_without_results(track, tmp_path)
+
+        code, stdout, stderr, out_dir = self._invoke(
+            track, deck, tmp_path, monkeypatch, "--json"
+        )
+
+        assert code == 1
+        document = json.loads(stdout)
+        assert (document["command"], document["status"]) == (
+            f"compare {track}",
+            "error",
+        )
+        [failure] = document["diagnostics"]
+        assert failure["code"] == "source-run-incomplete"
+        assert f"({tables})" in failure["summary"]
+        assert failure["notes"] == [f"file: {deck}"]
+        assert not out_dir.exists()
+        assert stderr == ""
+
+    @pytest.mark.parametrize(
+        ("track", "tables"), [("newave", "MEDIAS-*.CSV"), ("decomp", "dec_oper_*.csv")]
+    )
+    def test_plain_empty_stdout_stderr_diagnostic_exit_1(
+        self, track: str, tables: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deck = self._deck_without_results(track, tmp_path)
+
+        code, stdout, stderr, _out_dir = self._invoke(
+            track, deck, tmp_path, monkeypatch
+        )
+
+        assert code == 1
+        assert stdout == ""
+        assert "Comparison failed" in stderr
+        assert tables in stderr
+
+    def test_decomp_quotes_the_first_error_its_report_prints(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deck = self._deck_without_results("decomp", tmp_path)
+        (deck / "relato.rv2").write_bytes(
+            b"   LENDO ARQUIVO DE DADOS DE USINAS HIDRAULICAS ...\n\n"
+            b"   ERRO: CANAL DE FUGA MED DA USINA CAMARGOS     NAO DEFINIDO\n"
+            b"    ERRO : TIPO DA USINA    1 NAO DEFINIDO NO CADASTRO\n"
+        )
+
+        code, stdout, _stderr, _out_dir = self._invoke(
+            "decomp", deck, tmp_path, monkeypatch, "--json"
+        )
+
+        assert code == 1
+        [failure] = json.loads(stdout)["diagnostics"]
+        assert failure["summary"].endswith(
+            'The first error relato.rv2 reports is "ERRO: CANAL DE FUGA MED DA '
+            'USINA CAMARGOS NAO DEFINIDO".'
+        )

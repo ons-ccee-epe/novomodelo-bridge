@@ -425,6 +425,11 @@ different lengths. With a post-study other than 12 × `num_anos_pos_estudo`, the
 case's lower bound and cost totals are biased down when Q is below it and up when
 above, and at `--post-study-months 0` they leave the post-study out entirely.
 
+nwlistop writes the `MEDIAS-*.CSV` tables from a finished NEWAVE run. When
+`NEWAVE_DIR` holds none, because NEWAVE did not finish or nwlistop was not run
+on its results, the command stops before parsing the deck and exits 1 with the
+`source-run-incomplete` error.
+
 `compare newave` reads the study and post-study months from the
 `conversion_manifest.json` next to the case's `stages.json` and checks that
 the stage count of `stages.json` is their sum. When it is, the comparison
