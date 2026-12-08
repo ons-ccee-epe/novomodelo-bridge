@@ -61,6 +61,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_hydro_means,
     read_novomodelo_hydro_metadata,
     read_novomodelo_hydro_per_stage_bounds,
+    read_novomodelo_hydro_percentiles,
     read_novomodelo_hydro_total_flows,
     read_novomodelo_hydro_withdrawal,
     read_novomodelo_hydros,
@@ -2815,6 +2816,183 @@ class TestThermalPlantDetailSeries:
             for c in pct.columns
             if c.startswith(("generation_cost", "generation_mwh"))
         ]
+        assert collected == []
+
+
+class TestHydroPlantDetailSeries:
+    """compare's hydro detail reads every series the Plant Explorer plots: the flows
+    as each stage's scenario mean over its block hours, the equivalent productivity
+    as the stage's value, and the pumped flows of a case with stations."""
+
+    _FLOW_SERIES: dict[str, tuple[float, float]] = {
+        "diverted_outflow_m3s": (10.0, 30.0),
+        "diverted_inflow_m3s": (20.0, 60.0),
+        "turbined_slack_m3s": (1.0, 5.0),
+        "outflow_slack_below_m3s": (2.0, 6.0),
+        "evaporation_violation_pos_m3s": (0.5, 1.5),
+        "evaporation_violation_neg_m3s": (4.0, 8.0),
+    }
+    _PRODUCTIVITY = {0: 0.8, 1: 0.5}
+
+    @classmethod
+    def _write_run(cls, tmp_path: Path, *, stations: bool = False) -> Path:
+        write_stages_json(tmp_path, {0: [(0, 100.0), (1, 300.0)]})
+        out = tmp_path / "output"
+        _write_scenario_summary(out, [None])
+        write_sim_entity_partition(
+            out,
+            "hydros",
+            0,
+            [
+                {
+                    "stage_id": 0,
+                    "block_id": block_id,
+                    "hydro_id": hydro_id,
+                    **{
+                        name: values[block_id]
+                        for name, values in cls._FLOW_SERIES.items()
+                    },
+                    "equivalent_productivity_mw_per_m3s": cls._PRODUCTIVITY[hydro_id],
+                }
+                for hydro_id in (0, 1)
+                for block_id in (0, 1)
+            ],
+        )
+        if stations:
+            write_sim_entity_partition(
+                out,
+                "pumping_stations",
+                0,
+                [
+                    {
+                        "stage_id": 0,
+                        "block_id": block_id,
+                        "pumping_station_id": 0,
+                        "pumped_flow_m3s": flow,
+                    }
+                    for block_id, flow in enumerate((10.0, 30.0))
+                ],
+            )
+            (tmp_path / "system").mkdir()
+            (tmp_path / "system" / "pumping_stations.json").write_text(
+                json.dumps(
+                    {
+                        "pumping_stations": [
+                            {"id": 0, "source_hydro_id": 0, "destination_hydro_id": 1}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return out
+
+    @staticmethod
+    def _plant(frame: pl.DataFrame, hydro_id: int) -> dict[str, float | None]:
+        [row] = frame.filter(pl.col("entity_id") == hydro_id).to_dicts()
+        return row
+
+    def test_the_hydro_means_carry_the_diverted_flows_and_the_minimum_slacks(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        row = self._plant(read_novomodelo_hydro_means(out), 0)
+
+        assert row["diverted_outflow_m3s"] == pytest.approx(25.0)
+        assert row["diverted_inflow_m3s"] == pytest.approx(50.0)
+        assert row["turbined_slack_m3s"] == pytest.approx(4.0)
+        assert row["outflow_slack_below_m3s"] == pytest.approx(5.0)
+
+    def test_the_hydro_means_carry_the_equivalent_productivity_of_the_stage(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        means = read_novomodelo_hydro_means(out)
+
+        assert self._plant(means, 0)["equivalent_productivity_mw_per_m3s"] == (
+            pytest.approx(0.8)
+        )
+        assert self._plant(means, 1)["equivalent_productivity_mw_per_m3s"] == (
+            pytest.approx(0.5)
+        )
+
+    def test_the_hydro_means_carry_the_pumped_flows_of_a_case_with_stations(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, stations=True)
+
+        means = read_novomodelo_hydro_means(out)
+
+        source, destination = self._plant(means, 0), self._plant(means, 1)
+        assert source["pumped_out_m3s"] == pytest.approx(25.0)
+        assert source["pumped_in_m3s"] == pytest.approx(0.0)
+        assert destination["pumped_in_m3s"] == pytest.approx(25.0)
+        assert destination["pumped_out_m3s"] == pytest.approx(0.0)
+
+    def test_a_case_without_stations_has_no_pumped_flow_values(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        with dx.collect() as collected:
+            means = read_novomodelo_hydro_means(out)
+            percentiles = read_novomodelo_hydro_percentiles(out)
+
+        assert means["pumped_out_m3s"].null_count() == means.height
+        assert means["pumped_in_m3s"].null_count() == means.height
+        assert not [c for c in percentiles.columns if c.startswith("pumped_")]
+        assert collected == []
+
+    def test_the_hydro_percentiles_carry_the_plant_explorer_series(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, stations=True)
+
+        source = self._plant(read_novomodelo_hydro_percentiles(out), 0)
+
+        expected = {
+            "diverted_outflow_m3s": 25.0,
+            "diverted_inflow_m3s": 50.0,
+            "turbined_slack_m3s": 4.0,
+            "outflow_slack_below_m3s": 5.0,
+            "evaporation_violation_pos_m3s": 1.25,
+            "evaporation_violation_neg_m3s": 7.0,
+            "pumped_out_m3s": 25.0,
+            "pumped_in_m3s": 0.0,
+            "equivalent_productivity_mw_per_m3s": 0.8,
+        }
+        for name, value in expected.items():
+            assert source[f"{name}_p50"] == pytest.approx(value), name
+
+    def test_a_run_without_a_series_column_leaves_it_out_of_the_percentiles(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+        pq_files = list((out / "simulation" / "hydros").rglob("*.parquet"))
+        for path in pq_files:
+            table = pq.read_table(path)
+            pq.write_table(
+                table.drop_columns(
+                    ["diverted_outflow_m3s", "equivalent_productivity_mw_per_m3s"]
+                ),
+                path,
+            )
+
+        with dx.collect() as collected:
+            means = read_novomodelo_hydro_means(out)
+            percentiles = read_novomodelo_hydro_percentiles(out)
+
+        assert means["diverted_outflow_m3s"].null_count() == means.height
+        assert means["equivalent_productivity_mw_per_m3s"].null_count() == means.height
+        assert not [
+            c
+            for c in percentiles.columns
+            if c.startswith(("diverted_outflow_", "equivalent_productivity_"))
+        ]
+        assert self._plant(percentiles, 0)["diverted_inflow_m3s_p50"] == (
+            pytest.approx(50.0)
+        )
         assert collected == []
 
 

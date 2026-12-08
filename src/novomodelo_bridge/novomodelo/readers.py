@@ -87,6 +87,7 @@ from novomodelo_bridge.novomodelo.constraint_expr import (
 from novomodelo_bridge.novomodelo.cost_categories import (
     NOVOMODELO_COST_COMPONENT_COLUMNS,
 )
+from novomodelo_bridge.novomodelo.hydro_derived import with_pumped_flows
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 if TYPE_CHECKING:
@@ -662,20 +663,46 @@ def read_novomodelo_hydro_bus_generation(novomodelo_output_dir: Path) -> pl.Lazy
     )
 
 
+def _attach_pumped_flows(
+    novomodelo_output_dir: Path, hydros: pl.LazyFrame
+) -> pl.LazyFrame:
+    """*hydros* with the pumped flows of the case's stations, as the dashboard
+    attaches them (:func:`with_pumped_flows`); *hydros* as it is for a run
+    without the ``pumping_stations`` partition or without a station.
+
+    The stations file is read even without the partition, so an unusable one is
+    reported either way.
+    """
+    stations = read_novomodelo_pumping_stations(novomodelo_output_dir)
+    pumping = scan_simulation_entity(novomodelo_output_dir, "pumping_stations")
+    if pumping is None:
+        return hydros
+    return with_pumped_flows(hydros, pumping, stations)
+
+
 def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     """Read Novomodelo hydro simulation means per (entity_id, stage_id).
 
     Scans ``output/simulation/hydros/`` with Polars streaming and computes
     block-hours-weighted scenario means for flow variables (generation,
-    turbined, spillage, evaporation, outflow) and plain scenario means
-    for stage-level variables (storage, inflow, water value, energy).
+    turbined, spillage, evaporation, outflow, diverted flows, minimum slacks,
+    pumped flows) and plain scenario means for stage-level variables (storage,
+    inflow, water value, energy, equivalent productivity).
 
     Returns DataFrame with columns: ``entity_id``, ``stage_id``,
     ``storage_final_hm3``, ``generation_mw``, ``turbined_m3s``,
     ``spillage_m3s``, ``inflow_m3s``, ``water_value_per_hm3``,
     ``stored_energy_initial_mwh``, ``stored_energy_final_mwh``,
     ``incremental_inflow_energy_mw``, ``evaporation_m3s``,
-    ``outflow_m3s``, ``incremental_inflow_m3s``.
+    ``outflow_m3s``, ``incremental_inflow_m3s``,
+    ``evaporation_violation_pos_m3s``, ``evaporation_violation_neg_m3s``,
+    ``water_withdrawal_violation_pos_m3s``,
+    ``water_withdrawal_violation_neg_m3s``,
+    ``inflow_nonnegativity_slack_m3s``, ``diverted_outflow_m3s``,
+    ``diverted_inflow_m3s``, ``turbined_slack_m3s``,
+    ``outflow_slack_below_m3s``, ``pumped_out_m3s``, ``pumped_in_m3s`` and
+    ``equivalent_productivity_mw_per_m3s``. A column the run lacks is null; the
+    pumped flows are null for a case without stations.
     """
     empty = pl.DataFrame(
         schema={
@@ -698,12 +725,20 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
             "water_withdrawal_violation_pos_m3s": pl.Float64,
             "water_withdrawal_violation_neg_m3s": pl.Float64,
             "inflow_nonnegativity_slack_m3s": pl.Float64,
+            "diverted_outflow_m3s": pl.Float64,
+            "diverted_inflow_m3s": pl.Float64,
+            "turbined_slack_m3s": pl.Float64,
+            "outflow_slack_below_m3s": pl.Float64,
+            "pumped_out_m3s": pl.Float64,
+            "pumped_in_m3s": pl.Float64,
+            "equivalent_productivity_mw_per_m3s": pl.Float64,
         }
     )
 
     lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
     if lf is None:
         return empty
+    lf = _attach_pumped_flows(novomodelo_output_dir, lf)
 
     flow_cols = [
         "generation_mw",
@@ -716,6 +751,12 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
         "water_withdrawal_violation_pos_m3s",
         "water_withdrawal_violation_neg_m3s",
         "inflow_nonnegativity_slack_m3s",
+        "diverted_outflow_m3s",
+        "diverted_inflow_m3s",
+        "turbined_slack_m3s",
+        "outflow_slack_below_m3s",
+        "pumped_out_m3s",
+        "pumped_in_m3s",
     ]
     stage_cols = [
         "storage_final_hm3",
@@ -725,6 +766,7 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
         "stored_energy_initial_mwh",
         "stored_energy_final_mwh",
         "incremental_inflow_energy_mw",
+        "equivalent_productivity_mw_per_m3s",
     ]
 
     available = set(lf.collect_schema().names())
@@ -2025,6 +2067,7 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
     lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
     if lf is None:
         return pl.DataFrame()
+    lf = _attach_pumped_flows(novomodelo_output_dir, lf)
 
     flow_cols = [
         "generation_mw",
@@ -2040,6 +2083,14 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
         "water_withdrawal_violation_pos_m3s",
         "water_withdrawal_violation_neg_m3s",
         "inflow_nonnegativity_slack_m3s",
+        "evaporation_violation_pos_m3s",
+        "evaporation_violation_neg_m3s",
+        "diverted_outflow_m3s",
+        "diverted_inflow_m3s",
+        "turbined_slack_m3s",
+        "outflow_slack_below_m3s",
+        "pumped_out_m3s",
+        "pumped_in_m3s",
     ]
     stage_cols = [
         "storage_final_hm3",
@@ -2049,6 +2100,7 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
         "stored_energy_initial_mwh",
         "stored_energy_final_mwh",
         "incremental_inflow_energy_mw",
+        "equivalent_productivity_mw_per_m3s",
     ]
     available = set(lf.collect_schema().names())
     avail_flow = [c for c in flow_cols if c in available]
