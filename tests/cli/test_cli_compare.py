@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
+from tests.conftest import finished_run
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.model import ResultComparison
@@ -106,7 +107,12 @@ class TestCompareDatasetWiring:
         novomodelo_dir.mkdir()
 
         code, stdout, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -132,7 +138,12 @@ class TestCompareDatasetWiring:
         novomodelo_dir.mkdir()
 
         code, stdout, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -165,7 +176,12 @@ class TestCompareDatasetWiring:
         novomodelo_dir.mkdir()
 
         code, stdout, stderr = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -186,7 +202,7 @@ class TestCompareDatasetWiring:
             [
                 "compare",
                 "newave",
-                str(tmp_path / "nw"),
+                str(finished_run(tmp_path / "nw", "newave")),
                 str(novomodelo_dir),
                 "--format",
                 "html",
@@ -210,7 +226,12 @@ class TestCompareDatasetWiring:
         novomodelo_dir.mkdir()
 
         code, _, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -233,7 +254,7 @@ class TestCompareDatasetWiring:
             [
                 "compare",
                 "newave",
-                str(tmp_path / "nw"),
+                str(finished_run(tmp_path / "nw", "newave")),
                 str(novomodelo_dir),
                 "--format",
                 "console",
@@ -258,7 +279,7 @@ class TestCompareDatasetWiring:
             [
                 "compare",
                 "newave",
-                str(tmp_path / "nw"),
+                str(finished_run(tmp_path / "nw", "newave")),
                 str(novomodelo_dir),
                 "--format",
                 "parquet,json",
@@ -283,7 +304,7 @@ class TestCompareDatasetWiring:
             [
                 "compare",
                 "newave",
-                str(tmp_path / "nw"),
+                str(finished_run(tmp_path / "nw", "newave")),
                 str(novomodelo_dir),
                 "--format",
                 "bogus",
@@ -322,7 +343,12 @@ class TestCompareDatasetWiring:
         )
 
         code, _, stderr = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -449,7 +475,13 @@ class TestCompareJson:
         novomodelo_dir.mkdir()
 
         code, stdout, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir), "--json"],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+                "--json",
+            ],
             monkeypatch,
         )
 
@@ -469,7 +501,13 @@ class TestCompareJson:
         novomodelo_dir.mkdir()
 
         code, stdout, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir), "--json"],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+                "--json",
+            ],
             monkeypatch,
         )
 
@@ -498,7 +536,13 @@ class TestCompareJson:
         novomodelo_dir.mkdir()
 
         code, stdout, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir), "--json"],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+                "--json",
+            ],
             monkeypatch,
         )
 
@@ -539,7 +583,13 @@ class TestCompareJson:
         )
 
         code, stdout, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir), "--json"],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+                "--json",
+            ],
             monkeypatch,
         )
 
@@ -675,7 +725,12 @@ class TestCompareConfigEnvPrecedence:
         novomodelo_dir.mkdir()
 
         code, _, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -699,7 +754,12 @@ class TestCompareConfigEnvPrecedence:
         novomodelo_dir.mkdir()
 
         code, _, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -722,7 +782,12 @@ class TestCompareConfigEnvPrecedence:
         novomodelo_dir.mkdir()
 
         code, _, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -751,7 +816,12 @@ class TestCompareConfigEnvPrecedence:
         novomodelo_dir.mkdir()
 
         code, _, _ = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -774,7 +844,12 @@ class TestCompareConfigEnvPrecedence:
         novomodelo_dir.mkdir()
 
         code, stdout, stderr = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 

@@ -29,7 +29,7 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon, compared_horizon_of
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
 from novomodelo_bridge.newave.horizon import StudyHorizon
-from tests.conftest import generic_constraint_echo, plotly_payloads
+from tests.conftest import finished_run, generic_constraint_echo, plotly_payloads
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -647,7 +647,12 @@ class TestCompareVerdictExitCodes:
         novomodelo_dir.mkdir()
 
         code, stdout, stderr = self._invoke_main(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)],
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ],
             monkeypatch,
         )
 
@@ -750,7 +755,13 @@ class TestCompareDiagnosticsWiring:
         novomodelo_dir.mkdir()
 
         result = self._invoke(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir), "--json"]
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+                "--json",
+            ]
         )
 
         assert result.exit_code == 0
@@ -778,7 +789,13 @@ class TestCompareDiagnosticsWiring:
         )
 
         result = self._invoke(
-            ["compare", "decomp", str(tmp_path), str(tmp_path), "--json"]
+            [
+                "compare",
+                "decomp",
+                str(finished_run(tmp_path, "decomp")),
+                str(tmp_path),
+                "--json",
+            ]
         )
 
         assert result.exit_code == 0
@@ -806,7 +823,12 @@ class TestCompareDiagnosticsWiring:
         novomodelo_dir.mkdir()
 
         result = self._invoke(
-            ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir)]
+            [
+                "compare",
+                "newave",
+                str(finished_run(tmp_path / "nw", "newave")),
+                str(novomodelo_dir),
+            ]
         )
 
         assert result.exit_code == 0
@@ -831,7 +853,9 @@ class TestCompareDiagnosticsWiring:
             _build_decomp_dataset_with_diagnostic,
         )
 
-        result = self._invoke(["compare", "decomp", str(tmp_path), str(tmp_path)])
+        result = self._invoke(
+            ["compare", "decomp", str(finished_run(tmp_path, "decomp")), str(tmp_path)]
+        )
 
         assert result.exit_code == 0
         assert diagnostic.title in result.stderr

@@ -21,6 +21,7 @@ from novomodelo_bridge.newave.case import NewaveCase
 from tests.cli.conftest import _run_cli_subprocess
 from tests.conftest import (
     NEWAVE_MINI_DECK,
+    finished_run_copy,
     stage_chart_payloads,
     study_end_lines,
     x_axis_refs,
@@ -461,7 +462,7 @@ def _compare_newave_json(
         [
             "compare",
             "newave",
-            str(NEWAVE_MINI_DECK),
+            str(finished_run_copy(NEWAVE_MINI_DECK, tmp_path / "deck", "newave")),
             str(tmp_path / "output"),
             "--json",
             "--out-dir",
@@ -535,12 +536,12 @@ class _CompareRun(NamedTuple):
     comparison: dict[str, Any]
 
 
-def _compare_run(output: Path) -> _CompareRun:
+def _compare_run(output: Path, deck: Path) -> _CompareRun:
     out_dir = output.parent / "artifacts"
     result = _run_cli_subprocess(
         "compare",
         "newave",
-        str(NEWAVE_MINI_DECK),
+        str(deck),
         str(output),
         "--json",
         "--out-dir",
@@ -551,6 +552,14 @@ def _compare_run(output: Path) -> _CompareRun:
         result.returncode,
         json.loads(result.stdout),
         json.loads((out_dir / "comparison.json").read_text(encoding="utf-8")),
+    )
+
+
+@pytest.fixture(scope="module")
+def run_deck(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The NEWAVE mini-deck as the directory of a finished run."""
+    return finished_run_copy(
+        NEWAVE_MINI_DECK, tmp_path_factory.mktemp("run") / "deck", "newave"
     )
 
 
@@ -571,13 +580,13 @@ def mismatched_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def fitting_run(fitting_case: Path) -> _CompareRun:
-    return _compare_run(fitting_case)
+def fitting_run(fitting_case: Path, run_deck: Path) -> _CompareRun:
+    return _compare_run(fitting_case, run_deck)
 
 
 @pytest.fixture(scope="module")
-def mismatched_run(mismatched_case: Path) -> _CompareRun:
-    return _compare_run(mismatched_case)
+def mismatched_run(mismatched_case: Path, run_deck: Path) -> _CompareRun:
+    return _compare_run(mismatched_case, run_deck)
 
 
 def test_compare_newave_json_summary_records_the_case_horizon(
@@ -618,12 +627,12 @@ def test_a_mismatched_case_records_the_deck_horizon_beside_the_warning(
 
 
 def test_the_console_summary_states_the_case_horizon(
-    fitting_case: Path, tmp_path: Path
+    fitting_case: Path, run_deck: Path, tmp_path: Path
 ) -> None:
     result = _run_cli_subprocess(
         "compare",
         "newave",
-        str(NEWAVE_MINI_DECK),
+        str(run_deck),
         str(fitting_case),
         "--out-dir",
         str(tmp_path / "artifacts"),
@@ -636,11 +645,13 @@ def test_the_console_summary_states_the_case_horizon(
     assert "Study months:" not in text
 
 
-def test_quiet_prints_no_horizon_line(fitting_case: Path, tmp_path: Path) -> None:
+def test_quiet_prints_no_horizon_line(
+    fitting_case: Path, run_deck: Path, tmp_path: Path
+) -> None:
     result = _run_cli_subprocess(
         "compare",
         "newave",
-        str(NEWAVE_MINI_DECK),
+        str(run_deck),
         str(fitting_case),
         "--quiet",
         "--out-dir",
@@ -667,12 +678,12 @@ def shortened_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def shortened_report(shortened_case: Path) -> _ReportRun:
+def shortened_report(shortened_case: Path, run_deck: Path) -> _ReportRun:
     out = shortened_case.parent / "html-report"
     result = _run_cli_subprocess(
         "compare",
         "newave",
-        str(NEWAVE_MINI_DECK),
+        str(run_deck),
         str(shortened_case),
         "--json",
         "--format",
@@ -688,12 +699,12 @@ def shortened_report(shortened_case: Path) -> _ReportRun:
 
 
 @pytest.fixture(scope="module")
-def fitting_report(fitting_case: Path) -> _ReportRun:
+def fitting_report(fitting_case: Path, run_deck: Path) -> _ReportRun:
     out = fitting_case.parent / "html-report"
     result = _run_cli_subprocess(
         "compare",
         "newave",
-        str(NEWAVE_MINI_DECK),
+        str(run_deck),
         str(fitting_case),
         "--json",
         "--format",

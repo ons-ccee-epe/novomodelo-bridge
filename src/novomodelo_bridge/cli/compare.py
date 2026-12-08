@@ -197,16 +197,19 @@ def _load_compare_context(
 
     Exits the process with code 1 via :func:`_fail` (a rendered diagnostic, or
     under ``--json`` a verdict envelope) if the source model case is missing
-    (``FileNotFoundError`` from ``NewaveCase.from_directory``) or refused (a
-    ``BridgeError`` raised while the id-map parses the deck).
+    (``FileNotFoundError`` from ``NewaveCase.from_directory``), holds no
+    result table (``SourceRunIncompleteError`` from ``require_run_results``),
+    or is refused (a ``BridgeError`` raised while the id-map parses the deck).
     """
     from novomodelo_bridge.comparators.newave.alignment import build_entity_alignment
+    from novomodelo_bridge.comparators.newave.readers import require_run_results
     from novomodelo_bridge.core.errors import BridgeError
     from novomodelo_bridge.newave.case import NewaveCase
     from novomodelo_bridge.novomodelo.readers import read_novomodelo_lines
 
     try:
         case = NewaveCase.from_directory(newave_dir)
+        require_run_results(newave_dir)
         id_map = case.id_map
     except (FileNotFoundError, BridgeError) as exc:
         _fail(command, args, exc, 1)
@@ -503,12 +506,14 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     """Execute the compare decomp subcommand.
 
     Informational like ``compare newave``: divergences never change the exit
-    code (0) -- the command describes them rather than judging them. Three
-    failures stop it: a source deck that is missing or refused (exit 1), and a
-    case converted from another deck or an unreadable *existing* output file
-    (exit 2) -- reporting a match on data we could not read, or on a different
-    deck's plants, would be worse than stopping.
+    code (0) -- the command describes them rather than judging them. Four
+    failures stop it: a source deck that is missing, refused, or left no
+    results by its run (exit 1), and a case converted from another deck or an
+    unreadable *existing* output file (exit 2) -- reporting a match on data we
+    could not read, or on a different deck's plants, would be worse than
+    stopping.
     """
+    from novomodelo_bridge.comparators.decomp.readers import require_run_results
     from novomodelo_bridge.comparators.decomp.results import build_decomp_dataset
     from novomodelo_bridge.comparators.export import MANIFEST_FILE
     from novomodelo_bridge.comparators.verdict import (
@@ -521,6 +526,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
         CaseIdentityError,
         NovomodeloOutputError,
         NovomodeloPartitionMissingError,
+        SourceRunIncompleteError,
     )
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.case_identity import deck_hydros, match_case_hydros
@@ -537,7 +543,8 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
 
     try:
         decomp_case = DecompCase.from_directory(args.source_dir)
-    except FileNotFoundError as exc:
+        require_run_results(args.source_dir)
+    except (FileNotFoundError, SourceRunIncompleteError) as exc:
         _fail("compare decomp", args, exc, 1)
 
     with dx.collect() as compare_diagnostics:

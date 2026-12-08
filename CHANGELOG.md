@@ -14,6 +14,13 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: `compare newave` and `compare decomp` exit 1 when the source run
+  left no results** (`source-run-incomplete`): no `MEDIAS-*.CSV` or
+  `dec_oper_*.csv`. They reported nothing and exited 0; `compare decomp` now
+  quotes the run's first `relato.rvN` error. Rerun the model, then compare.
+
 ## [0.23.1] - 2026-12-07
 
 Pairs the bridge with the **novomodelo 0.23.1** release and pins
