@@ -361,6 +361,29 @@ class TestBuildDecompDatasetThermalDetail:
         assert isinstance(thermal_pct, pl.DataFrame)
         assert thermal_pct.is_empty()
 
+    def test_the_thermal_means_reach_the_render_inputs(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        thermal_means = pl.DataFrame(
+            {
+                "entity_id": [0, 0],
+                "stage_id": [0, 1],
+                "generation_mw": [17.5, 18.5],
+                "generation_cost": [40_000.0, 41_000.0],
+                "generation_mwh": [7_000.0, 7_100.0],
+            }
+        )
+        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
+            "read_novomodelo_thermal_means",
+            lambda *_a, **_k: thermal_means,
+        )
+
+        dataset = build_decomp_dataset(tmp_path, tmp_path)
+
+        assert dataset.render.novomodelo_thermal_means.equals(thermal_means)
+
     def test_thermal_tidy_rows_carry_generation_mw_and_known_sources(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

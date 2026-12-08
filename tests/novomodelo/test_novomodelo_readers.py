@@ -84,6 +84,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_stage_risk_aversion,
     read_novomodelo_thermal_means,
     read_novomodelo_thermal_metadata,
+    read_novomodelo_thermal_percentiles,
     read_novomodelo_thermals,
     read_novomodelo_training_metadata,
     scan_simulation_entity,
@@ -2725,6 +2726,96 @@ class TestMeansReadersUseTheScenarioProbabilities:
         means = read_novomodelo_thermal_means(out)
 
         assert means["generation_mw"].to_list() == pytest.approx([150.0])
+
+
+class TestThermalPlantDetailSeries:
+    """A thermal plant's dispatch cost and generation energy are each stage's
+    total over its blocks, while its generation stays the hours-weighted mean."""
+
+    _BLOCK_ROWS: tuple[dict[str, float], ...] = (
+        {"generation_mw": 10.0, "generation_mwh": 1_000.0, "generation_cost": 10_000.0},
+        {"generation_mw": 20.0, "generation_mwh": 6_000.0, "generation_cost": 30_000.0},
+    )
+
+    @classmethod
+    def _write_run(
+        cls, tmp_path: Path, *, drop: tuple[str, ...] = (), with_hours: bool = True
+    ) -> Path:
+        if with_hours:
+            write_stages_json(tmp_path, {0: [(0, 100.0), (1, 300.0)]})
+        out = tmp_path / "output"
+        _write_scenario_summary(out, [None])
+        write_sim_entity_partition(
+            out,
+            "thermals",
+            0,
+            [
+                {
+                    "stage_id": 0,
+                    "block_id": block_id,
+                    "thermal_id": 0,
+                    **{k: v for k, v in row.items() if k not in drop},
+                }
+                for block_id, row in enumerate(cls._BLOCK_ROWS)
+            ],
+        )
+        return out
+
+    def test_the_thermal_means_carry_each_stages_dispatch_cost_and_generation_energy(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        [row] = read_novomodelo_thermal_means(out).to_dicts()
+
+        assert row["generation_mw"] == pytest.approx(17.5)
+        assert row["generation_mwh"] == pytest.approx(7_000.0)
+        assert row["generation_cost"] == pytest.approx(40_000.0)
+
+    def test_the_thermal_percentiles_carry_each_stages_dispatch_cost_and_generation_energy(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        [row] = read_novomodelo_thermal_percentiles(out).to_dicts()
+
+        assert row["generation_mw_p50"] == pytest.approx(17.5)
+        assert row["generation_mwh_p50"] == pytest.approx(7_000.0)
+        assert row["generation_cost_p50"] == pytest.approx(40_000.0)
+
+    def test_without_block_hours_the_stage_still_sums_the_cost_and_the_energy(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, with_hours=False)
+
+        [mean] = read_novomodelo_thermal_means(out).to_dicts()
+        [pct] = read_novomodelo_thermal_percentiles(out).to_dicts()
+
+        assert mean["generation_mw"] == pytest.approx(10.0)
+        assert mean["generation_mwh"] == pytest.approx(7_000.0)
+        assert mean["generation_cost"] == pytest.approx(40_000.0)
+        assert pct["generation_mwh_p50"] == pytest.approx(7_000.0)
+        assert pct["generation_cost_p50"] == pytest.approx(40_000.0)
+
+    def test_a_run_without_the_cost_columns_keeps_the_thermal_generation(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, drop=("generation_cost", "generation_mwh"))
+
+        with dx.collect() as collected:
+            [mean] = read_novomodelo_thermal_means(out).to_dicts()
+            pct = read_novomodelo_thermal_percentiles(out)
+
+        assert mean["generation_mw"] == pytest.approx(17.5)
+        assert mean["generation_cost"] is None
+        assert mean["generation_mwh"] is None
+        assert pct["generation_mw_p50"].to_list() == pytest.approx([17.5])
+        assert not [
+            c
+            for c in pct.columns
+            if c.startswith(("generation_cost", "generation_mwh"))
+        ]
+        assert collected == []
 
 
 # ---------------------------------------------------------------------------

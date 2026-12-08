@@ -955,6 +955,7 @@ class _MediasComparison:
     results: list[ResultComparison] = field(default_factory=list)
     nw_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
+    novomodelo_thermal: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_hydro_slacks: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_intercambio: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_line: pl.DataFrame = field(default_factory=pl.DataFrame)
@@ -1071,6 +1072,7 @@ def _compare_medias(
         results=merge_shared_plant_buses(results, novomodelo_output_dir),
         nw_hydro=nw_hydro,
         novomodelo_hydro=novomodelo_hydro,
+        novomodelo_thermal=novomodelo_thermal,
         nw_hydro_slacks=nw_hydro_slacks,
         nw_intercambio=nw_intercambio,
         novomodelo_line=novomodelo_line,
@@ -1464,6 +1466,9 @@ def compare_results(
         nw_net_load=nw_net_load,
         nw_sin=nw_sin,
         novomodelo_hydro_means=_truncate_to_stage(medias.novomodelo_hydro, max_stage),
+        novomodelo_thermal_means=_truncate_to_stage(
+            medias.novomodelo_thermal, max_stage
+        ),
         novomodelo_bus_meta=entities.novomodelo_bus_meta,
         novomodelo_hydro_meta=entities.novomodelo_hydro_meta,
         nw_bus_names=entities.nw_bus_names,

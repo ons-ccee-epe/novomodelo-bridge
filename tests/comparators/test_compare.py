@@ -1835,6 +1835,46 @@ class TestCompareResultsReturnsDataset:
         assert diag.severity is dx.Severity.WARNING
         assert diag.notes == ["Reason: KeyError: 'codigo_usina'"]
 
+    def test_the_thermal_means_reach_the_render_inputs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novomodelo_bridge.comparators.newave.results import compare_results
+
+        self._patch_all_readers(monkeypatch, tmp_path)
+        thermal_means = pl.DataFrame(
+            {
+                "entity_id": [0, 0, 0],
+                "stage_id": [0, 1, 2],
+                "generation_mw": [17.5, 18.5, 19.5],
+                "generation_cost": [40_000.0, 41_000.0, 42_000.0],
+                "generation_mwh": [7_000.0, 7_100.0, 7_200.0],
+            }
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_thermal_means",
+            lambda *_a, **_k: thermal_means,
+        )
+        # MEDIAS stages 1 and 2 are the 1-based labels of stages 0 and 1.
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.newave.readers.read_medias_hydro",
+            lambda *_a, **_k: pl.DataFrame({"stage": [1, 2]}),
+        )
+        case = MagicMock()
+        case.files.directory = tmp_path
+        case.horizon = self._MINI_DECK_HORIZON
+
+        dataset = compare_results(
+            case=case,
+            id_map=MagicMock(),
+            alignment=MagicMock(),
+            novomodelo_output_dir=tmp_path,
+            tolerance=0.05,
+        )
+
+        assert dataset.render.novomodelo_thermal_means.equals(
+            thermal_means.filter(pl.col("stage_id") <= 1)
+        )
+
 
 class TestProductivityDetail:
     """Productivity-tab readers, assembly, and charts.

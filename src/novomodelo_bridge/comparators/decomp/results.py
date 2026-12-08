@@ -2823,6 +2823,7 @@ class _VerbatimReadFields(TypedDict):
     bus_aggregates: pl.DataFrame
     novomodelo_bus_meta: dict[int, dict]
     novomodelo_hydro_means: pl.DataFrame
+    novomodelo_thermal_means: pl.DataFrame
     line: pl.DataFrame
     hydro: pl.DataFrame
     novomodelo_hydro_per_stage_bounds: pl.DataFrame
@@ -2849,6 +2850,9 @@ def _verbatim_read_fields(
             novomodelo_output_dir
         ),
         "novomodelo_hydro_means": novomodelo_readers.read_novomodelo_hydro_means(
+            novomodelo_output_dir
+        ),
+        "novomodelo_thermal_means": novomodelo_readers.read_novomodelo_thermal_means(
             novomodelo_output_dir
         ),
         "line": novomodelo_readers.read_novomodelo_line_percentiles(

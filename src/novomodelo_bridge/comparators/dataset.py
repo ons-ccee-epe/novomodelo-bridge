@@ -131,6 +131,7 @@ class RenderInputs:
     )
     novomodelo_iteration_timing: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_stage_costs: pl.DataFrame = field(default_factory=pl.DataFrame)
+    novomodelo_thermal_means: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_training_seconds: float = 0.0
     fpha_fit_inputs: pl.DataFrame = field(default_factory=pl.DataFrame)
     fpha_metrics: pl.DataFrame = field(default_factory=pl.DataFrame)

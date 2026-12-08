@@ -196,7 +196,8 @@ def _side_frames(
     operation_frames: Mapping[str, pl.DataFrame],
 ) -> BaselineFrames:
     """What the readers both sides share return, each read only when its section
-    is available; the composed hydro frame is the one ``read_operation_frames`` built."""
+    is available; the composed hydro frame and the thermal frame are the ones
+    ``read_operation_frames`` built."""
     output_dir = side.output_dir
     with side_tagged(side.side):
         frames: dict[str, Any] = {
@@ -213,6 +214,8 @@ def _side_frames(
             frames["bus_aggregates"] = read_novomodelo_bus_aggregates(output_dir)
     if sections[HYDRO].available:
         frames["hydro_means"] = operation_frames["hydro"]
+    if "thermal" in operation_frames:
+        frames["thermal_means"] = operation_frames["thermal"]
     return BaselineFrames(**frames)
 
 
@@ -285,6 +288,7 @@ def _candidate_render(
                 read_novomodelo_hydro_per_stage_bounds(output_dir)
             )
         if "generation_mw" in sections[THERMAL].variables:
+            fields["novomodelo_thermal_means"] = frames.thermal_means
             fields["thermal"] = read_novomodelo_thermal_percentiles(output_dir)
         if sections[BUS].variables:
             fields["bus"] = read_novomodelo_bus_percentiles(

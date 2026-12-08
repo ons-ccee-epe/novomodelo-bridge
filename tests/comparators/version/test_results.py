@@ -37,7 +37,10 @@ from novomodelo_bridge.comparators.version.results import (
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.errors import NovomodeloOutputError, SourceFileError
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
-from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
+from novomodelo_bridge.novomodelo.readers import (
+    NovomodeloReadError,
+    read_novomodelo_thermal_means,
+)
 from tests.conftest import write_generic_constraint_echo
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
@@ -824,6 +827,29 @@ class TestRenderInputsOfUnavailableSections:
         assert run.dataset.render.hydro_masked.columns
         assert not run.dataset.render.fpha_split.is_empty()
         assert not run.dataset.render.tie_share.is_empty()
+
+
+class TestPlantDetailRenderInputs:
+    def test_the_candidates_thermal_means_reach_the_render_inputs(
+        self, baseline_output: Path, tmp_path: Path
+    ) -> None:
+        candidate = _candidate(tmp_path)
+
+        run = _compare(baseline_output, candidate)
+
+        means = run.dataset.render.novomodelo_thermal_means
+        assert set(means["entity_id"]) == {_CANDIDATE_OFFSET}
+        assert means.equals(read_novomodelo_thermal_means(candidate))
+
+    def test_a_run_without_the_thermal_section_leaves_the_thermal_means_empty(
+        self, baseline_output: Path, tmp_path: Path
+    ) -> None:
+        candidate = _candidate(tmp_path)
+        drop_column(candidate, _THERMALS, "generation_mw")
+
+        run = _compare(baseline_output, candidate)
+
+        assert run.dataset.render.novomodelo_thermal_means.is_empty()
 
 
 class TestBoundsSections:

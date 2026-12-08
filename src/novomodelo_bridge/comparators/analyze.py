@@ -430,6 +430,7 @@ def build_results_dataset(
         novomodelo_hydro_per_stage_bounds=pct.novomodelo_hydro_per_stage_bounds,
         # --- Thermal Operation / Thermal Details / Productivity ---
         thermal=pct.thermal,
+        novomodelo_thermal_means=pct.novomodelo_thermal_means,
         productivity_detail=pct.productivity_detail,
         # Per-(plant, stage) realized productivity, derived from the result rows
         # here in the analyze layer so the chart consumes a frame, not raw rows.

@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
@@ -192,14 +192,18 @@ def _scenario_stage_means(
     stage_cols: list[str],
     block_hours: pl.DataFrame | None,
     weights: ScenarioWeights,
+    *,
+    summed_cols: Sequence[str] = (),
 ) -> pl.LazyFrame:
     """The expected stage value of each column per ``entity_id``/``stage_id``:
     each scenario's :func:`_weighted_scenario_values`, averaged with *weights*."""
     per_scenario = weights.attach(
-        _weighted_scenario_values(lf, id_col, flow_cols, stage_cols, block_hours)
+        _weighted_scenario_values(
+            lf, id_col, flow_cols, stage_cols, block_hours, summed_cols=summed_cols
+        )
     )
     return per_scenario.group_by("entity_id", "stage_id").agg(
-        [weights.mean(c) for c in flow_cols + stage_cols]
+        [weights.mean(c) for c in [*flow_cols, *stage_cols, *summed_cols]]
     )
 
 
@@ -1793,19 +1797,27 @@ def read_novomodelo_stage_line_bounds(
     )
 
 
+#: Per-block thermal totals, in R$ and MWh, that a stage sums over its blocks.
+_THERMAL_SUMMED_COLUMNS = ("generation_cost", "generation_mwh")
+
+
 def read_novomodelo_thermal_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     """Read Novomodelo thermal simulation means per (entity_id, stage_id).
 
-    Computes block-hours-weighted scenario means for generation_mw.
+    Computes block-hours-weighted scenario means for generation_mw, and each
+    stage's scenario mean of the dispatch cost and generation energy, summed
+    over its blocks.
 
     Returns DataFrame with columns: ``entity_id``, ``stage_id``,
-    ``generation_mw``.
+    ``generation_mw`` (MW), ``generation_cost`` (R$) and ``generation_mwh``
+    (MWh); the last two are null when the run lacks them.
     """
     empty = pl.DataFrame(
         schema={
             "entity_id": pl.Int64,
             "stage_id": pl.Int64,
             "generation_mw": pl.Float64,
+            **dict.fromkeys(_THERMAL_SUMMED_COLUMNS, pl.Float64),
         }
     )
 
@@ -1832,7 +1844,13 @@ def read_novomodelo_thermal_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     try:
         result = (
             _scenario_stage_means(
-                lf, "thermal_id", ["generation_mw"], [], block_hours, weights
+                lf,
+                "thermal_id",
+                ["generation_mw"],
+                [],
+                block_hours,
+                weights,
+                summed_cols=[c for c in _THERMAL_SUMMED_COLUMNS if c in available],
             )
             .sort("entity_id", "stage_id")
             .collect(engine="streaming")
@@ -1842,6 +1860,10 @@ def read_novomodelo_thermal_means(novomodelo_output_dir: Path) -> pl.DataFrame:
             "Failed to aggregate thermal simulation data: "
             f"{novomodelo_output_dir / 'simulation' / 'thermals'}"
         ) from exc
+
+    for col in _THERMAL_SUMMED_COLUMNS:
+        if col not in result.columns:
+            result = result.with_columns(pl.lit(None).cast(pl.Float64).alias(col))
 
     return result
 
@@ -1926,11 +1948,18 @@ def _weighted_scenario_values(
     flow_cols: list[str],
     stage_cols: list[str],
     block_hours: pl.DataFrame | None,
+    *,
+    summed_cols: Sequence[str] = (),
 ) -> pl.LazyFrame:
     """Compute per-scenario weighted-mean values (one row per scenario+entity+stage).
 
     Returns LazyFrame with columns: scenario_id, entity_id, stage_id, and
-    one column per variable in *flow_cols* + *stage_cols*.
+    one column per variable in *flow_cols* + *stage_cols* + *summed_cols*.
+
+    *summed_cols* hold per-block totals (R$, MWh): the stage value is their sum
+    over the stage's blocks, with or without block hours, never the
+    hours-weighted mean that *flow_cols* take, which would understate it by the
+    stage's hours.
     """
     if block_hours is not None and flow_cols:
         bh = block_hours.lazy()
@@ -1939,11 +1968,12 @@ def _weighted_scenario_values(
         ]
         h_sum = pl.col("hours").sum().alias("_h")
         s_aggs = [pl.col(c).first().alias(c) for c in stage_cols]
+        t_aggs = [pl.col(c).sum() for c in summed_cols]
 
         per_sc = (
             lf.join(bh, on=["stage_id", "block_id"])
             .group_by(["scenario_id", id_col, "stage_id"])
-            .agg(w_aggs + [h_sum] + s_aggs)
+            .agg(w_aggs + [h_sum] + s_aggs + t_aggs)
         )
         for c in flow_cols:
             per_sc = per_sc.with_columns((pl.col(f"_{c}_w") / pl.col("_h")).alias(c))
@@ -1951,11 +1981,13 @@ def _weighted_scenario_values(
             {id_col: "entity_id"}
         )
 
-    all_cols = flow_cols + stage_cols
+    first_block = pl.col("block_id") == 0
     return (
-        lf.filter(pl.col("block_id") == 0)
-        .group_by(["scenario_id", id_col, "stage_id"])
-        .agg([pl.col(c).mean() for c in all_cols])
+        lf.group_by(["scenario_id", id_col, "stage_id"])
+        .agg(
+            [pl.col(c).filter(first_block).mean() for c in flow_cols + stage_cols]
+            + [pl.col(c).sum() for c in summed_cols]
+        )
         .rename({id_col: "entity_id"})
     )
 
@@ -2040,7 +2072,11 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
 
 
 def read_novomodelo_thermal_percentiles(novomodelo_output_dir: Path) -> pl.DataFrame:
-    """Read Novomodelo thermal p10/p50/p90 per (entity_id, stage_id)."""
+    """Read Novomodelo thermal p10/p50/p90 per (entity_id, stage_id).
+
+    The dispatch cost and generation energy bands are left out for a run that
+    lacks the column.
+    """
     lf = scan_simulation_entity(novomodelo_output_dir, "thermals")
     if lf is None:
         return pl.DataFrame()
@@ -2049,13 +2085,14 @@ def read_novomodelo_thermal_percentiles(novomodelo_output_dir: Path) -> pl.DataF
     if "generation_mw" not in available:
         return pl.DataFrame()
 
+    summed = [c for c in _THERMAL_SUMMED_COLUMNS if c in available]
     block_hours = _load_block_hours(novomodelo_output_dir)
     weights = read_novomodelo_scenario_weights(novomodelo_output_dir)
     try:
         per_sc = _weighted_scenario_values(
-            lf, "thermal_id", ["generation_mw"], [], block_hours
+            lf, "thermal_id", ["generation_mw"], [], block_hours, summed_cols=summed
         )
-        return _compute_percentiles(per_sc, ["generation_mw"], weights)
+        return _compute_percentiles(per_sc, ["generation_mw", *summed], weights)
     except Exception as exc:
         raise NovomodeloReadError(
             "Failed to compute thermal percentiles: "

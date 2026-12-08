@@ -26,6 +26,7 @@ class PercentileData:
     nw_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_hydro_means: pl.DataFrame = field(default_factory=pl.DataFrame)
+    novomodelo_thermal_means: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_bus_meta: dict[int, dict] = field(default_factory=dict)
     novomodelo_hydro_meta: dict[int, dict] = field(default_factory=dict)
     nw_bus_names: dict[int, str] = field(default_factory=dict)

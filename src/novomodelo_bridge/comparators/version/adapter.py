@@ -116,6 +116,8 @@ class BaselineFrames:
         stage_costs: ``stage_id`` and per-stage costs in R$.
         hydro_means: Per ``(entity_id, stage_id)`` means; ``stored_energy_final_mwh``
             in MWh, ``incremental_inflow_energy_mw`` in MW, the slacks in m3/s.
+        thermal_means: Per ``(entity_id, stage_id)`` means; ``generation_mw`` in MW,
+            ``generation_cost`` in R$ and ``generation_mwh`` in MWh.
         bus_aggregates: ``bus_id``, ``stage_id`` and ``<variable>_p10``, ``_p50``,
             ``_p90`` in MW.
         iteration_timing: ``iteration`` and ``time_*_ms`` in milliseconds.
@@ -126,6 +128,7 @@ class BaselineFrames:
     cost_breakdown: Mapping[str, float] = field(default_factory=dict)
     stage_costs: pl.DataFrame = field(default_factory=pl.DataFrame)
     hydro_means: pl.DataFrame = field(default_factory=pl.DataFrame)
+    thermal_means: pl.DataFrame = field(default_factory=pl.DataFrame)
     bus_aggregates: pl.DataFrame = field(default_factory=pl.DataFrame)
     iteration_timing: pl.DataFrame = field(default_factory=pl.DataFrame)
     training_seconds: float = 0.0
