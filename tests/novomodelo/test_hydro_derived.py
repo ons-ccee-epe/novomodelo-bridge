@@ -10,6 +10,7 @@ import pytest
 from novomodelo_bridge.novomodelo.hydro_derived import (
     plant_total_inflow,
     prefilling_targets,
+    with_pumped_flows,
     with_realized_slack_flows,
 )
 
@@ -56,6 +57,115 @@ def test_a_lazy_frame_folds_as_its_eager_twin() -> None:
 
     assert isinstance(folded, pl.LazyFrame)
     assert folded.collect().equals(with_realized_slack_flows(frame))
+
+
+_HYDRO_ROW_SCHEMA = {
+    "scenario_id": pl.Int64,
+    "stage_id": pl.Int32,
+    "block_id": pl.Int32,
+    "hydro_id": pl.Int32,
+    "turbined_m3s": pl.Float64,
+}
+_PUMPING_ROW_SCHEMA = {
+    "scenario_id": pl.Int64,
+    "stage_id": pl.Int32,
+    "block_id": pl.Int32,
+    "pumping_station_id": pl.Int32,
+    "pumped_flow_m3s": pl.Float64,
+}
+_PUMPED_COLUMNS = ["hydro_id", "block_id", "pumped_out_m3s", "pumped_in_m3s"]
+
+
+def _hydro_rows() -> pl.LazyFrame:
+    return pl.LazyFrame(
+        {
+            "scenario_id": [0] * 6,
+            "stage_id": [0] * 6,
+            "block_id": [0, 1] * 3,
+            "hydro_id": [1, 1, 2, 2, 3, 3],
+            "turbined_m3s": [10.0, 11.0, 20.0, 21.0, 30.0, 31.0],
+        },
+        schema=_HYDRO_ROW_SCHEMA,
+    )
+
+
+def _pumping_rows(rows: Sequence[tuple[int, int, float]]) -> pl.LazyFrame:
+    """Station rows of scenario 0 and stage 0, as (station, block, flow)."""
+    return pl.LazyFrame(
+        {
+            "scenario_id": [0] * len(rows),
+            "stage_id": [0] * len(rows),
+            "block_id": [block for _, block, _ in rows],
+            "pumping_station_id": [station for station, _, _ in rows],
+            "pumped_flow_m3s": [flow for _, _, flow in rows],
+        },
+        schema=_PUMPING_ROW_SCHEMA,
+    )
+
+
+def _pumped(frame: pl.LazyFrame) -> list[tuple[int, int, float, float]]:
+    return frame.sort("hydro_id", "block_id").select(_PUMPED_COLUMNS).collect().rows()
+
+
+_STATION_0 = {"id": 0, "source_hydro_id": 1, "destination_hydro_id": 2}
+_STATION_1 = {"id": 1, "source_hydro_id": 1, "destination_hydro_id": 3}
+_STATION_0_ROWS = [(0, 0, 3.0), (0, 1, 1.5)]
+_STATION_1_ROWS = [(1, 0, 2.0)]
+
+
+class TestWithPumpedFlows:
+    def test_a_station_pumps_out_of_its_source_and_into_its_destination(
+        self,
+    ) -> None:
+        frame = with_pumped_flows(
+            _hydro_rows(), _pumping_rows(_STATION_0_ROWS), [_STATION_0]
+        )
+
+        assert _pumped(frame) == [
+            (1, 0, 3.0, 0.0),
+            (1, 1, 1.5, 0.0),
+            (2, 0, 0.0, 3.0),
+            (2, 1, 0.0, 1.5),
+            (3, 0, 0.0, 0.0),
+            (3, 1, 0.0, 0.0),
+        ]
+        assert frame.collect().height == 6
+
+    def test_two_stations_at_one_plant_add_up(self) -> None:
+        frame = with_pumped_flows(
+            _hydro_rows(),
+            _pumping_rows(_STATION_0_ROWS + _STATION_1_ROWS),
+            [_STATION_0, _STATION_1],
+        )
+
+        assert _pumped(frame) == [
+            (1, 0, 5.0, 0.0),
+            (1, 1, 1.5, 0.0),
+            (2, 0, 0.0, 3.0),
+            (2, 1, 0.0, 1.5),
+            (3, 0, 0.0, 2.0),
+            (3, 1, 0.0, 0.0),
+        ]
+        assert frame.collect_schema().names()[: len(_HYDRO_ROW_SCHEMA)] == list(
+            _HYDRO_ROW_SCHEMA
+        )
+
+    def test_a_case_without_stations_keeps_the_hydro_rows_as_they_are(self) -> None:
+        hydros = _hydro_rows()
+        pumping = _pumping_rows(_STATION_0_ROWS)
+        without_flow_columns = pumping.select("scenario_id", "stage_id", "block_id")
+
+        for pumping_lf, stations in (
+            (pumping, []),
+            (pl.LazyFrame(), [_STATION_0]),
+            (without_flow_columns, [_STATION_0]),
+        ):
+            frame = with_pumped_flows(hydros, pumping_lf, stations)
+
+            assert frame.collect().equals(hydros.collect())
+            assert frame.collect_schema().names() == list(_HYDRO_ROW_SCHEMA)
+        no_hydros = pl.LazyFrame()
+        assert with_pumped_flows(no_hydros, pumping, [_STATION_0]) is no_hydros
 
 
 # (stage, block, hydro, incremental, slack, diverted in, outflow): plants 0 and 1

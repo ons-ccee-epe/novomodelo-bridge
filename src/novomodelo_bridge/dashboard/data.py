@@ -36,6 +36,7 @@ from novomodelo_bridge.novomodelo.hydro_derived import (
     has_travel_time,
     plant_total_inflow,
     prefilling_targets,
+    with_pumped_flows,
     with_realized_slack_flows,
 )
 from novomodelo_bridge.novomodelo.readers import (
@@ -781,52 +782,6 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
 _FLOW_KEYS = ["scenario_id", "stage_id", "block_id"]
 
 
-def _with_pumped_flows(
-    hydros_lf: pl.LazyFrame, pumping_lf: pl.LazyFrame, stations: list[dict]
-) -> pl.LazyFrame:
-    """*hydros_lf* with the pumped flow (m³/s) of each plant per scenario, stage
-    and block: ``pumped_out_m3s`` summed over the stations it is the source of,
-    ``pumped_in_m3s`` over those it is the destination of, 0.0 where it has none.
-
-    *hydros_lf* as it is, with no new column, when there is no station or
-    either frame lacks the columns to join on.
-    """
-    hydro_schema = hydros_lf.collect_schema()
-    pumping_schema = pumping_lf.collect_schema()
-    if (
-        not stations
-        or not {*_FLOW_KEYS, "hydro_id"} <= set(hydro_schema.names())
-        or not {*_FLOW_KEYS, "pumping_station_id", "pumped_flow_m3s"}
-        <= set(pumping_schema.names())
-    ):
-        return hydros_lf
-    station_frame = pl.LazyFrame(
-        {
-            "pumping_station_id": [s["id"] for s in stations],
-            "source": [s["source_hydro_id"] for s in stations],
-            "destination": [s["destination_hydro_id"] for s in stations],
-        },
-        schema={
-            "pumping_station_id": pumping_schema["pumping_station_id"],
-            "source": hydro_schema["hydro_id"],
-            "destination": hydro_schema["hydro_id"],
-        },
-    )
-    flows = pumping_lf.join(station_frame, on="pumping_station_id")
-    attached = hydros_lf
-    for plant, column in (
-        ("source", "pumped_out_m3s"),
-        ("destination", "pumped_in_m3s"),
-    ):
-        summed = flows.group_by(*_FLOW_KEYS, pl.col(plant).alias("hydro_id")).agg(
-            pl.col("pumped_flow_m3s").sum().alias(column)
-        )
-        attached = attached.join(summed, on=[*_FLOW_KEYS, "hydro_id"], how="left")
-    return attached.with_columns(
-        pl.col("pumped_out_m3s", "pumped_in_m3s").fill_null(0.0)
-    )
-
-
 def _with_total_inflow(
     case_dir: Path, hydros_lf: pl.LazyFrame, temporal: TemporalContext
 ) -> pl.LazyFrame:
@@ -953,7 +908,7 @@ def _attach_hydro_flows(
     reported even when the run wrote no pumping rows.
     """
     stations = read_novomodelo_pumping_stations(case_dir / "output")
-    pumped_lf = _with_pumped_flows(
+    pumped_lf = with_pumped_flows(
         simulation.hydros_lf, simulation.pumping_stations_lf, stations
     )
     return dataclasses.replace(
