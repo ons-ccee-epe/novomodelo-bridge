@@ -337,10 +337,12 @@ def _build_interactive_detail_html(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None,
+    optional: frozenset[str] = frozenset(),
 ) -> str:
     """Build the HTML/JS for interactive per-plant detail charts.
 
-    *transition* marks a shortened study's end on every chart.
+    *transition* marks a shortened study's end on every chart. A variable in
+    *optional* has its chart cleared for a plant with no stage of it.
     """
     data_json = json_for_script(js_plants)
     marks: dict[str, Any] = {}
@@ -374,11 +376,16 @@ def _build_interactive_detail_html(
     update_calls: list[str] = []
     for var_key, var_label in variables:
         div_id = f"{prefix}-chart-{var_key.replace('_', '-')}"
+        purge_js = (
+            f"\n            if (!s.length) {{ Plotly.purge('{div_id}'); return; }}"
+            if var_key in optional
+            else ""
+        )
         update_calls.append(f"""
         (function() {{
             var s = d['{var_key}_stages'] || [];
             var nw = d['{var_key}_nw'] || [];
-            var cb = d['{var_key}_cb'] || [];
+            var cb = d['{var_key}_cb'] || [];{purge_js}
             var p10 = d['{var_key}_p10'] || null;
             var p90 = d['{var_key}_p90'] || null;
             var traces = [];

@@ -369,6 +369,25 @@ _HYDRO_NOVOMODELO_ONLY_VARIABLES = [
     ("inflow_nonnegativity_slack_m3s", "Inflow Non-Negativity Slack (m³/s)"),
 ]
 
+# Plant Explorer series drawn beside the paired panels, Novomodelo-only. Each is
+# written only when the means frame has a non-null value of it: the reader
+# null-fills a column the run lacks, so the column's presence proves nothing.
+_HYDRO_ADDED_VARIABLES = [
+    ("diverted_outflow_m3s", "Diverted Outflow (m³/s)"),
+    ("diverted_inflow_m3s", "Diverted Inflow (m³/s)"),
+    ("pumped_out_m3s", "Pumped Out (m³/s)"),
+    ("pumped_in_m3s", "Pumped In (m³/s)"),
+    ("equivalent_productivity_mw_per_m3s", "Equivalent Productivity (MW/(m³/s))"),
+    ("evaporation_violation_pos_m3s", "Evaporation Slack Pos (m³/s)"),
+    ("evaporation_violation_neg_m3s", "Evaporation Slack Neg (m³/s)"),
+    ("turbined_slack_m3s", "Turbined Minimum Slack (m³/s)"),
+    ("outflow_slack_below_m3s", "Outflow Minimum Slack (m³/s)"),
+]
+_THERMAL_ADDED_VARIABLES = [
+    ("generation_cost", "Dispatch Cost (R$)"),
+    ("generation_mwh", "Generation Energy (MWh)"),
+]
+
 # Per-comparison-variable bound mapping: which static / per-stage bound
 # columns to overlay as dashed reference lines.  Each entry is
 # ``(static_meta_key, per_stage_bound_col)`` for the lower and upper
@@ -453,6 +472,16 @@ def _index_by_entity_stage(
     return index
 
 
+def _panels_with_values(
+    series: _EntityStageIndex, panels: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    return [
+        (key, label)
+        for key, label in panels
+        if any(key in by_column for by_column in series.values())
+    ]
+
+
 def _group_plant_results(
     results: list[ResultComparison], entity_type: str
 ) -> tuple[dict[_PlantKey, _PlantComparisons], dict[_PlantKey, int]]:
@@ -484,11 +513,12 @@ def _comparison_series(
 
 
 def _novomodelo_only_series(
+    variables: list[tuple[str, str]],
     novomodelo_series: dict[str, dict[int, float]],
     nw_slacks: dict[str, dict[int, float]],
 ) -> dict[str, list]:
     series: dict[str, list] = {}
-    for var_key, _var_label in _HYDRO_NOVOMODELO_ONLY_VARIABLES:
+    for var_key, _var_label in variables:
         stage_data_co = novomodelo_series.get(var_key, {})
         stages = sorted(stage_data_co.keys())
         series[f"{var_key}_stages"] = stages
@@ -545,6 +575,7 @@ def _hydro_plant_entry(
     var_data: _PlantComparisons,
     overlays: _HydroPlantOverlays,
     variables: list[tuple[str, str]],
+    novomodelo_only: list[tuple[str, str]],
 ) -> dict:
     entry: dict = {
         "name": name,
@@ -555,7 +586,9 @@ def _hydro_plant_entry(
     novomodelo_series = overlays.novomodelo_series.get(novomodelo_id, {})
     entry.update(
         _novomodelo_only_series(
-            novomodelo_series, overlays.nw_slacks.get(novomodelo_id, {})
+            novomodelo_only,
+            novomodelo_series,
+            overlays.nw_slacks.get(novomodelo_id, {}),
         )
     )
     # Novomodelo LP gen_max overlay (dashed trace). Aligned to the
@@ -612,6 +645,12 @@ def build_hydro_detail_tab(
     The inflow-non-negativity slack stays Novomodelo-only because the source model has no
     direct counterpart.
 
+    The Plant Explorer's series (diverted and pumped flows, equivalent
+    productivity, the evaporation and minimum-flow slacks) follow as further
+    Novomodelo-only panels with their own p10 to p90 band and no source-model
+    line. Each is drawn only when ``novomodelo_hydro`` has a non-null value of
+    it for some plant, and a plant without one has the chart cleared.
+
     When ``masked_hydro`` is non-empty, the per-plant gap table takes the
     variables it carries from it (averaged over the points that are not ties)
     and says so in its caption; the charts keep every point. *tolerance* sets
@@ -621,11 +660,15 @@ def build_hydro_detail_tab(
     if not plants:
         return "<p>No hydro data available.</p>"
 
+    novomodelo_series = _index_by_entity_stage(
+        novomodelo_hydro,
+        [v for v, _ in _HYDRO_NOVOMODELO_ONLY_VARIABLES + _HYDRO_ADDED_VARIABLES]
+        + [_LP_GEN_MAX_COL],
+    )
+    added = _panels_with_values(novomodelo_series, _HYDRO_ADDED_VARIABLES)
+    novomodelo_only = _HYDRO_NOVOMODELO_ONLY_VARIABLES + added
     overlays = _HydroPlantOverlays(
-        novomodelo_series=_index_by_entity_stage(
-            novomodelo_hydro,
-            [v for v, _ in _HYDRO_NOVOMODELO_ONLY_VARIABLES] + [_LP_GEN_MAX_COL],
-        ),
+        novomodelo_series=novomodelo_series,
         nw_slacks=_index_by_entity_stage(nw_hydro_slacks, _NW_WITHDRAWAL_SLACK_VARS),
         static_bounds=novomodelo_hydro_meta or {},
         per_stage_bounds=_index_by_entity_stage(novomodelo_hydro_per_stage_bounds),
@@ -636,10 +679,10 @@ def build_hydro_detail_tab(
     for (name, nw_code), var_data in sorted(plants.items()):
         cid = novomodelo_ids.get((name, nw_code), -1)
         js_plants[f"{nw_code}_{name}"] = _hydro_plant_entry(
-            name, nw_code, cid, var_data, overlays, hydro_vars
+            name, nw_code, cid, var_data, overlays, hydro_vars, novomodelo_only
         )
 
-    all_vars = hydro_vars + _HYDRO_NOVOMODELO_ONLY_VARIABLES
+    all_vars = hydro_vars + novomodelo_only
     _enrich_with_percentiles(js_plants, all_vars, pct_df)
 
     if masked_hydro is not None and not masked_hydro.is_empty():
@@ -675,6 +718,7 @@ def build_hydro_detail_tab(
         reference_label,
         names=names,
         transition=transition,
+        optional=frozenset(key for key, _ in added),
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -689,14 +733,26 @@ def build_thermal_detail_tab(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    novomodelo_thermal: pl.DataFrame | None = None,
 ) -> str:
     """Build interactive per-plant thermal detail with JS dropdown; *tolerance*
-    sets the bands of its per-plant gap table."""
+    sets the bands of its per-plant gap table, which keeps Generation only.
+
+    The Plant Explorer's dispatch cost and generation energy follow Generation
+    as Novomodelo-only panels with their own p10 to p90 band and no
+    source-model line. Each is drawn only when *novomodelo_thermal* has a
+    non-null value of it for some plant, and a plant without one has the chart
+    cleared.
+    """
     plants, novomodelo_ids = _group_plant_results(results, "thermal")
     if not plants:
         return "<p>No thermal data available.</p>"
 
     thermal_vars = [("generation_mw", "Generation (MW)")]
+    novomodelo_series = _index_by_entity_stage(
+        novomodelo_thermal, [v for v, _ in _THERMAL_ADDED_VARIABLES]
+    )
+    added = _panels_with_values(novomodelo_series, _THERMAL_ADDED_VARIABLES)
 
     js_plants: dict[str, dict] = {}
     for (name, nw_code), var_data in sorted(plants.items()):
@@ -707,9 +763,15 @@ def build_thermal_detail_tab(
             "novomodelo_id": novomodelo_ids.get((name, nw_code), -1),
         }
         entry.update(_comparison_series(var_data, thermal_vars))
+        entry.update(
+            _novomodelo_only_series(
+                added, novomodelo_series.get(entry["novomodelo_id"], {}), {}
+            )
+        )
         js_plants[pid] = entry
 
-    _enrich_with_percentiles(js_plants, thermal_vars, pct_df)
+    detail_vars = thermal_vars + added
+    _enrich_with_percentiles(js_plants, detail_vars, pct_df)
 
     summary_table = _plant_gap_table(
         results,
@@ -722,12 +784,13 @@ def build_thermal_detail_tab(
     )
     detail_html = _build_interactive_detail_html(
         js_plants,
-        thermal_vars,
+        detail_vars,
         "thermal",
         "Thermal Plant",
         reference_label,
         names=names,
         transition=transition,
+        optional=frozenset(key for key, _ in added),
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -1570,6 +1633,7 @@ def build_comparison_tabs(
             tolerance,
             names=names,
             transition=transition,
+            novomodelo_thermal=dataset.render.novomodelo_thermal_means,
         ),
         "tab-productivity": _build_productivity_tab(
             dataset, reference_label, names=names, transition=transition
