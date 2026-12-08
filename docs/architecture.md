@@ -52,8 +52,10 @@ readers for the source model (`comparators/newave/readers.py`,
 alignment step that reuses the track's id mapping, one `ComparisonDataset`
 model, exporters, and the HTML report assembled from `comparators/charts/`.
 `dashboard/` loads a solved case's `output/` into one `DashboardData` object
-and renders one module per tab under `dashboard/tabs/`. Both reuse
-`ui/theme.py` and `ui/html/` and neither touches the Rich console.
+and renders one module per tab under `dashboard/tabs/`. Both read each
+plant's chart bounds through `novomodelo/plant_bounds.py` and derive the pumped
+flows with `novomodelo/hydro_derived.py`, so they draw the same values. Both
+reuse `ui/theme.py` and `ui/html/` and neither touches the Rich console.
 
 `compare novomodelo` sets two Novomodelo outputs against each other through
 `comparators/version/`, with no source model. It decides from the probe which
