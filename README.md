@@ -157,7 +157,7 @@ stdout, including when it fails. Human-readable rendering is suppressed.
 | ----------- | -------------------------------------------------------------------------------------------------------- |
 | `check`     | 0 ready, 1 ready with warnings, 2 will not convert                                                       |
 | `convert`   | 0 converted, 1 conversion error, 2 `--validate` reported a load failure                                  |
-| `compare newave`, `compare decomp` | 0 compared, 1 source case not found or refused, 2 case from another deck or Novomodelo output unreadable |
+| `compare newave`, `compare decomp` | 0 compared, 1 source case not found or refused, or its run left no results, 2 case from another deck or Novomodelo output unreadable |
 | `compare novomodelo` | 0 compared, 1 an output directory not found, or its hydro or bus list missing or malformed, 2 a directory that is not a Novomodelo output, or a file that cannot be read |
 | `dashboard` | 0 written, 1 error                                                                                       |
 | `export`    | 0 exported, 1 export failed, including a case from another deck                                          |

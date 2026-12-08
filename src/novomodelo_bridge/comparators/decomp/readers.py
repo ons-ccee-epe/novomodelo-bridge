@@ -51,7 +51,8 @@ from novomodelo_bridge.core.diagnostics import (
     report_file_missing_diagnostic,
     report_file_unreadable_diagnostic,
 )
-from novomodelo_bridge.core.paths import find_case_insensitive
+from novomodelo_bridge.core.errors import SourceRunIncompleteError
+from novomodelo_bridge.core.paths import find_case_insensitive, find_matching
 
 _LOG = logging.getLogger(__name__)
 
@@ -72,6 +73,48 @@ DEC_OPER_SIST_EFFECT = (
     "the production-function comparison, and the cost breakdown leaves "
     "DECOMP's deficit cost in the unitemized constraint slack."
 )
+
+
+_OPERATION_TABLE = re.compile(r"^dec_oper_\w+\.csv$", re.IGNORECASE)
+_RELATO_ERROR = re.compile(rb"\bERRO\b")
+
+
+def _first_relato_error(path: Path) -> str | None:
+    """The first ``ERRO`` line of a general report, whitespace collapsed."""
+    try:
+        with path.open("rb") as handle:
+            for line in handle:
+                if _RELATO_ERROR.search(line):
+                    return " ".join(line.decode("latin-1").split())
+    # The quote only explains the refusal, which stands without it.
+    except OSError:
+        pass
+    return None
+
+
+def require_run_results(case_dir: Path) -> None:
+    """Refuse a deck directory that holds none of DECOMP's operation tables.
+
+    DECOMP writes the ``dec_oper_*.csv`` tables once it finishes; without
+    any, the comparison has nothing to compare, and would still parse every
+    report a failed run leaves, which can hold millions of error lines.
+
+    Raises:
+        SourceRunIncompleteError: No ``dec_oper_*.csv`` in *case_dir*. The
+            message quotes the first error the run's ``relato.rvN`` reports.
+    """
+    if find_matching(case_dir, _OPERATION_TABLE) is not None:
+        return
+    message = (
+        "The DECOMP deck directory holds none of the operation tables "
+        "(dec_oper_*.csv) DECOMP writes once it finishes, so there is nothing "
+        "to compare."
+    )
+    relato = _resolve_relato(case_dir)
+    error = None if relato is None else _first_relato_error(relato)
+    if relato is not None and error is not None:
+        message += f' The first error {relato.name} reports is "{error}".'
+    raise SourceRunIncompleteError(message, path=str(case_dir))
 
 
 def read_or_note(
@@ -313,14 +356,9 @@ def _resolve_revisioned_file(case_dir: Path, stem: str) -> Path | None:
     the fixed-name ``dec_oper_*.csv``/``decomp.tim`` tables
     `_resolve_result_file` resolves.
     """
-    pattern = re.compile(rf"^{re.escape(stem)}\.rv\d+$", re.IGNORECASE)
-    try:
-        for entry in sorted(case_dir.iterdir()):
-            if entry.is_file() and pattern.match(entry.name):
-                return entry
-    except OSError:
-        pass
-    return None
+    return find_matching(
+        case_dir, re.compile(rf"^{re.escape(stem)}\.rv\d+$", re.IGNORECASE)
+    )
 
 
 def _resolve_relato(case_dir: Path) -> Path | None:
@@ -342,6 +380,18 @@ def _resolve_relato2(case_dir: Path) -> Path | None:
     return _resolve_revisioned_file(case_dir, "relato2")
 
 
+def _read_relato(path: Path) -> Relato:
+    stat = path.stat()
+    return _parse_relato((path, stat.st_mtime_ns, stat.st_size))
+
+
+@functools.lru_cache(maxsize=2)
+def _parse_relato(version: tuple[Path, int, int]) -> Relato:
+    """Parse a general report once per file *version* (path, mtime, size):
+    one comparison reads several of its tables."""
+    return Relato.read(str(version[0]))
+
+
 def _read_relato_table(case_dir: Path, attr: str) -> pl.DataFrame:
     """Read one named pandas table off the general report (``relato.rvN``).
 
@@ -353,7 +403,7 @@ def _read_relato_table(case_dir: Path, attr: str) -> pl.DataFrame:
     path = _resolve_relato(case_dir)
     if path is None:
         raise FileNotFoundError(f"no relato.rvN found in {case_dir}")
-    table = getattr(Relato.read(str(path)), attr)
+    table = getattr(_read_relato(path), attr)
     if table is None or table.empty:
         raise ValueError(f"{path} has no {attr} table")
     return pl.from_pandas(table)
@@ -412,7 +462,7 @@ def read_relato2_costs(case_dir: Path) -> pl.DataFrame:
     path = _resolve_relato2(case_dir)
     if path is None:
         raise FileNotFoundError(f"no relato2.rvN found in {case_dir}")
-    table = Relato.read(str(path)).relatorio_operacao_custos
+    table = _read_relato(path).relatorio_operacao_custos
     if table is None or table.empty:
         raise ValueError(f"{path} has no relatorio_operacao_custos table")
     return pl.from_pandas(table)

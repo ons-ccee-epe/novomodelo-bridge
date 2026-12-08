@@ -9,6 +9,7 @@ private helper (``.claude/rules/bridge.md`` §1).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -18,6 +19,18 @@ def find_case_insensitive(directory: Path, filename: str) -> Path | None:
     try:
         for entry in directory.iterdir():
             if entry.is_file() and entry.name.lower() == lower:
+                return entry
+    except OSError:
+        pass
+    return None
+
+
+def find_matching(directory: Path, pattern: re.Pattern[str]) -> Path | None:
+    """The first file in *directory*, in name order, whose name *pattern*
+    matches, or None."""
+    try:
+        for entry in sorted(directory.iterdir()):
+            if entry.is_file() and pattern.match(entry.name):
                 return entry
     except OSError:
         pass

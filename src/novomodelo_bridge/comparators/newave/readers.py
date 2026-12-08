@@ -6,10 +6,11 @@ directory and pmo.dat convergence/productivity data.
 Reader-failure contract: every file this module reads (MEDIAS CSVs,
 pmo.dat, sistema.dat, newave.tim, the FPHA reports, the nwlistop
 tables) is an OPTIONAL
-input, and this module contains no ``raise`` statement — an absent
+input, and no reader raises — an absent
 input AND a present-but-unparseable input both degrade to a typed-empty
 frame (or ``None``, for the pmo/FPHA readers) plus a ``report-file-missing``
-note or a ``report-file-unreadable`` warning.
+note or a ``report-file-unreadable`` warning. Only the gate
+``require_run_results`` raises, for a directory with no MEDIAS table at all.
 This is a genuine behaviour difference from ``novomodelo_readers``/
 ``decomp_readers``, which raise (``NovomodeloReadError``/``ValueError``/
 ``FileNotFoundError``) on a present-but-corrupt file or an absent
@@ -38,8 +39,9 @@ from novomodelo_bridge.core.diagnostics import (
     report_file_unreadable_diagnostic,
     report_files_unreadable_diagnostic,
 )
+from novomodelo_bridge.core.errors import SourceRunIncompleteError
 from novomodelo_bridge.core.pandas_utils import as_float, as_timestamp, is_na
-from novomodelo_bridge.core.paths import find_case_insensitive
+from novomodelo_bridge.core.paths import find_case_insensitive, find_matching
 from novomodelo_bridge.newave.files import NewaveFiles
 
 if TYPE_CHECKING:
@@ -69,6 +71,28 @@ def _emit_unreadable(path: Path, effect: str, reason: Exception | str) -> None:
         report_file_unreadable_diagnostic(path.name.lower(), path, effect, reason),
         logger=_LOG,
     )
+
+
+_MEDIAS_TABLE = re.compile(r"^medias-[\w-]+\.csv$", re.IGNORECASE)
+
+
+def require_run_results(case_dir: Path) -> None:
+    """Refuse a NEWAVE directory that holds none of nwlistop's MEDIAS tables.
+
+    Every result the comparison pairs is read from a ``MEDIAS-*.CSV`` table
+    or aligned on its stages. Unlike DECOMP's gate, no error is quoted:
+    ``pmo.dat`` prints ``NENHUM ERRO FOI DETECTADO`` on a run that finishes.
+
+    Raises:
+        SourceRunIncompleteError: No ``MEDIAS-*.CSV`` in *case_dir*.
+    """
+    if find_matching(case_dir, _MEDIAS_TABLE) is None:
+        raise SourceRunIncompleteError(
+            "The NEWAVE directory holds none of nwlistop's mean tables "
+            "(MEDIAS-*.CSV), so there is nothing to compare: NEWAVE did not "
+            "finish, or nwlistop was not run on its results.",
+            path=str(case_dir),
+        )
 
 
 def _find_pmo(newave_dir: Path) -> Path | None:

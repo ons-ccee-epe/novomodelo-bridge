@@ -289,11 +289,11 @@ class TestTwinTrackParity:
     def test_compare_unreadable_novomodelo_output_exits_two(
         self,
         track: str,
-        newave_mini_deck: Path,
-        decomp_mini_deck: Path,
+        newave_mini_run: Path,
+        decomp_mini_run: Path,
         empty: Path,
     ) -> None:
-        deck = {"newave": newave_mini_deck, "decomp": decomp_mini_deck}[track]
+        deck = {"newave": newave_mini_run, "decomp": decomp_mini_run}[track]
 
         result = _run(["compare", track, str(deck), str(empty), "--json"])
 

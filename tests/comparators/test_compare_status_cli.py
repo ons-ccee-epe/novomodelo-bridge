@@ -24,6 +24,7 @@ from novomodelo_bridge.comparators.dataset import (
     ComparisonDataset,
 )
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
+from tests.conftest import finished_run
 
 
 def _newave_dataset(*, all_close: bool) -> ComparisonDataset:
@@ -130,7 +131,14 @@ def _invoke_newave(
     novomodelo_dir = tmp_path / "novomodelo"
     novomodelo_dir.mkdir()
     return CliRunner().invoke(
-        app, ["compare", "newave", str(tmp_path / "nw"), str(novomodelo_dir), "--json"]
+        app,
+        [
+            "compare",
+            "newave",
+            str(finished_run(tmp_path / "nw", "newave")),
+            str(novomodelo_dir),
+            "--json",
+        ],
     )
 
 
@@ -151,7 +159,14 @@ def _invoke_decomp(
         lambda *_args, **_kwargs: dataset,
     )
     return CliRunner().invoke(
-        app, ["compare", "decomp", str(tmp_path), str(tmp_path), "--json"]
+        app,
+        [
+            "compare",
+            "decomp",
+            str(finished_run(tmp_path, "decomp")),
+            str(tmp_path),
+            "--json",
+        ],
     )
 
 

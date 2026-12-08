@@ -24,7 +24,7 @@ from idecomp.decomp import Dadger, Dadgnl
 from typer.testing import CliRunner
 
 from novomodelo_bridge.cli import app
-from tests.conftest import branching_vazoes
+from tests.conftest import branching_vazoes, finished_run
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -320,7 +320,7 @@ def test_convert_and_check_decomp_refuse_the_deck(
 def test_compare_decomp_exits_1_on_a_deck_it_refuses(
     decomp_mini_deck: Path, tmp_path: Path
 ) -> None:
-    deck = _copied_deck(decomp_mini_deck, tmp_path)
+    deck = finished_run(_copied_deck(decomp_mini_deck, tmp_path), "decomp")
     _reserved_subsystem_name(deck)
 
     result = CliRunner().invoke(

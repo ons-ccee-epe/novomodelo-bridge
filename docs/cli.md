@@ -158,8 +158,9 @@ $ novomodelo-bridge compare [OPTIONS] COMMAND [ARGS]...
 Compare a DECOMP run&#x27;s published operation against Novomodelo&#x27;s simulation.
 
 Informational: divergences never change the exit code. Exits 1 if the source
-case is not found or is refused, and 2 if the case was converted from another
-deck or the Novomodelo output cannot be read.
+case is not found or is refused, or holds no dec_oper_*.csv table (the DECOMP
+run did not finish), and 2 if the case was converted from another deck or the
+Novomodelo output cannot be read.
 
 The Overview tab&#x27;s cost breakdown is at present value on both sides:
 each stage&#x27;s DECOMP parcels are discounted by that stage&#x27;s ratio of
@@ -196,8 +197,9 @@ $ novomodelo-bridge compare decomp [OPTIONS] {decomp_dir} {novomodelo_output_dir
 Compare NEWAVE published results against Novomodelo simulation output.
 
 Informational: divergences never change the exit code. Exits 1 if the source
-case is not found or is refused, and 2 if the Novomodelo output cannot be
-read.
+case is not found or is refused, or holds no MEDIAS-*.CSV table (the NEWAVE
+run, or nwlistop on it, did not finish), and 2 if the Novomodelo output cannot
+be read.
 
 **Usage**:
 
