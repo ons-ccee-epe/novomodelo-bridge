@@ -14,14 +14,7 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
-### Changed
-
-- **BREAKING: `compare newave` and `compare decomp` exit 1 when the source run
-  left no results** (`source-run-incomplete`): no `MEDIAS-*.CSV` or
-  `dec_oper_*.csv`. They reported nothing and exited 0; `compare decomp` now
-  quotes the run's first `relato.rvN` error. Rerun the model, then compare.
-
-## [0.23.1] - 2026-12-07
+## [0.23.1] - 2026-12-08
 
 Pairs the bridge with the **novomodelo 0.23.1** release and pins
 `novomodelo-python` to it; convert NEWAVE and DECOMP cases again and run
@@ -64,6 +57,10 @@ novomodelo on them, as both releases change the results.
   withdrawal, diverted and pumped flows, and its evaporation, minimum turbined
   flow and minimum outflow violations. The Energy Balance tab sums all but the
   total inflow for the SIN and for each submarket.
+- **`compare`'s plant detail plots the Plant Explorer's Novomodelo series it
+  lacked**, when the run wrote them. These are the diverted and pumped flows,
+  the equivalent productivity, the evaporation, minimum turbined flow and
+  minimum outflow violations, and thermal dispatch cost and generation energy.
 
 ### Changed
 
@@ -101,9 +98,15 @@ novomodelo on them, as both releases change the results.
 
 #### Compare and dashboard
 
+- **BREAKING: `compare newave` and `compare decomp` exit 1 when the source run
+  left no results** (`source-run-incomplete`): no `MEDIAS-*.CSV` or
+  `dec_oper_*.csv`. They reported nothing and exited 0; `compare decomp` now
+  quotes the run's first `relato.rvN` error. Rerun the model, then compare.
 - **`dashboard`'s generic-constraint chart plots the violation's P50 and P90**
   on a second axis. It shades each stage by the share of scenarios that violate
   it, where it shaded every stage that any scenario violated.
+- **`compare novomodelo`'s Evaporation Slack Pos and Neg charts draw the
+  candidate run's P10-P90 band**, as its other violation charts do.
 
 #### All commands
 
@@ -146,6 +149,16 @@ novomodelo on them, as both releases change the results.
 - **`check decomp` now fails a deck whose boundary cuts need a coupling
   auxiliary plant that `convert decomp` refuses**, instead of passing it.
   Convert such a deck with `--no-fcf`.
+
+#### Compare and dashboard
+
+- **The plant charts of `dashboard` drew a missing bound at 0 and hid a bound
+  of 0, and `compare`'s left out the spillage, diversion, pumping and thermal
+  bounds.** Both draw the bounds of the run's own solve, or the case files'
+  bounds when the run's output lacks `training/dictionaries/bounds.parquet`.
+- **`dashboard`'s Plant Explorer showed each thermal plant's dispatch cost and
+  generation energy as a mean over the stage's blocks**, not the stage's total,
+  on cases with more than one block per stage.
 
 ## [0.23.0] - 2026-12-04
 

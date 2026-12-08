@@ -1629,6 +1629,8 @@ class TestCompareResultsReturnsDataset:
     def _patch_all_readers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         import pandas as pd
 
+        from novomodelo_bridge.novomodelo.plant_bounds import PlantBounds
+
         cr = "novomodelo_bridge.novomodelo.readers."
         nr = "novomodelo_bridge.comparators.newave.readers."
         empty_pl = pl.DataFrame
@@ -1655,7 +1657,6 @@ class TestCompareResultsReturnsDataset:
             "read_novomodelo_bus_percentiles",
             "read_novomodelo_line_means",
             "read_novomodelo_line_percentiles",
-            "read_novomodelo_lp_max_generation",
             "read_novomodelo_hydro_total_flows",
             "read_novomodelo_hydro_withdrawal",
             "read_novomodelo_hydro_per_stage_bounds",
@@ -1667,6 +1668,10 @@ class TestCompareResultsReturnsDataset:
             "read_novomodelo_productivity_detail",
         ):
             monkeypatch.setattr(cr + name, lambda *a, **k: empty_pl())
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.plant_bounds.read_novomodelo_plant_bounds",
+            lambda *a, **k: PlantBounds(hydro=empty_pl(), thermal=empty_pl()),
+        )
         # Dict / scalar Novomodelo readers.
         monkeypatch.setattr(cr + "read_novomodelo_hydro_metadata", lambda *a, **k: {})
         monkeypatch.setattr(cr + "read_novomodelo_hydro_bus_labels", lambda *a, **k: {})
@@ -1753,6 +1758,72 @@ class TestCompareResultsReturnsDataset:
         assert compared_horizon_of(out.metadata) == deck_record
         reread = ComparisonDataset.from_dir(tmp_path / "artifacts")
         assert compared_horizon_of(reread.metadata) == deck_record
+
+    def test_the_plant_bounds_reach_the_render_inputs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novomodelo_bridge.comparators.dataset import ComparisonDataset
+        from novomodelo_bridge.comparators.newave.results import compare_results
+        from novomodelo_bridge.novomodelo.plant_bounds import PlantBounds
+
+        self._patch_all_readers(monkeypatch, tmp_path)
+        bounds = PlantBounds(
+            hydro=pl.DataFrame(
+                {
+                    "entity_id": [0, 0, 0],
+                    "stage_id": [0, 1, 2],
+                    "max_storage_hm3": [10.0, 11.0, None],
+                }
+            ),
+            thermal=pl.DataFrame(
+                {
+                    "entity_id": [3, 3, 3],
+                    "stage_id": [0, 1, 2],
+                    "max_generation_mw": [300.0, 310.0, 320.0],
+                }
+            ),
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.plant_bounds.read_novomodelo_plant_bounds",
+            lambda *_a, **_k: bounds,
+        )
+        # MEDIAS labels stages 3 and 4: the source model's last stage is 0-based 1.
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.newave.readers.read_medias_hydro",
+            lambda *_a, **_k: pl.DataFrame(
+                {
+                    "newave_code": [1, 1],
+                    "stage": [3, 4],
+                    "variable": ["VTURB", "VTURB"],
+                    "value": [1.0, 1.0],
+                }
+            ),
+        )
+        case = MagicMock()
+        case.files.directory = tmp_path
+        case.horizon = self._MINI_DECK_HORIZON
+
+        out = compare_results(
+            case=case,
+            id_map=MagicMock(),
+            alignment=MagicMock(),
+            novomodelo_output_dir=tmp_path,
+            tolerance=0.05,
+        )
+
+        assert out.render.novomodelo_hydro_bounds.to_dicts() == [
+            {"entity_id": 0, "stage_id": 0, "max_storage_hm3": 10.0},
+            {"entity_id": 0, "stage_id": 1, "max_storage_hm3": 11.0},
+        ]
+        assert out.render.novomodelo_thermal_bounds["stage_id"].to_list() == [0, 1]
+        paths = out.to_dir(tmp_path / "artifacts")
+        written = json.loads(paths[2].read_text(encoding="utf-8"))["__render__"]
+        assert {"novomodelo_hydro_bounds", "novomodelo_thermal_bounds"} <= set(written)
+        assert "novomodelo_hydro_per_stage_bounds" not in written
+        reread = ComparisonDataset.from_dir(tmp_path / "artifacts")
+        assert reread.render.novomodelo_hydro_bounds.equals(
+            out.render.novomodelo_hydro_bounds
+        )
 
     def test_productivity_tab_uses_the_case_fictitious_set(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1858,6 +1929,46 @@ class TestCompareResultsReturnsDataset:
         ]
         assert diag.severity is dx.Severity.WARNING
         assert diag.notes == ["Reason: KeyError: 'codigo_usina'"]
+
+    def test_the_thermal_means_reach_the_render_inputs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novomodelo_bridge.comparators.newave.results import compare_results
+
+        self._patch_all_readers(monkeypatch, tmp_path)
+        thermal_means = pl.DataFrame(
+            {
+                "entity_id": [0, 0, 0],
+                "stage_id": [0, 1, 2],
+                "generation_mw": [17.5, 18.5, 19.5],
+                "generation_cost": [40_000.0, 41_000.0, 42_000.0],
+                "generation_mwh": [7_000.0, 7_100.0, 7_200.0],
+            }
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_thermal_means",
+            lambda *_a, **_k: thermal_means,
+        )
+        # MEDIAS stages 1 and 2 are the 1-based labels of stages 0 and 1.
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.newave.readers.read_medias_hydro",
+            lambda *_a, **_k: pl.DataFrame({"stage": [1, 2]}),
+        )
+        case = MagicMock()
+        case.files.directory = tmp_path
+        case.horizon = self._MINI_DECK_HORIZON
+
+        dataset = compare_results(
+            case=case,
+            id_map=MagicMock(),
+            alignment=MagicMock(),
+            novomodelo_output_dir=tmp_path,
+            tolerance=0.05,
+        )
+
+        assert dataset.render.novomodelo_thermal_means.equals(
+            thermal_means.filter(pl.col("stage_id") <= 1)
+        )
 
 
 class TestProductivityDetail:

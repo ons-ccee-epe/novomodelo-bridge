@@ -337,10 +337,12 @@ def _build_interactive_detail_html(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None,
+    optional: frozenset[str] = frozenset(),
 ) -> str:
     """Build the HTML/JS for interactive per-plant detail charts.
 
-    *transition* marks a shortened study's end on every chart.
+    *transition* marks a shortened study's end on every chart. A variable in
+    *optional* has its chart cleared for a plant with no stage of it.
     """
     data_json = json_for_script(js_plants)
     marks: dict[str, Any] = {}
@@ -374,11 +376,16 @@ def _build_interactive_detail_html(
     update_calls: list[str] = []
     for var_key, var_label in variables:
         div_id = f"{prefix}-chart-{var_key.replace('_', '-')}"
+        purge_js = (
+            f"\n            if (!s.length) {{ Plotly.purge('{div_id}'); return; }}"
+            if var_key in optional
+            else ""
+        )
         update_calls.append(f"""
         (function() {{
             var s = d['{var_key}_stages'] || [];
             var nw = d['{var_key}_nw'] || [];
-            var cb = d['{var_key}_cb'] || [];
+            var cb = d['{var_key}_cb'] || [];{purge_js}
             var p10 = d['{var_key}_p10'] || null;
             var p90 = d['{var_key}_p90'] || null;
             var traces = [];
@@ -418,18 +425,10 @@ def _build_interactive_detail_html(
             }}
             traces.push({{x: s, y: cb, name: '{names.candidate} Mean', type: 'scatter',
                 mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}});
-            var maxCb = d['{var_key}_max_cb'];
-            if (maxCb && maxCb.length > 0) {{
-                traces.push({{x: s, y: maxCb, name: '{names.candidate} LP gen_max',
-                    type: 'scatter', mode: 'lines',
-                    line: {{color: '{COLOR_NOVOMODELO}', width: 1.5, dash: 'dash'}}}});
-            }}
-            // Bound overlays (static from hydros.json, with per-stage
-            // overrides from hydro_bounds.parquet shadowing where present).
+            // Plant bounds, null at a stage where the side is unbounded.
             // Rendered in a muted grey so they sit behind the comparison
             // traces without competing for attention.  ``connectgaps:false``
-            // ensures stages where the bound is structurally undefined
-            // produce a gap in the dashed line.
+            // leaves a gap in the dashed line at an unbounded stage.
             var bMin = d['{var_key}_bound_min'];
             if (bMin && bMin.length > 0) {{
                 traces.push({{x: s, y: bMin, name: 'Lower bound',

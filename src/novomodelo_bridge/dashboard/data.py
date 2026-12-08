@@ -36,7 +36,12 @@ from novomodelo_bridge.novomodelo.hydro_derived import (
     has_travel_time,
     plant_total_inflow,
     prefilling_targets,
+    with_pumped_flows,
     with_realized_slack_flows,
+)
+from novomodelo_bridge.novomodelo.plant_bounds import (
+    PlantBounds,
+    read_novomodelo_plant_bounds,
 )
 from novomodelo_bridge.novomodelo.readers import (
     SPLIT_PLANT_COLUMNS,
@@ -373,16 +378,11 @@ def load_ncs_bus_map(case_dir: Path) -> dict[int, int]:
 def load_hydro_metadata(
     case_dir: Path, *, bus_map: dict[int, int] | None = None
 ) -> dict[int, dict]:
-    """Return hydro_id -> {bus_id, bus_ids, name, vol_max, vol_min, max_gen_mw,
-    min_spillage_m3s, max_spillage_m3s, ...}.
+    """Return hydro_id -> {bus_id, bus_ids, name, vol_max, vol_min, max_gen_mw, ...}.
 
     ``bus_ids`` lists every bus the plant's ``unit_groups`` sit at, and
     ``bus_id`` is the plant's *bus_map* entry, absent when it has none.
     *bus_map* defaults to :func:`load_hydro_bus_map`.
-
-    ``min_spillage_m3s`` and ``max_spillage_m3s`` are the entity-level
-    spillage limits from ``hydros.json``; each is ``None`` when the plant
-    carries no value for it.
 
     Productivity comes from :func:`resolve_hydro_productivities`.
     """
@@ -398,9 +398,6 @@ def load_hydro_metadata(
     for h in hydros:
         gen = h["generation"]
         res = h["reservoir"]
-        spill = h.get("spillage") or {}
-        min_spill = spill.get("min_spillage_m3s")
-        max_spill = spill.get("max_spillage_m3s")
         prod = productivities.get(h["id"]) or 0
         max_turbined = gen["max_turbined_m3s"]
         bus_id = bus_map.get(h["id"])
@@ -414,8 +411,6 @@ def load_hydro_metadata(
             "max_turbined": max_turbined,
             "productivity": prod,
             "downstream_id": h.get("downstream_id"),
-            "min_spillage_m3s": None if min_spill is None else float(min_spill),
-            "max_spillage_m3s": None if max_spill is None else float(max_spill),
         }
         if bus_id is not None:
             entry["bus_id"] = bus_id
@@ -781,52 +776,6 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
 _FLOW_KEYS = ["scenario_id", "stage_id", "block_id"]
 
 
-def _with_pumped_flows(
-    hydros_lf: pl.LazyFrame, pumping_lf: pl.LazyFrame, stations: list[dict]
-) -> pl.LazyFrame:
-    """*hydros_lf* with the pumped flow (m³/s) of each plant per scenario, stage
-    and block: ``pumped_out_m3s`` summed over the stations it is the source of,
-    ``pumped_in_m3s`` over those it is the destination of, 0.0 where it has none.
-
-    *hydros_lf* as it is, with no new column, when there is no station or
-    either frame lacks the columns to join on.
-    """
-    hydro_schema = hydros_lf.collect_schema()
-    pumping_schema = pumping_lf.collect_schema()
-    if (
-        not stations
-        or not {*_FLOW_KEYS, "hydro_id"} <= set(hydro_schema.names())
-        or not {*_FLOW_KEYS, "pumping_station_id", "pumped_flow_m3s"}
-        <= set(pumping_schema.names())
-    ):
-        return hydros_lf
-    station_frame = pl.LazyFrame(
-        {
-            "pumping_station_id": [s["id"] for s in stations],
-            "source": [s["source_hydro_id"] for s in stations],
-            "destination": [s["destination_hydro_id"] for s in stations],
-        },
-        schema={
-            "pumping_station_id": pumping_schema["pumping_station_id"],
-            "source": hydro_schema["hydro_id"],
-            "destination": hydro_schema["hydro_id"],
-        },
-    )
-    flows = pumping_lf.join(station_frame, on="pumping_station_id")
-    attached = hydros_lf
-    for plant, column in (
-        ("source", "pumped_out_m3s"),
-        ("destination", "pumped_in_m3s"),
-    ):
-        summed = flows.group_by(*_FLOW_KEYS, pl.col(plant).alias("hydro_id")).agg(
-            pl.col("pumped_flow_m3s").sum().alias(column)
-        )
-        attached = attached.join(summed, on=[*_FLOW_KEYS, "hydro_id"], how="left")
-    return attached.with_columns(
-        pl.col("pumped_out_m3s", "pumped_in_m3s").fill_null(0.0)
-    )
-
-
 def _with_total_inflow(
     case_dir: Path, hydros_lf: pl.LazyFrame, temporal: TemporalContext
 ) -> pl.LazyFrame:
@@ -953,7 +902,7 @@ def _attach_hydro_flows(
     reported even when the run wrote no pumping rows.
     """
     stations = read_novomodelo_pumping_stations(case_dir / "output")
-    pumped_lf = _with_pumped_flows(
+    pumped_lf = with_pumped_flows(
         simulation.hydros_lf, simulation.pumping_stations_lf, stations
     )
     return dataclasses.replace(
@@ -974,8 +923,7 @@ class ScenarioInputs:
     inflow_history: pd.DataFrame
     line_bounds: pd.DataFrame
     line_block_bounds: pd.DataFrame
-    hydro_bounds: pd.DataFrame
-    thermal_bounds: pd.DataFrame
+    plant_bounds: PlantBounds
 
 
 def _load_factors_problem(data: dict) -> str | None:
@@ -1041,14 +989,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         if "block_id" in line_bounds.columns
         else pd.DataFrame()
     )
-    hb_path = case_dir / "constraints" / "hydro_bounds.parquet"
-    hydro_bounds = (
-        pq.read_table(hb_path).to_pandas() if hb_path.exists() else pd.DataFrame()
-    )
-    tb_path = case_dir / "constraints" / "thermal_bounds.parquet"
-    thermal_bounds = (
-        pq.read_table(tb_path).to_pandas() if tb_path.exists() else pd.DataFrame()
-    )
 
     return ScenarioInputs(
         load_stats=load_stats,
@@ -1057,8 +997,7 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         inflow_history=inflow_history,
         line_bounds=line_bounds,
         line_block_bounds=line_block_bounds,
-        hydro_bounds=hydro_bounds,
-        thermal_bounds=thermal_bounds,
+        plant_bounds=read_novomodelo_plant_bounds(case_dir / "output"),
     )
 
 
@@ -1078,7 +1017,6 @@ class SolverPerformance:
     scaling_report: dict
     cut_selection: pd.DataFrame
     retry_histogram: pd.DataFrame
-    lp_bounds: pd.DataFrame
 
 
 def _cut_selection_per_stage(cut_selection: pd.DataFrame) -> pd.DataFrame:
@@ -1160,12 +1098,6 @@ def load_solver_performance(case_dir: Path, conv: pd.DataFrame) -> SolverPerform
     retry_histogram = (
         pq.read_table(retry_path).to_pandas() if retry_path.exists() else pd.DataFrame()
     )
-    bounds_path = case_dir / "output" / "training" / "dictionaries" / "bounds.parquet"
-    lp_bounds = (
-        pq.read_table(bounds_path).to_pandas()
-        if bounds_path.exists()
-        else pd.DataFrame()
-    )
     return SolverPerformance(
         timing=timing,
         timing_raw=timing_raw,
@@ -1174,7 +1106,6 @@ def load_solver_performance(case_dir: Path, conv: pd.DataFrame) -> SolverPerform
         scaling_report=scaling_report,
         cut_selection=cut_selection,
         retry_histogram=retry_histogram,
-        lp_bounds=lp_bounds,
     )
 
 
@@ -1749,10 +1680,6 @@ class DashboardData:
         return self.temporal.stages_data
 
     @property
-    def lp_bounds(self) -> pd.DataFrame:
-        return self.performance.lp_bounds
-
-    @property
     def gc_constraints(self) -> list[dict]:
         return self.gc.constraints
 
@@ -1769,12 +1696,8 @@ class DashboardData:
         return self.simulation.gc_violations
 
     @property
-    def hydro_bounds(self) -> pd.DataFrame:
-        return self.scenario.hydro_bounds
-
-    @property
-    def thermal_bounds(self) -> pd.DataFrame:
-        return self.scenario.thermal_bounds
+    def plant_bounds(self) -> PlantBounds:
+        return self.scenario.plant_bounds
 
     @property
     def ncs_stats(self) -> pd.DataFrame:

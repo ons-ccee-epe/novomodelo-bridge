@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -576,3 +577,360 @@ class TestReportBuilderReeSectionByteIdentityGuard:
         html = build_comparison_report(dataset)
 
         assert "REE Energy" not in html
+
+
+class TestPlantExplorerPanels:
+    """The Plant Explorer's series are plotted in compare's plant detail tabs,
+    each only when the run has a value of its column."""
+
+    @staticmethod
+    def _rows(
+        entity_type: str, plants: Sequence[tuple[str, int, int]]
+    ) -> list[ResultComparison]:
+        return [
+            ResultComparison(
+                entity_type=entity_type,
+                entity_name=name,
+                newave_code=code,
+                novomodelo_id=novomodelo_id,
+                stage=stage,
+                variable="generation_mw",
+                newave_value=100.0,
+                novomodelo_value=99.0,
+                abs_diff=1.0,
+                rel_diff=0.01,
+            )
+            for name, code, novomodelo_id in plants
+            for stage in (0, 1)
+        ]
+
+    @staticmethod
+    def _means(**columns: Sequence[float | None]) -> pl.DataFrame:
+        """Entities 0 and 1 over stages 0 and 1, the columns' four values in that order."""
+        return pl.DataFrame(
+            {
+                "entity_id": [0, 0, 1, 1],
+                "stage_id": [0, 1, 0, 1],
+                **{
+                    name: pl.Series(name, values, dtype=pl.Float64)
+                    for name, values in columns.items()
+                },
+            }
+        )
+
+    @staticmethod
+    def _plant_data(html: str, prefix: str) -> dict[str, dict]:
+        marker = f"var {prefix}Data = "
+        data, _ = json.JSONDecoder().raw_decode(
+            html[html.index(marker) + len(marker) :]
+        )
+        return data
+
+    _HYDRO_PLANTS = (("ALPHA", 1, 0), ("BETA", 2, 1))
+    _THERMAL_PLANTS = (("GAS_A", 10, 0), ("GAS_B", 11, 1))
+
+    def test_a_hydro_series_the_run_has_gets_a_panel_and_one_it_lacks_gets_none(
+        self,
+    ) -> None:
+        means = self._means(
+            diverted_outflow_m3s=[5.0, 6.0, 7.0, 8.0], turbined_slack_m3s=[None] * 4
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            self._rows("hydro", self._HYDRO_PLANTS), None, means
+        )
+
+        assert 'id="hydro-chart-diverted-outflow-m3s"' in html
+        assert "Diverted Outflow (m³/s)" in html
+        assert "hydro-chart-turbined-slack-m3s" not in html
+        assert "Turbined Minimum Slack" not in html
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        assert alpha["diverted_outflow_m3s_stages"] == [0, 1]
+        assert alpha["diverted_outflow_m3s_cb"] == [5.0, 6.0]
+        assert alpha["diverted_outflow_m3s_nw"] == []
+        assert "turbined_slack_m3s_stages" not in alpha
+
+    def test_the_pumped_panels_follow_the_pumping_stations(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS)
+        without_stations = self._means(
+            pumped_out_m3s=[None] * 4, pumped_in_m3s=[None] * 4
+        )
+        with_stations = self._means(
+            pumped_out_m3s=[3.0, 4.0, None, None], pumped_in_m3s=[None, None, 3.0, 4.0]
+        )
+
+        bare = report_builder.build_hydro_detail_tab(rows, None, without_stations)
+        pumped = report_builder.build_hydro_detail_tab(rows, None, with_stations)
+
+        assert "hydro-chart-pumped-out-m3s" not in bare
+        assert "hydro-chart-pumped-in-m3s" not in bare
+        assert 'id="hydro-chart-pumped-out-m3s"' in pumped
+        assert 'id="hydro-chart-pumped-in-m3s"' in pumped
+        assert "Pumped Out (m³/s)" in pumped
+        assert "Pumped In (m³/s)" in pumped
+
+    def test_a_plant_without_the_series_has_its_panel_cleared(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS)
+        means = self._means(diverted_outflow_m3s=[5.0, 6.0, None, None])
+
+        html = report_builder.build_hydro_detail_tab(rows, None, means)
+        unshown = report_builder.build_hydro_detail_tab(rows, None, self._means())
+
+        beta = self._plant_data(html, "hydro")["2_BETA"]
+        assert beta["diverted_outflow_m3s_stages"] == []
+        assert beta["diverted_outflow_m3s_cb"] == []
+        assert html.count("Plotly.purge(") == 1
+        assert "Plotly.purge('hydro-chart-diverted-outflow-m3s')" in html
+        assert "Plotly.purge(" not in unshown
+
+    def test_the_added_panels_carry_the_percentile_band(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS)
+        means = self._means(diverted_outflow_m3s=[5.0, 6.0, 7.0, 8.0])
+        percentiles = self._means(
+            diverted_outflow_m3s_p10=[4.0, 5.0, 6.0, 7.0],
+            diverted_outflow_m3s_p50=[5.0, 6.0, 7.0, 8.0],
+            diverted_outflow_m3s_p90=[6.0, 7.0, 8.0, 9.0],
+        )
+
+        html = report_builder.build_hydro_detail_tab(rows, percentiles, means)
+
+        beta = self._plant_data(html, "hydro")["2_BETA"]
+        assert beta["diverted_outflow_m3s_p10"] == [6.0, 7.0]
+        assert beta["diverted_outflow_m3s_p90"] == [8.0, 9.0]
+
+    def test_the_thermal_detail_draws_the_cost_and_energy_the_run_has(self) -> None:
+        rows = self._rows("thermal", self._THERMAL_PLANTS)
+        means = self._means(
+            generation_cost=[10.0, 20.0, 30.0, 40.0], generation_mwh=[None] * 4
+        )
+        percentiles = self._means(
+            generation_cost_p10=[9.0, 19.0, 29.0, 39.0],
+            generation_cost_p90=[11.0, 21.0, 31.0, 41.0],
+        )
+
+        html = report_builder.build_thermal_detail_tab(
+            rows, percentiles, novomodelo_thermal=means
+        )
+
+        assert 'id="thermal-chart-generation-mw"' in html
+        assert 'id="thermal-chart-generation-cost"' in html
+        assert "Dispatch Cost (R$)" in html
+        assert "thermal-chart-generation-mwh" not in html
+        assert "Generation Energy (MWh)" not in html
+        gap_table = html[: html.index('class="plant-selector"')]
+        assert "Dispatch Cost" not in gap_table
+        gas_a = self._plant_data(html, "thermal")["10_GAS_A"]
+        assert gas_a["generation_cost_cb"] == [10.0, 20.0]
+        assert gas_a["generation_cost_nw"] == []
+        assert gas_a["generation_cost_p10"] == [9.0, 19.0]
+        assert gas_a["generation_cost_p90"] == [11.0, 21.0]
+
+    def test_the_report_hands_the_thermal_means_to_the_thermal_detail(self) -> None:
+        rows = self._rows("thermal", self._THERMAL_PLANTS)
+        means = self._means(
+            generation_mw=[1.0, 2.0, 3.0, 4.0],
+            generation_cost=[10.0, 20.0, 30.0, 40.0],
+            generation_mwh=[None] * 4,
+        )
+        dataset = build_results_dataset(
+            rows, PercentileData(novomodelo_thermal_means=means), 0.05
+        )
+
+        tab = _extract_tab_content(
+            build_comparison_report(dataset), "tab-thermal-detail"
+        )
+
+        assert 'id="thermal-chart-generation-cost"' in tab
+        assert "thermal-chart-generation-mwh" not in tab
+
+
+class TestPlantBoundLines:
+    """Each plant's bounds from the shared reader are drawn as lines on its
+    detail panels, null where a side is unbounded."""
+
+    _plant_data = staticmethod(TestPlantExplorerPanels._plant_data)
+    _means = staticmethod(TestPlantExplorerPanels._means)
+    _HYDRO_PLANTS = TestPlantExplorerPanels._HYDRO_PLANTS
+    _THERMAL_PLANTS = TestPlantExplorerPanels._THERMAL_PLANTS
+    _HYDRO_VARIABLES = (
+        "storage_final_hm3",
+        "turbined_m3s",
+        "outflow_m3s",
+        "generation_mw",
+        "spillage_m3s",
+    )
+
+    @staticmethod
+    def _rows(
+        entity_type: str,
+        plants: Sequence[tuple[str, int, int]],
+        variables: Sequence[str],
+        stages: Sequence[int] = (0, 1),
+    ) -> list[ResultComparison]:
+        return [
+            ResultComparison(
+                entity_type=entity_type,
+                entity_name=name,
+                newave_code=code,
+                novomodelo_id=novomodelo_id,
+                stage=stage,
+                variable=variable,
+                newave_value=100.0,
+                novomodelo_value=99.0,
+                abs_diff=1.0,
+                rel_diff=0.01,
+            )
+            for name, code, novomodelo_id in plants
+            for variable in variables
+            for stage in stages
+        ]
+
+    @staticmethod
+    def _bounds(
+        stages: Sequence[int], **columns: Sequence[float | None]
+    ) -> pl.DataFrame:
+        """Entities 0 and 1 over *stages*, each column's values entity by entity."""
+        return pl.DataFrame(
+            {
+                "entity_id": [entity for entity in (0, 1) for _ in stages],
+                "stage_id": [*stages, *stages],
+                **{
+                    name: pl.Series(name, values, dtype=pl.Float64)
+                    for name, values in columns.items()
+                },
+            }
+        )
+
+    def test_a_hydro_panel_draws_each_bound_the_plant_bounds_give(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, self._HYDRO_VARIABLES)
+        bounds = self._bounds(
+            (0, 1, 2),
+            min_storage_hm3=[1.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+            max_storage_hm3=[10.0, 11.0, 12.0, 20.0, 21.0, 22.0],
+            max_turbined_m3s=[50.0, 51.0, 52.0, 60.0, 61.0, 62.0],
+            min_outflow_m3s=[3.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            min_generation_mw=[5.0, 5.0, 5.0, 6.0, 6.0, 6.0],
+            max_generation_mw=[100.123456, 101.0, 102.0, 200.0, 201.0, 202.0],
+            max_spillage_m3s=[7.0, 8.0, 9.0, 17.0, 18.0, 19.0],
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        beta = self._plant_data(html, "hydro")["2_BETA"]
+        assert alpha["storage_final_hm3_bound_min"] == [1.0, 1.0]
+        assert alpha["storage_final_hm3_bound_max"] == [10.0, 11.0]
+        assert alpha["turbined_m3s_bound_max"] == [50.0, 51.0]
+        assert alpha["outflow_m3s_bound_min"] == [3.0, 3.0]
+        assert alpha["generation_mw_bound_min"] == [5.0, 5.0]
+        assert alpha["generation_mw_bound_max"] == [100.1235, 101.0]
+        assert alpha["spillage_m3s_bound_max"] == [7.0, 8.0]
+        assert beta["storage_final_hm3_bound_max"] == [20.0, 21.0]
+        assert beta["generation_mw_bound_max"] == [200.0, 201.0]
+        assert "Lower bound" in html
+        assert "Upper bound" in html
+
+    def test_a_bound_of_zero_is_drawn(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, ("spillage_m3s",))
+        bounds = self._bounds(
+            (0, 1), min_spillage_m3s=[0.0, 0.0, 0.0, 0.0], max_outflow_m3s=[None] * 4
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        assert alpha["spillage_m3s_bound_min"] == [0.0, 0.0]
+
+    def test_an_unbounded_side_has_no_bound_array(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, ("outflow_m3s",))
+        bounds = self._bounds(
+            (0, 1), min_outflow_m3s=[1.0] * 4, max_outflow_m3s=[None] * 4
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        assert alpha["outflow_m3s_bound_min"] == [1.0, 1.0]
+        assert "outflow_m3s_bound_max" not in alpha
+
+    def test_an_unbounded_stage_is_a_gap_in_the_bound_line(self) -> None:
+        rows = self._rows(
+            "hydro", self._HYDRO_PLANTS, ("storage_final_hm3",), stages=(0, 1, 2)
+        )
+        bounds = self._bounds(
+            (0, 1, 2), max_storage_hm3=[5.0, 5.0, None, 6.0, 6.0, 6.0]
+        ).filter((pl.col("entity_id") == 0) | (pl.col("stage_id") != 2))
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        data = self._plant_data(html, "hydro")
+        assert data["1_ALPHA"]["storage_final_hm3_bound_max"] == [5.0, 5.0, None]
+        assert data["2_BETA"]["storage_final_hm3_bound_max"] == [6.0, 6.0, None]
+
+    def test_the_pumped_and_diverted_panels_carry_their_bound_lines(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, ("generation_mw",))
+        means = self._means(
+            diverted_outflow_m3s=[5.0, 6.0, 7.0, 8.0],
+            pumped_out_m3s=[3.0, 4.0, None, None],
+            pumped_in_m3s=[None] * 4,
+        )
+        bounds = self._bounds(
+            (0, 1),
+            max_diverted_outflow_m3s=[9.0, 9.5, 10.0, 10.5],
+            min_pumped_out_m3s=[0.0, 0.0, 0.0, 0.0],
+            max_pumped_out_m3s=[30.0, 31.0, None, None],
+            max_pumped_in_m3s=[40.0, 41.0, 42.0, 43.0],
+            max_diverted_inflow_m3s=[50.0, 51.0, 52.0, 53.0],
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, means, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        assert alpha["diverted_outflow_m3s_bound_max"] == [9.0, 9.5]
+        assert alpha["pumped_out_m3s_bound_min"] == [0.0, 0.0]
+        assert alpha["pumped_out_m3s_bound_max"] == [30.0, 31.0]
+        assert "pumped_in_m3s_bound_max" not in alpha
+        assert "diverted_inflow_m3s_bound_max" not in alpha
+
+    def test_a_thermal_panel_draws_its_generation_bounds(self) -> None:
+        rows = self._rows(
+            "thermal", self._THERMAL_PLANTS, ("generation_mw",), stages=(0, 1)
+        )
+        bounds = self._bounds(
+            (0, 1, 2),
+            min_generation_mw=[0.0, 0.0, 0.0, 10.0, 10.0, 10.0],
+            max_generation_mw=[300.0, 310.0, 320.0, 400.0, None, 420.0],
+        )
+
+        html = report_builder.build_thermal_detail_tab(
+            rows, None, novomodelo_thermal_bounds=bounds
+        )
+
+        data = self._plant_data(html, "thermal")
+        assert data["10_GAS_A"]["generation_mw_bound_min"] == [0.0, 0.0]
+        assert data["10_GAS_A"]["generation_mw_bound_max"] == [300.0, 310.0]
+        assert data["11_GAS_B"]["generation_mw_bound_max"] == [400.0, None]
+        assert "Lower bound" in html
+        assert "Upper bound" in html
+
+    def test_the_lp_generation_maximum_trace_is_gone(self) -> None:
+        hydro_rows = self._rows("hydro", self._HYDRO_PLANTS, ("generation_mw",))
+        thermal_rows = self._rows("thermal", self._THERMAL_PLANTS, ("generation_mw",))
+        means = self._means(novomodelo_lp_gen_max_mw=[500.0] * 4)
+
+        hydro = report_builder.build_hydro_detail_tab(hydro_rows, None, means)
+        thermal = report_builder.build_thermal_detail_tab(thermal_rows, None)
+
+        assert "LP gen_max" not in hydro
+        assert "LP gen_max" not in thermal
+        assert "generation_mw_max_cb" not in self._plant_data(hydro, "hydro")["1_ALPHA"]

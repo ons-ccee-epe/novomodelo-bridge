@@ -79,10 +79,14 @@ from novomodelo_bridge.core.compared_horizon import (
 from novomodelo_bridge.core.pandas_utils import as_int
 from novomodelo_bridge.core.summary_counts import footer_counts, summary_tolerance
 from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
+from novomodelo_bridge.novomodelo.plant_bounds import (
+    HYDRO_BOUND_COLUMNS,
+    THERMAL_BOUND_COLUMNS,
+)
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
 
@@ -369,41 +373,29 @@ _HYDRO_NOVOMODELO_ONLY_VARIABLES = [
     ("inflow_nonnegativity_slack_m3s", "Inflow Non-Negativity Slack (m³/s)"),
 ]
 
-# Per-comparison-variable bound mapping: which static / per-stage bound
-# columns to overlay as dashed reference lines.  Each entry is
-# ``(static_meta_key, per_stage_bound_col)`` for the lower and upper
-# bound respectively; either side may be ``None`` (e.g. "Outflow" has
-# a min but typically no max in novomodelo).  The dashboard renders one
-# dashed line per non-null bound; per-stage values shadow the static
-# value when both are present at a given stage.
-_HYDRO_BOUND_OVERLAY: dict[str, dict[str, tuple[str | None, str | None]]] = {
-    "storage_final_hm3": {
-        "min": ("min_storage_hm3", "min_storage_hm3"),
-        "max": ("max_storage_hm3", "max_storage_hm3"),
-    },
-    "generation_mw": {
-        "min": ("min_generation_mw", "min_generation_mw"),
-        "max": ("max_generation_mw", None),
-    },
-    "turbined_m3s": {
-        "min": ("min_turbined_m3s", "min_turbined_m3s"),
-        "max": ("max_turbined_m3s", "max_turbined_m3s"),
-    },
-    "outflow_m3s": {
-        "min": ("min_outflow_m3s", "min_outflow_m3s"),
-        "max": ("max_outflow_m3s", None),
-    },
-}
+# Plant Explorer series drawn beside the paired panels, Novomodelo-only. Each is
+# written only when the means frame has a non-null value of it: the reader
+# null-fills a column the run lacks, so the column's presence proves nothing.
+_HYDRO_ADDED_VARIABLES = [
+    ("diverted_outflow_m3s", "Diverted Outflow (m³/s)"),
+    ("diverted_inflow_m3s", "Diverted Inflow (m³/s)"),
+    ("pumped_out_m3s", "Pumped Out (m³/s)"),
+    ("pumped_in_m3s", "Pumped In (m³/s)"),
+    ("equivalent_productivity_mw_per_m3s", "Equivalent Productivity (MW/(m³/s))"),
+    ("evaporation_violation_pos_m3s", "Evaporation Slack Pos (m³/s)"),
+    ("evaporation_violation_neg_m3s", "Evaporation Slack Neg (m³/s)"),
+    ("turbined_slack_m3s", "Turbined Minimum Slack (m³/s)"),
+    ("outflow_slack_below_m3s", "Outflow Minimum Slack (m³/s)"),
+]
+_THERMAL_ADDED_VARIABLES = [
+    ("generation_cost", "Dispatch Cost (R$)"),
+    ("generation_mwh", "Generation Energy (MWh)"),
+]
 
 _NW_WITHDRAWAL_SLACK_VARS = (
     "water_withdrawal_violation_pos_m3s",
     "water_withdrawal_violation_neg_m3s",
 )
-
-# Per-(novomodelo_id, stage_id) Novomodelo LP gen-max for the dashed overlay trace on the
-# generation_mw chart. The source model GHMAX_FPHC trace was found to be unhelpful
-# in practice and is intentionally not surfaced — see report notes.
-_LP_GEN_MAX_COL = "novomodelo_lp_gen_max_mw"
 
 type _PlantKey = tuple[str, int]
 type _PlantComparisons = dict[str, dict[int, tuple[float, float]]]
@@ -414,17 +406,14 @@ type _EntityStageIndex = dict[int, dict[str, dict[int, float]]]
 class _HydroPlantOverlays:
     """Per-``novomodelo_id`` side data layered onto each hydro plant's charts."""
 
-    # novomodelo_id -> {var: {stage: value}} for novomodelo-only variables and
-    # the ``_LP_GEN_MAX_COL`` overlay.
+    # novomodelo_id -> {var: {stage: value}} for novomodelo-only variables.
     novomodelo_series: _EntityStageIndex
     # novomodelo_id -> {var: {stage_id: nw_value}} for the two withdrawal slacks. Drives the
     # source model line on the matching novomodelo-only chart panels.
     nw_slacks: _EntityStageIndex
-    static_bounds: dict[int, dict]
-    # novomodelo_id -> bound_col -> {stage: value} for the per-stage overrides
-    # supplied by ``hydro_bounds.parquet``.  Falls back to the empty dict
-    # when the parquet is absent.
-    per_stage_bounds: _EntityStageIndex
+    # novomodelo_id -> bound column -> {stage: value}, the bounded cells of the
+    # plant bounds.
+    bounds: _EntityStageIndex
 
 
 def _index_by_entity_stage(
@@ -451,6 +440,16 @@ def _index_by_entity_stage(
                 continue
             by_column.setdefault(col, {})[sid] = float(val)
     return index
+
+
+def _panels_with_values(
+    series: _EntityStageIndex, panels: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    return [
+        (key, label)
+        for key, label in panels
+        if any(key in by_column for by_column in series.values())
+    ]
 
 
 def _group_plant_results(
@@ -484,11 +483,12 @@ def _comparison_series(
 
 
 def _novomodelo_only_series(
+    variables: list[tuple[str, str]],
     novomodelo_series: dict[str, dict[int, float]],
     nw_slacks: dict[str, dict[int, float]],
 ) -> dict[str, list]:
     series: dict[str, list] = {}
-    for var_key, _var_label in _HYDRO_NOVOMODELO_ONLY_VARIABLES:
+    for var_key, _var_label in variables:
         stage_data_co = novomodelo_series.get(var_key, {})
         stages = sorted(stage_data_co.keys())
         series[f"{var_key}_stages"] = stages
@@ -503,39 +503,28 @@ def _novomodelo_only_series(
     return series
 
 
-def _bound_overlays(
-    entry: dict, meta: dict, per_stage_overrides: dict[str, dict[int, float]]
+def _bound_lines(
+    entry: dict,
+    bounds: dict[str, dict[int, float]],
+    columns: Mapping[str, tuple[str, str]],
 ) -> dict[str, list[float | None]]:
-    # Bound overlays per variable.  Static values come from
-    # ``hydros.json`` via novomodelo_hydro_meta; per-stage rows in
-    # hydro_bounds.parquet shadow the static value at the matching
-    # stages.  When the bound is structurally absent (e.g.
-    # max_outflow), we skip emitting the array so the JS layer
-    # doesn't draw a constant-zero dashed line.
-    overlays: dict[str, list[float | None]] = {}
-    for var_key, sides in _HYDRO_BOUND_OVERLAY.items():
+    """``{var}_bound_min`` and ``{var}_bound_max`` of one plant along each
+    panel's ``{var}_stages``, for the variables of *columns*.
+
+    A stage whose side is unbounded, or without a row, is null: a gap in the
+    line. A side null at every stage has no array.
+    """
+    lines: dict[str, list[float | None]] = {}
+    for var_key, pair in columns.items():
         var_stages = entry.get(f"{var_key}_stages", [])
-        if not var_stages:
-            continue
-        for side, (static_key, ps_key) in sides.items():
-            static_val = meta.get(static_key) if static_key is not None else None
-            ps_overrides = per_stage_overrides.get(ps_key, {}) if ps_key else {}
-            if static_val is None and not ps_overrides:
-                continue
-            series: list[float | None] = []
-            any_value = False
-            for s in var_stages:
-                v = ps_overrides.get(s)
-                if v is None and static_val is not None:
-                    v = static_val
-                if v is None:
-                    series.append(None)
-                else:
-                    series.append(round(float(v), 4))
-                    any_value = True
-            if any_value:
-                overlays[f"{var_key}_bound_{side}"] = series
-    return overlays
+        for side, column in zip(("min", "max"), pair, strict=True):
+            by_stage = bounds.get(column, {})
+            series = [by_stage.get(s) for s in var_stages]
+            if any(value is not None for value in series):
+                lines[f"{var_key}_bound_{side}"] = [
+                    None if value is None else round(value, 4) for value in series
+                ]
+    return lines
 
 
 def _hydro_plant_entry(
@@ -545,6 +534,7 @@ def _hydro_plant_entry(
     var_data: _PlantComparisons,
     overlays: _HydroPlantOverlays,
     variables: list[tuple[str, str]],
+    novomodelo_only: list[tuple[str, str]],
 ) -> dict:
     entry: dict = {
         "name": name,
@@ -555,23 +545,13 @@ def _hydro_plant_entry(
     novomodelo_series = overlays.novomodelo_series.get(novomodelo_id, {})
     entry.update(
         _novomodelo_only_series(
-            novomodelo_series, overlays.nw_slacks.get(novomodelo_id, {})
+            novomodelo_only,
+            novomodelo_series,
+            overlays.nw_slacks.get(novomodelo_id, {}),
         )
     )
-    # Novomodelo LP gen_max overlay (dashed trace). Aligned to the
-    # generation_mw stage grid populated above.
-    gen_stages = entry.get("generation_mw_stages", [])
-    cb_max_map = novomodelo_series.get(_LP_GEN_MAX_COL, {})
-    if cb_max_map:
-        entry["generation_mw_max_cb"] = [
-            round(cb_max_map.get(s, 0.0), 2) for s in gen_stages
-        ]
     entry.update(
-        _bound_overlays(
-            entry,
-            overlays.static_bounds.get(novomodelo_id, {}),
-            overlays.per_stage_bounds.get(novomodelo_id, {}),
-        )
+        _bound_lines(entry, overlays.bounds.get(novomodelo_id, {}), HYDRO_BOUND_COLUMNS)
     )
     return entry
 
@@ -580,8 +560,7 @@ def build_hydro_detail_tab(
     results: list[ResultComparison],
     pct_df: pl.DataFrame | None = None,
     novomodelo_hydro: pl.DataFrame | None = None,
-    novomodelo_hydro_meta: dict[int, dict] | None = None,
-    novomodelo_hydro_per_stage_bounds: pl.DataFrame | None = None,
+    novomodelo_hydro_bounds: pl.DataFrame | None = None,
     nw_hydro_slacks: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
     masked_hydro: pl.DataFrame | None = None,
@@ -598,19 +577,23 @@ def build_hydro_detail_tab(
     ``novomodelo_hydro`` if provided — these display only the Novomodelo line and
     band.
 
-    When ``novomodelo_hydro_meta`` is supplied, static reservoir / outflow /
-    turbined / generation bounds are surfaced as dashed reference lines
-    on the matching variable charts.  When
-    ``novomodelo_hydro_per_stage_bounds`` is also supplied, any per-stage
-    overrides from ``constraints/hydro_bounds.parquet`` replace the
-    static value at the affected stages — matching what the LP
-    actually saw.
+    When ``novomodelo_hydro_bounds`` (the hydro frame of
+    :func:`~novomodelo_bridge.novomodelo.plant_bounds.read_novomodelo_plant_bounds`)
+    is supplied, each bound of a plant is drawn as a dashed reference line on
+    the chart of the variable it bounds, with a gap at a stage where the side
+    is unbounded.
 
     When ``nw_hydro_slacks`` is supplied, the source model ``VIOL_POS_VRETIRUH`` /
     ``VIOL_NEG_VRETIRUH`` series (converted to m³/s) are rendered as a source-model line
     on the two withdrawal-slack panels alongside the existing Novomodelo Mean + p10/p90 band.
     The inflow-non-negativity slack stays Novomodelo-only because the source model has no
     direct counterpart.
+
+    The Plant Explorer's series (diverted and pumped flows, equivalent
+    productivity, the evaporation and minimum-flow slacks) follow as further
+    Novomodelo-only panels with their own p10 to p90 band and no source-model
+    line. Each is drawn only when ``novomodelo_hydro`` has a non-null value of
+    it for some plant, and a plant without one has the chart cleared.
 
     When ``masked_hydro`` is non-empty, the per-plant gap table takes the
     variables it carries from it (averaged over the points that are not ties)
@@ -621,14 +604,16 @@ def build_hydro_detail_tab(
     if not plants:
         return "<p>No hydro data available.</p>"
 
+    novomodelo_series = _index_by_entity_stage(
+        novomodelo_hydro,
+        [v for v, _ in _HYDRO_NOVOMODELO_ONLY_VARIABLES + _HYDRO_ADDED_VARIABLES],
+    )
+    added = _panels_with_values(novomodelo_series, _HYDRO_ADDED_VARIABLES)
+    novomodelo_only = _HYDRO_NOVOMODELO_ONLY_VARIABLES + added
     overlays = _HydroPlantOverlays(
-        novomodelo_series=_index_by_entity_stage(
-            novomodelo_hydro,
-            [v for v, _ in _HYDRO_NOVOMODELO_ONLY_VARIABLES] + [_LP_GEN_MAX_COL],
-        ),
+        novomodelo_series=novomodelo_series,
         nw_slacks=_index_by_entity_stage(nw_hydro_slacks, _NW_WITHDRAWAL_SLACK_VARS),
-        static_bounds=novomodelo_hydro_meta or {},
-        per_stage_bounds=_index_by_entity_stage(novomodelo_hydro_per_stage_bounds),
+        bounds=_index_by_entity_stage(novomodelo_hydro_bounds),
     )
 
     hydro_vars = _hydro_variables(names)
@@ -636,10 +621,10 @@ def build_hydro_detail_tab(
     for (name, nw_code), var_data in sorted(plants.items()):
         cid = novomodelo_ids.get((name, nw_code), -1)
         js_plants[f"{nw_code}_{name}"] = _hydro_plant_entry(
-            name, nw_code, cid, var_data, overlays, hydro_vars
+            name, nw_code, cid, var_data, overlays, hydro_vars, novomodelo_only
         )
 
-    all_vars = hydro_vars + _HYDRO_NOVOMODELO_ONLY_VARIABLES
+    all_vars = hydro_vars + novomodelo_only
     _enrich_with_percentiles(js_plants, all_vars, pct_df)
 
     if masked_hydro is not None and not masked_hydro.is_empty():
@@ -675,6 +660,7 @@ def build_hydro_detail_tab(
         reference_label,
         names=names,
         transition=transition,
+        optional=frozenset(key for key, _ in added),
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -689,14 +675,33 @@ def build_thermal_detail_tab(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    novomodelo_thermal: pl.DataFrame | None = None,
+    novomodelo_thermal_bounds: pl.DataFrame | None = None,
 ) -> str:
     """Build interactive per-plant thermal detail with JS dropdown; *tolerance*
-    sets the bands of its per-plant gap table."""
+    sets the bands of its per-plant gap table, which keeps Generation only.
+
+    *novomodelo_thermal_bounds* (the thermal frame of
+    :func:`~novomodelo_bridge.novomodelo.plant_bounds.read_novomodelo_plant_bounds`)
+    draws each generation bound of a plant as a dashed reference line, with a
+    gap at a stage where the side is unbounded.
+
+    The Plant Explorer's dispatch cost and generation energy follow Generation
+    as Novomodelo-only panels with their own p10 to p90 band and no
+    source-model line. Each is drawn only when *novomodelo_thermal* has a
+    non-null value of it for some plant, and a plant without one has the chart
+    cleared.
+    """
     plants, novomodelo_ids = _group_plant_results(results, "thermal")
     if not plants:
         return "<p>No thermal data available.</p>"
 
     thermal_vars = [("generation_mw", "Generation (MW)")]
+    novomodelo_series = _index_by_entity_stage(
+        novomodelo_thermal, [v for v, _ in _THERMAL_ADDED_VARIABLES]
+    )
+    added = _panels_with_values(novomodelo_series, _THERMAL_ADDED_VARIABLES)
+    bounds = _index_by_entity_stage(novomodelo_thermal_bounds)
 
     js_plants: dict[str, dict] = {}
     for (name, nw_code), var_data in sorted(plants.items()):
@@ -707,9 +712,20 @@ def build_thermal_detail_tab(
             "novomodelo_id": novomodelo_ids.get((name, nw_code), -1),
         }
         entry.update(_comparison_series(var_data, thermal_vars))
+        entry.update(
+            _novomodelo_only_series(
+                added, novomodelo_series.get(entry["novomodelo_id"], {}), {}
+            )
+        )
+        entry.update(
+            _bound_lines(
+                entry, bounds.get(entry["novomodelo_id"], {}), THERMAL_BOUND_COLUMNS
+            )
+        )
         js_plants[pid] = entry
 
-    _enrich_with_percentiles(js_plants, thermal_vars, pct_df)
+    detail_vars = thermal_vars + added
+    _enrich_with_percentiles(js_plants, detail_vars, pct_df)
 
     summary_table = _plant_gap_table(
         results,
@@ -722,12 +738,13 @@ def build_thermal_detail_tab(
     )
     detail_html = _build_interactive_detail_html(
         js_plants,
-        thermal_vars,
+        detail_vars,
         "thermal",
         "Thermal Plant",
         reference_label,
         names=names,
         transition=transition,
+        optional=frozenset(key for key, _ in added),
     )
     if summary_table:
         summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
@@ -1551,8 +1568,7 @@ def build_comparison_tabs(
             results,
             dataset.render.hydro,
             dataset.render.novomodelo_hydro_means,
-            novomodelo_hydro_meta=dataset.render.novomodelo_hydro_meta,
-            novomodelo_hydro_per_stage_bounds=dataset.render.novomodelo_hydro_per_stage_bounds,
+            novomodelo_hydro_bounds=dataset.render.novomodelo_hydro_bounds,
             nw_hydro_slacks=dataset.render.nw_hydro_slacks,
             reference_label=reference_label,
             masked_hydro=dataset.render.hydro_masked,
@@ -1570,6 +1586,8 @@ def build_comparison_tabs(
             tolerance,
             names=names,
             transition=transition,
+            novomodelo_thermal=dataset.render.novomodelo_thermal_means,
+            novomodelo_thermal_bounds=dataset.render.novomodelo_thermal_bounds,
         ),
         "tab-productivity": _build_productivity_tab(
             dataset, reference_label, names=names, transition=transition

@@ -798,6 +798,21 @@ In the generic-constraint charts, a bound Novomodelo evaluates in each solve,
 or one that holds only where an activation condition does, is not drawn, and
 the `generic-constraint-limit-not-drawn` note lists those constraints.
 
+In the plant detail of `compare` and in the `dashboard`'s Plant Explorer, each
+chart of a bounded variable draws the bounds the run's solve applied, from
+`training/dictionaries/bounds.parquet` in the output, taken over the blocks of a
+stage as the plotted flow is. Spillage and diversion, and every bound of a run
+without that file, come from the case files: `system/hydros.json` and
+`constraints/hydro_bounds.parquet`, with `system/thermals.json` and
+`constraints/thermal_bounds.parquet` for thermal plants and
+`system/pumping_stations.json` and `constraints/pumping_bounds.parquet` for
+pumping. A note says so when the file is absent, and a warning when it lacks a
+column the charts need. A bound of 0 is drawn; a side the case leaves unbounded
+has no line. Pumped out, pumped in and diverted inflow draw the sum of the
+bounds of the flows they add, with no line on a side where one of them is
+unbounded. The Novomodelo-only panels of `compare`'s plant detail appear only
+for the runs that wrote their column.
+
 Hydro storage is compared on useful volume, as DECOMP prints it: Novomodelo's
 means and P10–P90 bands leave out each plant's minimum storage. Outflow is
 turbined plus spilled flow on both sides. DECOMP's defluent flow in
@@ -853,11 +868,11 @@ each bus's own share, and the 60 Hz output reaches the submarket's bus as an
 import over the transshipment line.
 
 The `dashboard`'s Plant Explorer plots each plant's total inflow, which
-Novomodelo does not write, so the dashboard derives it from the run's flows and
-says so under the chart: the incremental inflow, with its non-negativity
-correction under a truncating inflow method, the turbined and spilled flow of
-the plants directly upstream, delayed by their `VI` travel time, and the
-diverted flow the plant receives. In the first stages the delayed releases
+Novomodelo does not write, so the dashboard derives it from the run's flows:
+the incremental inflow, with its non-negativity correction under a truncating
+inflow method, the turbined and spilled flow of the plants directly upstream,
+delayed by their `VI` travel time, and the diverted flow the plant receives.
+In the first stages the delayed releases
 include the outflows before the study that the case's
 `boundary_conditions.json` gives. A plant that is neither filling its dead
 volume nor operating at a stage passes its inflow and the releases of the

@@ -89,18 +89,10 @@ function gapTableOpen(row) {
             }
             traces.push({x: s, y: cb, name: 'Novomodelo Mean', type: 'scatter',
                 mode: 'lines', line: {color: '#4A90B8', width: 2}});
-            var maxCb = d['generation_mw_max_cb'];
-            if (maxCb && maxCb.length > 0) {
-                traces.push({x: s, y: maxCb, name: 'Novomodelo LP gen_max',
-                    type: 'scatter', mode: 'lines',
-                    line: {color: '#4A90B8', width: 1.5, dash: 'dash'}});
-            }
-            // Bound overlays (static from hydros.json, with per-stage
-            // overrides from hydro_bounds.parquet shadowing where present).
+            // Plant bounds, null at a stage where the side is unbounded.
             // Rendered in a muted grey so they sit behind the comparison
             // traces without competing for attention.  ``connectgaps:false``
-            // ensures stages where the bound is structurally undefined
-            // produce a gap in the dashed line.
+            // leaves a gap in the dashed line at an unbounded stage.
             var bMin = d['generation_mw_bound_min'];
             if (bMin && bMin.length > 0) {
                 traces.push({x: s, y: bMin, name: 'Lower bound',

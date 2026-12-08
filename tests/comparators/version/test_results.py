@@ -37,7 +37,10 @@ from novomodelo_bridge.comparators.version.results import (
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.errors import NovomodeloOutputError, SourceFileError
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
-from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
+from novomodelo_bridge.novomodelo.readers import (
+    NovomodeloReadError,
+    read_novomodelo_thermal_means,
+)
 from tests.conftest import write_generic_constraint_echo
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
@@ -768,7 +771,6 @@ class TestRenderInputsOfUnavailableSections:
         assert render.novomodelo_stage_costs.is_empty()
         assert render.bus_aggregates.is_empty()
         assert render.nw_market.is_empty()
-        assert render.novomodelo_hydro_per_stage_bounds.is_empty()
         assert render.line_bounds.is_empty()
         assert "bus_ids" not in render.novomodelo_hydro_meta[_CANDIDATE_OFFSET]
 
@@ -826,6 +828,46 @@ class TestRenderInputsOfUnavailableSections:
         assert not run.dataset.render.tie_share.is_empty()
 
 
+class TestPlantDetailRenderInputs:
+    def test_the_candidates_thermal_means_reach_the_render_inputs(
+        self, baseline_output: Path, tmp_path: Path
+    ) -> None:
+        candidate = _candidate(tmp_path)
+
+        run = _compare(baseline_output, candidate)
+
+        means = run.dataset.render.novomodelo_thermal_means
+        assert set(means["entity_id"]) == {_CANDIDATE_OFFSET}
+        assert means.equals(read_novomodelo_thermal_means(candidate))
+
+    def test_a_run_without_the_thermal_section_leaves_the_thermal_means_empty(
+        self, baseline_output: Path, tmp_path: Path
+    ) -> None:
+        candidate = _candidate(tmp_path)
+        drop_column(candidate, _THERMALS, "generation_mw")
+
+        run = _compare(baseline_output, candidate)
+
+        assert run.dataset.render.novomodelo_thermal_means.is_empty()
+
+    def test_the_candidates_plant_bounds_do_not_need_the_bounds_files(
+        self, baseline_output: Path, tmp_path: Path
+    ) -> None:
+        candidate = _candidate(tmp_path)
+
+        run = _compare(baseline_output, candidate)
+
+        render = run.dataset.render
+        assert ("hydro-bounds", None, "both") in _unavailable_items(
+            facts_of(run.dataset)
+        )
+        assert render.novomodelo_hydro_bounds["entity_id"].min() == _CANDIDATE_OFFSET
+        assert set(render.novomodelo_hydro_bounds["min_storage_hm3"]) == {100.0}
+        assert set(render.novomodelo_hydro_bounds["max_storage_hm3"]) == {5000.0}
+        assert set(render.novomodelo_thermal_bounds["entity_id"]) == {_CANDIDATE_OFFSET}
+        assert set(render.novomodelo_thermal_bounds["max_generation_mw"]) == {300.0}
+
+
 class TestBoundsSections:
     def test_bounds_files_on_both_sides_leave_only_the_generic_constraints_unavailable(
         self, tmp_path: Path
@@ -851,10 +893,13 @@ class TestBoundsSections:
 
         render = _compare(baseline, candidate).dataset.render
 
-        hydro_bounds = render.novomodelo_hydro_per_stage_bounds
-        assert hydro_bounds.height == 2
-        assert set(hydro_bounds["entity_id"]) == {_CANDIDATE_OFFSET}
-        assert set(hydro_bounds["min_storage_hm3"]) == {10.0}
+        hydro_bounds = render.novomodelo_hydro_bounds
+        assert hydro_bounds["entity_id"].min() == _CANDIDATE_OFFSET
+        written = hydro_bounds.filter(pl.col("entity_id") == _CANDIDATE_OFFSET)
+        assert written["stage_id"].to_list() == [0, 1]
+        assert set(written["min_storage_hm3"]) == {10.0}
+        others = hydro_bounds.filter(pl.col("entity_id") != _CANDIDATE_OFFSET)
+        assert set(others["min_storage_hm3"]) == {100.0}
         assert render.line_bounds.height == 2
         assert set(render.line_bounds["line_id"]) == {_CANDIDATE_OFFSET}
         assert set(render.line_bounds["direct_mw"]) == {1000.0}
@@ -917,7 +962,9 @@ class TestBoundsSections:
         unavailable = _unavailable_items(facts_of(run.dataset))
         assert ("hydro-bounds", None, "candidate") in unavailable
         assert ("line-limits", None, "candidate") in unavailable
-        assert run.dataset.render.novomodelo_hydro_per_stage_bounds.is_empty()
+        hydro_bounds = run.dataset.render.novomodelo_hydro_bounds
+        assert hydro_bounds["entity_id"].min() == _CANDIDATE_OFFSET
+        assert set(hydro_bounds["max_storage_hm3"]) == {5000.0}
         assert run.dataset.render.line_bounds.is_empty()
 
 

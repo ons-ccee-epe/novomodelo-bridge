@@ -19,6 +19,7 @@ from novomodelo_bridge.comparators.decomp.results import (
     build_decomp_dataset,
 )
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
+from novomodelo_bridge.novomodelo.plant_bounds import PlantBounds
 from tests.comparators.conftest import (
     _aligned_fixture,
     _extract_tab_content,
@@ -53,14 +54,24 @@ def _hydro_bus_labels_fixture() -> dict[int, frozenset[int]]:
     return {0: frozenset({0}), 1: frozenset({0})}
 
 
-def _hydro_per_stage_bounds_fixture() -> pl.DataFrame:
-    return pl.DataFrame(
-        {
-            "entity_id": [0, 1],
-            "stage_id": [0, 0],
-            "min_storage_hm3": [20.0, 10.0],
-            "max_storage_hm3": [1000.0, 600.0],
-        }
+def _plant_bounds_fixture() -> PlantBounds:
+    return PlantBounds(
+        hydro=pl.DataFrame(
+            {
+                "entity_id": [0, 1],
+                "stage_id": [0, 0],
+                "min_storage_hm3": [20.0, 10.0],
+                "max_storage_hm3": [1000.0, 600.0],
+            }
+        ),
+        thermal=pl.DataFrame(
+            {
+                "entity_id": [0, 1],
+                "stage_id": [0, 0],
+                "min_generation_mw": [0.0, 5.0],
+                "max_generation_mw": [300.0, None],
+            }
+        ),
     )
 
 
@@ -70,7 +81,7 @@ def _patch_hydro_detail_readers(
     percentiles: pl.DataFrame | None = None,
     metadata: dict[int, dict] | None = None,
     bus_labels: dict[int, frozenset[int]] | None = None,
-    per_stage_bounds: pl.DataFrame | None = None,
+    plant_bounds: PlantBounds | None = None,
 ) -> None:
     """Stub the four novomodelo readers, each defaulting to empty --
     matching how a Novomodelo run with no hydro percentile/metadata output
@@ -91,10 +102,11 @@ def _patch_hydro_detail_readers(
         lambda *_a, **_k: {} if bus_labels is None else bus_labels,
     )
     monkeypatch.setattr(
-        "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
-        "read_novomodelo_hydro_per_stage_bounds",
+        "novomodelo_bridge.comparators.decomp.results.read_novomodelo_plant_bounds",
         lambda *_a, **_k: (
-            pl.DataFrame() if per_stage_bounds is None else per_stage_bounds
+            PlantBounds(hydro=pl.DataFrame(), thermal=pl.DataFrame())
+            if plant_bounds is None
+            else plant_bounds
         ),
     )
 
@@ -142,9 +154,9 @@ class TestMergeHydroBusIds:
 
 
 class TestBuildDecompDatasetHydroDetail:
-    """The Hydro Operation + Hydro Plant Details tabs' four
-    remaining ``PercentileData`` fields (``hydro``, ``novomodelo_hydro_meta``,
-    ``novomodelo_hydro_per_stage_bounds``, ``nw_hydro_slacks``)."""
+    """The Hydro Operation + Hydro Plant Details tabs' remaining
+    ``PercentileData`` fields (``hydro``, ``novomodelo_hydro_meta``, the plant
+    bounds, ``nw_hydro_slacks``)."""
 
     def test_hydro_percentiles_populate_metadata_when_present(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -212,18 +224,18 @@ class TestBuildDecompDatasetHydroDetail:
         assert novomodelo_hydro_meta[0]["bus_ids"] == []
         assert novomodelo_hydro_meta[1]["bus_ids"] == []
 
-    def test_hydro_per_stage_bounds_populate_metadata_verbatim(
+    def test_the_plant_bounds_reach_the_render_inputs(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         _patch_aligned_frames(monkeypatch, _aligned_fixture())
-        _patch_hydro_detail_readers(
-            monkeypatch, per_stage_bounds=_hydro_per_stage_bounds_fixture()
-        )
+        _patch_hydro_detail_readers(monkeypatch, plant_bounds=_plant_bounds_fixture())
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        bounds = dataset.render.novomodelo_hydro_per_stage_bounds
-        assert bounds["max_storage_hm3"].to_list() == [1000.0, 600.0]
+        hydro = dataset.render.novomodelo_hydro_bounds
+        thermal = dataset.render.novomodelo_thermal_bounds
+        assert hydro["max_storage_hm3"].to_list() == [1000.0, 600.0]
+        assert thermal["max_generation_mw"].to_list() == [300.0, None]
 
     def test_nw_hydro_slacks_is_empty_decomp_has_no_slack_table(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -245,7 +257,7 @@ class TestBuildDecompDatasetHydroDetail:
             percentiles=_hydro_percentiles_fixture(),
             metadata=_hydro_metadata_fixture(),
             bus_labels=_hydro_bus_labels_fixture(),
-            per_stage_bounds=_hydro_per_stage_bounds_fixture(),
+            plant_bounds=_plant_bounds_fixture(),
         )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
@@ -360,6 +372,29 @@ class TestBuildDecompDatasetThermalDetail:
         thermal_pct = dataset.render.thermal
         assert isinstance(thermal_pct, pl.DataFrame)
         assert thermal_pct.is_empty()
+
+    def test_the_thermal_means_reach_the_render_inputs(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        thermal_means = pl.DataFrame(
+            {
+                "entity_id": [0, 0],
+                "stage_id": [0, 1],
+                "generation_mw": [17.5, 18.5],
+                "generation_cost": [40_000.0, 41_000.0],
+                "generation_mwh": [7_000.0, 7_100.0],
+            }
+        )
+        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
+            "read_novomodelo_thermal_means",
+            lambda *_a, **_k: thermal_means,
+        )
+
+        dataset = build_decomp_dataset(tmp_path, tmp_path)
+
+        assert dataset.render.novomodelo_thermal_means.equals(thermal_means)
 
     def test_thermal_tidy_rows_carry_generation_mw_and_known_sources(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

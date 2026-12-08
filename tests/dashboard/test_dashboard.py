@@ -441,28 +441,6 @@ def test_load_hydro_metadata_extracts_fields(tmp_path: Path) -> None:
     assert result[0]["productivity"] == pytest.approx(0.08)
 
 
-def test_load_hydro_metadata_carries_entity_spillage(tmp_path: Path) -> None:
-    hydros_json = {
-        "hydros": [
-            hydro_with_group(
-                0,
-                1,
-                spillage={"min_spillage_m3s": None, "max_spillage_m3s": 250.0},
-            ),
-            hydro_with_group(1, 1),
-        ]
-    }
-    _write_json(tmp_path / "system" / "hydros.json", hydros_json)
-
-    result = load_hydro_metadata(tmp_path)
-
-    spillage = {
-        hid: (meta["min_spillage_m3s"], meta["max_spillage_m3s"])
-        for hid, meta in result.items()
-    }
-    assert spillage == {0: (None, 250.0), 1: (None, None)}
-
-
 def test_load_hydro_metadata_missing_file_returns_empty(tmp_path: Path) -> None:
     result = load_hydro_metadata(tmp_path)
 
@@ -1540,83 +1518,6 @@ def test_simulation_metadata_field(_v2_case: Path) -> None:
 # ---------------------------------------------------------------------------
 # DashboardData.load() — constraint bounds and scenario stats
 # ---------------------------------------------------------------------------
-
-
-def test_load_hydro_bounds_present(_v2_case: Path) -> None:
-    """hydro_bounds is a non-empty DataFrame with expected columns when file exists."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    from novomodelo_bridge.dashboard.data import DashboardData
-
-    bounds_dir = _v2_case / "constraints"
-    bounds_dir.mkdir(parents=True, exist_ok=True)
-    pq.write_table(
-        pa.table(
-            {
-                "hydro_id": pa.array([0, 0], type=pa.int32()),
-                "stage_id": pa.array([0, 1], type=pa.int32()),
-                "min_storage_hm3": pa.array([100.0, 100.0], type=pa.float64()),
-                "max_storage_hm3": pa.array([5000.0, 5000.0], type=pa.float64()),
-            }
-        ),
-        bounds_dir / "hydro_bounds.parquet",
-    )
-
-    data = DashboardData.load(_v2_case)
-
-    assert not data.hydro_bounds.empty
-    assert list(data.hydro_bounds.columns) == [
-        "hydro_id",
-        "stage_id",
-        "min_storage_hm3",
-        "max_storage_hm3",
-    ]
-
-
-def test_load_hydro_bounds_absent(_v2_case: Path) -> None:
-    """hydro_bounds is an empty DataFrame when hydro_bounds.parquet is absent."""
-    from novomodelo_bridge.dashboard.data import DashboardData
-
-    # Ensure the file is not present
-    hb_path = _v2_case / "constraints" / "hydro_bounds.parquet"
-    hb_path.unlink(missing_ok=True)
-
-    data = DashboardData.load(_v2_case)
-
-    assert data.hydro_bounds.empty
-
-
-def test_load_thermal_bounds_present(_v2_case: Path) -> None:
-    """thermal_bounds is a non-empty DataFrame with expected columns."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    from novomodelo_bridge.dashboard.data import DashboardData
-
-    bounds_dir = _v2_case / "constraints"
-    bounds_dir.mkdir(parents=True, exist_ok=True)
-    pq.write_table(
-        pa.table(
-            {
-                "thermal_id": pa.array([0, 0], type=pa.int32()),
-                "stage_id": pa.array([0, 1], type=pa.int32()),
-                "min_generation_mw": pa.array([0.0, 0.0], type=pa.float64()),
-                "max_generation_mw": pa.array([300.0, 300.0], type=pa.float64()),
-            }
-        ),
-        bounds_dir / "thermal_bounds.parquet",
-    )
-
-    data = DashboardData.load(_v2_case)
-
-    assert not data.thermal_bounds.empty
-    assert list(data.thermal_bounds.columns) == [
-        "thermal_id",
-        "stage_id",
-        "min_generation_mw",
-        "max_generation_mw",
-    ]
 
 
 def test_load_ncs_stats_present(_v2_case: Path) -> None:

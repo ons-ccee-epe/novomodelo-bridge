@@ -61,6 +61,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_hydro_means,
     read_novomodelo_hydro_metadata,
     read_novomodelo_hydro_per_stage_bounds,
+    read_novomodelo_hydro_percentiles,
     read_novomodelo_hydro_total_flows,
     read_novomodelo_hydro_withdrawal,
     read_novomodelo_hydros,
@@ -69,7 +70,6 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_line_means,
     read_novomodelo_lines,
     read_novomodelo_load_bus_ids,
-    read_novomodelo_lp_max_generation,
     read_novomodelo_network_lines,
     read_novomodelo_non_controllable_sources,
     read_novomodelo_past_defluences,
@@ -84,6 +84,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_stage_risk_aversion,
     read_novomodelo_thermal_means,
     read_novomodelo_thermal_metadata,
+    read_novomodelo_thermal_percentiles,
     read_novomodelo_thermals,
     read_novomodelo_training_metadata,
     scan_simulation_entity,
@@ -130,12 +131,6 @@ class TestCorruptExistingRaises:
         with pytest.raises(NovomodeloReadError):
             read_novomodelo_line_means(out)
 
-    def test_lp_max_generation_corrupt_bounds_raises(self, tmp_path: Path) -> None:
-        out = tmp_path / "output"
-        write_corrupt_parquet(out / "training" / "dictionaries" / "bounds.parquet")
-        with pytest.raises(NovomodeloReadError, match="bounds.parquet"):
-            read_novomodelo_lp_max_generation(out)
-
     def test_hydro_withdrawal_corrupt_constraints_raises(self, tmp_path: Path) -> None:
         out = tmp_path / "output"
         write_corrupt_parquet(tmp_path / "constraints" / "hydro_bounds.parquet")
@@ -179,12 +174,6 @@ class TestAbsentReturnsEmpty:
         out = tmp_path / "output"
         out.mkdir()
         df = read_novomodelo_line_means(out)
-        assert df.is_empty()
-
-    def test_lp_max_generation_absent_file_empty(self, tmp_path: Path) -> None:
-        out = tmp_path / "output"
-        out.mkdir()
-        df = read_novomodelo_lp_max_generation(out)
         assert df.is_empty()
 
     def test_hydro_withdrawal_absent_file_empty(self, tmp_path: Path) -> None:
@@ -274,37 +263,9 @@ class TestCliExitCodeTwoOnNovomodeloReadError:
         assert "Failed to aggregate hydro simulation data: /x/hydros" in err
 
 
-# ---------------------------------------------------------------------------
-# End-to-end-ish: a corrupt existing parquet drives the reader through the
-# real (unpatched) code path to NovomodeloReadError, proving the antipattern fix
-# rather than only the CLI wiring.
-# ---------------------------------------------------------------------------
-
-
 class TestMissingColumnsWarn:
     """A file present without a column a reader needs is a warning naming the
     column, not a silent empty frame."""
-
-    def test_lp_max_generation_without_its_columns_warns(self, tmp_path: Path) -> None:
-        out = tmp_path / "output"
-        bounds = out / "training" / "dictionaries" / "bounds.parquet"
-        bounds.parent.mkdir(parents=True)
-        pl.DataFrame(
-            {"entity_type_code": [0], "entity_id": [1], "stage_id": [0]}
-        ).write_parquet(bounds)
-
-        with dx.collect() as found:
-            result = read_novomodelo_lp_max_generation(out)
-
-        assert result.is_empty()
-        [warning] = found
-        assert warning.code == "report-file-unreadable"
-        assert warning.title == (
-            "output/training/dictionaries/bounds.parquet could not be read"
-        )
-        assert warning.notes[-1] == (
-            "Reason: no bound_type_code or bound_value columns"
-        )
 
     def test_total_flows_without_the_outflow_warns(self, tmp_path: Path) -> None:
         means = pl.DataFrame(
@@ -351,25 +312,6 @@ class TestMissingColumnsWarn:
         result = read_novomodelo_hydro_withdrawal(tmp_path / "output")
 
         assert result.rows() == [(1, 0, 0.5), (1, 1, 0.7)]
-
-
-class TestCorruptDrivesRealReaderPath:
-    def test_real_reader_raises_on_corrupt_then_empty_on_absent(
-        self, tmp_path: Path
-    ) -> None:
-        out = tmp_path / "output"
-        bounds = out / "training" / "dictionaries" / "bounds.parquet"
-
-        # Corrupt-but-existing -> raises.
-        write_corrupt_parquet(bounds)
-        with pytest.raises(NovomodeloReadError):
-            read_novomodelo_lp_max_generation(out)
-
-        # Same reader, file removed -> empty, no raise.
-        bounds.unlink()
-        result = read_novomodelo_lp_max_generation(out)
-        assert isinstance(result, pl.DataFrame)
-        assert result.is_empty()
 
 
 # ---------------------------------------------------------------------------
@@ -2725,6 +2667,273 @@ class TestMeansReadersUseTheScenarioProbabilities:
         means = read_novomodelo_thermal_means(out)
 
         assert means["generation_mw"].to_list() == pytest.approx([150.0])
+
+
+class TestThermalPlantDetailSeries:
+    """A thermal plant's dispatch cost and generation energy are each stage's
+    total over its blocks, while its generation stays the hours-weighted mean."""
+
+    _BLOCK_ROWS: tuple[dict[str, float], ...] = (
+        {"generation_mw": 10.0, "generation_mwh": 1_000.0, "generation_cost": 10_000.0},
+        {"generation_mw": 20.0, "generation_mwh": 6_000.0, "generation_cost": 30_000.0},
+    )
+
+    @classmethod
+    def _write_run(
+        cls, tmp_path: Path, *, drop: tuple[str, ...] = (), with_hours: bool = True
+    ) -> Path:
+        if with_hours:
+            write_stages_json(tmp_path, {0: [(0, 100.0), (1, 300.0)]})
+        out = tmp_path / "output"
+        _write_scenario_summary(out, [None])
+        write_sim_entity_partition(
+            out,
+            "thermals",
+            0,
+            [
+                {
+                    "stage_id": 0,
+                    "block_id": block_id,
+                    "thermal_id": 0,
+                    **{k: v for k, v in row.items() if k not in drop},
+                }
+                for block_id, row in enumerate(cls._BLOCK_ROWS)
+            ],
+        )
+        return out
+
+    def test_the_thermal_means_carry_each_stages_dispatch_cost_and_generation_energy(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        [row] = read_novomodelo_thermal_means(out).to_dicts()
+
+        assert row["generation_mw"] == pytest.approx(17.5)
+        assert row["generation_mwh"] == pytest.approx(7_000.0)
+        assert row["generation_cost"] == pytest.approx(40_000.0)
+
+    def test_the_thermal_percentiles_carry_each_stages_dispatch_cost_and_generation_energy(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        [row] = read_novomodelo_thermal_percentiles(out).to_dicts()
+
+        assert row["generation_mw_p50"] == pytest.approx(17.5)
+        assert row["generation_mwh_p50"] == pytest.approx(7_000.0)
+        assert row["generation_cost_p50"] == pytest.approx(40_000.0)
+
+    def test_without_block_hours_the_stage_still_sums_the_cost_and_the_energy(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, with_hours=False)
+
+        [mean] = read_novomodelo_thermal_means(out).to_dicts()
+        [pct] = read_novomodelo_thermal_percentiles(out).to_dicts()
+
+        assert mean["generation_mw"] == pytest.approx(10.0)
+        assert mean["generation_mwh"] == pytest.approx(7_000.0)
+        assert mean["generation_cost"] == pytest.approx(40_000.0)
+        assert pct["generation_mwh_p50"] == pytest.approx(7_000.0)
+        assert pct["generation_cost_p50"] == pytest.approx(40_000.0)
+
+    def test_a_run_without_the_cost_columns_keeps_the_thermal_generation(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, drop=("generation_cost", "generation_mwh"))
+
+        with dx.collect() as collected:
+            [mean] = read_novomodelo_thermal_means(out).to_dicts()
+            pct = read_novomodelo_thermal_percentiles(out)
+
+        assert mean["generation_mw"] == pytest.approx(17.5)
+        assert mean["generation_cost"] is None
+        assert mean["generation_mwh"] is None
+        assert pct["generation_mw_p50"].to_list() == pytest.approx([17.5])
+        assert not [
+            c
+            for c in pct.columns
+            if c.startswith(("generation_cost", "generation_mwh"))
+        ]
+        assert collected == []
+
+
+class TestHydroPlantDetailSeries:
+    """compare's hydro detail reads every series the Plant Explorer plots: the flows
+    as each stage's scenario mean over its block hours, the equivalent productivity
+    as the stage's value, and the pumped flows of a case with stations."""
+
+    _FLOW_SERIES: dict[str, tuple[float, float]] = {
+        "diverted_outflow_m3s": (10.0, 30.0),
+        "diverted_inflow_m3s": (20.0, 60.0),
+        "turbined_slack_m3s": (1.0, 5.0),
+        "outflow_slack_below_m3s": (2.0, 6.0),
+        "evaporation_violation_pos_m3s": (0.5, 1.5),
+        "evaporation_violation_neg_m3s": (4.0, 8.0),
+    }
+    _PRODUCTIVITY = {0: 0.8, 1: 0.5}
+
+    @classmethod
+    def _write_run(cls, tmp_path: Path, *, stations: bool = False) -> Path:
+        write_stages_json(tmp_path, {0: [(0, 100.0), (1, 300.0)]})
+        out = tmp_path / "output"
+        _write_scenario_summary(out, [None])
+        write_sim_entity_partition(
+            out,
+            "hydros",
+            0,
+            [
+                {
+                    "stage_id": 0,
+                    "block_id": block_id,
+                    "hydro_id": hydro_id,
+                    **{
+                        name: values[block_id]
+                        for name, values in cls._FLOW_SERIES.items()
+                    },
+                    "equivalent_productivity_mw_per_m3s": cls._PRODUCTIVITY[hydro_id],
+                }
+                for hydro_id in (0, 1)
+                for block_id in (0, 1)
+            ],
+        )
+        if stations:
+            write_sim_entity_partition(
+                out,
+                "pumping_stations",
+                0,
+                [
+                    {
+                        "stage_id": 0,
+                        "block_id": block_id,
+                        "pumping_station_id": 0,
+                        "pumped_flow_m3s": flow,
+                    }
+                    for block_id, flow in enumerate((10.0, 30.0))
+                ],
+            )
+            (tmp_path / "system").mkdir()
+            (tmp_path / "system" / "pumping_stations.json").write_text(
+                json.dumps(
+                    {
+                        "pumping_stations": [
+                            {"id": 0, "source_hydro_id": 0, "destination_hydro_id": 1}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return out
+
+    @staticmethod
+    def _plant(frame: pl.DataFrame, hydro_id: int) -> dict[str, float | None]:
+        [row] = frame.filter(pl.col("entity_id") == hydro_id).to_dicts()
+        return row
+
+    def test_the_hydro_means_carry_the_diverted_flows_and_the_minimum_slacks(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        row = self._plant(read_novomodelo_hydro_means(out), 0)
+
+        assert row["diverted_outflow_m3s"] == pytest.approx(25.0)
+        assert row["diverted_inflow_m3s"] == pytest.approx(50.0)
+        assert row["turbined_slack_m3s"] == pytest.approx(4.0)
+        assert row["outflow_slack_below_m3s"] == pytest.approx(5.0)
+
+    def test_the_hydro_means_carry_the_equivalent_productivity_of_the_stage(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        means = read_novomodelo_hydro_means(out)
+
+        assert self._plant(means, 0)["equivalent_productivity_mw_per_m3s"] == (
+            pytest.approx(0.8)
+        )
+        assert self._plant(means, 1)["equivalent_productivity_mw_per_m3s"] == (
+            pytest.approx(0.5)
+        )
+
+    def test_the_hydro_means_carry_the_pumped_flows_of_a_case_with_stations(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, stations=True)
+
+        means = read_novomodelo_hydro_means(out)
+
+        source, destination = self._plant(means, 0), self._plant(means, 1)
+        assert source["pumped_out_m3s"] == pytest.approx(25.0)
+        assert source["pumped_in_m3s"] == pytest.approx(0.0)
+        assert destination["pumped_in_m3s"] == pytest.approx(25.0)
+        assert destination["pumped_out_m3s"] == pytest.approx(0.0)
+
+    def test_a_case_without_stations_has_no_pumped_flow_values(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+
+        with dx.collect() as collected:
+            means = read_novomodelo_hydro_means(out)
+            percentiles = read_novomodelo_hydro_percentiles(out)
+
+        assert means["pumped_out_m3s"].null_count() == means.height
+        assert means["pumped_in_m3s"].null_count() == means.height
+        assert not [c for c in percentiles.columns if c.startswith("pumped_")]
+        assert collected == []
+
+    def test_the_hydro_percentiles_carry_the_plant_explorer_series(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path, stations=True)
+
+        source = self._plant(read_novomodelo_hydro_percentiles(out), 0)
+
+        expected = {
+            "diverted_outflow_m3s": 25.0,
+            "diverted_inflow_m3s": 50.0,
+            "turbined_slack_m3s": 4.0,
+            "outflow_slack_below_m3s": 5.0,
+            "evaporation_violation_pos_m3s": 1.25,
+            "evaporation_violation_neg_m3s": 7.0,
+            "pumped_out_m3s": 25.0,
+            "pumped_in_m3s": 0.0,
+            "equivalent_productivity_mw_per_m3s": 0.8,
+        }
+        for name, value in expected.items():
+            assert source[f"{name}_p50"] == pytest.approx(value), name
+
+    def test_a_run_without_a_series_column_leaves_it_out_of_the_percentiles(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._write_run(tmp_path)
+        pq_files = list((out / "simulation" / "hydros").rglob("*.parquet"))
+        for path in pq_files:
+            table = pq.read_table(path)
+            pq.write_table(
+                table.drop_columns(
+                    ["diverted_outflow_m3s", "equivalent_productivity_mw_per_m3s"]
+                ),
+                path,
+            )
+
+        with dx.collect() as collected:
+            means = read_novomodelo_hydro_means(out)
+            percentiles = read_novomodelo_hydro_percentiles(out)
+
+        assert means["diverted_outflow_m3s"].null_count() == means.height
+        assert means["equivalent_productivity_mw_per_m3s"].null_count() == means.height
+        assert not [
+            c
+            for c in percentiles.columns
+            if c.startswith(("diverted_outflow_", "equivalent_productivity_"))
+        ]
+        assert self._plant(percentiles, 0)["diverted_inflow_m3s_p50"] == (
+            pytest.approx(50.0)
+        )
+        assert collected == []
 
 
 # ---------------------------------------------------------------------------

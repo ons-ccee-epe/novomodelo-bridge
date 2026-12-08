@@ -79,11 +79,11 @@ def test_two_builds_of_one_spec_write_identical_files(tmp_path: Path) -> None:
         p.relative_to(tmp_path / "a") for p in (tmp_path / "a").rglob("*.*")
     )
 
-    assert len(written) == 21
+    assert len(written) == 24
     assert [
         (tmp_path / "a" / rel).read_bytes() == (tmp_path / "b" / rel).read_bytes()
         for rel in written
-    ] == [True] * 21
+    ] == [True] * 24
 
 
 def test_stages_hold_one_block_each_and_the_risk_measure(tmp_path: Path) -> None:
@@ -574,7 +574,7 @@ def test_two_builds_with_the_options_on_write_identical_files(tmp_path: Path) ->
         p.relative_to(tmp_path / "a") for p in (tmp_path / "a").rglob("*.*")
     )
 
-    assert len(written) == 21 + 4
+    assert len(written) == 24 + 4
     assert {
         Path("scenarios/load_seasonal_stats.parquet"),
         Path("system/non_controllable_sources.json"),

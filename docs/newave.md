@@ -523,5 +523,5 @@ neither filling its dead volume nor operating at a stage, such as one whose
 `exph.dat` filling starts after the first stage, passes its inflow and the
 releases of the plants above it to the first operating plant below. The rest
 of the Plant Explorer, the Energy Balance tab's SIN and submarket sums and the
-Constraints tab read as on a DECOMP case (see
-[the DECOMP guide](decomp.md#comparing-results)).
+Constraints tab read as on a DECOMP case, as does the plant detail of
+`compare newave` (see [the DECOMP guide](decomp.md#comparing-results)).

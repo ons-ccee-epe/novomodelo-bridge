@@ -13,7 +13,6 @@ import pytest
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.comparators.newave.alignment import EntityAlignment, LineEntity
 from novomodelo_bridge.comparators.newave.results import (
-    _build_gen_max_overlay,
     _compare_lines,
     _compare_system_spillage,
 )
@@ -73,47 +72,6 @@ class TestCompareSystemSpillage:
             }
         )
         assert _compare_system_spillage(empty_sin, empty_novomodelo) == []
-
-
-# ---------------------------------------------------------------------------
-# GHMAX_FPHC overlay builder
-# ---------------------------------------------------------------------------
-
-
-class TestGenMaxOverlay:
-    def test_joins_source_model_ghmax_with_novomodelo_lp_max(self) -> None:
-        nw_hydro = pl.DataFrame(
-            {
-                "newave_code": [1, 1, 2],
-                "stage": [9, 10, 9],
-                "variable": ["GHMAX_FPHC", "GHMAX_FPHC", "GHMAX_FPHC"],
-                "value": [500.0, 480.0, 200.0],
-            }
-        )
-        novomodelo_lp = pl.DataFrame(
-            {
-                "entity_id": [0, 0, 1],
-                "stage_id": [0, 1, 0],
-                "novomodelo_lp_gen_max_mw": [510.0, 490.0, 205.0],
-            }
-        )
-        nw_names = {1: "PLANT_A", 2: "PLANT_B"}
-        novomodelo_meta = {0: {"name": "Plant_A"}, 1: {"name": "Plant_B"}}
-        out = _build_gen_max_overlay(
-            nw_hydro, novomodelo_lp, nw_names, novomodelo_meta, 9
-        )
-        assert {
-            "entity_id",
-            "stage_id",
-            "nw_ghmax_fphc_mw",
-            "novomodelo_lp_gen_max_mw",
-        } <= set(out.columns)
-        # Verify Plant_A stage 0 row carries both sides.
-        row = out.filter((pl.col("entity_id") == 0) & (pl.col("stage_id") == 0)).row(
-            0, named=True
-        )
-        assert row["nw_ghmax_fphc_mw"] == 500.0
-        assert row["novomodelo_lp_gen_max_mw"] == 510.0
 
 
 # ---------------------------------------------------------------------------

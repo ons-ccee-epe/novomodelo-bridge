@@ -46,7 +46,9 @@ From the case directory that holds the output, which is its parent, it reads:
 - `system/hydros.json` and `system/buses.json`, the two required files;
 - `system/thermals.json` and `system/lines.json`;
 - `stages.json`;
-- `constraints/hydro_bounds.parquet` and `constraints/line_bounds.parquet`;
+- `constraints/hydro_bounds.parquet`, `constraints/thermal_bounds.parquet`,
+  `constraints/pumping_bounds.parquet` and `constraints/line_bounds.parquet`;
+- `system/pumping_stations.json`;
 - `constraints/generic_constraints.json`;
 - `scenarios/load_seasonal_stats.parquet`.
 
@@ -54,6 +56,10 @@ A `system/` file is looked up in the case directory, then in the output
 directory, then in the parent of the case directory. Every file other than
 `hydros.json` and `buses.json` is optional: [Results missing in one
 output](#results-missing-in-one-output) says what an absent one costs.
+
+The bound lines of the plant detail follow [the DECOMP
+guide](decomp.md#comparing-results) and do not depend on the `hydro-bounds`
+section.
 
 ## How the two runs are aligned
 
@@ -117,7 +123,7 @@ listed below and the two final-bound rows described under
 | Section | Covers | In the headline |
 |---------|--------|-----------------|
 | `hydro` | Per plant: storage at the end of the stage, generation, turbined flow, spillage, outflow, incremental and total inflow, evaporation, productivity and water value. | Yes, except the water value |
-| `hydro-bounds` | The per-stage limits of each plant from `constraints/hydro_bounds.parquet`, and the water withdrawal. | Withdrawal only |
+| `hydro-bounds` | The water withdrawal of each plant, from `constraints/hydro_bounds.parquet`. | Yes |
 | `system-spillage` | The energy the whole system spills: total, reservoirs and run-of-river plants. | Yes |
 | `thermal` | Generation of each thermal plant. | Yes |
 | `bus` | Spot price and deficit of each bus. | Yes |

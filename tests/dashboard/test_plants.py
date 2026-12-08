@@ -10,26 +10,29 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 from unittest.mock import MagicMock
 
-import pandas as pd
 import polars as pl
 
 from novomodelo_bridge.dashboard.tabs.plants import (
     TAB_ID,
     TAB_LABEL,
     TAB_ORDER,
-    _block_hours_dict,
     _build_hydro_json,
     _build_thermal_json,
     _compute_hydro_percentiles,
     _compute_thermal_percentiles,
-    _weighted_lp_generation_bounds,
     build_hydro_explorer,
     build_thermal_explorer,
     can_render,
     render,
+)
+from novomodelo_bridge.novomodelo.plant_bounds import (
+    HYDRO_BOUND_COLUMNS,
+    THERMAL_BOUND_COLUMNS,
+    PlantBounds,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM
 
@@ -90,27 +93,8 @@ def _make_bh_df(
     return pl.DataFrame(rows)
 
 
-def _make_block_hours(
-    n_stages: int = 2,
-    n_blocks: int = 1,
-    hours_per_block: float = 720.0,
-) -> dict[tuple[int, int], float]:
-    """Return a ``(stage_id, block_id) -> hours`` map matching _make_bh_df."""
-    return {
-        (stage_id, block_id): hours_per_block
-        for stage_id in range(n_stages)
-        for block_id in range(n_blocks)
-    }
-
-
-def _make_hydro_meta(
-    hydro_ids: list[int] | None = None,
-    *,
-    min_spillage_m3s: float | None = None,
-    max_spillage_m3s: float | None = None,
-) -> dict[int, dict]:
-    """Return a minimal hydro_meta dict; the spillage limits are the entity
-    values of ``hydros.json``, ``None`` when the plant carries none."""
+def _make_hydro_meta(hydro_ids: list[int] | None = None) -> dict[int, dict]:
+    """Return a minimal hydro_meta dict."""
     if hydro_ids is None:
         hydro_ids = [0, 1]
     names = {0: "Agua Vermelha", 1: "Barra Grande"}
@@ -125,67 +109,50 @@ def _make_hydro_meta(
             "max_turbined": 40.0,
             "productivity": 0.9,
             "downstream_id": None,
-            "min_spillage_m3s": min_spillage_m3s,
-            "max_spillage_m3s": max_spillage_m3s,
         }
         for hid in hydro_ids
     }
 
 
-def _make_hydro_bounds(
-    hydro_ids: list[int] | None = None, n_stages: int = 2
-) -> pd.DataFrame:
-    """Return a minimal hydro_bounds DataFrame."""
-    if hydro_ids is None:
-        hydro_ids = [0]
-    rows: list[dict] = []
-    for hid in hydro_ids:
-        for stage_id in range(n_stages):
-            rows.append(
-                {
-                    "hydro_id": hid,
-                    "stage_id": stage_id,
-                    "min_storage_hm3": 10.0,
-                    "max_storage_hm3": 950.0,
-                    "min_turbined_m3s": 0.0,
-                    "max_turbined_m3s": 45.0,
-                    "min_spillage_m3s": 0.0,
-                    "max_spillage_m3s": 500.0,
-                    "min_outflow_m3s": 5.0,
-                    "max_outflow_m3s": 545.0,
-                }
-            )
-    return pd.DataFrame(rows)
+def _bounds(
+    columns: Mapping[str, tuple[str, str]],
+    plants: Mapping[int, Sequence[Mapping[str, float | None]]] | None = None,
+) -> pl.DataFrame:
+    """A bounds frame in the ``PlantBounds`` schema.
+
+    ``plants`` maps a plant id to its bound values by stage (the list index); a
+    bound column a stage leaves out is null, an unbounded side.
+    """
+    names = [name for pair in columns.values() for name in pair]
+    rows = [
+        {"entity_id": plant, "stage_id": stage, **{n: values.get(n) for n in names}}
+        for plant, stages in (plants or {}).items()
+        for stage, values in enumerate(stages)
+    ]
+    schema = {
+        "entity_id": pl.Int64,
+        "stage_id": pl.Int64,
+        **dict.fromkeys(names, pl.Float64),
+    }
+    return pl.DataFrame(rows, schema=schema)
 
 
-def _make_lp_bounds(
-    hydro_ids: list[int] | None = None, n_stages: int = 2
-) -> pd.DataFrame:
-    """Return a minimal lp_bounds DataFrame for hydro generation bounds."""
-    if hydro_ids is None:
-        hydro_ids = [0]
-    rows: list[dict] = []
-    for hid in hydro_ids:
-        for stage_id in range(n_stages):
-            rows.append(
-                {
-                    "entity_type_code": 0,  # hydro
-                    "entity_id": hid,
-                    "stage_id": stage_id,
-                    "bound_type_code": 6,  # gen_min
-                    "bound_value": 0.0,
-                }
-            )
-            rows.append(
-                {
-                    "entity_type_code": 0,
-                    "entity_id": hid,
-                    "stage_id": stage_id,
-                    "bound_type_code": 7,  # gen_max
-                    "bound_value": 300.0,
-                }
-            )
-    return pd.DataFrame(rows)
+_NO_PLANT_BOUNDS = PlantBounds(
+    hydro=_bounds(HYDRO_BOUND_COLUMNS), thermal=_bounds(THERMAL_BOUND_COLUMNS)
+)
+
+_PLANT_BOUNDS: dict[str, float] = {
+    "min_storage_hm3": 10.0,
+    "max_storage_hm3": 950.0,
+    "min_turbined_m3s": 0.0,
+    "max_turbined_m3s": 45.0,
+    "min_spillage_m3s": 0.0,
+    "max_spillage_m3s": 500.0,
+    "min_outflow_m3s": 5.0,
+    "max_outflow_m3s": 545.0,
+    "min_generation_mw": 0.0,
+    "max_generation_mw": 300.0,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -279,17 +246,90 @@ def test_compute_hydro_percentiles_p50_between_p10_p90() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _hydro_entry(bounds: pl.DataFrame, n_stages: int = 3) -> dict[str, Any]:
+    """Plant 0's entry of the hydro JSON built over *bounds*."""
+    hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=n_stages, hydro_ids=[0])
+    percentiles = _compute_hydro_percentiles(
+        hydros_lf, _make_bh_df(n_stages=n_stages), weights=UNIFORM
+    )
+    hydro_data, _ = _build_hydro_json(
+        hydro_meta=_make_hydro_meta([0]),
+        percentiles=percentiles,
+        stages=sorted(percentiles["stage_id"].unique().to_list()),
+        stage_dates={},
+        bus_names={0: "Bus-A"},
+        bounds=bounds,
+    )
+    return hydro_data["0"]
+
+
+_BOUND_KEYS: dict[str, str] = {
+    "storage_final_hm3": "stor",
+    "turbined_m3s": "turb",
+    "outflow_m3s": "outflow",
+    "generation_mw": "gen",
+    "spillage_m3s": "spill",
+    "diverted_outflow_m3s": "dout",
+    "diverted_inflow_m3s": "din",
+    "pumped_out_m3s": "pout",
+    "pumped_in_m3s": "pin",
+}
+
+
+def test_a_hydro_chart_draws_each_bound_the_plant_bounds_give() -> None:
+    values: dict[str, float] = {}
+    for rank, (low, high) in enumerate(HYDRO_BOUND_COLUMNS.values(), start=1):
+        values[low] = rank * 10.0 + 0.12345
+        values[high] = rank * 100.0 + 5.55555
+    entry = _hydro_entry(_bounds(HYDRO_BOUND_COLUMNS, {0: [values] * 3}))
+
+    assert set(_BOUND_KEYS) == set(HYDRO_BOUND_COLUMNS)
+    for column, (low, high) in HYDRO_BOUND_COLUMNS.items():
+        assert entry[f"{_BOUND_KEYS[column]}_min"] == [round(values[low], 4)] * 3
+        assert entry[f"{_BOUND_KEYS[column]}_max"] == [round(values[high], 4)] * 3
+
+
+def test_a_bound_of_zero_is_drawn() -> None:
+    entry = _hydro_entry(
+        _bounds(HYDRO_BOUND_COLUMNS, {0: [{"min_spillage_m3s": 0.0}] * 3})
+    )
+
+    assert entry["spill_min"] == [0.0, 0.0, 0.0]
+
+
+def test_an_unbounded_side_has_no_bound_array() -> None:
+    entry = _hydro_entry(
+        _bounds(
+            HYDRO_BOUND_COLUMNS,
+            {0: [{"min_spillage_m3s": 2.0, "max_spillage_m3s": None}] * 3},
+        )
+    )
+
+    assert entry["spill_min"] == [2.0, 2.0, 2.0]
+    assert "spill_max" not in entry
+
+
+def test_an_unbounded_stage_is_a_gap_in_the_bound_line() -> None:
+    stages = [
+        {"max_turbined_m3s": 45.0},
+        {"max_turbined_m3s": None},
+        {"max_turbined_m3s": 45.0},
+    ]
+
+    entry = _hydro_entry(_bounds(HYDRO_BOUND_COLUMNS, {0: stages}))
+    assert entry["turb_max"] == [45.0, None, 45.0]
+
+    without_last_row = _hydro_entry(_bounds(HYDRO_BOUND_COLUMNS, {0: stages[:2]}))
+    assert without_last_row["turb_max"] == [45.0, None, None]
+
+
 def test_build_hydro_json_with_bounds_has_stor_keys() -> None:
-    """Plant with hydro_bounds should have non-empty stor_min / stor_max."""
+    """Plant 0 has bound rows and plant 1 none, so only plant 0 has bound arrays."""
     hydro_meta = _make_hydro_meta([0, 1])
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, hydro_ids=[0, 1])
     bh_df = _make_bh_df(n_stages=2)
     percentiles = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
     stages = sorted(percentiles["stage_id"].unique().to_list())
-
-    # Only plant 0 has bounds
-    hydro_bounds = _make_hydro_bounds(hydro_ids=[0], n_stages=2)
-    lp_bounds = pd.DataFrame()
 
     hydro_data, xlabels = _build_hydro_json(
         hydro_meta=hydro_meta,
@@ -297,112 +337,26 @@ def test_build_hydro_json_with_bounds_has_stor_keys() -> None:
         stages=stages,
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
         bus_names={0: "Bus-A", 1: "Bus-B"},
-        hydro_bounds=hydro_bounds,
-        lp_bounds=lp_bounds,
-        block_hours=_make_block_hours(n_stages=2),
+        bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 2}),
     )
 
-    # Plant 0 (has bounds) — must have non-empty arrays
     entry_0 = hydro_data["0"]
-    assert "stor_min" in entry_0
-    assert "stor_max" in entry_0
-    assert len(entry_0["stor_min"]) == len(stages)
-    assert len(entry_0["stor_max"]) == len(stages)
-    # Values should be non-zero (we set min=10.0, max=950.0)
-    assert any(v > 0 for v in entry_0["stor_min"])
-    assert any(v > 0 for v in entry_0["stor_max"])
+    assert entry_0["stor_min"] == [10.0, 10.0]
+    assert entry_0["stor_max"] == [950.0, 950.0]
 
-    # Plant 1 (no bounds) — must have empty arrays
     entry_1 = hydro_data["1"]
-    assert entry_1["stor_min"] == []
-    assert entry_1["stor_max"] == []
+    assert "stor_min" not in entry_1
+    assert "stor_max" not in entry_1
 
 
-def _spill_lines(
-    hydro_meta: dict[int, dict], hydro_bounds: pd.DataFrame, n_stages: int
-) -> tuple[list[float], list[float]]:
-    """Build plant 0's ``(spill_min, spill_max)`` arrays."""
-    hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=n_stages, hydro_ids=[0])
-    percentiles = _compute_hydro_percentiles(
-        hydros_lf, _make_bh_df(n_stages=n_stages), weights=UNIFORM
-    )
-    hydro_data, _ = _build_hydro_json(
-        hydro_meta=hydro_meta,
-        percentiles=percentiles,
-        stages=sorted(percentiles["stage_id"].unique().to_list()),
-        stage_dates={},
-        bus_names={0: "Bus-A"},
-        hydro_bounds=hydro_bounds,
-        lp_bounds=pd.DataFrame(),
-        block_hours=_make_block_hours(n_stages=n_stages),
-    )
-    return hydro_data["0"]["spill_min"], hydro_data["0"]["spill_max"]
-
-
-def test_spill_lines_draw_the_entity_ceiling_at_every_stage() -> None:
-    """A plant whose only spillage bound is the entity ceiling draws it at
-    every stage."""
-    lines = _spill_lines(
-        _make_hydro_meta([0], max_spillage_m3s=500.0), pd.DataFrame(), n_stages=2
+def test_build_hydro_json_with_generation_bounds_has_gen_keys() -> None:
+    """Plant 0's generation bounds reach gen_min / gen_max at every stage."""
+    entry = _hydro_entry(
+        _bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 2}), n_stages=2
     )
 
-    assert lines == ([0.0, 0.0], [500.0, 500.0])
-
-
-def test_spill_lines_take_a_stage_ceiling_where_non_null() -> None:
-    """A stage row replaces the entity ceiling where it is non-null, and a
-    row kept for another bound (null spillage) leaves the ceiling in place."""
-    hydro_bounds = pd.DataFrame(
-        [
-            {
-                "hydro_id": 0,
-                "stage_id": 1,
-                "min_spillage_m3s": float("nan"),
-                "max_spillage_m3s": 300.0,
-            },
-            {
-                "hydro_id": 0,
-                "stage_id": 2,
-                "min_outflow_m3s": 5.0,
-                "min_spillage_m3s": float("nan"),
-                "max_spillage_m3s": float("nan"),
-            },
-        ]
-    )
-
-    lines = _spill_lines(
-        _make_hydro_meta([0], max_spillage_m3s=500.0), hydro_bounds, n_stages=3
-    )
-
-    assert lines == ([0.0, 0.0, 0.0], [500.0, 300.0, 500.0])
-
-
-def test_build_hydro_json_with_lp_bounds_has_gen_keys() -> None:
-    """Plant with lp_bounds should have gen_min / gen_max arrays."""
-    hydro_meta = _make_hydro_meta([0])
-    hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, hydro_ids=[0])
-    bh_df = _make_bh_df(n_stages=2)
-    percentiles = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
-    stages = sorted(percentiles["stage_id"].unique().to_list())
-
-    lp_bounds = _make_lp_bounds(hydro_ids=[0], n_stages=2)
-
-    hydro_data, _ = _build_hydro_json(
-        hydro_meta=hydro_meta,
-        percentiles=percentiles,
-        stages=stages,
-        stage_dates={},
-        bus_names={0: "Bus-A"},
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=lp_bounds,
-        block_hours=_make_block_hours(n_stages=2),
-    )
-
-    entry = hydro_data["0"]
-    assert len(entry["gen_min"]) == len(stages)
-    assert len(entry["gen_max"]) == len(stages)
-    # gen_max should be 300.0 as set in _make_lp_bounds
-    assert all(v == 300.0 for v in entry["gen_max"])
+    assert entry["gen_min"] == [0.0, 0.0]
+    assert entry["gen_max"] == [300.0, 300.0]
 
 
 def test_build_hydro_json_sorted_alphabetically() -> None:
@@ -420,9 +374,7 @@ def test_build_hydro_json_sorted_alphabetically() -> None:
         stages=stages,
         stage_dates={},
         bus_names={},
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=pd.DataFrame(),
-        block_hours=_make_block_hours(n_stages=2),
+        bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
     assert hydro_data["0"]["name"] == "Agua Vermelha"
@@ -443,9 +395,7 @@ def test_build_hydro_json_outflow_is_turbined_plus_spillage() -> None:
         stages=stages,
         stage_dates={},
         bus_names={0: "Bus-A"},
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=pd.DataFrame(),
-        block_hours=_make_block_hours(n_stages=3),
+        bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
     entry = hydro_data["0"]
@@ -466,8 +416,7 @@ def test_build_hydro_explorer_empty_meta_returns_no_data_paragraph() -> None:
         bus_names={},
         stage_dates={},
         bh_df=pl.DataFrame({"stage_id": [], "block_id": [], "_bh": []}),
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.hydro,
     )
     assert result == "<p>No hydro plant data available.</p>"
 
@@ -482,8 +431,6 @@ def test_build_hydro_explorer_normal_contains_expected_ids() -> None:
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=3, n_blocks=1, hydro_ids=[0, 1])
     bh_df = _make_bh_df(n_stages=3, n_blocks=1)
     hydro_meta = _make_hydro_meta([0, 1])
-    hydro_bounds = _make_hydro_bounds(hydro_ids=[0], n_stages=3)
-    lp_bounds = _make_lp_bounds(hydro_ids=[0], n_stages=3)
 
     html = build_hydro_explorer(
         weights=UNIFORM,
@@ -492,8 +439,7 @@ def test_build_hydro_explorer_normal_contains_expected_ids() -> None:
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"},
         bh_df=bh_df,
-        hydro_bounds=hydro_bounds,
-        lp_bounds=lp_bounds,
+        bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 3}),
     )
 
     # Table structure
@@ -526,7 +472,9 @@ _HYDRO_CHARTS_BY_SECTION = [
 ]
 
 
-def _normal_hydro_explorer_html(hydros_lf: pl.LazyFrame | None = None) -> str:
+def _normal_hydro_explorer_html(
+    hydros_lf: pl.LazyFrame | None = None, bounds: pl.DataFrame | None = None
+) -> str:
     if hydros_lf is None:
         hydros_lf = _make_hydros_lf(
             n_scenarios=2, n_stages=3, n_blocks=1, hydro_ids=[0, 1]
@@ -538,8 +486,9 @@ def _normal_hydro_explorer_html(hydros_lf: pl.LazyFrame | None = None) -> str:
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"},
         bh_df=_make_bh_df(n_stages=3, n_blocks=1),
-        hydro_bounds=_make_hydro_bounds(hydro_ids=[0], n_stages=3),
-        lp_bounds=_make_lp_bounds(hydro_ids=[0], n_stages=3),
+        bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 3})
+        if bounds is None
+        else bounds,
     )
 
 
@@ -600,13 +549,6 @@ _FLOW_COLUMNS: dict[str, float] = {
     "pumped_out_m3s": 5.0,
     "pumped_in_m3s": 6.0,
 }
-
-_TOTAL_INFLOW_NOTE = (
-    "Total inflow is derived from the run's flows: the incremental inflow, with "
-    "its non-negativity correction under a truncating inflow method, the "
-    "releases of the plants upstream, with their travel time, and the diverted "
-    "flow received. Pumped flow is shown apart."
-)
 
 
 def _flow_explorer_html(**columns: float | pl.Expr) -> str:
@@ -702,15 +644,11 @@ def test_a_null_stage_of_a_flow_series_is_a_gap_not_a_zero() -> None:
     assert plants["0"]["qafl_p50"] == [60.0, 60.0, 60.0]
 
 
-def test_the_total_inflow_chart_carries_its_derivation_note() -> None:
+def test_no_note_follows_the_total_inflow_chart() -> None:
     html = _flow_explorer_html(**_FLOW_COLUMNS)
 
-    assert html.count("Total inflow is derived from the run's flows") == 1
-    assert (
-        f'<div id="hp-qafl" style="width:100%;height:350px;"></div>'
-        f'<p class="fold-summary">{_TOTAL_INFLOW_NOTE}</p></div>'
-    ) in html
-    assert "Total inflow is derived" not in _flow_explorer_html(withdrawal_m3s=2.0)
+    assert '<div id="hp-qafl" style="width:100%;height:350px;"></div></div>' in html
+    assert "Total inflow is derived" not in html
 
 
 def test_the_incremental_inflow_chart_is_named_for_what_it_plots() -> None:
@@ -805,8 +743,7 @@ def test_the_violation_series_are_block_hours_weighted() -> None:
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01"},
         bh_df=bh_df,
-        hydro_bounds=_make_hydro_bounds(hydro_ids=[0], n_stages=1),
-        lp_bounds=_make_lp_bounds(hydro_ids=[0], n_stages=1),
+        bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS]}),
     )
 
     assert _embedded(html, "HP")["0"]["tmin_p50"] == [1.0]
@@ -825,8 +762,7 @@ def test_build_hydro_explorer_has_two_table_rows() -> None:
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={},
         bh_df=bh_df,
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
     # Count <tr elements after hp-tbody opening (simple string count)
@@ -851,8 +787,7 @@ def test_build_hydro_explorer_rows_sorted_alphabetically() -> None:
         bus_names={},
         stage_dates={},
         bh_df=bh_df,
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
     pos_agua = html.find("Agua Vermelha")
@@ -863,11 +798,10 @@ def test_build_hydro_explorer_rows_sorted_alphabetically() -> None:
 
 
 def test_build_hydro_explorer_bounds_json_embedded() -> None:
-    """When hydro_bounds is provided, the JSON blob must contain stor_min/stor_max."""
+    """The bound arrays of a plant with bound rows are in the embedded plant data."""
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, hydro_ids=[0])
     bh_df = _make_bh_df(n_stages=2)
     hydro_meta = _make_hydro_meta([0])
-    hydro_bounds = _make_hydro_bounds(hydro_ids=[0], n_stages=2)
 
     html = build_hydro_explorer(
         weights=UNIFORM,
@@ -876,20 +810,16 @@ def test_build_hydro_explorer_bounds_json_embedded() -> None:
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
         bh_df=bh_df,
-        hydro_bounds=hydro_bounds,
-        lp_bounds=pd.DataFrame(),
+        bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 2}),
     )
 
-    # The JSON blob "HP = {...}" must carry the bounds arrays; the chart table
-    # also names the keys, so match the array, not the bare key.
-    assert '"stor_min":[]' not in html
-    assert '"stor_max":[]' not in html
-    assert '"stor_min":[' in html
-    assert '"stor_max":[' in html
+    plant = _embedded(html, "HP")["0"]
+    assert plant["stor_min"] == [10.0, 10.0]
+    assert plant["stor_max"] == [950.0, 950.0]
 
 
 def test_build_hydro_explorer_empty_bounds_skips_bound_keys() -> None:
-    """When hydro_bounds is empty, bound arrays for plants must be empty ([])."""
+    """Without bound rows the plant data carries no bound array."""
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, hydro_ids=[0])
     bh_df = _make_bh_df(n_stages=2)
     hydro_meta = _make_hydro_meta([0])
@@ -901,13 +831,14 @@ def test_build_hydro_explorer_empty_bounds_skips_bound_keys() -> None:
         bus_names={0: "Bus-A"},
         stage_dates={},
         bh_df=bh_df,
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
-    # The JSON blob must still contain the key but with empty array
-    assert '"stor_min":[]' in html
-    assert '"stor_max":[]' in html
+    plant = _embedded(html, "HP")["0"]
+    bound_keys = {
+        f"{short}_{side}" for short in _BOUND_KEYS.values() for side in ("min", "max")
+    }
+    assert not bound_keys & set(plant)
 
 
 # ---------------------------------------------------------------------------
@@ -957,30 +888,6 @@ def _make_thermal_meta(thermal_ids: list[int] | None = None) -> dict[int, dict]:
         }
         for tid in thermal_ids
     }
-
-
-def _make_thermal_lp_bounds(
-    thermal_ids: list[int] | None = None,
-    n_stages: int = 2,
-    bound_type_code: int = 7,
-    bound_value: float = 500.0,
-) -> pd.DataFrame:
-    """Return lp_bounds rows for thermals (entity_type_code=1)."""
-    if thermal_ids is None:
-        thermal_ids = [0]
-    rows: list[dict] = []
-    for tid in thermal_ids:
-        for stage_id in range(n_stages):
-            rows.append(
-                {
-                    "entity_type_code": 1,  # thermal
-                    "entity_id": tid,
-                    "stage_id": stage_id,
-                    "bound_type_code": bound_type_code,
-                    "bound_value": bound_value,
-                }
-            )
-    return pd.DataFrame(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -1036,243 +943,101 @@ def test_compute_thermal_percentiles_p50_between_p10_p90() -> None:
             )
 
 
+def _two_block_thermal_p50(column: str, values: tuple[float, float]) -> float:
+    """p50 of one scenario's stage whose blocks last 100 h and 300 h."""
+    thermals_lf = pl.LazyFrame(
+        {
+            "scenario_id": [0, 0],
+            "stage_id": [0, 0],
+            "block_id": [0, 1],
+            "thermal_id": [0, 0],
+            column: list(values),
+        }
+    )
+    bh_df = pl.DataFrame(
+        {"stage_id": [0, 0], "block_id": [0, 1], "_bh": [100.0, 300.0]}
+    )
+    result = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
+    return result[f"{column}_p50"].item()
+
+
+def test_the_thermal_dispatch_cost_is_the_sum_of_the_stage_blocks() -> None:
+    assert _two_block_thermal_p50("generation_cost", (10_000.0, 30_000.0)) == 40_000.0
+
+
+def test_the_thermal_generation_energy_is_the_sum_of_the_stage_blocks() -> None:
+    assert _two_block_thermal_p50("generation_mwh", (1_000.0, 6_000.0)) == 7_000.0
+
+
+def test_the_thermal_power_is_the_hours_weighted_mean_of_the_stage_blocks() -> None:
+    assert _two_block_thermal_p50("generation_mw", (10.0, 20.0)) == 17.5
+
+
 # ---------------------------------------------------------------------------
 # 8. _build_thermal_json
 # ---------------------------------------------------------------------------
 
 
-def test_build_thermal_json_with_lp_bounds_has_gen_max() -> None:
-    """Plant 0 with gen_max LP bound; plant 1 without bound must have empty list."""
-    thermal_meta = _make_thermal_meta([0, 1])
-    thermals_lf = _make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=[0, 1])
-    bh_df = _make_bh_df(n_stages=2)
-    percentiles = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
-    stages = sorted(percentiles["stage_id"].unique().to_list())
-
-    # Only plant 0 has LP gen_max bound
-    lp_bounds = _make_thermal_lp_bounds(
-        thermal_ids=[0], n_stages=2, bound_type_code=7, bound_value=450.0
+def _thermal_entries(bounds: pl.DataFrame, thermal_ids: list[int]) -> dict[str, dict]:
+    thermals_lf = _make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=thermal_ids)
+    percentiles = _compute_thermal_percentiles(
+        thermals_lf, _make_bh_df(n_stages=2), weights=UNIFORM
     )
-
     thermal_data, _ = _build_thermal_json(
-        thermal_meta=thermal_meta,
+        thermal_meta=_make_thermal_meta(thermal_ids),
         percentiles=percentiles,
-        stages=stages,
+        stages=sorted(percentiles["stage_id"].unique().to_list()),
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
         bus_names={0: "Bus-A", 1: "Bus-B"},
-        lp_bounds=lp_bounds,
-        block_hours=_make_block_hours(n_stages=2),
+        bounds=bounds,
+    )
+    return thermal_data
+
+
+def test_a_thermal_chart_draws_its_generation_bounds() -> None:
+    bounds = _bounds(
+        THERMAL_BOUND_COLUMNS,
+        {
+            0: [
+                {"min_generation_mw": 0.0, "max_generation_mw": 450.0},
+                {"min_generation_mw": 0.0, "max_generation_mw": None},
+            ]
+        },
     )
 
-    # Plant 0 — gen_max must be populated with 450.0 values
-    entry_0 = thermal_data["0"]
-    assert "gen_max" in entry_0
-    assert len(entry_0["gen_max"]) == len(stages)
-    assert all(v == 450.0 for v in entry_0["gen_max"])
+    thermal_data = _thermal_entries(bounds, [0, 1])
 
-    # Plant 1 — no LP bounds, gen_max must be empty list
-    entry_1 = thermal_data["1"]
-    assert entry_1["gen_max"] == []
+    assert thermal_data["0"]["gen_min"] == [0.0, 0.0]
+    assert thermal_data["0"]["gen_max"] == [450.0, None]
+    assert "gen_min" not in thermal_data["1"]
+    assert "gen_max" not in thermal_data["1"]
+
+
+def test_build_thermal_json_with_bounds_has_gen_max() -> None:
+    """Plant 0 has a gen_max bound; plant 1 has no bound rows and no gen_max."""
+    bounds = _bounds(THERMAL_BOUND_COLUMNS, {0: [{"max_generation_mw": 450.0}] * 2})
+
+    thermal_data = _thermal_entries(bounds, [0, 1])
+
+    assert thermal_data["0"]["gen_max"] == [450.0, 450.0]
+    assert "gen_max" not in thermal_data["1"]
 
 
 def test_build_thermal_json_sorted_alphabetically() -> None:
     """Thermal data dict keys must correspond to plants sorted by name."""
-    thermal_meta = _make_thermal_meta([0, 1])
+    thermal_data = _thermal_entries(_NO_PLANT_BOUNDS.thermal, [0, 1])
+
     # Plant 0 = "Angra 1", Plant 1 = "Termeletrica Sul"
-    thermals_lf = _make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=[0, 1])
-    bh_df = _make_bh_df(n_stages=2)
-    percentiles = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
-    stages = sorted(percentiles["stage_id"].unique().to_list())
-
-    thermal_data, _ = _build_thermal_json(
-        thermal_meta=thermal_meta,
-        percentiles=percentiles,
-        stages=stages,
-        stage_dates={},
-        bus_names={},
-        lp_bounds=pd.DataFrame(),
-        block_hours=_make_block_hours(n_stages=2),
-    )
-
     assert thermal_data["0"]["name"] == "Angra 1"
     assert thermal_data["1"]["name"] == "Termeletrica Sul"
 
 
-def test_build_thermal_json_empty_lp_bounds() -> None:
-    """With empty lp_bounds, gen_min and gen_max must be empty lists."""
-    thermal_meta = _make_thermal_meta([0])
-    thermals_lf = _make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=[0])
-    bh_df = _make_bh_df(n_stages=2)
-    percentiles = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
-    stages = sorted(percentiles["stage_id"].unique().to_list())
+def test_build_thermal_json_empty_bounds() -> None:
+    """Without bound rows, the entry has neither gen_min nor gen_max."""
+    entry = _thermal_entries(_NO_PLANT_BOUNDS.thermal, [0])["0"]
 
-    thermal_data, _ = _build_thermal_json(
-        thermal_meta=thermal_meta,
-        percentiles=percentiles,
-        stages=stages,
-        stage_dates={},
-        bus_names={0: "Bus-A"},
-        lp_bounds=pd.DataFrame(),
-        block_hours=_make_block_hours(n_stages=2),
-    )
-
-    entry = thermal_data["0"]
-    assert entry["gen_min"] == []
-    assert entry["gen_max"] == []
-
-
-# ---------------------------------------------------------------------------
-# 8b. _weighted_lp_generation_bounds — block-hours weighting
-# ---------------------------------------------------------------------------
-
-
-def _angra_like_lp_bounds() -> pd.DataFrame:
-    """LP-bounds dump for a must-run thermal fixed per block at 568/544/516 MW.
-
-    Mirrors novomodelo's ``bounds.parquet``: a stage-level fallback row (block_id
-    NULL, from the plant's thermals.json default) plus one override row per
-    block, for both gen_min (6) and gen_max (7). All blocks are overridden, so
-    the stage-level 460 is never in force.
-    """
-    rows: list[dict] = [
-        {
-            "entity_type_code": 1,
-            "entity_id": 0,
-            "stage_id": 2,
-            "block_id": None,
-            "bound_type_code": 6,
-            "bound_value": 460.0,
-        },
-        {
-            "entity_type_code": 1,
-            "entity_id": 0,
-            "stage_id": 2,
-            "block_id": None,
-            "bound_type_code": 7,
-            "bound_value": 460.0,
-        },
-    ]
-    for block_id, mw in [(0, 568.0), (1, 544.0), (2, 516.0)]:
-        rows.append(
-            {
-                "entity_type_code": 1,
-                "entity_id": 0,
-                "stage_id": 2,
-                "block_id": block_id,
-                "bound_type_code": 6,
-                "bound_value": mw,
-            }
-        )
-        rows.append(
-            {
-                "entity_type_code": 1,
-                "entity_id": 0,
-                "stage_id": 2,
-                "block_id": block_id,
-                "bound_type_code": 7,
-                "bound_value": mw,
-            }
-        )
-    return pd.DataFrame(rows)
-
-
-def test_weighted_lp_generation_bounds_per_block_is_hours_weighted() -> None:
-    """Per-block bounds collapse to the block-hours weighted mean, not last-block.
-
-    ANGRA-1 regression: 568/544/516 MW over 24/67/77 h -> 534.5952, NOT the 516
-    the old block_id-ignoring collapse produced.
-    """
-    lp_bounds = _angra_like_lp_bounds()
-    block_hours = {(2, 0): 24.0, (2, 1): 67.0, (2, 2): 77.0}
-
-    result = _weighted_lp_generation_bounds(lp_bounds, 1, block_hours)
-
-    expected = (568.0 * 24 + 544.0 * 67 + 516.0 * 77) / 168.0
-    assert abs(result[0][2][7] - expected) < 1e-9
-    assert abs(result[0][2][6] - expected) < 1e-9
-    # Must not be the naive last-block value.
-    assert abs(result[0][2][7] - 516.0) > 1.0
-
-
-def test_weighted_lp_generation_bounds_stage_level_passthrough() -> None:
-    """A stage-level-only row (block_id NULL) is returned unchanged."""
-    lp_bounds = pd.DataFrame(
-        [
-            {
-                "entity_type_code": 1,
-                "entity_id": 0,
-                "stage_id": 0,
-                "block_id": None,
-                "bound_type_code": 7,
-                "bound_value": 300.0,
-            },
-        ]
-    )
-    result = _weighted_lp_generation_bounds(lp_bounds, 1, {(0, 0): 720.0})
-    assert result[0][0][7] == 300.0
-
-
-def test_weighted_lp_generation_bounds_no_block_column_is_stage_level() -> None:
-    """A frame with no block_id column is treated as entirely stage-level."""
-    lp_bounds = _make_thermal_lp_bounds(
-        thermal_ids=[0], n_stages=2, bound_type_code=7, bound_value=450.0
-    )
-    assert "block_id" not in lp_bounds.columns
-    result = _weighted_lp_generation_bounds(lp_bounds, 1, _make_block_hours(n_stages=2))
-    assert result[0][0][7] == 450.0
-    assert result[0][1][7] == 450.0
-
-
-def test_weighted_lp_generation_bounds_empty_frame() -> None:
-    """An empty lp_bounds frame yields an empty mapping (no crash)."""
-    assert _weighted_lp_generation_bounds(pd.DataFrame(), 1, {}) == {}
-
-
-def test_build_thermal_json_per_block_bound_matches_weighted_generation() -> None:
-    """The gen_max line must equal the block-hours weighted generation.
-
-    End-to-end guard for the ANGRA-1 "534.5952 > 516" false violation: a
-    must-run plant fixed at 568/544/516 MW per block has a 534.5952 MW
-    hours-weighted dispatch, and its plotted bound must sit at the same value —
-    not at the last block's 516 MW cap.
-    """
-    thermal_meta = _make_thermal_meta([0])
-    thermals_lf = pl.DataFrame(
-        [
-            {
-                "scenario_id": 0,
-                "stage_id": 2,
-                "block_id": b,
-                "thermal_id": 0,
-                "generation_mw": mw,
-                "generation_cost": 0.0,
-                "generation_mwh": 0.0,
-            }
-            for b, mw in [(0, 568.0), (1, 544.0), (2, 516.0)]
-        ]
-    ).lazy()
-    bh_df = pl.DataFrame(
-        {"stage_id": [2, 2, 2], "block_id": [0, 1, 2], "_bh": [24.0, 67.0, 77.0]}
-    )
-    percentiles = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
-
-    thermal_data, _ = _build_thermal_json(
-        thermal_meta=thermal_meta,
-        percentiles=percentiles,
-        stages=[2],
-        stage_dates={2: "2024-01-01"},
-        bus_names={0: "Bus-A"},
-        lp_bounds=_angra_like_lp_bounds(),
-        block_hours=_block_hours_dict(bh_df),
-    )
-
-    entry = thermal_data["0"]
-    expected = (568.0 * 24 + 544.0 * 67 + 516.0 * 77) / 168.0
-    assert abs(entry["gen_max"][0] - expected) < 1e-3
-    assert abs(entry["gen_min"][0] - expected) < 1e-3
-    # The block-hours weighted generation must not exceed its (weighted) bound.
-    assert entry["gen_p50"][0] <= entry["gen_max"][0] + 1e-6
-    assert abs(entry["gen_max"][0] - 516.0) > 1.0
+    assert "gen_min" not in entry
+    assert "gen_max" not in entry
 
 
 # ---------------------------------------------------------------------------
@@ -1287,7 +1052,7 @@ def test_build_thermal_explorer_empty_meta_returns_no_data_paragraph() -> None:
         thermal_meta={},
         bus_names={},
         stage_dates={},
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.thermal,
         bh_df=pl.DataFrame({"stage_id": [], "block_id": [], "_bh": []}),
     )
     assert result == "<p>No thermal plant data available.</p>"
@@ -1305,9 +1070,6 @@ def test_build_thermal_explorer_normal_contains_expected_ids() -> None:
     )
     bh_df = _make_bh_df(n_stages=3, n_blocks=1)
     thermal_meta = _make_thermal_meta([0, 1])
-    lp_bounds = _make_thermal_lp_bounds(
-        thermal_ids=[0], n_stages=3, bound_type_code=7, bound_value=500.0
-    )
 
     html = build_thermal_explorer(
         weights=UNIFORM,
@@ -1315,7 +1077,7 @@ def test_build_thermal_explorer_normal_contains_expected_ids() -> None:
         thermal_meta=thermal_meta,
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"},
-        lp_bounds=lp_bounds,
+        bounds=_bounds(THERMAL_BOUND_COLUMNS, {0: [{"max_generation_mw": 500.0}] * 3}),
         bh_df=bh_df,
     )
 
@@ -1346,7 +1108,7 @@ def test_build_thermal_explorer_has_two_table_rows() -> None:
         thermal_meta=thermal_meta,
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={},
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.thermal,
         bh_df=bh_df,
     )
 
@@ -1370,7 +1132,7 @@ def test_build_thermal_explorer_rows_sorted_alphabetically() -> None:
         thermal_meta=thermal_meta,
         bus_names={},
         stage_dates={},
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.thermal,
         bh_df=bh_df,
     )
 
@@ -1407,8 +1169,7 @@ def test_render_contains_subtab_structure() -> None:
     data.thermal_meta = thermal_meta
     data.bus_names = {0: "Bus-A"}
     data.stage_dates = {0: "2024-01-01", 1: "2024-02-01"}
-    data.hydro_bounds = pd.DataFrame()
-    data.lp_bounds = pd.DataFrame()
+    data.plant_bounds = _NO_PLANT_BOUNDS
 
     html = render(data)
 
@@ -1455,8 +1216,7 @@ def test_render_band_toggle_checkbox() -> None:
     data.thermal_meta = {}
     data.bus_names = {0: "Bus-A"}
     data.stage_dates = {0: "2024-01-01", 1: "2024-02-01"}
-    data.hydro_bounds = pd.DataFrame()
-    data.lp_bounds = pd.DataFrame()
+    data.plant_bounds = _NO_PLANT_BOUNDS
 
     html = render(data)
 
@@ -1480,8 +1240,7 @@ def test_render_band_toggle_js_variable() -> None:
     data.thermal_meta = {}
     data.bus_names = {0: "Bus-A"}
     data.stage_dates = {0: "2024-01-01", 1: "2024-02-01"}
-    data.hydro_bounds = pd.DataFrame()
-    data.lp_bounds = pd.DataFrame()
+    data.plant_bounds = _NO_PLANT_BOUNDS
 
     html = render(data)
 
@@ -1501,8 +1260,7 @@ def test_render_hydro_detail_respects_band_var() -> None:
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
         bh_df=bh_df,
-        hydro_bounds=pd.DataFrame(),
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
     # The renderHydroDetail function must contain _peBandVisible references
@@ -1526,7 +1284,7 @@ def test_render_thermal_detail_respects_band_var() -> None:
         thermal_meta=thermal_meta,
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
-        lp_bounds=pd.DataFrame(),
+        bounds=_NO_PLANT_BOUNDS.thermal,
         bh_df=bh_df,
     )
 
@@ -1534,3 +1292,108 @@ def test_render_thermal_detail_respects_band_var() -> None:
     render_end = html.find("function renderThermalComparison", render_start)
     render_body = html[render_start:render_end]
     assert "_peBandVisible" in render_body
+
+
+# ---------------------------------------------------------------------------
+# 13. Bound lines
+# ---------------------------------------------------------------------------
+
+_DIVERTED_AND_PUMPED_CHARTS: dict[str, tuple[str, str, str]] = {
+    "hp-dout": ("dout", "diverted_outflow_m3s", "Diverted Outflow"),
+    "hp-din": ("din", "diverted_inflow_m3s", "Diverted Inflow"),
+    "hp-pout": ("pout", "pumped_out_m3s", "Pumped Out"),
+    "hp-pin": ("pin", "pumped_in_m3s", "Pumped In"),
+}
+
+
+def _hydro_charts(html: str) -> dict[str, dict]:
+    return {chart["div_id"]: chart for chart in _embedded(html, "HP_CHARTS")}
+
+
+def _thermal_explorer_html() -> str:
+    return build_thermal_explorer(
+        weights=UNIFORM,
+        thermals_lf=_make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=[0]),
+        thermal_meta=_make_thermal_meta([0]),
+        bus_names={0: "Bus-A"},
+        stage_dates={0: "2024-01-01", 1: "2024-02-01"},
+        bounds=_NO_PLANT_BOUNDS.thermal,
+        bh_df=_make_bh_df(n_stages=2),
+    )
+
+
+def test_the_pumped_and_diverted_charts_carry_their_bound_lines() -> None:
+    values = {
+        "min_diverted_outflow_m3s": 1.0,
+        "max_diverted_outflow_m3s": 11.0,
+        "min_diverted_inflow_m3s": 2.0,
+        "max_diverted_inflow_m3s": 12.0,
+        "min_pumped_out_m3s": 3.0,
+        "max_pumped_out_m3s": 13.0,
+        "min_pumped_in_m3s": 4.0,
+        "max_pumped_in_m3s": 14.0,
+    }
+    hydros_lf = _make_hydros_lf(
+        n_scenarios=2, n_stages=3, n_blocks=1, hydro_ids=[0, 1]
+    ).with_columns(**_FLOW_COLUMNS)
+
+    html = _normal_hydro_explorer_html(
+        hydros_lf, _bounds(HYDRO_BOUND_COLUMNS, {0: [values] * 3})
+    )
+
+    charts = _hydro_charts(html)
+    plant = _embedded(html, "HP")["0"]
+    for chart_id, (key, column, label) in _DIVERTED_AND_PUMPED_CHARTS.items():
+        low, high = HYDRO_BOUND_COLUMNS[column]
+        assert charts[chart_id]["refs"] == [
+            [f"{key}_min", "#4A8B6F", f"Min {label}"],
+            [f"{key}_max", "#DC4C4C", f"Max {label}"],
+        ]
+        assert plant[f"{key}_min"] == [values[low]] * 3
+        assert plant[f"{key}_max"] == [values[high]] * 3
+    assert {
+        chart_id: [ref[0] for ref in chart["refs"]]
+        for chart_id, chart in charts.items()
+        if chart["refs"] and chart_id not in _DIVERTED_AND_PUMPED_CHARTS
+    } == {
+        "hp-stor": ["stor_min", "stor_max"],
+        "hp-spill": ["spill_min", "spill_max"],
+        "hp-gen": ["gen_min", "gen_max"],
+        "hp-turb": ["turb_min", "turb_max"],
+        "hp-outflow": ["outflow_min", "outflow_max"],
+    }
+
+
+def test_the_generation_bounds_are_named_for_the_generation() -> None:
+    hydro = _normal_hydro_explorer_html()
+    thermal = _thermal_explorer_html()
+
+    assert _hydro_charts(hydro)["hp-gen"]["refs"] == [
+        ["gen_min", "#4A8B6F", "Min Generation"],
+        ["gen_max", "#DC4C4C", "Max Generation"],
+    ]
+    detail = thermal[
+        thermal.index("function renderThermalDetail") : thermal.index(
+            "function renderThermalComparison"
+        )
+    ]
+    assert "'Min Generation'" in detail
+    assert "'Max Generation'" in detail
+    assert "(LP)" not in hydro
+    assert "(LP)" not in thermal
+
+
+def test_the_bound_lines_are_drawn_when_any_stage_has_a_value() -> None:
+    hydro = _normal_hydro_explorer_html()
+    thermal = _thermal_explorer_html()
+
+    hydro_detail = hydro[
+        hydro.index("function renderHydroDetail") : hydro.index("var _HP_PALETTE")
+    ]
+    thermal_detail = thermal[
+        thermal.index("function renderThermalDetail") : thermal.index("var _TT_PALETTE")
+    ]
+    for detail in (hydro_detail, thermal_detail):
+        assert not re.search(r"return\s+\w+\s*>\s*0", detail)
+    assert re.search(r"return\s+\w+\s*!==\s*null", hydro_detail)
+    assert len(re.findall(r"return\s+\w+\s*!==\s*null", thermal_detail)) == 2
