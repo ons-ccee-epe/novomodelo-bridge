@@ -848,11 +848,11 @@ each bus's own share, and the 60 Hz output reaches the submarket's bus as an
 import over the transshipment line.
 
 The `dashboard`'s Plant Explorer plots each plant's total inflow, which
-Novomodelo does not write, so the dashboard derives it from the run's flows and
-says so under the chart: the incremental inflow, with its non-negativity
-correction under a truncating inflow method, the turbined and spilled flow of
-the plants directly upstream, delayed by their `VI` travel time, and the
-diverted flow the plant receives. In the first stages the delayed releases
+Novomodelo does not write, so the dashboard derives it from the run's flows:
+the incremental inflow, with its non-negativity correction under a truncating
+inflow method, the turbined and spilled flow of the plants directly upstream,
+delayed by their `VI` travel time, and the diverted flow the plant receives.
+In the first stages the delayed releases
 include the outflows before the study that the case's
 `boundary_conditions.json` gives. A plant that is neither filling its dead
 volume nor operating at a stage passes its inflow and the releases of the

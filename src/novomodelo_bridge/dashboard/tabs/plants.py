@@ -620,29 +620,17 @@ def _explorer_table_pane(
     )
 
 
-def _chart_div(div_id: str, note: str = "") -> str:
-    """Empty chart placeholder that the detail render functions fill, then its *note*."""
-    caption = f'<p class="fold-summary">{escape_text(note)}</p>' if note else ""
-    return f'<div id="{div_id}" style="width:100%;height:350px;"></div>{caption}'
+def _chart_div(div_id: str) -> str:
+    """Empty chart placeholder that the detail render functions fill."""
+    return f'<div id="{div_id}" style="width:100%;height:350px;"></div>'
 
 
-def _charts_section(
-    title: str,
-    div_ids: list[str],
-    *,
-    single: bool = False,
-    notes: dict[str, str] | None = None,
-) -> str:
-    """Collapsible section holding one chart placeholder per id, with its entry of
-    *notes* (by id) under it."""
-    notes = notes or {}
+def _charts_section(title: str, div_ids: list[str], *, single: bool = False) -> str:
+    """Collapsible section holding one chart placeholder per id."""
     return collapsible_section(
         title,
         chart_grid(
-            [
-                wrap_chart(_chart_div(div_id, notes.get(div_id, "")))
-                for div_id in div_ids
-            ],
+            [wrap_chart(_chart_div(div_id)) for div_id in div_ids],
             single=single,
         ),
     )
@@ -896,8 +884,7 @@ class _HydroChart:
 
     ``column`` is the hydro-rows column the chart reads when the case may lack
     it: without the column the chart is left out of the pane and of ``HP_CHARTS``,
-    and its arrays keep a null stage as null. ``note`` is shown under the chart.
-    Neither reaches the script.
+    and its arrays keep a null stage as null. It does not reach the script.
     """
 
     div_id: str
@@ -910,15 +897,7 @@ class _HydroChart:
     optional: bool = False
     refs: tuple[tuple[str, str, str], ...] = ()
     column: str | None = None
-    note: str = ""
 
-
-_TOTAL_INFLOW_NOTE = (
-    "Total inflow is derived from the run's flows: the incremental inflow, with its "
-    "non-negativity correction under a truncating inflow method, the releases of the "
-    "plants upstream, with their travel time, and the diverted flow received. Pumped "
-    "flow is shown apart."
-)
 
 _HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
     (
@@ -954,7 +933,6 @@ _HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
                 "rgba(46,125,50,0.15)",
                 optional=True,
                 column="total_inflow_m3s",
-                note=_TOTAL_INFLOW_NOTE,
             ),
             _HydroChart(
                 "hp-spill",
@@ -1212,11 +1190,7 @@ def _hydro_detail_pane(
         '<div id="hp-detail" class="explorer-detail-pane">'
         + _BAND_TOGGLE_HTML
         + "".join(
-            _charts_section(
-                title,
-                [chart.div_id for chart in charts],
-                notes={chart.div_id: chart.note for chart in charts},
-            )
+            _charts_section(title, [chart.div_id for chart in charts])
             for title, charts in sections
         )
         + "</div>"
@@ -1345,11 +1319,7 @@ def build_hydro_explorer(
         + "</div>"
     )
     hydro_charts = [
-        {
-            key: value
-            for key, value in asdict(chart).items()
-            if key not in ("column", "note")
-        }
+        {key: value for key, value in asdict(chart).items() if key != "column"}
         for _, charts in sections
         for chart in charts
     ]

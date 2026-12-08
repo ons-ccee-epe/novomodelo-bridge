@@ -601,13 +601,6 @@ _FLOW_COLUMNS: dict[str, float] = {
     "pumped_in_m3s": 6.0,
 }
 
-_TOTAL_INFLOW_NOTE = (
-    "Total inflow is derived from the run's flows: the incremental inflow, with "
-    "its non-negativity correction under a truncating inflow method, the "
-    "releases of the plants upstream, with their travel time, and the diverted "
-    "flow received. Pumped flow is shown apart."
-)
-
 
 def _flow_explorer_html(**columns: float | pl.Expr) -> str:
     """The normal hydro explorer over rows that also carry *columns*."""
@@ -702,15 +695,11 @@ def test_a_null_stage_of_a_flow_series_is_a_gap_not_a_zero() -> None:
     assert plants["0"]["qafl_p50"] == [60.0, 60.0, 60.0]
 
 
-def test_the_total_inflow_chart_carries_its_derivation_note() -> None:
+def test_no_note_follows_the_total_inflow_chart() -> None:
     html = _flow_explorer_html(**_FLOW_COLUMNS)
 
-    assert html.count("Total inflow is derived from the run's flows") == 1
-    assert (
-        f'<div id="hp-qafl" style="width:100%;height:350px;"></div>'
-        f'<p class="fold-summary">{_TOTAL_INFLOW_NOTE}</p></div>'
-    ) in html
-    assert "Total inflow is derived" not in _flow_explorer_html(withdrawal_m3s=2.0)
+    assert '<div id="hp-qafl" style="width:100%;height:350px;"></div></div>' in html
+    assert "Total inflow is derived" not in html
 
 
 def test_the_incremental_inflow_chart_is_named_for_what_it_plots() -> None:
