@@ -741,3 +741,195 @@ class TestPlantExplorerPanels:
 
         assert 'id="thermal-chart-generation-cost"' in tab
         assert "thermal-chart-generation-mwh" not in tab
+
+
+class TestPlantBoundLines:
+    """Each plant's bounds from the shared reader are drawn as lines on its
+    detail panels, null where a side is unbounded."""
+
+    _plant_data = staticmethod(TestPlantExplorerPanels._plant_data)
+    _means = staticmethod(TestPlantExplorerPanels._means)
+    _HYDRO_PLANTS = TestPlantExplorerPanels._HYDRO_PLANTS
+    _THERMAL_PLANTS = TestPlantExplorerPanels._THERMAL_PLANTS
+    _HYDRO_VARIABLES = (
+        "storage_final_hm3",
+        "turbined_m3s",
+        "outflow_m3s",
+        "generation_mw",
+        "spillage_m3s",
+    )
+
+    @staticmethod
+    def _rows(
+        entity_type: str,
+        plants: Sequence[tuple[str, int, int]],
+        variables: Sequence[str],
+        stages: Sequence[int] = (0, 1),
+    ) -> list[ResultComparison]:
+        return [
+            ResultComparison(
+                entity_type=entity_type,
+                entity_name=name,
+                newave_code=code,
+                novomodelo_id=novomodelo_id,
+                stage=stage,
+                variable=variable,
+                newave_value=100.0,
+                novomodelo_value=99.0,
+                abs_diff=1.0,
+                rel_diff=0.01,
+            )
+            for name, code, novomodelo_id in plants
+            for variable in variables
+            for stage in stages
+        ]
+
+    @staticmethod
+    def _bounds(
+        stages: Sequence[int], **columns: Sequence[float | None]
+    ) -> pl.DataFrame:
+        """Entities 0 and 1 over *stages*, each column's values entity by entity."""
+        return pl.DataFrame(
+            {
+                "entity_id": [entity for entity in (0, 1) for _ in stages],
+                "stage_id": [*stages, *stages],
+                **{
+                    name: pl.Series(name, values, dtype=pl.Float64)
+                    for name, values in columns.items()
+                },
+            }
+        )
+
+    def test_a_hydro_panel_draws_each_bound_the_plant_bounds_give(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, self._HYDRO_VARIABLES)
+        bounds = self._bounds(
+            (0, 1, 2),
+            min_storage_hm3=[1.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+            max_storage_hm3=[10.0, 11.0, 12.0, 20.0, 21.0, 22.0],
+            max_turbined_m3s=[50.0, 51.0, 52.0, 60.0, 61.0, 62.0],
+            min_outflow_m3s=[3.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            min_generation_mw=[5.0, 5.0, 5.0, 6.0, 6.0, 6.0],
+            max_generation_mw=[100.123456, 101.0, 102.0, 200.0, 201.0, 202.0],
+            max_spillage_m3s=[7.0, 8.0, 9.0, 17.0, 18.0, 19.0],
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        beta = self._plant_data(html, "hydro")["2_BETA"]
+        assert alpha["storage_final_hm3_bound_min"] == [1.0, 1.0]
+        assert alpha["storage_final_hm3_bound_max"] == [10.0, 11.0]
+        assert alpha["turbined_m3s_bound_max"] == [50.0, 51.0]
+        assert alpha["outflow_m3s_bound_min"] == [3.0, 3.0]
+        assert alpha["generation_mw_bound_min"] == [5.0, 5.0]
+        assert alpha["generation_mw_bound_max"] == [100.1235, 101.0]
+        assert alpha["spillage_m3s_bound_max"] == [7.0, 8.0]
+        assert beta["storage_final_hm3_bound_max"] == [20.0, 21.0]
+        assert beta["generation_mw_bound_max"] == [200.0, 201.0]
+        assert "Lower bound" in html
+        assert "Upper bound" in html
+
+    def test_a_bound_of_zero_is_drawn(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, ("spillage_m3s",))
+        bounds = self._bounds(
+            (0, 1), min_spillage_m3s=[0.0, 0.0, 0.0, 0.0], max_outflow_m3s=[None] * 4
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        assert alpha["spillage_m3s_bound_min"] == [0.0, 0.0]
+
+    def test_an_unbounded_side_has_no_bound_array(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, ("outflow_m3s",))
+        bounds = self._bounds(
+            (0, 1), min_outflow_m3s=[1.0] * 4, max_outflow_m3s=[None] * 4
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        assert alpha["outflow_m3s_bound_min"] == [1.0, 1.0]
+        assert "outflow_m3s_bound_max" not in alpha
+
+    def test_an_unbounded_stage_is_a_gap_in_the_bound_line(self) -> None:
+        rows = self._rows(
+            "hydro", self._HYDRO_PLANTS, ("storage_final_hm3",), stages=(0, 1, 2)
+        )
+        bounds = self._bounds(
+            (0, 1, 2), max_storage_hm3=[5.0, 5.0, None, 6.0, 6.0, 6.0]
+        ).filter((pl.col("entity_id") == 0) | (pl.col("stage_id") != 2))
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, None, novomodelo_hydro_bounds=bounds
+        )
+
+        data = self._plant_data(html, "hydro")
+        assert data["1_ALPHA"]["storage_final_hm3_bound_max"] == [5.0, 5.0, None]
+        assert data["2_BETA"]["storage_final_hm3_bound_max"] == [6.0, 6.0, None]
+
+    def test_the_pumped_and_diverted_panels_carry_their_bound_lines(self) -> None:
+        rows = self._rows("hydro", self._HYDRO_PLANTS, ("generation_mw",))
+        means = self._means(
+            diverted_outflow_m3s=[5.0, 6.0, 7.0, 8.0],
+            pumped_out_m3s=[3.0, 4.0, None, None],
+            pumped_in_m3s=[None] * 4,
+        )
+        bounds = self._bounds(
+            (0, 1),
+            max_diverted_outflow_m3s=[9.0, 9.5, 10.0, 10.5],
+            min_pumped_out_m3s=[0.0, 0.0, 0.0, 0.0],
+            max_pumped_out_m3s=[30.0, 31.0, None, None],
+            max_pumped_in_m3s=[40.0, 41.0, 42.0, 43.0],
+            max_diverted_inflow_m3s=[50.0, 51.0, 52.0, 53.0],
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            rows, None, means, novomodelo_hydro_bounds=bounds
+        )
+
+        alpha = self._plant_data(html, "hydro")["1_ALPHA"]
+        assert alpha["diverted_outflow_m3s_bound_max"] == [9.0, 9.5]
+        assert alpha["pumped_out_m3s_bound_min"] == [0.0, 0.0]
+        assert alpha["pumped_out_m3s_bound_max"] == [30.0, 31.0]
+        assert "pumped_in_m3s_bound_max" not in alpha
+        assert "diverted_inflow_m3s_bound_max" not in alpha
+
+    def test_a_thermal_panel_draws_its_generation_bounds(self) -> None:
+        rows = self._rows(
+            "thermal", self._THERMAL_PLANTS, ("generation_mw",), stages=(0, 1)
+        )
+        bounds = self._bounds(
+            (0, 1, 2),
+            min_generation_mw=[0.0, 0.0, 0.0, 10.0, 10.0, 10.0],
+            max_generation_mw=[300.0, 310.0, 320.0, 400.0, None, 420.0],
+        )
+
+        html = report_builder.build_thermal_detail_tab(
+            rows, None, novomodelo_thermal_bounds=bounds
+        )
+
+        data = self._plant_data(html, "thermal")
+        assert data["10_GAS_A"]["generation_mw_bound_min"] == [0.0, 0.0]
+        assert data["10_GAS_A"]["generation_mw_bound_max"] == [300.0, 310.0]
+        assert data["11_GAS_B"]["generation_mw_bound_max"] == [400.0, None]
+        assert "Lower bound" in html
+        assert "Upper bound" in html
+
+    def test_the_lp_generation_maximum_trace_is_gone(self) -> None:
+        hydro_rows = self._rows("hydro", self._HYDRO_PLANTS, ("generation_mw",))
+        thermal_rows = self._rows("thermal", self._THERMAL_PLANTS, ("generation_mw",))
+        means = self._means(novomodelo_lp_gen_max_mw=[500.0] * 4)
+
+        hydro = report_builder.build_hydro_detail_tab(hydro_rows, None, means)
+        thermal = report_builder.build_thermal_detail_tab(thermal_rows, None)
+
+        assert "LP gen_max" not in hydro
+        assert "LP gen_max" not in thermal
+        assert "generation_mw_max_cb" not in self._plant_data(hydro, "hydro")["1_ALPHA"]

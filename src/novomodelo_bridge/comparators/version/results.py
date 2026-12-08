@@ -86,7 +86,6 @@ from novomodelo_bridge.comparators.version.requirements import (
     ENERGY_BALANCE,
     GENERIC_CONSTRAINTS,
     HYDRO,
-    HYDRO_BOUNDS,
     LINE,
     LINE_LIMITS,
     OPERATING_POINTS,
@@ -101,6 +100,7 @@ from novomodelo_bridge.comparators.version.sides import (
     side_tagged,
 )
 from novomodelo_bridge.comparators.version.ties import apply_tie_marks
+from novomodelo_bridge.novomodelo.plant_bounds import read_novomodelo_plant_bounds
 from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_block_hours,
     read_novomodelo_bus_aggregates,
@@ -111,7 +111,6 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_cost_breakdown,
     read_novomodelo_hydro_bus_labels,
     read_novomodelo_hydro_metadata,
-    read_novomodelo_hydro_per_stage_bounds,
     read_novomodelo_hydro_percentiles,
     read_novomodelo_iteration_timing,
     read_novomodelo_line_percentiles,
@@ -269,6 +268,8 @@ def _candidate_render(
         "novomodelo_iteration_timing": frames.iteration_timing,
         "novomodelo_training_seconds": frames.training_seconds,
     }
+    hydro = sections[HYDRO].available
+    thermal = "generation_mw" in sections[THERMAL].variables
     with side_tagged(candidate.side):
         if sections[COSTS].available:
             cleared = sections[COSTS].variables
@@ -280,16 +281,18 @@ def _candidate_render(
             fields["novomodelo_stage_costs"] = _cleared_stage_costs(
                 frames.stage_costs, cleared
             )
-        if sections[HYDRO].available:
+        if hydro:
             fields["novomodelo_hydro_means"] = frames.hydro_means
             fields["hydro"] = read_novomodelo_hydro_percentiles(output_dir)
-        if sections[HYDRO_BOUNDS].available:
-            fields["novomodelo_hydro_per_stage_bounds"] = (
-                read_novomodelo_hydro_per_stage_bounds(output_dir)
-            )
-        if "generation_mw" in sections[THERMAL].variables:
+        if thermal:
             fields["novomodelo_thermal_means"] = frames.thermal_means
             fields["thermal"] = read_novomodelo_thermal_percentiles(output_dir)
+        if hydro or thermal:
+            bounds = read_novomodelo_plant_bounds(output_dir)
+            if hydro:
+                fields["novomodelo_hydro_bounds"] = bounds.hydro
+            if thermal:
+                fields["novomodelo_thermal_bounds"] = bounds.thermal
         if sections[BUS].variables:
             fields["bus"] = read_novomodelo_bus_percentiles(
                 output_dir, include_net_import=sections[BUS_NET_IMPORT].available

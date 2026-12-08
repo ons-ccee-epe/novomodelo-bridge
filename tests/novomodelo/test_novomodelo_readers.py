@@ -70,7 +70,6 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_line_means,
     read_novomodelo_lines,
     read_novomodelo_load_bus_ids,
-    read_novomodelo_lp_max_generation,
     read_novomodelo_network_lines,
     read_novomodelo_non_controllable_sources,
     read_novomodelo_past_defluences,
@@ -132,12 +131,6 @@ class TestCorruptExistingRaises:
         with pytest.raises(NovomodeloReadError):
             read_novomodelo_line_means(out)
 
-    def test_lp_max_generation_corrupt_bounds_raises(self, tmp_path: Path) -> None:
-        out = tmp_path / "output"
-        write_corrupt_parquet(out / "training" / "dictionaries" / "bounds.parquet")
-        with pytest.raises(NovomodeloReadError, match="bounds.parquet"):
-            read_novomodelo_lp_max_generation(out)
-
     def test_hydro_withdrawal_corrupt_constraints_raises(self, tmp_path: Path) -> None:
         out = tmp_path / "output"
         write_corrupt_parquet(tmp_path / "constraints" / "hydro_bounds.parquet")
@@ -181,12 +174,6 @@ class TestAbsentReturnsEmpty:
         out = tmp_path / "output"
         out.mkdir()
         df = read_novomodelo_line_means(out)
-        assert df.is_empty()
-
-    def test_lp_max_generation_absent_file_empty(self, tmp_path: Path) -> None:
-        out = tmp_path / "output"
-        out.mkdir()
-        df = read_novomodelo_lp_max_generation(out)
         assert df.is_empty()
 
     def test_hydro_withdrawal_absent_file_empty(self, tmp_path: Path) -> None:
@@ -276,37 +263,9 @@ class TestCliExitCodeTwoOnNovomodeloReadError:
         assert "Failed to aggregate hydro simulation data: /x/hydros" in err
 
 
-# ---------------------------------------------------------------------------
-# End-to-end-ish: a corrupt existing parquet drives the reader through the
-# real (unpatched) code path to NovomodeloReadError, proving the antipattern fix
-# rather than only the CLI wiring.
-# ---------------------------------------------------------------------------
-
-
 class TestMissingColumnsWarn:
     """A file present without a column a reader needs is a warning naming the
     column, not a silent empty frame."""
-
-    def test_lp_max_generation_without_its_columns_warns(self, tmp_path: Path) -> None:
-        out = tmp_path / "output"
-        bounds = out / "training" / "dictionaries" / "bounds.parquet"
-        bounds.parent.mkdir(parents=True)
-        pl.DataFrame(
-            {"entity_type_code": [0], "entity_id": [1], "stage_id": [0]}
-        ).write_parquet(bounds)
-
-        with dx.collect() as found:
-            result = read_novomodelo_lp_max_generation(out)
-
-        assert result.is_empty()
-        [warning] = found
-        assert warning.code == "report-file-unreadable"
-        assert warning.title == (
-            "output/training/dictionaries/bounds.parquet could not be read"
-        )
-        assert warning.notes[-1] == (
-            "Reason: no bound_type_code or bound_value columns"
-        )
 
     def test_total_flows_without_the_outflow_warns(self, tmp_path: Path) -> None:
         means = pl.DataFrame(
@@ -353,25 +312,6 @@ class TestMissingColumnsWarn:
         result = read_novomodelo_hydro_withdrawal(tmp_path / "output")
 
         assert result.rows() == [(1, 0, 0.5), (1, 1, 0.7)]
-
-
-class TestCorruptDrivesRealReaderPath:
-    def test_real_reader_raises_on_corrupt_then_empty_on_absent(
-        self, tmp_path: Path
-    ) -> None:
-        out = tmp_path / "output"
-        bounds = out / "training" / "dictionaries" / "bounds.parquet"
-
-        # Corrupt-but-existing -> raises.
-        write_corrupt_parquet(bounds)
-        with pytest.raises(NovomodeloReadError):
-            read_novomodelo_lp_max_generation(out)
-
-        # Same reader, file removed -> empty, no raise.
-        bounds.unlink()
-        result = read_novomodelo_lp_max_generation(out)
-        assert isinstance(result, pl.DataFrame)
-        assert result.is_empty()
 
 
 # ---------------------------------------------------------------------------

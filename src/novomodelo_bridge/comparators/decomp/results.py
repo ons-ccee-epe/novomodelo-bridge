@@ -92,6 +92,7 @@ from novomodelo_bridge.decomp.temporal import hours_weighted
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
 from novomodelo_bridge.novomodelo.hydro_derived import MIN_TURBINED_M3S
+from novomodelo_bridge.novomodelo.plant_bounds import read_novomodelo_plant_bounds
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
@@ -2826,7 +2827,8 @@ class _VerbatimReadFields(TypedDict):
     novomodelo_thermal_means: pl.DataFrame
     line: pl.DataFrame
     hydro: pl.DataFrame
-    novomodelo_hydro_per_stage_bounds: pl.DataFrame
+    novomodelo_hydro_bounds: pl.DataFrame
+    novomodelo_thermal_bounds: pl.DataFrame
     thermal: pl.DataFrame
 
 
@@ -2834,7 +2836,8 @@ def _verbatim_read_fields(
     decomp_dir: Path, novomodelo_output_dir: Path
 ) -> _VerbatimReadFields:
     """The percentile bands, the Convergence overlay, the Energy Balance
-    novomodelo-side frames and the per-stage hydro bounds."""
+    novomodelo-side frames and the plant bounds."""
+    plant_bounds = read_novomodelo_plant_bounds(novomodelo_output_dir)
     return {
         "bus": novomodelo_readers.read_novomodelo_bus_percentiles(
             novomodelo_output_dir
@@ -2859,11 +2862,8 @@ def _verbatim_read_fields(
             novomodelo_output_dir
         ),
         "hydro": _novomodelo_hydro_percentiles(novomodelo_output_dir),
-        "novomodelo_hydro_per_stage_bounds": (
-            novomodelo_readers.read_novomodelo_hydro_per_stage_bounds(
-                novomodelo_output_dir
-            )
-        ),
+        "novomodelo_hydro_bounds": plant_bounds.hydro,
+        "novomodelo_thermal_bounds": plant_bounds.thermal,
         "thermal": novomodelo_readers.read_novomodelo_thermal_percentiles(
             novomodelo_output_dir
         ),

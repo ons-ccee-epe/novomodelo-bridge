@@ -55,15 +55,11 @@ class PercentileData:
     line_meta: list[dict] = field(default_factory=list)
     nw_line_means: pl.DataFrame = field(default_factory=pl.DataFrame)
 
-    # --- Per-stage hydro operational bounds (dashboard overlay) ---
-    # Per-(entity_id, stage_id) optional bound columns from
-    # ``constraints/hydro_bounds.parquet`` — read by
-    # ``read_novomodelo_hydro_per_stage_bounds``.  Columns are nullable per row:
-    # NULL means "no per-stage override, fall back to the static value
-    # from ``hydros.json``" (carried by ``novomodelo_hydro_meta``).
-    novomodelo_hydro_per_stage_bounds: pl.DataFrame = field(
-        default_factory=pl.DataFrame
-    )
+    # --- Plant bounds --- One row per (entity_id, stage_id) of
+    # ``read_novomodelo_plant_bounds``; a null cell is a side the stage leaves
+    # unbounded.
+    novomodelo_hydro_bounds: pl.DataFrame = field(default_factory=pl.DataFrame)
+    novomodelo_thermal_bounds: pl.DataFrame = field(default_factory=pl.DataFrame)
 
     # --- the source model hydro slacks (VIOL_POS/NEG_VRETIRUH and VIOL_POS/NEG_EVAP)
     # --- Per-(entity_id, stage_id) flow-domain values for the four the source model

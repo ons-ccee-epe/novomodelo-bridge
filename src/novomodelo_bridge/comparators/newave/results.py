@@ -118,88 +118,6 @@ def _nw_stage_offset(nw_df: pl.DataFrame) -> int:
     return as_int(stages.min())
 
 
-def _build_gen_max_overlay(
-    nw_hydro: pl.DataFrame,
-    novomodelo_lp_gen_max: pl.DataFrame,
-    nw_names: dict[int, str],
-    novomodelo_meta: dict[int, dict],
-    nw_offset: int,
-) -> pl.DataFrame:
-    """Build per-(entity_id, stage_id) generation upper-bound overlay.
-
-    Returns columns ``entity_id``, ``stage_id``, ``nw_ghmax_fphc_mw`` (the source model
-    constant-FPH max generation, MWmes from MEDIAS-USIH), and ``novomodelo_lp_gen_max_mw``
-    (Novomodelo LP upper bound at block 0). Either column may be null when the source side is
-    missing a value.
-    """
-    empty = pl.DataFrame(
-        schema={
-            "entity_id": pl.Int64,
-            "stage_id": pl.Int64,
-            "nw_ghmax_fphc_mw": pl.Float64,
-            "novomodelo_lp_gen_max_mw": pl.Float64,
-        }
-    )
-    if novomodelo_lp_gen_max.is_empty() and nw_hydro.is_empty():
-        return empty
-
-    # The source model GHMAX_FPHC → (novomodelo_id, stage_0based) lookup via name match.
-    novomodelo_by_name: dict[str, int] = {
-        meta["name"].strip().upper(): eid for eid, meta in novomodelo_meta.items()
-    }
-    nw_code_to_novomodelo_id: dict[int, int] = {}
-    for nw_code, nw_name in nw_names.items():
-        cid = novomodelo_by_name.get(nw_name.strip().upper())
-        if cid is not None:
-            nw_code_to_novomodelo_id[nw_code] = cid
-
-    nw_rows: list[dict[str, float | int]] = []
-    if not nw_hydro.is_empty():
-        for row in nw_hydro.iter_rows(named=True):
-            if row["value"] is None:
-                continue
-            var = str(row["variable"]).strip().upper()
-            if var != "GHMAX_FPHC":
-                continue
-            code = int(row["newave_code"])
-            cid = nw_code_to_novomodelo_id.get(code)
-            if cid is None:
-                continue
-            stage = int(row["stage"]) - nw_offset
-            nw_rows.append(
-                {
-                    "entity_id": cid,
-                    "stage_id": stage,
-                    "nw_ghmax_fphc_mw": float(row["value"]),
-                }
-            )
-
-    nw_df = (
-        pl.DataFrame(nw_rows).cast(
-            {
-                "entity_id": pl.Int64,
-                "stage_id": pl.Int64,
-                "nw_ghmax_fphc_mw": pl.Float64,
-            }
-        )
-        if nw_rows
-        else pl.DataFrame(
-            schema={
-                "entity_id": pl.Int64,
-                "stage_id": pl.Int64,
-                "nw_ghmax_fphc_mw": pl.Float64,
-            }
-        )
-    )
-
-    if novomodelo_lp_gen_max.is_empty():
-        return nw_df
-
-    return nw_df.join(
-        novomodelo_lp_gen_max, on=["entity_id", "stage_id"], how="full", coalesce=True
-    )
-
-
 # MEDIAS reports VIOL_POS_VRETIRUH / VIOL_NEG_VRETIRUH and VIOL_POS_EVAP / VIOL_NEG_EVAP
 # as monthly volumes in hm³ (same convention as VRETIRUH / VEVAPUH).  Novomodelo emits the
 # matching slacks in m³/s.  The source model's internal reports round the month-length
@@ -989,7 +907,6 @@ def _compare_medias(
     from novomodelo_bridge.novomodelo.readers import (
         read_novomodelo_bus_means,
         read_novomodelo_line_means,
-        read_novomodelo_lp_max_generation,
         read_novomodelo_thermal_means,
     )
 
@@ -998,19 +915,6 @@ def _compare_medias(
     nw_hydro = read_medias_hydro(source_dir)
     novomodelo_hydro = _novomodelo_hydro(novomodelo_output_dir)
     nw_offset, nw_max_stage_1based = _nw_stage_range(nw_hydro)
-    if not novomodelo_hydro.is_empty():
-        # Generation upper-bound overlay (the source model GHMAX_FPHC vs Novomodelo LP).
-        gen_max_overlay = _build_gen_max_overlay(
-            nw_hydro,
-            read_novomodelo_lp_max_generation(novomodelo_output_dir),
-            entities.nw_hydro_names,
-            entities.novomodelo_hydro_meta,
-            nw_offset,
-        )
-        if not gen_max_overlay.is_empty():
-            novomodelo_hydro = novomodelo_hydro.join(
-                gen_max_overlay, on=["entity_id", "stage_id"], how="left"
-            )
     if not nw_hydro.is_empty() and not novomodelo_hydro.is_empty():
         _LOG.info("Comparing hydro results...")
         results.extend(
@@ -1392,11 +1296,11 @@ def compare_results(
     )
     from novomodelo_bridge.comparators.newave.readers import read_pmo_convergence
     from novomodelo_bridge.comparators.operating_points import operating_point_fields
+    from novomodelo_bridge.novomodelo.plant_bounds import read_novomodelo_plant_bounds
     from novomodelo_bridge.novomodelo.readers import (
         read_novomodelo_bus_aggregates,
         read_novomodelo_bus_percentiles,
         read_novomodelo_convergence,
-        read_novomodelo_hydro_per_stage_bounds,
         read_novomodelo_hydro_percentiles,
         read_novomodelo_line_percentiles,
         read_novomodelo_network_lines,
@@ -1425,9 +1329,7 @@ def compare_results(
     cost_fields = _overview_cost_fields(
         case.files.directory, novomodelo_output_dir, max_stage
     )
-    novomodelo_hydro_per_stage_bounds = _clamp_to_stage(
-        read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir), max_stage
-    )
+    plant_bounds = read_novomodelo_plant_bounds(novomodelo_output_dir)
     nw_hydro_slacks = _clamp_to_stage(medias.nw_hydro_slacks, max_stage)
 
     _LOG.info("Computing bus-level aggregates...")
@@ -1474,7 +1376,8 @@ def compare_results(
         nw_bus_names=entities.nw_bus_names,
         nw_hydro_names=entities.nw_hydro_names,
         **cost_fields,
-        novomodelo_hydro_per_stage_bounds=novomodelo_hydro_per_stage_bounds,
+        novomodelo_hydro_bounds=_clamp_to_stage(plant_bounds.hydro, max_stage),
+        novomodelo_thermal_bounds=_clamp_to_stage(plant_bounds.thermal, max_stage),
         nw_hydro_slacks=nw_hydro_slacks,
         nw_offset=medias.nw_offset,
         nw_max_stage=max_stage,

@@ -1521,65 +1521,6 @@ def read_novomodelo_line_percentiles(novomodelo_output_dir: Path) -> pl.DataFram
         ) from exc
 
 
-def read_novomodelo_lp_max_generation(novomodelo_output_dir: Path) -> pl.DataFrame:
-    """Return per-(entity_id, stage_id) hydro LP max-generation bound.
-
-    Reads ``output/training/dictionaries/bounds.parquet`` and filters to
-    hydro generation upper bounds (``entity_type_code == 0``,
-    ``bound_type_code == 7``). Takes block 0 as the stage representative
-    — Novomodelo currently emits a stage-constant max in practice, so this
-    matches the dashboard's plant-explorer behaviour.
-
-    Returns columns: ``entity_id``, ``stage_id``,
-    ``novomodelo_lp_gen_max_mw``. Empty when the parquet is missing, or, with
-    a ``report-file-unreadable`` warning, when it lacks a column it needs.
-    """
-    empty = pl.DataFrame(
-        schema={
-            "entity_id": pl.Int64,
-            "stage_id": pl.Int64,
-            "novomodelo_lp_gen_max_mw": pl.Float64,
-        }
-    )
-    bounds_path = novomodelo_output_dir / "training" / "dictionaries" / "bounds.parquet"
-    if not bounds_path.exists():
-        return empty
-    try:
-        df = pl.read_parquet(bounds_path)
-    except Exception as exc:
-        raise NovomodeloReadError(
-            f"Failed to read bounds.parquet: {bounds_path}"
-        ) from exc
-    required = {
-        "entity_type_code",
-        "entity_id",
-        "stage_id",
-        "bound_type_code",
-        "bound_value",
-    }
-    if not required.issubset(df.columns):
-        emit(
-            report_file_unreadable_diagnostic(
-                "output/training/dictionaries/bounds.parquet",
-                bounds_path,
-                "the report leaves out the hydro plants' generation ceiling in the LP.",
-                _missing_columns(required, df.columns),
-            ),
-            logger=_LOG,
-        )
-        return empty
-    filt = df.filter(
-        (pl.col("entity_type_code") == 0) & (pl.col("bound_type_code") == 7)
-    )
-    if "block_id" in filt.columns:
-        filt = filt.filter(pl.col("block_id") == 0)
-    return filt.select(
-        pl.col("entity_id").cast(pl.Int64),
-        pl.col("stage_id").cast(pl.Int64),
-        pl.col("bound_value").cast(pl.Float64).alias("novomodelo_lp_gen_max_mw"),
-    ).sort("entity_id", "stage_id")
-
-
 def read_novomodelo_hydro_withdrawal(novomodelo_output_dir: Path) -> pl.DataFrame:
     """Return per-(hydro_id, stage_id) input water-withdrawal target.
 
@@ -1627,8 +1568,7 @@ def read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir: Path) -> pl.Da
     """Per-(hydro_id, stage_id) operational bounds from
     ``constraints/hydro_bounds.parquet``.
 
-    Surfaces every bound column the dashboard's plant-detail panel
-    overlays as dashed lines: ``min_storage_hm3``, ``max_storage_hm3``,
+    Surfaces these bound columns: ``min_storage_hm3``, ``max_storage_hm3``,
     ``min_turbined_m3s``, ``max_turbined_m3s``, ``min_outflow_m3s``,
     ``min_generation_mw``.  Columns absent from the parquet are
     silently dropped from the result; callers should treat missing
