@@ -39,6 +39,10 @@ from novomodelo_bridge.novomodelo.hydro_derived import (
     with_pumped_flows,
     with_realized_slack_flows,
 )
+from novomodelo_bridge.novomodelo.plant_bounds import (
+    PlantBounds,
+    read_novomodelo_plant_bounds,
+)
 from novomodelo_bridge.novomodelo.readers import (
     SPLIT_PLANT_COLUMNS,
     SPLIT_PLANT_SUMMARY,
@@ -374,16 +378,11 @@ def load_ncs_bus_map(case_dir: Path) -> dict[int, int]:
 def load_hydro_metadata(
     case_dir: Path, *, bus_map: dict[int, int] | None = None
 ) -> dict[int, dict]:
-    """Return hydro_id -> {bus_id, bus_ids, name, vol_max, vol_min, max_gen_mw,
-    min_spillage_m3s, max_spillage_m3s, ...}.
+    """Return hydro_id -> {bus_id, bus_ids, name, vol_max, vol_min, max_gen_mw, ...}.
 
     ``bus_ids`` lists every bus the plant's ``unit_groups`` sit at, and
     ``bus_id`` is the plant's *bus_map* entry, absent when it has none.
     *bus_map* defaults to :func:`load_hydro_bus_map`.
-
-    ``min_spillage_m3s`` and ``max_spillage_m3s`` are the entity-level
-    spillage limits from ``hydros.json``; each is ``None`` when the plant
-    carries no value for it.
 
     Productivity comes from :func:`resolve_hydro_productivities`.
     """
@@ -399,9 +398,6 @@ def load_hydro_metadata(
     for h in hydros:
         gen = h["generation"]
         res = h["reservoir"]
-        spill = h.get("spillage") or {}
-        min_spill = spill.get("min_spillage_m3s")
-        max_spill = spill.get("max_spillage_m3s")
         prod = productivities.get(h["id"]) or 0
         max_turbined = gen["max_turbined_m3s"]
         bus_id = bus_map.get(h["id"])
@@ -415,8 +411,6 @@ def load_hydro_metadata(
             "max_turbined": max_turbined,
             "productivity": prod,
             "downstream_id": h.get("downstream_id"),
-            "min_spillage_m3s": None if min_spill is None else float(min_spill),
-            "max_spillage_m3s": None if max_spill is None else float(max_spill),
         }
         if bus_id is not None:
             entry["bus_id"] = bus_id
@@ -929,8 +923,7 @@ class ScenarioInputs:
     inflow_history: pd.DataFrame
     line_bounds: pd.DataFrame
     line_block_bounds: pd.DataFrame
-    hydro_bounds: pd.DataFrame
-    thermal_bounds: pd.DataFrame
+    plant_bounds: PlantBounds
 
 
 def _load_factors_problem(data: dict) -> str | None:
@@ -996,14 +989,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         if "block_id" in line_bounds.columns
         else pd.DataFrame()
     )
-    hb_path = case_dir / "constraints" / "hydro_bounds.parquet"
-    hydro_bounds = (
-        pq.read_table(hb_path).to_pandas() if hb_path.exists() else pd.DataFrame()
-    )
-    tb_path = case_dir / "constraints" / "thermal_bounds.parquet"
-    thermal_bounds = (
-        pq.read_table(tb_path).to_pandas() if tb_path.exists() else pd.DataFrame()
-    )
 
     return ScenarioInputs(
         load_stats=load_stats,
@@ -1012,8 +997,7 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         inflow_history=inflow_history,
         line_bounds=line_bounds,
         line_block_bounds=line_block_bounds,
-        hydro_bounds=hydro_bounds,
-        thermal_bounds=thermal_bounds,
+        plant_bounds=read_novomodelo_plant_bounds(case_dir / "output"),
     )
 
 
@@ -1033,7 +1017,6 @@ class SolverPerformance:
     scaling_report: dict
     cut_selection: pd.DataFrame
     retry_histogram: pd.DataFrame
-    lp_bounds: pd.DataFrame
 
 
 def _cut_selection_per_stage(cut_selection: pd.DataFrame) -> pd.DataFrame:
@@ -1115,12 +1098,6 @@ def load_solver_performance(case_dir: Path, conv: pd.DataFrame) -> SolverPerform
     retry_histogram = (
         pq.read_table(retry_path).to_pandas() if retry_path.exists() else pd.DataFrame()
     )
-    bounds_path = case_dir / "output" / "training" / "dictionaries" / "bounds.parquet"
-    lp_bounds = (
-        pq.read_table(bounds_path).to_pandas()
-        if bounds_path.exists()
-        else pd.DataFrame()
-    )
     return SolverPerformance(
         timing=timing,
         timing_raw=timing_raw,
@@ -1129,7 +1106,6 @@ def load_solver_performance(case_dir: Path, conv: pd.DataFrame) -> SolverPerform
         scaling_report=scaling_report,
         cut_selection=cut_selection,
         retry_histogram=retry_histogram,
-        lp_bounds=lp_bounds,
     )
 
 
@@ -1704,10 +1680,6 @@ class DashboardData:
         return self.temporal.stages_data
 
     @property
-    def lp_bounds(self) -> pd.DataFrame:
-        return self.performance.lp_bounds
-
-    @property
     def gc_constraints(self) -> list[dict]:
         return self.gc.constraints
 
@@ -1724,12 +1696,8 @@ class DashboardData:
         return self.simulation.gc_violations
 
     @property
-    def hydro_bounds(self) -> pd.DataFrame:
-        return self.scenario.hydro_bounds
-
-    @property
-    def thermal_bounds(self) -> pd.DataFrame:
-        return self.scenario.thermal_bounds
+    def plant_bounds(self) -> PlantBounds:
+        return self.scenario.plant_bounds
 
     @property
     def ncs_stats(self) -> pd.DataFrame:

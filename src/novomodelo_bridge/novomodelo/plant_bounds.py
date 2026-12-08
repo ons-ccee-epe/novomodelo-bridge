@@ -318,7 +318,9 @@ def _constraint_rows(
                 value_name="value",
             )
             .filter(pl.col("value").is_not_null())
-            .with_columns(pl.col("column").replace(columns))
+            .with_columns(
+                pl.col("column").replace(columns), pl.col("value").cast(pl.Float64)
+            )
             .select(list(_OVERRIDE_SCHEMA))
         )
     except (pl.exceptions.PolarsError, OSError) as exc:

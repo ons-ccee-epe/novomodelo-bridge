@@ -808,6 +808,30 @@ def test_an_absent_constraints_file_is_no_finding(tmp_path: Path) -> None:
     assert _cells(bounds.hydro, 1, 0, "max_turbined_m3s") == (60.0,)
 
 
+def test_a_bound_less_hydro_bounds_file_with_no_thermal_file_reads_as_unbounded(
+    tmp_path: Path,
+) -> None:
+    output_dir = _case(
+        tmp_path, hydros=[{"id": 1, "name": "H1"}], stage_blocks=_ONE_STAGE
+    )
+    _write_constraints(
+        tmp_path,
+        "hydro_bounds",
+        [{"hydro_id": 1, "stage_id": 0, "block_id": None, "water_withdrawal_m3s": 2.0}],
+    )
+
+    bounds, _ = _read(output_dir)
+
+    unbounded = dict.fromkeys(bounds.hydro.columns[2:])
+    assert _row(bounds.hydro, 1, 0) == {
+        "entity_id": 1,
+        "stage_id": 0,
+        **unbounded,
+        "max_diverted_outflow_m3s": 0.0,
+    }
+    assert bounds.thermal.is_empty()
+
+
 def test_a_station_bound_is_the_pumped_out_bound_of_its_source(tmp_path: Path) -> None:
     output_dir = _case(tmp_path, hydros=[_hydro(1), _hydro(2)], stage_blocks=_ONE_STAGE)
     _write_stations(tmp_path, [_station(7, 1, 2, min_m3s=3.0, max_m3s=100.0)])

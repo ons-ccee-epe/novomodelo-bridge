@@ -685,6 +685,16 @@ def test_build_full_case_fixture_is_valid(tmp_path: Path, tree: bool) -> None:
     assert "failed to render" not in output_path.read_text(encoding="utf-8")
 
 
+def test_dashboard_data_reads_the_plant_bounds_of_the_case(tmp_path: Path) -> None:
+    data = DashboardData.load(_build_full_case(tmp_path, tree=False))
+
+    hydro = data.plant_bounds.hydro.filter(pl.col("entity_id") == 0).sort("stage_id")
+    assert hydro["max_storage_hm3"].to_list() == [5000.0, 5000.0]
+    assert hydro["max_generation_mw"].to_list() == [1000.0, 1000.0]
+    thermal = data.plant_bounds.thermal.filter(pl.col("entity_id") == 0)
+    assert thermal["max_generation_mw"].to_list() == [300.0, 300.0]
+
+
 class TestPumpedFlows:
     def test_dashboard_data_attaches_the_pumped_flow_of_the_case(
         self, tmp_path: Path

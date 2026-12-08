@@ -8,14 +8,17 @@ percentile bands.  Sub-tab switching is handled by SUB_TAB_JS.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
-import pandas as pd
 import polars as pl
 
 from novomodelo_bridge.dashboard.data import hydro_bus_label
+from novomodelo_bridge.novomodelo.plant_bounds import (
+    HYDRO_BOUND_COLUMNS,
+    THERMAL_BOUND_COLUMNS,
+)
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
 from novomodelo_bridge.ui.html.document import (
     chart_grid,
@@ -83,96 +86,6 @@ _STAGE_VARS: list[str] = [
     "incremental_inflow_energy_mw",
     "equivalent_productivity_mw_per_m3s",
 ]
-
-
-def _block_hours_dict(bh_df: pl.DataFrame) -> dict[tuple[int, int], float]:
-    """Materialize the ``(stage_id, block_id) -> hours`` map from ``bh_df``.
-
-    ``bh_df`` (columns ``stage_id``, ``block_id``, ``_bh``) is the same
-    block-hours table the percentile aggregation joins on; this reuses it as the
-    weighting basis for :func:`_weighted_lp_generation_bounds` so the bound and
-    the generation series are aggregated over an identical block layout.
-    """
-    return {
-        (int(r["stage_id"]), int(r["block_id"])): float(r["_bh"])
-        for r in bh_df.iter_rows(named=True)
-    }
-
-
-def _weighted_lp_generation_bounds(
-    lp_bounds: pd.DataFrame,
-    entity_type_code: int,
-    block_hours: dict[tuple[int, int], float],
-) -> dict[int, dict[int, dict[int, float]]]:
-    """``entity_id -> stage_id -> {bound_type_code -> block-hours-weighted bound}``.
-
-    novomodelo's LP-bounds dump (``output/training/dictionaries/bounds.parquet``)
-    records a generation bound per ``(entity, stage, bound_type_code)`` either
-    as a single stage-level row (``block_id`` NULL, in force for every block)
-    **or** as per-block override rows (``block_id`` 0..n-1) that replace the
-    stage-level value for their own block. The simulated generation series the
-    detail charts plot against these bounds is a block-hours weighted mean over
-    the stage's blocks (see :func:`_compute_hydro_percentiles` /
-    :func:`_compute_thermal_percentiles`), so the bound has to be aggregated the
-    same way: the effective per-block bound (the override where present, else
-    the stage-level value) weighted by block hours. Collapsing the per-block
-    rows by ``bound_type_code`` alone — ignoring ``block_id`` — lets one block's
-    value stand in for the whole stage and yields a bound the plotted
-    generation appears to exceed (e.g. a must-run thermal fixed at 568/544/516
-    MW across the heavy/medium/light blocks reads as a flat 516 MW cap while its
-    534.6 MW hours-weighted mean sits above it).
-    """
-    result: dict[int, dict[int, dict[int, float]]] = {}
-    if lp_bounds.empty:
-        return result
-
-    stage_blocks: dict[int, list[tuple[int, float]]] = {}
-    for (sid, bid), hours in block_hours.items():
-        stage_blocks.setdefault(sid, []).append((bid, hours))
-
-    # entity_id -> stage_id -> btc -> (stage_level_value, {block_id: value})
-    raw: dict[int, dict[int, dict[int, tuple[float | None, dict[int, float]]]]] = {}
-    sub = lp_bounds[lp_bounds["entity_type_code"] == entity_type_code]
-    # A frame without a block_id column (or with a NULL block_id) carries only
-    # stage-level rows — every value is a base with no per-block override.
-    has_block = "block_id" in sub.columns
-    for row in sub.itertuples(index=False):
-        eid = int(row.entity_id)
-        sid = int(row.stage_id)
-        btc = int(row.bound_type_code)
-        btcs = raw.setdefault(eid, {}).setdefault(sid, {})
-        base, overrides = btcs.get(btc, (None, {}))
-        block_id = row.block_id if has_block else None
-        if block_id is None or pd.isna(block_id):
-            base = float(row.bound_value)
-        else:
-            overrides[int(block_id)] = float(row.bound_value)
-        btcs[btc] = (base, overrides)
-
-    for eid, stages in raw.items():
-        for sid, btcs in stages.items():
-            blocks = stage_blocks.get(sid, [])
-            for btc, (base, overrides) in btcs.items():
-                if not overrides:
-                    # Only a stage-level row: the weighted mean is that value.
-                    weighted = base
-                elif blocks:
-                    num = den = 0.0
-                    for bid, hours in blocks:
-                        eff = overrides.get(bid, base)
-                        if eff is None:
-                            continue
-                        num += eff * hours
-                        den += hours
-                    weighted = num / den if den else base
-                else:
-                    # No block-hours metadata for the stage: fall back to an
-                    # unweighted mean of the overrides rather than dropping them.
-                    vals = list(overrides.values())
-                    weighted = sum(vals) / len(vals)
-                if weighted is not None:
-                    result.setdefault(eid, {}).setdefault(sid, {})[btc] = weighted
-    return result
 
 
 def _percentile_bands(columns: list[str], weights: ScenarioWeights) -> list[pl.Expr]:
@@ -263,9 +176,7 @@ def _build_hydro_json(
     stages: list[int],
     stage_dates: dict[int, str],
     bus_names: dict[int, str],
-    hydro_bounds: pd.DataFrame,
-    lp_bounds: pd.DataFrame,
-    block_hours: dict[tuple[int, int], float],
+    bounds: pl.DataFrame,
 ) -> tuple[dict[str, dict], list[str]]:
     """Build per-plant data dict for JS embedding.
 
@@ -281,19 +192,7 @@ def _build_hydro_json(
     for row in percentiles.iter_rows(named=True):
         pct_index[(row["hydro_id"], row["stage_id"])] = row
 
-    # Pre-process hydro_bounds once: {hydro_id: {stage_id: row}}
-    hb_index: dict[int, dict[int, dict]] = {}
-    if not hydro_bounds.empty:
-        for _, row in hydro_bounds.iterrows():
-            hid = int(row["hydro_id"])
-            sid = int(row["stage_id"])
-            hb_index.setdefault(hid, {})[sid] = row.to_dict()
-
-    # Pre-process lp_bounds for hydro generation (entity_type_code == 0):
-    # hid -> {stage_id -> {bt_code -> block-hours-weighted bound}}. Weighting
-    # keeps the bound comparable to the block-hours weighted generation series
-    # (see _weighted_lp_generation_bounds).
-    lp_index = _weighted_lp_generation_bounds(lp_bounds, 0, block_hours)
+    bound_index = _bound_index(bounds)
 
     all_vars = _FLOW_VARS + _STAGE_VARS
     column_vars = {
@@ -344,83 +243,41 @@ def _build_hydro_json(
                 round(float(t + sp), 4) for t, sp in zip(turb, spill)
             ]
 
-        # hydro_bounds: storage and turbined/outflow min/max
-        if hid in hb_index:
-            hb_stages = hb_index[hid]
-            bound_cols = [
-                ("min_storage_hm3", "stor_min"),
-                ("max_storage_hm3", "stor_max"),
-                ("min_turbined_m3s", "turb_min"),
-                ("max_turbined_m3s", "turb_max"),
-                ("min_outflow_m3s", "outflow_min"),
-                ("max_outflow_m3s", "outflow_max"),
-            ]
-            for col, key in bound_cols:
-                entry[key] = [
-                    round(float(hb_stages.get(s, {}).get(col, 0) or 0), 4)
-                    for s in stages
-                ]
-        else:
-            for key in [
-                "stor_min",
-                "stor_max",
-                "turb_min",
-                "turb_max",
-                "outflow_min",
-                "outflow_max",
-            ]:
-                entry[key] = []
-
-        # Spillage: the entity value from hydros.json holds at every stage a
-        # hydro_bounds row does not replace it. Both lines are drawn from
-        # arrays, or neither is.
-        spill_cols = [
-            ("min_spillage_m3s", "spill_min"),
-            ("max_spillage_m3s", "spill_max"),
-        ]
-        no_spill_source = hid not in hb_index and all(
-            meta.get(col) is None for col, _ in spill_cols
-        )
-        for col, key in spill_cols:
-            entry[key] = (
-                []
-                if no_spill_source
-                else [
-                    _stage_bound(hb_index.get(hid, {}), s, col, meta.get(col))
-                    for s in stages
-                ]
-            )
-
-        # lp_bounds: generation min/max (bound_type_code 6=min, 7=max)
-        if hid in lp_index:
-            lp_stages = lp_index[hid]
-            entry["gen_min"] = [
-                round(lp_stages.get(s, {}).get(6, 0.0), 4) for s in stages
-            ]
-            entry["gen_max"] = [
-                round(lp_stages.get(s, {}).get(7, 0.0), 4) for s in stages
-            ]
-        else:
-            entry["gen_min"] = []
-            entry["gen_max"] = []
+        entry.update(_bound_arrays(bound_index, HYDRO_BOUND_COLUMNS, hid, stages))
 
         hydro_data[str(hid)] = entry
 
     return hydro_data, xdates
 
 
-def _stage_bound(
-    hb_stages: dict[int, dict], stage: int, col: str, fallback: float | None
-) -> float:
-    """The *col* value of the plant's ``hydro_bounds`` row at *stage*.
+def _bound_index(bounds: pl.DataFrame) -> dict[tuple[int, int], dict]:
+    """Each row of a plant-bounds frame by ``(entity_id, stage_id)``."""
+    return {
+        (row["entity_id"], row["stage_id"]): row for row in bounds.iter_rows(named=True)
+    }
 
-    A missing row or a null cell (``None`` or ``NaN``) falls through to
-    *fallback*, and to 0 when that is ``None`` too.
+
+def _bound_arrays(
+    index: dict[tuple[int, int], dict],
+    columns: Mapping[str, tuple[str, str]],
+    entity_id: int,
+    stages: list[int],
+) -> dict[str, list[float | None]]:
+    """The ``<short>_min``/``<short>_max`` arrays of one plant's bounds along *stages*.
+
+    A stage without a row or with a null cell is null, an unbounded side drawn as
+    a gap; an array null at every stage is left out.
     """
-    value = hb_stages.get(stage, {}).get(col)
-    if value is None or pd.isna(value):
-        value = fallback
-    return round(float(0 if value is None else value), 4)
+    arrays: dict[str, list[float | None]] = {}
+    for column, pair in columns.items():
+        for bound, side in zip(pair, ("min", "max")):
+            series = [index.get((entity_id, s), {}).get(bound) for s in stages]
+            if any(value is not None for value in series):
+                arrays[f"{_var_short(column)}_{side}"] = [
+                    None if value is None else round(float(value), 4)
+                    for value in series
+                ]
+    return arrays
 
 
 def _var_short(var: str) -> str:
@@ -428,6 +285,7 @@ def _var_short(var: str) -> str:
     _MAP: dict[str, str] = {
         "generation_mw": "gen",
         "turbined_m3s": "turb",
+        "outflow_m3s": "outflow",
         "spillage_m3s": "spill",
         "evaporation_m3s": "evap",
         "storage_final_hm3": "stor",
@@ -516,14 +374,13 @@ def _build_thermal_json(
     stages: list[int],
     stage_dates: dict[int, str],
     bus_names: dict[int, str],
-    lp_bounds: pd.DataFrame,
-    block_hours: dict[tuple[int, int], float],
+    bounds: pl.DataFrame,
 ) -> tuple[dict[str, dict], list[str]]:
     """Build per-plant data dict for JS embedding (thermal).
 
     Returns ``(thermal_data_dict, xdates_list)`` where ``thermal_data_dict``
     maps string plant-id keys to dicts containing percentile arrays and
-    optional LP bounds arrays.
+    optional bounds arrays.
     """
     xdates = stage_x_dates(stages, stage_dates)
     thermal_data: dict[str, dict] = {}
@@ -533,12 +390,7 @@ def _build_thermal_json(
     for row in percentiles.iter_rows(named=True):
         pct_index[(row["thermal_id"], row["stage_id"])] = row
 
-    # Pre-process lp_bounds for thermals (entity_type_code == 1):
-    # tid -> {stage_id -> {bt_code -> block-hours-weighted bound}}. Weighting
-    # keeps the bound comparable to the block-hours weighted generation series
-    # (see _weighted_lp_generation_bounds) — otherwise a must-run plant whose
-    # per-block levels differ reads as violating its own cap.
-    lp_index = _weighted_lp_generation_bounds(lp_bounds, 1, block_hours)
+    bound_index = _bound_index(bounds)
 
     for tid, meta in sorted(thermal_meta.items()):
         name: str = meta["name"]
@@ -564,18 +416,7 @@ def _build_thermal_json(
                     for s in stages
                 ]
 
-        # lp_bounds: generation min/max (bound_type_code 6=min, 7=max)
-        if tid in lp_index:
-            lp_stages = lp_index[tid]
-            entry["gen_min"] = [
-                round(lp_stages.get(s, {}).get(6, 0.0), 4) for s in stages
-            ]
-            entry["gen_max"] = [
-                round(lp_stages.get(s, {}).get(7, 0.0), 4) for s in stages
-            ]
-        else:
-            entry["gen_min"] = []
-            entry["gen_max"] = []
+        entry.update(_bound_arrays(bound_index, THERMAL_BOUND_COLUMNS, tid, stages))
 
         thermal_data[str(tid)] = entry
 
@@ -718,11 +559,11 @@ function renderThermalDetail(containerId, d) {
     plotlyLine(lbl, d.gen_p10, '#F5A623', 'P10', 1, 'dot'),
     plotlyLine(lbl, d.gen_p90, '#F5A623', 'P90', 1, 'dot'),
   ];
-  if (d.gen_max && d.gen_max.length > 0 && d.gen_max.some(function(v) { return v > 0; })) {
-    genTraces.push(plotlyRef(lbl, d.gen_max, '#DC4C4C', 'Gen Max (LP)'));
+  if (d.gen_max && d.gen_max.length > 0 && d.gen_max.some(function(v) { return v !== null; })) {
+    genTraces.push(plotlyRef(lbl, d.gen_max, '#DC4C4C', 'Max Generation'));
   }
-  if (d.gen_min && d.gen_min.length > 0 && d.gen_min.some(function(v) { return v > 0; })) {
-    genTraces.push(plotlyRef(lbl, d.gen_min, '#4A8B6F', 'Gen Min (LP)'));
+  if (d.gen_min && d.gen_min.length > 0 && d.gen_min.some(function(v) { return v !== null; })) {
+    genTraces.push(plotlyRef(lbl, d.gen_min, '#4A8B6F', 'Min Generation'));
   }
   Plotly.react('tt-gen', genTraces,
     plotlyLayout({title: d.name + ' \u2014 Generation (MW)', yaxis: {title: 'MW'}}), _TC);
@@ -795,7 +636,7 @@ def build_thermal_explorer(
     thermal_meta: dict[int, dict],
     bus_names: dict[int, str],
     stage_dates: dict[int, str],
-    lp_bounds: pd.DataFrame,
+    bounds: pl.DataFrame,
     bh_df: pl.DataFrame,
     *,
     weights: ScenarioWeights,
@@ -818,8 +659,7 @@ def build_thermal_explorer(
         stages=_percentile_stages(percentiles),
         stage_dates=stage_dates,
         bus_names=bus_names,
-        lp_bounds=lp_bounds if lp_bounds is not None else pd.DataFrame(),
-        block_hours=_block_hours_dict(bh_df),
+        bounds=bounds,
     )
 
     options = sorted(thermal_data.items(), key=lambda x: x[1]["name"])
@@ -968,8 +808,8 @@ _HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
                 "rgba(245,166,35,0.15)",
                 named=True,
                 refs=(
-                    ("gen_max", "#DC4C4C", "Gen Max (LP)"),
-                    ("gen_min", "#4A8B6F", "Gen Min (LP)"),
+                    ("gen_min", "#4A8B6F", "Min Generation"),
+                    ("gen_max", "#DC4C4C", "Max Generation"),
                 ),
             ),
             _HydroChart(
@@ -1028,6 +868,10 @@ _HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
                 "rgba(255,87,34,0.15)",
                 optional=True,
                 column="diverted_outflow_m3s",
+                refs=(
+                    ("dout_min", "#4A8B6F", "Min Diverted Outflow"),
+                    ("dout_max", "#DC4C4C", "Max Diverted Outflow"),
+                ),
             ),
             _HydroChart(
                 "hp-din",
@@ -1038,6 +882,10 @@ _HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
                 "rgba(139,195,74,0.15)",
                 optional=True,
                 column="diverted_inflow_m3s",
+                refs=(
+                    ("din_min", "#4A8B6F", "Min Diverted Inflow"),
+                    ("din_max", "#DC4C4C", "Max Diverted Inflow"),
+                ),
             ),
             _HydroChart(
                 "hp-pout",
@@ -1048,6 +896,10 @@ _HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
                 "rgba(96,125,139,0.15)",
                 optional=True,
                 column="pumped_out_m3s",
+                refs=(
+                    ("pout_min", "#4A8B6F", "Min Pumped Out"),
+                    ("pout_max", "#DC4C4C", "Max Pumped Out"),
+                ),
             ),
             _HydroChart(
                 "hp-pin",
@@ -1058,6 +910,10 @@ _HYDRO_CHART_SECTIONS: tuple[tuple[str, tuple[_HydroChart, ...]], ...] = (
                 "rgba(205,220,57,0.20)",
                 optional=True,
                 column="pumped_in_m3s",
+                refs=(
+                    ("pin_min", "#4A8B6F", "Min Pumped In"),
+                    ("pin_max", "#DC4C4C", "Max Pumped In"),
+                ),
             ),
         ),
     ),
@@ -1224,7 +1080,7 @@ function renderHydroDetail(containerId, d) {
     ];
     c.refs.forEach(function(ref) {
       var v = d[ref[0]];
-      if (v && v.length > 0 && v.some(function(x){return x>0;})) {
+      if (v && v.length > 0 && v.some(function(x){return x !== null;})) {
         traces.push(plotlyRef(lbl, v, ref[1], ref[2]));
       }
     });
@@ -1282,8 +1138,7 @@ def build_hydro_explorer(
     bus_names: dict[int, str],
     stage_dates: dict[int, str],
     bh_df: pl.DataFrame,
-    hydro_bounds: pd.DataFrame,
-    lp_bounds: pd.DataFrame,
+    bounds: pl.DataFrame,
     *,
     weights: ScenarioWeights,
 ) -> str:
@@ -1302,9 +1157,7 @@ def build_hydro_explorer(
         stages=_percentile_stages(percentiles),
         stage_dates=stage_dates,
         bus_names=bus_names,
-        hydro_bounds=hydro_bounds if hydro_bounds is not None else pd.DataFrame(),
-        lp_bounds=lp_bounds if lp_bounds is not None else pd.DataFrame(),
-        block_hours=_block_hours_dict(bh_df),
+        bounds=bounds,
     )
 
     options = sorted(hydro_data.items(), key=lambda x: x[1]["name"])
@@ -1354,8 +1207,7 @@ def render(data: DashboardData) -> str:
         bus_names=data.bus_names,
         stage_dates=data.stage_dates,
         bh_df=data.bh_df,
-        hydro_bounds=data.hydro_bounds,
-        lp_bounds=data.lp_bounds,
+        bounds=data.plant_bounds.hydro,
         weights=data.scenario_weights,
     )
     thermal_content = build_thermal_explorer(
@@ -1363,7 +1215,7 @@ def render(data: DashboardData) -> str:
         thermal_meta=data.thermal_meta,
         bus_names=data.bus_names,
         stage_dates=data.stage_dates,
-        lp_bounds=data.lp_bounds,
+        bounds=data.plant_bounds.thermal,
         bh_df=data.bh_df,
         weights=data.scenario_weights,
     )
