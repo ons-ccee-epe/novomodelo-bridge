@@ -14,7 +14,7 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
-## [0.23.1] - 2026-12-07
+## [0.23.1] - 2026-12-08
 
 Pairs the bridge with the **novomodelo 0.23.1** release and pins
 `novomodelo-python` to it; convert NEWAVE and DECOMP cases again and run
