@@ -943,6 +943,36 @@ def test_compute_thermal_percentiles_p50_between_p10_p90() -> None:
             )
 
 
+def _two_block_thermal_p50(column: str, values: tuple[float, float]) -> float:
+    """p50 of one scenario's stage whose blocks last 100 h and 300 h."""
+    thermals_lf = pl.LazyFrame(
+        {
+            "scenario_id": [0, 0],
+            "stage_id": [0, 0],
+            "block_id": [0, 1],
+            "thermal_id": [0, 0],
+            column: list(values),
+        }
+    )
+    bh_df = pl.DataFrame(
+        {"stage_id": [0, 0], "block_id": [0, 1], "_bh": [100.0, 300.0]}
+    )
+    result = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
+    return result[f"{column}_p50"].item()
+
+
+def test_the_thermal_dispatch_cost_is_the_sum_of_the_stage_blocks() -> None:
+    assert _two_block_thermal_p50("generation_cost", (10_000.0, 30_000.0)) == 40_000.0
+
+
+def test_the_thermal_generation_energy_is_the_sum_of_the_stage_blocks() -> None:
+    assert _two_block_thermal_p50("generation_mwh", (1_000.0, 6_000.0)) == 7_000.0
+
+
+def test_the_thermal_power_is_the_hours_weighted_mean_of_the_stage_blocks() -> None:
+    assert _two_block_thermal_p50("generation_mw", (10.0, 20.0)) == 17.5
+
+
 # ---------------------------------------------------------------------------
 # 8. _build_thermal_json
 # ---------------------------------------------------------------------------

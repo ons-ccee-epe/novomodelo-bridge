@@ -315,11 +315,11 @@ def _var_short(var: str) -> str:
 # Thermal helpers
 # ---------------------------------------------------------------------------
 
-_THERMAL_FLOW_VARS: list[str] = [
-    "generation_mw",
-    "generation_cost",
-    "generation_mwh",
-]
+# generation_mw (MW) is the stage's block-hours weighted mean; generation_cost (R$) and
+# generation_mwh (MWh) are summed over the stage's blocks, not hours-weighted, because
+# novomodelo writes each block's own R$ and MWh.
+_THERMAL_FLOW_VARS: list[str] = ["generation_mw"]
+_THERMAL_TOTAL_VARS: list[str] = ["generation_cost", "generation_mwh"]
 
 _THERMAL_VAR_SHORT: dict[str, str] = {
     "generation_mw": "gen",
@@ -336,15 +336,17 @@ def _compute_thermal_percentiles(
 ) -> pl.DataFrame:
     """Compute per-plant p10/p50/p90 percentiles for all 3 thermal variables.
 
-    All thermal metrics are flow variables (generation_mw, generation_cost,
-    generation_mwh) — aggregate via block-hours weighted average before
-    computing percentiles across scenarios.
+    Each scenario's stage value follows ``_THERMAL_FLOW_VARS`` (block-hours
+    weighted mean) or ``_THERMAL_TOTAL_VARS`` (sum over the stage's blocks)
+    before computing percentiles across scenarios.
 
     Returns a DataFrame with columns:
         thermal_id, stage_id, <var>_p10, <var>_p50, <var>_p90 for each var.
     """
     schema = thermals_lf.collect_schema()
-    available = [m for m in _THERMAL_FLOW_VARS if m in schema]
+    weighted = [m for m in _THERMAL_FLOW_VARS if m in schema]
+    totals = [m for m in _THERMAL_TOTAL_VARS if m in schema]
+    available = weighted + totals
 
     if not available:
         return pl.DataFrame(
@@ -358,7 +360,8 @@ def _compute_thermal_percentiles(
         thermals_lf.join(bh_df.lazy(), on=["stage_id", "block_id"])
         .group_by(["scenario_id", "stage_id", "thermal_id"])
         .agg(
-            [(pl.col(m) * pl.col("_bh")).sum() / pl.col("_bh").sum() for m in available]
+            [(pl.col(m) * pl.col("_bh")).sum() / pl.col("_bh").sum() for m in weighted]
+            + [pl.col(m).sum() for m in totals]
         )
         .pipe(weights.attach)
         .group_by(["stage_id", "thermal_id"])
@@ -407,7 +410,7 @@ def _build_thermal_json(
         }
 
         # Percentile arrays for each variable
-        for var in _THERMAL_FLOW_VARS:
+        for var in _THERMAL_FLOW_VARS + _THERMAL_TOTAL_VARS:
             k = _THERMAL_VAR_SHORT[var]
             for sfx in ["p10", "p50", "p90"]:
                 col = f"{var}_{sfx}"
