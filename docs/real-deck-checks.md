@@ -87,6 +87,20 @@ properties".
 | --- | --- |
 | Convert a deck with at least one operated `VI` arc, then `novomodelo run` the case to convergence | The transit-bucket cut generation produces a valid policy: training converges on a non-negative gap (no lower bound driven past the upper bound), and the solved case prices the in-transit water. `novomodelo validate` alone does not exercise this — it checks the `past_defluences` coverage rule at config time but not the cut arithmetic — so this needs the solver binary, not just the validator. The emission shape is unit-tested in `test_travel_time.py` and the loadability in `test_convert_decomp_e2e.py` (tier-2, `novomodelo validate`). |
 
+### A full DECOMP deck with boundary cuts and `dadgnl`, converted, run by Novomodelo, compared and exported, with sparse ids
+
+The deck needs cut files for the boundary, a `dadgnl` with GNL plants, and a plant set whose deck codes are not 0 to n-1, as a real deck's are. It is converted into a new directory, solved with novomodelo, then compared with `compare decomp` and exported with `export dessem` using `--output` set to a new directory. The committed mini decks reach none of the paths with sparse ids below, so no test does.
+
+| Check | Passes when |
+| --- | --- |
+| `convert decomp` | The deck converts and exits 0. Every hydro id in `system/hydros.json` is the plant's `UH` code, every thermal id in `system/thermals.json` is the plant's `CT` code, and every bus id in `system/buses.json` is a `SB` code, with the `IV` node as bus 6. The auxiliary coupling plants, if the cuts need any, carry id 1000 plus the plant code. Every GNL thermal id is the plant's `TG` code. Every pumping station id in `system/pumping_stations.json` is the station's `UE` code, and `constraints/pumping_bounds.parquet` and the `pumping_flow` terms of `constraints/generic_constraints.json` name the stations by the same codes. |
+| `novomodelo validate` and `novomodelo run` | The case is valid and the run loads the boundary cuts without a panic or a dropped delivery, so the cut file's plant order and the GNL slots meet the sparse ids. |
+| LIBS electrical constraints | When the deck carries LIBS electrical files, each `constraint_<code>` in `constraints/generic_constraints.json` reads the plants, thermals and buses its terms name by their codes, and the run solves with them. |
+| `compare decomp` | The comparison writes its report, and the plants it compares are the deck's, matched by name. The same deck converted by an earlier version, numbered by position, and its own run output give the same report. A copy of the case with a renamed plant is refused with exit 2 and `case-deck-mismatch`; the run output of an earlier conversion is refused the same way. |
+| `export dessem` | The export succeeds. In `mapcut` and `cortdeco`, each plant's cut coefficients sit on the plant the deck code names, each submarket is its `SB` code, and the GNL coefficients sit on the GNL plants in `TG` order. |
+
+This check has not been run yet.
+
 ### Vendored novomodelo files
 
 Four tests in `tests/decomp/test_contracts.py` read novomodelo's

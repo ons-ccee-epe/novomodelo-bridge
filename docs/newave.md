@@ -103,11 +103,19 @@ Novomodelo's input format differs from NEWAVE's in ways the converter has to
 resolve. Every step is deterministic: converting the same case twice produces
 the same output.
 
-- **Entity ids.** NEWAVE identifies plants, subsystems, and interchanges by
-  arbitrary 1-based codes; Novomodelo uses dense 0-based ids. The converter sorts
-  the source codes and assigns 0-based ids in that order, consistently across
-  every output file. `compare newave` rebuilds the same mapping from the
-  source case, so results trace back to the source codes.
+- **Entity ids.** A hydro, a thermal and a bus each take their NEWAVE code as
+  id in every output file: `codigo_usina` of `confhd.dat` for a hydro,
+  `codigo_usina` of `conft.dat` for a thermal, and the subsystem code of
+  `sistema.dat` (or of `ree.dat`) for a bus. A pumping station takes its
+  `codigo_estacao` of `estacao-bombeamento.csv`. Each file lists them in
+  ascending id order. A deck with an active hydro plant coded 1000 or above
+  is refused, since a converted case keeps those ids for auxiliary coupling
+  plants. A deck that declares one code on two rows of `confhd.dat`,
+  `conft.dat`, the deficit cost block of `sistema.dat` or
+  `estacao-bombeamento.csv` is refused with `source-field-parse`, which
+  names the file and the repeated codes; `check newave` reports the same
+  refusal. `compare newave` reads the same codes from the source case, so
+  results trace back to them.
 - **Which plants exist.** A hydro becomes a Novomodelo entity when `confhd.dat`
   marks it in service — either already operating (`EX`) or operating with an
   expansion still to come (`EE`). Plants that do not yet exist are left out,
@@ -433,17 +441,34 @@ on its results, the command stops before parsing the deck and exits 1 with the
 `compare newave` reads the study and post-study months from the
 `conversion_manifest.json` next to the case's `stages.json` and checks that
 the stage count of `stages.json` is their sum. When it is, the comparison
-runs on that horizon. When it is not, or when the manifest is missing and the
-count is not the deck's, it warns and compares on the deck's horizon. A
-missing manifest is noted at any count: the comparison then takes the deck's
-study and post-study months, which a case converted with either option does
-not have. A manifest that cannot be read is reported and treated as missing.
+runs on that horizon. When it is not, it warns and compares on the deck's
+horizon.
 `--json` and `comparison.json` record the compared horizon. When it differs
 from the deck's, the console and the Overview tab state the case's study and
 post-study months beside the deck's and the month the case ends, and the stage
 charts mark a shortened study's end. Only the months both runs have count in
 the gaps and the agreement; NEWAVE months published after the case's end are
 drawn without a Novomodelo pair.
+
+The command pairs each hydro plant, thermal plant and subsystem of the deck
+with the entity of the same name in the case's `system/hydros.json`,
+`system/thermals.json` and `system/buses.json`, and each interchange with the
+line of `system/lines.json` between the two paired subsystems. Names are
+compared with the blanks around them removed and the letter case ignored. So
+a case converted by an earlier version, whose ids are positions and not the
+deck's codes, is compared as one converted by this version, and the report
+shows each entity under the id its case gives it.
+
+The case must have been converted from `NEWAVE_DIR`: when its hydro plant
+names differ from the deck's, the command exits 2 and lists the names only
+one of them holds. It exits 2 too when the deck or the case gives one name to
+two hydro plants, two thermal plants or two subsystems, as the two could not
+be told apart, and when the case lacks a thermal plant or a subsystem of the
+deck. A run output that holds a hydro id the case
+does not, as one written before the case was converted again does, is refused
+too: `compare newave` exits 2 and `dashboard` exits 1; run novomodelo on the
+case again. Without the case's `system/hydros.json`, the deck's plant codes
+stand in for the case's hydro ids.
 
 The exchanges between subsystems are judged by each subsystem's net import,
 the flow its lines carry in less the flow they carry out, against the nwlistop
@@ -475,8 +500,9 @@ comparable:
   single historical series makes the inflow model irrelevant on both sides.
 - No input `.dat` file is newer than the NEWAVE outputs. Otherwise the
   converted case and the published results come from different decks.
-- The case's `conversion_manifest.json` is still next to its `stages.json`,
-  so `compare newave` compares on the horizon the case was converted with.
+- The case's `conversion_manifest.json` is still next to its `stages.json`:
+  `compare newave` refuses a case without it, and reads from it the horizon
+  the case was converted with.
 
 Then read the report cost-first: the cost breakdown says which component
 differs, the per-stage costs say where, and the system and per-bus operation

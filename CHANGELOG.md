@@ -14,6 +14,39 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Changed
+
+#### Both tracks
+
+- **BREAKING: `convert newave` and `convert decomp` give each hydro, thermal,
+  bus and pumping station its deck code as id** (`confhd.dat`, `conft.dat`,
+  `sistema.dat`, `estacao-bombeamento.csv`; `UH`, `CT`, `TG`, `SB`, `UE`);
+  `IV` is bus 6. Reconvert, rerun novomodelo, adapt scripts.
+- **BREAKING: `convert newave` and `convert decomp` refuse a deck that
+  declares one of those codes twice** (`source-field-parse`, naming the file,
+  record and codes), or a `TG` code that `CT` also declares. Renumber or
+  remove the repeated record; `check` reports the refusal.
+- **BREAKING: `convert newave` and `convert decomp` refuse a deck with a
+  hydro plant coded 1000 or above**, and `convert decomp` one that declares
+  subsystem 6 in `SB`. Neither is converted yet; `check` reports both.
+
+#### Compare and dashboard
+
+- **BREAKING: `compare newave`, `compare decomp` and `export dessem` refuse a
+  case that is not the deck's** (`case-deck-mismatch`): its hydro plant names
+  differ, or it lacks a thermal plant or subsystem of the deck. Run them
+  against the deck the case was converted from.
+- **BREAKING: `compare newave`, `compare decomp` and `export dessem` refuse a
+  deck or case that gives one name to two plants or subsystems**
+  (`case-deck-mismatch`). Give each its own name in the deck and reconvert.
+- **BREAKING: `compare newave`, `compare decomp`, `compare novomodelo`,
+  `dashboard` and `export dessem` refuse a run output left from an earlier
+  conversion of the case** (`case-deck-mismatch`; `dashboard` and `export
+  dessem` exit 1). Run novomodelo on the case again.
+- **`compare newave`, `compare decomp` and `export dessem` pair the deck and
+  the case by name,** so they read a case converted before or after ids took
+  the deck's codes, with its own run output, and report the same results.
+
 ## [0.23.2] - 2026-12-09
 
 Pairs the bridge with the **novomodelo 0.23.2** release and pins

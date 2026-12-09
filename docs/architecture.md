@@ -18,8 +18,8 @@ cannot drift far from the tree without a failing build. All paths are under
    `--json` envelope (`cli/verdict.py`), `--validate`, and the provenance
    manifest (`cli/conversion_manifest.py`).
 2. **`newave/`** is the track. `files.py` discovers the source files,
-   `case.py` parses each one once and caches it, `id_map.py` fixes the
-   deterministic 1-based to 0-based id mapping, `preflight.py` implements
+   `case.py` parses each one once and caches it, `id_map.py` gives each
+   hydro, thermal and bus its deck code as id, `preflight.py` implements
    `check`, and `pipeline.py` calls the converters under `converters/` in
    order, reporting coarse phases to the progress bar.
 3. **`core/`** holds the track-independent building blocks: the `Diagnostic`
