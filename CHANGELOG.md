@@ -14,6 +14,12 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-09
+
+Pairs the bridge with the **novomodelo 0.23.2** release and pins
+`novomodelo-python` to it; convert DECOMP cases with a boundary FCF again,
+as novomodelo 0.23.2 refuses a boundary FCF converted for 0.23.1.
+
 ### Fixed
 
 - **`convert decomp` imports the boundary FCF from a consolidated
