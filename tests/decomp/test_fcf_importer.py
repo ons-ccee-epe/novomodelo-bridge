@@ -64,7 +64,7 @@ from tests._fcf_fixtures import (
     pack_boundary_cuts,
     pack_mapped_cuts,
 )
-from tests.conftest import make_decomp_case, make_decomp_files
+from tests.conftest import fc_register_line, make_decomp_case, make_decomp_files
 
 _MAY = month_key(2026, 5)
 _JUNE = month_key(2026, 6)
@@ -155,6 +155,30 @@ def test_import_boundary_fcf_no_cut_files_is_noop(tmp_path: Path) -> None:
     assert result is None
     assert not (case_dir / "boundary").exists()
     assert [d.code for d in found] == ["boundary-fcf-cut-files-absent"]
+
+
+def test_import_boundary_fcf_cut_files_the_fc_records_name_but_lacks_warns(
+    tmp_path: Path,
+) -> None:
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    dadger = tmp_path / "dadger.rv0"
+    dadger.write_text(fc_register_line("NEWV21", "cortesh.dat"), encoding="latin-1")
+    files = make_decomp_files(tmp_path, dadger=dadger)
+
+    with dx.collect() as found:
+        result = import_boundary_fcf(
+            case_dir,
+            make_decomp_case(files),
+            work_dir=tmp_path / "work",
+            cost_scale_factor=1.0,
+        )
+
+    assert result is None
+    assert not (case_dir / "boundary").exists()
+    assert [(d.code, d.severity) for d in found] == [
+        ("boundary-fcf-cut-files-missing", dx.Severity.WARNING)
+    ]
 
 
 # ---------------------------------------------------------------------------

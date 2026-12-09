@@ -935,6 +935,13 @@ def make_decomp_case(files_or_tmp: DecompFiles | Path, **parsed: Any) -> DecompC
     return case
 
 
+def fc_register_line(mnemonic: str, name: str) -> str:
+    """One ``FC`` register line of ``dadger``, laid out as
+    ``idecomp.decomp.modelos.dadger.FC`` reads it: identifier at columns 0:4,
+    mnemonic at 4:10, file name from column 14."""
+    return f"FC  {mnemonic:<6}    {name}"
+
+
 def hydro_with_group(
     hydro_id: int,
     bus_id: int,

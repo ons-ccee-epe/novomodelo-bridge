@@ -547,6 +547,7 @@ class TestTailraceRecords:
 
 
 _CANAL_CODE = "hydro-canal-plant-outflow-floor"
+_MISSING_CUT_FILES_CODE = "boundary-fcf-cut-files-missing"
 _CANAL_LABEL = "Canal-plant outflow floors"
 _AC_DESVIO_118 = b"AC  118  DESVIO      119    100.00"
 _AC_DESVIO_115 = b"AC  115  DESVIO      114    100.00"
@@ -663,6 +664,58 @@ class TestEmptyHydroRegistry:
         assert check.detail is not None
         assert check.detail.startswith("hidr.dat holds no hydro plant records")
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+
+_CUT_FILES_LABEL = "Boundary FCF cut files"
+
+
+def _cut_files_check(result: PreflightResult) -> CheckItem:
+    [check] = [c for c in result.checks if c.label == _CUT_FILES_LABEL]
+    return check
+
+
+class TestCutFilesCheck:
+    def test_cut_files_the_fc_records_name_but_the_deck_lacks_warn(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        result = run_decomp_preflight(decomp_mini_deck)
+
+        check = _cut_files_check(result)
+        assert (check.passed, check.detail) == (True, "not found; see the warning")
+        assert _MISSING_CUT_FILES_CODE in {
+            d.code for d in result.diagnostics if d.severity is Severity.WARNING
+        }
+        assert result.verdict is PreflightVerdict.WARNINGS
+
+    def test_cut_files_found_pass_without_a_warning(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with patch(
+            "novomodelo_bridge.decomp.fcf.coupling.read_cortesh",
+            return_value=make_cortes_header((260,)),
+        ):
+            result = run_decomp_preflight(deck)
+
+        assert _cut_files_check(result).detail == "found"
+        assert _MISSING_CUT_FILES_CODE not in {d.code for d in result.diagnostics}
+
+    def test_a_deck_without_fc_records_declares_none(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        lines = dadger.read_bytes().splitlines(keepends=True)
+        dadger.write_bytes(
+            b"".join(line for line in lines if not line.startswith(b"FC  "))
+        )
+
+        result = run_decomp_preflight(deck)
+
+        assert _cut_files_check(result).detail == "none declared"
+        assert _MISSING_CUT_FILES_CODE not in {d.code for d in result.diagnostics}
 
 
 _COUPLING_LABEL = "Coupling auxiliaries"
@@ -1688,9 +1741,10 @@ class TestLibsElectricalTranslation:
 
         result = run_decomp_preflight(deck)
 
+        # The mini deck's FC records name cut files it does not carry.
         assert {
             d.code for d in result.diagnostics if d.severity is Severity.WARNING
-        } == {_CANAL_CODE}
+        } == {_CANAL_CODE, _MISSING_CUT_FILES_CODE}
         assert all(check.passed for check in result.checks)
 
     def test_the_warnings_convert_raises_are_raised(

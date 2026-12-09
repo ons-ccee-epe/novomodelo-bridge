@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from novomodelo_bridge.core.diagnostics import Diagnostic
+from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
 from novomodelo_bridge.core.errors import SourceFileError
 from novomodelo_bridge.core.libs_index import (
     HIDRELETRICA_CURVAJUSANTE,
@@ -41,16 +41,14 @@ class DecompFiles:
     #: The deck's LIBs-era electrical-constraint file, from the LIBS index;
     #: ``None`` when the index lists none.
     libs_restricao_eletrica: Path | None = None
-    #: The deck's boundary-FCF header file (``cortesh.dat``), resolved via
-    #: :func:`_resolve_fc_record_path` (the deck's ``FC NEWV21`` record) or,
-    #: failing that, the ``cortesh*`` glob idiom; ``None`` when the deck
-    #: carries no boundary FCF.
+    #: The deck's boundary-FCF header file (``cortesh.dat``), the one the
+    #: deck's ``FC NEWV21`` record names or, failing that, the ``cortesh*``
+    #: glob idiom; ``None`` when neither finds one.
     cortesh: Path | None = None
     #: The deck's boundary-FCF cut-record file: a single-stage partition
     #: export (``cortes-<estagio>.dat``, preferred) or the consolidated
-    #: archive (``cortes.dat``), resolved via :func:`_resolve_fc_record_path`
-    #: (the deck's ``FC NEWCUT`` record) or the glob idiom; ``None`` when
-    #: absent.
+    #: archive (``cortes.dat``), the one the deck's ``FC NEWCUT`` record
+    #: names or the glob idiom; ``None`` when absent.
     cortes: Path | None = None
     #: The LIBS index file ``FA`` names; ``None`` when ``dadger`` has no ``FA``.
     libs_index: Path | None = None
@@ -70,78 +68,74 @@ class DecompFiles:
         return self.cortesh, self.cortes
 
 
-#: ``FC`` register ``tipo`` mnemonics (``idecomp.decomp.Dadger.fc()``) naming
-#: the boundary-FCF header and cut-record files respectively.
+#: ``FC`` register mnemonics (``idecomp.decomp.Dadger.fc()``) naming the
+#: boundary-FCF header and cut-record files respectively.
 _FC_TIPO_CORTESH = "NEWV21"
 _FC_TIPO_CORTES = "NEWCUT"
 
+#: ``FA``/``FJ``/``FC`` registers (``idecomp.decomp.modelos.dadger``):
+#: identifier at columns 0:4, file name at columns 4:54, 4:16 and 14:214; the
+#: ``FC`` mnemonic at columns 4:10.
+_FA_IDENTIFIER, _FA_NAME = "FA  ", slice(4, 54)
+_FJ_IDENTIFIER, _FJ_NAME = "FJ  ", slice(4, 16)
+_FC_IDENTIFIER, _FC_MNEMONIC, _FC_NAME = "FC  ", slice(4, 10), slice(14, 214)
 
-def _resolve_fc_record_path(dadger: Path, deck_dir: Path, *, tipo: str) -> Path | None:
-    """Resolve one boundary-FCF file named by the deck's ``FC`` register.
 
-    A lightweight fixed-width text scan of *dadger*, as :func:`_libs_registers`
-    does for ``FA``/``FJ``, rather than a full :class:`idecomp.decomp.Dadger`
-    parse (the caller re-parses *dadger* structurally right after discovery returns;
-    duplicating that heavier, structured parse here would be wasted work and
-    would need to guard against whatever exception surface a malformed
-    dadger raises through it). The ``FC`` register
-    (``idecomp.decomp.modelos.dadger.FC``) is fixed-width: identifier at
-    columns 0:4, ``tipo`` mnemonic at columns 4:10, ``caminho`` at columns
-    14:214 — confirmed against ``example/decomp-mar-26-rv2/dadger.rv2``'s own
-    ``FC  NEWV21    cortesh.dat`` / ``FC  NEWCUT    cortes-004.dat`` lines.
-    Resolves ``caminho`` (which may be a relative path, including
-    parent-directory references, e.g. ``../../cortesh.dat``) against
-    *deck_dir*.
+@dataclass(frozen=True)
+class _FcRecord:
+    """A boundary-FCF file the deck's ``FC`` register names."""
 
-    Never raises: returns ``None`` — falling through to the glob idiom —
-    when *dadger* is unreadable, carries no ``FC`` record for *tipo*, or the
-    named path does not resolve to an existing file. Plain string slicing
-    cannot itself raise, so no malformed-content exception handling is
-    needed beyond the ``OSError`` guard on the read itself.
+    mnemonic: str
+    #: As the record writes it: relative to the deck folder, possibly outside it.
+    name: str
+
+
+@dataclass(frozen=True)
+class _FileRegisters:
+    """The file names *dadger*'s ``FA``, ``FJ`` and ``FC`` lines give, in deck order."""
+
+    fa: list[str]
+    fj: list[str]
+    fc: tuple[_FcRecord, ...]
+
+
+def _file_registers(dadger: Path) -> _FileRegisters:
+    """Scan *dadger*'s file registers as fixed-width text.
+
+    A text scan, not a :class:`idecomp.decomp.Dadger` parse: the full parse
+    right after discovery reports a malformed deck, including an unreadable
+    *dadger*, for which this returns no names.
     """
     try:
         text = dadger.read_text(encoding="latin-1")
     except OSError:
-        return None
+        return _FileRegisters(fa=[], fj=[], fc=())
+    fa: list[str] = []
+    fj: list[str] = []
+    fc: list[_FcRecord] = []
     for line in text.splitlines():
-        if line[:4] != "FC  " or line[4:10].strip().upper() != tipo:
+        identifier = line[:4]
+        if identifier == _FA_IDENTIFIER and (name := line[_FA_NAME].strip()):
+            fa.append(name)
+        elif identifier == _FJ_IDENTIFIER and (name := line[_FJ_NAME].strip()):
+            fj.append(name)
+        elif identifier == _FC_IDENTIFIER and (name := line[_FC_NAME].strip()):
+            fc.append(_FcRecord(line[_FC_MNEMONIC].strip().upper(), name))
+    return _FileRegisters(fa=fa, fj=fj, fc=tuple(fc))
+
+
+def _fc_record_path(
+    records: tuple[_FcRecord, ...], mnemonic: str, deck_dir: Path
+) -> Path | None:
+    """The first existing file a *mnemonic* record names, or ``None``."""
+    for record in records:
+        if record.mnemonic != mnemonic:
             continue
-        caminho = line[14:214].strip()
-        if not caminho:
-            continue
-        # `.resolve()` collapses any `..` in `caminho` (e.g. `../../cortesh.dat`)
-        # so the returned path is a plain, normalized filesystem path rather
-        # than one carrying the FC record's own relative-path spelling.
-        candidate = (deck_dir / caminho).resolve()
+        # `.resolve()` collapses a `..` in the name (`../../cortesh.dat`).
+        candidate = (deck_dir / record.name).resolve()
         if candidate.is_file():
             return candidate
     return None
-
-
-#: ``FA``/``FJ`` registers (``idecomp.decomp.modelos.dadger.FA``/``FJ``):
-#: identifier at columns 0:4, file name at columns 4:54 and 4:16.
-_FA_IDENTIFIER, _FA_NAME = "FA  ", slice(4, 54)
-_FJ_IDENTIFIER, _FJ_NAME = "FJ  ", slice(4, 16)
-
-
-def _libs_registers(dadger: Path) -> tuple[list[str], list[str]]:
-    """The file names *dadger*'s ``FA`` and ``FJ`` lines give, in deck order.
-
-    Empty when *dadger* cannot be read; the full parse right after discovery
-    reports that.
-    """
-    try:
-        text = dadger.read_text(encoding="latin-1")
-    except OSError:
-        return [], []
-    fa: list[str] = []
-    fj: list[str] = []
-    for line in text.splitlines():
-        if line[:4] == _FA_IDENTIFIER and (name := line[_FA_NAME].strip()):
-            fa.append(name)
-        elif line[:4] == _FJ_IDENTIFIER and (name := line[_FJ_NAME].strip()):
-            fj.append(name)
-    return fa, fj
 
 
 def _register_file(names: list[str], register: str, src: Path) -> Path | None:
@@ -239,8 +233,8 @@ def discover_decomp_files(src: Path) -> DecompFiles:
     dadgnl = find("dadgnl", required=False)
     mlt = find("mlt", required=False)
     assert dadger is not None and vazoes is not None and hidr is not None
-    fa_names, fj_names = _libs_registers(dadger)
-    libs_index = _register_file(fa_names, "FA", src)
+    registers = _file_registers(dadger)
+    libs_index = _register_file(registers.fa, "FA", src)
     libs = read_libs_index(src, libs_index, Indices.read)
     # Prefer the deck's own FC record over the glob: its caminho may point
     # outside `src` (e.g. `../../cortesh.dat`), which the glob can never find.
@@ -249,11 +243,11 @@ def discover_decomp_files(src: Path) -> DecompFiles:
     # archive when both are present (matching `fcf/cortes.py`'s trailer-based
     # shape detection); `exclude="cortesh"` keeps the `cortes` glob from
     # mistaking the header file for the record file.
-    cortesh = _resolve_fc_record_path(dadger, src, tipo=_FC_TIPO_CORTESH) or find(
+    cortesh = _fc_record_path(registers.fc, _FC_TIPO_CORTESH, src) or find(
         "cortesh", required=False
     )
     cortes = (
-        _resolve_fc_record_path(dadger, src, tipo=_FC_TIPO_CORTES)
+        _fc_record_path(registers.fc, _FC_TIPO_CORTES, src)
         or find("cortes-", required=False)
         or find("cortes", required=False, exclude="cortesh")
     )
@@ -265,7 +259,8 @@ def discover_decomp_files(src: Path) -> DecompFiles:
         dadgnl=dadgnl,
         renovaveis=libs.path_for_family(PARQUE_EOLICO_EQUIVALENTE_PREFIX),
         polinjus=_polinjus(
-            _register_file(fj_names, "FJ", src), libs.path(HIDRELETRICA_CURVAJUSANTE)
+            _register_file(registers.fj, "FJ", src),
+            libs.path(HIDRELETRICA_CURVAJUSANTE),
         ),
         libs_restricao_eletrica=libs.path(RESTRICAO_ELETRICA_ESPECIAL),
         cortesh=cortesh,
@@ -276,7 +271,7 @@ def discover_decomp_files(src: Path) -> DecompFiles:
 
 
 def unindexed_libs_diagnostic(files: DecompFiles) -> Diagnostic | None:
-    """WARNING naming the deck files that look like LIBS inputs but that the
+    """INFO naming the deck files that look like LIBS inputs but that the
     deck does not declare, or ``None`` when there are none."""
     conventional = [
         ConventionalFile("polinjus*", HIDRELETRICA_CURVAJUSANTE, files.polinjus),
@@ -295,5 +290,44 @@ def unindexed_libs_diagnostic(files: DecompFiles) -> Diagnostic | None:
         remediation=(
             "To have a file read, list its record in the LIBS index, and name the "
             "index itself in a dadger FA register; otherwise this is informational."
+        ),
+    )
+
+
+def missing_cut_files_diagnostic(files: DecompFiles) -> Diagnostic | None:
+    """WARNING naming the cut files the ``FC`` records of *files*' ``dadger``
+    declare but discovery did not find, or ``None`` when both files were
+    found or ``dadger`` has no ``FC`` record."""
+    if files.boundary_cut_files() is not None:
+        return None
+    records = _file_registers(files.dadger).fc
+    if not records:
+        return None
+    rows: list[list[str]] = []
+    for mnemonic, found in (
+        (_FC_TIPO_CORTESH, files.cortesh),
+        (_FC_TIPO_CORTES, files.cortes),
+    ):
+        if found is not None:
+            continue
+        names = [r.name for r in records if r.mnemonic == mnemonic]
+        rows.extend([f"FC {mnemonic}", name] for name in names or ["not declared"])
+    return Diagnostic(
+        code="boundary-fcf-cut-files-missing",
+        severity=Severity.WARNING,
+        category="Boundary FCF",
+        title=f"Boundary cost-to-go not imported: cut files not found ({len(rows)})",
+        summary=(
+            "The FC records of dadger.rvN couple the study to a NEWAVE cost-to-go "
+            "function, but the listed cut files are not in place, so the case is "
+            "converted without a boundary cost-to-go: the run gives no value to "
+            "the water stored at the end of the study, where DECOMP prices it "
+            "with these cuts."
+        ),
+        table=DiagnosticTable(columns=["Record", "File"], rows=rows),
+        remediation=(
+            "Give dadger.rvN an FC NEWV21 and an FC NEWCUT record and put the files "
+            "they name where they point, relative to the deck folder, or convert "
+            "with --no-fcf to leave the boundary cost-to-go out."
         ),
     )

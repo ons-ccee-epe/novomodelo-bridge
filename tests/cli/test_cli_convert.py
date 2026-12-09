@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch, sentinel
 
 import pytest
 
-from tests.conftest import _make_fake_newave_dir
+from tests.conftest import _make_fake_newave_dir, fc_register_line
 
 _LOG = logging.getLogger(__name__)
 
@@ -2288,6 +2288,52 @@ class TestCliInProcess:
         assert [d["code"] for d in doc["diagnostics"]] == [
             "boundary-fcf-cut-files-absent"
         ]
+        mock_import.assert_not_called()
+        assert not (dst / "boundary").exists()
+
+    def test_convert_decomp_cut_files_the_fc_records_name_but_lacks_warn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FC records naming cut files the deck lacks convert without the
+        boundary, with exit 0 and a WARNING listing the records."""
+        from novomodelo_bridge.core.conversion import ConversionReport
+
+        src = _make_fake_decomp_dir(tmp_path)
+        (src / "dadger.rv0").write_text(
+            fc_register_line("NEWV21", "cortesh.dat")
+            + "\n"
+            + fc_register_line("NEWCUT", "cortes-004.dat")
+            + "\n",
+            encoding="latin-1",
+        )
+        dst = tmp_path / "dst"
+
+        fake_report = ConversionReport(
+            hydro_count=1, thermal_count=1, bus_count=1, line_count=0, stage_count=4
+        )
+
+        with (
+            patch(
+                "novomodelo_bridge.decomp.pipeline.convert_decomp_case",
+                return_value=fake_report,
+            ),
+            patch(
+                "novomodelo_bridge.decomp.fcf.importer.import_boundary_fcf"
+            ) as mock_import,
+        ):
+            code, stdout, _stderr = self._invoke_main(
+                ["convert", "decomp", str(src), str(dst), "--json"],
+                monkeypatch,
+            )
+
+        assert code == 0
+        doc = json.loads(stdout)
+        assert doc["status"] == "ok"
+        [diagnostic] = doc["diagnostics"]
+        assert (diagnostic["code"], diagnostic["severity"]) == (
+            "boundary-fcf-cut-files-missing",
+            "warning",
+        )
         mock_import.assert_not_called()
         assert not (dst / "boundary").exists()
 

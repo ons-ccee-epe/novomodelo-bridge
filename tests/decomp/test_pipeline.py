@@ -86,7 +86,7 @@ from novomodelo_bridge.decomp.scenarios import (
 from novomodelo_bridge.decomp.temporal import build_operative_calendar
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 from novomodelo_bridge.novomodelo.case_writer import CaseWriter
-from tests.conftest import _FakeDadger, make_decomp_case
+from tests.conftest import _FakeDadger, fc_register_line, make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
 from tests.decomp.test_constraint_registers import (
     _coeff,
@@ -3496,15 +3496,6 @@ class TestMiniDeckFphaProductionModels:
         )
 
 
-def _fc_line(tipo: str, caminho: str) -> str:
-    """One fixed-width ``FC`` register line: identifier at columns 0:4,
-    ``tipo`` mnemonic at 4:10, ``caminho`` from column 14 -- matching
-    ``idecomp.decomp.modelos.dadger.FC``'s own layout (confirmed against
-    ``example/decomp-mar-26-rv2/dadger.rv2``'s real ``FC  NEWV21
-    cortesh.dat`` line)."""
-    return f"FC  {tipo:<6}    {caminho}"
-
-
 class TestDiscoverDecompFilesBoundaryFcf:
     """``discover_decomp_files`` resolves the deck's optional
     boundary-FCF cut files (``cortesh``/``cortes``), gated on their presence
@@ -3576,7 +3567,7 @@ class TestDiscoverDecompFilesBoundaryFcf:
 
         self._minimal_deck(
             deck_dir,
-            dadger_text=_fc_line("NEWV21", "../shared/cortesh.dat") + "\n",
+            dadger_text=fc_register_line("NEWV21", "../shared/cortesh.dat") + "\n",
         )
 
         files = discover_decomp_files(deck_dir)
@@ -3593,7 +3584,7 @@ class TestDiscoverDecompFilesBoundaryFcf:
 
         self._minimal_deck(
             tmp_path,
-            dadger_text=_fc_line("NEWV21", "does-not-exist.dat") + "\n",
+            dadger_text=fc_register_line("NEWV21", "does-not-exist.dat") + "\n",
         )
         target = tmp_path / "cortesh.dat"
         target.write_text("", encoding="latin-1")

@@ -674,6 +674,13 @@ did.
   reinstalling or upgrading `novomodelo-python` resolves it.
 - `--no-fcf` skips the import for a quick conversion. `--dry-run` always
   skips it.
+- The cut files are the ones the `FC NEWV21` and `FC NEWCUT` records of
+  `dadger.rvN` name, relative to the deck folder, or else the deck folder's
+  `cortesh*` and `cortes*` files. A deck without both converts without a
+  boundary cost-to-go, so the case gives no value to the water stored at the
+  end of the study: with a note when the deck has no `FC` record, and with
+  the warning `boundary-fcf-cut-files-missing`, which `check decomp` reports
+  too, when its `FC` records name files that are not there.
 
 ### How the cuts attach to the converted plants
 

@@ -66,6 +66,7 @@ from novomodelo_bridge.decomp.fcf.coupling import plan_case_coupling_auxiliaries
 from novomodelo_bridge.decomp.files import (
     REGISTER_COMMENT_PREFIX,
     discover_decomp_files,
+    missing_cut_files_diagnostic,
     unindexed_libs_diagnostic,
 )
 from novomodelo_bridge.decomp.filling import filling_shortfall, read_filling
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
         LibsElectricalModel,
     )
     from novomodelo_bridge.decomp.converters.tailrace_flow import TailraceRegisters
+    from novomodelo_bridge.decomp.files import DecompFiles
     from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
@@ -119,7 +121,23 @@ _TREE_SHAPE_LABEL = "Tree shape is a trunk with one terminal fan"
 _TAILRACE_LABEL = "VL/VU/VA tailrace lateral-flow records"
 _SPLIT_PLANT_LABEL = "Split plant frequency halves resolvable"
 _COUPLING_AUXILIARIES_LABEL = "Coupling auxiliaries"
+_CUT_FILES_LABEL = "Boundary FCF cut files"
 _FILLING_LABEL = "Dead-volume filling"
+
+
+def _cut_files_advisory(
+    files: DecompFiles,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """Passing check + the missing-cut-files WARNING, if any."""
+    missing = missing_cut_files_diagnostic(files)
+    if missing is not None:
+        detail = "not found; see the warning"
+    elif files.boundary_cut_files() is not None:
+        detail = "found"
+    else:
+        detail = "none declared"
+    check = CheckItem(label=_CUT_FILES_LABEL, passed=True, detail=detail)
+    return [check], [] if missing is None else [missing]
 
 
 def _typed_failure_diagnostics(exc: Exception) -> list[Diagnostic]:
@@ -1071,6 +1089,10 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
     libs_checks, libs_diags = unindexed_libs_advisory(unindexed_libs_diagnostic(files))
     checks.extend(libs_checks)
     diagnostics.extend(libs_diags)
+
+    cut_checks, cut_diags = _cut_files_advisory(files)
+    checks.extend(cut_checks)
+    diagnostics.extend(cut_diags)
 
     try:
         dadger = Dadger.read(str(files.dadger))

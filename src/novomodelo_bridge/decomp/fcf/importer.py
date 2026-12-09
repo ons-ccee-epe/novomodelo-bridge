@@ -70,6 +70,7 @@ from novomodelo_bridge.decomp.fcf.writer import (
     build_stage_cuts_payload,
     write_boundary_checkpoint,
 )
+from novomodelo_bridge.decomp.files import missing_cut_files_diagnostic
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 
 if TYPE_CHECKING:
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
         CouplingResolution,
     )
     from novomodelo_bridge.decomp.fcf.mapper import HydroCoupling, MappingResult
+    from novomodelo_bridge.decomp.files import DecompFiles
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _LOG = logging.getLogger(__name__)
@@ -714,9 +716,10 @@ def _patch_policy_boundary(writer: CaseWriter, config: dict) -> None:
     writer.write_json("config.json", config)
 
 
-def cut_files_absent_diagnostic() -> dx.Diagnostic:
-    """The note for a deck that declares no cut files."""
-    return dx.Diagnostic(
+def boundary_not_imported_diagnostic(files: DecompFiles) -> dx.Diagnostic:
+    """The finding for a deck without both cut files: the WARNING when its
+    ``FC`` records name files not found, else the note that it declares none."""
+    return missing_cut_files_diagnostic(files) or dx.Diagnostic(
         code="boundary-fcf-cut-files-absent",
         severity=dx.Severity.INFO,
         category="Boundary FCF",
@@ -807,7 +810,7 @@ def import_boundary_fcf(
     """
     cut_files = case.files.boundary_cut_files()
     if cut_files is None:
-        dx.emit(cut_files_absent_diagnostic(), logger=_LOG)
+        dx.emit(boundary_not_imported_diagnostic(case.files), logger=_LOG)
         return None
     if config is None:
         raise ValueError(

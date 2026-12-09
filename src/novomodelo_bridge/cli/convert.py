@@ -404,20 +404,22 @@ def _import_decomp_boundary_fcf(
 
     # The boundary FCF is imported by default; ``--no-fcf`` skips the whole
     # step (and its deck discovery). With it on, the deck's own FC records
-    # (or the cortes* glob) locate the cut files; a deck that declares none
+    # (or the cortes* glob) locate the cut files; a deck without both
     # converts without a boundary FCF, before the capability probe can fail.
     if args.no_fcf:
         return []
     case = DecompCase.from_directory(args.src)
     if case.files.boundary_cut_files() is None:
-        from novomodelo_bridge.decomp.fcf.importer import cut_files_absent_diagnostic
+        from novomodelo_bridge.decomp.fcf.importer import (
+            boundary_not_imported_diagnostic,
+        )
 
-        return [cut_files_absent_diagnostic()]
+        return [boundary_not_imported_diagnostic(case.files)]
 
-    # Cut-files-absent, the capability probe, and the importer all funnel
-    # through this one broad ``except`` mapped to exit 1 (a conversion-step
-    # failure), not the ``--validate`` exit-2 idiom — this is a conversion step,
-    # not a validation gate. The call runs inside a ``dx.collect()`` sink so its
+    # The capability probe and the importer funnel through this one broad
+    # ``except`` mapped to exit 1 (a conversion-step failure), not the
+    # ``--validate`` exit-2 idiom — this is a conversion step, not a validation
+    # gate. The call runs inside a ``dx.collect()`` sink so its
     # ``Diagnostic``s reach the Rich panels and the ``--json`` verdict instead
     # of degrading to invisible log records.
     fcf_diags: list[Diagnostic] = []

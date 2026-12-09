@@ -6,12 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import SourceFileError
 from novomodelo_bridge.decomp.files import (
     discover_decomp_files,
+    missing_cut_files_diagnostic,
     unindexed_libs_diagnostic,
 )
-from tests.conftest import make_decomp_files
+from tests.conftest import fc_register_line, make_decomp_files
 
 
 def test_fixed_column_files_are_the_register_files_present(tmp_path: Path) -> None:
@@ -138,3 +140,69 @@ def test_fj_and_the_index_naming_different_polinjus_files_are_an_error(
     with pytest.raises(SourceFileError) as err:
         discover_decomp_files(deck)
     assert err.value.field == "FJ"
+
+
+# ---------------------------------------------------------------------------
+# Boundary-FCF cut files: what the FC records name
+# ---------------------------------------------------------------------------
+
+
+def _fc_lines(*records: tuple[str, str]) -> str:
+    return "".join(fc_register_line(*record) + "\n" for record in records)
+
+
+def test_cut_files_the_fc_records_name_but_the_deck_lacks_are_a_warning(
+    tmp_path: Path,
+) -> None:
+    deck = _deck(
+        tmp_path, _fc_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "../cortes-004.dat"))
+    )
+
+    diagnostic = missing_cut_files_diagnostic(discover_decomp_files(deck))
+
+    assert diagnostic is not None
+    assert (diagnostic.code, diagnostic.severity) == (
+        "boundary-fcf-cut-files-missing",
+        Severity.WARNING,
+    )
+    assert diagnostic.title.endswith(" (2)")
+    assert diagnostic.table is not None
+    assert diagnostic.table.rows == [
+        ["FC NEWV21", "cortesh.dat"],
+        ["FC NEWCUT", "../cortes-004.dat"],
+    ]
+
+
+def test_cut_files_the_fc_records_name_and_the_deck_has_are_not_missing(
+    tmp_path: Path,
+) -> None:
+    deck = _deck(
+        tmp_path,
+        _fc_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "cortes-004.dat")),
+        cortesh_dat="",
+        **{"cortes-004_dat": ""},
+    )
+
+    files = discover_decomp_files(deck)
+
+    assert files.boundary_cut_files() is not None
+    assert missing_cut_files_diagnostic(files) is None
+
+
+def test_a_deck_without_fc_records_misses_no_cut_file(tmp_path: Path) -> None:
+    files = discover_decomp_files(_deck(tmp_path, ""))
+
+    assert files.boundary_cut_files() is None
+    assert missing_cut_files_diagnostic(files) is None
+
+
+def test_a_cut_file_without_its_fc_record_is_listed_as_not_declared(
+    tmp_path: Path,
+) -> None:
+    deck = _deck(tmp_path, _fc_lines(("NEWV21", "cortesh.dat")), cortesh_dat="")
+
+    diagnostic = missing_cut_files_diagnostic(discover_decomp_files(deck))
+
+    assert diagnostic is not None
+    assert diagnostic.table is not None
+    assert diagnostic.table.rows == [["FC NEWCUT", "not declared"]]
