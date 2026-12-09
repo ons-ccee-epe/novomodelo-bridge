@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     import pandas as pd
     from idecomp.libs import UsinasHidreletricas
 
+    from novomodelo_bridge.core.case_identity import CaseIds
     from novomodelo_bridge.decomp.files import DecompFiles
     from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
@@ -57,15 +58,19 @@ class DecompCase:
 
     Construct via :meth:`from_directory` in production code. Each property
     below parses the matching file on first access through its reader and
-    caches the reader (or derived) object on the instance.
+    caches the reader (or derived) object on the instance. *case_ids* makes
+    :attr:`id_map` answer the ids a converted case gives the deck's entities.
     """
 
     files: DecompFiles
+    case_ids: CaseIds | None = None
 
     @classmethod
-    def from_directory(cls, directory: Path) -> DecompCase:
+    def from_directory(
+        cls, directory: Path, *, case_ids: CaseIds | None = None
+    ) -> DecompCase:
         """Discover and bind the deck files in *directory* (no parsing yet)."""
-        return cls(files=discover_decomp_files(directory))
+        return cls(files=discover_decomp_files(directory), case_ids=case_ids)
 
     # --- Required files --------------------------------------------------------
 
@@ -84,7 +89,8 @@ class DecompCase:
         """The deck's :class:`~novomodelo_bridge.decomp.id_map.DecompIdMap`."""
         from novomodelo_bridge.decomp.id_map import DecompIdMap
 
-        return DecompIdMap.from_dadger(self.dadger)
+        id_map = DecompIdMap.from_dadger(self.dadger)
+        return id_map if self.case_ids is None else id_map.with_case_ids(self.case_ids)
 
     @cached_property
     def calendar(self) -> list[OperativeStage]:

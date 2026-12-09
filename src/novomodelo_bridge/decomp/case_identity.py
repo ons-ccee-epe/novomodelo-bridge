@@ -4,11 +4,10 @@ a converted case."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.core.case_identity import EntityNames, SourceHydro
-from novomodelo_bridge.core.errors import CaseIdentityError, FieldParseError
+from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.transhipment_bus import (
     TRANSHIPMENT_BUS_ID,
@@ -57,37 +56,6 @@ def deck_hydros(case: DecompCase) -> dict[int, SourceHydro]:
         name = str(hidr.loc[code, "nome_usina"]).strip()
         hydros[case.id_map.hydro_id(code)] = SourceHydro(code=code, name=name)
     return hydros
-
-
-def match_case_hydros(
-    case_names: Mapping[int, str], deck: Mapping[int, SourceHydro]
-) -> None:
-    """Refuse a deck other than the one the case was converted from.
-
-    *case_names* maps each of the case's hydro ids to its name; *deck* is keyed by
-    novomodelo hydro id. The deck must convert exactly the case's hydros, each
-    under the name the case gives it.
-
-    Raises:
-        CaseIdentityError: the plant sets or any plant name differ.
-    """
-    if case_names.keys() != deck.keys():
-        raise CaseIdentityError(
-            f"the deck converts {len(deck)} hydro plants but the case holds "
-            f"{len(case_names)}"
-        )
-    renamed = [
-        (hydro_id, case_names[hydro_id], deck[hydro_id])
-        for hydro_id in sorted(case_names)
-        if case_names[hydro_id] != deck[hydro_id].name
-    ]
-    if renamed:
-        hydro_id, case_name, plant = renamed[0]
-        raise CaseIdentityError(
-            f"{len(renamed)} hydro plant names differ between the case and the "
-            f"deck, first hydro {hydro_id}: {case_name!r} in the case, "
-            f"{plant.name!r} (plant {plant.code}) in the deck"
-        )
 
 
 def deck_entity_names(case: DecompCase) -> EntityNames:

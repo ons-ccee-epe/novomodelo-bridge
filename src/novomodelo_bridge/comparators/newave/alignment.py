@@ -1,8 +1,9 @@
 """Entity alignment between the source model codes and Novomodelo IDs.
 
-Builds aligned entity pairs for hydros, thermals, and exchange lines
-using the same NewaveIdMap that the converter produces, plus the parsed
-``NewaveCase`` for human-readable names.
+Builds aligned entity pairs for hydros, thermals, and exchange lines from a
+NewaveIdMap that answers the compared case's ids (paired by name through
+:func:`deck_entity_names`), plus the parsed ``NewaveCase`` for human-readable
+names.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from novomodelo_bridge.core.case_identity import EntityNames
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     DiagnosticTable,
@@ -107,6 +109,25 @@ def read_reference_names(
     return hydro_names, thermal_names, subsystem_names
 
 
+def deck_entity_names(case: NewaveCase, id_map: NewaveIdMap) -> EntityNames:
+    """The hydros, thermals and subsystems *id_map* registers, each under its
+    code and the name ``convert newave`` writes for it.
+
+    *id_map* is the deck's own map, whose ids are the codes. A subsystem
+    ``sistema.dat`` gives no name is left out.
+    """
+    hydro_names, thermal_names, subsystem_names = read_reference_names(case)
+    return EntityNames(
+        hydros={code: hydro_names[code] for code in id_map.all_hydro_codes},
+        thermals={code: thermal_names[code] for code in id_map.all_thermal_codes},
+        buses={
+            code: subsystem_names[code]
+            for code in id_map.all_bus_ids
+            if code in subsystem_names
+        },
+    )
+
+
 def build_entity_alignment(
     id_map: NewaveIdMap,
     case: NewaveCase,
@@ -117,7 +138,7 @@ def build_entity_alignment(
     Parameters
     ----------
     id_map:
-        The same NewaveIdMap used by the converter.
+        The NewaveIdMap of the deck, paired with the compared case.
     case:
         Parsed the source model case.
     lines_json:

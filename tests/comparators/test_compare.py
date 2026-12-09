@@ -30,6 +30,7 @@ from novomodelo_bridge.core.compared_horizon import ComparedHorizon, compared_ho
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
 from novomodelo_bridge.newave.horizon import StudyHorizon
 from tests.conftest import finished_run, generic_constraint_echo, plotly_payloads
+from tests.novomodelo_output_builders import write_minimal_hydros_json
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -752,7 +753,7 @@ class TestCompareDiagnosticsWiring:
             _compare_results_with_diagnostic,
         )
         novomodelo_dir = tmp_path / "novomodelo"
-        novomodelo_dir.mkdir()
+        write_minimal_hydros_json(novomodelo_dir, [])
 
         result = self._invoke(
             [

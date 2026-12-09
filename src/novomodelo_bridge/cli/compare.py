@@ -18,12 +18,13 @@ from novomodelo_bridge.core.provenance import hash_input_files
 from novomodelo_bridge.ui.console import print_status, render_diagnostics, spinner
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from novomodelo_bridge.cli.conversion_manifest import RecordedHorizon
     from novomodelo_bridge.comparators.charts.costs import PairedCost
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
-    from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
+    from novomodelo_bridge.core.case_identity import CaseIds, EntityNames
     from novomodelo_bridge.core.diagnostics import Diagnostic
     from novomodelo_bridge.newave.case import NewaveCase
     from novomodelo_bridge.newave.horizon import StudyHorizon
@@ -187,13 +188,12 @@ def _load_compare_context(
     *,
     command: str,
     args: CompareArgs,
-) -> tuple[NewaveCase, NewaveIdMap, EntityAlignment, list[dict[str, object]]]:
-    """Load the source model case, id-map, entity alignment, and lines.json.
+) -> tuple[NewaveCase, NewaveIdMap]:
+    """Load the source model case and its own id map, whose ids are the codes.
 
-    Setup for `compare newave`. Builds the parsed
-    case once (so the id-map reuses its cached readers) on the horizon the
-    converted case was made with, loads lines.json, and builds the entity
-    alignment.
+    Setup for `compare newave`. Builds the parsed case once (so the id-map
+    reuses its cached readers) on the horizon the converted case was made
+    with.
 
     Exits the process with code 1 via :func:`_fail` (a rendered diagnostic, or
     under ``--json`` a verdict envelope) if the source model case is missing
@@ -201,11 +201,9 @@ def _load_compare_context(
     result table (``SourceRunIncompleteError`` from ``require_run_results``),
     or is refused (a ``BridgeError`` raised while the id-map parses the deck).
     """
-    from novomodelo_bridge.comparators.newave.alignment import build_entity_alignment
     from novomodelo_bridge.comparators.newave.readers import require_run_results
     from novomodelo_bridge.core.errors import BridgeError
     from novomodelo_bridge.newave.case import NewaveCase
-    from novomodelo_bridge.novomodelo.readers import read_novomodelo_lines
 
     try:
         case = NewaveCase.from_directory(newave_dir)
@@ -216,9 +214,48 @@ def _load_compare_context(
 
     case = compared_newave_case(case, novomodelo_output_dir)
     id_map = case.id_map
-    lines_json = read_novomodelo_lines(novomodelo_output_dir)
-    alignment = build_entity_alignment(id_map, case, lines_json)
-    return case, id_map, alignment, lines_json
+    return case, id_map
+
+
+def _case_ids(
+    novomodelo_output_dir: Path, deck: Callable[[], EntityNames]
+) -> tuple[CaseIds, list[int]]:
+    """The ids the case of *novomodelo_output_dir* gives the entities of the
+    *deck* names, paired by name, and the case's hydro ids.
+
+    Without a ``system/hydros.json`` holding a plant there is no case to pair
+    with: every deck id stands in for the case's and the deck is not read.
+
+    Raises:
+        CaseIdentityError: the case was not converted from the deck, or a
+            name repeats (:func:`~novomodelo_bridge.core.case_identity.pair_by_name`).
+    """
+    from novomodelo_bridge.core.case_identity import (
+        CaseIds,
+        EntityNames,
+        pair_by_name,
+    )
+    from novomodelo_bridge.novomodelo.readers import (
+        read_novomodelo_buses,
+        read_novomodelo_hydros,
+        read_novomodelo_thermals,
+    )
+
+    hydros = read_novomodelo_hydros(novomodelo_output_dir)
+    if not hydros:
+        return CaseIds(), []
+    case = EntityNames(
+        hydros={hydro["id"]: str(hydro.get("name", "")) for hydro in hydros},
+        thermals={
+            thermal["id"]: str(thermal.get("name", ""))
+            for thermal in read_novomodelo_thermals(novomodelo_output_dir)
+        },
+        buses={
+            bus["id"]: str(bus.get("name", ""))
+            for bus in read_novomodelo_buses(novomodelo_output_dir)
+        },
+    )
+    return pair_by_name(deck(), case), list(case.hydros)
 
 
 def _resolve_compare_formats(command: str, args: CompareArgs) -> set[str]:
@@ -401,14 +438,24 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     args = _resolve_compare_settings(args)
 
     from novomodelo_bridge.comparators.export import MANIFEST_FILE
+    from novomodelo_bridge.comparators.newave.alignment import (
+        build_entity_alignment,
+        deck_entity_names,
+    )
     from novomodelo_bridge.comparators.newave.results import compare_results
     from novomodelo_bridge.comparators.verdict import (
         build_compare_verdict,
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.errors import NovomodeloPartitionMissingError
-    from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
+    from novomodelo_bridge.core.errors import (
+        CaseIdentityError,
+        NovomodeloPartitionMissingError,
+    )
+    from novomodelo_bridge.novomodelo.readers import (
+        NovomodeloReadError,
+        read_novomodelo_lines,
+    )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
     newave_dir: Path = args.source_dir
@@ -421,10 +468,17 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     # malformed output file): both must stay in the ``except``, or the dropped
     # one crashes with a bare traceback instead of exit 2.
     with dx.collect() as compare_diagnostics:
-        case, id_map, alignment, _lines_json = _load_compare_context(
+        case, deck_id_map = _load_compare_context(
             newave_dir, novomodelo_output_dir, command="compare newave", args=args
         )
         try:
+            case_ids, case_hydro_ids = _case_ids(
+                novomodelo_output_dir, lambda: deck_entity_names(case, deck_id_map)
+            )
+            id_map = deck_id_map.with_case_ids(case_ids)
+            alignment = build_entity_alignment(
+                id_map, case, read_novomodelo_lines(novomodelo_output_dir)
+            )
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,
@@ -438,7 +492,11 @@ def _run_newave_comparison(args: CompareArgs) -> None:
                     novomodelo_output_dir=novomodelo_output_dir,
                     tolerance=tolerance,
                 )
-        except (NovomodeloReadError, NovomodeloPartitionMissingError) as exc:
+        except (
+            CaseIdentityError,
+            NovomodeloReadError,
+            NovomodeloPartitionMissingError,
+        ) as exc:
             _fail("compare newave", args, exc, 2, found_before=compare_diagnostics)
         report_html = _build_html_compare_report(
             dataset, formats, reference_label="NEWAVE"
@@ -529,10 +587,9 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
         SourceRunIncompleteError,
     )
     from novomodelo_bridge.decomp.case import DecompCase
-    from novomodelo_bridge.decomp.case_identity import deck_hydros, match_case_hydros
+    from novomodelo_bridge.decomp.case_identity import deck_entity_names
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
-        read_novomodelo_hydros,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
@@ -549,12 +606,9 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
 
     with dx.collect() as compare_diagnostics:
         try:
-            hydros = read_novomodelo_hydros(args.novomodelo_output_dir)
-            if hydros:
-                match_case_hydros(
-                    {hydro["id"]: hydro["name"] for hydro in hydros},
-                    deck_hydros(decomp_case),
-                )
+            case_ids, case_hydro_ids = _case_ids(
+                args.novomodelo_output_dir, lambda: deck_entity_names(decomp_case)
+            )
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,
@@ -565,6 +619,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
                     args.source_dir,
                     args.novomodelo_output_dir,
                     tolerance=args.tolerance,
+                    case_ids=case_ids,
                 )
         except (
             CaseIdentityError,

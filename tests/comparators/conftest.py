@@ -46,7 +46,7 @@ def _patch_shared_case(
     fake_dadger = _FakeDadger() if dadger is None else dadger
     monkeypatch.setattr(
         "novomodelo_bridge.decomp.case.DecompCase.from_directory",
-        lambda directory: make_decomp_case(
+        lambda directory, **_kwargs: make_decomp_case(
             directory, dadger=fake_dadger, id_map=id_map, calendar=[]
         ),
     )

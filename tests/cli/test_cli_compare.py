@@ -12,6 +12,7 @@ import pytest
 
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
 from tests.conftest import finished_run
+from tests.novomodelo_output_builders import write_minimal_hydros_json
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.model import ResultComparison
@@ -533,7 +534,7 @@ class TestCompareJson:
             _raise,
         )
         novomodelo_dir = tmp_path / "novomodelo"
-        novomodelo_dir.mkdir()
+        write_minimal_hydros_json(novomodelo_dir, [])
 
         code, stdout, _ = self._invoke_main(
             [
@@ -573,6 +574,7 @@ class TestCompareJson:
 
         novomodelo_dir = tmp_path / "novomodelo"
         (novomodelo_dir / "simulation" / "hydros").mkdir(parents=True)
+        write_minimal_hydros_json(novomodelo_dir, [])
 
         def _raise(**_k: object) -> object:
             return read_novomodelo_bus_aggregates(novomodelo_dir)
