@@ -328,10 +328,10 @@ def _gnl_deviation_rows(
     """
     n_patamares = cuts.header.n_patamares
     lag_maximo_gnl = cuts.header.lag_maximo_gnl
-    active_records = tuple(record for record in cuts.records if record.is_active)
-    if not active_records or lag_maximo_gnl == 0:
+    active_gnl = cuts.pi_gnl[cuts.is_active]
+    if not len(active_gnl) or lag_maximo_gnl == 0:
         return []
-    width = len(active_records[0].pi_gnl)
+    width = active_gnl.shape[1]
     block = n_patamares * lag_maximo_gnl
     if width == 0 or block == 0 or width % block != 0:
         return []
@@ -354,14 +354,11 @@ def _gnl_deviation_rows(
     for submercado, lag in groups:
         if not (1 <= submercado <= n_submercados) or not (1 <= lag <= lag_maximo_gnl):
             continue
-        cols = tuple(
-            col(submercado, patamar, lag) for patamar in range(1, n_patamares + 1)
-        )
+        cols = [col(submercado, patamar, lag) for patamar in range(1, n_patamares + 1)]
         best_sum = 0.0
         best_spread = 0.0
         best_abs_spread = 0.0
-        for record in active_records:
-            values = tuple(record.pi_gnl[c] for c in cols)
+        for values in active_gnl[:, cols].tolist():
             total = math.fsum(values)
             abs_spread = max(values) - min(values)
             spread = abs_spread / abs(total) if abs(total) > 1e-9 else 0.0
@@ -631,7 +628,6 @@ def _emit_unpriced_filling_storage(
         hydro_codes[coupling.hydro_id]: coupling.plant_index
         for coupling in resolution.couplings
     }
-    representative = cuts.records[0].pi_varm if cuts.records else ()
     dx.emit(
         dx.Diagnostic(
             code="boundary-fcf-filling-storage-unpriced",
@@ -657,7 +653,8 @@ def _emit_unpriced_filling_storage(
                         code,
                         names.get(code, ""),
                         round(
-                            representative[row_of[code]] if representative else 0.0, 6
+                            float(cuts.pi_varm[0, row_of[code]]) if len(cuts) else 0.0,
+                            6,
                         ),
                     ]
                     for code in resolution.unpriced_fillings
@@ -797,10 +794,16 @@ def import_boundary_fcf(
         import actually proceeds — see ``convert_decomp_case``'s
         ``fcf_inputs_out``). Also propagated
         verbatim from the cut reader (``fcf/cortes.py``, e.g. a
-        non-individualized deck or a nonzero SAR coefficient), the mapper
+        non-individualized deck, a nonzero SAR coefficient, or as
+        ``UnsupportedSourceError`` a PAR(p) order other than 12), the mapper
         (``fcf/mapper.py``, e.g. no ``HydroStorage`` slots in the target
         manifest), or the writer (``fcf/writer.py``, e.g. a mapped
         coefficient vector length mismatch).
+    FieldParseError
+        Propagated from the cut reader for a malformed cut file: a size that
+        is not a whole number of records, a truncated record, a chain pointer
+        that leaves the file or cycles, or a plant code ``cortesh.dat`` gives
+        twice.
     """
     cut_files = case.files.boundary_cut_files()
     if cut_files is None:
@@ -861,6 +864,7 @@ def import_boundary_fcf(
     _emit_unpriced_filling_storage(
         coupling.resolution, cuts, case.id_map.hydro_codes, names=coupling.names
     )
+    del cuts
     _emit_unseeded_lag_diagnostic(coupling.unseeded_lag_months)
 
     stage_cuts_payload = build_stage_cuts_payload(
@@ -872,7 +876,8 @@ def import_boundary_fcf(
         graph_stage_id=manifest.graph_stage_id,
         priced_state_date=manifest.priced_state_date,
     )
-    completed_iterations = max((cut.iteration for cut in mapping.cuts), default=0)
+    completed_iterations = int(mapping.cuts.iteration.max()) if len(mapping.cuts) else 0
+    del mapping
     metadata = build_metadata(
         num_stages=1,
         cost_scale_factor=cost_scale_factor,

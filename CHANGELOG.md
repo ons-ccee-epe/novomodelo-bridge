@@ -14,6 +14,18 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`convert decomp` imports the boundary FCF from a consolidated
+  `cortes.dat`**: an archive over 2 GiB stopped the conversion, and a smaller
+  one gave at most 10000 cuts of the boundary stage. Every cut is read now;
+  reconvert such decks.
+- **`convert decomp` needs less memory to import the boundary FCF**: a large
+  NEWAVE cut file could exhaust the machine's memory and stop the conversion.
+- **`convert decomp` names the file and field when it stops on a truncated
+  `cortes.dat`, a broken chain of cuts or a PAR(p) order other than 12 in
+  `cortesh.dat`**; it stopped with an internal error before.
+
 ## [0.23.1] - 2026-12-08
 
 Pairs the bridge with the **novomodelo 0.23.1** release and pins

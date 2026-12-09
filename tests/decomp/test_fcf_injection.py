@@ -33,6 +33,7 @@ from tests._fcf_fixtures import (
     make_manifest,
     make_mapped_cut,
     make_slot,
+    pack_mapped_cuts,
 )
 from tests.conftest import make_decomp_case, make_decomp_files
 
@@ -192,7 +193,7 @@ def test_import_boundary_fcf_patches_config_and_emits_no_output_warning(
     # A real (if minimal) `BoundaryCuts`/`MappingResult` pair, not a bare
     # `SimpleNamespace` — `_emit_import_diagnostics` (called between
     # `map_boundary_cuts` and `write_boundary_checkpoint`) reads
-    # `cuts.records` (via `summarize_cut_families`) and `mapping.dropped`, so
+    # `cuts` (via `summarize_cut_families`) and `mapping.dropped`, so
     # the fakes must carry those attributes with a shape that survives the
     # real triage pass, not just the fields this test's own assertions read.
     fake_cuts = make_boundary_cuts(
@@ -208,7 +209,7 @@ def test_import_boundary_fcf_patches_config_and_emits_no_output_warning(
     monkeypatch.setattr(
         "novomodelo_bridge.decomp.fcf.importer.map_boundary_cuts",
         lambda *_args, **_kwargs: MappingResult(
-            cuts=(make_mapped_cut(coefficients=(1.5,)),), dropped=()
+            cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(1.5,)),)), dropped=()
         ),
     )
     monkeypatch.setattr(
@@ -339,7 +340,7 @@ def test_import_boundary_fcf_reuses_shared_case_no_reparse(
     monkeypatch.setattr(
         "novomodelo_bridge.decomp.fcf.importer.map_boundary_cuts",
         lambda *_args, **_kwargs: MappingResult(
-            cuts=(make_mapped_cut(coefficients=(1.5,)),), dropped=()
+            cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(1.5,)),)), dropped=()
         ),
     )
     monkeypatch.setattr(

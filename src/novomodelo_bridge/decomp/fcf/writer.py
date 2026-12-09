@@ -1,7 +1,7 @@
 """Assemble and write the source model's boundary-cut checkpoint.
 
-The mapper (``fcf/mapper.py``) produces a :class:`MappingResult`
-of :class:`~novomodelo_bridge.decomp.fcf.mapper.MappedCut`, each already aligned
+The mapper (``fcf/mapper.py``) produces a :class:`MappingResult` whose
+:class:`~novomodelo_bridge.decomp.fcf.mapper.MappedCuts` are already aligned
 to the terminal manifest's state-vector layout (``fcf/bootstrap.py``).
 This module assembles that pair into the plain-dict payload and
 metadata shapes ``novomodelo.write_policy_checkpoint`` expects, then calls it to
@@ -17,6 +17,7 @@ provenance) refuse an unset factor before any novomodelo call.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from novomodelo_bridge.decomp.fcf.bootstrap import ensure_writer_binding
@@ -26,7 +27,42 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from novomodelo_bridge.decomp.fcf.bootstrap import TerminalManifest
-    from novomodelo_bridge.decomp.fcf.mapper import MappingResult
+    from novomodelo_bridge.decomp.fcf.mapper import MappedCuts, MappingResult
+
+
+class _PoolCuts(Sequence[dict[str, Any]]):
+    """A pool's ``cuts[]`` entries, each built as novomodelo reads it.
+
+    Never a list: the pool would then sit in memory a second time as Python
+    dicts beside `MappedCuts`.
+    """
+
+    def __init__(self, mapped: MappedCuts) -> None:
+        self._mapped = mapped
+
+    def __len__(self) -> int:
+        return len(self._mapped)
+
+    # novomodelo reads the pool by slot index only, never by slice.
+    def __getitem__(self, slot_index: int) -> dict[str, Any]:  # ty: ignore[incompatible-method-override]
+        mapped = self._mapped
+        if not 0 <= slot_index < len(mapped):
+            raise IndexError(slot_index)
+        return {
+            "slot_index": slot_index,
+            "iteration": int(mapped.iteration[slot_index]),
+            "forward_pass_index": int(mapped.forward_pass_index[slot_index]),
+            "intercept": float(mapped.intercept[slot_index]),
+            "coefficients": mapped.coefficients[slot_index].tolist(),
+            "is_active": bool(mapped.is_active[slot_index]),
+            # Inflow-lag gradient terms keyed by hydro (depth 1..N), placed by
+            # novomodelo's write_policy_checkpoint into the canonical HydroInflowLag
+            # slots it reserves. Empty when the boundary prices no lag.
+            "inflow_lag_coefficients": {
+                hydro_id: block[slot_index].tolist()
+                for hydro_id, block in mapped.inflow_lag_coefficients.items()
+            },
+        }
 
 
 def build_stage_cuts_payload(
@@ -41,10 +77,10 @@ def build_stage_cuts_payload(
 ) -> dict[str, Any]:
     """Assemble one ``stage_cuts`` entry from `mapping` over `manifest`.
 
-    Each ``cuts[]`` entry carries the source ``MappedCut``'s real provenance
+    Each ``cuts[]`` entry carries the mapped cut's real provenance
     verbatim — ``iteration``, ``forward_pass_index``, and ``is_active`` are
     never re-synthesized — with ``slot_index`` set to the cut's dense 0-based
-    position in the pool (its `enumerate` index here, not the source
+    position in the pool (its row in `mapping.cuts`, not the source
     ``cut_id``, which the checkpoint format does not hold).
     ``entity_manifest`` is `manifest.entity_manifest` copied verbatim
     (never re-derived) so a future novomodelo layout change breaks loudly at
@@ -62,9 +98,8 @@ def build_stage_cuts_payload(
     ------
     ValueError
         If `node_id == -1` (the shared-pool sentinel is not a real single
-        node), or if any `MappedCut.coefficients` length disagrees with
-        `manifest.state_dimension` — the sentinel check runs before the cut
-        loop, the length check inside it, both before any novomodelo call.
+        node), or if the `MappedCuts.coefficients` width disagrees with
+        `manifest.state_dimension` — both before any novomodelo call.
     RuntimeError
         If `cost_scale_factor` is `None` — novomodelo refuses a pool without
         its factor.
@@ -80,31 +115,14 @@ def build_stage_cuts_payload(
             "sentinel, not a real single node"
         )
 
-    cuts: list[dict[str, Any]] = []
-    for slot_index, mapped in enumerate(mapping.cuts):
-        if len(mapped.coefficients) != manifest.state_dimension:
-            raise ValueError(
-                f"cut {mapped.cut_id}: coefficients has "
-                f"{len(mapped.coefficients)} entries, expected "
-                f"state_dimension={manifest.state_dimension}"
-            )
-        cuts.append(
-            {
-                "slot_index": slot_index,
-                "iteration": mapped.iteration,
-                "forward_pass_index": mapped.forward_pass_index,
-                "intercept": mapped.intercept,
-                "coefficients": list(mapped.coefficients),
-                "is_active": mapped.is_active,
-                # Inflow-lag gradient terms keyed by hydro (depth 1..N), placed by
-                # novomodelo's write_policy_checkpoint into the canonical HydroInflowLag
-                # slots it reserves. Empty when the boundary prices no lag.
-                "inflow_lag_coefficients": {
-                    hydro_id: list(coeffs)
-                    for hydro_id, coeffs in mapped.inflow_lag_coefficients.items()
-                },
-            }
+    mapped = mapping.cuts
+    width = mapped.coefficients.shape[1]
+    if len(mapped) and width != manifest.state_dimension:
+        raise ValueError(
+            f"cut {int(mapped.cut_id[0])}: coefficients has {width} entries, "
+            f"expected state_dimension={manifest.state_dimension}"
         )
+    cuts = _PoolCuts(mapped)
 
     return {
         "stage_id": stage_id,

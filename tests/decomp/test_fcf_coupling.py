@@ -44,6 +44,7 @@ from tests._fcf_fixtures import (
     make_cut_record,
     make_manifest,
     make_slot,
+    mapped_rows,
 )
 from tests.conftest import write_filling_overlay
 
@@ -277,9 +278,9 @@ def test_a_filling_past_the_case_maps_to_no_storage_term_and_keeps_its_inflow_la
     )
     manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
 
-    mapped = map_boundary_cuts(
-        cuts, manifest, resolution.couplings, inflow_lag_depth=1
-    ).cuts[0]
+    mapped = mapped_rows(
+        map_boundary_cuts(cuts, manifest, resolution.couplings, inflow_lag_depth=1).cuts
+    )[0]
 
     assert mapped.coefficients[0] == 0.0
     assert mapped.intercept == pytest.approx(7.0 * MEAN_MONTH_HOURS)

@@ -3,11 +3,13 @@
 Per H5 (deck-independent unit coverage), every *unit* test in this module
 reads no real deck: the header-parse (``read_cortesh``), record-assembly
 (``read_cortes``) paths are exercised against synthetic
-``_FakeCortesh``/``_FakeCortes`` stand-ins.
+``Cortesh`` stand-ins and cut files written to ``tmp_path``.
 """
 
 from __future__ import annotations
 
+import sys
+import tracemalloc
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
@@ -15,11 +17,10 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.decomp.fcf.cortes import (
-    BoundaryCuts,
     CortesHeader,
     CutFamilySummary,
-    StageCutRecord,
     _build_header,
     cut_month,
     read_cortes,
@@ -28,8 +29,20 @@ from novomodelo_bridge.decomp.fcf.cortes import (
     required_inflow_lag_depth,
     summarize_cut_families,
 )
+from tests._fcf_fixtures import (
+    consolidated_records,
+    cortes_coefficient_count,
+    cut_coefficients,
+    encode_cut_record,
+    make_cut_record,
+    make_fake_cortesh,
+    pack_boundary_cuts,
+    write_cortes,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from inewave.newave import Cortesh
 
 
@@ -162,119 +175,233 @@ def test_read_cortesh_synthetic_preserves_slot_order() -> None:
     assert header.individualized is True
 
 
+def _single_cut_archive(
+    tmp_path: Path, *, plant_codes: tuple[int, ...], records: dict[int, bytes]
+) -> Path:
+    path = tmp_path / "cortes.dat"
+    write_cortes(
+        path,
+        records,
+        record_size=16 + 8 * cortes_coefficient_count(len(plant_codes)),
+        n_positions=len(records),
+    )
+    return path
+
+
 def test_read_cortes_rejects_nonzero_sar(tmp_path: Path) -> None:
-    class _FakeCortesh:
-        tipo_agregacao_caso = 1
-        numero_maximo_uhes = 1
-        dados_uhes = pd.DataFrame(
-            {"indice_usina": [1], "codigo_usina": [4], "ficticia": [0]}
-        )
-        dados_submercados = pd.DataFrame({"codigo_submercado": [1]})
-        numero_patamares = 3
-        lag_maximo_gnl = 0
-        numero_submercados = 1
-        tamanho_registro_individualizado = 32
-        estagio_individualizado_inicial = 1
-        estagio_individualizado_final = 12
-        ultimo_registro_cortes_estagio = pd.DataFrame(
-            {
-                "tipo_estagio": ["estudo"],
-                "estagio": [5],
-                "indice_ultimo_corte": [1],
-            }
-        )
-
-    cortes_path = tmp_path / "cortes.dat"
-
-    bad_frame = pd.DataFrame(
-        {
-            "rhs": [123.0],
-            "pi_varm_uhe4": [0.0],
-            **{f"pi_qafl_uhe4_lag{lag}": [0.0] for lag in range(1, 13)},
-            "pi_mx_sar_uhe4": [7.0],
-        }
+    path = _single_cut_archive(
+        tmp_path,
+        plant_codes=_ONE_PLANT,
+        records={
+            1: encode_cut_record(
+                _ONE_PLANT_RECORD_SIZE,
+                pointer=0,
+                coefficients=cut_coefficients(
+                    cortes_coefficient_count(1), rhs=123.0, pi_mx_sar=(7.0,)
+                ),
+            )
+        },
     )
 
-    class _FakeCortes:
-        cortes = bad_frame
-        datas_particao = None
+    with pytest.raises(ValueError, match=r"pi_mx_sar_uhe4 = 7\.0"):
+        read_cortes(
+            path, make_fake_cortesh(_ONE_PLANT, stage_heads={5: 1}), boundary_stage=5
+        )
 
-    with (
-        patch(
-            "novomodelo_bridge.decomp.fcf.cortes.Cortes.from_cortesh",
-            return_value=_FakeCortes(),
-        ),
-        pytest.raises(ValueError, match="SAR"),
-    ):
-        read_cortes(cortes_path, cast("Cortesh", _FakeCortesh()), boundary_stage=5)
+
+def test_read_cortes_names_the_first_nonzero_sar_from_the_chain_head(
+    tmp_path: Path,
+) -> None:
+    plants = (4, 6)
+    record_size = 16 + 8 * cortes_coefficient_count(len(plants))
+
+    def record(pointer: int, sar: tuple[float, float]) -> bytes:
+        return encode_cut_record(
+            record_size,
+            pointer=pointer,
+            coefficients=cut_coefficients(
+                cortes_coefficient_count(len(plants)), rhs=1.0, pi_mx_sar=sar
+            ),
+        )
+
+    path = _single_cut_archive(
+        tmp_path,
+        plant_codes=plants,
+        records={1: record(0, (5.0, 0.0)), 2: record(1, (0.0, 3.0))},
+    )
+
+    with pytest.raises(ValueError, match=r"pi_mx_sar_uhe6 = 3\.0"):
+        read_cortes(
+            path, make_fake_cortesh(plants, stage_heads={5: 2}), boundary_stage=5
+        )
 
 
 def test_read_cortes_synthetic_records_and_trailer_stage(tmp_path: Path) -> None:
-    class _FakeCortesh:
-        tipo_agregacao_caso = 1
-        numero_maximo_uhes = 1
-        dados_uhes = pd.DataFrame(
-            {"indice_usina": [1], "codigo_usina": [4], "ficticia": [0]}
-        )
-        dados_submercados = pd.DataFrame({"codigo_submercado": [1]})
-        numero_patamares = 3
-        lag_maximo_gnl = 0
-        numero_submercados = 1
-        tamanho_registro_individualizado = 32
-        estagio_individualizado_inicial = 1
-        estagio_individualizado_final = 12
-        ultimo_registro_cortes_estagio = pd.DataFrame(
-            {
-                "tipo_estagio": ["estudo"],
-                "estagio": [10],
-                "indice_ultimo_corte": [1],
-            }
-        )
-        ano_inicio_estudo = 2024
-
-    cortes_path = tmp_path / "cortes-010.dat"
-
     qafl_lags = tuple(float(lag) for lag in range(1, 13))
-    frame = pd.DataFrame(
-        {
-            "rhs": [100.0],
-            "indice_corte": [7],
-            "iteracao_construcao": [3],
-            "indice_forward": [2],
-            "iteracao_desativacao": [0],
-            "pi_varm_uhe4": [0.5],
-            **{
-                f"pi_qafl_uhe4_lag{lag}": [value]
-                for lag, value in enumerate(qafl_lags, start=1)
-            },
-            "pi_mx_sar_uhe4": [0.0],
-        }
+    n_coefficients = cortes_coefficient_count(1)
+    records = {
+        position: encode_cut_record(
+            _ONE_PLANT_RECORD_SIZE,
+            pointer=position - 1,
+            coefficients=cut_coefficients(n_coefficients, rhs=float(position)),
+            deactivation=5 if position == 6 else 0,
+        )
+        for position in range(1, 7)
+    }
+    records[7] = encode_cut_record(
+        _ONE_PLANT_RECORD_SIZE,
+        pointer=6,
+        coefficients=cut_coefficients(
+            n_coefficients, rhs=100.0, pi_varm=(0.5,), pi_qafl=(qafl_lags,)
+        ),
+        iteration=3,
+        forward_pass_index=2,
+    )
+    # The trailer: (study_start_month, study_start_year, cut_stage_month,
+    # cut_stage_year) in the int32 prefix and an RHS of 0.0.
+    records[8] = encode_cut_record(
+        _ONE_PLANT_RECORD_SIZE,
+        pointer=9,
+        iteration=2024,
+        forward_pass_index=10,
+        deactivation=2024,
+        coefficients=(),
+    )
+    cortes_path = tmp_path / "cortes-010.dat"
+    write_cortes(
+        cortes_path, records, record_size=_ONE_PLANT_RECORD_SIZE, n_positions=8
     )
 
-    class _FakeCortes:
-        cortes = frame
-        # (study_start_month, study_start_year, cut_stage_month, cut_stage_year)
-        datas_particao = (9, 2024, 10, 2024)
-
-    with patch(
-        "novomodelo_bridge.decomp.fcf.cortes.Cortes.from_cortesh",
-        return_value=_FakeCortes(),
-    ):
-        boundary = read_cortes(
-            cortes_path, cast("Cortesh", _FakeCortesh()), boundary_stage=None
-        )
+    boundary = read_cortes(
+        cortes_path,
+        make_fake_cortesh(_ONE_PLANT, stage_heads={10: 1}),
+        boundary_stage=None,
+    )
 
     # From the partition dates: (cut_stage_year=2024 - ano_inicio_estudo=2024) * 12
     # + cut_stage_month=10 == 10.
     assert boundary.boundary_stage == 10
-    assert len(boundary.records) == 1
-    record = boundary.records[0]
-    assert record.pi_varm == (0.5,)
-    assert record.pi_qafl == (qafl_lags,)
-    assert record.cut_id == 7
-    assert record.iteration == 3
-    assert record.forward_pass_index == 2
-    assert record.is_active is True
+    assert boundary.cut_id.tolist() == [7, 6, 5, 4, 3, 2, 1]
+    assert boundary.rhs.tolist() == [100.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
+    assert boundary.is_active.tolist() == [True, False, True, True, True, True, True]
+    assert boundary.pi_varm[0].tolist() == [0.5]
+    assert boundary.pi_qafl[0].tolist() == [list(qafl_lags)]
+    assert boundary.iteration[0] == 3
+    assert boundary.forward_pass_index[0] == 2
+
+
+def test_read_cortes_selects_the_blocks_inewave_names(tmp_path: Path) -> None:
+    from inewave.newave import Cortes
+
+    # dados_uhes row order; plant 99 is fictitious and indice_usina is permuted,
+    # so header slot order (10, 20, 30) differs from block order (30, 10, 20).
+    plant_codes, indice_usina, ficticia = (30, 99, 10, 20), (3, 4, 1, 2), (0, 1, 0, 0)
+    n_plants, gnl_width, extra = 3, 2 * 2 * 2, 3
+    n_coefficients = cortes_coefficient_count(
+        n_plants, gnl_width=gnl_width, extra_coefficients=extra
+    )
+    record_size = 16 + 8 * n_coefficients
+    cortesh = make_fake_cortesh(
+        plant_codes,
+        stage_heads={10: 1},
+        numero_submercados=2,
+        numero_patamares=2,
+        lag_maximo_gnl=2,
+        record_size=record_size,
+        indice_usina=indice_usina,
+        ficticia=ficticia,
+    )
+
+    def coefficients(position: int) -> list[float]:
+        base = 1000.0 * position
+        values = cut_coefficients(
+            n_coefficients,
+            rhs=base,
+            pi_gnl=[base + 1 + slot for slot in range(gnl_width)],
+            pi_varm=[base + 100 + block for block in range(n_plants)],
+            pi_qafl=[
+                [base + 200 + 12 * block + lag for lag in range(12)]
+                for block in range(n_plants)
+            ],
+        )
+        tail = n_coefficients - n_plants
+        values[tail - extra : tail] = [9e9] * extra
+        return values
+
+    records = {
+        position: encode_cut_record(
+            record_size,
+            pointer=position - 1,
+            coefficients=coefficients(position),
+            iteration=position,
+            forward_pass_index=10 + position,
+            deactivation=2 if position == 3 else 0,
+        )
+        for position in range(1, 5)
+    }
+    records[5] = encode_cut_record(
+        record_size,
+        pointer=1,
+        iteration=2024,
+        forward_pass_index=10,
+        deactivation=2024,
+        coefficients=(),
+    )
+    path = tmp_path / "cortes-010.dat"
+    write_cortes(path, records, record_size=record_size, n_positions=5)
+
+    cuts = read_cortes(path, cortesh)
+    frame = Cortes.from_cortesh(str(path), cortesh, por_estagio=True).cortes
+    assert frame is not None
+
+    codes = cuts.header.plant_codes
+    assert codes == (10, 20, 30)
+    assert cuts.cut_id.tolist() == frame["indice_corte"].tolist()
+    assert cuts.iteration.tolist() == frame["iteracao_construcao"].tolist()
+    assert cuts.forward_pass_index.tolist() == frame["indice_forward"].tolist()
+    assert cuts.is_active.tolist() == (frame["iteracao_desativacao"] == 0).tolist()
+    assert cuts.rhs.tolist() == frame["rhs"].tolist()
+    assert (
+        cuts.pi_varm.tolist()
+        == frame[[f"pi_varm_uhe{c}" for c in codes]].to_numpy().tolist()
+    )
+    assert cuts.pi_qafl.tolist() == [
+        [[row[f"pi_qafl_uhe{code}_lag{lag}"] for lag in range(1, 13)] for code in codes]
+        for _, row in frame.iterrows()
+    ]
+    gnl_columns = [
+        f"pi_gnl_sbm{sbm}_pat{pat}_lag{lag}"
+        for sbm in (1, 2)
+        for pat in (1, 2)
+        for lag in (1, 2)
+    ]
+    assert cuts.pi_gnl.tolist() == frame[gnl_columns].to_numpy().tolist()
+
+
+def test_read_cortes_refuses_a_par_order_other_than_twelve(tmp_path: Path) -> None:
+    cortesh = make_fake_cortesh(_ONE_PLANT, stage_heads={4: 1}, ordem_maxima_parp=6)
+    record_size = int(cortesh.tamanho_registro_individualizado)
+    path = tmp_path / "cortes.dat"
+    write_cortes(
+        path,
+        {1: encode_cut_record(record_size, pointer=0, coefficients=(1.0,))},
+        record_size=record_size,
+        n_positions=1,
+    )
+
+    with pytest.raises(UnsupportedSourceError, match="ordem_maxima_parp 6"):
+        read_cortes(path, cortesh, boundary_stage=4)
+
+
+def test_read_cortes_refuses_a_file_of_partial_records(tmp_path: Path) -> None:
+    path = tmp_path / "cortes.dat"
+    path.write_bytes(bytes(2 * _ONE_PLANT_RECORD_SIZE + 8))
+
+    with pytest.raises(FieldParseError, match="cortes.dat") as raised:
+        read_cortes(
+            path, make_fake_cortesh(_ONE_PLANT, stage_heads={4: 1}), boundary_stage=4
+        )
+    assert raised.value.field == "tamanho_registro_individualizado"
 
 
 def test_summarize_families_empty_records_raises() -> None:
@@ -288,7 +415,7 @@ def test_summarize_families_empty_records_raises() -> None:
         record_size=32,
         last_cut_record_by_stage=(1,),
     )
-    empty = BoundaryCuts(header=header, boundary_stage=5, records=())
+    empty = pack_boundary_cuts(header, (), boundary_stage=5)
 
     with pytest.raises(ValueError, match="no active cuts"):
         summarize_cut_families(empty)
@@ -306,28 +433,24 @@ def test_summarize_families_counts_plant_once_across_records() -> None:
         last_cut_record_by_stage=(1,),
     )
     records = (
-        StageCutRecord(
+        make_cut_record(
             cut_id=1,
-            iteration=1,
             forward_pass_index=1,
-            is_active=True,
             rhs=10.0,
             pi_varm=(1.0, 0.0),
             pi_qafl=((1.0,) + (0.0,) * 11, (0.0,) * 12),
             pi_gnl=(1.0,),
         ),
-        StageCutRecord(
+        make_cut_record(
             cut_id=2,
-            iteration=1,
             forward_pass_index=2,
-            is_active=True,
             rhs=20.0,
             pi_varm=(1.0, 0.0),
             pi_qafl=((1.0,) + (0.0,) * 11, (0.0,) * 12),
             pi_gnl=(1.0,),
         ),
     )
-    cuts = BoundaryCuts(header=header, boundary_stage=5, records=records)
+    cuts = pack_boundary_cuts(header, records, boundary_stage=5)
 
     summary = summarize_cut_families(cuts)
 
@@ -400,3 +523,131 @@ def test_read_patamar_fractions_is_month_major_from_the_study_start() -> None:
     assert fractions[(2025, 12)] == (0.5, 0.5)
     assert fractions[(2026, 1)] == (0.25, 0.75)
     assert fractions[(2026, 2)] == (0.4, 0.6)
+
+
+_ONE_PLANT = (4,)
+_ONE_PLANT_RECORD_SIZE = 16 + 8 * cortes_coefficient_count(len(_ONE_PLANT))
+
+
+def _stage_cut(stage: int, k: int) -> list[float]:
+    """The ``k``-th cut of ``stage``: an RHS naming both, and ``pi_varm = k``."""
+    return cut_coefficients(
+        cortes_coefficient_count(len(_ONE_PLANT)),
+        rhs=stage * 1e6 + k + 1,
+        pi_varm=(float(k),),
+    )
+
+
+def _consolidated_archive(
+    tmp_path: Path, stage_sequence: Sequence[int], *, first_position: int = 1
+) -> tuple[Path, Cortesh]:
+    """A consolidated ``cortes.dat`` whose stage chains interleave, and its header."""
+    records, heads = consolidated_records(
+        stage_sequence,
+        _ONE_PLANT_RECORD_SIZE,
+        _stage_cut,
+        first_position=first_position,
+    )
+    path = tmp_path / "cortes.dat"
+    write_cortes(
+        path,
+        records,
+        record_size=_ONE_PLANT_RECORD_SIZE,
+        n_positions=first_position - 1 + len(stage_sequence),
+    )
+    return path, make_fake_cortesh(_ONE_PLANT, stage_heads=heads)
+
+
+def test_read_cortes_reads_a_consolidated_stage_chain_past_ten_thousand_cuts(
+    tmp_path: Path,
+) -> None:
+    n_cuts = 10_050
+    path, cortesh = _consolidated_archive(tmp_path, [4, 5] * n_cuts)
+
+    cuts = read_cortes(path, cortesh, boundary_stage=4)
+
+    assert summarize_cut_families(cuts).n_active_cuts == n_cuts
+    assert (cuts.cut_id[0], cuts.cut_id[-1]) == (n_cuts, 1)
+    assert (cuts.rhs[0], cuts.rhs[-1]) == (4e6 + n_cuts, 4e6 + 1)
+    assert (cuts.iteration[0], cuts.iteration[-1]) == (n_cuts, 1)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the file would not be sparse")
+def test_read_cortes_reads_a_consolidated_chain_stored_past_two_gib(
+    tmp_path: Path,
+) -> None:
+    first_position = 2**31 // _ONE_PLANT_RECORD_SIZE + 2
+    path, cortesh = _consolidated_archive(
+        tmp_path, [4, 5, 4, 5, 4], first_position=first_position
+    )
+    assert (first_position - 1) * _ONE_PLANT_RECORD_SIZE > 2**31
+
+    cuts = read_cortes(path, cortesh, boundary_stage=4)
+
+    assert cuts.cut_id.tolist() == [3, 2, 1]
+    assert cuts.rhs.tolist() == [4e6 + 3, 4e6 + 2, 4e6 + 1]
+    assert cuts.pi_varm[:, 0].tolist() == [2.0, 1.0, 0.0]
+
+
+def test_read_cortes_traced_peak_follows_the_stage_chain_not_the_archive(
+    tmp_path: Path,
+) -> None:
+    path, cortesh = _consolidated_archive(
+        tmp_path, [5] * 10_000 + [4] * 3 + [5] * 10_000
+    )
+
+    tracemalloc.start()
+    try:
+        cuts = read_cortes(path, cortesh, boundary_stage=4)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < path.stat().st_size // 8
+    assert cuts.rhs.tolist() == [4e6 + 3, 4e6 + 2, 4e6 + 1]
+
+
+def test_read_cortes_refuses_a_pointer_cycle(tmp_path: Path) -> None:
+    path = tmp_path / "cortes.dat"
+    write_cortes(
+        path,
+        {
+            position: encode_cut_record(
+                _ONE_PLANT_RECORD_SIZE,
+                pointer=pointer,
+                coefficients=_stage_cut(4, position),
+            )
+            for position, pointer in ((1, 3), (2, 1), (3, 2))
+        },
+        record_size=_ONE_PLANT_RECORD_SIZE,
+        n_positions=3,
+    )
+
+    with pytest.raises(FieldParseError, match="cortes.dat") as raised:
+        read_cortes(
+            path, make_fake_cortesh(_ONE_PLANT, stage_heads={4: 3}), boundary_stage=4
+        )
+    assert raised.value.path == str(path)
+
+
+def test_read_cortes_refuses_a_pointer_outside_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "cortes.dat"
+    write_cortes(
+        path,
+        {
+            position: encode_cut_record(
+                _ONE_PLANT_RECORD_SIZE,
+                pointer=pointer,
+                coefficients=_stage_cut(4, position),
+            )
+            for position, pointer in ((1, 0), (2, 99))
+        },
+        record_size=_ONE_PLANT_RECORD_SIZE,
+        n_positions=2,
+    )
+
+    with pytest.raises(FieldParseError, match="cortes.dat") as raised:
+        read_cortes(
+            path, make_fake_cortesh(_ONE_PLANT, stage_heads={4: 2}), boundary_stage=4
+        )
+    assert raised.value.path == str(path)

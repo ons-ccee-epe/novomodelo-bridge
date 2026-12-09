@@ -37,10 +37,10 @@ import numpy as np
 
 from novomodelo_bridge.core.units import C_M3S2HM3, MEAN_MONTH_HOURS
 from novomodelo_bridge.decomp.fcf.bootstrap import TerminalManifest
-from novomodelo_bridge.decomp.fcf.cortes import StageCutRecord
 from novomodelo_bridge.decomp.fcf.mapper import HydroCoupling
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests._fcf_fixtures import (
+    CutRow,
     make_boundary_cuts,
     make_cut_record,
     make_id_map,
@@ -149,7 +149,7 @@ def _resolve(
 
 
 def _theta_source(
-    records: Sequence[StageCutRecord],
+    records: Sequence[CutRow],
     resolved: Mapping[int, tuple[int, int, dict[int, int]]],
     state: _PhysicalState,
     storage_floors: Mapping[int, float],

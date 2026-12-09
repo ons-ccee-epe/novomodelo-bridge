@@ -1585,12 +1585,13 @@ class TestLoadPolicyMetadataHappyPath:
         self, tmp_path: Path
     ) -> None:
         from novomodelo_bridge.decomp.fcf.bootstrap import TerminalManifest
-        from novomodelo_bridge.decomp.fcf.mapper import MappedCut, MappingResult
+        from novomodelo_bridge.decomp.fcf.mapper import MappingResult
         from novomodelo_bridge.decomp.fcf.writer import (
             build_metadata,
             build_stage_cuts_payload,
             write_boundary_checkpoint,
         )
+        from tests._fcf_fixtures import make_mapped_cut, pack_mapped_cuts
 
         state_dimension = 7
         manifest = TerminalManifest(
@@ -1610,15 +1611,17 @@ class TestLoadPolicyMetadataHappyPath:
             season_manifest={"cycle_code": 255, "n_seasons": 0, "hydro_orders": []},
         )
         mapping = MappingResult(
-            cuts=(
-                MappedCut(
-                    intercept=0.0,
-                    coefficients=tuple(0.0 for _ in range(state_dimension)),
-                    cut_id=0,
-                    iteration=0,
-                    forward_pass_index=0,
-                    is_active=True,
-                ),
+            cuts=pack_mapped_cuts(
+                (
+                    make_mapped_cut(
+                        intercept=0.0,
+                        coefficients=tuple(0.0 for _ in range(state_dimension)),
+                        cut_id=0,
+                        iteration=0,
+                        forward_pass_index=0,
+                        is_active=True,
+                    ),
+                )
             ),
             dropped=(),
         )
