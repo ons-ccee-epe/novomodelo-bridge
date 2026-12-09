@@ -337,7 +337,7 @@ def _bus_aggregates_fixture() -> pl.DataFrame:
     returns."""
     return pl.DataFrame(
         {
-            "bus_id": [0],
+            "bus_id": [1],
             "stage_id": [0],
             "hydro_gen_mw_p10": [580.0],
             "hydro_gen_mw_p50": [600.0],
@@ -383,7 +383,7 @@ class TestBuildDecompDatasetEnergyBalance:
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
             "read_novomodelo_bus_metadata",
-            lambda *_args, **_kwargs: {0: {"name": "SE"}},
+            lambda *_args, **_kwargs: {1: {"name": "SE"}},
         )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."

@@ -30,6 +30,7 @@ from novomodelo_bridge.core.bus_deficit import (
 )
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
+from novomodelo_bridge.core.repeated_codes import refuse_repeated_codes
 from novomodelo_bridge.decomp.converters.hydro import _ITAIPU_CODE
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
@@ -459,6 +460,7 @@ def convert_buses(
             "operational_start_date": op_date,
         }
     )
+    buses.sort(key=lambda bus: bus["id"])
 
     return {
         "$schema": novomodelo_schemas.schema_url_for("system/buses.json"),
@@ -790,21 +792,23 @@ class _UeRegisters(Protocol):
 
 
 def pumping_station_id_map(dadger: _UeRegisters) -> dict[int, int]:
-    """``{codigo_usina: 0-based pumping-station id}`` — the single authority
-    for ``UE`` id assignment.
+    """The id of each ``UE`` pumping station by its ``codigo_usina``: the code
+    itself, so a station's id does not depend on the other stations.
 
-    The id is the row's position in ``codigo_usina``-sorted order — exactly
-    what :func:`convert_pumping_stations` assigns via ``len(stations)``.
-    ``single_term_bounds.single_term_bound_contributions``'s ``QBOM`` path
-    resolves its pumping-station entity id through this same map (its
-    ``pumping_station_ids`` argument), since the QBOM term's ``code`` is a
-    pumping-station ``codigo_usina``, not a hydro one.
+    A ``QBOM`` or ``VBOM`` term names a pumping-station code, not a hydro one,
+    and resolves through this map.
+
+    Raises:
+        FieldParseError: two ``UE`` records declare one code.
     """
     ue = as_frame(dadger.ue(df=True))
     if ue is None or ue.empty:
         return {}
     codes = sorted(int(c) for c in ue["codigo_usina"])
-    return {code: station_id for station_id, code in enumerate(codes)}
+    refuse_repeated_codes(
+        codes, path="dadger.rvN", field="UE codigo_usina", entity="pumping station"
+    )
+    return {code: code for code in codes}
 
 
 def convert_pumping_stations(
@@ -815,8 +819,7 @@ def convert_pumping_stations(
 
     Water is lifted from the downstream plant to the upstream one; both
     must be operated plants. Station ids come from
-    :func:`pumping_station_id_map`, the single authority for ``UE`` id
-    assignment.
+    :func:`pumping_station_id_map`.
     """
     dadger = case.dadger
     ue = as_frame(dadger.ue(df=True))

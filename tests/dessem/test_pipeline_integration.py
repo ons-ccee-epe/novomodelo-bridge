@@ -129,9 +129,9 @@ def _make_manifest(n_stages: int = 3, n_pools: int = 4) -> PolicyManifest:
 def _make_slots(
     n_hydros: int, entity_ids: tuple[int, ...] | None = None
 ) -> tuple[EntitySlotRecord, ...]:
-    """Storage slots only (no GNL), for hydro ids 1..n unless *entity_ids* says."""
+    """Storage slots only (no GNL), for hydro ids 101..100+n unless *entity_ids* says."""
     sentinel = -2147483648
-    ids = entity_ids if entity_ids is not None else tuple(range(1, n_hydros + 1))
+    ids = entity_ids if entity_ids is not None else tuple(range(101, 101 + n_hydros))
     return tuple(
         EntitySlotRecord(
             entity_type=0,
@@ -269,7 +269,7 @@ class TestPipelineIntegration:
         tmp_path: Path,
     ) -> None:
         # novomodelo orders plants by start date before id, so slots can run 3, 1, 2.
-        slots = _make_slots(3, entity_ids=(3, 1, 2))
+        slots = _make_slots(3, entity_ids=(103, 101, 102))
         pools = {i: _make_pool(i, i, i, slots, n_pieces=5) for i in range(3)}
         output_dir = tmp_path / "dessem_fcf"
 
@@ -295,19 +295,19 @@ class TestPipelineIntegration:
         [
             pytest.param(
                 {
-                    1: SourceHydro(code=101, name="UHE_A"),
-                    2: SourceHydro(code=102, name="UHE_B"),
+                    101: SourceHydro(code=101, name="UHE_A"),
+                    102: SourceHydro(code=102, name="UHE_B"),
                 },
-                "the deck converts 2 hydro plants but the case holds 3",
+                "the deck converts 2 hydro plants and the case holds 3",
                 id="plant-set",
             ),
             pytest.param(
                 {
-                    1: SourceHydro(code=101, name="UHE_A"),
-                    2: SourceHydro(code=102, name="UHE_X"),
-                    3: SourceHydro(code=103, name="UHE_C"),
+                    101: SourceHydro(code=101, name="UHE_A"),
+                    102: SourceHydro(code=102, name="UHE_X"),
+                    103: SourceHydro(code=103, name="UHE_C"),
                 },
-                "1 hydro plant names differ",
+                r"names only the deck holds: \['UHE_X'\]",
                 id="plant-name",
             ),
         ],
@@ -465,7 +465,7 @@ class TestPipelineIntegration:
 def _bucket(start: int, end: int) -> EntitySlotRecord:
     return EntitySlotRecord(
         entity_type=3,
-        entity_id=1,
+        entity_id=101,
         subindex=0,
         was_active=True,
         reference_date=UNDATED,
@@ -1049,7 +1049,7 @@ class _GnlScenario:
 
     slots: tuple[EntitySlotRecord, ...] = _GNL_SLOTS
     zero_gnl_b_in_first_cut: bool = False
-    gnl_b_bus: int = 2
+    gnl_b_bus: int = 3
     gnl_b_lead_time_hours: float = 1512.0
 
 
@@ -1107,6 +1107,161 @@ def _export_gnl(
 
 def _with_code(diagnostics: list[dx.Diagnostic], code: str) -> list[dx.Diagnostic]:
     return [d for d in diagnostics if d.code == code]
+
+
+#: The ids a case converted before ids took the deck's codes gives the
+#: entities of `gnl_case_dir`: hydros and buses by position in ascending code
+#: order, the transhipment bus last, and the GNL plants after the other thermals.
+_POSITION_HYDRO_IDS = {101: 0, 102: 1, 103: 2}
+_POSITION_THERMAL_IDS = {101: 0, 100: 1, 102: 2}
+_POSITION_BUS_IDS = {1: 0, 2: 1, 3: 2, 4: 3, 11: 4, 6: 5}
+
+
+def _renumber_by_position(case_dir: Path) -> None:
+    def rewrite(relative: str, edit: Any) -> None:
+        path = case_dir / relative
+        document = json.loads(path.read_text(encoding="utf-8"))
+        edit(document)
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    def hydros(document: dict[str, Any]) -> None:
+        for hydro in document["hydros"]:
+            hydro["id"] = _POSITION_HYDRO_IDS[hydro["id"]]
+            if hydro["downstream_id"] is not None:
+                hydro["downstream_id"] = _POSITION_HYDRO_IDS[hydro["downstream_id"]]
+
+    def thermals(document: dict[str, Any]) -> None:
+        for thermal in document["thermals"]:
+            thermal["id"] = _POSITION_THERMAL_IDS[thermal["id"]]
+            thermal["bus_id"] = _POSITION_BUS_IDS[thermal["bus_id"]]
+
+    def buses(document: dict[str, Any]) -> None:
+        for bus in document["buses"]:
+            bus["id"] = _POSITION_BUS_IDS[bus["id"]]
+
+    def commitments(document: dict[str, Any]) -> None:
+        for window in document["past_anticipated_commitments"]:
+            window["thermal_id"] = _POSITION_THERMAL_IDS[window["thermal_id"]]
+
+    rewrite("system/hydros.json", hydros)
+    rewrite("system/thermals.json", thermals)
+    rewrite("system/buses.json", buses)
+    rewrite("initial_conditions.json", commitments)
+
+
+def _slots_by_position(
+    slots: tuple[EntitySlotRecord, ...],
+) -> tuple[EntitySlotRecord, ...]:
+    return tuple(
+        replace(
+            slot,
+            entity_id=(
+                _POSITION_THERMAL_IDS
+                if slot.entity_type == ENTITY_TYPE_ANTICIPATED_THERMAL
+                else _POSITION_HYDRO_IDS
+            )[slot.entity_id],
+        )
+        for slot in slots
+    )
+
+
+def _written_files(output_dir: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(output_dir).as_posix(): path.read_bytes()
+        for path in sorted(output_dir.rglob("*"))
+        if path.is_file() and path.name != "export_manifest.json"
+    }
+
+
+def _without_header(content: bytes) -> bytes:
+    return content.split(b"\n", 1)[1]
+
+
+class TestCaseNumberedByPosition:
+    """A case converted before ids took the deck's codes exports the same
+    files as the case numbered by code: the export pairs the deck and the case
+    by name."""
+
+    @staticmethod
+    def _export(
+        case_dir: Path, source: SourceDeck, output_dir: Path, *, by_position: bool
+    ) -> tuple[int, list[dx.Diagnostic]]:
+        slots = _slots_by_position(_GNL_SLOTS) if by_position else _GNL_SLOTS
+        pools = {
+            pool_id: _gnl_pool(pool_id, slots, [_gnl_coefficients(k) for k in range(5)])
+            for pool_id in range(3)
+        }
+        return _run_export_on_policy(
+            case_dir, source, output_dir, pools, _make_manifest(), emit_audit_csv=True
+        )
+
+    @pytest.fixture
+    def exports(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]:
+        by_code_dir = tmp_path / "by_code"
+        by_position_dir = tmp_path / "by_position"
+        code_result, code_diagnostics = self._export(
+            gnl_case_dir, gnl_source, by_code_dir, by_position=False
+        )
+        _renumber_by_position(gnl_case_dir)
+        position_result, position_diagnostics = self._export(
+            gnl_case_dir, gnl_source, by_position_dir, by_position=True
+        )
+        assert (code_result, position_result) == (0, 0)
+        return by_code_dir, by_position_dir, code_diagnostics, position_diagnostics
+
+    def test_the_dessem_files_are_byte_for_byte_the_same(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        by_code_dir, by_position_dir, _, _ = exports
+
+        by_code = _written_files(by_code_dir)
+        by_position = _written_files(by_position_dir)
+
+        assert by_position.keys() == by_code.keys()
+        dessem_files = [name for name in by_code if not name.startswith("eco/")]
+        assert {"mapcut.rv0", "cortdeco.rv0"} <= set(dessem_files)
+        for name in dessem_files:
+            assert by_position[name] == by_code[name], name
+
+    def test_the_raw_cut_audit_differs_only_in_the_case_ids_of_its_header(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        by_code_dir, by_position_dir, _, _ = exports
+
+        by_code = _written_files(by_code_dir)
+        by_position = _written_files(by_position_dir)
+
+        audits = [name for name in by_code if name.startswith("eco/")]
+        assert audits
+        for name in audits:
+            assert _without_header(by_position[name]) == _without_header(by_code[name])
+        header = by_position[audits[0]].split(b"\n", 1)[0].decode()
+        assert "storage_h0,storage_h1,storage_h2" in header
+
+    def test_the_mapcut_carries_the_deck_codes(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        _, by_position_dir, _, _ = exports
+
+        mapcut = read_mapcut(by_position_dir / "mapcut.rv0")
+
+        assert mapcut.codigos_uhes == (101, 102, 103)
+        assert mapcut.codigos_uhes_jusante == (0, 1, 1)
+
+    def test_the_gnl_rows_name_the_deck_codes_and_submarkets(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        _, _, code_diagnostics, position_diagnostics = exports
+
+        (exported,) = _with_code(position_diagnostics, _EXPORTED)
+
+        assert exported.table is not None
+        assert exported.table.rows == [_GNL_A_ROW, _GNL_B_ROW]
+        assert [(d.code, d.summary) for d in position_diagnostics] == [
+            (d.code, d.summary) for d in code_diagnostics
+        ]
 
 
 class TestGnlDiagnostics:
@@ -1220,7 +1375,7 @@ class TestGnlDiagnostics:
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         result, diagnostics = _export_gnl(
-            gnl_case_dir, gnl_source, tmp_path, _GnlScenario(gnl_b_bus=0)
+            gnl_case_dir, gnl_source, tmp_path, _GnlScenario(gnl_b_bus=1)
         )
 
         assert result == 0
@@ -1272,7 +1427,7 @@ class TestGnlDiagnostics:
         [
             pytest.param(_GnlScenario(), _EXPORTED, id="exported"),
             pytest.param(_GnlScenario(zero_gnl_b_in_first_cut=True), _ZERO, id="zero"),
-            pytest.param(_GnlScenario(gnl_b_bus=0), _REPEATED, id="repeated"),
+            pytest.param(_GnlScenario(gnl_b_bus=1), _REPEATED, id="repeated"),
             pytest.param(
                 _GnlScenario(slots=_UNDATED_GNL_B_SLOTS),
                 _DELIVERY_MISSING,
@@ -1830,23 +1985,23 @@ def _write_initial_storage(case_dir: Path, storage_hm3: dict[int, float]) -> Non
 
 
 def _add_nw_hydro(
-    case_dir: Path, *, entry_stage_id: int | None = 3, uhe_b_downstream: int = 1
+    case_dir: Path, *, entry_stage_id: int | None = 3, uhe_b_downstream: int = 101
 ) -> None:
-    """Add hydro 4, UHE_NW, which drains into hydro 1 and holds 50 hm3."""
+    """Add hydro 104, UHE_NW, which drains into hydro 101 and holds 50 hm3."""
     path = case_dir / "system" / "hydros.json"
     hydros = json.loads(path.read_text(encoding="utf-8"))
     hydros["hydros"][1]["downstream_id"] = uhe_b_downstream
     hydros["hydros"].append(
         {
-            "id": 4,
+            "id": 104,
             "name": "UHE_NW",
-            "downstream_id": 1,
+            "downstream_id": 101,
             "entry_stage_id": entry_stage_id,
             "reservoir": {"min_storage_hm3": 0.0, "max_storage_hm3": 80.0},
         }
     )
     path.write_text(json.dumps(hydros), encoding="utf-8")
-    _write_initial_storage(case_dir, {4: 50.0})
+    _write_initial_storage(case_dir, {104: 50.0})
 
 
 def _nw_source(
@@ -1854,7 +2009,7 @@ def _nw_source(
 ) -> SourceDeck:
     return replace(
         source,
-        hydros={**source.hydros, 4: SourceHydro(code=104, name="UHE_NW")},
+        hydros={**source.hydros, 104: SourceHydro(code=104, name="UHE_NW")},
         dormant_codes=dormant_codes,
     )
 
@@ -1928,7 +2083,7 @@ class TestNeverActiveHydroExport:
         for entry, stage in zip(hydros["hydros"], (None, 1, 2), strict=True):
             entry["entry_stage_id"] = stage
         path.write_text(json.dumps(hydros), encoding="utf-8")
-        _write_initial_storage(synthetic_case_dir, {1: 10.0, 2: 20.0, 3: 30.0})
+        _write_initial_storage(synthetic_case_dir, {101: 10.0, 102: 20.0, 103: 30.0})
         declared = _export_pair(
             synthetic_case_dir, synthetic_source, pools, tmp_path / "declared"
         )
@@ -1945,20 +2100,25 @@ class TestNeverActiveHydroExport:
         ),
         [
             pytest.param(
-                (), 3, 1, False, "hydro 4 (UHE_NW, plant 104)", id="outside-the-nw-set"
+                (),
+                3,
+                101,
+                False,
+                "hydro 104 (UHE_NW, plant 104)",
+                id="outside-the-nw-set",
             ),
             pytest.param(
-                (104,), None, 1, False, "hydro 4 (UHE_NW, plant 104)", id="nw-kept"
+                (104,), None, 101, False, "hydro 104 (UHE_NW, plant 104)", id="nw-kept"
             ),
             pytest.param(
-                (104,), 3, 4, False, "hydro 2 (UHE_B, plant 102)", id="drained-into"
+                (104,), 3, 104, False, "hydro 102 (UHE_B, plant 102)", id="drained-into"
             ),
             pytest.param(
                 (104,),
                 3,
-                1,
+                101,
                 True,
-                "pool 0 prices a transit bucket of hydro 4",
+                "pool 0 prices a transit bucket of hydro 104",
                 id="priced-transit-bucket",
             ),
         ],
@@ -1980,7 +2140,7 @@ class TestNeverActiveHydroExport:
             uhe_b_downstream=uhe_b_downstream,
         )
         bucket = (_bucket(20260108, 20260115),) if priced_bucket else ()
-        slots = _make_slots(4) + tuple(replace(b, entity_id=4) for b in bucket)
+        slots = _make_slots(4) + tuple(replace(b, entity_id=104) for b in bucket)
         pools = {i: _make_pool(i, i, i, slots, n_pieces=5) for i in range(3)}
         output_dir = tmp_path / "dessem_fcf"
 
@@ -2015,12 +2175,12 @@ def _set_min_storage(case_dir: Path, min_storage_hm3: dict[int, float]) -> None:
 
 # UHE_A keeps a reservoir above 20 hm3; UHE_C runs of the river, its minimum
 # equal to its 150 hm3 maximum.
-_MIN_STORAGE_HM3 = {1: 20.0, 3: 150.0}
+_MIN_STORAGE_HM3 = {101: 20.0, 103: 150.0}
 
 
 def _priced_pools() -> dict[int, StageCutPool]:
     """Storage of UHE_C, UHE_A and UHE_B in that slot order, GNL and in-transit water."""
-    return _travel_time_pools(*_GNL_SLOTS[3:], storage_ids=(3, 1, 2))
+    return _travel_time_pools(*_GNL_SLOTS[3:], storage_ids=(103, 101, 102))
 
 
 def _written_node_and_piece(
@@ -2127,7 +2287,7 @@ class TestUsefulVolumeRhs:
         self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _add_nw_hydro(synthetic_case_dir)
-        _set_min_storage(synthetic_case_dir, {**_MIN_STORAGE_HM3, 4: 5.0})
+        _set_min_storage(synthetic_case_dir, {**_MIN_STORAGE_HM3, 104: 5.0})
         pools = {i: _make_pool(i, i, i, _make_slots(4), n_pieces=5) for i in range(3)}
 
         cortdeco = _export_cortdeco(
@@ -2163,8 +2323,8 @@ class TestUsefulVolumeRhs:
 
 # UHE_A's dated minimum volume drops from the third stage, as an AC VOLMIN
 # record does; UHE_B's drops too. UHE_C, run of the river, has no series.
-_STAGE_MIN_STORAGE_HM3 = {1: (100.0, 100.0, 40.0), 2: (6.0, 6.0, 5.0)}
-_ENVELOPE_MIN_STORAGE_HM3 = {1: 40.0, 2: 5.0, 3: 150.0}
+_STAGE_MIN_STORAGE_HM3 = {101: (100.0, 100.0, 40.0), 102: (6.0, 6.0, 5.0)}
+_ENVELOPE_MIN_STORAGE_HM3 = {101: 40.0, 102: 5.0, 103: 150.0}
 
 
 class TestStageMinimumRhs:
@@ -2198,8 +2358,8 @@ class TestStageMinimumRhs:
                 piece,
                 {
                     0: 150.0,
-                    1: _STAGE_MIN_STORAGE_HM3[1][stage],
-                    2: _STAGE_MIN_STORAGE_HM3[2][stage],
+                    1: _STAGE_MIN_STORAGE_HM3[101][stage],
+                    2: _STAGE_MIN_STORAGE_HM3[102][stage],
                 },
             )
 
@@ -2207,7 +2367,7 @@ class TestStageMinimumRhs:
         self, case_dir: Path, source: SourceDeck, tmp_path: Path
     ) -> None:
         pools = _priced_pools()
-        _set_min_storage(case_dir, {3: 120.0})
+        _set_min_storage(case_dir, {103: 120.0})
 
         cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "out")
 
@@ -2217,15 +2377,15 @@ class TestStageMinimumRhs:
                 piece,
                 {
                     0: 120.0,
-                    1: _STAGE_MIN_STORAGE_HM3[1][stage],
-                    2: _STAGE_MIN_STORAGE_HM3[2][stage],
+                    1: _STAGE_MIN_STORAGE_HM3[101][stage],
+                    2: _STAGE_MIN_STORAGE_HM3[102][stage],
                 },
             )
 
     def test_a_deck_with_another_number_of_stages_fails_the_export(
         self, case_dir: Path, source: SourceDeck, tmp_path: Path
     ) -> None:
-        shorter = replace(source, reservoir_min_storage_hm3={1: (100.0, 40.0)})
+        shorter = replace(source, reservoir_min_storage_hm3={101: (100.0, 40.0)})
 
         result, diagnostics = _run_export_on_policy(
             case_dir, shorter, tmp_path / "out", _priced_pools(), _make_manifest()
@@ -2249,7 +2409,7 @@ class TestStageMinimumRhs:
             i: _make_pool(i, i, stage if i == 2 else i, _make_slots(3), n_pieces=5)
             for i in range(3)
         }
-        source = replace(synthetic_source, reservoir_min_storage_hm3={1: (1.0,) * 3})
+        source = replace(synthetic_source, reservoir_min_storage_hm3={101: (1.0,) * 3})
 
         result, diagnostics = _run_export_on_policy(
             synthetic_case_dir, source, tmp_path / "out", pools, _make_manifest()

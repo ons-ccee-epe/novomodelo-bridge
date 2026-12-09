@@ -960,7 +960,7 @@ def hydro_with_group(
     Parameters
     ----------
     hydro_id:
-        The Novomodelo 0-based hydro id.
+        The Novomodelo hydro id, the deck's plant code.
     bus_id:
         The plant's bus id, written to ``unit_groups[0].bus_id``.
     name:

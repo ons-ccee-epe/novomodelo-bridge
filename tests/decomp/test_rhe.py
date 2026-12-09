@@ -182,7 +182,7 @@ def test_emit_rhe_generics_absolute_limit_becomes_mwh_bound() -> None:
     assert result is not None
     [constraint] = result.constraints
     assert constraint["name"] == "RHE_100"
-    assert constraint["expression"] == "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
+    assert constraint["expression"] == "@rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
     assert set(constraint) == {"id", "name", "description", "expression", "slack"}
     assert constraint["slack"] == {
         "enabled": True,
@@ -229,8 +229,8 @@ def test_emit_rhe_generics_percentage_rhs_is_the_maximum_useful_energy() -> None
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
-        " >= @pct_rhe101 * @earm_max_mwh_h0"
+        "@rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
+        " >= @pct_rhe101 * @earm_max_mwh_h5"
     )
     # 20 % of novomodelo's maximum useful stored energy.
     assert result.per_stage_parameters == {"pct_rhe101": [pytest.approx(0.2)]}
@@ -277,9 +277,9 @@ def test_emit_rhe_generics_two_reservoir_cascade() -> None:
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
-        " + @rho_acum_mwh_h1 * hydro_useful_volume_final(1)"
-        " >= @pct_rhe102 * (@earm_max_mwh_h0 + @earm_max_mwh_h1)"
+        "@rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
+        " + @rho_acum_mwh_h6 * hydro_useful_volume_final(6)"
+        " >= @pct_rhe102 * (@earm_max_mwh_h5 + @earm_max_mwh_h6)"
     )
 
 
@@ -316,7 +316,7 @@ def test_emit_rhe_generics_run_of_river_excluded() -> None:
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
+        "@rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
     )
 
 
@@ -343,7 +343,7 @@ def test_emit_rhe_generics_weekly_regulating_reservoir_participates() -> None:
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
+        "@rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
     )
 
 
@@ -564,8 +564,8 @@ def test_emit_rhe_generics_negative_cm_sign_subtracts() -> None:
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
-        " - @rho_acum_mwh_h1 * hydro_useful_volume_final(1)"
+        "@rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
+        " - @rho_acum_mwh_h6 * hydro_useful_volume_final(6)"
     )
 
 
@@ -828,26 +828,26 @@ def test_emit_rhe_generics_coupled_own_ree_stops_at_the_cut() -> None:
     by_name, params = _emit_coupled(tipo_limite=1)
 
     assert by_name["RHE_201"]["expression"] == (
-        "@rho_chain_mwh_h0 * hydro_useful_volume_final(0)"
-        " + @rho_eq_mwh_h1 * hydro_useful_volume_final(1)"
-        " + @rho_acum_mwh_h3 * hydro_useful_volume_final(3)"
+        "@rho_chain_mwh_h1 * hydro_useful_volume_final(1)"
+        " + @rho_eq_mwh_h2 * hydro_useful_volume_final(2)"
+        " + @rho_acum_mwh_h7 * hydro_useful_volume_final(7)"
     )
-    assert params["rho_chain_mwh_h0"] == "@rho_eq_mwh_h0 + @rho_eq_mwh_h1"
+    assert params["rho_chain_mwh_h1"] == "@rho_eq_mwh_h1 + @rho_eq_mwh_h2"
 
 
 def test_emit_rhe_generics_reservoir_without_ez_is_not_cut() -> None:
     by_name, _ = _emit_coupled(tipo_limite=1)
 
-    assert "hydro_useful_volume_final(3)" not in by_name["RHE_202"]["expression"]
+    assert "hydro_useful_volume_final(7)" not in by_name["RHE_202"]["expression"]
 
 
 def test_emit_rhe_generics_coupled_downstream_ree_counts_the_cut_reservoirs() -> None:
     by_name, _ = _emit_coupled(tipo_limite=1)
 
     assert by_name["RHE_202"]["expression"] == (
-        "@rho_acum_mwh_h2 * hydro_useful_volume_final(0)"
-        " + @rho_acum_mwh_h2 * hydro_useful_volume_final(1)"
-        " + @rho_acum_mwh_h2 * hydro_useful_volume_final(2)"
+        "@rho_acum_mwh_h5 * hydro_useful_volume_final(1)"
+        " + @rho_acum_mwh_h5 * hydro_useful_volume_final(2)"
+        " + @rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
     )
 
 
@@ -855,25 +855,25 @@ def test_emit_rhe_generics_coupled_maximum_scales_the_useful_range_by_ez() -> No
     by_name, params = _emit_coupled(tipo_limite=2)
 
     assert by_name["RHE_202"]["expression"].split(" >= ")[1] == (
-        "@pct_rhe202 * (@earm_max_ez_mwh_h0 + @earm_max_ez_mwh_h1 + @earm_max_mwh_h2)"
-    )
-    assert params["earm_max_ez_mwh_h0"] == (
-        "0.5 * (@max_storage_h0 - @min_storage_h0) * @rho_acum_mwh_h2"
+        "@pct_rhe202 * (@earm_max_ez_mwh_h1 + @earm_max_ez_mwh_h2 + @earm_max_mwh_h5)"
     )
     assert params["earm_max_ez_mwh_h1"] == (
-        "(@max_storage_h1 - @min_storage_h1) * @rho_acum_mwh_h2"
+        "0.5 * (@max_storage_h1 - @min_storage_h1) * @rho_acum_mwh_h5"
     )
-    assert params["earm_max_chain_mwh_h0"] == (
-        "(@max_storage_h0 - @min_storage_h0) * @rho_chain_mwh_h0"
+    assert params["earm_max_ez_mwh_h2"] == (
+        "(@max_storage_h2 - @min_storage_h2) * @rho_acum_mwh_h5"
+    )
+    assert params["earm_max_chain_mwh_h1"] == (
+        "(@max_storage_h1 - @min_storage_h1) * @rho_chain_mwh_h1"
     )
 
 
 def test_emit_rhe_generics_zero_ez_gives_the_downstream_ree_no_share() -> None:
     by_name, _ = _emit_coupled(tipo_limite=1, ez_fractions={1: 0.0, 2: 1.0})
 
-    assert "hydro_useful_volume_final(0)" not in by_name["RHE_202"]["expression"]
+    assert "hydro_useful_volume_final(1)" not in by_name["RHE_202"]["expression"]
     assert by_name["RHE_201"]["expression"].startswith(
-        "@rho_chain_mwh_h0 * hydro_useful_volume_final(0)"
+        "@rho_chain_mwh_h1 * hydro_useful_volume_final(1)"
     )
 
 
@@ -953,8 +953,8 @@ def test_emit_rhe_generics_energy_link_through_a_plant_outside_the_configuration
     )
 
     assert result is not None
-    assert result.expression_parameters["rho_chain_mwh_h0"] == (
-        "@rho_eq_mwh_h0 + @rho_eq_mwh_plant9 + @rho_acum_mwh_h1"
+    assert result.expression_parameters["rho_chain_mwh_h1"] == (
+        "@rho_eq_mwh_h1 + @rho_eq_mwh_plant9 + @rho_acum_mwh_h5"
     )
     # AGG's ρ = 0.02 × 100 m head = 2 MW/(m³/s), in MWh/hm³ (× 1e6 / 3600).
     assert result.per_stage_parameters["rho_eq_mwh_plant9"] == [

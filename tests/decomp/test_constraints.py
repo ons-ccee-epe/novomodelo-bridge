@@ -98,32 +98,32 @@ def test_hydro_generation_token_with_bus() -> None:
 
 def test_variable_token_generation(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="generation")
-    assert _variable_token(term, id_map, {}) == "hydro_generation(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_generation(5)"
 
 
 def test_variable_token_thermal_generation(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=3, coefficient=1.0, variable="thermal_generation")
-    assert _variable_token(term, id_map, {}) == "thermal_generation(0)"
+    assert _variable_token(term, id_map, {}) == "thermal_generation(3)"
 
 
 def test_variable_token_qdef(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QDEF")
-    assert _variable_token(term, id_map, {}) == "hydro_outflow(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_outflow(5)"
 
 
 def test_variable_token_qtur(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QTUR")
-    assert _variable_token(term, id_map, {}) == "hydro_turbined(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_turbined(5)"
 
 
 def test_variable_token_qver(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QVER")
-    assert _variable_token(term, id_map, {}) == "hydro_spillage(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_spillage(5)"
 
 
 def test_variable_token_qdes(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QDES")
-    assert _variable_token(term, id_map, {}) == "hydro_diversion(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_diversion(5)"
 
 
 def test_variable_token_qbom(id_map: DecompIdMap) -> None:
@@ -133,7 +133,7 @@ def test_variable_token_qbom(id_map: DecompIdMap) -> None:
 
 def test_variable_token_varm(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="VARM")
-    assert _variable_token(term, id_map, {}) == "hydro_storage(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_storage(5)"
 
 
 def test_variable_token_interchange_raises(id_map: DecompIdMap) -> None:
@@ -144,12 +144,12 @@ def test_variable_token_interchange_raises(id_map: DecompIdMap) -> None:
 
 def test_variable_token_vdef(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="VDEF")
-    assert _variable_token(term, id_map, {}) == "hydro_outflow_volume(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_outflow_volume(5)"
 
 
 def test_variable_token_vdes(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="VDES")
-    assert _variable_token(term, id_map, {}) == "hydro_diversion_volume(0)"
+    assert _variable_token(term, id_map, {}) == "hydro_diversion_volume(5)"
 
 
 def test_variable_token_vbom(id_map: DecompIdMap) -> None:
@@ -178,12 +178,12 @@ def test_build_fi_line_map_round_trip() -> None:
 
 @pytest.fixture
 def fi_id_map() -> DecompIdMap:
-    """SE -> 0, S -> 1, IV (transhipment) -> 2."""
+    """SE -> 1, S -> 2, IV (transhipment) -> 6."""
     return DecompIdMap(bus_codes=(1, 2), bus_names=("SE", "S"))
 
 
 def test_resolve_fi_term_direct_match(fi_id_map: DecompIdMap) -> None:
-    line_map = {(0, 2): 1}
+    line_map = {(1, 6): 1}
     term = ConstraintTerm(
         code=0,
         coefficient=1.0,
@@ -195,7 +195,7 @@ def test_resolve_fi_term_direct_match(fi_id_map: DecompIdMap) -> None:
 
 
 def test_resolve_fi_term_reverse_match(fi_id_map: DecompIdMap) -> None:
-    line_map = {(0, 2): 1}
+    line_map = {(1, 6): 1}
     term = ConstraintTerm(
         code=0,
         coefficient=1.0,
@@ -209,7 +209,7 @@ def test_resolve_fi_term_reverse_match(fi_id_map: DecompIdMap) -> None:
 def test_resolve_fi_term_without_a_line_leaves_the_term_out(
     fi_id_map: DecompIdMap,
 ) -> None:
-    line_map = {(0, 2): 1}
+    line_map = {(1, 6): 1}
     term = ConstraintTerm(
         code=0,
         coefficient=1.0,
@@ -228,7 +228,7 @@ def test_resolve_fi_term_without_a_line_leaves_the_term_out(
 
 
 def test_resolve_fi_term_unknown_name_is_unresolved(fi_id_map: DecompIdMap) -> None:
-    line_map = {(0, 2): 1}
+    line_map = {(1, 6): 1}
     term = ConstraintTerm(
         code=0,
         coefficient=1.0,
@@ -427,7 +427,7 @@ def test_emit_re_generics_mixed_hydro_interchange_round_trip(
         per_block=True,
     )
     census = _census(record)
-    line_map = {(0, 1): 3}
+    line_map = {(1, 6): 3}
     calendar = [_stage(0, 1)]
 
     result = emit_re_generics(
@@ -442,7 +442,7 @@ def test_emit_re_generics_mixed_hydro_interchange_round_trip(
     assert result is not None
     assert len(result.constraints) == 1
     constraint = result.constraints[0]
-    assert constraint["expression"] == "hydro_generation(0) - line_direct(3)"
+    assert constraint["expression"] == "hydro_generation(5) - line_direct(3)"
     assert constraint["slack"] == soft_slack(45000.0, "per_hour")
     assert set(constraint) == {"id", "name", "description", "expression", "slack"}
 
@@ -567,7 +567,7 @@ def test_emit_re_generics_leaves_an_fi_term_on_no_line_out() -> None:
         )
 
     assert result is not None
-    assert [c["expression"] for c in result.constraints] == ["hydro_generation(0)"]
+    assert [c["expression"] for c in result.constraints] == ["hydro_generation(5)"]
     assert [(d.code, d.severity) for d in collected] == [
         ("decomp-re-term-interchange-no-line", Severity.INFO)
     ]
@@ -721,7 +721,7 @@ def test_emit_re_generics_hydro_and_contract_terms(id_map: DecompIdMap) -> None:
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "hydro_generation(0) - 0.5 * contract_export(2)"
+        "hydro_generation(5) - 0.5 * contract_export(2)"
     )
 
 
@@ -812,7 +812,7 @@ def test_emit_rhq_rhv_generics_rhq_multi_term_round_trip(
     assert result is not None
     assert len(result.constraints) == 1
     constraint = result.constraints[0]
-    assert constraint["expression"] == "hydro_outflow(0) + hydro_diversion(0)"
+    assert constraint["expression"] == "hydro_outflow(182) + hydro_diversion(182)"
     assert constraint["slack"] == soft_slack(45000.0, "per_hour")
 
     rows = result.bounds.to_pylist()
@@ -885,7 +885,7 @@ def test_emit_rhq_rhv_generics_rhv_multi_varm_additive_floor() -> None:
     assert result is not None
     assert len(result.constraints) == 1
     constraint = result.constraints[0]
-    assert constraint["expression"] == "hydro_storage(0) + hydro_storage(1)"
+    assert constraint["expression"] == "hydro_storage(5) + hydro_storage(6)"
     assert set(constraint) == {"id", "name", "description", "expression", "slack"}
 
     rows = result.bounds.to_pylist()
@@ -922,7 +922,7 @@ def test_emit_rhq_rhv_generics_rhv_vdef_is_one_stage_volume_row(
 
     assert result is not None
     constraint = result.constraints[0]
-    assert constraint["expression"] == "hydro_outflow_volume(0)"
+    assert constraint["expression"] == "hydro_outflow_volume(182)"
     assert constraint["slack"] == soft_slack(12_500_000.0, "per_unit")
     rows = result.bounds.to_pylist()
     assert len(rows) == 1
@@ -961,7 +961,7 @@ def test_emit_rhq_rhv_generics_rhv_floor_offsets_only_the_varm_terms() -> None:
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "hydro_storage(0) - hydro_outflow_volume(1)"
+        "hydro_storage(5) - hydro_outflow_volume(6)"
     )
     rows = result.bounds.to_pylist()
     assert (rows[0]["bound_lower"], rows[0]["bound_upper"]) == (110.0, 150.0)
@@ -1026,7 +1026,7 @@ def test_emit_rhq_rhv_generics_late_term_reads_a_per_stage_parameter(
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "hydro_turbined(0) + @coef_hq119_t1 * hydro_turbined(1)"
+        "hydro_turbined(275) + @coef_hq119_t1 * hydro_turbined(277)"
     )
     assert result.per_stage_parameters == {"coef_hq119_t1": [0.0, 1.0, 1.0]}
 
@@ -1064,7 +1064,7 @@ def test_emit_rhq_rhv_generics_rhv_varm_floor_uses_the_stage_coefficient() -> No
 
     assert result is not None
     assert result.constraints[0]["expression"] == (
-        "hydro_storage(0) + @coef_hv7_t1 * hydro_storage(1)"
+        "hydro_storage(5) + @coef_hv7_t1 * hydro_storage(6)"
     )
     assert result.per_stage_parameters == {"coef_hv7_t1": [1.0, 2.0]}
     lowers = [row["bound_lower"] for row in result.bounds.to_pylist()]

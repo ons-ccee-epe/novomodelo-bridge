@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.core.case_identity import EntityNames, pair_by_name
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
@@ -22,38 +23,30 @@ from tests.newave.conftest import (
 
 
 class TestNewaveIdMap:
-    def test_bus_id_remapping(self) -> None:
+    def test_bus_id_is_the_subsystem_code(self) -> None:
         id_map = NewaveIdMap(
             subsystem_ids=[3, 1, 4, 2],
             hydro_codes=[],
             thermal_codes=[],
         )
-        assert id_map.bus_id(1) == 0
-        assert id_map.bus_id(2) == 1
-        assert id_map.bus_id(3) == 2
-        assert id_map.bus_id(4) == 3
+        assert [id_map.bus_id(code) for code in (1, 2, 3, 4)] == [1, 2, 3, 4]
 
-    def test_hydro_id_remapping_sorts_by_code(self) -> None:
-        # Hydro Novomodelo IDs follow ascending codigo_usina (hidr.dat registry order),
-        # not the order the codes are passed in.
+    def test_hydro_id_is_the_plant_code(self) -> None:
+        # A plant keeps its codigo_usina as id whatever order the codes come in.
         id_map = NewaveIdMap(
             subsystem_ids=[],
             hydro_codes=[10, 5, 20],
             thermal_codes=[],
         )
-        assert id_map.hydro_id(5) == 0
-        assert id_map.hydro_id(10) == 1
-        assert id_map.hydro_id(20) == 2
+        assert [id_map.hydro_id(code) for code in (5, 10, 20)] == [5, 10, 20]
 
-    def test_thermal_id_remapping(self) -> None:
+    def test_thermal_id_is_the_plant_code(self) -> None:
         id_map = NewaveIdMap(
             subsystem_ids=[],
             hydro_codes=[],
             thermal_codes=[7, 3, 15],
         )
-        assert id_map.thermal_id(3) == 0
-        assert id_map.thermal_id(7) == 1
-        assert id_map.thermal_id(15) == 2
+        assert [id_map.thermal_id(code) for code in (3, 7, 15)] == [3, 7, 15]
 
     def test_unknown_key_raises_key_error(self) -> None:
         id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1], thermal_codes=[1])
@@ -70,6 +63,31 @@ class TestNewaveIdMap:
             subsystem_ids=[], hydro_codes=[30, 10, 20], thermal_codes=[]
         )
         assert id_map.all_hydro_codes == [10, 20, 30]
+
+    def test_paired_with_a_case_numbered_by_position_answers_its_ids(self) -> None:
+        deck = NewaveIdMap(
+            subsystem_ids=[11, 1, 2], hydro_codes=[275, 6], thermal_codes=[86]
+        )
+        ids = pair_by_name(
+            EntityNames(
+                hydros={6: "FURNAS", 275: "TUCURUI"},
+                thermals={86: "ST.CRUZ NOVA"},
+                buses={1: "SUDESTE", 2: "SUL", 11: "NOFICT1"},
+            ),
+            EntityNames(
+                hydros={0: "FURNAS", 1: "TUCURUI"},
+                thermals={0: "ST.CRUZ NOVA"},
+                buses={0: "SUDESTE", 1: "SUL", 2: "NOFICT1"},
+            ),
+        )
+
+        id_map = deck.with_case_ids(ids)
+
+        assert [id_map.hydro_id(code) for code in (6, 275)] == [0, 1]
+        assert id_map.thermal_id(86) == 0
+        assert [id_map.bus_id(code) for code in (1, 2, 11)] == [0, 1, 2]
+        assert id_map.all_hydro_codes == [6, 275]
+        assert id_map.all_bus_ids == [1, 2, 11]
 
     def test_deterministic_regardless_of_input_order(self) -> None:
         a = NewaveIdMap(subsystem_ids=[2, 1, 3], hydro_codes=[], thermal_codes=[])
@@ -110,7 +128,7 @@ class TestCrossReferenceConsistency:
         buses_result = convert_buses(
             make_case(nw_files, sistema=_make_sistema_mock()),
             id_map,
-            reference_load_mw={0: 2000.0, 1: 1000.0, 2: 0.0},
+            reference_load_mw={1: 2000.0, 2: 1000.0, 99: 0.0},
         )
         hydros_result = convert_hydros(hydro_case, id_map)
         thermals_result = convert_thermals(thermal_case, id_map)
@@ -249,6 +267,20 @@ class TestBuildIdMap:
         id_map = _build_from_frames(pd.DataFrame(rows), _fict_cadastro(rho))
         assert len(id_map.all_hydro_codes) == n_real
 
+    def test_refuses_a_hydro_plant_coded_in_the_auxiliary_range(self) -> None:
+        """A plant coded 1000 or above would read as an auxiliary coupling plant."""
+        from novomodelo_bridge.core.errors import UnsupportedSourceError
+
+        confhd_df = _make_confhd_df()
+        confhd_df.loc[1, "codigo_usina"] = 1000
+        confhd_df["codigo_usina_jusante"] = [pd.NA, pd.NA]
+
+        with pytest.raises(UnsupportedSourceError, match="not converted yet") as caught:
+            _build_from_frames(confhd_df, pd.DataFrame())
+
+        assert "confhd.dat" in str(caught.value)
+        assert "[1000]" in str(caught.value)
+
     def test_no_fictitious_plants_proceeds_normally(self) -> None:
         """When no FICT. plants exist, all existing plants are included."""
         # Standard two-plant fixture, no FICT.
@@ -284,6 +316,22 @@ class TestDeficitBlockCodes:
         assert refused.value.path == "sistema.dat"
         assert refused.value.field == "NUM"
         assert "submarket named 'S' no readable code" in str(refused.value)
+
+    def test_a_submarket_declared_twice_is_refused(self) -> None:
+        from novomodelo_bridge.newave.id_map import deficit_block_codes
+
+        deficit = _make_deficit_df(n_patamares=2)
+        twice = pd.concat(
+            [deficit, deficit[deficit["codigo_submercado"] == 2]], ignore_index=True
+        )
+
+        with pytest.raises(
+            FieldParseError, match=r"submarket codes \[2\] more than once"
+        ) as refused:
+            deficit_block_codes(twice)
+
+        assert refused.value.path == "sistema.dat"
+        assert refused.value.field == "NUM"
 
     def test_the_id_map_refuses_a_row_without_a_readable_code(self) -> None:
         with pytest.raises(FieldParseError, match="submarket named 'S' no readable"):

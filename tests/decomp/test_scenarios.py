@@ -217,9 +217,9 @@ class TestNwInflowSplit:
             _split_id_map(1, 2, 3, dormant=(1,)),
         )
 
-        assert _series(table, 0) == [30.0, 40.0, 50.0, 60.0]
-        assert _series(table, 1) == [21.0, 24.0, 10.0, 16.0]
-        assert _series(table, 2) == [7.0] * 4
+        assert _series(table, 1) == [30.0, 40.0, 50.0, 60.0]
+        assert _series(table, 2) == [21.0, 24.0, 10.0, 16.0]
+        assert _series(table, 3) == [7.0] * 4
         assert warnings == []
 
     def test_a_gap_above_one_m3s_falls_back_for_the_whole_group_with_one_warning(
@@ -230,8 +230,8 @@ class TestNwInflowSplit:
             _split_id_map(1, 2, 3, dormant=(1,)),
         )
 
-        assert _series(table, 0) == [0.0] * 4
-        assert _series(table, 1) == [50.0, 65.0, 61.5, 75.0]
+        assert _series(table, 1) == [0.0] * 4
+        assert _series(table, 2) == [50.0, 65.0, 61.5, 75.0]
         [warning] = warnings
         assert warning.severity is Severity.WARNING
         assert warning.table is not None
@@ -246,8 +246,8 @@ class TestNwInflowSplit:
             _split_id_map(1, 2, 3, dormant=(1,)),
         )
 
-        assert _series(table, 0) == [30.0, 40.0, 50.0, 60.0]
-        assert _series(table, 1) == [20.0, 25.0, 10.0, 15.0]
+        assert _series(table, 1) == [30.0, 40.0, 50.0, 60.0]
+        assert _series(table, 2) == [20.0, 25.0, 10.0, 15.0]
         assert warnings == []
 
     def test_an_nw_operation_value_above_one_m3s_falls_back_for_the_whole_group_with_one_warning(
@@ -258,8 +258,8 @@ class TestNwInflowSplit:
             _split_id_map(1, 2, 3, dormant=(1,)),
         )
 
-        assert _series(table, 0) == [0.0, 1.5, 0.0, 0.0]
-        assert _series(table, 1) == [50.0, 65.0, 60.0, 75.0]
+        assert _series(table, 1) == [0.0, 1.5, 0.0, 0.0]
+        assert _series(table, 2) == [50.0, 65.0, 60.0, 75.0]
         [warning] = warnings
         assert warning.table is not None
         assert warning.table.rows == [[2, "ABSORBER", "1", 0.0, 1.5]]
@@ -273,8 +273,8 @@ class TestNwInflowSplit:
 
         table, warnings = _convert(vazoes, _split_id_map(1, 2, 3, 5, dormant=(1, 5)))
 
-        assert _series(table, 0) == [30.0, 40.0, 50.0, 60.0]
-        assert _series(table, 3) == [9.0] * 4
+        assert _series(table, 1) == [30.0, 40.0, 50.0, 60.0]
+        assert _series(table, 5) == [9.0] * 4
         [warning] = warnings
         assert warning.table is not None
         assert warning.table.rows == [[5, "NWSINK", "5", "-", "-"]]
@@ -321,9 +321,9 @@ class TestNwInflowSplit:
             _split_vazoes(nw=nw), _split_id_map(1, 2, 3, 4, dormant=(1, 4))
         )
 
-        assert _series(table, 0) == [30.0, 40.0, 50.0, 60.0]
-        assert _series(table, 3) == [3.0, 4.0, 5.0, 6.0]
-        assert _series(table, 1) == [20.0, 25.0, 10.0, 15.0]
+        assert _series(table, 1) == [30.0, 40.0, 50.0, 60.0]
+        assert _series(table, 4) == [3.0, 4.0, 5.0, 6.0]
+        assert _series(table, 2) == [20.0, 25.0, 10.0, 15.0]
         assert warnings == []
 
     def test_the_expected_inflows_take_the_split_and_emit_no_warning(self) -> None:

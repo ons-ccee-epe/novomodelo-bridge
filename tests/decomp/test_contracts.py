@@ -386,7 +386,7 @@ def test_convert_energy_contracts_import_base_shape() -> None:
         "id": 0,
         "name": "IMPORTACAO",
         "operational_start_date": calendar[0].start_date.isoformat(),
-        "bus_id": 0,
+        "bus_id": 1,
         "type": "import",
         "price_per_mwh": 200.0,
         "limits": {"min_mw": 0.0, "max_mw": 50.0},

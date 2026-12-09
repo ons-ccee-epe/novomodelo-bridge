@@ -2194,7 +2194,7 @@ def _evaporation_result_comparisons(
                     columns=["Code", "Name", "Series in"],
                     rows=[
                         [
-                            id_map.hydro_codes[hydro_id],
+                            id_map.hydro_code(hydro_id),
                             names.get(hydro_id, ""),
                             "DECOMP" if hydro_id in decomp_ids else "run output",
                         ]

@@ -31,7 +31,7 @@ def _hydro_percentiles_fixture() -> pl.DataFrame:
     """Novomodelo p10/p50/p90 for the two ``_aligned_fixture`` hydro entities."""
     return pl.DataFrame(
         {
-            "entity_id": [0, 1],
+            "entity_id": [10, 20],
             "stage_id": [0, 0],
             "generation_mw_p10": [100.0, 55.0],
             "generation_mw_p50": [110.0, 60.0],
@@ -45,20 +45,20 @@ def _hydro_percentiles_fixture() -> pl.DataFrame:
 
 def _hydro_metadata_fixture() -> dict[int, dict]:
     return {
-        0: {"name": "A", "min_storage_hm3": 20.0},
-        1: {"name": "B", "min_storage_hm3": 10.0},
+        10: {"name": "A", "min_storage_hm3": 20.0},
+        20: {"name": "B", "min_storage_hm3": 10.0},
     }
 
 
 def _hydro_bus_labels_fixture() -> dict[int, frozenset[int]]:
-    return {0: frozenset({0}), 1: frozenset({0})}
+    return {10: frozenset({1}), 20: frozenset({1})}
 
 
 def _plant_bounds_fixture() -> PlantBounds:
     return PlantBounds(
         hydro=pl.DataFrame(
             {
-                "entity_id": [0, 1],
+                "entity_id": [10, 20],
                 "stage_id": [0, 0],
                 "min_storage_hm3": [20.0, 10.0],
                 "max_storage_hm3": [1000.0, 600.0],
@@ -202,13 +202,13 @@ class TestBuildDecompDatasetHydroDetail:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         novomodelo_hydro_meta = dataset.render.novomodelo_hydro_meta
-        assert set(novomodelo_hydro_meta) == {0, 1}
+        assert set(novomodelo_hydro_meta) == {10, 20}
         for entry in novomodelo_hydro_meta.values():
             assert "bus_ids" in entry
-        assert novomodelo_hydro_meta[0]["bus_ids"] == [0]
-        assert novomodelo_hydro_meta[1]["bus_ids"] == [0]
+        assert novomodelo_hydro_meta[10]["bus_ids"] == [1]
+        assert novomodelo_hydro_meta[20]["bus_ids"] == [1]
         # Plant physics from ``read_novomodelo_hydro_metadata`` survive the merge.
-        assert novomodelo_hydro_meta[0]["name"] == "A"
+        assert novomodelo_hydro_meta[10]["name"] == "A"
 
     def test_novomodelo_hydro_meta_bus_ids_empty_when_plant_has_no_label(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -221,8 +221,8 @@ class TestBuildDecompDatasetHydroDetail:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         novomodelo_hydro_meta = dataset.render.novomodelo_hydro_meta
-        assert novomodelo_hydro_meta[0]["bus_ids"] == []
-        assert novomodelo_hydro_meta[1]["bus_ids"] == []
+        assert novomodelo_hydro_meta[10]["bus_ids"] == []
+        assert novomodelo_hydro_meta[20]["bus_ids"] == []
 
     def test_the_plant_bounds_reach_the_render_inputs(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -262,7 +262,7 @@ class TestBuildDecompDatasetHydroDetail:
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
             "read_novomodelo_bus_metadata",
-            lambda *_a, **_k: {0: {"name": "SUDESTE"}},
+            lambda *_a, **_k: {1: {"name": "SUDESTE"}},
         )
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)

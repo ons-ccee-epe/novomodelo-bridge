@@ -64,7 +64,9 @@ class TestRequiredReaders:
     ) -> None:
         sb = pd.DataFrame({"codigo_submercado": [1, 2], "nome_submercado": ["SE", "S"]})
         uh = pd.DataFrame({"codigo_usina": [10, 20], "volume_inicial": [50.0, None]})
-        ct = pd.DataFrame({"codigo_usina": [100]})
+        ct = pd.DataFrame(
+            {"codigo_usina": [100], "codigo_submercado": [1], "estagio": [1]}
+        )
         fake_dadger = _FakeDadger(sb=sb, uh=uh, ct=ct)
 
         canned_calendar = [object()]

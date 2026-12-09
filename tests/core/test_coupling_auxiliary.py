@@ -9,6 +9,7 @@ from novomodelo_bridge.core.coupling_auxiliary import (
     coupling_auxiliary_id,
     coupling_auxiliary_name,
     is_coupling_auxiliary,
+    refuse_auxiliary_range_codes,
 )
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 
@@ -24,6 +25,23 @@ def test_coupling_auxiliary_id_refuses_a_code_the_offset_cannot_hold(
 ) -> None:
     with pytest.raises(UnsupportedSourceError, match="not converted yet"):
         coupling_auxiliary_id(code)
+
+
+def test_refuse_auxiliary_range_codes_accepts_codes_below_the_offset() -> None:
+    refuse_auxiliary_range_codes([1, 500, 999], path="confhd.dat", field="codigo_usina")
+
+
+def test_refuse_auxiliary_range_codes_refuses_a_code_at_the_offset() -> None:
+    with pytest.raises(UnsupportedSourceError, match="not converted yet") as caught:
+        refuse_auxiliary_range_codes(
+            [999, 1000, 1500], path="confhd.dat", field="codigo_usina"
+        )
+
+    assert "confhd.dat" in str(caught.value)
+    assert "[1000, 1500]" in str(caught.value)
+    assert "999" not in str(caught.value)
+    assert caught.value.path == "confhd.dat"
+    assert caught.value.field == "codigo_usina"
 
 
 def test_is_coupling_auxiliary_starts_at_the_offset() -> None:

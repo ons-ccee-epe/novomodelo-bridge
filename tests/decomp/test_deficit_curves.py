@@ -640,13 +640,13 @@ def test_each_deficit_step_is_as_deep_as_its_limit_times_the_load() -> None:
     )
     calendar = _calendar(1)
     id_map = _id_map(1)
-    dp_loads = {(0, 0): (1000.0,)}
+    dp_loads = {(1, 0): (1000.0,)}
 
     (bus,) = bus_deficit_curves(
         _read(dadger, calendar, id_map=id_map), dp_loads, id_map, calendar
     )
 
-    assert bus.bus_id == 0
+    assert bus.bus_id == 1
     assert bus.costs == (1000.0, 2000.0, 3000.0)
     assert bus.depths_mw == (((200.0, 300.0, None),),)
 
@@ -655,10 +655,10 @@ def test_the_override_table_follows_each_stages_own_block_count() -> None:
     calendar = _calendar(3, 2)
     id_map = _id_map(1, 2)
     dp_loads = {
-        (0, 0): (1000.0, 2000.0, 4000.0),
-        (0, 1): (800.0, 1600.0),
-        (1, 0): (400.0, 800.0, 1600.0),
-        (1, 1): (200.0, 400.0),
+        (1, 0): (1000.0, 2000.0, 4000.0),
+        (1, 1): (800.0, 1600.0),
+        (2, 0): (400.0, 800.0, 1600.0),
+        (2, 1): (200.0, 400.0),
     }
 
     table = convert_bus_deficit_overrides(
@@ -688,14 +688,14 @@ def test_no_override_table_when_no_bus_has_two_curves() -> None:
 
     assert [s.code for s in curves.subsystems] == [1, 9]
     buses = bus_deficit_curves(curves, {}, id_map, calendar)
-    assert [bus.bus_id for bus in buses] == [0]
+    assert [bus.bus_id for bus in buses] == [1]
     assert convert_bus_deficit_overrides(curves, {}, id_map, calendar) is None
 
 
 def test_a_stage_without_a_dp_load_has_zero_depth() -> None:
     calendar = _calendar_rv3()
     id_map = _id_map(1)
-    dp_loads = {(0, 1): (1000.0, 2000.0, 4000.0)}
+    dp_loads = {(1, 1): (1000.0, 2000.0, 4000.0)}
 
     table = convert_bus_deficit_overrides(
         _read(_two_curves(1), calendar, id_map=id_map), dp_loads, id_map, calendar
@@ -718,7 +718,7 @@ def test_depth_is_a_share_of_the_dp_only_load() -> None:
     )
     calendar = _calendar_rv3()
     id_map = _id_map(1)
-    dp_loads = {(0, 0): (51259.0, 51387.0, 42510.0)}
+    dp_loads = {(1, 0): (51259.0, 51387.0, 42510.0)}
 
     (bus,) = bus_deficit_curves(
         _read(dadger, calendar, id_map=id_map), dp_loads, id_map, calendar
@@ -737,7 +737,7 @@ def test_a_dp_load_shorter_than_the_stage_block_count_is_an_internal_error() -> 
     with pytest.raises(IndexError):
         bus_deficit_curves(
             _read(_two_curves(1), calendar, id_map=id_map),
-            {(0, 0): (1000.0, 2000.0)},
+            {(1, 0): (1000.0, 2000.0)},
             id_map,
             calendar,
         )

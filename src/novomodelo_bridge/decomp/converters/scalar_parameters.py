@@ -28,8 +28,8 @@ def build_decomp_scalar_parameters(
 ) -> dict:
     """Return the ``generic_parameters.json`` dict for a DECOMP case.
 
-    *hydro_ids* are novomodelo 0-based hydro ids; *per_stage* and *expressions*
-    are the RHE parameters (see
+    *hydro_ids* are novomodelo hydro ids, the deck's plant codes; *per_stage* and
+    *expressions* are the RHE parameters (see
     :func:`~novomodelo_bridge.novomodelo.scalar_parameters.build_scalar_parameters`).
     """
     return build_scalar_parameters(

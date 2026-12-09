@@ -159,14 +159,14 @@ class TestReadCaseInputs:
         _declare_storage(
             synthetic_case_dir,
             [
-                {"hydro_id": 2, "value_hm3": 0.0},
-                {"hydro_id": 1, "value_hm3": 10.0},
+                {"hydro_id": 102, "value_hm3": 0.0},
+                {"hydro_id": 101, "value_hm3": 10.0},
             ],
         )
 
         inputs = read_case_inputs(synthetic_case_dir)
 
-        assert inputs.initial_storage_hm3 == {1: 10.0, 2: 0.0}
+        assert inputs.initial_storage_hm3 == {101: 10.0, 102: 0.0}
         assert inputs.past_anticipated_commitments == weekly_windows(100)
 
     def test_malformed_initial_storage_raises(self, synthetic_case_dir: Path) -> None:
@@ -375,14 +375,14 @@ class TestReadBoundaryConditions:
     def test_boundary_storage_is_read_by_hydro_id(
         self, synthetic_case_dir: Path
     ) -> None:
-        document = _boundary_document(storage_hm3={2: 0.0, 1: 10.0})
-        document["hydros"].append({"hydro_id": 3})
-        document["hydros"].append({"hydro_id": 4, "storage_hm3": None})
+        document = _boundary_document(storage_hm3={102: 0.0, 101: 10.0})
+        document["hydros"].append({"hydro_id": 103})
+        document["hydros"].append({"hydro_id": 104, "storage_hm3": None})
         _write_boundary_conditions(synthetic_case_dir, document)
 
         inputs = read_case_inputs(synthetic_case_dir)
 
-        assert inputs.initial_storage_hm3 == {1: 10.0, 2: 0.0}
+        assert inputs.initial_storage_hm3 == {101: 10.0, 102: 0.0}
         assert inputs.past_anticipated_commitments == ()
 
     def test_boundary_storage_of_a_filling_hydro_is_not_read(
@@ -390,13 +390,13 @@ class TestReadBoundaryConditions:
     ) -> None:
         _declare_filling(synthetic_case_dir, 1)
         _write_boundary_conditions(
-            synthetic_case_dir, _boundary_document(storage_hm3={1: 10.0, 2: 20.0})
+            synthetic_case_dir, _boundary_document(storage_hm3={101: 10.0, 102: 20.0})
         )
 
         inputs = read_case_inputs(synthetic_case_dir)
 
         assert [hydro.has_filling for hydro in inputs.hydros] == [False, True, False]
-        assert inputs.initial_storage_hm3 == {1: 10.0}
+        assert inputs.initial_storage_hm3 == {101: 10.0}
 
     def test_boundary_absent_arrays_and_unknown_keys_read_as_empty(
         self, synthetic_case_dir: Path
@@ -547,16 +547,16 @@ class TestReadBoundaryConditions:
             _declare_filling(case_dir, 2)
         windows = (*weekly_windows(100, (7.0, 8.0)), *weekly_windows(101, (5.0,)))
         write_commitments(legacy_dir, windows)
-        _declare_storage(legacy_dir, [{"hydro_id": 2, "value_hm3": 20.0}])
+        _declare_storage(legacy_dir, [{"hydro_id": 102, "value_hm3": 20.0}])
         _write_boundary_conditions(
-            synthetic_case_dir, _boundary_document(windows, {2: 20.0, 3: 30.0})
+            synthetic_case_dir, _boundary_document(windows, {102: 20.0, 103: 30.0})
         )
 
         from_boundary = read_case_inputs(synthetic_case_dir)
         from_legacy = read_case_inputs(legacy_dir)
 
         assert from_boundary == from_legacy
-        assert from_boundary.initial_storage_hm3 == {2: 20.0}
+        assert from_boundary.initial_storage_hm3 == {102: 20.0}
         assert from_boundary.past_anticipated_commitments == windows
 
 

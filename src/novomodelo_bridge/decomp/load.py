@@ -131,7 +131,7 @@ def convert_load_stats(
     bus_ids: list[int] = []
     stage_ids: list[int] = []
     means: list[float] = []
-    for bus in range(id_map.n_buses):
+    for bus in id_map.bus_ids:
         for stage in calendar:
             block_loads = loads.get((bus, stage.index))
             mean = 0.0 if block_loads is None else hours_weighted(block_loads, stage)

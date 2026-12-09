@@ -98,7 +98,7 @@ class TestRegistry:
         entries = doc["non_controllable_sources"]
         assert [e["id"] for e in entries] == [0, 1, 2]
         assert [e["name"] for e in entries] == ["SECO_PCH_1", "S_PCT_2", "N_EOL_4"]
-        assert [e["bus_id"] for e in entries] == [0, 1, 3]
+        assert [e["bus_id"] for e in entries] == [1, 2, 4]
         assert all(e["allow_curtailment"] is False for e in entries)
         assert entries[0]["max_generation_mw"] == 1475.0
         assert entries[0]["operational_start_date"] == "2026-07-18"

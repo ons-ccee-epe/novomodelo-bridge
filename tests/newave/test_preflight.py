@@ -57,11 +57,18 @@ _OPTIONAL_FIELDS = [
 ]
 
 
-_MINI_SISTEMA = Path(__file__).parents[1] / "decks" / "newave_mini" / "sistema.dat"
+_MINI_DECK = Path(__file__).parents[1] / "decks" / "newave_mini"
+_MINI_SISTEMA = _MINI_DECK / "sistema.dat"
+_ID_MAP_FILES = ("confhd.dat", "conft.dat", "ree.dat", "hidr.dat")
 
 
 def _copy_mini_sistema(tmp_path: Path) -> Path:
     return Path(shutil.copy(_MINI_SISTEMA, tmp_path / "sistema.dat"))
+
+
+def _copy_mini_id_map_files(tmp_path: Path) -> None:
+    for name in _ID_MAP_FILES:
+        shutil.copy(_MINI_DECK / name, tmp_path / name)
 
 
 def _all_optionals_present(tmp_path: Path) -> dict[str, Path | None]:
@@ -70,9 +77,11 @@ def _all_optionals_present(tmp_path: Path) -> dict[str, Path | None]:
     The electrical-constraint file and ``micropenalidades.dat``, optional inputs
     whose contents preflight reads, are written empty (an empty
     ``micropenalidades.dat`` reads as NEWAVE's defaults); ``sistema.dat``,
-    whose deficit curves preflight reads, is the mini deck's.
+    whose deficit curves preflight reads, and the other files the entity id map
+    reads are the mini deck's.
     """
     _copy_mini_sistema(tmp_path)
+    _copy_mini_id_map_files(tmp_path)
     (tmp_path / "restricao_eletrica.dat").touch()
     (tmp_path / "micropenalidades.dat").touch()
     return {name: tmp_path / f"{name}.dat" for name in _OPTIONAL_FIELDS}
@@ -81,9 +90,9 @@ def _all_optionals_present(tmp_path: Path) -> dict[str, Path | None]:
 @pytest.fixture
 def translations_stubbed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub the flow translation and the canal-plant floor check for decks of
-    stub files, which hold no confhd.dat to build the id map or the productivity
-    from; TestFlowTranslation and TestCanalFloorCheck run them on real decks."""
-    monkeypatch.setattr(NewaveCase, "id_map", property(lambda _case: None))
+    stub files, which hold the mini deck's id map files and nothing the
+    productivity or the constraints read; TestFlowTranslation and
+    TestCanalFloorCheck run them on real decks."""
     monkeypatch.setattr(
         "novomodelo_bridge.newave.converters.hydro.entity.canal_plant_floor_finding",
         lambda *_args, **_kwargs: None,
@@ -261,6 +270,8 @@ class TestSwitchAdvisory:
         def boom(_case: NewaveCase) -> DgerSwitches:
             raise ValueError("bad dger")
 
+        _copy_mini_sistema(tmp_path)
+        _copy_mini_id_map_files(tmp_path)
         files = make_nw_files(tmp_path)
         monkeypatch.setattr(preflight.NewaveFiles, "from_directory", lambda _src: files)
         monkeypatch.setattr(NewaveCase, "switches", property(boom))
@@ -302,6 +313,7 @@ class TestElectricFileAdvisory:
         switches: DgerSwitches | None = None,
     ) -> PreflightResult:
         _copy_mini_sistema(tmp_path)
+        _copy_mini_id_map_files(tmp_path)
         libs_file = tmp_path / "restricao-eletrica.csv"
         libs_file.write_text(text, encoding="utf-8")
         files = make_nw_files(tmp_path, restricao_eletrica=libs_file)
@@ -371,6 +383,63 @@ class TestElectricFileAdvisory:
         assert readable.passed is False
         assert readable.detail == "restriction 7 is malformed"
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+
+class TestIdMapCheck:
+    """``check newave`` makes the deck's codes ids as ``convert newave`` does."""
+
+    _LABEL = "Entity id map"
+
+    def test_the_mini_deck_codes_pass(self, newave_mini_deck: Path) -> None:
+        id_map = NewaveCase.from_directory(newave_mini_deck).id_map
+
+        result = run_preflight(newave_mini_deck)
+
+        [check] = [c for c in result.checks if c.label == self._LABEL]
+        assert check.passed is True
+        assert check.detail == (
+            f"{len(id_map.all_bus_ids)} subsystems, "
+            f"{len(id_map.all_hydro_codes)} hydros, "
+            f"{len(id_map.all_thermal_codes)} thermals"
+        )
+
+    def test_a_hydro_coded_1000_or_above_will_not_convert(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(newave_mini_deck, deck)
+        confhd = deck / "confhd.dat"
+        text = confhd.read_text(encoding="latin-1")
+        confhd.write_text(
+            text.replace("    4 FUNIL-GRANDE", " 1004 FUNIL-GRANDE"), encoding="latin-1"
+        )
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert failed.label == self._LABEL
+        assert failed.detail is not None
+        assert "[1004]" in failed.detail
+        assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
+            "source-unsupported"
+        ]
+
+    def test_a_refused_id_map_fails_no_check_that_reads_it(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(newave_mini_deck, deck)
+        confhd = deck / "confhd.dat"
+        text = confhd.read_text(encoding="latin-1")
+        confhd.write_text(
+            text.replace("    4 FUNIL-GRANDE", " 1004 FUNIL-GRANDE"), encoding="latin-1"
+        )
+        (deck / "modif.dat").touch()
+
+        result = run_preflight(deck)
+
+        assert [c.label for c in result.checks if not c.passed] == [self._LABEL]
 
 
 @pytest.mark.usefixtures("translations_stubbed")

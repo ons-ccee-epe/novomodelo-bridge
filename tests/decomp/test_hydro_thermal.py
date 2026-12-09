@@ -467,14 +467,14 @@ class TestConvertHydros:
                 ),
             )
         hydros = doc["hydros"]
-        assert [h["id"] for h in hydros] == [0, 1, 2]
+        assert [h["id"] for h in hydros] == [1, 2, 5]
 
         up = hydros[0]
         assert up["name"] == "UP_RES"
         assert "bus_id" not in up
-        assert up["unit_groups"][0]["bus_id"] == 0
+        assert up["unit_groups"][0]["bus_id"] == 1
         # Plant 1 → 3 (not operated, skipped) → 2 (operated).
-        assert up["downstream_id"] == 1
+        assert up["downstream_id"] == 2
         assert up["reservoir"] == {
             "min_storage_hm3": 100.0,
             "max_storage_hm3": 500.0,
@@ -549,9 +549,9 @@ class TestConvertHydros:
             effective=_no_override_effective(hidr),
         )
         by_id = {e["hydro_id"]: e["value_hm3"] for e in storage}
-        assert by_id[0] == pytest.approx(100.0 + 0.5 * 400.0)
-        assert by_id[1] == pytest.approx(250.0)  # 100 %
-        assert by_id[2] == pytest.approx(10.0)  # run-of-river, vmin == vmax
+        assert by_id[1] == pytest.approx(100.0 + 0.5 * 400.0)
+        assert by_id[2] == pytest.approx(250.0)  # 100 %
+        assert by_id[5] == pytest.approx(10.0)  # run-of-river, vmin == vmax
 
     def test_energy_productivity_head(self) -> None:
         hidr = _hidr_frame()
@@ -567,7 +567,7 @@ class TestConvertHydros:
     def test_production_models_constant(self) -> None:
         doc = convert_production_models(_ID_MAP)
         models = doc["production_models"]
-        assert [m["hydro_id"] for m in models] == [0, 1, 2]
+        assert [m["hydro_id"] for m in models] == [1, 2, 5]
         assert all(
             m["stage_ranges"][0]["model"] == "constant_productivity" for m in models
         )
@@ -849,11 +849,12 @@ class TestNwPlants:
 
         nw_id = id_map.hydro_id(_NW_CODE)
         assert {e["hydro_id"]: e["value_hm3"] for e in storage}[nw_id] == 0.0
-        assert doc["hydros"][nw_id]["reservoir"] == {
+        (nw_entry,) = [h for h in doc["hydros"] if h["id"] == nw_id]
+        assert nw_entry["reservoir"] == {
             "min_storage_hm3": 0.0,
             "max_storage_hm3": 120.0,
         }
-        assert doc["hydros"][nw_id]["entry_stage_id"] == len(case.calendar)
+        assert nw_entry["entry_stage_id"] == len(case.calendar)
 
     def test_nw_plants_start_empty_and_the_ignored_volume_is_named(self) -> None:
         hidr, uh, id_map = _two_nw_inputs()
@@ -944,7 +945,7 @@ class TestNwPlants:
                 turbine_limits=flat_turbine_limits(id_map, 3),
             )
 
-        nw = doc["hydros"][id_map.hydro_id(_NW_CODE)]
+        (nw,) = [h for h in doc["hydros"] if h["id"] == id_map.hydro_id(_NW_CODE)]
         assert nw["reservoir"]["min_storage_hm3"] == 0.0
         assert "hydro-dormant-storage-held" not in {d.code for d in collected}
 
@@ -992,7 +993,7 @@ class TestNwPlants:
             _no_override_effective(_hidr_frame()), id_map
         ).to_pandas()
 
-        assert table["hydro_id"].tolist() == [0, 2]
+        assert table["hydro_id"].tolist() == [1, 5]
 
 
 _FILLING_ID_MAP = DecompIdMap(
@@ -1090,7 +1091,11 @@ def _convert_filling_deck() -> _FillingConversion:
         case,
         {entry["hydro_id"]: entry["value_hm3"] for entry in storage},
         convert_filling_storage(filling, _FILLING_ID_MAP),
-        {code: doc["hydros"][hydro_id] for code, hydro_id in _FILLING_IDS.items()},
+        {
+            _FILLING_ID_MAP.hydro_code(hydro["id"]): hydro
+            for hydro in doc["hydros"]
+            if hydro["id"] in _FILLING_IDS.values()
+        },
     )
 
 
@@ -1547,7 +1552,7 @@ class TestConvertThermals:
         case = _case(_StubDadger(ct=_ct_frame()))
         doc = convert_thermals(case, _ID_MAP)
         thermals = doc["thermals"]
-        assert [t["id"] for t in thermals] == [0, 1]
+        assert [t["id"] for t in thermals] == [10, 20]
         spread_expected = (400.0 * 15 + 300.0 * 64 + 200.0 * 89) / 168.0
         assert thermals[0]["generation"]["max_mw"] == pytest.approx(spread_expected)
         assert thermals[1]["cost_per_mwh"] == pytest.approx(50.0)
@@ -1559,28 +1564,28 @@ class TestConvertThermals:
 
         base = [c for c in generation if c.block_id is None]
         overrides = [c for c in generation if c.block_id is not None]
-        # Plant 20 (FLAT, thermal_id=1) is block-uniform on every stage: one
-        # base contribution per stage. Plant 10 (SPREAD, thermal_id=0) is
+        # Plant 20 (FLAT, thermal_id=20) is block-uniform on every stage: one
+        # base contribution per stage. Plant 10 (SPREAD, thermal_id=10) is
         # non-uniform on every stage: no base contribution at all, per-block
         # only — never both (the replace-vs-intersect discipline).
         assert len(base) == 1 * 3  # one base contribution per (FLAT, stage)
-        assert {c.entity_id for c in base} == {1}
+        assert {c.entity_id for c in base} == {20}
 
-        flat = [c for c in base if c.entity_id == 1]
+        flat = [c for c in base if c.entity_id == 20]
         assert {c.upper for c in flat} == {640.0}
 
         cost_by_cell = {
             (int(row.thermal_id), int(row.stage_id)): row.cost_per_mwh
             for row in cost.itertuples()
         }
-        assert cost_by_cell[(0, 1)] == pytest.approx(100.0)  # inherited
-        assert cost_by_cell[(0, 2)] == pytest.approx(120.0)
+        assert cost_by_cell[(10, 1)] == pytest.approx(100.0)  # inherited
+        assert cost_by_cell[(10, 2)] == pytest.approx(120.0)
 
         # Plant 10's availability varies by block on every stage (its own
         # declarations at stage 1 and 3, plus stage 2 inheriting stage 1) —
         # one per-block contribution per (stage, block), inflexibilidade
         # flat at 0.0.
-        spread_overrides = [c for c in overrides if c.entity_id == 0]
+        spread_overrides = [c for c in overrides if c.entity_id == 10]
         assert len(spread_overrides) == 3 * 3
         assert {c.upper for c in spread_overrides} == {400.0, 300.0, 200.0}
         assert {c.lower for c in spread_overrides} == {0.0}

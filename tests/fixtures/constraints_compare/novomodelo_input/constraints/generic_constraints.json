@@ -3,14 +3,14 @@
     {
       "id": 0,
       "name": "RE_generation_sum",
-      "expression": "hydro_generation(0) + hydro_generation(1)",
+      "expression": "hydro_generation(10) + hydro_generation(20)",
       "description": "Electric restriction: sum of hydro generation",
       "slack": {"enabled": false}
     },
     {
       "id": 1,
       "name": "VminOP_SUDESTE",
-      "expression": "@rho_acum_mwh_h0 * hydro_useful_volume_final(0) >= @pct_vminop_ree1 * @earm_max_mwh_h0",
+      "expression": "@rho_acum_mwh_h10 * hydro_useful_volume_final(10) >= @pct_vminop_ree1 * @earm_max_mwh_h10",
       "description": "Security-curve stored-energy floor",
       "slack": {"enabled": true, "penalty": 1488.0, "penalty_basis": "per_unit"}
     }

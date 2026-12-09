@@ -56,11 +56,11 @@ _CUT_902 = CouplingAuxiliary(
     max_gap_m3s=2.0,
 )
 
-_ID_MAP = DecompIdMap(bus_codes=(1, 2), bus_names=("SE", "S"), hydro_codes=(1,))
+_ID_MAP = DecompIdMap(bus_codes=(1, 2, 3), bus_names=("SE", "S", "N"), hydro_codes=(1,))
 
 
 def _hydros_doc() -> dict:
-    return {"hydros": [{"id": 0, "name": "A", "unit_groups": [{"bus_id": 1}]}]}
+    return {"hydros": [{"id": 1, "name": "A", "unit_groups": [{"bus_id": 3}]}]}
 
 
 def test_with_auxiliary_hydros_appends_storage_free_plants_on_their_buses() -> None:
@@ -81,17 +81,33 @@ def test_with_auxiliary_hydros_appends_storage_free_plants_on_their_buses() -> N
         (1901, "ACOPL-901 B"),
         (1902, "ACOPL-902"),
     ]
-    # Plant 1's bus; subsystem 2's bus; subsystem 9 has no bus, so the first.
+    # Plant 1's bus; subsystem 2's bus; subsystem 9 has no bus, so the first
+    # declared one.
     assert [h["unit_groups"][0]["bus_id"] for h in added] == [
-        1,
+        3,
         _ID_MAP.bus_id(2),
-        0,
+        _ID_MAP.declared_bus_ids[0],
     ]
     for hydro in added:
         assert hydro["reservoir"] == {"min_storage_hm3": 0.0, "max_storage_hm3": 0.0}
         assert hydro["generation"]["max_turbined_m3s"] == 0.0
         assert hydro["downstream_id"] is None
         assert hydro["penalties"] == {"spillage_cost": 0.0}
+
+
+def test_with_auxiliary_hydros_puts_a_busless_plant_on_the_first_declared_bus() -> None:
+    id_map = DecompIdMap(bus_codes=(5, 7), bus_names=("SE", "S"), hydro_codes=(1,))
+
+    result = with_auxiliary_hydros(
+        _hydros_doc(),
+        (_CUT_902,),
+        id_map=id_map,
+        submercados={902: 9},
+        operational_start_date="2026-01-01",
+    )
+
+    [added] = result["hydros"][1:]
+    assert added["unit_groups"][0]["bus_id"] == 5
 
 
 def test_with_auxiliary_hydros_without_auxiliaries_is_the_same_document() -> None:

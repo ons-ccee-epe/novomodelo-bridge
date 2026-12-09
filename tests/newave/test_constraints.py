@@ -562,9 +562,9 @@ _CSV = Path("restricao-eletrica.csv")
 class TestElectricFormula:
     """A restricao-eletrica.csv formula translated onto the case's entities."""
 
-    # Ids follow the sorted codes: hydros 66 -> 0, 204 -> 1, ..., 287 -> 5;
-    # thermal 7 -> 0; subsystems 1 -> 0, 2 -> 1, ..., 11 -> 4. Plant 300 is a
-    # confhd.dat plant that generates nothing, left out of the id map.
+    # Hydro, thermal and bus ids are the deck codes; lines number the sorted
+    # subsystem pairs. Plant 300 is a confhd.dat plant that generates nothing,
+    # left out of the id map.
     _ID_MAP = NewaveIdMap(
         subsystem_ids=[1, 2, 3, 4, 11],
         hydro_codes=[66, 204, 261, 284, 285, 287],
@@ -601,22 +601,22 @@ class TestElectricFormula:
         [
             (
                 "ger_usih(285) + ger_usih(287)",
-                "hydro_generation(4) + hydro_generation(5)",
+                "hydro_generation(285) + hydro_generation(287)",
             ),
-            ("0.5ger_usih(66)", "0.5 * hydro_generation(0)"),
-            ("2 ger_usih(66)", "2 * hydro_generation(0)"),
-            ("ger_usit(7)", "thermal_generation(0)"),
+            ("0.5ger_usih(66)", "0.5 * hydro_generation(66)"),
+            ("2 ger_usih(66)", "2 * hydro_generation(66)"),
+            ("ger_usit(7)", "thermal_generation(7)"),
             (
                 "1.0ener_interc(2,1) + 0.5ger_usih(66)",
-                "1.0 * line_flow(source_bus=1, target_bus=0) "
-                "+ 0.5 * hydro_generation(0)",
+                "1.0 * line_flow(source_bus=2, target_bus=1) "
+                "+ 0.5 * hydro_generation(66)",
             ),
             (
                 "2(ger_usih(66) - ger_usih(204))",
-                "2 * (hydro_generation(0) - hydro_generation(1))",
+                "2 * (hydro_generation(66) - hydro_generation(204))",
             ),
-            ("ger_usih(66) * 2", "hydro_generation(0) * 2"),
-            ("ger_usih(66) / 4", "hydro_generation(0) / 4"),
+            ("ger_usih(66) * 2", "hydro_generation(66) * 2"),
+            ("ger_usih(66) / 4", "hydro_generation(66) / 4"),
         ],
     )
     def test_a_decision_term_becomes_its_case_variable(
@@ -627,8 +627,8 @@ class TestElectricFormula:
     def test_ener_interc_names_the_flow_by_its_direction(self) -> None:
         """The source model's interchange is non-negative and directional,
         so the pair's order picks the flow's source and target buses."""
-        assert self._text("ener_interc(1,2)") == "line_flow(source_bus=0, target_bus=1)"
-        assert self._text("ener_interc(2,1)") == "line_flow(source_bus=1, target_bus=0)"
+        assert self._text("ener_interc(1,2)") == "line_flow(source_bus=1, target_bus=2)"
+        assert self._text("ener_interc(2,1)") == "line_flow(source_bus=2, target_bus=1)"
 
     def test_re_reads_another_constraint_as_a_named_expression(self) -> None:
         formulas = self._formulas(
@@ -636,11 +636,11 @@ class TestElectricFormula:
         )
 
         assert formulas.translations[1].text == (
-            "@restriction_2_formula + hydro_generation(0)"
+            "@restriction_2_formula + hydro_generation(66)"
         )
         assert formulas.expression_records([1]) == [
             {"name": "restriction_2_formula", "expression": "@restriction_3_formula"},
-            {"name": "restriction_3_formula", "expression": "hydro_generation(1)"},
+            {"name": "restriction_3_formula", "expression": "hydro_generation(204)"},
         ]
         assert formulas.expression_records([4]) == []
 
@@ -672,18 +672,18 @@ class TestElectricFormula:
         [
             (
                 "ger_usih(66) - demanda(1) + 100",
-                "hydro_generation(0) - bus_load_value(0) + 100",
+                "hydro_generation(66) - bus_load_value(1) + 100",
                 ("demanda(1)",),
             ),
             (
                 "ger_usih(66) - val_demanda(2)",
-                "hydro_generation(0) - bus_load_value(1)",
+                "hydro_generation(66) - bus_load_value(2)",
                 (),
             ),
             (
                 "ger_usih(66) - demanda_sin",
-                "hydro_generation(0) - (bus_load_value(0) + bus_load_value(1) "
-                "+ bus_load_value(2) + bus_load_value(3) + bus_load_value(4))",
+                "hydro_generation(66) - (bus_load_value(1) + bus_load_value(2) "
+                "+ bus_load_value(3) + bus_load_value(4) + bus_load_value(11))",
                 ("demanda_sin",),
             ),
         ],
@@ -703,12 +703,12 @@ class TestElectricFormula:
         [
             (
                 "ger_usih(66) + se(demanda(1) > 10, 100, 0)",
-                "hydro_generation(0) + if(bus_load_value(0) > 10, 100, 0)",
+                "hydro_generation(66) + if(bus_load_value(1) > 10, 100, 0)",
             ),
             (
                 "se(demanda(1) > 10, 2ger_usih(66) + 100, 2ger_usih(66))",
-                "if(bus_load_value(0) > 10, 2 * hydro_generation(0) + 100, "
-                "2 * hydro_generation(0))",
+                "if(bus_load_value(1) > 10, 2 * hydro_generation(66) + 100, "
+                "2 * hydro_generation(66))",
             ),
         ],
     )
@@ -819,7 +819,7 @@ class TestElectricFormula:
     def test_a_condition_that_reads_a_formula_of_data_converts(self) -> None:
         text = self._text("se(re(2) > 0, 1, 0) + ger_usih(66)", c2="demanda(1) + 100")
 
-        assert text == "if(@restriction_2_formula > 0, 1, 0) + hydro_generation(0)"
+        assert text == "if(@restriction_2_formula > 0, 1, 0) + hydro_generation(66)"
 
     @pytest.mark.parametrize(
         "formula",
@@ -860,7 +860,7 @@ class TestElectricFormula:
     def test_a_pair_without_interchange_is_zero_in_the_sum(self) -> None:
         expression, skips = self._translate("ger_usih(66) + ener_interc(2,3)")
 
-        assert expression == _ElectricExpression("hydro_generation(0) + 0")
+        assert expression == _ElectricExpression("hydro_generation(66) + 0")
         assert [(s.kind, s.sys_from, s.sys_to) for s in skips] == [("no-line", 2, 3)]
 
     def test_a_pair_without_interchange_alone_leaves_no_sum(self) -> None:
@@ -876,7 +876,7 @@ class TestElectricFormula:
     def test_a_plant_that_generates_nothing_is_zero_in_the_sum(self) -> None:
         expression, skips = self._translate("ger_usih(66) + 2ger_usih(300)")
 
-        assert expression == _ElectricExpression("hydro_generation(0) + 2 * 0")
+        assert expression == _ElectricExpression("hydro_generation(66) + 2 * 0")
         assert [(s.constraint_code, s.kind, s.plant_code, s.source) for s in skips] == [
             (1, "hydro-idle", 300, "restricao-eletrica.csv")
         ]
@@ -1321,8 +1321,8 @@ class TestConvertElectricConstraintsEmission:
 
         assert result is not None
         assert {(c["name"], c["expression"]) for c in result.constraints} == {
-            ("RE_1", "1.0 * hydro_generation(0) + 1.0 * 0"),
-            ("RE_2", "hydro_generation(0)"),
+            ("RE_1", "1.0 * hydro_generation(10) + 1.0 * 0"),
+            ("RE_2", "hydro_generation(10)"),
         }
         by_code = {d.code: d for d in collected}
         diag = by_code["electric-constraint-term-idle-plant"]
@@ -1350,7 +1350,7 @@ class TestConvertElectricConstraintsEmission:
 
         assert result is not None
         assert {c["expression"] for c in result.constraints} == {
-            "1.0 * hydro_generation(0) + 1.0 * 0"
+            "1.0 * hydro_generation(10) + 1.0 * 0"
         }
         by_code = {d.code: d for d in collected}
         diag = by_code["electric-constraint-interchange-no-line"]
@@ -1425,7 +1425,7 @@ class TestConvertElectricConstraintsEmission:
 
         assert result is not None
         assert {c["expression"] for c in result.constraints} == {
-            "hydro_generation(0) - bus_load_value(0) + 100"
+            "hydro_generation(10) - bus_load_value(1) + 100"
         }
         rows = result.bounds.to_pylist()
         assert sorted(
@@ -1536,7 +1536,7 @@ class TestConvertElectricConstraintsEmission:
 
         assert result is not None
         assert {c["expression"] for c in result.constraints} == {
-            "hydro_generation(0) - bus_load_value(0) + 100"
+            "hydro_generation(10) - bus_load_value(1) + 100"
         }
         assert sorted(
             (r["stage_id"], r["block_id"], r["bound_upper"])
@@ -1565,11 +1565,11 @@ class TestConvertElectricConstraintsEmission:
 
         assert result is not None
         assert [(c["name"], c["expression"]) for c in result.constraints] == [
-            ("RE_1", "hydro_generation(0) + @restriction_2_formula"),
-            ("RE_2", "2 * hydro_generation(0)"),
+            ("RE_1", "hydro_generation(10) + @restriction_2_formula"),
+            ("RE_2", "2 * hydro_generation(10)"),
         ]
         assert result.expressions == [
-            {"name": "restriction_2_formula", "expression": "2 * hydro_generation(0)"}
+            {"name": "restriction_2_formula", "expression": "2 * hydro_generation(10)"}
         ]
 
     def test_an_interchange_on_an_undeclared_subsystem_leaves_the_constraint_out(
@@ -2515,13 +2515,13 @@ class TestVminopStoredEnergy:
         assert result is not None
         constraint = result.constraints_dict["constraints"][0]
         assert constraint["expression"] == (
-            "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
-            " + @rho_acum_mwh_h1 * hydro_useful_volume_final(1)"
+            "@rho_acum_mwh_h1 * hydro_useful_volume_final(1)"
             " + @rho_acum_mwh_h2 * hydro_useful_volume_final(2)"
-            " >= @pct_vminop_ree1 * (@earm_max_mwh_h0 + @earm_max_mwh_h1"
-            " + @earm_max_mwh_h2)"
+            " + @rho_acum_mwh_h3 * hydro_useful_volume_final(3)"
+            " >= @pct_vminop_ree1 * (@earm_max_mwh_h1 + @earm_max_mwh_h2"
+            " + @earm_max_mwh_h3)"
         )
-        assert result.referenced_hydro_ids == [0, 1, 2]
+        assert result.referenced_hydro_ids == [1, 2, 3]
 
     def test_one_constraint_per_ree_bounded_on_every_curve_stage(
         self, tmp_path: Path
@@ -2709,9 +2709,9 @@ class TestVminopReeCoupling:
         by_name, _ = self._convert(tmp_path)
 
         assert by_name["VminOP_SUDESTE"]["expression"] == (
-            "@rho_acum_mwh_h0 * hydro_useful_volume_final(0)"
-            " + @rho_acum_mwh_h1 * hydro_useful_volume_final(1)"
-            " >= @pct_vminop_ree1 * (@earm_max_mwh_h0 + @earm_max_mwh_h1)"
+            "@rho_acum_mwh_h1 * hydro_useful_volume_final(1)"
+            " + @rho_acum_mwh_h2 * hydro_useful_volume_final(2)"
+            " >= @pct_vminop_ree1 * (@earm_max_mwh_h1 + @earm_max_mwh_h2)"
         )
 
     def test_downstream_ree_counts_only_its_own_reservoirs(
@@ -2720,10 +2720,10 @@ class TestVminopReeCoupling:
         by_name, result = self._convert(tmp_path)
 
         assert by_name["VminOP_NORDESTE"]["expression"] == (
-            "@rho_acum_mwh_h2 * hydro_useful_volume_final(2)"
-            " >= @pct_vminop_ree2 * @earm_max_mwh_h2"
+            "@rho_acum_mwh_h5 * hydro_useful_volume_final(5)"
+            " >= @pct_vminop_ree2 * @earm_max_mwh_h5"
         )
-        assert result.referenced_hydro_ids == [0, 1, 2]
+        assert result.referenced_hydro_ids == [1, 2, 5]
 
     def test_only_the_curve_fraction_is_a_per_stage_parameter(
         self, tmp_path: Path
@@ -3451,9 +3451,11 @@ class TestTranslateFlowFormulas:
         )
 
         assert list(translations) == [1, 2]
-        assert translations[1].text == "hydro_outflow(0) + hydro_outflow(2)"
+        assert translations[1].text == "hydro_outflow(10) + hydro_outflow(30)"
         assert translations[1].outside == ()
-        assert translations[2].text == "3 * hydro_turbined(1) + 1.5 * hydro_spillage(0)"
+        assert (
+            translations[2].text == "3 * hydro_turbined(20) + 1.5 * hydro_spillage(10)"
+        )
 
     def test_nothing_is_translated_without_a_flow_file(self, tmp_path: Path) -> None:
         assert translate_flow_formulas(self._case(tmp_path, None), self._ID_MAP) == {}
@@ -3479,7 +3481,7 @@ class TestTranslateFlowFormulas:
         ):
             translations = translate_flow_formulas(case, self._ID_MAP)
 
-        assert translations[1].text == "pumping_flow(1) - pumping_flow(0)"
+        assert translations[1].text == "pumping_flow(5) - pumping_flow(3)"
 
     def test_a_pumping_term_without_pumping_stations_drops_its_constraint(
         self, tmp_path: Path

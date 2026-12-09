@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.case_identity import CaseIds, EntityNames, pair_by_name
 from novomodelo_bridge.core.policy_dates import UNDATED
 from novomodelo_bridge.core.tolerances import floats_differ
 from novomodelo_bridge.decomp.case_identity import SourceHydro
@@ -18,6 +19,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.cortdeco_writer import (
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BlockInfo,
+    BusInfo,
     CaseInputs,
     CommitmentWindow,
     HydroInfo,
@@ -93,24 +95,52 @@ class TestGnlSignConvention:
 
 
 class TestSubmarketMapping:
-    """Test P6: submarket = bus_id + 1."""
+    """Test P6: a bus's submarket is the subsystem code of its deck bus."""
 
-    def test_valid_bus_ids(self) -> None:
-        assert submarket_for_bus(0) == 1
-        assert submarket_for_bus(1) == 2
-        assert submarket_for_bus(2) == 3
-        assert submarket_for_bus(3) == 4
-        assert submarket_for_bus(4) == 5
+    _POSITION_IDS = pair_by_name(
+        EntityNames(buses={1: "SE", 2: "S", 3: "NE", 4: "N", 6: "IV", 11: "FC"}),
+        EntityNames(buses={0: "SE", 1: "S", 2: "NE", 3: "N", 4: "FC", 5: "IV"}),
+    )
+
+    def test_a_bus_numbered_by_code_is_its_submarket_number(self) -> None:
+        assert submarket_for_bus(1, CaseIds()) == 1
+        assert submarket_for_bus(4, CaseIds()) == 4
+        assert submarket_for_bus(11, CaseIds()) == 11
+
+    def test_a_bus_numbered_by_position_takes_its_deck_code(self) -> None:
+        assert submarket_for_bus(0, self._POSITION_IDS) == 1
+        assert submarket_for_bus(3, self._POSITION_IDS) == 4
+        assert submarket_for_bus(4, self._POSITION_IDS) == 11
 
     def test_excluded_bus_raises(self) -> None:
         with pytest.raises(MappingError, match="interconnection"):
-            submarket_for_bus(EXCLUDED_BUS_ID)
+            submarket_for_bus(EXCLUDED_BUS_ID, CaseIds())
+        with pytest.raises(MappingError, match="interconnection"):
+            submarket_for_bus(5, self._POSITION_IDS)
 
-    def test_out_of_range_bus_raises(self) -> None:
+    def test_a_bus_id_that_is_no_subsystem_code_raises(self) -> None:
         with pytest.raises(MappingError):
-            submarket_for_bus(6)
+            submarket_for_bus(0, CaseIds())
         with pytest.raises(MappingError):
-            submarket_for_bus(-1)
+            submarket_for_bus(-1, CaseIds())
+        with pytest.raises(MappingError, match="no submarket of the deck"):
+            submarket_for_bus(11, self._POSITION_IDS)
+
+    def test_the_interconnection_bus_is_found_by_name_under_any_id(self) -> None:
+        by_position = [
+            BusInfo(id=index, name=name)
+            for index, name in enumerate(("SE", "S", "NE", "N", "FC", "IV"))
+        ]
+
+        selected = select_submarket_buses(by_position)
+
+        assert [bus.name for bus in selected] == ["SE", "S", "NE", "N", "FC"]
+
+    def test_a_case_without_the_interconnection_bus_raises(self) -> None:
+        dense = [BusInfo(id=index, name=name) for index, name in enumerate("ABCDEF")]
+
+        with pytest.raises(MappingError, match="exactly one bus named IV"):
+            select_submarket_buses(dense)
 
     def test_select_submarket_buses(self, synthetic_inputs: CaseInputs) -> None:
         selected = select_submarket_buses(synthetic_inputs.buses)
@@ -352,7 +382,7 @@ class TestNeverActiveHydros:
         assert not (output_dir / "mapcut.rv0").exists()
         errors = [d for d in diagnostics if d.code == "dessem-fcf-export-failed"]
         assert len(errors) == 1
-        assert "hydro 3 (UHE_C, plant 103)" in errors[0].summary
+        assert "hydro 103 (UHE_C, plant 103)" in errors[0].summary
 
 
 def _gnl(thermal_id: int, name: str, cost_per_mwh: float = 0.0) -> ThermalInfo:

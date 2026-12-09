@@ -168,14 +168,13 @@ class TestConvertHydros:
         assert warning.table is not None
         assert [list(row) for row in warning.table.rows] == [[1, "USINA_A", "1 VAZMIN"]]
 
-    def test_hydro_ids_are_zero_based_and_sorted(self, tmp_path) -> None:
+    def test_hydro_ids_are_the_plant_codes_sorted(self, tmp_path) -> None:
         case = _hydro_case(tmp_path)
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
 
         result = convert_hydros(case, self._make_id_map())
         ids = [h["id"] for h in result["hydros"]]
-        assert ids == sorted(ids)
-        assert ids[0] == 0
+        assert ids == [1, 2]
 
     def test_hydro_has_required_fields(self, tmp_path) -> None:
         case = _hydro_case(tmp_path)
@@ -257,12 +256,12 @@ class TestConvertHydros:
         from novomodelo_bridge.newave.converters.hydro import convert_hydros
 
         result = convert_hydros(case, self._make_id_map())
-        # USINA_A (code=1, novomodelo id=0) has no downstream.
+        # USINA_A (code=1, novomodelo id=1) has no downstream.
         hydro_a = next(h for h in result["hydros"] if h["name"] == "USINA_A")
         assert hydro_a["downstream_id"] is None
-        # USINA_B (code=2, novomodelo id=1) is downstream of USINA_A (novomodelo id=0).
+        # USINA_B (code=2, novomodelo id=2) is downstream of USINA_A (novomodelo id=1).
         hydro_b = next(h for h in result["hydros"] if h["name"] == "USINA_B")
-        assert hydro_b["downstream_id"] == 0
+        assert hydro_b["downstream_id"] == 1
 
     def test_bus_id_matches_ree_subsystem(self, tmp_path) -> None:
         case = _hydro_case(tmp_path)
@@ -270,9 +269,9 @@ class TestConvertHydros:
 
         result = convert_hydros(case, self._make_id_map())
         for h in result["hydros"]:
-            # Both plants are in REE 1 -> subsystem 1 -> bus 0. bus_id lives
+            # Both plants are in REE 1 -> subsystem 1 -> bus 1. bus_id lives
             # on the mirror unit group, not top-level.
-            assert h["unit_groups"][0]["bus_id"] == 0
+            assert h["unit_groups"][0]["bus_id"] == 1
 
     def test_generation_values_match_machine_sets(self, tmp_path) -> None:
         case = _hydro_case(tmp_path)
@@ -891,7 +890,7 @@ class TestFillingOnShortenedHorizon:
             storage = convert_initial_conditions(case, _ne_filling_id_map())["storage"]
 
         assert held == pytest.approx(1.465)
-        assert held == {s["hydro_id"]: s["value_hm3"] for s in storage}[2]
+        assert held == {s["hydro_id"]: s["value_hm3"] for s in storage}[309]
 
     @pytest.mark.parametrize(
         "filling_start",
@@ -1530,7 +1529,7 @@ class TestConvertHydrosDiversion:
     def test_cdesvio_declares_the_channel_with_its_flow(self, tmp_path) -> None:
         channels, collected = self._convert(tmp_path, self._USINA_A, " CDESVIO 2 100.")
         assert channels == {
-            "USINA_A": {"downstream_id": 1, "max_flow_m3s": 100.0},
+            "USINA_A": {"downstream_id": 2, "max_flow_m3s": 100.0},
             "USINA_B": None,
         }
         (diag,) = [d for d in collected if d.code == "diversion-channels"]
@@ -1543,7 +1542,7 @@ class TestConvertHydrosDiversion:
         channels, collected = self._convert(
             tmp_path, self._USINA_A, f" CDESVIO 2 {flow}"
         )
-        assert channels["USINA_A"] == {"downstream_id": 1, "max_flow_m3s": None}
+        assert channels["USINA_A"] == {"downstream_id": 2, "max_flow_m3s": None}
         (modeled,) = [d for d in collected if d.code == "diversion-channels"]
         assert modeled.table is not None
         assert modeled.table.rows == [[1, "USINA_A", 2, "USINA_B", "no limit"]]

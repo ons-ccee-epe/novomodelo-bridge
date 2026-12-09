@@ -213,6 +213,42 @@ class TestCompareNewaveRefusedSourceCase:
         assert "sistema.dat" in stderr
 
 
+class TestCompareNewaveRefusedDeck:
+    """A deck the conversion refuses stops ``compare newave`` with exit 1."""
+
+    @staticmethod
+    def _refuse(*_args: object, **_kwargs: object) -> object:
+        from novomodelo_bridge.core.errors import UnsupportedSourceError
+
+        raise UnsupportedSourceError(
+            "hydro plants coded 1000 or above are not converted yet: [1000]",
+            path="confhd.dat",
+            field="codigo_usina",
+        )
+
+    def test_json_emits_error_envelope_exit_1(
+        self, newave_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "novomodelo_bridge.newave.id_map.build_id_map_from_readers", self._refuse
+        )
+        output_dir = tmp_path / "output"
+        output_dir.mkdir()
+
+        code, stdout, _ = _invoke_main(
+            ["compare", "newave", str(newave_mini_run), str(output_dir), "--json"],
+            monkeypatch,
+        )
+
+        assert code == 1
+        document = json.loads(stdout)
+        assert document["command"] == "compare newave"
+        assert document["status"] == "error"
+        [diagnostic] = [d for d in document["diagnostics"] if d["severity"] == "error"]
+        assert diagnostic["code"] == "source-unsupported"
+        assert "[1000]" in diagnostic["summary"]
+
+
 def _never_compared(**_kwargs: object) -> object:
     raise AssertionError("the comparison ran despite a bad --format")
 

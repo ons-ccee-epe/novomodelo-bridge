@@ -113,7 +113,7 @@ def test_convert_storage_bounds_emits_one_contribution_per_stage_that_differs(
     assert [c.stage_id for c in contributions] == [0, 1]
     for contribution in contributions:
         assert contribution.family == "hydro"
-        assert contribution.entity_id == 0
+        assert contribution.entity_id == 1
         assert contribution.block_id is None
         assert contribution.axis == "storage"
         assert contribution.lower == 20.0
@@ -173,7 +173,7 @@ def test_ve_emits_percent_of_useful_upper_only(
         assert (c.family, c.axis, c.entity_id, c.block_id) == (
             "hydro",
             "storage",
-            0,
+            1,
             None,
         )
         assert c.lower is None
@@ -200,7 +200,7 @@ def _ve_ceilings(
         assert (c.family, c.axis, c.entity_id, c.block_id) == (
             "hydro",
             "storage",
-            0,
+            1,
             None,
         )
         assert c.lower is None
@@ -296,7 +296,7 @@ def _dadger_with_ti(rows: list[dict] | None):
 def test_ti_emits_per_stage_withdrawal(
     id_map: DecompIdMap, calendar: list[OperativeStage]
 ) -> None:
-    # calendar has 3 stages; taxa_1..3 map to stages 0..2 (plant 1 -> hydro_id 0).
+    # calendar has 3 stages; taxa_1..3 map to stages 0..2 (plant 1 -> hydro_id 1).
     dadger = _dadger_with_ti(
         [{"codigo_usina": 1, "taxa_1": 5.0, "taxa_2": 7.0, "taxa_3": 9.0}]
     )
@@ -311,7 +311,7 @@ def test_ti_emits_per_stage_withdrawal(
             strict=True,
         )
     }
-    assert got == {(0, 0): 5.0, (0, 1): 7.0, (0, 2): 9.0}
+    assert got == {(1, 0): 5.0, (1, 1): 7.0, (1, 2): 9.0}
 
 
 def test_ti_zero_and_blank_skipped(
@@ -349,14 +349,14 @@ def test_ti_a_blank_rate_in_a_deck_record_withdraws_nothing_at_its_stage(
     tmp_path: Path, id_map: DecompIdMap, calendar: list[OperativeStage]
 ) -> None:
     dadger = _read_dadger(tmp_path, "TI    1   12.5       10.")
-    assert _ti_rows(dadger, id_map, calendar) == {(0, 0): 12.5, (0, 2): 10.0}
+    assert _ti_rows(dadger, id_map, calendar) == {(1, 0): 12.5, (1, 2): 10.0}
 
 
 def test_ti_a_stage_past_a_deck_record_withdraws_nothing(
     tmp_path: Path, id_map: DecompIdMap, calendar: list[OperativeStage]
 ) -> None:
     dadger = _read_dadger(tmp_path, "TI    1   12.5  11.")
-    assert _ti_rows(dadger, id_map, calendar) == {(0, 0): 12.5, (0, 1): 11.0}
+    assert _ti_rows(dadger, id_map, calendar) == {(1, 0): 12.5, (1, 1): 11.0}
 
 
 def test_ti_absent_returns_none(

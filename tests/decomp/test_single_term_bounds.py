@@ -117,7 +117,7 @@ def test_re_single_block_generation_bound(
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 5
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "generation"
@@ -250,7 +250,7 @@ def test_ft_thermal_single_block_generation_bound(
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "thermal"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 5
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "generation"
@@ -436,7 +436,7 @@ def _frequency_record(
 
 
 def _itaipu_group_capacities(cap: float = 7_000.0) -> dict[tuple[int, int], float]:
-    return {(1, 0): cap, (1, 1): cap}
+    return {(_ITAIPU_CODE, 0): cap, (_ITAIPU_CODE, 1): cap}
 
 
 def test_frequency_tagged_re_bounds_its_unit_group_not_the_plant(
@@ -465,14 +465,14 @@ def test_frequency_tagged_re_bounds_its_unit_group_not_the_plant(
         itaipu_id_map,
         census=_census(*records),
         group_capacities=_itaipu_group_capacities(),
-        plant_names={1: "ITAIPU"},
+        plant_names={_ITAIPU_CODE: "ITAIPU"},
     )
 
     assert plant == []
-    assert list(groups) == [1]
+    assert list(groups) == [_ITAIPU_CODE]
     assert [
         (c.family, c.entity_id, c.axis, c.lower, c.upper, c.contributor)
-        for c in groups[1]
+        for c in groups[_ITAIPU_CODE]
     ] == [
         ("hydro_unit_group", 0, "generation", 4267.2, 6800.0, "RE_461"),
         ("hydro_unit_group", 1, "generation", 2000.0, 6900.0, "RE_462"),
@@ -498,10 +498,10 @@ def test_frequency_tagged_re_clamps_to_group_capacity_with_one_note_row_per_grou
             itaipu_id_map,
             census=_census(*records),
             group_capacities=_itaipu_group_capacities(),
-            plant_names={1: "ITAIPU"},
+            plant_names={_ITAIPU_CODE: "ITAIPU"},
         )
 
-    assert [c.upper for c in groups[1]] == [7_000.0, 7_000.0]
+    assert [c.upper for c in groups[_ITAIPU_CODE]] == [7_000.0, 7_000.0]
     (clamped,) = [
         d for d in collected if d.code == "decomp-re-unit-group-generation-clamped"
     ]
@@ -525,10 +525,10 @@ def test_frequency_tagged_re_within_written_precision_clamps_silently(
             itaipu_id_map,
             census=_census(record),
             group_capacities=_itaipu_group_capacities(),
-            plant_names={1: "ITAIPU"},
+            plant_names={_ITAIPU_CODE: "ITAIPU"},
         )
 
-    assert [c.upper for c in groups[1]] == [7_000.0]
+    assert [c.upper for c in groups[_ITAIPU_CODE]] == [7_000.0]
     assert collected == []
 
 
@@ -545,7 +545,7 @@ def test_frequency_tag_on_an_unsplit_plant_raises(
             itaipu_id_map,
             census=_census(record),
             group_capacities=_itaipu_group_capacities(),
-            plant_names={1: "ITAIPU"},
+            plant_names={_ITAIPU_CODE: "ITAIPU"},
         )
 
 
@@ -594,7 +594,7 @@ def test_hq_qdef_lowers_to_outflow(
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 182
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "outflow"
@@ -707,10 +707,10 @@ def test_hq_qdef_and_qtur_coexist_on_one_plant(
 
     by_axis = {c.axis: c for c in contributions}
     assert set(by_axis) == {"outflow", "turbined"}
-    assert by_axis["outflow"].entity_id == 0
+    assert by_axis["outflow"].entity_id == 182
     assert by_axis["outflow"].lower == 30.0
     assert by_axis["outflow"].contributor == "HQ_164"
-    assert by_axis["turbined"].entity_id == 0
+    assert by_axis["turbined"].entity_id == 182
     assert by_axis["turbined"].upper == 150.0
     assert by_axis["turbined"].contributor == "HQ_165"
 
@@ -740,7 +740,7 @@ def test_hq_qdes_lowers_to_diversion(
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 182
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "diversion"
@@ -799,7 +799,7 @@ def test_hq_qver_lowers_to_spillage(
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 182
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "spillage"
@@ -1061,7 +1061,7 @@ def test_hv_varm_additive_floor_plus_lv(hv_id_map: DecompIdMap) -> None:
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 1
     assert contribution.stage_id == 0
     assert contribution.block_id is None
     assert contribution.axis == "storage"

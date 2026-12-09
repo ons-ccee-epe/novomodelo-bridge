@@ -56,7 +56,7 @@ def convert_load_factors(
     case:
         Parsed the source model case.
     id_map:
-        Entity ID map.  Used to resolve the source model subsystem codes to 0-based
+        Entity ID map.  Used to resolve the source model subsystem codes to
         Novomodelo bus IDs.
 
     Returns
@@ -269,7 +269,7 @@ def convert_load_stats(case: NewaveCase, id_map: NewaveIdMap) -> pa.Table:
     case:
         Parsed the source model case.
     id_map:
-        Entity ID map.  Used to resolve the source model subsystem codes to 0-based
+        Entity ID map.  Used to resolve the source model subsystem codes to
         Novomodelo bus IDs.
 
     Returns

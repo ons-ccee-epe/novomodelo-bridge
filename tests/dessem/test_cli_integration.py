@@ -57,7 +57,7 @@ def _make_slots() -> tuple[EntitySlotRecord, ...]:
     return tuple(
         EntitySlotRecord(
             entity_type=0,
-            entity_id=i + 1,
+            entity_id=i + 101,
             subindex=0,
             was_active=True,
             reference_date=sentinel,
@@ -206,7 +206,7 @@ class TestExportDessemCli:
         assert verdict["status"] == "error"
         mismatch = verdict["diagnostics"][-1]
         assert mismatch["code"] == "case-deck-mismatch"
-        assert "hydro plants but the case holds" in mismatch["summary"]
+        assert "hydro plants and the case holds" in mismatch["summary"]
         assert "the deck the case was converted from" in mismatch["remediation"]
 
     def test_successful_export(

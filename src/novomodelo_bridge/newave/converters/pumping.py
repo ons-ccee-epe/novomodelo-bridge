@@ -19,6 +19,7 @@ from novomodelo_bridge.core.diagnostics import (
 )
 from novomodelo_bridge.core.errors import SourceFileError
 from novomodelo_bridge.core.pandas_utils import as_frame
+from novomodelo_bridge.core.repeated_codes import refuse_repeated_codes
 from novomodelo_bridge.newave.horizon import stage_dates_for
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
@@ -40,7 +41,8 @@ def read_pumping_inputs(case: NewaveCase) -> PumpingInputs | None:
     """Read and validate pumping data from LIBS files.
 
     Returns ``None`` when the switch is off or the estacao_bombeamento file is
-    absent. Raises :class:`SourceFileError` on validation failures.
+    absent. Raises :class:`SourceFileError` on validation failures and
+    :class:`FieldParseError` when two stations share a ``codigo_estacao``.
     """
     if not case.switches.bombeamento.on:
         return None
@@ -51,6 +53,13 @@ def read_pumping_inputs(case: NewaveCase) -> PumpingInputs | None:
     stations_df = as_frame(reader.estacao_bombeamento(df=True))
     if stations_df is None or stations_df.empty:
         return None
+
+    refuse_repeated_codes(
+        (int(code) for code in stations_df["codigo_estacao"]),
+        path="estacao-bombeamento.csv",
+        field="codigo_estacao",
+        entity="pumping station",
+    )
 
     # Validate submercado mapping
     submercado_reader = case.estacao_bombeamento_submercado
@@ -110,9 +119,10 @@ def read_pumping_inputs(case: NewaveCase) -> PumpingInputs | None:
 
 
 def pumping_station_id_map(inputs: PumpingInputs) -> dict[int, int]:
-    """{codigo_estacao: 0-based id}, sorted by code."""
+    """The id of each pumping station by its ``codigo_estacao``: the code
+    itself, so a station's id does not depend on the other stations."""
     codes = sorted(int(c) for c in inputs.stations["codigo_estacao"])
-    return {code: station_id for station_id, code in enumerate(codes)}
+    return {code: code for code in codes}
 
 
 def convert_pumping_stations(

@@ -356,7 +356,7 @@ class TestFphaConverters:
 
     def test_hydros_reservoir_is_fpha_with_efficiency(self, tmp_path: Path) -> None:
         hydros = convert_hydros(self._case(tmp_path), self._id_map())["hydros"]
-        reservoir = next(h for h in hydros if h["id"] == 0)
+        reservoir = next(h for h in hydros if h["id"] == 1)
         assert reservoir["generation"]["model"] == "fpha"
         assert reservoir["efficiency"] == {
             "type": "constant",
@@ -367,7 +367,7 @@ class TestFphaConverters:
 
     def test_hydros_non_fpha_plant_stays_constant(self, tmp_path: Path) -> None:
         hydros = convert_hydros(self._case(tmp_path), self._id_map())["hydros"]
-        non_fpha = next(h for h in hydros if h["id"] == 1)
+        non_fpha = next(h for h in hydros if h["id"] == 2)
         assert non_fpha["generation"]["model"] == "constant_productivity"
         assert non_fpha["efficiency"] is None
         # The constant-productivity path also emits the mirror unit group.
@@ -476,7 +476,7 @@ class TestFphaConverters:
         assert diagnostic.severity is Severity.WARNING
         assert diagnostic.table is not None
         assert diagnostic.table.rows == [[1, "USINA_A", 1.2232]]
-        reservoir = next(h for h in hydros if h["id"] == 0)
+        reservoir = next(h for h in hydros if h["id"] == 1)
         assert reservoir["efficiency"] == {"type": "constant", "value": 1.0}
 
     def test_hydros_do_not_report_an_efficiency_below_one(self, tmp_path: Path) -> None:
@@ -510,7 +510,7 @@ class TestFphaConverters:
         table = convert_per_stage_capacity_caps(case, self._id_map())
         assert table is not None
         rows = table.to_pylist()
-        for hydro_id, code in ((0, 1), (1, 2)):
+        for hydro_id, code in ((1, 1), (2, 2)):
             turbined, available = _operational_caps(case.hidr.cadastro.loc[code])
             plant_rows = [r for r in rows if r["hydro_id"] == hydro_id]
             assert [r["stage_id"] for r in plant_rows] == list(range(60))
@@ -540,7 +540,7 @@ class TestFphaConverters:
             table = convert_per_stage_capacity_caps(case, self._id_map())
             assert table is not None
             return [
-                r["max_turbined_m3s"] for r in table.to_pylist() if r["hydro_id"] == 0
+                r["max_turbined_m3s"] for r in table.to_pylist() if r["hydro_id"] == 1
             ]
 
         hreg = self._case(tmp_path, plant_1=_OUTAGES).hidr.cadastro.loc[1]
@@ -573,7 +573,7 @@ class TestFphaConverters:
 
         table = convert_per_stage_capacity_caps(case, id_map)
         assert table is not None
-        caps = {r["stage_id"]: r for r in table.to_pylist() if r["hydro_id"] == 0}
+        caps = {r["stage_id"]: r for r in table.to_pylist() if r["hydro_id"] == 1}
         for stage_id in range(6):
             assert caps[stage_id]["max_turbined_m3s"] == pytest.approx(start[0])
             assert caps[stage_id]["max_generation_mw"] == pytest.approx(
@@ -591,16 +591,16 @@ class TestFphaConverters:
         models = {
             m["hydro_id"]: m["stage_ranges"][0] for m in result["production_models"]
         }
-        assert models[0]["model"] == "fpha"
+        assert models[1]["model"] == "fpha"
         # Plant 1 is tipo_regulacao "M" (vmin=100, vmax=1000) -> multi-volume window.
-        assert models[0]["fpha_config"]["fitting_window"] == {
+        assert models[1]["fpha_config"]["fitting_window"] == {
             "volume_min_hm3": 100.0,
             "volume_max_hm3": 1000.0,
         }
         # No volumes-referencia.csv: the initial storage, 50 % of [100, 1000].
-        assert models[0]["reference_volume"] == {"volume_hm3": 550.0}
-        assert "productivity_mw_per_m3s" not in models[0]
-        assert models[1]["model"] == "constant_productivity"
+        assert models[1]["reference_volume"] == {"volume_hm3": 550.0}
+        assert "productivity_mw_per_m3s" not in models[1]
+        assert models[2]["model"] == "constant_productivity"
 
     def test_production_models_spillage_range_from_the_posto_natural_means(
         self, tmp_path: Path, natural_means: MagicMock
@@ -610,8 +610,8 @@ class TestFphaConverters:
         models = {
             m["hydro_id"]: m["stage_ranges"][0] for m in result["production_models"]
         }
-        assert models[0]["fpha_config"]["spillage_fit_max_m3s"] == 1800.0
-        assert "fpha_config" not in models[1]
+        assert models[1]["fpha_config"]["spillage_fit_max_m3s"] == 1800.0
+        assert "fpha_config" not in models[2]
 
     def test_production_models_daily_plant_turbined_range_at_its_held_volume(
         self, tmp_path: Path
@@ -913,9 +913,9 @@ class TestFphaConverters:
         # novomodelo fail at load with "cannot derive ρ_eq".
         table = convert_hydro_energy_productivity(self._case(tmp_path), self._id_map())
         rows = {r["hydro_id"]: r for r in table.to_pylist()}
-        assert 0 in rows  # FPHA reservoir is NOT excluded
-        assert rows[0]["equivalent_productivity_mw_per_m3s"] is not None
+        assert 1 in rows  # FPHA reservoir is NOT excluded
         assert rows[1]["equivalent_productivity_mw_per_m3s"] is not None
+        assert rows[2]["equivalent_productivity_mw_per_m3s"] is not None
 
     @staticmethod
     def _volumes_referencia(
@@ -976,7 +976,7 @@ class TestFphaConverters:
                 self._monthly_rows(1, lambda _year, month: 100.0 + 50.0 * month)
             ),
         )
-        entry = self._models(case)[0]
+        entry = self._models(case)[1]
         assert entry["selection_mode"] == "seasonal"
         assert entry["default_model"] == "constant_productivity"
         seasons = {s["season_id"]: s for s in entry["seasons"]}
@@ -1002,7 +1002,7 @@ class TestFphaConverters:
                 ]
             ),
         )
-        entry = self._models(case)[0]
+        entry = self._models(case)[1]
         assert entry["selection_mode"] == "stage_ranges"
         ranges = entry["stage_ranges"]
         assert [(r["start_stage_id"], r["end_stage_id"]) for r in ranges] == [
@@ -1025,8 +1025,8 @@ class TestFphaConverters:
             ),
         )
         models = self._models(case)
-        assert models[0]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 700.0}
-        assert models[1]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 300.0}
+        assert models[1]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 700.0}
+        assert models[2]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 300.0}
 
     @pytest.mark.parametrize("tipo", [0, None])
     def test_rows_off_read_the_initial_storage(
@@ -1041,8 +1041,8 @@ class TestFphaConverters:
         with dx.collect() as collected:
             models = self._models(case)
         # 50 % of [100, 1000] and 75 % of [50, 500].
-        assert models[0]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 550.0}
-        assert models[1]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 387.5}
+        assert models[1]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 550.0}
+        assert models[2]["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 387.5}
         [diagnostic] = [
             d for d in collected if d.code == "fpha-reference-initial-storage"
         ]
@@ -1056,14 +1056,14 @@ class TestFphaConverters:
                 [(1, "2025-01-01", "2029-12-01", 900.0)]
             ),
         )
-        entry = self._models(case)[0]["stage_ranges"][0]
+        entry = self._models(case)[1]["stage_ranges"][0]
         assert entry["reference_volume"] == {"volume_hm3": 550.0}
 
     def test_volref_saz_does_not_move_the_reference_volume(
         self, tmp_path: Path
     ) -> None:
         case = self._case(tmp_path, volref={1: {1: 200.0, 7: 5000.0}})
-        entry = self._models(case)[0]
+        entry = self._models(case)[1]
         assert entry["selection_mode"] == "stage_ranges"
         assert entry["stage_ranges"][0]["reference_volume"] == {"volume_hm3": 550.0}
 
@@ -1071,7 +1071,7 @@ class TestFphaConverters:
         self, tmp_path: Path
     ) -> None:
         # Plant 2 is the backwater reference of an upstream FPHA plant.
-        [entry] = self._models(self._case(tmp_path))[1]["stage_ranges"]
+        [entry] = self._models(self._case(tmp_path))[2]["stage_ranges"]
         assert entry["model"] == "constant_productivity"
         assert "fpha_config" not in entry
         assert entry["reference_volume"] == {"volume_hm3": 387.5}

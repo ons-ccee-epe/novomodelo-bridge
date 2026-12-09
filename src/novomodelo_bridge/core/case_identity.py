@@ -1,0 +1,194 @@
+"""How a converted case, its source deck and its run output identify the same
+entities.
+
+A conversion writes each entity's id and name from the deck: the id is the
+deck's code, and a case converted before ids took the deck's codes numbers its
+hydro plants, thermal plants and buses by position. A command that reads a
+deck and a case together therefore pairs them by name (:func:`name_key`), so
+it reads a case converted either way. A deck the case was not converted from
+shows as a different set of hydro plant names, or as a thermal plant or bus
+name the case lacks.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from functools import cached_property
+
+from novomodelo_bridge.core.diagnostics import counted
+from novomodelo_bridge.core.errors import (
+    CaseIdentityError,
+    RepeatedEntityNameError,
+)
+
+
+@dataclass(frozen=True)
+class SourceHydro:
+    """A hydro plant as the source deck names it: its plant code and name."""
+
+    code: int
+    name: str
+
+
+def name_key(name: str) -> str:
+    """The form in which a deck and a case compare an entity's name: without
+    the blanks around it, in upper case."""
+    return name.strip().upper()
+
+
+@dataclass(frozen=True)
+class EntityNames:
+    """The name of each hydro plant, thermal plant and bus of a deck or a case,
+    by id; a deck's id is the one the conversion gives the entity, its code."""
+
+    hydros: Mapping[int, str] = field(default_factory=dict)
+    thermals: Mapping[int, str] = field(default_factory=dict)
+    buses: Mapping[int, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CaseIds:
+    """The id a converted case gives each entity of its deck, keyed by the
+    deck's id. A deck id the maps lack is the entity's id in the case too, as
+    every id is in the default ``CaseIds()``."""
+
+    hydros: Mapping[int, int] = field(default_factory=dict)
+    thermals: Mapping[int, int] = field(default_factory=dict)
+    buses: Mapping[int, int] = field(default_factory=dict)
+
+    def hydro(self, deck_id: int) -> int:
+        """The case's id of the deck's hydro *deck_id*."""
+        return self.hydros.get(deck_id, deck_id)
+
+    def thermal(self, deck_id: int) -> int:
+        """The case's id of the deck's thermal *deck_id*."""
+        return self.thermals.get(deck_id, deck_id)
+
+    def bus(self, deck_id: int) -> int:
+        """The case's id of the deck's bus *deck_id*."""
+        return self.buses.get(deck_id, deck_id)
+
+    def deck_hydro(self, case_id: int) -> int | None:
+        """The deck's id of the case's hydro *case_id*; ``None`` when no
+        entity of the deck has that id in the case."""
+        return _deck_id(self.hydros, self._deck_hydros, case_id)
+
+    def deck_thermal(self, case_id: int) -> int | None:
+        """The deck's id of the case's thermal *case_id*, as :meth:`deck_hydro`."""
+        return _deck_id(self.thermals, self._deck_thermals, case_id)
+
+    def deck_bus(self, case_id: int) -> int | None:
+        """The deck's id of the case's bus *case_id*, as :meth:`deck_hydro`."""
+        return _deck_id(self.buses, self._deck_buses, case_id)
+
+    @cached_property
+    def _deck_hydros(self) -> dict[int, int]:
+        return {case_id: deck_id for deck_id, case_id in self.hydros.items()}
+
+    @cached_property
+    def _deck_thermals(self) -> dict[int, int]:
+        return {case_id: deck_id for deck_id, case_id in self.thermals.items()}
+
+    @cached_property
+    def _deck_buses(self) -> dict[int, int]:
+        return {case_id: deck_id for deck_id, case_id in self.buses.items()}
+
+
+def _deck_id(
+    case_of: Mapping[int, int], deck_of: Mapping[int, int], case_id: int
+) -> int | None:
+    if case_id in deck_of:
+        return deck_of[case_id]
+    # A deck id the pairing moved names no entity of the case under that id.
+    return None if case_id in case_of else case_id
+
+
+def pair_by_name(deck: EntityNames, case: EntityNames) -> CaseIds:
+    """The id *case* gives each entity of *deck*: the id of the case entity of
+    the same name, family by family.
+
+    The deck must hold the case's hydro plants, no more and no fewer, and the
+    case every thermal plant and bus of the deck; a thermal plant or bus only
+    the case holds, such as a GNL plant the source model declares apart from
+    the thermal names it gives, keeps its id. A family the case holds nothing
+    of, such as a run output without its case, keeps every deck id.
+
+    Raises:
+        RepeatedEntityNameError: two entities of one family share a name the
+            pairing needs, in the deck or in the case.
+        CaseIdentityError: the deck and the case hold different hydro plant
+            names, or the case lacks the name of a deck thermal plant or bus.
+    """
+    return CaseIds(
+        hydros=_hydro_ids(deck.hydros, case.hydros),
+        thermals=_ids_by_name("thermal plant", deck.thermals, case.thermals),
+        buses=_ids_by_name("bus", deck.buses, case.buses),
+    )
+
+
+def _hydro_ids(deck: Mapping[int, str], case: Mapping[int, str]) -> dict[int, int]:
+    if not case:
+        return {}
+    deck_by_name, case_by_name = _by_name("hydro plant", deck, case)
+    if deck_by_name.keys() != case_by_name.keys():
+        raise CaseIdentityError(
+            "the hydro plant names differ between the case and the deck: the "
+            f"deck converts {counted(len(deck), 'hydro plant')} and the case "
+            f"holds {len(case)}; names only the case holds: "
+            f"{sorted(case_by_name.keys() - deck_by_name.keys())[:5]}; names "
+            f"only the deck holds: "
+            f"{sorted(deck_by_name.keys() - case_by_name.keys())[:5]}"
+        )
+    return {deck_by_name[key]: case_by_name[key] for key in deck_by_name}
+
+
+def _ids_by_name(
+    family: str, deck: Mapping[int, str], case: Mapping[int, str]
+) -> dict[int, int]:
+    if not case:
+        return {}
+    deck_by_name, case_by_name = _by_name(family, deck, case)
+    missing = sorted(
+        deck_by_name.keys() - case_by_name.keys(), key=deck_by_name.__getitem__
+    )
+    if missing:
+        raise CaseIdentityError(
+            f"the {family} names differ between the case and the deck: the deck "
+            f"converts {counted(len(missing), family)} the case does not hold; "
+            f"names only the deck holds: {missing[:5]}"
+        )
+    return {deck_by_name[key]: case_by_name[key] for key in deck_by_name}
+
+
+def _by_name(
+    family: str, deck: Mapping[int, str], case: Mapping[int, str]
+) -> tuple[dict[str, int], dict[str, int]]:
+    """The deck's and the case's ids of *family*, keyed by :func:`name_key`.
+
+    Raises:
+        RepeatedEntityNameError: a name two deck entities share, or two case
+            entities share and the deck holds.
+    """
+    deck_counts = Counter(name_key(name) for name in deck.values())
+    case_counts = Counter(name_key(name) for name in case.values())
+    for side, repeated in (
+        ("deck", sorted(key for key, n in deck_counts.items() if n > 1)),
+        (
+            "case",
+            sorted(
+                key for key, n in case_counts.items() if n > 1 and key in deck_counts
+            ),
+        ),
+    ):
+        if repeated:
+            raise RepeatedEntityNameError(
+                f"the {side} gives one name to more than one {family}: "
+                f"{', '.join(repr(key) for key in repeated[:5])}, so the deck "
+                "and the case cannot be paired by name"
+            )
+    return (
+        {name_key(name): entity_id for entity_id, name in deck.items()},
+        {name_key(name): entity_id for entity_id, name in case.items()},
+    )

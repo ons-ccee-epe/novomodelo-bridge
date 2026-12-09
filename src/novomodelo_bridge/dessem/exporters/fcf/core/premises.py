@@ -58,7 +58,7 @@ P5 = (
     "never split by block hours"
 )
 
-P6 = "P6: submarket = bus_id + 1; bus 5 (IV) excluded; n_submercados = 5"
+P6 = "P6: submarket = bus id; bus 6 (IV) excluded; n_submercados = 5"
 
 P7 = (
     "P7: only trunk pools converted; terminal pool (last pool_id, the "

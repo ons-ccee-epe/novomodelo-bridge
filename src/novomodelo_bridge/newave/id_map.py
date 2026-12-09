@@ -1,15 +1,18 @@
-"""NewaveIdMap: deterministic 1-based-to-0-based entity ID remapping.
+"""NewaveIdMap: the entity ids of a converted case, each the entity's deck code.
 
-Accepts sorted lists of the source model entity IDs and provides 0-based lookups that
-are consistent across all entity files.  Both conversion tracks import this class
-to share the same mapping produced during entity conversion.
+Registers the source model codes a deck converts and answers the id every case
+file uses for them, or, paired with a converted case by name, the id that case
+gives them.
 """
 
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import TYPE_CHECKING
 
+from novomodelo_bridge.core.case_identity import CaseIds
+from novomodelo_bridge.core.coupling_auxiliary import refuse_auxiliary_range_codes
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     DiagnosticTable,
@@ -18,6 +21,7 @@ from novomodelo_bridge.core.diagnostics import (
 )
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import is_na
+from novomodelo_bridge.core.repeated_codes import refuse_repeated_codes
 from novomodelo_bridge.newave.case import hydro_plant_table, thermal_plant_table
 from novomodelo_bridge.newave.plants import active_hydro_codes
 
@@ -31,14 +35,11 @@ _LOG = logging.getLogger(__name__)
 
 
 class NewaveIdMap:
-    """Bidirectional ID map from the source model 1-based codes to Novomodelo 0-based IDs.
+    """The registered source model codes, each mapped to its Novomodelo id.
 
-    Subsystems, thermals, and hydros are all remapped deterministically by sorting
-    the source model IDs (``codigo_usina``) ascending and assigning Novomodelo IDs
-    0, 1, 2, … in that order.  Sorting hydros by code — rather than by the
-    ``confhd.dat`` declaration order — makes the Novomodelo hydro id follow the
-    ``hidr.dat`` registry order and keeps the mapping independent of how a
-    particular deck happens to order ``confhd.dat``.
+    A subsystem, thermal or hydro keeps its source model code as id, so the id
+    of an entity does not depend on which other entities the deck declares, nor
+    on how the deck orders them.
 
     Parameters
     ----------
@@ -47,11 +48,13 @@ class NewaveIdMap:
         fictitious ones.  Each unique code maps to one bus ID.
     hydro_codes:
         The source model hydro plant codes (``codigo_usina`` from ``confhd.dat``).
-        Novomodelo hydro IDs are assigned in ascending code order (the codes are sorted
-        here), so the caller need not pre-sort them.
+        The caller need not pre-sort them.
     thermal_codes:
         Iterable of the source model thermal plant codes (``codigo_usina`` from
         ``conft.dat``).
+    case_ids:
+        The ids a converted case gives these entities, when the map answers
+        for that case (:meth:`with_case_ids`); by default each id is its code.
     """
 
     def __init__(
@@ -59,22 +62,31 @@ class NewaveIdMap:
         subsystem_ids: list[int],
         hydro_codes: list[int],
         thermal_codes: list[int],
+        *,
+        case_ids: CaseIds | None = None,
     ) -> None:
+        ids = CaseIds() if case_ids is None else case_ids
         self._bus: dict[int, int] = {
-            newave_id: novomodelo_id
-            for novomodelo_id, newave_id in enumerate(sorted(subsystem_ids))
+            code: ids.bus(code) for code in sorted(subsystem_ids)
         }
         self._hydro: dict[int, int] = {
-            newave_id: novomodelo_id
-            for novomodelo_id, newave_id in enumerate(sorted(hydro_codes))
+            code: ids.hydro(code) for code in sorted(hydro_codes)
         }
         self._thermal: dict[int, int] = {
-            newave_id: novomodelo_id
-            for novomodelo_id, newave_id in enumerate(sorted(thermal_codes))
+            code: ids.thermal(code) for code in sorted(thermal_codes)
         }
 
+    def with_case_ids(self, case_ids: CaseIds) -> NewaveIdMap:
+        """The map of the same codes, answering the ids *case_ids* gives them."""
+        return NewaveIdMap(
+            self.all_bus_ids,
+            self.all_hydro_codes,
+            self.all_thermal_codes,
+            case_ids=case_ids,
+        )
+
     def bus_id(self, newave_subsystem_id: int) -> int:
-        """Return the 0-based Novomodelo bus ID for a source-model subsystem code.
+        """Return the Novomodelo bus ID of a source-model subsystem code.
 
         Raises
         ------
@@ -84,7 +96,7 @@ class NewaveIdMap:
         return self._bus[newave_subsystem_id]
 
     def hydro_id(self, newave_hydro_code: int) -> int:
-        """Return the 0-based Novomodelo hydro ID for a source-model plant code.
+        """Return the Novomodelo hydro ID of a source-model plant code.
 
         Raises
         ------
@@ -94,7 +106,7 @@ class NewaveIdMap:
         return self._hydro[newave_hydro_code]
 
     def thermal_id(self, newave_thermal_code: int) -> int:
-        """Return the 0-based Novomodelo thermal ID for a source-model plant code.
+        """Return the Novomodelo thermal ID of a source-model plant code.
 
         Raises
         ------
@@ -127,8 +139,12 @@ def deficit_block_codes(deficit_df: pd.DataFrame) -> list[int]:
     their codes from it, so a code the deck leaves unreadable is refused alike
     by ``check newave`` and ``convert newave``.
 
+    The block holds one row per submarket and deficit level, so a submarket
+    declared twice gives one level two rows.
+
     Raises:
-        FieldParseError: a row has a blank code or one that is not a whole number.
+        FieldParseError: a row has a blank code or one that is not a whole
+            number, or two rows of the file declare one code.
     """
     codes: list[int] = []
     for _, row in deficit_df.iterrows():
@@ -141,6 +157,17 @@ def deficit_block_codes(deficit_df: pd.DataFrame) -> list[int]:
                 field="NUM",
             )
         codes.append(int(row["codigo_submercado"]))
+    declared: dict[int, int] = {}
+    for (code, _), rows in Counter(
+        zip(codes, deficit_df["patamar_deficit"], strict=True)
+    ).items():
+        declared[code] = max(declared.get(code, 0), rows)
+    refuse_repeated_codes(
+        (code for code, times in declared.items() for _ in range(times)),
+        path="sistema.dat",
+        field="NUM",
+        entity="submarket",
+    )
     return codes
 
 
@@ -199,6 +226,7 @@ def build_id_map_from_readers(
         fictitious=fictitious,
         exph_df=exph.expansoes if exph else None,
     )
+    refuse_auxiliary_range_codes(hydro_codes, path="confhd.dat", field="codigo_usina")
 
     # Thermal codes from conft.
     conft_df = thermal_plant_table(conft)

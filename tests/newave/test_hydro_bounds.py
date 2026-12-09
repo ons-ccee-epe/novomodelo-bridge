@@ -193,7 +193,7 @@ class TestConvertHydrosMaxTurbinedEnvelope:
 
         table = convert_per_stage_capacity_caps(case, self._make_id_map())
         assert table is not None
-        rows = [r for r in table.to_pylist() if r["hydro_id"] == 0]
+        rows = [r for r in table.to_pylist() if r["hydro_id"] == 1]
         assert len(rows) == 12  # every stage of the 1-year horizon
         for row in rows:
             assert row["max_turbined_m3s"] == pytest.approx(per_stage)
@@ -208,7 +208,7 @@ class TestConvertHydrosMaxTurbinedEnvelope:
             self._case_with_cfuga_on_usina_a(tmp_path), self._make_id_map()
         )
         head = 300.0 + 0.1 * (100.0 + 685.0) / 2.0 - 30.0
-        assert [r["max_turbined_m3s"] for r in table if r["hydro_id"] == 0] == [
+        assert [r["max_turbined_m3s"] for r in table if r["hydro_id"] == 1] == [
             pytest.approx(100.0 * (head / 200.0) ** 0.5)
         ] * 12
 
@@ -353,7 +353,7 @@ class TestConvertHydrosMaxTurbinedEnvelope:
         )
         assert caps_without_declaration is not None
         rows_without_declaration = [
-            r for r in caps_without_declaration.to_pylist() if r["hydro_id"] == 0
+            r for r in caps_without_declaration.to_pylist() if r["hydro_id"] == 1
         ]
 
         case_with_declaration = self._case_with_cfuga_on_usina_a(tmp_path)
@@ -363,7 +363,7 @@ class TestConvertHydrosMaxTurbinedEnvelope:
         )
         assert caps_with_declaration is not None
         rows_with_declaration = [
-            r for r in caps_with_declaration.to_pylist() if r["hydro_id"] == 0
+            r for r in caps_with_declaration.to_pylist() if r["hydro_id"] == 1
         ]
 
         assert len(rows_without_declaration) == len(rows_with_declaration) == 12
@@ -2070,7 +2070,7 @@ class TestExpansionRampBounds:
     def test_generation_cap_follows_the_machines_in_service(self, tmp_path) -> None:
         # Jul-2024 entry under a Jan-2024 horizon is stage 6, so stages 0-5 carry
         # conjunto 1 alone (3 x 150 = 450 MW) and stage 6 onward the full 690 MW.
-        plant = self._run(tmp_path).query("hydro_id == 1")
+        plant = self._run(tmp_path).query("hydro_id == 2")
         assert list(plant.stage_id) == list(range(12))
         assert list(plant.max_generation_mw) == (
             [pytest.approx(450.0)] * 6 + [pytest.approx(690.0)] * 6
@@ -2104,7 +2104,7 @@ class TestExpansionRampBounds:
         table = convert_per_stage_capacity_caps(case, self._id_map())
 
         assert table is not None
-        plant = table.to_pandas().query("hydro_id == 1")
+        plant = table.to_pandas().query("hydro_id == 2")
         assert list(plant.stage_id) == list(range(36))
         assert list(plant.max_generation_mw) == [pytest.approx(v) for v in profile]
 
@@ -2112,7 +2112,7 @@ class TestExpansionRampBounds:
         from novomodelo_bridge.newave.converters.hydro import _operational_caps
 
         hreg = _ee_expansion_case(tmp_path).hidr.cadastro.loc[1]
-        other = self._run(tmp_path).query("hydro_id == 0")
+        other = self._run(tmp_path).query("hydro_id == 1")
         assert list(other.stage_id) == list(range(12))
         assert (
             list(other.max_generation_mw)
@@ -2122,7 +2122,7 @@ class TestExpansionRampBounds:
     def test_ramp_cap_and_modif_bound_share_one_row(self, tmp_path) -> None:
         df = self._run(tmp_path)
         assert not df.duplicated(subset=["hydro_id", "stage_id"]).any()
-        row = df[(df.hydro_id == 1) & (df.stage_id == 2)].iloc[0]
+        row = df[(df.hydro_id == 2) & (df.stage_id == 2)].iloc[0]
         assert row.min_storage_hm3 == pytest.approx(60.0)
         assert row.max_generation_mw == pytest.approx(450.0)
 
@@ -2132,7 +2132,7 @@ class TestExpansionRampBounds:
         # Conjunto 1 alone is in service at stage 2: 3 x 150 = 450 MW.
         with dx.collect() as collected:
             df = self._run(tmp_path, ghmin={2: {2: 500.0}})
-        row = df[(df.hydro_id == 1) & (df.stage_id == 2)].iloc[0]
+        row = df[(df.hydro_id == 2) & (df.stage_id == 2)].iloc[0]
         assert row.min_generation_mw == pytest.approx(450.0)
         assert row.max_generation_mw == pytest.approx(450.0)
         (warning,) = [d for d in collected if d.code == _FLOOR_CUT]
@@ -2145,7 +2145,7 @@ class TestExpansionRampBounds:
         # Conjunto 1 alone turbines 3 x 176.5 = 529.5 m³/s through stage 5; the
         # TURBMAXT binds once all machines are in, from stage 6.
         df = self._run(tmp_path, plant_2=[_dated("TURBMAXT", 2024, 3, 700.0)])
-        plant = df.query("hydro_id == 1").set_index("stage_id")
+        plant = df.query("hydro_id == 2").set_index("stage_id")
         assert plant.loc[2:5, "max_turbined_m3s"].tolist() == [pytest.approx(529.5)] * 4
         assert (
             plant.loc[6:11, "max_turbined_m3s"].tolist() == [pytest.approx(700.0)] * 6
@@ -2172,14 +2172,14 @@ class TestExpansionRampBounds:
 
         def declared_turbined(case) -> float:
             hydros = convert_hydros(case, self._id_map())["hydros"]
-            return next(h for h in hydros if h["id"] == 1)["generation"][
+            return next(h for h in hydros if h["id"] == 2)["generation"][
                 "max_turbined_m3s"
             ]
 
         ee_case = _ee_expansion_case(tmp_path, cadastro=cadastro)
         table = convert_per_stage_capacity_caps(ee_case, self._id_map())
         assert table is not None
-        ramp = table.to_pandas().query("hydro_id == 1")
+        ramp = table.to_pandas().query("hydro_id == 2")
         start_cap = declared_turbined(_hydro_case(tmp_path, cadastro=start_only))
         final_cap = declared_turbined(_hydro_case(tmp_path, cadastro=cadastro))
         assert len(ramp) > 6

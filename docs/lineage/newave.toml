@@ -660,7 +660,7 @@ summary = "Condições de contorno por usina: o armazenamento inicial de cada us
     { file = "vazpast", item = "tendencia · codigo_posto" },
   ]
   status = "derived"
-  how = "Id Novomodelo 0-based da usina ativa (`usina_existente` = EX ou EE, não fictícia), atribuído em ordem crescente de `codigo_usina`. Uma entrada por usina, ordenada pelo id, com o armazenamento inicial e, quando há tendência, as vazões recentes."
+  how = "Id Novomodelo da usina ativa (`usina_existente` = EX ou EE, não fictícia): o próprio `codigo_usina`. Uma entrada por usina, ordenada pelo id, com o armazenamento inicial e, quando há tendência, as vazões recentes."
 
   [[output.field]]
   path = "hydros[].storage_hm3"
@@ -786,7 +786,7 @@ summary = "Uma barra por submercado de `sistema.dat` (fictícios incluídos), co
     { file = "ree", item = "rees · submercado" },
   ]
   status = "derived"
-  how = "Id 0-based em ordem crescente de `codigo_submercado`; códigos que só aparecem em `ree.dat` são acrescentados ao mapa. Lista ordenada pelo id."
+  how = "O próprio `codigo_submercado`; um código que só aparece em `ree.dat` (`submercado`) também recebe uma barra, com o código como id. Lista ordenada pelo id."
 
   [[output.field]]
   path = "buses[].name"
@@ -927,7 +927,7 @@ summary = "Uma entrada por usina térmica de `conft.dat`, ordenada pelo id Novom
   path = "thermals[].id"
   from = [ { file = "conft", item = "usinas · codigo_usina" } ]
   status = "derived"
-  how = "Id 0-based em ordem crescente de `codigo_usina`."
+  how = "O próprio `codigo_usina` de `conft.dat`."
 
   [[output.field]]
   path = "thermals[].name"
@@ -1560,7 +1560,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "estacao_bombeamento", item = "codigo_usina_destino" },
   ]
   status = "derived"
-  how = "Id 0-based denso atribuído em ordem crescente de `codigo_usina` entre as usinas ativas: `usina_existente` em `EX`/`EE` menos as fictícias (produtibilidade específica zero compartilhando o `posto` de uma usina geradora), mais as usinas NE com registro de enchimento em `exph.dat`. Com o switch de bombeamento ligado, usinas de origem ou destino de uma estação de bombeamento nunca são fictícias."
+  how = "O próprio `codigo_usina` de cada usina ativa: `usina_existente` em `EX`/`EE` menos as fictícias (produtibilidade específica zero compartilhando o `posto` de uma usina geradora), mais as usinas NE com registro de enchimento em `exph.dat`. Com o switch de bombeamento ligado, usinas de origem ou destino de uma estação de bombeamento nunca são fictícias. Uma usina ativa de código 1000 ou maior interrompe a conversão: o caso convertido reserva os ids a partir de 1000 às usinas auxiliares de acoplamento."
 
   [[output.field]]
   path = "hydros[].name"
@@ -1721,7 +1721,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "sistema", item = "custo_deficit · codigo_submercado" },
   ]
   status = "derived"
-  how = "Id Novomodelo do submercado ao qual pertence o REE da usina (`ree` em `confhd.dat` → `submercado` em `ree.dat`). Os ids de barra seguem a ordem crescente dos códigos de submercado de `sistema.dat` e `ree.dat`."
+  how = "Id Novomodelo do submercado ao qual pertence o REE da usina (`ree` em `confhd.dat` → `submercado` em `ree.dat`). O id da barra é o próprio código do submercado."
 
   [[output.field]]
   path = "hydros[].unit_groups[].min_generation_mw"
@@ -2598,7 +2598,7 @@ summary = "Histórico de vazões incrementais mensais de `vazoes.dat`, uma linha
     { file = "confhd", item = "posto" },
   ]
   status = "derived"
-  how = "Id Novomodelo 0-based da usina (ordem crescente de `codigo_usina` entre as usinas ativas). A coluna de `vazoes.dat` é escolhida pelo `posto` da usina em `confhd.dat`; cada usina ativa recebe sua própria série, inclusive quando várias compartilham o posto."
+  how = "Id Novomodelo da usina ativa, o próprio `codigo_usina`. A coluna de `vazoes.dat` é escolhida pelo `posto` da usina em `confhd.dat`; cada usina ativa recebe sua própria série, inclusive quando várias compartilham o posto."
 
   [[output.field]]
   path = "start_date"
@@ -2644,7 +2644,7 @@ summary = "Mercado de energia por submercado e estágio (MWmédio) de `sistema.d
   path = "bus_id"
   from = [ { file = "sistema", item = "mercado_energia · codigo_submercado" } ]
   status = "derived"
-  how = "Id Novomodelo 0-based do submercado (ordem crescente de `codigo_submercado`, incluindo submercados fictícios de `custo_deficit`). Submercados sem mercado em `sistema.dat` também recebem linhas."
+  how = "Id Novomodelo do submercado, o próprio `codigo_submercado`, incluindo submercados fictícios de `custo_deficit`. Submercados sem mercado em `sistema.dat` também recebem linhas."
 
   [[output.field]]
   path = "stage_id"
@@ -2694,7 +2694,7 @@ summary = "Fatores de carga por patamar (p.u.) de `patamar.dat`, uma entrada por
   path = "load_factors[].bus_id"
   from = [ { file = "patamar", item = "carga_patamares · codigo_submercado" } ]
   status = "derived"
-  how = "Id Novomodelo 0-based do submercado (ordem crescente de `codigo_submercado`). Só os submercados presentes em `carga_patamares` recebem entradas."
+  how = "Id Novomodelo do submercado, o próprio `codigo_submercado`. Só os submercados presentes em `carga_patamares` recebem entradas."
 
   [[output.field]]
   path = "load_factors[].stage_id"
@@ -3094,7 +3094,7 @@ summary = "Estações de bombeamento convertidas dos arquivos LIBs. Usinas orige
   from = [ { file = "estacao_bombeamento", item = "codigo_estacao" } ]
   status = "derived"
   when = "lista não vazia"
-  how = "Id 0-based, ordenado por `codigo_estacao` crescente."
+  how = "O próprio `codigo_estacao`. Um deck que declare o mesmo código em duas estações interrompe a conversão."
 
   [[output.field]]
   path = "pumping_stations[].name"
@@ -3173,7 +3173,7 @@ summary = "Limites de vazão bombeada por estágio e patamar."
   path = "pumping_station_id"
   from = [ { file = "estacao_bombeamento", item = "codigo_estacao" } ]
   status = "derived"
-  how = "Id da estação via mapa de pumping stations."
+  how = "Id da estação: o seu `codigo_estacao`."
 
   [[output.field]]
   path = "stage_id"

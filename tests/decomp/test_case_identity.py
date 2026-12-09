@@ -8,16 +8,84 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.core.case_identity import (
+    EntityNames,
+    pair_by_name,
+)
 from novomodelo_bridge.core.errors import CaseIdentityError, FieldParseError
+from novomodelo_bridge.core.transhipment_bus import (
+    TRANSHIPMENT_BUS_ID,
+    TRANSHIPMENT_BUS_NAME,
+)
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.case_identity import (
     SourceHydro,
+    deck_entity_names,
     deck_hydros,
     match_case_hydros,
     require_registered_hydros,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.conftest import make_decomp_case
+
+
+class TestDeckEntityNames:
+    """The deck's names are the ones `convert decomp` writes for each entity."""
+
+    def test_the_deck_pairs_with_its_case_numbered_by_code(
+        self, decomp_mini_case: DecompCase
+    ) -> None:
+        names = deck_entity_names(decomp_mini_case)
+        case = EntityNames(
+            hydros={code: name.lower() for code, name in names.hydros.items()},
+            thermals=dict(names.thermals),
+            buses=dict(names.buses),
+        )
+
+        ids = pair_by_name(names, case)
+
+        assert all(deck_id == case_id for deck_id, case_id in ids.hydros.items())
+        assert ids.hydros.keys() == set(decomp_mini_case.id_map.hydro_codes)
+
+    def test_the_buses_are_the_subsystems_and_the_transhipment_bus(
+        self, decomp_mini_case: DecompCase
+    ) -> None:
+        names = deck_entity_names(decomp_mini_case)
+
+        assert names.buses == {
+            1: "SE",
+            2: "S",
+            3: "NE",
+            4: "N",
+            11: "FC",
+            TRANSHIPMENT_BUS_ID: TRANSHIPMENT_BUS_NAME,
+        }
+
+    def test_a_thermal_is_named_by_its_first_ct_record(
+        self, decomp_mini_case: DecompCase
+    ) -> None:
+        names = deck_entity_names(decomp_mini_case)
+
+        assert names.thermals[1] == "ANGRA 1"
+        assert names.hydros[275] == "TUCURUI"
+
+    def test_a_case_numbered_by_position_pairs_by_name(
+        self, decomp_mini_case: DecompCase
+    ) -> None:
+        names = deck_entity_names(decomp_mini_case)
+        case = EntityNames(
+            hydros={
+                i: names.hydros[code] for i, code in enumerate(sorted(names.hydros))
+            },
+            buses={0: "SE", 1: "S", 2: "NE", 3: "N", 4: "FC", 5: "IV"},
+        )
+
+        ids = pair_by_name(names, case)
+
+        assert ids.hydro(1) == 0
+        assert ids.hydro(275) == sorted(names.hydros).index(275)
+        assert ids.bus(TRANSHIPMENT_BUS_ID) == 5
+        assert ids.bus(11) == 4
 
 
 def _case(*hydro_ids: int) -> dict[int, str]:
@@ -69,9 +137,9 @@ class TestRegisteredHydros:
         require_registered_hydros(case)
 
         assert deck_hydros(case) == {
-            0: SourceHydro(code=10, name="PLANT 10"),
-            1: SourceHydro(code=20, name="PLANT 20"),
-            2: SourceHydro(code=30, name="PLANT 30"),
+            10: SourceHydro(code=10, name="PLANT 10"),
+            20: SourceHydro(code=20, name="PLANT 20"),
+            30: SourceHydro(code=30, name="PLANT 30"),
         }
 
     @pytest.mark.parametrize("check", [require_registered_hydros, deck_hydros])

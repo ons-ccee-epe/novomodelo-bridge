@@ -168,13 +168,12 @@ def active_hydros(
     """Return the existing, non-fictitious hydro rows that enter the Novomodelo LP.
 
     The in-service rows (:data:`IN_SERVICE_STATUSES`) minus *fictitious* (the
-    case's :func:`fictitious_codes`), in confhd declaration order (the id-map
-    relies on this order to assign 0-based Novomodelo hydro IDs).
+    case's :func:`fictitious_codes`), in confhd declaration order.
 
     When *exph_df* (``Exph().expansoes`` or ``None``) is supplied, the ``NE`` plants
     that carry a dead-volume filling row (:func:`filling_hydro_codes`) are also
     admitted, each kept at its **confhd declaration position** (a single boolean mask
-    over *confhd_df*, never a concat/append, so id assignment stays deterministic).
+    over *confhd_df*, never a concat/append, so the row order stays deterministic).
     With ``exph_df is None`` the result is the in-service set alone — no ``NE``
     plant is admitted.
     """

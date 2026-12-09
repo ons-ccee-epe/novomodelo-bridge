@@ -63,8 +63,8 @@ _STORAGE_SUBINDEX = 0
 #: floor. Shared by the tier-2 synthetic sweep test below.
 _N_RANDOM_STATES = 8
 
-#: The tier-2 synthetic case's two resolved plant codes (joining hydro ids 0
-#: and 1) and its one source-only, dropped plant code.
+#: The tier-2 synthetic case's two resolved plant codes (each is its hydro id)
+#: and its one source-only, dropped plant code.
 _RESOLVED_PLANT_CODES = (10, 20)
 _DROPPED_PLANT_CODE = 30
 
@@ -213,7 +213,7 @@ def _synthetic_two_plant_case() -> tuple[
 ]:
     """A synthetic two-resolved-plant, one-dropped-plant case.
 
-    Plant codes 10 and 20 resolve to hydro ids 0 and 1 (each with a full
+    Plant codes 10 and 20 resolve to hydro ids 10 and 20 (each with a full
     12-slot ``HydroInflowLag`` family); plant code 30 is source-only —
     absent from ``id_map``, so ``map_boundary_cuts`` drops it. One
     trailing ``HydroTransitBucket`` slot is never targeted by the mapper,
@@ -224,14 +224,14 @@ def _synthetic_two_plant_case() -> tuple[
     id_map = make_id_map(_RESOLVED_PLANT_CODES)
     manifest = make_manifest(
         [
-            make_slot(_HYDRO_STORAGE, 0, 0),  # position 0: plant 10
-            make_slot(_HYDRO_STORAGE, 1, 0),  # position 1: plant 20
+            make_slot(_HYDRO_STORAGE, 10, 0),  # position 0: plant 10
+            make_slot(_HYDRO_STORAGE, 20, 0),  # position 1: plant 20
             *[
-                make_slot(_HYDRO_INFLOW_LAG, 0, lag)  # positions 2..13
+                make_slot(_HYDRO_INFLOW_LAG, 10, lag)  # positions 2..13
                 for lag in range(12)
             ],
             *[
-                make_slot(_HYDRO_INFLOW_LAG, 1, lag)  # positions 14..25
+                make_slot(_HYDRO_INFLOW_LAG, 20, lag)  # positions 14..25
                 for lag in range(12)
             ],
             make_slot(_HYDRO_TRANSIT_BUCKET, 2, 0),  # position 26
@@ -429,7 +429,7 @@ def test_synthetic_roundtrip_carries_slot_dates_and_priced_date(
     """
     plant_codes = (10,)
     id_map = make_id_map(plant_codes)
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     record = make_cut_record(pi_varm=(3.0,), rhs=100.0, cut_id=1, iteration=1)
     cuts = make_boundary_cuts(plant_codes, (record,))
 

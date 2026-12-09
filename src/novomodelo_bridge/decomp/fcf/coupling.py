@@ -186,7 +186,7 @@ def resolve_couplings(
     borrowed: list[BorrowedOwner] = []
     unowned: list[int] = []
     unpriced: list[int] = []
-    for hydro_id, code in enumerate(id_map.hydro_codes):
+    for hydro_id, code in zip(id_map.hydro_ids, id_map.hydro_codes, strict=True):
         if code in row_of:
             owner, via_complex = code, False
         elif code in complex_of:
@@ -376,7 +376,7 @@ def coupling_lag_offsets(
     operation_rows = _operation_trunk(vazoes, calendar)
     offsets: dict[int, tuple[float, ...]] = {}
     for coupling in couplings:
-        code = id_map.hydro_codes[coupling.hydro_id]
+        code = id_map.hydro_code(coupling.hydro_id)
         coupling_posto = effective.coupling_gauge(code)
         gaps = tuple(
             (
@@ -542,13 +542,14 @@ def plan_coupling_auxiliaries(
             )
         )
 
+    column = {code: index for index, code in enumerate(id_map.hydro_codes)}
     for coupling in resolution.couplings:
-        code = id_map.hydro_codes[coupling.hydro_id]
+        code = id_map.hydro_code(coupling.hydro_id)
         add(
             code,
             coupling.plant_index,
             effective.inflow_gauge(code, 0),
-            [inflows[coupling.hydro_id] for inflows in carried],
+            [inflows[column[code]] for inflows in carried],
         )
     coupled = {coupling.plant_index for coupling in resolution.couplings}
     for index, code in enumerate(plant_codes):

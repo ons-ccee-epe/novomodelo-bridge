@@ -464,7 +464,7 @@ summary = "Condições de contorno por usina: o volume inicial de cada usina con
   path = "hydros[].hydro_id"
   from = [ { file = "dadger", register = "UH", item = "codigo_usina" }, { file = "dadger", register = "VI", item = "codigo_usina" } ]
   status = "derived"
-  how = "Id 0-based denso das usinas convertidas (linhas `UH` com `volume_inicial` ou marcadas `NW`), atribuído na ordem crescente de `codigo_usina`. Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), com id `1000 + codigo_usina`. Uma entrada por usina, ordenada pelo id; a usina que libera a defluência em trânsito (a de montante do arco `VI`) leva também as janelas `past_defluences`."
+  how = "O próprio `codigo_usina` das usinas convertidas (linhas `UH` com `volume_inicial` ou marcadas `NW`). Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), com id `1000 + codigo_usina`. Uma entrada por usina, ordenada pelo id; a usina que libera a defluência em trânsito (a de montante do arco `VI`) leva também as janelas `past_defluences`."
 
   [[output.field]]
   path = "hydros[].storage_hm3"
@@ -521,7 +521,7 @@ summary = "Condições de contorno por usina: o volume inicial de cada usina con
   from = [ { file = "dadgnl", register = "TG", item = "codigo_usina" } ]
   status = "derived"
   when = "somente quando `dadgnl` declara usinas GNL (registros `TG`), mesmo com todo `GL` zerado"
-  how = "Id da térmica GNL criada em `system/thermals.json` (ids densos após a última térmica de `CT`, em ordem crescente de `codigo_usina` de `TG`). Uma entrada por térmica, ordenada pelo id."
+  how = "Id da térmica GNL criada em `system/thermals.json` (o id é o `codigo_usina` de `TG`). Uma entrada por térmica, ordenada pelo id."
 
   [[output.field]]
   path = "thermals[].commitments[].start_date"
@@ -590,7 +590,7 @@ summary = "Uma barra por submercado de `SB` (inclusive o fictício), mais uma ba
   path = "buses[].id"
   from = [ { file = "dadger", register = "SB", item = "codigo_submercado" } ]
   status = "derived"
-  how = "Id 0-based denso na ordem crescente de `codigo_submercado`; a barra de transbordo `IV` recebe o último id."
+  how = "O próprio `codigo_submercado` de `SB`; a barra de transbordo `IV`, a que o deck não dá código, recebe o id 6, o código de submercado que os arquivos LIBS dão a ela. Um deck que declare o subsistema 6 em `SB`, ou o mesmo código em dois registros `SB`, interrompe a conversão."
 
   [[output.field]]
   path = "buses[].name"
@@ -708,7 +708,7 @@ summary = "Uma térmica por `codigo_usina` de `CT`, com os valores do estágio 1
   path = "thermals[].id"
   from = [ { file = "dadger", register = "CT", item = "codigo_usina" }, { file = "dadgnl", register = "TG", item = "codigo_usina" } ]
   status = "derived"
-  how = "Id 0-based denso na ordem crescente de `codigo_usina` de `CT`; as térmicas GNL de `TG` continuam a numeração, também em ordem crescente de código."
+  how = "O próprio `codigo_usina`, de `CT` ou, para uma térmica GNL, de `TG`; um código declarado nos dois registros é recusado."
 
   [[output.field]]
   path = "thermals[].name"
@@ -792,7 +792,7 @@ summary = "Uma estação de bombeamento por registro `UE` (1:1); a água é elev
   path = "pumping_stations[].id"
   from = [ { file = "dadger", register = "UE", item = "codigo_usina" } ]
   status = "derived"
-  how = "Id 0-based denso na ordem crescente de `codigo_usina` de `UE`; o mesmo mapa resolve os termos `QBOM` de `CQ`."
+  how = "O próprio `codigo_usina` de `UE`; os termos `QBOM` de `CQ` e `VBOM` de `CV` nomeiam a estação pelo mesmo código. Um deck que declare o mesmo código em dois registros `UE` interrompe a conversão."
 
   [[output.field]]
   path = "pumping_stations[].name"
@@ -933,7 +933,7 @@ summary = "Declara, para cada usina convertida, os parâmetros calculados pelo N
     { file = "dadger", register = "SB", item = "nome_submercado" },
   ]
   status = "derived"
-  how = "`rho_eq_h{id}`, `rho_acum_h{id}`, `rho_eq_mwh_h{id}`, `rho_acum_mwh_h{id}`, `earm_max_mwh_h{id}`, `min_storage_h{id}` ou `max_storage_h{id}`, com o id 0-based da usina convertida; `pct_rhe{código}` com o código do `HE`; `coef_re{código}_t{k}`, `coef_hq{código}_t{k}` ou `coef_hv{código}_t{k}` com o código da restrição e o índice 0-based `k` do termo; `rho_eq_mwh_plant{código}` com o código `hidr` de uma usina fora da configuração; nas parcelas de energia armazenada, `rho_chain_mwh_h{id}` com o id da primeira usina da cadeia e `earm_max_chain_mwh_h{id}` e `earm_max_ez_mwh_h{id}` com o id do reservatório; nas entradas elétricas, o nome que os textos do deck citam (o identificador do apelido ou da expressão, `carga_ande` ou `peq_<nome do PQ>_<nome do SB>`), saneado como em `generic_constraints.json`."
+  how = "`rho_eq_h{id}`, `rho_acum_h{id}`, `rho_eq_mwh_h{id}`, `rho_acum_mwh_h{id}`, `earm_max_mwh_h{id}`, `min_storage_h{id}` ou `max_storage_h{id}`, com o id da usina convertida (o `codigo_usina` de `UH`); `pct_rhe{código}` com o código do `HE`; `coef_re{código}_t{k}`, `coef_hq{código}_t{k}` ou `coef_hv{código}_t{k}` com o código da restrição e o índice 0-based `k` do termo; `rho_eq_mwh_plant{código}` com o código `hidr` de uma usina fora da configuração; nas parcelas de energia armazenada, `rho_chain_mwh_h{id}` com o id da primeira usina da cadeia e `earm_max_chain_mwh_h{id}` e `earm_max_ez_mwh_h{id}` com o id do reservatório; nas entradas elétricas, o nome que os textos do deck citam (o identificador do apelido ou da expressão, `carga_ande` ou `peq_<nome do PQ>_<nome do SB>`), saneado como em `generic_constraints.json`."
 
   [[output.field]]
   path = "scalar_parameters[].kind"
@@ -954,7 +954,7 @@ summary = "Declara, para cada usina convertida, os parâmetros calculados pelo N
   path = "scalar_parameters[].computed_spec.hydro_id"
   from = [ { file = "dadger", register = "UH", item = "codigo_usina" } ]
   status = "derived"
-  how = "Id 0-based da usina a que o parâmetro calculado se refere."
+  how = "Id da usina a que o parâmetro calculado se refere (o `codigo_usina` de `UH`)."
 
   [[output.field]]
   path = "scalar_parameters[].values[][]"
@@ -1365,7 +1365,7 @@ summary = "Uma entrada por usina hidráulica convertida (registro `UH` com `volu
   path = "hydros[].id"
   from = [ { file = "dadger", register = "UH", item = "codigo_usina" }, { file = "dadger", register = "UH", item = "volume_inicial" }, { file = "dadger", register = "UH", item = "configuracao_newave" } ]
   status = "derived"
-  how = "Id 0-based denso, atribuído na ordem crescente do `codigo_usina` dos registros `UH` convertidos: os operados (com `volume_inicial`) e os marcados `NW`, que o DECOMP não opera mas cujos cortes de fronteira precificam. O id de cada usina acima de uma `NW` desloca-se por ela. Registros `UH` sem volume inicial e sem a marca `NW` são só de acoplamento e ficam fora do conjunto convertido, com aviso. Com cortes de fronteira a importar, cada usina cuja vazão de acoplamento difere da de operação no último estágio, e cada linha do corte que nenhuma usina convertida leva, ganha uma usina auxiliar de acoplamento com id 1000 + `codigo_usina` e nome `ACOPL-<código> <nome>`; uma usina de código 1000 ou maior que precise de uma interrompe a conversão."
+  how = "O próprio `codigo_usina` dos registros `UH` convertidos: os operados (com `volume_inicial`) e os marcados `NW`, que o DECOMP não opera mas cujos cortes de fronteira precificam. Registros `UH` sem volume inicial e sem a marca `NW` são só de acoplamento e ficam fora do conjunto convertido, com aviso. Com cortes de fronteira a importar, cada usina cuja vazão de acoplamento difere da de operação no último estágio, e cada linha do corte que nenhuma usina convertida leva, ganha uma usina auxiliar de acoplamento com id 1000 + `codigo_usina` e nome `ACOPL-<código> <nome>`. Uma usina convertida de código 1000 ou maior interrompe a conversão: os ids a partir de 1000 são os das usinas auxiliares."
 
   [[output.field]]
   path = "hydros[].name"
@@ -1570,7 +1570,7 @@ summary = "Uma entrada por usina hidráulica convertida (registro `UH` com `volu
     { file = "dadger", register = "SB", item = "codigo_submercado" },
   ]
   status = "derived"
-  how = "Id da barra do submercado da usina (`submercado` do `hidr.dat`, mapeado pela ordem crescente dos `SB`). O grupo de 60 Hz de Itaipu (id 1) é colocado na barra de transbordo `IV` criada pelo conversor (corredor para Ivaiporã); o de 50 Hz fica na barra do submercado da usina."
+  how = "Id da barra do submercado da usina: o `submercado` do `hidr.dat`, que é o `codigo_submercado` de um `SB`. O grupo de 60 Hz de Itaipu (id 1) é colocado na barra de transbordo `IV` criada pelo conversor (corredor para Ivaiporã), de id 6; o de 50 Hz fica na barra do submercado da usina."
 
   [[output.field]]
   path = "hydros[].unit_groups[].min_generation_mw"
@@ -2637,7 +2637,7 @@ summary = "Tabela identidade (média 0, desvio 1) por usina hidráulica e estág
   path = "hydro_id"
   from = [ { file = "dadger", register = "UH", item = "codigo_usina" } ]
   status = "derived"
-  how = "Id 0-based denso das usinas convertidas (registros `UH` com `volume_inicial` preenchido ou marcados `NW`), em ordem crescente de `codigo_usina`. Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), com id `1000 + codigo_usina` e as mesmas linhas identidade."
+  how = "O próprio `codigo_usina` das usinas convertidas (registros `UH` com `volume_inicial` preenchido ou marcados `NW`). Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), com id `1000 + codigo_usina` e as mesmas linhas identidade."
 
   [[output.field]]
   path = "stage_id"
@@ -2698,7 +2698,7 @@ summary = "Árvore explícita de vazões incrementais por usina: o tronco determ
   path = "hydro_id"
   from = [ { file = "dadger", register = "UH", item = "codigo_usina" } ]
   status = "derived"
-  how = "Id 0-based denso das usinas convertidas, em ordem crescente de `codigo_usina`. Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento, com id `1000 + codigo_usina`."
+  how = "O próprio `codigo_usina` das usinas convertidas. Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento, com id `1000 + codigo_usina`."
 
   [[output.field]]
   path = "value_m3s"
@@ -2739,7 +2739,7 @@ summary = "Uma linha por barra (inclusive a barra de transbordo `IV`) e estágio
   path = "bus_id"
   from = [ { file = "dadger", register = "SB", item = "codigo_submercado" } ]
   status = "derived"
-  how = "Id 0-based dos submercados `SB` em ordem crescente de código, seguido da barra de transbordo `IV` (última), criada pelo conversor e ausente do `DP`."
+  how = "O `codigo_submercado` de cada `SB` e a barra de transbordo `IV` (id 6), criada pelo conversor e ausente do `DP`, em ordem crescente de id."
 
   [[output.field]]
   path = "stage_id"
@@ -2786,7 +2786,7 @@ summary = "Perfil por patamar da carga de cada (barra, estágio) com carga posit
   path = "load_factors[].bus_id"
   from = [ { file = "dadger", register = "SB", item = "codigo_submercado" } ]
   status = "derived"
-  how = "Id 0-based do submercado, o mesmo de `load_seasonal_stats.parquet`; entradas ordenadas por (barra, estágio)."
+  how = "Id da barra do submercado (o `codigo_submercado` de `SB`), o mesmo de `load_seasonal_stats.parquet`; entradas ordenadas por (barra, estágio)."
 
   [[output.field]]
   path = "load_factors[].stage_id"

@@ -64,10 +64,10 @@ import calendar as _calendar
 import dataclasses
 import logging
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, NamedTuple, Protocol, runtime_checkable
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.anticipated import commitment_clamped_diagnostic
@@ -78,6 +78,7 @@ from novomodelo_bridge.core.pandas_utils import (
     require_frame,
 )
 from novomodelo_bridge.core.policy_dates import hours_between
+from novomodelo_bridge.core.repeated_codes import refuse_repeated_stage_records
 from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
 from novomodelo_bridge.decomp.converters.thermal import dense_stage_records
 from novomodelo_bridge.decomp.temporal import hours_weighted, weekly_stage_count
@@ -277,13 +278,25 @@ def read_gnl_model(dadgnl: _GnlRegisters) -> GnlCommitmentModel | None:
     FieldParseError
         If a ``gl`` register names a ``codigo_usina`` with no ``tg`` registry
         entry (a committed dispatch for an unknown plant — a malformed deck),
-        a ``gl`` ``data_inicio`` is not a ``ddmmyyyy`` date, or a ``gs`` or
-        ``nl`` field is blank.
+        a ``gl`` ``data_inicio`` is not a ``ddmmyyyy`` date, a ``gs`` or
+        ``nl`` field is blank, or ``tg`` declares one plant under two
+        subsystems or twice for one stage.
     """
     if not is_gnl_enabled(dadgnl):
         return None
 
     tg = require_frame(as_frame(dadgnl.tg(df=True)), "tg registry in dadgnl")
+    refuse_repeated_stage_records(
+        zip(
+            (int(c) for c in tg["codigo_usina"]),
+            (int(c) for c in tg["codigo_submercado"]),
+            (int(c) for c in tg["estagio"]),
+            strict=True,
+        ),
+        path=_DADGNL,
+        record="TG",
+        entity="thermal plant",
+    )
     first_records = tg.sort_values(["codigo_usina", "estagio"]).drop_duplicates(
         "codigo_usina", keep="first"
     )
@@ -1757,34 +1770,42 @@ def _convert_monthly_gnl(
     )
 
 
-def first_gnl_thermal_id(thermals: Iterable[Mapping[str, Any]]) -> int:
-    """The id of the first thermal :func:`convert_gnl` creates, one above
-    every id of *thermals*, the ``thermals`` of ``system/thermals.json``."""
-    return max((thermal["id"] for thermal in thermals), default=-1) + 1
-
-
 def gnl_thermal_ids(
-    model: GnlCommitmentModel, *, first_thermal_id: int
+    model: GnlCommitmentModel, *, ct_codes: Collection[int]
 ) -> dict[int, int]:
     """The id of the thermal :func:`convert_gnl` creates for each GNL plant,
-    by its ``dadgnl`` code."""
-    return {
-        thermal.code: first_thermal_id + i for i, thermal in enumerate(model.thermals)
-    }
+    by its ``dadgnl`` code: the code itself.
+
+    Raises:
+        FieldParseError: a ``TG`` code is also one of *ct_codes*, the ``CT``
+            thermal codes, so two thermal plants would share one code.
+    """
+    shared = sorted({thermal.code for thermal in model.thermals} & set(ct_codes))
+    if shared:
+        raise FieldParseError(
+            f"{_DADGNL} declares in TG the thermal plant codes {shared}, which "
+            "dadger.rvN also declares in CT. A CT plant and a TG plant are both "
+            "thermal plants, and a code identifies one thermal plant, so the "
+            "two records cannot share a code. Give each thermal plant its own "
+            "code in CT and TG.",
+            path=_DADGNL,
+            field="TG codigo_usina",
+        )
+    return {thermal.code: thermal.code for thermal in model.thermals}
 
 
 def convert_gnl(
     model: GnlCommitmentModel,
     *,
-    first_thermal_id: int,
+    ct_codes: Collection[int],
     bus_id_of: Callable[[int], int],
     calendar: Sequence[OperativeStage],
 ) -> GnlEmission:
     """Convert a :class:`GnlCommitmentModel` into novomodelo's anticipated-GNL inputs.
 
     Each GNL plant is *created* (absent from ``CT``, :func:`_gnl_thermal`) with
-    a dense id assigned after the existing thermals (``first_thermal_id``
-    onward, ascending by code). A study of monthly stages only takes
+    its ``TG`` code as id (:func:`gnl_thermal_ids`, which refuses a code that
+    is also one of ``ct_codes``). A study of monthly stages only takes
     :func:`_convert_monthly_gnl`; one split into operative weeks marks each
     plant anticipated via ``anticipated_config = {"lead_time_hours":
     lead}``. ``lead`` is ``(class4_end − horizon_start).days * 24.0``, long
@@ -1837,7 +1858,7 @@ def convert_gnl(
         with dx.collect() as found:
             emission = _convert_gnl(
                 model,
-                first_thermal_id=first_thermal_id,
+                ct_codes=ct_codes,
                 bus_id_of=bus_id_of,
                 calendar=calendar,
             )
@@ -1850,11 +1871,11 @@ def convert_gnl(
 def _convert_gnl(
     model: GnlCommitmentModel,
     *,
-    first_thermal_id: int,
+    ct_codes: Collection[int],
     bus_id_of: Callable[[int], int],
     calendar: Sequence[OperativeStage],
 ) -> GnlEmission:
-    gnl_id = gnl_thermal_ids(model, first_thermal_id=first_thermal_id)
+    gnl_id = gnl_thermal_ids(model, ct_codes=ct_codes)
     if weekly_stage_count(calendar) == 0:
         return _convert_monthly_gnl(model, gnl_id, bus_id_of, calendar)
 

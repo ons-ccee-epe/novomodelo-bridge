@@ -49,7 +49,7 @@ class TestConvertThermals:
         result = convert_thermals(case, self._make_id_map())
         assert len(result["thermals"]) == 3
 
-    def test_thermal_ids_are_zero_based_sorted(self, tmp_path) -> None:
+    def test_thermal_ids_are_the_plant_codes_sorted(self, tmp_path) -> None:
         conft, clast, term = _thermal_readers()
         case = make_case(
             tmp_path, conft=conft, clast=clast, term=term, dger=_make_thermal_dger()
@@ -58,8 +58,7 @@ class TestConvertThermals:
 
         result = convert_thermals(case, self._make_id_map())
         ids = [t["id"] for t in result["thermals"]]
-        assert ids == sorted(ids)
-        assert ids[0] == 0
+        assert ids == [10, 20, 30]
 
     def test_cost_per_mwh_scalar(self, tmp_path) -> None:
         conft, clast, term = _thermal_readers()
@@ -85,12 +84,12 @@ class TestConvertThermals:
         from novomodelo_bridge.newave.converters.thermal import convert_thermals
 
         result = convert_thermals(case, self._make_id_map())
-        # TERMO_A (code 10) and TERMO_B (code 20) are in submercado 1 -> bus 0.
-        # TERMO_C (code 30) is in submercado 2 -> bus 1.
+        # TERMO_A (code 10) and TERMO_B (code 20) are in submercado 1 -> bus 1.
+        # TERMO_C (code 30) is in submercado 2 -> bus 2.
         termo_a = next(t for t in result["thermals"] if t["name"] == "TERMO_A")
         termo_c = next(t for t in result["thermals"] if t["name"] == "TERMO_C")
-        assert termo_a["bus_id"] == 0
-        assert termo_c["bus_id"] == 1
+        assert termo_a["bus_id"] == 1
+        assert termo_c["bus_id"] == 2
 
     def test_capacity_uses_factor(self, tmp_path) -> None:
         conft, clast, term = _thermal_readers()

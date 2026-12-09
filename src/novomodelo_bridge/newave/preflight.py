@@ -58,6 +58,8 @@ _DISCOVERY_LABEL = "File discovery (caso.dat → arquivos.dat)"
 _PREFLIGHT_CONTEXT = "Preflight"
 _DEFICIT_LABEL = "Deficit curve of each submarket in sistema.dat"
 _MICROPENALTY_LABEL = "Micro-penalties in micropenalidades.dat"
+_ID_MAP_LABEL = "Entity id map"
+_PUMPING_LABEL = "Pumping stations readable"
 
 
 def _structural_checks(src: Path, files: NewaveFiles) -> list[CheckItem]:
@@ -106,9 +108,9 @@ def run_preflight(
     :class:`Diagnostic` and the result is returned immediately with verdict
     ``WILL_NOT_CONVERT`` — nothing propagates. On successful discovery it adds the
     required-files-present check, a per-absent-optional advisory (``INFO``),
-    the ``dger.dat`` advisories, the ``sistema.dat`` deficit-curve check, the
-    ``micropenalidades.dat`` check and structural sanity checks, then computes
-    the verdict. *study_months* and
+    the entity id map check, the ``dger.dat`` advisories, the ``sistema.dat``
+    deficit-curve check, the ``micropenalidades.dat`` check and structural
+    sanity checks, then computes the verdict. *study_months* and
     *post_study_months* are ``convert newave``'s options as given; ``None``
     checks the deck's study and post-study.
 
@@ -148,7 +150,15 @@ def run_preflight(
     case = NewaveCase(
         files=files, study_months=study_months, post_study_months=post_study_months
     )
-    dger_checks, dger_diags = _dger_advisories(case)
+    id_map_check, id_map_diags = _id_map_check(case)
+    checks.append(id_map_check)
+    diagnostics.extend(id_map_diags)
+    if id_map_check.passed:
+        pumping_checks, pumping_diags = _pumping_station_check(case)
+        checks.extend(pumping_checks)
+        diagnostics.extend(pumping_diags)
+
+    dger_checks, dger_diags = _dger_advisories(case, id_map_builds=id_map_check.passed)
     checks.extend(dger_checks)
     diagnostics.extend(dger_diags)
 
@@ -162,6 +172,9 @@ def run_preflight(
 
     checks.extend(_structural_checks(src, files))
 
+    # The id map and the deficit curves both read sistema.dat: a row both
+    # refuse is one finding.
+    diagnostics = finalize_diagnostics(diagnostics)
     return PreflightResult(
         verdict=_verdict_from(checks, diagnostics),
         diagnostics=diagnostics,
@@ -170,10 +183,11 @@ def run_preflight(
 
 
 def _dger_advisories(
-    case: NewaveCase,
+    case: NewaveCase, *, id_map_builds: bool
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """The advisories that follow ``dger.dat``'s switches; a ``dger.dat`` that
-    does not parse is a failed check."""
+    does not parse is a failed check. The flow translation and the canal-plant
+    floor check read the id map, so they run only when *id_map_builds*."""
     try:
         switches = case.switches
     except Exception as exc:
@@ -193,13 +207,14 @@ def _dger_advisories(
     flow_checks, flow_diags = (
         _flow_translation(case)
         if horizon_passed
+        and id_map_builds
         and case.files.restricao_vazao is not None
         and switches.restricao_vazao.on
         else ([], [])
     )
     canal_checks, canal_diags = (
         _canal_floor_check(case)
-        if horizon_passed and case.files.modif is not None
+        if horizon_passed and id_map_builds and case.files.modif is not None
         else ([], [])
     )
     return [
@@ -389,6 +404,54 @@ def _canal_floor_check(
         )
         return [failed], [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)]
     return [], [] if finding is None else [finding]
+
+
+def _id_map_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]:
+    """The deck's codes made ids as ``convert newave`` makes them: a failed
+    check carrying the conversion's diagnostic for a code it refuses. What
+    building the id map reports is left to the conversion."""
+    try:
+        with collect():
+            id_map = case.id_map
+    except Exception as exc:
+        # Not only BridgeError: the id map reads dger.dat, whose parse failures
+        # are any exception, and the conversion stops on the same read.
+        return (
+            CheckItem(label=_ID_MAP_LABEL, passed=False, detail=str(exc)),
+            [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)],
+        )
+    return (
+        CheckItem(
+            label=_ID_MAP_LABEL,
+            passed=True,
+            detail=(
+                f"{counted(len(id_map.all_bus_ids), 'subsystem')}, "
+                f"{counted(len(id_map.all_hydro_codes), 'hydro')}, "
+                f"{counted(len(id_map.all_thermal_codes), 'thermal')}"
+            ),
+        ),
+        [],
+    )
+
+
+def _pumping_station_check(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The pumping stations read as ``convert newave`` reads them: a failed
+    check carrying the conversion's diagnostic for a station it refuses, and
+    nothing for a deck it accepts."""
+    from novomodelo_bridge.newave.converters.pumping import read_pumping_inputs
+
+    try:
+        read_pumping_inputs(case)
+    except Exception as exc:
+        # Not only BridgeError: the read parses the LIBS files, and the
+        # conversion stops on the same read.
+        return (
+            [CheckItem(label=_PUMPING_LABEL, passed=False, detail=str(exc))],
+            [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)],
+        )
+    return [], []
 
 
 def _deficit_curve_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]:

@@ -275,9 +275,9 @@ def test_relink_does_not_shift_incremental_inflows() -> None:
     trunk = trunk[trunk["stage_id"] == 0].set_index("hydro_id")["value_m3s"]
 
     # Each plant reads its own gauge column directly, regardless of the relink.
-    assert trunk.loc[0] == pytest.approx(100.0)  # A, gauge 11
-    assert trunk.loc[1] == pytest.approx(200.0)  # B, gauge 12
-    assert trunk.loc[2] == pytest.approx(300.0)  # C, gauge 13
+    assert trunk.loc[1] == pytest.approx(100.0)  # A, gauge 11
+    assert trunk.loc[2] == pytest.approx(200.0)  # B, gauge 12
+    assert trunk.loc[3] == pytest.approx(300.0)  # C, gauge 13
 
 
 # ---------------------------------------------------------------------------

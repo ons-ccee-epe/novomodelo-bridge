@@ -145,14 +145,16 @@ def _read_dp(tmp_path: Path, *lines: str) -> Dadger:
 
 
 class TestDecompIdMap:
-    def test_deterministic_ids_and_transhipment(self) -> None:
-        assert _ID_MAP.bus_id(1) == 0
-        assert _ID_MAP.bus_id(11) == 4
-        assert _ID_MAP.transhipment_bus_id == 5
+    def test_bus_ids_are_the_subsystem_codes_and_the_transhipment_bus_is_6(
+        self,
+    ) -> None:
+        assert _ID_MAP.bus_id(1) == 1
+        assert _ID_MAP.bus_id(11) == 11
+        assert _ID_MAP.transhipment_bus_id == 6
         assert _ID_MAP.n_buses == 6
-        assert _ID_MAP.bus_id_by_name("SE") == 0
-        assert _ID_MAP.bus_id_by_name("IV") == 5
-        assert _ID_MAP.bus_name(5) == "IV"
+        assert _ID_MAP.bus_id_by_name("SE") == 1
+        assert _ID_MAP.bus_id_by_name("IV") == 6
+        assert _ID_MAP.bus_name(6) == "IV"
 
     def test_unknown_code_raises(self) -> None:
         with pytest.raises(KeyError, match="99"):
@@ -178,11 +180,12 @@ class TestConvertBuses:
         curves = deficit_curves(case.dadger, case.calendar, {}, _ID_MAP)
         doc = convert_buses(case, _ID_MAP, curves, {})
         buses = doc["buses"]
-        assert [b["id"] for b in buses] == [0, 1, 2, 3, 4, 5]
+        assert [b["id"] for b in buses] == [1, 2, 3, 4, 6, 11]
         assert buses[0]["deficit_segments"] == [{"depth_mw": None, "cost": 7810.62}]
-        assert "deficit_segments" not in buses[4]  # FC
-        assert buses[5]["name"] == "IV"
-        assert "deficit_segments" not in buses[5]
+        by_name = {b["name"]: b for b in buses}
+        assert by_name["IV"]["id"] == 6
+        assert "deficit_segments" not in by_name["FC"]
+        assert "deficit_segments" not in by_name["IV"]
         assert buses[0]["operational_start_date"] == "2024-08-31"
 
     def test_two_curves_give_two_segments_with_the_hours_weighted_base_depth(
@@ -238,7 +241,8 @@ class TestConvertBuses:
         buses = convert_buses(case, _ID_MAP, curves, loads)["buses"]
 
         assert s_bus not in fictitious_bus_ids(curves, _ID_MAP)
-        assert buses[s_bus]["deficit_segments"] == [
+        [s_entry] = [bus for bus in buses if bus["id"] == s_bus]
+        assert s_entry["deficit_segments"] == [
             {"depth_mw": 0.0, "cost": 4145.63},
             {"depth_mw": None, "cost": 8291.25},
         ]
@@ -269,7 +273,7 @@ class TestFictitiousBusIds:
     def test_fictitious_buses_are_cd_less_subsystems_and_the_transhipment_bus(
         self,
     ) -> None:
-        assert fictitious_bus_ids(_curves(1, 2, 3, 4), _ID_MAP) == frozenset({4, 5})
+        assert fictitious_bus_ids(_curves(1, 2, 3, 4), _ID_MAP) == frozenset({6, 11})
 
     def test_cd_code_outside_sb_is_ignored(self) -> None:
         curves = _curves(*_ID_MAP.bus_codes, 99)
@@ -278,7 +282,7 @@ class TestFictitiousBusIds:
         )
 
     def test_no_cd_marks_every_bus_fictitious(self) -> None:
-        assert fictitious_bus_ids(_curves(), _ID_MAP) == frozenset({0, 1, 2, 3, 4, 5})
+        assert fictitious_bus_ids(_curves(), _ID_MAP) == frozenset({1, 2, 3, 4, 6, 11})
 
 
 class TestConvertLoad:
@@ -291,10 +295,10 @@ class TestConvertLoad:
         assert len(df) == 6 * 3
         assert set(df["std_mw"]) == {0.0}
         # SE stage 0: (48000·15 + 40000·64 + 32000·89)/168
-        se = df[(df["bus_id"] == 0) & (df["stage_id"] == 0)]["mean_mw"].iloc[0]
+        se = df[(df["bus_id"] == 1) & (df["stage_id"] == 0)]["mean_mw"].iloc[0]
         assert se == pytest.approx((48000 * 15 + 40000 * 64 + 32000 * 89) / 168)
         # FC (NaN cargas) and IV (absent from DP) carry zero load.
-        assert set(df[df["bus_id"].isin([4, 5])]["mean_mw"]) == {0.0}
+        assert set(df[df["bus_id"].isin([6, 11])]["mean_mw"]) == {0.0}
 
     def test_factors_invariant_and_zero_mean_omission(self) -> None:
         calendar = _calendar_rv3()
@@ -303,7 +307,7 @@ class TestConvertLoad:
         )
         doc = convert_load_factors(case, _dp_loads(case))
         entries = doc["load_factors"]
-        assert {e["bus_id"] for e in entries} == {0, 1}
+        assert {e["bus_id"] for e in entries} == {1, 2}
         for entry in entries:
             stage = calendar[entry["stage_id"]]
             weighted = sum(
@@ -317,13 +321,13 @@ class TestConvertLoad:
     ) -> None:
         dadger = _read_dp(tmp_path, _DP_SE, _DP_S_BLANK_LOADS_1_3)
         loads = dp_block_loads(dadger, _ID_MAP, _calendar_rv3())
-        assert loads[(1, 0)] == (0.0, 34000.0, 0.0)
-        assert loads[(0, 0)] == (45000.0, 44000.0, 43000.0)
+        assert loads[(2, 0)] == (0.0, 34000.0, 0.0)
+        assert loads[(1, 0)] == (45000.0, 44000.0, 43000.0)
 
     def test_a_dp_load_no_record_gives_reads_0_mw(self, tmp_path: Path) -> None:
         dadger = _read_dp(tmp_path, _DP_S_BLANK_LOADS_1_3)
         loads = dp_block_loads(dadger, _ID_MAP, _calendar_rv3())
-        assert loads[(1, 0)] == (0.0, 34000.0, 0.0)
+        assert loads[(2, 0)] == (0.0, 34000.0, 0.0)
 
     def test_rejects_block_count_mismatch(self) -> None:
         dp = _dp_frame()
@@ -352,15 +356,15 @@ class TestConvertLoad:
             Path("unused"), dadger=_StubDadger(dp=_dp_frame()), calendar=calendar
         )
         extra = {0: [500.0, 400.0, 300.0], 1: [10.0, 10.0, 10.0], 2: [0.0, 0.0, 0.0]}
-        extra_bus_loads = {(0, stage): values for stage, values in extra.items()}
+        extra_bus_loads = {(1, stage): values for stage, values in extra.items()}
 
         dp_only = convert_load_stats(case, _ID_MAP, _dp_loads(case)).to_pandas()
         combined = convert_load_stats(
             case, _ID_MAP, _dp_loads(case), extra_bus_loads=extra_bus_loads
         ).to_pandas()
 
-        dp_se = dp_only[dp_only["bus_id"] == 0].set_index("stage_id")["mean_mw"]
-        combined_se = combined[combined["bus_id"] == 0].set_index("stage_id")["mean_mw"]
+        dp_se = dp_only[dp_only["bus_id"] == 1].set_index("stage_id")["mean_mw"]
+        combined_se = combined[combined["bus_id"] == 1].set_index("stage_id")["mean_mw"]
         for stage in calendar:
             expected_extra = (
                 sum(
@@ -375,8 +379,8 @@ class TestConvertLoad:
 
         # Every other bus's row is untouched by the SE-keyed addition.
         pd.testing.assert_frame_equal(
-            combined[combined["bus_id"] != 0].reset_index(drop=True),
-            dp_only[dp_only["bus_id"] != 0].reset_index(drop=True),
+            combined[combined["bus_id"] != 1].reset_index(drop=True),
+            dp_only[dp_only["bus_id"] != 1].reset_index(drop=True),
         )
 
     def test_extra_bus_loads_insert_for_bus_absent_from_dp(self) -> None:
@@ -405,7 +409,7 @@ class TestConvertLoad:
         case = make_decomp_case(
             Path("unused"), dadger=_StubDadger(dp=_dp_frame()), calendar=calendar
         )
-        extra_bus_loads = {(0, 0): [500.0, 400.0]}  # 2 values vs DP's 3
+        extra_bus_loads = {(1, 0): [500.0, 400.0]}  # 2 values vs DP's 3
 
         with pytest.raises(ValueError, match="block"):
             convert_load_stats(
@@ -419,12 +423,12 @@ class TestConvertLoad:
         )
 
         loads = _dp_loads(case)
-        assert loads[(0, 0)] == (48000.0, 40000.0, 32000.0)
+        assert loads[(1, 0)] == (48000.0, 40000.0, 32000.0)
 
         table = convert_load_stats(
-            case, _ID_MAP, loads, extra_bus_loads={(0, 0): [1000.0] * 3}
+            case, _ID_MAP, loads, extra_bus_loads={(1, 0): [1000.0] * 3}
         ).to_pandas()
-        se_mean = table[(table["bus_id"] == 0) & (table["stage_id"] == 0)][
+        se_mean = table[(table["bus_id"] == 1) & (table["stage_id"] == 0)][
             "mean_mw"
         ].iloc[0]
         assert se_mean == pytest.approx(6128000 / 168 + 1000)
@@ -461,7 +465,7 @@ class TestConvertLoad:
             case,
             dp_loads,
             {
-                (0, 0): [1000.0] * 3,
+                (1, 0): [1000.0] * 3,
                 (_ID_MAP.transhipment_bus_id, 1): [5.0] * 3,
             },
         )

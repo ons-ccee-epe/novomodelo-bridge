@@ -79,8 +79,8 @@ class TestConvertLines:
         lines = lines_doc["lines"]
         assert len(lines) == 2
         se_iv = next(line for line in lines if line["name"] == "SE-IV")
-        assert se_iv["source_bus_id"] == 0
-        assert se_iv["target_bus_id"] == 5  # the transhipment bus
+        assert se_iv["source_bus_id"] == 1
+        assert se_iv["target_bus_id"] == 6  # the transhipment bus
         assert se_iv["capacity"]["reverse_mw"] == 11275.0
 
         table = bounds.to_pandas()
@@ -146,8 +146,8 @@ class TestConvertPumping:
         )
         doc = convert_pumping_stations(_case(_StubDadger(ue=ue), _calendar()), _ID_MAP)
         station = doc["pumping_stations"][0]
-        assert station["source_hydro_id"] == 1
-        assert station["destination_hydro_id"] == 2
+        assert station["source_hydro_id"] == 2
+        assert station["destination_hydro_id"] == 5
         assert station["consumption_mw_per_m3s"] == 0.2
         assert station["flow"]["max_m3s"] == 160.0
 
@@ -221,14 +221,14 @@ class TestConvertHydroBounds:
         # vazao_minima_historica = 40, stage 0 -> 40, stage 1 -> 40, stage 2
         # -> 0 (gated out). Each RQ floor is stage-level (block_id = None) —
         # covered in depth by tests/decomp/test_rq_bounds.py.
-        plant1 = [c for c in contributions if c.entity_id == 0]
+        plant1 = [c for c in contributions if c.entity_id == 1]
         assert all(c.block_id is None and c.axis == "outflow" for c in plant1)
         assert {c.stage_id: c.lower for c in plant1} == {0: 40.0, 1: 40.0}
         # UH-declared value has priority, fixed for all stages.
-        plant2 = [c.lower for c in contributions if c.entity_id == 1]
+        plant2 = [c.lower for c in contributions if c.entity_id == 2]
         assert set(plant2) == {25.0}
         # REE 2 has no RQ record: no contributions for plant 5.
-        assert 2 not in {c.entity_id for c in contributions}
+        assert 5 not in {c.entity_id for c in contributions}
 
     def test_ac_vazmin_override_applies(self) -> None:
         calendar = _calendar()
@@ -240,7 +240,7 @@ class TestConvertHydroBounds:
             _case(self._dadger(), calendar), _ID_MAP, effective=effective
         )
         # Plant 1's historical minimum overridden to zero: no contributions.
-        assert 0 not in {c.entity_id for c in contributions}
+        assert 1 not in {c.entity_id for c in contributions}
 
     def test_qdef_windowed_plant_contributes_its_rq_default(self) -> None:
         """``convert_hydro_bounds`` keeps a plant with an explicit ``QDEF`` flow
@@ -265,4 +265,4 @@ class TestConvertHydroBounds:
             _ID_MAP,
             effective=self._effective(calendar),
         )
-        assert 0 in {c.entity_id for c in contributions}
+        assert 1 in {c.entity_id for c in contributions}

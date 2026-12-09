@@ -237,7 +237,7 @@ class TestConvertInflowHistoryWindows:
         ).to_pandas()
         source = record.vazoes.set_index("data")
 
-        for hydro_id, posto in ((0, 1), (1, 2)):
+        for hydro_id, posto in ((1, 1), (2, 2)):
             rows = windowed[windowed["hydro_id"] == hydro_id]
             for row in rows.itertuples():
                 expected = source.loc[
@@ -285,7 +285,7 @@ class TestConvertRecentObservationWindows:
         by_hydro: dict[int, list[dict]] = {}
         for entry in result:
             by_hydro.setdefault(entry["hydro_id"], []).append(entry)
-        assert set(by_hydro) == {0, 1}
+        assert set(by_hydro) == {1, 2}
         for windows in by_hydro.values():
             assert len(windows) == 12
             assert windows[0]["start_date"] == "2023-09-01"
@@ -307,7 +307,7 @@ class TestConvertRecentObservationWindows:
         windows = convert_recent_observation_windows(case, _ID_MAP)
         source = tendency.tendencia.set_index(["codigo_posto", "mes"])["valor"]
 
-        for hydro_id, posto in ((0, 1), (1, 2)):
+        for hydro_id, posto in ((1, 1), (2, 2)):
             entries = [w for w in windows if w["hydro_id"] == hydro_id]
             assert [w["start_date"][:7] for w in entries[:2]] == [
                 "2023-09",
@@ -348,7 +348,7 @@ class TestConvertRecentObservationWindows:
             (int(r["codigo_posto"]), int(r["mes"])): float(r["valor"])
             for _, r in tend.iterrows()
         }
-        downstream = [e for e in windows if e["hydro_id"] == 1]
+        downstream = [e for e in windows if e["hydro_id"] == 2]
         assert downstream
         for entry in downstream:
             month = int(entry["start_date"][5:7])
@@ -403,8 +403,8 @@ class TestArtificialGauge:
         )
         case = _history_case(tmp_path, confhd=_confhd_rows(_ARTIFICIAL_CASCADE))
         df = convert_inflow_history_windows(case, _ARTIFICIAL_ID_MAP).to_pandas()
-        assert sorted(df["hydro_id"].unique()) == [0, 1, 2, 3]
-        for hydro_id in (1, 2):
+        assert sorted(df["hydro_id"].unique()) == [1, 2, 3, 4]
+        for hydro_id in (2, 3):
             assert (df[df["hydro_id"] == hydro_id]["value_m3s"] == 0.0).all()
 
     @patch("novomodelo_bridge.newave.converters.inflow_windows.Vazoes")
@@ -416,7 +416,7 @@ class TestArtificialGauge:
         case = _history_case(tmp_path, confhd=_confhd_rows(_ARTIFICIAL_CASCADE))
         df = convert_inflow_history_windows(case, _ARTIFICIAL_ID_MAP).to_pandas()
         source = record.vazoes.set_index("data")
-        for hydro_id, posto in ((0, 1), (3, 4)):
+        for hydro_id, posto in ((1, 1), (4, 4)):
             for row in df[df["hydro_id"] == hydro_id].itertuples():
                 month = datetime.datetime(row.start_date.year, row.start_date.month, 1)
                 assert row.value_m3s == source.loc[month, posto]
@@ -465,11 +465,11 @@ class TestArtificialGauge:
         by_hydro: dict[int, list[dict]] = {}
         for entry in windows:
             by_hydro.setdefault(entry["hydro_id"], []).append(entry)
-        assert sorted(by_hydro) == [0, 1, 2, 3]
-        for hydro_id in (1, 2):
+        assert sorted(by_hydro) == [1, 2, 3, 4]
+        for hydro_id in (2, 3):
             assert len(by_hydro[hydro_id]) == 12
             assert all(w["value_m3s"] == 0.0 for w in by_hydro[hydro_id])
-        for entry in by_hydro[3]:
+        for entry in by_hydro[4]:
             assert entry["value_m3s"] == natural[(4, int(entry["start_date"][5:7]))]
 
 

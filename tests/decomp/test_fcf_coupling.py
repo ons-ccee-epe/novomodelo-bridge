@@ -141,12 +141,12 @@ def test_resolve_couplings_follows_own_row_complex_and_downstream_plant() -> Non
     )
 
     assert resolution.couplings == (
-        HydroCoupling(0, 0, 120.0),
-        HydroCoupling(1, 1, None),
-        HydroCoupling(2, 0, None),
-        HydroCoupling(3, 2, None),
-        HydroCoupling(4, 2, 40.0),
-        HydroCoupling(7, 2, None),
+        HydroCoupling(1, 0, 120.0),
+        HydroCoupling(2, 1, None),
+        HydroCoupling(109, 0, None),
+        HydroCoupling(146, 2, None),
+        HydroCoupling(147, 2, 40.0),
+        HydroCoupling(400, 2, None),
     )
     assert resolution.borrowed == (
         BorrowedOwner(109, 1, via_complex=False),
@@ -192,7 +192,7 @@ def test_a_reservoir_the_case_does_not_operate_takes_no_storage_term() -> None:
         (503,), _id_map(503, dormant=(503,)), _effective(), {}, past_case_fillings=()
     )
 
-    assert resolution.couplings == (HydroCoupling(0, 0, None),)
+    assert resolution.couplings == (HydroCoupling(503, 0, None),)
 
 
 def test_a_dormant_reservoir_takes_no_storage_term_at_any_last_stage_minimum() -> None:
@@ -207,8 +207,8 @@ def test_a_dormant_reservoir_takes_no_storage_term_at_any_last_stage_minimum() -
         (503,), _id_map(503), effective, {}, past_case_fillings=()
     )
 
-    assert held.couplings == (HydroCoupling(0, 0, None),)
-    assert operated.couplings == (HydroCoupling(0, 0, 120.0),)
+    assert held.couplings == (HydroCoupling(503, 0, None),)
+    assert operated.couplings == (HydroCoupling(503, 0, 120.0),)
 
 
 _FILLING_FLOORS = {(503, "volume_minimo"): (80.0, 80.0, 80.0, 120.0)}
@@ -225,7 +225,7 @@ def test_a_filling_past_the_case_takes_no_storage_term_and_is_listed_as_unpriced
         past_case_fillings=(503,),
     )
 
-    assert resolution.couplings == (HydroCoupling(0, 0, None),)
+    assert resolution.couplings == (HydroCoupling(503, 0, None),)
     assert resolution.unpriced_fillings == (503,)
 
 
@@ -238,7 +238,7 @@ def test_a_filling_inside_the_case_keeps_its_storage_floor() -> None:
         past_case_fillings=(),
     )
 
-    assert resolution.couplings == (HydroCoupling(0, 0, 120.0),)
+    assert resolution.couplings == (HydroCoupling(503, 0, 120.0),)
     assert resolution.unpriced_fillings == ()
 
 
@@ -276,7 +276,7 @@ def test_a_filling_past_the_case_maps_to_no_storage_term_and_keeps_its_inflow_la
         (503,),
         (make_cut_record(pi_varm=(2.0,), pi_qafl=((0.5,) + (0.0,) * 11,), rhs=7.0),),
     )
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 503, 0)])
 
     mapped = mapped_rows(
         map_boundary_cuts(cuts, manifest, resolution.couplings, inflow_lag_depth=1).cuts
@@ -285,7 +285,7 @@ def test_a_filling_past_the_case_maps_to_no_storage_term_and_keeps_its_inflow_la
     assert mapped.coefficients[0] == 0.0
     assert mapped.intercept == pytest.approx(7.0 * MEAN_MONTH_HOURS)
     assert mapped.inflow_lag_coefficients == {
-        0: pytest.approx((0.5 * MEAN_MONTH_HOURS * C_M3S2HM3,))
+        503: pytest.approx((0.5 * MEAN_MONTH_HOURS * C_M3S2HM3,))
     }
 
 
@@ -315,7 +315,7 @@ def test_resolve_case_couplings_reads_the_fillings_past_the_case_from_the_deck(
     (camargos,) = (
         coupling
         for coupling in resolution.couplings
-        if case.id_map.hydro_codes[coupling.hydro_id] == 1
+        if case.id_map.hydro_code(coupling.hydro_id) == 1
     )
     assert camargos.storage_floor_hm3 == (
         None if unpriced else effective.value(1, "volume_minimo", 3)
@@ -334,7 +334,7 @@ def _terminal_fan(column: str, value: float) -> pd.DataFrame:
 
 
 def test_coupling_lag_offsets_month_weights_the_deterministic_stages() -> None:
-    """Hydro 0 couples on posto 11 but operates on posto 1; hydro 1's postos
+    """Hydro 1 couples on posto 11 but operates on posto 1; hydro 2's postos
     agree and its offset vanishes."""
     effective = _effective(coupling_gauges={1: (11, 11, 11, 11)})
     vazoes = SimpleNamespace(
@@ -347,14 +347,14 @@ def test_coupling_lag_offsets_month_weights_the_deterministic_stages() -> None:
         cenarios_calculados_com_postos_artificiais=_terminal_fan("11", 900.0),
         cenarios_gerados=_terminal_fan("1", 0.0),
     )
-    couplings = (HydroCoupling(0, 0, 0.0), HydroCoupling(1, 1, None))
+    couplings = (HydroCoupling(1, 0, 0.0), HydroCoupling(2, 1, None))
 
     offsets = coupling_lag_offsets(
         vazoes, effective, _id_map(1, 2), _CALENDAR, _MONTHS, couplings
     )
 
-    assert set(offsets) == {0}
-    april, march, *rest = offsets[0]
+    assert set(offsets) == {1}
+    april, march, *rest = offsets[1]
     assert april == pytest.approx(3 / 30 * 26.0)
     assert march == pytest.approx((7 * 6.0 + 7 * 16.0 + 4 * 26.0) / 31)
     assert rest == [0.0] * 10
@@ -390,10 +390,10 @@ def test_coupling_lag_offsets_leave_out_the_days_before_the_operative_month() ->
         _id_map(1),
         _RV0_CALENDAR,
         _RV0_MONTHS,
-        (HydroCoupling(0, 0, 0.0),),
+        (HydroCoupling(1, 0, 0.0),),
     )
 
-    february, january, *rest = offsets[0]
+    february, january, *rest = offsets[1]
     assert february == pytest.approx(6 / 28 * 56.0)
     assert january == pytest.approx(
         (2 * 6.0 + 7 * (16.0 + 26.0 + 36.0 + 46.0) + 1 * 56.0) / 31
@@ -418,7 +418,7 @@ def test_coupling_lag_offsets_rejects_a_missing_posto() -> None:
             _id_map(1),
             _CALENDAR,
             _MONTHS,
-            (HydroCoupling(0, 0, 0.0),),
+            (HydroCoupling(1, 0, 0.0),),
         )
 
 
@@ -739,7 +739,7 @@ def _split_group_vazoes(*, terminal_gaps: tuple[float, float]) -> SimpleNamespac
     )
 
 
-_SPLIT_COUPLINGS = (HydroCoupling(0, 0, None), HydroCoupling(1, 1, None))
+_SPLIT_COUPLINGS = (HydroCoupling(501, 0, None), HydroCoupling(502, 1, None))
 
 
 def test_a_split_group_carries_no_lag_offset() -> None:
@@ -765,8 +765,8 @@ def test_a_fallback_group_keeps_its_lag_offset() -> None:
         _SPLIT_COUPLINGS,
     )
 
-    assert set(offsets) == {0, 1}
-    assert offsets[0][0] == pytest.approx(3 / 30 * 30.0)
+    assert set(offsets) == {501, 502}
+    assert offsets[501][0] == pytest.approx(3 / 30 * 30.0)
 
 
 def test_a_split_group_auxiliary_carries_only_the_terminal_gap() -> None:
@@ -835,13 +835,13 @@ def test_a_dated_numpos_offsets_the_coupling_inflow_from_the_stage_0_operation_i
         _id_map(1),
         _CALENDAR,
         _MONTHS,
-        (HydroCoupling(0, 0, 0.0),),
+        (HydroCoupling(1, 0, 0.0),),
     )
 
     # Coupling posto 60 (10, 20, 30) less operation posto 50 (4, 4, 4) leaves 6,
     # 16 and 26 on the three weeks; the last week holds 4 March days and 3 of
     # April's 30, and the first two weeks 7 March days each.
-    april, march, *rest = offsets[0]
+    april, march, *rest = offsets[1]
     assert april == pytest.approx(3 / 30 * 26.0)
     assert march == pytest.approx((7 * 6.0 + 7 * 16.0 + 4 * 26.0) / 31)
     assert rest == [0.0] * 10
@@ -937,10 +937,10 @@ def test_coupling_lag_offsets_read_a_monthly_trunk_stage() -> None:
         _id_map(1),
         _MONTHLY_CALENDAR,
         lag_months(2026, 2),
-        (HydroCoupling(0, 0, 0.0),),
+        (HydroCoupling(1, 0, 0.0),),
     )
 
-    february, january, *rest = offsets[0]
+    february, january, *rest = offsets[1]
     assert february == 0.0
     assert january == pytest.approx(20.0)
     assert rest == [0.0] * 10

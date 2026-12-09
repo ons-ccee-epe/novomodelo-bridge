@@ -59,6 +59,7 @@ from inewave.newave import (
 )
 
 from novomodelo_bridge.core.pandas_utils import as_frame, require_frame
+from novomodelo_bridge.core.repeated_codes import refuse_repeated_codes
 from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.newave.switches import DgerSwitches
 
@@ -70,13 +71,37 @@ if TYPE_CHECKING:
 
 
 def hydro_plant_table(confhd: Confhd) -> pd.DataFrame:
-    """``confhd.dat``'s plant table; ``ValueError`` when the file has none."""
-    return require_frame(confhd.usinas, "hydro plant table in confhd.dat")
+    """``confhd.dat``'s plant table.
+
+    Raises:
+        ValueError: the file has no plant table.
+        FieldParseError: two rows declare one plant code.
+    """
+    table = require_frame(confhd.usinas, "hydro plant table in confhd.dat")
+    refuse_repeated_codes(
+        (int(code) for code in table["codigo_usina"]),
+        path="confhd.dat",
+        field="NUM",
+        entity="hydro plant",
+    )
+    return table
 
 
 def thermal_plant_table(conft: Conft) -> pd.DataFrame:
-    """``conft.dat``'s plant table; ``ValueError`` when the file has none."""
-    return require_frame(conft.usinas, "thermal plant table in conft.dat")
+    """``conft.dat``'s plant table.
+
+    Raises:
+        ValueError: the file has no plant table.
+        FieldParseError: two rows declare one plant code.
+    """
+    table = require_frame(conft.usinas, "thermal plant table in conft.dat")
+    refuse_repeated_codes(
+        (int(code) for code in table["codigo_usina"]),
+        path="conft.dat",
+        field="NUM",
+        entity="thermal plant",
+    )
+    return table
 
 
 @dataclass
@@ -443,7 +468,7 @@ class NewaveCase:
         readers, so it reuses parses already done rather than re-reading the files.
 
         The case's ``exph`` reader is threaded through, so any ``NE`` plant carrying a
-        dead-volume filling row is admitted at its confhd declaration position.
+        dead-volume filling row is admitted too.
         """
         from novomodelo_bridge.newave.id_map import build_id_map_from_readers
 

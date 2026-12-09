@@ -609,7 +609,6 @@ def _translation_inputs(
         libs_electrical,
         network,
         penalties,
-        thermal,
     )
     from novomodelo_bridge.decomp.converters.contracts import read_contracts
     from novomodelo_bridge.decomp.load import dp_block_loads
@@ -650,12 +649,7 @@ def _translation_inputs(
     gnl_thermal_ids = (
         {}
         if gnl_model is None
-        else anticipated.gnl_thermal_ids(
-            gnl_model,
-            first_thermal_id=anticipated.first_gnl_thermal_id(
-                thermal.convert_thermals(case, id_map)["thermals"]
-            ),
-        )
+        else anticipated.gnl_thermal_ids(gnl_model, ct_codes=id_map.thermal_codes)
     )
     return electrical_constraints.translation_inputs(
         case,
@@ -716,7 +710,7 @@ def _libs_electrical_translation(
 
 
 def _gnl_generation_read(
-    case: DecompCase, calendar: list[OperativeStage]
+    case: DecompCase, calendar: list[OperativeStage], ct_codes: Collection[int]
 ) -> tuple[
     Mapping[int, Sequence[Sequence[float] | None]] | None,
     Mapping[int, int],
@@ -730,13 +724,15 @@ def _gnl_generation_read(
     empty without the file. The warnings of that fill are left to the
     conversion.
 
-    A file it cannot read gives ``None``, no subsystem and a failed check,
-    since ``convert decomp`` stops on it.
+    A file it cannot read, or one whose ``TG`` declares a code of *ct_codes*
+    (the ``CT`` thermal codes), gives ``None``, no subsystem and a failed
+    check, since ``convert decomp`` stops on it.
     """
     from novomodelo_bridge.decomp.converters.anticipated import (
         fill_undeclared_block_hours,
         gnl_block_commitments,
         gnl_submarkets,
+        gnl_thermal_ids,
         read_gnl_model,
     )
     from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
@@ -745,6 +741,7 @@ def _gnl_generation_read(
         dadgnl = case.dadgnl
         model = read_gnl_model(dadgnl) if dadgnl is not None else None
         if model is not None:
+            gnl_thermal_ids(model, ct_codes=ct_codes)
             with collect():
                 model = fill_undeclared_block_hours(
                     model, calendar, patamar_fractions_at(case.files.cortesh)
@@ -884,6 +881,7 @@ def _cadastro_and_constraint_checks(
     case: DecompCase,
     dadger: Dadger,
     id_map: DecompIdMap,
+    pumping_ids: Mapping[int, int],
     calendar: list[OperativeStage],
     vazoes: Vazoes | None,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
@@ -897,9 +895,6 @@ def _cadastro_and_constraint_checks(
         build_effective_cadastro,
     )
     from novomodelo_bridge.decomp.converters.hydro import read_hidr
-    from novomodelo_bridge.decomp.converters.network import (
-        pumping_station_id_map,
-    )
     from novomodelo_bridge.decomp.converters.thermal import ct_submarkets
 
     files = case.files
@@ -964,12 +959,11 @@ def _cadastro_and_constraint_checks(
     diagnostics.extend(electrical_diags)
 
     gnl_generation, gnl_submarkets, gnl_checks, gnl_diags = _gnl_generation_read(
-        case, calendar
+        case, calendar, id_map.thermal_codes
     )
     checks.extend(gnl_checks)
     diagnostics.extend(gnl_diags)
 
-    pumping_ids = pumping_station_id_map(dadger)
     sc_checks, sc_diags, census = _special_constraint_coverage(
         dadger,
         id_map,
@@ -1032,6 +1026,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
     from idecomp.decomp import Dadger, Vazoes
 
     from novomodelo_bridge.decomp.case import DecompCase
+    from novomodelo_bridge.decomp.converters.network import pumping_station_id_map
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
     try:
@@ -1089,6 +1084,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
 
     try:
         id_map = DecompIdMap.from_dadger(dadger)
+        pumping_ids = pumping_station_id_map(dadger)
     except (FieldParseError, ValueError) as exc:
         checks.append(CheckItem(label="Entity id map", passed=False, detail=str(exc)))
         diagnostics.append(diagnostic_from_exception(exc, context=_CONTEXT))
@@ -1134,7 +1130,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
             diagnostics.extend(shape_diags)
 
         content_checks, content_diags = _cadastro_and_constraint_checks(
-            case, dadger, id_map, calendar, vazoes
+            case, dadger, id_map, pumping_ids, calendar, vazoes
         )
         checks.extend(content_checks)
         diagnostics.extend(content_diags)

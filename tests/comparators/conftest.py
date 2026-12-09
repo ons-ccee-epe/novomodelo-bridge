@@ -81,7 +81,7 @@ def _aligned_fixture() -> _AlignedDecompFrames:
     ids/stages, matching the shape :func:`_read_aligned_frames` returns."""
     source_hydro = pl.DataFrame(
         {
-            "entity_id": [0, 1],
+            "entity_id": [10, 20],
             "newave_code": [10, 20],
             "stage_id": [0, 0],
             "geracao_MW": [120.0, 60.0],
@@ -93,7 +93,7 @@ def _aligned_fixture() -> _AlignedDecompFrames:
     )
     novomodelo_hydro = pl.DataFrame(
         {
-            "entity_id": [0, 1],
+            "entity_id": [10, 20],
             "stage_id": [0, 0],
             "generation_mw": [110.0, 60.0],
             "turbined_m3s": [78.0, 40.0],
@@ -104,18 +104,18 @@ def _aligned_fixture() -> _AlignedDecompFrames:
     )
     source_thermal = pl.DataFrame(
         {
-            "entity_id": [0],
+            "entity_id": [5],
             "newave_code": [5],
             "stage_id": [0],
             "geracao_MW": [30.0],
         }
     )
     novomodelo_thermal = pl.DataFrame(
-        {"entity_id": [0], "stage_id": [0], "generation_mw": [28.0]}
+        {"entity_id": [5], "stage_id": [0], "generation_mw": [28.0]}
     )
     source_bus = pl.DataFrame(
         {
-            "entity_id": [0],
+            "entity_id": [1],
             "newave_code": [1],
             "stage_id": [0],
             "deficit_MW": [0.0],
@@ -123,7 +123,7 @@ def _aligned_fixture() -> _AlignedDecompFrames:
         }
     )
     novomodelo_bus = pl.DataFrame(
-        {"entity_id": [0], "stage_id": [0], "deficit_mw": [0.0], "spot_price": [44.0]}
+        {"entity_id": [1], "stage_id": [0], "deficit_mw": [0.0], "spot_price": [44.0]}
     )
     return _AlignedDecompFrames(
         source_hydro=source_hydro,
@@ -132,19 +132,19 @@ def _aligned_fixture() -> _AlignedDecompFrames:
         novomodelo_hydro=novomodelo_hydro,
         novomodelo_thermal=novomodelo_thermal,
         novomodelo_bus=novomodelo_bus,
-        hydro_names={0: "A", 1: "B"},
-        thermal_names={0: "T"},
-        bus_names={0: "SE"},
+        hydro_names={10: "A", 20: "B"},
+        thermal_names={5: "T"},
+        bus_names={1: "SE"},
         unmapped={"hydro": [], "thermal": [86, 224], "bus": []},
     )
 
 
 def _balance_fixture() -> _AlignedDecompFrames:
     """``_aligned_fixture`` extended with the Energy Balance
-    reference frames, keyed to the same bus (novomodelo id 0, name "SE")."""
+    reference frames, keyed to the same bus (novomodelo id 1, name "SE")."""
     nw_market = pl.DataFrame(
         {
-            "newave_code": [0, 0, 0],
+            "newave_code": [1, 1, 1],
             "stage": [1, 1, 1],
             "variable": ["GHTOT", "GTERM", "DEFT"],
             "value": [600.0, 250.0, 0.0],
@@ -152,7 +152,7 @@ def _balance_fixture() -> _AlignedDecompFrames:
     )
     nw_net_load = pl.DataFrame(
         {
-            "newave_code": [0],
+            "newave_code": [1],
             "stage": [1],
             "variable": ["NET_LOAD"],
             "value": [950.0],
@@ -172,7 +172,7 @@ def _balance_fixture() -> _AlignedDecompFrames:
 
 
 def _ree_id_map() -> DecompIdMap:
-    """Two hydro plants (codes 10, 20 -> novomodelo ids 0, 1) -- matches
+    """Two hydro plants (codes 10, 20, which are also their novomodelo ids) -- matches
     ``_aligned_fixture``'s own hydro codes/ids so the same
     ``_patch_aligned_frames`` fixture can back both the base result rows and
     the REE rollup in the same ``build_decomp_dataset`` test."""
@@ -237,7 +237,7 @@ def _ree_rule_fixture() -> ReeEnergyRule:
 
 
 def _ree_block_fixture() -> pl.DataFrame:
-    """Novomodelo hydros 0 (code 10) and 1 (code 20), one scenario and stage
+    """Novomodelo hydros 10 and 20 (their deck codes), one scenario and stage
     over two blocks. Under :func:`_ree_rule_fixture` REE 100 holds EARM
     1000.0 MWmês (``C_M3S2HM3 * 1000`` hm³ each, valued 0.75 and 0.25) and
     ENA 150.0 MWmês (120 and 240 m³/s at 0.75 and 0.25), offset from
@@ -248,7 +248,7 @@ def _ree_block_fixture() -> pl.DataFrame:
             "scenario_id": [0, 0, 0, 0],
             "stage_id": [0, 0, 0, 0],
             "block_id": [0, 1, 0, 1],
-            "hydro_id": [0, 0, 1, 1],
+            "hydro_id": [10, 10, 20, 20],
             "storage_final_hm3": [storage] * 4,
             "incremental_inflow_m3s": [120.0, 120.0, 240.0, 240.0],
         }
