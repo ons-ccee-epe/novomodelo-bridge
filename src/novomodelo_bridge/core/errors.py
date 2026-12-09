@@ -137,6 +137,10 @@ class RepeatedEntityNameError(CaseIdentityError):
     a command that pairs the two by name cannot pair them."""
 
 
+class StaleRunOutputError(CaseIdentityError):
+    """A run output written from an earlier conversion of its case."""
+
+
 class StudyMonthsError(BridgeError, ValueError):
     """The study months asked for exceed the deck's study months.
 
@@ -202,6 +206,10 @@ _TYPE_MAP: dict[type[BaseException], tuple[str, str | None]] = {
         "Give each plant and subsystem of the deck a name of its own, convert "
         "the deck again, run novomodelo on the new case, then run this command "
         "again.",
+    ),
+    StaleRunOutputError: (
+        "case-deck-mismatch",
+        "Run novomodelo on the case again, then run this command again.",
     ),
     StudyMonthsError: (
         "study-months-out-of-range",

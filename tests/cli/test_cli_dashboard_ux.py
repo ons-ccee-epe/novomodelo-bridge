@@ -519,3 +519,80 @@ class TestDashboardReadFailure:
         assert error["code"] == "unexpected-error"
         # pyarrow prints the path with forward slashes on every OS.
         assert corrupt.as_posix() in error["summary"]
+
+
+class TestDashboardRunOutputOfAnotherConversion:
+    """``dashboard`` refuses a run output holding hydro ids its case does not
+    hold, as an output written before the case was converted again does."""
+
+    @staticmethod
+    def _solved_case(tmp_path: Path) -> Path:
+        from tests.novomodelo_output_builders import build_solved_case
+
+        case_dir = tmp_path / "case"
+        build_solved_case(case_dir)
+        return case_dir
+
+    @staticmethod
+    def _renumber_case_hydros(case_dir: Path, offset: int) -> None:
+        hydros_path = case_dir / "system" / "hydros.json"
+        document = json.loads(hydros_path.read_text(encoding="utf-8"))
+        for hydro in document["hydros"]:
+            hydro["id"] += offset
+        hydros_path.write_text(json.dumps(document), encoding="utf-8")
+
+    def test_json_refusal_is_one_error_envelope_exit_1(self, tmp_path: Path) -> None:
+        case_dir = self._solved_case(tmp_path)
+        self._renumber_case_hydros(case_dir, 5)
+
+        result = _invoke(
+            ["dashboard", str(case_dir), "--json", "-o", str(tmp_path / "d.html")]
+        )
+
+        assert result.exit_code == 1
+        document = json.loads(result.stdout)
+        assert document["command"] == "dashboard"
+        assert document["status"] == "error"
+        [error] = [d for d in document["diagnostics"] if d["severity"] == "error"]
+        assert error["code"] == "case-deck-mismatch"
+        assert "2 hydro ids the case does not hold: [0, 1]" in error["summary"]
+        assert "run novomodelo on the case again" in error["summary"]
+        assert not (tmp_path / "d.html").exists()
+
+    def test_plain_refusal_exits_1(self, tmp_path: Path) -> None:
+        case_dir = self._solved_case(tmp_path)
+        self._renumber_case_hydros(case_dir, 5)
+
+        result = _invoke(["dashboard", str(case_dir), "-o", str(tmp_path / "d.html")])
+
+        assert result.exit_code == 1
+        assert not (tmp_path / "d.html").exists()
+
+    def test_run_stopped_before_its_first_scenario_is_built(
+        self, tmp_path: Path
+    ) -> None:
+        import shutil
+
+        case_dir = self._solved_case(tmp_path)
+        hydros_dir = case_dir / "output" / "simulation" / "hydros"
+        shutil.rmtree(hydros_dir)
+        hydros_dir.mkdir()
+
+        result = _invoke(
+            ["dashboard", str(case_dir), "--json", "-o", str(tmp_path / "d.html")]
+        )
+
+        assert result.exit_code == 0
+        assert json.loads(result.stdout)["status"] == "ok"
+        assert (tmp_path / "d.html").exists()
+
+    def test_run_output_of_the_case_is_built(self, tmp_path: Path) -> None:
+        case_dir = self._solved_case(tmp_path)
+
+        result = _invoke(
+            ["dashboard", str(case_dir), "--json", "-o", str(tmp_path / "d.html")]
+        )
+
+        assert result.exit_code == 0
+        assert json.loads(result.stdout)["status"] == "ok"
+        assert (tmp_path / "d.html").exists()

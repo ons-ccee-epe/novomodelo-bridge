@@ -17,7 +17,11 @@ import pytest
 from numpy.typing import NDArray
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.errors import CaseIdentityError
+from novomodelo_bridge.core.errors import (
+    CaseIdentityError,
+    StaleRunOutputError,
+    diagnostic_from_exception,
+)
 from novomodelo_bridge.decomp.case_identity import SourceHydro
 from novomodelo_bridge.dessem.exporters.fcf.core.cortdeco_writer import (
     node_and_iteration,
@@ -1175,6 +1179,45 @@ def _written_files(output_dir: Path) -> dict[str, bytes]:
 
 def _without_header(content: bytes) -> bytes:
     return content.split(b"\n", 1)[1]
+
+
+class TestStalePolicy:
+    """A policy written before the case was converted again is refused as a
+    stale run output, with the remedy of running novomodelo again."""
+
+    def test_a_policy_of_other_hydros_is_refused_before_any_write(
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        stale = _make_slots(3, entity_ids=(0, 1, 2))
+        pools = {i: _make_pool(i, i, i, stale, n_pieces=5) for i in range(3)}
+
+        with (
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+            ) as read,
+            pytest.raises(StaleRunOutputError) as raised,
+        ):
+            read.return_value = PolicyCheckpoint(_make_manifest(), pools)
+            run_export(
+                case_dir=synthetic_case_dir,
+                source=synthetic_source,
+                output_dir=output_dir,
+                settings=ExportSettings(),
+            )
+
+        assert "earlier conversion of the case" in str(raised.value)
+        assert "only in the policy: [0, 1, 2]" in str(raised.value)
+        diagnostic = diagnostic_from_exception(raised.value, context="Export")
+        assert diagnostic.code == "case-deck-mismatch"
+        assert diagnostic.remediation == (
+            "Run novomodelo on the case again, then run this command again."
+        )
+        assert not (output_dir / "mapcut.rv0").exists()
+        assert not (output_dir / "cortdeco.rv0").exists()
 
 
 class TestCaseNumberedByPosition:

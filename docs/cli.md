@@ -159,8 +159,9 @@ Compare a DECOMP run&#x27;s published operation against Novomodelo&#x27;s simula
 
 Informational: divergences never change the exit code. Exits 1 if the source
 case is not found or is refused, or holds no dec_oper_*.csv table (the DECOMP
-run did not finish), and 2 if the case was converted from another deck or the
-Novomodelo output cannot be read.
+run did not finish), and 2 if the case was converted from another deck, the
+Novomodelo output was written from an earlier conversion of the case, or the
+output cannot be read.
 
 The Overview tab&#x27;s cost breakdown is at present value on both sides:
 each stage&#x27;s DECOMP parcels are discounted by that stage&#x27;s ratio of
@@ -198,8 +199,9 @@ Compare NEWAVE published results against Novomodelo simulation output.
 
 Informational: divergences never change the exit code. Exits 1 if the source
 case is not found or is refused, or holds no MEDIAS-*.CSV table (the NEWAVE
-run, or nwlistop on it, did not finish), and 2 if the Novomodelo output cannot
-be read.
+run, or nwlistop on it, did not finish), and 2 if the case was converted from
+another deck, the Novomodelo output was written from an earlier conversion of
+the case, or the output cannot be read.
 
 **Usage**:
 
@@ -233,7 +235,8 @@ runs may come from different novomodelo versions or from the same one.
 
 Informational: divergences never change the exit code. Exits 1 if an output
 directory is not found or lacks its hydro or bus list, and 2 if a directory
-is not a Novomodelo output or one of its files cannot be read.
+is not a Novomodelo output, one of its files cannot be read, or it was
+written from an earlier conversion of its case.
 
 **Usage**:
 

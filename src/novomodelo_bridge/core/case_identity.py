@@ -7,13 +7,14 @@ hydro plants, thermal plants and buses by position. A command that reads a
 deck and a case together therefore pairs them by name (:func:`name_key`), so
 it reads a case converted either way. A deck the case was not converted from
 shows as a different set of hydro plant names, or as a thermal plant or bus
-name the case lacks.
+name the case lacks. Every command that reads a run
+output checks that it holds only the case's hydros.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -21,6 +22,7 @@ from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.errors import (
     CaseIdentityError,
     RepeatedEntityNameError,
+    StaleRunOutputError,
 )
 
 
@@ -192,3 +194,30 @@ def _by_name(
         {name_key(name): entity_id for entity_id, name in deck.items()},
         {name_key(name): entity_id for entity_id, name in case.items()},
     )
+
+
+def match_output_hydros(
+    case_ids: Iterable[int],
+    output_ids: Iterable[int],
+    *,
+    output: str = "the run output",
+) -> None:
+    """Refuse a run output that holds a hydro id its case does not hold.
+
+    A subset test, not equality: a run may report fewer plants than the case
+    holds. A run of an earlier conversion of a case whose ids changed holds
+    ids the case no longer holds, so it does not pass. *output* names the run
+    output in the message, for a command that reads more than one.
+
+    Raises:
+        StaleRunOutputError: *output_ids* holds an id *case_ids* lacks.
+    """
+    stray = sorted(set(output_ids) - set(case_ids))
+    if stray:
+        raise StaleRunOutputError(
+            f"{output} holds {counted(len(stray), 'hydro id')} the case "
+            f"does not hold: {stray[:5]}; "
+            "it was written from an earlier conversion of the case, so its "
+            "results would be read under other plants: run novomodelo on the "
+            "case again"
+        )

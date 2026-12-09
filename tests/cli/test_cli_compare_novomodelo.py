@@ -37,6 +37,7 @@ from novomodelo_bridge.core.errors import (
     NovomodeloPartitionMissingError,
     OutputWriteError,
     SourceFileError,
+    StaleRunOutputError,
 )
 from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
 from tests.cli.conftest import _run_cli_subprocess
@@ -143,6 +144,7 @@ _FAILURES = [
     pytest.param(
         NovomodeloPartitionMissingError("partition missing"), 2, id="partition-missing"
     ),
+    pytest.param(StaleRunOutputError("written earlier"), 2, id="stale-output"),
 ]
 
 
@@ -606,6 +608,73 @@ class TestExitOrder:
         assert document["status"] == "error"
         assert document["summary"] == {}
         assert document["diagnostics"][-1]["code"] == "usage-error"
+
+
+_PLANT_CODES = (6, 66)
+
+
+def _converted_again(case_dir: Path, spec: SolvedCaseSpec) -> Path:
+    """A case converted again in place after its run: ``system/hydros.json``
+    holds the deck's plant codes, the run output still the earlier ids."""
+    output = build_solved_case(case_dir, spec)
+    reconverted = build_solved_case(
+        case_dir.with_name(f"{case_dir.name}-reconverted"),
+        replace(spec, hydro_ids=_PLANT_CODES),
+    )
+    hydros = reconverted.parent / "system" / "hydros.json"
+    (case_dir / "system" / "hydros.json").write_bytes(hydros.read_bytes())
+    return output
+
+
+class TestRunOutputOfAnotherConversion:
+    @pytest.mark.parametrize(
+        ("baseline_state", "candidate_state", "stale", "other"),
+        [
+            pytest.param(
+                _converted_again, _valid, "baseline", "candidate", id="stale-baseline"
+            ),
+            pytest.param(
+                _valid, _converted_again, "candidate", "baseline", id="stale-candidate"
+            ),
+        ],
+    )
+    def test_a_side_whose_output_holds_a_hydro_its_case_lacks_is_refused_by_name(
+        self,
+        baseline_state: Callable[[Path, SolvedCaseSpec], Path],
+        candidate_state: Callable[[Path, SolvedCaseSpec], Path],
+        stale: str,
+        other: str,
+        tmp_path: Path,
+    ) -> None:
+        baseline = baseline_state(tmp_path / "first", _BASELINE_SPEC)
+        candidate = candidate_state(tmp_path / "second", _CANDIDATE_SPEC)
+
+        returned, document = _invoke(baseline, candidate)
+
+        assert returned == 2
+        assert document["status"] == "error"
+        assert document["summary"] == {}
+        last = document["diagnostics"][-1]
+        assert last["code"] == "case-deck-mismatch"
+        assert stale in last["summary"]
+        assert other not in last["summary"]
+        assert "novomodelo" in last["remediation"]
+
+    def test_two_sides_whose_hydro_ids_are_plant_codes_still_compare(
+        self, tmp_path: Path
+    ) -> None:
+        baseline = build_solved_case(
+            tmp_path / "first", replace(_BASELINE_SPEC, hydro_ids=_PLANT_CODES)
+        )
+        candidate = build_solved_case(
+            tmp_path / "second", replace(_CANDIDATE_SPEC, hydro_ids=_PLANT_CODES)
+        )
+
+        returned, document = _invoke(baseline, candidate)
+
+        assert returned == 0
+        assert document["status"] == "ok"
+        assert "case-deck-mismatch" not in _all_codes(document)
 
 
 class TestSummaryAndStatus:

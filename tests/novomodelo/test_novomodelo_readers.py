@@ -72,6 +72,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_load_bus_ids,
     read_novomodelo_network_lines,
     read_novomodelo_non_controllable_sources,
+    read_novomodelo_output_hydro_ids,
     read_novomodelo_past_defluences,
     read_novomodelo_productivity_detail,
     read_novomodelo_pumping_stations,
@@ -668,6 +669,44 @@ def test_scan_simulation_entity_leaves_out_coupling_auxiliary_rows(
     assert costs is not None
     assert hydros.collect()["hydro_id"].to_list() == [0]
     assert costs.collect().height == 1
+
+
+class TestReadNovomodeloOutputHydroIds:
+    def test_ids_of_every_scenario_without_coupling_auxiliaries(
+        self, tmp_path: Path
+    ) -> None:
+        output = tmp_path / "output"
+        for scenario, hydro_ids in enumerate([(6, 1288), (6, 17)]):
+            write_sim_entity_partition(
+                output,
+                "hydros",
+                scenario,
+                [{"stage_id": 0, "hydro_id": hid} for hid in hydro_ids],
+            )
+
+        assert read_novomodelo_output_hydro_ids(output) == frozenset({6, 17})
+
+    def test_run_without_hydro_results_has_none(self, tmp_path: Path) -> None:
+        with dx.collect() as found:
+            assert read_novomodelo_output_hydro_ids(tmp_path / "output") == frozenset()
+
+        assert found == []
+
+    def test_run_stopped_before_its_first_scenario_has_none(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "output" / "simulation" / "hydros").mkdir(parents=True)
+
+        with dx.collect() as found:
+            assert read_novomodelo_output_hydro_ids(tmp_path / "output") == frozenset()
+
+        assert found == []
+
+    def test_corrupt_partition_raises(self, tmp_path: Path) -> None:
+        write_corrupt_sim_parquet(tmp_path / "output", "hydros")
+
+        with pytest.raises(NovomodeloReadError):
+            read_novomodelo_output_hydro_ids(tmp_path / "output")
 
 
 class TestReadNovomodeloHydros:
