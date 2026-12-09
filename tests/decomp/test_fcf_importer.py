@@ -61,6 +61,8 @@ from tests._fcf_fixtures import (
     make_manifest,
     make_mapped_cut,
     make_slot,
+    pack_boundary_cuts,
+    pack_mapped_cuts,
 )
 from tests.conftest import make_decomp_case, make_decomp_files
 
@@ -83,14 +85,15 @@ def _no_coupling() -> _DeckCoupling:
 
 def _storage_only_mapping() -> MappingResult:
     return MappingResult(
-        cuts=(make_mapped_cut(coefficients=(1.5,), intercept=10.0),), dropped=()
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(1.5,), intercept=10.0),)),
+        dropped=(),
     )
 
 
 def test_emit_import_diagnostics_reports_family_summary_and_dropped_plants() -> None:
     cuts = make_boundary_cuts((1,), (make_cut_record(pi_varm=(1.5,), rhs=10.0),))
     mapping = MappingResult(
-        cuts=(make_mapped_cut(coefficients=(1.5,), intercept=10.0),),
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(1.5,), intercept=10.0),)),
         dropped=(
             DroppedTerm(plant_code=20, beta=0.4, inflow_folded=True),
             DroppedTerm(plant_code=30, beta=0.7),
@@ -513,7 +516,7 @@ def _one_submercado_cuts(pi_gnl: tuple[float, ...]) -> BoundaryCuts:
         (), lag_maximo_gnl=2, n_patamares=3, submercado_codes=(1,)
     )
     record = make_cut_record(pi_varm=(), pi_gnl=pi_gnl, rhs=5.0)
-    return BoundaryCuts(header=header, boundary_stage=10, records=(record,))
+    return pack_boundary_cuts(header, (record,))
 
 
 def test_emit_import_diagnostics_gnl_deviation_reports_the_patamar_spread() -> None:
@@ -569,7 +572,7 @@ def test_emit_import_diagnostics_gnl_deviation_gated_off_without_plan() -> None:
 def test_emit_import_diagnostics_gnl_deviation_lists_every_dropped_term() -> None:
     cuts = _one_submercado_cuts(_gnl_row(6, {1: 0.1, 3: 0.2, 5: 0.3}))
     mapping = MappingResult(
-        cuts=(make_mapped_cut(coefficients=(0.0,), intercept=0.0),),
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(0.0,), intercept=0.0),)),
         dropped=(),
         gnl_dropped=(
             GnlDroppedTerm(None, 2, 1, 0.75, "no GNL thermal in the submarket"),
@@ -607,7 +610,7 @@ def test_emit_import_diagnostics_headline_excludes_near_zero_sum_group() -> None
     # lag_maximo_gnl = 1: col(s, p, 1) = (s - 1) * 3 + (p - 1).
     pi_gnl = (-1340.0, -1340.0, -1732.0, -1e-05, -1e-05, -2e-05)
     record = make_cut_record(pi_varm=(), pi_gnl=pi_gnl, rhs=0.0)
-    cuts = BoundaryCuts(header=header, boundary_stage=10, records=(record,))
+    cuts = pack_boundary_cuts(header, (record,))
     plan = GnlRingPlan(
         targets=(GnlThermalTarget(94, 1), GnlThermalTarget(95, 2)),
         months={_MAY: GnlDeliveryMonth(1, (0.2, 0.3, 0.5))},
@@ -690,7 +693,7 @@ def test_emit_coupling_diagnostics_unowned_plant_is_an_error() -> None:
 
 def test_emit_transit_pricing_names_each_plant_and_its_price() -> None:
     mapping = MappingResult(
-        cuts=(),
+        cuts=pack_mapped_cuts(()),
         dropped=(),
         transit=(TransitPricing(0, by_storage=True), TransitPricing(2, False)),
     )
@@ -710,7 +713,9 @@ def test_emit_transit_pricing_names_each_plant_and_its_price() -> None:
 
 def test_emit_transit_pricing_is_silent_without_transit_slots() -> None:
     with dx.collect() as sink:
-        _emit_transit_pricing(MappingResult(cuts=(), dropped=()), (156,), names={})
+        _emit_transit_pricing(
+            MappingResult(cuts=pack_mapped_cuts(()), dropped=()), (156,), names={}
+        )
 
     assert sink == []
 

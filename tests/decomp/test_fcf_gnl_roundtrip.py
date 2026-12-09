@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
-from novomodelo_bridge.decomp.fcf.cortes import BoundaryCuts
 from novomodelo_bridge.decomp.fcf.mapper import (
     GnlCommandedDelivery,
     GnlDeliveryMonth,
@@ -37,6 +36,7 @@ from tests._fcf_fixtures import (
     make_id_map,
     make_manifest,
     make_slot,
+    pack_boundary_cuts,
     synthetic_roundtrip,
 )
 from tests.conftest import requires_novomodelo_python, requires_writer_binding
@@ -144,7 +144,7 @@ def test_synthetic_gnl_roundtrip_coefficient_identity(tmp_path: Path) -> None:
     pi_gnl = _make_pi_gnl()
     rhs = 4.0
     record = make_cut_record(pi_varm=(), pi_qafl=(), pi_gnl=pi_gnl, rhs=rhs)
-    cuts = BoundaryCuts(header=header, boundary_stage=10, records=(record,))
+    cuts = pack_boundary_cuts(header, (record,))
     commanded_mw = (500.0, 250.0, 0.0)
     gnl_plan = GnlRingPlan(
         targets=(GnlThermalTarget(94, 1), GnlThermalTarget(95, 3)),

@@ -12,7 +12,12 @@ from novomodelo_bridge.decomp.fcf.writer import (
     build_stage_cuts_payload,
     write_boundary_checkpoint,
 )
-from tests._fcf_fixtures import make_manifest, make_mapped_cut, make_slot
+from tests._fcf_fixtures import (
+    make_manifest,
+    make_mapped_cut,
+    make_slot,
+    pack_mapped_cuts,
+)
 from tests.conftest import requires_novomodelo_python
 
 
@@ -32,7 +37,9 @@ def test_build_stage_cuts_payload_shape() -> None:
         forward_pass_index=3,
         is_active=False,
     )
-    mapping = MappingResult(cuts=(active_cut, inactive_cut), dropped=())
+    mapping = MappingResult(
+        cuts=pack_mapped_cuts((active_cut, inactive_cut)), dropped=()
+    )
 
     payload = build_stage_cuts_payload(
         mapping,
@@ -89,7 +96,9 @@ def test_write_boundary_checkpoint_creates_files(tmp_path: Path) -> None:
 
     manifest = make_manifest([make_slot(0, i, 0) for i in range(2)])
     mapping = MappingResult(
-        cuts=(make_mapped_cut(coefficients=(1.0, 2.0), cut_id=101, is_active=True),),
+        cuts=pack_mapped_cuts(
+            (make_mapped_cut(coefficients=(1.0, 2.0), cut_id=101, is_active=True),)
+        ),
         dropped=(),
     )
     payload = build_stage_cuts_payload(
@@ -140,7 +149,9 @@ def test_write_boundary_checkpoint_creates_files(tmp_path: Path) -> None:
 def test_build_payload_rejects_wrong_coefficient_length() -> None:
     manifest = make_manifest([make_slot(0, i, 0) for i in range(4)])
     mapping = MappingResult(
-        cuts=(make_mapped_cut(coefficients=(1.0, 2.0, 3.0)),),  # length 3 != 4
+        cuts=pack_mapped_cuts(
+            (make_mapped_cut(coefficients=(1.0, 2.0, 3.0)),)
+        ),  # 3 != 4
         dropped=(),
     )
 
@@ -158,7 +169,9 @@ def test_build_payload_rejects_wrong_coefficient_length() -> None:
 
 def test_build_stage_cuts_payload_refuses_none_cost_scale_factor() -> None:
     manifest = make_manifest([make_slot(0, 0, 0)])
-    mapping = MappingResult(cuts=(make_mapped_cut(coefficients=(0.5,)),), dropped=())
+    mapping = MappingResult(
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(0.5,)),)), dropped=()
+    )
 
     with pytest.raises(RuntimeError, match="cost_scale_factor"):
         build_stage_cuts_payload(
@@ -174,7 +187,9 @@ def test_build_stage_cuts_payload_refuses_none_cost_scale_factor() -> None:
 
 def test_build_stage_cuts_payload_refuses_shared_pool_sentinel_node_id() -> None:
     manifest = make_manifest([make_slot(0, 0, 0)])
-    mapping = MappingResult(cuts=(make_mapped_cut(coefficients=(0.5,)),), dropped=())
+    mapping = MappingResult(
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(0.5,)),)), dropped=()
+    )
 
     with pytest.raises(ValueError, match="shared-pool sentinel"):
         build_stage_cuts_payload(
@@ -195,7 +210,7 @@ def test_build_stage_cuts_payload_carries_keyed_inflow_lag_coefficients() -> Non
         inflow_lag_coefficients={0: (2.0, 3.0, 0.0)},
     )
     payload = build_stage_cuts_payload(
-        MappingResult(cuts=(cut,), dropped=()),
+        MappingResult(cuts=pack_mapped_cuts((cut,)), dropped=()),
         manifest,
         stage_id=10,
         cost_scale_factor=1.0,
@@ -212,7 +227,7 @@ def test_build_stage_cuts_payload_empty_lag_coefficients_by_default() -> None:
     manifest = make_manifest([make_slot(0, 0, 0)])
     cut = make_mapped_cut(coefficients=(0.5,))
     payload = build_stage_cuts_payload(
-        MappingResult(cuts=(cut,), dropped=()),
+        MappingResult(cuts=pack_mapped_cuts((cut,)), dropped=()),
         manifest,
         stage_id=10,
         cost_scale_factor=1.0,
@@ -221,3 +236,30 @@ def test_build_stage_cuts_payload_empty_lag_coefficients_by_default() -> None:
         priced_state_date=manifest.priced_state_date,
     )
     assert payload["cuts"][0]["inflow_lag_coefficients"] == {}
+
+
+def test_build_stage_cuts_payload_entries_are_plain_python_values() -> None:
+    manifest = make_manifest([make_slot(0, 0, 0)])
+    cut = make_mapped_cut(
+        coefficients=(0.5,), intercept=2.0, inflow_lag_coefficients={3: (1.0,)}
+    )
+    payload = build_stage_cuts_payload(
+        MappingResult(cuts=pack_mapped_cuts((cut,)), dropped=()),
+        manifest,
+        stage_id=10,
+        cost_scale_factor=1.0,
+        node_id=0,
+        graph_stage_id=10,
+        priced_state_date=manifest.priced_state_date,
+    )
+
+    (entry,) = payload["cuts"]
+    assert [type(entry[key]) for key in ("slot_index", "iteration", "intercept")] == [
+        int,
+        int,
+        float,
+    ]
+    assert type(entry["is_active"]) is bool
+    assert type(entry["coefficients"]) is list
+    assert type(entry["coefficients"][0]) is float
+    assert type(entry["inflow_lag_coefficients"][3][0]) is float

@@ -30,6 +30,8 @@ from tests._fcf_fixtures import (
     make_id_map,
     make_manifest,
     make_slot,
+    mapped_rows,
+    pack_boundary_cuts,
     synthetic_roundtrip,
 )
 from tests.conftest import requires_novomodelo_python
@@ -88,7 +90,7 @@ def test_map_scales_intercept_and_storage_by_the_mean_month() -> None:
 
     result = map_boundary_cuts(cuts, manifest, make_couplings(cuts, id_map))
 
-    mapped = result.cuts[0]
+    mapped = mapped_rows(result.cuts)[0]
     assert mapped.coefficients == pytest.approx(
         (3.0 * MEAN_MONTH_HOURS, 5.0 * MEAN_MONTH_HOURS)
     )
@@ -105,7 +107,7 @@ def test_map_storage_floor_comes_off_the_intercept() -> None:
         cuts, manifest, make_couplings(cuts, id_map, storage_floor_hm3=150.0)
     )
 
-    mapped = result.cuts[0]
+    mapped = mapped_rows(result.cuts)[0]
     assert mapped.coefficients[0] == pytest.approx(2.0 * MEAN_MONTH_HOURS)
     assert mapped.intercept == pytest.approx((7.0 - 2.0 * 150.0) * MEAN_MONTH_HOURS)
 
@@ -122,7 +124,7 @@ def test_map_coupling_without_floor_takes_no_storage_term() -> None:
         cuts, manifest, make_couplings(cuts, id_map, storage_floor_hm3=None)
     )
 
-    mapped = result.cuts[0]
+    mapped = mapped_rows(result.cuts)[0]
     assert mapped.coefficients[0] == 0.0
     assert mapped.coefficients[_lag_position(1, 0, 1)] == pytest.approx(
         0.5 * _LAG_FACTOR
@@ -154,7 +156,7 @@ def test_map_transit_bucket_takes_storage_else_the_first_inflow_lag() -> None:
 
     result = map_boundary_cuts(cuts, manifest, couplings)
 
-    assert result.cuts[0].coefficients == pytest.approx(
+    assert mapped_rows(result.cuts)[0].coefficients == pytest.approx(
         (
             3.0 * MEAN_MONTH_HOURS,
             3.0 * MEAN_MONTH_HOURS,
@@ -180,7 +182,7 @@ def test_map_shared_cut_row_lands_on_every_taker() -> None:
 
     result = map_boundary_cuts(cuts, manifest, couplings)
 
-    mapped = result.cuts[0]
+    mapped = mapped_rows(result.cuts)[0]
     assert mapped.coefficients[0] == pytest.approx(4.0 * MEAN_MONTH_HOURS)
     assert mapped.coefficients[1] == pytest.approx(4.0 * MEAN_MONTH_HOURS)
     for hydro in (0, 1):
@@ -208,7 +210,7 @@ def test_map_places_lags_through_lag_slot_of() -> None:
         lag_slot_of=lambda depth: 12 - depth,
     )
 
-    coefficients = result.cuts[0].coefficients
+    coefficients = mapped_rows(result.cuts)[0].coefficients
     for depth in range(1, 13):
         assert coefficients[_lag_position(1, 0, 13 - depth)] == pytest.approx(
             depth * _LAG_FACTOR
@@ -238,7 +240,7 @@ def test_map_no_lag_slots_emits_keyed_inflow_lag_coefficients() -> None:
         cuts, manifest, make_couplings(cuts, id_map), inflow_lag_depth=2
     )
 
-    assert result.cuts[0].inflow_lag_coefficients == {
+    assert mapped_rows(result.cuts)[0].inflow_lag_coefficients == {
         0: pytest.approx((0.5 * _LAG_FACTOR, 0.25 * _LAG_FACTOR))
     }
 
@@ -252,7 +254,7 @@ def test_map_no_lag_slots_zero_depth_emits_nothing() -> None:
 
     result = map_boundary_cuts(cuts, manifest, make_couplings(cuts, id_map))
 
-    assert result.cuts[0].inflow_lag_coefficients == {}
+    assert mapped_rows(result.cuts)[0].inflow_lag_coefficients == {}
 
 
 def test_map_lag_offsets_fold_over_the_placed_slots() -> None:
@@ -269,7 +271,7 @@ def test_map_lag_offsets_fold_over_the_placed_slots() -> None:
     )
 
     expected = 5.0 * MEAN_MONTH_HOURS + (2.0 * 10.0 - 3.0 * 4.0) * _LAG_FACTOR
-    assert result.cuts[0].intercept == pytest.approx(expected)
+    assert mapped_rows(result.cuts)[0].intercept == pytest.approx(expected)
 
 
 def test_map_lag_offsets_fold_only_the_declared_depths() -> None:
@@ -290,7 +292,7 @@ def test_map_lag_offsets_fold_only_the_declared_depths() -> None:
     )
 
     expected = 5.0 * MEAN_MONTH_HOURS + 2.0 * 10.0 * _LAG_FACTOR
-    assert result.cuts[0].intercept == pytest.approx(expected)
+    assert mapped_rows(result.cuts)[0].intercept == pytest.approx(expected)
 
 
 def test_map_drops_untaken_cut_plant_and_folds_its_inflow() -> None:
@@ -315,7 +317,7 @@ def test_map_drops_untaken_cut_plant_and_folds_its_inflow() -> None:
     )
 
     assert result.dropped == (DroppedTerm(901, 8.0, inflow_folded=True),)
-    mapped = result.cuts[0]
+    mapped = mapped_rows(result.cuts)[0]
     assert mapped.coefficients == pytest.approx((1.0 * MEAN_MONTH_HOURS,))
     assert mapped.intercept == pytest.approx(
         3.0 * MEAN_MONTH_HOURS + (0.5 * 40.0 + 0.25 * 20.0) * _LAG_FACTOR
@@ -346,7 +348,7 @@ def test_map_untaken_cut_plant_keeps_its_fold_beside_its_auxiliary() -> None:
     )
 
     assert result.dropped == (DroppedTerm(901, 8.0, inflow_folded=True),)
-    mapped = result.cuts[0]
+    mapped = mapped_rows(result.cuts)[0]
     assert mapped.intercept == pytest.approx(
         3.0 * MEAN_MONTH_HOURS + (0.5 * 40.0 + 0.25 * 20.0) * _LAG_FACTOR
     )
@@ -367,7 +369,7 @@ def test_map_untaken_cut_plant_without_inflow_is_not_folded() -> None:
     result = map_boundary_cuts(cuts, manifest, make_couplings(cuts, id_map))
 
     assert result.dropped == (DroppedTerm(901, 8.0, inflow_folded=False),)
-    assert result.cuts[0].intercept == 0.0
+    assert mapped_rows(result.cuts)[0].intercept == 0.0
 
 
 def test_map_source_only_inflows_need_all_twelve_depths() -> None:
@@ -375,7 +377,7 @@ def test_map_source_only_inflows_need_all_twelve_depths() -> None:
     manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
     cuts = make_boundary_cuts((10, 901), (make_cut_record(pi_varm=(1.0, 8.0)),))
 
-    with pytest.raises(ValueError, match="zip"):
+    with pytest.raises(ValueError, match="has 2 lag depths"):
         map_boundary_cuts(
             cuts,
             manifest,
@@ -421,7 +423,8 @@ def test_map_keeps_record_provenance_for_inactive_cuts() -> None:
     result = map_boundary_cuts(cuts, manifest, make_couplings(cuts, id_map))
 
     assert [
-        (c.cut_id, c.iteration, c.forward_pass_index, c.is_active) for c in result.cuts
+        (c.cut_id, c.iteration, c.forward_pass_index, c.is_active)
+        for c in mapped_rows(result.cuts)
     ] == [(7, 3, 1, True), (8, 4, 2, False)]
 
 
@@ -464,7 +467,7 @@ def _gnl_cuts(pi_gnl: tuple[float, ...], *, rhs: float = 5.0) -> BoundaryCuts:
         (), lag_maximo_gnl=2, n_patamares=3, submercado_codes=(1, 2, 3, 4)
     )
     record = make_cut_record(pi_varm=(), pi_gnl=pi_gnl, rhs=rhs)
-    return BoundaryCuts(header=header, boundary_stage=10, records=(record,))
+    return pack_boundary_cuts(header, (record,))
 
 
 def _gnl_manifest() -> TerminalManifest:
@@ -558,7 +561,7 @@ def test_map_gnl_prices_each_slot_by_its_delivery_month() -> None:
         _gnl_cuts(_PI_GNL), _gnl_manifest(), (), gnl_plan=_gnl_plan()
     )
 
-    coefficients = result.cuts[0].coefficients
+    coefficients = mapped_rows(result.cuts)[0].coefficients
     may = _slot_price(_PI_GNL, 1, 1, _MAY_FRACTIONS, _WEEK_HOURS)
     assert coefficients[2] == pytest.approx(may)
     assert coefficients[3] == pytest.approx(may)
@@ -572,7 +575,7 @@ def test_map_gnl_leaves_undated_untargeted_and_unpriced_slots_at_zero() -> None:
         _gnl_cuts(_PI_GNL), _gnl_manifest(), (), gnl_plan=_gnl_plan()
     )
 
-    coefficients = result.cuts[0].coefficients
+    coefficients = mapped_rows(result.cuts)[0].coefficients
     assert (coefficients[0], coefficients[1], coefficients[5], coefficients[6]) == (
         0.0,
         0.0,
@@ -601,7 +604,7 @@ def test_map_gnl_week_without_booking_falls_back_to_its_calendar_month() -> None
 
     result = map_boundary_cuts(_gnl_cuts(_PI_GNL), _gnl_manifest(), (), gnl_plan=plan)
 
-    assert result.cuts[0].coefficients[3] == pytest.approx(
+    assert mapped_rows(result.cuts)[0].coefficients[3] == pytest.approx(
         _slot_price(_PI_GNL, 1, 2, _JUNE_FRACTIONS, _WEEK_HOURS)
     )
 
@@ -622,7 +625,7 @@ def test_map_gnl_folds_commanded_deliveries_into_the_intercept() -> None:
             zip(_MAY_FRACTIONS, (500.0, 500.0, 0.0), strict=True), start=1
         )
     )
-    assert result.cuts[0].intercept == pytest.approx(
+    assert mapped_rows(result.cuts)[0].intercept == pytest.approx(
         5.0 * MEAN_MONTH_HOURS + expected_fold
     )
 
@@ -639,7 +642,9 @@ def test_map_gnl_commanded_delivery_in_an_unpriced_month_adds_nothing() -> None:
         gnl_plan=_gnl_plan(commanded=commanded),
     )
 
-    assert result.cuts[0].intercept == pytest.approx(5.0 * MEAN_MONTH_HOURS)
+    assert mapped_rows(result.cuts)[0].intercept == pytest.approx(
+        5.0 * MEAN_MONTH_HOURS
+    )
 
 
 def test_map_gnl_drops_submercado_without_thermal() -> None:
@@ -678,7 +683,7 @@ def test_map_gnl_drops_target_outside_the_submercado_range() -> None:
 def test_map_gnl_plan_none_leaves_the_ring_at_zero() -> None:
     result = map_boundary_cuts(_gnl_cuts(_PI_GNL), _gnl_manifest(), ())
 
-    assert result.cuts[0].coefficients == (0.0,) * 7
+    assert mapped_rows(result.cuts)[0].coefficients == (0.0,) * 7
     assert result.gnl_dropped == ()
 
 
