@@ -1153,10 +1153,10 @@ def _load_hydro_reservoir_flag(novomodelo_output_dir: Path) -> dict[int, bool]:
     The discriminator mirrors the dashboard convention (reservoir = any
     plant with positive max storage; run-of-river otherwise).
     """
-    out: dict[int, bool] = {}
-    for h in read_novomodelo_hydros(novomodelo_output_dir):
-        out[h["id"]] = h["reservoir"]["max_storage_hm3"] > 0
-    return out
+    return {
+        h["id"]: h["reservoir"]["max_storage_hm3"] > 0
+        for h in read_novomodelo_hydros(novomodelo_output_dir)
+    }
 
 
 def read_novomodelo_spillage_energy(novomodelo_output_dir: Path) -> pl.DataFrame:
@@ -1256,8 +1256,8 @@ def read_novomodelo_spillage_energy(novomodelo_output_dir: Path) -> pl.DataFrame
     if "rorov" not in df.columns:
         df = df.with_columns(pl.lit(0.0).alias("rorov"))
     df = df.with_columns(
-        pl.col("reservoir").fill_null(0.0).alias("reservoir"),
-        pl.col("rorov").fill_null(0.0).alias("rorov"),
+        pl.col("reservoir").fill_null(0.0),
+        pl.col("rorov").fill_null(0.0),
     )
     df = df.with_columns(
         (pl.col("reservoir") + pl.col("rorov")).alias("total_mw"),

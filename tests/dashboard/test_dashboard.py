@@ -1447,7 +1447,6 @@ def test_load_config_absent(_v2_case: Path) -> None:
     """config defaults to {} and discount_rate to 0.0 when config.json is absent."""
     from novomodelo_bridge.dashboard.data import DashboardData
 
-    # Ensure no config.json is present
     config_path = _v2_case / "config.json"
     config_path.unlink(missing_ok=True)
 
@@ -1931,7 +1930,6 @@ def test_tab_registry_contains_all_modules() -> None:
 class TestSectionLoaders:
     def test_loaders_are_independently_callable(self, _v2_case: Path) -> None:
         from novomodelo_bridge.dashboard.data import (
-            load_entity_metadata,
             load_scenario_inputs,
             load_temporal_context,
         )

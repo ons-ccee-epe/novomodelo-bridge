@@ -1082,7 +1082,6 @@ class TestConvertElectricConstraints:
         upper_rows = [
             r for rs in by_cid.values() for r in rs if r["bound_upper"] is not None
         ]
-        # Every row is single-sided: the opposite endpoint is null.
         assert all(r["bound_upper"] is None for r in lower_rows)
         assert all(r["bound_lower"] is None for r in upper_rows)
         assert {r["bound_lower"] for r in lower_rows} == {50.0}

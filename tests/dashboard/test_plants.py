@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import polars as pl
+import pytest
 
 from novomodelo_bridge.dashboard.tabs.plants import (
     TAB_ID,
@@ -726,17 +727,22 @@ def test_a_case_without_a_violation_column_shows_no_chart_for_it() -> None:
         assert chart_id not in html
 
 
-def test_the_violation_series_are_block_hours_weighted() -> None:
+def _single_stage_explorer_html(
+    *, n_scenarios: int = 1, hours: Sequence[float], **columns: pl.Expr
+) -> str:
+    """The hydro explorer over plant 0 and one stage of one block per entry of *hours*."""
+    n_blocks = len(hours)
     bh_df = pl.DataFrame(
-        {"stage_id": [0, 0], "block_id": [0, 1], "_bh": [100.0, 300.0]}
+        {
+            "stage_id": [0] * n_blocks,
+            "block_id": list(range(n_blocks)),
+            "_bh": [float(h) for h in hours],
+        }
     )
     hydros_lf = _make_hydros_lf(
-        n_scenarios=1, n_stages=1, n_blocks=2, hydro_ids=[0]
-    ).with_columns(
-        turbined_slack_m3s=pl.when(pl.col("block_id") == 0).then(4.0).otherwise(0.0)
-    )
-
-    html = build_hydro_explorer(
+        n_scenarios=n_scenarios, n_stages=1, n_blocks=n_blocks, hydro_ids=[0]
+    ).with_columns(**columns)
+    return build_hydro_explorer(
         weights=UNIFORM,
         hydros_lf=hydros_lf,
         hydro_meta=_make_hydro_meta([0]),
@@ -746,7 +752,83 @@ def test_the_violation_series_are_block_hours_weighted() -> None:
         bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS]}),
     )
 
+
+def test_the_violation_series_are_block_hours_weighted() -> None:
+    html = _single_stage_explorer_html(
+        hours=[100.0, 300.0],
+        turbined_slack_m3s=pl.when(pl.col("block_id") == 0).then(4.0).otherwise(0.0),
+    )
+
     assert _embedded(html, "HP")["0"]["tmin_p50"] == [1.0]
+
+
+_BLOCK_FLOW_KEYS: dict[str, str] = {
+    "withdrawal_m3s": "wret",
+    "diverted_outflow_m3s": "dout",
+    "diverted_inflow_m3s": "din",
+    "pumped_out_m3s": "pout",
+    "pumped_in_m3s": "pin",
+    "evaporation_violation_pos_m3s": "epos",
+    "evaporation_violation_neg_m3s": "eneg",
+    "turbined_slack_m3s": "tmin",
+    "outflow_slack_below_m3s": "omin",
+}
+
+
+def _html_with_null_block_flow(column: str, null_where: pl.Expr) -> tuple[str, float]:
+    """The hydro explorer with *column* null where *null_where*, and its other value."""
+    columns = {**_FLOW_COLUMNS, **_VIOLATION_COLUMNS}
+    html = _flow_explorer_html(
+        **{**columns, column: pl.when(null_where).then(None).otherwise(columns[column])}
+    )
+    return html, columns[column]
+
+
+@pytest.mark.parametrize(("column", "key"), _BLOCK_FLOW_KEYS.items())
+def test_a_plant_whose_block_flow_column_is_null_has_no_series_for_it(
+    column: str, key: str
+) -> None:
+    html, value = _html_with_null_block_flow(column, pl.col("hydro_id") == 1)
+
+    plants = _embedded(html, "HP")
+    assert not [name for name in plants["1"] if name.startswith(f"{key}_")]
+    for percentile in ("p10", "p50", "p90"):
+        assert plants["0"][f"{key}_{percentile}"] == [value] * 3
+
+
+@pytest.mark.parametrize(("column", "key"), _BLOCK_FLOW_KEYS.items())
+def test_a_null_stage_of_a_block_flow_series_is_a_gap_not_a_zero(
+    column: str, key: str
+) -> None:
+    html, value = _html_with_null_block_flow(
+        column, (pl.col("hydro_id") == 1) & (pl.col("stage_id") == 1)
+    )
+
+    plants = _embedded(html, "HP")
+    for percentile in ("p10", "p50", "p90"):
+        assert plants["1"][f"{key}_{percentile}"] == [value, None, value]
+        assert plants["0"][f"{key}_{percentile}"] == [value] * 3
+
+
+def test_a_block_without_a_value_is_left_out_of_the_stage_mean() -> None:
+    html = _single_stage_explorer_html(
+        hours=[100.0, 300.0],
+        withdrawal_m3s=pl.when(pl.col("block_id") == 0).then(4.0).otherwise(None),
+    )
+
+    assert _embedded(html, "HP")["0"]["wret_p50"] == [4.0]
+
+
+def test_a_scenario_without_a_value_is_left_out_of_the_percentiles() -> None:
+    html = _single_stage_explorer_html(
+        n_scenarios=2,
+        hours=[720.0],
+        withdrawal_m3s=pl.when(pl.col("scenario_id") == 0).then(None).otherwise(8.0),
+    )
+
+    plant = _embedded(html, "HP")["0"]
+    for percentile in ("p10", "p50", "p90"):
+        assert plant[f"wret_{percentile}"] == [8.0]
 
 
 def test_build_hydro_explorer_has_two_table_rows() -> None:
@@ -1181,7 +1263,6 @@ def test_render_contains_subtab_structure() -> None:
     assert 'id="plants-thermal"' in html
 
     # Hydro panel visible by default, thermal hidden
-    assert 'id="plants-hydro"' in html
     assert 'style="display:block;"' in html
     assert 'style="display:none;"' in html
 

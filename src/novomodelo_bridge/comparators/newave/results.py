@@ -614,11 +614,6 @@ def _compare_convergence(
     return results
 
 
-_LINE_VAR_MAP: dict[str, str] = {
-    "INTERC": "net_flow_mw",
-}
-
-
 def _compare_lines(
     nw_intercambio: pl.DataFrame,
     novomodelo_line: pl.DataFrame,

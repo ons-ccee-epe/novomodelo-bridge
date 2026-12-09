@@ -422,12 +422,11 @@ def _resolve_blocks(
     )
     # An unbounded override stays infinite rather than null, which would let the
     # plant's own finite value show through.
-    overrides = overrides.with_columns(
+    keep_infinite = (
         pl.when(unbounded).then(math.inf).otherwise(pl.col("value")).alias("value")
     )
-    base = base.with_columns(
-        pl.when(unbounded).then(math.inf).otherwise(pl.col("value")).alias("value")
-    )
+    overrides = overrides.with_columns(keep_infinite)
+    base = base.with_columns(keep_infinite)
     block_rows = overrides.filter(
         pl.col("block_id").is_not_null() & ~pl.col("column").is_in(_STORAGE_COLUMNS)
     ).rename({"value": "block_value"})
