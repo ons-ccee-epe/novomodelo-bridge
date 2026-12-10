@@ -27,6 +27,9 @@ $ novomodelo-bridge [OPTIONS] COMMAND [ARGS]...
 
 Generate an interactive HTML dashboard from Novomodelo simulation results.
 
+Also writes the inflow statistics as &lt;stem&gt;_inflow_indicators.parquet beside
+the HTML file.
+
 **Usage**:
 
 ```console
@@ -39,7 +42,7 @@ $ novomodelo-bridge dashboard [OPTIONS] {case_dir}
 
 **Options**:
 
-* `-o, --output <path>`: Output HTML file path (default: &lt;case_dir&gt;/dashboard.html).
+* `-o, --output <path>`: Output HTML file path (default: &lt;case_dir&gt;/dashboard.html); the inflow indicators file takes its name and folder.
 * `--open`: Open the generated dashboard in the default web browser after writing it.
 * `--json`: Emit a single machine-readable JSON verdict to stdout and suppress the human-readable (Rich) output.
 * `-v, --verbose`: Print warnings and notes in full and raise the console log level (-v INFO, -vv DEBUG).  [default: 0]

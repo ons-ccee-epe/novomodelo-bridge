@@ -14,6 +14,24 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+#### Compare and dashboard
+
+- **`dashboard` writes `<name>_inflow_indicators.parquet` beside
+  `<name>.html`**: inflow statistics of the history, the simulated scenarios
+  and the fitted model, per plant, bus, SIN and season. Notes list the
+  statistics left blank and why. `--json` reports its path. Rerun `dashboard`.
+
+### Changed
+
+#### Compare and dashboard
+
+- **`dashboard` warns and goes on when a fitted inflow file in
+  `output/stochastic/` cannot be read**: an unreadable
+  `inflow_seasonal_stats.parquet` or `inflow_ar_coefficients.parquet` used to
+  stop it with an error. The Stochastic Model tab then leaves that part out.
+
 ## [0.23.1] - 2026-12-08
 
 Pairs the bridge with the **novomodelo 0.23.1** release and pins

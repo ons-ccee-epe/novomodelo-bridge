@@ -2,7 +2,7 @@
 
 Pins the typed ``DashboardArgs`` path: the no-simulation-output early exit
 routes through ``_fail`` (a ``--json`` error envelope instead of empty stdout),
-the two human status lines are suppressed under ``--quiet`` while
+the human status lines are suppressed under ``--quiet`` while
 the dashboard file is still written, and ``--no-color`` reaches every
 console ``_run_dashboard`` builds. Imports no novomodelo; the dashboard build
 itself is stubbed so no real case data is required.
@@ -26,6 +26,7 @@ from typer.testing import CliRunner, Result
 from novomodelo_bridge.cli import app
 from novomodelo_bridge.cli.args import DashboardArgs
 from novomodelo_bridge.cli.dashboard import _run_dashboard
+from novomodelo_bridge.dashboard import DashboardArtifacts
 from tests.cli.conftest import _run_cli_subprocess
 
 _LOG = logging.getLogger(__name__)
@@ -49,8 +50,14 @@ def _stub_build_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
     so the patch target is the defining module, not ``novomodelo_bridge.cli.dashboard``.
     """
 
-    def _fake_build(_case_dir: Path, output_path: Path) -> None:
+    def _fake_build(_case_dir: Path, output_path: Path) -> DashboardArtifacts:
         output_path.write_text("x", encoding="utf-8")
+        return DashboardArtifacts(
+            html=output_path,
+            inflow_indicators=output_path.with_name(
+                f"{output_path.stem}_inflow_indicators.parquet"
+            ),
+        )
 
     monkeypatch.setattr("novomodelo_bridge.dashboard.build_dashboard", _fake_build)
 
@@ -149,7 +156,22 @@ class TestDashboardQuiet:
         assert result.exit_code == 0
         assert "Building dashboard from" not in result.stdout
         assert "Dashboard written to" not in result.stdout
+        assert "Inflow indicators written to" not in result.stdout
         assert output_path.read_text(encoding="utf-8") == "x"
+
+
+class TestDashboardStatusLines:
+    def test_default_run_reports_the_indicators_file_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
+        indicators = case_dir / "dashboard_inflow_indicators.parquet"
+
+        result = _invoke(["dashboard", str(case_dir)])
+
+        assert result.exit_code == 0
+        assert f"Inflow indicators written to {indicators}" in result.stdout
 
 
 class TestDashboardNoColor:
@@ -177,11 +199,10 @@ class TestDashboardNoColor:
         assert result.exit_code == 0
         assert "Building dashboard from" in result.stdout
         assert "Dashboard written to" in result.stdout
+        assert "Inflow indicators written to" in result.stdout
         assert "\x1b[" not in result.stdout
         assert "\x1b[" not in result.stderr
-        # Hermetic guard: both status-line consoles were actually built with
-        # no_color=True, not merely non-TTY-quiet (see _spy_print_status).
-        assert len(captured) == 2
+        assert len(captured) == 3
         assert all(console.no_color is True for console in captured)
 
 
@@ -233,8 +254,14 @@ class TestDashboardOpen:
         in ``_run_dashboard`` from raising.
         """
 
-        def _fake_build(_case_dir: Path, output_path: Path) -> None:
+        def _fake_build(_case_dir: Path, output_path: Path) -> DashboardArtifacts:
             output_path.write_text("x", encoding="utf-8")
+            return DashboardArtifacts(
+                html=output_path,
+                inflow_indicators=output_path.with_name(
+                    f"{output_path.stem}_inflow_indicators.parquet"
+                ),
+            )
 
         monkeypatch.setattr("novomodelo_bridge.dashboard.build_dashboard", _fake_build)
 
@@ -306,11 +333,10 @@ class TestDashboardOpen:
 class TestDashboardJson:
     """``dashboard --json`` emits the unified verdict envelope.
 
-    Reuses ``TestDashboardOpen``'s in-process driver and build stub: the real
-    dashboard build is replaced by a stub that writes a tiny file at the output
-    path (so ``output_path.stat()`` succeeds), the CLI runs via ``cli.main`` with
-    ``sys.stdout``/``sys.stderr`` captured, and the stdout is parsed as JSON. The
-    file is STILL built under ``--json``; only the two Rich status lines are
+    The real dashboard build is replaced by a stub that writes a tiny file at the
+    output path (so ``output_path.stat()`` succeeds), the CLI runs via ``cli.main``
+    with ``sys.stdout``/``sys.stderr`` captured, and the stdout is parsed as JSON.
+    The file is STILL built under ``--json``; only the Rich status lines are
     suppressed.
     """
 
@@ -348,8 +374,14 @@ class TestDashboardJson:
     def _stub_build_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
         """Stub ``build_dashboard`` to write a tiny file at the output path."""
 
-        def _fake_build(_case_dir: Path, output_path: Path) -> None:
+        def _fake_build(_case_dir: Path, output_path: Path) -> DashboardArtifacts:
             output_path.write_text("x", encoding="utf-8")
+            return DashboardArtifacts(
+                html=output_path,
+                inflow_indicators=output_path.with_name(
+                    f"{output_path.stem}_inflow_indicators.parquet"
+                ),
+            )
 
         monkeypatch.setattr("novomodelo_bridge.dashboard.build_dashboard", _fake_build)
 
@@ -376,6 +408,10 @@ class TestDashboardJson:
         assert document["status"] == "ok"
         assert document["summary"]["output"].endswith("dashboard.html")
         assert isinstance(document["summary"]["size_kb"], (int, float))
+        assert document["summary"]["inflow_indicators"].endswith(
+            "dashboard_inflow_indicators.parquet"
+        )
+        assert document["schema_version"] == 2
         assert document["diagnostics"] == []
 
     def test_dashboard_json_suppresses_status_lines(
@@ -391,15 +427,13 @@ class TestDashboardJson:
         assert exit_code == 0
         assert "Building dashboard from" not in stdout
         assert "Dashboard written to" not in stdout
+        assert "Inflow indicators written to" not in stdout
         # stdout parses as exactly one JSON object.
         assert json.loads(stdout)["command"] == "dashboard"
 
     def test_dashboard_json_no_simulation_exits_1_emits_error_envelope(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A case dir WITHOUT output/simulation fires the exit-1 guard FIRST, so no
-        # build happens; the guard now routes through ``_fail``, so stdout carries
-        # one error envelope instead of staying empty.
         case_dir = tmp_path / "case"
         case_dir.mkdir()
         self._stub_build_dashboard(monkeypatch)
@@ -448,6 +482,9 @@ class TestDashboardJson:
         assert exit_code == 0
         document = json.loads(stdout)
         assert document["summary"]["output"] == str(out_path)
+        assert document["summary"]["inflow_indicators"] == str(
+            tmp_path / "OUT_inflow_indicators.parquet"
+        )
 
 
 class TestDashboardReadFailure:
@@ -482,6 +519,7 @@ class TestDashboardReadFailure:
             ("report-file-unreadable", "warning"),
             ("novomodelo-output-unreadable", "error"),
         ]
+        assert "inflow_indicators" not in document["summary"]
 
     def test_an_unreadable_stages_json_is_one_error_envelope(
         self, tmp_path: Path

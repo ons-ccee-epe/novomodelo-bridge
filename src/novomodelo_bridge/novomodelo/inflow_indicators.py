@@ -14,6 +14,7 @@ and any other origin differ only in the reader that builds the set.
   group it takes, with :func:`normalized_weights`.
 - A kernel, such as :func:`season_moment_rows`, reads a set and returns a
   :func:`~novomodelo_bridge.novomodelo.inflow_indicators_schema.kernel_frame`.
+- :func:`label_indicator_rows` widens kernel rows to the full table schema.
 - :func:`sample_side_rows` joins the kernels of one side into the full table.
 - :func:`indicator_table` completes the sides into one grid, a row per source
   for every key any source produced.
@@ -434,6 +435,54 @@ class IndicatorContext:
     dry_spell_start_season: int
 
 
+def label_indicator_rows(
+    rows: pl.DataFrame,
+    side: str,
+    origin: str,
+    entity_type: str,
+    context: IndicatorContext,
+) -> pl.DataFrame:
+    """Kernel *rows* of one level widened to the indicator table schema.
+
+    *origin* is given, never derived from *side*: it is the origin of the set the
+    rows were computed from. Entity and peer names come from the *context* names
+    of *entity_type*, season labels from its ``season_labels``, each falling back
+    to ``str(id)``; the system level has a null ``entity_id`` and the name
+    ``system``. The unit is :func:`kernel_unit`. Rows keep their order and are
+    neither sorted nor validated.
+
+    Raises:
+        ValueError: when *origin* is not one of ``ORIGINS_BY_SIDE[side]``.
+    """
+    allowed = ORIGINS_BY_SIDE.get(side, ())
+    if origin not in allowed:
+        raise ValueError(
+            f"origin {origin!r} is not valid for side {side!r}, "
+            f"expected one of {allowed}"
+        )
+    names = {"hydro": context.hydro_names, "bus": context.bus_names}.get(
+        entity_type, {}
+    )
+    units = {indicator: kernel_unit(indicator) for indicator in INDICATOR_UNITS}
+    is_system = entity_type == "system"
+    entity_id = pl.lit(None, dtype=pl.Int32) if is_system else pl.col("entity_id")
+    entity_name = (
+        pl.lit(_SYSTEM_NAME, dtype=pl.String)
+        if is_system
+        else _labels(rows["entity_id"], names)
+    )
+    return rows.with_columns(
+        pl.lit(side, dtype=pl.String).alias("side"),
+        pl.lit(origin, dtype=pl.String).alias("origin"),
+        pl.lit(entity_type, dtype=pl.String).alias("entity_type"),
+        entity_id.alias("entity_id"),
+        entity_name.alias("entity_name"),
+        _labels(rows["peer_entity_id"], names).alias("peer_entity_name"),
+        _labels(rows["season_id"], context.season_labels).alias("season_label"),
+        pl.col("indicator").replace_strict(units, return_dtype=pl.String).alias("unit"),
+    ).select(list(INFLOW_INDICATORS_SCHEMA))
+
+
 def sample_side_rows(
     scenarios: InflowScenarioSet,
     side: str,
@@ -462,39 +511,33 @@ def sample_side_rows(
     """
     if side not in _SAMPLE_SIDES:
         raise ValueError(f"side must be one of {_SAMPLE_SIDES}, got {side!r}")
-    if scenarios.origin not in ORIGINS_BY_SIDE[side]:
-        raise ValueError(
-            f"origin {scenarios.origin!r} is not valid for side {side!r}, "
-            f"expected one of {ORIGINS_BY_SIDE[side]}"
-        )
     wanted = context.aggregate_ids
     plants = scenarios.select_entities(wanted)
     system = system_groups(wanted)
     levels = (
-        ("hydro", context.hydro_names, scenarios, history, "spatial_correlation"),
+        ("hydro", scenarios, history, "spatial_correlation"),
         (
             "bus",
-            context.bus_names,
             aggregate_entities(plants, context.hydro_bus),
             _history_level(history, wanted, context.hydro_bus),
             "bus_correlation",
         ),
         (
             "system",
-            {},
             aggregate_entities(plants, system),
             _history_level(history, wanted, system),
             None,
         ),
     )
     table = pl.concat(
-        _table_rows(
+        label_indicator_rows(
             _level_kernels(level, level_history, correlation, context, side),
-            (side, scenarios.origin, entity_type),
-            names,
-            context.season_labels,
+            side,
+            scenarios.origin,
+            entity_type,
+            context,
         )
-        for entity_type, names, level, level_history, correlation in levels
+        for entity_type, level, level_history, correlation in levels
     ).sort(list(SORT_KEY), nulls_last=False)
     validate_indicator_table(table)
     return table
@@ -871,31 +914,3 @@ def _labels(ids: pl.Series, names: Mapping[int, str]) -> pl.Series:
     return pl.Series(
         [None if i is None else names.get(i, str(i)) for i in ids], dtype=pl.String
     )
-
-
-def _table_rows(
-    kernel: pl.DataFrame,
-    key: tuple[str, str, str],
-    names: Mapping[int, str],
-    season_labels: Mapping[int, str],
-) -> pl.DataFrame:
-    """*kernel* rows widened to the table schema; *key* is side, origin and entity type."""
-    side, origin, entity_type = key
-    units = {indicator: kernel_unit(indicator) for indicator in INDICATOR_UNITS}
-    is_system = entity_type == "system"
-    entity_id = pl.lit(None, dtype=pl.Int32) if is_system else pl.col("entity_id")
-    entity_name = (
-        pl.lit(_SYSTEM_NAME, dtype=pl.String)
-        if is_system
-        else _labels(kernel["entity_id"], names)
-    )
-    return kernel.with_columns(
-        pl.lit(side, dtype=pl.String).alias("side"),
-        pl.lit(origin, dtype=pl.String).alias("origin"),
-        pl.lit(entity_type, dtype=pl.String).alias("entity_type"),
-        entity_id.alias("entity_id"),
-        entity_name.alias("entity_name"),
-        _labels(kernel["peer_entity_id"], names).alias("peer_entity_name"),
-        _labels(kernel["season_id"], season_labels).alias("season_label"),
-        pl.col("indicator").replace_strict(units, return_dtype=pl.String).alias("unit"),
-    ).select(list(INFLOW_INDICATORS_SCHEMA))

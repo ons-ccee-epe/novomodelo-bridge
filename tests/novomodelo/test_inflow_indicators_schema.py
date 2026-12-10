@@ -252,6 +252,15 @@ def test_validator_rejects_a_null_in_a_vocabulary_column() -> None:
         validate_indicator_table(frame)
 
 
+def test_validator_rejects_a_null_entity_name_and_names_its_row() -> None:
+    rows = [_row(season_id=season) for season in range(4)]
+    assert validate_indicator_table(_ordered(*rows)) is None
+    rows[3] = _row(season_id=3, entity_name=None)
+    with pytest.raises(IndicatorTableError, match="entity_name must not be null") as e:
+        validate_indicator_table(_ordered(*rows))
+    assert "row 3" in str(e.value)
+
+
 def test_validator_accepts_a_null_reason_from_the_vocabulary() -> None:
     rows = [_row(value=None, null_reason=reason) for reason in NULL_REASONS]
     rows = [r | {"season_id": i} for i, r in enumerate(rows)]

@@ -1688,25 +1688,47 @@ def test_load_correlation_present(_v2_case: Path) -> None:
     stochastic_dir.mkdir(parents=True, exist_ok=True)
 
     # Write the required stochastic parquet files so stochastic_available is True
-    for filename in (
-        "inflow_seasonal_stats.parquet",
-        "inflow_ar_coefficients.parquet",
-        "noise_openings.parquet",
+    for filename, columns in (
+        (
+            "inflow_seasonal_stats.parquet",
+            ("hydro_id", "stage_id", "mean_m3s", "std_m3s"),
+        ),
+        (
+            "inflow_ar_coefficients.parquet",
+            ("hydro_id", "stage_id", "lag", "coefficient"),
+        ),
+        ("noise_openings.parquet", ("dummy",)),
     ):
         pq.write_table(
-            pa.table({"dummy": pa.array([], type=pa.int32())}),
+            pa.table({column: pa.array([], type=pa.int32()) for column in columns}),
             stochastic_dir / filename,
         )
     _write_json(stochastic_dir / "fitting_report.json", {})
-    _write_json(
-        stochastic_dir / "correlation.json",
-        {"correlations": [[1.0, 0.3], [0.3, 1.0]]},
-    )
+    correlation = {
+        "method": "cholesky",
+        "profiles": {
+            "default": {
+                "correlation_groups": [
+                    {
+                        "name": "all",
+                        "entities": [
+                            {"type": "inflow", "id": 0},
+                            {"type": "inflow", "id": 1},
+                        ],
+                        "matrix": [[1.0, 0.3], [0.3, 1.0]],
+                    }
+                ]
+            }
+        },
+        "schedule": [{"stage_id": 0, "profile_name": "default"}],
+    }
+    _write_json(stochastic_dir / "correlation.json", correlation)
 
     data = DashboardData.load(_v2_case)
 
-    assert "correlations" in data.correlation
-    assert data.correlation["correlations"] == [[1.0, 0.3], [0.3, 1.0]]
+    assert data.correlation == correlation
+    group = data.correlation["profiles"]["default"]["correlation_groups"][0]
+    assert group["matrix"] == [[1.0, 0.3], [0.3, 1.0]]
 
 
 def test_load_correlation_absent_no_stochastic(_v2_case: Path) -> None:

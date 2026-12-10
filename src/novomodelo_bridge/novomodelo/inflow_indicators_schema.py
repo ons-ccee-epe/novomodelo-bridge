@@ -193,6 +193,7 @@ def _rule_violations(frame: pl.DataFrame) -> Iterator[tuple[str, pl.Series]]:
     ):
         inside = frame[column].is_in(list(vocabulary)).fill_null(False)
         yield f"{column} outside its vocabulary", ~inside
+    yield "entity_name must not be null", frame["entity_name"].is_null()
     reason = frame["null_reason"]
     value = frame["value"]
     yield (

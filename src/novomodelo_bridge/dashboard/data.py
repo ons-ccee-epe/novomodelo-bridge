@@ -27,6 +27,10 @@ from novomodelo_bridge.core.diagnostics import (
     report_file_unreadable_diagnostic,
 )
 from novomodelo_bridge.core.errors import NovomodeloOutputError
+from novomodelo_bridge.dashboard.inflow_quality import (
+    InflowQualityData,
+    load_inflow_quality,
+)
 from novomodelo_bridge.novomodelo.case_io import resolve_hydro_productivities
 from novomodelo_bridge.novomodelo.constraint_expr import (
     ResolvedGenericConstraints,
@@ -46,10 +50,12 @@ from novomodelo_bridge.novomodelo.plant_bounds import (
 from novomodelo_bridge.novomodelo.readers import (
     SPLIT_PLANT_COLUMNS,
     SPLIT_PLANT_SUMMARY,
+    FittedInflowInputs,
     hydro_home_bus,
     inflow_non_negativity_method,
     read_novomodelo_buses,
     read_novomodelo_coupling_auxiliary_count,
+    read_novomodelo_fitted_inflow_inputs,
     read_novomodelo_hydro_withdrawal,
     read_novomodelo_hydros,
     read_novomodelo_line_bounds,
@@ -1119,6 +1125,16 @@ class StochasticData:
     noise_openings: pd.DataFrame
     fitting_report: dict
     correlation: dict
+    fitted_inflow: FittedInflowInputs | None
+
+
+#: What the Stochastic Model tab leaves out without each fitted-inflow file.
+_FITTED_INFLOW_CONTENT = {
+    "inflow_seasonal_stats.parquet": "the fitted inflow statistics",
+    "inflow_ar_coefficients.parquet": "the fitted autoregressive coefficients",
+    "inflow_annual_component.parquet": "the fitted annual inflow component",
+    "correlation.json": "the inflow correlation",
+}
 
 
 def _stochastic_effect(content: str) -> str:
@@ -1161,10 +1177,8 @@ def _fitting_report_problem(data: dict) -> str | None:
     return None
 
 
-def _correlation_problem(data: dict) -> str | None:
-    if not isinstance(data.get("profiles", {}), dict):
-        return "no correlation profiles"
-    return None
+def _pandas_or_empty(frame: pl.DataFrame | None) -> pd.DataFrame:
+    return pd.DataFrame() if frame is None else frame.to_pandas()
 
 
 def load_stochastic_data(case_dir: Path) -> StochasticData:
@@ -1173,22 +1187,29 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
     Every file below is optional: a directory that exists but is missing one
     of them (e.g. a fit with no AR-coefficient file) degrades that one field
     to an empty DataFrame/dict with a ``report-file-missing`` note instead of
-    raising.
+    raising; an absent ``inflow_annual_component.parquet`` gets no note, as an
+    earlier novomodelo release does not write it. A file that is present but
+    unusable degrades the same way with a ``report-file-unreadable`` warning.
     """
     stochastic_dir = case_dir / "output" / "stochastic"
-    available = stochastic_dir.exists()
+    fitted_inflow = read_novomodelo_fitted_inflow_inputs(case_dir / "output")
     inflow_stats_stoch = pd.DataFrame()
     ar_coefficients = pd.DataFrame()
     noise_openings = pd.DataFrame()
     fitting_report: dict = {}
     correlation: dict = {}
-    if available:
-        path = stochastic_dir / "inflow_seasonal_stats.parquet"
-        if _stochastic_file_present(path, "the fitted inflow statistics"):
-            inflow_stats_stoch = pq.read_table(path).to_pandas()
-        path = stochastic_dir / "inflow_ar_coefficients.parquet"
-        if _stochastic_file_present(path, "the fitted autoregressive coefficients"):
-            ar_coefficients = pq.read_table(path).to_pandas()
+    if fitted_inflow is not None:
+        inflow_stats_stoch = _pandas_or_empty(fitted_inflow.seasonal_stats)
+        ar_coefficients = _pandas_or_empty(fitted_inflow.ar_coefficients)
+        correlation = fitted_inflow.correlation or {}
+        for name in (
+            "inflow_seasonal_stats.parquet",
+            "inflow_ar_coefficients.parquet",
+            "correlation.json",
+        ):
+            _stochastic_file_present(
+                stochastic_dir / name, _FITTED_INFLOW_CONTENT[name]
+            )
         path = stochastic_dir / "noise_openings.parquet"
         if _stochastic_file_present(path, "the noise openings"):
             noise_openings = pq.read_table(path).to_pandas()
@@ -1197,18 +1218,24 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
             fitting_report = _read_stochastic_json(
                 path, "the fitting report", _fitting_report_problem
             )
-        path = stochastic_dir / "correlation.json"
-        if _stochastic_file_present(path, "the inflow correlation"):
-            correlation = _read_stochastic_json(
-                path, "the inflow correlation", _correlation_problem
+        for name, reason in fitted_inflow.problems:
+            emit(
+                report_file_unreadable_diagnostic(
+                    f"output/stochastic/{name}",
+                    stochastic_dir / name,
+                    _stochastic_effect(_FITTED_INFLOW_CONTENT[name]),
+                    reason,
+                ),
+                logger=logger,
             )
     return StochasticData(
-        available=available,
+        available=fitted_inflow is not None,
         inflow_stats_stoch=inflow_stats_stoch,
         ar_coefficients=ar_coefficients,
         noise_openings=noise_openings,
         fitting_report=fitting_report,
         correlation=correlation,
+        fitted_inflow=fitted_inflow,
     )
 
 
@@ -1361,10 +1388,10 @@ def _phase_note(training_available: bool, simulation_available: bool) -> str:
 class DashboardData:
     """All data sources required to render the Novomodelo dashboard.
 
-    Holds the eight ``load_*``-produced sub-structs verbatim (``temporal``,
+    Holds the ``load_*``-produced sub-structs verbatim (``temporal``,
     ``entities``, ``simulation``, ``scenario``, ``performance``,
-    ``stochastic``, ``metadata``, ``gc``) plus the handful of values derived
-    at load time that belong to none of them. Each flat ``data.<field>`` name a
+    ``stochastic``, ``metadata``, ``gc``, ``inflow_quality``) plus the handful
+    of values derived at load time that belong to none of them. Each flat ``data.<field>`` name a
     tab module reads is a read-only ``@property`` forwarding to its sub-struct.
     Populated via ``DashboardData.load(case_dir)``.
     """
@@ -1393,6 +1420,7 @@ class DashboardData:
     stochastic: StochasticData
     metadata: OutputMetadata
     gc: GenericConstraintData
+    inflow_quality: InflowQualityData
 
     # ---------------------------------------------------------------------------
     # Factory
@@ -1426,6 +1454,9 @@ class DashboardData:
         stochastic = load_stochastic_data(case_dir)
         metadata = load_output_metadata(case_dir)
         gc = load_generic_constraints(case_dir)
+        inflow_quality = load_inflow_quality(
+            case_dir, temporal, entities, stochastic, metadata
+        )
 
         case_name = case_dir.resolve().name
         training_available = not conv.empty
@@ -1473,6 +1504,7 @@ class DashboardData:
             stochastic=stochastic,
             metadata=metadata,
             gc=gc,
+            inflow_quality=inflow_quality,
         )
 
     # ---------------------------------------------------------------------------
