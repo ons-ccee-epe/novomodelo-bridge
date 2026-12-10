@@ -918,6 +918,45 @@ def test_every_kind_of_finding_is_one_diagnostic_when_all_occur_together(
     )
 
 
+def test_the_findings_of_the_data_are_the_diagnostics_emitted_for_the_table(
+    tmp_path: Path,
+) -> None:
+    case_dir = _case(tmp_path)
+    _set_scheme(case_dir, "historical")
+
+    quality, found = _load(case_dir)
+
+    assert list(quality.findings) == [d for d in found if d.category == CATEGORY]
+    assert "inflow-scenario-comparison-invalid" in [d.code for d in quality.findings]
+
+
+def test_the_findings_of_the_data_keep_the_order_of_emission(tmp_path: Path) -> None:
+    case_dir = _case(tmp_path, history=(1, 2))
+    _set_scheme(case_dir, "historical")
+    _write_correlation(case_dir, [[1, 0.9, -0.9], [0.9, 1, 0.9], [-0.9, 0.9, 1]])
+    _hold_at_zero(case_dir, 1)
+    _cover_in_part(case_dir, 2, (2001, 3))
+
+    quality, found = _load(case_dir)
+
+    assert [d.code for d in quality.findings] == list(FINDING_CODES)
+    assert list(quality.findings) == [d for d in found if d.category == CATEGORY]
+
+
+def test_a_stages_file_without_seasons_has_no_findings(tmp_path: Path) -> None:
+    case_dir = _case(tmp_path)
+    _set_scheme(case_dir, "historical")
+    stages = json.loads((case_dir / "stages.json").read_text(encoding="utf-8"))
+    stages.pop("season_definitions")
+    for stage in stages["stages"]:
+        stage.pop("season_id")
+    (case_dir / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
+
+    quality, _ = _load(case_dir)
+
+    assert quality.findings == ()
+
+
 def _through_build_dashboard(
     case_dir: Path,
 ) -> tuple[pl.DataFrame, Mapping[str, object], list[dx.Diagnostic]]:

@@ -542,7 +542,7 @@ class TestDashboardReadFailure:
         case_dir = _make_case_dir(tmp_path)
         stages = {"stages": [{"id": 0, "blocks": [{"id": 0, "hours": 730.0}]}]}
         (case_dir / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
-        corrupt = case_dir / "scenarios" / "inflow_history.parquet"
+        corrupt = case_dir / "scenarios" / "non_controllable_stats.parquet"
         corrupt.parent.mkdir()
         corrupt.write_bytes(b"not a parquet file")
 

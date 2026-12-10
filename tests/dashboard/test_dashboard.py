@@ -42,6 +42,12 @@ from novomodelo_bridge.dashboard.tabs import (
 from novomodelo_bridge.ui.html.document import build_html
 from tests.conftest import hydro_with_group
 from tests.dashboard.conftest import write_hydro_productivity
+from tests.novomodelo_output_builders import (
+    SolvedCaseSpec,
+    build_solved_case,
+    write_corrupt_parquet,
+    write_monthly_stage_seasons,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1630,51 +1636,20 @@ def test_load_line_block_bounds_no_file_is_empty_not_raising(_v2_case: Path) -> 
 # ---------------------------------------------------------------------------
 
 
-def test_load_inflow_history_present(_v2_case: Path) -> None:
-    """The converter's windowed inflow_history loads, and the stochastic tab
-    reads it without falling back to its error placeholder."""
-    from datetime import date
-
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    from novomodelo_bridge.dashboard.data import DashboardData
-    from novomodelo_bridge.dashboard.tabs import stochastic
-    from novomodelo_bridge.newave.converters.inflow_windows import (
-        INFLOW_HISTORY_WINDOW_SCHEMA,
-    )
-
-    scenarios_dir = _v2_case / "scenarios"
-    scenarios_dir.mkdir(parents=True, exist_ok=True)
-    pq.write_table(
-        pa.table(
-            {
-                "hydro_id": [0, 0, 1, 1],
-                "start_date": [date(2000, 1, 1), date(2001, 1, 1)] * 2,
-                "end_date": [date(2000, 2, 1), date(2001, 2, 1)] * 2,
-                "value_m3s": [100.0, 110.0, 50.0, 55.0],
-            },
-            schema=INFLOW_HISTORY_WINDOW_SCHEMA,
-        ),
-        scenarios_dir / "inflow_history.parquet",
-    )
-
-    data = DashboardData.load(_v2_case)
-
-    assert not data.inflow_history.empty
-    assert not stochastic._compute_historical_stats(data).empty
-
-
-def test_load_inflow_history_absent(_v2_case: Path) -> None:
-    """inflow_history is an empty DataFrame when the file is missing."""
+def test_load_with_an_unreadable_inflow_history_warns_once_and_goes_on(
+    tmp_path: Path,
+) -> None:
     from novomodelo_bridge.dashboard.data import DashboardData
 
-    ih_path = _v2_case / "scenarios" / "inflow_history.parquet"
-    assert not ih_path.exists()
+    build_solved_case(tmp_path, SolvedCaseSpec(stages=12))
+    write_monthly_stage_seasons(tmp_path)
+    write_corrupt_parquet(tmp_path / "scenarios" / "inflow_history.parquet")
 
-    data = DashboardData.load(_v2_case)
+    with dx.collect() as found:
+        DashboardData.load(tmp_path)
 
-    assert data.inflow_history.empty
+    [warning] = [d for d in found if d.code == "report-file-unreadable"]
+    assert "scenarios/inflow_history.parquet" in warning.summary
 
 
 def test_load_correlation_present(_v2_case: Path) -> None:

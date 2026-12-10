@@ -926,7 +926,6 @@ class ScenarioInputs:
     load_stats: pd.DataFrame
     load_factors_list: list[dict]
     ncs_stats: pd.DataFrame
-    inflow_history: pd.DataFrame
     line_bounds: pd.DataFrame
     line_block_bounds: pd.DataFrame
     plant_bounds: PlantBounds
@@ -978,11 +977,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         else pd.DataFrame()
     )
 
-    ih_path = case_dir / "scenarios" / "inflow_history.parquet"
-    inflow_history = (
-        pq.read_table(ih_path).to_pandas() if ih_path.exists() else pd.DataFrame()
-    )
-
     line_bounds = read_novomodelo_line_bounds(case_dir / "output").to_pandas()
     # ``block_id`` is non-null only on the absolute-MW per-block override rows
     # (the exchange factor lives there now), never on the stage-level base row.
@@ -1000,7 +994,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         load_stats=load_stats,
         load_factors_list=load_factors_list,
         ncs_stats=ncs_stats,
-        inflow_history=inflow_history,
         line_bounds=line_bounds,
         line_block_bounds=line_block_bounds,
         plant_bounds=read_novomodelo_plant_bounds(case_dir / "output"),
@@ -1667,10 +1660,6 @@ class DashboardData:
     @property
     def fitting_report(self) -> dict:
         return self.stochastic.fitting_report
-
-    @property
-    def inflow_history(self) -> pd.DataFrame:
-        return self.scenario.inflow_history
 
     @property
     def correlation(self) -> dict:
