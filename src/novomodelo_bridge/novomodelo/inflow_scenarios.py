@@ -164,92 +164,28 @@ def occurrence_seasons(seasons: StageSeasons) -> list[int]:
 
 
 def _occurrences(seasons: StageSeasons) -> pl.DataFrame:
-    """The ``(stage_id, occurrence, hours, stages)`` rows of the occurrences of
-    :func:`occurrence_seasons`.
+    """The ``(stage_id, occurrence, hours)`` rows, in stage id order, of the
+    occurrences of :func:`occurrence_seasons`.
 
-    ``stages`` is the length of the occurrence. ``hours`` weighs a stage in the
-    mean of its occurrence: its duration, or 1 for every stage of an occurrence
-    with a stage whose duration is unknown.
+    ``hours`` weighs a stage in the mean of its occurrence: its duration, or 1
+    for every stage of an occurrence with a stage whose duration is unknown.
     """
     runs = _runs(seasons)
     stage_ids: list[int] = []
     occurrence_of: list[int] = []
     hours: list[float] = []
-    lengths: list[int] = []
     for occurrence, run in enumerate(runs):
         timed = all(stage in seasons.stage_hours for stage in run)
         stage_ids += run
         occurrence_of += [occurrence] * len(run)
         hours += [seasons.stage_hours[s] for s in run] if timed else [1.0] * len(run)
-        lengths += [len(run)] * len(run)
     return pl.DataFrame(
-        {
-            "stage_id": stage_ids,
-            "occurrence": occurrence_of,
-            "hours": hours,
-            "stages": lengths,
-        },
+        {"stage_id": stage_ids, "occurrence": occurrence_of, "hours": hours},
         schema={
             "stage_id": pl.Int32,
             "occurrence": pl.Int32,
             "hours": pl.Float64,
-            "stages": pl.UInt32,
         },
-    )
-
-
-def _occurrence_values(lf: pl.LazyFrame, occurrences: pl.DataFrame) -> pl.LazyFrame:
-    """One row per ``(scenario_id, occurrence, hydro_id)``, sorted by those keys:
-    the ``value`` of the occurrence, and ``duplicate_stage``, the first stage
-    with more than one row for the plant in the scenario, else null.
-
-    ``value`` is the mean of ``incremental_inflow_m3s`` over the stages of the
-    occurrence weighted by ``hours``; NaN when a stage has no row for the plant
-    or a null inflow, not the mean of the stages present, which would bias the
-    occurrence. An infinite inflow makes it infinite, so :func:`_cube` refuses it
-    even where the weighted sum would cancel to NaN.
-    """
-    inflow = pl.col("incremental_inflow_m3s")
-    hours = pl.col("hours")
-    one_block = (pl.col("block_id") == 0) | pl.col("block_id").is_null()
-    return (
-        lf.select(
-            pl.col("scenario_id").cast(pl.Int32),
-            pl.col("stage_id").cast(pl.Int32),
-            "block_id",
-            pl.col("hydro_id").cast(pl.Int32),
-            inflow,
-        )
-        .filter(one_block)
-        .group_by("scenario_id", "stage_id", "hydro_id")
-        .agg(pl.len().alias("rows"), inflow.first())
-        .join(occurrences.lazy(), on="stage_id")
-        .group_by("scenario_id", "occurrence", "hydro_id")
-        .agg(
-            (inflow * hours).sum().alias("weighted"),
-            hours.sum().alias("total_hours"),
-            pl.len().alias("stages_seen"),
-            inflow.null_count().alias("nulls"),
-            inflow.is_infinite().any().alias("infinite"),
-            pl.col("stages").first(),
-            pl.when(pl.col("rows") > 1)
-            .then(pl.col("stage_id"))
-            .min()
-            .alias("duplicate_stage"),
-        )
-        .select(
-            "scenario_id",
-            "occurrence",
-            "hydro_id",
-            pl.when(pl.col("infinite"))
-            .then(math.inf)
-            .when((pl.col("stages_seen") == pl.col("stages")) & (pl.col("nulls") == 0))
-            .then(pl.col("weighted") / pl.col("total_hours"))
-            .otherwise(math.nan)
-            .alias("value"),
-            "duplicate_stage",
-        )
-        .sort("scenario_id", "occurrence", "hydro_id")
     )
 
 
@@ -264,48 +200,120 @@ def _collect(plan: pl.LazyFrame, path: Path) -> pl.DataFrame:
         raise NovomodeloReadError(f"Failed to read {path}") from exc
 
 
-def _cube(
-    plan: pl.LazyFrame, occurrence_count: int, path: Path
+def _first_block_values(lf: pl.LazyFrame, stage_ids: list[int]) -> pl.LazyFrame:
+    """The ``scenario_id``, ``stage_id`` and ``hydro_id`` (Int32) and the
+    ``incremental_inflow_m3s`` (Float64, NaN where null) of the first block of
+    the stages *stage_ids*, a block without ``block_id`` counting as the first."""
+    one_block = (pl.col("block_id") == 0) | pl.col("block_id").is_null()
+    return (
+        lf.select(
+            pl.col("scenario_id").cast(pl.Int32),
+            pl.col("stage_id").cast(pl.Int32),
+            "block_id",
+            pl.col("hydro_id").cast(pl.Int32),
+            pl.col("incremental_inflow_m3s").cast(pl.Float64).fill_null(math.nan),
+        )
+        .filter(one_block & pl.col("stage_id").is_in(stage_ids))
+        .select("scenario_id", "stage_id", "hydro_id", "incremental_inflow_m3s")
+    )
+
+
+def _axis(
+    values: np.ndarray, ids: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """The ascending distinct *values*, or *ids* when given, and the int32
+    position in them of each of *values*."""
+    if ids is None:
+        ids = np.unique(values)
+    return ids, np.searchsorted(ids, values).astype(np.int32)
+
+
+def _stage_cube(
+    lf: pl.LazyFrame, occurrences: pl.DataFrame, path: Path
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The scenario ids, the plant ids and the ``[scenario, occurrence, plant]``
-    cube of ``value``, NaN where *plan* has no row.
+    """The scenario ids, the plant ids and the ``[scenario, stage, plant]`` cube
+    of ``incremental_inflow_m3s``, NaN where *lf* has no row or a null inflow,
+    for the stages of *occurrences*.
+
+    A column leaves the polars frame as numpy takes it, so the frame and the
+    cube are never alive together: the memory budget of the dashboard needs it.
 
     Raises:
-        NovomodeloReadError: *plan* has no row, a plant has two rows for a stage
-            of a scenario, or an inflow is infinite.
+        NovomodeloReadError: *lf* has no row for a stage of *occurrences*, a
+            plant has two rows for a stage of a scenario, or an inflow is
+            infinite. The first of either is the first in ``(scenario,
+            occurrence, plant)`` order.
     """
-    frame = _collect(plan, path)
+    stage_ids = occurrences["stage_id"].to_numpy()
+    occurrence_of = occurrences["occurrence"].to_numpy()
+    frame = _collect(_first_block_values(lf, stage_ids.tolist()), path)
     if frame.height == 0:
         raise NovomodeloReadError(
             f"Failed to read {path}: no row for a stage of stages.json"
         )
-    duplicates = frame["duplicate_stage"]
-    if duplicates.null_count() < frame.height:
-        first = int(np.flatnonzero(~np.isnan(duplicates.to_numpy()))[0])
-        row = frame.row(first, named=True)
+    scenario_ids, flat = _axis(frame.drop_in_place("scenario_id").to_numpy())
+    hydro_ids, hydro_at = _axis(frame.drop_in_place("hydro_id").to_numpy())
+    _, stage_at = _axis(frame.drop_in_place("stage_id").to_numpy(), stage_ids)
+    shape = (scenario_ids.size, stage_ids.size, hydro_ids.size)
+    if math.prod(shape) > np.iinfo(np.int32).max:
+        flat = flat.astype(np.int64)
+    flat *= shape[1]
+    flat += stage_at
+    flat *= shape[2]
+    flat += hydro_at
+    del stage_at, hydro_at
+    ordered = np.sort(flat)
+    repeated = np.unique(ordered[1:][ordered[1:] == ordered[:-1]])
+    del ordered
+    if repeated.size:
+        scenario, stage, hydro = np.unravel_index(repeated, shape)
+        first = np.lexsort((stage, hydro, occurrence_of[stage], scenario))[0]
         raise NovomodeloReadError(
             f"Failed to read {path}: more than one row for scenario_id "
-            f"{row['scenario_id']}, stage_id {row['duplicate_stage']}, hydro_id "
-            f"{row['hydro_id']} in one block"
+            f"{scenario_ids[scenario[first]]}, stage_id {stage_ids[stage[first]]}, "
+            f"hydro_id {hydro_ids[hydro[first]]} in one block"
         )
-    scenario_col = frame["scenario_id"].to_numpy()
-    hydro_col = frame["hydro_id"].to_numpy()
-    scenario_ids = np.unique(scenario_col)
-    hydro_ids = np.unique(hydro_col)
-    cube = np.full((scenario_ids.size, occurrence_count, hydro_ids.size), np.nan)
-    cube[
-        np.searchsorted(scenario_ids, scenario_col),
-        frame["occurrence"].to_numpy(),
-        np.searchsorted(hydro_ids, hydro_col),
-    ] = frame["value"].to_numpy()
-    infinite = np.argwhere(np.isinf(cube))
-    if infinite.size:
-        scenario, _, hydro = infinite[0]
+    inflow = frame.drop_in_place("incremental_inflow_m3s").to_numpy()
+    cube = np.full(shape, np.nan)
+    cube.reshape(-1)[flat] = inflow
+    scenario, stage, hydro = np.nonzero(np.isinf(cube))
+    if scenario.size:
+        first = np.lexsort((stage, hydro, occurrence_of[stage], scenario))[0]
         raise NovomodeloReadError(
             f"Failed to read {path}: infinite incremental inflow for scenario_id "
-            f"{scenario_ids[scenario]}, hydro_id {hydro_ids[hydro]}"
+            f"{scenario_ids[scenario[first]]}, hydro_id {hydro_ids[hydro[first]]}"
         )
     return scenario_ids, hydro_ids, cube
+
+
+def _occurrence_cube(stage_cube: np.ndarray, occurrences: pl.DataFrame) -> np.ndarray:
+    """The ``[scenario, occurrence, plant]`` cube of the means of *stage_cube*
+    over the stages of each occurrence, weighted by ``hours``; NaN where a stage
+    of the occurrence is NaN, not the mean of the stages present, which would
+    bias the occurrence. *stage_cube* itself when every occurrence is one stage.
+    """
+    occurrence_of = occurrences["occurrence"].to_numpy()
+    starts = np.flatnonzero(np.diff(occurrence_of, prepend=-1))
+    if starts.size == occurrence_of.size:
+        return stage_cube
+    hours = occurrences["hours"].to_numpy()
+    stops = [*starts[1:], hours.size]
+    cube = np.empty((stage_cube.shape[0], starts.size, stage_cube.shape[2]))
+    for occurrence, (start, stop) in enumerate(zip(starts, stops)):
+        weight = hours[start:stop]
+        cube[:, occurrence] = (stage_cube[:, start:stop] * weight[:, None]).sum(
+            axis=1
+        ) / weight.sum()
+    return cube
+
+
+def _cube(
+    lf: pl.LazyFrame, occurrences: pl.DataFrame, path: Path
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The scenario ids, the plant ids and the ``[scenario, occurrence, plant]``
+    cube of the inflow, as :func:`_stage_cube` and :func:`_occurrence_cube` say."""
+    scenario_ids, hydro_ids, stage_cube = _stage_cube(lf, occurrences, path)
+    return scenario_ids, hydro_ids, _occurrence_cube(stage_cube, occurrences)
 
 
 def _trajectory_weights(
@@ -357,9 +365,7 @@ def read_synthetic_inflow_scenarios(
         return None
     season_ids = occurrence_seasons(seasons)
     path = novomodelo_output_dir / "simulation" / "hydros"
-    scenario_ids, hydro_ids, cube = _cube(
-        _occurrence_values(lf, _occurrences(seasons)), len(season_ids), path
-    )
+    scenario_ids, hydro_ids, cube = _cube(lf, _occurrences(seasons), path)
     return InflowScenarioSet.build(
         "simulation",
         cube,
@@ -590,6 +596,20 @@ def read_historical_inflow_scenarios(
     )
 
 
+def _first_scenario_id(lf: pl.LazyFrame, path: Path) -> int | None:
+    """The smallest ``scenario_id`` of *lf*, from the names of the
+    ``scenario_id=N`` partition directories of *path* when it has them, which
+    reads no partition; a layout without them is queried."""
+    ids = [
+        int(name)
+        for directory in path.glob("scenario_id=*")
+        if (name := directory.name.removeprefix("scenario_id=")).isdecimal()
+    ]
+    if ids:
+        return min(ids)
+    return _collect(lf.select(pl.col("scenario_id").min()), path).item()
+
+
 def read_seeded_inflow_lags(novomodelo_output_dir: Path) -> pl.DataFrame | None:
     """The inflow lags the simulation starts from, in m³/s: one row per
     ``(hydro_id, lag_index)`` of the first stage of the first scenario, sorted by
@@ -601,9 +621,13 @@ def read_seeded_inflow_lags(novomodelo_output_dir: Path) -> pl.DataFrame | None:
     seed in every scenario of an ``in_sample`` or ``out_of_sample`` run, so the
     first scenario stands for all.
 
-    Returns ``None`` when the run wrote no ``simulation/inflow_lags`` row, as a
-    deterministic case, a case without the lag state or a run without a
-    simulation does.
+    Only the partition of the first scenario, the smallest ``scenario_id``, is
+    read: it holds the first stage, its smallest ``stage_id``. A malformed
+    partition of another scenario is not refused.
+
+    Returns ``None`` when the run wrote no ``simulation/inflow_lags`` row in the
+    first scenario, as a deterministic case, a case without the lag state or a
+    run without a simulation does.
 
     Raises:
         NovomodeloReadError: The partitions cannot be read, a plant repeats a
@@ -614,21 +638,27 @@ def read_seeded_inflow_lags(novomodelo_output_dir: Path) -> pl.DataFrame | None:
     if lf is None:
         return None
     path = novomodelo_output_dir / "simulation" / "inflow_lags"
+    first_scenario = _first_scenario_id(lf, path)
+    if first_scenario is None:
+        return None
+    # The literal is what lets polars read this one partition: a filter on
+    # ``min()`` of the frame is an aggregate it cannot push into the scan, and
+    # reads every partition before filtering.
     lags = _collect(
-        lf.select(
+        lf.filter(pl.col("scenario_id") == first_scenario).select(
             pl.col("scenario_id").cast(pl.Int64),
             pl.col("stage_id").cast(pl.Int64),
             pl.col("hydro_id").cast(pl.Int64),
             pl.col("lag_index").cast(pl.Int64),
             pl.col("inflow_m3s").cast(pl.Float64),
-        )
-        .filter(pl.col("stage_id") == pl.col("stage_id").min())
-        .filter(pl.col("scenario_id") == pl.col("scenario_id").min())
-        .sort("hydro_id", "lag_index"),
+        ),
         path,
     )
     if lags.height == 0:
         return None
+    lags = lags.filter(pl.col("stage_id") == pl.col("stage_id").min()).sort(
+        "hydro_id", "lag_index"
+    )
     inflow = pl.col("inflow_m3s")
     refusals = (
         ("repeats a lag_index", pl.struct("hydro_id", "lag_index").is_duplicated()),

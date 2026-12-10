@@ -121,9 +121,11 @@ _SKEWNESS_NOTES: dict[str, str] = {
         "than the historical one; a lower value is not a defect of the model."
     ),
     "lognormal_3p": (
-        "Compare the simulated and historical skewness without assuming a sign."
+        "With three-parameter lognormal residuals the simulated skewness is "
+        "expected to be positive."
     ),
 }
+_MODEL_DRAWN_SCHEMES = frozenset({"in_sample", "out_of_sample"})
 
 # Side -> its name in the paragraph saying why it has no value. The key order
 # is the paragraph order.
@@ -1236,7 +1238,11 @@ def _reading_notes(header: Mapping[str, object]) -> list[str]:
         notes.append(escape_text(f"{left_out}: {rule}." if rule else f"{left_out}."))
     if isinstance(max_lag, int):
         notes.append(escape_text(f"Autocorrelations up to lag {max_lag}."))
-    if skewness := _known(_SKEWNESS_NOTES, residual):
+    if (
+        isinstance(scheme, str)
+        and scheme in _MODEL_DRAWN_SCHEMES
+        and (skewness := _known(_SKEWNESS_NOTES, residual))
+    ):
         notes.append(escape_text(skewness))
     return notes
 

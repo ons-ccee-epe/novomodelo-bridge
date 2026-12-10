@@ -860,7 +860,7 @@ class TestReadingNotes:
         positions = [notes.index(text) for text in said]
         assert positions == sorted(positions)
 
-    def test_reading_notes_of_a_lognormal_case_make_no_claim_about_the_skewness_sign(
+    def test_reading_notes_of_a_lognormal_case_expect_a_positive_skewness(
         self,
     ) -> None:
         header = {**SETTINGS, "residual_distribution": "lognormal_3p"}
@@ -868,8 +868,36 @@ class TestReadingNotes:
         notes = _notes_of(render(_make_data(header=header)))
 
         assert "Three-parameter lognormal residuals" in notes
-        assert "without assuming a sign" in notes
+        assert (
+            "With three-parameter lognormal residuals the simulated skewness "
+            "is expected to be positive."
+        ) in notes
+        assert "assuming a sign" not in notes
         assert "expected to be lower" not in notes
+
+    def test_reading_notes_of_an_out_of_sample_normal_case_expect_a_lower_skewness(
+        self,
+    ) -> None:
+        header = {**SETTINGS, "scenario_scheme": "out_of_sample"}
+
+        notes = _notes_of(render(_make_data(header=header)))
+
+        assert "expected to be lower" in notes
+
+    @pytest.mark.parametrize("scheme", ["historical", "external"])
+    @pytest.mark.parametrize("residual", ["normal", "lognormal_3p"])
+    def test_reading_notes_of_scenarios_not_drawn_from_the_model_say_nothing_of_the_skewness(
+        self, scheme: str, residual: str
+    ) -> None:
+        header = {
+            **SETTINGS,
+            "scenario_scheme": scheme,
+            "residual_distribution": residual,
+        }
+
+        notes = _notes_of(render(_make_data(header=header)))
+
+        assert "skewness" not in notes
 
     def test_reading_notes_without_a_declared_setting_say_so_and_drop_the_rest(
         self,

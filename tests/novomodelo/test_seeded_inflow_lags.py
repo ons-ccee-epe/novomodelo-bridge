@@ -168,6 +168,63 @@ def test_a_repeat_outside_the_first_stage_and_scenario_is_not_read(
     assert lags.height == len(HYDROS) * len(LAGS)
 
 
+def test_the_first_stage_is_the_smallest_of_the_first_scenario_not_of_the_run(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    for scenario, stages in ((7, (2, 3)), (5, (6, 4)), (9, (1, 8))):
+        _write(output, scenario, _rows(scenario, stages=stages))
+
+    lags = read_seeded_inflow_lags(output)
+
+    assert lags is not None
+    assert lags.rows() == [
+        (hydro, lag, _seed(5, 4, hydro, lag)) for hydro in HYDROS for lag in LAGS
+    ]
+
+
+@pytest.mark.parametrize("malformed", ["a null inflow", "no inflow column"])
+def test_a_partition_of_another_scenario_is_not_read(
+    tmp_path: Path, malformed: str
+) -> None:
+    output = tmp_path / "output"
+    _write(output, 3, _rows(3))
+    other = _rows(5)
+    if malformed == "a null inflow":
+        other.append(_row(0, 3, 0, None))
+    else:
+        for row in other:
+            del row["inflow_m3s"]
+    _write(output, 5, other)
+
+    lags = read_seeded_inflow_lags(output)
+
+    assert lags is not None
+    assert lags.rows() == [
+        (hydro, lag, _seed(3, 0, hydro, lag)) for hydro in HYDROS for lag in LAGS
+    ]
+
+
+def test_scenarios_in_one_file_without_partition_directories_are_read(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "output" / "simulation" / "inflow_lags"
+    directory.mkdir(parents=True)
+    rows = [
+        {"scenario_id": scenario, **row}
+        for scenario, stages in ((5, (6, 4)), (3, (2, 3)))
+        for row in _rows(scenario, stages=stages)
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), directory / "data.parquet")
+
+    lags = read_seeded_inflow_lags(tmp_path / "output")
+
+    assert lags is not None
+    assert lags.rows() == [
+        (hydro, lag, _seed(3, 2, hydro, lag)) for hydro in HYDROS for lag in LAGS
+    ]
+
+
 def test_a_negative_lag_index_is_refused_with_the_plant(tmp_path: Path) -> None:
     output = tmp_path / "output"
     _write(output, 0, _rows(0) + [_row(0, 7, -1, 1.0)])

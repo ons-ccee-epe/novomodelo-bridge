@@ -34,6 +34,7 @@ from novomodelo_bridge.core.errors import (
 )
 from novomodelo_bridge.core.pandas_utils import as_float, as_int
 from novomodelo_bridge.novomodelo.constraint_expr import BLOCK_HOURS_SCHEMA
+from novomodelo_bridge.novomodelo.inflow_scenarios import read_seeded_inflow_lags
 from novomodelo_bridge.novomodelo.readers import (
     FittedInflowInputs,
     NovomodeloReadError,
@@ -670,6 +671,42 @@ def test_scan_simulation_entity_leaves_out_coupling_auxiliary_rows(
     assert costs is not None
     assert hydros.collect()["hydro_id"].to_list() == [0]
     assert costs.collect().height == 1
+
+
+@pytest.mark.parametrize(
+    "subdirectories",
+    [(), ("scenario_id=0000",)],
+    ids=["empty-directory", "empty-partition-directory"],
+)
+def test_scan_simulation_entity_reads_a_directory_without_parquet_as_absent(
+    tmp_path: Path, subdirectories: tuple[str, ...]
+) -> None:
+    output = tmp_path / "output"
+    entity_dir = output / "simulation" / "inflow_lags"
+    entity_dir.mkdir(parents=True)
+    for name in subdirectories:
+        (entity_dir / name).mkdir()
+
+    assert scan_simulation_entity(output, "inflow_lags") is None
+
+
+def test_scan_simulation_entity_raises_for_a_malformed_parquet(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    write_corrupt_sim_parquet(output, "hydros")
+
+    with pytest.raises(NovomodeloReadError, match=r"Failed to scan parquets"):
+        scan_simulation_entity(output, "hydros")
+
+
+def test_read_seeded_inflow_lags_reads_an_empty_directory_as_none(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    (output / "simulation" / "inflow_lags").mkdir(parents=True)
+
+    assert read_seeded_inflow_lags(output) is None
 
 
 class TestReadNovomodeloHydros:

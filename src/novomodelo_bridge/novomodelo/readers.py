@@ -763,10 +763,10 @@ def scan_simulation_entity(
 ) -> pl.LazyFrame | None:
     """Scan hive-partitioned simulation parquets for *entity*.
 
-    Returns a LazyFrame or None if the directory does not exist, which is
-    no finding: novomodelo writes no partition for an entity type the case
-    lacks, and no simulation directory for a run without that phase. Rows of
-    coupling auxiliary plants are left out
+    Returns a LazyFrame or None if the directory does not exist or holds no
+    parquet file, which is no finding: novomodelo writes no partition for an
+    entity type the case lacks, and no simulation directory for a run without
+    that phase. Rows of coupling auxiliary plants are left out
     (:func:`without_coupling_auxiliaries`).
 
     Parameters
@@ -778,7 +778,7 @@ def scan_simulation_entity(
         ``"buses"``).
     """
     sim_dir = novomodelo_output_dir / "simulation" / entity
-    if not sim_dir.is_dir():
+    if not sim_dir.is_dir() or not any(sim_dir.rglob("*.parquet")):
         _LOG.debug("simulation directory not found: %s", sim_dir)
         return None
 
