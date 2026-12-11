@@ -147,6 +147,32 @@ untouched. Its `comparison.json` also records what only one of the two outputs
 holds. See
 [Comparing two Novomodelo runs](https://github.com/ons-ccee-epe/novomodelo-bridge/blob/main/docs/compare-novomodelo.md).
 
+### What `dashboard` writes
+
+`dashboard` writes the page to `--output` (default `CASE_DIR/dashboard.html`)
+and, beside it, `<stem>_inflow_indicators.parquet`, where `<stem>` is the page's
+file name without its extension. The file holds the inflow statistics behind the
+Stochastic Model tab, one Parquet row per statistic, for each plant, each bus
+and the SIN, on the historical, synthetic and model sides. A statistic that
+cannot be computed has a null `value` and a `null_reason`, never a zero. The
+command writes the Parquet file first: if the indicators fail, it exits 1 and
+writes no page, so a page from an earlier run stays as it was. A run with
+nothing to compute the indicators from still writes the file, with no rows.
+
+The settings the table was computed under travel as JSON in the Parquet file's
+metadata, under the key `novomodelo_bridge.inflow_indicators`, together with
+`schema_version`. A reader checks `schema_version` and accepts values it does
+not know in the vocabulary columns (`indicator`, `side`, `entity_type`,
+`origin`, `unit` and `null_reason`) and columns it does not know: neither
+changes the version. A renamed or dropped column, a changed column type, a
+change in the unit or meaning of an existing value, and a change in the key
+that identifies a row each give a new `schema_version`.
+
+With `--json`, `summary.output` is the page's path and
+`summary.inflow_indicators` is the file's. The
+[novomodelo documentation](https://docs.modelossetoreletrico.org.br/), on its
+Case conversion page, explains each indicator.
+
 ### Machine-readable output
 
 With `--json`, a command prints exactly one JSON document to stdout,

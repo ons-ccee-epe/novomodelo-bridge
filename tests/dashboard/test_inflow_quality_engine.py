@@ -235,7 +235,9 @@ def test_the_declared_case_header_compares_the_engine_scenarios(
     header = quality.header
 
     assert header["burn_in_rule"] == "conditional_mean"
-    assert header["burn_in_occurrences"] + CYCLE_LENGTH <= STAGES
+    burn_in = header["burn_in_occurrences"]
+    assert isinstance(burn_in, int)
+    assert burn_in + CYCLE_LENGTH <= STAGES
     assert header["scenario_scheme"] == "out_of_sample"
     assert header["comparison_valid"] is True
     assert header["residual_distribution"] == "normal"

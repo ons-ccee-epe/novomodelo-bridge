@@ -23,8 +23,9 @@ links are cobre-bridge's.
   by plant, bus, SIN and season. The Stochastic Model tab shows them. Notes list
   the statistics left blank and why. `--json` gives its path. Rerun `dashboard`.
 - **`dashboard` Stochastic Model tab states the scenario scheme, residual
-  distribution and burn-in the inflow statistics were computed under**, and
-  says when the scheme does not measure the fitted model. Rerun `dashboard`.
+  distribution and burn-in behind the inflow statistics**. It says when the
+  scheme does not measure the fitted model, or when the burn-in covers the
+  whole simulation. Rerun `dashboard`.
 
 ### Changed
 
@@ -32,24 +33,24 @@ links are cobre-bridge's.
 
 - **`dashboard` warns and goes on when an inflow file cannot be read**: an
   unreadable `scenarios/inflow_history.parquet` used to stop it with an error.
-  So did `inflow_seasonal_stats.parquet` and `inflow_ar_coefficients.parquet`
-  in `output/stochastic/`. The Stochastic Model tab leaves that part out.
+  So did `output/simulation/inflow_lags/`, `inflow_seasonal_stats.parquet` and
+  `inflow_ar_coefficients.parquet` in `output/stochastic/`.
 - **`dashboard` shows the Stochastic Model tab without
   `output/stochastic/`**: the tab used to be left out. It now shows the
   history and simulated inflow statistics and says what is missing. Rerun
   `dashboard`.
+- **`dashboard` stops with `novomodelo-output-unreadable` on an unreadable
+  file in `output/simulation/`**: it used to stop with `unexpected-error`.
+  The error names the directory. It still exits 1.
 
 ### Fixed
 
 #### Compare and dashboard
 
-- **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus
-  and for the SIN**: it treated the plants as independent and used calendar
-  months. The charts now plot the season mean and standard deviation of the
-  history, simulation and fitted model. Rerun `dashboard`.
-- **`dashboard` Stochastic Model tab: the Synthetic correlation map showed the
-  fitted model, not the scenarios**: it now maps the history, the scenarios and
-  the fitted model per season of the case. Rerun `dashboard`.
+- **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
+  for the SIN, and a Synthetic correlation map of the fitted model, not the
+  scenarios**. Both now follow the seasons of the case, and the map covers the
+  history, the scenarios and the fitted model. Rerun `dashboard`.
 
 ## [0.23.1] - 2026-12-08
 

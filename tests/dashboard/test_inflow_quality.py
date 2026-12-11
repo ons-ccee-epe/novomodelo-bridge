@@ -73,6 +73,7 @@ FINDING_CODES = (
     "inflow-history-plant-missing",
     "inflow-history-partial-months",
 )
+BURN_IN_FINDING = "inflow-burn-in-exceeds-horizon"
 INDICATORS_FILE = "_inflow_indicators.parquet"
 CHANGELOG = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
 
@@ -149,6 +150,14 @@ def _hydro_means(table: pl.DataFrame, side: str) -> pl.DataFrame:
     return table.filter(
         (pl.col("side") == side)
         & (pl.col("indicator") == "mean")
+        & (pl.col("entity_type") == "hydro")
+    )
+
+
+def _hydro_autocorrelation(table: pl.DataFrame, side: str) -> pl.DataFrame:
+    return table.filter(
+        (pl.col("side") == side)
+        & (pl.col("indicator") == "autocorrelation")
         & (pl.col("entity_type") == "hydro")
     )
 
@@ -352,7 +361,7 @@ def test_a_case_without_seeded_lags_takes_the_amplitude_burn_in_rule(
     assert quality.header["burn_in_conditional_mean_occurrences"] is None
     assert (
         quality.header["burn_in_occurrences"]
-        == (quality.header["burn_in_amplitude_occurrences"])
+        == quality.header["burn_in_amplitude_occurrences"]
     )
     assert _warnings(found) == []
 
@@ -531,9 +540,30 @@ def test_a_burn_in_beyond_the_horizon_leaves_the_synthetic_side_out(
     assert quality.header["burn_in_occurrences"] == 2 * CYCLE
     assert _reasons(_side(quality.table, "synthetic")) == ["burn_in_exceeds_horizon"]
     assert _hydro_means(quality.table, "historical")["value"].null_count() == 0
-    assert quality.header["max_lag"] == 0
+    assert quality.header["max_lag"] == CYCLE
+    history_autocorrelation = _hydro_autocorrelation(quality.table, "historical")
+    assert history_autocorrelation.height == len(HYDROS) * CYCLE * CYCLE
+    assert history_autocorrelation["value"].null_count() == 0
     assert quality.header["dry_spell_window_occurrences"] is None
     assert _warnings(found) == []
+    assert _finding(found, BURN_IN_FINDING).title == (
+        "Simulated inflows not compared: burn-in covers the horizon"
+    )
+
+
+def test_a_burn_in_beyond_the_horizon_keeps_the_autocorrelation_of_the_model_side(
+    tmp_path: Path,
+) -> None:
+    quality, found = _load(_case(tmp_path, stages=6, fitted_stages=6))
+
+    assert _hydro_autocorrelation(quality.table, "model").height > 0
+    _finding(found, BURN_IN_FINDING)
+
+
+def test_a_burn_in_within_the_horizon_has_no_burn_in_finding(tmp_path: Path) -> None:
+    _, found = _load(_case(tmp_path))
+
+    assert _findings(found, BURN_IN_FINDING) == []
 
 
 def test_a_model_without_a_stationary_plant_does_not_hand_the_synthetic_side_a_burn_in_of_zero(
@@ -683,7 +713,7 @@ def test_malformed_seeded_lags_warn_once_and_fall_back_to_the_amplitude_rule(
     case_dir = _case(tmp_path)
     write_corrupt_sim_parquet(case_dir / "output", "inflow_lags")
 
-    quality, found = _load_directly(case_dir)
+    quality, found = _load(case_dir)
 
     [warning] = _warnings(found)
     assert "output/simulation/inflow_lags" in warning.summary
@@ -902,7 +932,7 @@ def test_a_history_covered_in_full_reports_no_months_left_out(tmp_path: Path) ->
     assert _findings(found, "inflow-history-partial-months") == []
 
 
-def test_every_kind_of_finding_is_one_diagnostic_when_all_occur_together(
+def test_the_findings_of_a_compared_simulation_are_one_diagnostic_each_when_all_occur_together(
     tmp_path: Path,
 ) -> None:
     case_dir = _case(tmp_path, history=(1, 2))
@@ -1066,5 +1096,5 @@ def test_the_changelog_has_one_short_entry_for_the_indicators_file_without_the_c
     text = " ".join(line.strip() for line in entry)
     assert len(text.removeprefix("- ").split(". ")[0]) < 200
     assert "Notes list the statistics left blank and why." in text
-    for code in FINDING_CODES:
+    for code in (*FINDING_CODES, BURN_IN_FINDING):
         assert code not in text

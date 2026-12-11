@@ -1298,7 +1298,7 @@ class TestDashboardDataHoldsSubstructs:
         assert data.stage_hours is data.temporal.stage_hours
         assert data.hydro_meta is data.entities.hydro_meta
         assert data.hydros_lf is data.simulation.hydros_lf
-        assert data.correlation is data.stochastic.correlation
+        assert data.noise_openings is data.stochastic.noise_openings
 
     def test_solver_sim_head_filter_has_one_source_of_truth(
         self, tmp_path: Path
@@ -1348,7 +1348,6 @@ class TestDashboardDataHoldsSubstructs:
         assert data.simulation_available is False
         assert data.simulation.costs.empty
         assert data.simulation.gc_violations.empty
-        assert data.simulation.inflow_lags_lf.collect().is_empty()
 
 
 class TestSimulationOnlyCase:
@@ -1460,7 +1459,8 @@ class TestLoadStochasticDataPartialDirectory:
         with dx.collect() as collected:
             data = DashboardData.load(case_dir)
 
-        assert data.ar_coefficients.empty is True
+        assert data.stochastic.fitted_inflow is not None
+        assert data.stochastic.fitted_inflow.ar_coefficients is None
         assert data.stochastic_available is True
         stochastic_notes = [
             (d.code, d.severity, d.title)
@@ -1577,10 +1577,10 @@ class TestLoadStochasticDataFittedInflow:
             "the dashboard's Stochastic Model tab leaves out the inflow correlation.",
         ]
         assert "Reason: no std_m3s column" in unreadable[0].notes
-        assert data.inflow_stats_stoch.empty
-        assert data.ar_coefficients.empty
-        assert data.correlation == {}
         assert data.fitted_inflow is not None
+        assert data.fitted_inflow.ar_coefficients is None
+        assert data.fitted_inflow.seasonal_stats is None
+        assert data.fitted_inflow.correlation is None
         assert len(data.fitted_inflow.problems) == 3
         assert data.fitted_inflow.annual_component is not None
 
@@ -1602,7 +1602,7 @@ class TestLoadStochasticDataFittedInflow:
         )
         assert data.fitted_inflow is not None
         assert data.fitted_inflow.annual_component is None
-        assert not data.inflow_stats_stoch.empty
+        assert data.fitted_inflow.seasonal_stats is not None
 
     def test_fitted_inflow_absent_annual_component_has_no_note(
         self, tmp_path: Path
@@ -1667,9 +1667,8 @@ class TestLoadStochasticDataFittedInflow:
         assert fitted is not None
         assert fitted.seasonal_stats is not None
         assert fitted.ar_coefficients is not None
-        assert data.inflow_stats_stoch.equals(fitted.seasonal_stats.to_pandas())
-        assert data.ar_coefficients.equals(fitted.ar_coefficients.to_pandas())
-        assert data.correlation == _FITTED_CORRELATION
+        assert fitted.ar_coefficients["coefficient"].to_list() == [0.6, 0.5]
+        assert fitted.correlation == _FITTED_CORRELATION
         assert fitted.problems == ()
         assert not [d for d in found if d.code == "report-file-unreadable"]
 
@@ -1681,8 +1680,6 @@ class TestLoadStochasticDataFittedInflow:
 
         assert data.available is False
         assert data.fitted_inflow is None
-        assert data.inflow_stats_stoch.empty
-        assert data.correlation == {}
         assert list(found) == []
 
 

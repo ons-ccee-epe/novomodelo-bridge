@@ -116,7 +116,9 @@ def solve_engine_case(case_dir: Path, spec: EngineCaseSpec) -> SolvedEngineCase:
     data = DashboardData.load(case_dir)
     header = data.inflow_quality.header
     warm_up = {key: value for key, value in header.items() if "burn_in" in key}
-    assert header["burn_in_occurrences"] + CYCLE_LENGTH <= STAGES, (
+    burn_in = header["burn_in_occurrences"]
+    assert isinstance(burn_in, int), warm_up
+    assert burn_in + CYCLE_LENGTH <= STAGES, (
         f"the warm-up leaves no full cycle of {STAGES} stages to compare: {warm_up}"
     )
     return SolvedEngineCase(case_dir, history, data)

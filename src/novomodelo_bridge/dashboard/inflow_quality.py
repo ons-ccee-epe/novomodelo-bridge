@@ -30,6 +30,7 @@ from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     DiagnosticTable,
     Severity,
+    counted,
     emit,
     report_file_unreadable_diagnostic,
 )
@@ -162,6 +163,9 @@ def load_inflow_quality(
             synthetic = synthetic.with_compare_start(burn_in.occurrences)
         else:
             synthetic, synthetic_reason = None, "burn_in_exceeds_horizon"
+    max_lag = min(_MAX_LAG, seasons.cycle_length)
+    if synthetic is not None:
+        max_lag = min(max_lag, compared - 1)
     context = IndicatorContext(
         hydro_names={
             hydro_id: name
@@ -172,7 +176,7 @@ def load_inflow_quality(
         season_labels=seasons.labels,
         hydro_bus=entities.hydro_bus_map,
         aggregate_ids=_aggregate_ids(synthetic, history, fit),
-        max_lag=max(0, min(_MAX_LAG, seasons.cycle_length, compared - 1)),
+        max_lag=max_lag,
         dry_spell_settings=DrySpellSettings(),
         dry_spell_window=compared if compared > 0 else None,
         dry_spell_start_season=season_of_occurrence[
@@ -207,7 +211,14 @@ def load_inflow_quality(
         ]
     )
     findings = _report_findings(
-        settings, context, table, synthetic, historical.partial_months
+        settings,
+        context,
+        table,
+        synthetic,
+        synthetic_reason,
+        burn_in.occurrences,
+        horizon,
+        historical.partial_months,
     )
     return InflowQualityData(
         table,
@@ -492,6 +503,9 @@ def _report_findings(
     context: IndicatorContext,
     table: pl.DataFrame,
     synthetic: InflowScenarioSet | None,
+    synthetic_reason: str | None,
+    burn_in_occurrences: int,
+    horizon: int,
     partial_months: Mapping[int, int],
 ) -> tuple[Diagnostic, ...]:
     names = context.hydro_names
@@ -499,6 +513,7 @@ def _report_findings(
         finding
         for finding in (
             _comparison_invalid(settings),
+            _burn_in_covers_horizon(synthetic_reason, burn_in_occurrences, horizon),
             _model_moments_unavailable(table, names),
             _zero_variance(table, names),
             _history_plant_missing(synthetic, context.aggregate_ids, names),
@@ -527,6 +542,28 @@ def _comparison_invalid(settings: InflowScenarioSettings) -> Diagnostic | None:
             f"The simulation uses the {settings.scheme} inflow scheme, so the "
             "dashboard's comparison of the simulated inflows with the inflow "
             "history and the fitted model does not measure the model."
+        ),
+    )
+
+
+def _burn_in_covers_horizon(
+    synthetic_reason: str | None, burn_in_occurrences: int, horizon: int
+) -> Diagnostic | None:
+    if synthetic_reason != "burn_in_exceeds_horizon":
+        return None
+    return Diagnostic(
+        code="inflow-burn-in-exceeds-horizon",
+        severity=Severity.INFO,
+        category=_CATEGORY,
+        title="Simulated inflows not compared: burn-in covers the horizon",
+        summary=(
+            "The burn-in leaves out the first "
+            f"{counted(burn_in_occurrences, 'season occurrence')} of a "
+            f"simulation of {counted(horizon, 'season occurrence')}, so no "
+            "simulated scenario is left to compare. The Stochastic Model tab "
+            "and the indicators file leave the simulated side blank and keep "
+            "the statistics of the history and of the fitted model where the "
+            "case has them."
         ),
     )
 

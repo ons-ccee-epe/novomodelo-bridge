@@ -57,6 +57,34 @@ plant's chart bounds through `novomodelo/plant_bounds.py` and derive the pumped
 flows with `novomodelo/hydro_derived.py`, so they draw the same values. Both
 reuse `ui/theme.py` and `ui/html/` and neither touches the Rich console.
 
+The inflow indicators of the `dashboard` take their own path.
+`dashboard/inflow_quality.py` builds the indicator table once per run and holds
+it in `DashboardData`, where the Stochastic Model tab and the indicators file
+both read it. It composes the scenario sets and kernels of
+`novomodelo/inflow_scenarios.py`, `novomodelo/inflow_indicators.py`,
+`novomodelo/inflow_model_moments.py` and `novomodelo/inflow_dry_spells.py`, and
+the table's columns and vocabulary are those of
+`novomodelo/inflow_indicators_schema.py`. The kernels sit in `novomodelo/` and
+the dashboard imports them, never the reverse (`test_import_direction`). Every
+scan of `output/simulation/` goes through `scan_simulation_entity` in
+`novomodelo/readers.py`, which leaves out the coupling auxiliary plants
+(`test_simulation_scans_leave_out_coupling_auxiliary_rows`) and reads an absent
+partition as empty
+(`test_simulation_scans_are_empty_without_a_simulation_directory`). A partition
+that exists and cannot be read raises `NovomodeloReadError`, which stops the
+command with exit 1
+(`test_load_with_an_unreadable_simulation_entity_raises_naming_the_directory`),
+all in `tests/dashboard/test_dashboard.py`. `dashboard/inflow_indicators_file.py`
+writes the Parquet, and `build_dashboard` writes it before the page, so a
+failure of the indicators leaves no new page.
+`test_the_dashboard_writes_the_indicators_beside_the_html` pins the file's place
+and
+`test_the_command_exits_1_before_it_writes_the_html_when_the_indicators_fail`
+the order, both in `tests/dashboard/test_inflow_indicators_file.py`.
+`docs/real-deck-checks.md` holds the figures: the time and memory of the
+indicator path on whole real decks, against its budget, and the cost of the
+whole command, recorded there as an observation.
+
 `compare novomodelo` sets two Novomodelo outputs against each other through
 `comparators/version/`, with no source model. It decides from the probe which
 sections both outputs can supply, reads those sections with the readers of
@@ -70,13 +98,13 @@ and the chart code are the shared ones.
 | Package       | Role                                                                                                                                                      |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `core`        | Shared foundation for both tracks: diagnostics, errors, units, physics, calendar, generic-constraint format and builder, the electrical-constraint language and its translation, compare agreement bands. Imports only itself. |
-| `novomodelo`       | Novomodelo-side I/O: the case writer, the schema registry, version compatibility, output readers, the output probe.                                            |
+| `novomodelo`       | Novomodelo-side I/O: the case writer, the schema registry, version compatibility, output readers, the output probe, the inflow scenario sets and indicator kernels.                                            |
 | `newave`      | The NEWAVE track: spine modules plus `converters/`.                                                                                                       |
 | `decomp`      | The DECOMP track: spine modules plus `converters/` and `fcf/` (boundary cost-to-go import).                                                               |
 | `dessem`      | The DESSEM export of a solved DECOMP-track case's cost-to-go function (`export dessem`). Reads the DECOMP deck through `decomp`.                          |
 | `comparators` | Source-vs-Novomodelo comparison, twin-tracked under `comparators/newave/` and `comparators/decomp/`, with shared chart code under `comparators/charts/`; the comparison of two Novomodelo runs under `comparators/version/`. |
 | `ui`          | Rich terminal rendering (`ui/console.py`) and the HTML theme and document helpers (`ui/theme.py`, `ui/html/`). The only package that imports Rich.       |
-| `dashboard`   | The interactive Plotly dashboard: a data layer plus one module per tab.                                                                                  |
+| `dashboard`   | The interactive Plotly dashboard: a data layer, one module per tab and the inflow indicators file.                                                                                  |
 | `cli`         | Typer wiring and the command handlers. Top of the stack; nothing imports it.                                                                             |
 
 There are no loose modules at the package root, and no module shadows a

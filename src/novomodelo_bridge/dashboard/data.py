@@ -68,8 +68,8 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_scenario_weights,
     read_novomodelo_thermals,
     read_novomodelo_training_metadata,
+    scan_simulation_entity,
     split_plant_row,
-    without_coupling_auxiliaries,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
 
@@ -80,19 +80,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def scan_entity(case_dir: Path, entity: str) -> pl.LazyFrame:
-    """Return a LazyFrame scanning all hive-partitioned parquet files for entity.
-
-    Returns an empty LazyFrame when the entity directory is missing or
-    contains no parquet files, so callers can consume simulation-less cases
-    without triggering polars' "expanded paths were empty" error. Rows of
-    coupling auxiliary plants are left out, as the compare readers do.
-    """
-    sim_dir = case_dir / "output" / "simulation" / entity
-    if not sim_dir.exists() or not any(sim_dir.rglob("*.parquet")):
-        return pl.LazyFrame()
-    lf = pl.scan_parquet(str(sim_dir / "**" / "*.parquet"), hive_partitioning=True)
-    return without_coupling_auxiliaries(lf)
+def _scan_or_empty(output_dir: Path, entity: str) -> pl.LazyFrame:
+    lf = scan_simulation_entity(output_dir, entity)
+    return pl.LazyFrame() if lf is None else lf
 
 
 _ENTITY_READERS: dict[str, Callable[[Path], list[dict]]] = {
@@ -736,7 +726,6 @@ class SimulationData:
     exchanges_lf: pl.LazyFrame
     pumping_stations_lf: pl.LazyFrame
     hydro_bus_generation_lf: pl.LazyFrame
-    inflow_lags_lf: pl.LazyFrame
     costs: pd.DataFrame
     gc_violations: pd.DataFrame
     scenario_weights: ScenarioWeights
@@ -744,22 +733,25 @@ class SimulationData:
 
 def load_simulation_data(case_dir: Path) -> SimulationData:
     """Scan the hive-partitioned simulation outputs (LazyFrames) and collect the
-    small cost/violation frames consumed eagerly by chart functions."""
-    hydros_lf = scan_entity(case_dir, "hydros")
-    thermals_lf = scan_entity(case_dir, "thermals")
-    ncs_lf = scan_entity(case_dir, "non_controllables")
-    buses_lf = scan_entity(case_dir, "buses")
-    exchanges_lf = scan_entity(case_dir, "exchanges")
-    pumping_stations_lf = scan_entity(case_dir, "pumping_stations")
-    hydro_bus_generation_lf = scan_entity(case_dir, "hydro_bus_generation")
+    small cost/violation frames consumed eagerly by chart functions.
 
-    inflow_lags_lf = scan_entity(case_dir, "inflow_lags")
+    An entity with no partition scans as an empty frame. An unreadable partition
+    raises :class:`~novomodelo_bridge.novomodelo.readers.NovomodeloReadError`.
+    """
+    output_dir = case_dir / "output"
+    hydros_lf = _scan_or_empty(output_dir, "hydros")
+    thermals_lf = _scan_or_empty(output_dir, "thermals")
+    ncs_lf = _scan_or_empty(output_dir, "non_controllables")
+    buses_lf = _scan_or_empty(output_dir, "buses")
+    exchanges_lf = _scan_or_empty(output_dir, "exchanges")
+    pumping_stations_lf = _scan_or_empty(output_dir, "pumping_stations")
+    hydro_bus_generation_lf = _scan_or_empty(output_dir, "hydro_bus_generation")
 
     # Collected eagerly: stage-level only, and the chart_cost_* functions and
     # build_constraints_summary_table consume pandas.
-    costs = scan_entity(case_dir, "costs").collect(engine="streaming").to_pandas()
+    costs = _scan_or_empty(output_dir, "costs").collect(engine="streaming").to_pandas()
     gc_violations = (
-        scan_entity(case_dir, "violations/generic")
+        _scan_or_empty(output_dir, "violations/generic")
         .collect(engine="streaming")
         .to_pandas()
     )
@@ -772,10 +764,9 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
         exchanges_lf=exchanges_lf,
         pumping_stations_lf=pumping_stations_lf,
         hydro_bus_generation_lf=hydro_bus_generation_lf,
-        inflow_lags_lf=inflow_lags_lf,
         costs=costs,
         gc_violations=gc_violations,
-        scenario_weights=read_novomodelo_scenario_weights(case_dir / "output"),
+        scenario_weights=read_novomodelo_scenario_weights(output_dir),
     )
 
 
@@ -1113,11 +1104,8 @@ class StochasticData:
     """Stochastic model fitting outputs (empty/absent for training-less cases)."""
 
     available: bool
-    inflow_stats_stoch: pd.DataFrame
-    ar_coefficients: pd.DataFrame
     noise_openings: pd.DataFrame
     fitting_report: dict
-    correlation: dict
     fitted_inflow: FittedInflowInputs | None
 
 
@@ -1170,15 +1158,11 @@ def _fitting_report_problem(data: dict) -> str | None:
     return None
 
 
-def _pandas_or_empty(frame: pl.DataFrame | None) -> pd.DataFrame:
-    return pd.DataFrame() if frame is None else frame.to_pandas()
-
-
 def load_stochastic_data(case_dir: Path) -> StochasticData:
     """Load output/stochastic/* (inflow fit, AR coefficients, correlation).
 
     Every file below is optional: a directory that exists but is missing one
-    of them (e.g. a fit with no AR-coefficient file) degrades that one field
+    of them (e.g. a fit with no noise-openings file) degrades that one field
     to an empty DataFrame/dict with a ``report-file-missing`` note instead of
     raising; an absent ``inflow_annual_component.parquet`` gets no note, as an
     earlier novomodelo release does not write it. A file that is present but
@@ -1186,15 +1170,9 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
     """
     stochastic_dir = case_dir / "output" / "stochastic"
     fitted_inflow = read_novomodelo_fitted_inflow_inputs(case_dir / "output")
-    inflow_stats_stoch = pd.DataFrame()
-    ar_coefficients = pd.DataFrame()
     noise_openings = pd.DataFrame()
     fitting_report: dict = {}
-    correlation: dict = {}
     if fitted_inflow is not None:
-        inflow_stats_stoch = _pandas_or_empty(fitted_inflow.seasonal_stats)
-        ar_coefficients = _pandas_or_empty(fitted_inflow.ar_coefficients)
-        correlation = fitted_inflow.correlation or {}
         for name in (
             "inflow_seasonal_stats.parquet",
             "inflow_ar_coefficients.parquet",
@@ -1223,11 +1201,8 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
             )
     return StochasticData(
         available=fitted_inflow is not None,
-        inflow_stats_stoch=inflow_stats_stoch,
-        ar_coefficients=ar_coefficients,
         noise_openings=noise_openings,
         fitting_report=fitting_report,
-        correlation=correlation,
         fitted_inflow=fitted_inflow,
     )
 
@@ -1646,28 +1621,12 @@ class DashboardData:
         return self.stochastic.available
 
     @property
-    def inflow_stats_stoch(self) -> pd.DataFrame:
-        return self.stochastic.inflow_stats_stoch
-
-    @property
-    def ar_coefficients(self) -> pd.DataFrame:
-        return self.stochastic.ar_coefficients
-
-    @property
     def noise_openings(self) -> pd.DataFrame:
         return self.stochastic.noise_openings
 
     @property
     def fitting_report(self) -> dict:
         return self.stochastic.fitting_report
-
-    @property
-    def correlation(self) -> dict:
-        return self.stochastic.correlation
-
-    @property
-    def inflow_lags_lf(self) -> pl.LazyFrame:
-        return self.simulation.inflow_lags_lf
 
     @property
     def training_metadata(self) -> dict:
