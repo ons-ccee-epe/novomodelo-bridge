@@ -1359,9 +1359,9 @@ class DashboardData:
     Holds the ``load_*``-produced sub-structs verbatim (``temporal``,
     ``entities``, ``simulation``, ``scenario``, ``performance``,
     ``stochastic``, ``metadata``, ``gc``, ``inflow_quality``) plus the handful
-    of values derived at load time that belong to none of them. Each flat ``data.<field>`` name a
-    tab module reads is a read-only ``@property`` forwarding to its sub-struct.
-    Populated via ``DashboardData.load(case_dir)``.
+    of values derived at load time that belong to none of them. Each flat
+    ``data.<field>`` name a tab module reads is a read-only ``@property``
+    forwarding to its sub-struct. Populated via ``DashboardData.load(case_dir)``.
     """
 
     case_dir: Path
@@ -1389,10 +1389,6 @@ class DashboardData:
     metadata: OutputMetadata
     gc: GenericConstraintData
     inflow_quality: InflowQualityData
-
-    # ---------------------------------------------------------------------------
-    # Factory
-    # ---------------------------------------------------------------------------
 
     @classmethod
     def load(cls, case_dir: Path) -> DashboardData:

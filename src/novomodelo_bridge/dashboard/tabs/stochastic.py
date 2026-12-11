@@ -533,7 +533,6 @@ def _chart_noise_boxplot_by_stage(
             ),
         )
     )
-    # Zero reference line
     fig.add_hline(
         y=0,
         line_dash="dash",
@@ -723,10 +722,7 @@ def _render_per_hydro_inflow_explorer(data: DashboardData) -> str:
             f"</tr>"
         )
 
-    columns: list[tuple[str, str]] = [
-        ("Name", "string"),
-        ("Bus", "string"),
-    ]
+    columns = [("Name", "string"), ("Bus", "string")]
     table_pane = (
         '<div class="explorer-table-pane"'
         ' style="width:300px;min-width:200px;flex-shrink:0;'
@@ -785,7 +781,7 @@ function _renderStochHydro(containerId, entry) {{
         title: {{text: 'Inflow — ' + entry.name, font:{{size:13}},
                  x:0.02, xanchor:'left'}},
         xaxis: {{title:'Season', type:'category', categoryorder:'array',
-                categoryarray:entry.seasons}},
+                categoryarray:entry.seasons, automargin:true}},
         yaxis: {{title:'Inflow (m³/s)'}},
         legend: {json_for_script(LEGEND_DEFAULTS)},
         hovermode: 'x unified',
@@ -831,7 +827,6 @@ def _bus_boundaries(
                 bus_boundaries.append({"pos": i, "label": bus_name, "start": bus_start})
             bus_start = i
             prev_bus = bid
-    # Last bus
     if prev_bus is not None:
         bus_name = bus_names.get(prev_bus, str(prev_bus))
         bus_boundaries.append(
@@ -946,7 +941,7 @@ def _spatial_correlation_script(corr_data: dict) -> str:
         }}
         return z;
     }}
-    function _makeHeatmap(side, season) {{
+    function _makeHeatmap(side, season, withScale) {{
         var el = document.getElementById(side.id);
         var panel = _cd.maps[side.key][season];
         var title = side.label + ' — ' + season;
@@ -966,7 +961,7 @@ def _spatial_correlation_script(corr_data: dict) -> str:
             x: _cd.labels, y: _cd.labels,
             hovertemplate: '%{{y}} vs %{{x}}: %{{z:.3f}}<extra></extra>',
             colorbar:{{title:'Corr',len:0.8}},
-            showscale: (side.key === 'model')
+            showscale: withScale
         }};
         var layout = {{
             title:{{text:title, font:{{size:13}}, x:0.02, xanchor:'left'}},
@@ -982,7 +977,13 @@ def _spatial_correlation_script(corr_data: dict) -> str:
     }}
     function _updateCorr() {{
         var s = document.getElementById('stoch-corr-season').value;
-        _sides.forEach(function(side) {{ _makeHeatmap(side, s); }});
+        var drawn = _sides.filter(function(side) {{
+            return typeof _cd.maps[side.key][s] !== 'string';
+        }});
+        var scaleSide = drawn.length ? drawn[drawn.length - 1].key : null;
+        _sides.forEach(function(side) {{
+            _makeHeatmap(side, s, side.key === scaleSide);
+        }});
     }}
     document.addEventListener('DOMContentLoaded', function() {{
         var sel = document.getElementById('stoch-corr-season');

@@ -716,6 +716,12 @@ class TestRenderSectionTitles:
         assert ".explorer-container" in media_block
         assert "flex-direction: column" in media_block
 
+    def test_explorer_season_axis_reserves_room_for_its_labels(self) -> None:
+        html = render(self._make_full_data())
+
+        xaxis = html.split("xaxis: {title:'Season'", 1)[1].split("}", 1)[0]
+        assert "automargin:true" in xaxis
+
     def test_bus_facet_draws_the_first_four_buses_of_the_listed_order(self) -> None:
         table = _indicator_table(
             *(
@@ -1486,6 +1492,15 @@ class TestSpatialCorrelation:
             "el.appendChild(note)"
         )
         assert script.index("el.replaceChildren()") < script.index("Plotly.newPlot")
+
+    def test_spatial_correlation_scale_goes_to_the_last_drawn_map(self) -> None:
+        html = render(_make_data(table=_gapped_table()))
+
+        script = html.split("function _updateCorr", 1)[1].split("</script>")[0]
+        assert "typeof _cd.maps[side.key][s] !== 'string'" in script
+        assert "drawn[drawn.length - 1].key" in script
+        assert "_makeHeatmap(side, s, side.key === scaleSide)" in script
+        assert "showscale: withScale" in html
 
 
 # ---------------------------------------------------------------------------

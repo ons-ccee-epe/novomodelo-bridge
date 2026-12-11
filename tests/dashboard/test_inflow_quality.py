@@ -76,6 +76,7 @@ FINDING_CODES = (
 BURN_IN_FINDING = "inflow-burn-in-exceeds-horizon"
 INDICATORS_FILE = "_inflow_indicators.parquet"
 CHANGELOG = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
+NOT_POSITIVE_SEMIDEFINITE = [[1, 0.9, -0.9], [0.9, 1, 0.9], [-0.9, 0.9, 1]]
 
 
 def _case(
@@ -789,7 +790,7 @@ def test_a_group_that_is_not_positive_semidefinite_lists_each_inflated_plant_onc
     tmp_path: Path,
 ) -> None:
     case_dir = _case(tmp_path)
-    _write_correlation(case_dir, [[1, 0.9, -0.9], [0.9, 1, 0.9], [-0.9, 0.9, 1]])
+    _write_correlation(case_dir, NOT_POSITIVE_SEMIDEFINITE)
 
     _, found = _load(case_dir)
 
@@ -937,7 +938,7 @@ def test_the_findings_of_a_compared_simulation_are_one_diagnostic_each_when_all_
 ) -> None:
     case_dir = _case(tmp_path, history=(1, 2))
     _set_scheme(case_dir, "historical")
-    _write_correlation(case_dir, [[1, 0.9, -0.9], [0.9, 1, 0.9], [-0.9, 0.9, 1]])
+    _write_correlation(case_dir, NOT_POSITIVE_SEMIDEFINITE)
     _hold_at_zero(case_dir, 1)
     _cover_in_part(case_dir, 2, (2001, 3))
 
@@ -963,7 +964,7 @@ def test_the_findings_of_the_data_are_the_diagnostics_emitted_for_the_table(
 def test_the_findings_of_the_data_keep_the_order_of_emission(tmp_path: Path) -> None:
     case_dir = _case(tmp_path, history=(1, 2))
     _set_scheme(case_dir, "historical")
-    _write_correlation(case_dir, [[1, 0.9, -0.9], [0.9, 1, 0.9], [-0.9, 0.9, 1]])
+    _write_correlation(case_dir, NOT_POSITIVE_SEMIDEFINITE)
     _hold_at_zero(case_dir, 1)
     _cover_in_part(case_dir, 2, (2001, 3))
 

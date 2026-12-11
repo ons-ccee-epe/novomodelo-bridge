@@ -16,8 +16,6 @@ links are cobre-bridge's.
 
 ### Added
 
-#### Compare and dashboard
-
 - **`dashboard` writes `<name>_inflow_indicators.parquet` beside
   `<name>.html`**: inflow statistics of the history, scenarios and fitted model
   by plant, bus, SIN and season. The Stochastic Model tab shows them. Notes list
@@ -29,23 +27,19 @@ links are cobre-bridge's.
 
 ### Changed
 
-#### Compare and dashboard
-
 - **`dashboard` warns and goes on when an inflow file cannot be read**: an
   unreadable `scenarios/inflow_history.parquet` used to stop it with an error.
   So did `output/simulation/inflow_lags/`, `inflow_seasonal_stats.parquet` and
   `inflow_ar_coefficients.parquet` in `output/stochastic/`.
+- **`dashboard` stops with `novomodelo-output-unreadable` on an unreadable
+  result in `output/simulation/` other than `inflow_lags/`**: it used to stop
+  with `unexpected-error`. The error names the directory. It still exits 1.
 - **`dashboard` shows the Stochastic Model tab without
   `output/stochastic/`**: the tab used to be left out. It now shows the
   history and simulated inflow statistics and says what is missing. Rerun
   `dashboard`.
-- **`dashboard` stops with `novomodelo-output-unreadable` on an unreadable
-  file in `output/simulation/`**: it used to stop with `unexpected-error`.
-  The error names the directory. It still exits 1.
 
 ### Fixed
-
-#### Compare and dashboard
 
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the

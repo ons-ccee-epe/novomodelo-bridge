@@ -70,7 +70,7 @@ _GRID_KEY = (
     "unit",
 )
 _FOUND = "_found"
-SYSTEM_GROUP_ID: int = 0
+SYSTEM_GROUP_ID = 0
 
 
 @dataclasses.dataclass(frozen=True)

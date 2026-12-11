@@ -1443,7 +1443,6 @@ def _add_partial_stochastic_dir(case_dir: Path) -> None:
         stochastic_dir / "fitting_report.json",
         {"hydros": {"0": {"selected_order": 1}}},
     )
-    # inflow_ar_coefficients.parquet deliberately omitted.
 
 
 class TestLoadStochasticDataPartialDirectory:
