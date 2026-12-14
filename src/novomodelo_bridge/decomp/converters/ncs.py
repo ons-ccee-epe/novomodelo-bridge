@@ -36,7 +36,6 @@ from novomodelo_bridge.core.diagnostics import (
     DiagnosticTable,
     Severity,
     emit,
-    format_stage_ranges,
 )
 from novomodelo_bridge.core.errors import UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import as_frame
@@ -55,11 +54,6 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _INVARIANT_RTOL = 1e-9
-# TRACKED NOVOMODELO-GAP WORKAROUND (C1, the novomodelo repository's
-# conversion-found-improvements registry): the schema requires factors > 0,
-# but a zero-generation block (solar at the light patamar) is real data.
-# Remove the clamp when factor >= 0 is accepted.
-_MIN_FACTOR = 1e-9
 
 _LOG = logging.getLogger(__name__)
 
@@ -224,13 +218,10 @@ def convert_ncs_factors(
 
     Entries exist only where the stage mean is positive; factors of a zero
     mean are undefined and deliberately absent. A zero block under a
-    positive mean (a solar series' light block, say) is clamped to a tiny
-    positive factor — the schema requires factors > 0, and under must-run
-    pinning the resulting availability is numerically zero anyway.
+    positive mean (a solar series' light block, say) is written as ``0.0``.
     """
     calendar = case.calendar
     entries: list[dict] = []
-    clamped_stages: dict[str, list[int]] = {}
     series, _ = _all_series(case.dadger, id_map, calendar, case.renovaveis)
     for s in series:
         for stage in calendar:
@@ -249,51 +240,22 @@ def convert_ncs_factors(
                     f"the hours invariant (Σ f·h = {weighted}, expected "
                     f"{stage.total_hours})"
                 )
-            factors = [max(factor, _MIN_FACTOR) for factor in raw_factors]
-            if any(factor <= 0.0 for factor in raw_factors):
-                clamped_stages.setdefault(s.name, []).append(stage.index)
             entries.append(
                 {
                     "ncs_id": s.ncs_id,
                     "stage_id": stage.index,
                     "block_factors": [
                         {"block_id": b, "factor": factor}
-                        for b, factor in enumerate(factors)
+                        for b, factor in enumerate(raw_factors)
                     ],
                 }
             )
-    if clamped_stages:
-        emit(_zero_factor_diagnostic(clamped_stages), logger=_LOG)
     return {
         "$schema": novomodelo_schemas.schema_url_for(
             "scenarios/non_controllable_factors.json"
         ),
         "non_controllable_factors": entries,
     }
-
-
-def _zero_factor_diagnostic(clamped_stages: dict[str, list[int]]) -> Diagnostic:
-    return Diagnostic(
-        code="decomp-ncs-zero-block-factor",
-        severity=Severity.INFO,
-        category="Renewable parks",
-        title=(f"Non-controllable sources idle in some blocks ({len(clamped_stages)})"),
-        summary=(
-            "The listed sources generate nothing in some blocks of a stage "
-            "with positive generation. The case requires every block factor to "
-            f"be positive, so the conversion uses a factor of {_MIN_FACTOR:.0e} "
-            "in those blocks, which keeps their generation there negligibly "
-            "above DECOMP's zero."
-        ),
-        table=DiagnosticTable(
-            columns=["Name", "Stages"],
-            rows=[
-                [name, format_stage_ranges(stages)]
-                for name, stages in clamped_stages.items()
-            ],
-            caption="Stage ids are 0-based.",
-        ),
-    )
 
 
 _PEE_GENERATION_KEY = ["codigo_pee", "estagio", "patamar"]

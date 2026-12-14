@@ -14,6 +14,14 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Changed
+
+- **`convert decomp` and `convert newave` write a zero NCS block factor as
+  `0.0`** in `scenarios/non_controllable_factors.json`, so a source idle in a
+  block (solar in the light block) keeps its real zero there; it was written as
+  a tiny positive factor before. Reconvert such decks. The converted case needs
+  a novomodelo release that accepts a zero factor.
+
 ## [0.23.2] - 2026-12-09
 
 Pairs the bridge with the **novomodelo 0.23.2** release and pins
