@@ -552,6 +552,22 @@ class TestEquivalentProductivity:
             0.009 * (350.0 - 250.0) * 0.95
         )
 
+    @pytest.mark.parametrize("tipo", ["D", "S"])
+    def test_daily_and_weekly_plants_use_reference_volume_point(
+        self, tipo: str
+    ) -> None:
+        """'D' / 'S' plants take the point head at volume_referencia, not the mean."""
+        hreg = _hreg(**{"tipo_regulacao": tipo, "volume_referencia": 800.0})
+        # h(800) = 300 + 0.1·800 = 380 ; net 130 ; ·0.95 ; ·0.009
+        assert equivalent_productivity(hreg) == pytest.approx(
+            0.009 * (380.0 - 250.0) * 0.95
+        )
+
+    def test_reference_volume_point_clamps_negative_head(self) -> None:
+        """The point head keeps the non-negative net-head clamp."""
+        hreg = _hreg(**{"tipo_regulacao": "D", "canal_fuga_medio": 500.0})
+        assert equivalent_productivity(hreg) == 0.0
+
     def test_canal_fuga_override(self) -> None:
         hreg = _hreg()
         assert equivalent_productivity(
