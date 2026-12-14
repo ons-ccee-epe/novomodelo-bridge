@@ -21,6 +21,10 @@ links are cobre-bridge's.
   penalties** (`PROD_MEDIA_SIN` and `MAX_PRODTACUM_SIN`), as NEWAVE's `pmo.dat`
   does, not over the minimum-to-maximum volume range or at the maximum volume;
   reconvert and rerun novomodelo.
+- **`convert newave` counts a plant entering through `exph.dat` in the
+  system-average productivity of the `penalid.dat` penalties only from its
+  first machine's entry**, as NEWAVE does, not from the first stage; reconvert
+  and rerun novomodelo.
 
 ## [0.23.2] - 2026-12-09
 
