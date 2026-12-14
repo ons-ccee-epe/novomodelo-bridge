@@ -149,7 +149,15 @@ _ENTITY_TYPE_LABELS: dict[str, str] = {"system": "SIN", "bus": "Bus", "hydro": "
 _STATISTIC_KEY: list[str] = [
     name
     for name in INFLOW_INDICATORS_SCHEMA.names()
-    if name not in ("side", "origin", "value", "sample_size", "null_reason")
+    if name
+    not in (
+        "side",
+        "origin",
+        "value",
+        "sample_size",
+        "null_reason",
+        "burn_in_occurrences",
+    )
 ]
 
 # One sentence for every null_reason of the indicator table.

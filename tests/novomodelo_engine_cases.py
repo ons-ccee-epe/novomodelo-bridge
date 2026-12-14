@@ -8,9 +8,9 @@ autoregressive model of order 0 or 1, 36 monthly stages, an inflow history and
 the dashboard does. The module imports ``novomodelo`` only inside function
 bodies, so it imports in an environment without ``novomodelo-python``.
 
-The warm-up is never fixed here: the tests read it from the header of the
-indicator table, and the solver asserts that at least one cycle is left to
-compare.
+The warm-up is never fixed here: the tests read it from the
+``burn_in_occurrences`` column of the indicator table, and the solver asserts
+that at least one cycle is left to compare.
 """
 
 from __future__ import annotations
@@ -114,9 +114,15 @@ def solve_engine_case(case_dir: Path, spec: EngineCaseSpec) -> SolvedEngineCase:
     assert not errors, f"novomodelo rejects the declared case: {errors}"
     novomodelo.run.run(str(case_dir), output_dir=str(case_dir / "output"))
     data = DashboardData.load(case_dir)
-    header = data.inflow_quality.header
-    warm_up = {key: value for key, value in header.items() if "burn_in" in key}
-    burn_in = header["burn_in_occurrences"]
+    quality = data.inflow_quality
+    warm_up = {key: value for key, value in quality.header.items() if "burn_in" in key}
+    burn_in = (
+        quality.table.filter(
+            (pl.col("side") == "synthetic") & (pl.col("entity_type") == "hydro")
+        )
+        .get_column("burn_in_occurrences")
+        .max()
+    )
     assert isinstance(burn_in, int), warm_up
     assert burn_in + CYCLE_LENGTH <= STAGES, (
         f"the warm-up leaves no full cycle of {STAGES} stages to compare: {warm_up}"

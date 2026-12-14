@@ -103,17 +103,26 @@ def _cell_row(
 
 
 def _engine_scenarios(case: SolvedEngineCase) -> InflowScenarioSet:
-    """The scenario cube of *case*, its ``compare_start`` the warm-up of the header."""
+    """The scenario cube of *case*, the ``compare_start`` of each plant the
+    ``burn_in_occurrences`` of its synthetic rows."""
     output = case.case_dir / "output"
-    warm_up = case.data.inflow_quality.header["burn_in_occurrences"]
-    assert isinstance(warm_up, int)
     seasons = read_novomodelo_stage_seasons(output)
     assert seasons is not None
     cube = read_synthetic_inflow_scenarios(
         output, seasons, read_novomodelo_scenario_weights(output)
     )
     assert cube is not None
-    return cube.with_compare_start(warm_up)
+    plants = (
+        case.data.inflow_quality.table.filter(
+            (pl.col("side") == "synthetic")
+            & (pl.col("entity_type") == "hydro")
+            & pl.col("peer_entity_id").is_null()
+        )
+        .select("entity_id", "burn_in_occurrences")
+        .unique()
+        .sort("entity_id")
+    )
+    return cube.with_compare_start(plants["burn_in_occurrences"].to_numpy())
 
 
 def _compared(scenarios: InflowScenarioSet, e: int) -> tuple[np.ndarray, np.ndarray]:
@@ -129,14 +138,13 @@ def _engine_z_by_cell(
     """The scenario cube of *case* and the z of each plant, indicator and season.
 
     The value of a cell is read from the table rows of the synthetic and model
-    sides; the cube only gives the standard errors, with the warm-up read from
-    the header as ``compare_start`` so the lag-1 pairs of the first compared
-    season keep their partner in the context. *model_shift_in_se* moves the
-    model value of an indicator by that many standard errors, in memory.
+    sides; the cube only gives the standard errors, each plant's burn-in as its
+    ``compare_start`` so the lag-1 pairs of its first compared season keep their
+    partner in its context. *model_shift_in_se* moves the model value of an
+    indicator by that many standard errors, in memory.
     """
     quality = case.data.inflow_quality
     scenarios = _engine_scenarios(case)
-    context = scenarios.values[:, : int(scenarios.compare_start[0])]
     hydro = quality.table.filter(pl.col("entity_type") == "hydro")
     synthetic_rows = hydro.filter(pl.col("side") == "synthetic")
     model_rows = hydro.filter(pl.col("side") == "model")
@@ -144,6 +152,7 @@ def _engine_z_by_cell(
     z: dict[str, float] = {}
     for column, plant in enumerate(scenarios.entity_ids.tolist()):
         compared, season_ids = _compared(scenarios, column)
+        context = scenarios.values[:, : int(scenarios.compare_start[column]), column]
         for indicator, lag in indicators:
             errors = cluster_standard_errors(
                 compared,
@@ -152,7 +161,7 @@ def _engine_z_by_cell(
                 CYCLE_LENGTH,
                 indicator,
                 lag=lag,
-                context=context[:, :, column],
+                context=context,
             )
             for season, error in enumerate(errors.tolist()):
                 lag_label = "" if lag is None else f" lag={lag}"
@@ -240,9 +249,8 @@ def test_the_declared_case_header_compares_the_engine_scenarios(
     header = quality.header
 
     assert header["burn_in_rule"] == "conditional_mean"
-    burn_in = header["burn_in_occurrences"]
-    assert isinstance(burn_in, int)
-    assert burn_in + CYCLE_LENGTH <= STAGES
+    assert header["burn_in_scope"] == "entity"
+    assert header["burn_in_occurrences"] is None
     assert header["scenario_scheme"] == "out_of_sample"
     assert header["comparison_valid"] is True
     assert header["residual_distribution"] == "normal"
@@ -390,7 +398,7 @@ def test_a_white_noise_case_has_no_warm_up_and_no_finding(
 ) -> None:
     quality = white_noise_case.data.inflow_quality
 
-    assert quality.header["burn_in_occurrences"] == 0
+    assert quality.header["burn_in_entity_max_occurrences"] == 0
     assert quality.findings == ()
 
 

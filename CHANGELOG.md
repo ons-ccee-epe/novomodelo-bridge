@@ -21,9 +21,9 @@ links are cobre-bridge's.
   by plant, bus, SIN and season. The Stochastic Model tab shows them. Notes list
   the statistics left blank and why. `--json` gives its path. Rerun `dashboard`.
 - **`dashboard` Stochastic Model tab states the scenario scheme, residual
-  distribution and burn-in behind the inflow statistics**. It says when the
-  scheme does not measure the fitted model, or when the burn-in covers the
-  whole simulation. Rerun `dashboard`.
+  distribution and burn-in behind the inflow statistics**. Each plant, bus and
+  the SIN leave out their own warm-up, so a recent PMO now shows the simulated
+  scenarios; the tab says when the scheme skips the model. Rerun `dashboard`.
 
 ### Changed
 

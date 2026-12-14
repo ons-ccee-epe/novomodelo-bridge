@@ -98,6 +98,7 @@ def _stat(
         None,
         "m3/s",
         None if value is not None else "no_history",
+        None,
     )
 
 
@@ -260,6 +261,7 @@ def _pair(
         None,
         "1",
         None if value is not None else reason,
+        None,
     )
 
 
@@ -1557,6 +1559,7 @@ def _statistic(
         None,
         kernel_unit(indicator),
         None if value is not None else reason,
+        None,
     )
 
 
@@ -1621,13 +1624,38 @@ class TestIndicatorTableOfASolvedCase:
 
         statistics = (
             table.filter(pl.col("indicator") != "spatial_correlation")
-            .drop("side", "origin", "value", "sample_size", "null_reason")
+            .drop(
+                "side",
+                "origin",
+                "value",
+                "sample_size",
+                "null_reason",
+                "burn_in_occurrences",
+            )
             .unique()
         )
         assert (
             sum(len(rows) for rows in payload["entities"].values()) == statistics.height
         )
         assert "spatial_correlation" not in payload["indicators"]
+
+
+class TestIndicatorTableBurnInColumn:
+    """The burn-in column differs between sides and is not part of a statistic."""
+
+    def test_the_burn_in_column_does_not_split_the_explorer_rows(self) -> None:
+        table = _full_table().with_columns(
+            pl.when(pl.col("side") == "synthetic")
+            .then(pl.lit(0, dtype=pl.Int32))
+            .alias("burn_in_occurrences")
+        )
+        assert table["burn_in_occurrences"].null_count() < table.height
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        for rows in payload["entities"].values():
+            assert len(rows) == 2 * len(SEASONS)
+            assert all(None not in row[5:8] for row in rows)
 
 
 class TestIndicatorTableEntities:

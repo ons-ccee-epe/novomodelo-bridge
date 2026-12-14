@@ -104,6 +104,7 @@ INFLOW_INDICATORS_SCHEMA = pl.Schema(
         ("sample_size", pl.Int64),
         ("unit", pl.String),
         ("null_reason", pl.String),
+        ("burn_in_occurrences", pl.Int32),
     ]
 )
 
@@ -124,6 +125,7 @@ INFLOW_INDICATORS_ARROW_SCHEMA = pa.schema(
         pa.field("sample_size", pa.int64(), nullable=True),
         pa.field("unit", pa.string(), nullable=False),
         pa.field("null_reason", pa.string(), nullable=True),
+        pa.field("burn_in_occurrences", pa.int32(), nullable=True),
     ]
 )
 
@@ -213,6 +215,12 @@ def _rule_violations(frame: pl.DataFrame) -> Iterator[tuple[str, pl.Series]]:
         value.is_null() == reason.is_null(),
     )
     yield "value must be finite", value.is_not_null() & ~value.is_finite()
+    burn_in = frame["burn_in_occurrences"]
+    yield (
+        "burn_in_occurrences is set only on the synthetic side",
+        (burn_in.is_not_null() & (frame["side"] != "synthetic")).fill_null(False),
+    )
+    yield "burn_in_occurrences must not be negative", (burn_in < 0).fill_null(False)
     yield "sort key repeated", frame.select(list(SORT_KEY)).is_duplicated()
     expected = frame.sort(list(SORT_KEY), nulls_last=False)
     if not frame.equals(expected):

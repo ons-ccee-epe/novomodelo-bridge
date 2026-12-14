@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Any
 
 import polars as pl
+import pyarrow as pa
 import pytest
 
 from novomodelo_bridge.novomodelo import inflow_indicators_schema as schema_module
@@ -42,6 +43,7 @@ _LITERAL_SCHEMA = pl.Schema(
         ("sample_size", pl.Int64),
         ("unit", pl.String),
         ("null_reason", pl.String),
+        ("burn_in_occurrences", pl.Int32),
     ]
 )
 
@@ -63,6 +65,7 @@ def _row(**overrides: Any) -> dict[str, Any]:
         "sample_size": 10,
         "unit": "m3/s",
         "null_reason": None,
+        "burn_in_occurrences": None,
     }
     return row | overrides
 
@@ -104,6 +107,11 @@ def test_indicator_schema_equals_the_literal_in_polars_and_arrow() -> None:
     from_arrow = pl.from_arrow(INFLOW_INDICATORS_ARROW_SCHEMA.empty_table())
     assert isinstance(from_arrow, pl.DataFrame)
     assert from_arrow.schema == _LITERAL_SCHEMA
+    burn_in = INFLOW_INDICATORS_ARROW_SCHEMA.field("burn_in_occurrences")
+    assert burn_in.type == pa.int32()
+    assert burn_in.nullable
+    assert INFLOW_INDICATORS_ARROW_SCHEMA.names[-1] == "burn_in_occurrences"
+    assert schema_module.SCHEMA_VERSION == 1
 
 
 def test_arrow_schema_requires_the_identifying_columns_only() -> None:
@@ -303,6 +311,30 @@ def test_validator_rejects_an_origin_the_side_does_not_carry() -> None:
 def test_validator_accepts_the_origin_the_side_carries() -> None:
     frame = _ordered(_row(side="model", origin="model_fit"))
     assert validate_indicator_table(frame) is None
+
+
+def test_the_burn_in_column_is_synthetic_only_and_not_negative() -> None:
+    historical = _row(side="historical", origin="inflow_history")
+    synthetic = _row()
+    model = _row(side="model", origin="model_fit")
+    assert (
+        validate_indicator_table(
+            _ordered(historical, synthetic | {"burn_in_occurrences": 12}, model)
+        )
+        is None
+    )
+    with pytest.raises(IndicatorTableError, match="only on the synthetic side"):
+        validate_indicator_table(
+            _ordered(historical | {"burn_in_occurrences": 12}, synthetic, model)
+        )
+    with pytest.raises(IndicatorTableError, match="only on the synthetic side"):
+        validate_indicator_table(
+            _ordered(historical, synthetic, model | {"burn_in_occurrences": 0})
+        )
+    with pytest.raises(IndicatorTableError, match="must not be negative"):
+        validate_indicator_table(
+            _ordered(historical, synthetic | {"burn_in_occurrences": -12}, model)
+        )
 
 
 def test_validator_rejects_a_repeated_sort_key() -> None:

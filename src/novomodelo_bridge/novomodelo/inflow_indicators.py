@@ -523,6 +523,7 @@ def label_indicator_rows(
         _labels(rows["peer_entity_id"], names).alias("peer_entity_name"),
         _labels(rows["season_id"], context.season_labels).alias("season_label"),
         pl.col("indicator").replace_strict(units, return_dtype=pl.String).alias("unit"),
+        pl.lit(None, dtype=pl.Int32).alias("burn_in_occurrences"),
     ).select(list(INFLOW_INDICATORS_SCHEMA))
 
 

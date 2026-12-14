@@ -11,6 +11,7 @@ from __future__ import annotations
 import calendar
 import json
 import re
+import statistics
 from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
@@ -74,6 +75,12 @@ FINDING_CODES = (
     "inflow-history-partial-months",
 )
 BURN_IN_FINDING = "inflow-burn-in-exceeds-horizon"
+ENTITY_BURN_IN_KEYS = (
+    "burn_in_entity_min_occurrences",
+    "burn_in_entity_median_occurrences",
+    "burn_in_entity_max_occurrences",
+    "burn_in_entities_without_window",
+)
 INDICATORS_FILE = "_inflow_indicators.parquet"
 CHANGELOG = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
 NOT_POSITIVE_SEMIDEFINITE = [[1, 0.9, -0.9], [0.9, 1, 0.9], [-0.9, 0.9, 1]]
@@ -88,6 +95,7 @@ def _case(
     fitted_stages: int | None = STAGES,
     psi: float = 0.5,
     seeded_lags: bool = True,
+    seeded_lags_z0: Mapping[int, float] = SEEDED_LAGS_Z0,
     stages_per_season: int = 1,
 ) -> Path:
     build_solved_case(
@@ -97,7 +105,7 @@ def _case(
             id_offset=HYDROS[0],
             stages=stages,
             scenarios=SCENARIOS,
-            seeded_lags_z0=SEEDED_LAGS_Z0 if seeded_lags else None,
+            seeded_lags_z0=seeded_lags_z0 if seeded_lags else None,
         ),
     )
     write_monthly_stage_seasons(tmp_path, stages_per_season)
@@ -252,6 +260,53 @@ def _hold_at_zero(case_dir: Path, hydro_id: int) -> None:
         ).write_parquet(partition)
 
 
+def _drop_from_simulation(case_dir: Path, hydro_id: int) -> None:
+    partitions = (case_dir / "output" / "simulation" / "hydros").rglob("data.parquet")
+    for partition in partitions:
+        frame = pl.from_arrow(pq.read_table(partition, partitioning=None))
+        assert isinstance(frame, pl.DataFrame)
+        frame.filter(pl.col("hydro_id") != hydro_id).write_parquet(partition)
+
+
+def _synthetic_burn_ins(
+    table: pl.DataFrame,
+) -> dict[tuple[str, int | None, int | None], set[int | None]]:
+    """The values of ``burn_in_occurrences`` on the synthetic rows of each
+    (entity type, entity, peer)."""
+    rows = (
+        _side(table, "synthetic")
+        .group_by("entity_type", "entity_id", "peer_entity_id")
+        .agg(pl.col("burn_in_occurrences").unique())
+    )
+    return {
+        (entity_type, entity, peer): set(values)
+        for entity_type, entity, peer, values in rows.iter_rows()
+    }
+
+
+def _synthetic_entity_burn_ins(table: pl.DataFrame) -> list[int]:
+    """The burn-in of each plant, bus and the SIN the synthetic set holds."""
+    return (
+        _side(table, "synthetic")
+        .filter(pl.col("peer_entity_id").is_null())
+        .select("entity_type", "entity_id", "burn_in_occurrences")
+        .unique()
+        .get_column("burn_in_occurrences")
+        .to_list()
+    )
+
+
+def _historical_dry_spells(
+    table: pl.DataFrame, entity_type: str, entity: int | None
+) -> pl.DataFrame:
+    return table.filter(
+        (pl.col("side") == "historical")
+        & pl.col("indicator").str.starts_with("dry_spell_")
+        & (pl.col("entity_type") == entity_type)
+        & pl.col("entity_id").eq_missing(entity)
+    ).select("indicator", "value", "sample_size", "null_reason")
+
+
 def _cover_in_part(case_dir: Path, hydro_id: int, *months: tuple[int, int]) -> None:
     history = case_dir / "scenarios" / "inflow_history.parquet"
     frame = pl.read_parquet(history)
@@ -279,19 +334,21 @@ def test_every_side_has_a_mean_per_plant_and_the_header_records_the_conditional_
         assert means.height == len(HYDROS) * CYCLE
         assert means["value"].null_count() == 0
     header = quality.header
-    burn_in = header["burn_in_occurrences"]
+    burn_in = header["burn_in_conditional_mean_occurrences"]
     assert header["burn_in_rule"] == "conditional_mean"
+    assert header["burn_in_scope"] == "entity"
+    assert header["burn_in_occurrences"] is None
     assert isinstance(burn_in, int)
     assert burn_in % CYCLE == 0 and 0 < burn_in < STAGES
     assert isinstance(header["burn_in_amplitude_occurrences"], int)
-    assert header["burn_in_conditional_mean_occurrences"] == burn_in
     assert header["max_lag"] == CYCLE
     assert header["novomodelo_version"] == "0.21.0"
     assert header["cycle_type"] == "monthly"
     assert header["weighting"] == "uniform"
-    assert header["dry_spell_window_occurrences"] == STAGES - burn_in
+    assert header["dry_spell_window_occurrences"] is None
     assert header["dry_spell_window_step_occurrences"] == CYCLE
     synthetic = _hydro_means(quality.table, "synthetic")
+    assert set(synthetic["burn_in_occurrences"]) == {burn_in}
     assert set(synthetic["sample_size"]) == {SCENARIOS * (STAGES - burn_in) // CYCLE}
     assert _warnings(found) == []
 
@@ -359,9 +416,12 @@ def test_a_case_without_seeded_lags_takes_the_amplitude_burn_in_rule(
     quality, found = _load(_case(tmp_path, seeded_lags=False))
 
     assert quality.header["burn_in_rule"] == "amplitude"
+    assert quality.header["burn_in_scope"] == "entity"
     assert quality.header["burn_in_conditional_mean_occurrences"] is None
+    assert quality.header["burn_in_occurrences"] is None
+    plants = _hydro_means(quality.table, "synthetic")
     assert (
-        quality.header["burn_in_occurrences"]
+        plants["burn_in_occurrences"].max()
         == quality.header["burn_in_amplitude_occurrences"]
     )
     assert _warnings(found) == []
@@ -384,6 +444,256 @@ def test_an_external_scenario_scheme_computes_every_side_with_no_burn_in(
     synthetic = _hydro_means(quality.table, "synthetic")
     assert synthetic["value"].null_count() == 0
     assert set(synthetic["sample_size"]) == {SCENARIOS * STAGES // CYCLE}
+
+
+def test_each_plant_is_compared_from_its_own_burn_in(tmp_path: Path) -> None:
+    quality, found = _load(_case(tmp_path, seeded_lags_z0={1: 5000.0, 2: 0.0, 3: 0.0}))
+
+    hydro_means = _hydro_means(quality.table, "synthetic").filter(
+        pl.col("season_id") == 0
+    )
+    assert {
+        plant: (burn_in, size)
+        for plant, burn_in, size in hydro_means.select(
+            "entity_id", "burn_in_occurrences", "sample_size"
+        ).iter_rows()
+    } == {1: (24, SCENARIOS), 2: (12, 2 * SCENARIOS), 3: (12, 2 * SCENARIOS)}
+    burn_ins = _synthetic_burn_ins(quality.table)
+    assert burn_ins["hydro", 1, None] == {24}
+    assert burn_ins["hydro", 2, None] == {12}
+    assert burn_ins["hydro", 3, None] == {12}
+    assert burn_ins["hydro", 1, 2] == {24}
+    assert burn_ins["hydro", 1, 3] == {24}
+    assert burn_ins["hydro", 2, 3] == {12}
+    assert _warnings(found) == []
+
+
+def test_the_sin_is_compared_from_its_own_burn_in(tmp_path: Path) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0={1: 5000.0, 2: 0.0, 3: 0.0}))
+
+    [(burn_in, size)] = (
+        _side(quality.table, "synthetic")
+        .filter(
+            (pl.col("entity_type") == "system")
+            & (pl.col("indicator") == "mean")
+            & (pl.col("season_id") == 0)
+        )
+        .select("burn_in_occurrences", "sample_size")
+        .iter_rows()
+    )
+    assert burn_in % CYCLE == 0 and CYCLE <= burn_in <= 2 * CYCLE
+    assert size == SCENARIOS * (STAGES - burn_in) // CYCLE
+
+
+def test_the_lag_depth_follows_the_smallest_entity_burn_in(tmp_path: Path) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0=dict.fromkeys(HYDROS, 5000.0)))
+
+    assert quality.header["max_lag"] == STAGES - 2 * CYCLE - 1
+
+
+global_burn_in = pytest.mark.parametrize(
+    ("scheme", "case_options", "burn_in"),
+    [("external", {}, 0), (None, {"fitted_stages": None}, 2 * CYCLE)],
+    ids=["external scheme", "no stochastic export"],
+)
+
+
+@global_burn_in
+def test_a_global_burn_in_marks_every_synthetic_row(
+    tmp_path: Path, scheme: str | None, case_options: dict[str, Any], burn_in: int
+) -> None:
+    case_dir = _case(tmp_path, **case_options)
+    if scheme is not None:
+        _set_scheme(case_dir, scheme)
+
+    quality, _ = _load(case_dir)
+
+    column = quality.table.group_by("side").agg(pl.col("burn_in_occurrences").unique())
+    assert {side: set(values) for side, values in column.iter_rows()} == {
+        "historical": {None},
+        "synthetic": {burn_in},
+        "model": {None},
+    }
+
+
+@global_burn_in
+def test_a_global_burn_in_keeps_the_header_keys(
+    tmp_path: Path, scheme: str | None, case_options: dict[str, Any], burn_in: int
+) -> None:
+    case_dir = _case(tmp_path, **case_options)
+    if scheme is not None:
+        _set_scheme(case_dir, scheme)
+
+    header = _load(case_dir)[0].header
+
+    assert header["burn_in_scope"] == "global"
+    assert header["horizon_occurrences"] == STAGES
+    assert header["burn_in_occurrences"] == burn_in
+    assert header["dry_spell_window_occurrences"] == STAGES - burn_in
+    assert header["dry_spell_window_step_occurrences"] == CYCLE
+    for key in ENTITY_BURN_IN_KEYS:
+        assert header[key] is None, key
+
+
+def test_the_header_summarises_the_entity_burn_in(tmp_path: Path) -> None:
+    quality, found = _load(_case(tmp_path, seeded_lags_z0={1: 5000.0, 2: 0.0, 3: 0.0}))
+
+    entities = _synthetic_entity_burn_ins(quality.table)
+    header = quality.header
+    assert header["burn_in_scope"] == "entity"
+    assert header["horizon_occurrences"] == STAGES
+    assert header["burn_in_entity_min_occurrences"] == CYCLE == min(entities)
+    assert header["burn_in_entity_max_occurrences"] == max(entities)
+    assert header["burn_in_entity_median_occurrences"] == statistics.median(entities)
+    assert isinstance(header["burn_in_entity_median_occurrences"], float)
+    assert header["burn_in_entities_without_window"] == 0
+    assert header["burn_in_conditional_mean_occurrences"] == 2 * CYCLE
+    assert header["burn_in_occurrences"] is None
+    assert header["dry_spell_window_occurrences"] is None
+    assert header["dry_spell_window_step_occurrences"] == CYCLE
+    assert _warnings(found) == []
+
+
+def test_the_header_counts_the_entities_without_a_window(tmp_path: Path) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0={1: 1e9, 2: 0.0, 3: 0.0}))
+
+    blank = (
+        _side(quality.table, "synthetic")
+        .filter(
+            pl.col("peer_entity_id").is_null()
+            & (pl.col("null_reason") == "burn_in_exceeds_horizon")
+        )
+        .select("entity_type", "entity_id")
+        .unique()
+    )
+    assert blank.height > 0
+    assert quality.header["burn_in_entities_without_window"] == blank.height
+
+
+def test_a_plant_the_simulation_lacks_has_no_burn_in_on_any_synthetic_row(
+    tmp_path: Path,
+) -> None:
+    case_dir = _case(tmp_path)
+    _drop_from_simulation(case_dir, 3)
+
+    quality, _ = _load(case_dir)
+
+    burn_ins = _synthetic_burn_ins(quality.table)
+    assert burn_ins["hydro", 3, None] == {None}
+    assert burn_ins["hydro", 1, 3] == {None}
+    assert burn_ins["hydro", 2, 3] == {None}
+    assert burn_ins["hydro", 1, 2] == {CYCLE}
+    assert burn_ins["hydro", 1, None] == {CYCLE}
+    assert burn_ins["system", None, None] == {CYCLE}
+
+
+def test_a_plant_cuts_its_historical_dry_spells_by_its_own_burn_in(
+    tmp_path: Path,
+) -> None:
+    cases = {
+        name: _load(_case(tmp_path / name, seeded_lags_z0=seeds))[0].table
+        for name, seeds in {
+            "mixed": {1: 5000.0, 2: 0.0, 3: 0.0},
+            "late": dict.fromkeys(HYDROS, 5000.0),
+            "early": SEEDED_LAGS_Z0,
+        }.items()
+    }
+
+    for entity_type, entity, same_as in (
+        ("hydro", 1, "late"),
+        ("hydro", 2, "early"),
+        ("hydro", 3, "early"),
+        ("bus", 1, "early"),
+        ("system", None, "early"),
+    ):
+        assert _historical_dry_spells(cases["mixed"], entity_type, entity).equals(
+            _historical_dry_spells(cases[same_as], entity_type, entity)
+        ), f"{entity_type} {entity}"
+    assert not _historical_dry_spells(cases["late"], "hydro", 2).equals(
+        _historical_dry_spells(cases["early"], "hydro", 2)
+    )
+
+
+def test_a_plant_with_less_than_one_cycle_is_blank_only_on_its_rows(
+    tmp_path: Path,
+) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0={1: 1e9, 2: 0.0, 3: 0.0}))
+
+    plant = _side(quality.table, "synthetic").filter(
+        (pl.col("entity_type") == "hydro") & (pl.col("entity_id") == 1)
+    )
+    assert plant.height > 0
+    assert plant["value"].null_count() == plant.height
+    assert plant["sample_size"].null_count() == plant.height
+    assert set(plant["null_reason"]) == {"burn_in_exceeds_horizon"}
+    assert set(plant["burn_in_occurrences"]) == {STAGES}
+    other = _hydro_means(quality.table, "synthetic").filter(
+        (pl.col("entity_id") == 2) & (pl.col("season_id") == 0)
+    )
+    assert other["value"].null_count() == 0
+    assert other["sample_size"].to_list() == [2 * SCENARIOS]
+    own_rows = _side(quality.table, "synthetic").filter(
+        (pl.col("entity_type") == "hydro")
+        & (pl.col("entity_id") == 2)
+        & pl.col("peer_entity_id").is_null()
+    )
+    assert "burn_in_exceeds_horizon" not in set(own_rows["null_reason"])
+    for side in ("historical", "model"):
+        assert _hydro_means(quality.table, side)["value"].null_count() == 0
+
+
+def test_a_pair_with_a_blank_plant_is_blank(tmp_path: Path) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0={1: 1e9, 2: 0.0, 3: 0.0}))
+
+    pairs = _side(quality.table, "synthetic").filter(
+        pl.col("indicator") == "spatial_correlation"
+    )
+    cells = {
+        (entity, peer): (values, reasons, burn_ins)
+        for entity, peer, values, reasons, burn_ins in pairs.group_by(
+            "entity_id", "peer_entity_id"
+        )
+        .agg(
+            pl.col("value"),
+            pl.col("null_reason").unique(),
+            pl.col("burn_in_occurrences").unique(),
+        )
+        .iter_rows()
+    }
+    for pair in ((1, 2), (1, 3)):
+        values, reasons, burn_ins = cells[pair]
+        assert all(value is None for value in values), pair
+        assert reasons == ["burn_in_exceeds_horizon"], pair
+        assert burn_ins == [STAGES], pair
+    values, reasons, burn_ins = cells[2, 3]
+    assert all(value is not None for value in values)
+    assert reasons == [None]
+    assert burn_ins == [CYCLE]
+
+
+def test_every_entity_blank_keeps_the_other_sides(tmp_path: Path) -> None:
+    blank, _ = _load(
+        _case(tmp_path / "blank", seeded_lags_z0=dict.fromkeys(HYDROS, 1e9))
+    )
+    default, _ = _load(_case(tmp_path / "default"))
+
+    synthetic = _side(blank.table, "synthetic")
+    assert synthetic.height > 0
+    assert synthetic["value"].null_count() == synthetic.height
+    assert synthetic["sample_size"].null_count() == synthetic.height
+    assert set(synthetic["null_reason"]) == {"burn_in_exceeds_horizon"}
+    assert synthetic["burn_in_occurrences"].null_count() == 0
+    other_than_dry_spells = {
+        "historical": ~pl.col("indicator").str.starts_with("dry_spell_"),
+        "model": pl.lit(True),
+    }
+    for side, kept in other_than_dry_spells.items():
+        assert (
+            _side(blank.table, side)
+            .filter(kept)
+            .drop("burn_in_occurrences")
+            .equals(_side(default.table, side).filter(kept).drop("burn_in_occurrences"))
+        ), side
 
 
 def test_a_case_without_config_json_leaves_the_declared_settings_null(
@@ -524,11 +834,10 @@ def test_consecutive_stages_of_one_season_make_one_occurrence_in_the_header_and_
     quality, found = _load(case_dir)
 
     assert cube is not None and cube.values.shape[1] == STAGES
-    burn_in = quality.header["burn_in_occurrences"]
-    window = quality.header["dry_spell_window_occurrences"]
-    assert isinstance(burn_in, int) and isinstance(window, int)
-    assert 0 < burn_in < STAGES and burn_in + window == cube.values.shape[1]
+    assert quality.header["horizon_occurrences"] == cube.values.shape[1]
     synthetic = _hydro_means(quality.table, "synthetic")
+    [burn_in] = set(synthetic["burn_in_occurrences"])
+    assert isinstance(burn_in, int) and 0 < burn_in < STAGES
     assert set(synthetic["sample_size"]) == {SCENARIOS * (STAGES - burn_in) // CYCLE}
     assert _warnings(found) == []
 
@@ -565,6 +874,56 @@ def test_a_burn_in_within_the_horizon_has_no_burn_in_finding(tmp_path: Path) -> 
     _, found = _load(_case(tmp_path))
 
     assert _findings(found, BURN_IN_FINDING) == []
+
+
+def test_the_blank_entities_are_listed_with_their_burn_in(tmp_path: Path) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0={1: 1e9, 2: 0.0, 3: 0.0}))
+
+    finding = _finding(list(quality.findings), BURN_IN_FINDING)
+    rows = _rows(finding)
+    assert rows == [
+        ["SIN", "", "", STAGES],
+        ["Bus", 1, "SUDESTE", STAGES],
+        ["Plant", 1, "FURNAS", STAGES],
+    ]
+    assert finding.title == (
+        "Simulated inflows left blank: burn-in leaves less than one cycle "
+        f"({len(rows)})"
+    )
+    assert f"{STAGES} season occurrences" in finding.summary
+    assert json.dumps(rows)
+
+
+def test_a_plant_left_with_part_of_a_cycle_is_listed_with_its_own_burn_in(
+    tmp_path: Path,
+) -> None:
+    quality, _ = _load(
+        _case(
+            tmp_path,
+            stages=30,
+            fitted_stages=30,
+            seeded_lags_z0={1: 5000.0, 2: 0.0, 3: 0.0},
+        )
+    )
+
+    finding = _finding(list(quality.findings), BURN_IN_FINDING)
+    assert _rows(finding) == [["Plant", 1, "FURNAS", 2 * CYCLE]]
+    assert finding.title.endswith("(1)")
+    assert "30 season occurrences" in finding.summary
+
+
+def test_every_entity_blank_is_listed_in_the_same_diagnostic(tmp_path: Path) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0=dict.fromkeys(HYDROS, 1e9)))
+
+    finding = _finding(list(quality.findings), BURN_IN_FINDING)
+    assert [row[:3] for row in _rows(finding)] == [
+        ["SIN", "", ""],
+        ["Bus", 1, "SUDESTE"],
+        ["Plant", 1, "FURNAS"],
+        ["Plant", 2, "ITAIPU"],
+        ["Plant", 3, "TUCURUI"],
+    ]
+    assert finding.title.endswith("(5)")
 
 
 def test_a_model_without_a_stationary_plant_does_not_hand_the_synthetic_side_a_burn_in_of_zero(
@@ -658,6 +1017,15 @@ def test_a_stages_file_without_seasons_gives_a_table_of_no_rows(
     validate_indicator_table(quality.table)
     assert quality.header["cycle_type"] is None
     assert quality.header["max_lag"] is None
+    for key in (
+        "horizon_occurrences",
+        "burn_in_scope",
+        "burn_in_occurrences",
+        "dry_spell_window_occurrences",
+        "dry_spell_window_step_occurrences",
+        *ENTITY_BURN_IN_KEYS,
+    ):
+        assert quality.header[key] is None, key
     assert quality.partial_months == {}
     assert _warnings(found) == []
 
