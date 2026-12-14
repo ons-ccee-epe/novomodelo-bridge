@@ -22,7 +22,7 @@ from novomodelo_bridge.novomodelo.inflow_model_moments import (
     BurnInTolerances,
     FittedInflowModel,
     ImpliedResponse,
-    _tail_variance_fraction,
+    _tail_variance_shares,
     amplitude_burn_in_occurrences,
     burn_in_tolerances,
     fitted_inflow_model,
@@ -474,6 +474,7 @@ def test_the_tail_share_weights_each_term_by_the_noise_variance_of_its_season() 
     noise = np.array([np.diag([q, 2 - q]) for q in noise_variance])
     model = _model([[0.6], [0.8]], noise)
     response = implied_response(model)
+    shares = _tail_variance_shares(model, response)
 
     for k in (5, 17, 24, 30):
         expected = 0.0
@@ -485,11 +486,9 @@ def test_the_tail_share_weights_each_term_by_the_noise_variance_of_its_season() 
                     for j in range(response.response.shape[2])
                 ]
                 expected = max(expected, sum(terms[k:]) / sum(terms))
-        assert _tail_variance_fraction(model, response, k) == pytest.approx(
-            expected, rel=1e-12
-        )
-    assert _tail_variance_fraction(model, response, 0) == pytest.approx(1.0, rel=1e-12)
-    assert _tail_variance_fraction(model, response, response.response.shape[2]) == 0.0
+        assert np.nanmax(shares[:, k]) == pytest.approx(expected, rel=1e-12)
+    assert np.nanmax(shares[:, 0]) == pytest.approx(1.0, rel=1e-12)
+    assert np.nanmax(shares[:, response.response.shape[2]]) == 0.0
 
 
 def test_a_lag_beyond_the_response_leaves_no_covariance_but_keeps_a_missing_plant_null() -> (

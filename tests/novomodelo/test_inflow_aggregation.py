@@ -136,12 +136,29 @@ def test_aggregate_keeps_compare_start_and_the_rest_of_the_set(grouping: str) ->
 
     aggregate = aggregate_entities(plants, groups)
 
-    assert aggregate.compare_start == 12
+    assert aggregate.compare_start.tolist() == [12]
     assert aggregate.values.shape[1] == 24
     assert aggregate.origin == plants.origin
     assert aggregate.cycle_length == plants.cycle_length
     np.testing.assert_array_equal(aggregate.season_ids, plants.season_ids)
     np.testing.assert_allclose(aggregate.weights, plants.weights, rtol=0, atol=1e-15)
+
+
+def test_the_group_starts_come_from_the_caller() -> None:
+    cube = _random_cube(2, n_occurrences=48)
+    plants = _plants(cube, [1, 2]).with_compare_start([12, 24])
+
+    bus = aggregate_entities(plants, {1: 10, 2: 10}, {10: 36, 99: 0})
+
+    assert bus.compare_start.tolist() == [36]
+    np.testing.assert_array_equal(bus.values[:, :, 0], cube.sum(axis=2))
+
+
+def test_a_missing_group_start_is_refused() -> None:
+    plants = _plants(_random_cube(2), [1, 2])
+
+    with pytest.raises(ValueError, match=r"group.*\[20\]"):
+        aggregate_entities(plants, {1: 10, 2: 20}, {10: 12})
 
 
 def test_aggregate_leaves_the_original_set_unchanged_and_is_read_only() -> None:

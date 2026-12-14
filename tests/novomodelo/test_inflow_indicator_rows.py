@@ -15,8 +15,10 @@ from novomodelo_bridge.novomodelo import inflow_indicators, inflow_indicators_sc
 from novomodelo_bridge.novomodelo.inflow_dry_spells import (
     DrySpellSettings,
     dry_spell_rows,
+    sliding_windows,
 )
 from novomodelo_bridge.novomodelo.inflow_indicators import (
+    SYSTEM_GROUP_ID,
     IndicatorContext,
     InflowScenarioSet,
     aggregate_entities,
@@ -78,6 +80,7 @@ def _context(
     aggregate_ids: frozenset[int] = frozenset({1, 2, 3}),
     window: int | None = None,
     hydro_bus: dict[int, int] | None = None,
+    entity_windows: dict[str, dict[int, int | None]] | None = None,
 ) -> IndicatorContext:
     return IndicatorContext(
         hydro_names={1: "Alpha", 2: "Beta", 3: "Gamma"},
@@ -89,6 +92,7 @@ def _context(
         dry_spell_settings=DrySpellSettings(),
         dry_spell_window=window,
         dry_spell_start_season=0,
+        dry_spell_entity_windows={} if entity_windows is None else entity_windows,
     )
 
 
@@ -388,6 +392,83 @@ def test_windows_that_do_not_fit_null_the_dry_spell_rows_as_insufficient() -> No
     assert result.filter(pl.col("indicator") == "mean")["value"].null_count() == 0
 
 
+def _reference_means(scenarios: InflowScenarioSet, entity_id: int) -> np.ndarray:
+    return (
+        season_moment_rows(scenarios)
+        .filter((pl.col("indicator") == "mean") & (pl.col("entity_id") == entity_id))
+        .sort("season_id")["value"]
+        .to_numpy()[:, None]
+    )
+
+
+def test_historical_windows_follow_each_entity_window() -> None:
+    history = _set("inflow_history", 1, 240, seed=2)
+    context = _context(window=36, entity_windows={"hydro": {1: 24, 2: 12}})
+
+    result = sample_side_rows(history, "historical", context, history)
+
+    fractions = []
+    for entity_id, window in ((1, 24), (2, 12), (3, 36)):
+        windows = sliding_windows(
+            history.select_entities([entity_id]), window, CYCLE, 0
+        )
+        assert windows is not None
+        alone = dry_spell_rows(
+            windows,
+            _reference_means(history, entity_id),
+            DrySpellSettings(),
+        ).sort("indicator")
+        got = _dry_reasons(result, "hydro", entity_id).sort("indicator")
+        for column in ("value", "sample_size", "null_reason"):
+            assert got[column].to_list() == alone[column].to_list()
+        fractions.append(
+            got.filter(pl.col("indicator") == "dry_spell_censored_fraction")[
+                "value"
+            ].item()
+        )
+    assert len(set(fractions)) == 3
+
+
+def test_an_entity_without_a_window_takes_the_whole_record() -> None:
+    history = _history()
+    context = _context(window=24, entity_windows={"system": {SYSTEM_GROUP_ID: None}})
+
+    result = sample_side_rows(history, "historical", context, history)
+
+    summed = aggregate_entities(history, system_groups([1, 2, 3]))
+    whole = dry_spell_rows(
+        summed, _reference_means(summed, SYSTEM_GROUP_ID), DrySpellSettings()
+    ).sort("indicator")
+    got = _dry_reasons(result, "system", None).sort("indicator")
+    for column in ("value", "sample_size", "null_reason"):
+        assert got[column].to_list() == whole[column].to_list()
+
+    windowed = sample_side_rows(history, "historical", _context(window=24), history)
+    assert (
+        _dry_reasons(windowed, "system", None)["sample_size"].to_list()
+        != got["sample_size"].to_list()
+    )
+    assert result.filter(pl.col("entity_type") != "system").equals(
+        windowed.filter(pl.col("entity_type") != "system")
+    )
+
+
+def test_an_entity_whose_window_does_not_fit_is_insufficient_beside_the_others() -> (
+    None
+):
+    history = _history()
+    context = _context(window=24, entity_windows={"hydro": {2: 61}})
+
+    result = sample_side_rows(history, "historical", context, history)
+
+    lost = _dry_reasons(result, "hydro", 2)
+    assert set(lost["null_reason"]) == {"insufficient_sample"}
+    assert set(lost["sample_size"]) == {0}
+    plain = sample_side_rows(history, "historical", _context(window=24), history)
+    assert _dry_reasons(result, "hydro", 1).equals(_dry_reasons(plain, "hydro", 1))
+    assert _dry_reasons(result, "hydro", 1)["sample_size"].max() > 0
+
+
 def test_windows_apply_to_the_historical_side_only() -> None:
     synthetic, history = _synthetic(), _history()
 
@@ -438,6 +519,25 @@ def test_context_occurrences_stay_out_of_the_compared_sample_sizes() -> None:
         for indicator, unit in result.select("indicator", "unit").iter_rows()
     )
     assert validate_indicator_table(result) is None
+
+
+def test_the_side_rows_take_the_group_starts() -> None:
+    synthetic = _set("simulation", 4, 36, compare_start=12, seed=3)
+    starts = {
+        "bus": {bus: 24 for bus in set(HYDRO_BUS.values())},
+        "system": {SYSTEM_GROUP_ID: 24},
+    }
+
+    result = sample_side_rows(synthetic, "synthetic", _context(), _history(), starts)
+
+    mean = result.filter((pl.col("indicator") == "mean") & (pl.col("season_id") == 0))
+    sizes = {
+        entity_type: set(
+            mean.filter(pl.col("entity_type") == entity_type)["sample_size"]
+        )
+        for entity_type in ("hydro", "bus", "system")
+    }
+    assert sizes == {"hydro": {4 * 2}, "bus": {4 * 1}, "system": {4 * 1}}
 
 
 def test_a_single_plant_has_no_correlation_rows_and_still_validates() -> None:

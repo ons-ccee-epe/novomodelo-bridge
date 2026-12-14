@@ -116,6 +116,11 @@ def _engine_scenarios(case: SolvedEngineCase) -> InflowScenarioSet:
     return cube.with_compare_start(warm_up)
 
 
+def _compared(scenarios: InflowScenarioSet, e: int) -> tuple[np.ndarray, np.ndarray]:
+    s = int(scenarios.compare_start[e])
+    return scenarios.values[:, s:, e], scenarios.season_ids[s:]
+
+
 def _engine_z_by_cell(
     case: SolvedEngineCase,
     indicators: Sequence[tuple[str, int | None]],
@@ -131,18 +136,18 @@ def _engine_z_by_cell(
     """
     quality = case.data.inflow_quality
     scenarios = _engine_scenarios(case)
-    compared = scenarios.compared_values()
-    context = scenarios.values[:, : scenarios.compare_start]
+    context = scenarios.values[:, : int(scenarios.compare_start[0])]
     hydro = quality.table.filter(pl.col("entity_type") == "hydro")
     synthetic_rows = hydro.filter(pl.col("side") == "synthetic")
     model_rows = hydro.filter(pl.col("side") == "model")
     shifts = model_shift_in_se or {}
     z: dict[str, float] = {}
     for column, plant in enumerate(scenarios.entity_ids.tolist()):
+        compared, season_ids = _compared(scenarios, column)
         for indicator, lag in indicators:
             errors = cluster_standard_errors(
-                compared[:, :, column],
-                scenarios.compared_season_ids(),
+                compared,
+                season_ids,
                 scenarios.weights,
                 CYCLE_LENGTH,
                 indicator,
@@ -337,7 +342,6 @@ def test_white_noise_scenarios_keep_the_declared_correlation_within_standard_err
     white_noise_case: SolvedEngineCase,
 ) -> None:
     scenarios = _engine_scenarios(white_noise_case)
-    compared = scenarios.compared_values()
     hydro = white_noise_case.data.inflow_quality.table.filter(
         pl.col("entity_type") == "hydro"
     )
@@ -346,13 +350,14 @@ def test_white_noise_scenarios_keep_the_declared_correlation_within_standard_err
     z: dict[str, float] = {}
     for first, second in itertools.combinations(range(len(PLANTS)), 2):
         plant, peer = PLANTS[first], PLANTS[second]
+        compared, season_ids = _compared(scenarios, first)
         errors = cluster_standard_errors(
-            compared[:, :, first],
-            scenarios.compared_season_ids(),
+            compared,
+            season_ids,
             scenarios.weights,
             CYCLE_LENGTH,
             "spatial_correlation",
-            peer=compared[:, :, second],
+            peer=_compared(scenarios, second)[0],
         )
         for season, error in enumerate(errors.tolist()):
             cell = f"spatial_correlation pair=({plant}, {peer}) season={season:02d}"

@@ -20,14 +20,15 @@ residual std ratio of each plant and season and the impulse response of the
 standardised process, from which :func:`implied_lagged_covariance` gives the
 covariance the model implies and :func:`amplitude_burn_in_occurrences` the
 warm-up that lets the initial state fade; :func:`choose_burn_in` picks the
-warm-up to apply, from the seeded initial state when it is readable.
+warm-up to apply, from the seeded initial state when it is readable, and
+:func:`plant_burn_in_occurrences` judges the warm-up of each plant on its own and
+:func:`group_burn_in_occurrences` that of each bus or aggregate on its own sum.
 :func:`model_side_rows` turns the covariance into the ``model`` rows of the
 indicator table.
 """
 
 from __future__ import annotations
 
-import bisect
 import dataclasses
 import functools
 import itertools
@@ -600,12 +601,13 @@ def burn_in_tolerances(n_eff: float) -> BurnInTolerances:
     return BurnInTolerances(1 / (2 * root), 1 / root, _BURN_IN_VARIANCE_TOLERANCE)
 
 
-def _tail_variance_fraction(
-    model: FittedInflowModel, response: ImpliedResponse, k: int
-) -> float:
-    """The largest, over plants with a response and over seasons, share of the
-    variance that terms ``k`` onwards carry: ``Σ_{j≥k} G²·Q_hh / Σ_j G²·Q_hh``,
-    ``Q_hh`` of the season the innovation entered."""
+def _tail_variance_shares(
+    model: FittedInflowModel, response: ImpliedResponse
+) -> np.ndarray:
+    """Per plant, shape ``(n_hydro, n_terms + 1)``: entry ``[h, k]`` is the largest,
+    over seasons, share of the variance that terms ``k`` onwards carry,
+    ``Σ_{j≥k} G²·Q_hh / Σ_j G²·Q_hh``, ``Q_hh`` of the season the innovation
+    entered. NaN for a plant without a response; 0 at ``k = n_terms``."""
     has_response = _with_response(response)
     n_season, n_terms = model.cycle_length, response.response.shape[2]
     noise_variance = np.diagonal(model.noise_covariance, axis1=1, axis2=2)
@@ -613,7 +615,44 @@ def _tail_variance_fraction(
     terms = response.response[:, has_response] ** 2 * np.moveaxis(
         noise_variance[:, has_response][entered], 1, 2
     )
-    return float((terms[:, :, k:].sum(axis=2) / terms.sum(axis=2)).max(initial=0.0))
+    tail = np.zeros((*terms.shape[:2], n_terms + 1))
+    tail[..., :n_terms] = terms[..., ::-1].cumsum(axis=2)[..., ::-1]
+    shares = np.full((model.hydro_ids.size, n_terms + 1), np.nan)
+    shares[has_response] = (tail / tail[..., :1]).max(axis=0)
+    return shares
+
+
+def _first_passing(
+    model: FittedInflowModel,
+    response: ImpliedResponse,
+    passes: np.ndarray,
+    candidates: np.ndarray,
+    cap: int,
+) -> np.ndarray:
+    """The burn-in of each plant of *model*, shape ``(n_hydro,)``.
+
+    A plant with a response and dynamics takes the first of *candidates* its row of
+    *passes* holds, *cap* when none; one with a response and no dynamics takes 0,
+    and one without a response two cycles.
+    """
+    first = np.where(passes.any(axis=1), candidates[passes.argmax(axis=1)], cap)
+    has_dynamics = model.psi.any(axis=(0, 2))
+    return np.where(
+        _with_response(response),
+        np.where(has_dynamics, first, 0),
+        2 * model.cycle_length,
+    )
+
+
+def _amplitude_burn_ins(
+    model: FittedInflowModel, response: ImpliedResponse, tolerance: float
+) -> np.ndarray:
+    shares = _tail_variance_shares(model, response)
+    candidates = np.arange(
+        model.cycle_length, shares.shape[1], model.cycle_length, dtype=np.int64
+    )
+    passes = np.sqrt(shares[:, candidates]) <= tolerance
+    return _first_passing(model, response, passes, candidates, int(candidates[-1]))
 
 
 def amplitude_burn_in_occurrences(
@@ -631,18 +670,8 @@ def amplitude_burn_in_occurrences(
     """
     if not tolerance > 0:
         raise ValueError(f"tolerance must be positive, got {tolerance}")
-    if not model.psi[:, _with_response(response)].any():
-        return 0
-    n_season = model.cycle_length
-    candidates = range(n_season, response.response.shape[2] + 1, n_season)
-    first = bisect.bisect_left(
-        candidates,
-        True,
-        key=lambda k: (
-            math.sqrt(_tail_variance_fraction(model, response, k)) <= tolerance
-        ),
-    )
-    return candidates[first]
+    burn_ins = _amplitude_burn_ins(model, response, tolerance)
+    return int(burn_ins[_with_response(response)].max(initial=0))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -659,6 +688,12 @@ class BurnIn:
     conditional_mean_occurrences: int | None
     #: ``None`` without a fitted model.
     tolerances: BurnInTolerances | None
+
+    @property
+    def scope(self) -> Literal["entity", "global"]:
+        """``entity`` when the rule judges each entity on its own, ``global`` when
+        one value stands for all."""
+        return "entity" if self.rule in ("conditional_mean", "amplitude") else "global"
 
 
 def _check_burn_in_position(
@@ -702,6 +737,55 @@ def _standardized_lags(
     return z
 
 
+def _conditional_mean_path(
+    model: FittedInflowModel,
+    response: ImpliedResponse,
+    seeded_lags: pl.DataFrame,
+    first_season_id: int,
+    horizon: int,
+) -> np.ndarray:
+    """``E[z_t] = Σ_τ ψ*ᵉᶠᶠ[m_t, τ-1] · E[z_{t-τ}]`` for ``t = 0 .. horizon - 1``
+    from season *first_season_id*, shape ``(horizon, n_hydro)``, started from the
+    standardised *seeded_lags*. NaN for a plant without a response."""
+    active = _with_response(response)
+    psi = model.psi[:, active]
+    n_season, n_lag = model.cycle_length, model.psi.shape[2]
+    path = np.zeros((n_lag + horizon, psi.shape[1]))
+    path[:n_lag] = _standardized_lags(model, seeded_lags, first_season_id)[::-1, active]
+    for t in range(horizon):
+        path[n_lag + t] = np.einsum(
+            "hk,kh->h",
+            psi[(first_season_id + t) % n_season],
+            path[t : n_lag + t][::-1],
+        )
+    expected = np.full((horizon, model.hydro_ids.size), np.nan)
+    expected[:, active] = path[n_lag:]
+    return expected
+
+
+def _conditional_mean_burn_ins(
+    model: FittedInflowModel,
+    response: ImpliedResponse,
+    seeded_lags: pl.DataFrame,
+    first_season_id: int,
+    horizon: int,
+    tolerances: BurnInTolerances,
+) -> np.ndarray:
+    n_season = model.cycle_length
+    path = _conditional_mean_path(
+        model, response, seeded_lags, first_season_id, horizon
+    )
+    peak_from = np.maximum.accumulate(np.abs(path[::-1]), axis=0)[::-1]
+    shares = _tail_variance_shares(model, response)
+    candidates = np.arange(0, horizon, n_season, dtype=np.int64)
+    passes = (peak_from[candidates] <= tolerances.mean).T & (
+        shares[:, np.minimum(candidates, shares.shape[1] - 1)] <= tolerances.variance
+    )
+    return _first_passing(
+        model, response, passes, candidates, candidates.size * n_season
+    )
+
+
 def conditional_mean_burn_in_occurrences(
     model: FittedInflowModel,
     response: ImpliedResponse,
@@ -734,29 +818,170 @@ def conditional_mean_burn_in_occurrences(
         ValueError: *horizon* not positive or *first_season_id* outside the cycle.
     """
     _check_burn_in_position(first_season_id, horizon, model.cycle_length)
-    active = _with_response(response)
-    psi = model.psi[:, active]
-    if not psi.any():
-        return 0
-    n_season, n_lag = model.cycle_length, model.psi.shape[2]
-    path = np.zeros((n_lag + horizon, psi.shape[1]))
-    path[:n_lag] = _standardized_lags(model, seeded_lags, first_season_id)[::-1, active]
-    for t in range(horizon):
-        path[n_lag + t] = np.einsum(
-            "hk,kh->h",
-            psi[(first_season_id + t) % n_season],
-            path[t : n_lag + t][::-1],
-        )
-    peak_from = np.maximum.accumulate(np.abs(path[n_lag:]).max(axis=1)[::-1])[::-1]
-    first = bisect.bisect_left(
-        range(0, horizon, n_season),
-        True,
-        key=lambda k: (
-            peak_from[k] <= tolerances.mean
-            and _tail_variance_fraction(model, response, k) <= tolerances.variance
-        ),
+    burn_ins = _conditional_mean_burn_ins(
+        model, response, seeded_lags, first_season_id, horizon, tolerances
     )
-    return first * n_season
+    return int(burn_ins[_with_response(response)].max(initial=0))
+
+
+def plant_burn_in_occurrences(
+    model: FittedInflowModel,
+    response: ImpliedResponse,
+    hydro_ids: Iterable[int],
+    seeded_lags: pl.DataFrame | None,
+    first_season_id: int,
+    horizon: int,
+    tolerances: BurnInTolerances,
+) -> np.ndarray:
+    """The warm-up of each plant of *hydro_ids* judged on its own, int64 and aligned
+    with *hydro_ids*: a multiple of the cycle length that may exceed *horizon*.
+
+    - a plant outside *model* or without a response (not stationary, not
+      computable): two cycles;
+    - a plant with a response and no dynamics, every coefficient zero: 0;
+    - any other plant: with non-empty *seeded_lags*, the rule of
+      :func:`conditional_mean_burn_in_occurrences` on its own conditional mean and
+      tail variance share; with *seeded_lags* ``None`` or empty, the rule of
+      :func:`amplitude_burn_in_occurrences` at ``tolerances.amplitude`` on its own
+      tail variance share.
+
+    Raises:
+        ValueError: *horizon* not positive or *first_season_id* outside the cycle.
+    """
+    _check_burn_in_position(first_season_id, horizon, model.cycle_length)
+    if seeded_lags is None or seeded_lags.is_empty():
+        burn_ins = _amplitude_burn_ins(model, response, tolerances.amplitude)
+    else:
+        burn_ins = _conditional_mean_burn_ins(
+            model, response, seeded_lags, first_season_id, horizon, tolerances
+        )
+    by_id = dict(zip(model.hydro_ids.tolist(), burn_ins.tolist(), strict=True))
+    return np.array(
+        [by_id.get(int(h), 2 * model.cycle_length) for h in hydro_ids], dtype=np.int64
+    )
+
+
+def _group_tail_terms(
+    model: FittedInflowModel,
+    response: ImpliedResponse,
+    groups: Mapping[int, Sequence[int]],
+) -> dict[int, np.ndarray]:
+    """``T_g[m, j] = aᵀ·Q_{(m−j) mod c}·a`` per group, ``a = M_g ∘ σ_m ∘ G_m(j)``,
+    of shape ``(cycle_length, n_terms)`` in (m³/s)². A member without a response, or
+    whose std is not finite in season ``m``, is zeroed out of ``a`` there."""
+    n_season, n_terms = model.cycle_length, response.response.shape[2]
+    has_response = _with_response(response)
+    members = {
+        group: np.flatnonzero(np.isin(model.hydro_ids, list(ids)) & has_response)
+        for group, ids in groups.items()
+    }
+    terms = {group: np.zeros((n_season, n_terms)) for group in groups}
+    entered = (np.arange(n_season)[:, None] - np.arange(n_terms)) % n_season
+    for season in range(n_season):
+        std = model.std[season]
+        scaled = np.where(
+            (has_response & np.isfinite(std))[:, None],
+            std[:, None] * response.response[season],
+            0.0,
+        )
+        for noise_season in range(n_season):
+            columns = np.flatnonzero(entered[season] == noise_season)
+            for group, rows in members.items():
+                weighted = scaled[np.ix_(rows, columns)]
+                covariance = model.noise_covariance[noise_season][np.ix_(rows, rows)]
+                terms[group][season, columns] = (
+                    (covariance @ weighted) * weighted
+                ).sum(axis=0)
+    return terms
+
+
+def group_burn_in_occurrences(
+    model: FittedInflowModel,
+    response: ImpliedResponse,
+    groups: Mapping[int, Sequence[int]],
+    seeded_lags: pl.DataFrame | None,
+    first_season_id: int,
+    horizon: int,
+    tolerances: BurnInTolerances,
+) -> dict[int, int]:
+    """The warm-up of each group of *groups*, group id to member hydro ids, judged on
+    the sum of its members: a multiple of the cycle length that may exceed *horizon*.
+
+    The term ``j`` of season ``m`` carries ``T_g[m, j] = aᵀ·Q_{(m−j) mod c}·a`` with
+    ``a = M_g ∘ σ_m ∘ G_m(j)`` in (m³/s)², ``V_g[m] = Σ_j T_g[m, j]`` is the variance
+    of the sum, and ``S_g(k) = max_m Σ_{j≥k} T_g[m, j] / V_g[m]`` is the tail variance
+    share from ``k``. The bias of the sum at occurrence ``t`` is ``b_g(t) = Σ_{h∈g}
+    σ_{h,m_t}·E[z_{h,t}] / √V_g[m_t]``, ``E[z]`` as in
+    :func:`conditional_mean_burn_in_occurrences` and ``m_t`` the season of ``t``. A
+    member whose std is not finite in a season is left out of ``V_g``, ``b_g`` and
+    ``S_g`` there, and a season of zero variance has share 0 and bias 0.
+
+    - with *seeded_lags* ``None`` or empty: the first multiple of the cycle length
+      from one cycle on with ``√S_g(k) <= tolerances.amplitude``;
+    - otherwise: the first multiple of the cycle length below *horizon* with
+      ``|b_g(t)| <= tolerances.mean`` for every ``t >= k`` and ``S_g(k) <=
+      tolerances.variance``, or the first multiple at or beyond *horizon*;
+    - 0 when no member with a response has dynamics;
+    - a member outside *model* or without a response is left out and floors the
+      group at two cycles, which is all a group with no such member gets.
+
+    Raises:
+        ValueError: *horizon* not positive, *first_season_id* outside the cycle, or a
+            group with no member.
+    """
+    _check_burn_in_position(first_season_id, horizon, model.cycle_length)
+    for group, ids in groups.items():
+        if not ids:
+            raise ValueError(f"group {group} has no member")
+    n_season, n_terms = model.cycle_length, response.response.shape[2]
+    has_response = _with_response(response)
+    seasons = (first_season_id + np.arange(horizon)) % n_season
+    if seeded_lags is None or seeded_lags.is_empty():
+        candidates = np.arange(n_season, n_terms + 1, n_season, dtype=np.int64)
+        cap = n_terms
+        weighted = None
+    else:
+        candidates = np.arange(0, horizon, n_season, dtype=np.int64)
+        cap = candidates.size * n_season
+        weighted = np.where(
+            (has_response & np.isfinite(model.std))[seasons],
+            model.std[seasons]
+            * _conditional_mean_path(
+                model, response, seeded_lags, first_season_id, horizon
+            ),
+            0.0,
+        )
+    burn_ins: dict[int, int] = {}
+    for group, terms in _group_tail_terms(model, response, groups).items():
+        ids = list(groups[group])
+        in_group = np.isin(model.hydro_ids, ids)
+        tail = np.zeros((n_season, n_terms + 1))
+        tail[:, :n_terms] = terms[:, ::-1].cumsum(axis=1)[:, ::-1]
+        variance = tail[:, :1]
+        shares = np.divide(
+            tail, variance, out=np.zeros_like(tail), where=variance > 0
+        ).max(axis=0)
+        reached = shares[np.minimum(candidates, n_terms)]
+        if weighted is None:
+            passes = np.sqrt(reached) <= tolerances.amplitude
+        else:
+            spread = np.sqrt(variance[seasons, 0].clip(0.0))
+            bias = np.divide(
+                weighted[:, in_group].sum(axis=1),
+                spread,
+                out=np.zeros(horizon),
+                where=spread > 0,
+            )
+            peak_from = np.maximum.accumulate(np.abs(bias)[::-1])[::-1]
+            passes = (peak_from[candidates] <= tolerances.mean) & (
+                reached <= tolerances.variance
+            )
+        first = int(candidates[passes.argmax()]) if passes.any() else cap
+        has_dynamics = model.psi[:, in_group & has_response].any()
+        burn_in = first if has_dynamics else 0
+        left_out = not np.isin(ids, model.hydro_ids[has_response]).all()
+        burn_ins[group] = max(burn_in, 2 * n_season) if left_out else burn_in
+    return burn_ins
 
 
 def choose_burn_in(

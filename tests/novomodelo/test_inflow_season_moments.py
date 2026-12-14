@@ -1,9 +1,10 @@
 """Tests for :func:`season_moment_rows`, the weighted season-moment kernel.
 
 Every moment divides by the weight sum, never by N-1. The kernel reads only
-the compared occurrences, renormalises the trajectory weights over the valid
-cells of each (season, entity) group, and reports a group it cannot summarise
-as a null with its reason.
+the compared occurrences of each entity, from its own ``compare_start``,
+renormalises the trajectory weights over the valid cells of each (season,
+entity) group, and reports a group it cannot summarise as a null with its
+reason.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ def _set(
     weights: npt.ArrayLike | None = None,
     season_ids: npt.ArrayLike | None = None,
     cycle_length: int = 1,
-    compare_start: int = 0,
+    compare_start: int | npt.ArrayLike = 0,
 ) -> InflowScenarioSet:
     cube = np.asarray(values, dtype=np.float64)
     return InflowScenarioSet.build(
@@ -234,3 +235,71 @@ def test_context_values_change_no_row() -> None:
     )
 
     assert season_moment_rows(changed).equals(season_moment_rows(inflow))
+
+
+def _own_start_reference(
+    inflow: InflowScenarioSet, entity: int, season: int
+) -> tuple[tuple[float, float, float, float], int]:
+    start = int(inflow.compare_start[entity])
+    at = inflow.season_ids[start:] == season
+    cells = inflow.values[:, start:, entity][:, at]
+    reference = weighted_moments_reference(
+        cells.ravel(), np.repeat(inflow.weights, cells.shape[1])
+    )
+    return reference, cells.size
+
+
+def _monthly_set(
+    rng: np.random.Generator, compare_start: npt.ArrayLike
+) -> InflowScenarioSet:
+    n_entities = len(np.atleast_1d(compare_start))
+    return _set(
+        rng.normal(100.0, 40.0, size=(5, 36, n_entities)),
+        weights=[0.25, 0.25, 0.125, 0.125, 0.25],
+        season_ids=np.arange(36) % 12,
+        cycle_length=12,
+        compare_start=compare_start,
+    )
+
+
+def _assert_each_entity_matches_its_own_start(inflow: InflowScenarioSet) -> None:
+    frame = season_moment_rows(inflow)
+    for entity, entity_id in enumerate(inflow.entity_ids.tolist()):
+        for season in range(12):
+            reference, size = _own_start_reference(inflow, entity, season)
+            for indicator, expected in zip(MOMENTS, reference, strict=True):
+                row = _row(frame, indicator, entity_id=entity_id, season_id=season)
+                assert row["sample_size"] == size
+                assert row["null_reason"] is None
+                assert row["value"] == pytest.approx(expected, rel=0, abs=1e-9)
+
+
+def test_each_entity_is_compared_from_its_own_start() -> None:
+    inflow = _monthly_set(np.random.default_rng(31), [0, 12])
+
+    frame = season_moment_rows(inflow)
+
+    assert _row(frame, "mean", entity_id=1)["sample_size"] == 15
+    assert _row(frame, "mean", entity_id=2)["sample_size"] == 10
+    _assert_each_entity_matches_its_own_start(inflow)
+
+
+def test_rows_follow_each_entity_when_the_starts_interleave() -> None:
+    inflow = _monthly_set(np.random.default_rng(37), [12, 0, 24, 12])
+
+    _assert_each_entity_matches_its_own_start(inflow)
+
+
+def test_an_entity_without_compared_occurrences_is_an_insufficient_sample() -> None:
+    inflow = _monthly_set(np.random.default_rng(41), [0, 36])
+
+    frame = season_moment_rows(inflow)
+
+    empty = frame.filter(pl.col("entity_id") == 2)
+    assert empty.height == len(MOMENTS) * 12
+    assert empty["value"].null_count() == empty.height
+    assert empty["null_reason"].unique().to_list() == ["insufficient_sample"]
+    assert empty["sample_size"].unique().to_list() == [0]
+    assert frame.filter(pl.col("entity_id") == 1).equals(
+        season_moment_rows(inflow.select_entities([1]))
+    )

@@ -11,9 +11,12 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+from novomodelo_bridge.novomodelo.inflow_dry_spells import sliding_windows
 from novomodelo_bridge.novomodelo.inflow_indicators import (
     InflowScenarioSet,
+    aggregate_entities,
     normalized_weights,
+    system_groups,
 )
 
 
@@ -33,7 +36,7 @@ def _build(
     entity_ids: npt.ArrayLike | None = None,
     cycle_length: int = 12,
     weights: npt.ArrayLike | None = None,
-    compare_start: int = 0,
+    compare_start: int | npt.ArrayLike = 0,
 ) -> InflowScenarioSet:
     cube = _cube() if values is None else values
     _, n_occurrences, n_entities = np.shape(cube)
@@ -52,7 +55,7 @@ def test_weights_are_kept_when_they_already_sum_to_one() -> None:
     inflow = _build(weights=[0.2, 0.3, 0.5])
 
     np.testing.assert_allclose(inflow.weights, [0.2, 0.3, 0.5], rtol=0, atol=1e-15)
-    assert inflow.compare_start == 0
+    assert inflow.compare_start.tolist() == [0, 0]
     assert inflow.values.flags.writeable is False
 
 
@@ -190,8 +193,7 @@ def test_build_refuses_a_compare_start_outside_the_occurrences(
 def test_compare_start_may_equal_the_number_of_occurrences() -> None:
     inflow = _build(compare_start=4)
 
-    assert inflow.compared_values().shape == (3, 0, 2)
-    assert inflow.compared_season_ids().shape == (0,)
+    assert inflow.compare_start.tolist() == [4, 4]
 
 
 def test_with_compare_start_keeps_every_occurrence_as_context() -> None:
@@ -206,9 +208,7 @@ def test_with_compare_start_keeps_every_occurrence_as_context() -> None:
     np.testing.assert_array_equal(marked.weights, inflow.weights)
     assert marked.origin == inflow.origin
     assert marked.cycle_length == inflow.cycle_length
-    assert marked.compare_start == 2
-    assert marked.compared_values().shape[1] == 3
-    np.testing.assert_array_equal(marked.compared_season_ids(), inflow.season_ids[2:])
+    assert marked.compare_start.tolist() == [2, 2]
 
 
 def test_with_compare_start_zero_restores_the_whole_set() -> None:
@@ -216,9 +216,8 @@ def test_with_compare_start_zero_restores_the_whole_set() -> None:
 
     restored = inflow.with_compare_start(3).with_compare_start(0)
 
-    assert restored.compare_start == 0
+    assert restored.compare_start.tolist() == [0, 0]
     np.testing.assert_array_equal(restored.values, inflow.values)
-    assert restored.compared_values().shape == inflow.values.shape
 
 
 def test_with_compare_start_past_the_occurrences_leaves_only_context() -> None:
@@ -226,7 +225,7 @@ def test_with_compare_start_past_the_occurrences_leaves_only_context() -> None:
 
     marked = inflow.with_compare_start(5)
 
-    assert marked.compared_values().shape[1] == 0
+    assert marked.compare_start.tolist() == [5, 5]
     assert marked.values.shape[1] == 5
 
 
@@ -238,14 +237,83 @@ def test_with_compare_start_refuses_a_start_outside_the_occurrences() -> None:
             inflow.with_compare_start(start)
 
 
-def test_compared_values_is_a_read_only_view_of_the_cube() -> None:
-    inflow = _build(compare_start=1)
+def test_an_int_start_becomes_one_start_per_entity() -> None:
+    inflow = _build(values=_cube(2, 36, 3), compare_start=12)
 
-    compared = inflow.compared_values()
+    assert inflow.compare_start.tolist() == [12, 12, 12]
+    assert inflow.compare_start.dtype == np.int64
+    assert inflow.compare_start.flags.writeable is False
 
-    assert np.shares_memory(compared, inflow.values)
-    assert compared.flags.writeable is False
-    np.testing.assert_array_equal(compared, inflow.values[:, 1:, :])
+
+def test_a_new_start_shares_the_cube() -> None:
+    original = _build(values=_cube(2, 36, 3), weights=[0.4, 0.6])
+
+    result = original.with_compare_start([0, 12, 36])
+
+    assert result.compare_start.tolist() == [0, 12, 36]
+    assert result.compare_start.flags.writeable is False
+    assert result.values is original.values
+    assert result.season_ids is original.season_ids
+    assert result.entity_ids is original.entity_ids
+    assert result.weights is original.weights
+    assert original.compare_start.tolist() == [0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        pytest.param([0, 12], id="wrong-shape"),
+        pytest.param(37, id="past-the-occurrences"),
+        pytest.param(-1, id="negative"),
+        pytest.param([0, 12.0, 24], id="float"),
+        pytest.param([[0, 12, 24]], id="two-dimensional"),
+    ],
+)
+def test_a_start_outside_the_occurrences_is_refused(start: npt.ArrayLike) -> None:
+    inflow = _build(values=_cube(2, 36, 3))
+
+    with pytest.raises(ValueError, match="compare_start"):
+        _build(values=_cube(2, 36, 3), compare_start=start)
+    with pytest.raises(ValueError, match="compare_start"):
+        inflow.with_compare_start(start)
+
+
+def test_a_start_is_a_copy_of_the_callers_array() -> None:
+    start = np.array([0, 12, 24])
+
+    inflow = _build(values=_cube(2, 36, 3), compare_start=start)
+
+    assert start.flags.writeable is True
+    start[0] = 5
+    assert inflow.compare_start.tolist() == [0, 12, 24]
+
+
+def test_selecting_entities_keeps_their_starts() -> None:
+    inflow = _build(
+        values=_cube(2, 36, 3), entity_ids=[1, 2, 3], compare_start=[0, 12, 24]
+    )
+
+    selected = inflow.select_entities([3, 1])
+
+    assert selected.entity_ids.tolist() == [1, 3]
+    assert selected.compare_start.tolist() == [0, 24]
+    assert selected.compare_start.flags.writeable is False
+
+
+def test_unequal_starts_are_refused_where_one_start_is_read() -> None:
+    inflow = _build(values=_cube(1, 36, 2), compare_start=[0, 12])
+
+    with pytest.raises(ValueError, match="per entity"):
+        aggregate_entities(inflow, system_groups(inflow.entity_ids.tolist()))
+    with pytest.raises(ValueError, match="one trajectory with compare_start 0"):
+        sliding_windows(inflow, 24, 12, 0)
+
+
+def test_a_set_without_entities_has_no_start_to_disagree() -> None:
+    inflow = _build(values=_cube(2, 5, 3)).select_entities([])
+
+    assert inflow.compare_start.shape == (0,)
+    assert aggregate_entities(inflow, {}).compare_start.shape == (0,)
 
 
 def test_select_entities_keeps_compare_start_and_returns_ids_in_ascending_order() -> (
@@ -259,7 +327,7 @@ def test_select_entities_keeps_compare_start_and_returns_ids_in_ascending_order(
 
     np.testing.assert_array_equal(only_seven.entity_ids, [7])
     np.testing.assert_array_equal(only_seven.values[..., 0], inflow.values[..., 1])
-    assert only_seven.compare_start == 2
+    assert only_seven.compare_start.tolist() == [2]
     np.testing.assert_array_equal(only_seven.weights, inflow.weights)
 
     reordered = inflow.select_entities([9, 4])

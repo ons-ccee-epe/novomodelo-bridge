@@ -1,8 +1,9 @@
 """Tests for :func:`correlation_rows`, the weighted spatial-correlation kernel.
 
-A cell is a (trajectory, occurrence) of a season at ``t >= compare_start`` where
-both entities of the pair are present; mean and std of each entity are taken
-over the cells of its pair. ``tests.inflow_quality_oracle.weighted_pearson_reference``
+A cell is a (trajectory, occurrence) of a season at ``t`` from the pair's start,
+the later of its two entities' ``compare_start``, where both entities of the
+pair are present; mean and std of each entity are taken over the cells of its
+pair. ``tests.inflow_quality_oracle.weighted_pearson_reference``
 is the independent loop implementation the kernel is held to.
 """
 
@@ -35,7 +36,7 @@ def _build(
     *,
     cycle_length: int = 12,
     weights: npt.ArrayLike | None = None,
-    compare_start: int = 0,
+    compare_start: int | npt.ArrayLike = 0,
     entity_ids: npt.ArrayLike | None = None,
 ) -> InflowScenarioSet:
     cube = np.asarray(values, dtype=np.float64)
@@ -79,7 +80,7 @@ def _reference(
             float(inflow.weights[c]),
         )
         for c in range(inflow.values.shape[0])
-        for t in range(inflow.compare_start, inflow.values.shape[1])
+        for t in range(int(inflow.compare_start[[i, j]].max()), inflow.values.shape[1])
         if inflow.season_ids[t] == season
     ]
     present = sum(not (math.isnan(a) or math.isnan(b)) for a, b, _ in cells)
@@ -323,3 +324,69 @@ def test_fewer_than_two_entities_have_no_rows(n_entities: int) -> None:
 
     assert frame.height == 0
     assert frame.schema == KERNEL_SCHEMA
+
+
+def test_each_pair_starts_at_its_later_entity() -> None:
+    rng = np.random.default_rng(SEED)
+    n_trajectories = 40
+    inflow = _build(
+        rng.normal(100.0, 40.0, size=(n_trajectories, 36, 3)),
+        weights=rng.uniform(0.1, 1.0, size=n_trajectories),
+        compare_start=[0, 12, 24],
+    )
+
+    frame = correlation_rows(inflow, SPATIAL)
+
+    _assert_matches_reference(inflow)
+    pairs = {(0, 1): (12, 2), (0, 2): (24, 1), (1, 2): (24, 1)}
+    for (i, j), (start, per_trajectory) in pairs.items():
+        at = inflow.season_ids[start:] == 0
+        own = inflow.values[:, start:, i][:, at]
+        peer = inflow.values[:, start:, j][:, at]
+        row = _row(frame, season_id=0, entity_id=i + 1, peer_entity_id=j + 1)
+        assert row["sample_size"] == n_trajectories * per_trajectory
+        assert row["value"] == pytest.approx(
+            weighted_pearson_reference(
+                own.ravel(), peer.ravel(), np.repeat(inflow.weights, own.shape[1])
+            ),
+            rel=0,
+            abs=1e-12,
+        )
+
+
+def test_equal_starts_keep_the_single_covariance() -> None:
+    values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(20, 36, 3))
+
+    shifted = correlation_rows(_build(values, compare_start=12), SPATIAL)
+
+    assert shifted.equals(correlation_rows(_build(values[:, 12:]), SPATIAL))
+
+
+def test_a_pair_without_compared_cells_is_an_insufficient_sample() -> None:
+    values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(10, 36, 2))
+
+    frame = correlation_rows(_build(values, compare_start=[0, 36]), SPATIAL)
+
+    assert frame.height == 12
+    assert frame["value"].null_count() == 12
+    assert frame["null_reason"].unique().to_list() == ["insufficient_sample"]
+    assert frame["sample_size"].unique().to_list() == [0]
+
+
+@pytest.mark.parametrize("starts", [[0, 12, 12], [0, 0, 12]])
+def test_a_nan_before_a_pair_start_does_not_reach_the_pair(starts: list[int]) -> None:
+    values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(30, 36, 3))
+    gapped = values.copy()
+    gapped[3, 5, 0] = np.nan
+
+    inflow = _build(gapped, compare_start=starts)
+
+    frame = correlation_rows(inflow, SPATIAL)
+
+    _assert_matches_reference(inflow)
+    complete = correlation_rows(_build(values, compare_start=starts), SPATIAL)
+    for i, j in itertools.combinations(range(3), 2):
+        if max(starts[i], starts[j]) > 5:
+            for season in range(12):
+                key = {"season_id": season, "entity_id": i + 1, "peer_entity_id": j + 1}
+                assert _row(frame, **key) == _row(complete, **key)

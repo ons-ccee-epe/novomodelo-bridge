@@ -122,7 +122,7 @@ def test_cube_holds_the_first_block_inflow_of_each_scenario_stage_and_plant(
     assert scenarios.values.shape == (3, 4, 2)
     np.testing.assert_allclose(scenarios.values, expected, rtol=1e-12)
     assert scenarios.origin == "simulation"
-    assert scenarios.compare_start == 0
+    assert scenarios.compare_start.tolist() == [0, 0]
     assert scenarios.season_ids.tolist() == [0, 1, 2, 3]
     assert scenarios.entity_ids.tolist() == list(HYDROS)
     assert scenarios.cycle_length == 4
@@ -188,7 +188,7 @@ def test_a_season_that_returns_after_another_starts_a_new_occurrence(
     _write_scenarios(
         tmp_path,
         [0],
-        lambda sc: [_row(s, 0, 1, v) for s, v in enumerate((10.0, 50.0, 7.0, 8.0))],
+        lambda _: [_row(s, 0, 1, v) for s, v in enumerate((10.0, 50.0, 7.0, 8.0))],
     )
 
     scenarios = _read_set(tmp_path)
@@ -219,7 +219,7 @@ def test_stages_outside_stages_json_are_left_out_and_unsimulated_ones_stay_nan(
     _write_scenarios(
         tmp_path,
         [0],
-        lambda sc: [_row(s, 0, 1, 10.0 + s) for s in (0, 1, 5)],
+        lambda _: [_row(s, 0, 1, 10.0 + s) for s in (0, 1, 5)],
     )
 
     scenarios = _read_set(tmp_path)

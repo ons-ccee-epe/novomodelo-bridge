@@ -245,6 +245,67 @@ def test_context_occurrences_do_not_extend_a_spell_across_the_compare_start() ->
     )
 
 
+def _two_entities_with_dry_cells(dry: dict[int, float]) -> npt.NDArray[np.float64]:
+    column = np.full(36, 12.0)
+    for index, value in dry.items():
+        column[index] = value
+    return np.stack([column, column], axis=1)[None, :, :]
+
+
+def test_each_entity_is_measured_from_its_own_start() -> None:
+    cube = _two_entities_with_dry_cells(
+        {3: 5.0, 4: 5.0, 5: 5.0, 25: 5.0, 26: 5.0, 27: 5.0}
+    )
+    inflow = _set(cube).with_compare_start([0, 24])
+
+    frame = _rows(inflow)
+
+    assert _values(frame, 2) == pytest.approx(
+        {
+            "dry_spell_frequency": 1.0,
+            "dry_spell_duration_mean": 3.0,
+            "dry_spell_deficit_mean": 15.0,
+            "dry_spell_intensity_mean": 5.0,
+            "dry_spell_censored_fraction": 0.0,
+        },
+        abs=1e-12,
+    )
+    assert _row(frame, "dry_spell_frequency", 2)["sample_size"] == 1
+    assert _row(frame, "dry_spell_frequency", 1)["value"] == pytest.approx(2 / 3)
+    assert _row(frame, "dry_spell_frequency", 1)["sample_size"] == 2
+
+
+def test_a_spell_crossing_an_entity_start_is_censored_for_that_entity() -> None:
+    cube = _two_entities_with_dry_cells({index: 5.0 for index in range(22, 27)})
+    inflow = _set(cube).with_compare_start([0, 24])
+
+    frame = _rows(inflow)
+
+    assert _row(frame, "dry_spell_censored_fraction", 1)["value"] == 0.0
+    assert _row(frame, "dry_spell_duration_mean", 1)["value"] == pytest.approx(5.0)
+    assert _row(frame, "dry_spell_censored_fraction", 2)["value"] == 1.0
+    assert _row(frame, "dry_spell_frequency", 2)["value"] == 0.0
+    assert _row(frame, "dry_spell_duration_mean", 2)["null_reason"] == (
+        "insufficient_sample"
+    )
+
+
+def test_an_entity_without_compared_occurrences_has_no_dry_spells() -> None:
+    cube = _two_entities_with_dry_cells({3: 5.0, 4: 5.0, 5: 5.0})
+    inflow = _set(cube).with_compare_start([0, 36])
+
+    frame = _rows(inflow)
+
+    for indicator in INDICATORS:
+        row = _row(frame, indicator, 2)
+        assert (row["value"], row["sample_size"], row["null_reason"]) == (
+            None,
+            0,
+            "insufficient_sample",
+        )
+    assert _row(frame, "dry_spell_frequency", 1)["value"] == pytest.approx(1 / 3)
+
+
 def test_a_nan_cell_ends_the_run_and_censors_the_spells_beside_it() -> None:
     series = list(FLAT_YEAR)
     series[6] = NAN
@@ -440,7 +501,7 @@ def test_sliding_windows_cut_the_record_every_cycle_with_equal_weights() -> None
             windows.values[k], history.values[0, 12 * k : 12 * k + 24]
         )
     np.testing.assert_allclose(windows.weights, 0.25)
-    assert windows.compare_start == 0
+    assert windows.compare_start.tolist() == [0]
     assert windows.origin == "inflow_history"
     assert windows.cycle_length == 12
     np.testing.assert_array_equal(windows.entity_ids, history.entity_ids)

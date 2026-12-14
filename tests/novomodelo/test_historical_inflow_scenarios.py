@@ -178,7 +178,7 @@ def test_the_set_is_one_trajectory_of_weight_one_that_compares_every_occurrence(
     assert scenarios.origin == "inflow_history"
     assert scenarios.values.shape == (1, 24, 1)
     assert scenarios.weights.tolist() == [1.0]
-    assert scenarios.compare_start == 0
+    assert scenarios.compare_start.tolist() == [0]
     assert scenarios.cycle_length == 12
     assert scenarios.entity_ids.tolist() == [3]
     assert scenarios.season_ids.tolist() == list(range(12)) * 2

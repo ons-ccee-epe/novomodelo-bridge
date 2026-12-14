@@ -1,10 +1,11 @@
 """Tests for :func:`autocorrelation_rows`, the weighted periodic autocorrelation kernel.
 
-A pair is an occurrence of a season from ``compare_start`` on and the cell
-``lag`` occurrences earlier in the same trajectory, which may be a context
-occurrence. Mean and std of each member come from the compared occurrences of
-its own season. ``tests.inflow_quality_oracle.periodic_acf_reference`` is the
-independent loop implementation the kernel is held to.
+A pair is an occurrence of a season from the entity's ``compare_start`` on and
+the cell ``lag`` occurrences earlier in the same trajectory, which may be a
+context occurrence. Mean and std of each member come from the compared
+occurrences of its own season.
+``tests.inflow_quality_oracle.periodic_acf_reference`` is the independent loop
+implementation the kernel is held to.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ def _build(
     *,
     cycle_length: int = 12,
     weights: npt.ArrayLike | None = None,
-    compare_start: int = 0,
+    compare_start: int | npt.ArrayLike = 0,
     season_ids: npt.ArrayLike | None = None,
     entity_ids: npt.ArrayLike | None = None,
 ) -> InflowScenarioSet:
@@ -69,7 +70,7 @@ def _reference(
         inflow.weights,
         inflow.cycle_length,
         max_lag,
-        inflow.compare_start,
+        int(inflow.compare_start[entity]),
     )
 
 
@@ -249,3 +250,56 @@ def test_max_lag_below_one_has_no_rows(max_lag: int) -> None:
 
     assert frame.height == 0
     assert frame.schema == KERNEL_SCHEMA
+
+
+def _monthly_set(compare_start: npt.ArrayLike, seed: int) -> InflowScenarioSet:
+    n_entities = len(np.atleast_1d(compare_start))
+    values = np.random.default_rng(seed).normal(100.0, 40.0, size=(5, 36, n_entities))
+    return _build(
+        values,
+        weights=[0.25, 0.25, 0.125, 0.125, 0.25],
+        compare_start=compare_start,
+    )
+
+
+def test_a_lag_partner_may_precede_the_entity_start() -> None:
+    inflow = _monthly_set([0, 12], SEED)
+
+    row = _row(autocorrelation_rows(inflow, 1), season_id=0, lag=1, entity_id=2)
+
+    expected, pairs = _reference(inflow, 1, 1)[0, 1]
+    assert pairs == 10
+    assert row["sample_size"] == 10
+    assert row["value"] == pytest.approx(expected, rel=0, abs=1e-12)
+
+
+def test_rows_follow_each_entity_when_the_starts_interleave() -> None:
+    rng = np.random.default_rng(SEED)
+    reasons: set[object] = set()
+    for _ in range(30):
+        n_trajectories = int(rng.integers(1, 21))
+        n_occurrences = int(rng.integers(24, 49))
+        values = rng.normal(100.0, 40.0, size=(n_trajectories, n_occurrences, 4))
+        values[rng.random(values.shape) < rng.choice([0.0, 0.2])] = np.nan
+        inflow = _build(
+            values,
+            weights=rng.uniform(0.05, 1.0, size=n_trajectories),
+            compare_start=rng.integers(0, n_occurrences + 1, size=4),
+        )
+        reasons |= _assert_matches_reference(inflow, 12)
+    assert None in reasons
+
+
+def test_an_entity_without_compared_occurrences_is_an_insufficient_sample() -> None:
+    inflow = _monthly_set([0, 36], SEED)
+
+    frame = autocorrelation_rows(inflow, 3)
+
+    empty = frame.filter(pl.col("entity_id") == 2)
+    assert empty.height == 12 * 3
+    assert empty["value"].null_count() == empty.height
+    assert empty["null_reason"].unique().to_list() == ["insufficient_sample"]
+    assert empty["sample_size"].unique().to_list() == [0]
+    assert frame.filter(pl.col("entity_id") == 1).equals(
+        autocorrelation_rows(inflow.select_entities([1]), 3)
+    )

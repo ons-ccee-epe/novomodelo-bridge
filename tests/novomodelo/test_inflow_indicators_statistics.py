@@ -157,16 +157,21 @@ def _z_by_cell(case: _Case, standard_errors: dict[_Key, float]) -> dict[str, flo
     return z
 
 
+def _compared(scenarios: InflowScenarioSet, e: int) -> tuple[np.ndarray, np.ndarray]:
+    s = int(scenarios.compare_start[e])
+    return scenarios.values[:, s:, e], scenarios.season_ids[s:]
+
+
 def _dynamic_standard_errors(case: _Case) -> dict[_Key, float]:
     scenarios = case.scenarios
-    compared = scenarios.compared_values()
-    context = scenarios.values[:, : scenarios.compare_start]
+    context = scenarios.values[:, : int(scenarios.compare_start[0])]
     errors: dict[_Key, float] = {}
     for column, plant in enumerate(_PLANTS):
+        compared, season_ids = _compared(scenarios, column)
         for indicator, lag in (("mean", None), ("std", None), ("autocorrelation", 1)):
             by_season = cluster_standard_errors(
-                compared[:, :, column],
-                scenarios.compared_season_ids(),
+                compared,
+                season_ids,
                 scenarios.weights,
                 _CYCLE,
                 indicator,
@@ -180,16 +185,16 @@ def _dynamic_standard_errors(case: _Case) -> dict[_Key, float]:
 
 def _spatial_standard_errors(case: _Case) -> dict[_Key, float]:
     scenarios = case.scenarios
-    compared = scenarios.compared_values()
     errors: dict[_Key, float] = {}
     for first, second in itertools.combinations(range(len(_PLANTS)), 2):
+        compared, season_ids = _compared(scenarios, first)
         by_season = cluster_standard_errors(
-            compared[:, :, first],
-            scenarios.compared_season_ids(),
+            compared,
+            season_ids,
             scenarios.weights,
             _CYCLE,
             "spatial_correlation",
-            peer=compared[:, :, second],
+            peer=_compared(scenarios, second)[0],
         )
         for season, error in enumerate(by_season):
             key = ("spatial_correlation", _PLANTS[first], _PLANTS[second], season, None)

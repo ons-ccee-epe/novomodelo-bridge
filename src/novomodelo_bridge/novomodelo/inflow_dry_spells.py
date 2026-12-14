@@ -54,13 +54,14 @@ def dry_spell_rows(
     and, within it, by the five indicators in the order below; ``season_id``,
     ``lag`` and ``peer_entity_id`` are null.
 
-    Only the compared occurrences are read. A trajectory weighs ``p_c``, its
-    weight renormalised over the trajectories with a compared cell present for
-    the entity, and each of its spells carries that weight.
+    Only the compared occurrences are read, those of each entity from its own
+    ``compare_start`` on. A trajectory weighs ``p_c``, its weight renormalised
+    over the trajectories with a compared cell present for the entity, and each
+    of its spells carries that weight.
 
     - ``dry_spell_frequency``: complete spells per cycle, ``sum(p_c * n_c)``
-      over ``n_compared / cycle_length``. It is ``0.0`` when no spell is
-      complete. ``sample_size`` counts the complete spells.
+      over the entity's ``n_compared / cycle_length``. It is ``0.0`` when no
+      spell is complete. ``sample_size`` counts the complete spells.
     - ``dry_spell_duration_mean``, ``dry_spell_deficit_mean`` and
       ``dry_spell_intensity_mean``: the weighted mean over the complete spells
       of the duration, the deficit and the per-spell deficit over duration, not
@@ -83,16 +84,14 @@ def dry_spell_rows(
         raise ValueError(
             f"reference_means must have shape {expected}, got {reference_means.shape}"
         )
-    compared = scenarios.compared_values()
-    thresholds = (
-        settings.threshold_factor * reference_means[scenarios.compared_season_ids()]
-    )
     usable = (np.isfinite(reference_means) & (reference_means > 0)).all(axis=0)
+    starts = scenarios.compare_start.tolist()
     rows = [
         _entity_rows(
             scenarios.weights,
-            compared[:, :, e],
-            thresholds[:, e],
+            scenarios.values[:, starts[e] :, e],
+            settings.threshold_factor
+            * reference_means[scenarios.season_ids[starts[e] :], e],
             scenarios.cycle_length,
         )
         if usable[e]
@@ -124,14 +123,14 @@ def sliding_windows(
     every occurrence of a window is compared. ``None`` when no window fits.
 
     Raises:
-        ValueError: when *scenarios* has more than one trajectory or a
-            ``compare_start`` other than 0, or when *length* or *step* is
+        ValueError: when *scenarios* has more than one trajectory or an entity
+            whose ``compare_start`` is not 0, or when *length* or *step* is
             below 1.
     """
-    if scenarios.values.shape[0] != 1 or scenarios.compare_start != 0:
+    if scenarios.values.shape[0] != 1 or (scenarios.compare_start != 0).any():
         raise ValueError(
             "sliding_windows needs one trajectory with compare_start 0, got "
-            f"{scenarios.values.shape[0]} and {scenarios.compare_start}"
+            f"{scenarios.values.shape[0]} and {scenarios.compare_start.tolist()}"
         )
     if length < 1 or step < 1:
         raise ValueError(f"length and step must be at least 1, got {length} and {step}")
