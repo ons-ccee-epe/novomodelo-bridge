@@ -185,16 +185,16 @@ wheels = [
 
 [[package]]
 name = "inewave"
-version = "1.18.0"
+version = "1.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cfinterface" },
     { name = "numpy" },
     { name = "pandas" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e7/1f/79f2d0e9a09e961cd0b2bc32162f0bef2fae2a93631d19064fbe6a016759/inewave-1.18.0.tar.gz", hash = "sha256:e18a14fa85a8647e4b5a212559d854aa7a3dd9bca2e0ddb4a8a3e9f1f8043b23", size = 14368632, upload-time = "2026-12-06T14:49:01.483Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/21/cc/48c76185b6061aec953e5ddb8c510df7c0c635fa94db4296fab2ab2375a9/inewave-1.18.1.tar.gz", hash = "sha256:61cb09e61bba4356dfd0a4f48ee13326b1bb216d05d5964c145da6858d4eb0b7", size = 14377190, upload-time = "2026-12-09T23:02:35.639Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/4a/2d0cf467b966e1788e5d283b1ccb77969e212dd677c84746d62101f362a1/inewave-1.18.0-py3-none-any.whl", hash = "sha256:8b0b061fe36bae53874ebe150aedcd5bbd917be5206b5f5da87f11c7725d509c", size = 477359, upload-time = "2026-12-06T14:48:59.377Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/12/a7f9a4762edb2e0124d8544a7b275b94a4678113f3063b69abfc4e2b51c8/inewave-1.18.1-py3-none-any.whl", hash = "sha256:ed656073d14a22c778b84f76e341e0dfc03eb063eaa6dfe5d14e77e0ff4df904", size = 478544, upload-time = "2026-12-09T23:02:33.979Z" },
 ]
 
 [[package]]
