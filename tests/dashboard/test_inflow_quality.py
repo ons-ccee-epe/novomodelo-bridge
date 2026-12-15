@@ -34,8 +34,12 @@ from novomodelo_bridge.dashboard.data import (
 )
 from novomodelo_bridge.dashboard.inflow_quality import (
     InflowQualityData,
+    _blank_entity_rows,
+    _EntityStarts,
     load_inflow_quality,
 )
+from novomodelo_bridge.novomodelo.inflow_dry_spells import DrySpellSettings
+from novomodelo_bridge.novomodelo.inflow_indicators import IndicatorContext
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INFLOW_INDICATORS_SCHEMA,
     METADATA_KEY,
@@ -491,6 +495,15 @@ def test_the_lag_depth_follows_the_smallest_entity_burn_in(tmp_path: Path) -> No
     assert quality.header["max_lag"] == STAGES - 2 * CYCLE - 1
 
 
+def test_the_lag_depth_follows_the_entity_that_starts_first(tmp_path: Path) -> None:
+    quality, _ = _load(_case(tmp_path, seeded_lags_z0={1: 5000.0, 2: 0.0, 3: 0.0}))
+
+    burn_ins = _synthetic_burn_ins(quality.table)
+    assert burn_ins["hydro", 1, None] == {2 * CYCLE}
+    assert burn_ins["hydro", 2, None] == {CYCLE}
+    assert quality.header["max_lag"] == CYCLE
+
+
 global_burn_in = pytest.mark.parametrize(
     ("scheme", "case_options", "burn_in"),
     [("external", {}, 0), (None, {"fitted_stages": None}, 2 * CYCLE)],
@@ -924,6 +937,34 @@ def test_every_entity_blank_is_listed_in_the_same_diagnostic(tmp_path: Path) -> 
         ["Plant", 3, "TUCURUI"],
     ]
     assert finding.title.endswith("(5)")
+
+
+def test_the_blank_entities_are_listed_by_level_then_id_with_the_id_as_missing_name() -> (
+    None
+):
+    by_level = {
+        "bus": {2: STAGES, 1: STAGES},
+        "hydro": {7: STAGES, 1: CYCLE},
+        "system": {0: STAGES},
+    }
+    context = IndicatorContext(
+        hydro_names={1: "FURNAS"},
+        bus_names={1: "SUDESTE"},
+        season_labels={},
+        hydro_bus={},
+        aggregate_ids=frozenset(),
+        max_lag=0,
+        dry_spell_settings=DrySpellSettings(),
+        dry_spell_window=None,
+        dry_spell_start_season=0,
+    )
+
+    assert _blank_entity_rows(_EntityStarts(by_level, by_level), STAGES, context) == [
+        ["SIN", "", "", STAGES],
+        ["Bus", 1, "SUDESTE", STAGES],
+        ["Bus", 2, "2", STAGES],
+        ["Plant", 7, "7", STAGES],
+    ]
 
 
 def test_a_model_without_a_stationary_plant_does_not_hand_the_synthetic_side_a_burn_in_of_zero(

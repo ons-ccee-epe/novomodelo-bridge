@@ -536,6 +536,29 @@ def test_group_edges_follow_the_member_rules() -> None:
         _group_burn_ins(_model([[0.7]]), {1: []})
 
 
+def test_a_group_member_without_a_finite_std_is_left_out_of_the_bias() -> None:
+    model = _model([[0.7], [0.7]])
+    response = implied_response(model)
+    lags = _lags([(1, 0, _Z["z2"]), (2, 0, _Z["z2"])])
+    nan_std, zero_std = model.std.copy(), model.std.copy()
+    nan_std[3, 1], zero_std[3, 1] = np.nan, 0.0
+
+    def burn_in(std: np.ndarray) -> int:
+        [occurrences] = group_burn_in_occurrences(
+            dataclasses.replace(model, std=std),
+            response,
+            {1: [1, 2]},
+            lags,
+            0,
+            _HORIZON,
+            _TOLERANCES,
+        ).values()
+        return occurrences
+
+    assert burn_in(nan_std) == burn_in(zero_std)
+    assert burn_in(nan_std) < _HORIZON
+
+
 def test_a_group_burn_in_refuses_a_position_outside_the_study() -> None:
     model = _model([[0.7]])
 
