@@ -164,7 +164,7 @@ _NULL_REASON_TEXT: dict[str, str] = {
     "insufficient_sample": "The sample is too small to compute the statistic.",
     "no_closed_form": "The fitted model has no closed form for this statistic.",
     "no_closed_form_lognormal": (
-        "No closed form under the three-parameter lognormal residual."
+        "The statistic has no closed form under the three-parameter lognormal residual."
     ),
     "noise_variance_inflated": (
         "The fitted noise variance is above 1, so the statistic is undefined."
