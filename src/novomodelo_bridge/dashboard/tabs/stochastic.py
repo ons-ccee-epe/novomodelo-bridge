@@ -32,7 +32,7 @@ import plotly.graph_objects as go
 import plotly.subplots as ps
 import polars as pl
 
-from novomodelo_bridge.core.diagnostics import Diagnostic
+from novomodelo_bridge.core.diagnostics import Diagnostic, counted
 from novomodelo_bridge.dashboard.chart_helpers import make_chart_card
 from novomodelo_bridge.dashboard.data import hydro_bus_label
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
@@ -110,7 +110,7 @@ _RESIDUAL_NOTES: dict[str, str] = {
     ),
 }
 _BURN_IN_RULES: dict[str, str] = {
-    "conditional_mean": "until the initial state no longer moves the mean and variance",
+    "conditional_mean": "until the initial state no longer moves its mean and variance",
     "amplitude": "until the response to the initial state has faded",
     "default_two_cycles": "two cycles, the default when the fitted model gives no rule",
     "none": "",
@@ -178,7 +178,10 @@ _NULL_REASON_TEXT: dict[str, str] = {
     "no_history": "The case has no inflow history.",
     "unsupported_cycle": "The inflow history is read only for a monthly season cycle.",
     "no_stochastic_export": "The solved case has no exported stochastic model.",
-    "burn_in_exceeds_horizon": "The simulation burn-in is longer than its horizon.",
+    "burn_in_exceeds_horizon": (
+        "The burn-in of this simulated series leaves less than one cycle of the "
+        "simulation to compare."
+    ),
     "input_unreadable": "An input file could not be read, so the statistic is left out.",
 }
 
@@ -233,6 +236,52 @@ def _entity_key(entity_type: str, entity_id: int | None) -> str:
     return "system" if entity_type == "system" else f"{entity_type}-{entity_id}"
 
 
+def _synthetic_burn_ins(table: pl.DataFrame) -> pl.DataFrame:
+    """The burn-in of each entity whose own synthetic rows carry one.
+
+    One row per entity in first-seen order, with ``entity_type``, ``entity_id``,
+    ``burn_in_occurrences`` (its raw burn-in) and ``blank`` (whether the table
+    leaves its synthetic rows blank for the burn-in). Pair rows are left out: a
+    pair is blank when either of its entities is, so its row would mark the other
+    entity blank.
+    """
+    return (
+        table.filter(
+            pl.col("side") == "synthetic",
+            pl.col("peer_entity_id").is_null(),
+            pl.col("burn_in_occurrences").is_not_null(),
+        )
+        .group_by("entity_type", "entity_id", maintain_order=True)
+        .agg(
+            pl.col("burn_in_occurrences").max(),
+            (pl.col("null_reason") == "burn_in_exceeds_horizon").any().alias("blank"),
+        )
+    )
+
+
+def _compared_start_texts(statistics: pl.DataFrame, horizon: object) -> dict[str, str]:
+    """The line above the table of each entity that has a burn-in, by entity key.
+
+    It gives the occurrence where the comparison starts, or says the entity is
+    left blank. Empty when *horizon* is not an int.
+    """
+    if not isinstance(horizon, int):
+        return {}
+    return {
+        _entity_key(entity_type, entity_id): (
+            "Simulated series left blank: its burn-in of "
+            f"{counted(burn_in, 'occurrence')} leaves less than one cycle of the "
+            f"{horizon} simulated."
+            if blank
+            else f"Simulated series compared from occurrence {burn_in} "
+            f"({horizon - burn_in} of {horizon})."
+        )
+        for entity_type, entity_id, burn_in, blank in _synthetic_burn_ins(
+            statistics
+        ).iter_rows()
+    }
+
+
 def _significant(value: float | None) -> float | None:
     """*value* to 6 significant digits; ``None`` stays ``None``."""
     return None if value is None else float(f"{value:.6g}")
@@ -243,7 +292,7 @@ def _minus(left: float | None, right: float | None) -> float | None:
     return None if left is None or right is None else left - right
 
 
-def _indicator_payload(statistics: pl.DataFrame) -> dict[str, Any]:
+def _indicator_payload(statistics: pl.DataFrame, horizon: object) -> dict[str, Any]:
     """The rows of the indicator table as the compact payload of the table section.
 
     Each statistic is one row of its entity: the indicator, season, lag, peer
@@ -252,10 +301,12 @@ def _indicator_payload(statistics: pl.DataFrame) -> dict[str, Any]:
     the null reason of each side. The indicator, season, unit and reason
     entries are positions in the lists of the payload; a season or reason that
     does not apply is ``None``. The differences are taken before the values are
-    rounded, and are ``None`` when either term is.
+    rounded, and are ``None`` when either term is. ``starts`` maps an entity to
+    the line above its table (:func:`_compared_start_texts`).
 
     Args:
         statistics: The indicator table without its ``spatial_correlation`` rows.
+        horizon: The simulated occurrences of the case, as the header gives them.
     """
     sides = list(_SIDES)
     rank = {name: position for position, name in enumerate(INDICATORS)}
@@ -313,6 +364,7 @@ def _indicator_payload(statistics: pl.DataFrame) -> dict[str, Any]:
         "reasons": list(reasons),
         "units": list(units),
         "entities": entities,
+        "starts": _compared_start_texts(statistics, horizon),
     }
 
 
@@ -1070,10 +1122,17 @@ def _indicator_table_script(payload: dict[str, Any]) -> str:
     return f"""
 <script>
 window._stochIndicatorData = {json_for_script(payload)};
-window._stochIndicatorRows = window._stochIndicatorData.entities;
+window._stochIndicatorRows = {{}};
+Object.keys(window._stochIndicatorData.entities).forEach(function(key) {{
+    window._stochIndicatorRows[key] = {{
+        rows: window._stochIndicatorData.entities[key],
+        start: window._stochIndicatorData.starts[key] || null
+    }};
+}});
 (function() {{
     var _columns = {json_for_script(columns)};
     var _reasonText = {json_for_script(reason_texts)};
+    var _noteStyle = {json_for_script(NOTE_STYLE)};
     function _cell(row, text, title) {{
         var cell = row.insertCell();
         cell.textContent = text;
@@ -1086,7 +1145,7 @@ window._stochIndicatorRows = window._stochIndicatorData.entities;
             _cell(row, String(value), '');
         }}
     }}
-    function _renderStochIndicators(containerId, rows) {{
+    function _renderStochIndicators(containerId, entry) {{
         var target = document.getElementById('stoch-ind-table');
         if (!target) return;
         var d = window._stochIndicatorData;
@@ -1097,7 +1156,7 @@ window._stochIndicatorRows = window._stochIndicatorData.entities;
             head.appendChild(document.createElement('th')).textContent = name;
         }});
         var body = table.createTBody();
-        rows.forEach(function(r) {{
+        entry.rows.forEach(function(r) {{
             var tr = body.insertRow();
             var name = d.indicators[r[0]];
             _cell(tr, name === 'bus_correlation' ? 'Correlation with ' + r[3] : name, '');
@@ -1111,7 +1170,14 @@ window._stochIndicatorRows = window._stochIndicatorData.entities;
             _value(tr, r[9], null);
             _value(tr, r[10], null);
         }});
-        target.replaceChildren(table);
+        if (entry.start) {{
+            var line = document.createElement('p');
+            line.style.cssText = _noteStyle;
+            line.textContent = entry.start;
+            target.replaceChildren(line, table);
+        }} else {{
+            target.replaceChildren(table);
+        }}
     }}
     document.addEventListener('DOMContentLoaded', function() {{
         initPlantExplorer({{
@@ -1132,7 +1198,9 @@ def _render_indicator_table(data: DashboardData) -> str:
     statistics = data.inflow_quality.table.filter(
         pl.col("indicator") != "spatial_correlation"
     )
-    payload = _indicator_payload(statistics)
+    payload = _indicator_payload(
+        statistics, data.inflow_quality.header.get("horizon_occurrences")
+    )
     if not payload["entities"]:
         return collapsible_section(
             "Inflow Indicators",
@@ -1216,11 +1284,62 @@ def _known(notes: Mapping[str, str], key: object) -> str | None:
     return notes.get(key) if isinstance(key, str) else None
 
 
-def _reading_notes(header: Mapping[str, object]) -> list[str]:
+def _blank_entities_sentence(burn_ins: pl.DataFrame) -> str | None:
+    """The sentence counting the entities of *burn_ins* left blank, by level."""
+    blank = burn_ins.filter(pl.col("blank"))["entity_type"].to_list()
+    plants, buses = blank.count("hydro"), blank.count("bus")
+    parts = [
+        part
+        for part in (
+            counted(plants, "plant") if plants else "",
+            counted(buses, "bus", "buses") if buses else "",
+            "the SIN" if "system" in blank else "",
+        )
+        if part
+    ]
+    if not parts:
+        return None
+    listed = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+    keeps = (
+        "keeps less than one cycle and is left blank."
+        if len(blank) == 1
+        else "keep less than one cycle and are left blank."
+    )
+    return f"{listed[0].upper()}{listed[1:]} {keeps}"
+
+
+def _entity_burn_in_note(
+    header: Mapping[str, object], table: pl.DataFrame
+) -> str | None:
+    """The sentence giving the range of the burn-ins of the entities.
+
+    ``None`` when the header lacks the range.
+    """
+    low = header.get("burn_in_entity_min_occurrences")
+    median = header.get("burn_in_entity_median_occurrences")
+    high = header.get("burn_in_entity_max_occurrences")
+    if not (
+        isinstance(low, int)
+        and isinstance(high, int)
+        and isinstance(median, int | float)
+    ):
+        return None
+    rule = _known(_BURN_IN_RULES, header.get("burn_in_rule"))
+    clause = f", {rule}" if rule else ""
+    sentence = (
+        f"Each simulated series leaves out its own burn-in{clause}: "
+        f"from {low} to {high} occurrences, median {median:g}."
+    )
+    if blank := _blank_entities_sentence(_synthetic_burn_ins(table)):
+        sentence += f" {blank}"
+    return sentence
+
+
+def _reading_notes(header: Mapping[str, object], table: pl.DataFrame) -> list[str]:
     """The paragraphs saying under what settings the statistics were computed.
 
     A key that is null or outside its vocabulary takes the null case of its
-    paragraph. Returns HTML.
+    paragraph. *table* says which entities the burn-in leaves blank. Returns HTML.
     """
     scheme = header.get("scenario_scheme")
     residual = header.get("residual_distribution")
@@ -1239,7 +1358,10 @@ def _reading_notes(header: Mapping[str, object]) -> list[str]:
         if residual_note
         else _NOT_DECLARED.format("Residual distribution")
     )
-    if isinstance(burn_in, int):
+    if header.get("burn_in_scope") == "entity":
+        if entity_note := _entity_burn_in_note(header, table):
+            notes.append(escape_text(entity_note))
+    elif isinstance(burn_in, int):
         rule = _known(_BURN_IN_RULES, header.get("burn_in_rule"))
         left_out = (
             f"The first {burn_in} occurrences of each simulated series are left out"
@@ -1293,7 +1415,8 @@ def _render_finding(finding: Diagnostic) -> str:
 def _render_reading_notes(data: DashboardData) -> str:
     """Render the settings of the statistics, then the findings about them."""
     quality = data.inflow_quality
-    notes = _reading_notes(quality.header) + _blank_side_notes(quality.table)
+    notes = _reading_notes(quality.header, quality.table)
+    notes += _blank_side_notes(quality.table)
     if not data.stochastic_available:
         notes.append(_NO_STOCHASTIC_EXPORT)
     content = "".join(

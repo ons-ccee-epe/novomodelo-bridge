@@ -823,6 +823,49 @@ NO_SETTINGS = {
     "burn_in_rule": None,
     "max_lag": None,
 }
+ENTITY_SETTINGS = {
+    **SETTINGS,
+    "burn_in_scope": "entity",
+    "burn_in_rule": "conditional_mean",
+    "burn_in_occurrences": None,
+    "horizon_occurrences": 109,
+    "burn_in_entity_min_occurrences": 0,
+    "burn_in_entity_median_occurrences": 36.0,
+    "burn_in_entity_max_occurrences": 120,
+    "burn_in_entities_without_window": 0,
+}
+ENTITY_BURN_INS = dict.fromkeys(
+    ("system", "bus-10", "bus-20", "hydro-0", "hydro-1"), 36
+)
+
+
+def _with_burn_in(
+    table: pl.DataFrame,
+    burn_ins: dict[str, int],
+    blank: frozenset[str] = frozenset(),
+) -> pl.DataFrame:
+    """*table* with the raw burn-in of each entity on its own synthetic rows.
+
+    Entities are keyed as in the explorer payload (``"system"``, ``"bus-10"``,
+    ``"hydro-0"``); each in *blank* also has its synthetic rows left blank.
+    """
+    entity = (
+        pl.when(pl.col("entity_type") == "system")
+        .then(pl.lit("system"))
+        .otherwise(pl.format("{}-{}", "entity_type", "entity_id"))
+    )
+    own_synthetic = (pl.col("side") == "synthetic") & pl.col("peer_entity_id").is_null()
+    blanked = own_synthetic & entity.is_in(list(blank))
+    return table.with_columns(
+        pl.when(own_synthetic)
+        .then(entity.replace_strict(burn_ins, default=None, return_dtype=pl.Int32))
+        .alias("burn_in_occurrences"),
+        pl.when(blanked).then(None).otherwise(pl.col("value")).alias("value"),
+        pl.when(blanked)
+        .then(pl.lit("burn_in_exceeds_horizon"))
+        .otherwise(pl.col("null_reason"))
+        .alias("null_reason"),
+    )
 
 
 def _notes_of(html: str) -> str:
@@ -948,7 +991,7 @@ class TestReadingNotes:
         [
             (
                 "conditional_mean",
-                "until the initial state no longer moves the mean and variance.",
+                "until the initial state no longer moves its mean and variance.",
             ),
             ("amplitude", "until the response to the initial state has faded."),
             (
@@ -1070,6 +1113,175 @@ class TestReadingNotes:
         assert "Historical scenarios." in notes
         assert f"<b>{finding.title}</b>" in notes
         assert finding.summary in notes
+
+
+class TestEntityBurnInReadingNote:
+    """Under a burn-in per entity the note gives the range of the burn-ins and
+    counts the entities left blank, by level."""
+
+    @staticmethod
+    def _table_with_a_plant_pair(blank: frozenset[str]) -> pl.DataFrame:
+        """The table of *blank* plus the synthetic pair of plant 1 and plant 0,
+        blank when it holds a blank plant; its row must not mark plant 1 blank."""
+        pair_blank = bool(blank & {"hydro-0", "hydro-1"})
+        row = _pair(
+            "synthetic",
+            1,
+            0,
+            0,
+            None if pair_blank else 0.5,
+            "burn_in_exceeds_horizon",
+        )
+        return pl.concat(
+            [
+                _with_burn_in(_full_table(), ENTITY_BURN_INS, blank),
+                _indicator_table((*row[:-1], 36)),
+            ]
+        )
+
+    @pytest.mark.parametrize(
+        ("rule", "median", "said"),
+        [
+            (
+                "conditional_mean",
+                36.0,
+                "until the initial state no longer moves its mean and variance: "
+                "from 0 to 120 occurrences, median 36.</p>",
+            ),
+            (
+                "amplitude",
+                30.5,
+                "until the response to the initial state has faded: "
+                "from 0 to 120 occurrences, median 30.5.</p>",
+            ),
+        ],
+    )
+    def test_entity_burn_in_note_gives_the_range_and_median_of_the_entity_burn_ins(
+        self, rule: str, median: float, said: str
+    ) -> None:
+        header = {
+            **ENTITY_SETTINGS,
+            "burn_in_rule": rule,
+            "burn_in_entity_median_occurrences": median,
+        }
+
+        notes = _notes_of(render(_make_data(header=header)))
+
+        assert f"Each simulated series leaves out its own burn-in, {said}" in notes
+        assert "The first" not in notes
+
+    def test_entity_burn_in_note_without_a_rule_adds_no_clause(self) -> None:
+        header = {**ENTITY_SETTINGS, "burn_in_rule": None}
+
+        notes = _notes_of(render(_make_data(header=header)))
+
+        assert (
+            "Each simulated series leaves out its own burn-in: "
+            "from 0 to 120 occurrences, median 36.</p>"
+        ) in notes
+
+    @pytest.mark.parametrize(
+        ("blank", "said"),
+        [
+            (
+                frozenset({"hydro-0", "hydro-1", "bus-20", "system"}),
+                " 2 plants, 1 bus and the SIN keep less than one cycle "
+                "and are left blank.",
+            ),
+            (
+                frozenset({"hydro-0"}),
+                " 1 plant keeps less than one cycle and is left blank.",
+            ),
+            (
+                frozenset({"bus-10", "bus-20"}),
+                " 2 buses keep less than one cycle and are left blank.",
+            ),
+            (
+                frozenset({"system"}),
+                " The SIN keeps less than one cycle and is left blank.",
+            ),
+            (frozenset(), ""),
+        ],
+    )
+    def test_entity_burn_in_note_counts_the_blank_entities_by_level(
+        self, blank: frozenset[str], said: str
+    ) -> None:
+        table = self._table_with_a_plant_pair(blank)
+
+        notes = _notes_of(render(_make_data(table=table, header=ENTITY_SETTINGS)))
+
+        assert f"median 36.{said}</p>" in notes
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {
+                "burn_in_entity_min_occurrences": None,
+                "burn_in_entity_median_occurrences": None,
+                "burn_in_entity_max_occurrences": None,
+            },
+            {"burn_in_entity_min_occurrences": None},
+            {"burn_in_entity_median_occurrences": None},
+            {"burn_in_entity_max_occurrences": None},
+            {"burn_in_entity_median_occurrences": "36"},
+        ],
+        ids=["all-null", "min-null", "median-null", "max-null", "median-text"],
+    )
+    def test_entity_burn_in_note_without_its_summary_keys_is_left_out(
+        self, overrides: dict[str, Any]
+    ) -> None:
+        table = _with_burn_in(_full_table(), ENTITY_BURN_INS, frozenset({"hydro-0"}))
+
+        notes = _notes_of(
+            render(_make_data(table=table, header={**ENTITY_SETTINGS, **overrides}))
+        )
+
+        assert "occurrences" not in notes
+        assert "less than one cycle" not in notes
+
+    def test_reading_notes_of_a_global_burn_in_scope_keep_the_first_occurrences_sentence(
+        self,
+    ) -> None:
+        header = {
+            **SETTINGS,
+            "burn_in_scope": "global",
+            "burn_in_rule": "default_two_cycles",
+            "burn_in_occurrences": 24,
+            "burn_in_entity_min_occurrences": None,
+            "burn_in_entity_median_occurrences": None,
+            "burn_in_entity_max_occurrences": None,
+        }
+        table = _with_burn_in(_full_table(), ENTITY_BURN_INS, frozenset({"hydro-0"}))
+
+        notes = _notes_of(render(_make_data(table=table, header=header)))
+
+        assert (
+            "The first 24 occurrences of each simulated series are left out: "
+            "two cycles, the default when the fitted model gives no rule."
+        ) in notes
+        assert "its own burn-in" not in notes
+        assert "less than one cycle" not in notes
+
+    def test_the_burn_in_reason_says_less_than_one_cycle_is_left(self) -> None:
+        row = _stat("mean", "synthetic", "hydro", 0, "Hydro A", 0, None)
+        table = _indicator_table((*row[:14], "burn_in_exceeds_horizon", None))
+
+        html = render(_make_data(table=table))
+
+        assert (
+            "<li>The burn-in of this simulated series leaves less than one cycle "
+            "of the simulation to compare.</li>"
+        ) in html
+
+    def test_entity_burn_in_note_of_a_solved_case_reads_its_header(
+        self, tmp_path: Path
+    ) -> None:
+        notes = _notes_of(render(_solved_case(tmp_path)))
+
+        assert (
+            "Each simulated series leaves out its own burn-in, until the response "
+            "to the initial state has faded: from 12 to 12 occurrences, median 12."
+        ) in notes
 
 
 def _blank_side_table(*, sides: tuple[str, ...], reasons: list[str]) -> pl.DataFrame:
@@ -1656,6 +1868,148 @@ class TestIndicatorTableBurnInColumn:
         for rows in payload["entities"].values():
             assert len(rows) == 2 * len(SEASONS)
             assert all(None not in row[5:8] for row in rows)
+
+
+class TestIndicatorCompareStart:
+    """The line above the table of an entity gives where its comparison starts."""
+
+    @staticmethod
+    def _starts(table: pl.DataFrame, header: dict[str, Any]) -> dict[str, str]:
+        return _indicator_data(render(_make_data(table=table, header=header)))["starts"]
+
+    @staticmethod
+    def _with_a_bus_pair(table: pl.DataFrame, burn_in: int) -> pl.DataFrame:
+        """*table* plus the synthetic correlation of bus 10 with bus 20, carrying
+        *burn_in* as a pair does."""
+        pair = _indicator_table(
+            _statistic(
+                "bus_correlation",
+                "synthetic",
+                0.5,
+                entity=("bus", 10, "Bus SE"),
+                peer=(20, "Bus S"),
+            )
+        ).with_columns(pl.lit(burn_in, dtype=pl.Int32).alias("burn_in_occurrences"))
+        return pl.concat([table, pair])
+
+    def test_compared_start_line_gives_the_burn_in_and_the_compared_occurrences(
+        self,
+    ) -> None:
+        table = _with_burn_in(
+            _full_table(),
+            {"hydro-0": 24, "hydro-1": 108},
+            blank=frozenset({"hydro-1"}),
+        )
+
+        starts = self._starts(table, {"horizon_occurrences": 109})
+
+        assert set(starts) == {"hydro-0", "hydro-1"}
+        assert (
+            starts["hydro-0"] == "Simulated series compared from occurrence 24 "
+            "(85 of 109)."
+        )
+
+    @pytest.mark.parametrize(
+        ("burn_in", "burn_in_text"),
+        [(108, "108 occurrences"), (1, "1 occurrence")],
+    )
+    def test_compared_start_line_of_a_blank_entity_says_it_is_left_blank(
+        self, burn_in: int, burn_in_text: str
+    ) -> None:
+        table = _with_burn_in(
+            _full_table(),
+            {"hydro-0": 24, "hydro-1": burn_in},
+            blank=frozenset({"hydro-1"}),
+        )
+
+        starts = self._starts(table, {"horizon_occurrences": 109})
+
+        assert starts["hydro-1"] == (
+            f"Simulated series left blank: its burn-in of {burn_in_text} leaves "
+            "less than one cycle of the 109 simulated."
+        )
+
+    def test_compared_start_line_takes_the_entity_rows_not_its_bus_pairs(self) -> None:
+        table = self._with_a_bus_pair(
+            _with_burn_in(_full_table(), {"bus-10": 12, "bus-20": 48}), 48
+        )
+
+        starts = self._starts(table, {"horizon_occurrences": 109})
+
+        assert (
+            starts["bus-10"] == "Simulated series compared from occurrence 12 "
+            "(97 of 109)."
+        )
+        assert (
+            starts["bus-20"] == "Simulated series compared from occurrence 48 "
+            "(61 of 109)."
+        )
+
+    @pytest.mark.parametrize(
+        ("table", "header"),
+        [
+            (_full_table(), {"horizon_occurrences": 36}),
+            (_with_burn_in(_full_table(), ENTITY_BURN_INS), {}),
+            (
+                _with_burn_in(_full_table(), ENTITY_BURN_INS),
+                {"horizon_occurrences": None},
+            ),
+            (
+                _with_burn_in(_full_table(), ENTITY_BURN_INS),
+                {"horizon_occurrences": "36"},
+            ),
+        ],
+        ids=["null-column", "no-horizon", "null-horizon", "text-horizon"],
+    )
+    def test_compared_start_line_is_absent_without_a_burn_in_or_a_horizon(
+        self, table: pl.DataFrame, header: dict[str, Any]
+    ) -> None:
+        assert self._starts(table, header) == {}
+
+    def test_compared_start_line_of_a_global_burn_in_is_the_same_for_every_entity(
+        self,
+    ) -> None:
+        table = _with_burn_in(_full_table(), dict.fromkeys(ENTITY_BURN_INS, 24))
+        header = {"burn_in_scope": "global", "horizon_occurrences": 36}
+
+        starts = self._starts(table, header)
+
+        assert starts == dict.fromkeys(
+            ENTITY_BURN_INS, "Simulated series compared from occurrence 24 (12 of 36)."
+        )
+
+    def test_compared_start_line_of_a_global_burn_in_that_drops_the_source_is_left_blank(
+        self,
+    ) -> None:
+        table = _with_burn_in(
+            _full_table(),
+            dict.fromkeys(ENTITY_BURN_INS, 36),
+            blank=frozenset(ENTITY_BURN_INS),
+        )
+        header = {"burn_in_scope": "global", "horizon_occurrences": 36}
+
+        starts = self._starts(table, header)
+
+        assert starts == dict.fromkeys(
+            ENTITY_BURN_INS,
+            "Simulated series left blank: its burn-in of 36 occurrences leaves "
+            "less than one cycle of the 36 simulated.",
+        )
+
+    def test_compared_start_line_of_a_solved_case(self, tmp_path: Path) -> None:
+        starts = _indicator_data(render(_solved_case(tmp_path)))["starts"]
+
+        assert set(starts) == {"system", "bus-1", "hydro-1", "hydro-2", "hydro-3"}
+        assert set(starts.values()) == {
+            "Simulated series compared from occurrence 12 (24 of 36)."
+        }
+
+    def test_compared_start_line_is_drawn_above_the_entity_table(self) -> None:
+        html = render(_make_data(table=_full_table()))
+
+        assert "starts[key] || null" in html
+        assert "line.textContent = entry.start;" in html
+        assert "target.replaceChildren(line, table);" in html
 
 
 class TestIndicatorTableEntities:
