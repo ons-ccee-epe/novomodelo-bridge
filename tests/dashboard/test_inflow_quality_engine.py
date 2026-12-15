@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_indicators import InflowScenarioSet
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from novomodelo_bridge.novomodelo.inflow_scenarios import (
     read_seeded_inflow_lags,
     read_synthetic_inflow_scenarios,

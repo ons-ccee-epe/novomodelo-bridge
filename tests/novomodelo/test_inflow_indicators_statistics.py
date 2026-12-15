@@ -26,7 +26,6 @@ import pytest
 from novomodelo_bridge.novomodelo.inflow_dry_spells import DrySpellSettings
 from novomodelo_bridge.novomodelo.inflow_indicators import (
     IndicatorContext,
-    InflowScenarioSet,
     autocorrelation_rows,
     sample_side_rows,
 )
@@ -37,6 +36,7 @@ from novomodelo_bridge.novomodelo.inflow_model_moments import (
     implied_response,
     model_side_rows,
 )
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from tests.inflow_quality_standard_errors import (
     SEED,
     assert_within_standard_errors,

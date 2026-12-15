@@ -18,11 +18,11 @@ import dataclasses
 import numpy as np
 import polars as pl
 
-from novomodelo_bridge.novomodelo.inflow_indicators import (
+from novomodelo_bridge.novomodelo.inflow_indicators_schema import kernel_frame
+from novomodelo_bridge.novomodelo.inflow_scenario_set import (
     InflowScenarioSet,
     normalized_weights,
 )
-from novomodelo_bridge.novomodelo.inflow_indicators_schema import kernel_frame
 
 _INDICATORS = (
     "dry_spell_frequency",

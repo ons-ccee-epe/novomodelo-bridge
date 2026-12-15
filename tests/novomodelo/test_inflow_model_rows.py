@@ -22,7 +22,6 @@ from novomodelo_bridge.novomodelo.inflow_dry_spells import DrySpellSettings
 from novomodelo_bridge.novomodelo.inflow_indicators import (
     IndicatorContext,
     IndicatorSource,
-    InflowScenarioSet,
     indicator_table,
     label_indicator_rows,
     sample_side_rows,
@@ -37,6 +36,7 @@ from novomodelo_bridge.novomodelo.inflow_model_moments import (
     implied_response,
     model_side_rows,
 )
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 
 _CYCLE = 12
 _CORRELATED = [[1.0, 0.6], [0.6, 1.0]]

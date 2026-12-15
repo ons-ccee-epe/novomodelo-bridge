@@ -13,10 +13,12 @@ import pytest
 
 from novomodelo_bridge.novomodelo.inflow_dry_spells import sliding_windows
 from novomodelo_bridge.novomodelo.inflow_indicators import (
-    InflowScenarioSet,
     aggregate_entities,
-    normalized_weights,
     system_groups,
+)
+from novomodelo_bridge.novomodelo.inflow_scenario_set import (
+    InflowScenarioSet,
+    normalized_weights,
 )
 
 

@@ -18,11 +18,9 @@ import numpy.typing as npt
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_indicators import (
-    InflowScenarioSet,
-    correlation_rows,
-)
+from novomodelo_bridge.novomodelo.inflow_indicators import correlation_rows
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import KERNEL_SCHEMA
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from tests.inflow_quality_oracle import weighted_pearson_reference
 
 SEED = 20261209

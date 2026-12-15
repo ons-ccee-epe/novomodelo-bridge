@@ -20,7 +20,6 @@ from novomodelo_bridge.novomodelo.inflow_dry_spells import (
 from novomodelo_bridge.novomodelo.inflow_indicators import (
     SYSTEM_GROUP_ID,
     IndicatorContext,
-    InflowScenarioSet,
     aggregate_entities,
     sample_side_rows,
     season_moment_rows,
@@ -32,6 +31,7 @@ from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     kernel_unit,
     validate_indicator_table,
 )
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 
 CYCLE = 12
 HYDRO_BUS = {1: 10, 2: 10, 3: 20}

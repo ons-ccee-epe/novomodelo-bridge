@@ -19,10 +19,10 @@ import pytest
 from novomodelo_bridge.core.season_calendar import monthly_season_definitions
 from novomodelo_bridge.novomodelo import inflow_scenarios
 from novomodelo_bridge.novomodelo.inflow_indicators import (
-    InflowScenarioSet,
     autocorrelation_rows,
     season_moment_rows,
 )
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from novomodelo_bridge.novomodelo.inflow_scenarios import (
     HistoricalInflowSample,
     historical_occurrences,

@@ -12,11 +12,11 @@ import pytest
 
 from novomodelo_bridge.novomodelo.inflow_indicators import (
     SYSTEM_GROUP_ID,
-    InflowScenarioSet,
     aggregate_entities,
     season_moment_rows,
     system_groups,
 )
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 
 SEED = 20261209
 

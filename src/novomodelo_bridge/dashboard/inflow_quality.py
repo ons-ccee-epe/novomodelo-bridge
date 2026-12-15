@@ -39,7 +39,6 @@ from novomodelo_bridge.novomodelo.inflow_indicators import (
     SYSTEM_GROUP_ID,
     IndicatorContext,
     IndicatorSource,
-    InflowScenarioSet,
     indicator_table,
     sample_side_rows,
 )
@@ -62,6 +61,7 @@ from novomodelo_bridge.novomodelo.inflow_model_moments import (
     model_side_rows,
     plant_burn_in_occurrences,
 )
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from novomodelo_bridge.novomodelo.inflow_scenarios import (
     InflowScenarioSettings,
     inflow_scenario_settings,

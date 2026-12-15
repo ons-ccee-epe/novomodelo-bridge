@@ -17,11 +17,9 @@ import numpy.typing as npt
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_indicators import (
-    InflowScenarioSet,
-    season_moment_rows,
-)
+from novomodelo_bridge.novomodelo.inflow_indicators import season_moment_rows
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import KERNEL_SCHEMA
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from tests.inflow_quality_oracle import weighted_moments_reference
 
 MOMENTS = ("mean", "std", "skewness", "negative_fraction")

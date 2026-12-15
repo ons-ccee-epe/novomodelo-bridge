@@ -20,7 +20,7 @@ from novomodelo_bridge.core.season_calendar import (
     month_day_spans,
 )
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
-from novomodelo_bridge.novomodelo.inflow_indicators import InflowScenarioSet
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from novomodelo_bridge.novomodelo.readers import (
     NovomodeloReadError,
     StageSeasons,

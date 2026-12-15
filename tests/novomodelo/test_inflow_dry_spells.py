@@ -20,8 +20,8 @@ from novomodelo_bridge.novomodelo.inflow_dry_spells import (
     dry_spell_rows,
     sliding_windows,
 )
-from novomodelo_bridge.novomodelo.inflow_indicators import InflowScenarioSet
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import KERNEL_SCHEMA
+from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 
 INDICATORS = (
     "dry_spell_frequency",
