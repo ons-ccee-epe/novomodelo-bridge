@@ -35,6 +35,7 @@ import polars as pl
 from novomodelo_bridge.core.diagnostics import Diagnostic, counted
 from novomodelo_bridge.dashboard.chart_helpers import make_chart_card
 from novomodelo_bridge.dashboard.data import hydro_bus_label
+from novomodelo_bridge.dashboard.inflow_quality import ENTITY_LEVEL_LABELS
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INDICATORS,
     INFLOW_INDICATORS_SCHEMA,
@@ -141,9 +142,6 @@ _CORRELATION_MAP_IDS: dict[str, str] = {
     "synthetic": "stoch-corr-synth",
     "model": "stoch-corr-model",
 }
-
-# Entity type -> its label in the indicator list. The key order is the list order.
-_ENTITY_TYPE_LABELS: dict[str, str] = {"system": "SIN", "bus": "Bus", "hydro": "Plant"}
 
 # The columns of a statistic that stay the same across the three sides.
 _STATISTIC_KEY: list[str] = [
@@ -1208,7 +1206,7 @@ def _render_indicator_table(data: DashboardData) -> str:
             section_id="v2-stoch-section-indicators",
         )
 
-    type_order = list(_ENTITY_TYPE_LABELS)
+    type_order = list(ENTITY_LEVEL_LABELS)
     entities = sorted(
         statistics.select("entity_type", "entity_id", "entity_name")
         .unique()
@@ -1226,7 +1224,7 @@ def _render_indicator_table(data: DashboardData) -> str:
             f'<tr data-name="{escape_attr(name.lower())}"'
             f' data-index="{_entity_key(entity_type, entity_id)}">'
             f"<td>{escape_text(name)}</td>"
-            f"<td>{_ENTITY_TYPE_LABELS[entity_type]}</td>"
+            f"<td>{ENTITY_LEVEL_LABELS[entity_type]}</td>"
             f"<td>{escape_text(bus_label)}</td>"
             f"</tr>"
         )

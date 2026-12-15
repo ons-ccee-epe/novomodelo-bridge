@@ -20,6 +20,7 @@ import logging
 import math
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -92,7 +93,10 @@ logger = logging.getLogger(__name__)
 _MAX_LAG = 12
 _MONTHS = tuple(range(1, 13))
 _Fit = tuple[FittedInflowModel, ImpliedResponse]
-_ENTITY_LEVELS = (("system", "SIN"), ("bus", "Bus"), ("hydro", "Plant"))
+# The key order is the order of the indicator list and of the burn-in rows.
+ENTITY_LEVEL_LABELS: Mapping[str, str] = MappingProxyType(
+    {"system": "SIN", "bus": "Bus", "hydro": "Plant"}
+)
 _CATEGORY = "Inflow scenario quality"
 _MODEL_BLANK_REASONS = {
     "nonperiodic_inputs": "values differ within a season",
@@ -873,7 +877,7 @@ def _blank_entity_rows(
 ) -> list[list[object]]:
     blank = per_entity.blank(horizon)
     rows: list[list[object]] = []
-    for level, label in _ENTITY_LEVELS:
+    for level, label in ENTITY_LEVEL_LABELS.items():
         for entity, burn_in in sorted(per_entity.occurrences[level].items()):
             if entity not in blank[level]:
                 continue
