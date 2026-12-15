@@ -499,15 +499,25 @@ class _EntityStarts(NamedTuple):
             for level, by_entity in self.occurrences.items()
         }
 
+    def blank(self, horizon: int) -> dict[str, frozenset[int]]:
+        """The ids of each level left with less than one cycle to compare."""
+        return {
+            level: frozenset(
+                entity for entity, start in by_entity.items() if start >= horizon
+            )
+            for level, by_entity in self.starts.items()
+        }
+
     def max_lag(self, cap: int, horizon: int) -> int:
         """The deepest lag worth computing: *cap*, limited by the compared
         occurrences of the entity that starts first among those with a one-cycle
         window."""
+        blank = self.blank(horizon)
         windowed = [
             start
-            for by_entity in self.starts.values()
-            for start in by_entity.values()
-            if start < horizon
+            for level, by_entity in self.starts.items()
+            for entity, start in by_entity.items()
+            if entity not in blank[level]
         ]
         return min(cap, horizon - min(windowed) - 1) if windowed else cap
 
@@ -662,9 +672,8 @@ def _blank_entities_without_a_cycle(
     blank = pl.DataFrame(
         [
             (level, None if level == "system" else entity, True)
-            for level, by_entity in per_entity.starts.items()
-            for entity, start in by_entity.items()
-            if start >= horizon
+            for level, ids in per_entity.blank(horizon).items()
+            for entity in ids
         ],
         schema={"entity_type": pl.String, "entity_id": pl.Int32, "blank": pl.Boolean},
         orient="row",
@@ -793,11 +802,7 @@ def _entity_burn_in_summary(
             for by_entity in per_entity.occurrences.values()
             for k in by_entity.values()
         ]
-        without_window = sum(
-            start >= horizon
-            for by_entity in per_entity.starts.values()
-            for start in by_entity.values()
-        )
+        without_window = sum(map(len, per_entity.blank(horizon).values()))
     return {
         "burn_in_entity_min_occurrences": (
             None if occurrences is None else int(min(occurrences))
@@ -866,10 +871,11 @@ def _comparison_invalid(settings: InflowScenarioSettings) -> Diagnostic | None:
 def _blank_entity_rows(
     per_entity: _EntityStarts, horizon: int, context: IndicatorContext
 ) -> list[list[object]]:
+    blank = per_entity.blank(horizon)
     rows: list[list[object]] = []
     for level, label in _ENTITY_LEVELS:
         for entity, burn_in in sorted(per_entity.occurrences[level].items()):
-            if per_entity.starts[level][entity] < horizon:
+            if entity not in blank[level]:
                 continue
             if level == "system":
                 rows.append([label, "", "", burn_in])
