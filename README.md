@@ -168,6 +168,28 @@ changes the version. A renamed or dropped column, a changed column type, a
 change in the unit or meaning of an existing value, and a change in the key
 that identifies a row each give a new `schema_version`.
 
+On the synthetic rows, the column `burn_in_occurrences` gives the burn-in: the
+season occurrences the comparison leaves out. Under the rules that judge the
+fitted model, `conditional_mean` and `amplitude`, each plant, each bus and the
+SIN leave out their own, and a correlation between two of them takes the later
+of the two; under the other rules every synthetic row carries the same value.
+Under `conditional_mean` and `amplitude`, a series whose burn-in leaves less
+than one cycle of the simulation has a null synthetic `value`, with
+`null_reason` `burn_in_exceeds_horizon`, and keeps its burn-in in the column.
+Under the other rules the synthetic rows are blank only when the burn-in covers
+the whole simulation. The column is null on the historical and model rows.
+
+The settings name the case that applies in `burn_in_scope`, `entity` or
+`global`, and give the simulated season occurrences in `horizon_occurrences`.
+Under `entity`, `burn_in_entity_min_occurrences`,
+`burn_in_entity_median_occurrences` and `burn_in_entity_max_occurrences` give
+the smallest, median and largest burn-in of the plants, the buses and the SIN,
+and `burn_in_entities_without_window` counts those left with less than one
+cycle. Also under `entity`, the settings keys `burn_in_occurrences` and
+`dry_spell_window_occurrences`, which hold one value for every series under
+`global`, are null. Under `global`, the keys that summarise the entities are
+null.
+
 With `--json`, `summary.output` is the page's path and
 `summary.inflow_indicators` is the file's. The
 [novomodelo documentation](https://docs.modelossetoreletrico.org.br/), on its
