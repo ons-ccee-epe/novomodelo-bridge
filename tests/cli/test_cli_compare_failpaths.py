@@ -29,7 +29,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.conftest import finished_run, finished_run_copy
+from tests.conftest import DECOMP_MINI_DECK, finished_run, finished_run_copy
 from tests.novomodelo_output_builders import (
     write_minimal_hydros_json,
     write_sim_entity_partition,
@@ -444,12 +444,19 @@ class TestCompareDecompCaseIdentity:
     case converted from another deck (exit 2) before it builds any
     comparison."""
 
-    @staticmethod
-    def _converted_case_output(deck: Path, tmp_path: Path) -> Path:
+    @pytest.fixture(scope="class")
+    def converted_case(self, tmp_path_factory: pytest.TempPathFactory) -> Path:
+        """The mini deck converted once; each test copies it before editing."""
         from novomodelo_bridge.decomp.pipeline import convert_decomp_case
 
+        case_dir = tmp_path_factory.mktemp("converted") / "case"
+        convert_decomp_case(DECOMP_MINI_DECK, case_dir, force=True)
+        return case_dir
+
+    @staticmethod
+    def _output_dir(converted_case: Path, tmp_path: Path) -> Path:
         case_dir = tmp_path / "case"
-        convert_decomp_case(deck, case_dir, force=True)
+        shutil.copytree(converted_case, case_dir)
         output_dir = case_dir / "output"
         output_dir.mkdir()
         return output_dir
@@ -463,9 +470,13 @@ class TestCompareDecompCaseIdentity:
         return _fake_decomp_dataset()
 
     def test_case_converted_from_another_deck_exits_2(
-        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        output_dir = self._converted_case_output(decomp_mini_run, tmp_path)
+        output_dir = self._output_dir(converted_case, tmp_path)
         hydros_path = output_dir.parent / "system" / "hydros.json"
         document = json.loads(hydros_path.read_text(encoding="utf-8"))
         document["hydros"][0]["name"] = "ANOTHER-DECK-PLANT"
@@ -491,9 +502,13 @@ class TestCompareDecompCaseIdentity:
         assert "the deck the case was converted from" in diagnostic["remediation"]
 
     def test_case_converted_from_the_deck_is_compared(
-        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        output_dir = self._converted_case_output(decomp_mini_run, tmp_path)
+        output_dir = self._output_dir(converted_case, tmp_path)
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
             self._fake_dataset,
@@ -507,9 +522,13 @@ class TestCompareDecompCaseIdentity:
         assert code == 0
 
     def test_case_numbered_by_position_instead_of_plant_code_is_compared(
-        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        output_dir = self._converted_case_output(decomp_mini_run, tmp_path)
+        output_dir = self._output_dir(converted_case, tmp_path)
         hydros_path = output_dir.parent / "system" / "hydros.json"
         document = json.loads(hydros_path.read_text(encoding="utf-8"))
         for position, hydro in enumerate(document["hydros"]):
@@ -530,9 +549,13 @@ class TestCompareDecompCaseIdentity:
         assert json.loads(stdout)["status"] != "error"
 
     def test_run_output_of_an_earlier_conversion_exits_2(
-        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        output_dir = self._converted_case_output(decomp_mini_run, tmp_path)
+        output_dir = self._output_dir(converted_case, tmp_path)
         _write_run_hydros(output_dir, [0, *_case_hydro_ids(output_dir)])
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
@@ -550,9 +573,13 @@ class TestCompareDecompCaseIdentity:
         _assert_refused_as_an_earlier_conversion(document)
 
     def test_run_output_of_the_case_is_compared(
-        self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        output_dir = self._converted_case_output(decomp_mini_run, tmp_path)
+        output_dir = self._output_dir(converted_case, tmp_path)
         _write_run_hydros(output_dir, _case_hydro_ids(output_dir))
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",

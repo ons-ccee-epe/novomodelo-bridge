@@ -452,7 +452,6 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.case_identity import match_output_hydros
     from novomodelo_bridge.core.errors import (
         CaseIdentityError,
         NovomodeloPartitionMissingError,
@@ -460,7 +459,7 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
         read_novomodelo_lines,
-        read_novomodelo_output_hydro_ids,
+        refuse_stale_run_output,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
@@ -485,13 +484,13 @@ def _run_newave_comparison(args: CompareArgs) -> None:
             alignment = build_entity_alignment(
                 id_map, case, read_novomodelo_lines(novomodelo_output_dir)
             )
-            output_ids = read_novomodelo_output_hydro_ids(novomodelo_output_dir)
-            if output_ids:
-                match_output_hydros(
-                    case_hydro_ids
-                    or [entity.novomodelo_id for entity in alignment.hydros],
-                    output_ids,
-                )
+            refuse_stale_run_output(
+                novomodelo_output_dir,
+                case_hydro_ids,
+                deck_hydro_ids=lambda: [
+                    entity.novomodelo_id for entity in alignment.hydros
+                ],
+            )
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,
@@ -594,7 +593,6 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.case_identity import match_output_hydros
     from novomodelo_bridge.core.errors import (
         BridgeError,
         CaseIdentityError,
@@ -606,7 +604,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     from novomodelo_bridge.decomp.case_identity import deck_entity_names
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
-        read_novomodelo_output_hydro_ids,
+        refuse_stale_run_output,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
@@ -626,11 +624,11 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
             case_ids, case_hydro_ids = _case_ids(
                 args.novomodelo_output_dir, lambda: deck_entity_names(decomp_case)
             )
-            output_ids = read_novomodelo_output_hydro_ids(args.novomodelo_output_dir)
-            if output_ids:
-                match_output_hydros(
-                    case_hydro_ids or decomp_case.id_map.hydro_ids, output_ids
-                )
+            refuse_stale_run_output(
+                args.novomodelo_output_dir,
+                case_hydro_ids,
+                deck_hydro_ids=lambda: decomp_case.id_map.hydro_ids,
+            )
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,

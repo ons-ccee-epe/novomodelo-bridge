@@ -287,6 +287,37 @@ class TestTwinTrackParity:
         assert "[1004]" in check_error["summary"]
         assert check_error["summary"] == convert_error["summary"]
 
+    def test_check_and_convert_decomp_refuse_a_subsystem_coded_6_alike(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        text = dadger.read_text(encoding="latin-1")
+        record = "SB  11   FC"
+        assert text.count(record) == 1
+        dadger.write_text(text.replace(record, "SB   6   FC"), encoding="latin-1")
+
+        check = _run(["check", "decomp", str(deck), "--json"])
+        convert = _run(
+            ["convert", "decomp", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        check_document = _envelope(check)
+        assert (check_document["command"], check_document["status"]) == (
+            "check decomp",
+            "will-not-convert",
+        )
+        assert convert.exit_code == 1
+        convert_document = _envelope(convert)
+        assert convert_document["status"] == "error"
+        [check_error] = _errors(check_document)
+        [convert_error] = _errors(convert_document)
+        assert check_error["code"] == convert_error["code"] == "source-unsupported"
+        assert "subsystem 6" in check_error["summary"]
+        assert check_error["summary"] == convert_error["summary"]
+
     def test_check_and_convert_decomp_refuse_a_non_increasing_deficit_cost_alike(
         self, decomp_mini_deck: Path, tmp_path: Path
     ) -> None:

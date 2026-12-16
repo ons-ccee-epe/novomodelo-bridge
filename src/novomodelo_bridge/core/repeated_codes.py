@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from novomodelo_bridge.core.errors import FieldParseError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
 
 def refuse_repeated_codes(
@@ -25,12 +25,34 @@ def refuse_repeated_codes(
         field: the record or column that holds the code, as the deck names it.
         entity: what a code identifies ("hydro plant"), for the message.
 
-    Raises
-    ------
-    FieldParseError
-        Some code appears more than once; the message lists them.
+    Raises:
+        FieldParseError: Some code appears more than once; the message lists
+            them.
     """
-    repeated = sorted(code for code, count in Counter(codes).items() if count > 1)
+    refuse_found_repeated_codes(
+        sorted(code for code, count in Counter(codes).items() if count > 1),
+        path=path,
+        field=field,
+        entity=entity,
+    )
+
+
+def refuse_found_repeated_codes(
+    repeated: Sequence[int], *, path: str, field: str, entity: str
+) -> None:
+    """Refuse a file that declares each of the *repeated* codes more than once.
+
+    For a file whose rows repeat a code on purpose, such as once per level, so
+    that the caller finds the repeats itself.
+
+    Args:
+        repeated: the codes found repeated, ascending; empty when there are none.
+        field: the record or column that holds the code, as the deck names it.
+        entity: what a code identifies ("hydro plant"), for the message.
+
+    Raises:
+        FieldParseError: *repeated* is not empty; the message lists the codes.
+    """
     if repeated:
         raise FieldParseError(
             f"{path} declares the {entity} codes {repeated} more than once in "
@@ -56,11 +78,9 @@ def refuse_repeated_stage_records(
         record: the record's name, as the deck writes it.
         entity: what a code identifies ("thermal plant"), for the message.
 
-    Raises
-    ------
-    FieldParseError
-        Some code is declared under two subsystems or twice for one stage;
-        the message lists the codes of each kind.
+    Raises:
+        FieldParseError: Some code is declared under two subsystems or twice
+            for one stage; the message lists the codes of each kind.
     """
     rows = list(records)
     subsystems: dict[int, set[int]] = {}

@@ -71,19 +71,15 @@ def deck_entity_names(case: DecompCase) -> EntityNames:
     Raises:
         FieldParseError: `hidr.dat` misses a converted plant.
     """
-    require_registered_hydros(case)
+    hydros = deck_hydros(case)
     id_map = case.id_map
-    hidr = case.hidr
     thermals: dict[int, str] = {}
     ct = as_frame(case.dadger.ct(df=True))
     if ct is not None:
         for code, name in zip(ct["codigo_usina"], ct["nome_usina"], strict=True):
             thermals.setdefault(int(code), str(name).strip())
     return EntityNames(
-        hydros={
-            code: str(hidr.loc[code, "nome_usina"]).strip()
-            for code in id_map.hydro_codes
-        },
+        hydros={plant.code: plant.name for plant in hydros.values()},
         thermals=thermals,
         buses={
             **dict(zip(id_map.bus_codes, id_map.bus_names, strict=True)),
