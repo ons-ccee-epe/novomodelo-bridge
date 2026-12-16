@@ -756,9 +756,10 @@ def _conditional_mean_path(
     first_season_id: int,
     horizon: int,
 ) -> np.ndarray:
-    """``E[z_t] = Σ_τ ψ*ᵉᶠᶠ[m_t, τ-1] · E[z_{t-τ}]`` for ``t = 0 .. horizon - 1``
-    from season *first_season_id*, shape ``(horizon, n_hydro)``, started from the
-    standardised *seeded_lags*. NaN for a plant without a response."""
+    """The recursion of :func:`conditional_mean_burn_in_occurrences` for
+    ``t = 0 .. horizon - 1`` from season *first_season_id*, shape
+    ``(horizon, n_hydro)``, started from the standardised *seeded_lags*. NaN for a
+    plant without a response."""
     active = _with_response(response)
     psi = model.psi[:, active]
     n_season, n_lag = model.cycle_length, model.psi.shape[2]
@@ -916,8 +917,8 @@ def group_burn_in_occurrences(
     """The warm-up of each group of *groups*, group id to member hydro ids, judged on
     the sum of its members: a multiple of the cycle length that may exceed *horizon*.
 
-    The term ``j`` of season ``m`` carries ``T_g[m, j] = aᵀ·Q_{(m−j) mod c}·a`` with
-    ``a = M_g ∘ σ_m ∘ G_m(j)`` in (m³/s)², ``V_g[m] = Σ_j T_g[m, j]`` is the variance
+    The term ``j`` of season ``m`` is ``T_g[m, j]`` in (m³/s)², as
+    :func:`_group_tail_terms` defines it, ``V_g[m] = Σ_j T_g[m, j]`` is the variance
     of the sum, and ``S_g(k) = max_m Σ_{j≥k} T_g[m, j] / V_g[m]`` is the tail variance
     share from ``k``. The bias of the sum at occurrence ``t`` is ``b_g(t) = Σ_{h∈g}
     σ_{h,m_t}·E[z_{h,t}] / √V_g[m_t]``, ``E[z]`` as in

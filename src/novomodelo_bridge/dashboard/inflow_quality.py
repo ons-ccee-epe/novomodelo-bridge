@@ -617,49 +617,47 @@ def _mark_burn_in(
     if per_entity is None:
         if occurrences is None:
             return table
-        marked = table.with_columns(
+        return table.with_columns(
             pl.when(pl.col("side") == "synthetic")
             .then(pl.lit(occurrences, dtype=pl.Int32))
             .alias("burn_in_occurrences")
         )
-    else:
-        burn_ins = pl.DataFrame(
-            [
-                (level, None if level == "system" else entity, k)
-                for level, by_entity in per_entity.occurrences.items()
-                for entity, k in by_entity.items()
-            ],
-            schema={"entity_type": pl.String, "entity_id": pl.Int32, "k": pl.Int32},
-            orient="row",
+    burn_ins = pl.DataFrame(
+        [
+            (level, None if level == "system" else entity, k)
+            for level, by_entity in per_entity.occurrences.items()
+            for entity, k in by_entity.items()
+        ],
+        schema={"entity_type": pl.String, "entity_id": pl.Int32, "k": pl.Int32},
+        orient="row",
+    )
+    return (
+        table.join(
+            burn_ins.rename({"k": "own"}),
+            on=["entity_type", "entity_id"],
+            how="left",
+            nulls_equal=True,
+            maintain_order="left",
         )
-        marked = (
-            table.join(
-                burn_ins.rename({"k": "own"}),
-                on=["entity_type", "entity_id"],
-                how="left",
-                nulls_equal=True,
-                maintain_order="left",
-            )
-            .join(
-                burn_ins.rename({"entity_id": "peer_entity_id", "k": "peer"}),
-                on=["entity_type", "peer_entity_id"],
-                how="left",
-                nulls_equal=True,
-                maintain_order="left",
-            )
-            .with_columns(
-                pl.when(pl.col("side") == "synthetic")
-                .then(
-                    pl.when(pl.col("peer_entity_id").is_null())
-                    .then(pl.col("own"))
-                    .when(pl.col("own").is_not_null() & pl.col("peer").is_not_null())
-                    .then(pl.max_horizontal("own", "peer"))
-                )
-                .alias("burn_in_occurrences")
-            )
-            .select(list(INFLOW_INDICATORS_SCHEMA))
+        .join(
+            burn_ins.rename({"entity_id": "peer_entity_id", "k": "peer"}),
+            on=["entity_type", "peer_entity_id"],
+            how="left",
+            nulls_equal=True,
+            maintain_order="left",
         )
-    return marked
+        .with_columns(
+            pl.when(pl.col("side") == "synthetic")
+            .then(
+                pl.when(pl.col("peer_entity_id").is_null())
+                .then(pl.col("own"))
+                .when(pl.col("own").is_not_null() & pl.col("peer").is_not_null())
+                .then(pl.max_horizontal("own", "peer"))
+            )
+            .alias("burn_in_occurrences")
+        )
+        .select(list(INFLOW_INDICATORS_SCHEMA))
+    )
 
 
 def _blank_entities_without_a_cycle(
