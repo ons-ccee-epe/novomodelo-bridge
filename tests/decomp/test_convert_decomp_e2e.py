@@ -799,7 +799,7 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     assert [h["id"] for h in hydros] == list(id_map.hydro_codes)
     assert estrela["id"] == id_map.hydro_id(_ESTRELA)
     assert estrela["entry_stage_id"] == len(decomp_mini_case.calendar)
-    assert estrela["operational_start_date"] == "2026-05-01"
+    assert estrela["operational_start_date"] == "2027-06-01"
     assert estrela["downstream_id"] == salto["id"]
     assert "entry_stage_id" not in salto
 
@@ -812,6 +812,22 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     (held,) = [d for d in report.diagnostics if d.code == "hydro-dormant-storage-held"]
     assert held.table is not None
     assert [row[0] for row in held.table.rows] == [_ESTRELA]
+
+
+def test_decomp_mini_gives_each_plant_its_registered_start_date(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, boundary_fcf=False)
+
+    thermals = json.loads(
+        (dst / "system" / "thermals.json").read_text(encoding="utf-8")
+    )["thermals"]
+    thermal_dates = {t["name"]: t["operational_start_date"] for t in thermals}
+    itaipu = _hydro_named(_hydros(dst), "ITAIPU")
+    assert itaipu["operational_start_date"] == "1989-04-01"
+    assert thermal_dates["ANGRA 1"] == "1985-01-01"
+    assert thermal_dates["W.ARJONA"] == "2021-07-10"
 
 
 def test_decomp_mini_geometry_covers_every_declared_storage_range(
@@ -1271,7 +1287,7 @@ def test_decomp_filling_overlay_enters_camargos_at_its_uh_field_7_stage(
 
     assert camargos["entry_stage_id"] == 2
     assert camargos["filling"] == {"start_stage_id": 0, "filling_min_rate_m3s": 0.0}
-    assert camargos["operational_start_date"] == "2026-03-28"
+    assert camargos["operational_start_date"] == "1960-01-01"
 
 
 def test_decomp_filling_overlay_writes_the_vm_rates_beside_the_ti_withdrawal(

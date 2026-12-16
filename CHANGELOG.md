@@ -29,6 +29,10 @@ links are cobre-bridge's.
 - **BREAKING: `convert newave` and `convert decomp` refuse a deck with a
   hydro plant coded 1000 or above**, and `convert decomp` one that declares
   subsystem 6 in `SB`. Neither is converted yet; `check` reports both.
+- **`convert newave` and `convert decomp` give each plant its real start date**
+  in `system/hydros.json` and `system/thermals.json`. The dates reorder the
+  plants and the inflow draws, so results change; reconvert. A note lists the
+  plants the bridge has no date for, which keep a date taken from the deck.
 
 #### Compare and dashboard
 

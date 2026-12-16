@@ -1316,6 +1316,7 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
             "novomodelo_bridge.newave.pipeline.thermal_conv.convert_thermals",
             return_value=_FAKE_THERMALS,
         ),
+        patch("novomodelo_bridge.newave.pipeline.apply_start_dates"),
         patch(
             "novomodelo_bridge.newave.pipeline.network_conv.convert_buses",
             return_value=_FAKE_BUSES,

@@ -1399,6 +1399,17 @@ class _CadastroDadger:
         return self._ac_frames.get(modificacao) if modificacao else None
 
 
+def _thermal_entry(code: int, name: str) -> dict:
+    return {"id": code, "name": name, "operational_start_date": "2026-07-18"}
+
+
+def _gnl_entry(code: int, name: str, *, lead_time_hours: float) -> dict:
+    return {
+        **_thermal_entry(code, name),
+        "anticipated_config": {"lead_time_hours": lead_time_hours},
+    }
+
+
 def _run_cadastro_pipeline(
     tmp_path: Path,
     ac_volmax_frame: pd.DataFrame | None,
@@ -1635,7 +1646,9 @@ def _run_cadastro_pipeline(
             gnl_emission
         )
         patches["novomodelo_bridge.decomp.pipeline.thermal_conv.convert_thermals"] = {
-            "thermals": [{"id": 0}] if gnl_ct_thermals is None else gnl_ct_thermals
+            "thermals": [_thermal_entry(0, "CT 0")]
+            if gnl_ct_thermals is None
+            else gnl_ct_thermals
         }
     with ExitStack() as stack:
         entered: dict[str, MagicMock] = {}
@@ -1665,8 +1678,8 @@ def _run_cadastro_pipeline(
 # ``thermal_bounds`` row.
 _POPULATED_GNL_EMISSION = GnlEmission(
     thermals=[
-        {"id": 1, "name": "GNL A", "anticipated_config": {"lead_time_hours": 168.0}},
-        {"id": 2, "name": "GNL B", "anticipated_config": {"lead_time_hours": 336.0}},
+        _gnl_entry(1, "GNL A", lead_time_hours=168.0),
+        _gnl_entry(2, "GNL B", lead_time_hours=336.0),
     ],
     past_anticipated_commitments=[
         {
@@ -1700,8 +1713,8 @@ _POPULATED_GNL_EMISSION = GnlEmission(
 # What ``convert_gnl`` returns for two ``TG`` plants coded 31 and 32.
 _GNL_EMISSION_AFTER_CT_30 = GnlEmission(
     thermals=[
-        {"id": 31, "name": "GNL A", "anticipated_config": {"lead_time_hours": 168.0}},
-        {"id": 32, "name": "GNL B", "anticipated_config": {"lead_time_hours": 336.0}},
+        _gnl_entry(31, "GNL A", lead_time_hours=168.0),
+        _gnl_entry(32, "GNL B", lead_time_hours=336.0),
     ],
     past_anticipated_commitments=[
         {
@@ -1734,7 +1747,7 @@ _GNL_EMISSION_AFTER_CT_30 = GnlEmission(
 
 _EMPTY_THERMAL_BOUNDS_GNL_EMISSION = GnlEmission(
     thermals=[
-        {"id": 1, "name": "GNL A", "anticipated_config": {"lead_time_hours": 168.0}},
+        _gnl_entry(1, "GNL A", lead_time_hours=168.0),
     ],
     past_anticipated_commitments=[
         {
@@ -1769,7 +1782,7 @@ class TestGnlWiring:
             ac_volmax_frame=None,
             gnl_emission=_GNL_EMISSION_AFTER_CT_30,
             convert_gnl_mock_out=convert_gnl_mock_out,
-            gnl_ct_thermals=[{"id": 30, "name": "CT 30"}, {"id": 7, "name": "CT 7"}],
+            gnl_ct_thermals=[_thermal_entry(30, "CT 30"), _thermal_entry(7, "CT 7")],
         )
 
         [convert_gnl_mock] = convert_gnl_mock_out
@@ -1837,6 +1850,24 @@ class TestGnlWiring:
         ]
         assert not (dst / "initial_conditions.json").exists()
         assert not (dst / "post_study_stages.json").exists()
+
+    def test_gnl_thermal_takes_its_registered_start_date(self, tmp_path: Path) -> None:
+        dst = _run_cadastro_pipeline(
+            tmp_path,
+            ac_volmax_frame=None,
+            gnl_emission=GnlEmission(
+                thermals=[_gnl_entry(86, "ST.CRUZ NOVA", lead_time_hours=168.0)],
+                past_anticipated_commitments=[],
+                post_study_stages=None,
+                thermal_id_by_code={86: 86},
+            ),
+        )
+
+        thermals = json.loads(
+            (dst / "system" / "thermals.json").read_text(encoding="utf-8")
+        )["thermals"]
+        start_dates = {t["name"]: t["operational_start_date"] for t in thermals}
+        assert start_dates["ST.CRUZ NOVA"] == "1967-07-01"
 
     def test_empty_thermal_bounds_still_writes_post_study_thermal_stages(
         self, tmp_path: Path

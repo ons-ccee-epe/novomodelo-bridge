@@ -131,6 +131,23 @@ def _read_rows(case: Path, relative: str) -> list[dict[str, Any]]:
     return pq.read_table(case / relative).to_pylist()
 
 
+def _start_dates(case: Path, entity: str) -> dict[str, str]:
+    plants = _read_json(case / "system" / f"{entity}.json")[entity]
+    return {plant["name"]: plant["operational_start_date"] for plant in plants}
+
+
+def test_newave_mini_deck_gives_each_plant_its_registered_start_date(
+    converted_newave_mini_case: Path,
+) -> None:
+    hydros = _start_dates(converted_newave_mini_case, "hydros")
+    thermals = _start_dates(converted_newave_mini_case, "thermals")
+
+    assert hydros["CAMARGOS"] == "1960-01-01"
+    assert hydros["ITAIPU"] == "1989-04-01"
+    assert thermals["ANGRA 1"] == "1985-01-01"
+    assert thermals["CORCOVADO 04"] == "2028-10-01"
+
+
 def test_newave_mini_deck_writes_a_deficit_depth_per_real_bus_stage_block_and_tier(
     converted_newave_mini_case: Path,
 ) -> None:
