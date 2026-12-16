@@ -540,11 +540,16 @@ def test_sliding_windows_refuse_a_set_that_is_not_the_history() -> None:
     two_trajectories = InflowScenarioSet.build(
         "simulation", np.zeros((2, 24, 1)), np.arange(24) % 12, [1], 12
     )
+    unequal_starts = InflowScenarioSet.build(
+        "simulation", np.zeros((1, 36, 2)), np.arange(36) % 12, [1, 2], 12
+    ).with_compare_start([0, 12])
 
     with pytest.raises(ValueError, match="one trajectory with compare_start 0"):
         sliding_windows(history.with_compare_start(12), 24, 12, 0)
     with pytest.raises(ValueError, match="one trajectory with compare_start 0"):
         sliding_windows(two_trajectories, 24, 12, 0)
+    with pytest.raises(ValueError, match="one trajectory with compare_start 0"):
+        sliding_windows(unequal_starts, 24, 12, 0)
 
 
 @pytest.mark.parametrize(("length", "step"), [(0, 12), (24, 0), (-1, 12)])

@@ -101,7 +101,6 @@ def _plant_burn_ins(
     *,
     first_season_id: int = 0,
     horizon: int = _HORIZON,
-    n_eff: float = _N_EFF,
 ) -> np.ndarray:
     return plant_burn_in_occurrences(
         model,
@@ -110,7 +109,7 @@ def _plant_burn_ins(
         lags,
         first_season_id,
         horizon,
-        burn_in_tolerances(n_eff),
+        _TOLERANCES,
     )
 
 
@@ -280,7 +279,7 @@ def test_plant_classes_without_dynamics_or_response(lags: pl.DataFrame | None) -
 
 
 def test_without_lags_each_plant_takes_its_amplitude() -> None:
-    amplitude = burn_in_tolerances(_N_EFF).amplitude
+    amplitude = _TOLERANCES.amplitude
     expected = [
         amplitude_burn_in_occurrences(
             single := _model([[psi]]), implied_response(single), amplitude
@@ -304,6 +303,19 @@ def test_a_plant_outside_the_model_and_a_lag_beyond_its_depth_are_ignored() -> N
     lags = _lags([(1, 0, _Z["z2"]), (1, 1, 1e6), (9, 0, 1e6)])
 
     assert _conditional_mean(_model([[0.7]]), lags) == 12
+
+
+@pytest.mark.parametrize("seeded", [False, True], ids=["amplitude", "conditional-mean"])
+def test_a_plant_burn_in_refuses_a_position_outside_the_study(seeded: bool) -> None:
+    model = _model([[0.7]])
+    lags = _lags([(1, 0, _Z["z2"])]) if seeded else None
+
+    for horizon in (0, -1):
+        with pytest.raises(ValueError, match="horizon"):
+            _plant_burn_ins(model, lags, horizon=horizon)
+    for first_season_id in (-1, _CYCLE):
+        with pytest.raises(ValueError, match="first_season_id"):
+            _plant_burn_ins(model, lags, first_season_id=first_season_id)
 
 
 @pytest.mark.parametrize(
@@ -415,7 +427,7 @@ def test_the_group_tail_follows_the_closed_form_of_independent_plants(
     model = _model(
         [[psi] for psi, _ in plants], std=np.array([std for _, std in plants])
     )
-    amplitude = burn_in_tolerances(_N_EFF).amplitude
+    amplitude = _TOLERANCES.amplitude
     expected = next(
         k
         for k in range(_CYCLE, 10 * _HORIZON, _CYCLE)

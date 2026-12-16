@@ -161,6 +161,19 @@ def test_a_missing_group_start_is_refused() -> None:
         aggregate_entities(plants, {1: 10, 2: 20}, {10: 12})
 
 
+def test_unequal_plant_starts_are_refused_without_the_group_starts() -> None:
+    plants = _plants(_random_cube(2), [1, 2]).with_compare_start([0, 12])
+
+    with pytest.raises(ValueError, match="per entity"):
+        aggregate_entities(plants, system_groups([1, 2]))
+
+
+def test_a_set_without_entities_aggregates_to_a_set_without_starts() -> None:
+    plants = _plants(_random_cube(3), [1, 2, 3]).select_entities([])
+
+    assert aggregate_entities(plants, {}).compare_start.shape == (0,)
+
+
 def test_aggregate_leaves_the_original_set_unchanged_and_is_read_only() -> None:
     cube = _random_cube(2)
     plants = _plants(cube, [1, 2])

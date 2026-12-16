@@ -352,6 +352,40 @@ def test_each_pair_starts_at_its_later_entity() -> None:
         )
 
 
+@pytest.mark.parametrize("starts", [[0, 24, 12], [24, 0, 12], [12, 24, 0], [24, 12, 0]])
+def test_a_pair_starts_at_its_later_entity_whatever_the_entity_order(
+    starts: list[int],
+) -> None:
+    rng = np.random.default_rng(SEED)
+    n_trajectories = 40
+    inflow = _build(
+        rng.normal(100.0, 40.0, size=(n_trajectories, 36, 3)),
+        weights=rng.uniform(0.1, 1.0, size=n_trajectories),
+        compare_start=starts,
+    )
+
+    assert _assert_matches_reference(inflow) == {None}
+
+
+def test_kernel_matches_the_reference_on_random_sets_with_per_entity_starts() -> None:
+    rng = np.random.default_rng(SEED)
+    reasons: set[object] = set()
+    for _ in range(60):
+        n_trajectories = int(rng.integers(1, 31))
+        n_occurrences = int(rng.integers(24, 61))
+        values = rng.normal(100.0, 40.0, size=(n_trajectories, n_occurrences, 4))
+        values[:, 3::12, 0] = 5.0
+        values[rng.random(values.shape) < rng.choice([0.0, 0.1, 0.4])] = np.nan
+        weights = rng.uniform(0.05, 1.0, size=n_trajectories)
+        weights *= rng.random(n_trajectories) > 0.2
+        weights[0] = 1.0
+        starts = rng.integers(0, n_occurrences + 1, size=4)
+        reasons |= _assert_matches_reference(
+            _build(values, weights=weights, compare_start=starts)
+        )
+    assert reasons == {None, "zero_variance", "insufficient_sample"}
+
+
 def test_equal_starts_keep_the_single_covariance() -> None:
     values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(20, 36, 3))
 

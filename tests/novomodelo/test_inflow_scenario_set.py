@@ -11,11 +11,6 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_dry_spells import sliding_windows
-from novomodelo_bridge.novomodelo.inflow_indicators import (
-    aggregate_entities,
-    system_groups,
-)
 from novomodelo_bridge.novomodelo.inflow_scenario_set import (
     InflowScenarioSet,
     normalized_weights,
@@ -302,20 +297,10 @@ def test_selecting_entities_keeps_their_starts() -> None:
     assert selected.compare_start.flags.writeable is False
 
 
-def test_unequal_starts_are_refused_where_one_start_is_read() -> None:
-    inflow = _build(values=_cube(1, 36, 2), compare_start=[0, 12])
-
-    with pytest.raises(ValueError, match="per entity"):
-        aggregate_entities(inflow, system_groups(inflow.entity_ids.tolist()))
-    with pytest.raises(ValueError, match="one trajectory with compare_start 0"):
-        sliding_windows(inflow, 24, 12, 0)
-
-
-def test_a_set_without_entities_has_no_start_to_disagree() -> None:
+def test_a_set_without_entities_has_an_empty_compare_start() -> None:
     inflow = _build(values=_cube(2, 5, 3)).select_entities([])
 
     assert inflow.compare_start.shape == (0,)
-    assert aggregate_entities(inflow, {}).compare_start.shape == (0,)
 
 
 def test_select_entities_keeps_compare_start_and_returns_ids_in_ascending_order() -> (
