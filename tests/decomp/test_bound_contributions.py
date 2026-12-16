@@ -339,9 +339,9 @@ class TestThermalBlockCost:
         bounds = self._bounds([100.0, 100.0], [10.0, 40.0])
 
         assert self._cost_rows(bounds) == {
-            (0, 0, None): pytest.approx(30.0),
-            (0, 0, 0): 10.0,
-            (0, 0, 1): 40.0,
+            (1, 0, None): pytest.approx(30.0),
+            (1, 0, 0): 10.0,
+            (1, 0, 1): 40.0,
         }
         assert bounds.generation == self._bounds([100.0, 100.0], 10.0).generation
 
@@ -349,9 +349,9 @@ class TestThermalBlockCost:
         bounds = self._bounds([100.0, 50.0], [10.0, 40.0])
 
         assert self._cost_rows(bounds) == {
-            (0, 0, None): pytest.approx(30.0),
-            (0, 0, 0): 10.0,
-            (0, 0, 1): 40.0,
+            (1, 0, None): pytest.approx(30.0),
+            (1, 0, 0): 10.0,
+            (1, 0, 1): 40.0,
         }
         assert bounds.generation == self._bounds([100.0, 50.0], 10.0).generation
 
@@ -366,9 +366,9 @@ class TestThermalBlockCost:
         bounds = self._bounds([100.0, 100.0], [float("nan"), 20.0])
 
         assert self._cost_rows(bounds) == {
-            (0, 0, None): pytest.approx(400.0 / 30.0),
-            (0, 0, 0): 0.0,
-            (0, 0, 1): 20.0,
+            (1, 0, None): pytest.approx(400.0 / 30.0),
+            (1, 0, 0): 0.0,
+            (1, 0, 1): 20.0,
         }
 
 
@@ -412,7 +412,7 @@ class TestRejoinThermalCost:
         re_uppers = [
             BoundContribution(
                 family="thermal",
-                entity_id=0,
+                entity_id=1,
                 stage_id=0,
                 block_id=block,
                 axis="generation",
@@ -427,9 +427,9 @@ class TestRejoinThermalCost:
 
         assert table.num_rows == 3
         assert self._rows(table) == {
-            (0, 0, None): (None, None, 30.0),
-            (0, 0, 0): (0.0, 80.0, 10.0),
-            (0, 0, 1): (0.0, 60.0, 40.0),
+            (1, 0, None): (None, None, 30.0),
+            (1, 0, 0): (0.0, 80.0, 10.0),
+            (1, 0, 1): (0.0, 60.0, 40.0),
         }
 
     def test_stage_only_bound_gets_cost_only_block_rows(self) -> None:
@@ -437,9 +437,9 @@ class TestRejoinThermalCost:
 
         assert table.num_rows == 3
         assert self._rows(table) == {
-            (0, 0, None): (0.0, 100.0, 30.0),
-            (0, 0, 0): (None, None, 10.0),
-            (0, 0, 1): (None, None, 40.0),
+            (1, 0, None): (0.0, 100.0, 30.0),
+            (1, 0, 0): (None, None, 10.0),
+            (1, 0, 1): (None, None, 40.0),
         }
 
     def test_non_uniform_ct_bounds_share_the_block_rows(self) -> None:
@@ -447,9 +447,9 @@ class TestRejoinThermalCost:
 
         assert table.num_rows == 3
         assert self._rows(table) == {
-            (0, 0, None): (None, None, 30.0),
-            (0, 0, 0): (0.0, 100.0, 10.0),
-            (0, 0, 1): (0.0, 50.0, 40.0),
+            (1, 0, None): (None, None, 30.0),
+            (1, 0, 0): (0.0, 100.0, 10.0),
+            (1, 0, 1): (0.0, 50.0, 40.0),
         }
 
 
@@ -469,7 +469,7 @@ class TestCollisionIntersection:
         assert rq_contribs == [
             BoundContribution(
                 family="hydro",
-                entity_id=0,
+                entity_id=1,
                 stage_id=0,
                 block_id=None,
                 axis="outflow",
@@ -505,7 +505,7 @@ class TestCollisionIntersection:
         assert len(rows) == 1
         row = rows[0]
         assert row.family == "hydro"
-        assert row.entity_id == 0
+        assert row.entity_id == 1
         assert row.stage_id == 0
         assert row.block_id == 0
         assert row.axis == "outflow"
@@ -767,12 +767,12 @@ class TestFillingRates:
         contributions = convert_filling_rates(filling, self._ID_MAP)
 
         assert [(c.entity_id, c.stage_id, c.lower) for c in contributions] == [
-            (0, 0, 50.0),
-            (0, 1, 50.0),
-            (2, 0, 20.0),
-            (2, 1, 20.0),
-            (2, 2, 20.0),
-            (2, 3, 20.0),
+            (1, 0, 50.0),
+            (1, 1, 50.0),
+            (6, 0, 20.0),
+            (6, 1, 20.0),
+            (6, 2, 20.0),
+            (6, 3, 20.0),
         ]
         assert {
             (c.family, c.block_id, c.axis, c.upper, c.contributor)
@@ -830,7 +830,7 @@ class TestFillingRates:
             schema=HYDRO_BOUNDS_SCHEMA,
         )
         filling = convert_filling_rates(
-            self._filling(self._plant(2, (40.0,))), self._ID_MAP
+            self._filling(self._plant(1, (40.0,))), self._ID_MAP
         )
 
         attached = _attach_side_axes(
@@ -879,10 +879,10 @@ class TestFillingBottomOutflows:
         contributions = convert_filling_bottom_outflows(filling, self._ID_MAP)
 
         assert [(c.entity_id, c.stage_id, c.lower) for c in contributions] == [
-            (0, 0, 10.0),
-            (0, 2, 7.5),
-            (2, 0, 3.0),
-            (2, 1, 3.0),
+            (1, 0, 10.0),
+            (1, 2, 7.5),
+            (6, 0, 3.0),
+            (6, 1, 3.0),
         ]
         assert {
             (c.family, c.block_id, c.axis, c.upper, c.contributor)
@@ -897,7 +897,7 @@ class TestFillingBottomOutflows:
         contributions = convert_filling_bottom_outflows(filling, self._ID_MAP)
 
         assert [(c.entity_id, c.stage_id, c.lower) for c in contributions] == [
-            (0, 1, 30.0)
+            (1, 1, 30.0)
         ]
 
     @pytest.mark.parametrize(
@@ -937,7 +937,7 @@ class TestFillingBottomOutflows:
         uh_floors = [
             BoundContribution(
                 family="hydro",
-                entity_id=0,
+                entity_id=1,
                 stage_id=stage_id,
                 block_id=None,
                 axis="outflow",
@@ -989,8 +989,7 @@ class TestPumpingStationIdMapSingleAuthority:
         dadger = _StubDadger(ue=ue)
 
         station_ids = pumping_station_id_map(dadger)
-        # Position in codigo_usina-sorted order: 10 -> 0, 30 -> 1.
-        assert station_ids == {10: 0, 30: 1}
+        assert station_ids == {10: 10, 30: 30}
 
         doc = convert_pumping_stations(_case(dadger, [_stage(0, (10.0,))]), id_map)
         stations_by_name = {s["name"]: s for s in doc["pumping_stations"]}
@@ -1048,17 +1047,17 @@ class TestByteIdenticalRegression:
             (row["hydro_id"], row["stage_id"], row["block_id"]): row
             for row in tables.hydro.to_pylist()
         }
-        assert set(hydro_rows) == {(0, 0, None), (0, 1, None)}
+        assert set(hydro_rows) == {(1, 0, None), (1, 1, None)}
         # Stage 0: the RQ outflow contribution AND the storage override
         # (narrower than the widened envelope) fan into the SAME one row.
-        stage0 = hydro_rows[(0, 0, None)]
+        stage0 = hydro_rows[(1, 0, None)]
         assert stage0["min_outflow_m3s"] == pytest.approx(20.0)
         assert stage0["min_storage_hm3"] == pytest.approx(20.0)
         assert stage0["max_storage_hm3"] == pytest.approx(100.0)
         # Stage 1: only the RQ outflow contribution (the 80 % default, past
         # the one declared column) — its own storage range now equals the
         # (widened) envelope, so it inherits it and contributes no storage row.
-        stage1 = hydro_rows[(0, 1, None)]
+        stage1 = hydro_rows[(1, 1, None)]
         assert stage1["min_outflow_m3s"] == pytest.approx(32.0)
         assert stage1["min_storage_hm3"] is None
         assert stage1["max_storage_hm3"] is None
@@ -1067,7 +1066,7 @@ class TestByteIdenticalRegression:
             (row["thermal_id"], row["stage_id"], row["block_id"]): row
             for row in tables.thermal.to_pylist()
         }
-        assert set(thermal_rows) == {(0, 0, None), (0, 1, None)}
+        assert set(thermal_rows) == {(1, 0, None), (1, 1, None)}
         for row in thermal_rows.values():
             assert row["min_generation_mw"] == 0.0
             assert row["max_generation_mw"] == 100.0

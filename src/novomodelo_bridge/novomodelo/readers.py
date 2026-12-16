@@ -558,6 +558,30 @@ def without_coupling_auxiliaries(lf: pl.LazyFrame) -> pl.LazyFrame:
     return lf.filter(pl.col("hydro_id") < COUPLING_AUXILIARY_ID_OFFSET)
 
 
+def read_novomodelo_output_hydro_ids(novomodelo_output_dir: Path) -> frozenset[int]:
+    """The hydro ids of the run's ``simulation/hydros/`` partition, coupling
+    auxiliary plants left out; empty for a run that wrote no hydro results,
+    such as one stopped before its first scenario, whose directory novomodelo
+    creates empty (as ``probe_simulation_entity`` treats it).
+
+    Reads the ``hydro_id`` column alone.
+
+    Raises:
+        NovomodeloReadError: the partition is present but cannot be read.
+    """
+    sim_dir = novomodelo_output_dir / "simulation" / "hydros"
+    if next(sim_dir.rglob("*.parquet"), None) is None:
+        return frozenset()
+    lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
+    if lf is None or "hydro_id" not in lf.collect_schema():
+        return frozenset()
+    try:
+        ids = lf.select("hydro_id").unique().collect(engine="streaming")
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        raise NovomodeloReadError(f"Failed to read parquets in {sim_dir}") from exc
+    return frozenset(int(hydro_id) for hydro_id in ids["hydro_id"])
+
+
 # The seven physical columns novomodelo's writer puts in each
 # ``hydro_bus_generation`` data.parquet, plus ``scenario_id`` which
 # ``hive_partitioning=True`` derives from the ``scenario_id=NNNN`` partition

@@ -164,10 +164,13 @@ def write_corrupt_parquet(path: Path) -> Path:
 class SolvedCaseSpec:
     """What :func:`build_solved_case` writes.
 
-    Entity ids are ``id_offset`` plus the entity's position in its tuple, so two
-    specs with equal names and different offsets disagree on every id. Every
-    hydro sits on the first bus and every thermal on the last. From two hydros on,
-    one pumping station moves water from the first hydro to the second. *lines*
+    By default an entity's id is ``id_offset`` plus its position in its tuple,
+    so two specs with equal names and different offsets disagree on every id.
+    ``hydro_ids``, ``thermal_ids`` and ``bus_ids`` replace the ids of their
+    family with deck codes, one per entity, which a test whose case must pass a
+    case check or pair with a deck by code needs. Every hydro sits on
+    the first bus and every thermal on the last. From two hydros on, one
+    pumping station moves water from the first hydro to the second. *lines*
     holds ``(line name, source bus name, target bus name)``. ``"pre_0_14"`` selects
     the convergence columns of novomodelo before 0.14. *scale* multiplies the
     convergence bounds and their standard deviation, and every simulated
@@ -187,6 +190,9 @@ class SolvedCaseSpec:
     buses: tuple[str, ...] = ("SUDESTE", "SUL")
     lines: tuple[tuple[str, str, str], ...] = (("SE-S", "SUDESTE", "SUL"),)
     id_offset: int = 0
+    hydro_ids: tuple[int, ...] | None = None
+    thermal_ids: tuple[int, ...] | None = None
+    bus_ids: tuple[int, ...] | None = None
     stages: int = 2
     iterations: int = 3
     scenarios: int = 2
@@ -241,12 +247,36 @@ def _check_spec(spec: SolvedCaseSpec) -> None:
         raise ValueError(
             f"version_key must be one of {_VERSION_KEYS}, got {spec.version_key!r}"
         )
+    for field_name, family, ids, names in (
+        ("hydro_ids", "hydros", spec.hydro_ids, spec.hydros),
+        ("thermal_ids", "thermals", spec.thermal_ids, spec.thermals),
+        ("bus_ids", "buses", spec.bus_ids, spec.buses),
+    ):
+        if ids is not None and len(ids) != len(names):
+            raise ValueError(
+                f"{field_name} holds {len(ids)} ids for {len(names)} {family}"
+            )
     for name, source, target in spec.lines:
         if source not in spec.buses or target not in spec.buses:
             raise ValueError(
                 f"line {name!r} joins {source!r} to {target!r}, "
                 f"not both in spec.buses {spec.buses}"
             )
+
+
+def _entity_id(spec: SolvedCaseSpec, id_column: str, position: int) -> int:
+    ids = {
+        "hydro_id": spec.hydro_ids,
+        "thermal_id": spec.thermal_ids,
+        "bus_id": spec.bus_ids,
+    }.get(id_column)
+    if ids is None:
+        return spec.id_offset + position
+    return ids[position]
+
+
+def _hydro_id(spec: SolvedCaseSpec, position: int) -> int:
+    return _entity_id(spec, "hydro_id", position)
 
 
 def _pumping_stations(spec: SolvedCaseSpec) -> list[dict[str, Any]]:
@@ -256,9 +286,9 @@ def _pumping_stations(spec: SolvedCaseSpec) -> list[dict[str, Any]]:
         {
             "id": spec.id_offset,
             "name": "PUMP_A",
-            "bus_id": spec.id_offset,
-            "source_hydro_id": spec.id_offset,
-            "destination_hydro_id": spec.id_offset + 1,
+            "bus_id": _entity_id(spec, "bus_id", 0),
+            "source_hydro_id": _hydro_id(spec, 0),
+            "destination_hydro_id": _hydro_id(spec, 1),
             "consumption_mw_per_m3s": 0.5,
             "flow": {"min_m3s": 0.0, "max_m3s": 100.0},
         }
@@ -292,12 +322,12 @@ def _write_stages(case_dir: Path, spec: SolvedCaseSpec) -> None:
 
 
 def _write_system(case_dir: Path, spec: SolvedCaseSpec) -> None:
-    bus_ids = {name: spec.id_offset + i for i, name in enumerate(spec.buses)}
+    bus_ids = {name: _entity_id(spec, "bus_id", i) for i, name in enumerate(spec.buses)}
     first_bus, last_bus = bus_ids[spec.buses[0]], bus_ids[spec.buses[-1]]
     hydros = []
     for i, name in enumerate(spec.hydros):
         hydro = hydro_with_group(
-            spec.id_offset + i,
+            _hydro_id(spec, i),
             first_bus,
             name=name,
             max_generation_mw=1000.0,
@@ -308,7 +338,7 @@ def _write_system(case_dir: Path, spec: SolvedCaseSpec) -> None:
         hydros.append(hydro)
     thermals = [
         {
-            "id": spec.id_offset + i,
+            "id": _entity_id(spec, "thermal_id", i),
             "name": name,
             "bus_id": last_bus,
             "cost_per_mwh": 200.0,
@@ -472,7 +502,7 @@ def _rows(
         {
             "stage_id": stage,
             "block_id": 0,
-            id_column: spec.id_offset + position,
+            id_column: _entity_id(spec, id_column, position),
             **{
                 column: _pattern(base, position, stage, scenario, spec.scale)
                 for column, base in bases.items()
@@ -501,7 +531,10 @@ def _hydro_bus_generation_rows(
     spec: SolvedCaseSpec, hydro_rows: list[dict[str, object]]
 ) -> list[dict[str, object]]:
     return [
-        {**{c: row[c] for c in _HYDRO_BUS_COLUMNS}, "bus_id": spec.id_offset}
+        {
+            **{c: row[c] for c in _HYDRO_BUS_COLUMNS},
+            "bus_id": _entity_id(spec, "bus_id", 0),
+        }
         for row in hydro_rows
     ]
 
@@ -578,7 +611,7 @@ def _write_simulation(output: Path, spec: SolvedCaseSpec) -> None:
 def _write_fpha(hydro_models_dir: Path, spec: SolvedCaseSpec) -> None:
     rows = [
         {
-            "hydro_id": spec.id_offset + position,
+            "hydro_id": _hydro_id(spec, position),
             "stage_id": stage,
             "plane_id": plane,
             "gamma_0": 10.0 * (1 + position) * (1 + 0.1 * stage) * (1 + plane),
@@ -601,7 +634,7 @@ def _write_fpha(hydro_models_dir: Path, spec: SolvedCaseSpec) -> None:
 def _write_load_stats(scenarios_dir: Path, spec: SolvedCaseSpec) -> None:
     stats = [
         (
-            spec.id_offset + position,
+            _entity_id(spec, "bus_id", position),
             stage,
             _pattern(_BUS_BASES["load_mw"], position, stage, 0, spec.scale),
         )

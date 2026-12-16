@@ -70,10 +70,10 @@ def _contract(contract_id: int, kind: str, numero: int) -> Contract:
 
 _TABLES = entity_tables(
     {
-        "hydros": {261: 14, 66: 3, 285: 20, 287: 21},
-        "thermals": {7: 2, 90: 5},
+        "hydros": {261: 261, 66: 66, 285: 285, 287: 287},
+        "thermals": {7: 7, 90: 90},
         "ncs_pee": {11: 0},
-        "submarkets": {1: 0, 3: 2, 6: 4},
+        "submarkets": {1: 1, 3: 3, 6: 6},
         "contracts": {4: 1, 8: 2},
     },
     {66: {1: 0, 2: 1}},
@@ -101,7 +101,7 @@ def _translate(text: str, tables: EntityTables = _TABLES) -> str:
     return render(node)
 
 
-_SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
+_SYSTEM_LOAD = "(bus_load_value(1) + bus_load_value(3) + bus_load_value(6))"
 
 
 def test_entity_tables_carry_the_kind_of_each_contract() -> None:
@@ -120,35 +120,44 @@ _ID_MAP = DecompIdMap(
 
 def test_gnl_thermal_is_a_thermal_generation() -> None:
     tables = entity_tables(
-        build_code_map(_ID_MAP, {86: 5}, {}, []), {}, [], line_map={}, idle_hydros=()
+        build_code_map(_ID_MAP, {86: 8}, {}, []), {}, [], line_map={}, idle_hydros=()
     )
 
-    assert _translate("ger_usit(86)", tables) == "thermal_generation(5)"
-    assert _translate("ger_usit(7)", tables) == "thermal_generation(0)"
+    assert _translate("ger_usit(86)", tables) == "thermal_generation(8)"
+    assert _translate("ger_usit(7)", tables) == "thermal_generation(7)"
 
 
-def test_submarket_code_6_is_the_transhipment_bus() -> None:
-    tables = entity_tables(
+def _transhipment_tables() -> EntityTables:
+    return entity_tables(
         build_code_map(_ID_MAP, {}, {}, []),
         {},
         [],
-        line_map={(2, 0): 4},
+        line_map={(6, 1): 4},
         idle_hydros=(),
     )
 
-    assert _ID_MAP.transhipment_bus_id == 2
-    assert _translate("demanda(6)", tables) == "bus_load_value(2)"
-    assert (
-        _translate("val_demanda_sin()", tables)
-        == "(bus_load_value(0) + bus_load_value(1) + bus_load_value(2))"
-    )
+
+def test_submarket_code_6_is_the_transhipment_bus() -> None:
+    tables = _transhipment_tables()
+
+    assert _ID_MAP.transhipment_bus_id == 6
+    assert _translate("demanda(6)", tables) == "bus_load_value(6)"
     assert (
         _translate("ener_interc(6,1)", tables)
-        == "line_flow(source_bus=2, target_bus=0)"
+        == "line_flow(source_bus=6, target_bus=1)"
     )
     assert (
         _translate("ener_interc(1,6)", tables)
-        == "line_flow(source_bus=0, target_bus=2)"
+        == "line_flow(source_bus=1, target_bus=6)"
+    )
+
+
+def test_the_system_load_sums_every_bus_the_transhipment_bus_included() -> None:
+    tables = _transhipment_tables()
+
+    assert (
+        _translate("val_demanda_sin()", tables)
+        == "(bus_load_value(1) + bus_load_value(2) + bus_load_value(6))"
     )
 
 
@@ -158,13 +167,13 @@ def test_entity_tables_hold_the_lines_the_idle_plants_and_the_contract_kinds() -
         code_map = build_code_map(_ID_MAP, {}, {}, contracts)
 
     tables = entity_tables(
-        code_map, {}, contracts, line_map={(2, 0): 4, (0, 1): 5}, idle_hydros=(285,)
+        code_map, {}, contracts, line_map={(6, 1): 4, (1, 2): 5}, idle_hydros=(285,)
     )
 
-    assert tables.lines == {(0, 2), (0, 1)}
+    assert tables.lines == {(1, 6), (1, 2)}
     assert tables.parallel_lines == frozenset()
     assert tables.idle == {"hydros": {285}}
-    assert code_map["hydros"][285] == 1
+    assert code_map["hydros"][285] == 285
     assert _translated("ger_usih(285)", tables) == OutsideHit(
         "ger_usih(285)", OutsideTerm.NOT_GENERATING, "hydro plant"
     )
@@ -176,16 +185,16 @@ def test_entity_tables_hold_the_pairs_more_than_one_line_joins() -> None:
         build_code_map(_ID_MAP, {}, {}, []),
         {},
         [],
-        line_map={(2, 0): 4, (0, 2): 5, (0, 1): 6, (1, 2): 7},
+        line_map={(6, 1): 4, (1, 6): 5, (1, 2): 6, (2, 6): 7},
         idle_hydros=(),
     )
 
-    assert tables.lines == {(0, 1), (0, 2), (1, 2)}
-    assert tables.parallel_lines == {(0, 2)}
+    assert tables.lines == {(1, 2), (1, 6), (2, 6)}
+    assert tables.parallel_lines == {(1, 6)}
     with pytest.raises(UnsupportedSourceError, match="is not converted yet"):
         _translated("ener_interc(1, 6)", tables)
     assert _translate("ener_interc(1, 2)", tables) == (
-        "line_flow(source_bus=0, target_bus=1)"
+        "line_flow(source_bus=1, target_bus=2)"
     )
 
 
@@ -265,13 +274,13 @@ def test_names_references_and_conditionals_translate() -> None:
 
     assert (
         translator.relation(_REFERRING_LHS, "<=", _REFERRING_RHS, context=_CONTEXT).text
-        == "bus_load_value(0) - @restriction_701_formula - @FNESE <= "
+        == "bus_load_value(1) - @restriction_701_formula - @FNESE <= "
         f"if({_SYSTEM_LOAD} <= 82000, @carga_ande + @peq_SE_PCHgd_SE, @C_AM_cMMGD)"
     )
     assert names.reference(701) == "restriction_701_formula"
     assert (
         translator.formula("ger_usih(285) + ger_usih(287)", context=_CONTEXT).text
-        == "hydro_generation(20) + hydro_generation(21)"
+        == "hydro_generation(285) + hydro_generation(287)"
     )
     assert sink == []
 
@@ -502,7 +511,7 @@ def test_a_load_as_an_lp_term_read_only_by_a_rule_reads_the_value_unlisted() -> 
             default_penalty=1.0,
         )
 
-    assert outputs.expressions == [{"name": "E", "expression": "bus_load_value(0)"}]
+    assert outputs.expressions == [{"name": "E", "expression": "bus_load_value(1)"}]
     assert [record["active_when"] for record in outputs.constraints] == ["@E > 1"]
     assert "decomp-electrical-demand-in-cmo" not in {d.code for d in collected}
 

@@ -384,13 +384,29 @@ it as a hydro that enters after the last stage, starting at 0 hm3 as DECOMP's
 dead volume) is ignored, and the conversion lists the plant in a note. Its
 minimum storage is lowered to 0 so that the case accepts the empty start,
 which cannot bind before the plant enters. It does not operate over the study,
-and its inflow passes to the plants below it. The hydro ids number the operated
-and the `NW` plants together, in ascending plant code order. The conversion
+and its inflow passes to the plants below it. An operated plant and an `NW`
+plant alike take their `UH` plant code as hydro id. The conversion
 refuses an `NW` plant that `hidr.dat` lacks, an `NW` plant that a `VI` record
 names, and an operated plant
 whose `VI` travel time drains into an `NW` plant. An operated plant with no
 travel time that drains into an `NW` plant converts, its water passing through
 the `NW` plant; `export dessem` refuses such a case.
+
+A hydro, a thermal and a bus each take their deck code as id in every file of
+the case: `codigo_usina` of `UH` for a hydro, `codigo_usina` of `CT` for a
+thermal, and `codigo_submercado` of `SB` for a bus. The `IV` node, which the
+deck names without giving it a code, is bus 6, the submarket code the LIBS
+files give it, so a deck that declares subsystem 6 in `SB` is refused. A GNL
+thermal of `dadgnl` takes its `TG` code as id, and a deck whose `TG` declares
+a code that `CT` also declares is refused. A pumping station takes its
+`codigo_usina` of `UE` as id, the code a `QBOM` or `VBOM` term names it by.
+
+A deck that declares one code twice is refused with `source-field-parse`,
+which names the file, the record and the repeated codes: two `UH`, `SB` or
+`UE` records with one code, or a `CT` or `TG` plant declared under two
+subsystems or twice for one stage. A `CT` or `TG` plant with one record per
+stage it changes on is declared once. `check decomp` reports the same
+refusal.
 
 A `UH` plant with an initial dead volume (field 8) starts the case at that
 volume, not at its field 4 percentage, and operates from its field 7 stage,
@@ -737,9 +753,9 @@ inflow is the difference (or the absent plant's coupling inflow) raised by a
 constant that keeps it non-negative, a constant the cuts take back. The
 auxiliary takes its plant's cut row, so the cuts price that inflow as DECOMP
 does. Its id is 1000 plus the plant's deck code and its name is
-`ACOPL-<code> <name>`; `convert decomp` refuses a deck with a plant coded 1000
-or above that needs one, `check decomp` reports that deck as one that will not
-convert, and `--no-fcf` converts it. `compare`, `dashboard` and
+`ACOPL-<code> <name>`; a deck with a converted plant coded 1000 or above is
+refused, with or without cuts to import, and `check decomp` reports that deck
+as one that will not convert. `compare`, `dashboard` and
 `export dessem` leave the auxiliaries out, and `convert decomp` lists them,
 with each one's largest gap, in the note `boundary-fcf-coupling-auxiliary-plants`.
 
@@ -784,10 +800,27 @@ DECOMP writes the operation tables only when its run finishes. When
 reports, exits 1 with the `source-run-incomplete` error and quotes the first
 `ERRO` line of `relato.rvN`, which names what stopped the run.
 
-The case must have been converted from `DECOMP_DIR`: when its hydro plants or
-their names differ from the deck's, the command exits 2 and says how they
-differ. Plants marked `NW` are not compared, since DECOMP does not operate
-them.
+The command pairs each converted hydro plant, `CT` thermal plant and
+subsystem of the deck, the `IV` node included, with the entity of the same
+name in the case's `system/hydros.json`, `system/thermals.json` and
+`system/buses.json`, and each `dec_oper_interc` corridor with the line of
+`system/lines.json` between the two paired buses. Names are compared with the
+blanks around them removed and the letter case ignored. So a case converted
+by an earlier version, whose ids are positions and not the deck's codes, is
+compared as one converted by this version, and the report shows each entity
+under the id its case gives it.
+
+The case must have been converted from `DECOMP_DIR`: when its hydro plant
+names differ from the deck's, the command exits 2 and lists the names only
+one of them holds. It exits 2 too when the deck or the case gives one name to
+two hydro plants, two thermal plants or two subsystems, as the two could not
+be told apart, and when the case lacks a `CT` thermal plant or a subsystem of
+the deck. A run output that holds a hydro id the case
+does not, as one written before the case was converted again does, is refused
+too: `compare decomp` exits 2 and `dashboard` exits 1; run novomodelo on the
+case again. Without the case's `system/hydros.json`, the deck's plant codes
+stand in for the case's hydro ids. Plants
+marked `NW` are not compared, since DECOMP does not operate them.
 
 Each variable is judged by its gap as `compare newave` judges it, and the
 console ends with each model's final lower bound and simulated mean cost. The

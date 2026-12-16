@@ -105,7 +105,7 @@ def synthetic_slots() -> tuple[EntitySlotRecord, ...]:
     return (
         EntitySlotRecord(
             entity_type=0,
-            entity_id=1,
+            entity_id=101,
             subindex=0,
             was_active=True,
             reference_date=sentinel,
@@ -114,7 +114,7 @@ def synthetic_slots() -> tuple[EntitySlotRecord, ...]:
         ),
         EntitySlotRecord(
             entity_type=0,
-            entity_id=2,
+            entity_id=102,
             subindex=0,
             was_active=True,
             reference_date=sentinel,
@@ -123,7 +123,7 @@ def synthetic_slots() -> tuple[EntitySlotRecord, ...]:
         ),
         EntitySlotRecord(
             entity_type=0,
-            entity_id=3,
+            entity_id=103,
             subindex=0,
             was_active=True,
             reference_date=sentinel,
@@ -216,23 +216,23 @@ def synthetic_inputs() -> CaseInputs:
     )
     hydros = (
         HydroInfo(
-            id=1,
+            id=101,
             name="UHE_A",
             downstream_id=None,
             min_storage_hm3=0.0,
             max_storage_hm3=100.0,
         ),
         HydroInfo(
-            id=2,
+            id=102,
             name="UHE_B",
-            downstream_id=1,
+            downstream_id=101,
             min_storage_hm3=0.0,
             max_storage_hm3=200.0,
         ),
         HydroInfo(
-            id=3,
+            id=103,
             name="UHE_C",
-            downstream_id=1,
+            downstream_id=101,
             min_storage_hm3=0.0,
             max_storage_hm3=150.0,
         ),
@@ -241,25 +241,25 @@ def synthetic_inputs() -> CaseInputs:
         ThermalInfo(
             id=100,
             name="GNL_A",
-            bus_id=0,
+            bus_id=1,
             lead_time_hours=1512.0,
             cost_per_mwh=200.0,
         ),
         ThermalInfo(
             id=101,
             name="CONV_A",
-            bus_id=1,
+            bus_id=2,
             lead_time_hours=None,
             cost_per_mwh=150.0,
         ),
     )
     buses = (
-        BusInfo(id=0, name="SE"),
-        BusInfo(id=1, name="S"),
-        BusInfo(id=2, name="NE"),
-        BusInfo(id=3, name="N"),
-        BusInfo(id=4, name="FC"),
-        BusInfo(id=5, name="IV"),
+        BusInfo(id=1, name="SE"),
+        BusInfo(id=2, name="S"),
+        BusInfo(id=3, name="NE"),
+        BusInfo(id=4, name="N"),
+        BusInfo(id=11, name="FC"),
+        BusInfo(id=6, name="IV"),
     )
     return CaseInputs(
         stages=stages,
@@ -288,16 +288,18 @@ def synthetic_offsets() -> CutBlockOffsets:
 
 @pytest.fixture
 def synthetic_source(tmp_path: Path) -> SourceDeck:
-    """The deck `synthetic_case_dir` was converted from; codes differ from ids."""
+    """The deck `synthetic_case_dir` was converted from; a hydro id is its plant
+    code and a bus id its subsystem code."""
     return SourceDeck(
         directory=tmp_path / "deck",
         revision="rv0",
         hydros={
-            1: SourceHydro(code=101, name="UHE_A"),
-            2: SourceHydro(code=102, name="UHE_B"),
-            3: SourceHydro(code=103, name="UHE_C"),
+            101: SourceHydro(code=101, name="UHE_A"),
+            102: SourceHydro(code=102, name="UHE_B"),
+            103: SourceHydro(code=103, name="UHE_C"),
         },
         gnl_thermals=(SourceGnlThermal(code=86, name="GNL_A", lag_months=3),),
+        buses={1: "SE", 2: "S", 3: "NE", 4: "N", 6: "IV", 11: "FC"},
     )
 
 
@@ -402,7 +404,7 @@ def gnl_case_dir(synthetic_case_dir: Path) -> Path:
         {
             "id": 102,
             "name": "GNL_B",
-            "bus_id": 2,
+            "bus_id": 3,
             "cost_per_mwh": 300.0,
             "anticipated_config": {"lead_time_hours": 1512.0},
         }

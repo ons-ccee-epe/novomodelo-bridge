@@ -13,7 +13,7 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
-from novomodelo_bridge.core.errors import SourceFileError
+from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
 from novomodelo_bridge.newave.converters.pumping import (
     PumpingInputs,
     convert_pumping_bounds,
@@ -281,7 +281,7 @@ class TestReadPumpingInputs:
 class TestPumpingStationIdMap:
     """Tests for pumping_station_id_map function."""
 
-    def test_returns_sorted_0_based_mapping(self) -> None:
+    def test_each_station_takes_its_code_as_id_in_ascending_order(self) -> None:
         stations_df = pd.DataFrame(
             [
                 {"codigo_estacao": 30},
@@ -291,7 +291,8 @@ class TestPumpingStationIdMap:
         )
         inputs = PumpingInputs(stations=stations_df, limits=pd.DataFrame())
         id_map = pumping_station_id_map(inputs)
-        assert id_map == {10: 0, 20: 1, 30: 2}
+        assert id_map == {10: 10, 20: 20, 30: 30}
+        assert list(id_map) == [10, 20, 30]
 
 
 class TestConvertPumpingStations:
@@ -739,3 +740,106 @@ class TestConvertPumpingBounds:
         )
 
         assert _stages(table) == stages
+
+
+#: Out of order, with gaps, none at 0.
+_STATION_CODES = (30, 7, 12)
+
+
+def _coded_inputs(codes: tuple[int, ...]) -> PumpingInputs:
+    """One station per code, each with a limit row and its code in every value."""
+    return PumpingInputs(
+        stations=pd.DataFrame(
+            [
+                {
+                    "codigo_estacao": code,
+                    "nome_estacao": f"STATION{code}",
+                    "codigo_usina_origem": 100 + code,
+                    "codigo_usina_destino": 200 + code,
+                    "codigo_submercado": 1,
+                    "consumo_estacao": code / 10,
+                    "bombeamento_maximo": 10.0 * code,
+                }
+                for code in codes
+            ]
+        ),
+        limits=pd.DataFrame(
+            [
+                {
+                    "codigo_estacao": code,
+                    "patamar": 1,
+                    "data_inicio": date(2024, 1, 1),
+                    "data_fim": None,
+                    "limite_inferior": 0.0,
+                    "limite_superior": float(code),
+                }
+                for code in codes
+            ]
+        ),
+    )
+
+
+def _converted(codes: tuple[int, ...]) -> tuple[dict[int, dict], pa.Table]:
+    """The stations by id and the bounds table converted from *codes*."""
+    inputs = _coded_inputs(codes)
+    station_ids = pumping_station_id_map(inputs)
+    case = _pumping_case()
+    id_map = MagicMock()
+    id_map.bus_id.side_effect = lambda code: code
+    id_map.hydro_id.side_effect = lambda code: code
+    with dx.collect():
+        document = convert_pumping_stations(case, id_map, inputs, station_ids)
+    bounds = convert_pumping_bounds(case, inputs, station_ids)
+    assert bounds is not None
+    return {s["id"]: s for s in document["pumping_stations"]}, bounds
+
+
+class TestStationsTakeTheirDeckCodeAsId:
+    def test_every_station_id_is_the_code_of_the_station_it_names(self) -> None:
+        stations, _ = _converted(_STATION_CODES)
+
+        assert {sid: s["name"] for sid, s in stations.items()} == {
+            code: f"STATION{code}" for code in _STATION_CODES
+        }
+        assert list(stations) == sorted(_STATION_CODES)
+
+    def test_the_bounds_of_a_station_are_under_its_code(self) -> None:
+        _, bounds = _converted(_STATION_CODES)
+
+        upper = dict(
+            zip(
+                bounds.column("pumping_station_id").to_pylist(),
+                bounds.column("max_m3s").to_pylist(),
+                strict=True,
+            )
+        )
+        assert upper == {code: float(code) for code in _STATION_CODES}
+
+    @pytest.mark.parametrize("dropped", _STATION_CODES)
+    def test_dropping_a_station_moves_and_changes_no_other_station(
+        self, dropped: int
+    ) -> None:
+        stations, bounds = _converted(_STATION_CODES)
+        kept = tuple(code for code in _STATION_CODES if code != dropped)
+
+        fewer, fewer_bounds = _converted(kept)
+
+        assert fewer == {code: stations[code] for code in kept}
+        mask = pa.array(
+            [sid != dropped for sid in bounds.column("pumping_station_id").to_pylist()]
+        )
+        assert fewer_bounds.equals(bounds.filter(mask))
+
+    def test_two_stations_declaring_one_code_are_refused(self) -> None:
+        stations_df = _coded_inputs((7, 12, 7)).stations
+        case = _mock_case(
+            stations_df=stations_df.drop(columns="codigo_submercado"),
+            submercado_df=stations_df[["codigo_estacao", "codigo_submercado"]],
+            confhd_codes={107, 112, 207, 212},
+        )
+
+        with pytest.raises(FieldParseError, match=r"pumping station codes \[7\]") as e:
+            read_pumping_inputs(case)
+
+        assert e.value.path == "estacao-bombeamento.csv"
+        assert e.value.field == "codigo_estacao"

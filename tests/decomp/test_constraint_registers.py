@@ -868,7 +868,7 @@ def test_conflicting_flow_restrictions_emit_two_soft_generic_constraints() -> No
     assert result is not None
     by_name = {c["name"]: c for c in result.constraints}
     assert set(by_name) == {"HQ_116", "HQ_170"}
-    assert {c["expression"] for c in by_name.values()} == {"hydro_outflow(0)"}
+    assert {c["expression"] for c in by_name.values()} == {"hydro_outflow(118)"}
     assert all(c["slack"]["enabled"] for c in by_name.values())
     assert by_name["HQ_116"]["slack"] == by_name["HQ_170"]["slack"]
 

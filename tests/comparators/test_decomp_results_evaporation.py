@@ -124,8 +124,7 @@ def _evap_dec_oper_evap_fixture() -> pl.DataFrame:
 def _evap_aligned_fixture() -> _AlignedDecompFrames:
     """``_aligned_fixture()`` with its ``novomodelo_hydro`` extended to carry
     ``evaporation_m3s`` -- the base fixture only carries the
-    ``_HYDRO_VARIABLES`` columns. Plant 0 (code 10) = 2.5 m³/s, plant 1
-    (code 20) = 3.0 m³/s."""
+    ``_HYDRO_VARIABLES`` columns. Plant 10 = 2.5 m³/s, plant 20 = 3.0 m³/s."""
     base = _aligned_fixture()
     return dataclasses.replace(
         base,
@@ -167,14 +166,14 @@ class TestEvapSide:
             lambda *_a, **_k: _evap_dec_oper_evap_fixture(),
         )
 
-        frame, unmapped = _evap_side(tmp_path, {10: 0, 20: 1})
+        frame, unmapped = _evap_side(tmp_path, {10: 10, 20: 20})
 
         assert unmapped == []
         by_id = {
             int(row["entity_id"]): row["evaporacao_calculada_hm3"]
             for row in frame.iter_rows(named=True)
         }
-        assert by_id == {0: pytest.approx(1.2), 1: pytest.approx(2.2)}
+        assert by_id == {10: pytest.approx(1.2), 20: pytest.approx(2.2)}
         assert frame["stage_id"].unique().to_list() == [0]
 
     def test_unmapped_code_is_reported_not_dropped(
@@ -185,17 +184,17 @@ class TestEvapSide:
             lambda *_a, **_k: _evap_dec_oper_evap_fixture(),
         )
 
-        frame, unmapped = _evap_side(tmp_path, {10: 0})  # code 20 unmapped
+        frame, unmapped = _evap_side(tmp_path, {10: 10})  # code 20 unmapped
 
         assert unmapped == [20]
-        assert frame["entity_id"].to_list() == [0]
+        assert frame["entity_id"].to_list() == [10]
 
     def test_missing_table_raises(self, tmp_path: Path) -> None:
         """``read_dec_oper_evap`` unmocked against a bare ``tmp_path`` raises
         -- the caller (``_evaporation_result_comparisons``) is what degrades
         this to an absent evaporation section, not this helper."""
         with pytest.raises(FileNotFoundError):
-            _evap_side(tmp_path, {10: 0})
+            _evap_side(tmp_path, {10: 10})
 
 
 class TestEvaporationResultComparisons:
@@ -216,7 +215,7 @@ class TestEvaporationResultComparisons:
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
                 _ree_id_map(),
-                {0: "A", 1: "B"},
+                {10: "A", 20: "B"},
             )
 
         assert one_sided == []
@@ -224,20 +223,20 @@ class TestEvaporationResultComparisons:
         assert convention.code == _CALENDAR_CONVENTION
         assert convention.severity is Severity.WARNING
         by_id = {r.novomodelo_id: r for r in results}
-        assert set(by_id) == {0, 1}
+        assert set(by_id) == {10, 20}
 
         for r in results:
             assert r.entity_type == "hydro"
             assert r.variable == "evaporation_m3s"
 
-        # Plant 0 (code 10): scenario-mean 1.2 hm³ over a 168h stage.
-        assert by_id[0].newave_code == 10
-        assert by_id[0].newave_value == pytest.approx(_hm3_to_m3s(1.2, 168.0))
-        assert by_id[0].novomodelo_value == pytest.approx(2.5)
-        # Plant 1 (code 20): scenario-mean 2.2 hm³ over the same stage.
-        assert by_id[1].newave_code == 20
-        assert by_id[1].newave_value == pytest.approx(_hm3_to_m3s(2.2, 168.0))
-        assert by_id[1].novomodelo_value == pytest.approx(3.0)
+        # Plant 10: scenario-mean 1.2 hm³ over a 168h stage.
+        assert by_id[10].newave_code == 10
+        assert by_id[10].newave_value == pytest.approx(_hm3_to_m3s(1.2, 168.0))
+        assert by_id[10].novomodelo_value == pytest.approx(2.5)
+        # Plant 20: scenario-mean 2.2 hm³ over the same stage.
+        assert by_id[20].newave_code == 20
+        assert by_id[20].newave_value == pytest.approx(_hm3_to_m3s(2.2, 168.0))
+        assert by_id[20].novomodelo_value == pytest.approx(3.0)
 
     def test_plant_present_only_on_novomodelo_side_excluded_and_counted(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -245,7 +244,7 @@ class TestEvaporationResultComparisons:
         """A hydro present in Novomodelo's ``evaporation_m3s`` but absent from
         the source model's own evaporation table is excluded from the paired
         comparison and counted."""
-        # Source model reports evaporation for plant 10 (novomodelo id 0) only.
+        # Source model reports evaporation for plant 10 (novomodelo id 10) only.
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.read_dec_oper_evap",
             lambda *_a, **_k: _evap_dec_oper_evap_fixture().filter(
@@ -261,13 +260,13 @@ class TestEvaporationResultComparisons:
             results, one_sided = _evaporation_result_comparisons(
                 tmp_path,
                 tmp_path,
-                _evap_aligned_fixture().novomodelo_hydro,  # carries ids 0 AND 1
+                _evap_aligned_fixture().novomodelo_hydro,  # carries ids 10 AND 20
                 _ree_id_map(),
-                {0: "A", 1: "B"},
+                {10: "A", 20: "B"},
             )
 
-        assert [r.novomodelo_id for r in results] == [0]
-        assert one_sided == [1]
+        assert [r.novomodelo_id for r in results] == [10]
+        assert one_sided == [20]
         assert [d.code for d in collected] == [
             "evaporation-plant-one-sided",
             _CALENDAR_CONVENTION,
@@ -301,10 +300,10 @@ class TestEvaporationResultComparisons:
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
                 id_map,
-                {0: "A", 1: "B"},
+                {10: "A", 20: "B"},
             )
 
-        assert [r.novomodelo_id for r in results] == [0]
+        assert [r.novomodelo_id for r in results] == [10]
         assert one_sided == []
         assert [d.code for d in collected] == [_CALENDAR_CONVENTION]
 
@@ -315,18 +314,18 @@ class TestEvaporationResultComparisons:
         evaporation table but absent from Novomodelo's ``evaporation_m3s`` is
         excluded from the paired comparison and counted."""
         _patch_evap_sources(monkeypatch)
-        # Novomodelo reports evaporation_m3s for plant 0 (code 10) only.
+        # Novomodelo reports evaporation_m3s for plant 10 only.
         novomodelo_hydro = _evap_aligned_fixture().novomodelo_hydro.filter(
-            pl.col("entity_id") == 0
+            pl.col("entity_id") == 10
         )
 
         with dx.collect() as collected:
             results, one_sided = _evaporation_result_comparisons(
-                tmp_path, tmp_path, novomodelo_hydro, _ree_id_map(), {0: "A", 1: "B"}
+                tmp_path, tmp_path, novomodelo_hydro, _ree_id_map(), {10: "A", 20: "B"}
             )
 
-        assert [r.novomodelo_id for r in results] == [0]
-        assert one_sided == [1]
+        assert [r.novomodelo_id for r in results] == [10]
+        assert one_sided == [20]
         assert [d.code for d in collected] == [
             "evaporation-plant-one-sided",
             _CALENDAR_CONVENTION,
@@ -352,7 +351,7 @@ class TestEvaporationResultComparisons:
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
                 _ree_id_map(),
-                {0: "A", 1: "B"},
+                {10: "A", 20: "B"},
             )
 
         assert results == []
@@ -375,7 +374,7 @@ class TestEvaporationResultComparisons:
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
                 _ree_id_map(),
-                {0: "A", 1: "B"},
+                {10: "A", 20: "B"},
             )
 
         assert results == []
@@ -394,7 +393,7 @@ class TestEvaporationResultComparisons:
             tmp_path,
             _aligned_fixture().novomodelo_hydro,  # no evaporation_m3s column
             _ree_id_map(),
-            {0: "A", 1: "B"},
+            {10: "A", 20: "B"},
         )
 
         assert results == []
@@ -420,7 +419,7 @@ class TestEvaporationResultComparisons:
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
                 _ree_id_map(),
-                {0: "A", 1: "B"},
+                {10: "A", 20: "B"},
             )
 
         assert results == []
@@ -493,7 +492,7 @@ class TestBuildDecompDatasetEvaporation:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        assert _unmapped_codes(dataset, "evaporation") == [1]
+        assert _unmapped_codes(dataset, "evaporation") == [20]
 
     def test_hydro_plant_detail_tab_carries_evaporation_content(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

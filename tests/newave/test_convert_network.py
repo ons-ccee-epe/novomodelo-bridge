@@ -37,7 +37,7 @@ from tests.newave.conftest import (
 if TYPE_CHECKING:
     from novomodelo_bridge.core.diagnostics import Diagnostic
 
-_BUS_LOAD_MW = {0: 2000.0, 1: 1000.0, 2: 0.0}
+_BUS_LOAD_MW = {1: 2000.0, 2: 1000.0, 99: 0.0}
 _DECKS_DIR = Path(__file__).parents[1] / "decks"
 _FIXTURES_DIR = Path(__file__).parents[1] / "fixtures"
 _GIVEN_MICRO_PENALTIES = MicroPenalties(
@@ -98,7 +98,7 @@ class TestConvertBuses:
         )
         assert len(result["buses"]) == 3
 
-    def test_bus_ids_are_zero_based_sorted(self, tmp_path) -> None:
+    def test_bus_ids_are_the_subsystem_codes_sorted(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_buses
 
         case = make_case(tmp_path, sistema=_make_sistema_mock())
@@ -106,8 +106,7 @@ class TestConvertBuses:
             case, self._make_id_map(), reference_load_mw=_BUS_LOAD_MW
         )
         ids = [b["id"] for b in result["buses"]]
-        assert ids == sorted(ids)
-        assert ids[0] == 0
+        assert ids == [1, 2, 99]
 
     def test_bus_has_deficit_segments(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import convert_buses
@@ -144,8 +143,8 @@ class TestConvertBuses:
         depths = {
             b["id"]: b["deficit_segments"][0]["depth_mw"] for b in result["buses"]
         }
-        assert depths[0] == pytest.approx(0.05 * 2000.0)
-        assert depths[1] == pytest.approx(0.05 * 1000.0)
+        assert depths[1] == pytest.approx(0.05 * 2000.0)
+        assert depths[2] == pytest.approx(0.05 * 1000.0)
 
     def test_converting_the_buses_reports_no_finding(self, tmp_path) -> None:
         from novomodelo_bridge.core import diagnostics as dx
@@ -176,7 +175,7 @@ class TestConvertBuses:
             if r.getMessage().startswith("Fictitious bus ids")
         ]
         assert len(messages) == 1
-        assert messages[0].startswith("Fictitious bus ids [2]")
+        assert messages[0].startswith("Fictitious bus ids [99]")
         assert "1000.00" in messages[0]
 
 
@@ -606,11 +605,11 @@ class TestConvertBusDeficitOverrides:
         case = self._make_case(tmp_path, deficit, stages=1, blocks=3)
 
         table = convert_bus_deficit_overrides(
-            case, self._id_map(), {(0, 0): [100.0, 80.0, 60.0]}
+            case, self._id_map(), {(1, 0): [100.0, 80.0, 60.0]}
         )
 
         assert table is not None
-        assert self._depths(table, 0, 0, 0) == pytest.approx([5.0, 4.0, 3.0])
+        assert self._depths(table, 1, 0, 0) == pytest.approx([5.0, 4.0, 3.0])
 
     def test_the_last_segment_depth_is_null(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import (
@@ -620,7 +619,7 @@ class TestConvertBusDeficitOverrides:
         deficit = _make_deficit_df(n_patamares=3)
         deficit["corte"] = 0.05
         case = self._make_case(tmp_path, deficit, stages=2, blocks=2, n_tiers=3)
-        loads = {(bus, stage): [100.0, 80.0] for bus in (0, 1) for stage in (0, 1)}
+        loads = {(bus, stage): [100.0, 80.0] for bus in (1, 2) for stage in (0, 1)}
 
         table = convert_bus_deficit_overrides(case, self._id_map(), loads)
 
@@ -645,7 +644,7 @@ class TestConvertBusDeficitOverrides:
         deficit = _make_deficit_df(n_patamares=2)
         deficit["corte"] = 0.05
         case = self._make_case(tmp_path, deficit, stages=2, blocks=2)
-        loads = {(0, 0): [0.0, 0.0]}
+        loads = {(1, 0): [0.0, 0.0]}
 
         table = convert_bus_deficit_overrides(case, self._id_map(), loads)
 
@@ -662,7 +661,7 @@ class TestConvertBusDeficitOverrides:
         deficit["corte"] = 0.05
         case = self._make_case(tmp_path, deficit, stages=3, study_months=2, blocks=2)
         loads = {
-            (0, stage): [100.0 * (stage + 1), 50.0 * (stage + 1)] for stage in range(3)
+            (1, stage): [100.0 * (stage + 1), 50.0 * (stage + 1)] for stage in range(3)
         }
 
         table = convert_bus_deficit_overrides(case, self._id_map(), loads)
@@ -670,7 +669,7 @@ class TestConvertBusDeficitOverrides:
         assert table is not None
         assert table.num_rows == 3 * 2 * 2
         assert set(table["stage_id"].to_pylist()) == {0, 1, 2}
-        assert self._depths(table, 0, 2, 0) == pytest.approx([15.0, 7.5])
+        assert self._depths(table, 1, 2, 0) == pytest.approx([15.0, 7.5])
 
     def test_fictitious_buses_get_no_rows(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import (
@@ -789,13 +788,13 @@ class TestConvertBusDeficitOverrides:
         id_map = self._id_map()
         load = 200.0
         buses = convert_buses(
-            case, id_map, reference_load_mw={0: load, 1: load, 2: load}
+            case, id_map, reference_load_mw={1: load, 2: load, 99: load}
         )["buses"]
         base = {
             bus["id"]: [seg["depth_mw"] for seg in bus["deficit_segments"]]
             for bus in buses
         }
-        loads = {(bus, stage): [load, load] for bus in (0, 1) for stage in (0, 1)}
+        loads = {(bus, stage): [load, load] for bus in (1, 2) for stage in (0, 1)}
 
         table = convert_bus_deficit_overrides(case, id_map, loads)
 
@@ -806,8 +805,8 @@ class TestConvertBusDeficitOverrides:
                 assert row["depth_mw"] is None
             else:
                 assert row["depth_mw"] == pytest.approx(expected)
-        assert base[0][:2] == pytest.approx([10.0, 20.0])
-        assert base[0][2] is None
+        assert base[1][:2] == pytest.approx([10.0, 20.0])
+        assert base[1][2] is None
 
     def test_the_deficit_table_equals_its_literal_reference(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.network import (
@@ -823,21 +822,21 @@ class TestConvertBusDeficitOverrides:
                     "corte",
                 ] = depth
         case = self._make_case(tmp_path, deficit, stages=2, blocks=2, n_tiers=3)
-        loads = {(0, 0): [100.0, 80.0], (0, 1): [60.0, 40.0], (1, 0): [200.0, 120.0]}
+        loads = {(1, 0): [100.0, 80.0], (1, 1): [60.0, 40.0], (2, 0): [200.0, 120.0]}
 
         table = convert_bus_deficit_overrides(case, self._id_map(), loads)
 
-        bus0_stage0 = [25.0, 50.0, None, 20.0, 40.0, None]
-        bus0_stage1 = [15.0, 30.0, None, 10.0, 20.0, None]
-        bus1_stage0 = [25.0, 150.0, None, 15.0, 90.0, None]
-        bus1_stage1 = [0.0, 0.0, None, 0.0, 0.0, None]
+        bus1_stage0 = [25.0, 50.0, None, 20.0, 40.0, None]
+        bus1_stage1 = [15.0, 30.0, None, 10.0, 20.0, None]
+        bus2_stage0 = [25.0, 150.0, None, 15.0, 90.0, None]
+        bus2_stage1 = [0.0, 0.0, None, 0.0, 0.0, None]
         reference = pa.table(
             {
-                "bus_id": [0] * 12 + [1] * 12,
+                "bus_id": [1] * 12 + [2] * 12,
                 "stage_id": ([0] * 6 + [1] * 6) * 2,
                 "block_id": ([0] * 3 + [1] * 3) * 4,
                 "segment_index": [0, 1, 2] * 8,
-                "depth_mw": bus0_stage0 + bus0_stage1 + bus1_stage0 + bus1_stage1,
+                "depth_mw": bus1_stage0 + bus1_stage1 + bus2_stage0 + bus2_stage1,
             },
             schema=pa.schema(
                 [
@@ -981,7 +980,7 @@ class TestConvertLines:
         line_12 = next(
             ln
             for ln in result["lines"]
-            if ln["source_bus_id"] == 0 and ln["target_bus_id"] == 1
+            if ln["source_bus_id"] == 1 and ln["target_bus_id"] == 2
         )
         assert line_12["capacity"]["direct_mw"] == pytest.approx(3000.0)
         assert line_12["capacity"]["reverse_mw"] == pytest.approx(2500.0)
@@ -2518,7 +2517,7 @@ class TestNetworkInputFindings:
         with collect() as found:
             result = convert_non_controllable_sources(case, self._ID_MAP)
 
-        assert [n["bus_id"] for n in result["non_controllable_sources"]] == [0]
+        assert [n["bus_id"] for n in result["non_controllable_sources"]] == [1]
         [undeclared] = found
         assert undeclared.code == "ncs-subsystem-undeclared"
         assert undeclared.table is not None

@@ -31,22 +31,37 @@ directory.
 - the order of its `VI` records, which numbers the plants with a water travel
   time in `mapcut`.
 
-The deck must hold exactly the case's hydro plants, under the names the
-case gives them. Otherwise the export fails with a message naming the first
-difference. It fails too when the deck holds another number of stages than
-the case. Novomodelo hydro id `i` is the `i`-th smallest of those plant codes,
-the numbering `convert decomp` uses. Premise P16 describes the `NW` plants,
-which the export leaves out of the cuts. Likewise the deck's GNL plants, in
-ascending code order, must match the case's anticipated thermals in id order
-and by name, and each must have an `NL` record.
+The export pairs each hydro plant and subsystem of the deck with the entity
+of the same name in the case, the `IV` node with the case's bus named `IV`.
+Names are compared with the blanks around them removed and the letter case
+ignored. So a case converted by an earlier version, whose ids are positions
+and not the deck's codes, exports the same files as one converted by this
+version: `mapcut` and `cortdeco` carry the deck's plant and subsystem codes
+either way. The raw-cut audit under `eco/` keeps the case's own ids, as the
+policy checkpoint holds them.
+
+The deck must hold exactly the case's hydro plants, under the names the case
+gives them. Otherwise the export fails with a message listing the names only
+one of them holds. It fails too when the case lacks a subsystem of the deck,
+when the deck or the case gives one name to two hydro plants or two
+subsystems, when the case has no bus named `IV`, and
+when the deck holds another number of stages than the case. Premise P16
+describes the `NW` plants, which the export leaves out of the cuts. Likewise
+the deck's GNL plants, in ascending code order, must match the case's
+anticipated thermals in id order and by name, as a case lists them in
+ascending code order whichever way it was converted, and each must have an
+`NL` record.
 
 `CASE_DIR` is a Novomodelo case that novomodelo has solved, so `CASE_DIR/output/policy/`
 holds its policy checkpoint. The checkpoint is read through `novomodelo-python`, so
 it must have been written by the novomodelo release this bridge pairs with; an
 older checkpoint is refused with an error naming its format version, and so is
-one that holds no cut past its warm-start cuts, from a run that trained none. The
-export also reads the case's `stages.json`, `boundary_conditions.json` (or the
-deprecated `initial_conditions.json`; a case holding both is refused),
+one that holds no cut past its warm-start cuts, from a run that trained none.
+A checkpoint whose storage hydros are not the case's, as one written before
+the case was converted again, is refused with `case-deck-mismatch`; run
+novomodelo on the case again. The export also reads the case's `stages.json`,
+`boundary_conditions.json` (or the deprecated `initial_conditions.json`; a
+case holding both is refused),
 `system/hydros.json`, `system/thermals.json`, and `system/buses.json`.
 
 A plant whose `hydros.json` entry carries `travel_time_hours` is one of
@@ -149,7 +164,7 @@ and every export copies it into `export_manifest.json`. In brief:
 | P3 | Travel-time plants follow the deck's `VI` records; each release's in-transit water is valued from the transit buckets it arrives in. A bucket with no arrival window (water that would arrive after the study ends) takes no weight; a coefficient found on one is dropped with a warning. |
 | P4 | GNL coefficients change sign (Novomodelo negative, DECOMP positive). |
 | P5 | A delivery's GNL value is written unchanged on every load block, never split by block hours. |
-| P6 | Submarket is `bus_id + 1`; the `IV` transhipment bus is excluded. |
+| P6 | Submarket is the `SB` subsystem code of the deck bus paired with the case bus by name; the `IV` transhipment bus is excluded. |
 | P7 | Only trunk pools are converted; the terminal pool is excluded. |
 | P8 | Inflow-lag coefficients are dropped; a policy that has any gets a `dessem-fcf-inflow-lag-coefficients-dropped` warning counting them per pool. |
 | P9 | Discount factors are `(1+r)^(-days/365.25)` from the stage dates. |

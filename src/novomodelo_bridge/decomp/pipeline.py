@@ -794,7 +794,7 @@ def _diversion_channel_dropped_diagnostic(
             ceilings[hydro_id] = max(ceilings[hydro_id], upper)
     rows: list[list[object]] = []
     for hydro_id in dropped:
-        code = id_map.hydro_codes[hydro_id]
+        code = id_map.hydro_code(hydro_id)
         channel = _first_diversion_channel(effective, code)
         rows.append(
             [
@@ -1165,9 +1165,7 @@ def _convert_thermals_with_gnl(
         )
         gnl = anticipated_conv.convert_gnl(
             gnl_model,
-            first_thermal_id=anticipated_conv.first_gnl_thermal_id(
-                thermals_dict["thermals"]
-            ),
+            ct_codes=id_map.thermal_codes,
             bus_id_of=id_map.bus_id,
             calendar=case.calendar,
         )
@@ -1603,7 +1601,7 @@ def _couple_diversion_channels(
         if channel is None:
             continue
         hydro["diversion"] = channel
-        code = id_map.hydro_codes[hydro["id"]]
+        code = id_map.hydro_code(hydro["id"])
         source = _first_diversion_channel(effective, code)
         if (
             source is not None
@@ -1647,9 +1645,9 @@ def _couple_diversion_channels(
                     ],
                     rows=[
                         [
-                            id_map.hydro_codes[hydro_id],
+                            id_map.hydro_code(hydro_id),
                             names.get(hydro_id, ""),
-                            id_map.hydro_codes[channel["downstream_id"]],
+                            id_map.hydro_code(channel["downstream_id"]),
                             names.get(channel["downstream_id"], ""),
                             "none"
                             if channel["max_flow_m3s"] is None
@@ -1905,12 +1903,12 @@ def _bound_entity(
     """How a refusal names the plant or pumping station of *row*."""
     if row.family == "hydro":
         return (
-            f"plant {id_map.hydro_codes[row.entity_id]} ({hydro_names[row.entity_id]})"
+            f"plant {id_map.hydro_code(row.entity_id)} ({hydro_names[row.entity_id]})"
         )
     if row.family == "thermal":
         assert thermals is not None
         (name,) = [t["name"] for t in thermals["thermals"] if t["id"] == row.entity_id]
-        return f"thermal plant {id_map.thermal_codes[row.entity_id]} ({name})"
+        return f"thermal plant {id_map.thermal_code(row.entity_id)} ({name})"
     (code,) = [
         code for code, station in pumping_ids.items() if station == row.entity_id
     ]
@@ -2035,7 +2033,7 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
             dadger=case.files.dadger,
         ),
         lambda row: (
-            id_map.hydro_codes[row.entity_id],
+            id_map.hydro_code(row.entity_id),
             hydro_names[row.entity_id],
             "",
         ),
@@ -2179,7 +2177,7 @@ def _convert_constraints(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> 
         for resolved in _keep_soft_conflicts(
             bounds_accumulator.resolve(per_hydro_contribs, block_counts),
             lambda row, hydro_id=hydro_id: (
-                id_map.hydro_codes[hydro_id],
+                id_map.hydro_code(hydro_id),
                 hydro_names[hydro_id],
                 f"Unit group {row.entity_id} ",
             ),

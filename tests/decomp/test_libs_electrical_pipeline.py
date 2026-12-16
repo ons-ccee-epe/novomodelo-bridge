@@ -391,7 +391,7 @@ def _run_libs_pipeline(
     baseline_hydro_bounds = [
         BoundContribution(
             family="hydro",
-            entity_id=0,
+            entity_id=1,
             stage_id=0,
             block_id=None,
             axis="outflow",
@@ -696,8 +696,12 @@ def _block_values(mw: tuple[float, ...]) -> list[list[float]]:
     ]
 
 
-#: The ``generic_parameters.json`` entries of the deck's two hydros (ids 0 and 1).
-_HYDRO_PARAMETERS = build_decomp_scalar_parameters([0, 1])["scalar_parameters"]
+#: The ``generic_parameters.json`` entries of the deck's two hydros, by plant
+#: code: 1 and 2 by default, 1 and the split plant under ``_run_translated``.
+_HYDRO_PARAMETERS = build_decomp_scalar_parameters([1, 2])["scalar_parameters"]
+_SPLIT_PLANT_HYDRO_PARAMETERS = build_decomp_scalar_parameters([1, _SPLIT_PLANT_CODE])[
+    "scalar_parameters"
+]
 
 
 class TestElectricalConstraintsInGenericFiles:
@@ -709,7 +713,7 @@ class TestElectricalConstraintsInGenericFiles:
         assert _constraint(dst, 601) == {
             "id": 601,
             "name": "constraint_601",
-            "expression": "hydro_generation(0) - @carga_ande",
+            "expression": "hydro_generation(1) - @carga_ande",
             "slack": {"enabled": True, "penalty": 1000.0, "penalty_basis": "per_hour"},
         }
         assert pq.read_schema(dst / _GENERIC_BOUNDS_PATH).equals(GENERIC_BOUNDS_SCHEMA)
@@ -726,9 +730,9 @@ class TestElectricalConstraintsInGenericFiles:
         assert not any((dst / path).exists() for path in _ELECTRICAL_PATHS)
         parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
         assert parameters == [
-            *_HYDRO_PARAMETERS,
+            *_SPLIT_PLANT_HYDRO_PARAMETERS,
             {
-                "id": len(_HYDRO_PARAMETERS),
+                "id": len(_SPLIT_PLANT_HYDRO_PARAMETERS),
                 "name": "carga_ande",
                 "kind": "per_stage_block",
                 "block_values": _block_values(_ANDE_MW),
@@ -747,7 +751,7 @@ class TestElectricalConstraintsInGenericFiles:
 
         parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
         generic = build_decomp_scalar_parameters(
-            [0, 1], per_stage={"coef_re901_t0": [1.0, 2.0, 2.0]}
+            [1, 2], per_stage={"coef_re901_t0": [1.0, 2.0, 2.0]}
         )["scalar_parameters"]
         assert parameters[:-1] == generic
         assert parameters[-1]["id"] == len(generic)
@@ -759,15 +763,15 @@ class TestElectricalConstraintsInGenericFiles:
         dst = _run_libs_pipeline(
             tmp_path,
             libs_restricao_eletrica=_LIBS_CSV,
-            libs_electrical_model=_alias_model("rho_eq_h0"),
+            libs_electrical_model=_alias_model("rho_eq_h1"),
         )
 
         assert _constraint(dst, 601)["expression"] == (
-            "hydro_generation(0) - @rho_eq_h0_2"
+            "hydro_generation(1) - @rho_eq_h1_2"
         )
         parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
         assert parameters[:-1] == _HYDRO_PARAMETERS
-        assert parameters[-1]["name"] == "rho_eq_h0_2"
+        assert parameters[-1]["name"] == "rho_eq_h1_2"
 
     @pytest.mark.parametrize(("machine_set", "group_id"), [(1, 0), (2, 1)])
     def test_machine_sets_are_read_on_the_bus_of_the_written_unit_groups(
@@ -776,12 +780,12 @@ class TestElectricalConstraintsInGenericFiles:
         dst = _run_translated(tmp_path, _model(f"ger_conjh(66, {machine_set})"))
 
         hydros = _read_json(dst / "system" / "hydros.json")["hydros"]
-        [itaipu] = [hydro for hydro in hydros if hydro["id"] == 1]
+        [itaipu] = [hydro for hydro in hydros if hydro["id"] == _ITAIPU_CODE]
         buses = {group["id"]: group["bus_id"] for group in itaipu["unit_groups"]}
         assert sorted(buses) == [0, 1]
         assert buses[0] != buses[1]
         assert _constraint(dst, 601)["expression"] == (
-            f"hydro_generation(1, bus={buses[group_id]})"
+            f"hydro_generation({_ITAIPU_CODE}, bus={buses[group_id]})"
         )
 
     def test_dry_run_reports_the_generic_files_without_writing_them(
@@ -833,7 +837,7 @@ class TestElectricalConstraintsInGenericFiles:
             tmp_path, libs_restricao_eletrica=_LIBS_CSV, libs_electrical_model=model
         )
 
-        assert _constraint(dst, 601)["expression"] == "hydro_generation(0) <= 500.0"
+        assert _constraint(dst, 601)["expression"] == "hydro_generation(1) <= 500.0"
         assert _bound_rows(dst, 601) == [
             {
                 "constraint_id": 601,
@@ -965,7 +969,7 @@ class TestElectricalConstraintsInGenericFiles:
         doc = _read_json(dst / _GENERIC_CONSTRAINTS_PATH)
         assert [
             c["expression"] for c in doc["constraints"] if c["name"] == "constraint_601"
-        ] == ["hydro_generation(0) + line_flow(source_bus=0, target_bus=2) - 0"]
+        ] == ["hydro_generation(1) + line_flow(source_bus=1, target_bus=6) - 0"]
         [note] = [
             d
             for d in diagnostics_out
@@ -1004,7 +1008,7 @@ class TestDataTerms:
             ("peq_SECO_PCHgd_SE", _block_values(_PQ_MW)),
         ]
         extra_bus_loads = mocks[_LOAD_STATS_TARGET].call_args.kwargs["extra_bus_loads"]
-        assert extra_bus_loads == {(0, stage): list(_ANDE_MW) for stage in range(3)}
+        assert extra_bus_loads == {(1, stage): list(_ANDE_MW) for stage in range(3)}
 
     def test_only_the_load_of_the_itaipu_bus_excludes_the_ande_load(
         self, tmp_path: Path
@@ -1017,9 +1021,9 @@ class TestDataTerms:
         )
 
         assert _constraint(dst, 601)["expression"] == (
-            "hydro_generation(0) - (bus_load_value(0) - @carga_ande) "
-            "- bus_load_value(1) - 0.01 * ((bus_load_value(0) + bus_load_value(1) "
-            "+ bus_load_value(2)) - @carga_ande)"
+            "hydro_generation(1) - (bus_load_value(1) - @carga_ande) "
+            "- bus_load_value(2) - 0.01 * ((bus_load_value(1) + bus_load_value(2) "
+            "+ bus_load_value(6)) - @carga_ande)"
         )
         parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
         assert [p["name"] for p in parameters[len(_HYDRO_PARAMETERS) :]] == [
@@ -1037,7 +1041,7 @@ class TestDataTerms:
         )
 
         assert _constraint(dst, 601)["expression"] == (
-            "hydro_generation(0) - bus_load_value(0)"
+            "hydro_generation(1) - bus_load_value(1)"
         )
 
     def test_a_deck_without_ri_and_pq_writes_only_the_declared_alias(

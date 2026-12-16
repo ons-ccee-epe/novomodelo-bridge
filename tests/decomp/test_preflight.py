@@ -1359,14 +1359,14 @@ class TestGnlGenerationRead:
 
     def test_a_deck_without_dadgnl_commands_nothing(self) -> None:
         generation, submarkets, checks, diagnostics = _gnl_generation_read(
-            cast("DecompCase", _NoDadgnl()), []
+            cast("DecompCase", _NoDadgnl()), [], ()
         )
 
         assert (generation, submarkets, checks, diagnostics) == ({}, {}, [], [])
 
     def test_an_unreadable_dadgnl_fails_the_check(self) -> None:
         generation, submarkets, checks, diagnostics = _gnl_generation_read(
-            cast("DecompCase", _UnreadableDadgnl()), []
+            cast("DecompCase", _UnreadableDadgnl()), [], ()
         )
 
         assert (generation, submarkets) == (None, {})
@@ -1435,11 +1435,25 @@ class TestGnlWeeksWithoutBlockHours:
             filled = fill_undeclared_block_hours(model, calendar, None)
 
         generation, _submarkets, checks, _diagnostics = _gnl_generation_read(
-            case, calendar
+            case, calendar, ()
         )
 
         assert checks == []
         assert generation == gnl_block_commitments(filled, calendar)
+
+        shared = model.thermals[0].code
+        generation, _submarkets, checks, diagnostics = _gnl_generation_read(
+            case, calendar, (shared,)
+        )
+
+        assert generation is None
+        [check] = checks
+        assert check.passed is False
+        assert check.detail is not None
+        assert f"[{shared}]" in check.detail
+        assert "CT" in check.detail
+        [diagnostic] = diagnostics
+        assert diagnostic.code == "source-field-parse"
 
     def test_a_deck_convert_converts_passes(
         self, decomp_mini_deck: Path, tmp_path: Path

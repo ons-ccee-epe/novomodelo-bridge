@@ -29,6 +29,7 @@ from tests.conftest import (
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
+    write_minimal_hydros_json,
     write_stages_json,
 )
 
@@ -441,6 +442,7 @@ def _compare_newave_json(
     from novomodelo_bridge.comparators.model import PercentileData
 
     compared: list[NewaveCase] = []
+    write_minimal_hydros_json(tmp_path, [])
 
     def compare_results(**kwargs: NewaveCase) -> object:
         compared.append(kwargs["case"])
@@ -507,7 +509,37 @@ def test_compare_newave_json_reports_a_non_object_manifest_in_one_envelope(
     assert case.horizon.total_stages == _DECK_STAGES
 
 
-_CASE_SPEC = SolvedCaseSpec(stages=101, start_month="2026-08")
+def _deck_hydros() -> tuple[tuple[str, ...], tuple[int, ...]]:
+    """The names and plant codes of the hydros the mini deck converts."""
+    from novomodelo_bridge.comparators.newave.alignment import build_entity_alignment
+
+    case = NewaveCase.from_directory(NEWAVE_MINI_DECK)
+    entities = build_entity_alignment(case.id_map, case, []).hydros
+    return (
+        tuple(entity.name for entity in entities),
+        tuple(entity.newave_code for entity in entities),
+    )
+
+
+def _spec(stages: int) -> SolvedCaseSpec:
+    """A solved case of *stages* stages holding the hydros, thermals and
+    subsystems of the mini deck under their codes."""
+    from novomodelo_bridge.comparators.newave.alignment import deck_entity_names
+
+    names, codes = _deck_hydros()
+    case = NewaveCase.from_directory(NEWAVE_MINI_DECK)
+    deck = deck_entity_names(case, case.id_map)
+    return SolvedCaseSpec(
+        hydros=names,
+        hydro_ids=codes,
+        thermals=tuple(deck.thermals.values()),
+        thermal_ids=tuple(deck.thermals),
+        buses=tuple(deck.buses.values()),
+        bus_ids=tuple(deck.buses),
+        stages=stages,
+        start_month="2026-08",
+    )
+
 
 _FITTING_HORIZON = {
     "study_months": 53,
@@ -566,7 +598,7 @@ def run_deck(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def fitting_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
     case_dir = tmp_path_factory.mktemp("fitting")
-    output = build_solved_case(case_dir, _CASE_SPEC)
+    output = build_solved_case(case_dir, _spec(101))
     _write_manifest(case_dir, None, 48)
     return output
 
@@ -574,7 +606,7 @@ def fitting_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def mismatched_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
     case_dir = tmp_path_factory.mktemp("mismatched")
-    output = build_solved_case(case_dir, _CASE_SPEC)
+    output = build_solved_case(case_dir, _spec(101))
     _write_manifest(case_dir, 36, 24)
     return output
 
@@ -670,9 +702,7 @@ _ReportRun = tuple[int, dict[str, Any], str]
 @pytest.fixture(scope="module")
 def shortened_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
     case_dir = tmp_path_factory.mktemp("shortened")
-    output = build_solved_case(
-        case_dir, SolvedCaseSpec(stages=54, start_month="2026-08")
-    )
+    output = build_solved_case(case_dir, _spec(54))
     _write_manifest(case_dir, 36, 18)
     return output
 

@@ -40,7 +40,6 @@ from novomodelo_bridge.decomp.converters.anticipated import (
     commanded_gnl_generation,
     convert_gnl,
     fill_undeclared_block_hours,
-    first_gnl_thermal_id,
     gnl_block_commitments,
     gnl_thermal_ids,
     is_gnl_enabled,
@@ -282,6 +281,31 @@ def test_thermals_ascending_by_code() -> None:
 
     assert model is not None
     assert [t.code for t in model.thermals] == [15, 86, 224]
+
+
+def test_a_tg_plant_declared_under_two_subsystems_is_refused() -> None:
+    tg = [
+        _tg_row(86, "SANTA CRUZ"),
+        {**_tg_row(86, "SANTA CRUZ", sub=2), "estagio": 2},
+        _tg_row(224, "PSERGIPE I", sub=3),
+    ]
+    with pytest.raises(
+        FieldParseError, match=r"codes \[86\] under more than one subsystem in TG"
+    ) as raised:
+        read_gnl_model(_StubDadgnl([], tg, []))
+
+    assert (raised.value.path, raised.value.field) == (
+        "dadgnl.rvN",
+        "TG codigo_usina",
+    )
+
+
+def test_a_tg_plant_declared_twice_for_one_stage_is_refused() -> None:
+    tg = [_tg_row(86, "SANTA CRUZ"), _tg_row(86, "SANTA CRUZ", disp=120.0)]
+    with pytest.raises(
+        FieldParseError, match=r"codes \[86\] more than once for one stage in TG"
+    ):
+        read_gnl_model(_StubDadgnl([], tg, []))
 
 
 def test_gl_code_absent_from_tg_raises_naming_code() -> None:
@@ -822,11 +846,11 @@ def test_gnl_emission_has_no_future_anticipated_deliveries_field() -> None:
 
 def test_convert_gnl_emitted_lead_reaches_each_plants_class4_end() -> None:
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
     assert [(t["id"], t["name"]) for t in e.thermals] == [
-        (94, "SANTA CRUZ"),
-        (95, "PSERGIPE I"),
+        (86, "SANTA CRUZ"),
+        (224, "PSERGIPE I"),
     ]
     # The emitted lead runs to the shared já-comandada cutoff:
     # (2026-05-16 - 2026-03-14).days * 24 = 1512 h.
@@ -841,19 +865,30 @@ def test_convert_gnl_emitted_lead_reaches_each_plants_class4_end() -> None:
 
 def test_gnl_thermal_ids_are_the_ids_convert_gnl_creates() -> None:
     model = _emit_model()
-    e = convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-    )
+    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
-    assert gnl_thermal_ids(model, first_thermal_id=94) == e.thermal_id_by_code
-    assert e.thermal_id_by_code == {
-        t.code: t_id for t, t_id in zip(model.thermals, (94, 95), strict=True)
-    }
+    assert gnl_thermal_ids(model, ct_codes=()) == e.thermal_id_by_code
+    assert e.thermal_id_by_code == {86: 86, 224: 224}
 
 
-def test_first_gnl_thermal_id_is_one_above_every_thermal_id() -> None:
-    assert first_gnl_thermal_id([{"id": 3}, {"id": 7}, {"id": 5}]) == 8
-    assert first_gnl_thermal_id([]) == 0
+def test_gnl_thermal_keeps_its_code_whatever_the_ct_codes() -> None:
+    model = _emit_model()
+
+    assert gnl_thermal_ids(model, ct_codes=(1, 13, 786)) == {86: 86, 224: 224}
+
+
+def test_gnl_code_also_declared_in_ct_is_refused() -> None:
+    with pytest.raises(FieldParseError, match=r"TG.*\[224\].*CT") as raised:
+        convert_gnl(
+            _emit_model(),
+            ct_codes=(1, 224),
+            bus_id_of=_BUS_OF,
+            calendar=_EMIT_CALENDAR,
+        )
+
+    assert "a code identifies one thermal plant" in str(raised.value)
+    assert raised.value.path == "dadgnl.rvN"
+    assert raised.value.field == "TG codigo_usina"
 
 
 def test_convert_gnl_left_boundary_tiles_the_lead_derived_leading_stages() -> None:
@@ -863,9 +898,9 @@ def test_convert_gnl_left_boundary_tiles_the_lead_derived_leading_stages() -> No
     # (0 MW: no in-horizon gl commitment folds in), followed by each plant's
     # class-4 já-comandada run (asserted separately).
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
-    for tid in (94, 95):
+    for tid in (86, 224):
         past = [p for p in e.past_anticipated_commitments if p["thermal_id"] == tid]
         class2 = past[:4]
         assert [p["start_date"] for p in class2] == [
@@ -879,7 +914,7 @@ def test_convert_gnl_left_boundary_tiles_the_lead_derived_leading_stages() -> No
 
 def test_convert_gnl_post_study_stages_carry_grid_calendar() -> None:
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
     pss = e.post_study_stages
     assert pss is not None
@@ -892,7 +927,7 @@ def test_convert_gnl_post_study_stages_carry_grid_calendar() -> None:
 
 def test_convert_gnl_emits_thermal_stages_not_stages() -> None:
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
     payload = e.post_study_stages
     assert payload is not None
@@ -917,14 +952,14 @@ def test_convert_gnl_thermal_bounds_cover_only_class3_stages() -> None:
     # stages 3-6 (one per study stage) do, matching novomodelo's own post-study
     # e2e fixture.
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
     pss = e.post_study_stages
     assert pss is not None
     stage_spans = {_calendar_stage_span(s) for s in pss["thermal_stages"]}
     assert len(stage_spans) == len(pss["thermal_stages"])  # every stage distinct
 
-    for tid in (94, 95):
+    for tid in (86, 224):
         indices = sorted(
             b["post_study_stage_index"]
             for b in pss["thermal_bounds"]
@@ -961,7 +996,7 @@ def test_convert_gnl_stubs_0_mw_when_the_next_gl_week_starts_past_the_horizon() 
     # week decides the week of 2026-05-02.
     e = convert_gnl(
         _santa_with_gl_weeks(date(2026, 4, 25), last_hours=144.0),
-        first_thermal_id=94,
+        ct_codes=(),
         bus_id_of=_BUS_OF,
         calendar=_EMIT_CALENDAR,
     )
@@ -978,7 +1013,7 @@ def test_convert_gnl_stubs_0_mw_when_the_next_gl_week_starts_past_the_horizon() 
     indices = sorted(b["post_study_stage_index"] for b in pss["thermal_bounds"])
     assert indices == [1, 2, 3, 4]
     assert e.past_anticipated_commitments[-1] == {
-        "thermal_id": 94,
+        "thermal_id": 86,
         "start_date": "2026-05-01",
         "end_date": "2026-05-02",
         "value_mw": 0.0,
@@ -993,7 +1028,7 @@ def test_convert_gnl_decides_the_week_straddling_the_horizon_without_a_stub() ->
     # Saturday, no stub, and the lead reaches the horizon end.
     e = convert_gnl(
         _santa_with_gl_weeks(date(2026, 4, 18), last_hours=168.0),
-        first_thermal_id=94,
+        ct_codes=(),
         bus_id_of=_BUS_OF,
         calendar=_EMIT_CALENDAR,
     )
@@ -1038,9 +1073,7 @@ def test_convert_gnl_raises_on_differing_class4_end_across_plants() -> None:
         nl_lag_months={86: 2, 224: 2},
     )
     with pytest.raises(UnsupportedSourceError, match="up to different dates") as raised:
-        convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-        )
+        convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
     assert (raised.value.path, raised.value.field) == ("dadgnl.rvN", "GL data_inicio")
 
 
@@ -1066,20 +1099,18 @@ def test_convert_gnl_reports_the_lag_before_differing_cutoffs_raise() -> None:
     )
     with collect() as found:
         with pytest.raises(UnsupportedSourceError, match="up to different dates"):
-            convert_gnl(
-                model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-            )
+            convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     assert "decomp-gnl-lag-nonuniform" in [d.code for d in found]
 
 
 def test_convert_gnl_thermal_bounds_match_capability_and_cost() -> None:
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
     pss = e.post_study_stages
     assert pss is not None
-    capability = {94: (199.22, 0.0, 500.0), 95: (321.26, 0.0, 1593.0)}
+    capability = {86: (199.22, 0.0, 500.0), 224: (321.26, 0.0, 1593.0)}
 
     assert pss["thermal_bounds"]
     for bound in pss["thermal_bounds"]:
@@ -1109,9 +1140,7 @@ def test_convert_gnl_reports_a_nonuniform_nl_lag() -> None:
         nl_lag_months={86: 2, 224: 3},  # differing lags
     )
     with collect() as found:
-        e = convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-        )
+        e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     [lag] = [d for d in found if d.code == "decomp-gnl-lag-nonuniform"]
     assert lag.table is not None
@@ -1140,9 +1169,7 @@ def test_convert_gnl_empty_gs_yields_no_post_study() -> None:
         weeks_per_month={},
         nl_lag_months={224: 2},
     )
-    e = convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-    )
+    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     assert e.post_study_stages is None
     assert len(e.past_anticipated_commitments) == 1  # left boundary still mandatory
@@ -1166,9 +1193,7 @@ def test_convert_gnl_clamps_past_commitment_above_capability() -> None:
         nl_lag_months={86: 2},
     )
     with collect() as found:
-        e = convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-        )
+        e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     assert e.past_anticipated_commitments[0]["value_mw"] == 500.0  # 900 -> max 500
     [clamped] = [d for d in found if d.code == "anticipated-commitment-clamped"]
@@ -1205,9 +1230,7 @@ def test_convert_gnl_reads_tg_per_stage_like_ct() -> None:
         nl_lag_months={86: 2},
     )
     with collect() as found:
-        e = convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-        )
+        e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     tiles = [p["value_mw"] for p in e.past_anticipated_commitments][:4]
     assert tiles == [50.0, 0.0, 0.0, 0.0]
@@ -1278,9 +1301,7 @@ def test_convert_gnl_prices_a_post_study_week_by_the_gs_month_it_belongs_to() ->
         GnlStageCommitment(8, date(2026, 5, 2), 0.0, 0.0),
         GnlStageCommitment(9, date(2026, 5, 9), 0.0, 0.0),
     )
-    e = convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-    )
+    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     assert _priced_post_study(e) == [
         ("2026-05-16", 210.0, 350.0),
@@ -1302,9 +1323,7 @@ def test_convert_gnl_prices_a_week_gs_books_to_the_month_before_its_start() -> N
         GnlStageCommitment(10, date(2026, 5, 16), 0.0, 0.0),
         weeks_per_month={1: 3, 2: 4, 3: 6},
     )
-    e = convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-    )
+    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     assert _priced_post_study(e) == [
         ("2026-05-23", 210.0, 350.0),
@@ -1327,9 +1346,7 @@ def test_convert_gnl_refuses_a_post_study_week_gs_books_to_a_study_month() -> No
         match=r"starting 2026-05-02 to 2026-04, outside the months the "
         r"post-study stages span \(2026-05\)",
     ) as raised:
-        convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-        )
+        convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
     assert (raised.value.path, raised.value.field) == ("dadgnl.rvN", "GS semanas")
 
 
@@ -1340,9 +1357,7 @@ def test_convert_gnl_reports_the_hours_of_post_study_gs_intervals() -> None:
         GnlStageCommitment(9, date(2026, 5, 9), 0.0, 0.0),
     )
     with collect() as found:
-        convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-        )
+        convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     [hours] = [d for d in found if d.code == "decomp-gnl-post-study-interval-hours"]
     assert hours.severity is Severity.WARNING
@@ -1362,7 +1377,7 @@ def test_convert_gnl_post_study_month_inherits_the_last_declared_tg() -> None:
     )
     e = convert_gnl(
         _santa_model(tg),
-        first_thermal_id=94,
+        ct_codes=(),
         bus_id_of=_BUS_OF,
         calendar=_EMIT_CALENDAR,
     )
@@ -1383,9 +1398,7 @@ def test_convert_gnl_class4_window_takes_the_last_study_stage_tg() -> None:
         GnlStageCommitment(8, date(2026, 5, 2), 0.0, 0.0),
         GnlStageCommitment(9, date(2026, 5, 9), 900.0, 0.0),
     )
-    e = convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-    )
+    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     assert [p["value_mw"] for p in e.past_anticipated_commitments][-1] == 500.0
     assert e.thermals[0]["generation"] == {"min_mw": 0.0, "max_mw": 500.0}
@@ -1409,7 +1422,7 @@ def test_convert_gnl_rejects_tg_past_the_post_study_months() -> None:
     with pytest.raises(ValueError, match=r"TG stage 6 outside the calendar \(1..5\)"):
         convert_gnl(
             _santa_model(tg),
-            first_thermal_id=94,
+            ct_codes=(),
             bus_id_of=_BUS_OF,
             calendar=_EMIT_CALENDAR,
         )
@@ -1424,9 +1437,9 @@ _HORIZON_END = date.fromisoformat(_EMIT_STAGES[-1]["end_date"])
 
 def test_convert_gnl_emits_class4_past_commitments() -> None:
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
-    for tid, terminal_mw in ((94, 500.0), (95, 0.0)):
+    for tid, terminal_mw in ((86, 500.0), (224, 0.0)):
         past = [p for p in e.past_anticipated_commitments if p["thermal_id"] == tid]
         class4 = past[4:]
         assert [(p["start_date"], p["end_date"], p["value_mw"]) for p in class4] == [
@@ -1438,7 +1451,7 @@ def test_convert_gnl_emits_class4_past_commitments() -> None:
 
 def test_convert_gnl_past_commitments_never_straddle_horizon() -> None:
     e = convert_gnl(
-        _emit_model(), first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
     )
     for p in e.past_anticipated_commitments:
         start = date.fromisoformat(p["start_date"])
@@ -1474,7 +1487,7 @@ def test_convert_gnl_straddling_class4_window_raises(
     with pytest.raises(ValueError, match="straddle"):
         convert_gnl(
             _emit_model(),
-            first_thermal_id=94,
+            ct_codes=(),
             bus_id_of=_BUS_OF,
             calendar=_EMIT_CALENDAR,
         )
@@ -1500,14 +1513,12 @@ def test_convert_gnl_clamps_class4_commitment_above_capability() -> None:
         nl_lag_months={86: 2},
     )
     with collect() as found:
-        e = convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
-        )
+        e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
 
     class4 = [
         p
         for p in e.past_anticipated_commitments
-        if p["thermal_id"] == 94 and date.fromisoformat(p["start_date"]) >= _HORIZON_END
+        if p["thermal_id"] == 86 and date.fromisoformat(p["start_date"]) >= _HORIZON_END
     ]
     assert any(p["value_mw"] == 500.0 for p in class4)  # 900 -> max 500
     [clamped] = [d for d in found if d.code == "anticipated-commitment-clamped"]
@@ -1574,7 +1585,7 @@ def _monthly_model(
 
 def _convert_monthly(model: GnlCommitmentModel) -> GnlEmission:
     return convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_MONTHLY_CALENDAR
+        model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_MONTHLY_CALENDAR
     )
 
 
@@ -1594,10 +1605,10 @@ def test_convert_gnl_monthly_study_pins_the_lagged_study_stages_to_gl() -> None:
         (p["thermal_id"], p["start_date"], p["end_date"], p["value_mw"])
         for p in e.past_anticipated_commitments
     ] == [
-        (94, "2026-01-01", "2026-02-01", 500.0),
-        (94, "2026-02-01", "2026-03-01", 112.0),
-        (95, "2026-01-01", "2026-02-01", 0.0),
-        (95, "2026-02-01", "2026-03-01", 0.0),
+        (86, "2026-01-01", "2026-02-01", 500.0),
+        (86, "2026-02-01", "2026-03-01", 112.0),
+        (224, "2026-01-01", "2026-02-01", 0.0),
+        (224, "2026-02-01", "2026-03-01", 0.0),
     ]
 
 
@@ -1612,7 +1623,7 @@ def test_convert_gnl_monthly_post_study_is_whole_months_priced_from_tg() -> None
     assert [
         (b["thermal_id"], b["post_study_stage_index"], b["cost_per_mwh"])
         for b in e.post_study_stages["thermal_bounds"]
-    ] == [(94, 0, 298.0), (94, 1, 299.0), (95, 0, 312.0), (95, 1, 313.0)]
+    ] == [(86, 0, 298.0), (86, 1, 299.0), (224, 0, 312.0), (224, 1, 313.0)]
 
 
 def test_convert_gnl_monthly_reports_the_hours_of_post_study_gs_months() -> None:
@@ -1639,14 +1650,16 @@ def test_convert_gnl_monthly_shorter_lag_prices_only_its_reach() -> None:
 
     assert e.thermals[1]["anticipated_config"] == {"lead_stages": 1}
     assert [
-        p["start_date"] for p in e.past_anticipated_commitments if p["thermal_id"] == 95
+        p["start_date"]
+        for p in e.past_anticipated_commitments
+        if p["thermal_id"] == 224
     ] == ["2026-01-01"]
     assert e.post_study_stages is not None
     assert len(e.post_study_stages["thermal_stages"]) == 2
     assert [
         b["post_study_stage_index"]
         for b in e.post_study_stages["thermal_bounds"]
-        if b["thermal_id"] == 95
+        if b["thermal_id"] == 224
     ] == [0]
 
 
@@ -1759,7 +1772,7 @@ def test_convert_gnl_tiles_every_study_stage_when_gl_outruns_the_study_gs_weeks(
 ):
     e = convert_gnl(
         _revision_model(),
-        first_thermal_id=94,
+        ct_codes=(),
         bus_id_of=_BUS_OF,
         calendar=_REVISION_CALENDAR,
     )
@@ -1788,7 +1801,7 @@ def test_convert_gnl_books_the_week_straddling_the_horizon_to_the_month_after_by
 ):
     e = convert_gnl(
         _revision_model(week8_mw=300.0),
-        first_thermal_id=94,
+        ct_codes=(),
         bus_id_of=_BUS_OF,
         calendar=_REVISION_CALENDAR,
     )
@@ -1869,9 +1882,7 @@ def test_gnl_block_commitments_refuses_tg_past_the_post_study_months_as_convert_
     with pytest.raises(ValueError, match=message):
         gnl_block_commitments(model, _REVISION_CALENDAR)
     with pytest.raises(ValueError, match=message):
-        convert_gnl(
-            model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_REVISION_CALENDAR
-        )
+        convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_REVISION_CALENDAR)
 
 
 def _monthly_model_with_blocks(tg: pd.DataFrame) -> GnlCommitmentModel:
@@ -1982,7 +1993,7 @@ def test_gnl_block_commitments_holds_the_last_week_over_the_stage_remaining_hour
 def test_convert_gnl_holds_the_last_study_week_to_the_horizon_end() -> None:
     e = convert_gnl(
         _stretch_model((0.0, 500.0, 500.0), (0.0, 0.0, 0.0)),
-        first_thermal_id=94,
+        ct_codes=(),
         bus_id_of=_BUS_OF,
         calendar=_stretch_calendar(),
     )
@@ -2004,9 +2015,7 @@ def test_convert_gnl_stretches_a_week_of_another_patamar_count_by_its_hours() ->
         model, commitments={86: GnlCommitment(86, tuple(stages))}
     )
 
-    e = convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_stretch_calendar()
-    )
+    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_stretch_calendar())
 
     november = next(
         p for p in e.past_anticipated_commitments if p["start_date"] == "2026-11-07"
@@ -2172,9 +2181,7 @@ def test_convert_gnl_keeps_a_plant_whose_gl_commits_nothing() -> None:
     )
     model = dataclasses.replace(model, commitments={86: GnlCommitment(86, stages)})
 
-    e = convert_gnl(
-        model, first_thermal_id=94, bus_id_of=_BUS_OF, calendar=_REVISION_CALENDAR
-    )
+    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_REVISION_CALENDAR)
 
     assert [t["name"] for t in e.thermals] == ["SANTA CRUZ"]
     assert e.past_anticipated_commitments

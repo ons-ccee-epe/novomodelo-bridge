@@ -35,8 +35,8 @@ from tests.comparators.conftest import (
 
 
 def _decomp_id_map_three_subsystems() -> DecompIdMap:
-    """SE (code 1) -> bus 0, S (code 2) -> bus 1, NE (code 3) -> bus 2, plus
-    the converter-created transhipment bus at id 3."""
+    """SE, S and NE keep their subsystem codes 1, 2 and 3 as bus ids, plus the
+    converter-created transhipment bus at id 6."""
     return DecompIdMap(bus_codes=(1, 2, 3), bus_names=("SE", "S", "NE"))
 
 
@@ -86,21 +86,21 @@ class TestCorridorLineAlignment:
     -> the novomodelo (line_id, sign) that carries it."""
 
     def test_direct_line_corridor_maps_with_positive_sign(self, tmp_path: Path) -> None:
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
 
         alignment = _corridor_line_alignment(output_dir)
 
-        assert alignment[(0, 1)] == (0, 1)
+        assert alignment[(1, 2)] == (0, 1)
 
     def test_reverse_declared_line_gets_negative_sign(self, tmp_path: Path) -> None:
         """A novomodelo line declared S -> SE realizes the SE -> S corridor with
         sign -1, orienting the line's own net_flow_mw onto the requested
         direction."""
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 0)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 2, 1)])
 
         alignment = _corridor_line_alignment(output_dir)
 
-        assert alignment[(0, 1)] == (0, -1)
+        assert alignment[(1, 2)] == (0, -1)
 
     def test_a_transhipment_line_carries_only_its_own_corridor(
         self, tmp_path: Path
@@ -112,38 +112,38 @@ class TestCorridorLineAlignment:
         output_dir = _write_lines_json(
             tmp_path,
             [
-                _line_entry(0, 0, transhipment),
-                _line_entry(1, transhipment, 1),
+                _line_entry(0, 1, transhipment),
+                _line_entry(1, transhipment, 2),
             ],
         )
 
         alignment = _corridor_line_alignment(output_dir)
 
-        assert alignment[(0, transhipment)] == (0, 1)
-        assert alignment[(transhipment, 0)] == (0, -1)
-        assert alignment[(transhipment, 1)] == (1, 1)
-        assert (0, 1) not in alignment
+        assert alignment[(1, transhipment)] == (0, 1)
+        assert alignment[(transhipment, 1)] == (0, -1)
+        assert alignment[(transhipment, 2)] == (1, 1)
+        assert (1, 2) not in alignment
 
     def test_a_line_declared_in_the_corridor_direction_wins(
         self, tmp_path: Path
     ) -> None:
         output_dir = _write_lines_json(
-            tmp_path, [_line_entry(0, 1, 0), _line_entry(1, 0, 1)]
+            tmp_path, [_line_entry(0, 2, 1), _line_entry(1, 1, 2)]
         )
 
         alignment = _corridor_line_alignment(output_dir)
 
-        assert alignment[(0, 1)] == (1, 1)
-        assert alignment[(1, 0)] == (0, 1)
+        assert alignment[(1, 2)] == (1, 1)
+        assert alignment[(2, 1)] == (0, 1)
 
     def test_corridor_with_no_realizing_path_is_absent(self, tmp_path: Path) -> None:
-        # Only SE-S is wired; NE (bus id 2) has no line at all.
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        # Only SE-S is wired; NE (bus id 3) has no line at all.
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
 
         alignment = _corridor_line_alignment(output_dir)
 
-        assert (0, 2) not in alignment
-        assert (2, 0) not in alignment
+        assert (1, 3) not in alignment
+        assert (3, 1) not in alignment
 
     def test_missing_lines_json_yields_an_empty_alignment(self, tmp_path: Path) -> None:
         output_dir = tmp_path / "output"
@@ -157,19 +157,19 @@ class TestCorridorLineAlignment:
         """Two lines declared for the same ordered bus pair make that leg
         ambiguous -- both are dropped rather than one picked arbitrarily."""
         output_dir = _write_lines_json(
-            tmp_path, [_line_entry(0, 0, 1), _line_entry(1, 0, 1)]
+            tmp_path, [_line_entry(0, 1, 2), _line_entry(1, 1, 2)]
         )
 
         with dx.collect() as collected:
-            assert (0, 1) not in _read_novomodelo_lines_index(output_dir)
-        assert (0, 1) not in _corridor_line_alignment(output_dir)
+            assert (1, 2) not in _read_novomodelo_lines_index(output_dir)
+        assert (1, 2) not in _corridor_line_alignment(output_dir)
 
         [diag] = collected
         assert diag.code == "line-bus-pair-ambiguous"
         assert diag.severity is dx.Severity.WARNING
         assert diag.title == "Bus pairs joined by several lines (1)"
         assert diag.table is not None
-        assert diag.table.rows == [[0, 1]]
+        assert diag.table.rows == [[1, 2]]
 
 
 #: The names ``dec_oper_interc`` prints beside each code of
@@ -223,7 +223,7 @@ class TestIntercSide:
         line declared in that same de -> para direction, yields a positive
         aligned novomodelo net-flow."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         self._patch_interc(
             monkeypatch, _dec_oper_interc_frame(de=1, para=2, origem_mw=250.0)
         )
@@ -244,7 +244,7 @@ class TestIntercSide:
         transhipment = id_map.transhipment_bus_id
         output_dir = _write_lines_json(
             tmp_path,
-            [_line_entry(0, 0, transhipment), _line_entry(1, transhipment, 1)],
+            [_line_entry(0, 1, transhipment), _line_entry(1, transhipment, 2)],
         )
         self._patch_interc(
             monkeypatch,
@@ -268,8 +268,8 @@ class TestIntercSide:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        # NE (code 3, bus id 2) has no realizing line at all.
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        # NE (code 3, bus id 3) has no realizing line at all.
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         self._patch_interc(
             monkeypatch, _dec_oper_interc_frame(de=1, para=3, origem_mw=90.0)
         )
@@ -302,7 +302,7 @@ class TestIntercSide:
         negative to stay oriented to the line's own
         source_bus_id -> target_bus_id convention."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 0)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 2, 1)])
         self._patch_interc(
             monkeypatch, _dec_oper_interc_frame(de=1, para=2, origem_mw=100.0)
         )
@@ -320,7 +320,7 @@ class TestIntercSide:
         """The aligned net-flow is the origin-side reading, matching a
         lossless novomodelo line -- not ``intercambio_origem_MW - perdas_MW``."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         self._patch_interc(
             monkeypatch,
             _dec_oper_interc_frame(de=1, para=2, origem_mw=200.0, perdas_mw=12.0),
@@ -336,7 +336,7 @@ class TestIntercSide:
         """A null code whose name is no bus's is reported with the ``-1``
         stand-in, never raised."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         frame = _dec_oper_interc_frame(de=None, para=2, origem_mw=50.0).with_columns(
             pl.lit("XX").alias("nome_submercado_de")
         )
@@ -359,7 +359,7 @@ class TestIntercSide:
         row), and that row's net flow must be the signed sum of the two
         directions."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         frame = pl.concat(
             [
                 _dec_oper_interc_frame(de=1, para=2, origem_mw=250.0),
@@ -381,7 +381,7 @@ class TestIntercSide:
         """``SE -> IV`` and ``IV -> SE`` net onto the one SE-IV line."""
         id_map = _decomp_id_map_three_subsystems()
         transhipment = id_map.transhipment_bus_id
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, transhipment)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, transhipment)])
         frame = pl.concat(
             [
                 _dec_oper_interc_frame(de=1, para=None, origem_mw=180.0),
@@ -403,7 +403,7 @@ class TestLineEntityNames:
 
     def test_uses_the_name_from_line_meta_when_present(self) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 0, 1, name="SE-S")]
+        line_meta = [_line_entry(0, 1, 2, name="SE-S")]
 
         names = _line_entity_names(line_meta, id_map)
 
@@ -411,7 +411,7 @@ class TestLineEntityNames:
 
     def test_falls_back_to_a_bus_name_pair_label_when_name_is_absent(self) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 0, 1)]  # no "name" key
+        line_meta = [_line_entry(0, 1, 2)]  # no "name" key
 
         names = _line_entity_names(line_meta, id_map)
 
@@ -421,7 +421,7 @@ class TestLineEntityNames:
         self,
     ) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 0, 99)]  # bus id 99 is not declared
+        line_meta = [_line_entry(0, 1, 77)]  # bus id 77 is not declared
 
         names = _line_entity_names(line_meta, id_map)
 
@@ -490,7 +490,7 @@ class TestLineResultComparisons:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 0, 1, name="SE-S")]
+        line_meta = [_line_entry(0, 1, 2, name="SE-S")]
         output_dir = _write_lines_json(tmp_path, line_meta)
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.read_dec_oper_interc",
@@ -531,7 +531,7 @@ class TestLineResultComparisons:
         """NE (code 3) has no realizing line -- reported unresolved even
         though there is nothing to join against on the Novomodelo side."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 0, 1)])
+        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.read_dec_oper_interc",
             lambda *_args, **_kwargs: _dec_oper_interc_frame(
@@ -584,7 +584,7 @@ class TestBuildDecompDatasetNetwork:
         this test controls, since ``read_novomodelo_network_lines`` reads
         ``system/``/``constraints/`` from it."""
         case_dir = tmp_path / "case"
-        output_dir = _write_lines_json(case_dir, [_line_entry(0, 0, 1, name="SE-S")])
+        output_dir = _write_lines_json(case_dir, [_line_entry(0, 1, 2, name="SE-S")])
         _write_line_bounds_parquet(
             case_dir,
             [

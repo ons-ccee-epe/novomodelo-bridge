@@ -498,8 +498,9 @@ def convert_bus_deficit_overrides(
     *block_loads* (``(bus_id, stage_id)`` to the MW load of each block; a pair
     it lacks has load 0). ``segment_index`` is the 0-based position in the
     bus's ``deficit_segments``, and the last segment's depth is null, as in
-    ``system/buses.json``. Bus, stage and block ids are 0-based. Fictitious
-    buses and buses with a single segment get no rows.
+    ``system/buses.json``. Stage and block ids are 0-based; a bus id is its
+    subsystem code. Fictitious buses and buses with a single segment get no
+    rows.
 
     Returns ``None`` when no bus qualifies.
     """
@@ -1530,8 +1531,7 @@ def convert_non_controllable_sources(
     case:
         Parsed the source model case.
     id_map:
-        Entity ID map.  Used to resolve subsystem codes to 0-based Novomodelo bus
-        IDs.
+        Entity ID map.  Used to resolve subsystem codes to Novomodelo bus IDs.
 
     Returns
     -------

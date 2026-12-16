@@ -216,6 +216,49 @@ def test_id_offset_shifts_every_entity_id(tmp_path: Path) -> None:
     assert [ln["id"] for ln in read_novomodelo_lines(high)] == [10]
 
 
+def test_hydro_ids_replace_the_offset_ids_of_the_hydros_only(tmp_path: Path) -> None:
+    output = build_solved_case(
+        tmp_path / "case", SolvedCaseSpec(hydro_ids=(6, 66), id_offset=10)
+    )
+
+    assert [h["id"] for h in read_novomodelo_hydros(output)] == [6, 66]
+    assert [b["id"] for b in read_novomodelo_buses(output)] == [10, 11]
+
+
+def test_hydro_ids_of_another_length_than_the_hydros_raise(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="hydro_ids holds 1 ids for 2 hydros"):
+        build_solved_case(tmp_path / "case", SolvedCaseSpec(hydro_ids=(6,)))
+
+
+def test_thermal_and_bus_ids_number_their_entities_and_the_rows_that_name_them(
+    tmp_path: Path,
+) -> None:
+    output = build_solved_case(
+        tmp_path / "case", SolvedCaseSpec(thermal_ids=(86,), bus_ids=(1, 11))
+    )
+
+    (line,) = read_novomodelo_lines(output)
+    (thermal,) = read_novomodelo_thermals(output)
+
+    assert [b["id"] for b in read_novomodelo_buses(output)] == [1, 11]
+    assert (thermal["id"], thermal["bus_id"]) == (86, 11)
+    assert (line["source_bus_id"], line["target_bus_id"]) == (1, 11)
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        (SolvedCaseSpec(thermal_ids=(1, 2)), "thermal_ids holds 2 ids for 1 thermals"),
+        (SolvedCaseSpec(bus_ids=(1,)), "bus_ids holds 1 ids for 2 buses"),
+    ],
+)
+def test_thermal_or_bus_ids_of_another_length_raise(
+    tmp_path: Path, spec: SolvedCaseSpec, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        build_solved_case(tmp_path / "case", spec)
+
+
 def test_entities_reference_buses_by_the_offset_ids(tmp_path: Path) -> None:
     output = build_solved_case(tmp_path / "case", SolvedCaseSpec(id_offset=10))
 
