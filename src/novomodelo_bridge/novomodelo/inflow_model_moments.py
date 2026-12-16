@@ -644,15 +644,27 @@ def _first_passing(
     )
 
 
+def _amplitude_candidates(cycle_length: int, n_terms: int) -> tuple[np.ndarray, int]:
+    """Cycle multiples from one cycle to *n_terms*, and the cap when none passes."""
+    candidates = np.arange(cycle_length, n_terms + 1, cycle_length, dtype=np.int64)
+    return candidates, n_terms
+
+
+def _conditional_mean_candidates(
+    cycle_length: int, horizon: int
+) -> tuple[np.ndarray, int]:
+    """Cycle multiples from 0 below *horizon*, and the cap when none passes."""
+    candidates = np.arange(0, horizon, cycle_length, dtype=np.int64)
+    return candidates, candidates.size * cycle_length
+
+
 def _amplitude_burn_ins(
     model: FittedInflowModel, response: ImpliedResponse, tolerance: float
 ) -> np.ndarray:
     shares = _tail_variance_shares(model, response)
-    candidates = np.arange(
-        model.cycle_length, shares.shape[1], model.cycle_length, dtype=np.int64
-    )
+    candidates, cap = _amplitude_candidates(model.cycle_length, shares.shape[1] - 1)
     passes = np.sqrt(shares[:, candidates]) <= tolerance
-    return _first_passing(model, response, passes, candidates, int(candidates[-1]))
+    return _first_passing(model, response, passes, candidates, cap)
 
 
 def amplitude_burn_in_occurrences(
@@ -771,19 +783,16 @@ def _conditional_mean_burn_ins(
     horizon: int,
     tolerances: BurnInTolerances,
 ) -> np.ndarray:
-    n_season = model.cycle_length
     path = _conditional_mean_path(
         model, response, seeded_lags, first_season_id, horizon
     )
     peak_from = np.maximum.accumulate(np.abs(path[::-1]), axis=0)[::-1]
     shares = _tail_variance_shares(model, response)
-    candidates = np.arange(0, horizon, n_season, dtype=np.int64)
+    candidates, cap = _conditional_mean_candidates(model.cycle_length, horizon)
     passes = (peak_from[candidates] <= tolerances.mean).T & (
         shares[:, np.minimum(candidates, shares.shape[1] - 1)] <= tolerances.variance
     )
-    return _first_passing(
-        model, response, passes, candidates, candidates.size * n_season
-    )
+    return _first_passing(model, response, passes, candidates, cap)
 
 
 def conditional_mean_burn_in_occurrences(
@@ -937,12 +946,10 @@ def group_burn_in_occurrences(
     has_response = _with_response(response)
     seasons = (first_season_id + np.arange(horizon)) % n_season
     if seeded_lags is None or seeded_lags.is_empty():
-        candidates = np.arange(n_season, n_terms + 1, n_season, dtype=np.int64)
-        cap = n_terms
+        candidates, cap = _amplitude_candidates(n_season, n_terms)
         weighted = None
     else:
-        candidates = np.arange(0, horizon, n_season, dtype=np.int64)
-        cap = candidates.size * n_season
+        candidates, cap = _conditional_mean_candidates(n_season, horizon)
         weighted = np.where(
             (has_response & np.isfinite(model.std))[seasons],
             model.std[seasons]
