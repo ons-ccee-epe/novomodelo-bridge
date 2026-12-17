@@ -1,6 +1,7 @@
 """Tests for :mod:`novomodelo_bridge.core.case_identity`: a deck and a case are
 paired by name, so a case numbered by deck code and one numbered by position
-both read, and a case of another deck is refused."""
+both read; a case of another deck is refused, and so is a run output holding
+hydro ids its case does not hold."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import pytest
 from novomodelo_bridge.core.case_identity import (
     CaseIds,
     EntityNames,
+    match_output_hydros,
     name_key,
     pair_by_name,
 )
@@ -261,3 +263,50 @@ class TestCaseIdsLookups:
 
         assert (ids.hydro(66), ids.deck_hydro(66)) == (66, 66)
         assert (ids.bus(6), ids.deck_bus(6)) == (6, 6)
+
+
+class TestMatchOutputHydros:
+    """A run output must hold only hydro ids its case holds."""
+
+    def test_output_of_the_case_passes(self) -> None:
+        match_output_hydros({6, 17, 66}, {6, 17, 66})
+
+    def test_output_of_some_of_the_plants_passes(self) -> None:
+        match_output_hydros({6, 17, 66}, {17})
+
+    def test_output_without_hydro_results_passes(self) -> None:
+        match_output_hydros({6, 17}, set())
+
+    def test_output_from_an_earlier_conversion_asks_to_run_novomodelo_again(
+        self,
+    ) -> None:
+        with pytest.raises(CaseIdentityError) as raised:
+            match_output_hydros({6, 17, 66}, {0, 1, 2, 6})
+
+        message = str(raised.value)
+        assert "3 hydro ids the case does not hold: [0, 1, 2]" in message
+        assert "run novomodelo on the case again" in message
+
+    def test_the_refusal_counts_every_stray_id_and_lists_the_first_five(
+        self,
+    ) -> None:
+        with pytest.raises(CaseIdentityError) as raised:
+            match_output_hydros({6}, {0, 1, 2, 3, 4, 5, 7})
+
+        assert "7 hydro ids the case does not hold: [0, 1, 2, 3, 4]" in str(
+            raised.value
+        )
+
+    def test_one_stray_id_is_counted_in_the_singular(self) -> None:
+        with pytest.raises(CaseIdentityError, match="1 hydro id the case does not"):
+            match_output_hydros({6}, {0, 6})
+
+    def test_the_refusal_names_novomodelo_as_the_remedy(self) -> None:
+        with pytest.raises(CaseIdentityError) as raised:
+            match_output_hydros({6}, {0})
+
+        diagnostic = diagnostic_from_exception(raised.value, context="Comparison")
+        assert diagnostic.code == "case-deck-mismatch"
+        assert diagnostic.remediation is not None
+        assert "novomodelo" in diagnostic.remediation
+        assert "deck" not in diagnostic.remediation
