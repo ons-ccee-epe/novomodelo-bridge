@@ -938,7 +938,7 @@ summary = "Uma entrada por usina térmica de `conft.dat`, ordenada pelo id Novom
   path = "thermals[].operational_start_date"
   from = [ { file = "dger", item = "ano_inicial_historico" } ]
   status = "derived"
-  how = "Data de entrada em operação registrada no bridge para o código e o nome da usina (SIGA e demais fontes públicas; início previsto no PMO para as futuras). Usina sem registro, ou cujo código está registrado com outro nome: 1º de janeiro de `ano_inicial_historico`, com aviso. É chave de ordenação, não porta de entrada em operação."
+  how = "Data de entrada em operação registrada no bridge para o código e o nome da usina (SIGA e demais fontes públicas; início previsto no PMO para as futuras). Usina sem registro, ou cujo código está registrado com outro nome: 1º de janeiro de `ano_inicial_historico`, com nota. É chave de ordenação, não porta de entrada em operação."
 
   [[output.field]]
   path = "thermals[].bus_id"
@@ -1575,7 +1575,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "exph", item = "duracao_enchimento" },
   ]
   status = "derived"
-  how = "Data de entrada em operação registrada no bridge para o código e o nome da usina (SIGA e demais fontes públicas; início previsto no PMO para as futuras). Usina sem registro, ou cujo código está registrado com outro nome, com aviso: 1º de janeiro de `ano_inicial_historico` (1931 se ausente) se existente; se NE em enchimento, primeiro dia do mês em que o enchimento termina (`data_inicio_enchimento` mais `duracao_enchimento` meses). No Novomodelo é chave de ordenação, não porta de entrada em operação."
+  how = "Data de entrada em operação registrada no bridge para o código e o nome da usina (SIGA e demais fontes públicas; início previsto no PMO para as futuras). Usina sem registro, ou cujo código está registrado com outro nome, com nota: 1º de janeiro de `ano_inicial_historico` (1931 se ausente) se existente; se NE em enchimento, primeiro dia do mês em que o enchimento termina (`data_inicio_enchimento` mais `duracao_enchimento` meses). No Novomodelo é chave de ordenação, não porta de entrada em operação."
 
   [[output.field]]
   path = "hydros[].downstream_id"
