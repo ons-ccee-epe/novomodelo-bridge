@@ -639,7 +639,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
                     args.source_dir,
                     args.novomodelo_output_dir,
                     tolerance=args.tolerance,
-                    case_ids=case_ids,
+                    id_map=decomp_case.id_map.with_case_ids(case_ids),
                 )
         except (
             CaseIdentityError,

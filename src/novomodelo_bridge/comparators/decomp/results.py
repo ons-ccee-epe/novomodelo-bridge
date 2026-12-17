@@ -97,7 +97,6 @@ from novomodelo_bridge.novomodelo.plant_bounds import read_novomodelo_plant_boun
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
     from novomodelo_bridge.core.bus_deficit import BusDeficitCurve
-    from novomodelo_bridge.core.case_identity import CaseIds
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.constraint_registers import (
         ConstraintCensus,
@@ -2887,7 +2886,7 @@ def build_decomp_dataset(
     novomodelo_output_dir: Path,
     *,
     tolerance: float = DEFAULT_TOLERANCE,
-    case_ids: CaseIds | None = None,
+    id_map: DecompIdMap | None = None,
 ) -> ComparisonDataset:
     """Build the canonical results dataset for a DECOMP-vs-Novomodelo comparison.
 
@@ -2904,9 +2903,8 @@ def build_decomp_dataset(
             union discovery).
         tolerance: The close band of each summary row's gap (see
             :mod:`novomodelo_bridge.core.agreement`).
-        case_ids: The ids the compared case gives the deck's entities, paired
-            by name (:func:`~novomodelo_bridge.core.case_identity.pair_by_name`);
-            without them each id is the deck code.
+        id_map: The deck's id map paired with the compared case's ids;
+            defaults to the deck's own.
 
     Returns:
         The validated dataset. ``metadata["unmapped"]`` carries, per level
@@ -2917,8 +2915,8 @@ def build_decomp_dataset(
     from novomodelo_bridge.comparators.analyze import build_results_dataset
     from novomodelo_bridge.decomp.case import DecompCase
 
-    case = DecompCase.from_directory(decomp_dir, case_ids=case_ids)
-    id_map = case.id_map
+    case = DecompCase.from_directory(decomp_dir)
+    id_map = case.id_map if id_map is None else id_map
     probabilities = _scenario_probabilities(decomp_dir)
 
     aligned = _read_aligned_frames(
