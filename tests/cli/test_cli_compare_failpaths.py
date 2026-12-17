@@ -456,7 +456,8 @@ class TestCompareDecompCaseIdentity:
     comparison."""
 
     @pytest.fixture(scope="class")
-    def converted_case(self, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    @classmethod
+    def converted_case(cls, tmp_path_factory: pytest.TempPathFactory) -> Path:
         """The mini deck converted once; each test copies it before editing."""
         from novomodelo_bridge.decomp.pipeline import convert_decomp_case
 
@@ -675,7 +676,8 @@ class TestCompareNewaveCaseIdentity:
     comparison."""
 
     @pytest.fixture(scope="class")
-    def converted_case(self, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    @classmethod
+    def converted_case(cls, tmp_path_factory: pytest.TempPathFactory) -> Path:
         """The mini deck converted once; each test copies it before editing."""
         from novomodelo_bridge.newave.pipeline import convert_newave_case
 
