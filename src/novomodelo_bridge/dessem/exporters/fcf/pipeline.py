@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from novomodelo_bridge.core.case_identity import EntityNames, pair_by_name
+from novomodelo_bridge.core.case_identity import (
+    EntityNames,
+    match_policy_hydros,
+    pair_by_name,
+)
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
@@ -22,7 +26,6 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
     exception_reason,
 )
-from novomodelo_bridge.core.errors import StaleRunOutputError
 from novomodelo_bridge.dessem.exporters.fcf.content.audit_binary_mirror import (
     content_csv_path,
     write_cortdeco_content_csv,
@@ -849,32 +852,6 @@ class _ExportPlan:
     committed_costs: tuple[GnlCommittedCost, ...]
 
 
-def _refuse_stale_policy(
-    plant_ids: Sequence[int], case_hydro_ids: Iterable[int]
-) -> None:
-    """Refuse a policy checkpoint that stores other hydros than the case holds.
-
-    The deck and the case already pair by name, so a policy whose storage
-    hydros differ from the case's was written from an earlier conversion of
-    the case.
-
-    Raises:
-        StaleRunOutputError: the policy's storage hydros and the case's differ.
-    """
-    stored = set(plant_ids)
-    held = set(case_hydro_ids)
-    if stored == held:
-        return
-    raise StaleRunOutputError(
-        f"the policy checkpoint stores {counted(len(stored), 'hydro')} and the "
-        f"case holds {len(held)}; hydro ids only in the policy: "
-        f"{sorted(stored - held)[:5]}; only in the case: "
-        f"{sorted(held - stored)[:5]}. The policy was written from an earlier "
-        "conversion of the case, so its cuts would be read under other "
-        "plants: run novomodelo on the case again"
-    )
-
-
 def _plan_export(
     case_dir: Path,
     source: SourceDeck,
@@ -979,7 +956,7 @@ def _plan_export(
             filter(is_coupling_auxiliary, storage_ids)
         )
         plant_ids = tuple(h for h in storage_ids if h not in omitted_storage)
-        _refuse_stale_policy(plant_ids, source.hydros.keys())
+        match_policy_hydros(plant_ids, source.hydros.keys())
         hydro_codes = plant_codes(plant_ids, source.hydros)
         folded_storage_hm3: dict[int, Mapping[int, float]] = {}
         for pool_id in trunk_pool_ids:

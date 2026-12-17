@@ -24,7 +24,7 @@ from tests.newave.conftest import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection
 
     from inewave.newave import Dger
 
@@ -272,19 +272,20 @@ class TestProductivitySinMeans:
         cadastro: pd.DataFrame,
         confhd: pd.DataFrame,
         horizon: StudyHorizon | None = None,
+        overrides_target: str = (
+            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides"
+        ),
     ):
         """Build a case with hidr/confhd mocks. The ``_apply_permanent_overrides``
-        identity patch is returned separately so callers can ``with`` on it."""
+        identity patch, applied at *overrides_target* (the module that calls it),
+        is returned separately so callers can ``with`` on it."""
         hidr_obj = MagicMock()
         hidr_obj.cadastro = cadastro
         confhd_obj = MagicMock()
         confhd_obj.usinas = confhd
         parsed = {} if horizon is None else {"horizon": horizon}
         case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj, **parsed)
-        overrides = patch(
-            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
-        )
+        overrides = patch(overrides_target, new=lambda cadastro, case: cadastro)
         return case, overrides
 
     def test_prodt_sin_mean_averages_existing_nonfict_in_cadastro(
@@ -467,6 +468,135 @@ class TestProductivitySinMeans:
         ]
         assert per_stage == pytest.approx(expected)
 
+    @staticmethod
+    def _entering_plant_case_inputs(
+        *, existing_plant: bool = True, machine: bool = True
+    ) -> tuple[pd.DataFrame, pd.DataFrame, object]:
+        """An EX plant (1) and an NE plant (2) that fills from Sep 2024 and whose
+        only machine enters in Nov 2024 — stage 2 of a Sep–Dec 2024 horizon.
+
+        ``existing_plant=False`` leaves the NE plant alone in confhd;
+        ``machine=False`` leaves it with its filling row only.
+        """
+        confhd = pd.DataFrame(
+            [
+                {"codigo_usina": 1, "nome_usina": "EXISTING", "usina_existente": "EX"},
+                {"codigo_usina": 2, "nome_usina": "ENTERING", "usina_existente": "NE"},
+            ]
+        )
+        exph = pd.DataFrame(
+            {
+                "codigo_usina": [2, 2],
+                "data_inicio_enchimento": [pd.Timestamp(2024, 9, 1), pd.NaT],
+                "duracao_enchimento": [2.0, float("nan")],
+                "volume_morto": [0.0, float("nan")],
+                "data_entrada_operacao": [pd.NaT, pd.Timestamp(2024, 11, 1)],
+                "conjunto_maquina_entrada": [float("nan"), 1.0],
+            }
+        )
+        dger = SimpleNamespace(
+            ano_inicio_estudo=2024,
+            mes_inicio_estudo=9,
+            num_anos_estudo=1,
+            num_anos_pos_estudo=0,
+        )
+        return (
+            confhd if existing_plant else confhd.iloc[1:],
+            exph if machine else exph.iloc[:1],
+            study_horizon(cast("Dger", dger)),
+        )
+
+    def _entering_plant_case(
+        self, tmp_path: Path, cadastro: pd.DataFrame, **inputs: bool
+    ):
+        confhd, exph, horizon = self._entering_plant_case_inputs(**inputs)
+        hidr_obj = MagicMock()
+        hidr_obj.cadastro = cadastro
+        confhd_obj = MagicMock()
+        confhd_obj.usinas = confhd
+        exph_obj = MagicMock()
+        exph_obj.expansoes = exph
+        case = make_case(
+            tmp_path, hidr=hidr_obj, confhd=confhd_obj, exph=exph_obj, horizon=horizon
+        )
+        overrides = patch(
+            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides",
+            new=lambda cadastro, case: cadastro,
+        )
+        return case, overrides
+
+    @pytest.mark.parametrize(
+        ("inputs", "expected"),
+        [
+            pytest.param(
+                {},
+                lambda b1, b2: [b1, b1, (b1 + b2) / 2, (b1 + b2) / 2],
+                id="joins-at-first-machine",
+            ),
+            pytest.param(
+                {"existing_plant": False},
+                lambda b1, b2: [1.0, 1.0, b2, b2],
+                id="stage-without-operating-plant-is-one",
+            ),
+            pytest.param(
+                {"machine": False},
+                lambda b1, b2: [b1, b1, b1, b1],
+                id="plant-without-machine-stays-out",
+            ),
+        ],
+    )
+    def test_per_stage_prodt_counts_an_ne_plant_from_its_first_machine(
+        self,
+        tmp_path: Path,
+        inputs: dict[str, bool],
+        expected: Callable[[float, float], list[float]],
+    ) -> None:
+        """An NE plant joins the SIN mean — numerator and denominator — at the
+        stage its first machine enters operation, not during its filling. A stage
+        with no operating plant has mean 1.0, and an NE plant with no machine in
+        the case never joins."""
+        from novomodelo_bridge.core.productivity import equivalent_productivity
+        from novomodelo_bridge.newave.converters.hydro import (
+            compute_per_stage_prodt_sin_mean,
+        )
+
+        cadastro = self._cadastro({1: {}, 2: {"produtibilidade_especifica": 0.004}})
+        case, overrides = self._entering_plant_case(tmp_path, cadastro, **inputs)
+        with (
+            overrides,
+            patch(
+                "novomodelo_bridge.newave.converters.hydro.productivity._extract_temporal_overrides",
+                return_value={},
+            ),
+        ):
+            per_stage = compute_per_stage_prodt_sin_mean(case)
+
+        b1 = equivalent_productivity(cadastro.loc[1])
+        b2 = equivalent_productivity(cadastro.loc[2])
+        assert per_stage == pytest.approx(expected(b1, b2))
+
+    @pytest.mark.parametrize(
+        "inputs",
+        [
+            pytest.param({}, id="first-machine-later"),
+            pytest.param({"machine": False}, id="no-machine"),
+        ],
+    )
+    def test_prodt_sin_mean_leaves_out_an_ne_plant_not_yet_operating(
+        self, tmp_path: Path, inputs: dict[str, bool]
+    ) -> None:
+        """The global value is the first stage's mean: an NE plant whose first
+        machine enters later, or that has none in the case, is not in it."""
+        from novomodelo_bridge.core.productivity import equivalent_productivity
+        from novomodelo_bridge.newave.converters.hydro import compute_prodt_sin_mean
+
+        cadastro = self._cadastro({1: {}, 2: {"produtibilidade_especifica": 0.004}})
+        case, overrides = self._entering_plant_case(tmp_path, cadastro, **inputs)
+        with overrides:
+            result = compute_prodt_sin_mean(case)
+
+        assert result == pytest.approx(equivalent_productivity(cadastro.loc[1]))
+
     def test_max_prodtacum_sin_picks_cascade_max(self, tmp_path: Path) -> None:
         """Accumulated productivity peaks at the head of the longest cascade."""
         from novomodelo_bridge.core.productivity import compute_productivity
@@ -498,15 +628,13 @@ class TestProductivitySinMeans:
                 },
             ]
         )
-        hidr_obj = MagicMock()
-        hidr_obj.cadastro = cadastro
-        confhd_obj = MagicMock()
-        confhd_obj.usinas = confhd
-        case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj)
-        with patch(
-            "novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
-        ):
+        case, overrides = self._case(
+            tmp_path,
+            cadastro,
+            confhd,
+            overrides_target="novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
+        )
+        with overrides:
             result = compute_max_prodtacum_sin(case)
 
         def own(code: int) -> float:
@@ -516,6 +644,44 @@ class TestProductivitySinMeans:
 
         acc_a = own(1) + own(2)  # A accumulates B downstream
         assert result == pytest.approx(max(acc_a, own(2), own(3)))
+
+    def test_max_prodtacum_sin_takes_daily_plant_at_reference_volume(
+        self, tmp_path: Path
+    ) -> None:
+        """A 'D' plant's altura máxima is the point at volume_referencia, not vol_max."""
+        from novomodelo_bridge.core.productivity import compute_productivity
+        from novomodelo_bridge.newave.converters.constraints import (
+            compute_max_prodtacum_sin,
+        )
+
+        cadastro = self._cadastro({1: {}})
+        cadastro.loc[1, "tipo_regulacao"] = "D"
+        cadastro.loc[1, "volume_referencia"] = 400.0
+        confhd = self._confhd(
+            [
+                {
+                    "codigo_usina": 1,
+                    "nome_usina": "A",
+                    "usina_existente": "EX",
+                    "codigo_usina_jusante": 0,
+                },
+            ]
+        )
+        case, overrides = self._case(
+            tmp_path,
+            cadastro,
+            confhd,
+            overrides_target="novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
+        )
+        with overrides:
+            result = compute_max_prodtacum_sin(case)
+
+        hreg = cadastro.loc[1]
+        useful = float(hreg["volume_maximo"]) - float(hreg["volume_minimo"])
+        assert result == pytest.approx(compute_productivity(hreg))
+        assert result != pytest.approx(
+            compute_productivity(hreg, useful_volume_override=useful)
+        )
 
     def test_max_prodtacum_sin_propagates_read_error(self, tmp_path: Path) -> None:
         from novomodelo_bridge.newave.converters.constraints import (

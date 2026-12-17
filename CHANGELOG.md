@@ -51,6 +51,17 @@ links are cobre-bridge's.
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
 
+### Fixed
+
+- **`convert decomp` and `check decomp` warn when the `FC` records of
+  `dadger.rvN` name missing cut files**: the case was converted without a
+  boundary cost-to-go under a note that the deck has none. `check decomp` now
+  exits 1 on such decks (`boundary-fcf-cut-files-missing`).
+- **`convert newave` computes the productivities that price the `penalid.dat`
+  penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
+  plants at their reference volume, and a plant entering through `exph.dat`
+  only from its first machine's entry; reconvert and rerun novomodelo.
+
 ## [0.23.2] - 2026-12-09
 
 Pairs the bridge with the **novomodelo 0.23.2** release and pins

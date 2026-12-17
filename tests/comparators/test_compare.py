@@ -721,11 +721,16 @@ class TestCompareDiagnosticsWiring:
         """Patch ``DecompCase.from_directory`` so the manifest-hashing path
         (``hash_input_files(decomp_case.files)``) reflects over a real
         ``DecompFiles`` dataclass instead of failing on the fake deck dir."""
+        from novomodelo_bridge.decomp.id_map import DecompIdMap
         from tests.conftest import make_decomp_case
 
         monkeypatch.setattr(
             "novomodelo_bridge.decomp.case.DecompCase.from_directory",
-            classmethod(lambda cls, _dir: make_decomp_case(Path("decomp"))),
+            classmethod(
+                lambda cls, _dir: make_decomp_case(
+                    Path("decomp"), id_map=DecompIdMap(bus_codes=(), bus_names=())
+                )
+            ),
         )
 
     @staticmethod

@@ -327,7 +327,14 @@ class TestPipelineIntegration:
         match: str,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
-        wrong_deck = replace(synthetic_source, hydros=hydros)
+        wrong_deck = replace(
+            synthetic_source,
+            hydros=hydros,
+            names=replace(
+                synthetic_source.names,
+                hydros={hydro_id: hydro.name for hydro_id, hydro in hydros.items()},
+            ),
+        )
 
         with patch(
             "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
@@ -2053,6 +2060,7 @@ def _nw_source(
     return replace(
         source,
         hydros={**source.hydros, 104: SourceHydro(code=104, name="UHE_NW")},
+        names=replace(source.names, hydros={**source.names.hydros, 104: "UHE_NW"}),
         dormant_codes=dormant_codes,
     )
 

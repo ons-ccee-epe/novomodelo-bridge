@@ -331,14 +331,6 @@ class TestEvaporationResultComparisons:
             _CALENDAR_CONVENTION,
         ]
 
-    def test_none_id_map_returns_no_rows_and_no_unmapped(self, tmp_path: Path) -> None:
-        results, one_sided = _evaporation_result_comparisons(
-            tmp_path, tmp_path, _evap_aligned_fixture().novomodelo_hydro, None, {}
-        )
-
-        assert results == []
-        assert one_sided == []
-
     def test_no_source_evaporation_table_degrades_to_no_rows_without_a_note(
         self, tmp_path: Path
     ) -> None:

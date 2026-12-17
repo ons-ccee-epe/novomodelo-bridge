@@ -32,7 +32,11 @@ from novomodelo_bridge.core.errors import (
     UnsupportedSourceError,
     diagnostic_from_exception,
 )
-from novomodelo_bridge.decomp.bounds_accumulator import BoundContribution, resolve
+from novomodelo_bridge.decomp.bounds_accumulator import (
+    BoundContribution,
+    ResolvedRow,
+    resolve,
+)
 from novomodelo_bridge.decomp.constraint_registers import (
     ConstraintCensus,
     ConstraintRecord,
@@ -63,6 +67,7 @@ from novomodelo_bridge.decomp.pipeline import (
     DecompCaseArtifacts,
     DiversionChannels,
     _base_diversion_channels,
+    _bound_entity,
     _cadastro_overrides_diagnostic,
     _close_diversion,
     _convert_config_and_stages,
@@ -699,7 +704,7 @@ class TestConstraintCensusConflictDiagnostic:
                 dadger,
                 self._effective(),
                 self._ID_MAP,
-                {},
+                frozenset(),
                 {},
                 gnl_submarkets={},
                 ct_submarkets={},
@@ -741,7 +746,7 @@ class TestConstraintCensusConflictDiagnostic:
                 cast("Dadger", dadger),
                 self._effective(),
                 self._ID_MAP,
-                {},
+                frozenset(),
                 {86: [(100.0, 200.0, 300.0)]},
                 gnl_submarkets={86: 1},
                 ct_submarkets={},
@@ -1607,7 +1612,7 @@ def _run_cadastro_pipeline(
         "novomodelo_bridge.decomp.pipeline.constraint_registers.read_constraints": (
             ConstraintCensus(by_family={}, to_bounds=to_bounds, to_generic=to_generic)
         ),
-        "novomodelo_bridge.decomp.pipeline.network_conv.pumping_station_id_map": {},
+        "novomodelo_bridge.decomp.pipeline.network_conv.pumping_station_codes": frozenset(),
         "novomodelo_bridge.decomp.pipeline.thermal_conv.ct_submarkets": {},
         # The mock deck has no RHA accessors and no real files
         # (DecompCase.from_directory is patched wholesale above), so the
@@ -1707,7 +1712,7 @@ _POPULATED_GNL_EMISSION = GnlEmission(
             }
         ],
     },
-    thermal_id_by_code={86: 1, 224: 2},
+    thermal_codes=frozenset({1, 2}),
 )
 
 # What ``convert_gnl`` returns for two ``TG`` plants coded 31 and 32.
@@ -1742,7 +1747,7 @@ _GNL_EMISSION_AFTER_CT_30 = GnlEmission(
             }
         ],
     },
-    thermal_id_by_code={86: 31, 224: 32},
+    thermal_codes=frozenset({31, 32}),
 )
 
 _EMPTY_THERMAL_BOUNDS_GNL_EMISSION = GnlEmission(
@@ -1761,7 +1766,7 @@ _EMPTY_THERMAL_BOUNDS_GNL_EMISSION = GnlEmission(
         "thermal_stages": [{"start_date": "2026-09-01", "duration_hours": 720.0}],
         "thermal_bounds": [],
     },
-    thermal_id_by_code={86: 1},
+    thermal_codes=frozenset({1}),
 )
 
 
@@ -2925,6 +2930,22 @@ class TestSpecialConstraintSurfaces:
         assert [d.code for d in collected].count("decomp-rha-family-unconverted") == 1
 
 
+def test_a_refused_pumping_bound_names_the_station_by_its_ue_code() -> None:
+    row = ResolvedRow(
+        family="pumping",
+        entity_id=30,
+        stage_id=0,
+        block_id=None,
+        axis="flow",
+        lower=1.0,
+        upper=2.0,
+    )
+
+    assert _bound_entity(row, DecompIdMap(bus_codes=(), bus_names=()), {}, None) == (
+        "pumping station 30"
+    )
+
+
 class TestDiversionChannels:
     """``_diversion_channels`` gives every hydro whose resolved diversion can be
     positive the channel to its source-model diversion target, so novomodelo credits
@@ -3570,128 +3591,3 @@ class TestMiniDeckFphaProductionModels:
             for plant in self._stage_ranges(tmp_path / "out").values()
             for r in plant
         )
-
-
-def _fc_line(tipo: str, caminho: str) -> str:
-    """One fixed-width ``FC`` register line: identifier at columns 0:4,
-    ``tipo`` mnemonic at 4:10, ``caminho`` from column 14 -- matching
-    ``idecomp.decomp.modelos.dadger.FC``'s own layout (confirmed against
-    ``example/decomp-mar-26-rv2/dadger.rv2``'s real ``FC  NEWV21
-    cortesh.dat`` line)."""
-    return f"FC  {tipo:<6}    {caminho}"
-
-
-class TestDiscoverDecompFilesBoundaryFcf:
-    """``discover_decomp_files`` resolves the deck's optional
-    boundary-FCF cut files (``cortesh``/``cortes``), gated on their presence
-    -- the discovery prerequisite for the boundary-FCF importer, which
-    ``convert decomp`` now runs by default (``--no-fcf`` opts out). Mirrors
-    ``TestDiscoverDecompFilesLibsElectrical``'s synthetic-deck-dir fixture
-    pattern (in the ``test_libs_electrical_pipeline`` module)."""
-
-    @staticmethod
-    def _minimal_deck(deck_dir: Path, *, dadger_text: str = "") -> None:
-        (deck_dir / "caso.dat").write_text("rv0", encoding="latin-1")
-        (deck_dir / "rv0").write_text(
-            "dadger.rv0\nvazoes.rv0\nhidr.dat\n", encoding="latin-1"
-        )
-        (deck_dir / "dadger.rv0").write_text(dadger_text, encoding="latin-1")
-        (deck_dir / "vazoes.rv0").write_text("", encoding="latin-1")
-        (deck_dir / "hidr.dat").write_text("", encoding="latin-1")
-
-    def test_cortesh_and_cortes_resolved_when_present(self, tmp_path: Path) -> None:
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(tmp_path)
-        (tmp_path / "cortesh.dat").write_text("", encoding="latin-1")
-        (tmp_path / "cortes-004.dat").write_text("", encoding="latin-1")
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortesh == tmp_path / "cortesh.dat"
-        assert files.cortes == tmp_path / "cortes-004.dat"
-
-    def test_cortesh_and_cortes_none_when_absent(self, tmp_path: Path) -> None:
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(tmp_path)
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortesh is None
-        assert files.cortes is None
-
-    def test_cortes_prefers_single_stage_export_over_consolidated_archive(
-        self, tmp_path: Path
-    ) -> None:
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(tmp_path)
-        (tmp_path / "cortesh.dat").write_text("", encoding="latin-1")
-        (tmp_path / "cortes.dat").write_text("", encoding="latin-1")
-        (tmp_path / "cortes-004.dat").write_text("", encoding="latin-1")
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortes == tmp_path / "cortes-004.dat"
-
-    def test_cortesh_resolved_via_fc_record_outside_deck_dir(
-        self, tmp_path: Path
-    ) -> None:
-        """The ``FC`` record's own ``caminho`` may be a relative path
-        pointing outside the deck directory (e.g. a shared upstream run
-        directory); the glob idiom alone could never find it there."""
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        deck_dir = tmp_path / "deck"
-        deck_dir.mkdir()
-        shared_dir = tmp_path / "shared"
-        shared_dir.mkdir()
-        target = shared_dir / "cortesh.dat"
-        target.write_text("", encoding="latin-1")
-
-        self._minimal_deck(
-            deck_dir,
-            dadger_text=_fc_line("NEWV21", "../shared/cortesh.dat") + "\n",
-        )
-
-        files = discover_decomp_files(deck_dir)
-
-        assert files.cortesh == target
-
-    def test_fc_record_naming_missing_file_falls_back_to_glob(
-        self, tmp_path: Path
-    ) -> None:
-        """A malformed/stale ``FC`` record (naming a file that does not
-        exist) must never raise -- discovery falls through to the deck-local
-        glob idiom instead."""
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(
-            tmp_path,
-            dadger_text=_fc_line("NEWV21", "does-not-exist.dat") + "\n",
-        )
-        target = tmp_path / "cortesh.dat"
-        target.write_text("", encoding="latin-1")
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortesh == target
-
-    def test_decomp_files_boundary_fcf_fields_default_to_none(self) -> None:
-        """``cortesh`` and ``cortes`` default to ``None``: a ``DecompFiles``
-        built without them is a deck with no boundary FCF."""
-        from novomodelo_bridge.decomp.files import DecompFiles
-
-        files = DecompFiles(
-            revision="rv0",
-            dadger=Path("dadger.rv0"),
-            vazoes=Path("vazoes.rv0"),
-            hidr=Path("hidr.dat"),
-            dadgnl=None,
-            renovaveis=None,
-            polinjus=None,
-        )
-
-        assert files.cortesh is None
-        assert files.cortes is None

@@ -22,8 +22,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.case_identity import match_output_hydros
-from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.errors import (
     FieldParseError,
     NovomodeloOutputError,
@@ -32,10 +30,10 @@ from novomodelo_bridge.core.errors import (
 from novomodelo_bridge.novomodelo.probe import is_novomodelo_output, probe_output
 from novomodelo_bridge.novomodelo.readers import (
     novomodelo_software_version,
-    read_novomodelo_output_hydro_ids,
     read_novomodelo_required_entities,
     read_novomodelo_stage_risk_aversion,
     read_novomodelo_training_metadata,
+    refuse_stale_run_output,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -148,13 +146,9 @@ def read_side(output_dir: Path, side: str) -> SideInputs:
         )
         risk_aversion = read_novomodelo_stage_risk_aversion(output_dir)
         partitions = probe_output(output_dir)
-    plant_ids = [h["id"] for h in hydros if not is_coupling_auxiliary(h["id"])]
-    if plant_ids:
-        match_output_hydros(
-            plant_ids,
-            read_novomodelo_output_hydro_ids(output_dir),
-            output=f"the {side} run output",
-        )
+    refuse_stale_run_output(
+        output_dir, [h["id"] for h in hydros], output=f"the {side} run output"
+    )
     return SideInputs(
         side=side,
         output_dir=output_dir,

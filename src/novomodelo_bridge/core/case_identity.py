@@ -14,7 +14,7 @@ output checks that it holds only the case's hydros.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -24,14 +24,6 @@ from novomodelo_bridge.core.errors import (
     RepeatedEntityNameError,
     StaleRunOutputError,
 )
-
-
-@dataclass(frozen=True)
-class SourceHydro:
-    """A hydro plant as the source deck names it: its plant code and name."""
-
-    code: int
-    name: str
 
 
 def name_key(name: str) -> str:
@@ -130,6 +122,24 @@ def pair_by_name(deck: EntityNames, case: EntityNames) -> CaseIds:
     )
 
 
+def pair_with_case(
+    case: EntityNames | None, deck: Callable[[], EntityNames]
+) -> tuple[CaseIds, list[int]]:
+    """The ids *case* gives the entities of the *deck* names, paired by name,
+    and the case's hydro ids.
+
+    With no *case* every deck id stands in for the case's and *deck* is not
+    called.
+
+    Raises:
+        CaseIdentityError: the case was not converted from the deck, or a
+            name repeats (:func:`pair_by_name`).
+    """
+    if case is None:
+        return CaseIds(), []
+    return pair_by_name(deck(), case), list(case.hydros)
+
+
 def _hydro_ids(deck: Mapping[int, str], case: Mapping[int, str]) -> dict[int, int]:
     if not case:
         return {}
@@ -197,7 +207,7 @@ def _by_name(
 
 
 def match_output_hydros(
-    case_ids: Iterable[int],
+    case_hydro_ids: Iterable[int],
     output_ids: Iterable[int],
     *,
     output: str = "the run output",
@@ -210,9 +220,9 @@ def match_output_hydros(
     output in the message, for a command that reads more than one.
 
     Raises:
-        StaleRunOutputError: *output_ids* holds an id *case_ids* lacks.
+        StaleRunOutputError: *output_ids* holds an id *case_hydro_ids* lacks.
     """
-    stray = sorted(set(output_ids) - set(case_ids))
+    stray = sorted(set(output_ids) - set(case_hydro_ids))
     if stray:
         raise StaleRunOutputError(
             f"{output} holds {counted(len(stray), 'hydro id')} the case "
@@ -221,3 +231,30 @@ def match_output_hydros(
             "results would be read under other plants: run novomodelo on the "
             "case again"
         )
+
+
+def match_policy_hydros(
+    policy_hydro_ids: Iterable[int], case_hydro_ids: Iterable[int]
+) -> None:
+    """Refuse a policy checkpoint that stores other hydros than the case holds.
+
+    Equality, where :func:`match_output_hydros` tests a subset: a simulation may
+    report fewer plants than the case holds, but the storage hydros of a policy
+    are those of the case it was trained on, so any difference means it was
+    written from an earlier conversion of the case.
+
+    Raises:
+        StaleRunOutputError: the policy's hydros and the case's differ.
+    """
+    stored = set(policy_hydro_ids)
+    held = set(case_hydro_ids)
+    if stored == held:
+        return
+    raise StaleRunOutputError(
+        f"the policy checkpoint stores {counted(len(stored), 'hydro')} and the "
+        f"case holds {len(held)}; hydro ids only in the policy: "
+        f"{sorted(stored - held)[:5]}; only in the case: "
+        f"{sorted(held - stored)[:5]}. The policy was written from an earlier "
+        "conversion of the case, so its cuts would be read under other "
+        "plants: run novomodelo on the case again"
+    )

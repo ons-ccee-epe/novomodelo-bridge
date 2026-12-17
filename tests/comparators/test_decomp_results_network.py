@@ -432,14 +432,6 @@ class TestLineResultComparisons:
     """Corridor-aligned line ``ResultComparison`` rows, joining
     the DECOMP net-flow onto Novomodelo's per-line simulation means."""
 
-    def test_id_map_none_returns_no_rows_and_no_unresolved(
-        self, tmp_path: Path
-    ) -> None:
-        results, unresolved = _line_result_comparisons(tmp_path, tmp_path, None, [])
-
-        assert results == []
-        assert unresolved == []
-
     def test_missing_source_interchange_table_is_noted_and_degrades_to_empty(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

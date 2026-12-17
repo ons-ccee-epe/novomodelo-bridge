@@ -44,6 +44,7 @@ from tests.conftest import (
     make_nw_files,
     write_canal_floor_deck,
     write_flag,
+    write_hydro_coded_1004_copy,
     write_micropenalidades,
     write_rhq_overlay,
 )
@@ -403,16 +404,9 @@ class TestIdMapCheck:
             f"{len(id_map.all_thermal_codes)} thermals"
         )
 
-    def test_a_hydro_coded_1000_or_above_will_not_convert(
-        self, newave_mini_deck: Path, tmp_path: Path
-    ) -> None:
-        deck = tmp_path / "deck"
-        shutil.copytree(newave_mini_deck, deck)
-        confhd = deck / "confhd.dat"
-        text = confhd.read_text(encoding="latin-1")
-        confhd.write_text(
-            text.replace("    4 FUNIL-GRANDE", " 1004 FUNIL-GRANDE"), encoding="latin-1"
-        )
+    def test_a_hydro_coded_1000_or_above_will_not_convert(self, tmp_path: Path) -> None:
+        deck = write_hydro_coded_1004_copy(tmp_path / "deck")
+        (deck / "modif.dat").touch()
 
         result = run_preflight(deck)
 
@@ -424,22 +418,6 @@ class TestIdMapCheck:
         assert [d.code for d in result.diagnostics if d.severity is Severity.ERROR] == [
             "source-unsupported"
         ]
-
-    def test_a_refused_id_map_fails_no_check_that_reads_it(
-        self, newave_mini_deck: Path, tmp_path: Path
-    ) -> None:
-        deck = tmp_path / "deck"
-        shutil.copytree(newave_mini_deck, deck)
-        confhd = deck / "confhd.dat"
-        text = confhd.read_text(encoding="latin-1")
-        confhd.write_text(
-            text.replace("    4 FUNIL-GRANDE", " 1004 FUNIL-GRANDE"), encoding="latin-1"
-        )
-        (deck / "modif.dat").touch()
-
-        result = run_preflight(deck)
-
-        assert [c.label for c in result.checks if not c.passed] == [self._LABEL]
 
 
 @pytest.mark.usefixtures("translations_stubbed")

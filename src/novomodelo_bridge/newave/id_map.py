@@ -21,7 +21,7 @@ from novomodelo_bridge.core.diagnostics import (
 )
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import is_na
-from novomodelo_bridge.core.repeated_codes import refuse_repeated_codes
+from novomodelo_bridge.core.repeated_codes import refuse_found_repeated_codes
 from novomodelo_bridge.newave.case import hydro_plant_table, thermal_plant_table
 from novomodelo_bridge.newave.plants import active_hydro_codes
 
@@ -63,17 +63,16 @@ class NewaveIdMap:
         hydro_codes: list[int],
         thermal_codes: list[int],
         *,
-        case_ids: CaseIds | None = None,
+        case_ids: CaseIds = CaseIds(),
     ) -> None:
-        ids = CaseIds() if case_ids is None else case_ids
         self._bus: dict[int, int] = {
-            code: ids.bus(code) for code in sorted(subsystem_ids)
+            code: case_ids.bus(code) for code in sorted(subsystem_ids)
         }
         self._hydro: dict[int, int] = {
-            code: ids.hydro(code) for code in sorted(hydro_codes)
+            code: case_ids.hydro(code) for code in sorted(hydro_codes)
         }
         self._thermal: dict[int, int] = {
-            code: ids.thermal(code) for code in sorted(thermal_codes)
+            code: case_ids.thermal(code) for code in sorted(thermal_codes)
         }
 
     def with_case_ids(self, case_ids: CaseIds) -> NewaveIdMap:
@@ -157,13 +156,9 @@ def deficit_block_codes(deficit_df: pd.DataFrame) -> list[int]:
                 field="NUM",
             )
         codes.append(int(row["codigo_submercado"]))
-    declared: dict[int, int] = {}
-    for (code, _), rows in Counter(
-        zip(codes, deficit_df["patamar_deficit"], strict=True)
-    ).items():
-        declared[code] = max(declared.get(code, 0), rows)
-    refuse_repeated_codes(
-        (code for code, times in declared.items() for _ in range(times)),
+    declared = Counter(zip(codes, deficit_df["patamar_deficit"], strict=True))
+    refuse_found_repeated_codes(
+        sorted({code for (code, _), rows in declared.items() if rows > 1}),
         path="sistema.dat",
         field="NUM",
         entity="submarket",

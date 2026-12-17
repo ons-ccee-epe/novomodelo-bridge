@@ -18,17 +18,14 @@ from novomodelo_bridge.core.provenance import hash_input_files
 from novomodelo_bridge.ui.console import print_status, render_diagnostics, spinner
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
     from novomodelo_bridge.cli.conversion_manifest import RecordedHorizon
     from novomodelo_bridge.comparators.charts.costs import PairedCost
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
-    from novomodelo_bridge.core.case_identity import CaseIds, EntityNames
     from novomodelo_bridge.core.diagnostics import Diagnostic
     from novomodelo_bridge.newave.case import NewaveCase
     from novomodelo_bridge.newave.horizon import StudyHorizon
-    from novomodelo_bridge.newave.id_map import NewaveIdMap
     from novomodelo_bridge.novomodelo.readers import StageCount
 
 _LOG = logging.getLogger(__name__)
@@ -188,8 +185,8 @@ def _load_compare_context(
     *,
     command: str,
     args: CompareArgs,
-) -> tuple[NewaveCase, NewaveIdMap]:
-    """Load the source model case and its own id map, whose ids are the codes.
+) -> NewaveCase:
+    """Load the source model case, whose ids are the codes.
 
     Setup for `compare newave`. Builds the parsed case once (so the id-map
     reuses its cached readers) on the horizon the converted case was made
@@ -208,54 +205,11 @@ def _load_compare_context(
     try:
         case = NewaveCase.from_directory(newave_dir)
         require_run_results(newave_dir)
-        id_map = case.id_map
+        case.id_map  # build the id map here, so a deck it refuses exits 1
     except (FileNotFoundError, BridgeError) as exc:
         _fail(command, args, exc, 1)
 
-    case = compared_newave_case(case, novomodelo_output_dir)
-    id_map = case.id_map
-    return case, id_map
-
-
-def _case_ids(
-    novomodelo_output_dir: Path, deck: Callable[[], EntityNames]
-) -> tuple[CaseIds, list[int]]:
-    """The ids the case of *novomodelo_output_dir* gives the entities of the
-    *deck* names, paired by name, and the case's hydro ids.
-
-    Without a ``system/hydros.json`` holding a plant there is no case to pair
-    with: every deck id stands in for the case's and the deck is not read.
-
-    Raises:
-        CaseIdentityError: the case was not converted from the deck, or a
-            name repeats (:func:`~novomodelo_bridge.core.case_identity.pair_by_name`).
-    """
-    from novomodelo_bridge.core.case_identity import (
-        CaseIds,
-        EntityNames,
-        pair_by_name,
-    )
-    from novomodelo_bridge.novomodelo.readers import (
-        read_novomodelo_buses,
-        read_novomodelo_hydros,
-        read_novomodelo_thermals,
-    )
-
-    hydros = read_novomodelo_hydros(novomodelo_output_dir)
-    if not hydros:
-        return CaseIds(), []
-    case = EntityNames(
-        hydros={hydro["id"]: str(hydro.get("name", "")) for hydro in hydros},
-        thermals={
-            thermal["id"]: str(thermal.get("name", ""))
-            for thermal in read_novomodelo_thermals(novomodelo_output_dir)
-        },
-        buses={
-            bus["id"]: str(bus.get("name", ""))
-            for bus in read_novomodelo_buses(novomodelo_output_dir)
-        },
-    )
-    return pair_by_name(deck(), case), list(case.hydros)
+    return compared_newave_case(case, novomodelo_output_dir)
 
 
 def _resolve_compare_formats(command: str, args: CompareArgs) -> set[str]:
@@ -452,15 +406,16 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.case_identity import match_output_hydros
+    from novomodelo_bridge.core.case_identity import pair_with_case
     from novomodelo_bridge.core.errors import (
         CaseIdentityError,
         NovomodeloPartitionMissingError,
     )
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
+        read_novomodelo_case_names,
         read_novomodelo_lines,
-        read_novomodelo_output_hydro_ids,
+        refuse_stale_run_output,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
@@ -474,24 +429,25 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     # malformed output file): both must stay in the ``except``, or the dropped
     # one crashes with a bare traceback instead of exit 2.
     with dx.collect() as compare_diagnostics:
-        case, deck_id_map = _load_compare_context(
+        case = _load_compare_context(
             newave_dir, novomodelo_output_dir, command="compare newave", args=args
         )
         try:
-            case_ids, case_hydro_ids = _case_ids(
-                novomodelo_output_dir, lambda: deck_entity_names(case, deck_id_map)
+            case_ids, case_hydro_ids = pair_with_case(
+                read_novomodelo_case_names(novomodelo_output_dir),
+                lambda: deck_entity_names(case),
             )
-            id_map = deck_id_map.with_case_ids(case_ids)
+            id_map = case.id_map.with_case_ids(case_ids)
             alignment = build_entity_alignment(
                 id_map, case, read_novomodelo_lines(novomodelo_output_dir)
             )
-            output_ids = read_novomodelo_output_hydro_ids(novomodelo_output_dir)
-            if output_ids:
-                match_output_hydros(
-                    case_hydro_ids
-                    or [entity.novomodelo_id for entity in alignment.hydros],
-                    output_ids,
-                )
+            refuse_stale_run_output(
+                novomodelo_output_dir,
+                case_hydro_ids,
+                deck_hydro_ids=lambda: [
+                    entity.novomodelo_id for entity in alignment.hydros
+                ],
+            )
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,
@@ -594,7 +550,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.case_identity import match_output_hydros
+    from novomodelo_bridge.core.case_identity import pair_with_case
     from novomodelo_bridge.core.errors import (
         BridgeError,
         CaseIdentityError,
@@ -606,7 +562,8 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     from novomodelo_bridge.decomp.case_identity import deck_entity_names
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
-        read_novomodelo_output_hydro_ids,
+        read_novomodelo_case_names,
+        refuse_stale_run_output,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
@@ -623,14 +580,15 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
 
     with dx.collect() as compare_diagnostics:
         try:
-            case_ids, case_hydro_ids = _case_ids(
-                args.novomodelo_output_dir, lambda: deck_entity_names(decomp_case)
+            case_ids, case_hydro_ids = pair_with_case(
+                read_novomodelo_case_names(args.novomodelo_output_dir),
+                lambda: deck_entity_names(decomp_case),
             )
-            output_ids = read_novomodelo_output_hydro_ids(args.novomodelo_output_dir)
-            if output_ids:
-                match_output_hydros(
-                    case_hydro_ids or decomp_case.id_map.hydro_ids, output_ids
-                )
+            refuse_stale_run_output(
+                args.novomodelo_output_dir,
+                case_hydro_ids,
+                deck_hydro_ids=lambda: decomp_case.id_map.hydro_ids,
+            )
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,
@@ -641,7 +599,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
                     args.source_dir,
                     args.novomodelo_output_dir,
                     tolerance=args.tolerance,
-                    case_ids=case_ids,
+                    id_map=decomp_case.id_map.with_case_ids(case_ids),
                 )
         except (
             CaseIdentityError,

@@ -791,24 +791,23 @@ class _UeRegisters(Protocol):
     def ue(self, *, df: bool) -> object: ...
 
 
-def pumping_station_id_map(dadger: _UeRegisters) -> dict[int, int]:
-    """The id of each ``UE`` pumping station by its ``codigo_usina``: the code
-    itself, so a station's id does not depend on the other stations.
+def pumping_station_codes(dadger: _UeRegisters) -> frozenset[int]:
+    """The ``codigo_usina`` of each ``UE`` pumping station. A station's id is
+    its code, so it does not depend on the other stations.
 
-    A ``QBOM`` or ``VBOM`` term names a pumping-station code, not a hydro one,
-    and resolves through this map.
+    A ``QBOM`` or ``VBOM`` term names a pumping-station code, not a hydro one.
 
     Raises:
         FieldParseError: two ``UE`` records declare one code.
     """
     ue = as_frame(dadger.ue(df=True))
     if ue is None or ue.empty:
-        return {}
+        return frozenset()
     codes = sorted(int(c) for c in ue["codigo_usina"])
     refuse_repeated_codes(
         codes, path="dadger.rvN", field="UE codigo_usina", entity="pumping station"
     )
-    return {code: code for code in codes}
+    return frozenset(codes)
 
 
 def convert_pumping_stations(
@@ -818,8 +817,9 @@ def convert_pumping_stations(
     """Convert the ``UE`` pumping stations (1:1).
 
     Water is lifted from the downstream plant to the upstream one; both
-    must be operated plants. Station ids come from
-    :func:`pumping_station_id_map`.
+    must be operated plants. A station's id is its code; the conversion has
+    refused a repeated code through :func:`pumping_station_codes` before the
+    stations are converted.
     """
     dadger = case.dadger
     ue = as_frame(dadger.ue(df=True))
@@ -831,7 +831,6 @@ def convert_pumping_stations(
             "pumping_stations": [],
         }
 
-    station_ids = pumping_station_id_map(dadger)
     op_date = case.start_date.isoformat()
     stations: list[dict] = []
     for _, row in ue.sort_values("codigo_usina").iterrows():
@@ -841,7 +840,7 @@ def convert_pumping_stations(
         destination = int(row["codigo_usina_montante"])
         stations.append(
             {
-                "id": station_ids[code],
+                "id": code,
                 "name": name,
                 "operational_start_date": op_date,
                 "bus_id": id_map.bus_id(int(row["codigo_submercado"])),

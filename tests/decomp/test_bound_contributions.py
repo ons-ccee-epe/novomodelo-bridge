@@ -18,7 +18,7 @@ style). Covers:
 - an RQ minimum-outflow contribution and an RHQ ``QDEF`` outflow
   contribution on the same ``(hydro, stage, block)`` cell intersect to one
   row via ``bounds_accumulator.resolve``.
-- ``network.pumping_station_id_map`` and ``convert_pumping_stations``
+- ``network.pumping_station_codes`` and ``convert_pumping_stations``
   agree on every ``UE`` row's id (single authority).
 - a small uniform / no-override synthetic deck resolves to the exact
   expected row set, including a cell fanning two axes (outflow + storage)
@@ -58,7 +58,7 @@ from novomodelo_bridge.decomp.converters.bounds import (
 from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
 from novomodelo_bridge.decomp.converters.network import (
     convert_pumping_stations,
-    pumping_station_id_map,
+    pumping_station_codes,
 )
 from novomodelo_bridge.decomp.converters.single_term_bounds import (
     single_term_bound_contributions,
@@ -495,7 +495,6 @@ class TestCollisionIntersection:
             _case(_StubDadger(), calendar),
             id_map,
             census=census,
-            pumping_station_ids={},
             effective=effective,
         )
         assert len(rhq_contribs) == 1
@@ -956,8 +955,8 @@ class TestFillingBottomOutflows:
         ]
 
 
-class TestPumpingStationIdMapSingleAuthority:
-    """``pumping_station_id_map`` and ``convert_pumping_stations``
+class TestPumpingStationCodesSingleAuthority:
+    """``pumping_station_codes`` and ``convert_pumping_stations``
     agree on every ``UE`` row's id."""
 
     def test_ids_agree_for_every_ue_row(self) -> None:
@@ -988,13 +987,12 @@ class TestPumpingStationIdMapSingleAuthority:
         id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, 2))
         dadger = _StubDadger(ue=ue)
 
-        station_ids = pumping_station_id_map(dadger)
-        assert station_ids == {10: 10, 30: 30}
+        assert pumping_station_codes(dadger) == frozenset({10, 30})
 
         doc = convert_pumping_stations(_case(dadger, [_stage(0, (10.0,))]), id_map)
         stations_by_name = {s["name"]: s for s in doc["pumping_stations"]}
         for name, code in (("UE30", 30), ("UE10", 10)):
-            assert stations_by_name[name]["id"] == station_ids[code]
+            assert stations_by_name[name]["id"] == code
 
 
 class TestByteIdenticalRegression:

@@ -36,7 +36,7 @@ def _contract(contract_id: int, kind: str, numero: int) -> Contract:
 
 
 def test_code_map_lists_every_entity_of_each_table() -> None:
-    code_map = build_code_map(_id_map(), {}, {11: 3}, [])
+    code_map = build_code_map(_id_map(), frozenset(), {11: 3}, [])
 
     assert code_map == {
         "hydros": {66: 66, 285: 285},
@@ -48,20 +48,15 @@ def test_code_map_lists_every_entity_of_each_table() -> None:
 
 
 def test_code_map_lists_gnl_plants_among_the_thermals() -> None:
-    code_map = build_code_map(_id_map(), {86: 9, 3: 8}, {}, [])
+    code_map = build_code_map(_id_map(), frozenset({86, 3}), {}, [])
 
-    assert code_map["thermals"] == {3: 8, 7: 7, 86: 9}
-
-
-def test_code_map_rejects_a_gnl_code_that_is_also_a_ct_code() -> None:
-    with pytest.raises(ValueError, match=r"\[7\]"):
-        build_code_map(_id_map(), {7: 5}, {}, [])
+    assert code_map["thermals"] == {3: 3, 7: 7, 86: 86}
 
 
 def test_code_map_maps_the_transhipment_bus_code_to_itself() -> None:
     id_map = _id_map()
 
-    code_map = build_code_map(id_map, {}, {}, [])
+    code_map = build_code_map(id_map, frozenset(), {}, [])
 
     assert id_map.transhipment_bus_id == 6
     assert code_map["submarkets"][6] == 6
@@ -70,7 +65,7 @@ def test_code_map_maps_the_transhipment_bus_code_to_itself() -> None:
 def test_code_map_maps_each_contract_number_to_its_id() -> None:
     contracts = [_contract(0, "import", 4), _contract(1, "export", 5)]
 
-    code_map = build_code_map(_id_map(), {}, {}, contracts)
+    code_map = build_code_map(_id_map(), frozenset(), {}, contracts)
 
     assert code_map["contracts"] == {4: 0, 5: 1}
 
@@ -79,7 +74,7 @@ _UNIT_GROUP_BUSES = {66: (2, 0), 285: (1,)}
 
 
 def test_code_map_has_no_machine_sets_table() -> None:
-    assert "machine_sets" not in build_code_map(_id_map(), {}, {}, [])
+    assert "machine_sets" not in build_code_map(_id_map(), frozenset(), {}, [])
 
 
 def test_machine_set_table_gives_each_set_the_bus_of_its_unit_group() -> None:

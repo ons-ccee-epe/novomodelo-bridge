@@ -1,6 +1,7 @@
 """Tests for :mod:`novomodelo_bridge.core.case_identity`: a deck and a case are
 paired by name, so a case numbered by deck code and one numbered by position
-both read, and a case of another deck is refused."""
+both read; a case of another deck is refused, and so is a run output holding
+hydro ids its case does not hold."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import pytest
 from novomodelo_bridge.core.case_identity import (
     CaseIds,
     EntityNames,
+    match_output_hydros,
     name_key,
     pair_by_name,
 )
@@ -116,39 +118,41 @@ class TestPairByName:
 
 
 class TestRepeatedNames:
-    def test_two_deck_hydros_of_one_name_are_refused(self) -> None:
-        deck = EntityNames(hydros={1: "CAMARGOS", 2: "camargos "})
-
+    @pytest.mark.parametrize(
+        ("deck", "case", "repeated"),
+        [
+            (
+                EntityNames(hydros={1: "CAMARGOS", 2: "camargos "}),
+                EntityNames(hydros={0: "CAMARGOS", 1: "X"}),
+                "the deck gives one name to more than one hydro plant: 'CAMARGOS'",
+            ),
+            (
+                _DECK,
+                EntityNames(
+                    hydros=_POSITION_CASE.hydros,
+                    thermals={0: "ANGRA 1", 1: "ANGRA 1", 2: "LINHARES"},
+                ),
+                "the case gives one name to more than one thermal plant: 'ANGRA 1'",
+            ),
+            (
+                EntityNames(hydros=_DECK.hydros, buses={1: "SE", 2: "SE"}),
+                _POSITION_CASE,
+                "the deck gives one name to more than one bus: 'SE'",
+            ),
+        ],
+        ids=["deck-hydros", "case-thermals", "deck-buses"],
+    )
+    def test_a_name_given_to_two_entities_of_one_side_is_refused(
+        self, deck: EntityNames, case: EntityNames, repeated: str
+    ) -> None:
         with pytest.raises(RepeatedEntityNameError) as raised:
-            pair_by_name(deck, EntityNames(hydros={0: "CAMARGOS", 1: "X"}))
+            pair_by_name(deck, case)
 
-        message = str(raised.value)
-        assert (
-            "the deck gives one name to more than one hydro plant: 'CAMARGOS'"
-            in message
-        )
+        assert repeated in str(raised.value)
         diagnostic = diagnostic_from_exception(raised.value, context="Comparison")
         assert diagnostic.code == "case-deck-mismatch"
         assert diagnostic.remediation is not None
         assert "name of its own" in diagnostic.remediation
-
-    def test_two_case_thermals_of_a_deck_name_are_refused(self) -> None:
-        case = EntityNames(
-            hydros=_POSITION_CASE.hydros,
-            thermals={0: "ANGRA 1", 1: "ANGRA 1", 2: "LINHARES"},
-        )
-
-        with pytest.raises(
-            RepeatedEntityNameError,
-            match="the case gives one name to more than one thermal plant: 'ANGRA 1'",
-        ):
-            pair_by_name(_DECK, case)
-
-    def test_two_deck_buses_of_one_name_are_refused(self) -> None:
-        deck = EntityNames(hydros=_DECK.hydros, buses={1: "SE", 2: "SE"})
-
-        with pytest.raises(RepeatedEntityNameError, match="more than one bus: 'SE'"):
-            pair_by_name(deck, _POSITION_CASE)
 
     def test_a_repeated_case_name_the_deck_lacks_is_not_paired_and_passes(
         self,
@@ -162,19 +166,38 @@ class TestRepeatedNames:
 
 
 class TestUnpairedThermalsAndBuses:
-    def test_a_deck_thermal_the_case_lacks_is_refused_naming_it(self) -> None:
-        deck = EntityNames(
-            hydros=_DECK.hydros, thermals={**_DECK.thermals, 300: "NOVA"}
-        )
-
+    @pytest.mark.parametrize(
+        ("deck", "case", "message"),
+        [
+            (
+                EntityNames(
+                    hydros=_DECK.hydros, thermals={**_DECK.thermals, 300: "NOVA"}
+                ),
+                _POSITION_CASE,
+                "the thermal plant names differ between the case and the deck: the "
+                "deck converts 1 thermal plant the case does not hold; names only "
+                "the deck holds: ['NOVA']",
+            ),
+            (
+                _DECK,
+                EntityNames(
+                    hydros=_POSITION_CASE.hydros,
+                    buses={i: n for i, n in _POSITION_CASE.buses.items() if n != "IV"},
+                ),
+                "the bus names differ between the case and the deck: the deck "
+                "converts 1 bus the case does not hold; names only the deck holds: "
+                "['IV']",
+            ),
+        ],
+        ids=["thermal", "bus"],
+    )
+    def test_a_deck_entity_the_case_lacks_is_refused_naming_it(
+        self, deck: EntityNames, case: EntityNames, message: str
+    ) -> None:
         with pytest.raises(CaseIdentityError) as raised:
-            pair_by_name(deck, _POSITION_CASE)
+            pair_by_name(deck, case)
 
-        assert str(raised.value) == (
-            "the thermal plant names differ between the case and the deck: the "
-            "deck converts 1 thermal plant the case does not hold; names only "
-            "the deck holds: ['NOVA']"
-        )
+        assert str(raised.value) == message
         diagnostic = diagnostic_from_exception(raised.value, context="Comparison")
         assert diagnostic.code == "case-deck-mismatch"
         assert diagnostic.remediation == (
@@ -190,21 +213,6 @@ class TestUnpairedThermalsAndBuses:
             CaseIdentityError, match="only the deck holds: \\['NOVA'\\]"
         ):
             pair_by_name(deck, _POSITION_CASE)
-
-    def test_a_deck_bus_the_case_lacks_is_refused_naming_it(self) -> None:
-        case = EntityNames(
-            hydros=_POSITION_CASE.hydros,
-            buses={i: n for i, n in _POSITION_CASE.buses.items() if n != "IV"},
-        )
-
-        with pytest.raises(CaseIdentityError) as raised:
-            pair_by_name(_DECK, case)
-
-        assert str(raised.value) == (
-            "the bus names differ between the case and the deck: the deck "
-            "converts 1 bus the case does not hold; names only the deck holds: "
-            "['IV']"
-        )
 
     def test_the_refusal_lists_the_names_in_deck_code_order(self) -> None:
         case = EntityNames(hydros=_POSITION_CASE.hydros, thermals={0: "OUTRA"})
@@ -261,3 +269,54 @@ class TestCaseIdsLookups:
 
         assert (ids.hydro(66), ids.deck_hydro(66)) == (66, 66)
         assert (ids.bus(6), ids.deck_bus(6)) == (6, 6)
+
+
+class TestMatchOutputHydros:
+    """A run output must hold only hydro ids its case holds."""
+
+    @pytest.mark.parametrize(
+        ("case_ids", "output_ids"),
+        [({6, 17, 66}, {6, 17, 66}), ({6, 17, 66}, {17}), ({6, 17}, set())],
+        ids=["every-plant", "some-plants", "no-hydro-results"],
+    )
+    def test_output_holding_only_ids_of_the_case_passes(
+        self, case_ids: set[int], output_ids: set[int]
+    ) -> None:
+        match_output_hydros(case_ids, output_ids)
+
+    @pytest.mark.parametrize(
+        ("case_ids", "output_ids", "counted"),
+        [
+            (
+                {6, 17, 66},
+                {0, 1, 2, 6},
+                "3 hydro ids the case does not hold: [0, 1, 2]",
+            ),
+            (
+                {6},
+                {0, 1, 2, 3, 4, 5, 7},
+                "7 hydro ids the case does not hold: [0, 1, 2, 3, 4]",
+            ),
+            ({6}, {0, 6}, "1 hydro id the case does not hold: [0]"),
+        ],
+        ids=["three-stray-ids", "seven-stray-ids", "one-stray-id"],
+    )
+    def test_the_refusal_counts_the_stray_ids_and_lists_the_first_five(
+        self, case_ids: set[int], output_ids: set[int], counted: str
+    ) -> None:
+        with pytest.raises(CaseIdentityError) as raised:
+            match_output_hydros(case_ids, output_ids)
+
+        message = str(raised.value)
+        assert counted in message
+        assert "run novomodelo on the case again" in message
+
+    def test_the_refusal_names_novomodelo_as_the_remedy(self) -> None:
+        with pytest.raises(CaseIdentityError) as raised:
+            match_output_hydros({6}, {0})
+
+        diagnostic = diagnostic_from_exception(raised.value, context="Comparison")
+        assert diagnostic.code == "case-deck-mismatch"
+        assert diagnostic.remediation is not None
+        assert "novomodelo" in diagnostic.remediation
+        assert "deck" not in diagnostic.remediation

@@ -109,13 +109,14 @@ def read_reference_names(
     return hydro_names, thermal_names, subsystem_names
 
 
-def deck_entity_names(case: NewaveCase, id_map: NewaveIdMap) -> EntityNames:
-    """The hydros, thermals and subsystems *id_map* registers, each under its
-    code and the name ``convert newave`` writes for it.
+def deck_entity_names(case: NewaveCase) -> EntityNames:
+    """The hydros, thermals and subsystems of the case's own id map, each under
+    its code and the name ``convert newave`` writes for it.
 
-    *id_map* is the deck's own map, whose ids are the codes. A subsystem
-    ``sistema.dat`` gives no name is left out.
+    The ids are the codes of that map. A subsystem ``sistema.dat`` gives no
+    name is left out.
     """
+    id_map = case.id_map
     hydro_names, thermal_names, subsystem_names = read_reference_names(case)
     return EntityNames(
         hydros={code: hydro_names[code] for code in id_map.all_hydro_codes},

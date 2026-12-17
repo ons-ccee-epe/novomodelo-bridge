@@ -91,24 +91,6 @@ class DecompIdMap:
                 f"dormant codes {self.dormant_hydro_codes} overlap the "
                 f"coupling-only codes {self.coupling_only_codes}"
             )
-        if TRANSHIPMENT_BUS_NAME in {n.strip() for n in self.bus_names}:
-            raise UnsupportedSourceError(
-                f"dadger.rvN declares a subsystem named {TRANSHIPMENT_BUS_NAME} in "
-                "SB, the name the conversion gives the transhipment node it adds. "
-                "Rename that subsystem in SB and in the records that name it.",
-                path="dadger.rvN",
-                field="SB nome_submercado",
-            )
-        if TRANSHIPMENT_BUS_ID in self.bus_codes:
-            raise UnsupportedSourceError(
-                f"dadger.rvN declares subsystem {TRANSHIPMENT_BUS_ID} in SB, the "
-                f"id the conversion gives the {TRANSHIPMENT_BUS_NAME} "
-                "transhipment node it adds; a deck with that subsystem code is "
-                "not converted yet.",
-                path="dadger.rvN",
-                field="SB codigo_submercado",
-            )
-        refuse_auxiliary_range_codes(self.hydro_codes, path="dadger.rvN", field="UH")
 
     @classmethod
     def from_dadger(cls, dadger: _IdMapRegisters) -> DecompIdMap:
@@ -118,6 +100,9 @@ class DecompIdMap:
             FieldParseError: the deck has no ``SB`` record, or declares one
                 code twice: on two ``SB`` or ``UH`` records, or a ``CT`` plant
                 under two subsystems or twice for one stage.
+            UnsupportedSourceError: a subsystem named like the transhipment
+                bus, subsystem 6 in ``SB``, or a converted ``UH`` hydro coded
+                1000 or above.
         """
         sb = as_frame(dadger.sb(df=True))
         if sb is None or sb.empty:
@@ -167,7 +152,7 @@ class DecompIdMap:
             )
             thermal_codes = tuple(sorted({int(c) for c in ct["codigo_usina"]}))
 
-        return cls(
+        id_map = cls(
             bus_codes=tuple(code for code, _ in rows),
             bus_names=tuple(name for _, name in rows),
             hydro_codes=hydro_codes,
@@ -175,6 +160,25 @@ class DecompIdMap:
             coupling_only_codes=coupling_only_codes,
             dormant_hydro_codes=dormant_hydro_codes,
         )
+        if TRANSHIPMENT_BUS_NAME in id_map.bus_names:
+            raise UnsupportedSourceError(
+                f"dadger.rvN declares a subsystem named {TRANSHIPMENT_BUS_NAME} in "
+                "SB, the name the conversion gives the transhipment node it adds. "
+                "Rename that subsystem in SB and in the records that name it.",
+                path=_DADGER,
+                field="SB nome_submercado",
+            )
+        if TRANSHIPMENT_BUS_ID in id_map.bus_codes:
+            raise UnsupportedSourceError(
+                f"dadger.rvN declares subsystem {TRANSHIPMENT_BUS_ID} in SB, the "
+                f"id the conversion gives the {TRANSHIPMENT_BUS_NAME} "
+                "transhipment node it adds; a deck with that subsystem code is "
+                "not converted yet.",
+                path=_DADGER,
+                field="SB codigo_submercado",
+            )
+        refuse_auxiliary_range_codes(id_map.hydro_codes, path=_DADGER, field="UH")
+        return id_map
 
     def with_case_ids(self, case_ids: CaseIds) -> DecompIdMap:
         """The map of the same entities, answering the ids *case_ids* gives them."""

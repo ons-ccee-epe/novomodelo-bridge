@@ -30,31 +30,26 @@ class SourceDeck:
     *dormant_codes* ascend and are the codes of the `UH` records marked `NW`.
     *reservoir_min_storage_hm3* holds each reservoir plant's minimum storage in
     force at each stage, in hm³, keyed by novomodelo hydro id; a run-of-river
-    plant is absent. *buses* names each bus by its deck id, the `SB` code or
-    the transhipment bus's id.
+    plant is absent. *names* holds the deck's converted hydros, `CT` thermals
+    and buses under their deck codes, as `deck_entity_names` gives them.
     """
 
     directory: Path
     revision: str
     hydros: Mapping[int, SourceHydro]
     gnl_thermals: tuple[SourceGnlThermal, ...]
+    names: EntityNames
     travel_time_codes: tuple[int, ...] = ()
     dormant_codes: tuple[int, ...] = ()
     reservoir_min_storage_hm3: Mapping[int, tuple[float, ...]] = field(
         default_factory=dict
     )
-    buses: Mapping[int, str] = field(default_factory=dict)
-
-    @property
-    def names(self) -> EntityNames:
-        """The deck's hydros and buses by deck id, as a case pairs them by name."""
-        return EntityNames(
-            hydros={hydro_id: hydro.name for hydro_id, hydro in self.hydros.items()},
-            buses=self.buses,
-        )
 
     def with_case_ids(self, case_ids: CaseIds) -> SourceDeck:
-        """The deck with its hydros keyed by the ids *case_ids* gives them."""
+        """The deck with its hydros keyed by the ids *case_ids* gives them.
+
+        The names stay keyed by deck code, the keys the pairing reads.
+        """
         return replace(
             self,
             hydros={
@@ -119,5 +114,5 @@ def read_source_deck(directory: Path) -> SourceDeck:
             for hydro_id, plant in hydros.items()
             if is_reservoir(effective, plant.code)
         },
-        buses=deck_entity_names(case).buses,
+        names=deck_entity_names(case),
     )

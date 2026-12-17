@@ -278,16 +278,14 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
 
     logger.debug("Converting pumping stations")
     pumping_inputs = pumping_conv.read_pumping_inputs(case)
-    pumping_station_ids = (
-        pumping_conv.pumping_station_id_map(pumping_inputs)
+    pumping_codes = (
+        pumping_conv.pumping_station_codes(pumping_inputs)
         if pumping_inputs is not None
-        else {}
+        else frozenset()
     )
-    pumping_dict = pumping_conv.convert_pumping_stations(
-        case, id_map, pumping_inputs, pumping_station_ids
-    )
+    pumping_dict = pumping_conv.convert_pumping_stations(case, id_map, pumping_inputs)
     pumping_bounds_table = pumping_conv.convert_pumping_bounds(
-        case, pumping_inputs, pumping_station_ids
+        case, pumping_inputs, pumping_codes
     )
 
     logger.debug("Converting penalties")

@@ -98,7 +98,7 @@ from novomodelo_bridge.newave.converters.network import (
     rhq_slack_cost,
 )
 from novomodelo_bridge.newave.converters.pumping import (
-    pumping_station_id_map,
+    pumping_station_codes,
     read_pumping_inputs,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
@@ -421,11 +421,10 @@ def compute_max_prodtacum_sin(case: NewaveCase) -> float:
     evaporation penalties with the **maximum accumulated cascade productivity** (manual
     §3.24). pmo.dat shows these penalties are **fixed** over the whole study — the max
     is ITAIPU's cascade, which carries no CFUGA/CMONT temporal override, so it never
-    moves — and the per-plant productivity is taken at the **maximum height** (vol_max),
-    i.e. The source model's ``produtibilidade_acumulada_calculo_altura_maxima``. On the
-    example case this returns ≈ 6.4458, matching pmo's "PENALIDADE POR VIOLACAO DOS
-    OUTROS USOS" (19 149.55 → implied 6.4371) and Pmo's 6.4420; the 65%-reference
-    accumulated max is 6.3542 (~1.4% low).
+    moves — and the per-plant productivity is taken at the **maximum height** (vol_max
+    for monthly "M" reservoirs, ``volume_referencia`` for daily "D" and weekly "S"
+    plants), i.e. the source model's
+    ``produtibilidade_acumulada_calculo_altura_maxima``.
 
     Returns 1.0 for a case without hydro plants, as
     :func:`hydro.compute_prodt_sin_mean` does.
@@ -443,8 +442,13 @@ def compute_max_prodtacum_sin(case: NewaveCase) -> float:
     for code, resolution in resolutions.items():
         if code in cadastro.index:
             hreg = cadastro.loc[code]
-            useful = float(hreg["volume_maximo"]) - float(hreg["volume_minimo"])
-            own_max[code] = compute_productivity(hreg, useful_volume_override=useful)
+            if str(hreg["tipo_regulacao"]).strip() == "M":
+                useful = float(hreg["volume_maximo"]) - float(hreg["volume_minimo"])
+                own_max[code] = compute_productivity(
+                    hreg, useful_volume_override=useful
+                )
+            else:
+                own_max[code] = compute_productivity(hreg)
         else:
             own_max[code] = 0.0
         own_max[code] += resolution.fict_rho_sum
@@ -1309,7 +1313,7 @@ def translate_flow_formulas(
             "hydros": _entity_tables(id_map, {}, frozenset()).code_map["hydros"],
             "pumping_stations": {}
             if inputs is None
-            else pumping_station_id_map(inputs),
+            else {code: code for code in pumping_station_codes(inputs)},
         },
         machine_sets={},
         contract_kinds={},

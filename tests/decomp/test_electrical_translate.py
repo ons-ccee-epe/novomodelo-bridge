@@ -120,16 +120,20 @@ _ID_MAP = DecompIdMap(
 
 def test_gnl_thermal_is_a_thermal_generation() -> None:
     tables = entity_tables(
-        build_code_map(_ID_MAP, {86: 8}, {}, []), {}, [], line_map={}, idle_hydros=()
+        build_code_map(_ID_MAP, frozenset({86}), {}, []),
+        {},
+        [],
+        line_map={},
+        idle_hydros=(),
     )
 
-    assert _translate("ger_usit(86)", tables) == "thermal_generation(8)"
+    assert _translate("ger_usit(86)", tables) == "thermal_generation(86)"
     assert _translate("ger_usit(7)", tables) == "thermal_generation(7)"
 
 
 def _transhipment_tables() -> EntityTables:
     return entity_tables(
-        build_code_map(_ID_MAP, {}, {}, []),
+        build_code_map(_ID_MAP, frozenset(), {}, []),
         {},
         [],
         line_map={(6, 1): 4},
@@ -164,7 +168,7 @@ def test_the_system_load_sums_every_bus_the_transhipment_bus_included() -> None:
 def test_entity_tables_hold_the_lines_the_idle_plants_and_the_contract_kinds() -> None:
     contracts = [_contract(0, "import", 4), _contract(1, "export", 5)]
     with dx.collect():
-        code_map = build_code_map(_ID_MAP, {}, {}, contracts)
+        code_map = build_code_map(_ID_MAP, frozenset(), {}, contracts)
 
     tables = entity_tables(
         code_map, {}, contracts, line_map={(6, 1): 4, (1, 2): 5}, idle_hydros=(285,)
@@ -182,7 +186,7 @@ def test_entity_tables_hold_the_lines_the_idle_plants_and_the_contract_kinds() -
 
 def test_entity_tables_hold_the_pairs_more_than_one_line_joins() -> None:
     tables = entity_tables(
-        build_code_map(_ID_MAP, {}, {}, []),
+        build_code_map(_ID_MAP, frozenset(), {}, []),
         {},
         [],
         line_map={(6, 1): 4, (1, 6): 5, (1, 2): 6, (2, 6): 7},

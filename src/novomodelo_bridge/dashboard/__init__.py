@@ -10,14 +10,10 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from novomodelo_bridge.core.case_identity import match_output_hydros
 from novomodelo_bridge.core.errors import OutputWriteError
 from novomodelo_bridge.dashboard.data import DashboardData
 from novomodelo_bridge.dashboard.tabs import collect_required_js, get_renderable_tabs
-from novomodelo_bridge.novomodelo.readers import (
-    read_novomodelo_hydros,
-    read_novomodelo_output_hydro_ids,
-)
+from novomodelo_bridge.novomodelo.readers import refuse_stale_run_output
 from novomodelo_bridge.ui.html.css import dashboard_css
 from novomodelo_bridge.ui.html.document import build_html
 from novomodelo_bridge.ui.html.js import PLOTLY_TITLE_SHIM_JS, TAB_SWITCH_JS
@@ -33,13 +29,7 @@ def build_dashboard(case_dir: Path, output_path: Path) -> None:
         NovomodeloOutputError: from :meth:`DashboardData.load`.
         OutputWriteError: *output_path* could not be written.
     """
-    output_dir = case_dir / "output"
-    hydros = read_novomodelo_hydros(output_dir)
-    if hydros:
-        match_output_hydros(
-            [hydro["id"] for hydro in hydros],
-            read_novomodelo_output_hydro_ids(output_dir),
-        )
+    refuse_stale_run_output(case_dir / "output")
     data = DashboardData.load(case_dir)
 
     renderable = get_renderable_tabs(data)

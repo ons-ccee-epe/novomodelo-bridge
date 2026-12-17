@@ -288,7 +288,7 @@ def _compare(
         monkeypatch.setattr(f"{readers}.{name}", lambda _d, value=value: value)
     names = {h: f"P{h}" for h in runs.hydro_ids} if names is None else names
     return compare_operating_points(
-        decomp_dir, case, tmp_path / "novomodelo", pl.DataFrame(), names
+        decomp_dir, case, case.id_map, tmp_path / "novomodelo", pl.DataFrame(), names
     )
 
 
@@ -362,7 +362,12 @@ class TestComparisonInputs:
     ) -> None:
         assert (
             compare_operating_points(
-                tmp_path, decomp_mini_case, tmp_path, pl.DataFrame(), {}
+                tmp_path,
+                decomp_mini_case,
+                decomp_mini_case.id_map,
+                tmp_path,
+                pl.DataFrame(),
+                {},
             )
             is None
         )
@@ -412,7 +417,12 @@ class TestUnavailableSourceReports:
 
         with dx.collect() as collected:
             result = compare_operating_points(
-                tmp_path, decomp_mini_case, tmp_path, pl.DataFrame(), {}
+                tmp_path,
+                decomp_mini_case,
+                decomp_mini_case.id_map,
+                tmp_path,
+                pl.DataFrame(),
+                {},
             )
             results_side(tmp_path, {})
 
@@ -435,7 +445,12 @@ class TestUnavailableSourceReports:
 
         with dx.collect() as collected:
             result = compare_operating_points(
-                tmp_path, decomp_mini_case, tmp_path, pl.DataFrame(), {}
+                tmp_path,
+                decomp_mini_case,
+                decomp_mini_case.id_map,
+                tmp_path,
+                pl.DataFrame(),
+                {},
             )
 
         assert result is None
@@ -705,7 +720,9 @@ class TestSourceModelConventions:
             eff,
             pl.DataFrame(),
         )
-        hydraulics, links, gauge_links = _plant_hydraulics(case, {_BELO_MONTE}, eff)
+        hydraulics, links, gauge_links = _plant_hydraulics(
+            case, case.id_map, {_BELO_MONTE}, eff
+        )
         model = SourceProductionModel(
             planes={},
             windows={},
@@ -758,7 +775,7 @@ class TestSourceModelConventions:
         )
 
         with caplog.at_level(logging.DEBUG, logger=_MODULE):
-            _, _, gauge_links = _plant_hydraulics(case, {_BELO_MONTE}, eff)
+            _, _, gauge_links = _plant_hydraulics(case, case.id_map, {_BELO_MONTE}, eff)
 
         assert gauge_links.is_empty()
         records = [
