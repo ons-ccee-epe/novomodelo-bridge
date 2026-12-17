@@ -18,13 +18,11 @@ from novomodelo_bridge.core.provenance import hash_input_files
 from novomodelo_bridge.ui.console import print_status, render_diagnostics, spinner
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
     from novomodelo_bridge.cli.conversion_manifest import RecordedHorizon
     from novomodelo_bridge.comparators.charts.costs import PairedCost
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
-    from novomodelo_bridge.core.case_identity import CaseIds, EntityNames
     from novomodelo_bridge.core.diagnostics import Diagnostic
     from novomodelo_bridge.newave.case import NewaveCase
     from novomodelo_bridge.newave.horizon import StudyHorizon
@@ -215,47 +213,6 @@ def _load_compare_context(
     case = compared_newave_case(case, novomodelo_output_dir)
     id_map = case.id_map
     return case, id_map
-
-
-def _case_ids(
-    novomodelo_output_dir: Path, deck: Callable[[], EntityNames]
-) -> tuple[CaseIds, list[int]]:
-    """The ids the case of *novomodelo_output_dir* gives the entities of the
-    *deck* names, paired by name, and the case's hydro ids.
-
-    Without a ``system/hydros.json`` holding a plant there is no case to pair
-    with: every deck id stands in for the case's and the deck is not read.
-
-    Raises:
-        CaseIdentityError: the case was not converted from the deck, or a
-            name repeats (:func:`~novomodelo_bridge.core.case_identity.pair_by_name`).
-    """
-    from novomodelo_bridge.core.case_identity import (
-        CaseIds,
-        EntityNames,
-        pair_by_name,
-    )
-    from novomodelo_bridge.novomodelo.readers import (
-        read_novomodelo_buses,
-        read_novomodelo_hydros,
-        read_novomodelo_thermals,
-    )
-
-    hydros = read_novomodelo_hydros(novomodelo_output_dir)
-    if not hydros:
-        return CaseIds(), []
-    case = EntityNames(
-        hydros={hydro["id"]: str(hydro.get("name", "")) for hydro in hydros},
-        thermals={
-            thermal["id"]: str(thermal.get("name", ""))
-            for thermal in read_novomodelo_thermals(novomodelo_output_dir)
-        },
-        buses={
-            bus["id"]: str(bus.get("name", ""))
-            for bus in read_novomodelo_buses(novomodelo_output_dir)
-        },
-    )
-    return pair_by_name(deck(), case), list(case.hydros)
 
 
 def _resolve_compare_formats(command: str, args: CompareArgs) -> set[str]:
@@ -452,12 +409,14 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
+    from novomodelo_bridge.core.case_identity import pair_with_case
     from novomodelo_bridge.core.errors import (
         CaseIdentityError,
         NovomodeloPartitionMissingError,
     )
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
+        read_novomodelo_case_names,
         read_novomodelo_lines,
         refuse_stale_run_output,
     )
@@ -477,8 +436,9 @@ def _run_newave_comparison(args: CompareArgs) -> None:
             newave_dir, novomodelo_output_dir, command="compare newave", args=args
         )
         try:
-            case_ids, case_hydro_ids = _case_ids(
-                novomodelo_output_dir, lambda: deck_entity_names(case, deck_id_map)
+            case_ids, case_hydro_ids = pair_with_case(
+                read_novomodelo_case_names(novomodelo_output_dir),
+                lambda: deck_entity_names(case, deck_id_map),
             )
             id_map = deck_id_map.with_case_ids(case_ids)
             alignment = build_entity_alignment(
@@ -593,6 +553,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
+    from novomodelo_bridge.core.case_identity import pair_with_case
     from novomodelo_bridge.core.errors import (
         BridgeError,
         CaseIdentityError,
@@ -604,6 +565,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     from novomodelo_bridge.decomp.case_identity import deck_entity_names
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
+        read_novomodelo_case_names,
         refuse_stale_run_output,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
@@ -621,8 +583,9 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
 
     with dx.collect() as compare_diagnostics:
         try:
-            case_ids, case_hydro_ids = _case_ids(
-                args.novomodelo_output_dir, lambda: deck_entity_names(decomp_case)
+            case_ids, case_hydro_ids = pair_with_case(
+                read_novomodelo_case_names(args.novomodelo_output_dir),
+                lambda: deck_entity_names(decomp_case),
             )
             refuse_stale_run_output(
                 args.novomodelo_output_dir,

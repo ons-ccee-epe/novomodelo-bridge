@@ -269,7 +269,6 @@ _TYPE_CHECKING_EDGES: frozenset[tuple[str, str]] = frozenset(
     {
         ("cli.compare", "comparators.charts.costs"),
         ("cli.compare", "comparators.dataset"),
-        ("cli.compare", "core.case_identity"),
         ("cli.compare", "core.diagnostics"),
         ("cli.compare", "newave.case"),
         ("cli.compare", "newave.horizon"),

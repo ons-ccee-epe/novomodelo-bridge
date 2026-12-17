@@ -14,7 +14,7 @@ output checks that it holds only the case's hydros.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -128,6 +128,24 @@ def pair_by_name(deck: EntityNames, case: EntityNames) -> CaseIds:
         thermals=_ids_by_name("thermal plant", deck.thermals, case.thermals),
         buses=_ids_by_name("bus", deck.buses, case.buses),
     )
+
+
+def pair_with_case(
+    case: EntityNames | None, deck: Callable[[], EntityNames]
+) -> tuple[CaseIds, list[int]]:
+    """The ids *case* gives the entities of the *deck* names, paired by name,
+    and the case's hydro ids.
+
+    With no *case* every deck id stands in for the case's and *deck* is not
+    called.
+
+    Raises:
+        CaseIdentityError: the case was not converted from the deck, or a
+            name repeats (:func:`pair_by_name`).
+    """
+    if case is None:
+        return CaseIds(), []
+    return pair_by_name(deck(), case), list(case.hydros)
 
 
 def _hydro_ids(deck: Mapping[int, str], case: Mapping[int, str]) -> dict[int, int]:

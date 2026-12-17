@@ -390,6 +390,15 @@ def _without_missing_file_note(
     return [d for d in diagnostics if d["code"] != "report-file-missing"]
 
 
+def _assert_thermals_and_buses_unread(diagnostics: list[dict[str, Any]]) -> None:
+    named = [
+        d
+        for d in diagnostics
+        if "buses.json" in json.dumps(d) or "thermals.json" in json.dumps(d)
+    ]
+    assert named == []
+
+
 class TestCompareDecompReadError:
     """``compare decomp``'s read-error ``except`` -> ``_fail(..., 2)``."""
 
@@ -608,12 +617,13 @@ class TestCompareDecompCaseIdentity:
             self._never_built,
         )
 
-        code, _, _ = _invoke_main(
+        code, stdout, _ = _invoke_main(
             ["compare", "decomp", str(decomp_mini_run), str(output_dir), "--json"],
             monkeypatch,
         )
 
         assert code == 0
+        _assert_thermals_and_buses_unread(json.loads(stdout)["diagnostics"])
 
     def test_output_without_a_case_holding_hydro_0_exits_2(
         self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -889,6 +899,7 @@ class TestCompareNewaveCaseIdentity:
 
         assert code == 0
         assert document["status"] != "error"
+        _assert_thermals_and_buses_unread(document["diagnostics"])
 
 
 def _compare_failure(name: str) -> Exception:

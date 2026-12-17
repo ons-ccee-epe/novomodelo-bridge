@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from novomodelo_bridge.core.case_identity import match_output_hydros
+from novomodelo_bridge.core.case_identity import EntityNames, match_output_hydros
 from novomodelo_bridge.core.coupling_auxiliary import (
     COUPLING_AUXILIARY_ID_OFFSET,
     is_coupling_auxiliary,
@@ -3176,6 +3176,30 @@ def read_novomodelo_hydros(novomodelo_output_dir: Path) -> list[dict]:
     """``system/hydros.json``'s hydro plants: the one way any report reads the
     file, so a missing or unreadable file is one finding with one effect."""
     return _read_hydros_json(novomodelo_output_dir)[1]
+
+
+def read_novomodelo_case_names(novomodelo_output_dir: Path) -> EntityNames | None:
+    """The names ``system/`` gives the case's hydro plants, thermal plants and
+    buses, by id.
+
+    ``None`` when ``hydros.json`` holds no plant, a run output without its
+    case: ``thermals.json`` and ``buses.json`` are then left unread, so their
+    absence is not noted.
+    """
+    hydros = read_novomodelo_hydros(novomodelo_output_dir)
+    if not hydros:
+        return None
+    return EntityNames(
+        hydros={hydro["id"]: str(hydro.get("name", "")) for hydro in hydros},
+        thermals={
+            thermal["id"]: str(thermal.get("name", ""))
+            for thermal in read_novomodelo_thermals(novomodelo_output_dir)
+        },
+        buses={
+            bus["id"]: str(bus.get("name", ""))
+            for bus in read_novomodelo_buses(novomodelo_output_dir)
+        },
+    )
 
 
 def read_novomodelo_coupling_auxiliary_count(novomodelo_output_dir: Path) -> int:
