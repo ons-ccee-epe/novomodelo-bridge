@@ -564,6 +564,20 @@ def write_post_study_copy(dst: Path, years: int) -> Path:
     return dst
 
 
+def write_hydro_coded_1004_copy(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with hydro plant 4 (``FUNIL-GRANDE``)
+    coded 1004 in ``confhd.dat``, a code in the coupling auxiliary range that
+    ``convert newave`` and ``check newave`` refuse.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    confhd = dst / "confhd.dat"
+    text = confhd.read_text(encoding="latin-1")
+    record = "    4 FUNIL-GRANDE"
+    assert text.count(record) == 1
+    confhd.write_text(text.replace(record, " 1004 FUNIL-GRANDE"), encoding="latin-1")
+    return dst
+
+
 def write_flag(path: Path, prefix: str, start: int, value: int) -> None:
     """Write *value* in the 4-wide field at column *start* of the line of the
     fixed-column deck file *path* that begins with *prefix*."""

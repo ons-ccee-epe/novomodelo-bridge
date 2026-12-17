@@ -20,6 +20,7 @@ from typer.core import TyperGroup
 from typer.testing import CliRunner
 
 from novomodelo_bridge.cli import app
+from tests.conftest import write_hydro_coded_1004_copy
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -255,17 +256,9 @@ class TestTwinTrackParity:
         assert check_error["summary"] == convert_error["summary"]
 
     def test_check_and_convert_newave_refuse_a_hydro_coded_1000_or_above_alike(
-        self, newave_mini_deck: Path, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
-        deck = tmp_path / "deck"
-        shutil.copytree(newave_mini_deck, deck)
-        confhd = deck / "confhd.dat"
-        text = confhd.read_text(encoding="latin-1")
-        record = "    4 FUNIL-GRANDE"
-        assert text.count(record) == 1
-        confhd.write_text(
-            text.replace(record, " 1004 FUNIL-GRANDE"), encoding="latin-1"
-        )
+        deck = write_hydro_coded_1004_copy(tmp_path / "deck")
 
         check = _run(["check", "newave", str(deck), "--json"])
         convert = _run(
