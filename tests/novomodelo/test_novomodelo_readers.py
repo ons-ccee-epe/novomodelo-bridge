@@ -43,6 +43,7 @@ from novomodelo_bridge.novomodelo.readers import (
     novomodelo_software_version,
     read_novomodelo_block_hours,
     read_novomodelo_bus_aggregates,
+    read_novomodelo_bus_block_prices,
     read_novomodelo_bus_means,
     read_novomodelo_bus_metadata,
     read_novomodelo_bus_net_import,
@@ -4299,3 +4300,17 @@ def test_block_hours_of_a_stages_json_holding_an_array_are_empty(
 
     assert result.columns == list(BLOCK_HOURS_SCHEMA)
     assert result.is_empty()
+
+
+class TestBusBlockPrices:
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(
+            out,
+            "buses",
+            0,
+            [{"stage_id": 0, "block_id": 0, "bus_id": 1, "spot_price": "n/a"}],
+        )
+
+        with pytest.raises(NovomodeloReadError, match="bus simulation rows"):
+            read_novomodelo_bus_block_prices(out)

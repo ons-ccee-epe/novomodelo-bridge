@@ -1033,12 +1033,11 @@ def read_novomodelo_bus_block_prices(novomodelo_output_dir: Path) -> pl.DataFram
     if lf is None:
         return pl.DataFrame(schema=schema)
     try:
-        frame = lf.select(list(schema)).collect()
+        return lf.select(list(schema)).collect().cast(schema)
     except Exception as exc:
         raise NovomodeloReadError(
             f"Failed to read the bus simulation rows in {novomodelo_output_dir}"
         ) from exc
-    return frame.cast(schema)
 
 
 def read_novomodelo_hydro_total_flows(
