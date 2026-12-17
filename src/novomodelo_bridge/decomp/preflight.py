@@ -65,8 +65,8 @@ from novomodelo_bridge.decomp.converters.tailrace_flow import (
 from novomodelo_bridge.decomp.fcf.coupling import plan_case_coupling_auxiliaries
 from novomodelo_bridge.decomp.files import (
     REGISTER_COMMENT_PREFIX,
+    boundary_not_imported_diagnostic,
     discover_decomp_files,
-    missing_cut_files_diagnostic,
     unindexed_libs_diagnostic,
 )
 from novomodelo_bridge.decomp.filling import filling_shortfall, read_filling
@@ -129,15 +129,18 @@ def _cut_files_advisory(
     files: DecompFiles,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """Passing check + the missing-cut-files WARNING, if any."""
-    missing = missing_cut_files_diagnostic(files)
-    if missing is not None:
-        detail = "not found; see the warning"
-    elif files.boundary_cut_files() is not None:
+    diagnostics: list[Diagnostic] = []
+    if files.boundary_cut_files() is not None:
         detail = "found"
     else:
-        detail = "none declared"
+        not_imported = boundary_not_imported_diagnostic(files)
+        if not_imported.severity is Severity.WARNING:
+            detail = "not found; see the warning"
+            diagnostics.append(not_imported)
+        else:
+            detail = "none declared"
     check = CheckItem(label=_CUT_FILES_LABEL, passed=True, detail=detail)
-    return [check], [] if missing is None else [missing]
+    return [check], diagnostics
 
 
 def _typed_failure_diagnostics(exc: Exception) -> list[Diagnostic]:

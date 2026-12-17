@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch, sentinel
 
 import pytest
 
-from tests.conftest import _make_fake_newave_dir, fc_register_line
+from tests.conftest import _make_fake_newave_dir, fc_register_lines
 
 _LOG = logging.getLogger(__name__)
 
@@ -2300,10 +2300,7 @@ class TestCliInProcess:
 
         src = _make_fake_decomp_dir(tmp_path)
         (src / "dadger.rv0").write_text(
-            fc_register_line("NEWV21", "cortesh.dat")
-            + "\n"
-            + fc_register_line("NEWCUT", "cortes-004.dat")
-            + "\n",
+            fc_register_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "cortes-004.dat")),
             encoding="latin-1",
         )
         dst = tmp_path / "dst"

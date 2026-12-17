@@ -30,7 +30,10 @@ from novomodelo_bridge.core.errors import (
     SourceFileError,
     diagnostic_from_exception,
 )
-from novomodelo_bridge.decomp.files import discover_decomp_files
+from novomodelo_bridge.decomp.files import (
+    boundary_not_imported_diagnostic,
+    discover_decomp_files,
+)
 from novomodelo_bridge.ui.console import (
     conversion_progress,
     get_console,
@@ -410,10 +413,6 @@ def _import_decomp_boundary_fcf(
         return []
     case = DecompCase.from_directory(args.src)
     if case.files.boundary_cut_files() is None:
-        from novomodelo_bridge.decomp.fcf.importer import (
-            boundary_not_imported_diagnostic,
-        )
-
         return [boundary_not_imported_diagnostic(case.files)]
 
     # The capability probe and the importer funnel through this one broad

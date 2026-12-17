@@ -942,6 +942,12 @@ def fc_register_line(mnemonic: str, name: str) -> str:
     return f"FC  {mnemonic:<6}    {name}"
 
 
+def fc_register_lines(*records: tuple[str, str]) -> str:
+    """Newline-terminated :func:`fc_register_line` lines for *records*, each a
+    ``(mnemonic, name)`` pair."""
+    return "".join(fc_register_line(*record) + "\n" for record in records)
+
+
 def hydro_with_group(
     hydro_id: int,
     bus_id: int,

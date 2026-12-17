@@ -9,11 +9,12 @@ import pytest
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import SourceFileError
 from novomodelo_bridge.decomp.files import (
+    DecompFiles,
     discover_decomp_files,
     missing_cut_files_diagnostic,
     unindexed_libs_diagnostic,
 )
-from tests.conftest import fc_register_line, make_decomp_files
+from tests.conftest import fc_register_lines, make_decomp_files
 
 
 def test_fixed_column_files_are_the_register_files_present(tmp_path: Path) -> None:
@@ -143,19 +144,77 @@ def test_fj_and_the_index_naming_different_polinjus_files_are_an_error(
 
 
 # ---------------------------------------------------------------------------
-# Boundary-FCF cut files: what the FC records name
+# Boundary-FCF cut files: discovery, and what the FC records name
 # ---------------------------------------------------------------------------
 
 
-def _fc_lines(*records: tuple[str, str]) -> str:
-    return "".join(fc_register_line(*record) + "\n" for record in records)
+def test_cortesh_and_cortes_resolved_when_present(tmp_path: Path) -> None:
+    deck = _deck(tmp_path, "", cortesh_dat="", **{"cortes-004_dat": ""})
+
+    files = discover_decomp_files(deck)
+
+    assert files.cortesh == deck / "cortesh.dat"
+    assert files.cortes == deck / "cortes-004.dat"
+
+
+def test_cortesh_and_cortes_none_when_absent(tmp_path: Path) -> None:
+    files = discover_decomp_files(_deck(tmp_path, ""))
+
+    assert files.cortesh is None
+    assert files.cortes is None
+
+
+def test_cortes_prefers_single_stage_export_over_consolidated_archive(
+    tmp_path: Path,
+) -> None:
+    deck = _deck(tmp_path, "", cortesh_dat="", cortes_dat="", **{"cortes-004_dat": ""})
+
+    assert discover_decomp_files(deck).cortes == deck / "cortes-004.dat"
+
+
+def test_cortesh_resolved_via_fc_record_outside_deck_dir(tmp_path: Path) -> None:
+    deck = tmp_path / "deck"
+    deck.mkdir()
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    target = shared / "cortesh.dat"
+    target.write_text("", encoding="latin-1")
+    _deck(deck, fc_register_lines(("NEWV21", "../shared/cortesh.dat")))
+
+    assert discover_decomp_files(deck).cortesh == target
+
+
+def test_fc_record_naming_missing_file_falls_back_to_glob(tmp_path: Path) -> None:
+    deck = _deck(
+        tmp_path,
+        fc_register_lines(("NEWV21", "does-not-exist.dat")),
+        cortesh_dat="",
+    )
+
+    assert discover_decomp_files(deck).cortesh == deck / "cortesh.dat"
+
+
+def test_decomp_files_boundary_fcf_fields_default_to_none() -> None:
+    files = DecompFiles(
+        revision="rv0",
+        dadger=Path("dadger.rv0"),
+        vazoes=Path("vazoes.rv0"),
+        hidr=Path("hidr.dat"),
+        dadgnl=None,
+        renovaveis=None,
+        polinjus=None,
+    )
+
+    assert files.cortesh is None
+    assert files.cortes is None
 
 
 def test_cut_files_the_fc_records_name_but_the_deck_lacks_are_a_warning(
     tmp_path: Path,
 ) -> None:
     deck = _deck(
-        tmp_path, _fc_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "../cortes-004.dat"))
+        tmp_path,
+        fc_register_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "../cortes-004.dat")),
     )
 
     diagnostic = missing_cut_files_diagnostic(discover_decomp_files(deck))
@@ -178,7 +237,7 @@ def test_cut_files_the_fc_records_name_and_the_deck_has_are_not_missing(
 ) -> None:
     deck = _deck(
         tmp_path,
-        _fc_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "cortes-004.dat")),
+        fc_register_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "cortes-004.dat")),
         cortesh_dat="",
         **{"cortes-004_dat": ""},
     )
@@ -192,14 +251,13 @@ def test_cut_files_the_fc_records_name_and_the_deck_has_are_not_missing(
 def test_a_deck_without_fc_records_misses_no_cut_file(tmp_path: Path) -> None:
     files = discover_decomp_files(_deck(tmp_path, ""))
 
-    assert files.boundary_cut_files() is None
     assert missing_cut_files_diagnostic(files) is None
 
 
 def test_a_cut_file_without_its_fc_record_is_listed_as_not_declared(
     tmp_path: Path,
 ) -> None:
-    deck = _deck(tmp_path, _fc_lines(("NEWV21", "cortesh.dat")), cortesh_dat="")
+    deck = _deck(tmp_path, fc_register_lines(("NEWV21", "cortesh.dat")), cortesh_dat="")
 
     diagnostic = missing_cut_files_diagnostic(discover_decomp_files(deck))
 

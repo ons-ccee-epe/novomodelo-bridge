@@ -70,7 +70,7 @@ from novomodelo_bridge.decomp.fcf.writer import (
     build_stage_cuts_payload,
     write_boundary_checkpoint,
 )
-from novomodelo_bridge.decomp.files import missing_cut_files_diagnostic
+from novomodelo_bridge.decomp.files import boundary_not_imported_diagnostic
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 
 if TYPE_CHECKING:
@@ -85,7 +85,6 @@ if TYPE_CHECKING:
         CouplingResolution,
     )
     from novomodelo_bridge.decomp.fcf.mapper import HydroCoupling, MappingResult
-    from novomodelo_bridge.decomp.files import DecompFiles
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 _LOG = logging.getLogger(__name__)
@@ -714,21 +713,6 @@ def _patch_policy_boundary(writer: CaseWriter, config: dict) -> None:
     policy = config.setdefault("policy", {})
     policy["boundary"] = {"path": "boundary"}
     writer.write_json("config.json", config)
-
-
-def boundary_not_imported_diagnostic(files: DecompFiles) -> dx.Diagnostic:
-    """The finding for a deck without both cut files: the WARNING when its
-    ``FC`` records name files not found, else the note that it declares none."""
-    return missing_cut_files_diagnostic(files) or dx.Diagnostic(
-        code="boundary-fcf-cut-files-absent",
-        severity=dx.Severity.INFO,
-        category="Boundary FCF",
-        title="Boundary cost-to-go not imported: the deck has no cut files",
-        summary=(
-            "The deck declares no cortes or cortesh file, so the case is "
-            "converted without a boundary cost-to-go."
-        ),
-    )
 
 
 def import_boundary_fcf(

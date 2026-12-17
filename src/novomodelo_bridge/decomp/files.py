@@ -6,6 +6,7 @@ names (:mod:`novomodelo_bridge.core.libs_index`); a deck without ``FA`` has none
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,10 +93,10 @@ class _FcRecord:
 
 @dataclass(frozen=True)
 class _FileRegisters:
-    """The file names *dadger*'s ``FA``, ``FJ`` and ``FC`` lines give, in deck order."""
+    """The file names a dadger's ``FA``, ``FJ`` and ``FC`` lines give, in deck order."""
 
-    fa: list[str]
-    fj: list[str]
+    fa: tuple[str, ...]
+    fj: tuple[str, ...]
     fc: tuple[_FcRecord, ...]
 
 
@@ -109,7 +110,7 @@ def _file_registers(dadger: Path) -> _FileRegisters:
     try:
         text = dadger.read_text(encoding="latin-1")
     except OSError:
-        return _FileRegisters(fa=[], fj=[], fc=())
+        return _FileRegisters(fa=(), fj=(), fc=())
     fa: list[str] = []
     fj: list[str] = []
     fc: list[_FcRecord] = []
@@ -121,11 +122,11 @@ def _file_registers(dadger: Path) -> _FileRegisters:
             fj.append(name)
         elif identifier == _FC_IDENTIFIER and (name := line[_FC_NAME].strip()):
             fc.append(_FcRecord(line[_FC_MNEMONIC].strip().upper(), name))
-    return _FileRegisters(fa=fa, fj=fj, fc=tuple(fc))
+    return _FileRegisters(fa=tuple(fa), fj=tuple(fj), fc=tuple(fc))
 
 
 def _fc_record_path(
-    records: tuple[_FcRecord, ...], mnemonic: str, deck_dir: Path
+    records: Sequence[_FcRecord], mnemonic: str, deck_dir: Path
 ) -> Path | None:
     """The first existing file a *mnemonic* record names, or ``None``."""
     for record in records:
@@ -138,7 +139,7 @@ def _fc_record_path(
     return None
 
 
-def _register_file(names: list[str], register: str, src: Path) -> Path | None:
+def _register_file(names: Sequence[str], register: str, src: Path) -> Path | None:
     """The deck file *register* names, or ``None`` when *dadger* has none.
 
     Raises:
@@ -236,8 +237,8 @@ def discover_decomp_files(src: Path) -> DecompFiles:
     registers = _file_registers(dadger)
     libs_index = _register_file(registers.fa, "FA", src)
     libs = read_libs_index(src, libs_index, Indices.read)
-    # Prefer the deck's own FC record over the glob: its caminho may point
-    # outside `src` (e.g. `../../cortesh.dat`), which the glob can never find.
+    # Prefer the deck's own FC record over the glob: its name may point
+    # outside `src`, which the glob can never find.
     # The `cortes-` prefix is tried before the broader `cortes` so a
     # single-stage partition export wins over the consolidated `cortes.dat`
     # archive when both are present (matching `fcf/cortes.py`'s trailer-based
@@ -329,5 +330,20 @@ def missing_cut_files_diagnostic(files: DecompFiles) -> Diagnostic | None:
             "Give dadger.rvN an FC NEWV21 and an FC NEWCUT record and put the files "
             "they name where they point, relative to the deck folder, or convert "
             "with --no-fcf to leave the boundary cost-to-go out."
+        ),
+    )
+
+
+def boundary_not_imported_diagnostic(files: DecompFiles) -> Diagnostic:
+    """The finding for a deck without both cut files: the WARNING when its
+    ``FC`` records name files not found, else the note that it declares none."""
+    return missing_cut_files_diagnostic(files) or Diagnostic(
+        code="boundary-fcf-cut-files-absent",
+        severity=Severity.INFO,
+        category="Boundary FCF",
+        title="Boundary cost-to-go not imported: the deck has no cut files",
+        summary=(
+            "The deck declares no cortes or cortesh file, so the case is "
+            "converted without a boundary cost-to-go."
         ),
     )
