@@ -204,7 +204,7 @@ def newave_runs(tmp_path_factory: pytest.TempPathFactory) -> _Comparison:
     shutil.copytree(NEWAVE_MINI_DECK, deck)
     _write_newave_results(deck)
     case = NewaveCase.from_directory(NEWAVE_MINI_DECK)
-    names = newave_deck_names(case, case.id_map)
+    names = newave_deck_names(case)
     numbering = _Numbering(
         hydro=tuple(sorted(names.hydros)),
         thermal=tuple(sorted(names.thermals)),

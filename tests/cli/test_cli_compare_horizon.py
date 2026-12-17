@@ -528,7 +528,7 @@ def _spec(stages: int) -> SolvedCaseSpec:
 
     names, codes = _deck_hydros()
     case = NewaveCase.from_directory(NEWAVE_MINI_DECK)
-    deck = deck_entity_names(case, case.id_map)
+    deck = deck_entity_names(case)
     return SolvedCaseSpec(
         hydros=names,
         hydro_ids=codes,

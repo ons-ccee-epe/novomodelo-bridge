@@ -435,7 +435,7 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         try:
             case_ids, case_hydro_ids = pair_with_case(
                 read_novomodelo_case_names(novomodelo_output_dir),
-                lambda: deck_entity_names(case, case.id_map),
+                lambda: deck_entity_names(case),
             )
             id_map = case.id_map.with_case_ids(case_ids)
             alignment = build_entity_alignment(
