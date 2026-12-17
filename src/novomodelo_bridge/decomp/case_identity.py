@@ -4,9 +4,10 @@ a converted case."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from novomodelo_bridge.core.case_identity import EntityNames, SourceHydro
+from novomodelo_bridge.core.case_identity import EntityNames
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.transhipment_bus import (
@@ -17,12 +18,13 @@ from novomodelo_bridge.core.transhipment_bus import (
 if TYPE_CHECKING:
     from novomodelo_bridge.decomp.case import DecompCase
 
-__all__ = [
-    "SourceHydro",
-    "deck_entity_names",
-    "deck_hydros",
-    "require_registered_hydros",
-]
+
+@dataclass(frozen=True)
+class SourceHydro:
+    """A hydro plant as the source deck names it: `hidr.dat` code and name."""
+
+    code: int
+    name: str
 
 
 def require_registered_hydros(case: DecompCase) -> None:

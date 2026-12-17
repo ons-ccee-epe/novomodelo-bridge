@@ -26,14 +26,6 @@ from novomodelo_bridge.core.errors import (
 )
 
 
-@dataclass(frozen=True)
-class SourceHydro:
-    """A hydro plant as the source deck names it: its plant code and name."""
-
-    code: int
-    name: str
-
-
 def name_key(name: str) -> str:
     """The form in which a deck and a case compare an entity's name: without
     the blanks around it, in upper case."""
