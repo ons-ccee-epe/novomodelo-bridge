@@ -73,15 +73,18 @@ def assert_tables_agree_on(
     ids: Collection[int],
     *,
     columns_may_differ: bool = False,
+    skip: Collection[str] = (),
 ) -> None:
-    """Every table of *case_dir* keyed by *id_column* has, for *ids*, the rows
-    *other_dir* has.
+    """Every table of *case_dir* keyed by *id_column*, but the paths under the
+    case that *skip* names, has, for *ids*, the rows *other_dir* has.
 
     With *columns_may_differ*, a column only one of the two tables has must be
     null on those rows, and the rows are compared on the columns both have.
     """
     compared = 0
     for path in sorted(case_dir.rglob("*.parquet")):
+        if path.relative_to(case_dir).as_posix() in skip:
+            continue
         table = pq.read_table(path)
         if id_column not in table.column_names:
             continue
