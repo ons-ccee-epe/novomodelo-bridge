@@ -109,7 +109,7 @@ Next to the case, `conversion_manifest.json` records provenance: the bridge
 version and git commit, the source directory, a hash of every input file read,
 the entity counts, every diagnostic raised during the run, and, for a NEWAVE
 conversion, the study and post-study months it was given.
-`compare newave` reads them back, so the file stays with the case.
+`compare newave` reads them back.
 
 Diagnostics go to stderr. A warning means the converted case will not give
 the source model's results on this deck; an error stops the conversion; a
@@ -157,10 +157,10 @@ stdout, including when it fails. Human-readable rendering is suppressed.
 | ----------- | -------------------------------------------------------------------------------------------------------- |
 | `check`     | 0 ready, 1 ready with warnings, 2 will not convert                                                       |
 | `convert`   | 0 converted, 1 conversion error, 2 `--validate` reported a load failure                                  |
-| `compare newave`, `compare decomp` | 0 compared, 1 source case not found or refused, or its run left no results, 2 case from another deck or Novomodelo output unreadable |
-| `compare novomodelo` | 0 compared, 1 an output directory not found, or its hydro or bus list missing or malformed, 2 a directory that is not a Novomodelo output, or a file that cannot be read |
-| `dashboard` | 0 written, 1 error                                                                                       |
-| `export`    | 0 exported, 1 export failed, including a case from another deck                                          |
+| `compare newave`, `compare decomp` | 0 compared, 1 source case not found or refused, or its run left no results, 2 case from another deck, deck or case that gives one name to two plants or subsystems, Novomodelo output from an earlier conversion of the case, or output unreadable |
+| `compare novomodelo` | 0 compared, 1 an output directory not found, or its hydro or bus list missing or malformed, 2 a directory that is not a Novomodelo output, a file that cannot be read, or an output from an earlier conversion of its case |
+| `dashboard` | 0 written, 1 error |
+| `export`    | 0 exported, 1 export failed, including a case from another deck |
 
 A command line the parser rejects (unknown option or command, missing argument,
 invalid value) exits 2 on every command. Under `--json` it prints the same

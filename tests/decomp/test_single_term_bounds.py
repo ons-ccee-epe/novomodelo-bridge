@@ -110,14 +110,13 @@ def test_re_single_block_generation_bound(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 5
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "generation"
@@ -140,7 +139,6 @@ def test_re_negative_coefficient_flips_sides(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -170,7 +168,6 @@ def test_re_sign_change_between_stages_flips_that_stage_only(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -194,7 +191,6 @@ def test_re_two_block_emits_per_block_contributions(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -243,14 +239,13 @@ def test_ft_thermal_single_block_generation_bound(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "thermal"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 5
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "generation"
@@ -272,7 +267,6 @@ def test_ft_thermal_two_block_emits_per_block_contributions(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -303,7 +297,6 @@ def test_re_single_hydro_generation_is_family_hydro(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -326,7 +319,6 @@ def test_absent_both_sides_emits_no_contribution(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -355,7 +347,6 @@ def test_unhandled_family_raises(
             _case(calendar),
             id_map,
             census=_census(record),
-            pumping_station_ids={},
             effective=effective,
         )
 
@@ -384,7 +375,6 @@ def test_re_unexpected_bounded_variable_raises(
             _case(calendar),
             id_map,
             census=_census(record),
-            pumping_station_ids={},
             effective=effective,
         )
 
@@ -406,7 +396,6 @@ def test_re_ceiling_above_any_capacity_passes_through(
             _case(calendar),
             id_map,
             census=_census(record),
-            pumping_station_ids={},
             effective=effective,
         )
 
@@ -436,7 +425,7 @@ def _frequency_record(
 
 
 def _itaipu_group_capacities(cap: float = 7_000.0) -> dict[tuple[int, int], float]:
-    return {(1, 0): cap, (1, 1): cap}
+    return {(_ITAIPU_CODE, 0): cap, (_ITAIPU_CODE, 1): cap}
 
 
 def test_frequency_tagged_re_bounds_its_unit_group_not_the_plant(
@@ -457,7 +446,6 @@ def test_frequency_tagged_re_bounds_its_unit_group_not_the_plant(
         case,
         itaipu_id_map,
         census=_census(*records),
-        pumping_station_ids={},
         effective=effective,
     )
     groups = split_plant_group_contributions(
@@ -465,14 +453,14 @@ def test_frequency_tagged_re_bounds_its_unit_group_not_the_plant(
         itaipu_id_map,
         census=_census(*records),
         group_capacities=_itaipu_group_capacities(),
-        plant_names={1: "ITAIPU"},
+        plant_names={_ITAIPU_CODE: "ITAIPU"},
     )
 
     assert plant == []
-    assert list(groups) == [1]
+    assert list(groups) == [_ITAIPU_CODE]
     assert [
         (c.family, c.entity_id, c.axis, c.lower, c.upper, c.contributor)
-        for c in groups[1]
+        for c in groups[_ITAIPU_CODE]
     ] == [
         ("hydro_unit_group", 0, "generation", 4267.2, 6800.0, "RE_461"),
         ("hydro_unit_group", 1, "generation", 2000.0, 6900.0, "RE_462"),
@@ -498,10 +486,10 @@ def test_frequency_tagged_re_clamps_to_group_capacity_with_one_note_row_per_grou
             itaipu_id_map,
             census=_census(*records),
             group_capacities=_itaipu_group_capacities(),
-            plant_names={1: "ITAIPU"},
+            plant_names={_ITAIPU_CODE: "ITAIPU"},
         )
 
-    assert [c.upper for c in groups[1]] == [7_000.0, 7_000.0]
+    assert [c.upper for c in groups[_ITAIPU_CODE]] == [7_000.0, 7_000.0]
     (clamped,) = [
         d for d in collected if d.code == "decomp-re-unit-group-generation-clamped"
     ]
@@ -525,10 +513,10 @@ def test_frequency_tagged_re_within_written_precision_clamps_silently(
             itaipu_id_map,
             census=_census(record),
             group_capacities=_itaipu_group_capacities(),
-            plant_names={1: "ITAIPU"},
+            plant_names={_ITAIPU_CODE: "ITAIPU"},
         )
 
-    assert [c.upper for c in groups[1]] == [7_000.0]
+    assert [c.upper for c in groups[_ITAIPU_CODE]] == [7_000.0]
     assert collected == []
 
 
@@ -545,7 +533,7 @@ def test_frequency_tag_on_an_unsplit_plant_raises(
             itaipu_id_map,
             census=_census(record),
             group_capacities=_itaipu_group_capacities(),
-            plant_names={1: "ITAIPU"},
+            plant_names={_ITAIPU_CODE: "ITAIPU"},
         )
 
 
@@ -587,14 +575,13 @@ def test_hq_qdef_lowers_to_outflow(
         _case(calendar),
         hq_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 182
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "outflow"
@@ -617,7 +604,6 @@ def test_hq_qtur_lowers_to_turbined(
         _case(calendar),
         hq_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -646,7 +632,6 @@ def test_hq_qtur_ceiling_above_any_capacity_passes_through(
             _case(calendar),
             hq_id_map,
             census=_census(record),
-            pumping_station_ids={},
             effective=effective,
         )
 
@@ -668,7 +653,6 @@ def test_hq_per_block_outflow_contributions(
         _case(calendar),
         hq_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -701,16 +685,15 @@ def test_hq_qdef_and_qtur_coexist_on_one_plant(
         _case(calendar),
         hq_id_map,
         census=_census(qdef, qtur),
-        pumping_station_ids={},
         effective=effective,
     )
 
     by_axis = {c.axis: c for c in contributions}
     assert set(by_axis) == {"outflow", "turbined"}
-    assert by_axis["outflow"].entity_id == 0
+    assert by_axis["outflow"].entity_id == 182
     assert by_axis["outflow"].lower == 30.0
     assert by_axis["outflow"].contributor == "HQ_164"
-    assert by_axis["turbined"].entity_id == 0
+    assert by_axis["turbined"].entity_id == 182
     assert by_axis["turbined"].upper == 150.0
     assert by_axis["turbined"].contributor == "HQ_165"
 
@@ -733,14 +716,13 @@ def test_hq_qdes_lowers_to_diversion(
         _case(calendar),
         hq_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 182
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "diversion"
@@ -766,7 +748,6 @@ def test_hq_qdes_negative_coefficient_flips_sides(
         _case(calendar),
         hq_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -792,14 +773,13 @@ def test_hq_qver_lowers_to_spillage(
         _case(calendar),
         hq_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 182
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "spillage"
@@ -824,7 +804,6 @@ def test_hq_qver_negative_coefficient_flips_sides(
         _case(calendar),
         hq_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -861,7 +840,6 @@ def test_hq_qdef_qdes_qver_all_coexist_on_one_plant(
         _case(calendar),
         hq_id_map,
         census=_census(qdef, qdes, qver),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -955,7 +933,7 @@ def test_qver_multi_term_does_not_lower_to_bound() -> None:
 
 @pytest.fixture
 def qbom_id_map() -> DecompIdMap:
-    """The QBOM cases resolve their entity id through ``pumping_station_ids``,
+    """The QBOM cases take the station code as the entity id,
     never ``id_map.hydro_id``, so this fixture carries no hydro code."""
     return DecompIdMap(bus_codes=(1,), bus_names=("SE",))
 
@@ -980,8 +958,8 @@ def _qbom_record(
 def test_hq_qbom_lowers_to_pumping_flow_bound(
     qbom_id_map: DecompIdMap, effective: EffectiveCadastro
 ) -> None:
-    """A single-term ``QBOM`` RHQ lowers to a pumping ``flow`` bound resolved
-    through ``pumping_station_ids``."""
+    """A single-term ``QBOM`` RHQ lowers to a pumping ``flow`` bound keyed
+    by its code."""
     record = _qbom_record(
         constraint_id=166,
         bounds={0: StageBounds(lower=(5.0,), upper=(80.0,))},
@@ -992,14 +970,13 @@ def test_hq_qbom_lowers_to_pumping_flow_bound(
         _case(calendar),
         qbom_id_map,
         census=_census(record),
-        pumping_station_ids={30: 0},
         effective=effective,
     )
 
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "pumping"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 30
     assert contribution.stage_id == 0
     assert contribution.block_id == 0
     assert contribution.axis == "flow"
@@ -1054,14 +1031,13 @@ def test_hv_varm_additive_floor_plus_lv(hv_id_map: DecompIdMap) -> None:
         _case(calendar),
         hv_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
     assert len(contributions) == 1
     contribution = contributions[0]
     assert contribution.family == "hydro"
-    assert contribution.entity_id == 0
+    assert contribution.entity_id == 1
     assert contribution.stage_id == 0
     assert contribution.block_id is None
     assert contribution.axis == "storage"
@@ -1090,7 +1066,6 @@ def test_hv_varm_uses_per_stage_effective_floor(hv_id_map: DecompIdMap) -> None:
         _case(calendar),
         hv_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 
@@ -1118,7 +1093,6 @@ def test_hv_varm_negative_coefficient_flips_then_adds_floor(
         _case(calendar),
         hv_id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
     )
 

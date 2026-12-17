@@ -45,15 +45,16 @@ def with_auxiliary_hydros(
         if hydro.get("unit_groups")
     }
     converted = set(id_map.hydro_codes)
+    first_bus = id_map.declared_bus_ids[0]
 
     def bus_id(code: int) -> int:
         if code in converted:
-            return bus_of_hydro.get(id_map.hydro_id(code), 0)
+            return bus_of_hydro.get(id_map.hydro_id(code), first_bus)
         submercado = submercados.get(code)
         return (
             id_map.bus_id(submercado)
             if submercado is not None and submercado in id_map.bus_codes
-            else 0
+            else first_bus
         )
 
     entries = [

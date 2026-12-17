@@ -214,7 +214,7 @@ def _decomp_libs(cause: OutsideTerm) -> _Outcome:
     model = read_libs_electrical(spelled(frames, short=False), _DC_CALENDAR)
     assert model is not None
     tables = entity_tables(
-        build_code_map(_DC_ID_MAP, {}, {}, []),
+        build_code_map(_DC_ID_MAP, frozenset(), {}, []),
         {5: {1: 0, 2: 0}},
         [],
         line_map={},

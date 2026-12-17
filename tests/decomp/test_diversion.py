@@ -264,7 +264,7 @@ def _outflow(
 
 def test_canal_plant_floor_finding_lists_each_record_behind_a_plant_floor() -> None:
     finding = canal_plant_floor_finding(
-        [_outflow(1, 12.0, "UH"), _outflow(1, 30.0, "HQ_164")],
+        [_outflow(43, 12.0, "UH"), _outflow(43, 30.0, "HQ_164")],
         _canal_cadastro(_CANAL_43_TO_34),
         _CANAL_ID_MAP,
     )
@@ -285,17 +285,17 @@ def test_canal_plant_floor_finding_lists_each_record_behind_a_plant_floor() -> N
     ("diversions", "contributions"),
     [
         pytest.param(
-            {}, [_outflow(2, 12.0, "UH")], id="a-plant-without-a-diversion-target"
+            {}, [_outflow(50, 12.0, "UH")], id="a-plant-without-a-diversion-target"
         ),
-        pytest.param(_CANAL_43_TO_34, [_outflow(1, 0.0, "UH")], id="a-floor-of-zero"),
+        pytest.param(_CANAL_43_TO_34, [_outflow(43, 0.0, "UH")], id="a-floor-of-zero"),
         pytest.param(
             _CANAL_43_TO_34,
-            [_outflow(1, 12.0, "UH", axis="turbined")],
+            [_outflow(43, 12.0, "UH", axis="turbined")],
             id="a-bound-on-another-axis",
         ),
         pytest.param(
             {43: (DiversionChannel(downstream=99, limit=None), None)},
-            [_outflow(1, 12.0, "UH")],
+            [_outflow(43, 12.0, "UH")],
             id="a-target-outside-the-case",
         ),
     ],

@@ -64,7 +64,7 @@ from tests._fcf_fixtures import (
     pack_boundary_cuts,
     pack_mapped_cuts,
 )
-from tests.conftest import make_decomp_case, make_decomp_files
+from tests.conftest import fc_register_line, make_decomp_case, make_decomp_files
 
 _MAY = month_key(2026, 5)
 _JUNE = month_key(2026, 6)
@@ -155,6 +155,30 @@ def test_import_boundary_fcf_no_cut_files_is_noop(tmp_path: Path) -> None:
     assert result is None
     assert not (case_dir / "boundary").exists()
     assert [d.code for d in found] == ["boundary-fcf-cut-files-absent"]
+
+
+def test_import_boundary_fcf_cut_files_the_fc_records_name_but_lacks_warns(
+    tmp_path: Path,
+) -> None:
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    dadger = tmp_path / "dadger.rv0"
+    dadger.write_text(fc_register_line("NEWV21", "cortesh.dat"), encoding="latin-1")
+    files = make_decomp_files(tmp_path, dadger=dadger)
+
+    with dx.collect() as found:
+        result = import_boundary_fcf(
+            case_dir,
+            make_decomp_case(files),
+            work_dir=tmp_path / "work",
+            cost_scale_factor=1.0,
+        )
+
+    assert result is None
+    assert not (case_dir / "boundary").exists()
+    assert [(d.code, d.severity) for d in found] == [
+        ("boundary-fcf-cut-files-missing", dx.Severity.WARNING)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -695,11 +719,12 @@ def test_emit_transit_pricing_names_each_plant_and_its_price() -> None:
     mapping = MappingResult(
         cuts=pack_mapped_cuts(()),
         dropped=(),
-        transit=(TransitPricing(0, by_storage=True), TransitPricing(2, False)),
+        transit=(TransitPricing(156, by_storage=True), TransitPricing(169, False)),
     )
+    id_map = make_id_map((156, 158, 169))
 
     with dx.collect() as sink:
-        _emit_transit_pricing(mapping, (156, 158, 169), names=_NAMES)
+        _emit_transit_pricing(mapping, id_map.hydro_code, names=_NAMES)
 
     (transit,) = sink
     assert transit.code == "boundary-fcf-transit-water-priced"
@@ -714,7 +739,9 @@ def test_emit_transit_pricing_names_each_plant_and_its_price() -> None:
 def test_emit_transit_pricing_is_silent_without_transit_slots() -> None:
     with dx.collect() as sink:
         _emit_transit_pricing(
-            MappingResult(cuts=pack_mapped_cuts(()), dropped=()), (156,), names={}
+            MappingResult(cuts=pack_mapped_cuts(()), dropped=()),
+            make_id_map((156,)).hydro_code,
+            names={},
         )
 
     assert sink == []
@@ -724,7 +751,7 @@ def test_emit_unpriced_filling_storage_names_each_plant_and_its_representative_b
     None
 ):
     resolution = CouplingResolution(
-        (HydroCoupling(0, 0, 100.0), HydroCoupling(1, 1, None)),
+        (HydroCoupling(10, 0, 100.0), HydroCoupling(20, 1, None)),
         (),
         (),
         unpriced_fillings=(20,),
@@ -741,7 +768,7 @@ def test_emit_unpriced_filling_storage_names_each_plant_and_its_representative_b
         _emit_unpriced_filling_storage(
             resolution,
             cuts,
-            (10, 20),
+            make_id_map((10, 20)).hydro_code,
             names={10: "PLANT 10", 20: "PLANT 20"},
         )
 
@@ -755,23 +782,28 @@ def test_emit_unpriced_filling_storage_names_each_plant_and_its_representative_b
 
 
 def test_emit_unpriced_filling_storage_is_silent_without_an_unpriced_filling() -> None:
-    resolution = CouplingResolution((HydroCoupling(0, 0, 100.0),), (), ())
+    resolution = CouplingResolution((HydroCoupling(10, 0, 100.0),), (), ())
     cuts = make_boundary_cuts((10,), (make_cut_record(pi_varm=(0.4,)),))
 
     with dx.collect() as sink:
-        _emit_unpriced_filling_storage(resolution, cuts, (10,), names={})
+        _emit_unpriced_filling_storage(
+            resolution, cuts, make_id_map((10,)).hydro_code, names={}
+        )
 
     assert sink == []
 
 
 def test_emit_unpriced_filling_storage_gives_a_zero_beta_without_cut_records() -> None:
     resolution = CouplingResolution(
-        (HydroCoupling(0, 0, None),), (), (), unpriced_fillings=(20,)
+        (HydroCoupling(20, 0, None),), (), (), unpriced_fillings=(20,)
     )
 
     with dx.collect() as sink:
         _emit_unpriced_filling_storage(
-            resolution, make_boundary_cuts((20,), ()), (20,), names={}
+            resolution,
+            make_boundary_cuts((20,), ()),
+            make_id_map((20,)).hydro_code,
+            names={},
         )
 
     (unpriced,) = sink

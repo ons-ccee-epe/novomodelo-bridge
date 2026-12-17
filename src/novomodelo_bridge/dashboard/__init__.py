@@ -13,6 +13,7 @@ from pathlib import Path
 from novomodelo_bridge.core.errors import OutputWriteError
 from novomodelo_bridge.dashboard.data import DashboardData
 from novomodelo_bridge.dashboard.tabs import collect_required_js, get_renderable_tabs
+from novomodelo_bridge.novomodelo.readers import refuse_stale_run_output
 from novomodelo_bridge.ui.html.css import dashboard_css
 from novomodelo_bridge.ui.html.document import build_html
 from novomodelo_bridge.ui.html.js import PLOTLY_TITLE_SHIM_JS, TAB_SWITCH_JS
@@ -24,9 +25,11 @@ def build_dashboard(case_dir: Path, output_path: Path) -> None:
     """Build an interactive HTML dashboard from Novomodelo simulation results.
 
     Raises:
+        StaleRunOutputError: the run output holds a hydro id the case lacks.
         NovomodeloOutputError: from :meth:`DashboardData.load`.
         OutputWriteError: *output_path* could not be written.
     """
+    refuse_stale_run_output(case_dir / "output")
     data = DashboardData.load(case_dir)
 
     renderable = get_renderable_tabs(data)

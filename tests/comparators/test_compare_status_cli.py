@@ -145,6 +145,7 @@ def _invoke_newave(
 def _invoke_decomp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset: ComparisonDataset
 ) -> Any:
+    from novomodelo_bridge.decomp.id_map import DecompIdMap
     from tests.conftest import make_decomp_case
 
     # ``DecompCase.from_directory`` is re-invoked (for manifest hashing) after
@@ -152,7 +153,11 @@ def _invoke_decomp(
     # dataclass instead of trying to discover a deck under the fake ``tmp_path``.
     monkeypatch.setattr(
         "novomodelo_bridge.decomp.case.DecompCase.from_directory",
-        classmethod(lambda cls, _dir: make_decomp_case(Path("decomp"))),
+        classmethod(
+            lambda cls, _dir: make_decomp_case(
+                Path("decomp"), id_map=DecompIdMap(bus_codes=(), bus_names=())
+            )
+        ),
     )
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
