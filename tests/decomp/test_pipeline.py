@@ -1864,7 +1864,7 @@ class TestGnlWiring:
                 thermals=[_gnl_entry(86, "ST.CRUZ NOVA", lead_time_hours=168.0)],
                 past_anticipated_commitments=[],
                 post_study_stages=None,
-                thermal_id_by_code={86: 86},
+                thermal_codes=frozenset({86}),
             ),
         )
 
