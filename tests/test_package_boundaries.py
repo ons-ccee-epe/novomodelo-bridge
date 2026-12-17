@@ -272,7 +272,6 @@ _TYPE_CHECKING_EDGES: frozenset[tuple[str, str]] = frozenset(
         ("cli.compare", "core.diagnostics"),
         ("cli.compare", "newave.case"),
         ("cli.compare", "newave.horizon"),
-        ("cli.compare", "newave.id_map"),
         ("cli.compare", "novomodelo.readers"),
         ("cli.compare_version", "comparators.dataset"),
         ("cli.compare_version", "core.diagnostics"),

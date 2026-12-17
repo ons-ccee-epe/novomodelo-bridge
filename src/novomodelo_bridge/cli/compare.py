@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from novomodelo_bridge.core.diagnostics import Diagnostic
     from novomodelo_bridge.newave.case import NewaveCase
     from novomodelo_bridge.newave.horizon import StudyHorizon
-    from novomodelo_bridge.newave.id_map import NewaveIdMap
     from novomodelo_bridge.novomodelo.readers import StageCount
 
 _LOG = logging.getLogger(__name__)
@@ -186,8 +185,8 @@ def _load_compare_context(
     *,
     command: str,
     args: CompareArgs,
-) -> tuple[NewaveCase, NewaveIdMap]:
-    """Load the source model case and its own id map, whose ids are the codes.
+) -> NewaveCase:
+    """Load the source model case, whose ids are the codes.
 
     Setup for `compare newave`. Builds the parsed case once (so the id-map
     reuses its cached readers) on the horizon the converted case was made
@@ -206,13 +205,11 @@ def _load_compare_context(
     try:
         case = NewaveCase.from_directory(newave_dir)
         require_run_results(newave_dir)
-        id_map = case.id_map
+        case.id_map  # build the id map here, so a deck it refuses exits 1
     except (FileNotFoundError, BridgeError) as exc:
         _fail(command, args, exc, 1)
 
-    case = compared_newave_case(case, novomodelo_output_dir)
-    id_map = case.id_map
-    return case, id_map
+    return compared_newave_case(case, novomodelo_output_dir)
 
 
 def _resolve_compare_formats(command: str, args: CompareArgs) -> set[str]:
@@ -432,15 +429,15 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     # malformed output file): both must stay in the ``except``, or the dropped
     # one crashes with a bare traceback instead of exit 2.
     with dx.collect() as compare_diagnostics:
-        case, deck_id_map = _load_compare_context(
+        case = _load_compare_context(
             newave_dir, novomodelo_output_dir, command="compare newave", args=args
         )
         try:
             case_ids, case_hydro_ids = pair_with_case(
                 read_novomodelo_case_names(novomodelo_output_dir),
-                lambda: deck_entity_names(case, deck_id_map),
+                lambda: deck_entity_names(case, case.id_map),
             )
-            id_map = deck_id_map.with_case_ids(case_ids)
+            id_map = case.id_map.with_case_ids(case_ids)
             alignment = build_entity_alignment(
                 id_map, case, read_novomodelo_lines(novomodelo_output_dir)
             )
