@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -135,6 +136,86 @@ def write_stages_json(
     path = case_dir / "stages.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
+
+
+def write_infofcf_simulation(
+    case_dir: Path,
+    *,
+    scenarios: Sequence[int],
+    stage_blocks: dict[int, list[tuple[int, float]]],
+    bus_ids: Sequence[int],
+    gnl_thermal_ids: Sequence[int],
+    spot_price: Callable[[int, int, int, int], float],
+    generation: Callable[[int, int, int, int], float],
+    probabilities: Sequence[float] | None = None,
+    status: str = "complete",
+) -> Path:
+    """Write a simulation with a price per bus and a generation per GNL thermal
+    for every scenario, stage and block, and return the case's ``output/``.
+
+    *stage_blocks* is as in :func:`write_stages_json`. *spot_price* and
+    *generation* take ``(scenario, stage, block, entity)``. *probabilities*
+    follow *scenarios*, and are null when omitted.
+    """
+    case_dir.mkdir(parents=True, exist_ok=True)
+    write_stages_json(case_dir, stage_blocks)
+    output = case_dir / "output"
+    grid = [
+        (stage_id, block_id)
+        for stage_id, blocks in stage_blocks.items()
+        for block_id, _ in blocks
+    ]
+    for scenario in scenarios:
+        write_sim_entity_partition(
+            output,
+            "buses",
+            scenario,
+            [
+                {
+                    "stage_id": stage_id,
+                    "block_id": block_id,
+                    "bus_id": bus_id,
+                    "spot_price": spot_price(scenario, stage_id, block_id, bus_id),
+                }
+                for stage_id, block_id in grid
+                for bus_id in bus_ids
+            ],
+        )
+        write_sim_entity_partition(
+            output,
+            "thermals",
+            scenario,
+            [
+                {
+                    "stage_id": stage_id,
+                    "block_id": block_id,
+                    "thermal_id": thermal_id,
+                    "generation_mw": generation(
+                        scenario, stage_id, block_id, thermal_id
+                    ),
+                    "is_anticipated": True,
+                }
+                for stage_id, block_id in grid
+                for thermal_id in gnl_thermal_ids
+            ],
+        )
+    _write_json(
+        output / "simulation" / "metadata.json",
+        {"status": status, "scenarios": {"failed": 0}},
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "scenario_id": pa.array(scenarios, type=pa.int32()),
+                "probability": pa.array(
+                    [None] * len(scenarios) if probabilities is None else probabilities,
+                    type=pa.float64(),
+                ),
+            }
+        ),
+        output / "simulation" / "scenario_summary.parquet",
+    )
+    return output
 
 
 def write_entity_bus_json(

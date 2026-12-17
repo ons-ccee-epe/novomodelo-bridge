@@ -259,6 +259,81 @@ def read_novomodelo_scenario_weights(novomodelo_output_dir: Path) -> ScenarioWei
     )
 
 
+@dataclass(frozen=True)
+class SimulationRun:
+    """What ``output/simulation/`` says about the simulation that wrote it.
+
+    ``status`` and ``failed_scenarios`` come from ``metadata.json``, and
+    ``scenario_ids``, ascending, from ``scenario_summary.parquet``. Without
+    its file each holds ``None``, ``0`` and ``None``. Whether the run is
+    complete is the caller's judgment.
+    """
+
+    status: str | None
+    failed_scenarios: int
+    scenario_ids: tuple[int, ...] | None
+
+
+def _read_simulation_metadata(path: Path) -> tuple[str, int]:
+    try:
+        with path.open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise NovomodeloReadError(f"Failed to read {path}") from exc
+    status = data.get("status") if isinstance(data, dict) else None
+    scenarios = data.get("scenarios") if isinstance(data, dict) else None
+    failed = scenarios.get("failed") if isinstance(scenarios, dict) else None
+    if (
+        not isinstance(status, str)
+        or not isinstance(failed, int)
+        or isinstance(failed, bool)
+    ):
+        raise NovomodeloReadError(
+            f'{path}: expected a text "status" and an integer "scenarios.failed"'
+        )
+    return status, failed
+
+
+def _read_simulation_scenario_ids(path: Path) -> tuple[int, ...]:
+    try:
+        ids = pl.read_parquet(path, columns=["scenario_id"])["scenario_id"].cast(
+            pl.Int64
+        )
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        raise NovomodeloReadError(f"Failed to read {path}") from exc
+    if ids.null_count():
+        raise NovomodeloReadError(
+            f"{path}: {ids.null_count()} of {ids.len()} scenarios have no scenario_id"
+        )
+    return tuple(sorted(ids.to_list()))
+
+
+def read_novomodelo_simulation_run(novomodelo_output_dir: Path) -> SimulationRun | None:
+    """The :class:`SimulationRun` of ``output/simulation/``; ``None`` when that
+    directory is absent.
+
+    Emits no diagnostic: a file the directory lacks is the caller's finding.
+
+    Raises:
+        NovomodeloReadError: A present ``metadata.json`` is not a JSON object
+            with a text ``status`` and an integer ``scenarios.failed``, or a
+            present ``scenario_summary.parquet`` has no readable
+            ``scenario_id`` column.
+    """
+    simulation_dir = novomodelo_output_dir / "simulation"
+    if not simulation_dir.is_dir():
+        return None
+    status, failed = None, 0
+    metadata_path = simulation_dir / "metadata.json"
+    if metadata_path.exists():
+        status, failed = _read_simulation_metadata(metadata_path)
+    scenario_ids = None
+    summary_path = simulation_dir / "scenario_summary.parquet"
+    if summary_path.exists():
+        scenario_ids = _read_simulation_scenario_ids(summary_path)
+    return SimulationRun(status, failed, scenario_ids)
+
+
 def read_novomodelo_block_hours(novomodelo_output_dir: Path) -> pl.DataFrame:
     """``stage_id``/``block_id``/``hours`` from ``stages.json`` (empty when absent)."""
     block_hours = _load_block_hours(novomodelo_output_dir)
@@ -1037,6 +1112,42 @@ def read_novomodelo_bus_block_prices(novomodelo_output_dir: Path) -> pl.DataFram
     except Exception as exc:
         raise NovomodeloReadError(
             f"Failed to read the bus simulation rows in {novomodelo_output_dir}"
+        ) from exc
+
+
+def read_novomodelo_thermal_block_generation(
+    novomodelo_output_dir: Path,
+) -> pl.DataFrame:
+    """Novomodelo's MW per (scenario, stage, block, anticipated thermal); empty when absent."""
+    schema = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "block_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "generation_mw": pl.Float64,
+        }
+    )
+    lf = scan_simulation_entity(novomodelo_output_dir, "thermals")
+    if lf is None:
+        return pl.DataFrame(schema=schema)
+    sim_dir = novomodelo_output_dir / "simulation" / "thermals"
+    present = lf.collect_schema().names()
+    missing = [c for c in (*schema, "is_anticipated") if c not in present]
+    if missing:
+        raise NovomodeloReadError(
+            f"The thermal simulation rows in {sim_dir} lack {', '.join(missing)}"
+        )
+    try:
+        return (
+            lf.filter(pl.col("is_anticipated"))
+            .select(list(schema))
+            .collect()
+            .cast(schema)
+        )
+    except Exception as exc:
+        raise NovomodeloReadError(
+            f"Failed to read the thermal simulation rows in {sim_dir}"
         ) from exc
 
 

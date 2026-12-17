@@ -21,6 +21,10 @@ class SourceDeck:
     *reservoir_min_storage_hm3* holds each reservoir plant's minimum storage in
     force at each stage, in hm³, keyed by novomodelo hydro id; a run-of-river
     plant is absent.
+    *bus_codes* and *bus_names* are the subsystem codes and names of the deck's
+    `SB` records (names without surrounding spaces), in the order `convert
+    decomp` numbers the case's buses: bus *i* of the case is the *i*-th entry.
+    The transhipment bus the conversion adds last is not among them.
     """
 
     directory: Path
@@ -29,6 +33,8 @@ class SourceDeck:
     gnl_thermals: tuple[SourceGnlThermal, ...]
     travel_time_codes: tuple[int, ...] = ()
     dormant_codes: tuple[int, ...] = ()
+    bus_codes: tuple[int, ...] = ()
+    bus_names: tuple[str, ...] = ()
     reservoir_min_storage_hm3: Mapping[int, tuple[float, ...]] = field(
         default_factory=dict
     )
@@ -80,6 +86,8 @@ def read_source_deck(directory: Path) -> SourceDeck:
         gnl_thermals=gnl_thermals,
         travel_time_codes=tuple(read_travel_times(case.dadger)),
         dormant_codes=case.id_map.dormant_hydro_codes,
+        bus_codes=case.id_map.bus_codes,
+        bus_names=tuple(name.strip() for name in case.id_map.bus_names),
         reservoir_min_storage_hm3={
             hydro_id: tuple(effective.series(plant.code, "volume_minimo"))
             for hydro_id, plant in hydros.items()

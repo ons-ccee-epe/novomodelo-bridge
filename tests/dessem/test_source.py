@@ -19,7 +19,7 @@ from novomodelo_bridge.decomp.converters.anticipated import (
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import read_case_inputs
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import SourceGnlThermal
 from novomodelo_bridge.dessem.exporters.fcf.core.travel_time import travel_time_plants
-from novomodelo_bridge.dessem.exporters.fcf.source import read_source_deck
+from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck, read_source_deck
 from tests.decomp.test_anticipated import _GlReg, _StubDadgnl, _tg_row
 
 
@@ -30,6 +30,21 @@ def test_revision_comes_from_caso_dat(decomp_mini_deck: Path) -> None:
         deck.revision
         == (decomp_mini_deck / "caso.dat").read_text(encoding="utf-8").split()[0]
     )
+
+
+def test_bus_codes_follow_the_sb_records(decomp_mini_deck: Path) -> None:
+    assert read_source_deck(decomp_mini_deck).bus_codes == (1, 2, 3, 4, 11)
+
+
+def test_bus_names_are_stripped(decomp_mini_deck: Path) -> None:
+    assert read_source_deck(decomp_mini_deck).bus_names == ("SE", "S", "NE", "N", "FC")
+
+
+def test_bus_fields_default_to_empty(tmp_path: Path) -> None:
+    deck = SourceDeck(directory=tmp_path, revision="rv0", hydros={}, gnl_thermals=())
+
+    assert deck.bus_codes == ()
+    assert deck.bus_names == ()
 
 
 def test_hydros_are_keyed_by_dense_id_in_ascending_code_order(
