@@ -390,13 +390,15 @@ def _without_missing_file_note(
     return [d for d in diagnostics if d["code"] != "report-file-missing"]
 
 
-def _assert_thermals_and_buses_unread(diagnostics: list[dict[str, Any]]) -> None:
-    named = [
-        d
-        for d in diagnostics
-        if "buses.json" in json.dumps(d) or "thermals.json" in json.dumps(d)
-    ]
-    assert named == []
+def _fail_if_thermals_or_buses_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run output without hydros is compared without reading the thermals or
+    buses the case would name."""
+
+    def read(*_args: object, **_kwargs: object) -> object:
+        pytest.fail("thermals.json or buses.json was read without a case")
+
+    for reader in ("read_novomodelo_thermals", "read_novomodelo_buses"):
+        monkeypatch.setattr(f"novomodelo_bridge.novomodelo.readers.{reader}", read)
 
 
 class TestCompareDecompReadError:
@@ -616,14 +618,14 @@ class TestCompareDecompCaseIdentity:
             "novomodelo_bridge.decomp.case_identity.deck_entity_names",
             self._never_built,
         )
+        _fail_if_thermals_or_buses_are_read(monkeypatch)
 
-        code, stdout, _ = _invoke_main(
+        code, _, _ = _invoke_main(
             ["compare", "decomp", str(decomp_mini_run), str(output_dir), "--json"],
             monkeypatch,
         )
 
         assert code == 0
-        _assert_thermals_and_buses_unread(json.loads(stdout)["diagnostics"])
 
     def test_output_without_a_case_holding_hydro_0_exits_2(
         self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -892,6 +894,7 @@ class TestCompareNewaveCaseIdentity:
     ) -> None:
         output_dir = tmp_path / "output"
         output_dir.mkdir()
+        _fail_if_thermals_or_buses_are_read(monkeypatch)
 
         code, document = self._compare_json(
             newave_mini_run, output_dir, monkeypatch, self._fake_dataset
@@ -899,7 +902,6 @@ class TestCompareNewaveCaseIdentity:
 
         assert code == 0
         assert document["status"] != "error"
-        _assert_thermals_and_buses_unread(document["diagnostics"])
 
 
 def _compare_failure(name: str) -> Exception:

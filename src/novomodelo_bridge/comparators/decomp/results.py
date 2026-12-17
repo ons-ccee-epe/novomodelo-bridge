@@ -844,7 +844,7 @@ def _line_entity_names(line_meta: list[dict], id_map: DecompIdMap) -> dict[int, 
 def _line_result_comparisons(
     decomp_dir: Path,
     novomodelo_output_dir: Path,
-    id_map: DecompIdMap | None,
+    id_map: DecompIdMap,
     line_meta: list[dict],
     *,
     probabilities: pl.DataFrame | None = None,
@@ -853,13 +853,11 @@ def _line_result_comparisons(
 
     ``newave_code`` is the placeholder ``0``, as on the SIN rows
     (:func:`_energy_balance_frames`): a line joins two subsystems, so no
-    single source-model code fits. Returns ``([], [])`` without *id_map* or
-    the interchange table, and ``([], unresolved)`` when the join yields no
+    single source-model code fits. Returns ``([], [])`` without the
+    interchange table, and ``([], unresolved)`` when the join yields no
     row. The rows of a line on a tied loop come back under the tied-route
     variable (:func:`~novomodelo_bridge.comparators.line_ties.mark_tied_lines`).
     """
-    if id_map is None:
-        return [], []
     effect = "the report leaves out DECOMP's interchange on the lines."
     try:
         source_lines, unresolved = _interc_side(
@@ -2118,7 +2116,7 @@ def _evaporation_result_comparisons(
     decomp_dir: Path,
     novomodelo_output_dir: Path,
     novomodelo_hydro: pl.DataFrame,
-    id_map: DecompIdMap | None,
+    id_map: DecompIdMap,
     names: dict[int, str],
     *,
     probabilities: pl.DataFrame | None = None,
@@ -2132,12 +2130,9 @@ def _evaporation_result_comparisons(
     out of the join and returned, sorted by Novomodelo id, as the second
     element.
 
-    Returns ``([], [])`` without *id_map*, a readable `dec_oper_evap`, a
-    Novomodelo ``evaporation_m3s`` column or the ``stages.json`` hours.
+    Returns ``([], [])`` without a readable `dec_oper_evap`, a Novomodelo
+    ``evaporation_m3s`` column or the ``stages.json`` hours.
     """
-    if id_map is None:
-        return [], []
-
     hydro_codes = _operated_hydro_ids(id_map)
 
     try:
