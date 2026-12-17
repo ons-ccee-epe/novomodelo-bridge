@@ -1735,6 +1735,7 @@ class _AlignedDecompFrames:
 
 def _read_aligned_frames(
     case: DecompCase,
+    id_map: DecompIdMap,
     novomodelo_output_dir: Path,
     *,
     probabilities: pl.DataFrame | None = None,
@@ -1747,7 +1748,6 @@ def _read_aligned_frames(
     than dropped in silence.
     """
     decomp_dir = case.files.dadger.parent
-    id_map = case.id_map
 
     hydro_codes = _operated_hydro_ids(id_map)
     thermal_codes = {code: id_map.thermal_id(code) for code in id_map.thermal_codes}
@@ -1874,7 +1874,9 @@ def _log_decomp_fpha_deck_summary(decomp_dir: Path) -> None:
 # definition (:mod:`.ree_energy`) over relato's REE membership.
 
 
-def _ree_energy_rule(case: DecompCase, membership: pl.DataFrame) -> ReeEnergyRule:
+def _ree_energy_rule(
+    case: DecompCase, id_map: DecompIdMap, membership: pl.DataFrame
+) -> ReeEnergyRule:
     """DECOMP's REE energy rule over *case*'s deck."""
     from novomodelo_bridge.decomp.converters.cadastro import build_effective_cadastro
     from novomodelo_bridge.decomp.converters.rhe_shares import read_ez_fractions
@@ -1882,7 +1884,7 @@ def _ree_energy_rule(case: DecompCase, membership: pl.DataFrame) -> ReeEnergyRul
     effective, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
     return build_ree_energy_rule(
         effective,
-        case.id_map.operated_hydro_codes,
+        id_map.operated_hydro_codes,
         membership,
         read_ez_fractions(case.dadger),
     )
@@ -1957,6 +1959,7 @@ def _decomp_ree_frame(
 
 def _ree_result_comparisons(
     case: DecompCase,
+    id_map: DecompIdMap,
     decomp_dir: Path,
     novomodelo_output_dir: Path,
     *,
@@ -1984,7 +1987,7 @@ def _ree_result_comparisons(
         _emit_unreadable("relato.rvN", decomp_dir, _REE_ENERGY_EFFECT, exc)
         return [], []
 
-    hydro_codes = _operated_hydro_ids(case.id_map)
+    hydro_codes = _operated_hydro_ids(id_map)
     members = set(membership["codigo_usina"].to_list()) if membership.height else set()
     unmapped = sorted(code for code in hydro_codes if code not in members)
     if unmapped:
@@ -2018,7 +2021,7 @@ def _ree_result_comparisons(
         return [], unmapped
 
     try:
-        rule = _ree_energy_rule(case, membership)
+        rule = _ree_energy_rule(case, id_map, membership)
     except ValueError as exc:
         _emit_unreadable("dadger.rvN", decomp_dir, _REE_ENERGY_EFFECT, exc)
         return [], unmapped
@@ -2376,7 +2379,10 @@ def _storage_lookup(
 
 
 def _hv_storage_lookup(
-    case: DecompCase, census: ConstraintCensus, hydro_frame: pl.DataFrame
+    case: DecompCase,
+    id_map: DecompIdMap,
+    census: ConstraintCensus,
+    hydro_frame: pl.DataFrame,
 ) -> dict[tuple[int, int], float]:
     """`_storage_lookup` over *case*'s effective cadastro; empty, with no
     cadastro built, when *census* holds no HV ``VARM`` term."""
@@ -2389,7 +2395,7 @@ def _hv_storage_lookup(
     from novomodelo_bridge.decomp.converters.cadastro import build_effective_cadastro
 
     effective, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
-    return _storage_lookup(hydro_frame, case.id_map, effective)
+    return _storage_lookup(hydro_frame, id_map, effective)
 
 
 @dataclass(frozen=True)
@@ -2479,6 +2485,7 @@ _GC_LHS_SCHEMA = {
 
 def _generic_constraint_lhs_decomp(
     case: DecompCase,
+    id_map: DecompIdMap,
     gc_constraints: list[dict],
     *,
     probabilities: pl.DataFrame | None = None,
@@ -2534,7 +2541,7 @@ def _generic_constraint_lhs_decomp(
             "QDES": _stage_frame_to_lookup(hydro_frame, "vazao_desviada_m3s"),
             "QVER": _stage_frame_to_lookup(hydro_frame, "vazao_vertida_m3s"),
         },
-        storage=_hv_storage_lookup(case, census, hydro_frame),
+        storage=_hv_storage_lookup(case, id_map, census, hydro_frame),
     )
     rhe_lhs = _rhe_lhs_lookup(
         _dec_oper_rhesoft_frame(decomp_dir), probabilities=probabilities
@@ -2691,6 +2698,7 @@ class _OverviewCostFields(TypedDict):
 
 def _overview_cost_fields(
     case: DecompCase,
+    id_map: DecompIdMap,
     decomp_dir: Path,
     novomodelo_output_dir: Path,
     nw_sin: pl.DataFrame,
@@ -2709,7 +2717,6 @@ def _overview_cost_fields(
     )
     from novomodelo_bridge.decomp.load import dp_block_loads
 
-    id_map = case.id_map
     dp_loads = dp_block_loads(case.dadger, id_map, case.calendar)
     curves = deficit_curves(case.dadger, case.calendar, dp_loads, id_map)
     by_bus = {
@@ -2786,7 +2793,11 @@ class _GenericConstraintFields(TypedDict):
 
 
 def _generic_constraint_fields(
-    case: DecompCase, novomodelo_output_dir: Path, *, probabilities: pl.DataFrame
+    case: DecompCase,
+    id_map: DecompIdMap,
+    novomodelo_output_dir: Path,
+    *,
+    probabilities: pl.DataFrame,
 ) -> _GenericConstraintFields:
     """Both models' generic-constraint LHS and their bounds."""
     from novomodelo_bridge.comparators.constraints import (
@@ -2802,7 +2813,7 @@ def _generic_constraint_fields(
     if gc_constraints:
         gc_lhs_cb = evaluate_lhs_novomodelo(gc_resolved, novomodelo_output_dir)
         gc_lhs_nw = _generic_constraint_lhs_decomp(
-            case, gc_constraints, probabilities=probabilities
+            case, id_map, gc_constraints, probabilities=probabilities
         )
     else:
         gc_lhs_cb = pl.DataFrame()
@@ -2907,10 +2918,11 @@ def build_decomp_dataset(
     from novomodelo_bridge.decomp.case import DecompCase
 
     case = DecompCase.from_directory(decomp_dir, case_ids=case_ids)
+    id_map = case.id_map
     probabilities = _scenario_probabilities(decomp_dir)
 
     aligned = _read_aligned_frames(
-        case, novomodelo_output_dir, probabilities=probabilities
+        case, id_map, novomodelo_output_dir, probabilities=probabilities
     )
     results = _aligned_result_comparisons(aligned)
 
@@ -2920,7 +2932,7 @@ def build_decomp_dataset(
     line_results, unresolved_lines = _line_result_comparisons(
         decomp_dir,
         novomodelo_output_dir,
-        case.id_map,
+        id_map,
         line_meta,
         probabilities=probabilities,
     )
@@ -2928,7 +2940,7 @@ def build_decomp_dataset(
     results = merge_shared_plant_buses(results, novomodelo_output_dir)
 
     cost_fields = _overview_cost_fields(
-        case, decomp_dir, novomodelo_output_dir, aligned.nw_sin
+        case, id_map, decomp_dir, novomodelo_output_dir, aligned.nw_sin
     )
     performance_fields = _performance_fields(decomp_dir, novomodelo_output_dir, aligned)
     novomodelo_hydro_meta = _merge_hydro_bus_ids(
@@ -2937,12 +2949,18 @@ def build_decomp_dataset(
     )
 
     operating_points = compare_operating_points(
-        decomp_dir, case, novomodelo_output_dir, probabilities, aligned.hydro_names
+        decomp_dir,
+        case,
+        id_map,
+        novomodelo_output_dir,
+        probabilities,
+        aligned.hydro_names,
     )
     _log_decomp_fpha_deck_summary(decomp_dir)
 
     ree_results, unmapped_ree = _ree_result_comparisons(
         case,
+        id_map,
         decomp_dir,
         novomodelo_output_dir,
         probabilities=probabilities,
@@ -2954,14 +2972,14 @@ def build_decomp_dataset(
         decomp_dir,
         novomodelo_output_dir,
         aligned.novomodelo_hydro,
-        case.id_map,
+        id_map,
         aligned.hydro_names,
         probabilities=probabilities,
     )
     results.extend(evaporation_results)
 
     constraint_fields = _generic_constraint_fields(
-        case, novomodelo_output_dir, probabilities=probabilities
+        case, id_map, novomodelo_output_dir, probabilities=probabilities
     )
 
     pct = PercentileData(

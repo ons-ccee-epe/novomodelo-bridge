@@ -1002,7 +1002,10 @@ def test_a_partial_relato_costs_only_the_sections_of_its_missing_tables(
         probabilities = _scenario_probabilities(tmp_path)
         convergence = _decomp_convergence_frame(tmp_path)
         ree, _ = _ree_result_comparisons(
-            make_decomp_case(tmp_path, id_map=_ree_id_map()), tmp_path, tmp_path
+            (case := make_decomp_case(tmp_path, id_map=_ree_id_map())),
+            case.id_map,
+            tmp_path,
+            tmp_path,
         )
 
     assert nw_costs == {}
@@ -1352,7 +1355,8 @@ class TestBuildDecompDatasetCosts:
         )
 
         fields = _overview_cost_fields(
-            DecompCase.from_directory(decomp_mini_deck),
+            (case := DecompCase.from_directory(decomp_mini_deck)),
+            case.id_map,
             decomp_mini_deck,
             tmp_path,
             pl.DataFrame(),

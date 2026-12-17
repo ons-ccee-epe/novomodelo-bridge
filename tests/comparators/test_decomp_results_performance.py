@@ -478,7 +478,10 @@ def test_a_missing_relato_is_one_note_across_every_relato_reader(
         _decomp_convergence_frame(tmp_path)
         _decomp_tim_iterations(tmp_path)
         _ree_result_comparisons(
-            make_decomp_case(tmp_path, id_map=_ree_id_map()), tmp_path, tmp_path
+            (case := make_decomp_case(tmp_path, id_map=_ree_id_map())),
+            case.id_map,
+            tmp_path,
+            tmp_path,
         )
 
     assert len(collected) == 3

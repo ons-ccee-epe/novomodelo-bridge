@@ -290,6 +290,7 @@ _TYPE_CHECKING_EDGES: frozenset[tuple[str, str]] = frozenset(
         ("cli.verdict", "core.diagnostics"),
         ("comparators.analyze", "comparators.newave.alignment"),
         ("comparators.decomp.operating_points", "decomp.case"),
+        ("comparators.decomp.operating_points", "decomp.id_map"),
         ("comparators.decomp.ree_energy", "decomp.converters.cadastro"),
         ("comparators.decomp.results", "comparators.dataset"),
         ("comparators.decomp.results", "core.bus_deficit"),

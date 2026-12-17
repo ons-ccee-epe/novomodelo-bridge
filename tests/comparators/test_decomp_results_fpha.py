@@ -127,7 +127,7 @@ class TestBuildDecompDatasetOperatingPoints:
 
         build_decomp_dataset(decomp_dir, novomodelo_dir)
 
-        ((source, _case, novomodelo, _probabilities, names),) = calls
+        ((source, _case, _id_map, novomodelo, _probabilities, names),) = calls
         assert (source, novomodelo) == (decomp_dir, novomodelo_dir)
         assert names == _aligned_fixture().hydro_names
 

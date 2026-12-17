@@ -287,7 +287,9 @@ class TestGenericConstraintLhsDecomp:
     def test_no_constraints_returns_empty_schema(self, tmp_path: Path) -> None:
         case = make_decomp_case(tmp_path)
 
-        result = _generic_constraint_lhs_decomp(case, [])
+        result = _generic_constraint_lhs_decomp(
+            case, DecompIdMap(bus_codes=(), bus_names=()), []
+        )
 
         assert result.schema == _GC_LHS_SCHEMA
         assert result.is_empty()
@@ -329,7 +331,7 @@ class TestGenericConstraintLhsDecomp:
             lambda *_a, **_k: pl.DataFrame(),
         )
 
-        result = _generic_constraint_lhs_decomp(case, [_gc(0, "RE_401")])
+        result = _generic_constraint_lhs_decomp(case, case.id_map, [_gc(0, "RE_401")])
 
         row = result.row(0, named=True)
         assert row["constraint_id"] == 0
@@ -379,7 +381,7 @@ class TestGenericConstraintLhsDecomp:
             lambda *_a, **_k: pl.DataFrame(),
         )
 
-        result = _generic_constraint_lhs_decomp(case, [_gc(0, "RE_402")])
+        result = _generic_constraint_lhs_decomp(case, case.id_map, [_gc(0, "RE_402")])
 
         assert [r["lhs_value"] for r in result.to_dicts()] == [300.0, 400.0]
 
@@ -434,7 +436,7 @@ class TestGenericConstraintLhsDecomp:
             lambda *_a, **_k: (_effective(10, (30.0, 50.0)), None),
         )
 
-        result = _generic_constraint_lhs_decomp(case, [_gc(3, "HV_9001")])
+        result = _generic_constraint_lhs_decomp(case, case.id_map, [_gc(3, "HV_9001")])
 
         assert result.to_dicts() == [
             {"constraint_id": 3, "stage_id": 0, "lhs_value": 150.0},
@@ -485,7 +487,7 @@ class TestGenericConstraintLhsDecomp:
             encoding="utf-8",
         )
 
-        result = _generic_constraint_lhs_decomp(case, [_gc(7, "RHE_115")])
+        result = _generic_constraint_lhs_decomp(case, case.id_map, [_gc(7, "RHE_115")])
 
         rows = result.to_dicts()
         assert len(rows) == 1
@@ -538,7 +540,7 @@ class TestGenericConstraintLhsDecomp:
             lambda *_a, **_k: pl.DataFrame(),
         )
 
-        result = _generic_constraint_lhs_decomp(case, [_gc(2, "RE_405")])
+        result = _generic_constraint_lhs_decomp(case, case.id_map, [_gc(2, "RE_405")])
 
         assert result.is_empty()
 
@@ -563,7 +565,7 @@ class TestGenericConstraintLhsDecomp:
             lambda *_a, **_k: pl.DataFrame(),
         )
 
-        result = _generic_constraint_lhs_decomp(case, [_gc(9, "VminOP_1")])
+        result = _generic_constraint_lhs_decomp(case, case.id_map, [_gc(9, "VminOP_1")])
 
         assert result.is_empty()
 
@@ -595,7 +597,7 @@ class TestGenericConstraintLhsDecomp:
             lambda *_a, **_k: pl.DataFrame(),
         )
 
-        result = _generic_constraint_lhs_decomp(case, [_gc(0, "RE_401")])
+        result = _generic_constraint_lhs_decomp(case, case.id_map, [_gc(0, "RE_401")])
 
         assert result.is_empty()
 

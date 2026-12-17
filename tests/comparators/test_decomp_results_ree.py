@@ -165,7 +165,7 @@ class TestReeResultComparisons:
         _patch_ree_sources(monkeypatch)
 
         results, unmapped = _ree_result_comparisons(
-            _ree_case(tmp_path), tmp_path, tmp_path
+            (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
         )
 
         assert unmapped == []
@@ -192,7 +192,8 @@ class TestReeResultComparisons:
         _patch_ree_sources(monkeypatch)
 
         results, _ = _ree_result_comparisons(
-            _ree_case(tmp_path),
+            (case := _ree_case(tmp_path)),
+            case.id_map,
             tmp_path,
             tmp_path,
             stage_hours={0: MEAN_MONTH_HOURS / 2},
@@ -215,7 +216,7 @@ class TestReeResultComparisons:
 
         with dx.collect() as collected:
             results, unmapped = _ree_result_comparisons(
-                _ree_case(tmp_path, id_map), tmp_path, tmp_path
+                (case := _ree_case(tmp_path, id_map)), case.id_map, tmp_path, tmp_path
             )
 
         assert unmapped == [30]
@@ -239,7 +240,7 @@ class TestReeResultComparisons:
 
         with dx.collect() as collected:
             results, unmapped = _ree_result_comparisons(
-                _ree_case(tmp_path, id_map), tmp_path, tmp_path
+                (case := _ree_case(tmp_path, id_map)), case.id_map, tmp_path, tmp_path
             )
 
         assert unmapped == []
@@ -255,7 +256,7 @@ class TestReeResultComparisons:
         gap: one missing-file note and an empty result."""
         with dx.collect() as collected:
             results, unmapped = _ree_result_comparisons(
-                _ree_case(tmp_path), tmp_path, tmp_path
+                (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
@@ -274,7 +275,7 @@ class TestReeResultComparisons:
 
         with dx.collect() as collected:
             results, unmapped = _ree_result_comparisons(
-                _ree_case(tmp_path), tmp_path, tmp_path
+                (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
@@ -294,7 +295,7 @@ class TestReeResultComparisons:
 
         with dx.collect() as collected:
             results, unmapped = _ree_result_comparisons(
-                _ree_case(tmp_path), tmp_path, tmp_path
+                (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
@@ -317,7 +318,7 @@ class TestReeResultComparisons:
 
         with dx.collect() as collected:
             results, unmapped = _ree_result_comparisons(
-                _ree_case(tmp_path), tmp_path, tmp_path
+                (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
@@ -340,7 +341,7 @@ class TestReeResultComparisons:
 
         with dx.collect() as collected:
             results, unmapped = _ree_result_comparisons(
-                _ree_case(tmp_path), tmp_path, tmp_path
+                (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
