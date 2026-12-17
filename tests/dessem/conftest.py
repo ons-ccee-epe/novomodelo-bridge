@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from novomodelo_bridge.core.case_identity import EntityNames
 from novomodelo_bridge.decomp.case_identity import SourceHydro
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BlockInfo,
@@ -299,7 +300,10 @@ def synthetic_source(tmp_path: Path) -> SourceDeck:
             103: SourceHydro(code=103, name="UHE_C"),
         },
         gnl_thermals=(SourceGnlThermal(code=86, name="GNL_A", lag_months=3),),
-        buses={1: "SE", 2: "S", 3: "NE", 4: "N", 6: "IV", 11: "FC"},
+        names=EntityNames(
+            hydros={101: "UHE_A", 102: "UHE_B", 103: "UHE_C"},
+            buses={1: "SE", 2: "S", 3: "NE", 4: "N", 6: "IV", 11: "FC"},
+        ),
     )
 
 
