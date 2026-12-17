@@ -44,6 +44,7 @@ from novomodelo_bridge.core.generic_constraint_builder import (
 )
 from novomodelo_bridge.core.libs_index import unread_lines_diagnostic
 from novomodelo_bridge.core.pandas_utils import as_float, as_int
+from novomodelo_bridge.core.plant_start_dates import apply_start_dates
 from novomodelo_bridge.core.source_text import tab_character_diagnostic
 from novomodelo_bridge.core.tolerances import beyond_written_precision
 from novomodelo_bridge.decomp import (
@@ -1181,6 +1182,7 @@ def _convert_thermals_with_gnl(
             "GNL anticipated thermals emitted from dadgnl: %d",
             len(gnl.thermals),
         )
+    apply_start_dates("thermal", thermals_dict["thermals"], logger=_LOG)
     water_bucket_stages = _water_bucket_stages(
         case.calendar[-1].end_date, travel_time_hours
     )
@@ -1348,6 +1350,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
         ),
         filling=filling,
     )
+    apply_start_dates("hydro", artifacts.hydros_dict["hydros"], logger=_LOG)
     # hydros.json is written after the bound tables are resolved (below): its
     # diversion channels follow the resolved diversion bounds.
     lines_doc, line_bounds = network_conv.convert_lines_with_itaipu_link(case, id_map)

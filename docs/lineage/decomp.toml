@@ -719,7 +719,7 @@ summary = "Uma térmica por `codigo_usina` de `CT`, com os valores do estágio 1
   path = "thermals[].operational_start_date"
   from = [ { file = "dadger", register = "DT", item = "dia, mes, ano" } ]
   status = "derived"
-  how = "Data de início do estudo."
+  how = "Data de entrada em operação registrada no bridge para o código e o nome da usina (SIGA e demais fontes públicas; início previsto no PMO para as futuras), também para as GNL. Usina sem registro, ou cujo código está registrado com outro nome: data de início do estudo, com nota. É chave de ordenação, não porta de entrada em operação."
 
   [[output.field]]
   path = "thermals[].bus_id"
@@ -1384,7 +1384,7 @@ summary = "Uma entrada por usina hidráulica convertida (registro `UH` com `volu
     { file = "dadger", register = "UH", item = "estagio_inicio_producao" },
   ]
   status = "derived"
-  how = "Data de início do estudo (`DT`), em ISO 8601, para toda usina operada que produz desde o primeiro estágio. Uma usina com `volume_morto_inicial` que só produz depois dele (`estagio_inicio_producao` maior que 1) leva a data de início desse estágio (`DT` mais as durações de `DP` dos estágios anteriores), o mesmo estágio de `hydros[].entry_stage_id`. Uma usina marcada `NW`, ou que entra depois do último estágio, leva a data de fim do último estágio, isto é, o fim do horizonte."
+  how = "Data de entrada em operação registrada no bridge para o código e o nome da usina (SIGA e demais fontes públicas; início previsto no PMO para as futuras). Usina sem registro, ou cujo código está registrado com outro nome, leva, com nota, a data derivada do deck: início do estudo (`DT`) para a que produz desde o primeiro estágio. Uma usina com `volume_morto_inicial` que só produz depois dele (`estagio_inicio_producao` maior que 1) leva a data de início desse estágio (`DT` mais as durações de `DP` dos estágios anteriores), o mesmo estágio de `hydros[].entry_stage_id`. Uma usina marcada `NW`, ou que entra depois do último estágio, leva a data de fim do último estágio, isto é, o fim do horizonte."
 
   [[output.field]]
   path = "hydros[].entry_stage_id"
