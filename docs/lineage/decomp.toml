@@ -3378,7 +3378,7 @@ summary = "Uma linha por (restrição genérica, estágio, patamar) com limite e
 [[output]]
 path = "boundary/"
 kind = "checkpoint"
-when = "escrito por padrão pela CLI após a conversão, quando o deck declara `cortesh.dat` e `cortes*.dat` (registro `FC` ou busca por nome) e o novomodelo-python instalado passa na sonda de escrita e releitura do checkpoint; `--no-fcf` e `--dry-run` pulam a importação, e um deck sem arquivos de cortes converte sem fronteira (nota informativa)"
+when = "escrito por padrão pela CLI após a conversão, quando o deck declara `cortesh.dat` e `cortes*.dat` (registro `FC` ou busca por nome) e o novomodelo-python instalado passa na sonda de escrita e releitura do checkpoint; `--no-fcf` e `--dry-run` pulam a importação, e um deck sem os dois arquivos de cortes converte sem fronteira: com uma nota informativa quando não tem registro `FC`, com um aviso quando seus registros `FC` nomeiam arquivos ausentes"
 module = "src/novomodelo_bridge/decomp/fcf/importer.py"
 reads = [
   { file = "cortesh" },
