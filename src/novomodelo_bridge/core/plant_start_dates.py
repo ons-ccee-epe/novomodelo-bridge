@@ -97,11 +97,17 @@ def _unregistered_row(plant_type: PlantType, entry: Mapping[str, Any]) -> list[A
     return [code, entry["name"], registered_name, entry["operational_start_date"]]
 
 
+_UNREGISTERED_CODES: Mapping[PlantType, str] = {
+    "hydro": "hydro-start-date-unregistered",
+    "thermal": "thermal-start-date-unregistered",
+}
+
+
 def _unregistered_diagnostic(
     plant_type: PlantType, rows: Sequence[list[Any]]
 ) -> Diagnostic:
     return Diagnostic(
-        code=f"{plant_type}-start-date-unregistered",
+        code=_UNREGISTERED_CODES[plant_type],
         severity=Severity.INFO,
         category="Start dates",
         title=f"{plant_type.capitalize()} plants without a registered start date "
