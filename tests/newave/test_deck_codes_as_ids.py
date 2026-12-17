@@ -12,6 +12,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pyarrow.parquet as pq
 import pytest
 
 from novomodelo_bridge.core.errors import FieldParseError
@@ -49,6 +50,9 @@ _LEAVING_THERMAL = 1
 _BEFORE_THE_STUDY = (2026, 1)
 _HYDRO_BOUNDS = "constraints/hydro_bounds.parquet"
 _THERMAL_BOUNDS = "constraints/thermal_bounds.parquet"
+#: One set of values per stage for every hydro, scaled by ``PROD_MEDIA_SIN``,
+#: which counts an entering hydro from its first machine's stage on.
+_SIN_PENALTIES = "constraints/penalty_overrides_hydro.parquet"
 
 type _Month = tuple[int, int]
 
@@ -493,6 +497,17 @@ def test_a_hydro_that_enters_leaves_the_plants_it_does_not_drain_into_as_they_we
     )
 
 
+def _sin_penalty_values_by_stage(case_dir: Path) -> dict[int, set[tuple]]:
+    """The distinct values the SIN-uniform penalties give a hydro, by stage."""
+    path = case_dir / _SIN_PENALTIES
+    by_stage: dict[int, set[tuple]] = {}
+    if not path.exists():
+        return by_stage
+    for row in pq.read_table(path).drop_columns(["hydro_id"]).to_pylist():
+        by_stage.setdefault(row["stage_id"], set()).add(tuple(sorted(row.items())))
+    return by_stage
+
+
 @pytest.mark.parametrize("other", ["a_year_later", "before_the_study"])
 def test_moving_the_date_a_hydro_enters_changes_no_other_hydro(
     dated_cases: dict[str, Path], other: str
@@ -506,8 +521,18 @@ def test_moving_the_date_a_hydro_enters_changes_no_other_hydro(
         case_dir, "hydros", others
     )
     assert_tables_agree_on(
-        case_dir, moved_dir, "hydro_id", others, columns_may_differ=True
+        case_dir,
+        moved_dir,
+        "hydro_id",
+        others,
+        columns_may_differ=True,
+        skip={_SIN_PENALTIES},
     )
+    for directory in (case_dir, moved_dir):
+        assert all(
+            len(values) == 1
+            for values in _sin_penalty_values_by_stage(directory).values()
+        )
 
 
 def test_moving_the_date_a_hydro_enters_changes_its_bounds_between_the_two_dates_only(
