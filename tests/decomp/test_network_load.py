@@ -56,7 +56,7 @@ def _single_stage_calendar(start_date: date) -> list[OperativeStage]:
 
 
 class _StubDadger:
-    """Minimal Dadger stand-in carrying sb/cd/dp/ia DataFrames."""
+    """Minimal Dadger stand-in carrying sb/cd/dp/ia DataFrames and empty uh/ct."""
 
     def __init__(
         self,
@@ -78,6 +78,12 @@ class _StubDadger:
 
     def ia(self, df: bool = False) -> pd.DataFrame | None:
         return self._ia
+
+    def uh(self, df: bool = False) -> None:
+        return None
+
+    def ct(self, df: bool = False) -> None:
+        return None
 
 
 def _cd_frame(
@@ -162,7 +168,13 @@ class TestDecompIdMap:
 
     def test_reserved_name_rejected(self) -> None:
         with pytest.raises(UnsupportedSourceError, match="named IV") as raised:
-            DecompIdMap(bus_codes=(1, 2), bus_names=("SE", "IV"))
+            DecompIdMap.from_dadger(
+                _StubDadger(
+                    sb=pd.DataFrame(
+                        {"codigo_submercado": [1, 2], "nome_submercado": ["SE", "IV"]}
+                    )
+                )
+            )
         assert (raised.value.path, raised.value.field) == (
             "dadger.rvN",
             "SB nome_submercado",
