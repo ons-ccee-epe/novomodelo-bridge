@@ -878,7 +878,7 @@ def make_case(files_or_tmp: NewaveFiles | Path, **parsed: Any) -> NewaveCase:
     case = NewaveCase(files=files)
     for name, value in parsed.items():
         case.__dict__[name] = value
-    # ``case.active_hydros``/``case.id_map`` now consult the hidr cadastro to
+    # ``case.active_hydros``/``case.id_map`` consult the hidr cadastro to
     # decide which orphaned FICT reservoirs to keep. Tests that don't exercise
     # that path get a default empty-cadastro hidr so those accessors don't try
     # to read a real binary hidr.dat (an empty cadastro keeps the historical
@@ -1312,7 +1312,7 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
     """Return patch context managers for all converter functions.
 
     The parsed case is mocked at ``NewaveCase.from_directory``; its ``id_map``
-    is the supplied ``fake_id_map`` (the pipeline now reads ``case.id_map``).
+    is the supplied ``fake_id_map`` (the pipeline reads ``case.id_map``).
     """
     fake_case = MagicMock()
     fake_case.id_map = fake_id_map
