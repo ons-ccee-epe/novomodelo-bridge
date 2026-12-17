@@ -1973,6 +1973,16 @@ class TestNcsShortenedHorizon:
             assert one_short[t] == pytest.approx(0.5 + window_stage / 100)
             assert one_short[t] != 0.2
 
+    def test_a_zero_ncs_factor_is_written_as_zero(self, tmp_path) -> None:
+        ncs = _ncs_rows(1, range(36), lambda s: 200.0)
+        factors = _ncs_factor_rows(range(36), lambda s: 0.0 if s % 2 == 0 else 0.8)
+        case = self._make_case(tmp_path, ncs, factors, None)
+
+        written = self._factors(case)
+
+        for s in range(36):
+            assert written[s] == (0.0 if s % 2 == 0 else 0.8)
+
 
 # ---------------------------------------------------------------------------
 # Penalties conversion

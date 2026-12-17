@@ -2775,7 +2775,7 @@ summary = "Fatores por patamar (p.u.) da geração não simulada de `patamar.dat
     { file = "patamar", item = "usinas_nao_simuladas · codigo_submercado" },
     { file = "patamar", item = "usinas_nao_simuladas · indice_bloco" },
   ]
-  how = "Fator (p.u.) do patamar para o bloco no mês do estágio. No pós-estudo, e em meses de estudo sem registro, usa o último ano com dado no mesmo mês-calendário; 1.0 quando ausente. Piso de 1e-6."
+  how = "Fator (p.u.) do patamar para o bloco no mês do estágio. No pós-estudo, e em meses de estudo sem registro, usa o último ano com dado no mesmo mês-calendário; 1.0 quando ausente."
 
 # ---------------------------------------------------------------------------
 # scenarios/non_controllable_stats.parquet

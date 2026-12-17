@@ -1740,7 +1740,7 @@ def convert_ncs_factors(
                 block_factors.append(
                     {
                         "block_id": block_id,
-                        "factor": max(factor, 1e-6),
+                        "factor": factor,
                     }
                 )
 

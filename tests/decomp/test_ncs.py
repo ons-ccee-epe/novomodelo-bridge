@@ -206,7 +206,8 @@ class TestFactors:
             )
             assert weighted == pytest.approx(stage.total_hours, rel=1e-12)
 
-    def test_an_idle_block_under_a_positive_mean_is_reported_per_source(self) -> None:
+    def test_an_idle_block_under_a_positive_mean_is_written_as_zero(self) -> None:
+        calendar = _calendar()
         frame = pd.DataFrame(
             [
                 {
@@ -222,12 +223,15 @@ class TestFactors:
         with collect() as found:
             doc = convert_ncs_factors(_case(_StubDadger(frame)), _ID_MAP)
 
-        first = doc["non_controllable_factors"][0]["block_factors"][0]["factor"]
-        assert 0.0 < first < 1e-6
-        [diagnostic] = found
-        assert diagnostic.code == "decomp-ncs-zero-block-factor"
-        assert diagnostic.table is not None
-        assert diagnostic.table.rows == [["SOLAR_1", "0-2"]]
+        assert found == []
+        for entry in doc["non_controllable_factors"]:
+            assert entry["block_factors"][0]["factor"] == 0.0
+            stage = calendar[entry["stage_id"]]
+            weighted = sum(
+                bf["factor"] * stage.block_hours[bf["block_id"]]
+                for bf in entry["block_factors"]
+            )
+            assert weighted == pytest.approx(stage.total_hours, rel=1e-12)
 
 
 class _StubRenovaveis:

@@ -642,7 +642,7 @@ Perfil por patamar de cada fonte não controlável nos estágios de média posit
 | `non_controllable_factors[].ncs_id` | `dadger.rvN` › `PQ` › `codigo_submercado`, `dadger.rvN` › `PQ` › `nome`, `renovaveis*` › `PEE-GER-PER-PAT-CEN · codigo_pee`, `renovaveis*` › `PEE-GER-PER-PAT · codigo_pee` *(derivado)* | O mesmo id de `non_controllable_stats.parquet`: séries `PQ` ordenadas por (`codigo_submercado`, `nome`) e depois os parques `PEE` por `codigo_pee`. |
 | `non_controllable_factors[].stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | Índice 0-based do estágio. |
 | `non_controllable_factors[].block_factors[].block_id` | `dadger.rvN` › `DP` › `numero_patamares` *(derivado)* | Índice 0-based do patamar, na ordem dos campos `geracao` do `PQ` ou do `patamar` do `PEE-GER-PER-PAT-CEN` / `PEE-GER-PER-PAT`. |
-| `non_controllable_factors[].block_factors[].factor` | `dadger.rvN` › `PQ` › `geracao`, `dadger.rvN` › `DP` › `duracao`, `renovaveis*` › `PEE-GER-PER-PAT-CEN · geracao`, `renovaveis*` › `PEE-GER-PER-PAT · geracao` | `geracao_b / média do estágio` por patamar; a invariante `Σ_b fator_b·duracao_b = horas do estágio` é verificada. Um patamar de geração zero sob média positiva recebe 1e-9, porque o esquema do novomodelo exige fator > 0 (aviso com a contagem). |
+| `non_controllable_factors[].block_factors[].factor` | `dadger.rvN` › `PQ` › `geracao`, `dadger.rvN` › `DP` › `duracao`, `renovaveis*` › `PEE-GER-PER-PAT-CEN · geracao`, `renovaveis*` › `PEE-GER-PER-PAT · geracao` | `geracao_b / média do estágio` por patamar; a invariante `Σ_b fator_b·duracao_b = horas do estágio` é verificada. Um patamar sem geração sob média positiva recebe fator 0. |
 
 ### `scenarios/external_ncs_scenarios.parquet`
 

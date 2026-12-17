@@ -2908,7 +2908,7 @@ summary = "Perfil por patamar de cada fonte não controlável nos estágios de m
     { file = "dadger", register = "DP", item = "duracao" },
     { file = "renovaveis", item = "PEE-GER-PER-PAT-CEN · geracao" }, { file = "renovaveis", item = "PEE-GER-PER-PAT · geracao" },
   ]
-  how = "`geracao_b / média do estágio` por patamar; a invariante `Σ_b fator_b·duracao_b = horas do estágio` é verificada. Um patamar de geração zero sob média positiva recebe 1e-9, porque o esquema do novomodelo exige fator > 0 (aviso com a contagem)."
+  how = "`geracao_b / média do estágio` por patamar; a invariante `Σ_b fator_b·duracao_b = horas do estágio` é verificada. Um patamar sem geração sob média positiva recebe fator 0."
 
 # ---------------------------------------------------------------------------
 # scenarios/external_ncs_scenarios.parquet

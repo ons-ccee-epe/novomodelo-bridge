@@ -33,6 +33,11 @@ links are cobre-bridge's.
   in `system/hydros.json` and `system/thermals.json`. The dates reorder the
   plants and the inflow draws, so results change; reconvert. A note lists the
   plants the bridge has no date for, which keep a date taken from the deck.
+- **`convert decomp` and `convert newave` write a zero NCS block factor as
+  `0.0`** in `scenarios/non_controllable_factors.json`, so a source idle in a
+  block (solar in the light block) keeps its real zero there; it was written as
+  a tiny positive factor before. Reconvert such decks. The converted case needs
+  a novomodelo release that accepts a zero factor.
 
 #### Compare and dashboard
 
