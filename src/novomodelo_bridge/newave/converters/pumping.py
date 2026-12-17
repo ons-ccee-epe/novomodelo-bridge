@@ -118,18 +118,16 @@ def read_pumping_inputs(case: NewaveCase) -> PumpingInputs | None:
     return PumpingInputs(stations=merged, limits=limits_df)
 
 
-def pumping_station_id_map(inputs: PumpingInputs) -> dict[int, int]:
-    """The id of each pumping station by its ``codigo_estacao``: the code
-    itself, so a station's id does not depend on the other stations."""
-    codes = sorted(int(c) for c in inputs.stations["codigo_estacao"])
-    return {code: code for code in codes}
+def pumping_station_codes(inputs: PumpingInputs) -> frozenset[int]:
+    """The ``codigo_estacao`` of each pumping station. A station's id is its
+    code, so it does not depend on the other stations."""
+    return frozenset(int(c) for c in inputs.stations["codigo_estacao"])
 
 
 def convert_pumping_stations(
     case: NewaveCase,
     id_map: NewaveIdMap,
     inputs: PumpingInputs | None,
-    station_ids: dict[int, int],
 ) -> dict:
     """Generate system/pumping_stations.json dict.
 
@@ -153,7 +151,7 @@ def convert_pumping_stations(
         destination = int(row["codigo_usina_destino"])
         stations.append(
             {
-                "id": station_ids[code],
+                "id": code,
                 "name": name,
                 "operational_start_date": op_date,
                 "bus_id": id_map.bus_id(int(row["codigo_submercado"])),
@@ -211,7 +209,7 @@ def _covers(start: date, end: date | None, stage_date: date) -> bool:
 def convert_pumping_bounds(
     case: NewaveCase,
     inputs: PumpingInputs | None,
-    station_ids: dict[int, int],
+    pumping_codes: frozenset[int],
 ) -> pa.Table | None:
     """The ``constraints/pumping_bounds.parquet`` table: each limit row bounds the
     stages its ``data_inicio`` to ``data_fim`` covers (to the horizon's end
@@ -231,10 +229,9 @@ def convert_pumping_bounds(
     kept: list[tuple[tuple[int, int], date, date | None, dict[str, float]]] = []
     for _, limit_row in inputs.limits.iterrows():
         code = int(limit_row["codigo_estacao"])
-        if code not in station_ids:
+        if code not in pumping_codes:
             continue
 
-        station_id = station_ids[code]
         patamar = int(limit_row["patamar"])
 
         if patamar < 1 or patamar > n_blocks:
@@ -255,11 +252,11 @@ def convert_pumping_bounds(
 
         kept.append(
             (
-                (station_id, block_id),
+                (code, block_id),
                 start_date,
                 None if pd.isna(end_date) else end_date,
                 {
-                    "pumping_station_id": station_id,
+                    "pumping_station_id": code,
                     "block_id": block_id,
                     "min_m3s": float(limit_row["limite_inferior"]),
                     "max_m3s": float(limit_row["limite_superior"]),

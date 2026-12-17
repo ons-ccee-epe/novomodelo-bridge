@@ -18,7 +18,7 @@ from novomodelo_bridge.newave.converters.pumping import (
     PumpingInputs,
     convert_pumping_bounds,
     convert_pumping_stations,
-    pumping_station_id_map,
+    pumping_station_codes,
     read_pumping_inputs,
 )
 from novomodelo_bridge.newave.horizon import study_horizon
@@ -278,10 +278,10 @@ class TestReadPumpingInputs:
         assert row1["codigo_submercado"] == 1
 
 
-class TestPumpingStationIdMap:
-    """Tests for pumping_station_id_map function."""
+class TestPumpingStationCodes:
+    """Tests for pumping_station_codes function."""
 
-    def test_each_station_takes_its_code_as_id_in_ascending_order(self) -> None:
+    def test_each_station_takes_its_code_as_id(self) -> None:
         stations_df = pd.DataFrame(
             [
                 {"codigo_estacao": 30},
@@ -290,9 +290,7 @@ class TestPumpingStationIdMap:
             ]
         )
         inputs = PumpingInputs(stations=stations_df, limits=pd.DataFrame())
-        id_map = pumping_station_id_map(inputs)
-        assert id_map == {10: 10, 20: 20, 30: 30}
-        assert list(id_map) == [10, 20, 30]
+        assert pumping_station_codes(inputs) == frozenset({10, 20, 30})
 
 
 class TestConvertPumpingStations:
@@ -301,7 +299,7 @@ class TestConvertPumpingStations:
     def test_empty_when_inputs_none(self) -> None:
         case = MagicMock()
         id_map = MagicMock()
-        result = convert_pumping_stations(case, id_map, None, {})
+        result = convert_pumping_stations(case, id_map, None)
         assert result["pumping_stations"] == []
         assert "$schema" in result
 
@@ -331,13 +329,12 @@ class TestConvertPumpingStations:
             ]
         )
         inputs = PumpingInputs(stations=stations_df, limits=pd.DataFrame())
-        station_ids = {1: 0}
 
-        result = convert_pumping_stations(case, id_map, inputs, station_ids)
+        result = convert_pumping_stations(case, id_map, inputs)
         assert len(result["pumping_stations"]) == 1
 
         station = result["pumping_stations"][0]
-        assert station["id"] == 0
+        assert station["id"] == 1
         assert station["name"] == "STATION1"
         assert station["operational_start_date"] == "2025-01-01"
         assert station["bus_id"] == 0
@@ -374,7 +371,7 @@ class TestConvertPumpingStations:
         inputs = PumpingInputs(stations=stations_df, limits=pd.DataFrame())
 
         with dx.collect() as collected:
-            convert_pumping_stations(case, id_map, inputs, {3: 0, 7: 1})
+            convert_pumping_stations(case, id_map, inputs)
 
         [diag] = collected
         assert diag.code == "pumping-stations-converted"
@@ -388,7 +385,7 @@ class TestConvertPumpingStations:
 
     def test_a_case_without_pumping_reports_nothing(self) -> None:
         with dx.collect() as collected:
-            convert_pumping_stations(MagicMock(), MagicMock(), None, {})
+            convert_pumping_stations(MagicMock(), MagicMock(), None)
 
         assert collected == []
 
@@ -398,13 +395,13 @@ class TestConvertPumpingBounds:
 
     def test_none_when_inputs_none(self) -> None:
         case = MagicMock()
-        result = convert_pumping_bounds(case, None, {})
+        result = convert_pumping_bounds(case, None, frozenset())
         assert result is None
 
     def test_none_when_limits_empty(self) -> None:
         case = MagicMock()
         inputs = PumpingInputs(stations=pd.DataFrame(), limits=pd.DataFrame())
-        result = convert_pumping_bounds(case, inputs, {})
+        result = convert_pumping_bounds(case, inputs, frozenset())
         assert result is None
 
     def test_handles_closed_period(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,9 +427,9 @@ class TestConvertPumpingBounds:
             ]
         )
         inputs = PumpingInputs(stations=pd.DataFrame(), limits=limits_df)
-        station_ids = {1: 0}
+        pumping_codes = frozenset({1})
 
-        result = convert_pumping_bounds(case, inputs, station_ids)
+        result = convert_pumping_bounds(case, inputs, pumping_codes)
         assert result is not None
         # Should only cover Jan and Feb (stages 0 and 1)
         assert result.num_rows == 2
@@ -460,9 +457,9 @@ class TestConvertPumpingBounds:
             ]
         )
         inputs = PumpingInputs(stations=pd.DataFrame(), limits=limits_df)
-        station_ids = {1: 0}
+        pumping_codes = frozenset({1})
 
-        result = convert_pumping_bounds(case, inputs, station_ids)
+        result = convert_pumping_bounds(case, inputs, pumping_codes)
         assert result is not None
         # Should cover all stages (0, 1, 2)
         assert result.num_rows == 3
@@ -490,9 +487,9 @@ class TestConvertPumpingBounds:
             ]
         )
         inputs = PumpingInputs(stations=pd.DataFrame(), limits=limits_df)
-        station_ids = {1: 0}
+        pumping_codes = frozenset({1})
 
-        result = convert_pumping_bounds(case, inputs, station_ids)
+        result = convert_pumping_bounds(case, inputs, pumping_codes)
         assert result is not None
         assert result.column("block_id").to_pylist() == [1]
 
@@ -527,16 +524,16 @@ class TestConvertPumpingBounds:
             ]
         )
         inputs = PumpingInputs(stations=pd.DataFrame(), limits=limits_df)
-        station_ids = {1: 0, 2: 1}
+        pumping_codes = frozenset({1, 2})
 
-        result = convert_pumping_bounds(case, inputs, station_ids)
+        result = convert_pumping_bounds(case, inputs, pumping_codes)
         assert result is not None
         # Should be sorted by (station_id, stage_id, block_id)
         stations = result.column("pumping_station_id").to_pylist()
 
-        # station 0 rows come before station 1 rows
-        assert stations[:2] == [0, 0]  # station 1 -> id 0
-        assert stations[2:] == [1, 1]  # station 2 -> id 1
+        # station 1 rows come before station 2 rows
+        assert stations[:2] == [1, 1]
+        assert stations[2:] == [2, 2]
 
     def test_raises_on_invalid_patamar(self, monkeypatch: pytest.MonkeyPatch) -> None:
         stage_dates = [date(2025, 1, 1)]
@@ -560,10 +557,10 @@ class TestConvertPumpingBounds:
             ]
         )
         inputs = PumpingInputs(stations=pd.DataFrame(), limits=limits_df)
-        station_ids = {1: 0}
+        pumping_codes = frozenset({1})
 
         with pytest.raises(SourceFileError) as exc_info:
-            convert_pumping_bounds(case, inputs, station_ids)
+            convert_pumping_bounds(case, inputs, pumping_codes)
         assert "invalid patamar 5" in str(exc_info.value)
 
     @pytest.mark.parametrize(
@@ -591,7 +588,7 @@ class TestConvertPumpingBounds:
         inputs = _limits([(m, m, float(s), 100.0 + s) for s, m in enumerate(months)])
 
         table = convert_pumping_bounds(
-            _pumping_case(study_months, post_study_months), inputs, {1: 0}
+            _pumping_case(study_months, post_study_months), inputs, frozenset({1})
         )
 
         def source(t: int) -> int:
@@ -683,7 +680,7 @@ class TestConvertPumpingBounds:
         table = convert_pumping_bounds(
             _pumping_case(study_months, post_study_months),
             _limits([(data_inicio, data_fim, 0.0, 100.0)]),
-            {1: 0},
+            frozenset({1}),
         )
 
         assert _stages(table) == stages
@@ -718,7 +715,7 @@ class TestConvertPumpingBounds:
     ) -> None:
         inputs = _limits([(start, end, 0.0, upper) for start, end, upper in rows])
 
-        table = convert_pumping_bounds(_pumping_case(20), inputs, {1: 0})
+        table = convert_pumping_bounds(_pumping_case(20), inputs, frozenset({1}))
 
         assert table is not None
         assert _by_stage(table, "max_m3s") == expected
@@ -736,7 +733,7 @@ class TestConvertPumpingBounds:
         case = _pumping_case(None, 12, start_month=12, num_anos=1, num_anos_pos=0)
 
         table = convert_pumping_bounds(
-            case, _limits([(date(2024, 12, 1), data_fim, 0.0, 100.0)]), {1: 0}
+            case, _limits([(date(2024, 12, 1), data_fim, 0.0, 100.0)]), frozenset({1})
         )
 
         assert _stages(table) == stages
@@ -782,14 +779,14 @@ def _coded_inputs(codes: tuple[int, ...]) -> PumpingInputs:
 def _converted(codes: tuple[int, ...]) -> tuple[dict[int, dict], pa.Table]:
     """The stations by id and the bounds table converted from *codes*."""
     inputs = _coded_inputs(codes)
-    station_ids = pumping_station_id_map(inputs)
+    pumping_codes = pumping_station_codes(inputs)
     case = _pumping_case()
     id_map = MagicMock()
     id_map.bus_id.side_effect = lambda code: code
     id_map.hydro_id.side_effect = lambda code: code
     with dx.collect():
-        document = convert_pumping_stations(case, id_map, inputs, station_ids)
-    bounds = convert_pumping_bounds(case, inputs, station_ids)
+        document = convert_pumping_stations(case, id_map, inputs)
+    bounds = convert_pumping_bounds(case, inputs, pumping_codes)
     assert bounds is not None
     return {s["id"]: s for s in document["pumping_stations"]}, bounds
 
