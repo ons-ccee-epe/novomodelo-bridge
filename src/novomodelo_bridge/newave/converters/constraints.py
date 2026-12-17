@@ -424,8 +424,7 @@ def compute_max_prodtacum_sin(case: NewaveCase) -> float:
     moves — and the per-plant productivity is taken at the **maximum height** (vol_max
     for monthly "M" reservoirs, ``volume_referencia`` for daily "D" and weekly "S"
     plants), i.e. the source model's
-    ``produtibilidade_acumulada_calculo_altura_maxima``. On the example case this
-    returns ≈ 6.4420, pmo's value.
+    ``produtibilidade_acumulada_calculo_altura_maxima``.
 
     Returns 1.0 for a case without hydro plants, as
     :func:`hydro.compute_prodt_sin_mean` does.

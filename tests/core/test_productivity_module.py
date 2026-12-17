@@ -568,11 +568,18 @@ class TestEquivalentProductivity:
         hreg = _hreg(**{"tipo_regulacao": "D", "canal_fuga_medio": 500.0})
         assert equivalent_productivity(hreg) == 0.0
 
-    def test_canal_fuga_override(self) -> None:
-        hreg = _hreg()
+    @pytest.mark.parametrize(
+        ("overrides", "mean_or_point_head"),
+        [({}, 355.0), ({"tipo_regulacao": "D", "volume_referencia": 800.0}, 380.0)],
+        ids=["monthly", "daily"],
+    )
+    def test_canal_fuga_override(
+        self, overrides: dict[str, object], mean_or_point_head: float
+    ) -> None:
+        hreg = _hreg(**overrides)
         assert equivalent_productivity(
             hreg, canal_fuga_override=300.0
-        ) == pytest.approx(0.009 * (355.0 - 300.0) * 0.95)
+        ) == pytest.approx(0.009 * (mean_or_point_head - 300.0) * 0.95)
 
     def test_cmont_override_pins_forebay(self) -> None:
         """CMONT pins the upstream level → head = cmont − cfuga (no integral)."""
