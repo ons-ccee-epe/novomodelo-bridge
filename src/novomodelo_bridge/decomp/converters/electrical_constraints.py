@@ -247,7 +247,7 @@ def build_generic_outputs(
 
 def build_code_map(
     id_map: DecompIdMap,
-    gnl_thermal_ids: Mapping[int, int],
+    gnl_codes: frozenset[int],
     ncs_id_by_pee_code: Mapping[int, int],
     contracts: Sequence[Contract],
 ) -> CodeMap:
@@ -256,18 +256,12 @@ def build_code_map(
 
     Each table lists every entity of its type; the translator fails on a cited
     code its table lacks. ``thermals`` holds the ``CT`` plants and the ``dadgnl`` GNL plants
-    (``gnl_thermal_ids``, code -> created thermal id). ``submarkets`` holds the
+    (``gnl_codes``, each its own id). ``submarkets`` holds the
     declared subsystem codes plus the transhipment bus, whose id is the
     submarket code the formulas give it.
-
-    Raises:
-        ValueError: a GNL plant code is also a ``CT`` code.
     """
-    shared = sorted(set(gnl_thermal_ids) & set(id_map.thermal_codes))
-    if shared:
-        raise ValueError(f"the GNL plant codes {shared} are also CT thermal codes")
     thermals = {code: id_map.thermal_id(code) for code in id_map.thermal_codes}
-    thermals.update(gnl_thermal_ids)
+    thermals.update({code: code for code in gnl_codes})
     submarkets = {code: id_map.bus_id(code) for code in id_map.bus_codes}
     submarkets[id_map.transhipment_bus_id] = id_map.transhipment_bus_id
     return {
@@ -474,7 +468,7 @@ def translation_inputs(
     *,
     contracts: Sequence[Contract],
     unit_group_buses: Mapping[int, Sequence[int]],
-    gnl_thermal_ids: Mapping[int, int],
+    gnl_codes: frozenset[int],
     line_map: Mapping[tuple[int, int], int],
     reserved: frozenset[str],
     taken: frozenset[int],
@@ -485,11 +479,11 @@ def translation_inputs(
     :func:`machine_set_table` and the data terms of :func:`data_term_aliases`.
 
     Raises:
-        ValueError: as :func:`build_code_map`, :func:`data_term_aliases` and
+        ValueError: as :func:`data_term_aliases` and
             :func:`~novomodelo_bridge.decomp.converters.ncs.pq_block_generation`.
     """
     code_map = build_code_map(
-        id_map, gnl_thermal_ids, build_pee_ncs_id_map(case, id_map), contracts
+        id_map, gnl_codes, build_pee_ncs_id_map(case, id_map), contracts
     )
     machine_sets = machine_set_table(unit_group_buses)
     ande = ande_load(case)

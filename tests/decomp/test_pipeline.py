@@ -1699,7 +1699,7 @@ _POPULATED_GNL_EMISSION = GnlEmission(
             }
         ],
     },
-    thermal_id_by_code={86: 1, 224: 2},
+    thermal_codes=frozenset({1, 2}),
 )
 
 # What ``convert_gnl`` returns for two ``TG`` plants coded 31 and 32.
@@ -1734,7 +1734,7 @@ _GNL_EMISSION_AFTER_CT_30 = GnlEmission(
             }
         ],
     },
-    thermal_id_by_code={86: 31, 224: 32},
+    thermal_codes=frozenset({31, 32}),
 )
 
 _EMPTY_THERMAL_BOUNDS_GNL_EMISSION = GnlEmission(
@@ -1753,7 +1753,7 @@ _EMPTY_THERMAL_BOUNDS_GNL_EMISSION = GnlEmission(
         "thermal_stages": [{"start_date": "2026-09-01", "duration_hours": 720.0}],
         "thermal_bounds": [],
     },
-    thermal_id_by_code={86: 1},
+    thermal_codes=frozenset({1}),
 )
 
 

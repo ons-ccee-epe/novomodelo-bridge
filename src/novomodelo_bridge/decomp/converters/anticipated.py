@@ -1031,14 +1031,14 @@ class GnlEmission:
     ``thermals[].post_study_bounds``, ``None`` when the model declares no GS
     calendar (``weeks_per_month`` empty) and non-``None`` (its
     ``thermal_bounds`` possibly empty) whenever a GS calendar exists.
-    ``thermal_id_by_code`` maps each plant's ``dadgnl`` code to the id of its
-    created entry.
+    ``thermal_codes`` holds the ``dadgnl`` codes of the created thermals, each
+    its entry's id.
     """
 
     thermals: list[dict]
     past_anticipated_commitments: list[dict]
     post_study_stages: dict | None
-    thermal_id_by_code: dict[int, int]
+    thermal_codes: frozenset[int]
 
 
 def _report_nonuniform_lag(model: GnlCommitmentModel) -> None:
@@ -1678,7 +1678,6 @@ def _report_post_study_interval_hours(
 
 def _convert_monthly_gnl(
     model: GnlCommitmentModel,
-    gnl_id: Mapping[int, int],
     bus_id_of: Callable[[int], int],
     calendar: Sequence[OperativeStage],
 ) -> GnlEmission:
@@ -1726,7 +1725,7 @@ def _convert_monthly_gnl(
     bounds: list[dict] = []
     seen_bounds: set[tuple[int, int]] = set()
     for thermal in model.thermals:
-        tid = gnl_id[thermal.code]
+        tid = thermal.code
         lag = lags[thermal.code]
         stage_capability = capabilities[thermal.code]
         study_capability = stage_capability[:n_stages]
@@ -1766,15 +1765,15 @@ def _convert_monthly_gnl(
             if post_calendar
             else None
         ),
-        thermal_id_by_code=dict(gnl_id),
+        thermal_codes=frozenset(thermal.code for thermal in model.thermals),
     )
 
 
-def gnl_thermal_ids(
+def refuse_ct_coded_gnl_plants(
     model: GnlCommitmentModel, *, ct_codes: Collection[int]
-) -> dict[int, int]:
-    """The id of the thermal :func:`convert_gnl` creates for each GNL plant,
-    by its ``dadgnl`` code: the code itself.
+) -> None:
+    """Refuse a GNL plant whose ``dadgnl`` code ``CT`` also declares:
+    :func:`convert_gnl` gives each plant its code as id.
 
     Raises:
         FieldParseError: a ``TG`` code is also one of *ct_codes*, the ``CT``
@@ -1791,7 +1790,6 @@ def gnl_thermal_ids(
             path=_DADGNL,
             field="TG codigo_usina",
         )
-    return {thermal.code: thermal.code for thermal in model.thermals}
 
 
 def convert_gnl(
@@ -1804,8 +1802,8 @@ def convert_gnl(
     """Convert a :class:`GnlCommitmentModel` into novomodelo's anticipated-GNL inputs.
 
     Each GNL plant is *created* (absent from ``CT``, :func:`_gnl_thermal`) with
-    its ``TG`` code as id (:func:`gnl_thermal_ids`, which refuses a code that
-    is also one of ``ct_codes``). A study of monthly stages only takes
+    its ``TG`` code as id (:func:`refuse_ct_coded_gnl_plants`, which refuses a
+    code that is also one of ``ct_codes``). A study of monthly stages only takes
     :func:`_convert_monthly_gnl`; one split into operative weeks marks each
     plant anticipated via ``anticipated_config = {"lead_time_hours":
     lead}``. ``lead`` is ``(class4_end − horizon_start).days * 24.0``, long
@@ -1875,9 +1873,9 @@ def _convert_gnl(
     bus_id_of: Callable[[int], int],
     calendar: Sequence[OperativeStage],
 ) -> GnlEmission:
-    gnl_id = gnl_thermal_ids(model, ct_codes=ct_codes)
+    refuse_ct_coded_gnl_plants(model, ct_codes=ct_codes)
     if weekly_stage_count(calendar) == 0:
-        return _convert_monthly_gnl(model, gnl_id, bus_id_of, calendar)
+        return _convert_monthly_gnl(model, bus_id_of, calendar)
 
     horizon_start = calendar[0].start_date
     stage_spans = [(stage.start_date, stage.end_date) for stage in calendar]
@@ -1924,7 +1922,7 @@ def _convert_gnl(
         )
     )
     for thermal in model.thermals:
-        tid = gnl_id[thermal.code]
+        tid = thermal.code
         stage_capability = capabilities[thermal.code]
         study_capability = stage_capability[:n_stages]
         last_capability = study_capability[-1]
@@ -1986,5 +1984,5 @@ def _convert_gnl(
         thermals=thermals,
         past_anticipated_commitments=past,
         post_study_stages=post_study,
-        thermal_id_by_code=dict(gnl_id),
+        thermal_codes=frozenset(thermal.code for thermal in model.thermals),
     )

@@ -156,7 +156,7 @@ class DecompCaseArtifacts:
     hydros_dict: dict | None = None
     thermals_dict: dict | None = None
     gnl_model: anticipated_conv.GnlCommitmentModel | None = None
-    gnl_thermal_ids: dict[int, int] | None = None
+    gnl_codes: frozenset[int] | None = None
     buses_doc: dict | None = None
     lines_doc: dict | None = None
     line_bounds: pa.Table | None = None
@@ -1146,7 +1146,7 @@ def _convert_thermals_with_gnl(
     case = artifacts.case
     id_map = artifacts.id_map
     thermals_dict = thermal_conv.convert_thermals(case, id_map)
-    artifacts.gnl_thermal_ids = {}
+    artifacts.gnl_codes = frozenset()
     # GNL (fuel-constrained) thermals are declared in dadgnl, absent from CT, so
     # the thermal converter never sees them. Read the commitment model and emit
     # the created thermals plus their anticipated ring: the mandatory left
@@ -1170,7 +1170,7 @@ def _convert_thermals_with_gnl(
             calendar=case.calendar,
         )
         thermals_dict["thermals"].extend(gnl.thermals)
-        artifacts.gnl_thermal_ids = gnl.thermal_id_by_code
+        artifacts.gnl_codes = gnl.thermal_codes
         thermals_dict["thermals"].sort(key=lambda t: t["id"])
         if gnl.past_anticipated_commitments:
             initial_conditions_doc["past_anticipated_commitments"] = (
@@ -2529,8 +2529,8 @@ def _emit_and_write(
     )
     electrical = None
     if libs_electrical_model is not None and libs_file is not None:
-        gnl_thermal_ids = artifacts.gnl_thermal_ids
-        assert gnl_thermal_ids is not None
+        gnl_codes = artifacts.gnl_codes
+        assert gnl_codes is not None
         electrical = electrical_constraints_conv.translate_libs_electrical(
             libs_electrical_model,
             calendar,
@@ -2542,7 +2542,7 @@ def _emit_and_write(
                 unit_group_buses=hydro_conv.unit_group_buses(
                     case, id_map, effective=artifacts.effective
                 ),
-                gnl_thermal_ids=gnl_thermal_ids,
+                gnl_codes=gnl_codes,
                 line_map=shared.line_map,
                 reserved=special.reserved,
                 taken=special.taken,

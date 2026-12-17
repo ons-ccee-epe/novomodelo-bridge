@@ -41,10 +41,10 @@ from novomodelo_bridge.decomp.converters.anticipated import (
     convert_gnl,
     fill_undeclared_block_hours,
     gnl_block_commitments,
-    gnl_thermal_ids,
     is_gnl_enabled,
     operative_week_months,
     read_gnl_model,
+    refuse_ct_coded_gnl_plants,
 )
 from novomodelo_bridge.decomp.temporal import OperativeStage
 from tests.conftest import make_decomp_case, make_decomp_files
@@ -863,18 +863,31 @@ def test_convert_gnl_emitted_lead_reaches_each_plants_class4_end() -> None:
     assert santa["generation"] == {"min_mw": 0.0, "max_mw": 500.0}
 
 
-def test_gnl_thermal_ids_are_the_ids_convert_gnl_creates() -> None:
-    model = _emit_model()
-    e = convert_gnl(model, ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR)
+def test_the_gnl_codes_are_the_ids_convert_gnl_creates() -> None:
+    e = convert_gnl(
+        _emit_model(), ct_codes=(), bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+    )
 
-    assert gnl_thermal_ids(model, ct_codes=()) == e.thermal_id_by_code
-    assert e.thermal_id_by_code == {86: 86, 224: 224}
+    assert e.thermal_codes == frozenset({86, 224}) == {t["id"] for t in e.thermals}
 
 
 def test_gnl_thermal_keeps_its_code_whatever_the_ct_codes() -> None:
     model = _emit_model()
+    ct_codes = (1, 13, 786)
 
-    assert gnl_thermal_ids(model, ct_codes=(1, 13, 786)) == {86: 86, 224: 224}
+    assert refuse_ct_coded_gnl_plants(model, ct_codes=ct_codes) is None
+    e = convert_gnl(
+        model, ct_codes=ct_codes, bus_id_of=_BUS_OF, calendar=_EMIT_CALENDAR
+    )
+    assert {t["id"] for t in e.thermals} == {86, 224}
+
+
+def test_refuse_ct_coded_gnl_plants_refuses_a_tg_code_ct_also_declares() -> None:
+    with pytest.raises(FieldParseError, match=r"TG.*\[224\].*CT") as raised:
+        refuse_ct_coded_gnl_plants(_emit_model(), ct_codes=(1, 224))
+
+    assert raised.value.path == "dadgnl.rvN"
+    assert raised.value.field == "TG codigo_usina"
 
 
 def test_gnl_code_also_declared_in_ct_is_refused() -> None:

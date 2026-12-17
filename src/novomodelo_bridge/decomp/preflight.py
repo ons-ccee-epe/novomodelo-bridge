@@ -644,18 +644,17 @@ def _translation_inputs(
     gnl_model = (
         anticipated.read_gnl_model(case.dadgnl) if case.dadgnl is not None else None
     )
-    gnl_thermal_ids = (
-        {}
-        if gnl_model is None
-        else anticipated.gnl_thermal_ids(gnl_model, ct_codes=id_map.thermal_codes)
-    )
+    gnl_codes: frozenset[int] = frozenset()
+    if gnl_model is not None:
+        anticipated.refuse_ct_coded_gnl_plants(gnl_model, ct_codes=id_map.thermal_codes)
+        gnl_codes = frozenset(thermal.code for thermal in gnl_model.thermals)
     return electrical_constraints.translation_inputs(
         case,
         id_map,
         calendar,
         contracts=contracts,
         unit_group_buses=unit_group_buses,
-        gnl_thermal_ids=gnl_thermal_ids,
+        gnl_codes=gnl_codes,
         line_map=shared.line_map,
         reserved=special.reserved,
         taken=special.taken,
@@ -728,8 +727,8 @@ def _gnl_generation_read(
         fill_undeclared_block_hours,
         gnl_block_commitments,
         gnl_submarkets,
-        gnl_thermal_ids,
         read_gnl_model,
+        refuse_ct_coded_gnl_plants,
     )
     from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
 
@@ -737,7 +736,7 @@ def _gnl_generation_read(
         dadgnl = case.dadgnl
         model = read_gnl_model(dadgnl) if dadgnl is not None else None
         if model is not None:
-            gnl_thermal_ids(model, ct_codes=ct_codes)
+            refuse_ct_coded_gnl_plants(model, ct_codes=ct_codes)
             with collect():
                 model = fill_undeclared_block_hours(
                     model, calendar, patamar_fractions_at(case.files.cortesh)
