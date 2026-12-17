@@ -185,31 +185,29 @@ multiplies or divides an LP term, as in `disp_usih(1) * ger_usih(1)`; and a
 error names where the text is written, the text and the term, after the
 reference it is read through when there is one.
 
-Each entity code becomes the id the conversion gave that entity. The hydro
-table holds every converted plant. The thermal table holds the `CT` plants and
-the `dadgnl` GNL plants; a GNL code that is also a `CT` code fails the
-conversion. The renewable-park table holds the parks of the
-`PARQUE-EOLICO-EQUIVALENTE-*` records. The submarket table holds the `SB`
-subsystems and the transshipment bus under code 6, the code the formulas cite
-it by, unless a subsystem already has code 6. Machine set `n` of a plant is its
-`n`-th unit group by ascending group id, and the table holds the bus that group
-sits on, because novomodelo reads a plant's generation by bus. Itaipu (code 66)
-has its 50 Hz group, machine set 1, on the bus of its submarket and its 60 Hz
-group, machine set 2, on the transshipment bus. A contract number becomes that
-contract's id. A deck whose `CI` and `CE` records share a number fails to
-convert, as in DECOMP, which numbers both kinds in one index. In a text the
-case holds, an entity code that is not a non-negative integer (`66.0`
+Each entity code becomes the id the conversion gave that entity. The hydro table
+holds every converted plant. The thermal table holds the `CT` plants and the
+`dadgnl` GNL plants; a GNL code that is also a `CT` code fails the conversion.
+The renewable-park table holds the parks of the `PARQUE-EOLICO-EQUIVALENTE-*`
+records. The submarket table holds the `SB` subsystems and the transshipment bus
+under code 6, the code the formulas cite it by. Machine set `n` of a plant is
+its `n`-th unit group by ascending group id, and the table holds the bus that
+group sits on, because novomodelo reads a plant's generation by bus. Itaipu
+(code 66) has its 50 Hz group, machine set 1, on the bus of its submarket and
+its 60 Hz group, machine set 2, on the transshipment bus. A contract number
+becomes that contract's id. A deck whose `CI` and `CE` records share a number
+fails to convert, as in DECOMP, which numbers both kinds in one index. In a text
+the case holds, an entity code that is not a non-negative integer (`66.0`
 included), or a call with more or fewer arguments than its term takes, such as
 one given a block argument, makes the deck fail to convert, with an error that
-names where the call is written (`restriction <code>` for the
-relation of one of its constraints, `restriction <code> formula` for the
-formula `re(<code>)` reads, `expression <name>` or `activation rule <code>`)
-and the call. A name or function the table does not list, and a data term
-written with arguments, also fail the conversion, with an error that names the
-restriction, expression or rule and shows the text. A text of a restriction, an
-override, an expression or an activation rule, assigned or not, that does not
-parse fails it too, with an error that shows the text and the position where it
-stops parsing.
+names where the call is written (`restriction <code>` for the relation of one of
+its constraints, `restriction <code> formula` for the formula `re(<code>)`
+reads, `expression <name>` or `activation rule <code>`) and the call. A name or
+function the table does not list, and a data term written with arguments, also
+fail the conversion, with an error that names the restriction, expression or
+rule and shows the text. A text of a restriction, an override, an expression or
+an activation rule, assigned or not, that does not parse fails it too, with an
+error that shows the text and the position where it stops parsing.
 
 A term on a hydro plant DECOMP does not operate, one whose `UH` record gives no
 initial volume or one marked `NW`, and an `ener_interc` on a pair of submarkets
