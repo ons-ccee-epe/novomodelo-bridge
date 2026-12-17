@@ -24,7 +24,7 @@ from tests.newave.conftest import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection
 
     from inewave.newave import Dger
 
@@ -468,9 +468,15 @@ class TestProductivitySinMeans:
         assert per_stage == pytest.approx(expected)
 
     @staticmethod
-    def _entering_plant_case_inputs() -> tuple[pd.DataFrame, pd.DataFrame, object]:
+    def _entering_plant_case_inputs(
+        *, existing_plant: bool = True, machine: bool = True
+    ) -> tuple[pd.DataFrame, pd.DataFrame, object]:
         """An EX plant (1) and an NE plant (2) that fills from Sep 2024 and whose
-        only machine enters in Nov 2024 — stage 2 of a Sep–Dec 2024 horizon."""
+        only machine enters in Nov 2024 — stage 2 of a Sep–Dec 2024 horizon.
+
+        ``existing_plant=False`` leaves the NE plant alone in confhd;
+        ``machine=False`` leaves it with its filling row only.
+        """
         confhd = pd.DataFrame(
             [
                 {"codigo_usina": 1, "nome_usina": "EXISTING", "usina_existente": "EX"},
@@ -493,10 +499,16 @@ class TestProductivitySinMeans:
             num_anos_estudo=1,
             num_anos_pos_estudo=0,
         )
-        return confhd, exph, study_horizon(cast("Dger", dger))
+        return (
+            confhd if existing_plant else confhd.iloc[1:],
+            exph if machine else exph.iloc[:1],
+            study_horizon(cast("Dger", dger)),
+        )
 
-    def _entering_plant_case(self, tmp_path: Path, cadastro: pd.DataFrame):
-        confhd, exph, horizon = self._entering_plant_case_inputs()
+    def _entering_plant_case(
+        self, tmp_path: Path, cadastro: pd.DataFrame, **inputs: bool
+    ):
+        confhd, exph, horizon = self._entering_plant_case_inputs(**inputs)
         hidr_obj = MagicMock()
         hidr_obj.cadastro = cadastro
         confhd_obj = MagicMock()
@@ -512,18 +524,43 @@ class TestProductivitySinMeans:
         )
         return case, overrides
 
+    @pytest.mark.parametrize(
+        ("inputs", "expected"),
+        [
+            pytest.param(
+                {},
+                lambda b1, b2: [b1, b1, (b1 + b2) / 2, (b1 + b2) / 2],
+                id="joins-at-first-machine",
+            ),
+            pytest.param(
+                {"existing_plant": False},
+                lambda b1, b2: [1.0, 1.0, b2, b2],
+                id="stage-without-operating-plant-is-one",
+            ),
+            pytest.param(
+                {"machine": False},
+                lambda b1, b2: [b1, b1, b1, b1],
+                id="plant-without-machine-stays-out",
+            ),
+        ],
+    )
     def test_per_stage_prodt_counts_an_ne_plant_from_its_first_machine(
-        self, tmp_path: Path
+        self,
+        tmp_path: Path,
+        inputs: dict[str, bool],
+        expected: Callable[[float, float], list[float]],
     ) -> None:
         """An NE plant joins the SIN mean — numerator and denominator — at the
-        stage its first machine enters operation, not during its filling."""
+        stage its first machine enters operation, not during its filling. A stage
+        with no operating plant has mean 1.0, and an NE plant with no machine in
+        the case never joins."""
         from novomodelo_bridge.core.productivity import equivalent_productivity
         from novomodelo_bridge.newave.converters.hydro import (
             compute_per_stage_prodt_sin_mean,
         )
 
         cadastro = self._cadastro({1: {}, 2: {"produtibilidade_especifica": 0.004}})
-        case, overrides = self._entering_plant_case(tmp_path, cadastro)
+        case, overrides = self._entering_plant_case(tmp_path, cadastro, **inputs)
         with (
             overrides,
             patch(
@@ -535,18 +572,25 @@ class TestProductivitySinMeans:
 
         b1 = equivalent_productivity(cadastro.loc[1])
         b2 = equivalent_productivity(cadastro.loc[2])
-        assert per_stage == pytest.approx([b1, b1, (b1 + b2) / 2, (b1 + b2) / 2])
+        assert per_stage == pytest.approx(expected(b1, b2))
 
+    @pytest.mark.parametrize(
+        "inputs",
+        [
+            pytest.param({}, id="first-machine-later"),
+            pytest.param({"machine": False}, id="no-machine"),
+        ],
+    )
     def test_prodt_sin_mean_leaves_out_an_ne_plant_not_yet_operating(
-        self, tmp_path: Path
+        self, tmp_path: Path, inputs: dict[str, bool]
     ) -> None:
         """The global value is the first stage's mean: an NE plant whose first
-        machine enters later is not in it."""
+        machine enters later, or that has none in the case, is not in it."""
         from novomodelo_bridge.core.productivity import equivalent_productivity
         from novomodelo_bridge.newave.converters.hydro import compute_prodt_sin_mean
 
         cadastro = self._cadastro({1: {}, 2: {"produtibilidade_especifica": 0.004}})
-        case, overrides = self._entering_plant_case(tmp_path, cadastro)
+        case, overrides = self._entering_plant_case(tmp_path, cadastro, **inputs)
         with overrides:
             result = compute_prodt_sin_mean(case)
 

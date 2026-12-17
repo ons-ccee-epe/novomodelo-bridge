@@ -155,14 +155,10 @@ def _operating_since(case: NewaveCase) -> dict[int, int]:
         code = int(row["codigo_usina"])
         if str(row["usina_existente"]).strip() in IN_SERVICE_STATUSES:
             since[code] = 0
-            continue
-        first = (
-            exph_first_operation_stage(exph_df, code, case.horizon)
-            if exph_df is not None
-            else None
-        )
-        if first is not None:
-            since[code] = max(first, 0)
+        elif exph_df is not None:
+            first = exph_first_operation_stage(exph_df, code, case.horizon)
+            if first is not None:
+                since[code] = max(first, 0)
     return since
 
 
@@ -176,12 +172,11 @@ def compute_prodt_sin_mean(case: NewaveCase) -> float:
 
     - the per-plant productivity is **PRODT** (:func:`equivalent_productivity`),
       not the 65%-reference point value used for energy; and
-    - the mean is over **all** existing non-fictitious plants **including** those
-      with zero PRODT — no ``ρ > 0`` filter and no fictitious-cascade fold-in.
+    - plants with zero PRODT **stay in** the mean — no ``ρ > 0`` filter and no
+      fictitious-cascade fold-in.
 
-    An ``NE`` plant counts only once its first machine operates
-    (:func:`_operating_since`); :func:`compute_per_stage_prodt_sin_mean` gives the
-    later stages their own mean.
+    The plants are those :func:`_operating_since` places at stage 0;
+    :func:`compute_per_stage_prodt_sin_mean` gives the later stages their own mean.
     """
     cadastro = _apply_permanent_overrides(case.hidr.cadastro, case)
 
@@ -196,14 +191,12 @@ def compute_prodt_sin_mean(case: NewaveCase) -> float:
 def compute_per_stage_prodt_sin_mean(case: NewaveCase) -> list[float]:
     """Return ``PROD_MEDIA_SIN[s]`` = mean PRODT per stage (CFUGA/CMONT-driven).
 
-    Same plant set and convention as :func:`compute_prodt_sin_mean` (mean PRODT
-    over all existing plants, zeros included, no FICT fold), but **per stage**:
-    the handful of plants carrying MODIF.DAT CFUGA/CMONT temporal overrides make
-    the SIN mean drift slightly per configuration — ≈0.15% on the example case,
-    the decimal wiggle pmo.dat shows on the VAZMIN / TURBMN / TURBMX penalties
-    (820.53…821.78). PRODT ignores VOLREF_SAZ, so only CFUGA/CMONT move it.
-    An ``NE`` plant joins numerator and denominator from its first machine's
-    stage, a step in the mean.
+    Same convention as :func:`compute_prodt_sin_mean` (zeros included, no FICT
+    fold), but **per stage**, over the plants :func:`_operating_since` places at
+    that stage: the handful of plants carrying MODIF.DAT CFUGA/CMONT temporal
+    overrides make the SIN mean drift slightly per configuration — ≈0.15% on the
+    example case, the decimal wiggle pmo.dat shows on the VAZMIN / TURBMN / TURBMX
+    penalties (820.53…821.78). PRODT ignores VOLREF_SAZ, so only CFUGA/CMONT move it.
 
     Returns ``[]`` when the case has no operating plant.
     """

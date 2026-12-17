@@ -263,8 +263,9 @@ def exph_first_operation_stage(
 ) -> int | None:
     """Stage at which plant *code*'s first :func:`exph_unit_rows` machine enters
     operation, or ``None`` when no machine of it enters the case."""
-    stages = [stage for _, stage in exph_unit_rows(exph_df, code, horizon)]
-    return min(stages) if stages else None
+    return min(
+        (stage for _, stage in exph_unit_rows(exph_df, code, horizon)), default=None
+    )
 
 
 def exph_dropped_machines(
