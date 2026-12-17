@@ -207,7 +207,7 @@ def canal_plant_floor_finding(
             channels[code] = channel.downstream
     floors = [
         OutflowFloor(
-            id_map.hydro_codes[c.entity_id],
+            id_map.hydro_code(c.entity_id),
             c.lower,
             bound_source_label(c.contributor),
         )
@@ -216,7 +216,7 @@ def canal_plant_floor_finding(
         and c.axis == "outflow"
         and c.lower is not None
         and c.lower > 0.0
-        and id_map.hydro_codes[c.entity_id] in channels
+        and id_map.hydro_code(c.entity_id) in channels
     ]
     return canal_plant_outflow_floor_diagnostic(
         channels, floors, effective.plant_names()

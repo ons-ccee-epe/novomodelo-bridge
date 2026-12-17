@@ -911,7 +911,7 @@ def convert_hydros(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     Reads ``hidr.dat``, ``confhd.dat``, and ``ree.dat`` from *case*.
     Returns a dict with a ``"hydros"`` key containing a list of hydro
-    entries sorted by Novomodelo 0-based ID.
+    entries sorted by Novomodelo ID.
 
     Also reads ``MODIF.DAT`` (if present) to apply permanent parameter
     overrides and extract temporal override metadata.  Reads ``GHMIN.DAT``

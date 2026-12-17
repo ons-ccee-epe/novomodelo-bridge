@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from novomodelo_bridge.core.case_identity import name_key
+
 # Stripped spelling and id of each entry sharing a name key, in file order.
 _Index = dict[str, list[tuple[str, int]]]
 
@@ -60,11 +62,6 @@ class StageAlignment:
     common: tuple[int, ...]
     only_in_baseline: tuple[int, ...]
     only_in_candidate: tuple[int, ...]
-
-
-def name_key(name: str) -> str:
-    """The key two spellings of one entity name share."""
-    return name.strip().upper()
 
 
 def _index(

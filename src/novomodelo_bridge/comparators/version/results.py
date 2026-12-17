@@ -399,6 +399,7 @@ def build_version_dataset(
         NovomodeloOutputError: a directory is not a Novomodelo output.
         FieldParseError: ``hydros.json`` or ``buses.json`` is malformed.
         NovomodeloReadError: a present file cannot be read.
+        StaleRunOutputError: a run output holds a hydro id its case lacks.
     """
     require_output_dir(baseline_output_dir, _BASELINE)
     require_output_dir(candidate_output_dir, _CANDIDATE)

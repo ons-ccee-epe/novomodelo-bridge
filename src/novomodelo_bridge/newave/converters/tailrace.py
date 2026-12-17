@@ -14,7 +14,7 @@ output columns (right):
 ==========================================  ================================
 ``polinjus`` (UsinasHidreletricas) column   ``tailrace_curves`` column
 ==========================================  ================================
-``codigo_usina``                            ``hydro_id`` (0-based, via id map)
+``codigo_usina``                            ``hydro_id`` (via id map)
 ``indice_familia``                          ``family_id``
 ``nivel_montante_referencia``               ``downstream_reference_level_m``
 ``indice_polinomio``                        ``segment_id``
@@ -26,7 +26,7 @@ output columns (right):
 The family/segment indices are the source model's 1-based sequential keys and are passed
 through unchanged — novomodelo treats them as opaque per-plant grouping keys (the d31
 reference case likewise uses 1-based ``family_id``/``segment_id``). Only the plant code
-is remapped to novomodelo's dense 0-based id; plants absent from the id map (filtered
+is resolved through the id map; plants absent from the id map (filtered
 fictitious plants, etc.) are skipped.
 """
 
@@ -70,7 +70,7 @@ def convert_tailrace_curves(
         Parsed the source model case. ``case.polinjus`` supplies the downstream-level
         curve families (``None`` when the case ships no ``polinjus`` file).
     id_map:
-        Entity ID map translating the source model plant codes to 0-based Novomodelo hydro
+        Entity ID map translating the source model plant codes to Novomodelo hydro
         IDs.
 
     Returns

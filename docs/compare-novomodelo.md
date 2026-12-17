@@ -63,9 +63,13 @@ section.
 
 ## How the two runs are aligned
 
-Entities pair by name, never by id, because the same plant carries different
-ids in two runs. Names are compared with the blanks around them removed and
-the letter case ignored, so `Furnas` and `FURNAS` name the same plant.
+Entities pair by name, never by id, because the same plant can carry
+different ids in two runs. Names are compared with the blanks around them
+removed and the letter case ignored, so `Furnas` and `FURNAS` name the same
+plant. For the same reason the command reads a case converted by an earlier
+version, numbered by position, against one converted by this version, as
+`compare newave`, `compare decomp` and `export dessem` read either against
+its deck.
 
 - An entity found in one output only is left out of the comparison and listed
   by the `entity-one-sided` warning.
@@ -323,13 +327,16 @@ before anything is read.
 | `hydros.json` or `buses.json` is not found | 1 |
 | Either of them cannot be parsed, or has an entry without an integer id or a name | 1 |
 | Another file is present and cannot be read | 2 |
+| The run output holds a hydro id its case's `hydros.json` does not, left from an earlier conversion of the case (`case-deck-mismatch`, naming the side) | 2 |
 | Invalid command line | 2 |
 | Both outputs are read | 0 |
 
 Both directories are checked for existence first, the baseline before the
 candidate. The checks that follow, from the `training/` and `simulation/` test
-to the unreadable file, run on the baseline first and then on the candidate.
-A difference between the runs never changes the code.
+to the run output left from an earlier conversion, run on the baseline first
+and then on the candidate. A case converted again in place keeps its old
+`output/`, whose hydro ids are no longer the case's: run novomodelo on that
+case again. A difference between the runs never changes the code.
 
 ## Diagnostics
 

@@ -98,7 +98,7 @@ from novomodelo_bridge.newave.converters.network import (
     rhq_slack_cost,
 )
 from novomodelo_bridge.newave.converters.pumping import (
-    pumping_station_id_map,
+    pumping_station_codes,
     read_pumping_inputs,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
@@ -1309,7 +1309,7 @@ def translate_flow_formulas(
             "hydros": _entity_tables(id_map, {}, frozenset()).code_map["hydros"],
             "pumping_stations": {}
             if inputs is None
-            else pumping_station_id_map(inputs),
+            else {code: code for code in pumping_station_codes(inputs)},
         },
         machine_sets={},
         contract_kinds={},

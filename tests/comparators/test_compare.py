@@ -30,6 +30,7 @@ from novomodelo_bridge.core.compared_horizon import ComparedHorizon, compared_ho
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
 from novomodelo_bridge.newave.horizon import StudyHorizon
 from tests.conftest import finished_run, generic_constraint_echo, plotly_payloads
+from tests.novomodelo_output_builders import write_minimal_hydros_json
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -720,11 +721,16 @@ class TestCompareDiagnosticsWiring:
         """Patch ``DecompCase.from_directory`` so the manifest-hashing path
         (``hash_input_files(decomp_case.files)``) reflects over a real
         ``DecompFiles`` dataclass instead of failing on the fake deck dir."""
+        from novomodelo_bridge.decomp.id_map import DecompIdMap
         from tests.conftest import make_decomp_case
 
         monkeypatch.setattr(
             "novomodelo_bridge.decomp.case.DecompCase.from_directory",
-            classmethod(lambda cls, _dir: make_decomp_case(Path("decomp"))),
+            classmethod(
+                lambda cls, _dir: make_decomp_case(
+                    Path("decomp"), id_map=DecompIdMap(bus_codes=(), bus_names=())
+                )
+            ),
         )
 
     @staticmethod
@@ -752,7 +758,7 @@ class TestCompareDiagnosticsWiring:
             _compare_results_with_diagnostic,
         )
         novomodelo_dir = tmp_path / "novomodelo"
-        novomodelo_dir.mkdir()
+        write_minimal_hydros_json(novomodelo_dir, [])
 
         result = self._invoke(
             [

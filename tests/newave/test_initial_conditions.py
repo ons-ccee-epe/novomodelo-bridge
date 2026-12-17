@@ -50,8 +50,8 @@ class TestConvertInitialConditions:
         # USINA_B: pct=75%, vol_min=50, vol_max=500
         #   -> (0.75) * (500 - 50) + 50 = 337.5 + 50 = 387.5 hm3.
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        assert storage[0] == pytest.approx(550.0)
-        assert storage[1] == pytest.approx(387.5)
+        assert storage[1] == pytest.approx(550.0)
+        assert storage[2] == pytest.approx(387.5)
 
     def test_storage_sorted_by_hydro_id(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.initial_conditions import (
@@ -72,7 +72,7 @@ class TestConvertInitialConditions:
         )
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
         # pct clamped to 100 -> vol_max=500 -> 500.0 hm3.
-        assert storage[1] == pytest.approx(500.0)
+        assert storage[2] == pytest.approx(500.0)
 
     def test_filling_storage_is_empty(self, tmp_path) -> None:
         from novomodelo_bridge.newave.converters.initial_conditions import (
@@ -111,7 +111,7 @@ class TestConvertInitialConditions:
         result = convert_initial_conditions(case, self._make_id_map())
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
         # operational base: 0.50 * (1000 − 400) + 400 = 700 (NOT the raw-min 550).
-        assert storage[0] == pytest.approx(700.0)
+        assert storage[1] == pytest.approx(700.0)
 
     def test_run_of_river_S_initial_anchored_to_volref(self, tmp_path) -> None:
         """``tipo_regulacao='S'`` initial storage is pinned to volume_referencia.
@@ -140,7 +140,9 @@ class TestConvertInitialConditions:
 
         result = convert_initial_conditions(case, self._make_id_map())
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        assert storage[0] == pytest.approx(700.0)
+        # 'S' plant anchored to volume_referencia (700), NOT Vmin (100) nor the
+        # percentual 550.
+        assert storage[1] == pytest.approx(700.0)
 
     def _ne_filling_ic_case(
         self,
@@ -179,7 +181,7 @@ class TestConvertInitialConditions:
     def test_ne_plant_routed_to_filling_storage(self, tmp_path) -> None:
         """A filling ``NE`` plant is seeded into ``filling_storage``, not ``storage``.
 
-        JURUENA (code 309 → novomodelo id 2) has ``volume_morto == 0`` and
+        JURUENA (code 309, which is its id) has ``volume_morto == 0`` and
         ``volume_minimo == 2.93``, so its seed is ``0.00 × 2.93 == 0.0``.
         """
         from novomodelo_bridge.newave.converters.initial_conditions import (
@@ -189,12 +191,12 @@ class TestConvertInitialConditions:
         result = convert_initial_conditions(
             self._ne_filling_ic_case(tmp_path), _ne_filling_id_map()
         )
-        assert result["filling_storage"] == [{"hydro_id": 2, "value_hm3": 0.0}]
+        assert result["filling_storage"] == [{"hydro_id": 309, "value_hm3": 0.0}]
 
     def test_ne_plant_excluded_from_storage(self, tmp_path) -> None:
         """The filling plant must NOT appear in ``storage`` (novomodelo rejects in-both).
 
-        The two EX plants (novomodelo ids 0, 1) stay in ``storage``; JURUENA (id 2) is
+        The two EX plants (ids 1, 2) stay in ``storage``; JURUENA (id 309) is
         absent from it.
         """
         from novomodelo_bridge.newave.converters.initial_conditions import (
@@ -205,8 +207,8 @@ class TestConvertInitialConditions:
             self._ne_filling_ic_case(tmp_path), _ne_filling_id_map()
         )
         storage_ids = {s["hydro_id"] for s in result["storage"]}
-        assert 2 not in storage_ids
-        assert {0, 1} <= storage_ids
+        assert 309 not in storage_ids
+        assert {1, 2} <= storage_ids
 
     def test_filling_seed_scales_with_volume_morto(self, tmp_path) -> None:
         """The seed is ``(volume_morto / 100) × volume_minimo``.
@@ -223,7 +225,7 @@ class TestConvertInitialConditions:
             _ne_filling_id_map(),
         )
         seed = {s["hydro_id"]: s["value_hm3"] for s in result["filling_storage"]}
-        assert seed[2] == pytest.approx(1.465)
+        assert seed[309] == pytest.approx(1.465)
 
     def test_dead_volume_full_starts_in_storage_with_the_clamp_reported(
         self, tmp_path
@@ -243,8 +245,8 @@ class TestConvertInitialConditions:
                 _ne_filling_id_map(),
             )
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        assert storage[2] == pytest.approx(2.93)
-        assert 2 not in {s["hydro_id"] for s in result["filling_storage"]}
+        assert storage[309] == pytest.approx(2.93)
+        assert 309 not in {s["hydro_id"] for s in result["filling_storage"]}
         [clamped] = [d for d in found if d.code == "initial-storage-clamped"]
         assert clamped.table is not None
         [row] = clamped.table.rows
@@ -263,8 +265,8 @@ class TestConvertInitialConditions:
                 _ne_filling_id_map(),
             )
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        assert storage[2] == pytest.approx(2.93)
-        assert 2 not in {s["hydro_id"] for s in result["filling_storage"]}
+        assert storage[309] == pytest.approx(2.93)
+        assert 309 not in {s["hydro_id"] for s in result["filling_storage"]}
         assert not any(d.code == "initial-storage-clamped" for d in found)
 
     @pytest.mark.parametrize(
@@ -302,7 +304,7 @@ class TestConvertInitialConditions:
             )
 
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        assert storage[2] == pytest.approx(seed_hm3)
+        assert storage[309] == pytest.approx(seed_hm3)
         assert result["filling_storage"] == []
         rows = [
             (row[2], row[3], row[4])
@@ -340,7 +342,7 @@ class TestConvertInitialConditions:
         )
 
         storage = {s["hydro_id"]: s["value_hm3"] for s in result["storage"]}
-        assert storage[2] == pytest.approx(1.465)
+        assert storage[309] == pytest.approx(1.465)
         assert result["filling_storage"] == []
 
     @pytest.mark.parametrize(
@@ -366,8 +368,8 @@ class TestConvertInitialConditions:
             _ne_filling_id_map(),
         )
 
-        assert result["filling_storage"] == [{"hydro_id": 2, "value_hm3": 0.5 * 2.93}]
-        assert 2 not in {s["hydro_id"] for s in result["storage"]}
+        assert result["filling_storage"] == [{"hydro_id": 309, "value_hm3": 0.5 * 2.93}]
+        assert 309 not in {s["hydro_id"] for s in result["storage"]}
 
     @pytest.mark.parametrize(
         ("filling_start", "study_months"),
@@ -396,8 +398,8 @@ class TestConvertInitialConditions:
             _ne_filling_id_map(),
         )
 
-        assert result["filling_storage"] == [{"hydro_id": 2, "value_hm3": 0.5 * 2.93}]
-        assert 2 not in {s["hydro_id"] for s in result["storage"]}
+        assert result["filling_storage"] == [{"hydro_id": 309, "value_hm3": 0.5 * 2.93}]
+        assert 309 not in {s["hydro_id"] for s in result["storage"]}
 
 
 def _ic_case(tmp_path, pct_b: float = 75.0, conft: object | None = None):
@@ -463,13 +465,13 @@ class TestAnticipatedCommitmentSeeding:
         # leading delivery stage, zero-MW stages written explicitly.
         assert result["past_anticipated_commitments"] == [
             {
-                "thermal_id": 0,
+                "thermal_id": 86,
                 "start_date": "2024-01-01",
                 "end_date": "2024-02-01",
                 "value_mw": 204.5647,
             },
             {
-                "thermal_id": 0,
+                "thermal_id": 86,
                 "start_date": "2024-02-01",
                 "end_date": "2024-03-01",
                 "value_mw": 0.0,
