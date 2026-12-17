@@ -344,14 +344,13 @@ def _hq_flow_contributions(
 
 def _qbom_pumping_contributions(
     record: ConstraintRecord,
-    pumping_station_ids: Mapping[int, int],
     calendar: Sequence[OperativeStage],
 ) -> list[BoundContribution]:
     """One RHQ single ``QBOM`` constraint -> pumping ``flow`` bounds.
 
     A ``QBOM`` term's ``code`` is a pumping-station ``codigo_usina``, not a
-    hydro code, so it resolves through *pumping_station_ids* rather than
-    ``id_map.hydro_id``; the census screening
+    hydro code, so it is the station's id rather than a
+    ``id_map.hydro_id`` key; the census screening
     (:func:`~novomodelo_bridge.decomp.constraint_registers.drop_unknown_entities`)
     has already left out a code with no station.
     """
@@ -359,7 +358,7 @@ def _qbom_pumping_contributions(
     return _per_block_contributions(
         record,
         "pumping",
-        pumping_station_ids[code],
+        code,
         "flow",
         f"HQ_{record.constraint_id}",
         calendar,
@@ -426,7 +425,6 @@ def single_term_bound_contributions(
     id_map: DecompIdMap,
     *,
     census: ConstraintCensus,
-    pumping_station_ids: Mapping[int, int],
     effective: EffectiveCadastro,
 ) -> list[BoundContribution]:
     """Lower every ``census.to_bounds`` record to its entity bound contributions.
@@ -438,17 +436,15 @@ def single_term_bound_contributions(
     by :func:`split_plant_group_contributions` instead — any
     other bounded RE variable raises ``ValueError`` naming it. ``"HQ"``
     further dispatches on its single term's variable: ``QBOM`` lowers to a
-    pumping ``flow`` bound via :func:`_qbom_pumping_contributions` (resolved
-    through *pumping_station_ids*, never ``id_map.hydro_id`` — its ``code``
+    pumping ``flow`` bound via :func:`_qbom_pumping_contributions` (its
+    code is the station's id, never an ``id_map.hydro_id`` key — its ``code``
     is a pumping-station code, not a hydro one); everything else
     (``QDEF``/``QTUR``/``QDES``/``QVER``) lowers to a hydro
     ``outflow``/``turbined``/``diversion``/``spillage`` bound via
     :func:`_hq_flow_contributions`. ``"HV"`` lowers to hydro ``storage``
     bounds. Any other family raises ``ValueError`` naming it.
-    *pumping_station_ids* feeds only the ``HQ`` ``QBOM`` path — required, not
-    defaulted, so a forgotten wiring fails loud instead of silently dropping
-    every QBOM bound; *effective* feeds only the ``HV`` handler's per-stage
-    floor and cadastro guard.
+    *effective* feeds only the ``HV`` handler's per-stage floor and cadastro
+    guard.
 
     Raises
     ------
@@ -483,9 +479,7 @@ def single_term_bound_contributions(
                 )
         elif record.family == "HQ":
             if record.terms[0].variable == "QBOM":
-                contributions.extend(
-                    _qbom_pumping_contributions(record, pumping_station_ids, calendar)
-                )
+                contributions.extend(_qbom_pumping_contributions(record, calendar))
             else:
                 contributions.extend(_hq_flow_contributions(record, id_map, calendar))
         elif record.family == "HV":

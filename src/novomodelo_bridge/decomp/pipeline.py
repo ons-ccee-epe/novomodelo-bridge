@@ -160,6 +160,7 @@ class DecompCaseArtifacts:
     buses_doc: dict | None = None
     lines_doc: dict | None = None
     line_bounds: pa.Table | None = None
+    pumping_codes: frozenset[int] | None = None
     deficit_cost: float | None = None
     dp_block_loads: Mapping[tuple[int, int], tuple[float, ...]] | None = None
     penalty_overrides: _PenaltyOverrideArtifacts | None = None
@@ -171,7 +172,6 @@ class DecompCaseArtifacts:
     ande_bus_load: tuple[int, dict[int, list[float]]] | None = None
     # Populated by `_resolve_bounds`.
     census: constraint_registers.ConstraintCensus | None = None
-    pumping_ids: dict[int, int] | None = None
     block_counts: dict[int, int] | None = None
     availability_values: (
         dict[tuple[int, int, int], group_bounds_conv.GroupBoundEntry] | None
@@ -1358,6 +1358,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     artifacts.line_bounds = line_bounds
     if lines_doc["lines"]:
         writer.write_json("system/lines.json", lines_doc)
+    artifacts.pumping_codes = network_conv.pumping_station_codes(case.dadger)
     writer.write_json(
         "system/pumping_stations.json",
         network_conv.convert_pumping_stations(case, id_map),
@@ -1487,7 +1488,7 @@ def _read_constraint_census(
     dadger: constraint_registers.ConstraintRegisters,
     effective: cadastro_conv.EffectiveCadastro,
     id_map: DecompIdMap,
-    pumping_ids: Mapping[int, int],
+    pumping_codes: frozenset[int],
     gnl_generation: Mapping[int, Sequence[Sequence[float] | None]],
     *,
     gnl_submarkets: Mapping[int, int],
@@ -1513,7 +1514,7 @@ def _read_constraint_census(
         hydro_codes=id_map.operated_hydro_codes,
         coupling_only_codes=id_map.idle_hydro_codes,
         thermal_codes=id_map.thermal_codes,
-        pumping_codes=pumping_ids.keys(),
+        pumping_codes=pumping_codes,
         diversion_codes=effective.diversions.keys(),
         plant_names=effective.plant_names(),
         dadger_path=dadger_path,
@@ -1898,7 +1899,6 @@ def _bound_entity(
     id_map: DecompIdMap,
     hydro_names: Mapping[int, str],
     thermals: dict | None,
-    pumping_ids: Mapping[int, int],
 ) -> str:
     """How a refusal names the plant or pumping station of *row*."""
     if row.family == "hydro":
@@ -1909,10 +1909,7 @@ def _bound_entity(
         assert thermals is not None
         (name,) = [t["name"] for t in thermals["thermals"] if t["id"] == row.entity_id]
         return f"thermal plant {id_map.thermal_code(row.entity_id)} ({name})"
-    (code,) = [
-        code for code, station in pumping_ids.items() if station == row.entity_id
-    ]
-    return f"pumping station {code}"
+    return f"pumping station {row.entity_id}"
 
 
 def _contract_entity(contract: contracts_conv.Contract) -> str:
@@ -1927,7 +1924,7 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     diversion channels, and write the diversion-coupled ``system/hydros.json``
     (deferred from ``_convert_core_entities``'s system-file block for exactly
     that coupling). Stores the resolved bound tables, the per-group
-    ``availability_values``, and the ``census``/``pumping_ids``/
+    ``availability_values``, and the ``census``/
     ``block_counts`` maps the later phases need back onto *artifacts*.
     """
     case = artifacts.case
@@ -1942,13 +1939,14 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     turbine_limits = artifacts.turbine_limits
     assert turbine_limits is not None
 
-    pumping_ids = network_conv.pumping_station_id_map(dadger)
+    pumping_codes = artifacts.pumping_codes
+    assert pumping_codes is not None
     gnl_model = artifacts.gnl_model
     census = _read_constraint_census(
         dadger,
         effective,
         id_map,
-        pumping_ids,
+        pumping_codes,
         anticipated_conv.gnl_block_commitments(gnl_model, calendar)
         if gnl_model is not None
         else {},
@@ -1985,7 +1983,6 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
         case,
         id_map,
         census=census,
-        pumping_station_ids=pumping_ids,
         effective=effective,
     )
     contribs = [
@@ -2028,7 +2025,7 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
             contribs,
             block_counts,
             lambda row: _bound_entity(
-                row, id_map, hydro_names, artifacts.thermals_dict, pumping_ids
+                row, id_map, hydro_names, artifacts.thermals_dict
             ),
             dadger=case.files.dadger,
         ),
@@ -2100,7 +2097,6 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     line_bounds = _resolve_line_bounds(line_bounds, block_counts)
 
     artifacts.census = census
-    artifacts.pumping_ids = pumping_ids
     artifacts.block_counts = block_counts
     artifacts.kept_bound_conflicts = kept
     artifacts.availability_values = availability_values
@@ -2484,8 +2480,6 @@ def _emit_and_write(
     bounds = _BoundTables.from_artifacts(artifacts)
     census = artifacts.census
     assert census is not None
-    pumping_ids = artifacts.pumping_ids
-    assert pumping_ids is not None
     contracts = artifacts.contracts
     assert contracts is not None
     energy_contracts_doc = artifacts.energy_contracts_doc
@@ -2529,7 +2523,6 @@ def _emit_and_write(
         id_map,
         shared,
         census=census,
-        pumping_ids=pumping_ids,
         contracts=contracts,
         effective=artifacts.effective,
         ande_bus_load=artifacts.ande_bus_load,

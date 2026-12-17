@@ -32,7 +32,11 @@ from novomodelo_bridge.core.errors import (
     UnsupportedSourceError,
     diagnostic_from_exception,
 )
-from novomodelo_bridge.decomp.bounds_accumulator import BoundContribution, resolve
+from novomodelo_bridge.decomp.bounds_accumulator import (
+    BoundContribution,
+    ResolvedRow,
+    resolve,
+)
 from novomodelo_bridge.decomp.constraint_registers import (
     ConstraintCensus,
     ConstraintRecord,
@@ -63,6 +67,7 @@ from novomodelo_bridge.decomp.pipeline import (
     DecompCaseArtifacts,
     DiversionChannels,
     _base_diversion_channels,
+    _bound_entity,
     _cadastro_overrides_diagnostic,
     _close_diversion,
     _convert_config_and_stages,
@@ -699,7 +704,7 @@ class TestConstraintCensusConflictDiagnostic:
                 dadger,
                 self._effective(),
                 self._ID_MAP,
-                {},
+                frozenset(),
                 {},
                 gnl_submarkets={},
                 ct_submarkets={},
@@ -741,7 +746,7 @@ class TestConstraintCensusConflictDiagnostic:
                 cast("Dadger", dadger),
                 self._effective(),
                 self._ID_MAP,
-                {},
+                frozenset(),
                 {86: [(100.0, 200.0, 300.0)]},
                 gnl_submarkets={86: 1},
                 ct_submarkets={},
@@ -1596,7 +1601,7 @@ def _run_cadastro_pipeline(
         "novomodelo_bridge.decomp.pipeline.constraint_registers.read_constraints": (
             ConstraintCensus(by_family={}, to_bounds=to_bounds, to_generic=to_generic)
         ),
-        "novomodelo_bridge.decomp.pipeline.network_conv.pumping_station_id_map": {},
+        "novomodelo_bridge.decomp.pipeline.network_conv.pumping_station_codes": frozenset(),
         "novomodelo_bridge.decomp.pipeline.thermal_conv.ct_submarkets": {},
         # The mock deck has no RHA accessors and no real files
         # (DecompCase.from_directory is patched wholesale above), so the
@@ -2892,6 +2897,22 @@ class TestSpecialConstraintSurfaces:
         )
 
         assert [d.code for d in collected].count("decomp-rha-family-unconverted") == 1
+
+
+def test_a_refused_pumping_bound_names_the_station_by_its_ue_code() -> None:
+    row = ResolvedRow(
+        family="pumping",
+        entity_id=30,
+        stage_id=0,
+        block_id=None,
+        axis="flow",
+        lower=1.0,
+        upper=2.0,
+    )
+
+    assert _bound_entity(row, DecompIdMap(bus_codes=(), bus_names=()), {}, None) == (
+        "pumping station 30"
+    )
 
 
 class TestDiversionChannels:

@@ -98,69 +98,69 @@ def test_hydro_generation_token_with_bus() -> None:
 
 def test_variable_token_generation(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="generation")
-    assert _variable_token(term, id_map, {}) == "hydro_generation(5)"
+    assert _variable_token(term, id_map) == "hydro_generation(5)"
 
 
 def test_variable_token_thermal_generation(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=3, coefficient=1.0, variable="thermal_generation")
-    assert _variable_token(term, id_map, {}) == "thermal_generation(3)"
+    assert _variable_token(term, id_map) == "thermal_generation(3)"
 
 
 def test_variable_token_qdef(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QDEF")
-    assert _variable_token(term, id_map, {}) == "hydro_outflow(5)"
+    assert _variable_token(term, id_map) == "hydro_outflow(5)"
 
 
 def test_variable_token_qtur(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QTUR")
-    assert _variable_token(term, id_map, {}) == "hydro_turbined(5)"
+    assert _variable_token(term, id_map) == "hydro_turbined(5)"
 
 
 def test_variable_token_qver(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QVER")
-    assert _variable_token(term, id_map, {}) == "hydro_spillage(5)"
+    assert _variable_token(term, id_map) == "hydro_spillage(5)"
 
 
 def test_variable_token_qdes(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="QDES")
-    assert _variable_token(term, id_map, {}) == "hydro_diversion(5)"
+    assert _variable_token(term, id_map) == "hydro_diversion(5)"
 
 
 def test_variable_token_qbom(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=42, coefficient=1.0, variable="QBOM")
-    assert _variable_token(term, id_map, {42: 2}) == "pumping_flow(2)"
+    assert _variable_token(term, id_map) == "pumping_flow(42)"
 
 
 def test_variable_token_varm(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="VARM")
-    assert _variable_token(term, id_map, {}) == "hydro_storage(5)"
+    assert _variable_token(term, id_map) == "hydro_storage(5)"
 
 
 def test_variable_token_interchange_raises(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=0, coefficient=1.0, variable="interchange")
     with pytest.raises(ValueError, match="interchange"):
-        _variable_token(term, id_map, {})
+        _variable_token(term, id_map)
 
 
 def test_variable_token_vdef(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="VDEF")
-    assert _variable_token(term, id_map, {}) == "hydro_outflow_volume(5)"
+    assert _variable_token(term, id_map) == "hydro_outflow_volume(5)"
 
 
 def test_variable_token_vdes(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="VDES")
-    assert _variable_token(term, id_map, {}) == "hydro_diversion_volume(5)"
+    assert _variable_token(term, id_map) == "hydro_diversion_volume(5)"
 
 
 def test_variable_token_vbom(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=42, coefficient=1.0, variable="VBOM")
-    assert _variable_token(term, id_map, {42: 2}) == "pumping_volume(2)"
+    assert _variable_token(term, id_map) == "pumping_volume(42)"
 
 
 def test_variable_token_unknown_raises(id_map: DecompIdMap) -> None:
     term = ConstraintTerm(code=5, coefficient=1.0, variable="FROBNICATE")
     with pytest.raises(ValueError, match="FROBNICATE"):
-        _variable_token(term, id_map, {})
+        _variable_token(term, id_map)
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +295,7 @@ def test_resolve_fe_term_without_submarket_raises() -> None:
 
 def test_variable_token_refuses_a_contract_term(id_map: DecompIdMap) -> None:
     with pytest.raises(ValueError, match="FE contract resolution path"):
-        _variable_token(_fe_term(1, 1), id_map, {})
+        _variable_token(_fe_term(1, 1), id_map)
 
 
 # ---------------------------------------------------------------------------
@@ -803,7 +803,6 @@ def test_emit_rhq_rhv_generics_rhq_multi_term_round_trip(
         _case(calendar),
         id_map,
         census=census,
-        pumping_station_ids={},
         effective=unused_effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
@@ -841,7 +840,6 @@ def test_emit_rhq_rhv_generics_rhq_single_qbom_via_pumping_map(
         _case(calendar),
         id_map,
         census=census,
-        pumping_station_ids={2: 1},
         effective=unused_effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
@@ -849,7 +847,7 @@ def test_emit_rhq_rhv_generics_rhq_single_qbom_via_pumping_map(
 
     assert result is not None
     assert len(result.constraints) == 1
-    assert result.constraints[0]["expression"] == "pumping_flow(1)"
+    assert result.constraints[0]["expression"] == "pumping_flow(2)"
 
 
 def test_emit_rhq_rhv_generics_rhv_multi_varm_additive_floor() -> None:
@@ -876,7 +874,6 @@ def test_emit_rhq_rhv_generics_rhv_multi_varm_additive_floor() -> None:
         _case(calendar),
         id_map,
         census=census,
-        pumping_station_ids={},
         effective=effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
@@ -914,7 +911,6 @@ def test_emit_rhq_rhv_generics_rhv_vdef_is_one_stage_volume_row(
         _case([_stage(0, 3)]),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=unused_effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
@@ -953,7 +949,6 @@ def test_emit_rhq_rhv_generics_rhv_floor_offsets_only_the_varm_terms() -> None:
         _case([_stage(0, 1)]),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
@@ -984,14 +979,13 @@ def test_emit_rhq_rhv_generics_rhv_vbom_via_pumping_map(
         _case([_stage(0, 1)]),
         DecompIdMap(bus_codes=(1,), bus_names=("SE",)),
         census=_census(record),
-        pumping_station_ids={2: 1},
         effective=unused_effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
     )
 
     assert result is not None
-    assert result.constraints[0]["expression"] == "pumping_volume(1)"
+    assert result.constraints[0]["expression"] == "pumping_volume(2)"
 
 
 def test_emit_rhq_rhv_generics_late_term_reads_a_per_stage_parameter(
@@ -1018,7 +1012,6 @@ def test_emit_rhq_rhv_generics_late_term_reads_a_per_stage_parameter(
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=unused_effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
@@ -1056,7 +1049,6 @@ def test_emit_rhq_rhv_generics_rhv_varm_floor_uses_the_stage_coefficient() -> No
         _case(calendar),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
@@ -1092,7 +1084,6 @@ def test_emit_rhq_rhv_generics_constant_coefficients_declare_no_parameter(
         _case([_stage(0, 1)]),
         id_map,
         census=_census(record),
-        pumping_station_ids={},
         effective=unused_effective,
         flow_penalty=45000.0,
         volume_penalty=12_500_000.0,
