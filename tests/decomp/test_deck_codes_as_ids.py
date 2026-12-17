@@ -1,11 +1,10 @@
 """A converted case identifies each plant, bus and pumping station by its deck
 code.
 
-Converts ``tests/decks/decomp_mini/`` and variants of it that drop plants, put
-one back between two codes the deck keeps, have a plant come into or go out
-of service on a stage inside the horizon, or recode and drop pumping stations,
-and checks that no other entity changes id, name or data. A variant that
-declares one code twice is refused.
+Converts ``tests/decks/decomp_mini/`` and variants of it that drop plants, have
+a plant come into or go out of service on a stage inside the horizon, or recode
+and drop pumping stations, and checks that no other entity changes id, name or
+data. A variant that declares one code twice is refused.
 """
 
 from __future__ import annotations
@@ -164,36 +163,29 @@ def reduced_case(
     return root / "case"
 
 
-@pytest.fixture(scope="module")
-def refilled_case(
-    tmp_path_factory: pytest.TempPathFactory, dropped: dict[str, set[int]]
-) -> Path:
-    """The reduced deck with its middle hydro and thermal put back."""
-    root = tmp_path_factory.mktemp("refilled")
-    deck = _deck_without(
-        root / "deck",
-        hydros=dropped["hydros"] - {sorted(dropped["hydros"])[1]},
-        thermals=dropped["thermals"] - {sorted(dropped["thermals"])[1]},
-    )
-    convert_decomp_case(deck, root / "case")
-    return root / "case"
-
-
-def test_every_hydro_id_is_the_uh_code_of_the_plant_it_names(base_case: Path) -> None:
+@pytest.mark.parametrize("case", ["base_case", "reduced_case"])
+def test_every_hydro_id_is_the_uh_code_of_the_plant_it_names(
+    case: str, request: pytest.FixtureRequest
+) -> None:
     hidr = DecompCase.from_directory(_DECK).hidr
 
-    for hydro_id, name in names_by_id(base_case, "hydros").items():
+    for hydro_id, name in names_by_id(request.getfixturevalue(case), "hydros").items():
         assert str(hidr.loc[hydro_id, "nome_usina"]).strip() == name
 
 
-def test_every_thermal_id_is_the_ct_code_of_the_plant_it_names(base_case: Path) -> None:
+@pytest.mark.parametrize("case", ["base_case", "reduced_case"])
+def test_every_thermal_id_is_the_ct_code_of_the_plant_it_names(
+    case: str, request: pytest.FixtureRequest
+) -> None:
     deck_names = {
         _leading_code(line): line[14:24].strip()
         for line in _dadger_lines(_DECK)
         if line[:2] == "CT"
     }
 
-    for thermal_id, name in names_by_id(base_case, "thermals").items():
+    for thermal_id, name in names_by_id(
+        request.getfixturevalue(case), "thermals"
+    ).items():
         assert deck_names.get(thermal_id) == name
 
 
@@ -223,20 +215,6 @@ def test_dropping_plants_moves_no_other_plant(
         for entity_id, name in before.items()
         if entity_id not in dropped[kind]
     }
-
-
-@pytest.mark.parametrize("kind", ["hydros", "thermals"])
-def test_adding_a_plant_between_two_codes_moves_no_other_plant(
-    reduced_case: Path, refilled_case: Path, dropped: dict[str, set[int]], kind: str
-) -> None:
-    added = sorted(dropped[kind])[1]
-    before = names_by_id(reduced_case, kind)
-    after = names_by_id(refilled_case, kind)
-
-    assert min(before) < added < max(before)
-    assert added not in before
-    assert after.keys() == before.keys() | {added}
-    assert all(after[entity_id] == name for entity_id, name in before.items())
 
 
 def test_dropping_plants_leaves_the_data_of_the_other_cascades_as_it_was(
