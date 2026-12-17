@@ -547,6 +547,7 @@ class TestTailraceRecords:
 
 
 _CANAL_CODE = "hydro-canal-plant-outflow-floor"
+_MISSING_CUT_FILES_CODE = "boundary-fcf-cut-files-missing"
 _CANAL_LABEL = "Canal-plant outflow floors"
 _AC_DESVIO_118 = b"AC  118  DESVIO      119    100.00"
 _AC_DESVIO_115 = b"AC  115  DESVIO      114    100.00"
@@ -663,6 +664,58 @@ class TestEmptyHydroRegistry:
         assert check.detail is not None
         assert check.detail.startswith("hidr.dat holds no hydro plant records")
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+
+
+_CUT_FILES_LABEL = "Boundary FCF cut files"
+
+
+def _cut_files_check(result: PreflightResult) -> CheckItem:
+    [check] = [c for c in result.checks if c.label == _CUT_FILES_LABEL]
+    return check
+
+
+class TestCutFilesCheck:
+    def test_cut_files_the_fc_records_name_but_the_deck_lacks_warn(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        result = run_decomp_preflight(decomp_mini_deck)
+
+        check = _cut_files_check(result)
+        assert (check.passed, check.detail) == (True, "not found; see the warning")
+        assert _MISSING_CUT_FILES_CODE in {
+            d.code for d in result.diagnostics if d.severity is Severity.WARNING
+        }
+        assert result.verdict is PreflightVerdict.WARNINGS
+
+    def test_cut_files_found_pass_without_a_warning(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _deck_with_cut_files(decomp_mini_deck, tmp_path)
+
+        with patch(
+            "novomodelo_bridge.decomp.fcf.coupling.read_cortesh",
+            return_value=make_cortes_header((260,)),
+        ):
+            result = run_decomp_preflight(deck)
+
+        assert _cut_files_check(result).detail == "found"
+        assert _MISSING_CUT_FILES_CODE not in {d.code for d in result.diagnostics}
+
+    def test_a_deck_without_fc_records_declares_none(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        lines = dadger.read_bytes().splitlines(keepends=True)
+        dadger.write_bytes(
+            b"".join(line for line in lines if not line.startswith(b"FC  "))
+        )
+
+        result = run_decomp_preflight(deck)
+
+        assert _cut_files_check(result).detail == "none declared"
+        assert _MISSING_CUT_FILES_CODE not in {d.code for d in result.diagnostics}
 
 
 _COUPLING_LABEL = "Coupling auxiliaries"
@@ -1008,7 +1061,7 @@ _SC_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(21, 31,
 def _coverage(
     dadger: _SpecialConstraintRegisters,
     id_map: DecompIdMap,
-    pumping_ids: dict[int, int],
+    pumping_codes: frozenset[int],
     *,
     gnl_generation: dict[int, list[tuple[float, ...] | None]] | None = None,
     ct_submarkets: dict[int, frozenset[int]] | None = None,
@@ -1020,7 +1073,7 @@ def _coverage(
     checks, diagnostics, _census = _special_constraint_coverage(
         dadger,
         id_map,
-        pumping_ids,
+        pumping_codes,
         gnl_generation=gnl_generation,
         gnl_submarkets=dict.fromkeys(gnl_generation or {}, 1),
         ct_submarkets={} if ct_submarkets is None else ct_submarkets,
@@ -1074,7 +1127,7 @@ class TestSpecialConstraintCoverage:
         dadger = self._rha_dadger()
         census = read_constraints(dadger)
 
-        checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
+        checks, diagnostics = _coverage(dadger, _SC_ID_MAP, frozenset())
 
         assert len(checks) == 1
         assert checks[0].label == "Special-constraint coverage"
@@ -1102,7 +1155,7 @@ class TestSpecialConstraintCoverage:
         checks, diagnostics = _coverage(
             self._synthetic_dadger(),
             _SC_ID_MAP,
-            {},
+            frozenset(),
             diversion_codes=frozenset(),
         )
 
@@ -1115,7 +1168,7 @@ class TestSpecialConstraintCoverage:
         dadger = self._synthetic_dadger()
         census = read_constraints(dadger)
 
-        _checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
+        _checks, diagnostics = _coverage(dadger, _SC_ID_MAP, frozenset())
 
         converted = next(
             d for d in diagnostics if d.code == "decomp-special-constraints-converted"
@@ -1147,7 +1200,7 @@ class TestSpecialConstraintCoverage:
         )
         no_plants = DecompIdMap(bus_codes=(1,), bus_names=("SE",))
 
-        checks, diagnostics = _coverage(dadger, no_plants, {})
+        checks, diagnostics = _coverage(dadger, no_plants, frozenset())
 
         converted, *unknown = diagnostics
         assert unknown == expected
@@ -1189,7 +1242,7 @@ class TestSpecialConstraintCoverage:
             pumping_codes=(),
         )
 
-        checks, diagnostics = _coverage(dadger, id_map, {})
+        checks, diagnostics = _coverage(dadger, id_map, frozenset())
 
         converted, *left_out = diagnostics
         assert left_out == expected
@@ -1214,7 +1267,7 @@ class TestSpecialConstraintCoverage:
                 dadger,
                 effective,
                 id_map,
-                {},
+                frozenset(),
                 {},
                 gnl_submarkets={},
                 ct_submarkets={},
@@ -1223,7 +1276,7 @@ class TestSpecialConstraintCoverage:
             )
 
         _checks, diagnostics = _coverage(
-            dadger, id_map, {}, plant_names={118: "BILLINGS"}
+            dadger, id_map, frozenset(), plant_names={118: "BILLINGS"}
         )
 
         [expected] = converted
@@ -1234,7 +1287,7 @@ class TestSpecialConstraintCoverage:
         id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(118,))
 
         _checks, diagnostics = _coverage(
-            _qdef_ceiling_and_floor(variable="QBOM"), id_map, {}
+            _qdef_ceiling_and_floor(variable="QBOM"), id_map, frozenset()
         )
 
         assert [d.code for d in diagnostics] == ["decomp-rhq-qbom-no-station"]
@@ -1246,7 +1299,7 @@ class TestSpecialConstraintCoverage:
         expected = detect_unconverted_rha(dadger)
         assert expected is not None
 
-        _checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
+        _checks, diagnostics = _coverage(dadger, _SC_ID_MAP, frozenset())
 
         rha_diagnostic = next(
             d for d in diagnostics if d.code == "decomp-rha-family-unconverted"
@@ -1266,7 +1319,7 @@ class TestSpecialConstraintCoverage:
         checks, diagnostics = _coverage(
             self._gnl_dadger(),
             _SC_ID_MAP,
-            {},
+            frozenset(),
             gnl_generation={86: [(100.0, 200.0, 300.0), (100.0, 200.0, 300.0)]},
         )
 
@@ -1285,7 +1338,7 @@ class TestSpecialConstraintCoverage:
         checks, diagnostics = _coverage(
             self._gnl_dadger(),
             _SC_ID_MAP,
-            {},
+            frozenset(),
             gnl_generation={86: [(100.0, 200.0, 300.0), None]},
         )
 
@@ -1313,7 +1366,7 @@ class TestSpecialConstraintCoverage:
         checks, diagnostics = _coverage(
             self._gnl_dadger(),
             _SC_ID_MAP,
-            {},
+            frozenset(),
             gnl_generation={86: [(100.0, 200.0, 300.0), (100.0, 200.0, 300.0)]},
             ct_submarkets={86: frozenset({ct_subsystem})},
         )
@@ -1331,7 +1384,7 @@ class TestSpecialConstraintCoverage:
     ) -> None:
         dadger = _ConstraintFakeDadger()
 
-        checks, diagnostics = _coverage(dadger, _SC_ID_MAP, {})
+        checks, diagnostics = _coverage(dadger, _SC_ID_MAP, frozenset())
 
         assert len(checks) == 1
         assert checks[0].passed is True
@@ -1359,14 +1412,14 @@ class TestGnlGenerationRead:
 
     def test_a_deck_without_dadgnl_commands_nothing(self) -> None:
         generation, submarkets, checks, diagnostics = _gnl_generation_read(
-            cast("DecompCase", _NoDadgnl()), []
+            cast("DecompCase", _NoDadgnl()), [], ()
         )
 
         assert (generation, submarkets, checks, diagnostics) == ({}, {}, [], [])
 
     def test_an_unreadable_dadgnl_fails_the_check(self) -> None:
         generation, submarkets, checks, diagnostics = _gnl_generation_read(
-            cast("DecompCase", _UnreadableDadgnl()), []
+            cast("DecompCase", _UnreadableDadgnl()), [], ()
         )
 
         assert (generation, submarkets) == (None, {})
@@ -1435,11 +1488,25 @@ class TestGnlWeeksWithoutBlockHours:
             filled = fill_undeclared_block_hours(model, calendar, None)
 
         generation, _submarkets, checks, _diagnostics = _gnl_generation_read(
-            case, calendar
+            case, calendar, ()
         )
 
         assert checks == []
         assert generation == gnl_block_commitments(filled, calendar)
+
+        shared = model.thermals[0].code
+        generation, _submarkets, checks, diagnostics = _gnl_generation_read(
+            case, calendar, (shared,)
+        )
+
+        assert generation is None
+        [check] = checks
+        assert check.passed is False
+        assert check.detail is not None
+        assert f"[{shared}]" in check.detail
+        assert "CT" in check.detail
+        [diagnostic] = diagnostics
+        assert diagnostic.code == "source-field-parse"
 
     def test_a_deck_convert_converts_passes(
         self, decomp_mini_deck: Path, tmp_path: Path
@@ -1688,9 +1755,10 @@ class TestLibsElectricalTranslation:
 
         result = run_decomp_preflight(deck)
 
+        # The mini deck's FC records name cut files it does not carry.
         assert {
             d.code for d in result.diagnostics if d.severity is Severity.WARNING
-        } == {_CANAL_CODE}
+        } == {_CANAL_CODE, _MISSING_CUT_FILES_CODE}
         assert all(check.passed for check in result.checks)
 
     def test_the_warnings_convert_raises_are_raised(

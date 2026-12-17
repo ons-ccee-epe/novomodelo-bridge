@@ -1850,7 +1850,7 @@ class TestConvertLoadStats:
 
         result = convert_load_stats(case, id_map)
         df = result.to_pydict()
-        for bus_id in [0, 1]:
+        for bus_id in [1, 2]:
             stages = [
                 sid for bid, sid in zip(df["bus_id"], df["stage_id"]) if bid == bus_id
             ]
@@ -1896,10 +1896,10 @@ class TestConvertLoadStats:
         result = convert_load_stats(case, id_map)
         df = result.to_pydict()
 
-        # Bus 0 (subsystem 1), stage 0 -> 3000.0; stage 1 -> 2800.0.
-        bus0_means = [m for bid, m in zip(df["bus_id"], df["mean_mw"]) if bid == 0]
-        assert bus0_means[0] == pytest.approx(3000.0)
-        assert bus0_means[1] == pytest.approx(2800.0)
+        # Bus 1 (subsystem 1), stage 0 -> 3000.0; stage 1 -> 2800.0.
+        bus1_means = [m for bid, m in zip(df["bus_id"], df["mean_mw"]) if bid == 1]
+        assert bus1_means[0] == pytest.approx(3000.0)
+        assert bus1_means[1] == pytest.approx(2800.0)
 
     @staticmethod
     def _market_and_additional_load_means(
@@ -2085,9 +2085,9 @@ class TestParseCadical:
         )
 
         df = convert_load_stats(case, id_map).to_pydict()
-        bus0 = [m for bid, m in zip(df["bus_id"], df["mean_mw"]) if bid == 0]
-        assert bus0[0] == pytest.approx(1050.0)  # Jan load + C_ADIC
-        assert bus0[1] == pytest.approx(1000.0)  # Feb load, no C_ADIC
+        bus1 = [m for bid, m in zip(df["bus_id"], df["mean_mw"]) if bid == 1]
+        assert bus1[0] == pytest.approx(1050.0)  # Jan load + C_ADIC
+        assert bus1[1] == pytest.approx(1000.0)  # Feb load, no C_ADIC
 
     @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
     def test_switched_off_cadic_is_never_read(self, mock_cadic_cls, tmp_path) -> None:
@@ -2179,7 +2179,7 @@ class TestLoadFactorsWithoutBlockFactors:
         with dx.collect() as found:
             result = convert_load_factors(case, self._ID_MAP)
 
-        assert {f["bus_id"] for f in result["load_factors"]} == {0}
+        assert {f["bus_id"] for f in result["load_factors"]} == {1}
         [undeclared] = found
         assert undeclared.code == "load-factor-subsystem-undeclared"
         assert undeclared.table is not None
@@ -2359,7 +2359,7 @@ class TestLoadInputFindings:
         with dx.collect() as found:
             df = convert_load_stats(case, self._ID_MAP).to_pydict()
 
-        assert set(df["bus_id"]) == {0}
+        assert set(df["bus_id"]) == {1}
         [undeclared] = found
         assert undeclared.code == "load-subsystem-undeclared"
         assert undeclared.table is not None

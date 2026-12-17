@@ -392,8 +392,8 @@ def make_couplings(
     """
     row_of = {code: index for index, code in enumerate(cuts.header.plant_codes)}
     return tuple(
-        HydroCoupling(hydro_id, row_of[code], storage_floor_hm3)
-        for hydro_id, code in enumerate(id_map.hydro_codes)
+        HydroCoupling(id_map.hydro_id(code), row_of[code], storage_floor_hm3)
+        for code in id_map.hydro_codes
         if code in row_of
     )
 

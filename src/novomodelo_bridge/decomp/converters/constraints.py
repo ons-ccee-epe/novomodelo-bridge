@@ -162,7 +162,6 @@ _DEFERRED_VARIABLES: dict[str, str] = {
 def _variable_token(
     term: ConstraintTerm,
     id_map: DecompIdMap,
-    pumping_station_ids: Mapping[int, int],
 ) -> str:
     """The novomodelo expression token for one constraint term.
 
@@ -170,8 +169,8 @@ def _variable_token(
     map to the whole-plant generation tokens; ``QDEF``/``QTUR``/``QVER``/
     ``QDES``/``VARM`` map through :data:`_HYDRO_TOKEN_FN` and ``VDEF``/
     ``VDES`` through :data:`_HYDRO_VOLUME_TOKEN_FN`, both via
-    ``id_map.hydro_id``; ``QBOM`` and ``VBOM`` map through
-    *pumping_station_ids*.
+    ``id_map.hydro_id``; ``QBOM`` and ``VBOM`` map to the pumping-station
+    code.
 
     Raises
     ------
@@ -183,8 +182,7 @@ def _variable_token(
         expression.
     KeyError
         Propagated from ``id_map.hydro_id``/``id_map.thermal_id`` for an
-        unknown plant/thermal code, or from *pumping_station_ids* for an
-        unknown ``QBOM``/``VBOM`` code.
+        unknown plant/thermal code.
     """
     variable = term.variable
     if variable == "generation":
@@ -192,9 +190,9 @@ def _variable_token(
     if variable == "thermal_generation":
         return f"thermal_generation({id_map.thermal_id(term.code)})"
     if variable == "QBOM":
-        return f"pumping_flow({pumping_station_ids[term.code]})"
+        return f"pumping_flow({term.code})"
     if variable == "VBOM":
-        return f"pumping_volume({pumping_station_ids[term.code]})"
+        return f"pumping_volume({term.code})"
     token_fn = _HYDRO_TOKEN_FN.get(variable) or _HYDRO_VOLUME_TOKEN_FN.get(variable)
     if token_fn is not None:
         return f"{token_fn}({id_map.hydro_id(term.code)})"
@@ -483,7 +481,7 @@ def _resolve_re_terms(
         if term.variable == "generation" and term.frequency is not None:
             token = Unresolved(_FREQUENCY_SPLIT, (term.code, f"{term.frequency:g}"))
         elif term.variable in ("generation", "thermal_generation"):
-            token = _variable_token(term, id_map, {})
+            token = _variable_token(term, id_map)
         elif term.variable == "interchange":
             token = resolve_fi_term(term, id_map, line_map)
         elif term.variable == "contract":
@@ -902,7 +900,6 @@ def _resolve_hv_terms(
     record: ConstraintRecord,
     id_map: DecompIdMap,
     effective: EffectiveCadastro,
-    pumping_station_ids: Mapping[int, int],
 ) -> tuple[list[str], Mapping[int, StageBounds]]:
     """Resolve one generic RHV record's expression and floor-adjusted bounds.
 
@@ -921,9 +918,7 @@ def _resolve_hv_terms(
     Returns the tokens in term order and the floor-adjusted
     ``{stage_index: StageBounds}`` map.
     """
-    resolved = [
-        _variable_token(term, id_map, pumping_station_ids) for term in record.terms
-    ]
+    resolved = [_variable_token(term, id_map) for term in record.terms]
     storage_terms = [term for term in record.terms if term.variable == "VARM"]
     adjusted: dict[int, StageBounds] = {}
     for stage_index, stage_bounds in record.bounds.items():
@@ -944,7 +939,6 @@ def emit_rhq_rhv_generics(
     id_map: DecompIdMap,
     *,
     census: ConstraintCensus,
-    pumping_station_ids: Mapping[int, int],
     effective: EffectiveCadastro,
     flow_penalty: float,
     volume_penalty: float,
@@ -970,7 +964,7 @@ def emit_rhq_rhv_generics(
     never reach here — they lower to an entity bound in
     ``single_term_bounds.py`` (``lowers_to_bound``).
 
-    Reads no ``dadger``; *pumping_station_ids*, *effective*, *flow_penalty*
+    Reads no ``dadger``; *effective*, *flow_penalty*
     (R$/(m³/s·h)) and *volume_penalty* (R$/hm³) arrive from the caller.
     *allocator* defaults to a fresh :class:`ConstraintIdAllocator` (ids from
     0) when omitted; the pipeline threads one shared instance across every
@@ -985,10 +979,7 @@ def emit_rhq_rhv_generics(
             continue
 
         if record.family == "HQ":
-            rhq_tokens = [
-                _variable_token(term, id_map, pumping_station_ids)
-                for term in record.terms
-            ]
+            rhq_tokens = [_variable_token(term, id_map) for term in record.terms]
             rhq_terms, parameters = _weighted_terms(record, rhq_tokens, len(calendar))
             expression = render_expression(rhq_terms)
             if expression is None:
@@ -1004,9 +995,7 @@ def emit_rhq_rhv_generics(
                 per_stage_parameters.update(parameters)
             continue
 
-        hv_tokens, adjusted_bounds = _resolve_hv_terms(
-            record, id_map, effective, pumping_station_ids
-        )
+        hv_tokens, adjusted_bounds = _resolve_hv_terms(record, id_map, effective)
         hv_terms, parameters = _weighted_terms(record, hv_tokens, len(calendar))
         expression = render_expression(hv_terms)
         if expression is None:
@@ -1458,7 +1447,6 @@ def emit_special_generics(
     shared: SharedEmitterInputs,
     *,
     census: ConstraintCensus,
-    pumping_ids: Mapping[int, int],
     contracts: Sequence[Contract],
     effective: EffectiveCadastro,
     ande_bus_load: tuple[int, Mapping[int, Sequence[float]]] | None,
@@ -1480,7 +1468,6 @@ def emit_special_generics(
         case,
         id_map,
         census=census,
-        pumping_station_ids=pumping_ids,
         effective=effective,
         flow_penalty=shared.flow_penalty,
         volume_penalty=shared.volume_penalty,

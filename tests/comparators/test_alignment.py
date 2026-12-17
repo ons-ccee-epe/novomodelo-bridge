@@ -34,8 +34,16 @@ def _conft_usinas() -> pd.DataFrame:
 
 
 def _custo_deficit(rows: list[tuple[int | None, str]]) -> pd.DataFrame:
+    """One row per ``(code, name)``; a pair given again is its next deficit level."""
     return pd.DataFrame(
-        [{"codigo_submercado": c, "nome_submercado": n} for c, n in rows]
+        [
+            {
+                "codigo_submercado": c,
+                "nome_submercado": n,
+                "patamar_deficit": rows[: index + 1].count((c, n)),
+            }
+            for index, (c, n) in enumerate(rows)
+        ]
     )
 
 
@@ -142,17 +150,17 @@ class TestBuildEntityAlignment:
             conft=_FakeConft(_conft_usinas()),
             sistema=_FakeSistema(_custo_deficit([(1, "SUDESTE"), (2, "SUL")])),
         )
-        lines_json = [{"id": 0, "source_bus_id": 0, "target_bus_id": 1, "name": "L1"}]
+        lines_json = [{"id": 0, "source_bus_id": 1, "target_bus_id": 2, "name": "L1"}]
 
         alignment = build_entity_alignment(id_map, case, lines_json)
 
         assert {(h.newave_code, h.novomodelo_id, h.name) for h in alignment.hydros} == {
-            (10, 0, "HYDRO A"),
-            (20, 1, "HYDRO B"),
+            (10, 10, "HYDRO A"),
+            (20, 20, "HYDRO B"),
         }
         assert {
             (t.newave_code, t.novomodelo_id, t.name) for t in alignment.thermals
-        } == {(100, 0, "THERM A")}
+        } == {(100, 100, "THERM A")}
         assert len(alignment.lines) == 1
         line = alignment.lines[0]
         assert line.novomodelo_line_id == 0
@@ -186,9 +194,9 @@ class TestBuildEntityAlignment:
             sistema=_FakeSistema(None),
         )
         lines_json = [
-            {"id": 0, "source_bus_id": 0, "target_bus_id": 1, "name": "MAPPED"},
+            {"id": 0, "source_bus_id": 1, "target_bus_id": 2, "name": "MAPPED"},
             # bus 99 is not registered in id_map -> unmapped, skipped.
-            {"id": 1, "source_bus_id": 0, "target_bus_id": 99, "name": "UNMAPPED"},
+            {"id": 1, "source_bus_id": 1, "target_bus_id": 99, "name": "UNMAPPED"},
         ]
 
         with dx.collect() as collected:
@@ -200,7 +208,7 @@ class TestBuildEntityAlignment:
         assert diag.severity is dx.Severity.WARNING
         assert diag.title == "Lines to buses with no NEWAVE submarket (1)"
         assert diag.table is not None
-        assert diag.table.rows == [[1, "UNMAPPED", 0, 99]]
+        assert diag.table.rows == [[1, "UNMAPPED", 1, 99]]
 
     def test_hydro_and_thermal_keyerror_skip_branches(self, tmp_path: Path) -> None:
         id_map = _KeyErrorIdMap()
