@@ -272,19 +272,20 @@ class TestProductivitySinMeans:
         cadastro: pd.DataFrame,
         confhd: pd.DataFrame,
         horizon: StudyHorizon | None = None,
+        overrides_target: str = (
+            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides"
+        ),
     ):
         """Build a case with hidr/confhd mocks. The ``_apply_permanent_overrides``
-        identity patch is returned separately so callers can ``with`` on it."""
+        identity patch, applied at *overrides_target* (the module that calls it),
+        is returned separately so callers can ``with`` on it."""
         hidr_obj = MagicMock()
         hidr_obj.cadastro = cadastro
         confhd_obj = MagicMock()
         confhd_obj.usinas = confhd
         parsed = {} if horizon is None else {"horizon": horizon}
         case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj, **parsed)
-        overrides = patch(
-            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
-        )
+        overrides = patch(overrides_target, new=lambda cadastro, case: cadastro)
         return case, overrides
 
     def test_prodt_sin_mean_averages_existing_nonfict_in_cadastro(
@@ -498,15 +499,13 @@ class TestProductivitySinMeans:
                 },
             ]
         )
-        hidr_obj = MagicMock()
-        hidr_obj.cadastro = cadastro
-        confhd_obj = MagicMock()
-        confhd_obj.usinas = confhd
-        case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj)
-        with patch(
-            "novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
-        ):
+        case, overrides = self._case(
+            tmp_path,
+            cadastro,
+            confhd,
+            overrides_target="novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
+        )
+        with overrides:
             result = compute_max_prodtacum_sin(case)
 
         def own(code: int) -> float:
@@ -516,6 +515,44 @@ class TestProductivitySinMeans:
 
         acc_a = own(1) + own(2)  # A accumulates B downstream
         assert result == pytest.approx(max(acc_a, own(2), own(3)))
+
+    def test_max_prodtacum_sin_takes_daily_plant_at_reference_volume(
+        self, tmp_path: Path
+    ) -> None:
+        """A 'D' plant's altura máxima is the point at volume_referencia, not vol_max."""
+        from novomodelo_bridge.core.productivity import compute_productivity
+        from novomodelo_bridge.newave.converters.constraints import (
+            compute_max_prodtacum_sin,
+        )
+
+        cadastro = self._cadastro({1: {}})
+        cadastro.loc[1, "tipo_regulacao"] = "D"
+        cadastro.loc[1, "volume_referencia"] = 400.0
+        confhd = self._confhd(
+            [
+                {
+                    "codigo_usina": 1,
+                    "nome_usina": "A",
+                    "usina_existente": "EX",
+                    "codigo_usina_jusante": 0,
+                },
+            ]
+        )
+        case, overrides = self._case(
+            tmp_path,
+            cadastro,
+            confhd,
+            overrides_target="novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
+        )
+        with overrides:
+            result = compute_max_prodtacum_sin(case)
+
+        hreg = cadastro.loc[1]
+        useful = float(hreg["volume_maximo"]) - float(hreg["volume_minimo"])
+        assert result == pytest.approx(compute_productivity(hreg))
+        assert result != pytest.approx(
+            compute_productivity(hreg, useful_volume_override=useful)
+        )
 
     def test_max_prodtacum_sin_propagates_read_error(self, tmp_path: Path) -> None:
         from novomodelo_bridge.newave.converters.constraints import (

@@ -53,6 +53,11 @@ links are cobre-bridge's.
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now
   exits 1 on such decks (`boundary-fcf-cut-files-missing`).
+- **`convert newave` takes daily (D) and weekly (S) regulating plants at their
+  reference volume in the productivities that price the `penalid.dat`
+  penalties** (`PROD_MEDIA_SIN` and `MAX_PRODTACUM_SIN`), as NEWAVE's `pmo.dat`
+  does, not over the minimum-to-maximum volume range or at the maximum volume;
+  reconvert and rerun novomodelo.
 
 ## [0.23.2] - 2026-12-09
 
