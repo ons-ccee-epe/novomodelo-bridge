@@ -8,7 +8,6 @@ twice is refused.
 
 from __future__ import annotations
 
-import re
 import shutil
 from pathlib import Path
 
@@ -572,25 +571,18 @@ def _deck_repeating_a_row(dst: Path, name: str) -> Path:
 
 
 @pytest.mark.parametrize("name", sorted(_REPEATS))
-def test_a_deck_that_repeats_a_code_is_refused_naming_the_file_and_the_code(
+def test_a_repeated_code_is_refused_by_the_check_as_by_the_conversion(
     tmp_path: Path, name: str
 ) -> None:
     deck = _deck_repeating_a_row(tmp_path / "deck", name)
 
+    result = run_preflight(deck)
     with pytest.raises(FieldParseError, match=_REPEATS[name][1]) as raised:
         convert_newave_case(deck, tmp_path / "case")
 
     assert raised.value.path == name
     assert not (tmp_path / "case" / "system").exists()
-
-
-@pytest.mark.parametrize("name", sorted(_REPEATS))
-def test_the_check_reports_a_repeated_code_as_the_conversion_does(
-    tmp_path: Path, name: str
-) -> None:
-    result = run_preflight(_deck_repeating_a_row(tmp_path / "deck", name))
-
     assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
     (diagnostic,) = [d for d in result.diagnostics if d.code == "source-field-parse"]
-    assert re.search(_REPEATS[name][1], diagnostic.summary)
+    assert diagnostic.summary == str(raised.value)
     assert f"file: {name}" in diagnostic.notes

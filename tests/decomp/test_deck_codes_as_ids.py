@@ -715,25 +715,18 @@ def test_the_deck_declares_a_thermal_on_several_stages(base_case: Path) -> None:
 
 
 @pytest.mark.parametrize("kind", sorted(_REPEATS))
-def test_a_deck_that_repeats_a_code_is_refused_naming_the_record_and_the_code(
+def test_a_repeated_code_is_refused_by_the_check_as_by_the_conversion(
     tmp_path: Path, kind: str
 ) -> None:
     deck = _deck_repeating(tmp_path / "deck", kind)
 
+    result = run_decomp_preflight(deck)
     with pytest.raises(FieldParseError, match=_REPEAT_MESSAGES[kind]) as raised:
         convert_decomp_case(deck, tmp_path / "case")
 
     assert raised.value.path == "dadger.rvN"
     assert not (tmp_path / "case" / "system").exists()
-
-
-@pytest.mark.parametrize("kind", sorted(_REPEATS))
-def test_the_check_reports_a_repeated_code_as_the_conversion_does(
-    tmp_path: Path, kind: str
-) -> None:
-    result = run_decomp_preflight(_deck_repeating(tmp_path / "deck", kind))
-
     assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
     (diagnostic,) = [d for d in result.diagnostics if d.code == "source-field-parse"]
-    assert re.search(_REPEAT_MESSAGES[kind], diagnostic.summary)
+    assert diagnostic.summary == str(raised.value)
     assert "file: dadger.rvN" in diagnostic.notes
