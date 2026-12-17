@@ -6,13 +6,16 @@ import csv
 import json
 import logging
 import re
-from collections.abc import Sequence
+import shutil
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from numpy.typing import NDArray
 
@@ -29,11 +32,20 @@ from novomodelo_bridge.dessem.exporters.fcf.core.cross_check import (
     read_mapcut,
     reject_pair,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
+    InfofcfContent,
+    Sisgnl,
+    read_infofcf,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     COST_FIELDS,
     RECORD_SIZE,
     TAMANHO_CORTE,
     LayoutError,
+)
+from novomodelo_bridge.dessem.exporters.fcf.core.mapcut_writer import (
+    MapcutHeader,
+    write_mapcut,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     ENTITY_TYPE_ANTICIPATED_THERMAL,
@@ -52,6 +64,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
 from novomodelo_bridge.dessem.exporters.fcf.eco.audit_raw_cuts import eco_csv_path
 from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
     _ZERO_COST_PARCELS,
+    EXPORT_PHASE_LABELS,
     ExportSettings,
     _emit_cut_pool_mismatch,
     _emit_inflow_lag_drop_warning,
@@ -59,6 +72,10 @@ from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
 from tests.dessem.conftest import weekly_windows, write_commitments
+from tests.novomodelo_output_builders import (
+    write_corrupt_sim_parquet,
+    write_sim_entity_partition,
+)
 
 
 def _make_pool(
@@ -381,7 +398,7 @@ class TestPipelineIntegration:
         assert manifest["revision"] == "rv0"
         assert manifest["source_path"] == str(synthetic_source.directory.resolve())
         assert "premises" in manifest
-        assert len(manifest["premises"]) == 17
+        assert len(manifest["premises"]) == 22
         assert "outputs" in manifest
         assert "mapcut" in manifest["outputs"]
         assert "cortdeco" in manifest["outputs"]
@@ -1070,6 +1087,7 @@ def _run_export_on_policy(
     manifest: PolicyManifest,
     *,
     emit_audit_csv: bool = False,
+    on_phase: Callable[[str], None] | None = None,
 ) -> tuple[int, list[dx.Diagnostic]]:
     with (
         patch("novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy") as read,
@@ -1081,6 +1099,7 @@ def _run_export_on_policy(
             source=source,
             output_dir=output_dir,
             settings=ExportSettings(emit_audit_csv=emit_audit_csv),
+            on_phase=on_phase,
         )
     return result, diagnostics
 
@@ -2258,3 +2277,632 @@ class TestStageMinimumRhs:
         assert result == 1
         [failed] = _with_code(list(diagnostics), "dessem-fcf-export-failed")
         assert f"stage {stage}" in failed.summary
+
+
+def _price_every_bus_at(case_dir: Path, spot_price: float) -> None:
+    buses = case_dir / "output" / "simulation" / "buses"
+    for path in buses.glob("scenario_id=*/data.parquet"):
+        table = pq.read_table(path)
+        column = table.schema.get_field_index("spot_price")
+        prices = pa.array([spot_price] * table.num_rows)
+        pq.write_table(table.set_column(column, "spot_price", prices), path)
+
+
+class TestInfofcfPlanning:
+    """The infofcf.dat is assembled before anything is written."""
+
+    def test_phases_are_reported_in_label_order(
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        phases: list[str] = []
+
+        result, _ = _run_export_on_policy(
+            synthetic_case_dir,
+            synthetic_source,
+            tmp_path / "dessem_fcf",
+            _make_pools_dict(),
+            _make_manifest(),
+            emit_audit_csv=True,
+            on_phase=phases.append,
+        )
+
+        assert result == 0
+        assert phases == list(EXPORT_PHASE_LABELS)
+        assert len(EXPORT_PHASE_LABELS) == 15
+        assert EXPORT_PHASE_LABELS[4] == "Reading simulation results"
+        assert EXPORT_PHASE_LABELS[12] == "Writing infofcf.dat"
+
+    def test_bus_without_sb_code_refuses_the_export_before_any_write(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 1
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: assemble infofcf.dat"]
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "assemble infofcf.dat"
+        assert not (output_dir / "mapcut.rv0").exists()
+        assert not (output_dir / "cortdeco.rv0").exists()
+
+    def test_too_wide_value_refuses_the_export_before_any_write(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _price_every_bus_at(simulated_case_dir, 1e8)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 1
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: assemble infofcf.dat"]
+        assert "BENFUT" in failed.summary
+        assert not (output_dir / "mapcut.rv0").exists()
+        assert not (output_dir / "cortdeco.rv0").exists()
+
+    def test_sb_codes_are_not_needed_without_a_simulation(
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, _ = _run_export_on_policy(
+            synthetic_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+
+
+_INFOFCF_UNWRITTEN = "dessem-fcf-infofcf-unwritten"
+
+
+def _corrupt_bus_partition(case_dir: Path) -> None:
+    write_corrupt_sim_parquet(case_dir / "output", "buses")
+
+
+def _drop_first_bus_row(case_dir: Path) -> dict[str, Any]:
+    path = case_dir / "output" / "simulation" / "buses" / "scenario_id=0001"
+    path = path / "data.parquet"
+    table = pq.read_table(path)
+    pq.write_table(table.slice(1), path)
+    return table.slice(0, 1).to_pylist()[0]
+
+
+def _earlier_infofcf(output_dir: Path) -> Path:
+    output_dir.mkdir()
+    earlier = output_dir / "infofcf.dat"
+    earlier.write_bytes(b"earlier")
+    return earlier
+
+
+class TestInfofcfUnwritten:
+    """An export without a usable simulation writes the pair and no infofcf.dat."""
+
+    @pytest.mark.parametrize(
+        ("case_fixture", "damage", "problem"),
+        [
+            pytest.param(
+                "synthetic_case_dir",
+                None,
+                "the case has no output/simulation directory",
+                id="absent",
+            ),
+            pytest.param(
+                "simulated_case_dir",
+                _corrupt_bus_partition,
+                "output/simulation could not be read",
+                id="unreadable",
+            ),
+        ],
+    )
+    def test_missing_simulation_writes_the_pair_only(
+        self,
+        request: pytest.FixtureRequest,
+        sb_source: SourceDeck,
+        tmp_path: Path,
+        case_fixture: str,
+        damage: Callable[[Path], None] | None,
+        problem: str,
+    ) -> None:
+        case_dir: Path = request.getfixturevalue(case_fixture)
+        if damage is not None:
+            damage(case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            case_dir, sb_source, output_dir, _make_pools_dict(), _make_manifest()
+        )
+
+        assert result == 0
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert not (output_dir / "infofcf.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.severity is dx.Severity.WARNING
+        assert unwritten.category == "FCF export"
+        assert unwritten.title == "infofcf.dat not written"
+        assert "mapcut.rv0 and cortdeco.rv0 without infofcf.dat" in unwritten.summary
+        [note] = unwritten.notes
+        assert note.startswith(problem)
+        assert unwritten.table is None
+        assert unwritten.remediation is None
+        wording = json.dumps(unwritten.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+        assert "report" not in f"{unwritten.title} {unwritten.summary}"
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "ok"
+        assert "infofcf" not in manifest["outputs"]
+
+    def test_incomplete_simulation_writes_the_pair_only(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        removed = _drop_first_bus_row(simulated_case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert not (output_dir / "infofcf.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.title == "infofcf.dat not written (1)"
+        assert unwritten.notes == []
+        assert unwritten.table is not None
+        assert unwritten.table.columns == [
+            "File",
+            "Entity ID",
+            "Stage",
+            "Block",
+            "Scenarios without a value",
+        ]
+        assert unwritten.table.rows == [
+            [
+                "output/simulation/buses",
+                removed["bus_id"],
+                removed["stage_id"],
+                removed["block_id"],
+                "1",
+            ]
+        ]
+        assert unwritten.table.caption == "Stage and block ids are 0-based."
+
+    def test_force_deletes_an_earlier_infofcf_before_the_pair(
+        self, synthetic_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_infofcf(output_dir)
+        seen: list[bool] = []
+
+        def spy(header: MapcutHeader, path: Path) -> int:
+            seen.append(earlier.exists())
+            return write_mapcut(header, path)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_mapcut",
+            side_effect=spy,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                synthetic_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 0
+        assert seen == [False]
+        assert not earlier.exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.notes[-1] == (
+            "An earlier infofcf.dat in the output directory was deleted so that "
+            "it is not read with the new pair."
+        )
+
+    def test_rejected_pair_leaves_no_infofcf(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_infofcf(output_dir)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.cross_check_pair",
+            side_effect=LayoutError("read-back mismatch"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0.rejected").exists()
+        assert (output_dir / "cortdeco.rv0.rejected").exists()
+        assert not earlier.exists()
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes[-1] == (
+            "An earlier infofcf.dat in the output directory was deleted so that "
+            "it is not read with the new pair."
+        )
+
+    def test_failed_deletion_keeps_the_earlier_pair(
+        self,
+        synthetic_case_dir: Path,
+        sb_source: SourceDeck,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_infofcf(output_dir)
+        (output_dir / "mapcut.rv0").write_bytes(b"earlier mapcut")
+        unlink = Path.unlink
+
+        def refuse_earlier(path: Path, missing_ok: bool = False) -> None:
+            if path == earlier:
+                raise PermissionError("denied")
+            unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", refuse_earlier)
+
+        result, diagnostics = _run_export_on_policy(
+            synthetic_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 1
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: write mapcut"]
+        assert (output_dir / "mapcut.rv0").read_bytes() == b"earlier mapcut"
+        assert not (output_dir / "mapcut.rv0.rejected").exists()
+        assert earlier.exists()
+
+
+_MAPCUT_ZEROS = "dessem-fcf-mapcut-fields-zero"
+_GNL_VARIES = "dessem-fcf-gnl-generation-varies"
+
+
+def _generate_gnl_at(case_dir: Path, megawatts: dict[int, float]) -> None:
+    """Set every GNL generation of each scenario to its value in *megawatts*."""
+    thermals = case_dir / "output" / "simulation" / "thermals"
+    for scenario, value in megawatts.items():
+        path = thermals / f"scenario_id={scenario:04d}" / "data.parquet"
+        table = pq.read_table(path)
+        column = table.schema.get_field_index("generation_mw")
+        generation = pa.array([value] * table.num_rows)
+        pq.write_table(table.set_column(column, "generation_mw", generation), path)
+
+
+def _read_back_with_changed_benfut(data: bytes) -> InfofcfContent:
+    content = read_infofcf(data)
+    first, *others = content.benfut
+    return replace(content, benfut=(first._replace(cmo=first.cmo + 1.0), *others))
+
+
+def _read_back_unparseable(data: bytes) -> InfofcfContent:
+    raise LayoutError("a record that does not read")
+
+
+def _exported_manifest(output_dir: Path) -> dict[str, Any]:
+    manifest: dict[str, Any] = json.loads(
+        (output_dir / "export_manifest.json").read_text(encoding="utf-8")
+    )
+    return manifest
+
+
+class TestInfofcfWritten:
+    """infofcf.dat is written after the pair is validated and its diagnostics are out."""
+
+    def test_complete_simulation_writes_infofcf(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
+        assert content.sisgnl == (Sisgnl(1, 3, 3),)
+        assert [record.hours for record in content.durpat] == [24.0, 72.0, 72.0]
+        assert len(content.gterf) == 3
+        assert len(content.benfut) == 15
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "ok"
+        assert manifest["outputs"]["infofcf"] == str(output_dir / "infofcf.dat")
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+
+    def test_pair_is_identical_with_and_without_simulation(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        with_simulation = tmp_path / "with_simulation"
+        without_simulation = tmp_path / "without_simulation"
+
+        result, _ = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            with_simulation,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+        assert result == 0
+        shutil.rmtree(simulated_case_dir / "output" / "simulation")
+        result, _ = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            without_simulation,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+        assert result == 0
+
+        assert (with_simulation / "infofcf.dat").exists()
+        assert not (without_simulation / "infofcf.dat").exists()
+        for name in ("mapcut.rv0", "cortdeco.rv0"):
+            assert (with_simulation / name).read_bytes() == (
+                without_simulation / name
+            ).read_bytes()
+
+    @pytest.mark.parametrize(
+        "read_back",
+        [
+            pytest.param(_read_back_with_changed_benfut, id="changed_value"),
+            pytest.param(_read_back_unparseable, id="unparseable"),
+        ],
+    )
+    def test_read_back_mismatch_keeps_the_pair(
+        self,
+        simulated_case_dir: Path,
+        sb_source: SourceDeck,
+        tmp_path: Path,
+        read_back: Callable[[bytes], InfofcfContent],
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer.read_infofcf",
+            side_effect=read_back,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert (output_dir / "infofcf.dat.rejected").exists()
+        assert not (output_dir / "infofcf.dat").exists()
+        assert sorted(p.name for p in output_dir.glob("*.rejected")) == [
+            "infofcf.dat.rejected"
+        ]
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "write infofcf.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.severity is dx.Severity.ERROR
+        assert failed.notes == [
+            "Failed step: write infofcf.dat",
+            "infofcf.dat is kept as infofcf.dat.rejected, so DESSEM cannot read "
+            "it by mistake.",
+        ]
+        assert len(_with_code(diagnostics, _MAPCUT_ZEROS)) == 1
+
+    def test_disk_error_keeps_the_pair(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_infofcf",
+            side_effect=OSError("no space left on device"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert list(output_dir.glob("infofcf.dat*")) == []
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "write infofcf.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: write infofcf.dat"]
+        assert "infofcf.dat.rejected" not in json.dumps(failed.to_dict())
+        assert len(_with_code(diagnostics, _MAPCUT_ZEROS)) == 1
+
+    def test_varying_generation_warns_with_min_and_max(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 20.0})
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            tmp_path / "varying",
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        [varies] = _with_code(diagnostics, _GNL_VARIES)
+        assert varies.severity is dx.Severity.WARNING
+        assert varies.category == "FCF export"
+        assert varies.title == "GNL generation varies across scenarios (3)"
+        assert varies.remediation is None
+        assert varies.table is not None
+        assert varies.table.columns == [
+            "Code",
+            "Name",
+            "Block",
+            "Mean (MW)",
+            "Min (MW)",
+            "Max (MW)",
+        ]
+        assert varies.table.rows == [
+            [86, "GNL_A", block, "15.00", "10.00", "20.00"] for block in range(3)
+        ]
+        assert varies.table.caption == "Stage and block ids are 0-based."
+        wording = json.dumps(varies.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+
+        _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 10.0})
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            tmp_path / "equal",
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert _with_code(diagnostics, _GNL_VARIES) == []
+
+
+def _delete_scenario_summary(case_dir: Path) -> None:
+    (case_dir / "output" / "simulation" / "scenario_summary.parquet").unlink()
+
+
+def _mark_simulation_failed(case_dir: Path) -> None:
+    metadata = case_dir / "output" / "simulation" / "metadata.json"
+    metadata.write_text(
+        json.dumps({"status": "failed", "scenarios": {"failed": 0}}), encoding="utf-8"
+    )
+
+
+def _rewrite_bus_rows(
+    case_dir: Path, rewrite: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    output = case_dir / "output"
+    for partition in sorted(
+        (output / "simulation" / "buses").glob("scenario_id=*/data.parquet")
+    ):
+        scenario = int(partition.parent.name.removeprefix("scenario_id="))
+        rows = pq.read_table(partition).to_pylist()
+        write_sim_entity_partition(
+            output, "buses", scenario, [rewrite(row) for row in rows]
+        )
+
+
+def _price_as_text(case_dir: Path) -> None:
+    _rewrite_bus_rows(case_dir, lambda row: {**row, "spot_price": "n/a"})
+
+
+def _drop_price_columns(case_dir: Path) -> None:
+    _rewrite_bus_rows(
+        case_dir,
+        lambda row: {
+            name: value for name, value in row.items() if name != "spot_price"
+        },
+    )
+
+
+class TestExportDiagnostics:
+    """No export emits a report diagnostic: the simulation is checked for completeness before the weights and means are read."""
+
+    @pytest.mark.parametrize(
+        ("case_fixture", "damage", "written"),
+        [
+            pytest.param("simulated_case_dir", None, True, id="complete"),
+            pytest.param("synthetic_case_dir", None, False, id="absent"),
+            pytest.param(
+                "simulated_case_dir", _corrupt_bus_partition, False, id="unreadable"
+            ),
+            pytest.param("simulated_case_dir", _price_as_text, False, id="wrong_type"),
+            pytest.param(
+                "simulated_case_dir",
+                _delete_scenario_summary,
+                False,
+                id="no_summary",
+            ),
+            pytest.param(
+                "simulated_case_dir",
+                _drop_price_columns,
+                False,
+                id="no_price_columns",
+            ),
+            pytest.param(
+                "simulated_case_dir", _drop_first_bus_row, False, id="missing_row"
+            ),
+            pytest.param(
+                "simulated_case_dir",
+                _mark_simulation_failed,
+                False,
+                id="failed_status",
+            ),
+        ],
+    )
+    def test_export_emits_no_report_diagnostic(
+        self,
+        request: pytest.FixtureRequest,
+        sb_source: SourceDeck,
+        tmp_path: Path,
+        case_fixture: str,
+        damage: Callable[[Path], object] | None,
+        written: bool,
+    ) -> None:
+        case_dir: Path = request.getfixturevalue(case_fixture)
+        if damage is not None:
+            damage(case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            case_dir, sb_source, output_dir, _make_pools_dict(), _make_manifest()
+        )
+
+        assert result == 0
+        assert [
+            d.code
+            for d in diagnostics
+            if d.code == "scenario-probabilities-missing"
+            or d.code.startswith("report-")
+        ] == []
+        assert (output_dir / "infofcf.dat").exists() is written
+        assert len(_with_code(diagnostics, _INFOFCF_UNWRITTEN)) == (0 if written else 1)

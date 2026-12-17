@@ -350,7 +350,7 @@ $ novomodelo-bridge export [OPTIONS] COMMAND [ARGS]...
 
 ### `novomodelo-bridge export dessem`
 
-Export Novomodelo FCF to DESSEM-compatible mapcut/cortdeco format.
+Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco and infofcf.dat files.
 
 Reads a Novomodelo policy checkpoint from a solved case directory and writes
 DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
@@ -371,6 +371,14 @@ register 10 also carries the cost of the GNL generation committed before
 the study, from the case&#x27;s boundary_conditions.json (or the deprecated
 initial_conditions.json), in 10³ R$. Every export warns that mapcut&#x27;s
 physical records and register 10&#x27;s other cost parcels are written as zeros.
+
+When the case holds its simulation output, the export also writes
+infofcf.dat: the GNL generation of the last study stage per block (FCFFIX
+GTERF) and each submarket&#x27;s mean spot price per stage (BENFUT), with
+submarkets numbered by the deck&#x27;s SB records. A case without simulation
+output, or with an incomplete one, gets the pair and a warning instead, and
+an earlier infofcf.dat in the output directory is deleted. --force is needed
+to write into a directory that holds any of these files.
 
 **Usage**:
 

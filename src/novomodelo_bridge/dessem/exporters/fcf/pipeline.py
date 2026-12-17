@@ -39,6 +39,17 @@ from novomodelo_bridge.dessem.exporters.fcf.core.cross_check import (
     cross_check_pair,
     reject_pair,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
+    GnlPlant,
+    GnlVariation,
+    InfofcfOutcome,
+    SimulationGaps,
+    build_infofcf,
+)
+from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
+    format_fixed,
+    write_infofcf,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     CaseInputs,
     InputReadError,
@@ -592,6 +603,7 @@ EXPORT_PHASE_LABELS: tuple[str, ...] = (
     "Reading policy checkpoint",
     "Selecting pools",
     "Validating premises",
+    "Reading simulation results",
     "Emitting ECO CSVs",
     "Building mappings",
     "Assembling mapcut header",
@@ -599,6 +611,7 @@ EXPORT_PHASE_LABELS: tuple[str, ...] = (
     "Assembling cut inputs",
     "Writing cortdeco",
     "Cross-checking pair",
+    "Writing infofcf.dat",
     "Writing content CSVs",
     "Writing manifest",
 )
@@ -621,6 +634,7 @@ class OutputPaths:
     mapcut: Path
     cortdeco: Path
     manifest: Path
+    infofcf: Path
     mapcut_content: Path
     cortdeco_content: Path
 
@@ -633,6 +647,7 @@ def _resolve_output_paths(
         mapcut=output_dir / f"mapcut.{revision}",
         cortdeco=output_dir / f"cortdeco.{revision}",
         manifest=output_dir / "export_manifest.json",
+        infofcf=output_dir / "infofcf.dat",
         mapcut_content=content_csv_path(
             output_dir, settings.content_subdirectory, "mapcut_content.csv"
         ),
@@ -813,24 +828,22 @@ class _ExportProgress:
     on_phase: Callable[[str], None] | None
     current_step: str = "create the output directory"
     unvalidated_pair_published: bool = False
+    stale_infofcf_removed: bool = False
+    infofcf_rejected: bool = False
 
     @contextmanager
-    def step(
-        self, step_name: str, phase: int, *, publishes_pair: bool = False
-    ) -> Generator[None, None, None]:
+    def step(self, step_name: str, phase: int) -> Generator[None, None, None]:
         """Enter *step_name*, report ``EXPORT_PHASE_LABELS[phase]``, log timing."""
         self.current_step = step_name
         if self.on_phase is not None:
             self.on_phase(EXPORT_PHASE_LABELS[phase])
-        if publishes_pair:
-            self.unvalidated_pair_published = True
         with _log_step(step_name):
             yield
 
 
 @dataclass(frozen=True)
 class _ExportPlan:
-    """Everything the binary pair, its GNL reports and its content CSVs come from."""
+    """What the binary pair, infofcf.dat, the GNL reports and the content CSVs come from."""
 
     pools: dict[int, StageCutPool]
     trunk_pool_ids: tuple[int, ...]
@@ -846,6 +859,7 @@ class _ExportPlan:
     gnl_deliveries: GnlDeliveries
     gnl_dropped: int
     committed_costs: tuple[GnlCommittedCost, ...]
+    infofcf: InfofcfOutcome
 
 
 def _plan_export(
@@ -928,7 +942,29 @@ def _plan_export(
             inputs.stages, gnl_thermals, inputs.past_anticipated_commitments
         )
 
-    with progress.step("emit ECO CSVs", 4):
+    with progress.step("assemble infofcf.dat", 4):
+        infofcf = build_infofcf(
+            case_dir / "output",
+            stages=inputs.stages,
+            buses=select_submarket_buses(inputs.buses),
+            travel_time_codes=tuple(plant.code for plant in travel_time),
+            gnl_plants=tuple(
+                GnlPlant(
+                    code=plant.code,
+                    name=plant.name,
+                    thermal_id=thermal.id,
+                    bus_id=thermal.bus_id,
+                    lag=lag,
+                )
+                for thermal, plant, lag in zip(
+                    gnl_thermals, source.gnl_thermals, gnl_lags, strict=True
+                )
+            ),
+            sb_codes=source.bus_codes,
+            sb_names=source.bus_names,
+        )
+
+    with progress.step("emit ECO CSVs", 5):
         if settings.emit_audit_csv:
             emit_eco_csvs(
                 pools,
@@ -939,7 +975,7 @@ def _plan_export(
                 settings.include_terminal_pool,
             )
 
-    with progress.step("build mapping quantities", 5):
+    with progress.step("build mapping quantities", 6):
         storage_ids = storage_plant_ids(pools[trunk_pool_ids[0]].slots)
         # A coupling auxiliary plant's storage is held at zero, so leaving its
         # axis out changes no cut's value.
@@ -979,7 +1015,7 @@ def _plan_export(
             n_patamares=n_patamares,
         )
 
-    with progress.step("assemble mapcut header", 6):
+    with progress.step("assemble mapcut header", 7):
         header = _assemble_mapcut_header(
             manifest,
             pools,
@@ -1011,6 +1047,7 @@ def _plan_export(
         gnl_deliveries=gnl_deliveries,
         gnl_dropped=gnl_drop.total,
         committed_costs=committed_costs,
+        infofcf=infofcf,
     )
 
 
@@ -1018,10 +1055,16 @@ def _write_validated_pair(
     plan: _ExportPlan, paths: OutputPaths, progress: _ExportProgress
 ) -> tuple[MapcutContents, CortdecoContents]:
     """Write mapcut and cortdeco, then cross-check the pair as read back."""
-    with progress.step("write mapcut", 7, publishes_pair=True):
+    with progress.step("write mapcut", 8):
+        # Deleted before the pair is marked published, so that a failed deletion
+        # does not rename the earlier pair to .rejected in `run_export`.
+        existed = paths.infofcf.exists()
+        paths.infofcf.unlink(missing_ok=True)
+        progress.stale_infofcf_removed = existed
+        progress.unvalidated_pair_published = True
         write_mapcut(plan.header, paths.mapcut)
 
-    with progress.step("assemble cut inputs", 8):
+    with progress.step("assemble cut inputs", 9):
         cuts = _assemble_cuts(
             plan.pools,
             plan.trunk_pool_ids,
@@ -1034,7 +1077,7 @@ def _write_validated_pair(
             plan.gnl_deliveries,
         )
 
-    with progress.step("write cortdeco", 9):
+    with progress.step("write cortdeco", 10):
         write_cortdeco(
             cuts,
             paths.cortdeco,
@@ -1042,7 +1085,7 @@ def _write_validated_pair(
             offsets=plan.offsets,
         )
 
-    with progress.step("cross-check the pair", 10):
+    with progress.step("cross-check the pair", 11):
         contents = cross_check_pair(paths.mapcut, paths.cortdeco)
         progress.unvalidated_pair_published = False
     return contents
@@ -1077,6 +1120,111 @@ def _emit_gnl_reports(
     _emit_gnl_committed_cost(mapcut_contents, plan.committed_costs, source_plants)
 
 
+_STALE_INFOFCF_REMOVED_NOTE = (
+    "An earlier infofcf.dat in the output directory was deleted so that "
+    "it is not read with the new pair."
+)
+
+
+def _emit_infofcf_unwritten(
+    gaps: SimulationGaps, paths: OutputPaths, stale_removed: bool
+) -> None:
+    """Report an export that wrote the pair without infofcf.dat."""
+    table = (
+        DiagnosticTable(
+            columns=[
+                "File",
+                "Entity ID",
+                "Stage",
+                "Block",
+                "Scenarios without a value",
+            ],
+            rows=[
+                [
+                    value.file,
+                    value.entity_id,
+                    value.stage_id,
+                    value.block_id,
+                    ", ".join(str(scenario) for scenario in value.scenarios),
+                ]
+                for value in gaps.missing
+            ],
+            justify=["left", "right", "right", "right", "left"],
+            caption="Stage and block ids are 0-based.",
+        )
+        if gaps.missing
+        else None
+    )
+    notes = list(gaps.problems)
+    if stale_removed:
+        notes.append(_STALE_INFOFCF_REMOVED_NOTE)
+    emit(
+        Diagnostic(
+            code="dessem-fcf-infofcf-unwritten",
+            severity=Severity.WARNING,
+            category="FCF export",
+            title=(
+                f"infofcf.dat not written ({len(gaps.missing)})"
+                if gaps.missing
+                else "infofcf.dat not written"
+            ),
+            summary=(
+                "The case's simulation output is absent, unreadable or "
+                f"incomplete, so the export wrote {paths.mapcut.name} and "
+                f"{paths.cortdeco.name} without infofcf.dat, and DESSEM reads no "
+                "FCFFIX GTERF or BENFUT record from this export."
+            ),
+            table=table,
+            notes=notes,
+        ),
+        logger=_LOG,
+    )
+
+
+def _emit_gnl_generation_varies(variation: Sequence[GnlVariation]) -> None:
+    """Report the GNL blocks whose generation differs between the scenarios."""
+    if not variation:
+        return
+    emit(
+        Diagnostic(
+            code="dessem-fcf-gnl-generation-varies",
+            severity=Severity.WARNING,
+            category="FCF export",
+            title=f"GNL generation varies across scenarios ({len(variation)})",
+            summary=(
+                "The listed GNL plants generate differently across the simulation "
+                "scenarios in the last study stage, so infofcf.dat's FCFFIX GTERF "
+                "records carry the probability-weighted mean, and DESSEM sees one "
+                "value where the scenarios differ."
+            ),
+            table=DiagnosticTable(
+                columns=[
+                    "Code",
+                    "Name",
+                    "Block",
+                    "Mean (MW)",
+                    "Min (MW)",
+                    "Max (MW)",
+                ],
+                rows=[
+                    [
+                        plant.code,
+                        plant.name,
+                        plant.block_id,
+                        format_fixed(plant.mean),
+                        format_fixed(plant.minimum),
+                        format_fixed(plant.maximum),
+                    ]
+                    for plant in variation
+                ],
+                justify=["right", "left", "right", "right", "right", "right"],
+                caption="Stage and block ids are 0-based.",
+            ),
+        ),
+        logger=_LOG,
+    )
+
+
 def _write_content_csvs(
     plan: _ExportPlan,
     mapcut_contents: MapcutContents,
@@ -1102,12 +1250,16 @@ def _write_success_manifest(
     source: SourceDeck,
     settings: ExportSettings,
     paths: OutputPaths,
+    *,
+    infofcf_written: bool,
 ) -> None:
     """Write the manifest of a completed export."""
     outputs: dict[str, Path] = {
         "mapcut": paths.mapcut,
         "cortdeco": paths.cortdeco,
     }
+    if infofcf_written:
+        outputs["infofcf"] = paths.infofcf
     if settings.emit_audit_csv:
         outputs["mapcut_content"] = paths.mapcut_content
         outputs["cortdeco_content"] = paths.cortdeco_content
@@ -1154,12 +1306,32 @@ def run_export(
         emit(_mapcut_zero_fields_diagnostic(paths.mapcut.name), logger=_LOG)
         _emit_gnl_reports(plan, source.gnl_thermals, mapcut_contents, cortdeco_contents)
 
-        with progress.step("write content CSVs", 11):
+        with progress.step("write infofcf.dat", 12):
+            infofcf = plan.infofcf
+            if infofcf.content is None or infofcf.data is None:
+                _emit_infofcf_unwritten(
+                    infofcf.gaps, paths, progress.stale_infofcf_removed
+                )
+            else:
+                try:
+                    write_infofcf(infofcf.data, infofcf.content, paths.infofcf)
+                except LayoutError:
+                    progress.infofcf_rejected = True
+                    raise
+                _emit_gnl_generation_varies(infofcf.gnl_variation)
+
+        with progress.step("write content CSVs", 13):
             if settings.emit_audit_csv:
                 _write_content_csvs(plan, mapcut_contents, cortdeco_contents, paths)
 
-        with progress.step("write export manifest", 12):
-            _write_success_manifest(case_dir, source, settings, paths)
+        with progress.step("write export manifest", 14):
+            _write_success_manifest(
+                case_dir,
+                source,
+                settings,
+                paths,
+                infofcf_written=plan.infofcf.data is not None,
+            )
 
         _LOG.info("export completed successfully")
         return 0
@@ -1176,6 +1348,15 @@ def run_export(
             if progress.unvalidated_pair_published
             else []
         )
+        if progress.infofcf_rejected:
+            rejected.append(paths.infofcf)
+        notes = [f"Failed step: {progress.current_step}"] + [
+            f"{path.name} is kept as {path.name}.rejected, so DESSEM "
+            "cannot read it by mistake."
+            for path in rejected
+        ]
+        if progress.stale_infofcf_removed:
+            notes.append(_STALE_INFOFCF_REMOVED_NOTE)
         emit(
             Diagnostic(
                 code="dessem-fcf-export-failed",
@@ -1183,12 +1364,7 @@ def run_export(
                 category="Export failure",
                 title="Export failed",
                 summary=str(exc),
-                notes=[f"Failed step: {progress.current_step}"]
-                + [
-                    f"{path.name} is kept as {path.name}.rejected, so DESSEM "
-                    "cannot read it by mistake."
-                    for path in rejected
-                ],
+                notes=notes,
             ),
             logger=_LOG,
         )

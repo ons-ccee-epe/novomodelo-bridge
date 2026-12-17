@@ -82,7 +82,12 @@ _JsonOpt = Annotated[
 
 def _existing_outputs(output_dir: Path, revision: str) -> list[str]:
     """The names of the files an export of *revision* writes that already exist."""
-    names = (f"mapcut.{revision}", f"cortdeco.{revision}", "export_manifest.json")
+    names = (
+        f"mapcut.{revision}",
+        f"cortdeco.{revision}",
+        "infofcf.dat",
+        "export_manifest.json",
+    )
     return [name for name in names if (output_dir / name).exists()]
 
 
@@ -129,7 +134,7 @@ def _export_dessem(
     no_color: _NoColorOpt = False,
     quiet: _QuietOpt = False,
 ) -> None:
-    """Export Novomodelo FCF to DESSEM-compatible mapcut/cortdeco format.
+    """Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco and infofcf.dat files.
 
     Reads a Novomodelo policy checkpoint from a solved case directory and writes
     DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
@@ -150,6 +155,14 @@ def _export_dessem(
     the study, from the case's boundary_conditions.json (or the deprecated
     initial_conditions.json), in 10³ R$. Every export warns that mapcut's
     physical records and register 10's other cost parcels are written as zeros.
+
+    When the case holds its simulation output, the export also writes
+    infofcf.dat: the GNL generation of the last study stage per block (FCFFIX
+    GTERF) and each submarket's mean spot price per stage (BENFUT), with
+    submarkets numbered by the deck's SB records. A case without simulation
+    output, or with an incomplete one, gets the pair and a warning instead, and
+    an earlier infofcf.dat in the output directory is deleted. --force is needed
+    to write into a directory that holds any of these files.
     """
     _configure_logging(verbose, log_file)
 

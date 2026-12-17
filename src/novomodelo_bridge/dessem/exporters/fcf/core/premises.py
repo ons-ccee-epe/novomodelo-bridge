@@ -174,6 +174,43 @@ P17 = (
     "intercept."
 )
 
+P18 = (
+    "P18: infofcf.dat numbers submarkets with the source deck's SB codes: case "
+    "bus i is the i-th SB record and must carry its name; bus 5 (IV) is left "
+    "out. A bus without a matching SB record refuses the export. mapcut's GNL "
+    "submarkets still follow P6."
+)
+
+P19 = (
+    "P19: infofcf.dat's MAPFCF TVIAG lists mapcut's travel-time plants in VI "
+    "order; MAPFCF SISGNL holds one record per (SB submarket, NL lag) of the "
+    "GNL plants, in the order of each pair's first plant, with the last study "
+    "stage's block count; MAPFCF DURPAT repeats, per SISGNL, the hours of each "
+    "block of the last study stage from stages.json, never "
+    "post_study_stages.json."
+)
+
+P20 = (
+    "P20: each FCFFIX USIT GTERF value is the probability-weighted mean over "
+    "the simulation scenarios of the GNL plant's generation in MW in that "
+    "block of the last study stage; a warning lists the blocks whose minimum "
+    "and maximum differ at 2 decimals."
+)
+
+P21 = (
+    "P21: each BENFUT value is the bus's simulated spot price averaged over "
+    "the blocks by their hours and over the scenarios by their probability, "
+    "for every study stage, stage-major with the submarkets in SB order."
+)
+
+P22 = (
+    "P22: infofcf.dat values are rounded to 2 decimals and -0.00 is written "
+    "0.00; a value too wide for its column refuses the export. When the "
+    "simulation output is absent, unreadable or incomplete, or a GNL mean "
+    "rounds below zero, the pair is written without infofcf.dat and a warning "
+    "says so; an earlier infofcf.dat is deleted before mapcut is written."
+)
+
 
 PREMISES: tuple[str, ...] = (
     P1,
@@ -193,4 +230,9 @@ PREMISES: tuple[str, ...] = (
     P15,
     P16,
     P17,
+    P18,
+    P19,
+    P20,
+    P21,
+    P22,
 )

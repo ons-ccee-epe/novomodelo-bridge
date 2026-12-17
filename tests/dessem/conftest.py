@@ -38,6 +38,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     StageCutPool,
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
+from tests.novomodelo_output_builders import write_infofcf_simulation
 
 
 def weekly_windows(
@@ -422,6 +423,42 @@ def gnl_source(synthetic_source: SourceDeck) -> SourceDeck:
             SourceGnlThermal(code=87, name="GNL_B", lag_months=2),
         ),
     )
+
+
+@pytest.fixture
+def sb_source(synthetic_source: SourceDeck) -> SourceDeck:
+    """`synthetic_source` with the deck's SB records SE, S, NE, N and FC at codes 1, 2, 3, 4 and 11."""
+    return replace(
+        synthetic_source,
+        bus_codes=(1, 2, 3, 4, 11),
+        bus_names=("SE", "S", "NE", "N", "FC"),
+    )
+
+
+@pytest.fixture
+def simulated_case_dir(synthetic_case_dir: Path, synthetic_inputs: CaseInputs) -> Path:
+    """`synthetic_case_dir` with a simulation of two equiprobable scenarios.
+
+    Every bus holds a spot price and GNL thermal 100 a generation that depend on
+    the load block only.
+    """
+    stages_path = synthetic_case_dir / "stages.json"
+    stages_json = stages_path.read_text(encoding="utf-8")
+    write_infofcf_simulation(
+        synthetic_case_dir,
+        scenarios=(0, 1),
+        stage_blocks={
+            s.id: [(b.id, b.hours) for b in s.blocks] for s in synthetic_inputs.stages
+        },
+        bus_ids=[bus.id for bus in synthetic_inputs.buses],
+        gnl_thermal_ids=[100],
+        spot_price=lambda _scenario, _stage, block, _bus: 100.0 + 10.0 * block,
+        generation=lambda _scenario, _stage, block, _thermal: 50.0 + 5.0 * block,
+        probabilities=(0.5, 0.5),
+    )
+    # The builder writes its own minimal stages.json over the case's.
+    stages_path.write_text(stages_json, encoding="utf-8")
+    return synthetic_case_dir
 
 
 @pytest.fixture

@@ -10,6 +10,11 @@ from novomodelo_bridge.dessem.exporters.fcf.core.premises import (
     P12,
     P14,
     P17,
+    P18,
+    P19,
+    P20,
+    P21,
+    P22,
     PREMISES,
 )
 
@@ -18,8 +23,8 @@ class TestPremises:
     """Test the PREMISES tuple and individual premise constants."""
 
     def test_premises_count(self) -> None:
-        """PREMISES contains exactly 17 premises."""
-        assert len(PREMISES) == 17
+        """PREMISES contains exactly 22 premises."""
+        assert len(PREMISES) == 22
 
     def test_premises_are_strings(self) -> None:
         """All premises are non-empty strings."""
@@ -93,3 +98,14 @@ class TestPremises:
             assert premise.startswith(f"P{i}:"), (
                 f"Premise {i} should start with 'P{i}:'"
             )
+
+    def test_infofcf_premises_are_numbered_from_p18(self) -> None:
+        for number, premise in enumerate((P18, P19, P20, P21, P22), start=18):
+            assert premise.startswith(f"P{number}: ")
+        assert "SB" in P18
+        assert "P6" in P18
+
+    def test_infofcf_premises_hold_no_internal_reference(self) -> None:
+        for premise in (P18, P19, P20, P21, P22):
+            for token in ("epic", "ticket", "plans/", "/home"):
+                assert token not in premise.lower()
