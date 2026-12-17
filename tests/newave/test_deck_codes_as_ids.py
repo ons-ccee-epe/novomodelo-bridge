@@ -3,7 +3,8 @@
 Converts ``tests/decks/newave_mini/`` and variants of it that drop plants or
 date a plant's entry into or exit from service inside the horizon, and checks
 that no other plant changes id, name or data. A variant that declares one code
-twice is refused.
+twice is refused. Each converted case starts from ``_shorter_history_copy`` of the
+deck, whose shorter inflow history makes each conversion cheaper.
 """
 
 from __future__ import annotations
@@ -27,9 +28,16 @@ from tests._case_ids import (
     stage_starting,
     stages_that_differ,
 )
+from tests.conftest import write_flag
 
 _DECK = Path(__file__).parents[1] / "decks" / "newave_mini"
 _HEADER_LINES = 2
+#: The first year of the mini deck's inflow history, in ``dger.dat`` and in the
+#: INIC.HIST column of every ``confhd.dat`` row.
+_HISTORY_START = 1931
+_SHORTER_HISTORY_START = 2011
+#: One month of ``vazoes.dat``: 320 postos of 4 bytes each.
+_VAZOES_RECORD_BYTES = 1280
 
 #: ``NE`` in ``confhd.dat``: in the case only when ``exph.dat`` has it filling.
 _FILLING_HYDRO = 260
@@ -86,8 +94,10 @@ def _without_rows(path: Path, codes: set[int]) -> None:
     path.write_text("".join(kept), encoding="latin-1")
 
 
-def _deck_without(dst: Path, *, hydros: set[int], thermals: set[int]) -> Path:
-    shutil.copytree(_DECK, dst)
+def _deck_without(
+    src: Path, dst: Path, *, hydros: set[int], thermals: set[int]
+) -> Path:
+    shutil.copytree(src, dst)
     _without_rows(dst / "confhd.dat", hydros)
     for name in ("conft.dat", "clast.dat", "term.dat"):
         _without_rows(dst / name, thermals)
@@ -134,10 +144,36 @@ def _cascade_of(code: int) -> set[int]:
     return seen
 
 
+def _shorter_history_copy(dst: Path) -> Path:
+    """Copy the mini deck to *dst* with its inflow history starting in
+    ``_SHORTER_HISTORY_START``. Every case of this module is converted from this
+    copy, so the cases a test compares share one history."""
+    shutil.copytree(_DECK, dst)
+    write_flag(dst / "dger.dat", "ANO INICIAL HIST", 21, _SHORTER_HISTORY_START)
+    confhd = dst / "confhd.dat"
+    lines = confhd.read_text(encoding="latin-1").splitlines(keepends=True)
+    rows = lines[_HEADER_LINES:]
+    # INIC.HIST sits in columns 59-62 of a confhd.dat row.
+    assert all(row[58:62] == str(_HISTORY_START) for row in rows)
+    shortened = [f"{row[:58]}{_SHORTER_HISTORY_START}{row[62:]}" for row in rows]
+    confhd.write_text("".join(lines[:_HEADER_LINES] + shortened), encoding="latin-1")
+    vazoes = dst / "vazoes.dat"
+    months = (_SHORTER_HISTORY_START - _HISTORY_START) * 12
+    vazoes.write_bytes(vazoes.read_bytes()[months * _VAZOES_RECORD_BYTES :])
+    return dst
+
+
 @pytest.fixture(scope="module")
-def base_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def shorter_history_deck(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _shorter_history_copy(tmp_path_factory.mktemp("shorter") / "deck")
+
+
+@pytest.fixture(scope="module")
+def base_case(
+    tmp_path_factory: pytest.TempPathFactory, shorter_history_deck: Path
+) -> Path:
     case_dir = tmp_path_factory.mktemp("base") / "case"
-    convert_newave_case(_DECK, case_dir)
+    convert_newave_case(shorter_history_deck, case_dir)
     return case_dir
 
 
@@ -154,11 +190,16 @@ def dropped(base_case: Path) -> dict[str, set[int]]:
 
 @pytest.fixture(scope="module")
 def reduced_case(
-    tmp_path_factory: pytest.TempPathFactory, dropped: dict[str, set[int]]
+    tmp_path_factory: pytest.TempPathFactory,
+    shorter_history_deck: Path,
+    dropped: dict[str, set[int]],
 ) -> Path:
     root = tmp_path_factory.mktemp("reduced")
     deck = _deck_without(
-        root / "deck", hydros=dropped["hydros"], thermals=dropped["thermals"]
+        shorter_history_deck,
+        root / "deck",
+        hydros=dropped["hydros"],
+        thermals=dropped["thermals"],
     )
     convert_newave_case(deck, root / "case")
     return root / "case"
@@ -250,6 +291,7 @@ def _iso(month: _Month) -> str:
 
 
 def _deck_with_dated_entries(
+    src: Path,
     dst: Path,
     *,
     filling_starts: _Month,
@@ -260,7 +302,7 @@ def _deck_with_dated_entries(
     *filling_starts* and an ``expt.dat`` whose ``POTEF`` windows open on
     *thermal_enters* for one thermal and close on *thermal_leaves_after* for
     another."""
-    shutil.copytree(_DECK, dst)
+    shutil.copytree(src, dst)
     name = _confhd_names(_DECK)[_FILLING_HYDRO]
     code = f"{_FILLING_HYDRO:4d}"
     filled = _months_after(filling_starts, _FILLING_MONTHS)
@@ -328,22 +370,28 @@ _STUDY_MONTHS_BEFORE_THE_LATER_FILLING = 24
 
 
 @pytest.fixture(scope="module")
-def dated_cases(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+def dated_cases(
+    tmp_path_factory: pytest.TempPathFactory, shorter_history_deck: Path
+) -> dict[str, Path]:
     """One case per entry of ``_ENTRIES``."""
     cases: dict[str, Path] = {}
     for label, dates in _ENTRIES.items():
         root = tmp_path_factory.mktemp(label)
-        deck = _deck_with_dated_entries(root / "deck", **dates)
+        deck = _deck_with_dated_entries(shorter_history_deck, root / "deck", **dates)
         convert_newave_case(deck, root / "case")
         cases[label] = root / "case"
     return cases
 
 
 @pytest.fixture(scope="module")
-def cut_before_the_filling_case(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def cut_before_the_filling_case(
+    tmp_path_factory: pytest.TempPathFactory, shorter_history_deck: Path
+) -> Path:
     """The later deck on a study that ends before its hydro starts to fill."""
     root = tmp_path_factory.mktemp("cut")
-    deck = _deck_with_dated_entries(root / "deck", **_ENTRIES["a_year_later"])
+    deck = _deck_with_dated_entries(
+        shorter_history_deck, root / "deck", **_ENTRIES["a_year_later"]
+    )
     convert_newave_case(
         deck, root / "case", study_months=_STUDY_MONTHS_BEFORE_THE_LATER_FILLING
     )
