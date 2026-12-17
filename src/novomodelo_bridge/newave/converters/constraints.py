@@ -98,7 +98,7 @@ from novomodelo_bridge.newave.converters.network import (
     rhq_slack_cost,
 )
 from novomodelo_bridge.newave.converters.pumping import (
-    pumping_station_id_map,
+    pumping_station_codes,
     read_pumping_inputs,
 )
 from novomodelo_bridge.newave.id_map import NewaveIdMap
@@ -424,8 +424,7 @@ def compute_max_prodtacum_sin(case: NewaveCase) -> float:
     moves — and the per-plant productivity is taken at the **maximum height** (vol_max
     for monthly "M" reservoirs, ``volume_referencia`` for daily "D" and weekly "S"
     plants), i.e. the source model's
-    ``produtibilidade_acumulada_calculo_altura_maxima``. On the example case this
-    returns ≈ 6.4420, pmo's value.
+    ``produtibilidade_acumulada_calculo_altura_maxima``.
 
     Returns 1.0 for a case without hydro plants, as
     :func:`hydro.compute_prodt_sin_mean` does.
@@ -1314,7 +1313,7 @@ def translate_flow_formulas(
             "hydros": _entity_tables(id_map, {}, frozenset()).code_map["hydros"],
             "pumping_stations": {}
             if inputs is None
-            else pumping_station_id_map(inputs),
+            else {code: code for code in pumping_station_codes(inputs)},
         },
         machine_sets={},
         contract_kinds={},

@@ -83,7 +83,7 @@ def convert_thermals(case: NewaveCase, id_map: NewaveIdMap) -> dict:
 
     Reads ``conft.dat``, ``clast.dat``, and ``term.dat`` from *case*.
     Returns a dict with a ``"thermals"`` key containing a list of thermal
-    entries sorted by Novomodelo 0-based ID.
+    entries sorted by id, the ``conft.dat`` plant code.
 
     Parameters
     ----------

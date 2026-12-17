@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from novomodelo_bridge.core.case_identity import (
+    EntityNames,
+    match_policy_hydros,
+    pair_by_name,
+)
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
@@ -21,7 +26,6 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
     exception_reason,
 )
-from novomodelo_bridge.decomp.case_identity import match_case_hydros
 from novomodelo_bridge.dessem.exporters.fcf.content.audit_binary_mirror import (
     content_csv_path,
     write_cortdeco_content_csv,
@@ -858,9 +862,14 @@ def _plan_export(
     """Read the case and its policy, check the premises, and lay out the pair."""
     with progress.step("read settings-derived inputs", 0):
         inputs = read_case_inputs(case_dir)
-        match_case_hydros(
-            {hydro.id: hydro.name for hydro in inputs.hydros}, source.hydros
+        case_ids = pair_by_name(
+            source.names,
+            EntityNames(
+                hydros={hydro.id: hydro.name for hydro in inputs.hydros},
+                buses={bus.id: bus.name for bus in inputs.buses},
+            ),
         )
+        source = source.with_case_ids(case_ids)
         dropped = never_active_hydro_ids(inputs.hydros, len(inputs.stages))
         check_never_active_hydros(
             inputs.hydros, source.hydros, source.dormant_codes, dropped
@@ -947,6 +956,7 @@ def _plan_export(
             filter(is_coupling_auxiliary, storage_ids)
         )
         plant_ids = tuple(h for h in storage_ids if h not in omitted_storage)
+        match_policy_hydros(plant_ids, source.hydros.keys())
         hydro_codes = plant_codes(plant_ids, source.hydros)
         folded_storage_hm3: dict[int, Mapping[int, float]] = {}
         for pool_id in trunk_pool_ids:
@@ -964,7 +974,9 @@ def _plan_export(
             folded_storage_hm3[pool_id] = {**never_active_storage_hm3, **written_hm3}
 
         # P6: GNL submarket codes
-        gnl_submarket_codes = tuple(submarket_for_bus(t.bus_id) for t in gnl_thermals)
+        gnl_submarket_codes = tuple(
+            submarket_for_bus(t.bus_id, case_ids) for t in gnl_thermals
+        )
         _emit_gnl_submarket_repeated(gnl_submarket_codes, source.gnl_thermals)
 
         # Uniform blocks for P3/NCOEF
@@ -1141,6 +1153,8 @@ def run_export(
 
     Raises:
         CaseIdentityError: *case_dir* was not converted from *source*'s deck.
+        StaleRunOutputError: the policy was written from an earlier
+            conversion of *case_dir*.
     """
     paths = _resolve_output_paths(output_dir, source.revision, settings)
     progress = _ExportProgress(on_phase)

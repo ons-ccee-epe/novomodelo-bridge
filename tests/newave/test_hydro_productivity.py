@@ -272,19 +272,20 @@ class TestProductivitySinMeans:
         cadastro: pd.DataFrame,
         confhd: pd.DataFrame,
         horizon: StudyHorizon | None = None,
+        overrides_target: str = (
+            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides"
+        ),
     ):
         """Build a case with hidr/confhd mocks. The ``_apply_permanent_overrides``
-        identity patch is returned separately so callers can ``with`` on it."""
+        identity patch, applied at *overrides_target* (the module that calls it),
+        is returned separately so callers can ``with`` on it."""
         hidr_obj = MagicMock()
         hidr_obj.cadastro = cadastro
         confhd_obj = MagicMock()
         confhd_obj.usinas = confhd
         parsed = {} if horizon is None else {"horizon": horizon}
         case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj, **parsed)
-        overrides = patch(
-            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
-        )
+        overrides = patch(overrides_target, new=lambda cadastro, case: cadastro)
         return case, overrides
 
     def test_prodt_sin_mean_averages_existing_nonfict_in_cadastro(
@@ -627,15 +628,13 @@ class TestProductivitySinMeans:
                 },
             ]
         )
-        hidr_obj = MagicMock()
-        hidr_obj.cadastro = cadastro
-        confhd_obj = MagicMock()
-        confhd_obj.usinas = confhd
-        case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj)
-        with patch(
-            "novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
-        ):
+        case, overrides = self._case(
+            tmp_path,
+            cadastro,
+            confhd,
+            overrides_target="novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
+        )
+        with overrides:
             result = compute_max_prodtacum_sin(case)
 
         def own(code: int) -> float:
@@ -668,15 +667,13 @@ class TestProductivitySinMeans:
                 },
             ]
         )
-        hidr_obj = MagicMock()
-        hidr_obj.cadastro = cadastro
-        confhd_obj = MagicMock()
-        confhd_obj.usinas = confhd
-        case = make_case(tmp_path, hidr=hidr_obj, confhd=confhd_obj)
-        with patch(
-            "novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
-        ):
+        case, overrides = self._case(
+            tmp_path,
+            cadastro,
+            confhd,
+            overrides_target="novomodelo_bridge.newave.converters.constraints._apply_permanent_overrides",
+        )
+        with overrides:
             result = compute_max_prodtacum_sin(case)
 
         hreg = cadastro.loc[1]
@@ -826,7 +823,7 @@ class TestConvertProductionModels:
         # CFUGA override is asserted via TestConvertHydroEnergyProductivity.
         assert len(models) == 2
 
-        model_a = next(m for m in models if m["hydro_id"] == 0)
+        model_a = next(m for m in models if m["hydro_id"] == 1)
         assert model_a["selection_mode"] == "stage_ranges"
         ranges = model_a["stage_ranges"]
         assert len(ranges) == 1
@@ -858,7 +855,7 @@ class TestConvertProductionModels:
         models = result["production_models"]
         # JSON has model-only entries — productivity moved to the parquet.
         assert len(models) == 2
-        model_a = next(m for m in models if m["hydro_id"] == 0)
+        model_a = next(m for m in models if m["hydro_id"] == 1)
         ranges = model_a["stage_ranges"]
         assert len(ranges) == 1
         assert ranges[0]["start_stage_id"] == 0
@@ -898,7 +895,7 @@ class TestConvertProductionModels:
 
     def test_output_sorted_by_hydro_id(self, tmp_path: Path) -> None:
         """production_models list is sorted ascending by hydro_id."""
-        # Both plants have CFUGA overrides; plant codes 1 and 2 -> ids 0 and 1.
+        # Both plants have CFUGA overrides; plant codes 1 and 2 are the ids.
         mock_modif = modif_mock(  # plant 2's block first
             (2, [_make_cfuga_rec(month=6, year=2025, nivel=55.0)]),
             (1, [_make_cfuga_rec(month=3, year=2025, nivel=55.0)]),
@@ -1020,10 +1017,10 @@ class TestConvertHydroEnergyProductivity:
 
         table = convert_hydro_energy_productivity(case, self._make_id_map())
 
-        # USINA_A (hydro_id=0): 60 per-stage rows. USINA_B (hydro_id=1): 1 NULL row.
+        # USINA_A (hydro_id=1): 60 per-stage rows. USINA_B (hydro_id=2): 1 NULL row.
         rows = table.to_pylist()
-        a_rows = [r for r in rows if r["hydro_id"] == 0]
-        b_rows = [r for r in rows if r["hydro_id"] == 1]
+        a_rows = [r for r in rows if r["hydro_id"] == 1]
+        b_rows = [r for r in rows if r["hydro_id"] == 2]
         assert len(a_rows) == 60  # 5 years * 12 months
         assert len(b_rows) == 1
         assert b_rows[0]["stage_id"] is None
@@ -1072,8 +1069,8 @@ class TestConvertHydroEnergyProductivity:
 
         table = convert_hydro_energy_productivity(case, self._make_id_map())
         rows = table.to_pylist()
-        a_rows = [r for r in rows if r["hydro_id"] == 0]
-        b_rows = [r for r in rows if r["hydro_id"] == 1]
+        a_rows = [r for r in rows if r["hydro_id"] == 1]
+        b_rows = [r for r in rows if r["hydro_id"] == 2]
 
         # USINA_A: 12 per-stage rows (1 year * 12 months); USINA_B: 1 null row.
         assert len(a_rows) == 12
@@ -1125,7 +1122,7 @@ class TestConvertHydroEnergyProductivity:
         for r in rows:
             assert r["stage_id"] is None
         # Both fall back to the altura_65 default.
-        a_row = next(r for r in rows if r["hydro_id"] == 0)
+        a_row = next(r for r in rows if r["hydro_id"] == 1)
         assert a_row["equivalent_productivity_mw_per_m3s"] == pytest.approx(0.9 * 318.5)
 
     def test_seasonal_volref_zero_month_inside_nonzero_row_uses_vmin(
@@ -1162,7 +1159,7 @@ class TestConvertHydroEnergyProductivity:
         table = convert_hydro_energy_productivity(case, self._make_id_map())
         rows = table.to_pylist()
         a_rows = sorted(
-            (r for r in rows if r["hydro_id"] == 0),
+            (r for r in rows if r["hydro_id"] == 1),
             key=lambda r: r["stage_id"],
         )
         # Stage 0 = month 1 (volref=0) → V=vmin=100, h=310, drop=260, ρ=234.
@@ -1206,7 +1203,7 @@ class TestConvertHydroEnergyProductivity:
         )
 
         table = convert_hydro_energy_productivity(case, self._make_id_map())
-        rows = [r for r in table.to_pylist() if r["hydro_id"] == 0]
+        rows = [r for r in table.to_pylist() if r["hydro_id"] == 1]
         by_stage = {
             r["stage_id"]: r["equivalent_productivity_mw_per_m3s"] for r in rows
         }
@@ -1237,8 +1234,8 @@ class TestConvertHydroEnergyProductivity:
             for r in rows
         }
         # h(v) = 300 + 0.1·v is linear, so the mean head is h at mid-range.
-        assert integrated[0] == pytest.approx(0.9 * (300.0 + 0.1 * 550.0 - 50.0))
-        assert integrated[1] == pytest.approx(0.85 * (300.0 + 0.1 * 275.0 - 50.0))
+        assert integrated[1] == pytest.approx(0.9 * (300.0 + 0.1 * 550.0 - 50.0))
+        assert integrated[2] == pytest.approx(0.85 * (300.0 + 0.1 * 275.0 - 50.0))
 
     def test_integrated_column_takes_run_of_river_point_head(
         self, tmp_path: Path
@@ -1254,7 +1251,7 @@ class TestConvertHydroEnergyProductivity:
 
         rows = convert_hydro_energy_productivity(case, self._make_id_map()).to_pylist()
 
-        b_row = next(r for r in rows if r["hydro_id"] == 1)
+        b_row = next(r for r in rows if r["hydro_id"] == 2)
         assert b_row["integrated_equivalent_productivity_mw_per_m3s"] == pytest.approx(
             0.85 * (300.0 + 0.1 * 400.0 - 50.0)
         )
@@ -1293,7 +1290,7 @@ class TestConvertHydroEnergyProductivity:
         by_stage = {
             r["stage_id"]: r["integrated_equivalent_productivity_mw_per_m3s"]
             for r in rows
-            if r["hydro_id"] == 0
+            if r["hydro_id"] == 1
         }
         assert len(by_stage) == 12
         base = 0.9 * (355.0 - 50.0)

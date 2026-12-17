@@ -447,7 +447,7 @@ def convert_recent_observation_windows(
     rows = [
         (hydro_id, start, end, float(row[station]))
         for start, end, row in recent_observation_rows(vazoes, calendar[0])
-        for hydro_id, station in enumerate(stations)
+        for hydro_id, station in zip(id_map.hydro_ids, stations, strict=True)
     ]
     rows.sort(key=lambda entry: (entry[0], entry[1]))
     return format_observation_windows(rows)
@@ -501,6 +501,8 @@ def _tree_values(
         _MONTHLY_KEYS,
     )
 
+    column = {code: index for index, code in enumerate(id_map.hydro_codes)}
+
     def row_values(
         row: pd.Series,
         coupling_rows: dict[tuple[int, ...], pd.Series],
@@ -508,7 +510,7 @@ def _tree_values(
     ) -> list[float]:
         incrementals = _incremental_values(row, id_map, station_by_code)
         for code in split.carried_codes:
-            incrementals[id_map.hydro_id(code)] = split.carried(
+            incrementals[column[code]] = split.carried(
                 code, row, coupling_rows[_row_key(row, keys)], effective
             )
         return incrementals
@@ -713,12 +715,13 @@ def convert_external_inflows(
     _report_nw_split_fallback(split, effective)
     _report_negative_incrementals(values, effective, id_map)
 
+    case_hydro_ids = id_map.hydro_ids
     stage_ids: list[int] = []
     scenario_ids: list[int] = []
     hydro_ids: list[int] = []
     flows: list[float] = []
     for (stage_index, scenario_index), incrementals in sorted(values.items()):
-        for hydro_id, value in enumerate(incrementals):
+        for hydro_id, value in zip(case_hydro_ids, incrementals, strict=True):
             stage_ids.append(stage_index)
             scenario_ids.append(scenario_index)
             hydro_ids.append(hydro_id)
@@ -909,7 +912,7 @@ def convert_inflow_stats_identity(
     """
     hydro_ids: list[int] = []
     stage_ids: list[int] = []
-    for hydro_id in range(len(id_map.hydro_codes)):
+    for hydro_id in id_map.hydro_ids:
         for stage in case.calendar:
             hydro_ids.append(hydro_id)
             stage_ids.append(stage.index)

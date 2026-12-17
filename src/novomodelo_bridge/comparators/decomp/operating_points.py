@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from novomodelo_bridge.decomp.case import DecompCase
+    from novomodelo_bridge.decomp.id_map import DecompIdMap
 
 _LOG = logging.getLogger(__name__)
 
@@ -103,6 +104,7 @@ _PLANE_COLUMNS = {
 def compare_operating_points(
     decomp_dir: Path,
     case: DecompCase,
+    id_map: DecompIdMap,
     novomodelo_output_dir: Path,
     probabilities: pl.DataFrame,
     names: Mapping[int, str],
@@ -127,7 +129,7 @@ def compare_operating_points(
         return None
     eff, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
     code_to_novomodelo = {
-        code: case.id_map.hydro_id(code) for code in case.id_map.operated_hydro_codes
+        code: id_map.hydro_id(code) for code in id_map.operated_hydro_codes
     }
     source = _source_points(usih, sist, code_to_novomodelo, eff, probabilities)
     novomodelo = novomodelo_points(
@@ -141,6 +143,7 @@ def compare_operating_points(
         **_fpha_frames(
             decomp_dir,
             case,
+            id_map,
             code_to_novomodelo,
             eff,
             novomodelo_output_dir,
@@ -254,6 +257,7 @@ def _source_points(
 def _fpha_frames(
     decomp_dir: Path,
     case: DecompCase,
+    id_map: DecompIdMap,
     code_to_novomodelo: dict[int, int],
     eff: EffectiveCadastro,
     novomodelo_output_dir: Path,
@@ -306,7 +310,7 @@ def _fpha_frames(
         and (code_to_novomodelo[code], stage) in novomodelo_by_key
     }
     hydraulics, links, gauge_links = _plant_hydraulics(
-        case, {code for code, _ in pairs}, eff
+        case, id_map, {code for code, _ in pairs}, eff
     )
     unfilled: list[tuple[int, int, int]] = []
     for target, plant, _ in gauge_links.iter_rows():
@@ -409,7 +413,7 @@ def _fit_windows(eco: pl.DataFrame) -> dict[tuple[int, int], FitWindow]:
 
 
 def _plant_hydraulics(
-    case: DecompCase, codes: set[int], eff: EffectiveCadastro
+    case: DecompCase, id_map: DecompIdMap, codes: set[int], eff: EffectiveCadastro
 ) -> tuple[dict[int, Hydraulics], pl.DataFrame, pl.DataFrame]:
     """Each plant's exact-function inputs, the ``VU`` links and the ``VA``
     links (:data:`~novomodelo_bridge.comparators.operating_points.LINK_SCHEMA`).
@@ -419,7 +423,7 @@ def _plant_hydraulics(
     and is logged.
     """
     hidr = case.hidr
-    families = tailrace_families(case, case.id_map)
+    families = tailrace_families(case, id_map)
     dadger = case.dadger
     vl = as_frame(dadger.vl(df=True))
     vu = as_frame(dadger.vu(df=True))
@@ -452,7 +456,7 @@ def _plant_hydraulics(
         orient="row",
     )
     plants_on_gauge: dict[int, list[int]] = defaultdict(list)
-    for code in sorted(case.id_map.operated_hydro_codes):
+    for code in sorted(id_map.operated_hydro_codes):
         plants_on_gauge[eff.inflow_gauge(code, 0)].append(code)
     gauge_rows: list[tuple[int, int, float]] = []
     unmapped: list[tuple[int, int]] = []

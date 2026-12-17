@@ -129,7 +129,16 @@ class EmissionCheckError(BridgeError, ValueError):
 
 
 class CaseIdentityError(BridgeError, ValueError):
-    """A case and a source deck that hold different hydro plants or names."""
+    """A case and a source deck that hold different plants, buses or names."""
+
+
+class RepeatedEntityNameError(CaseIdentityError):
+    """A deck or a case that gives one name to two entities of one family, so
+    a command that pairs the two by name cannot pair them."""
+
+
+class StaleRunOutputError(CaseIdentityError):
+    """A run output written from an earlier conversion of its case."""
 
 
 class StudyMonthsError(BridgeError, ValueError):
@@ -191,6 +200,16 @@ _TYPE_MAP: dict[type[BaseException], tuple[str, str | None]] = {
     CaseIdentityError: (
         "case-deck-mismatch",
         "Run the command against the deck the case was converted from.",
+    ),
+    RepeatedEntityNameError: (
+        "case-deck-mismatch",
+        "Give each plant and subsystem of the deck a name of its own, convert "
+        "the deck again, run novomodelo on the new case, then run this command "
+        "again.",
+    ),
+    StaleRunOutputError: (
+        "case-deck-mismatch",
+        "Run novomodelo on the case again, then run this command again.",
     ),
     StudyMonthsError: (
         "study-months-out-of-range",
