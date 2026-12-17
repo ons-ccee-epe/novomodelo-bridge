@@ -417,7 +417,7 @@ def _tailrace_records(
 def _special_constraint_coverage(
     dadger: _SpecialConstraintRegisters,
     id_map: DecompIdMap,
-    pumping_ids: Mapping[int, int],
+    pumping_codes: frozenset[int],
     *,
     gnl_generation: Mapping[int, Sequence[Sequence[float] | None]] | None = None,
     gnl_submarkets: Mapping[int, int] | None = None,
@@ -438,7 +438,7 @@ def _special_constraint_coverage(
     under *gnl_submarkets* and *ct_submarkets*,
     screened by
     :func:`~novomodelo_bridge.decomp.constraint_registers.screen_constraints`
-    against *id_map*, the ``UE`` codes of *pumping_ids* and the plants with a
+    against *id_map*, the ``UE`` codes of *pumping_codes* and the plants with a
     diversion, *diversion_codes* (``None`` when the cadastro did not
     resolve). Returns one summary :class:`CheckItem`, failed only when the
     read, the fold or the screen stops the conversion, an ``INFO`` for the converted split when any constraint
@@ -470,7 +470,7 @@ def _special_constraint_coverage(
             hydro_codes=id_map.operated_hydro_codes,
             coupling_only_codes=id_map.idle_hydro_codes,
             thermal_codes=id_map.thermal_codes,
-            pumping_codes=pumping_ids.keys(),
+            pumping_codes=pumping_codes,
             diversion_codes=diversion_codes,
             plant_names={} if plant_names is None else plant_names,
             dadger_path=dadger_path,
@@ -596,7 +596,6 @@ def _translation_inputs(
     *,
     effective: EffectiveCadastro,
     census: ConstraintCensus,
-    pumping_ids: Mapping[int, int],
     unit_group_buses: Mapping[int, Sequence[int]],
 ) -> TranslationInputs:
     """The inputs ``convert decomp`` translates the LIBS electrical model with,
@@ -609,7 +608,6 @@ def _translation_inputs(
         libs_electrical,
         network,
         penalties,
-        thermal,
     )
     from novomodelo_bridge.decomp.converters.contracts import read_contracts
     from novomodelo_bridge.decomp.load import dp_block_loads
@@ -639,7 +637,6 @@ def _translation_inputs(
         id_map,
         shared,
         census=census,
-        pumping_ids=pumping_ids,
         contracts=contracts,
         effective=effective,
         ande_bus_load=libs_electrical.ande_bus_load(case, id_map),
@@ -647,23 +644,17 @@ def _translation_inputs(
     gnl_model = (
         anticipated.read_gnl_model(case.dadgnl) if case.dadgnl is not None else None
     )
-    gnl_thermal_ids = (
-        {}
-        if gnl_model is None
-        else anticipated.gnl_thermal_ids(
-            gnl_model,
-            first_thermal_id=anticipated.first_gnl_thermal_id(
-                thermal.convert_thermals(case, id_map)["thermals"]
-            ),
-        )
-    )
+    gnl_codes: frozenset[int] = frozenset()
+    if gnl_model is not None:
+        anticipated.refuse_ct_coded_gnl_plants(gnl_model, ct_codes=id_map.thermal_codes)
+        gnl_codes = frozenset(thermal.code for thermal in gnl_model.thermals)
     return electrical_constraints.translation_inputs(
         case,
         id_map,
         calendar,
         contracts=contracts,
         unit_group_buses=unit_group_buses,
-        gnl_thermal_ids=gnl_thermal_ids,
+        gnl_codes=gnl_codes,
         line_map=shared.line_map,
         reserved=special.reserved,
         taken=special.taken,
@@ -680,7 +671,6 @@ def _libs_electrical_translation(
     source: Path,
     effective: EffectiveCadastro,
     census: ConstraintCensus,
-    pumping_ids: Mapping[int, int],
     unit_group_buses: Mapping[int, Sequence[int]],
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """*model*, read from *source*, translated as ``convert decomp`` translates
@@ -700,7 +690,6 @@ def _libs_electrical_translation(
                 calendar,
                 effective=effective,
                 census=census,
-                pumping_ids=pumping_ids,
                 unit_group_buses=unit_group_buses,
             )
         with collect() as found:
@@ -716,7 +705,7 @@ def _libs_electrical_translation(
 
 
 def _gnl_generation_read(
-    case: DecompCase, calendar: list[OperativeStage]
+    case: DecompCase, calendar: list[OperativeStage], ct_codes: Collection[int]
 ) -> tuple[
     Mapping[int, Sequence[Sequence[float] | None]] | None,
     Mapping[int, int],
@@ -730,14 +719,16 @@ def _gnl_generation_read(
     empty without the file. The warnings of that fill are left to the
     conversion.
 
-    A file it cannot read gives ``None``, no subsystem and a failed check,
-    since ``convert decomp`` stops on it.
+    A file it cannot read, or one whose ``TG`` declares a code of *ct_codes*
+    (the ``CT`` thermal codes), gives ``None``, no subsystem and a failed
+    check, since ``convert decomp`` stops on it.
     """
     from novomodelo_bridge.decomp.converters.anticipated import (
         fill_undeclared_block_hours,
         gnl_block_commitments,
         gnl_submarkets,
         read_gnl_model,
+        refuse_ct_coded_gnl_plants,
     )
     from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
 
@@ -745,6 +736,7 @@ def _gnl_generation_read(
         dadgnl = case.dadgnl
         model = read_gnl_model(dadgnl) if dadgnl is not None else None
         if model is not None:
+            refuse_ct_coded_gnl_plants(model, ct_codes=ct_codes)
             with collect():
                 model = fill_undeclared_block_hours(
                     model, calendar, patamar_fractions_at(case.files.cortesh)
@@ -838,7 +830,6 @@ def _canal_plant_floor_check(
     *,
     effective: EffectiveCadastro,
     census: ConstraintCensus,
-    pumping_ids: Mapping[int, int],
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
     """The canal plants with a minimum outflow, found as ``convert decomp`` finds
     them from the same ``RQ``/``UH`` and single-plant ``HQ`` floors, writing
@@ -866,7 +857,6 @@ def _canal_plant_floor_check(
                 case,
                 id_map,
                 census=census,
-                pumping_station_ids=pumping_ids,
                 effective=effective,
             )
             finding = canal_plant_floor_finding(
@@ -884,6 +874,7 @@ def _cadastro_and_constraint_checks(
     case: DecompCase,
     dadger: Dadger,
     id_map: DecompIdMap,
+    pumping_codes: frozenset[int],
     calendar: list[OperativeStage],
     vazoes: Vazoes | None,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
@@ -897,9 +888,6 @@ def _cadastro_and_constraint_checks(
         build_effective_cadastro,
     )
     from novomodelo_bridge.decomp.converters.hydro import read_hidr
-    from novomodelo_bridge.decomp.converters.network import (
-        pumping_station_id_map,
-    )
     from novomodelo_bridge.decomp.converters.thermal import ct_submarkets
 
     files = case.files
@@ -964,16 +952,15 @@ def _cadastro_and_constraint_checks(
     diagnostics.extend(electrical_diags)
 
     gnl_generation, gnl_submarkets, gnl_checks, gnl_diags = _gnl_generation_read(
-        case, calendar
+        case, calendar, id_map.thermal_codes
     )
     checks.extend(gnl_checks)
     diagnostics.extend(gnl_diags)
 
-    pumping_ids = pumping_station_id_map(dadger)
     sc_checks, sc_diags, census = _special_constraint_coverage(
         dadger,
         id_map,
-        pumping_ids,
+        pumping_codes,
         gnl_generation=gnl_generation,
         gnl_submarkets=gnl_submarkets,
         ct_submarkets=ct_submarkets(dadger),
@@ -991,7 +978,6 @@ def _cadastro_and_constraint_checks(
             id_map,
             effective=effective,
             census=census,
-            pumping_ids=pumping_ids,
         )
         checks.extend(canal_checks)
         diagnostics.extend(canal_diags)
@@ -1013,7 +999,6 @@ def _cadastro_and_constraint_checks(
             source=source,
             effective=effective,
             census=census,
-            pumping_ids=pumping_ids,
             unit_group_buses=unit_group_buses,
         )
         checks.extend(translation_checks)
@@ -1032,6 +1017,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
     from idecomp.decomp import Dadger, Vazoes
 
     from novomodelo_bridge.decomp.case import DecompCase
+    from novomodelo_bridge.decomp.converters.network import pumping_station_codes
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
     try:
@@ -1089,6 +1075,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
 
     try:
         id_map = DecompIdMap.from_dadger(dadger)
+        pumping_codes = pumping_station_codes(dadger)
     except (FieldParseError, ValueError) as exc:
         checks.append(CheckItem(label="Entity id map", passed=False, detail=str(exc)))
         diagnostics.append(diagnostic_from_exception(exc, context=_CONTEXT))
@@ -1134,7 +1121,7 @@ def run_decomp_preflight(src: Path) -> PreflightResult:
             diagnostics.extend(shape_diags)
 
         content_checks, content_diags = _cadastro_and_constraint_checks(
-            case, dadger, id_map, calendar, vazoes
+            case, dadger, id_map, pumping_codes, calendar, vazoes
         )
         checks.extend(content_checks)
         diagnostics.extend(content_diags)

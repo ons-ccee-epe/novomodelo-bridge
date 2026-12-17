@@ -58,14 +58,16 @@ def _lags(*leading: float) -> tuple[float, ...]:
     return tuple(leading) + (0.0,) * (12 - len(leading))
 
 
-def _storage_and_lag_manifest(n_hydros: int) -> TerminalManifest:
-    """One storage slot per hydro, then 12 lag slots per hydro."""
+def _storage_and_lag_manifest(n_hydros: int, first_id: int = 0) -> TerminalManifest:
+    """One storage slot per hydro, then 12 lag slots per hydro; the hydros'
+    ids run from ``first_id``."""
+    ids = range(first_id, first_id + n_hydros)
     return make_manifest(
         [
-            *(make_slot(_HYDRO_STORAGE, hydro, 0) for hydro in range(n_hydros)),
+            *(make_slot(_HYDRO_STORAGE, hydro, 0) for hydro in ids),
             *(
                 make_slot(_HYDRO_INFLOW_LAG, hydro, lag)
-                for hydro in range(n_hydros)
+                for hydro in ids
                 for lag in range(12)
             ),
         ]
@@ -80,8 +82,8 @@ def test_map_scales_intercept_and_storage_by_the_mean_month() -> None:
     id_map = make_id_map((10, 20))
     manifest = make_manifest(
         [
-            make_slot(_HYDRO_STORAGE, 0, 0),
-            make_slot(_HYDRO_STORAGE, 1, 0),
+            make_slot(_HYDRO_STORAGE, 10, 0),
+            make_slot(_HYDRO_STORAGE, 20, 0),
         ]
     )
     cuts = make_boundary_cuts(
@@ -100,7 +102,7 @@ def test_map_scales_intercept_and_storage_by_the_mean_month() -> None:
 
 def test_map_storage_floor_comes_off_the_intercept() -> None:
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts((10,), (make_cut_record(pi_varm=(2.0,), rhs=7.0),))
 
     result = map_boundary_cuts(
@@ -114,7 +116,7 @@ def test_map_storage_floor_comes_off_the_intercept() -> None:
 
 def test_map_coupling_without_floor_takes_no_storage_term() -> None:
     id_map = make_id_map((10,))
-    manifest = _storage_and_lag_manifest(1)
+    manifest = _storage_and_lag_manifest(1, first_id=10)
     cuts = make_boundary_cuts(
         (10,),
         (make_cut_record(pi_varm=(2.0,), pi_qafl=(_lags(0.5),), rhs=7.0),),
@@ -197,7 +199,7 @@ def test_map_shared_cut_row_lands_on_every_taker() -> None:
 
 def test_map_places_lags_through_lag_slot_of() -> None:
     id_map = make_id_map((10,))
-    manifest = _storage_and_lag_manifest(1)
+    manifest = _storage_and_lag_manifest(1, first_id=10)
     lags = tuple(float(depth) for depth in range(1, 13))
     cuts = make_boundary_cuts(
         (10,), (make_cut_record(pi_varm=(0.0,), pi_qafl=(lags,)),)
@@ -219,7 +221,7 @@ def test_map_places_lags_through_lag_slot_of() -> None:
 
 def test_map_rejects_out_of_range_lag_slot() -> None:
     id_map = make_id_map((10,))
-    manifest = _storage_and_lag_manifest(1)
+    manifest = _storage_and_lag_manifest(1, first_id=10)
     cuts = make_boundary_cuts((10,), (make_cut_record(pi_varm=(0.0,)),))
 
     with pytest.raises(ValueError, match=r"lag_slot_of\(12\) = 12"):
@@ -230,7 +232,7 @@ def test_map_rejects_out_of_range_lag_slot() -> None:
 
 def test_map_no_lag_slots_emits_keyed_inflow_lag_coefficients() -> None:
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts(
         (10,),
         (make_cut_record(pi_varm=(1.0,), pi_qafl=(_lags(0.5, 0.25, 9.0),)),),
@@ -241,13 +243,13 @@ def test_map_no_lag_slots_emits_keyed_inflow_lag_coefficients() -> None:
     )
 
     assert mapped_rows(result.cuts)[0].inflow_lag_coefficients == {
-        0: pytest.approx((0.5 * _LAG_FACTOR, 0.25 * _LAG_FACTOR))
+        10: pytest.approx((0.5 * _LAG_FACTOR, 0.25 * _LAG_FACTOR))
     }
 
 
 def test_map_no_lag_slots_zero_depth_emits_nothing() -> None:
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts(
         (10,), (make_cut_record(pi_varm=(1.0,), pi_qafl=(_lags(0.5),)),)
     )
@@ -259,12 +261,12 @@ def test_map_no_lag_slots_zero_depth_emits_nothing() -> None:
 
 def test_map_lag_offsets_fold_over_the_placed_slots() -> None:
     id_map = make_id_map((10,))
-    manifest = _storage_and_lag_manifest(1)
+    manifest = _storage_and_lag_manifest(1, first_id=10)
     cuts = make_boundary_cuts(
         (10,),
         (make_cut_record(pi_varm=(0.0,), pi_qafl=(_lags(2.0, 3.0),), rhs=5.0),),
     )
-    offsets = {0: _lags(10.0, -4.0)}
+    offsets = {10: _lags(10.0, -4.0)}
 
     result = map_boundary_cuts(
         cuts, manifest, make_couplings(cuts, id_map), inflow_lag_offsets=offsets
@@ -277,7 +279,7 @@ def test_map_lag_offsets_fold_over_the_placed_slots() -> None:
 def test_map_lag_offsets_fold_only_the_declared_depths() -> None:
     """Without lag slots, only depths ``1..inflow_lag_depth`` fold."""
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts(
         (10,),
         (make_cut_record(pi_varm=(0.0,), pi_qafl=(_lags(2.0, 3.0),), rhs=5.0),),
@@ -288,7 +290,7 @@ def test_map_lag_offsets_fold_only_the_declared_depths() -> None:
         manifest,
         make_couplings(cuts, id_map),
         inflow_lag_depth=1,
-        inflow_lag_offsets={0: _lags(10.0, -4.0)},
+        inflow_lag_offsets={10: _lags(10.0, -4.0)},
     )
 
     expected = 5.0 * MEAN_MONTH_HOURS + 2.0 * 10.0 * _LAG_FACTOR
@@ -297,7 +299,7 @@ def test_map_lag_offsets_fold_only_the_declared_depths() -> None:
 
 def test_map_drops_untaken_cut_plant_and_folds_its_inflow() -> None:
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts(
         (10, 901),
         (
@@ -328,7 +330,7 @@ def test_map_untaken_cut_plant_keeps_its_fold_beside_its_auxiliary() -> None:
     """The auxiliary takes the row's lag terms on its own state, so the row
     still counts as untaken and folds its trunk inflow."""
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts(
         (10, 901),
         (
@@ -353,14 +355,14 @@ def test_map_untaken_cut_plant_keeps_its_fold_beside_its_auxiliary() -> None:
         3.0 * MEAN_MONTH_HOURS + (0.5 * 40.0 + 0.25 * 20.0) * _LAG_FACTOR
     )
     assert mapped.inflow_lag_coefficients == {
-        0: (0.0, 0.0),
+        10: (0.0, 0.0),
         1901: pytest.approx((0.5 * _LAG_FACTOR, 0.25 * _LAG_FACTOR)),
     }
 
 
 def test_map_untaken_cut_plant_without_inflow_is_not_folded() -> None:
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts(
         (10, 901),
         (make_cut_record(pi_varm=(1.0, 8.0), pi_qafl=(_lags(), _lags(0.5))),),
@@ -374,7 +376,7 @@ def test_map_untaken_cut_plant_without_inflow_is_not_folded() -> None:
 
 def test_map_source_only_inflows_need_all_twelve_depths() -> None:
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts((10, 901), (make_cut_record(pi_varm=(1.0, 8.0)),))
 
     with pytest.raises(ValueError, match="has 2 lag depths"):
@@ -405,7 +407,7 @@ def test_map_rejects_storage_floor_on_hydro_without_slot() -> None:
 
 def test_map_keeps_record_provenance_for_inactive_cuts() -> None:
     id_map = make_id_map((10,))
-    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 0, 0)])
+    manifest = make_manifest([make_slot(_HYDRO_STORAGE, 10, 0)])
     cuts = make_boundary_cuts(
         (10,),
         (
@@ -432,7 +434,7 @@ def test_map_keeps_record_provenance_for_inactive_cuts() -> None:
 def test_synthetic_roundtrip_preserves_coeffs(tmp_path: Path) -> None:
     """Storage and lag-depth-1 placement survive map -> write -> load_policy."""
     id_map = make_id_map((10,))
-    manifest = _storage_and_lag_manifest(1)
+    manifest = _storage_and_lag_manifest(1, first_id=10)
     record = make_cut_record(pi_varm=(2.5,), pi_qafl=(_lags(0.75),), rhs=42.0)
     cuts = make_boundary_cuts((10,), (record,))
 

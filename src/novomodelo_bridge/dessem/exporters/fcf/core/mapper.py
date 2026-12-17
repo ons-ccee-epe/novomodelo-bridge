@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
+from novomodelo_bridge.core.case_identity import CaseIds, name_key
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.policy_dates import (
     UNDATED,
@@ -24,6 +25,10 @@ from novomodelo_bridge.core.policy_dates import (
     hours_between,
 )
 from novomodelo_bridge.core.tolerances import floats_differ
+from novomodelo_bridge.core.transhipment_bus import (
+    TRANSHIPMENT_BUS_ID,
+    TRANSHIPMENT_BUS_NAME,
+)
 from novomodelo_bridge.decomp.case_identity import SourceHydro
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     GNL_EXPORT_MIDDLE_OFFSET,
@@ -54,9 +59,9 @@ DECOMP_COST_DIVISOR = 1000.0
 # Premise P9: Day-count basis 365.25.
 DAYS_PER_YEAR = 365.25
 
-# Premise P6: Bus 5 is the interconnection node, not a submarket.
-EXCLUDED_BUS_ID = 5
-EXCLUDED_BUS_NAME = "IV"
+# Premise P6: the transhipment bus is the interconnection node, not a submarket.
+EXCLUDED_BUS_ID = TRANSHIPMENT_BUS_ID
+EXCLUDED_BUS_NAME = TRANSHIPMENT_BUS_NAME
 SUBMARKET_COUNT = 5
 
 # Entity type codes
@@ -156,32 +161,29 @@ def negate_gnl_array(values: NDArray[np.float64]) -> NDArray[np.float64]:
 # ---------------------------------------------------------------------------
 
 
-def submarket_for_bus(bus_id: int) -> int:
-    """Map a Novomodelo bus id to a DECOMP submarket number (premise P6)."""
-    if bus_id == EXCLUDED_BUS_ID:
+def submarket_for_bus(bus_id: int, case_ids: CaseIds) -> int:
+    """The DECOMP submarket number of a case bus: the ``SB`` code of the deck
+    bus *case_ids* pairs it with (premise P6)."""
+    code = case_ids.deck_bus(bus_id)
+    if code == EXCLUDED_BUS_ID:
         raise MappingError(
             f"bus {bus_id} is the interconnection node and has no submarket"
         )
-    if not 0 <= bus_id < EXCLUDED_BUS_ID:
-        raise MappingError(
-            f"bus {bus_id} is outside the {SUBMARKET_COUNT} submarket buses"
-        )
-    return bus_id + 1
+    if code is None or code <= 0:
+        raise MappingError(f"bus {bus_id} is no submarket of the deck")
+    return code
 
 
 def select_submarket_buses(buses: Sequence[BusInfo]) -> tuple[BusInfo, ...]:
-    """Return buses that become DECOMP submarkets, excluding interconnection."""
-    excluded = [bus for bus in buses if bus.id == EXCLUDED_BUS_ID]
+    """Return buses that become DECOMP submarkets: all but the interconnection
+    node, which a case names :data:`EXCLUDED_BUS_NAME` whatever its id."""
+    excluded = [bus for bus in buses if name_key(bus.name) == EXCLUDED_BUS_NAME]
     if len(excluded) != 1:
         raise MappingError(
-            f"expected exactly one bus with id {EXCLUDED_BUS_ID}, found {len(excluded)}"
+            f"expected exactly one bus named {EXCLUDED_BUS_NAME}, the "
+            f"interconnection node, found {len(excluded)}"
         )
-    if excluded[0].name != EXCLUDED_BUS_NAME:
-        raise MappingError(
-            f"bus {EXCLUDED_BUS_ID} is named {excluded[0].name!r}, "
-            f"expected {EXCLUDED_BUS_NAME!r}"
-        )
-    selected = tuple(bus for bus in buses if bus.id != EXCLUDED_BUS_ID)
+    selected = tuple(bus for bus in buses if bus.id != excluded[0].id)
     if len(selected) != SUBMARKET_COUNT:
         raise MappingError(
             f"expected {SUBMARKET_COUNT} submarket buses, found {len(selected)}"
@@ -334,8 +336,9 @@ def gnl_lag_months(
     """Each anticipated thermal's lag in whole months, from the deck's `NL` register.
 
     *gnl_thermals* ascend by novomodelo id and *source* by deck code; they pair by
-    position because `convert decomp` numbers the GNL plants in ascending code
-    order.
+    position because a case numbers its GNL plants in ascending code order,
+    by their codes or, converted before ids took the deck's codes, after its
+    `CT` plants. The names must agree.
 
     Raises:
         MappingError: the plant counts or names differ, or a plant has no `NL` lag.

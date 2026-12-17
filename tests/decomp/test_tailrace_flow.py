@@ -752,13 +752,13 @@ class TestConvertTailraceFlow:
         assert entries[20].tailrace_flow == {
             "own_outflow_factor": 1.0,
             "outflow_influences": [
-                {"hydro_id": 0, "factor": 0.25},
-                {"hydro_id": 2, "factor": 0.5},
+                {"hydro_id": 10, "factor": 0.25},
+                {"hydro_id": 30, "factor": 0.5},
             ],
             "incremental_inflow_influences": [
-                {"hydro_id": 0, "factor": 0.2},
-                {"hydro_id": 1, "factor": 0.3},
-                {"hydro_id": 2, "factor": 0.1},
+                {"hydro_id": 10, "factor": 0.2},
+                {"hydro_id": 20, "factor": 0.3},
+                {"hydro_id": 30, "factor": 0.1},
             ],
         }
 

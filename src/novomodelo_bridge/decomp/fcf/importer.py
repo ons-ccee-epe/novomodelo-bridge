@@ -73,7 +73,7 @@ from novomodelo_bridge.decomp.fcf.writer import (
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
     from novomodelo_bridge.decomp.case import DecompCase
@@ -106,8 +106,8 @@ def _gnl_targets_from(
     """Join the ``dadgnl`` plants onto the converted case's GNL thermal ids.
 
     ``thermals_doc["thermals"]`` entries carrying ``anticipated_config``,
-    sorted, are ``convert_decomp_case``'s ``first_thermal_id + i`` assignment
-    ascending by code, so zipping them with the codes reproduces it.
+    sorted, ascend by ``TG`` code, each id being its plant's code, so zipping
+    them with the codes pairs each id with its plant.
 
     Raises
     ------
@@ -514,7 +514,10 @@ def _emit_gnl_deviation(
 
 
 def _emit_transit_pricing(
-    mapping: MappingResult, hydro_codes: Sequence[int], *, names: Mapping[int, str]
+    mapping: MappingResult,
+    hydro_code: Callable[[int], int],
+    *,
+    names: Mapping[int, str],
 ) -> None:
     """Surface the boundary's price for water in transit, which the source
     model's own boundary leaves unpriced."""
@@ -538,8 +541,8 @@ def _emit_transit_pricing(
                 columns=["Code", "Name", "Valued as"],
                 rows=[
                     [
-                        hydro_codes[entry.hydro_id],
-                        names.get(hydro_codes[entry.hydro_id], ""),
+                        hydro_code(entry.hydro_id),
+                        names.get(hydro_code(entry.hydro_id), ""),
                         "storage" if entry.by_storage else "first inflow lag",
                     ]
                     for entry in mapping.transit
@@ -616,7 +619,7 @@ def _emit_coupling_diagnostics(
 def _emit_unpriced_filling_storage(
     resolution: CouplingResolution,
     cuts: BoundaryCuts,
-    hydro_codes: Sequence[int],
+    hydro_code: Callable[[int], int],
     *,
     names: Mapping[int, str],
 ) -> None:
@@ -625,7 +628,7 @@ def _emit_unpriced_filling_storage(
     if not resolution.unpriced_fillings:
         return
     row_of = {
-        hydro_codes[coupling.hydro_id]: coupling.plant_index
+        hydro_code(coupling.hydro_id): coupling.plant_index
         for coupling in resolution.couplings
     }
     dx.emit(
@@ -859,10 +862,10 @@ def import_boundary_fcf(
     _emit_import_diagnostics(
         cuts, mapping, coupling.gnl_plan, summary=summary, names=coupling.names
     )
-    _emit_transit_pricing(mapping, case.id_map.hydro_codes, names=coupling.names)
+    _emit_transit_pricing(mapping, case.id_map.hydro_code, names=coupling.names)
     _emit_coupling_diagnostics(coupling.resolution, names=coupling.names)
     _emit_unpriced_filling_storage(
-        coupling.resolution, cuts, case.id_map.hydro_codes, names=coupling.names
+        coupling.resolution, cuts, case.id_map.hydro_code, names=coupling.names
     )
     del cuts
     _emit_unseeded_lag_diagnostic(coupling.unseeded_lag_months)

@@ -306,7 +306,7 @@ def test_rhv_volume_tipos_write_stage_level_generic_rows(
     assert hv_118["expression"] == (
         f"hydro_outflow_volume({hydro_id}) + 0.5 * hydro_storage({hydro_id})"
     )
-    assert hv_119["expression"] == "pumping_volume(0)"
+    assert hv_119["expression"] == "pumping_volume(1)"
 
     rows = pq.read_table(
         dst / "constraints" / "generic_constraint_bounds.parquet"
@@ -460,7 +460,7 @@ def test_decomp_mini_deck_writes_a_deficit_depth_per_curve_bus_stage_block_and_s
         for row in rows
     } == {
         (bus_id, stage["id"], block["id"], segment)
-        for bus_id in (0, 1, 2, 3)
+        for bus_id in (1, 2, 3, 4)
         for stage in stages
         for block in stage["blocks"]
         for segment in (0, 1)
@@ -470,14 +470,14 @@ def test_decomp_mini_deck_writes_a_deficit_depth_per_curve_bus_stage_block_and_s
             assert row["depth_mw"] is None
             continue
         load = loads.loc[
-            (row["stage_id"] + 1, row["bus_id"] + 1), f"carga_{row['block_id'] + 1}"
+            (row["stage_id"] + 1, row["bus_id"]), f"carga_{row['block_id'] + 1}"
         ]
         assert row["depth_mw"] == pytest.approx(0.01 * load, rel=1e-12)
     [first] = [
         row
         for row in rows
         if (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
-        == (0, 0, 0, 0)
+        == (1, 0, 0, 0)
     ]
     assert first["depth_mw"] == pytest.approx(512.59, rel=1e-12)
     for bus in buses[:4]:
@@ -796,7 +796,7 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     salto = _hydro_named(hydros, "SALTO")
     id_map = decomp_mini_case.id_map
     assert id_map.dormant_hydro_codes == (_ESTRELA,)
-    assert [h["id"] for h in hydros] == list(range(len(id_map.hydro_codes)))
+    assert [h["id"] for h in hydros] == list(id_map.hydro_codes)
     assert estrela["id"] == id_map.hydro_id(_ESTRELA)
     assert estrela["entry_stage_id"] == len(decomp_mini_case.calendar)
     assert estrela["operational_start_date"] == "2026-05-01"

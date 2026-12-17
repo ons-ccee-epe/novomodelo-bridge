@@ -412,7 +412,7 @@ def test_plant_limit_below_the_groups_sum_becomes_a_turbined_bound() -> None:
         limits, DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(66,))
     )
     assert [(c.entity_id, c.stage_id, c.block_id) for c in contributions] == [
-        (0, s, None) for s in range(3)
+        (66, s, None) for s in range(3)
     ]
     assert {(c.family, c.axis, c.lower) for c in contributions} == {
         ("hydro", "turbined", None)
@@ -613,7 +613,7 @@ def test_itaipu_fd_row_without_frequency_derates_both_groups() -> None:
     for group_id in (0, 1):
         assert factors[(66, group_id, 2)] == pytest.approx(0.877)
         assert [
-            values[(0, group_id, stage)].max_generation_mw for stage in range(3)
+            values[(66, group_id, stage)].max_generation_mw for stage in range(3)
         ] == pytest.approx([1000.0, 1000.0, 877.0])
 
 
@@ -636,7 +636,7 @@ def test_split_plant_generation_bound_sums_its_groups_on_every_stage() -> None:
     contributions = split_plant_generation_contributions(values)
 
     assert [(c.family, c.entity_id, c.stage_id, c.block_id) for c in contributions] == [
-        ("hydro", 0, stage, None) for stage in range(3)
+        ("hydro", 66, stage, None) for stage in range(3)
     ]
     assert {(c.axis, c.lower) for c in contributions} == {("generation", None)}
     assert [c.upper for c in contributions] == pytest.approx([2000.0, 1500.0, 1754.0])

@@ -67,7 +67,7 @@ def build_tailrace_table(
     (which extracts the two frames from ``case.polinjus``) and the DECOMP
     pipeline (whose ``polinjus.csv`` reads to the identical column layout via
     ``idecomp.libs.UsinasHidreletricas``). *hydro_id_of* maps a source plant
-    code to its dense 0-based novomodelo id and raises ``KeyError`` for a code absent
+    code to its novomodelo id and raises ``KeyError`` for a code absent
     from the id map (filtered fictitious plants, etc.) — those segments are
     dropped. Returns ``None`` when there are no families/segments or none map to
     a converted hydro (meaning "do not write the optional file"; novomodelo's FPHA
@@ -76,8 +76,8 @@ def build_tailrace_table(
     if families is None or segments is None or families.empty or segments.empty:
         return None
 
-    # Attach each segment's family downstream reference level, then remap
-    # plant codes to dense 0-based hydro ids, dropping plants absent from the map
+    # Attach each segment's family downstream reference level, then resolve
+    # plant codes to hydro ids, dropping plants absent from the map
     # (filtered fictitious plants, etc.). A left merge keeps every segment row.
     merged = segments.merge(
         families[["codigo_usina", "indice_familia", "nivel_montante_referencia"]],

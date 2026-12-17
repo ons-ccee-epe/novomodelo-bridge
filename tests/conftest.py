@@ -564,6 +564,20 @@ def write_post_study_copy(dst: Path, years: int) -> Path:
     return dst
 
 
+def write_hydro_coded_1004_copy(dst: Path) -> Path:
+    """Copy the NEWAVE mini deck to *dst* with hydro plant 4 (``FUNIL-GRANDE``)
+    coded 1004 in ``confhd.dat``, a code in the coupling auxiliary range that
+    ``convert newave`` and ``check newave`` refuse.
+    """
+    shutil.copytree(NEWAVE_MINI_DECK, dst)
+    confhd = dst / "confhd.dat"
+    text = confhd.read_text(encoding="latin-1")
+    record = "    4 FUNIL-GRANDE"
+    assert text.count(record) == 1
+    confhd.write_text(text.replace(record, " 1004 FUNIL-GRANDE"), encoding="latin-1")
+    return dst
+
+
 def write_flag(path: Path, prefix: str, start: int, value: int) -> None:
     """Write *value* in the 4-wide field at column *start* of the line of the
     fixed-column deck file *path* that begins with *prefix*."""
@@ -864,7 +878,7 @@ def make_case(files_or_tmp: NewaveFiles | Path, **parsed: Any) -> NewaveCase:
     case = NewaveCase(files=files)
     for name, value in parsed.items():
         case.__dict__[name] = value
-    # ``case.active_hydros``/``case.id_map`` now consult the hidr cadastro to
+    # ``case.active_hydros``/``case.id_map`` consult the hidr cadastro to
     # decide which orphaned FICT reservoirs to keep. Tests that don't exercise
     # that path get a default empty-cadastro hidr so those accessors don't try
     # to read a real binary hidr.dat (an empty cadastro keeps the historical
@@ -960,7 +974,7 @@ def hydro_with_group(
     Parameters
     ----------
     hydro_id:
-        The Novomodelo 0-based hydro id.
+        The Novomodelo hydro id, the deck's plant code.
     bus_id:
         The plant's bus id, written to ``unit_groups[0].bus_id``.
     name:
@@ -1298,7 +1312,7 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
     """Return patch context managers for all converter functions.
 
     The parsed case is mocked at ``NewaveCase.from_directory``; its ``id_map``
-    is the supplied ``fake_id_map`` (the pipeline now reads ``case.id_map``).
+    is the supplied ``fake_id_map`` (the pipeline reads ``case.id_map``).
     """
     fake_case = MagicMock()
     fake_case.id_map = fake_id_map
@@ -1455,10 +1469,6 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
         patch(
             "novomodelo_bridge.newave.pipeline.pumping_conv.read_pumping_inputs",
             return_value=None,
-        ),
-        patch(
-            "novomodelo_bridge.newave.pipeline.pumping_conv.pumping_station_id_map",
-            return_value={},
         ),
         patch(
             "novomodelo_bridge.newave.pipeline.pumping_conv.convert_pumping_stations",

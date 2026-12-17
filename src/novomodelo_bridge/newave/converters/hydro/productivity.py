@@ -451,7 +451,7 @@ def convert_production_models(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         Parsed the source model case.
     id_map:
         Pre-built entity ID map used to translate the source model plant codes to
-        0-based Novomodelo hydro IDs.
+        Novomodelo hydro IDs.
 
     Returns
     -------

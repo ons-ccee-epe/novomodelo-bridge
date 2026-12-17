@@ -73,7 +73,8 @@ def _run_novomodelo_comparison(
     divergence never changes the exit code (0), and the ``--json`` status is
     decoupled from it. Only a failure to read the outputs does: a missing
     directory, an absent required file or a malformed entity list (1), and a
-    directory that is not an output or an unreadable file (2).
+    directory that is not an output, an unreadable file or a run output written
+    from an earlier conversion of its case (2).
     """
     from novomodelo_bridge.comparators.export import MANIFEST_FILE
     from novomodelo_bridge.comparators.verdict import (
@@ -89,6 +90,7 @@ def _run_novomodelo_comparison(
         NovomodeloOutputError,
         NovomodeloPartitionMissingError,
         SourceFileError,
+        StaleRunOutputError,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
@@ -110,7 +112,11 @@ def _run_novomodelo_comparison(
                     labels=labels,
                 )
         # Not a NovomodeloOutputError: unlisted, a missing partition ends in a traceback.
-        except (NovomodeloOutputError, NovomodeloPartitionMissingError) as exc:
+        except (
+            NovomodeloOutputError,
+            NovomodeloPartitionMissingError,
+            StaleRunOutputError,
+        ) as exc:
             _fail("compare novomodelo", args, exc, 2, found_before=sink)
         except (SourceFileError, FieldParseError) as exc:
             _fail("compare novomodelo", args, exc, 1, found_before=sink)
