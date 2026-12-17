@@ -1457,10 +1457,6 @@ def _all_converter_patches(fake_id_map: MagicMock) -> list:
             return_value=None,
         ),
         patch(
-            "novomodelo_bridge.newave.pipeline.pumping_conv.pumping_station_codes",
-            return_value=frozenset(),
-        ),
-        patch(
             "novomodelo_bridge.newave.pipeline.pumping_conv.convert_pumping_stations",
             return_value={"$schema": "test", "pumping_stations": []},
         ),

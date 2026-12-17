@@ -160,12 +160,12 @@ class DecompIdMap:
             coupling_only_codes=coupling_only_codes,
             dormant_hydro_codes=dormant_hydro_codes,
         )
-        if TRANSHIPMENT_BUS_NAME in {n.strip() for n in id_map.bus_names}:
+        if TRANSHIPMENT_BUS_NAME in id_map.bus_names:
             raise UnsupportedSourceError(
                 f"dadger.rvN declares a subsystem named {TRANSHIPMENT_BUS_NAME} in "
                 "SB, the name the conversion gives the transhipment node it adds. "
                 "Rename that subsystem in SB and in the records that name it.",
-                path="dadger.rvN",
+                path=_DADGER,
                 field="SB nome_submercado",
             )
         if TRANSHIPMENT_BUS_ID in id_map.bus_codes:
@@ -174,10 +174,10 @@ class DecompIdMap:
                 f"id the conversion gives the {TRANSHIPMENT_BUS_NAME} "
                 "transhipment node it adds; a deck with that subsystem code is "
                 "not converted yet.",
-                path="dadger.rvN",
+                path=_DADGER,
                 field="SB codigo_submercado",
             )
-        refuse_auxiliary_range_codes(id_map.hydro_codes, path="dadger.rvN", field="UH")
+        refuse_auxiliary_range_codes(id_map.hydro_codes, path=_DADGER, field="UH")
         return id_map
 
     def with_case_ids(self, case_ids: CaseIds) -> DecompIdMap:

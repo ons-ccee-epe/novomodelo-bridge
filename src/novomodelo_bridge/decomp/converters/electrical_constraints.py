@@ -255,10 +255,10 @@ def build_code_map(
     converted case.
 
     Each table lists every entity of its type; the translator fails on a cited
-    code its table lacks. ``thermals`` holds the ``CT`` plants and the ``dadgnl`` GNL plants
-    (``gnl_codes``, each its own id). ``submarkets`` holds the
-    declared subsystem codes plus the transhipment bus, whose id is the
-    submarket code the formulas give it.
+    code its table lacks. ``thermals`` holds the ``CT`` plants and the ``dadgnl``
+    GNL plants (``gnl_codes``, each its own id). ``submarkets`` holds the declared
+    subsystem codes plus the transhipment bus, whose id is the submarket code the
+    formulas give it.
     """
     thermals = {code: id_map.thermal_id(code) for code in id_map.thermal_codes}
     thermals.update({code: code for code in gnl_codes})

@@ -1330,7 +1330,6 @@ def _fold_onto_stages(
 
 def _gnl_thermal(
     thermal: GnlThermal,
-    tid: int,
     bus_id: int,
     study_capability: Sequence[_StageCapability],
     horizon_start: date,
@@ -1345,7 +1344,7 @@ def _gnl_thermal(
     ``cost_per_mwh`` is the first stage's, as for ``CT`` plants.
     """
     return {
-        "id": tid,
+        "id": thermal.code,
         "name": thermal.name,
         "operational_start_date": horizon_start.isoformat(),
         "bus_id": bus_id,
@@ -1361,7 +1360,6 @@ def _gnl_thermal(
 
 
 def _study_tiles(
-    tid: int,
     thermal: GnlThermal,
     folded: Sequence[float],
     study_capability: Sequence[_StageCapability],
@@ -1372,7 +1370,7 @@ def _study_tiles(
     pinned to its folded ``gl`` MW clamped into that stage's capability."""
     return [
         {
-            "thermal_id": tid,
+            "thermal_id": thermal.code,
             "start_date": calendar[j].start_date.isoformat(),
             "end_date": calendar[j].end_date.isoformat(),
             "value_mw": _clamp_committed(
@@ -1725,14 +1723,12 @@ def _convert_monthly_gnl(
     bounds: list[dict] = []
     seen_bounds: set[tuple[int, int]] = set()
     for thermal in model.thermals:
-        tid = thermal.code
         lag = lags[thermal.code]
         stage_capability = capabilities[thermal.code]
         study_capability = stage_capability[:n_stages]
         thermals.append(
             _gnl_thermal(
                 thermal,
-                tid,
                 bus_id_of(thermal.submarket_code),
                 study_capability,
                 horizon_start,
@@ -1746,9 +1742,11 @@ def _convert_monthly_gnl(
             calendar[-1],
         )
         folded = _fold_onto_stages(study_weeks, stage_spans)
-        past.extend(_study_tiles(tid, thermal, folded, study_capability, calendar, lag))
+        past.extend(_study_tiles(thermal, folded, study_capability, calendar, lag))
         for j in range(lag):
-            _record_bound(bounds, seen_bounds, tid, j, stage_capability[n_stages + j])
+            _record_bound(
+                bounds, seen_bounds, thermal.code, j, stage_capability[n_stages + j]
+            )
 
     # TRACKED NOVOMODELO-GAP (C44): each post-study month keeps its calendar
     # hours, where the source model weighs a GS month at 730.5 h.
@@ -1922,7 +1920,6 @@ def _convert_gnl(
         )
     )
     for thermal in model.thermals:
-        tid = thermal.code
         stage_capability = capabilities[thermal.code]
         study_capability = stage_capability[:n_stages]
         last_capability = study_capability[-1]
@@ -1931,20 +1928,17 @@ def _convert_gnl(
         thermals.append(
             _gnl_thermal(
                 thermal,
-                tid,
                 bus_id_of(thermal.submarket_code),
                 study_capability,
                 horizon_start,
                 {"lead_time_hours": lead_hours},
             )
         )
-        past.extend(
-            _study_tiles(tid, thermal, folded, study_capability, calendar, tile_k)
-        )
+        past.extend(_study_tiles(thermal, folded, study_capability, calendar, tile_k))
         for window in plant_classification.class4_windows:
             past.append(
                 {
-                    "thermal_id": tid,
+                    "thermal_id": thermal.code,
                     "start_date": window.start_date.isoformat(),
                     "end_date": window.end_date.isoformat(),
                     "value_mw": _clamp_committed(
@@ -1963,7 +1957,11 @@ def _convert_gnl(
         # stages get the carrier.
         for m, offset in tg_months.items():
             _record_bound(
-                bounds, seen_bounds, tid, m, stage_capability[n_stages + offset]
+                bounds,
+                seen_bounds,
+                thermal.code,
+                m,
+                stage_capability[n_stages + offset],
             )
 
     # TRACKED NOVOMODELO-GAP (C44): each post-study stage keeps its calendar

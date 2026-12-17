@@ -354,11 +354,10 @@ def _qbom_pumping_contributions(
     (:func:`~novomodelo_bridge.decomp.constraint_registers.drop_unknown_entities`)
     has already left out a code with no station.
     """
-    code = record.terms[0].code
     return _per_block_contributions(
         record,
         "pumping",
-        code,
+        record.terms[0].code,
         "flow",
         f"HQ_{record.constraint_id}",
         calendar,
@@ -437,8 +436,7 @@ def single_term_bound_contributions(
     other bounded RE variable raises ``ValueError`` naming it. ``"HQ"``
     further dispatches on its single term's variable: ``QBOM`` lowers to a
     pumping ``flow`` bound via :func:`_qbom_pumping_contributions` (its
-    code is the station's id, never an ``id_map.hydro_id`` key — its ``code``
-    is a pumping-station code, not a hydro one); everything else
+    code is a pumping-station code, never an ``id_map.hydro_id`` key); everything else
     (``QDEF``/``QTUR``/``QDES``/``QVER``) lowers to a hydro
     ``outflow``/``turbined``/``diversion``/``spillage`` bound via
     :func:`_hq_flow_contributions`. ``"HV"`` lowers to hydro ``storage``
