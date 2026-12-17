@@ -29,7 +29,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.conftest import DECOMP_MINI_DECK, finished_run, finished_run_copy
+from tests.conftest import (
+    DECOMP_MINI_DECK,
+    NEWAVE_MINI_DECK,
+    finished_run,
+    finished_run_copy,
+    make_nw_files,
+)
 from tests.novomodelo_output_builders import (
     write_minimal_hydros_json,
     write_sim_entity_partition,
@@ -64,8 +70,6 @@ def _invoke_main(
 
 def _patch_compare_context(monkeypatch: pytest.MonkeyPatch) -> None:
     """Patch the shared NEWAVE case/alignment/lines.json loaders."""
-    from tests.conftest import make_nw_files
-
     # ``.files`` must be a real ``NewaveFiles`` dataclass (not a further
     # MagicMock attribute) — ``hash_input_files`` reflects over it via
     # ``dataclasses.fields``, which raises on a non-dataclass. The paths
@@ -132,6 +136,14 @@ def _case_hydro_ids(output_dir: Path) -> list[int]:
     return [
         h["id"] for h in json.loads(hydros_path.read_text(encoding="utf-8"))["hydros"]
     ]
+
+
+def _edit_case_hydros(output_dir: Path, edit: Any) -> None:
+    """Apply *edit* to the ``hydros`` list of the case ``system/hydros.json``."""
+    hydros_path = output_dir.parent / "system" / "hydros.json"
+    document = json.loads(hydros_path.read_text(encoding="utf-8"))
+    edit(document["hydros"])
+    hydros_path.write_text(json.dumps(document), encoding="utf-8")
 
 
 def _assert_refused_as_an_earlier_conversion(document: dict[str, Any]) -> None:
@@ -489,10 +501,11 @@ class TestCompareDecompCaseIdentity:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         output_dir = self._output_dir(converted_case, tmp_path)
-        hydros_path = output_dir.parent / "system" / "hydros.json"
-        document = json.loads(hydros_path.read_text(encoding="utf-8"))
-        document["hydros"][0]["name"] = "ANOTHER-DECK-PLANT"
-        hydros_path.write_text(json.dumps(document), encoding="utf-8")
+
+        def _rename(hydros: list[dict[str, Any]]) -> None:
+            hydros[0]["name"] = "ANOTHER-DECK-PLANT"
+
+        _edit_case_hydros(output_dir, _rename)
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
             self._never_built,
@@ -521,11 +534,12 @@ class TestCompareDecompCaseIdentity:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         output_dir = self._output_dir(converted_case, tmp_path)
-        hydros_path = output_dir.parent / "system" / "hydros.json"
-        document = json.loads(hydros_path.read_text(encoding="utf-8"))
-        for position, hydro in enumerate(document["hydros"]):
-            hydro["id"] = position
-        hydros_path.write_text(json.dumps(document), encoding="utf-8")
+
+        def _renumber_by_position(hydros: list[dict[str, Any]]) -> None:
+            for position, hydro in enumerate(hydros):
+                hydro["id"] = position
+
+        _edit_case_hydros(output_dir, _renumber_by_position)
         _write_run_hydros(output_dir, _case_hydro_ids(output_dir))
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
@@ -691,13 +705,6 @@ class TestCompareNewaveCaseIdentity:
     def _fake_dataset(*_args: object, **_kwargs: object) -> ComparisonDataset:
         return _fake_results_dataset()
 
-    @staticmethod
-    def _edit_hydros(output_dir: Path, edit: Any) -> None:
-        hydros_path = output_dir.parent / "system" / "hydros.json"
-        document = json.loads(hydros_path.read_text(encoding="utf-8"))
-        edit(document["hydros"])
-        hydros_path.write_text(json.dumps(document), encoding="utf-8")
-
     def _compare_json(
         self, deck: Path, output_dir: Path, monkeypatch: pytest.MonkeyPatch, build: Any
     ) -> tuple[int, dict[str, Any]]:
@@ -721,7 +728,7 @@ class TestCompareNewaveCaseIdentity:
         def _rename(hydros: list[dict[str, Any]]) -> None:
             hydros[0]["name"] = "ANOTHER-DECK-PLANT"
 
-        self._edit_hydros(output_dir, _rename)
+        _edit_case_hydros(output_dir, _rename)
 
         code, document = self._compare_json(
             newave_mini_run, output_dir, monkeypatch, self._never_built
@@ -749,7 +756,7 @@ class TestCompareNewaveCaseIdentity:
             for position, hydro in enumerate(hydros):
                 hydro["id"] = position
 
-        self._edit_hydros(output_dir, _renumber_by_position)
+        _edit_case_hydros(output_dir, _renumber_by_position)
         _write_run_hydros(output_dir, _case_hydro_ids(output_dir))
 
         code, document = self._compare_json(
@@ -774,7 +781,7 @@ class TestCompareNewaveCaseIdentity:
         def _repeat_a_name(hydros: list[dict[str, Any]]) -> None:
             hydros[1]["name"] = hydros[0]["name"]
 
-        self._edit_hydros(output_dir, _repeat_a_name)
+        _edit_case_hydros(output_dir, _repeat_a_name)
 
         code, document = self._compare_json(
             newave_mini_run, output_dir, monkeypatch, self._never_built
@@ -786,7 +793,7 @@ class TestCompareNewaveCaseIdentity:
         ]
         assert (
             "the case gives one name to more than one hydro plant"
-            in (diagnostic["summary"])
+            in diagnostic["summary"]
         )
 
     def test_run_output_of_an_earlier_conversion_exits_2(
@@ -1156,8 +1163,6 @@ class TestCompareSourceRunIncomplete:
 
     @staticmethod
     def _deck_without_results(track: str, tmp_path: Path) -> Path:
-        from tests.conftest import DECOMP_MINI_DECK, NEWAVE_MINI_DECK
-
         deck = tmp_path / "deck"
         mini = {"newave": NEWAVE_MINI_DECK, "decomp": DECOMP_MINI_DECK}[track]
         shutil.copytree(mini, deck)
