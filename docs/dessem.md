@@ -2,8 +2,10 @@
 
 `export dessem` converts the policy checkpoint of a solved Novomodelo case into the
 DECOMP-format binary cut files (`mapcut`, `cortdeco`) that DESSEM reads as its
-future cost function. This page covers the workflow, the output artifacts, the
-conversion premises, and the current limitations.
+future cost function. When the case also holds its simulation output, it writes
+`infofcf.dat`, the text file DESSEM reads beside them. This page covers the
+workflow, the output artifacts, the conversion premises, and the current
+limitations.
 
 ## Quick start
 
@@ -29,7 +31,8 @@ directory.
 - each GNL plant's lag in months, from its `NL` record in `dadgnl`, which
   `mapcut` carries per GNL plant;
 - the order of its `VI` records, which numbers the plants with a water travel
-  time in `mapcut`.
+  time in `mapcut`;
+- its `SB` records, whose codes number the submarkets in `infofcf.dat`.
 
 The deck must hold exactly the case's hydro plants, under the names the
 case gives them. Otherwise the export fails with a message naming the first
@@ -48,6 +51,8 @@ one that holds no cut past its warm-start cuts, from a run that trained none. Th
 export also reads the case's `stages.json`, `boundary_conditions.json` (or the
 deprecated `initial_conditions.json`; a case holding both is refused),
 `system/hydros.json`, `system/thermals.json`, and `system/buses.json`.
+When `CASE_DIR/output/simulation/` exists, the export reads the simulation
+output there to write `infofcf.dat`; see [The `infofcf.dat` file](#the-infofcfdat-file).
 
 A plant whose `hydros.json` entry carries `travel_time_hours` is one of
 `mapcut`'s travel-time plants, and it must have a `VI` record in the deck.
@@ -104,6 +109,54 @@ right-hand sides and the storage and in-transit water coefficients by 1000
 for DECOMP's 10³ R$; the GNL coefficients are written in R$/MWh and are not
 divided.
 
+## The `infofcf.dat` file
+
+DESSEM reads `infofcf.dat` beside the cut files. Its `FCFFIX USIT GTERF`
+records give the GNL generation already decided beyond DESSEM's horizon,
+which, as the DESSEM manual describes, DESSEM multiplies by each cut's GNL
+coefficient and takes off the cut's right-hand side; its `BENFUT` records give
+each submarket's mean marginal cost per stage. The export takes every value
+from the case's simulation output, never from the DECOMP deck or a DECOMP run;
+the deck supplies only codes and order. The records, in file order:
+
+| Record | Content |
+|--------|---------|
+| `MAPFCF TVIAG` | The travel-time plants of `mapcut`, in the order of the deck's `VI` records. |
+| `MAPFCF SISGNL` | One record per submarket and `NL` lag of the GNL plants, in the order of each pair's first plant, with the number of load blocks of the last study stage. |
+| `MAPFCF DURPAT` | For each `SISGNL` record, the hours of each load block of the last study stage, from `stages.json`. |
+| `FCFFIX USIT GTERF` | For each GNL plant and load block, the plant's generation in MW in the last study stage: the probability-weighted mean over the simulation scenarios. |
+| `BENFUT` | For each study stage and submarket, the bus's spot price averaged over the load blocks by their hours and over the scenarios by their probability, in R$/MWh. |
+
+Submarkets are numbered by the deck's `SB` records: case bus `i` is the
+`i`-th `SB` record and must carry its name, and the `IV` transhipment bus is
+left out (premise P18). A case whose buses do not match is refused when it
+holds a complete simulation; export from the deck the case was converted
+from. Values are written with 2 decimals, `-0.00` as `0.00`, and a value too
+wide for its column refuses the export (premise P22). The file follows the
+layout of the `infofcf.dat` written by DECODESS, the program that hands
+DECOMP's results to DESSEM: fixed columns, CRLF line ends and the same comment
+lines. It holds no other record the DESSEM manual describes.
+
+Where a GNL plant's generation in a load block differs between scenarios at 2
+decimals, the file carries the mean, and the `dessem-fcf-gnl-generation-varies`
+warning lists the plant and load block with the mean, minimum and maximum.
+
+The file is written only from a complete simulation: `metadata.json`, when
+present, reports the run complete with no failed scenario,
+`scenario_summary.parquet` exists, and every scenario has a finite spot price
+for every stage, load block and bus, and a generation for every GNL plant and
+load block of the last study stage. When the simulation output is absent,
+unreadable or incomplete, or a GNL plant's mean generation would be written
+below zero, the export writes `mapcut` and `cortdeco` without `infofcf.dat`,
+exits 0, and the `dessem-fcf-infofcf-unwritten` warning says why. Run the
+case's simulation in novomodelo and export again to get the file.
+
+The file name carries no revision suffix. The export deletes an earlier
+`infofcf.dat` in the output directory before it writes `mapcut`, so an
+`infofcf.dat` beside the pair always comes from the same export, and the
+warning or the failure message notes the deletion. An output directory that
+holds `infofcf.dat`, even with no other output, therefore needs `--force`.
+
 ## Options
 
 | Option | Description |
@@ -123,9 +176,10 @@ divided.
 |----------|-------------|
 | `mapcut.<rev>` | DECOMP cut-header binary: iteration and cut counts, hydro plant codes in Novomodelo's plant order, each plant's downstream plant (as its 1-based position in that list, as DECOMP writes it), the node tree, discount factors, the per-node cut-chain heads, and, per travel-time plant, the share of each stage's release that arrives in each later stage. Per GNL plant it also holds the submarket, the lag in months and the load-block hours of the delivery the GNL coefficients price. Each stage's register 10 holds the discount factor and the cost of the GNL generation committed before the study, in 10³ R$. |
 | `cortdeco.<rev>` | DECOMP cut binary: one record per cut with its right-hand side in useful volume (premise P17), storage coefficients, coefficients of the water released and still in transit, and GNL coefficients. |
+| `infofcf.dat` | Text file in DESSEM's fixed-column format, written when the case holds a complete simulation output: the `MAPFCF` travel-time, GNL submarket and load-block hours records, each GNL plant's generation in the last study stage per load block (`FCFFIX USIT GTERF`), and each submarket's mean spot price per stage (`BENFUT`). Its name carries no revision suffix. |
 | `eco/*.csv` | With `--audit-csv`: one CSV per pool with every cut as read from the checkpoint, already converted to R$, its intercept still in total volume. |
 | `content/*.csv` | With `--audit-csv`: the values actually written to `mapcut` and `cortdeco`, read back from the binaries, so each `cortdeco` right-hand side is in useful volume. `mapcut` register 9's GNL hours take one row per GNL plant and load block. |
-| `export_manifest.json` | Provenance: tool and library versions, the case and deck paths, settings, the full text of every premise applied, output paths, and status. |
+| `export_manifest.json` | Provenance: tool and library versions, the case and deck paths, settings, the full text of every premise applied, output paths (`infofcf.dat`'s only when it was written), and status. |
 
 A successful export writes `export_manifest.json` with `"status": "ok"`. A
 failed one writes it with `"status": "failed"` and a `"failed_step"` field,
@@ -135,6 +189,12 @@ verdict's `diagnostics`).
 After writing both binaries the export reads them back and checks that they
 parse and agree. If that check fails, both files are renamed with a
 `.rejected` suffix so a later DESSEM run cannot pick them up.
+
+`infofcf.dat` is written after the pair passes that check. The export writes it
+under a temporary name, reads it back and compares it with the records it was
+built from, and only then gives it its name. If that check fails, the pair is
+kept, the file is kept as `infofcf.dat.rejected`, and the export exits 1 with
+`"failed_step"` `write infofcf.dat`.
 
 ## Premises
 
@@ -149,7 +209,7 @@ and every export copies it into `export_manifest.json`. In brief:
 | P3 | Travel-time plants follow the deck's `VI` records; each release's in-transit water is valued from the transit buckets it arrives in. A bucket with no arrival window (water that would arrive after the study ends) takes no weight; a coefficient found on one is dropped with a warning. |
 | P4 | GNL coefficients change sign (Novomodelo negative, DECOMP positive). |
 | P5 | A delivery's GNL value is written unchanged on every load block, never split by block hours. |
-| P6 | Submarket is `bus_id + 1`; the `IV` transhipment bus is excluded. |
+| P6 | `mapcut`'s GNL submarket is `bus_id + 1`; the `IV` transhipment bus is excluded. `infofcf.dat` uses the deck's `SB` codes instead (P18). |
 | P7 | Only trunk pools are converted; the terminal pool is excluded. |
 | P8 | Inflow-lag coefficients are dropped; a policy that has any gets a `dessem-fcf-inflow-lag-coefficients-dropped` warning counting them per pool. |
 | P9 | Discount factors are `(1+r)^(-days/365.25)` from the stage dates. |
@@ -161,13 +221,18 @@ and every export copies it into `export_manifest.json`. In brief:
 | P15 | GNL lag months are read from the deck's `NL` records; a GNL plant with no `NL` record is refused. |
 | P16 | A hydro that never enters the case's horizon is left out of `mapcut` and `cortdeco`, and each cut's intercept takes its storage coefficient times its initial storage. The export is refused unless these hydros are exactly the deck's `NW` plants, and when another plant drains into one, a cut prices a transit bucket of one, or `boundary_conditions.json` (or the deprecated `initial_conditions.json`) gives one no storage. |
 | P17 | Each cut's right-hand side is written in useful volume: its intercept takes, for every plant written to the pair, the plant's storage coefficient times its minimum storage, run-of-river plants included. A reservoir's minimum is the one in force at the end of the stage the cut's pool belongs to, from the deck's `hidr.dat` and dated `AC VOLMIN` records; a run-of-river plant's is its `reservoir.min_storage_hm3` in `system/hydros.json`. The coefficients are unchanged, and the hydros P16 leaves out take no such term. The export is refused when the deck holds another number of stages than the case. |
+| P18 | `infofcf.dat` numbers submarkets with the deck's `SB` codes: case bus `i` is the `i`-th `SB` record and must carry its name, the `IV` bus is left out, and a bus without a matching `SB` record refuses the export. |
+| P19 | `MAPFCF TVIAG` lists `mapcut`'s travel-time plants in `VI` order; `MAPFCF SISGNL` holds one record per submarket and `NL` lag of the GNL plants, with the last study stage's load-block count; `MAPFCF DURPAT` repeats, per `SISGNL`, the hours of the last study stage's load blocks from `stages.json`. |
+| P20 | Each `FCFFIX USIT GTERF` value is the probability-weighted mean over the simulation scenarios of the GNL plant's generation in MW in that load block of the last study stage; the `dessem-fcf-gnl-generation-varies` warning lists the blocks whose minimum and maximum differ at 2 decimals. |
+| P21 | Each `BENFUT` value is the bus's simulated spot price averaged over the load blocks by their hours and over the scenarios by their probability, for every study stage. |
+| P22 | `infofcf.dat` values are rounded to 2 decimals and `-0.00` is written `0.00`; a value too wide for its column refuses the export. When the simulation output is absent, unreadable or incomplete, or a GNL mean rounds below zero, the pair is written without `infofcf.dat` and the `dessem-fcf-infofcf-unwritten` warning says so; an earlier `infofcf.dat` is deleted before `mapcut` is written. |
 
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
-| 0 | Export succeeded. |
-| 1 | Export failed: deck or case not found, a deck file that cannot be read, the deck is not the one the case was converted from, outputs exist without `--force`, an output directory that cannot be written, an unreadable checkpoint or one with no trained cuts, a premise refused the case, or the read-back check failed. |
+| 0 | Export succeeded, including an export that wrote `mapcut` and `cortdeco` without `infofcf.dat` and gave the `dessem-fcf-infofcf-unwritten` warning. |
+| 1 | Export failed: deck or case not found, a deck file that cannot be read, the deck is not the one the case was converted from, outputs (`infofcf.dat` included) exist without `--force`, an output directory that cannot be written, an unreadable checkpoint or one with no trained cuts, a premise refused the case, a case with a complete simulation whose buses do not match the deck's `SB` records, a value too wide for its `infofcf.dat` column, or the read-back check of the pair or of `infofcf.dat` failed. |
 | 2 | Invalid command line, such as a missing `DECOMP_DIR`. |
 
 ## Known limitations
@@ -211,6 +276,37 @@ and every export copies it into `export_manifest.json`. In brief:
    such a plant is not documented. Where it is another value, the
    right-hand side differs from the one DESSEM expects by the plant's
    storage coefficient times the difference.
+8. **`DURPAT` hours differ from DECODESS's (P19).** `infofcf.dat` carries the
+   hours of the last study stage's load blocks. The `infofcf.dat` DECODESS
+   writes carries those of an average month, 730.5 h, split by the load-block
+   shares of the month after the last study stage.
+9. **`DURPAT` hours differ from `mapcut` register 9 (P12, P19).** Register 9
+   carries the load-block hours of the delivery P14 prices, the case's second
+   stage, and `DURPAT` those of the last study stage; in the pair and
+   `infofcf.dat` DECODESS writes, the two are equal. The DESSEM manual says
+   DESSEM takes these hours from `mapcut`, so `DURPAT` is not expected to
+   change its result.
+10. **`GTERF` and the GNL coefficient belong to different stages (P14, P20).**
+    DESSEM multiplies each `GTERF` value by the cut's GNL coefficient. The
+    coefficient prices the delivery of the case's second stage (P14) and
+    `GTERF` is the generation of the last study stage, so the deduction from
+    the cut's right-hand side combines the two.
+11. **No mean marginal cost record in `mapcut` (P21).** A `mapcut` written by
+    DECOMP holds one more record, the mean marginal cost per stage and
+    submarket. The export does not write it; `infofcf.dat`'s `BENFUT` records
+    carry that quantity, from the simulation's spot prices. The DESSEM manual
+    says DESSEM uses `BENFUT` only with its `TRATA_TERM_TON` option, where
+    `BENFUT` prevails over the value in `mapcut`.
+12. **A submarket can carry two codes (P6, P18).** `infofcf.dat` numbers
+    submarkets by their `SB` codes, and `mapcut` its GNL submarkets by bus
+    position plus one. Where the two differ, as for a fifth `SB` record with
+    code 11, which `mapcut` numbers 5, a GNL plant of that submarket carries
+    one code in `SISGNL` and another in `mapcut`.
+13. **One `SISGNL` record per submarket and lag is not confirmed (P19).** GNL
+    plants that share a submarket and an `NL` lag share one `SISGNL` record and
+    its `DURPAT` records. The DECODESS file whose layout the export follows has
+    no two GNL plants in one submarket and lag, so whether DECODESS writes one
+    record for them, or one per plant, is not confirmed.
 
 ## See also
 

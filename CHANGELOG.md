@@ -14,6 +14,22 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+- **`export dessem` writes `infofcf.dat` beside `mapcut` and `cortdeco`** from
+  the case's simulation output, and warns where a GNL plant's generation varies
+  across scenarios. Without a complete simulation it writes the pair alone and
+  warns; run the simulation in novomodelo and export again.
+
+### Changed
+
+- **BREAKING: `export dessem` needs `--force` for an output directory holding
+  `infofcf.dat`**, even alone, and then deletes it. A script exporting into a
+  directory with DECODESS's `infofcf.dat` now exits 1; export to a new one.
+- **`export dessem` refuses a case with simulation output whose buses do not
+  match the deck's `SB` records**; export from the deck the case was converted
+  from.
+
 ## [0.23.2] - 2026-12-09
 
 Pairs the bridge with the **novomodelo 0.23.2** release and pins
