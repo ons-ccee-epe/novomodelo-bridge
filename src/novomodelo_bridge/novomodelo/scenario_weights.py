@@ -153,7 +153,7 @@ def _positions() -> pl.Expr:
     run_start, run_end = _field("run_start"), _field("run_end")
     before = pl.when(run_start).then(cum - weight).forward_fill()
     after = pl.when(run_end).then(cum).backward_fill()
-    index = pl.int_range(weight.len())
+    index = pl.int_range(weight.len(), dtype=pl.UInt32)
     first = pl.when(run_start).then(index).forward_fill()
     last = pl.when(run_end).then(index).backward_fill()
     mixed = (
