@@ -3,9 +3,9 @@
 `export dessem` converts the policy checkpoint of a solved Novomodelo case into the
 DECOMP-format binary cut files (`mapcut`, `cortdeco`) that DESSEM reads as its
 future cost function. When the case also holds its simulation output, it writes
-`infofcf.dat`, the text file DESSEM reads beside them. This page covers the
-workflow, the output artifacts, the conversion premises, and the current
-limitations.
+`infofcf.dat` and `ptoper.dat`, the text files DESSEM reads beside them. This
+page covers the workflow, the output artifacts, the conversion premises, and
+the current limitations.
 
 ## Quick start
 
@@ -52,7 +52,9 @@ export also reads the case's `stages.json`, `boundary_conditions.json` (or the
 deprecated `initial_conditions.json`; a case holding both is refused),
 `system/hydros.json`, `system/thermals.json`, and `system/buses.json`.
 When `CASE_DIR/output/simulation/` exists, the export reads the simulation
-output there to write `infofcf.dat`; see [The `infofcf.dat` file](#the-infofcfdat-file).
+output there to write `infofcf.dat` and `ptoper.dat`; see
+[The `infofcf.dat` file](#the-infofcfdat-file) and
+[The `ptoper.dat` file](#the-ptoperdat-file).
 
 A plant whose `hydros.json` entry carries `travel_time_hours` is one of
 `mapcut`'s travel-time plants, and it must have a `VI` record in the deck.
@@ -149,13 +151,53 @@ load block of the last study stage. When the simulation output is absent,
 unreadable or incomplete, or a GNL plant's mean generation would be written
 below zero, the export writes `mapcut` and `cortdeco` without `infofcf.dat`,
 exits 0, and the `dessem-fcf-infofcf-unwritten` warning says why. Run the
-case's simulation in novomodelo and export again to get the file.
+case's simulation in novomodelo and export again to get the file. The same
+condition governs [`ptoper.dat`](#the-ptoperdat-file): the export writes both
+files or neither, and the warning's title names both.
 
 The file name carries no revision suffix. The export deletes an earlier
 `infofcf.dat` in the output directory before it writes `mapcut`, so an
 `infofcf.dat` beside the pair always comes from the same export, and the
 warning or the failure message notes the deletion. An output directory that
 holds `infofcf.dat`, even with no other output, therefore needs `--force`.
+
+## The `ptoper.dat` file
+
+DESSEM's `ptoper.dat` fixes variables at an operating point. The export uses
+it for one purpose, the GNL generation inside DESSEM's horizon: one
+`PTOPER USIT GERA` record per GNL plant, which DESSEM reads as the plant's
+generation, in MW, from the first hour of its study to the end of it. Beyond
+the horizon the GNL generation is `infofcf.dat`'s `FCFFIX USIT GTERF` record.
+
+The export takes every value from the case's simulation output, as for
+`infofcf.dat`, and none from the DECOMP deck. Each plant's value is its
+generation in the first study stage: the mean over the simulation scenarios by
+their probability, then over the stage's load blocks by their hours, written
+with at most 2 decimals and trailing zeros dropped (`500.`, `56.43`). The
+records follow the ascending order of the deck's GNL plant codes, and each
+carries its plant's code (premise P23).
+
+Each record starts on the day of the month of the first study stage's start
+date, at hour 0, and runs to the end of the study. The export assumes DESSEM's
+study starts on that date. It reads no DESSEM deck, so it cannot detect a
+DESSEM study that starts on another day.
+
+A GNL plant that generates differently in the load blocks of the first stage
+gets the hours-weighted mean, the one value its record holds. The
+`dessem-fcf-ptoper-generation-varies` warning lists those plants with the
+mean, minimum and maximum.
+
+`ptoper.dat` is written only when `infofcf.dat` is, from the same complete
+simulation; a case with no GNL plant gets no `ptoper.dat`. When the simulation
+output is absent,
+unreadable or incomplete, or a GNL plant's first-stage mean would be written
+below zero, the export writes the pair alone and the
+`dessem-fcf-infofcf-unwritten` warning says why.
+
+The file name carries no revision suffix. As for `infofcf.dat`, the export
+deletes an earlier `ptoper.dat` in the output directory before it writes
+`mapcut` and notes the deletion, and an output directory that holds
+`ptoper.dat`, even with no other output, needs `--force`.
 
 ## Options
 
@@ -177,9 +219,10 @@ holds `infofcf.dat`, even with no other output, therefore needs `--force`.
 | `mapcut.<rev>` | DECOMP cut-header binary: iteration and cut counts, hydro plant codes in Novomodelo's plant order, each plant's downstream plant (as its 1-based position in that list, as DECOMP writes it), the node tree, discount factors, the per-node cut-chain heads, and, per travel-time plant, the share of each stage's release that arrives in each later stage. Per GNL plant it also holds the submarket, the lag in months and the load-block hours of the delivery the GNL coefficients price. Each stage's register 10 holds the discount factor and the cost of the GNL generation committed before the study, in 10³ R$. |
 | `cortdeco.<rev>` | DECOMP cut binary: one record per cut with its right-hand side in useful volume (premise P17), storage coefficients, coefficients of the water released and still in transit, and GNL coefficients. |
 | `infofcf.dat` | Text file in DESSEM's fixed-column format, written when the case holds a complete simulation output: the `MAPFCF` travel-time, GNL submarket and load-block hours records, each GNL plant's generation in the last study stage per load block (`FCFFIX USIT GTERF`), and each submarket's mean spot price per stage (`BENFUT`). Its name carries no revision suffix. |
+| `ptoper.dat` | Text file in DESSEM's fixed-column format, written with `infofcf.dat` when the case has GNL plants: one `PTOPER USIT GERA` record per GNL plant, fixing its first-stage generation in MW from the first study day to the end of the study. Its name carries no revision suffix. |
 | `eco/*.csv` | With `--audit-csv`: one CSV per pool with every cut as read from the checkpoint, already converted to R$, its intercept still in total volume. |
 | `content/*.csv` | With `--audit-csv`: the values actually written to `mapcut` and `cortdeco`, read back from the binaries, so each `cortdeco` right-hand side is in useful volume. `mapcut` register 9's GNL hours take one row per GNL plant and load block. |
-| `export_manifest.json` | Provenance: tool and library versions, the case and deck paths, settings, the full text of every premise applied, output paths (`infofcf.dat`'s only when it was written), and status. |
+| `export_manifest.json` | Provenance: tool and library versions, the case and deck paths, settings, the full text of every premise applied, output paths (those of `infofcf.dat` and `ptoper.dat` only when written), and status. |
 
 A successful export writes `export_manifest.json` with `"status": "ok"`. A
 failed one writes it with `"status": "failed"` and a `"failed_step"` field,
@@ -194,7 +237,9 @@ parse and agree. If that check fails, both files are renamed with a
 under a temporary name, reads it back and compares it with the records it was
 built from, and only then gives it its name. If that check fails, the pair is
 kept, the file is kept as `infofcf.dat.rejected`, and the export exits 1 with
-`"failed_step"` `write infofcf.dat`.
+`"failed_step"` `write infofcf.dat`. `ptoper.dat` is written and checked the
+same way after `infofcf.dat`, and a failed check keeps the file as
+`ptoper.dat.rejected` and exits 1 with `"failed_step"` `write ptoper.dat`.
 
 ## Premises
 
@@ -226,13 +271,15 @@ and every export copies it into `export_manifest.json`. In brief:
 | P20 | Each `FCFFIX USIT GTERF` value is the probability-weighted mean over the simulation scenarios of the GNL plant's generation in MW in that load block of the last study stage; the `dessem-fcf-gnl-generation-varies` warning lists the blocks whose minimum and maximum differ at 2 decimals. |
 | P21 | Each `BENFUT` value is the bus's simulated spot price averaged over the load blocks by their hours and over the scenarios by their probability, for every study stage. |
 | P22 | `infofcf.dat` values are rounded to 2 decimals and `-0.00` is written `0.00`; a value too wide for its column refuses the export. When the simulation output is absent, unreadable or incomplete, or a GNL mean rounds below zero, the pair is written without `infofcf.dat` and the `dessem-fcf-infofcf-unwritten` warning says so; an earlier `infofcf.dat` is deleted before `mapcut` is written. |
+| P23 | `ptoper.dat` fixes each GNL plant's generation over the DESSEM horizon with one `PTOPER USIT GERA` record per GNL plant, in ascending deck code order, from the day of the first study stage's start date at hour 0 to the end of the study. The export assumes the DESSEM study starts on that date and never reads a DESSEM deck. A case with no GNL plant gets no `ptoper.dat`. |
+| P24 | Each `PTOPER` value is the GNL plant's simulated generation in MW in the first study stage: the probability-weighted mean over the scenarios, then the mean over the stage's load blocks weighted by their hours, written with at most 2 decimals, trailing zeros dropped and `-0.00` as `0`. A value too wide for its column refuses the export, and a mean that writes as negative leaves `infofcf.dat` and `ptoper.dat` unwritten with a warning. `ptoper.dat` is written with `infofcf.dat` or not at all, and an earlier `ptoper.dat` is deleted before `mapcut` is written. |
 
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
-| 0 | Export succeeded, including an export that wrote `mapcut` and `cortdeco` without `infofcf.dat` and gave the `dessem-fcf-infofcf-unwritten` warning. |
-| 1 | Export failed: deck or case not found, a deck file that cannot be read, the deck is not the one the case was converted from, outputs (`infofcf.dat` included) exist without `--force`, an output directory that cannot be written, an unreadable checkpoint or one with no trained cuts, a premise refused the case, a case with a complete simulation whose buses do not match the deck's `SB` records, a value too wide for its `infofcf.dat` column, or the read-back check of the pair or of `infofcf.dat` failed. |
+| 0 | Export succeeded, including an export that wrote `mapcut` and `cortdeco` without `infofcf.dat` and `ptoper.dat` and gave the `dessem-fcf-infofcf-unwritten` warning. |
+| 1 | Export failed: deck or case not found, a deck file that cannot be read, the deck is not the one the case was converted from, outputs (`infofcf.dat` and `ptoper.dat` included) exist without `--force`, an output directory that cannot be written, an unreadable checkpoint or one with no trained cuts, a premise refused the case, a case with a complete simulation whose buses do not match the deck's `SB` records, a value too wide for its `infofcf.dat` or `ptoper.dat` column, or the read-back check of the pair, of `infofcf.dat` or of `ptoper.dat` failed. |
 | 2 | Invalid command line, such as a missing `DECOMP_DIR`. |
 
 ## Known limitations
@@ -307,6 +354,14 @@ and every export copies it into `export_manifest.json`. In brief:
     its `DURPAT` records. The DECODESS file whose layout the export follows has
     no two GNL plants in one submarket and lag, so whether DECODESS writes one
     record for them, or one per plant, is not confirmed.
+14. **`ptoper.dat` carries one value per GNL plant (P24).** The case holds a
+    GNL plant to its commitment for the stage, not to each load block's `GL`
+    value in the DECOMP deck, so the simulated generation can differ between
+    the first stage's load blocks. The file holds their hours-weighted mean,
+    which `dessem-fcf-ptoper-generation-varies` reports.
+15. **The DESSEM start day is assumed (P23).** `ptoper.dat` starts on the
+    first study stage's start date; the export reads no DESSEM deck and
+    cannot check that DESSEM's study starts there.
 
 ## See also
 
