@@ -16,7 +16,7 @@ from __future__ import annotations
 import itertools
 import os
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -384,6 +384,39 @@ def sync_directory(path: Path) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def write_verified(
+    path: Path,
+    data: bytes,
+    verify: Callable[[bytes], tuple[str, LayoutError | None] | None],
+) -> None:
+    """Write *data* to *path* atomically, after *verify* accepts the read-back.
+
+    *verify* receives the bytes read back from the temporary file and returns
+    `None` to accept them, or a description and its cause to reject them. A
+    rejected file is renamed to `<name>.rejected` beside *path*, replacing an
+    earlier one, and *path* is not created.
+
+    Raises:
+        LayoutError: *verify* rejected the file; raised if and only if
+            `<name>.rejected` was left.
+        OSError: writing, reading back or renaming failed; no file is left.
+    """
+    temporary = path.with_name(path.name + ".partial")
+    try:
+        write_durably(temporary, data)
+        failure = verify(temporary.read_bytes())
+        if failure is None:
+            os.replace(temporary, path)
+            sync_directory(path.parent)
+            return
+        os.replace(temporary, path.with_name(path.name + ".rejected"))
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    description, cause = failure
+    raise LayoutError(f"{description}; kept as {path.name}.rejected") from cause
 
 
 def assert_gnl_support(

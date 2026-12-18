@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import io
 import math
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -28,8 +27,7 @@ from cfinterface.files.registerfile import RegisterFile
 
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     LayoutError,
-    sync_directory,
-    write_durably,
+    write_verified,
 )
 
 
@@ -516,18 +514,6 @@ def write_infofcf(data: bytes, content: InfofcfContent, path: Path) -> None:
             `infofcf.dat.rejected` was left.
         OSError: writing, reading back or renaming failed; no file is left.
     """
-    temporary = path.with_name(path.name + ".partial")
-    try:
-        write_durably(temporary, data)
-        read_back = temporary.read_bytes()
-        failure = _verification_failure(read_back, data, content)
-        if failure is None:
-            os.replace(temporary, path)
-            sync_directory(path.parent)
-            return
-        os.replace(temporary, path.with_name(path.name + ".rejected"))
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-    description, cause = failure
-    raise LayoutError(f"{description}; kept as infofcf.dat.rejected") from cause
+    write_verified(
+        path, data, lambda read_back: _verification_failure(read_back, data, content)
+    )

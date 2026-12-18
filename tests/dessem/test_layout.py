@@ -27,6 +27,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     mapcut_record_count,
     sync_directory,
     travel_time_lag_starts,
+    write_verified,
 )
 
 
@@ -429,3 +430,68 @@ class TestAssertGnlSupport:
 
         with pytest.raises(LayoutError, match=message):
             assert_gnl_support(path, 5, GNL_OFFSETS, 2)
+
+
+class TestWriteVerified:
+    """The atomic write that reads the file back and lets the caller judge it."""
+
+    def test_write_verified_publishes_a_file_that_verifies(
+        self, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "out.dat"
+
+        write_verified(target, b"payload", lambda read_back: None)
+
+        assert target.read_bytes() == b"payload"
+        assert not (tmp_path / "out.dat.partial").exists()
+
+    def test_write_verified_keeps_a_failing_file_as_rejected_and_raises(
+        self, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "out.dat"
+        cause = LayoutError("the cause")
+
+        with pytest.raises(
+            LayoutError, match=r"boom; kept as out.dat.rejected"
+        ) as raised:
+            write_verified(target, b"payload", lambda read_back: ("boom", cause))
+
+        assert raised.value.__cause__ is cause
+        assert not target.exists()
+        assert (tmp_path / "out.dat.rejected").read_bytes() == b"payload"
+        assert not (tmp_path / "out.dat.partial").exists()
+
+    def test_write_verified_replaces_an_earlier_rejected_file(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "out.dat.rejected").write_bytes(b"older")
+
+        with pytest.raises(LayoutError):
+            write_verified(
+                tmp_path / "out.dat", b"newer", lambda read_back: ("boom", None)
+            )
+
+        assert (tmp_path / "out.dat.rejected").read_bytes() == b"newer"
+
+    def test_write_verified_hands_the_bytes_read_back_to_the_check(
+        self, tmp_path: Path
+    ) -> None:
+        seen: list[bytes] = []
+
+        def verify(read_back: bytes) -> None:
+            seen.append(read_back)
+
+        write_verified(tmp_path / "out.dat", b"payload", verify)
+
+        assert seen == [b"payload"]
+
+    def test_write_verified_leaves_no_partial_after_an_oserror(
+        self, tmp_path: Path
+    ) -> None:
+        def fail(read_back: bytes) -> None:
+            raise OSError("disk went away")
+
+        with pytest.raises(OSError, match="disk went away"):
+            write_verified(tmp_path / "out.dat", b"payload", fail)
+
+        assert sorted(path.name for path in tmp_path.iterdir()) == []

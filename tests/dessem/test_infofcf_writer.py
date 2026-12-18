@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from cfinterface.files.registerfile import RegisterFile
 
-from novomodelo_bridge.dessem.exporters.fcf.core import infofcf_writer
+from novomodelo_bridge.dessem.exporters.fcf.core import infofcf_writer, layout
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
     Benfut,
     Durpat,
@@ -505,7 +505,7 @@ class TestWriteInfofcf:
         def corrupting_write(path: Path, payload: bytes) -> None:
             path.write_bytes(corrupted)
 
-        monkeypatch.setattr(infofcf_writer, "write_durably", corrupting_write)
+        monkeypatch.setattr(layout, "write_durably", corrupting_write)
         with pytest.raises(
             LayoutError,
             match=r"^infofcf\.dat read back could not be parsed: BENFUT record .*"
@@ -526,7 +526,7 @@ class TestWriteInfofcf:
         def lf_write(path: Path, payload: bytes) -> None:
             path.write_bytes(with_lf)
 
-        monkeypatch.setattr(infofcf_writer, "write_durably", lf_write)
+        monkeypatch.setattr(layout, "write_durably", lf_write)
         with pytest.raises(
             LayoutError,
             match=r"^the bytes read back differ from the bytes written; kept as "
@@ -557,7 +557,7 @@ class TestWriteInfofcf:
             path.write_bytes(payload[:10])
             raise OSError("disk full")
 
-        monkeypatch.setattr(infofcf_writer, "write_durably", failing_write)
+        monkeypatch.setattr(layout, "write_durably", failing_write)
         content = _all_blocks()
         with pytest.raises(OSError, match="disk full"):
             write_infofcf(render_infofcf(content), content, _target(tmp_path))
@@ -573,7 +573,7 @@ class TestWriteInfofcf:
             raise OSError("rename failed")
 
         monkeypatch.setattr(infofcf_writer, "read_infofcf", failing_read)
-        monkeypatch.setattr(infofcf_writer.os, "replace", failing_replace)
+        monkeypatch.setattr(layout.os, "replace", failing_replace)
         content = _all_blocks()
         with pytest.raises(OSError, match="rename failed"):
             write_infofcf(render_infofcf(content), content, _target(tmp_path))
