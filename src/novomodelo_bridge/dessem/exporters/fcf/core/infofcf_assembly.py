@@ -1,4 +1,5 @@
-"""The data of ``infofcf.dat``, taken from the solved case's simulation output.
+"""The data of ``infofcf.dat`` and ``ptoper.dat``, taken from the solved case's
+simulation output.
 
 The simulation is checked for completeness before any mean is taken. The grid
 it is checked against comes from the case inputs, never from the rows the
@@ -8,8 +9,10 @@ not absent from the study.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
@@ -31,6 +34,10 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     StageInfo,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import MappingError
+from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
+    Ptoper,
+    render_ptoper,
+)
 from novomodelo_bridge.novomodelo.readers import (
     NovomodeloReadError,
     SimulationRun,
@@ -60,7 +67,7 @@ class ExpectedGrid:
     bus_ids: tuple[int, ...]
     """Submarket buses; the fictitious IV bus is not one."""
     gnl_thermal_ids: tuple[int, ...]
-    """Checked at the last stage only."""
+    """Checked at the first and the last stage only."""
 
 
 @dataclass(frozen=True)
@@ -87,7 +94,7 @@ class SimulationGaps:
 
 
 class GnlBlockValue(NamedTuple):
-    """One GNL plant's generation in one block of the last stage, in MW."""
+    """One GNL plant's generation in one block of one stage, in MW."""
 
     mean: float
     """Probability-weighted over the scenarios."""
@@ -157,7 +164,7 @@ def check_simulation(
         problems.append(f"{_SUMMARY} {reason}")
         return SimulationGaps(problems=tuple(problems))
 
-    last_stage = grid.stage_blocks[-1:]
+    gnl_stages = tuple(dict.fromkeys((*grid.stage_blocks[:1], *grid.stage_blocks[-1:])))
     files = [
         _EntityFile(
             _BUSES,
@@ -173,7 +180,7 @@ def check_simulation(
             "thermal_id",
             "generation_mw",
             gnl_generation,
-            _expected_keys("thermal_id", grid.gnl_thermal_ids, last_stage),
+            _expected_keys("thermal_id", grid.gnl_thermal_ids, gnl_stages),
         ),
     ]
     in_grid = [f.frame.join(f.expected, on=f.key[1:], how="semi") for f in files]
@@ -243,16 +250,17 @@ def _expected_keys(
 
 
 def gnl_block_values(
-    gnl_generation: pl.DataFrame, weights: ScenarioWeights, last_stage_id: int
+    gnl_generation: pl.DataFrame, weights: ScenarioWeights, stage_id: int
 ) -> dict[tuple[int, int], GnlBlockValue]:
-    """The last stage's generation statistics, keyed ``(thermal_id, block_id)``.
+    """One stage's generation statistics, keyed ``(thermal_id, block_id)``.
 
     *gnl_generation* is the frame of ``read_novomodelo_thermal_block_generation``
-    and must have passed :func:`check_simulation`: one finite row per scenario.
+    and must have passed :func:`check_simulation` for *stage_id*: one finite
+    row per scenario.
     """
-    last_stage = gnl_generation.filter(pl.col("stage_id") == last_stage_id)
+    stage = gnl_generation.filter(pl.col("stage_id") == stage_id)
     stats = (
-        weights.attach(last_stage)
+        weights.attach(stage)
         .group_by("thermal_id", "block_id")
         .agg(
             weights.mean("generation_mw").alias("mean"),
@@ -366,6 +374,47 @@ def _lookup[V](
         raise ValueError(f"{name} has no value for {key}") from None
 
 
+def ptoper_generation(
+    first_stage: StageInfo,
+    gnl_plants: Sequence[GnlPlant],
+    first_stage_values: Mapping[tuple[int, int], GnlBlockValue],
+) -> tuple[tuple[Ptoper, ...], tuple[PtoperVariation, ...]]:
+    """The generation ``ptoper.dat`` fixes for each plant, with the values unrounded.
+
+    Each plant's value is its blocks' means weighted by the block hours, fixed
+    from the first day of *first_stage*. *first_stage_values* is keyed
+    ``(thermal_id, block_id)`` as :func:`gnl_block_values` returns it for the
+    first stage. A plant whose generation differs between scenarios or blocks
+    at the 2 decimals the file writes is also returned as a variation.
+
+    Raises:
+        ValueError: *first_stage_values* lacks a key.
+        LayoutError: a minimum or maximum is too wide for the file.
+    """
+    start_day = date.fromisoformat(first_stage.start_date).day
+    hours = [block.hours for block in first_stage.blocks]
+    records: list[Ptoper] = []
+    variation: list[PtoperVariation] = []
+    for plant in gnl_plants:
+        values = [
+            _lookup(
+                first_stage_values, (plant.thermal_id, block.id), "first_stage_values"
+            )
+            for block in first_stage.blocks
+        ]
+        mean = math.fsum(v.mean * h for v, h in zip(values, hours, strict=True))
+        mean /= math.fsum(hours)
+        minimum = min(v.minimum for v in values)
+        maximum = max(v.maximum for v in values)
+        records.append(Ptoper(plant.code, start_day, mean))
+        label = f"GNL plant {plant.code} first-stage generation"
+        if format_fixed(minimum, label=label) != format_fixed(maximum, label=label):
+            variation.append(
+                PtoperVariation(plant.code, plant.name, mean, minimum, maximum)
+            )
+    return tuple(records), tuple(variation)
+
+
 class GnlVariation(NamedTuple):
     """One GNL plant's block whose generation differs between the scenarios."""
 
@@ -377,16 +426,39 @@ class GnlVariation(NamedTuple):
     maximum: float
 
 
+class PtoperVariation(NamedTuple):
+    """One GNL plant whose first-stage generation differs between scenarios or
+    blocks."""
+
+    code: int
+    name: str
+    mean: float
+    minimum: float
+    maximum: float
+
+
+@dataclass(frozen=True)
+class PtoperRecords:
+    """The records of ``ptoper.dat`` and the bytes that render them."""
+
+    records: tuple[Ptoper, ...]
+    data: bytes
+    """``render_ptoper(records)``."""
+    variation: tuple[PtoperVariation, ...]
+
+
 @dataclass(frozen=True)
 class InfofcfOutcome:
-    """The file :func:`build_infofcf` made, or why it made none."""
+    """The files :func:`build_infofcf` made, or why it made none."""
 
     content: InfofcfContent | None
     data: bytes | None
-    """``render_infofcf(content)``; ``None`` when the file is not written."""
+    """``render_infofcf(content)``; ``None`` when the files are not written."""
     gaps: SimulationGaps
-    """Why the file is not written; complete when it is."""
+    """Why the files are not written; complete when they are."""
     gnl_variation: tuple[GnlVariation, ...] = ()
+    ptoper: PtoperRecords | None = None
+    """``None`` when the files are not written or the case has no GNL plant."""
 
 
 def _unwritten(*problems: str) -> InfofcfOutcome:
@@ -403,11 +475,13 @@ def build_infofcf(
     sb_codes: Sequence[int],
     sb_names: Sequence[str],
 ) -> InfofcfOutcome:
-    """The bytes of ``infofcf.dat`` from the case's ``output/`` directory.
+    """The bytes of ``infofcf.dat`` and ``ptoper.dat`` from the case's
+    ``output/`` directory.
 
     A simulation that is absent, unreadable, incomplete, or whose GNL mean
-    generation writes as negative leaves the file unwritten: the outcome then
-    has no content and says why in ``gaps``. The submarket and width refusals
+    generation writes as negative in the first stage or in a block of the last
+    leaves both files unwritten: the outcome then has no content and says why
+    in ``gaps``. The submarket and width refusals
     apply only to a usable simulation. *buses* exclude the fictitious IV bus
     and *gnl_plants* ascend by code; see :func:`assemble_infofcf`.
 
@@ -431,6 +505,7 @@ def build_infofcf(
             return InfofcfOutcome(None, None, gaps)
         weights = read_novomodelo_scenario_weights(output_dir)
         gnl_values = gnl_block_values(generation, weights, stages[-1].id)
+        first_stage_values = gnl_block_values(generation, weights, stages[0].id)
         bus_means = read_novomodelo_bus_means(output_dir, include_net_import=False)
     except NovomodeloReadError as exc:
         return _unwritten(
@@ -442,7 +517,19 @@ def build_infofcf(
         for plant in gnl_plants
         for block in stages[-1].blocks
     ]
+    ptoper_records, ptoper_variation = ptoper_generation(
+        stages[0], gnl_plants, first_stage_values
+    )
     negative: list[str] = []
+    for record, plant in zip(ptoper_records, gnl_plants, strict=True):
+        text = format_fixed(
+            record.mw, label=f"GNL plant {plant.code} first-stage mean generation"
+        )
+        if text.startswith("-"):
+            negative.append(
+                f"GNL plant {plant.code} ({plant.name}) has a negative mean"
+                f" generation of {text} MW in the first study stage"
+            )
     for plant, block_id, value in plant_blocks:
         text = format_fixed(value.mean, label=f"GNL plant {plant.code} mean generation")
         if text.startswith("-"):
@@ -484,4 +571,7 @@ def build_infofcf(
             for plant, block_id, value in plant_blocks
             if value.varies
         ),
+        PtoperRecords(ptoper_records, render_ptoper(ptoper_records), ptoper_variation)
+        if ptoper_records
+        else None,
     )

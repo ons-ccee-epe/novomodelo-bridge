@@ -18,11 +18,13 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     GnlVariation,
     InfofcfOutcome,
     MissingValues,
+    PtoperVariation,
     SimulationGaps,
     assemble_infofcf,
     build_infofcf,
     check_simulation,
     gnl_block_values,
+    ptoper_generation,
     submarket_codes,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
@@ -40,6 +42,11 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     StageInfo,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import MappingError
+from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
+    Ptoper,
+    read_ptoper,
+    render_ptoper,
+)
 from novomodelo_bridge.novomodelo.readers import (
     SimulationRun,
     read_novomodelo_simulation_run,
@@ -88,6 +95,7 @@ _DROPS: dict[str, Callable[[int, int, int], bool]] = {
     "bus": lambda stage, block, entity: entity == 2,
     "block": lambda stage, block, entity: block == 1,
     "plant": lambda stage, block, entity: entity == _GNL,
+    "first_stage": lambda stage, block, entity: entity == _GNL and stage == 0,
 }
 # The one scenario 1 value each defect replaces: (entity id, stage, block, value).
 _BLANKS: dict[str, tuple[int, int, int, float | None]] = {
@@ -134,13 +142,13 @@ _EXPECTED_MISSING: dict[str, list[MissingValues]] = {
     "scenario": [
         _bus(bus, stage, block) for bus, stage, block in product((1, 2), (0, 1), (0, 1))
     ]
-    + [_gnl(1, 0), _gnl(1, 1)],
+    + [_gnl(stage, block) for stage, block in product((0, 1), (0, 1))],
     "stage": [_bus(bus, 1, block) for bus, block in product((1, 2), (0, 1))]
     + [_gnl(1, 0), _gnl(1, 1)],
     "bus": [_bus(2, stage, block) for stage, block in product((0, 1), (0, 1))],
     "block": [_bus(bus, stage, 1) for bus, stage in product((1, 2), (0, 1))]
-    + [_gnl(1, 1)],
-    "plant": [_gnl(1, 0), _gnl(1, 1)],
+    + [_gnl(0, 1), _gnl(1, 1)],
+    "plant": [_gnl(stage, block) for stage, block in product((0, 1), (0, 1))],
     "null": [_bus(1, 0, 1)],
     "nan": [_gnl(1, 0)],
 }
@@ -163,6 +171,21 @@ class TestCheckSimulation:
         assert gaps.problems == ()
         assert gaps.missing == tuple(_EXPECTED_MISSING[defect])
 
+    def test_gnl_generation_missing_at_the_first_stage_is_a_gap(self) -> None:
+        gaps = check_simulation(_RUN, *_frames("first_stage"), _GRID)
+
+        assert gaps.problems == ()
+        assert gaps.missing == (_gnl(0, 0), _gnl(0, 1))
+
+    def test_single_stage_study_reports_a_gap_once(self) -> None:
+        one_stage = ExpectedGrid(
+            stage_blocks=((0, (0, 1)),), bus_ids=(1, 2), gnl_thermal_ids=(_GNL,)
+        )
+
+        gaps = check_simulation(_RUN, *_frames("first_stage"), one_stage)
+
+        assert gaps.missing == (_gnl(0, 0), _gnl(0, 1))
+
     def test_empty_frames_miss_every_key(self) -> None:
         empty_buses = pl.DataFrame(schema=_BUS_SCHEMA)
         empty_generation = pl.DataFrame(schema=_THERMAL_SCHEMA)
@@ -175,8 +198,10 @@ class TestCheckSimulation:
                 MissingValues(_BUSES, bus, stage, block, both)
                 for bus, stage, block in product((1, 2), (0, 1), (0, 1))
             ),
-            MissingValues(_THERMALS, _GNL, 1, 0, both),
-            MissingValues(_THERMALS, _GNL, 1, 1, both),
+            *(
+                MissingValues(_THERMALS, _GNL, stage, block, both)
+                for stage, block in product((0, 1), (0, 1))
+            ),
         )
 
     def test_missing_summary_is_a_problem(self) -> None:
@@ -393,10 +418,12 @@ _SB_NAMES = ["SE", "S", "NE", "N", "FC"]
 _SB_CODES = [1, 2, 3, 4, 11]
 
 
-def _study_stage(stage_id: int, *hours: float) -> StageInfo:
+def _study_stage(
+    stage_id: int, *hours: float, start_date: str = "2026-08-01"
+) -> StageInfo:
     return StageInfo(
         id=stage_id,
-        start_date="2026-08-01",
+        start_date=start_date,
         end_date="2026-08-08",
         blocks=tuple(BlockInfo(i, f"b{i}", h) for i, h in enumerate(hours)),
         storage_state=True,
@@ -595,6 +622,98 @@ class TestSubmarketCodes:
         assert submarket_codes([BusInfo(0, "SE ")], [1], ["SE"]) == {0: 1}
 
 
+def _flat_values(
+    value: float, thermal_ids: Sequence[int], blocks: int
+) -> dict[tuple[int, int], GnlBlockValue]:
+    return {
+        (thermal_id, block): GnlBlockValue(value, value, value)
+        for thermal_id in thermal_ids
+        for block in range(blocks)
+    }
+
+
+class TestPtoperGeneration:
+    """Test the generation ptoper.dat fixes: the first stage's, per plant."""
+
+    def test_equal_blocks_give_one_record_per_plant_and_no_variation(self) -> None:
+        stage = _study_stage(0, 15.0, 64.0, 89.0, start_date="2026-06-06")
+        plants = (_plant(86, 0, thermal_id=_GNL), _plant(224, 2, thermal_id=8))
+
+        records, variation = ptoper_generation(
+            stage, plants, _flat_values(50.0, (_GNL, 8), 3)
+        )
+
+        assert records == (Ptoper(86, 6, 50.0), Ptoper(224, 6, 50.0))
+        assert variation == ()
+
+    def test_blocks_are_weighted_by_their_hours(self) -> None:
+        stage = _study_stage(0, 1.0, 2.0, 3.0)
+        values = {
+            (_GNL, block): GnlBlockValue(mw, mw, mw)
+            for block, mw in enumerate((30.0, 60.0, 90.0))
+        }
+
+        records, variation = ptoper_generation(
+            stage, (_plant(86, 0, thermal_id=_GNL),), values
+        )
+
+        assert [r.mw for r in records] == [70.0]
+        assert variation == (PtoperVariation(86, "G86", 70.0, 30.0, 90.0),)
+
+    def test_scenarios_are_weighted_by_their_probability(self) -> None:
+        weights = ScenarioWeights.from_probabilities([0, 1], [0.25, 0.75])
+        generation = _generation((0, 0, 0, _GNL, 40.0), (1, 0, 0, _GNL, 60.0))
+        values = gnl_block_values(generation, weights, 0)
+
+        records, variation = ptoper_generation(
+            _study_stage(0, 168.0), (_plant(86, 0, thermal_id=_GNL),), values
+        )
+
+        assert [r.mw for r in records] == [55.0]
+        assert variation == (PtoperVariation(86, "G86", 55.0, 40.0, 60.0),)
+
+    def test_variation_is_judged_at_two_decimals(self) -> None:
+        values = {(_GNL, 0): GnlBlockValue(50.002, 50.0, 50.004)}
+
+        _, variation = ptoper_generation(
+            _study_stage(0, 168.0), (_plant(86, 0, thermal_id=_GNL),), values
+        )
+
+        assert variation == ()
+
+    @pytest.mark.parametrize(
+        ("start_date", "day"),
+        [("2026-06-06", 6), ("2026-08-01", 1), ("2026-06-27", 27)],
+    )
+    def test_the_day_is_the_day_of_the_first_stage_start(
+        self, start_date: str, day: int
+    ) -> None:
+        stage = _study_stage(0, 168.0, start_date=start_date)
+
+        records, _ = ptoper_generation(
+            stage, (_plant(86, 0, thermal_id=_GNL),), _flat_values(1.0, (_GNL,), 1)
+        )
+
+        assert [r.start_day for r in records] == [day]
+
+    def test_negative_zero_is_written_as_zero(self) -> None:
+        records, variation = ptoper_generation(
+            _study_stage(0, 168.0),
+            (_plant(86, 0, thermal_id=_GNL),),
+            _flat_values(-0.0, (_GNL,), 1),
+        )
+
+        assert records[0].mw == 0.0
+        assert variation == ()
+        assert render_ptoper(records).endswith(b"F               0.")
+
+    def test_a_missing_value_raises(self) -> None:
+        with pytest.raises(ValueError, match="first_stage_values has no value"):
+            ptoper_generation(
+                _study_stage(0, 168.0), (_plant(86, 0, thermal_id=_GNL),), {}
+            )
+
+
 _SUMMARY = "output/simulation/scenario_summary.parquet"
 _BUILD_STAGES = (_study_stage(0, 10.0, 30.0), _study_stage(1, 10.0, 30.0))
 _BUILD_PLANTS = (_plant(86, 0, thermal_id=_GNL),)
@@ -614,13 +733,14 @@ def _simulation(
     scenarios: Sequence[int] = (0, 1),
     probabilities: Sequence[float] | None = (0.5, 0.5),
     generation: Callable[[int, int, int, int], float] = _flat_generation,
+    plants: Sequence[GnlPlant] = _BUILD_PLANTS,
 ) -> Path:
     return write_infofcf_simulation(
         case_dir,
         scenarios=scenarios,
         stage_blocks={s.id: [(b.id, b.hours) for b in s.blocks] for s in _BUILD_STAGES},
         bus_ids=[bus.id for bus in _CASE_BUSES],
-        gnl_thermal_ids=[plant.thermal_id for plant in _BUILD_PLANTS],
+        gnl_thermal_ids=[plant.thermal_id for plant in plants],
         spot_price=_block_price,
         generation=generation,
         probabilities=probabilities,
@@ -632,13 +752,14 @@ def _build(
     *,
     sb_codes: Sequence[int] = _SB_CODES,
     sb_names: Sequence[str] = _SB_NAMES,
+    plants: Sequence[GnlPlant] = _BUILD_PLANTS,
 ) -> InfofcfOutcome:
     return build_infofcf(
         output_dir,
         stages=_BUILD_STAGES,
         buses=_CASE_BUSES,
         travel_time_codes=(),
-        gnl_plants=_BUILD_PLANTS,
+        gnl_plants=plants,
         sb_codes=sb_codes,
         sb_names=sb_names,
     )
@@ -679,6 +800,11 @@ class TestBuildInfofcf:
         assert {r.cmo for r in decoded.benfut} == {175.0}
         assert decoded.gterf == (Gterf(86, 2, 1, 50.0), Gterf(86, 2, 2, 50.0))
         assert outcome.gnl_variation == ()
+        assert outcome.ptoper is not None
+        first_day = int(_BUILD_STAGES[0].start_date[-2:])
+        assert read_ptoper(outcome.ptoper.data) == (Ptoper(86, first_day, 50.0),)
+        assert outcome.ptoper.records == (Ptoper(86, first_day, 50.0),)
+        assert outcome.ptoper.variation == ()
 
     @pytest.mark.parametrize(
         "damage", [_absent, _unreadable, _incomplete], ids=lambda f: f.__name__[1:]
@@ -690,6 +816,7 @@ class TestBuildInfofcf:
 
         assert outcome.content is None
         assert outcome.data is None
+        assert outcome.ptoper is None
         assert not outcome.gaps.complete
 
     def test_absent_simulation_directory_is_the_problem(self, tmp_path: Path) -> None:
@@ -741,10 +868,15 @@ class TestBuildInfofcf:
 
         assert negative.content is None
         assert negative.data is None
-        assert negative.gaps.problems == tuple(
-            f"GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
-            f" in block {block}"
-            for block in (0, 1)
+        assert negative.ptoper is None
+        assert negative.gaps.problems == (
+            "GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
+            " in the first study stage",
+            *(
+                f"GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
+                f" in block {block}"
+                for block in (0, 1)
+            ),
         )
         assert rounds_to_zero.data is not None
         assert {g.mw for g in read_infofcf(rounds_to_zero.data).gterf} == {0.0}
@@ -768,3 +900,72 @@ class TestBuildInfofcf:
 
         assert outcome.gnl_variation == (GnlVariation(86, "G86", 0, 15.0, 10.0, 20.0),)
         assert outcome.data is not None
+
+    def test_a_case_without_gnl_plants_still_builds_infofcf_but_no_ptoper(
+        self, tmp_path: Path
+    ) -> None:
+        output = _simulation(tmp_path, plants=())
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                output,
+                "thermals",
+                scenario,
+                [
+                    {
+                        "stage_id": 0,
+                        "block_id": 0,
+                        "thermal_id": 3,
+                        "generation_mw": 10.0,
+                        "is_anticipated": False,
+                    }
+                ],
+            )
+
+        outcome = _build(output, plants=())
+
+        assert outcome.gaps.complete
+        assert outcome.data is not None
+        assert read_infofcf(outcome.data).gterf == ()
+        assert outcome.ptoper is None
+
+    def test_negative_first_stage_mean_leaves_both_files_unwritten(
+        self, tmp_path: Path
+    ) -> None:
+        def generation(scenario: int, stage: int, block: int, thermal: int) -> float:
+            return -0.01 if stage == 0 else 50.0
+
+        outcome = _build(_simulation(tmp_path, generation=generation))
+
+        assert outcome.content is None
+        assert outcome.data is None
+        assert outcome.ptoper is None
+        assert outcome.gaps.problems == (
+            "GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
+            " in the first study stage",
+        )
+
+    def test_first_stage_mean_that_rounds_to_zero_is_written(
+        self, tmp_path: Path
+    ) -> None:
+        def generation(scenario: int, stage: int, block: int, thermal: int) -> float:
+            return -0.004 if stage == 0 else 50.0
+
+        outcome = _build(_simulation(tmp_path, generation=generation))
+
+        assert outcome.data is not None
+        assert outcome.ptoper is not None
+        assert read_ptoper(outcome.ptoper.data) == (Ptoper(86, 1, 0.0),)
+        assert outcome.ptoper.data.endswith(b"F               0.")
+
+    def test_first_stage_variation_is_reported(self, tmp_path: Path) -> None:
+        def generation(scenario: int, stage: int, block: int, thermal: int) -> float:
+            return 10.0 + 10.0 * scenario if stage == 0 else 50.0
+
+        outcome = _build(_simulation(tmp_path, generation=generation))
+
+        assert outcome.ptoper is not None
+        assert outcome.ptoper.variation == (
+            PtoperVariation(86, "G86", 15.0, 10.0, 20.0),
+        )
+        assert [r.mw for r in outcome.ptoper.records] == [15.0]
+        assert outcome.gnl_variation == ()
