@@ -2821,6 +2821,7 @@ class TestInfofcfWritten:
 
 
 _PTOPER_VARIES = "dessem-fcf-ptoper-generation-varies"
+_PTOPER_REMOVED = "dessem-fcf-ptoper-removed"
 _STALE_PTOPER_NOTE = (
     "An earlier ptoper.dat in the output directory was deleted so that it is "
     "not read with the new pair."
@@ -3125,6 +3126,55 @@ class TestPtoperWritten:
         [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
         assert failed.notes == ["Failed step: write ptoper.dat"]
         assert "ptoper.dat.rejected" not in json.dumps(failed.to_dict())
+
+    def test_case_without_gnl_plants_writes_infofcf_and_no_ptoper(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _rewrite_gnl_lead(simulated_case_dir, None)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            replace(sb_source, gnl_thermals=()),
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        manifest = _exported_manifest(output_dir)
+        assert "infofcf" in manifest["outputs"]
+        assert "ptoper" not in manifest["outputs"]
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+        assert _with_code(diagnostics, _PTOPER_REMOVED) == []
+
+    def test_case_without_gnl_plants_reports_the_earlier_ptoper_it_deleted(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _rewrite_gnl_lead(simulated_case_dir, None)
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_ptoper(output_dir)
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            replace(sb_source, gnl_thermals=()),
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not earlier.exists()
+        assert (output_dir / "infofcf.dat").exists()
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+        [removed] = _with_code(diagnostics, _PTOPER_REMOVED)
+        assert removed.severity is dx.Severity.INFO
+        assert removed.title == "Earlier ptoper.dat deleted"
+        assert "--force" in removed.summary
+        assert "no GNL plant" in removed.summary
 
 
 def _delete_scenario_summary(case_dir: Path) -> None:

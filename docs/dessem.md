@@ -197,7 +197,9 @@ below zero, the export writes the pair alone and the
 The file name carries no revision suffix. As for `infofcf.dat`, the export
 deletes an earlier `ptoper.dat` in the output directory before it writes
 `mapcut` and notes the deletion, and an output directory that holds
-`ptoper.dat`, even with no other output, needs `--force`.
+`ptoper.dat`, even with no other output, needs `--force`. For a case with no
+GNL plant, which gets no `ptoper.dat`, the note is the
+`dessem-fcf-ptoper-removed` finding.
 
 ## Options
 

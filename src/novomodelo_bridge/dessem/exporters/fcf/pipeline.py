@@ -1250,6 +1250,24 @@ def _emit_gnl_generation_varies(variation: Sequence[GnlVariation]) -> None:
     )
 
 
+def _emit_ptoper_removed(paths: OutputPaths) -> None:
+    """Report the earlier ptoper.dat deleted from a case that has no GNL plant."""
+    emit(
+        Diagnostic(
+            code="dessem-fcf-ptoper-removed",
+            severity=Severity.INFO,
+            category="FCF export",
+            title="Earlier ptoper.dat deleted",
+            summary=(
+                f"The output directory held a {paths.ptoper.name} and the case "
+                "has no GNL plant, so --force deleted it and the export wrote "
+                "no replacement; DESSEM reads no PTOPER record from this export."
+            ),
+        ),
+        logger=_LOG,
+    )
+
+
 def _emit_ptoper_generation_varies(variation: Sequence[PtoperVariation]) -> None:
     """Report the GNL plants whose first-stage generation differs between the
     scenarios or the blocks."""
@@ -1393,6 +1411,8 @@ def run_export(
                     progress.ptoper_rejected = True
                     raise
                 _emit_ptoper_generation_varies(ptoper.variation)
+            elif plan.infofcf.data is not None and progress.stale_ptoper_removed:
+                _emit_ptoper_removed(paths)
 
         with progress.step("write content CSVs", 14):
             if settings.emit_audit_csv:
