@@ -29,6 +29,7 @@ from novomodelo_bridge.core.diagnostics import (
 from novomodelo_bridge.core.errors import NovomodeloOutputError
 from novomodelo_bridge.novomodelo.case_io import resolve_hydro_productivities
 from novomodelo_bridge.novomodelo.constraint_expr import (
+    LHS_ENTITIES,
     ResolvedGenericConstraints,
     fixed_bounds,
 )
@@ -1524,16 +1525,12 @@ class DashboardData:
     def hydro_bus_generation_lf(self) -> pl.LazyFrame:
         return self.simulation.hydro_bus_generation_lf
 
-    @property
-    def lhs_frames(self) -> dict[str, pl.LazyFrame]:
-        """The simulation scans generic-constraint LHS terms read from."""
-        sim = self.simulation
+    def lhs_frames(self, scenarios: ScenarioRange) -> dict[str, pl.LazyFrame]:
+        """The simulation scans generic-constraint LHS terms read from, over
+        *scenarios*. No term reads a derived hydro column, so the scans are plain."""
         return {
-            "hydros": sim.hydros_lf,
-            "thermals": sim.thermals_lf,
-            "exchanges": sim.exchanges_lf,
-            "pumping_stations": sim.pumping_stations_lf,
-            "hydro_bus_generation": sim.hydro_bus_generation_lf,
+            entity: scan_entity(self.case_dir, entity, scenarios=scenarios)
+            for entity in LHS_ENTITIES
         }
 
     @property

@@ -8,10 +8,12 @@ real polars/pandas objects for the fields read as frames.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -20,7 +22,11 @@ import pytest
 
 import novomodelo_bridge.dashboard.tabs.constraints as tab_constraints
 from novomodelo_bridge.core.generic_constraint_format import sense_to_interval
+from novomodelo_bridge.dashboard import data as dashboard_data
+from novomodelo_bridge.dashboard.data import DashboardData
 from novomodelo_bridge.dashboard.tabs.constraints import (
+    _batched_lhs,
+    _block_hours,
     _build_constraint_lhs_data,
     _build_lhs_section,
     _build_metrics_row,
@@ -32,8 +38,17 @@ from novomodelo_bridge.dashboard.tabs.constraints_utils import (
     build_constraints_summary_table,
     derive_constraint_shape,
 )
-from novomodelo_bridge.novomodelo.constraint_expr import BLOCK_HOURS_SCHEMA
+from novomodelo_bridge.novomodelo.constraint_expr import (
+    BLOCK_HOURS_SCHEMA,
+    LHS_ENTITIES,
+    evaluate_lhs,
+)
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
+from tests.conftest import write_generic_constraint_echo
+from tests.dashboard.conftest import write_scenario_case
+
+if TYPE_CHECKING:
+    from tests.dashboard.conftest import BatchedScans
 
 # ---------------------------------------------------------------------------
 # Helpers / data factories
@@ -196,7 +211,8 @@ def _make_mock_data(
     data.stages_data = {}
     data.block_hours = {(i, 0): 730.0 for i in range(n_stages)}
     # Real empty LazyFrames prevent MagicMock auto-chaining OOM
-    data.lhs_frames = {"hydros": pl.LazyFrame()}
+    data.lhs_frames.return_value = {"hydros": pl.LazyFrame()}
+    data.scenario_ids = [0, 1]
     data.simulation_available = True
     return data
 
@@ -1049,7 +1065,7 @@ def test_render_evaluates_lhs_from_the_resolved_view() -> None:
 
     resolved, frames, block_hours = mock_eval.call_args.args
     assert resolved is data.gc_resolved
-    assert frames is data.lhs_frames
+    assert frames is data.lhs_frames.return_value
     assert block_hours.to_dicts() == [
         {"stage_id": 0, "block_id": 0, "hours": 730.0},
         {"stage_id": 1, "block_id": 0, "hours": 730.0},
@@ -1181,3 +1197,75 @@ class TestLoadGenericConstraintsIntervalBounds:
 
         assert result.constraints == []
         assert result.bounds.empty
+
+
+# ---------------------------------------------------------------------------
+# The LHS is evaluated in batches of scenarios
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(params=[False, True], ids=["uniform", "weighted"])
+def constrained_data(tmp_path: Path, request: pytest.FixtureRequest) -> DashboardData:
+    """:func:`write_scenario_case` with one constraint per block, over a hydro, a
+    thermal and a pumping term, and one per stage over a storage."""
+    case_dir = write_scenario_case(tmp_path, weighted=request.param)
+    constraints = case_dir / "constraints" / "generic_constraints.json"
+    constraints.parent.mkdir()
+    constraints.write_text(
+        json.dumps(
+            {"constraints": [{"id": 0, "name": "RE_1"}, {"id": 1, "name": "HV_1"}]}
+        ),
+        encoding="utf-8",
+    )
+    per_block = [
+        (0, "RE_1", stage_id, block_id, variable, coefficient, 2.0, 8.0)
+        for stage_id in (0, 1)
+        for block_id in (0, 1, 2)
+        for variable, coefficient in (
+            ("hydro_turbined(id=0)", 1.0),
+            ("thermal_generation(id=1)", 0.5),
+            ("pumping_flow(id=0)", -0.5),
+        )
+    ]
+    per_stage = [
+        (1, "HV_1", stage_id, None, "hydro_storage(id=1)", 1.0, 3.0, None)
+        for stage_id in (0, 1)
+    ]
+    write_generic_constraint_echo(case_dir / "output", [*per_block, *per_stage])
+    return DashboardData.load(case_dir)
+
+
+def _lhs_views(data: DashboardData, lhs_df: pd.DataFrame) -> dict:
+    return _build_constraint_lhs_data(
+        data.gc_constraints,
+        lhs_df,
+        data.gc_bounds,
+        data.gc_violations,
+        _block_hours(data),
+        {},
+        data.stage_labels,
+        data.scenario_weights,
+    )
+
+
+def test_the_lhs_does_not_change_with_the_batch_size(
+    constrained_data: DashboardData,
+    batched_scans: BatchedScans,
+) -> None:
+    scanned = batched_scans.record(dashboard_data)
+    block_hours = _block_hours(constrained_data)
+
+    batched = _batched_lhs(constrained_data, block_hours)
+
+    assert scanned == dict.fromkeys(LHS_ENTITIES, batched_scans.ranges)
+    whole = evaluate_lhs(
+        constrained_data.gc_resolved,
+        constrained_data.lhs_frames((None, None)),
+        block_hours,
+    )
+    keys = ["constraint_id", "scenario_id", "stage_id", "block_id"]
+    pd.testing.assert_frame_equal(
+        batched.sort_values(keys, ignore_index=True), whole, rtol=1e-9, atol=1e-9
+    )
+    assert _lhs_views(constrained_data, batched) == _lhs_views(constrained_data, whole)
+    assert len(whole) == 7 * 2 * (3 + 1)
