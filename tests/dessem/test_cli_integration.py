@@ -361,6 +361,46 @@ class TestExportDessemCli:
         assert forced.exit_code == 0
         assert not earlier.exists()
 
+    def test_folder_with_only_ptoper_needs_force(
+        self,
+        synthetic_case_dir: Path,
+        deck_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "output"
+        output_dir.mkdir()
+        earlier = output_dir / "ptoper.dat"
+        earlier.write_bytes(b"earlier")
+
+        refused = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
+
+        assert refused.exit_code == 1
+        [diagnostic] = json.loads(refused.stdout)["diagnostics"]
+        assert diagnostic["code"] == "output-exists"
+        assert diagnostic["summary"] == f"'{output_dir}' already holds ptoper.dat."
+        assert "--force" in diagnostic["remediation"]
+        assert earlier.read_bytes() == b"earlier"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+        ) as read:
+            read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
+            forced = runner.invoke(
+                app,
+                [
+                    "export",
+                    "dessem",
+                    str(deck_dir),
+                    str(synthetic_case_dir),
+                    "--output",
+                    str(output_dir),
+                    "--force",
+                ],
+            )
+
+        assert forced.exit_code == 0
+        assert not earlier.exists()
+
     def test_default_output_dir(
         self,
         synthetic_case_dir: Path,
@@ -569,6 +609,34 @@ class TestExportDessemCli:
         assert [d["code"] for d in errors] == ["dessem-fcf-export-failed"]
         assert errors[0]["summary"] == "no space left on device"
         assert errors[0]["notes"] == ["Failed step: write infofcf.dat"]
+
+    def test_json_ptoper_failure_emits_one_error_verdict(
+        self,
+        simulated_case_dir: Path,
+        sb_deck_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        with (
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+            ) as read,
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_ptoper",
+                side_effect=OSError("no space left on device"),
+            ),
+        ):
+            read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
+            result = self._invoke_json(
+                sb_deck_dir, simulated_case_dir, tmp_path / "output"
+            )
+
+        assert result.exit_code == 1
+        verdict = json.loads(result.stdout)
+        assert verdict["status"] == "error"
+        errors = [d for d in verdict["diagnostics"] if d["severity"] == "error"]
+        assert [d["code"] for d in errors] == ["dessem-fcf-export-failed"]
+        assert errors[0]["summary"] == "no space left on device"
+        assert errors[0]["notes"] == ["Failed step: write ptoper.dat"]
 
     def test_json_input_read_failure_emits_export_failed(
         self,

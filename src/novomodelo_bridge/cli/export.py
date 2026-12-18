@@ -86,6 +86,7 @@ def _existing_outputs(output_dir: Path, revision: str) -> list[str]:
         f"mapcut.{revision}",
         f"cortdeco.{revision}",
         "infofcf.dat",
+        "ptoper.dat",
         "export_manifest.json",
     )
     return [name for name in names if (output_dir / name).exists()]
@@ -134,7 +135,7 @@ def _export_dessem(
     no_color: _NoColorOpt = False,
     quiet: _QuietOpt = False,
 ) -> None:
-    """Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco and infofcf.dat files.
+    """Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco, infofcf.dat and ptoper.dat files.
 
     Reads a Novomodelo policy checkpoint from a solved case directory and writes
     DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
@@ -159,10 +160,14 @@ def _export_dessem(
     When the case holds its simulation output, the export also writes
     infofcf.dat: the GNL generation of the last study stage per block (FCFFIX
     GTERF) and each submarket's mean spot price per stage (BENFUT), with
-    submarkets numbered by the deck's SB records. A case without simulation
-    output, or with an incomplete one, gets the pair and a warning instead, and
-    an earlier infofcf.dat in the output directory is deleted. --force is needed
-    to write into a directory that holds any of these files.
+    submarkets numbered by the deck's SB records. It writes ptoper.dat too: the
+    GNL generation of the first study stage, PTOPER, which fixes the GNL plants
+    over the DESSEM horizon, from the day that stage starts to the end of the
+    study. The export assumes the DESSEM study starts on that day and reads no
+    DESSEM deck. A case without simulation output, or with an incomplete one,
+    gets the pair and a warning instead, and an earlier infofcf.dat or
+    ptoper.dat in the output directory is deleted. --force is needed to write
+    into a directory that holds any of these files.
     """
     _configure_logging(verbose, log_file)
 
