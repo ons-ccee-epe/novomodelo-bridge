@@ -141,11 +141,11 @@ def _export_dessem(
     its VI records numbers the plants with a water travel time.
 
     The cuts of the first cut-building node carry each GNL plant's coefficient
-    for the delivery of the case's second stage, in R$/MWh and the same on
-    every load block, and mapcut register 9 carries that stage's load-block
-    hours. The policy's other GNL coefficients are left out and counted in the
-    export notes. A plant with no coefficient for that delivery, or a
-    coefficient of exactly zero, gets 0.0 and a warning. Each stage's mapcut
+    for the delivery the plant commits in the case's first stage, in R$/MWh
+    and the same on every load block, and mapcut register 9 carries the
+    load-block hours of the case's second stage. The policy's other GNL
+    coefficients are left out and counted in the export notes. A plant with
+    no coefficient for that delivery gets 0.0 and a warning. Each stage's mapcut
     register 10 also carries the cost of the GNL generation committed before
     the study, from the case's boundary_conditions.json (or the deprecated
     initial_conditions.json), in 10³ R$. Every export warns that mapcut's

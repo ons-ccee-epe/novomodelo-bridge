@@ -365,11 +365,11 @@ dadgnl NL records give each GNL plant&#x27;s lag in months, and the order of
 its VI records numbers the plants with a water travel time.
 
 The cuts of the first cut-building node carry each GNL plant&#x27;s coefficient
-for the delivery of the case&#x27;s second stage, in R$/MWh and the same on
-every load block, and mapcut register 9 carries that stage&#x27;s load-block
-hours. The policy&#x27;s other GNL coefficients are left out and counted in the
-export notes. A plant with no coefficient for that delivery, or a
-coefficient of exactly zero, gets 0.0 and a warning. Each stage&#x27;s mapcut
+for the delivery the plant commits in the case&#x27;s first stage, in R$/MWh
+and the same on every load block, and mapcut register 9 carries the
+load-block hours of the case&#x27;s second stage. The policy&#x27;s other GNL
+coefficients are left out and counted in the export notes. A plant with
+no coefficient for that delivery gets 0.0 and a warning. Each stage&#x27;s mapcut
 register 10 also carries the cost of the GNL generation committed before
 the study, from the case&#x27;s boundary_conditions.json (or the deprecated
 initial_conditions.json), in 10³ R$. Every export warns that mapcut&#x27;s
