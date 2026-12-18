@@ -56,8 +56,19 @@ links are cobre-bridge's.
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
 
+### Removed
+
+- **`export dessem` no longer warns of a GNL coefficient of exactly zero**
+  (`dessem-fcf-gnl-coefficient-zero`). The zero is normal in the first
+  iterations and is written unchanged. A script that filters on the code can
+  drop it.
+
 ### Fixed
 
+- **`export dessem` priced a delivery already commanded before the study** in
+  each GNL plant's cuts, so a plant got 0.0 or a value 5% under DECOMP's. It
+  now prices the delivery decided in the first stage, so results change;
+  re-export. It refuses a policy with two such deliveries, or a later one.
 - **`convert decomp` and `check decomp` warn when the `FC` records of
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now
