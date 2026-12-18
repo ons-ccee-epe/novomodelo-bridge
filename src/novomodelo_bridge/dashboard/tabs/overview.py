@@ -132,7 +132,6 @@ def _run_status_strip(data: DashboardData) -> str:
         "termination_reason", "N/A"
     )
     n_iterations = len(data.conv)
-    policy_states = data.policy_metadata.get("state_dimension", "N/A")
 
     if not data.conv.empty:
         lb_str = f"{float(data.conv.iloc[-1]['lower_bound']):,.2f}"
@@ -154,8 +153,7 @@ def _run_status_strip(data: DashboardData) -> str:
         f"<span><strong>Termination:</strong> {termination}</span>"
         f"<span><strong>Training Iterations:</strong> {n_iterations}</span>"
         + cuts_fields
-        + f"<span><strong>Policy states:</strong> {policy_states}</span>"
-        "</div>"
+        + "</div>"
     )
 
 

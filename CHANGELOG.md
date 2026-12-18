@@ -56,6 +56,12 @@ links are cobre-bridge's.
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
 
+### Removed
+
+- **`dashboard` no longer reads `output/policy` or shows Policy states in the
+  Overview tab**: reading the policy's cuts got it killed for lack of memory on
+  a case with a large `output/policy`.
+
 ### Fixed
 
 - **`convert decomp` and `check decomp` warn when the `FC` records of

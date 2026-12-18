@@ -104,14 +104,6 @@ def _make_training_metadata(
     return result
 
 
-def _make_policy_metadata(training_manifest: dict | None) -> dict:
-    """Build a policy_metadata dict from ``training_manifest``."""
-    result: dict = {}
-    if training_manifest and "policy_states" in training_manifest:
-        result["state_dimension"] = training_manifest["policy_states"]
-    return result
-
-
 def _make_mock_data(
     *,
     costs: pd.DataFrame | None = None,
@@ -137,7 +129,6 @@ def _make_mock_data(
     data.discount_rate = discount_rate
     data.training_metadata = _make_training_metadata(training_manifest, metadata)
     data.run_metadata = data.training_metadata
-    data.policy_metadata = _make_policy_metadata(training_manifest)
     data.conv = conv if conv is not None else _make_conv_df()
     data.costs = costs if costs is not None else _make_costs_df()
     data.stage_labels = {0: "Jan 2024", 1: "Feb 2024", 2: "Mar 2024"}
@@ -370,32 +361,6 @@ def test_run_status_strip_lower_bound_and_cuts() -> None:
     assert "Lower bound:" in html
     assert "Active cuts:" in html
     assert "702" in html
-
-
-def test_run_status_strip_policy_states_shown() -> None:
-    """_run_status_strip must include policy_states from training_manifest."""
-    conv = _make_conv_df(5)
-    data = _make_mock_data(
-        training_manifest={
-            "termination_reason": "gap_tolerance",
-            "policy_states": 12345,
-        },
-        conv=conv,
-    )
-    html = _run_status_strip(data)
-    assert "Policy states:" in html
-    assert "12345" in html
-
-
-def test_run_status_strip_policy_states_na_when_missing() -> None:
-    """_run_status_strip must show 'N/A' for policy_states when key is absent."""
-    conv = _make_conv_df(5)
-    data = _make_mock_data(
-        training_manifest={"termination_reason": "converged"},
-        conv=conv,
-    )
-    html = _run_status_strip(data)
-    assert "Policy states:</strong> N/A" in html
 
 
 def test_run_status_strip_no_cuts_fields_when_conv_empty() -> None:

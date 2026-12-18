@@ -13,7 +13,7 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 
 import pandas as pd
@@ -28,7 +28,6 @@ from novomodelo_bridge.dashboard.data import (
     DashboardData,
     GenericConstraintData,
     _cut_selection_per_stage,
-    _load_policy_metadata,
     _with_realized_withdrawal,
     _with_total_inflow,
     load_temporal_context,
@@ -38,8 +37,6 @@ from novomodelo_bridge.novomodelo.hydro_derived import plant_total_inflow
 from tests.conftest import (
     generic_constraint_echo,
     hydro_with_group,
-    requires_novomodelo_python,
-    requires_writer_binding,
 )
 from tests.dashboard.conftest import write_hydro_productivity
 
@@ -1473,185 +1470,50 @@ class TestLoadStochasticDataPartialDirectory:
         assert html
 
 
-# ---------------------------------------------------------------------------
-# _load_policy_metadata: repoints the policy read onto the self-describing
-# manifest.bin checkpoint instead of the (now-gone) output/policy/metadata.json.
-# ---------------------------------------------------------------------------
-
-
-class TestLoadPolicyMetadataAbsent:
-    """An absent ``output/policy`` degrades to ``{}`` with no novomodelo import."""
-
-    def test_absent_policy_dir_returns_empty_without_importing_novomodelo(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+class TestDashboardBuildsWithoutNovomodelo:
+    @pytest.mark.parametrize("tree", [False, True])
+    def test_a_case_with_an_unreadable_policy_builds_without_importing_novomodelo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tree: bool
     ) -> None:
-        case_dir = tmp_path / "case"
-        (case_dir / "output").mkdir(parents=True)
+        from novomodelo_bridge.cli import app
 
+        case_dir = _build_full_case(tmp_path, tree=tree)
+        policy = case_dir / "output" / "policy"
+        policy.mkdir(parents=True, exist_ok=True)
+        (policy / "manifest.bin").write_bytes(b"not a policy checkpoint")
+        output_path = case_dir / "d.html"
+        imported: list[str] = []
         real_import = builtins.__import__
 
-        def _guarded_import(
+        def _recording_import(
             name: str,
             globals: Mapping[str, object] | None = None,
             locals: Mapping[str, object] | None = None,
             fromlist: Sequence[str] = (),
             level: int = 0,
         ) -> ModuleType:
-            if name == "novomodelo":
-                raise AssertionError(
-                    "novomodelo must not be imported when output/policy is absent"
-                )
+            if level == 0 and (name == "novomodelo" or name.startswith("novomodelo.")):
+                imported.append(name)
+                raise ModuleNotFoundError(name)
             return real_import(name, globals, locals, fromlist, level)
 
-        monkeypatch.setattr(builtins, "__import__", _guarded_import)
-
-        assert _load_policy_metadata(case_dir) == {}
-
-
-class TestLoadPolicyMetadataFailureDegrades:
-    """A failing ``novomodelo.results.load_policy`` degrades to ``{}`` + one warning.
-
-    Stubs ``sys.modules['novomodelo']`` (the ``fcf/bootstrap.py`` test convention)
-    so this exercises the failure path without a real novomodelo install or a
-    real checkpoint on disk.
-    """
-
-    def test_load_policy_raising_degrades_and_warns(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        case_dir = tmp_path / "case"
-        (case_dir / "output" / "policy").mkdir(parents=True)
-
-        def _raise_load_policy(*_args: object, **_kwargs: object) -> None:
-            raise RuntimeError("checkpoint format not recognized")
-
-        stub_novomodelo = SimpleNamespace(
-            results=SimpleNamespace(load_policy=_raise_load_policy)
+        monkeypatch.setattr(builtins, "__import__", _recording_import)
+        monkeypatch.setitem(sys.modules, "novomodelo", None)
+        result = CliRunner().invoke(
+            app, ["dashboard", str(case_dir), "--json", "-o", str(output_path)]
         )
-        monkeypatch.setitem(sys.modules, "novomodelo", stub_novomodelo)
 
-        with dx.collect() as collected:
-            result = _load_policy_metadata(case_dir)
-
-        assert result == {}
-        assert [(d.code, d.title) for d in collected] == [
-            ("report-file-unreadable", "output/policy could not be read")
+        assert imported == []
+        assert result.exit_code == 0, result.output
+        document = json.loads(result.stdout)
+        assert document["status"] == "ok"
+        assert "dashboard-tab-failed" not in [
+            d["code"] for d in document["diagnostics"]
         ]
-
-    def test_malformed_pool_state_dimension_degrades_and_warns(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A reloaded pool whose ``state_dimension`` is not int-able degrades to
-        ``{}`` rather than crashing: ``int(None)`` raises ``TypeError``, which is
-        in :data:`_POLICY_READ_FAILURE_TYPES`.
-        """
-        case_dir = tmp_path / "case"
-        (case_dir / "output" / "policy").mkdir(parents=True)
-
-        def _load_malformed(*_args: object, **_kwargs: object) -> dict:
-            return {"stage_cuts": [{"stage_id": 0, "state_dimension": None}]}
-
-        stub_novomodelo = SimpleNamespace(
-            results=SimpleNamespace(load_policy=_load_malformed)
-        )
-        monkeypatch.setitem(sys.modules, "novomodelo", stub_novomodelo)
-
-        with dx.collect() as collected:
-            result = _load_policy_metadata(case_dir)
-
-        assert result == {}
-        assert [(d.code, d.title) for d in collected] == [
-            ("report-file-unreadable", "output/policy could not be read")
+        assert "output/policy could not be read" not in [
+            d["title"] for d in document["diagnostics"]
         ]
-
-
-@requires_novomodelo_python
-@requires_writer_binding
-class TestLoadPolicyMetadataHappyPath:
-    """A real ``write_policy_checkpoint`` output yields the terminal
-    ``state_dimension``.
-
-    Mirrors ``decomp.fcf.capability``'s synthetic-checkpoint construction: a
-    minimal one-cut, one-pool checkpoint with ``state_dimension=7`` (a
-    slot count deliberately unlike the neighbouring fixtures' ``1``, so a
-    test that accidentally reads a wrong/default value fails loudly).
-    """
-
-    def test_state_dimension_extracted_from_real_checkpoint(
-        self, tmp_path: Path
-    ) -> None:
-        from novomodelo_bridge.decomp.fcf.bootstrap import TerminalManifest
-        from novomodelo_bridge.decomp.fcf.mapper import MappingResult
-        from novomodelo_bridge.decomp.fcf.writer import (
-            build_metadata,
-            build_stage_cuts_payload,
-            write_boundary_checkpoint,
-        )
-        from tests._fcf_fixtures import make_mapped_cut, pack_mapped_cuts
-
-        state_dimension = 7
-        manifest = TerminalManifest(
-            entity_manifest=tuple(
-                {
-                    "entity_type": 0,
-                    "entity_id": slot,
-                    "subindex": 0,
-                    "was_active": True,
-                }
-                for slot in range(state_dimension)
-            ),
-            state_dimension=state_dimension,
-            node_id=0,
-            graph_stage_id=0,
-            priced_state_date=20_261_101,
-            season_manifest={"cycle_code": 255, "n_seasons": 0, "hydro_orders": []},
-        )
-        mapping = MappingResult(
-            cuts=pack_mapped_cuts(
-                (
-                    make_mapped_cut(
-                        intercept=0.0,
-                        coefficients=tuple(0.0 for _ in range(state_dimension)),
-                        cut_id=0,
-                        iteration=0,
-                        forward_pass_index=0,
-                        is_active=True,
-                    ),
-                )
-            ),
-            dropped=(),
-        )
-        payload = build_stage_cuts_payload(
-            mapping,
-            manifest,
-            stage_id=0,
-            cost_scale_factor=1.0,
-            node_id=0,
-            graph_stage_id=0,
-            priced_state_date=manifest.priced_state_date,
-        )
-        metadata = build_metadata(
-            num_stages=1,
-            cost_scale_factor=1.0,
-            completed_iterations=0,
-            final_lower_bound=0.0,
-            max_iterations=0,
-            forward_passes=0,
-            warm_start_cuts=0,
-            rng_seed=0,
-            created_at="1970-01-01T00:00:00Z",
-        )
-
-        case_dir = tmp_path / "case"
-        write_boundary_checkpoint(case_dir / "output" / "policy", payload, metadata)
-
-        result = _load_policy_metadata(case_dir)
-
-        assert result == {"state_dimension": state_dimension}
+        assert output_path.is_file()
 
 
 class TestCutSelectionPerStage:

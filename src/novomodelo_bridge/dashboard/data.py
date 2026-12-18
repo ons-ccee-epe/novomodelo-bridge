@@ -1212,66 +1212,12 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
     )
 
 
-#: Every exception type an ``output/policy`` checkpoint read can fail with,
-#: mirroring ``decomp.fcf.capability``'s CBVF round-trip probe: novomodelo absent
-#: or missing the ``results`` binding, a malformed reloaded pool/dict, or any
-#: ``novomodelo.errors.NovomodeloError`` leaf (each subclasses one of ``ValueError``/
-#: ``OSError``/``RuntimeError``). Never a bare ``except``.
-_POLICY_READ_FAILURE_TYPES: tuple[type[Exception], ...] = (
-    ModuleNotFoundError,
-    AttributeError,
-    KeyError,
-    TypeError,
-    ValueError,
-    OSError,
-    RuntimeError,
-)
-
-
-def _load_policy_metadata(case_dir: Path) -> dict:
-    """Load ``output/policy``'s terminal ``state_dimension`` via novomodelo.
-
-    Returns ``{}`` immediately when ``case_dir/output/policy`` does not
-    exist, without importing novomodelo. Otherwise imports novomodelo lazily (kept out
-    of module scope so this module stays importable in a novomodelo-free
-    environment), reads the checkpoint via ``novomodelo.results.load_policy``,
-    and selects the terminal pool (max ``stage_id``). Degrades to ``{}``
-    with one ``report-file-unreadable`` warning on any failure in
-    :data:`_POLICY_READ_FAILURE_TYPES` — a training-only case with no (or an
-    unreadable) policy output must still render.
-    """
-    if not (case_dir / "output" / "policy").exists():
-        return {}
-    try:
-        import novomodelo
-
-        policy = novomodelo.results.load_policy(
-            case_dir / "output", policy_subdir="policy"
-        )
-        terminal = max(policy["stage_cuts"], key=lambda stage: stage["stage_id"])
-        return {"state_dimension": int(terminal["state_dimension"])}
-    except _POLICY_READ_FAILURE_TYPES as exc:
-        emit(
-            report_file_unreadable_diagnostic(
-                "output/policy",
-                case_dir / "output" / "policy",
-                "the dashboard leaves out the policy's state dimension.",
-                exc,
-            ),
-            logger=logger,
-        )
-        return {}
-
-
 @dataclasses.dataclass
 class OutputMetadata:
-    """Per-``output/`` subdirectory metadata: ``training``/``simulation`` from
-    each ``metadata.json``, ``policy`` from the self-describing ``manifest.bin``
-    checkpoint (see :func:`load_output_metadata`)."""
+    """Per-``output/`` subdirectory metadata, each from its ``metadata.json``."""
 
     training: dict
     simulation: dict
-    policy: dict
 
 
 def _simulation_metadata_problem(data: dict) -> str | None:
@@ -1284,13 +1230,7 @@ def _simulation_metadata_problem(data: dict) -> str | None:
 
 
 def load_output_metadata(case_dir: Path) -> OutputMetadata:
-    """Load output/{training,simulation,policy} metadata (empty if absent).
-
-    ``training``/``simulation`` still read the sibling ``metadata.json``
-    file; ``policy`` reads the self-describing ``manifest.bin`` checkpoint
-    instead (see :func:`_load_policy_metadata`) — that subdirectory carries
-    no ``metadata.json`` of its own.
-    """
+    """Load output/{training,simulation} metadata (empty if absent)."""
     simulation = _read_report_json(
         case_dir / "output" / "simulation" / "metadata.json",
         "output/simulation/metadata.json",
@@ -1301,7 +1241,6 @@ def load_output_metadata(case_dir: Path) -> OutputMetadata:
     return OutputMetadata(
         training=read_novomodelo_training_metadata(case_dir / "output"),
         simulation=simulation,
-        policy=_load_policy_metadata(case_dir),
     )
 
 
@@ -1657,10 +1596,6 @@ class DashboardData:
         run skipped training. Both carry ``software_version``, ``started_at``
         and ``duration_seconds``."""
         return self.metadata.training or self.metadata.simulation
-
-    @property
-    def policy_metadata(self) -> dict:
-        return self.metadata.policy
 
     @property
     def config(self) -> dict:
