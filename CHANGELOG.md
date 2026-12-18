@@ -20,10 +20,10 @@ links are cobre-bridge's.
   `<name>.html`**: inflow statistics of the history, scenarios and fitted model
   by plant, bus, SIN and season. The Stochastic Model tab shows them. Notes list
   the statistics left blank and why. `--json` gives its path. Rerun `dashboard`.
-- **`dashboard` Stochastic Model tab states the scenario scheme, residual
-  distribution and burn-in behind the inflow statistics**. Each plant, bus and
-  the SIN leave out their own warm-up, so a recent PMO now shows the simulated
-  scenarios; the tab says when the scheme skips the model. Rerun `dashboard`.
+- **`dashboard` compares each plant, bus and the SIN from the end of its own
+  warm-up**, so a recent PMO now shows the simulated scenarios; the Stochastic
+  Model tab gives where each comparison starts. A note says when the scenario
+  scheme does not draw from the fitted model. Rerun `dashboard`.
 
 ### Changed
 
@@ -43,8 +43,8 @@ links are cobre-bridge's.
 
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
-  scenarios**. Both now follow the seasons of the case, and the map covers the
-  history, the scenarios and the fitted model. Rerun `dashboard`.
+  scenarios**. Both follow the case's seasons, with a map per side, none for
+  the fitted model under lognormal residuals. Rerun `dashboard`.
 
 ## [0.23.1] - 2026-12-08
 

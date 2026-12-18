@@ -1,15 +1,13 @@
 """v2 Stochastic Model tab — inflow, correlation, indicator, noise and AR sections.
 
 Displays collapsible sections:
-  Reading notes — the scenario scheme, residual distribution, burn-in and
-     autocorrelation lag the statistics were computed under, then the findings
-     of ``data.inflow_quality.findings``.
   A. System-Wide Inflow — hero chart of the season mean ± std of the history,
      the simulation and the fitted model.
   B. Inflow by Bus — 2x2 faceted subplots for the first 4 non-fictitious buses.
   C. Per-Hydro Explorer — dropdown selector showing one hydro at a time.
   D. Spatial Correlation — per-pair correlation heatmaps of the history, the
-     simulation and the fitted model, by season.
+     simulation and, unless its residuals are three-parameter lognormal, the
+     fitted model, by season.
   Inflow Indicators — every statistic of the table except the per-pair plant
      correlation, by entity, with the history, the simulation and the fitted
      model side by side.
@@ -32,14 +30,13 @@ import plotly.graph_objects as go
 import plotly.subplots as ps
 import polars as pl
 
-from novomodelo_bridge.core.diagnostics import Diagnostic, counted
+from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.dashboard.chart_helpers import make_chart_card
 from novomodelo_bridge.dashboard.data import hydro_bus_label
 from novomodelo_bridge.dashboard.inflow_quality import ENTITY_LEVEL_LABELS
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INDICATORS,
     INFLOW_INDICATORS_SCHEMA,
-    NULL_REASONS,
 )
 from novomodelo_bridge.ui.html.document import (
     NOTE_STYLE,
@@ -47,7 +44,6 @@ from novomodelo_bridge.ui.html.document import (
     collapsible_section,
     escape_attr,
     escape_text,
-    folded_table,
     json_for_script,
     plant_explorer_table,
     wrap_chart,
@@ -91,57 +87,15 @@ _NO_SPATIAL_CORRELATION = "<p>No spatial correlation for this case.</p>"
 _NO_SEASON_DATA = "No data for this season."
 _NO_INDICATORS = "<p>No inflow indicators for this case.</p>"
 
-_NOT_DECLARED = "{} not declared in <code>config.json</code>."
-_NO_STOCHASTIC_EXPORT = (
-    "The noise and autoregressive-order sections need the fitted model in "
-    "<code>output/stochastic/</code>, which this case does not have."
-)
-_SCHEME_NOTES: dict[str, str] = {
-    "in_sample": (
-        "In-sample scenarios: the simulated inflows are drawn from the training "
-        "openings, so the sample is limited to them."
-    ),
-    "out_of_sample": "Out-of-sample scenarios drawn from the fitted model.",
-}
-_RESIDUAL_NOTES: dict[str, str] = {
-    "normal": "Normal residuals.",
-    "lognormal_3p": (
-        "Three-parameter lognormal residuals: the fitted-model statistics "
-        "without a closed form are left blank."
-    ),
-}
-_BURN_IN_RULES: dict[str, str] = {
-    "conditional_mean": "until the initial state no longer moves its mean and variance",
-    "amplitude": "until the response to the initial state has faded",
-    "default_two_cycles": "two cycles, the default when the fitted model gives no rule",
-    "none": "",
-}
-_SKEWNESS_NOTES: dict[str, str] = {
-    "normal": (
-        "With normal residuals the simulated skewness is expected to be lower "
-        "than the historical one; a lower value is not a defect of the model."
-    ),
-    "lognormal_3p": (
-        "With three-parameter lognormal residuals the simulated skewness is "
-        "expected to be positive."
-    ),
-}
-_MODEL_DRAWN_SCHEMES = frozenset({"in_sample", "out_of_sample"})
-
-# Side -> its name in the paragraph saying why it has no value. The key order
-# is the paragraph order.
-_BLANK_SIDE_LABELS: dict[str, str] = {
-    "historical": "History",
-    "synthetic": "Simulated scenarios",
-    "model": "Fitted model",
-}
-
 # Side -> id of its spatial-correlation map. The key order is the map order.
 _CORRELATION_MAP_IDS: dict[str, str] = {
     "historical": "stoch-corr-hist",
     "synthetic": "stoch-corr-synth",
     "model": "stoch-corr-model",
 }
+# The fitted model has no closed-form correlation under this residual
+# distribution (``model_side_rows``), so its map is left out.
+_NO_MODEL_CORRELATION_RESIDUAL = "lognormal_3p"
 
 # The columns of a statistic that stay the same across the three sides.
 _STATISTIC_KEY: list[str] = [
@@ -893,8 +847,18 @@ def _bus_boundaries(
     return bus_boundaries
 
 
+def _correlation_sides(header: Mapping[str, object]) -> list[str]:
+    """The sides drawn as a correlation map, in map order."""
+    without_model = (
+        header.get("residual_distribution") == _NO_MODEL_CORRELATION_RESIDUAL
+    )
+    return [
+        side for side in _CORRELATION_MAP_IDS if not (without_model and side == "model")
+    ]
+
+
 def _correlation_maps(
-    pairs: pl.DataFrame, plants: list[int], seasons: list[str]
+    pairs: pl.DataFrame, plants: list[int], seasons: list[str], sides: list[str]
 ) -> dict[str, dict[str, list[float | None] | str]]:
     """The map of each side and season: the upper triangle or the reason for none.
 
@@ -906,6 +870,7 @@ def _correlation_maps(
         pairs: The ``spatial_correlation`` rows of the indicator table.
         plants: Plant ids in map order.
         seasons: Season labels.
+        sides: The sides of :func:`_correlation_sides`.
     """
     slot = {
         frozenset(pair): position
@@ -913,7 +878,7 @@ def _correlation_maps(
     }
     groups = pairs.partition_by("side", "season_label", as_dict=True)
     maps: dict[str, dict[str, list[float | None] | str]] = {}
-    for side in _CORRELATION_MAP_IDS:
+    for side in sides:
         maps[side] = {}
         for season in seasons:
             group = groups.get((side, season))
@@ -951,17 +916,18 @@ def _correlation_season_selector(seasons: list[str]) -> str:
     )
 
 
-def _spatial_correlation_script(corr_data: dict) -> str:
-    """Script drawing every map from ``corr_data`` and redrawing on season change."""
-    sides = [
-        {"key": side, "id": map_id, "label": _SIDES[side][0]}
-        for side, map_id in _CORRELATION_MAP_IDS.items()
+def _spatial_correlation_script(corr_data: dict, sides: list[str]) -> str:
+    """Script drawing the map of each of *sides* from ``corr_data`` and redrawing
+    on season change."""
+    maps = [
+        {"key": side, "id": _CORRELATION_MAP_IDS[side], "label": _SIDES[side][0]}
+        for side in sides
     ]
     return f"""
 <script>
 (function() {{
     var _cd = {json_for_script(corr_data)};
-    var _sides = {json_for_script(sides)};
+    var _sides = {json_for_script(maps)};
     // Build bus separator shapes and annotations
     var _shapes = [], _annotations = [];
     _cd.busBoundaries.forEach(function(b) {{
@@ -1055,7 +1021,8 @@ def _spatial_correlation_script(corr_data: dict) -> str:
 def _render_spatial_correlation(data: DashboardData) -> str:
     """Render the spatial-correlation section from the indicator table.
 
-    One map per side with a season dropdown; plants are grouped by bus.
+    One map per side of :func:`_correlation_sides` with a season dropdown;
+    plants are grouped by bus.
     """
     pairs = data.inflow_quality.table.filter(
         pl.col("indicator") == "spatial_correlation"
@@ -1078,28 +1045,32 @@ def _render_spatial_correlation(data: DashboardData) -> str:
         .sort("season_id")["season_label"]
         .to_list()
     )
+    sides = _correlation_sides(data.inflow_quality.header)
     corr_data = {
         "labels": [names[h] for h in plants],
-        "maps": _correlation_maps(pairs, plants, seasons),
+        "maps": _correlation_maps(pairs, plants, seasons, sides),
         "busBoundaries": _bus_boundaries(plants, bus_map, data.bus_names),
         "n": len(plants),
     }
     cards = chart_grid(
         [
-            wrap_chart(f'<div id="{map_id}" style="width:100%;"></div>')
-            for map_id in _CORRELATION_MAP_IDS.values()
+            wrap_chart(
+                f'<div id="{_CORRELATION_MAP_IDS[side]}" style="width:100%;"></div>'
+            )
+            for side in sides
         ]
     )
     content = (
         _correlation_season_selector(seasons)
         + cards
-        + _spatial_correlation_script(corr_data)
+        + _spatial_correlation_script(corr_data, sides)
     )
-    return collapsible_section(
-        "Spatial Correlation — Historical, Synthetic and Fitted Model",
-        content,
-        section_id="v2-stoch-section-d",
+    title = (
+        "Spatial Correlation — Historical, Synthetic and Fitted Model"
+        if "model" in sides
+        else "Spatial Correlation — Historical and Synthetic"
     )
+    return collapsible_section(title, content, section_id="v2-stoch-section-d")
 
 
 def _indicator_table_script(payload: dict[str, Any]) -> str:
@@ -1278,153 +1249,6 @@ def _render_indicator_table(data: DashboardData) -> str:
     )
 
 
-def _known(notes: Mapping[str, str], key: object) -> str | None:
-    return notes.get(key) if isinstance(key, str) else None
-
-
-def _blank_entities_sentence(burn_ins: pl.DataFrame) -> str | None:
-    """The sentence counting the entities of *burn_ins* left blank, by level."""
-    blank = burn_ins.filter(pl.col("blank"))["entity_type"].to_list()
-    plants, buses = blank.count("hydro"), blank.count("bus")
-    parts = [
-        part
-        for part in (
-            counted(plants, "plant") if plants else "",
-            counted(buses, "bus", "buses") if buses else "",
-            "the SIN" if "system" in blank else "",
-        )
-        if part
-    ]
-    if not parts:
-        return None
-    listed = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
-    keeps = (
-        "keeps less than one cycle and is left blank."
-        if len(blank) == 1
-        else "keep less than one cycle and are left blank."
-    )
-    return f"{listed[0].upper()}{listed[1:]} {keeps}"
-
-
-def _entity_burn_in_note(
-    header: Mapping[str, object], table: pl.DataFrame
-) -> str | None:
-    """The sentence giving the range of the burn-ins of the entities.
-
-    ``None`` when the header lacks the range.
-    """
-    low = header.get("burn_in_entity_min_occurrences")
-    median = header.get("burn_in_entity_median_occurrences")
-    high = header.get("burn_in_entity_max_occurrences")
-    if not (
-        isinstance(low, int)
-        and isinstance(high, int)
-        and isinstance(median, int | float)
-    ):
-        return None
-    rule = _known(_BURN_IN_RULES, header.get("burn_in_rule"))
-    clause = f", {rule}" if rule else ""
-    sentence = (
-        f"Each simulated series leaves out its own burn-in{clause}: "
-        f"from {low} to {high} occurrences, median {median:g}."
-    )
-    if blank := _blank_entities_sentence(_synthetic_burn_ins(table)):
-        sentence += f" {blank}"
-    return sentence
-
-
-def _reading_notes(header: Mapping[str, object], table: pl.DataFrame) -> list[str]:
-    """The paragraphs saying under what settings the statistics were computed.
-
-    A key that is null or outside its vocabulary takes the null case of its
-    paragraph. *table* says which entities the burn-in leaves blank. Returns HTML.
-    """
-    scheme = header.get("scenario_scheme")
-    residual = header.get("residual_distribution")
-    burn_in = header.get("burn_in_occurrences")
-    max_lag = header.get("max_lag")
-
-    notes: list[str] = []
-    if isinstance(scheme, str):
-        generic = f"{scheme.replace('_', ' ').capitalize()} scenarios."
-        notes.append(escape_text(_SCHEME_NOTES.get(scheme, generic)))
-    else:
-        notes.append(_NOT_DECLARED.format("Scenario scheme"))
-    residual_note = _known(_RESIDUAL_NOTES, residual)
-    notes.append(
-        escape_text(residual_note)
-        if residual_note
-        else _NOT_DECLARED.format("Residual distribution")
-    )
-    if header.get("burn_in_scope") == "entity":
-        if entity_note := _entity_burn_in_note(header, table):
-            notes.append(escape_text(entity_note))
-    elif isinstance(burn_in, int):
-        rule = _known(_BURN_IN_RULES, header.get("burn_in_rule"))
-        left_out = (
-            f"The first {burn_in} occurrences of each simulated series are left out"
-        )
-        notes.append(escape_text(f"{left_out}: {rule}." if rule else f"{left_out}."))
-    if isinstance(max_lag, int):
-        notes.append(escape_text(f"Autocorrelations up to lag {max_lag}."))
-    if (
-        isinstance(scheme, str)
-        and scheme in _MODEL_DRAWN_SCHEMES
-        and (skewness := _known(_SKEWNESS_NOTES, residual))
-    ):
-        notes.append(escape_text(skewness))
-    return notes
-
-
-def _blank_side_notes(table: pl.DataFrame) -> list[str]:
-    """One paragraph per side of *table* with no value, saying why. Returns HTML."""
-    notes: list[str] = []
-    for side, label in _BLANK_SIDE_LABELS.items():
-        rows = table.filter(pl.col("side") == side)
-        if rows.is_empty() or rows["value"].is_not_null().any():
-            continue
-        found = set(rows["null_reason"])
-        texts = [
-            _NULL_REASON_TEXT[reason] for reason in NULL_REASONS if reason in found
-        ]
-        notes.append(escape_text(f"{label} left blank: {' '.join(texts)}"))
-    return notes
-
-
-def _render_finding(finding: Diagnostic) -> str:
-    title = (
-        f'<p style="{NOTE_STYLE};margin-bottom:4px">'
-        f"<b>{escape_text(finding.title)}</b></p>"
-    )
-    if finding.table is None:
-        return title + f'<p class="fold-summary">{escape_text(finding.summary)}</p>'
-    columns = "".join(f"<th>{escape_text(name)}</th>" for name in finding.table.columns)
-    rows = "".join(
-        "<tr>" + "".join(f"<td>{escape_text(cell)}</td>" for cell in row) + "</tr>"
-        for row in finding.table.rows
-    )
-    table = (
-        '<table class="cost-breakdown-table">'
-        f"<thead><tr>{columns}</tr></thead><tbody>{rows}</tbody></table>"
-    )
-    return title + folded_table(finding.summary, "", table, "Show the table")
-
-
-def _render_reading_notes(data: DashboardData) -> str:
-    """Render the settings of the statistics, then the findings about them."""
-    quality = data.inflow_quality
-    notes = _reading_notes(quality.header, quality.table)
-    notes += _blank_side_notes(quality.table)
-    if not data.stochastic_available:
-        notes.append(_NO_STOCHASTIC_EXPORT)
-    content = "".join(
-        f'<p style="{NOTE_STYLE}">{note}</p>' for note in notes
-    ) + "".join(_render_finding(finding) for finding in quality.findings)
-    return collapsible_section(
-        "Reading notes", content, section_id="v2-stoch-section-notes"
-    )
-
-
 def _render_noise_diagnostics(data: DashboardData) -> str:
     """Render the noise-diagnostics box plot across all stages."""
     if data.noise_openings.empty:
@@ -1491,7 +1315,6 @@ def can_render(data: DashboardData) -> bool:
 def render(data: DashboardData) -> str:
     """Return the full HTML string for the v2 Stochastic Model tab content area."""
     sections = [
-        _render_reading_notes(data),
         _render_system_inflow_hero(data),
         _render_inflow_by_bus(data),
         _render_per_hydro_inflow_explorer(data),

@@ -24,6 +24,7 @@ from typing import Any, Literal
 import numpy as np
 import polars as pl
 
+from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.dashboard.data import DashboardData
 from tests.inflow_quality_standard_errors import SEED
 
@@ -63,6 +64,7 @@ class SolvedEngineCase:
     case_dir: Path
     history: np.ndarray
     data: DashboardData
+    diagnostics: tuple[dx.Diagnostic, ...]
 
 
 def write_engine_case(case_dir: Path, spec: EngineCaseSpec) -> np.ndarray:
@@ -113,7 +115,8 @@ def solve_engine_case(case_dir: Path, spec: EngineCaseSpec) -> SolvedEngineCase:
     errors = novomodelo.io.validate(str(case_dir))["errors"]
     assert not errors, f"novomodelo rejects the declared case: {errors}"
     novomodelo.run.run(str(case_dir), output_dir=str(case_dir / "output"))
-    data = DashboardData.load(case_dir)
+    with dx.collect() as found:
+        data = DashboardData.load(case_dir)
     quality = data.inflow_quality
     warm_up = {key: value for key, value in quality.header.items() if "burn_in" in key}
     burn_in = (
@@ -127,7 +130,7 @@ def solve_engine_case(case_dir: Path, spec: EngineCaseSpec) -> SolvedEngineCase:
     assert burn_in + CYCLE_LENGTH <= STAGES, (
         f"the warm-up leaves no full cycle of {STAGES} stages to compare: {warm_up}"
     )
-    return SolvedEngineCase(case_dir, history, data)
+    return SolvedEngineCase(case_dir, history, data, tuple(found))
 
 
 def _month_start(year: int, months_after_january: int) -> date:

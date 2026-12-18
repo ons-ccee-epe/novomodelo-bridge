@@ -59,6 +59,12 @@ _AR_SCHEMA = {
 _Key = tuple[str, int, int | None, int, int | None]
 
 _DYNAMIC_INDICATORS = (("mean", None), ("std", None), ("autocorrelation", 1))
+_CATEGORY = "Inflow scenario quality"
+
+
+def _inflow_findings(case: SolvedEngineCase) -> list[str]:
+    """The codes of the inflow scenario quality findings of *case*."""
+    return [d.code for d in case.diagnostics if d.category == _CATEGORY]
 
 
 @pytest.fixture(scope="module")
@@ -255,7 +261,7 @@ def test_the_declared_case_header_compares_the_engine_scenarios(
     assert header["comparison_valid"] is True
     assert header["residual_distribution"] == "normal"
     assert header["history_window"] == list(HISTORY_YEARS)
-    assert quality.findings == ()
+    assert _inflow_findings(declared_case) == []
 
 
 @requires_novomodelo_python
@@ -399,7 +405,7 @@ def test_a_white_noise_case_has_no_warm_up_and_no_finding(
     quality = white_noise_case.data.inflow_quality
 
     assert quality.header["burn_in_entity_max_occurrences"] == 0
-    assert quality.findings == ()
+    assert _inflow_findings(white_noise_case) == []
 
 
 @requires_novomodelo_python

@@ -23,7 +23,7 @@ from typing import NamedTuple
 import polars as pl
 import pytest
 
-from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, collect
 from novomodelo_bridge.core.units import HM3_PER_M3S_HOUR
 from novomodelo_bridge.dashboard.data import DashboardData
 from novomodelo_bridge.decomp.pipeline import convert_decomp_case
@@ -55,6 +55,7 @@ _MEAN_RTOL = 1e-12
 class _SolvedCase(NamedTuple):
     case: Path
     data: DashboardData
+    diagnostics: list[Diagnostic]
 
 
 @pytest.fixture(scope="module")
@@ -71,7 +72,9 @@ def solved_case(tmp_path_factory: pytest.TempPathFactory) -> _SolvedCase:
     }
     config_path.write_text(json.dumps(config))
     novomodelo.run.run(str(case), output_dir=str(case / "output"))
-    return _SolvedCase(case, DashboardData.load(case))
+    with collect() as found:
+        data = DashboardData.load(case)
+    return _SolvedCase(case, data, found)
 
 
 def _prefilling(solved: _SolvedCase) -> pl.DataFrame:
@@ -231,10 +234,13 @@ def test_a_decomp_case_without_inflow_history_leaves_the_historical_side_blank(
     filled = historical.filter(
         pl.col("value").is_not_null() | pl.col("null_reason").ne_missing("no_history")
     )
-    findings = [(f.code, f.severity.value) for f in quality.findings]
+    inflow_findings = [
+        f for f in solved_case.diagnostics if f.category == "Inflow scenario quality"
+    ]
+    findings = [(f.code, f.severity.value) for f in inflow_findings]
     cites_history = [
         f.code
-        for f in quality.findings
+        for f in inflow_findings
         if "inflow_history" in f.title or "inflow_history" in f.summary
     ]
 
@@ -244,7 +250,7 @@ def test_a_decomp_case_without_inflow_history_leaves_the_historical_side_blank(
     )
     assert quality.header["history_years"] is None
     assert not {Severity.WARNING, Severity.ERROR} & {
-        f.severity for f in quality.findings
+        f.severity for f in inflow_findings
     }, f"findings above INFO: {findings}"
     assert not cites_history
     assert quality.header["scenario_scheme"] == "external"

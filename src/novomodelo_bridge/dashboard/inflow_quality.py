@@ -114,14 +114,12 @@ class InflowQualityData:
     not apply or is unknown; ``history_years`` counts the cycles of the
     historical sample and ``history_window`` is the first and last year it
     observed. ``partial_months`` maps a plant to the months of its
-    history discarded for covering only part of the month. ``findings`` are
-    the diagnostics emitted while assembling the table, in the order emitted.
+    history discarded for covering only part of the month.
     """
 
     table: pl.DataFrame
     header: Mapping[str, object]
     partial_months: Mapping[int, int]
-    findings: tuple[Diagnostic, ...] = ()
 
 
 def load_inflow_quality(
@@ -261,7 +259,7 @@ def load_inflow_quality(
     )
     table = _blank_entities_without_a_cycle(table, per_entity, horizon)
     validate_indicator_table(table)
-    findings = _report_findings(
+    _report_findings(
         settings,
         context,
         table,
@@ -287,7 +285,6 @@ def load_inflow_quality(
             horizon,
         ),
         historical.partial_months,
-        findings,
     )
 
 
@@ -829,25 +826,20 @@ def _report_findings(
     per_entity: _EntityStarts | None,
     horizon: int,
     partial_months: Mapping[int, int],
-) -> tuple[Diagnostic, ...]:
+) -> None:
     names = context.hydro_names
-    findings = tuple(
-        finding
-        for finding in (
-            _comparison_invalid(settings),
-            _burn_in_leaves_blank(
-                synthetic_reason, burn_in_occurrences, per_entity, horizon, context
-            ),
-            _model_moments_unavailable(table, names),
-            _zero_variance(table, names),
-            _history_plant_missing(synthetic, context.aggregate_ids, names),
-            _history_partial_months(partial_months, names),
-        )
-        if finding is not None
-    )
-    for finding in findings:
-        emit(finding, logger=logger)
-    return findings
+    for finding in (
+        _comparison_invalid(settings),
+        _burn_in_leaves_blank(
+            synthetic_reason, burn_in_occurrences, per_entity, horizon, context
+        ),
+        _model_moments_unavailable(table, names),
+        _zero_variance(table, names),
+        _history_plant_missing(synthetic, context.aggregate_ids, names),
+        _history_partial_months(partial_months, names),
+    ):
+        if finding is not None:
+            emit(finding, logger=logger)
 
 
 def _plant_row(names: Mapping[int, str], hydro_id: int, *cells: object) -> list[object]:

@@ -890,9 +890,9 @@ def test_a_burn_in_within_the_horizon_has_no_burn_in_finding(tmp_path: Path) -> 
 
 
 def test_the_blank_entities_are_listed_with_their_burn_in(tmp_path: Path) -> None:
-    quality, _ = _load(_case(tmp_path, seeded_lags_z0={1: 1e9, 2: 0.0, 3: 0.0}))
+    _, found = _load(_case(tmp_path, seeded_lags_z0={1: 1e9, 2: 0.0, 3: 0.0}))
 
-    finding = _finding(list(quality.findings), BURN_IN_FINDING)
+    finding = _finding(found, BURN_IN_FINDING)
     rows = _rows(finding)
     assert rows == [
         ["SIN", "", "", STAGES],
@@ -910,7 +910,7 @@ def test_the_blank_entities_are_listed_with_their_burn_in(tmp_path: Path) -> Non
 def test_a_plant_left_with_part_of_a_cycle_is_listed_with_its_own_burn_in(
     tmp_path: Path,
 ) -> None:
-    quality, _ = _load(
+    _, found = _load(
         _case(
             tmp_path,
             stages=30,
@@ -919,16 +919,16 @@ def test_a_plant_left_with_part_of_a_cycle_is_listed_with_its_own_burn_in(
         )
     )
 
-    finding = _finding(list(quality.findings), BURN_IN_FINDING)
+    finding = _finding(found, BURN_IN_FINDING)
     assert _rows(finding) == [["Plant", 1, "FURNAS", 2 * CYCLE]]
     assert finding.title.endswith("(1)")
     assert "30 season occurrences" in finding.summary
 
 
 def test_every_entity_blank_is_listed_in_the_same_diagnostic(tmp_path: Path) -> None:
-    quality, _ = _load(_case(tmp_path, seeded_lags_z0=dict.fromkeys(HYDROS, 1e9)))
+    _, found = _load(_case(tmp_path, seeded_lags_z0=dict.fromkeys(HYDROS, 1e9)))
 
-    finding = _finding(list(quality.findings), BURN_IN_FINDING)
+    finding = _finding(found, BURN_IN_FINDING)
     assert [row[:3] for row in _rows(finding)] == [
         ["SIN", "", ""],
         ["Bus", 1, "SUDESTE"],
@@ -1342,7 +1342,7 @@ def test_a_history_covered_in_full_reports_no_months_left_out(tmp_path: Path) ->
     assert _findings(found, "inflow-history-partial-months") == []
 
 
-def test_the_findings_of_a_compared_simulation_are_one_diagnostic_each_when_all_occur_together(
+def test_the_findings_of_a_compared_simulation_are_one_diagnostic_each_in_order(
     tmp_path: Path,
 ) -> None:
     case_dir = _case(tmp_path, history=(1, 2))
@@ -1353,34 +1353,7 @@ def test_the_findings_of_a_compared_simulation_are_one_diagnostic_each_when_all_
 
     _, found = _load(case_dir)
 
-    assert sorted(d.code for d in found if d.category == CATEGORY) == sorted(
-        FINDING_CODES
-    )
-
-
-def test_the_findings_of_the_data_are_the_diagnostics_emitted_for_the_table(
-    tmp_path: Path,
-) -> None:
-    case_dir = _case(tmp_path)
-    _set_scheme(case_dir, "historical")
-
-    quality, found = _load(case_dir)
-
-    assert list(quality.findings) == [d for d in found if d.category == CATEGORY]
-    assert "inflow-scenario-comparison-invalid" in [d.code for d in quality.findings]
-
-
-def test_the_findings_of_the_data_keep_the_order_of_emission(tmp_path: Path) -> None:
-    case_dir = _case(tmp_path, history=(1, 2))
-    _set_scheme(case_dir, "historical")
-    _write_correlation(case_dir, NOT_POSITIVE_SEMIDEFINITE)
-    _hold_at_zero(case_dir, 1)
-    _cover_in_part(case_dir, 2, (2001, 3))
-
-    quality, found = _load(case_dir)
-
-    assert [d.code for d in quality.findings] == list(FINDING_CODES)
-    assert list(quality.findings) == [d for d in found if d.category == CATEGORY]
+    assert [d.code for d in found if d.category == CATEGORY] == list(FINDING_CODES)
 
 
 def test_a_stages_file_without_seasons_has_no_findings(tmp_path: Path) -> None:
@@ -1392,9 +1365,9 @@ def test_a_stages_file_without_seasons_has_no_findings(tmp_path: Path) -> None:
         stage.pop("season_id")
     (case_dir / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
 
-    quality, _ = _load(case_dir)
+    _, found = _load(case_dir)
 
-    assert quality.findings == ()
+    assert [d for d in found if d.category == CATEGORY] == []
 
 
 def _through_build_dashboard(

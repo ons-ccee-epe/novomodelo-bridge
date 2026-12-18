@@ -149,7 +149,6 @@ def _make_data(
     *,
     table: pl.DataFrame | None = None,
     header: dict[str, Any] | None = None,
-    findings: tuple[dx.Diagnostic, ...] = (),
     hydro_bus_map: dict[int, int] | None = None,
     hydro_meta: dict[int, dict] | None = None,
     bus_names: dict[int, str] | None = None,
@@ -166,7 +165,6 @@ def _make_data(
         table if table is not None else pl.DataFrame(schema=INFLOW_INDICATORS_SCHEMA),
         header if header is not None else {},
         {},
-        findings,
     )
     data.hydro_bus_map = hydro_bus_map if hydro_bus_map is not None else {}
     data.hydro_meta = hydro_meta if hydro_meta is not None else {}
@@ -665,14 +663,14 @@ class TestRenderSectionTitles:
             fitting_report=fitting_report,
         )
 
-    def test_render_contains_all_eight_section_divs(self) -> None:
-        """render() output contains the reading notes and the seven sections."""
+    def test_render_contains_all_seven_section_divs(self) -> None:
+        """render() output contains the seven sections."""
         data = self._make_full_data()
 
         html = render(data)
 
         # Each collapsible section wraps content in div class="collapsible-section"
-        assert html.count('class="collapsible-section"') == 8
+        assert html.count('class="collapsible-section"') == 7
 
     def test_render_contains_system_wide_inflow_title(self) -> None:
         data = self._make_full_data()
@@ -805,575 +803,21 @@ class TestRenderWithoutInflowStatistics:
 
 
 # ---------------------------------------------------------------------------
-# render — reading notes
+# render — section order
 # ---------------------------------------------------------------------------
 
-NOTES_ID = 'id="v2-stoch-section-notes"'
-SETTINGS = {
-    "scenario_scheme": "in_sample",
-    "residual_distribution": "normal",
-    "burn_in_occurrences": 24,
-    "burn_in_rule": "amplitude",
-    "max_lag": 6,
-}
-NO_SETTINGS = {
-    "scenario_scheme": None,
-    "residual_distribution": None,
-    "burn_in_occurrences": None,
-    "burn_in_rule": None,
-    "max_lag": None,
-}
-ENTITY_SETTINGS = {
-    **SETTINGS,
-    "burn_in_scope": "entity",
-    "burn_in_rule": "conditional_mean",
-    "burn_in_occurrences": None,
-    "horizon_occurrences": 109,
-    "burn_in_entity_min_occurrences": 0,
-    "burn_in_entity_median_occurrences": 36.0,
-    "burn_in_entity_max_occurrences": 120,
-    "burn_in_entities_without_window": 0,
-}
-ENTITY_BURN_INS = dict.fromkeys(
-    ("system", "bus-10", "bus-20", "hydro-0", "hydro-1"), 36
-)
 
+def test_the_tab_opens_with_the_system_wide_inflow_section() -> None:
+    html = render(_make_data(table=_full_table()))
 
-def _with_burn_in(
-    table: pl.DataFrame,
-    burn_ins: dict[str, int],
-    blank: frozenset[str] = frozenset(),
-) -> pl.DataFrame:
-    """*table* with the raw burn-in of each entity on its own synthetic rows.
-
-    Entities are keyed as in the explorer payload (``"system"``, ``"bus-10"``,
-    ``"hydro-0"``); each in *blank* also has its synthetic rows left blank.
-    """
-    entity = (
-        pl.when(pl.col("entity_type") == "system")
-        .then(pl.lit("system"))
-        .otherwise(pl.format("{}-{}", "entity_type", "entity_id"))
-    )
-    own_synthetic = (pl.col("side") == "synthetic") & pl.col("peer_entity_id").is_null()
-    blanked = own_synthetic & entity.is_in(list(blank))
-    return table.with_columns(
-        pl.when(own_synthetic)
-        .then(entity.replace_strict(burn_ins, default=None, return_dtype=pl.Int32))
-        .alias("burn_in_occurrences"),
-        pl.when(blanked).then(None).otherwise(pl.col("value")).alias("value"),
-        pl.when(blanked)
-        .then(pl.lit("burn_in_exceeds_horizon"))
-        .otherwise(pl.col("null_reason"))
-        .alias("null_reason"),
-    )
-
-
-def _notes_of(html: str) -> str:
-    """The reading notes section of *html*, up to the section after it."""
-    return html.split(NOTES_ID)[1].split('id="v2-stoch-section-a"')[0]
-
-
-def _finding(
-    title: str, summary: str, table: dx.DiagnosticTable | None = None
-) -> dx.Diagnostic:
-    return dx.Diagnostic(
-        code="inflow-finding",
-        severity=dx.Severity.INFO,
-        category="Inflow scenario quality",
-        title=title,
-        summary=summary,
-        table=table,
-    )
-
-
-class TestReadingNotes:
-    """The first section says under what settings the statistics were computed."""
-
-    def test_reading_notes_are_the_first_section_of_the_tab(self) -> None:
-        html = render(_make_data(header=SETTINGS))
-
-        assert html.startswith(f'<div class="collapsible-section" {NOTES_ID}>')
-        assert "Reading notes" in _notes_of(html)
-
-    def test_reading_notes_state_the_settings_in_the_order_of_the_computation(
-        self,
-    ) -> None:
-        html = render(_make_data(header=SETTINGS))
-
-        notes = _notes_of(html)
-        said = [
-            "training openings",
-            "Normal residuals.",
-            "The first 24 occurrences",
-            "Autocorrelations up to lag 6.",
-            "expected to be lower",
-        ]
-        positions = [notes.index(text) for text in said]
-        assert positions == sorted(positions)
-
-    def test_reading_notes_of_a_lognormal_case_expect_a_positive_skewness(
-        self,
-    ) -> None:
-        header = {**SETTINGS, "residual_distribution": "lognormal_3p"}
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert "Three-parameter lognormal residuals" in notes
-        assert (
-            "With three-parameter lognormal residuals the simulated skewness "
-            "is expected to be positive."
-        ) in notes
-        assert "assuming a sign" not in notes
-        assert "expected to be lower" not in notes
-
-    def test_reading_notes_of_an_out_of_sample_normal_case_expect_a_lower_skewness(
-        self,
-    ) -> None:
-        header = {**SETTINGS, "scenario_scheme": "out_of_sample"}
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert "expected to be lower" in notes
-
-    @pytest.mark.parametrize("scheme", ["historical", "external"])
-    @pytest.mark.parametrize("residual", ["normal", "lognormal_3p"])
-    def test_reading_notes_of_scenarios_not_drawn_from_the_model_say_nothing_of_the_skewness(
-        self, scheme: str, residual: str
-    ) -> None:
-        header = {
-            **SETTINGS,
-            "scenario_scheme": scheme,
-            "residual_distribution": residual,
-        }
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert "skewness" not in notes
-
-    def test_reading_notes_without_a_declared_setting_say_so_and_drop_the_rest(
-        self,
-    ) -> None:
-        notes = _notes_of(render(_make_data(header=NO_SETTINGS)))
-
-        assert notes.count("not declared in <code>config.json</code>") == 2
-        assert "occurrences" not in notes
-        assert "Autocorrelations" not in notes
-        assert "skewness" not in notes
-
-    def test_reading_notes_of_an_empty_header_are_those_of_undeclared_settings(
-        self,
-    ) -> None:
-        notes = _notes_of(render(_make_data()))
-
-        assert notes.count("not declared in") == 2
-        assert "occurrences" not in notes
-
-    @pytest.mark.parametrize(
-        ("scheme", "said"),
-        [
-            ("out_of_sample", "Out-of-sample scenarios drawn from the fitted model."),
-            ("historical", "Historical scenarios."),
-            ("external", "External scenarios."),
-        ],
-    )
-    def test_reading_notes_name_the_scenario_scheme(
-        self, scheme: str, said: str
-    ) -> None:
-        header = {**SETTINGS, "scenario_scheme": scheme}
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert said in notes
-        assert "training openings" not in notes
-
-    @pytest.mark.parametrize(
-        ("rule", "said"),
-        [
-            (
-                "conditional_mean",
-                "until the initial state no longer moves its mean and variance.",
-            ),
-            ("amplitude", "until the response to the initial state has faded."),
-            (
-                "default_two_cycles",
-                "two cycles, the default when the fitted model gives no rule.",
-            ),
-        ],
-    )
-    def test_reading_notes_give_the_rule_that_chose_the_burn_in(
-        self, rule: str, said: str
-    ) -> None:
-        header = {**SETTINGS, "burn_in_rule": rule}
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert (
-            f"The first 24 occurrences of each simulated series are left out: {said}"
-            in notes
-        )
-
-    def test_reading_notes_of_a_burn_in_without_a_rule_add_no_phrase(self) -> None:
-        header = {**SETTINGS, "burn_in_rule": "none", "burn_in_occurrences": 0}
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert (
-            "The first 0 occurrences of each simulated series are left out.</p>"
-            in notes
-        )
-
-    def test_reading_notes_take_a_value_outside_the_vocabulary_as_undeclared_or_generic(
-        self,
-    ) -> None:
-        header = {
-            "scenario_scheme": "made_up",
-            "residual_distribution": "made_up",
-            "burn_in_occurrences": 12,
-            "burn_in_rule": "made_up",
-            "max_lag": "six",
-        }
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert "Made up scenarios." in notes
-        assert "Residual distribution not declared in" in notes
-        assert (
-            "The first 12 occurrences of each simulated series are left out.</p>"
-            in notes
-        )
-        assert "Autocorrelations" not in notes
-        assert "skewness" not in notes
-
-    def test_reading_notes_findings_show_the_title_summary_and_rows_of_each(
-        self,
-    ) -> None:
-        invalid = _finding(
-            "Simulated inflows not drawn from the fitted model",
-            "The simulation uses the historical inflow scheme & does not measure it.",
-        )
-        listed = _finding(
-            "Plants missing from the inflow history (2)",
-            "The listed plants are in the simulation but not in the history.",
-            dx.DiagnosticTable(
-                columns=["Hydro ID", "Name"], rows=[[7, "ALPHA <1>"], [9, "BETA"]]
-            ),
-        )
-
-        notes = _notes_of(
-            render(_make_data(header=SETTINGS, findings=(invalid, listed)))
-        )
-
-        assert "<b>Simulated inflows not drawn from the fitted model</b>" in notes
-        assert "historical inflow scheme &amp; does not measure it." in notes
-        assert "<b>Plants missing from the inflow history (2)</b>" in notes
-        assert (
-            "The listed plants are in the simulation but not in the history." in notes
-        )
-        for text in ("<th>Hydro ID</th>", "<th>Name</th>", "<td>7</td>", "<td>9</td>"):
-            assert text in notes
-        assert "<td>ALPHA &lt;1&gt;</td>" in notes
-        assert "<td>BETA</td>" in notes
-        assert notes.index("Simulated inflows") < notes.index("Plants missing")
-
-    def test_reading_notes_findings_fold_the_table_and_show_a_finding_without_one_in_full(
-        self,
-    ) -> None:
-        plain = _finding("Plain finding", "Said in full.")
-        listed = _finding(
-            "Listed finding",
-            "Said above its table.",
-            dx.DiagnosticTable(columns=["Hydro ID"], rows=[[1]]),
-        )
-
-        notes = _notes_of(render(_make_data(findings=(plain, listed))))
-
-        assert notes.count('<details class="fold">') == 1
-        assert notes.index("Said above its table.") < notes.index("<details")
-        assert notes.index("Said in full.") < notes.index("Listed finding")
-
-    def test_reading_notes_without_findings_have_no_fold(self) -> None:
-        notes = _notes_of(render(_make_data(header=SETTINGS)))
-
-        assert "<details" not in notes
-
-    def test_reading_notes_of_a_solved_case_say_its_scheme_and_why_the_comparison_is_invalid(
-        self, tmp_path: Path
-    ) -> None:
-        _solved_case(tmp_path)
-        config = {
-            "simulation": {"scenario_source": {"inflow": {"scheme": "historical"}}}
-        }
-        (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
-        with dx.collect():
-            data = DashboardData.load(tmp_path)
-
-        notes = _notes_of(render(data))
-
-        [finding] = data.inflow_quality.findings
-        assert "Historical scenarios." in notes
-        assert f"<b>{finding.title}</b>" in notes
-        assert finding.summary in notes
-
-
-class TestEntityBurnInReadingNote:
-    """Under a burn-in per entity the note gives the range of the burn-ins and
-    counts the entities left blank, by level."""
-
-    @staticmethod
-    def _table_with_a_plant_pair(blank: frozenset[str]) -> pl.DataFrame:
-        """The table of *blank* plus the synthetic pair of plant 1 and plant 0,
-        blank when it holds a blank plant; its row must not mark plant 1 blank."""
-        pair_blank = bool(blank & {"hydro-0", "hydro-1"})
-        row = _pair(
-            "synthetic",
-            1,
-            0,
-            0,
-            None if pair_blank else 0.5,
-            "burn_in_exceeds_horizon",
-        )
-        return pl.concat(
-            [
-                _with_burn_in(_full_table(), ENTITY_BURN_INS, blank),
-                _indicator_table((*row[:-1], 36)),
-            ]
-        )
-
-    @pytest.mark.parametrize(
-        ("rule", "median", "said"),
-        [
-            (
-                "conditional_mean",
-                36.0,
-                "until the initial state no longer moves its mean and variance: "
-                "from 0 to 120 occurrences, median 36.</p>",
-            ),
-            (
-                "amplitude",
-                30.5,
-                "until the response to the initial state has faded: "
-                "from 0 to 120 occurrences, median 30.5.</p>",
-            ),
-        ],
-    )
-    def test_entity_burn_in_note_gives_the_range_and_median_of_the_entity_burn_ins(
-        self, rule: str, median: float, said: str
-    ) -> None:
-        header = {
-            **ENTITY_SETTINGS,
-            "burn_in_rule": rule,
-            "burn_in_entity_median_occurrences": median,
-        }
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert f"Each simulated series leaves out its own burn-in, {said}" in notes
-        assert "The first" not in notes
-
-    def test_entity_burn_in_note_without_a_rule_adds_no_clause(self) -> None:
-        header = {**ENTITY_SETTINGS, "burn_in_rule": None}
-
-        notes = _notes_of(render(_make_data(header=header)))
-
-        assert (
-            "Each simulated series leaves out its own burn-in: "
-            "from 0 to 120 occurrences, median 36.</p>"
-        ) in notes
-
-    @pytest.mark.parametrize(
-        ("blank", "said"),
-        [
-            (
-                frozenset({"hydro-0", "hydro-1", "bus-20", "system"}),
-                " 2 plants, 1 bus and the SIN keep less than one cycle "
-                "and are left blank.",
-            ),
-            (
-                frozenset({"hydro-0"}),
-                " 1 plant keeps less than one cycle and is left blank.",
-            ),
-            (
-                frozenset({"bus-10", "bus-20"}),
-                " 2 buses keep less than one cycle and are left blank.",
-            ),
-            (
-                frozenset({"system"}),
-                " The SIN keeps less than one cycle and is left blank.",
-            ),
-            (frozenset(), ""),
-        ],
-    )
-    def test_entity_burn_in_note_counts_the_blank_entities_by_level(
-        self, blank: frozenset[str], said: str
-    ) -> None:
-        table = self._table_with_a_plant_pair(blank)
-
-        notes = _notes_of(render(_make_data(table=table, header=ENTITY_SETTINGS)))
-
-        assert f"median 36.{said}</p>" in notes
-
-    @pytest.mark.parametrize(
-        "overrides",
-        [
-            {
-                "burn_in_entity_min_occurrences": None,
-                "burn_in_entity_median_occurrences": None,
-                "burn_in_entity_max_occurrences": None,
-            },
-            {"burn_in_entity_min_occurrences": None},
-            {"burn_in_entity_median_occurrences": None},
-            {"burn_in_entity_max_occurrences": None},
-            {"burn_in_entity_median_occurrences": "36"},
-        ],
-        ids=["all-null", "min-null", "median-null", "max-null", "median-text"],
-    )
-    def test_entity_burn_in_note_without_its_summary_keys_is_left_out(
-        self, overrides: dict[str, Any]
-    ) -> None:
-        table = _with_burn_in(_full_table(), ENTITY_BURN_INS, frozenset({"hydro-0"}))
-
-        notes = _notes_of(
-            render(_make_data(table=table, header={**ENTITY_SETTINGS, **overrides}))
-        )
-
-        assert "occurrences" not in notes
-        assert "less than one cycle" not in notes
-
-    def test_reading_notes_of_a_global_burn_in_scope_keep_the_first_occurrences_sentence(
-        self,
-    ) -> None:
-        header = {
-            **SETTINGS,
-            "burn_in_scope": "global",
-            "burn_in_rule": "default_two_cycles",
-            "burn_in_occurrences": 24,
-            "burn_in_entity_min_occurrences": None,
-            "burn_in_entity_median_occurrences": None,
-            "burn_in_entity_max_occurrences": None,
-        }
-        table = _with_burn_in(_full_table(), ENTITY_BURN_INS, frozenset({"hydro-0"}))
-
-        notes = _notes_of(render(_make_data(table=table, header=header)))
-
-        assert (
-            "The first 24 occurrences of each simulated series are left out: "
-            "two cycles, the default when the fitted model gives no rule."
-        ) in notes
-        assert "its own burn-in" not in notes
-        assert "less than one cycle" not in notes
-
-    def test_the_burn_in_reason_says_less_than_one_cycle_is_left(self) -> None:
-        row = _stat("mean", "synthetic", "hydro", 0, "Hydro A", 0, None)
-        table = _indicator_table((*row[:14], "burn_in_exceeds_horizon", None))
-
-        html = render(_make_data(table=table))
-
-        assert (
-            "<li>The burn-in of this simulated series leaves less than one cycle "
-            "of the simulation to compare.</li>"
-        ) in html
-
-    def test_entity_burn_in_note_of_a_solved_case_reads_its_header(
-        self, tmp_path: Path
-    ) -> None:
-        notes = _notes_of(render(_solved_case(tmp_path)))
-
-        assert (
-            "Each simulated series leaves out its own burn-in, until the response "
-            "to the initial state has faded: from 12 to 12 occurrences, median 12."
-        ) in notes
-
-
-def _blank_side_table(*, sides: tuple[str, ...], reasons: list[str]) -> pl.DataFrame:
-    """The system series of every side but those in *sides*, which are blank
-    in each row of a plant pair with the *reasons*, taken in turn."""
-    means: list[float | None] = [1.0, 2.0, 3.0]
-    stds: list[float | None] = [0.1] * 3
-    rows: list[Row] = [
-        row
-        for side in SIDE_LABELS
-        if side not in sides
-        for row in _series("system", None, "system", side, means, stds)
-    ]
-    for side in sides:
-        rows += [
-            _pair(side, first, second, 0, None, reason)
-            for (first, second), reason in zip(PAIRS, itertools.cycle(reasons))
-        ]
-    return _indicator_table(*rows)
-
-
-def _left_blank(notes: str) -> list[str]:
-    """The paragraphs of *notes* that say a side is left blank, without tags."""
-    return re.findall(r"<p[^>]*>([^<]* left blank: [^<]*)</p>", notes)
-
-
-class TestLeftBlankSides:
-    """The reading notes say what a side of the table has no value for."""
-
-    def test_left_blank_paragraph_joins_the_reasons_of_the_side_in_null_reason_order(
-        self,
-    ) -> None:
-        table = _blank_side_table(
-            sides=("synthetic",),
-            reasons=["input_unreadable", "burn_in_exceeds_horizon", "input_unreadable"],
-        )
-
-        notes = _notes_of(render(_make_data(table=table)))
-
-        assert _left_blank(notes) == [
-            "Simulated scenarios left blank: "
-            f"{_NULL_REASON_TEXT['burn_in_exceeds_horizon']} "
-            f"{_NULL_REASON_TEXT['input_unreadable']}"
-        ]
-
-    def test_left_blank_paragraphs_follow_the_side_order_after_the_settings_before_the_findings(
-        self,
-    ) -> None:
-        table = _blank_side_table(
-            sides=("model", "synthetic", "historical"), reasons=["no_history"]
-        )
-        finding = _finding("A finding", "Said after the sides.")
-
-        notes = _notes_of(
-            render(_make_data(table=table, header=SETTINGS, findings=(finding,)))
-        )
-
-        said = [
-            "Autocorrelations up to lag 6.",
-            "History left blank:",
-            "Simulated scenarios left blank:",
-            "Fitted model left blank:",
-            "A finding",
-        ]
-        positions = [notes.index(text) for text in said]
-        assert positions == sorted(positions)
-
-    def test_left_blank_paragraph_is_absent_for_a_side_with_a_value(self) -> None:
-        table = _indicator_table(
-            *_series(
-                "system", None, "system", "historical", [None, 1.0, None], [None] * 3
-            ),
-            *_series("system", None, "system", "model", [None] * 3, [None] * 3),
-        )
-
-        notes = _notes_of(render(_make_data(table=table)))
-
-        assert _left_blank(notes) == [
-            f"Fitted model left blank: {_NULL_REASON_TEXT['no_history']}"
-        ]
-
-    def test_left_blank_paragraph_is_absent_for_a_table_without_rows(self) -> None:
-        notes = _notes_of(render(_make_data()))
-
-        assert "left blank:" not in notes
+    assert html.startswith('<div class="collapsible-section" id="v2-stoch-section-a">')
 
 
 # ---------------------------------------------------------------------------
 # render — a case without output/stochastic/
 # ---------------------------------------------------------------------------
 
-NEEDS_EXPORT = "need the fitted model in"
+NO_EXPORT_REASON = f"<li>{_NULL_REASON_TEXT['no_stochastic_export']}</li>"
 
 
 class TestTabOfASolvedCaseWithoutAStochasticExport:
@@ -1391,19 +835,16 @@ class TestTabOfASolvedCaseWithoutAStochasticExport:
         assert "v2-stoch-section-a" in html
         assert "v2-stoch-section-e" not in html
         assert "v2-stoch-section-f" not in html
-        assert NEEDS_EXPORT in _notes_of(html)
 
-    def test_tab_without_a_stochastic_export_says_which_sides_are_blank_and_why(
+    def test_tab_without_a_stochastic_export_gives_the_reason_of_the_blank_sides(
         self, tmp_path: Path
     ) -> None:
         data = _solved_case(tmp_path, fitted=False)
 
-        notes = _notes_of(render(data))
+        html = render(data)
 
-        assert _left_blank(notes) == [
-            f"History left blank: {_NULL_REASON_TEXT['no_history']}",
-            f"Fitted model left blank: {_NULL_REASON_TEXT['no_stochastic_export']}",
-        ]
+        assert f"<li>{_NULL_REASON_TEXT['no_history']}</li>" in html
+        assert NO_EXPORT_REASON in html
 
     def test_tab_without_a_stochastic_export_charts_the_simulation(
         self, tmp_path: Path
@@ -1422,7 +863,8 @@ class TestTabOfASolvedCaseWithoutAStochasticExport:
 
 
 class TestTabOfASolvedCaseWithAStochasticExport:
-    """A case with output/stochastic/ keeps every section and says nothing is left blank."""
+    """A case with output/stochastic/ keeps every section and blanks no side for
+    the missing export."""
 
     def test_tab_with_a_stochastic_export_has_the_noise_and_ar_sections(
         self, tmp_path: Path
@@ -1434,14 +876,13 @@ class TestTabOfASolvedCaseWithAStochasticExport:
 
         assert "v2-stoch-section-e" in html
         assert "v2-stoch-section-f" in html
-        assert NEEDS_EXPORT not in html
 
-    def test_tab_with_a_stochastic_export_leaves_no_side_blank(
+    def test_tab_with_a_stochastic_export_gives_no_missing_export_reason(
         self, tmp_path: Path
     ) -> None:
         data = _solved_case(tmp_path)
 
-        assert "left blank:" not in render(data)
+        assert NO_EXPORT_REASON not in render(data)
 
 
 # ---------------------------------------------------------------------------
@@ -1547,6 +988,13 @@ class TestRenderBlankSide:
 
 PAIRS = ((1, 2), (1, 3), (2, 3))
 MAP_IDS = ("stoch-corr-hist", "stoch-corr-synth", "stoch-corr-model")
+
+
+def _correlation_section(html: str) -> str:
+    """The spatial-correlation section of *html*, up to the section after it."""
+    return html.split('id="v2-stoch-section-d"')[1].split(
+        'id="v2-stoch-section-indicators"'
+    )[0]
 
 
 def _gapped_table() -> pl.DataFrame:
@@ -1716,6 +1164,45 @@ class TestSpatialCorrelation:
         assert "_makeHeatmap(side, s, side.key === scaleSide)" in script
         assert "showscale: withScale" in html
 
+    def test_spatial_correlation_of_lognormal_residuals_has_no_model_map(
+        self,
+    ) -> None:
+        data = _make_data(
+            table=_gapped_table(), header={"residual_distribution": "lognormal_3p"}
+        )
+
+        html = render(data)
+
+        section = _correlation_section(html)
+        assert list(_correlation_payload(html)["maps"]) == ["historical", "synthetic"]
+        assert re.findall(r'<div id="(stoch-corr-[a-z]+)"', section) == list(
+            MAP_IDS[:2]
+        )
+        assert "stoch-corr-model" not in html
+        assert "Spatial Correlation — Historical and Synthetic" in section
+        assert "Fitted Model" not in section
+        sides = re.search(r"var _sides = (\[.*?\]);\n", section)
+        assert sides is not None
+        assert [side["key"] for side in json.loads(sides.group(1))] == [
+            "historical",
+            "synthetic",
+        ]
+
+    @pytest.mark.parametrize(
+        "header",
+        [{"residual_distribution": "normal"}, {"residual_distribution": None}, {}],
+        ids=["normal", "null", "absent"],
+    )
+    def test_spatial_correlation_of_other_residuals_keeps_the_model_map(
+        self, header: dict[str, Any]
+    ) -> None:
+        html = render(_make_data(table=_gapped_table(), header=header))
+
+        section = _correlation_section(html)
+        assert list(_correlation_payload(html)["maps"]) == list(SIDE_LABELS)
+        assert re.findall(r'<div id="(stoch-corr-[a-z]+)"', section) == list(MAP_IDS)
+        assert "Spatial Correlation — Historical, Synthetic and Fitted Model" in section
+
 
 # ---------------------------------------------------------------------------
 # Inflow Indicators section
@@ -1868,6 +1355,40 @@ class TestIndicatorTableBurnInColumn:
         for rows in payload["entities"].values():
             assert len(rows) == 2 * len(SEASONS)
             assert all(None not in row[5:8] for row in rows)
+
+
+ENTITY_BURN_INS = dict.fromkeys(
+    ("system", "bus-10", "bus-20", "hydro-0", "hydro-1"), 36
+)
+
+
+def _with_burn_in(
+    table: pl.DataFrame,
+    burn_ins: dict[str, int],
+    blank: frozenset[str] = frozenset(),
+) -> pl.DataFrame:
+    """*table* with the raw burn-in of each entity on its own synthetic rows.
+
+    Entities are keyed as in the explorer payload (``"system"``, ``"bus-10"``,
+    ``"hydro-0"``); each in *blank* also has its synthetic rows left blank.
+    """
+    entity = (
+        pl.when(pl.col("entity_type") == "system")
+        .then(pl.lit("system"))
+        .otherwise(pl.format("{}-{}", "entity_type", "entity_id"))
+    )
+    own_synthetic = (pl.col("side") == "synthetic") & pl.col("peer_entity_id").is_null()
+    blanked = own_synthetic & entity.is_in(list(blank))
+    return table.with_columns(
+        pl.when(own_synthetic)
+        .then(entity.replace_strict(burn_ins, default=None, return_dtype=pl.Int32))
+        .alias("burn_in_occurrences"),
+        pl.when(blanked).then(None).otherwise(pl.col("value")).alias("value"),
+        pl.when(blanked)
+        .then(pl.lit("burn_in_exceeds_horizon"))
+        .otherwise(pl.col("null_reason"))
+        .alias("null_reason"),
+    )
 
 
 class TestIndicatorCompareStart:
@@ -2227,6 +1748,17 @@ class TestIndicatorPayloadOfHandMadeTables:
             assert f"<li>{_NULL_REASON_TEXT[reason]}</li>" in html
         assert f"<li>{_NULL_REASON_TEXT['no_history']}</li>" not in html
 
+    def test_the_burn_in_reason_says_less_than_one_cycle_is_left(self) -> None:
+        row = _stat("mean", "synthetic", "hydro", 0, "Hydro A", 0, None)
+        table = _indicator_table((*row[:14], "burn_in_exceeds_horizon", None))
+
+        html = render(_make_data(table=table))
+
+        assert (
+            "<li>The burn-in of this simulated series leaves less than one cycle "
+            "of the simulation to compare.</li>"
+        ) in html
+
     def test_indicator_reason_legend_is_absent_when_no_statistic_is_blank(self) -> None:
         table = _indicator_table(*_three_sides("mean", 1.0, 2.0, 3.0))
 
@@ -2536,7 +2068,7 @@ class TestRenderSectionsDEF:
     """Integration tests verifying sections D, E, F render correctly."""
 
     def test_all_sections_present_on_full_data(self) -> None:
-        """Full data produces the reading notes and the seven sections."""
+        """Full data produces the seven sections."""
         rng = np.random.default_rng(0)
         noise_openings = pd.DataFrame(
             {
@@ -2571,7 +2103,7 @@ class TestRenderSectionsDEF:
 
         html = render(data)
 
-        assert html.count('class="collapsible-section"') == 8
+        assert html.count('class="collapsible-section"') == 7
 
     def test_section_d_without_pairs_shows_fallback(self) -> None:
         """A table with no spatial correlation shows the fallback in D; sections E
