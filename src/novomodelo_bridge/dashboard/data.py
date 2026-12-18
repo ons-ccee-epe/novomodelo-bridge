@@ -1541,6 +1541,11 @@ class DashboardData:
         return self.simulation.costs
 
     @property
+    def scenario_ids(self) -> list[int]:
+        """The simulated scenarios, from the cost rows; empty when the run wrote none."""
+        return [] if self.costs.empty else self.costs["scenario_id"].unique().tolist()
+
+    @property
     def scenario_weights(self) -> ScenarioWeights:
         return self.simulation.scenario_weights
 
