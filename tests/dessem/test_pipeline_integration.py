@@ -51,6 +51,10 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     ENTITY_TYPE_ANTICIPATED_THERMAL,
     InflowLagAudit,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
+    Ptoper,
+    read_ptoper,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     UNDATED,
     AffinePieceRecord,
@@ -398,7 +402,7 @@ class TestPipelineIntegration:
         assert manifest["revision"] == "rv0"
         assert manifest["source_path"] == str(synthetic_source.directory.resolve())
         assert "premises" in manifest
-        assert len(manifest["premises"]) == 22
+        assert len(manifest["premises"]) == 24
         assert "outputs" in manifest
         assert "mapcut" in manifest["outputs"]
         assert "cortdeco" in manifest["outputs"]
@@ -2308,9 +2312,10 @@ class TestInfofcfPlanning:
 
         assert result == 0
         assert phases == list(EXPORT_PHASE_LABELS)
-        assert len(EXPORT_PHASE_LABELS) == 15
+        assert len(EXPORT_PHASE_LABELS) == 16
         assert EXPORT_PHASE_LABELS[4] == "Reading simulation results"
         assert EXPORT_PHASE_LABELS[12] == "Writing infofcf.dat"
+        assert EXPORT_PHASE_LABELS[13] == "Writing ptoper.dat"
 
     def test_bus_without_sb_code_refuses_the_export_before_any_write(
         self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
@@ -2437,11 +2442,16 @@ class TestInfofcfUnwritten:
         assert (output_dir / "mapcut.rv0").exists()
         assert (output_dir / "cortdeco.rv0").exists()
         assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
         [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
         assert unwritten.severity is dx.Severity.WARNING
         assert unwritten.category == "FCF export"
-        assert unwritten.title == "infofcf.dat not written"
-        assert "mapcut.rv0 and cortdeco.rv0 without infofcf.dat" in unwritten.summary
+        assert unwritten.title == "infofcf.dat and ptoper.dat not written"
+        assert (
+            "mapcut.rv0 and cortdeco.rv0 without infofcf.dat and ptoper.dat"
+            in unwritten.summary
+        )
+        assert "FCFFIX GTERF, BENFUT or PTOPER" in unwritten.summary
         [note] = unwritten.notes
         assert note.startswith(problem)
         assert unwritten.table is None
@@ -2452,6 +2462,7 @@ class TestInfofcfUnwritten:
         manifest = _exported_manifest(output_dir)
         assert manifest["status"] == "ok"
         assert "infofcf" not in manifest["outputs"]
+        assert "ptoper" not in manifest["outputs"]
 
     def test_incomplete_simulation_writes_the_pair_only(
         self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
@@ -2472,7 +2483,7 @@ class TestInfofcfUnwritten:
         assert (output_dir / "cortdeco.rv0").exists()
         assert not (output_dir / "infofcf.dat").exists()
         [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
-        assert unwritten.title == "infofcf.dat not written (1)"
+        assert unwritten.title == "infofcf.dat and ptoper.dat not written (1)"
         assert unwritten.notes == []
         assert unwritten.table is not None
         assert unwritten.table.columns == [
@@ -2674,7 +2685,9 @@ class TestInfofcfWritten:
         assert result == 0
 
         assert (with_simulation / "infofcf.dat").exists()
+        assert (with_simulation / "ptoper.dat").exists()
         assert not (without_simulation / "infofcf.dat").exists()
+        assert not (without_simulation / "ptoper.dat").exists()
         for name in ("mapcut.rv0", "cortdeco.rv0"):
             assert (with_simulation / name).read_bytes() == (
                 without_simulation / name
@@ -2713,6 +2726,7 @@ class TestInfofcfWritten:
         assert (output_dir / "cortdeco.rv0").exists()
         assert (output_dir / "infofcf.dat.rejected").exists()
         assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
         assert sorted(p.name for p in output_dir.glob("*.rejected")) == [
             "infofcf.dat.rejected"
         ]
@@ -2804,6 +2818,313 @@ class TestInfofcfWritten:
 
         assert result == 0
         assert _with_code(diagnostics, _GNL_VARIES) == []
+
+
+_PTOPER_VARIES = "dessem-fcf-ptoper-generation-varies"
+_STALE_PTOPER_NOTE = (
+    "An earlier ptoper.dat in the output directory was deleted so that it is "
+    "not read with the new pair."
+)
+# The synthetic stage 0 starts on 2026-01-01 with blocks of 24, 72 and 72 h that
+# generate 50, 55 and 60 MW: (50 * 24 + 55 * 72 + 60 * 72) / 168.
+_STAGE_ZERO_MEAN_MW = 56.43
+
+
+def _earlier_ptoper(output_dir: Path) -> Path:
+    output_dir.mkdir()
+    earlier = output_dir / "ptoper.dat"
+    earlier.write_bytes(b"earlier")
+    return earlier
+
+
+def _read_back_with_other_value(data: bytes) -> tuple[Ptoper, ...]:
+    return (Ptoper(86, 1, 0.0),)
+
+
+def _read_back_unparseable_ptoper(data: bytes) -> tuple[Ptoper, ...]:
+    raise LayoutError("a record that does not read")
+
+
+def _drop_stage_zero_gnl_rows(case_dir: Path) -> None:
+    path = case_dir / "output" / "simulation" / "thermals" / "scenario_id=0001"
+    path = path / "data.parquet"
+    table = pq.read_table(path)
+    keep = [stage != 0 for stage in table["stage_id"].to_pylist()]
+    pq.write_table(table.filter(pa.array(keep)), path)
+
+
+class TestPtoperWritten:
+    """ptoper.dat is written beside infofcf.dat, or not at all."""
+
+    def test_complete_simulation_writes_ptoper(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        data = (output_dir / "ptoper.dat").read_bytes()
+        assert read_ptoper(data) == (Ptoper(86, 1, _STAGE_ZERO_MEAN_MW),)
+        assert data.endswith(b"F" + b" " * 12 + b"56.43")
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "ok"
+        assert manifest["outputs"]["ptoper"] == str(output_dir / "ptoper.dat")
+        assert (output_dir / "infofcf.dat").exists()
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+        assert list(output_dir.glob("ptoper.dat.*")) == []
+
+    def test_blocks_that_generate_differently_warn_with_min_and_max(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            tmp_path / "dessem_fcf",
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        [varies] = _with_code(diagnostics, _PTOPER_VARIES)
+        assert varies.severity is dx.Severity.WARNING
+        assert varies.category == "FCF export"
+        assert varies.title == "GNL generation varies over the first study stage (1)"
+        assert "DESSEM sees one value" in varies.summary
+        assert varies.remediation is None
+        assert varies.table is not None
+        assert varies.table.columns == [
+            "Code",
+            "Name",
+            "Mean (MW)",
+            "Min (MW)",
+            "Max (MW)",
+        ]
+        assert varies.table.rows == [[86, "GNL_A", "56.43", "50.00", "60.00"]]
+        assert varies.table.caption is None
+        wording = json.dumps(varies.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+
+    def test_equal_generation_writes_ptoper_without_a_warning(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 10.0})
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+        data = (output_dir / "ptoper.dat").read_bytes()
+        assert read_ptoper(data) == (Ptoper(86, 1, 10.0),)
+        assert data.endswith(b"F" + b" " * 14 + b"10.")
+
+    def test_unusable_simulation_leaves_both_files_unwritten(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _corrupt_bus_partition(simulated_case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.title == "infofcf.dat and ptoper.dat not written"
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+        assert "ptoper" not in _exported_manifest(output_dir)["outputs"]
+
+    def test_gnl_rows_missing_at_the_first_stage_leave_both_files_unwritten(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _drop_stage_zero_gnl_rows(simulated_case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.table is not None
+        assert unwritten.table.rows == [
+            ["output/simulation/thermals", 100, 0, block, "1"] for block in range(3)
+        ]
+
+    def test_negative_first_stage_mean_leaves_both_files_unwritten(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _generate_gnl_at(simulated_case_dir, {0: -5.0, 1: -5.0})
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            sb_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert (
+            "GNL plant 86 (GNL_A) has a negative mean generation of -5.00 MW in "
+            "the first study stage"
+        ) in unwritten.notes
+
+    def test_force_deletes_an_earlier_ptoper_before_the_pair(
+        self, synthetic_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_ptoper(output_dir)
+        seen: list[bool] = []
+
+        def spy(header: MapcutHeader, path: Path) -> int:
+            seen.append(earlier.exists())
+            return write_mapcut(header, path)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_mapcut",
+            side_effect=spy,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                synthetic_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 0
+        assert seen == [False]
+        assert not earlier.exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.notes[-1] == _STALE_PTOPER_NOTE
+
+    def test_rejected_pair_leaves_no_ptoper(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_ptoper(output_dir)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.cross_check_pair",
+            side_effect=LayoutError("read-back mismatch"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert not earlier.exists()
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes[-1] == _STALE_PTOPER_NOTE
+
+    @pytest.mark.parametrize(
+        "read_back",
+        [
+            pytest.param(_read_back_with_other_value, id="changed_value"),
+            pytest.param(_read_back_unparseable_ptoper, id="unparseable"),
+        ],
+    )
+    def test_failed_ptoper_read_back_keeps_the_pair_and_infofcf(
+        self,
+        simulated_case_dir: Path,
+        sb_source: SourceDeck,
+        tmp_path: Path,
+        read_back: Callable[[bytes], tuple[Ptoper, ...]],
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer.read_ptoper",
+            side_effect=read_back,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert (output_dir / "infofcf.dat").exists()
+        assert (output_dir / "ptoper.dat.rejected").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        assert sorted(p.name for p in output_dir.glob("*.rejected")) == [
+            "ptoper.dat.rejected"
+        ]
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "write ptoper.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.severity is dx.Severity.ERROR
+        assert failed.notes == [
+            "Failed step: write ptoper.dat",
+            "ptoper.dat is kept as ptoper.dat.rejected, so DESSEM cannot read "
+            "it by mistake.",
+        ]
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+
+    def test_ptoper_oserror_leaves_no_ptoper_file(
+        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_ptoper",
+            side_effect=OSError("no space left on device"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                sb_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "infofcf.dat").exists()
+        assert list(output_dir.glob("ptoper.dat*")) == []
+        manifest = _exported_manifest(output_dir)
+        assert manifest["failed_step"] == "write ptoper.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: write ptoper.dat"]
+        assert "ptoper.dat.rejected" not in json.dumps(failed.to_dict())
 
 
 def _delete_scenario_summary(case_dir: Path) -> None:
@@ -2905,4 +3226,5 @@ class TestExportDiagnostics:
             or d.code.startswith("report-")
         ] == []
         assert (output_dir / "infofcf.dat").exists() is written
+        assert (output_dir / "ptoper.dat").exists() is written
         assert len(_with_code(diagnostics, _INFOFCF_UNWRITTEN)) == (0 if written else 1)

@@ -211,6 +211,25 @@ P22 = (
     "says so; an earlier infofcf.dat is deleted before mapcut is written."
 )
 
+P23 = (
+    "P23: ptoper.dat fixes each GNL plant's generation over the DESSEM horizon "
+    "with one PTOPER USIT GERA record per GNL plant, in ascending deck code "
+    "order, from the day of the first study stage's start date at hour 0 to the "
+    "end of the study. The export assumes the DESSEM study starts on that date "
+    "and never reads a DESSEM deck. A case with no GNL plant gets no ptoper.dat."
+)
+
+P24 = (
+    "P24: each PTOPER value is the GNL plant's simulated generation in MW in the "
+    "first study stage: the probability-weighted mean over the scenarios, then "
+    "the mean over the stage's load blocks weighted by their hours, written with "
+    "at most 2 decimals, trailing zeros dropped and -0.00 as 0. A value too wide "
+    "for its column refuses the export, and a mean that writes as negative "
+    "leaves infofcf.dat and ptoper.dat unwritten with a warning. ptoper.dat is "
+    "written with infofcf.dat or not at all, and an earlier ptoper.dat is "
+    "deleted before mapcut is written."
+)
+
 
 PREMISES: tuple[str, ...] = (
     P1,
@@ -235,4 +254,6 @@ PREMISES: tuple[str, ...] = (
     P20,
     P21,
     P22,
+    P23,
+    P24,
 )

@@ -36,7 +36,7 @@ class TestBuildExportManifest:
         )
 
         assert manifest.premises == PREMISES
-        assert len(manifest.premises) == 22
+        assert len(manifest.premises) == 24
 
     def test_failure_manifest(self, tmp_path: Path) -> None:
         manifest = build_export_manifest(

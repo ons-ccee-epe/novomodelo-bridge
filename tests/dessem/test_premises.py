@@ -15,6 +15,8 @@ from novomodelo_bridge.dessem.exporters.fcf.core.premises import (
     P20,
     P21,
     P22,
+    P23,
+    P24,
     PREMISES,
 )
 
@@ -23,8 +25,8 @@ class TestPremises:
     """Test the PREMISES tuple and individual premise constants."""
 
     def test_premises_count(self) -> None:
-        """PREMISES contains exactly 22 premises."""
-        assert len(PREMISES) == 22
+        """PREMISES contains exactly 24 premises."""
+        assert len(PREMISES) == 24
 
     def test_premises_are_strings(self) -> None:
         """All premises are non-empty strings."""
@@ -106,6 +108,22 @@ class TestPremises:
         assert "P6" in P18
 
     def test_infofcf_premises_hold_no_internal_reference(self) -> None:
-        for premise in (P18, P19, P20, P21, P22):
+        for premise in (P18, P19, P20, P21, P22, P23, P24):
             for token in ("epic", "ticket", "plans/", "/home"):
                 assert token not in premise.lower()
+
+    def test_ptoper_premises_follow_the_infofcf_ones(self) -> None:
+        assert P23.startswith("P23: ")
+        assert P24.startswith("P24: ")
+        assert PREMISES[-2:] == (P23, P24)
+
+    def test_p23_never_reads_a_dessem_deck(self) -> None:
+        assert "never reads a DESSEM deck" in P23
+        assert "first study stage's start date" in P23
+        assert "no ptoper.dat" in P23
+
+    def test_p24_weights_by_probability_and_hours(self) -> None:
+        assert "probability-weighted mean over the scenarios" in P24
+        assert "weighted by their hours" in P24
+        assert "first study stage" in P24
+        assert "deleted before mapcut" in P24

@@ -43,6 +43,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     GnlPlant,
     GnlVariation,
     InfofcfOutcome,
+    PtoperVariation,
     SimulationGaps,
     build_infofcf,
 )
@@ -101,6 +102,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     tree_indices,
     written_min_storage_hm3,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import write_ptoper
 from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     PolicyFormatError,
     PolicyManifest,
@@ -612,6 +614,7 @@ EXPORT_PHASE_LABELS: tuple[str, ...] = (
     "Writing cortdeco",
     "Cross-checking pair",
     "Writing infofcf.dat",
+    "Writing ptoper.dat",
     "Writing content CSVs",
     "Writing manifest",
 )
@@ -635,6 +638,7 @@ class OutputPaths:
     cortdeco: Path
     manifest: Path
     infofcf: Path
+    ptoper: Path
     mapcut_content: Path
     cortdeco_content: Path
 
@@ -648,6 +652,7 @@ def _resolve_output_paths(
         cortdeco=output_dir / f"cortdeco.{revision}",
         manifest=output_dir / "export_manifest.json",
         infofcf=output_dir / "infofcf.dat",
+        ptoper=output_dir / "ptoper.dat",
         mapcut_content=content_csv_path(
             output_dir, settings.content_subdirectory, "mapcut_content.csv"
         ),
@@ -829,7 +834,9 @@ class _ExportProgress:
     current_step: str = "create the output directory"
     unvalidated_pair_published: bool = False
     stale_infofcf_removed: bool = False
+    stale_ptoper_removed: bool = False
     infofcf_rejected: bool = False
+    ptoper_rejected: bool = False
 
     @contextmanager
     def step(self, step_name: str, phase: int) -> Generator[None, None, None]:
@@ -843,7 +850,7 @@ class _ExportProgress:
 
 @dataclass(frozen=True)
 class _ExportPlan:
-    """What the binary pair, infofcf.dat, the GNL reports and the content CSVs come from."""
+    """What the binary pair, infofcf.dat, ptoper.dat, the GNL reports and the content CSVs come from."""
 
     pools: dict[int, StageCutPool]
     trunk_pool_ids: tuple[int, ...]
@@ -1051,6 +1058,13 @@ def _plan_export(
     )
 
 
+def _remove_stale(path: Path) -> bool:
+    """Delete *path* if it exists, and say whether it did."""
+    existed = path.exists()
+    path.unlink(missing_ok=True)
+    return existed
+
+
 def _write_validated_pair(
     plan: _ExportPlan, paths: OutputPaths, progress: _ExportProgress
 ) -> tuple[MapcutContents, CortdecoContents]:
@@ -1058,9 +1072,8 @@ def _write_validated_pair(
     with progress.step("write mapcut", 8):
         # Deleted before the pair is marked published, so that a failed deletion
         # does not rename the earlier pair to .rejected in `run_export`.
-        existed = paths.infofcf.exists()
-        paths.infofcf.unlink(missing_ok=True)
-        progress.stale_infofcf_removed = existed
+        progress.stale_infofcf_removed = _remove_stale(paths.infofcf)
+        progress.stale_ptoper_removed = _remove_stale(paths.ptoper)
         progress.unvalidated_pair_published = True
         write_mapcut(plan.header, paths.mapcut)
 
@@ -1124,12 +1137,25 @@ _STALE_INFOFCF_REMOVED_NOTE = (
     "An earlier infofcf.dat in the output directory was deleted so that "
     "it is not read with the new pair."
 )
+_STALE_PTOPER_REMOVED_NOTE = (
+    "An earlier ptoper.dat in the output directory was deleted so that "
+    "it is not read with the new pair."
+)
+
+
+def _stale_removed_notes(progress: _ExportProgress) -> list[str]:
+    notes = []
+    if progress.stale_infofcf_removed:
+        notes.append(_STALE_INFOFCF_REMOVED_NOTE)
+    if progress.stale_ptoper_removed:
+        notes.append(_STALE_PTOPER_REMOVED_NOTE)
+    return notes
 
 
 def _emit_infofcf_unwritten(
-    gaps: SimulationGaps, paths: OutputPaths, stale_removed: bool
+    gaps: SimulationGaps, paths: OutputPaths, stale_notes: Sequence[str]
 ) -> None:
-    """Report an export that wrote the pair without infofcf.dat."""
+    """Report an export that wrote the pair without infofcf.dat and ptoper.dat."""
     table = (
         DiagnosticTable(
             columns=[
@@ -1155,24 +1181,23 @@ def _emit_infofcf_unwritten(
         if gaps.missing
         else None
     )
-    notes = list(gaps.problems)
-    if stale_removed:
-        notes.append(_STALE_INFOFCF_REMOVED_NOTE)
+    notes = [*gaps.problems, *stale_notes]
     emit(
         Diagnostic(
             code="dessem-fcf-infofcf-unwritten",
             severity=Severity.WARNING,
             category="FCF export",
             title=(
-                f"infofcf.dat not written ({len(gaps.missing)})"
+                f"infofcf.dat and ptoper.dat not written ({len(gaps.missing)})"
                 if gaps.missing
-                else "infofcf.dat not written"
+                else "infofcf.dat and ptoper.dat not written"
             ),
             summary=(
                 "The case's simulation output is absent, unreadable or "
                 f"incomplete, so the export wrote {paths.mapcut.name} and "
-                f"{paths.cortdeco.name} without infofcf.dat, and DESSEM reads no "
-                "FCFFIX GTERF or BENFUT record from this export."
+                f"{paths.cortdeco.name} without infofcf.dat and ptoper.dat, and "
+                "DESSEM reads no FCFFIX GTERF, BENFUT or PTOPER record from this "
+                "export."
             ),
             table=table,
             notes=notes,
@@ -1225,6 +1250,42 @@ def _emit_gnl_generation_varies(variation: Sequence[GnlVariation]) -> None:
     )
 
 
+def _emit_ptoper_generation_varies(variation: Sequence[PtoperVariation]) -> None:
+    """Report the GNL plants whose first-stage generation differs between the
+    scenarios or the blocks."""
+    if not variation:
+        return
+    emit(
+        Diagnostic(
+            code="dessem-fcf-ptoper-generation-varies",
+            severity=Severity.WARNING,
+            category="FCF export",
+            title=f"GNL generation varies over the first study stage ({len(variation)})",
+            summary=(
+                "The listed GNL plants generate differently across the simulation "
+                "scenarios or the load blocks of the first study stage, so "
+                "ptoper.dat fixes the mean weighted by scenario probability and "
+                "block hours, and DESSEM sees one value where they differ."
+            ),
+            table=DiagnosticTable(
+                columns=["Code", "Name", "Mean (MW)", "Min (MW)", "Max (MW)"],
+                rows=[
+                    [
+                        plant.code,
+                        plant.name,
+                        format_fixed(plant.mean),
+                        format_fixed(plant.minimum),
+                        format_fixed(plant.maximum),
+                    ]
+                    for plant in variation
+                ],
+                justify=["right", "left", "right", "right", "right"],
+            ),
+        ),
+        logger=_LOG,
+    )
+
+
 def _write_content_csvs(
     plan: _ExportPlan,
     mapcut_contents: MapcutContents,
@@ -1252,6 +1313,7 @@ def _write_success_manifest(
     paths: OutputPaths,
     *,
     infofcf_written: bool,
+    ptoper_written: bool,
 ) -> None:
     """Write the manifest of a completed export."""
     outputs: dict[str, Path] = {
@@ -1260,6 +1322,8 @@ def _write_success_manifest(
     }
     if infofcf_written:
         outputs["infofcf"] = paths.infofcf
+    if ptoper_written:
+        outputs["ptoper"] = paths.ptoper
     if settings.emit_audit_csv:
         outputs["mapcut_content"] = paths.mapcut_content
         outputs["cortdeco_content"] = paths.cortdeco_content
@@ -1310,7 +1374,7 @@ def run_export(
             infofcf = plan.infofcf
             if infofcf.content is None or infofcf.data is None:
                 _emit_infofcf_unwritten(
-                    infofcf.gaps, paths, progress.stale_infofcf_removed
+                    infofcf.gaps, paths, _stale_removed_notes(progress)
                 )
             else:
                 try:
@@ -1320,17 +1384,28 @@ def run_export(
                     raise
                 _emit_gnl_generation_varies(infofcf.gnl_variation)
 
-        with progress.step("write content CSVs", 13):
+        with progress.step("write ptoper.dat", 13):
+            ptoper = plan.infofcf.ptoper
+            if ptoper is not None:
+                try:
+                    write_ptoper(ptoper.data, ptoper.records, paths.ptoper)
+                except LayoutError:
+                    progress.ptoper_rejected = True
+                    raise
+                _emit_ptoper_generation_varies(ptoper.variation)
+
+        with progress.step("write content CSVs", 14):
             if settings.emit_audit_csv:
                 _write_content_csvs(plan, mapcut_contents, cortdeco_contents, paths)
 
-        with progress.step("write export manifest", 14):
+        with progress.step("write export manifest", 15):
             _write_success_manifest(
                 case_dir,
                 source,
                 settings,
                 paths,
                 infofcf_written=plan.infofcf.data is not None,
+                ptoper_written=plan.infofcf.ptoper is not None,
             )
 
         _LOG.info("export completed successfully")
@@ -1350,13 +1425,14 @@ def run_export(
         )
         if progress.infofcf_rejected:
             rejected.append(paths.infofcf)
+        if progress.ptoper_rejected:
+            rejected.append(paths.ptoper)
         notes = [f"Failed step: {progress.current_step}"] + [
             f"{path.name} is kept as {path.name}.rejected, so DESSEM "
             "cannot read it by mistake."
             for path in rejected
         ]
-        if progress.stale_infofcf_removed:
-            notes.append(_STALE_INFOFCF_REMOVED_NOTE)
+        notes += _stale_removed_notes(progress)
         emit(
             Diagnostic(
                 code="dessem-fcf-export-failed",
