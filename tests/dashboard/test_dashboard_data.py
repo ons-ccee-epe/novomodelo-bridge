@@ -28,12 +28,15 @@ from novomodelo_bridge.dashboard.data import (
     DashboardData,
     GenericConstraintData,
     _cut_selection_per_stage,
+    _effective_withdrawal_targets,
     _with_realized_withdrawal,
     _with_total_inflow,
+    load_hydro_flow_inputs,
     load_temporal_context,
 )
 from novomodelo_bridge.novomodelo.constraint_expr import resolve_generic_constraints
 from novomodelo_bridge.novomodelo.hydro_derived import plant_total_inflow
+from novomodelo_bridge.novomodelo.readers import read_novomodelo_hydros
 from tests.conftest import (
     generic_constraint_echo,
     hydro_with_group,
@@ -944,7 +947,8 @@ class TestTotalInflow:
         )
 
         result = _with_total_inflow(
-            case_dir, pl.concat([rows, undated]), load_temporal_context(case_dir)
+            pl.concat([rows, undated]),
+            load_hydro_flow_inputs(case_dir, rows, load_temporal_context(case_dir)),
         )
 
         totals = _total_inflows(result)
@@ -1032,6 +1036,12 @@ def _withdrawals(frame: pl.LazyFrame) -> dict[tuple[int, int], float | None]:
     return {(stage, hydro): value for stage, hydro, value in rows}
 
 
+def _realized_withdrawal(case_dir: Path, rows: pl.LazyFrame) -> pl.LazyFrame:
+    plants = read_novomodelo_hydros(case_dir / "output")
+    targets = _effective_withdrawal_targets(case_dir, plants, rows.collect_schema())
+    return _with_realized_withdrawal(rows, targets)
+
+
 class TestRealizedWithdrawal:
     @pytest.mark.parametrize(
         ("plant_0", "expected"),
@@ -1056,9 +1066,7 @@ class TestRealizedWithdrawal:
     ) -> None:
         case_dir = _write_withdrawal_case(tmp_path, plant_0)
 
-        result = _with_realized_withdrawal(
-            case_dir, _withdrawal_rows(**_WITHDRAWAL_SLACKS)
-        )
+        result = _realized_withdrawal(case_dir, _withdrawal_rows(**_WITHDRAWAL_SLACKS))
 
         assert isinstance(result, pl.LazyFrame)
         assert _withdrawals(result) == expected
@@ -1072,7 +1080,7 @@ class TestRealizedWithdrawal:
             evaporation_violation_neg_m3s=[0.1] * 4,
         )
 
-        result = _with_realized_withdrawal(case_dir, rows).collect()
+        result = _realized_withdrawal(case_dir, rows).collect()
 
         assert "withdrawal_m3s" in result.columns
         assert result["evaporation_m3s"].to_list() == [1.0] * 4
@@ -1087,7 +1095,7 @@ class TestRealizedWithdrawal:
             ]
         )
 
-        result = _with_realized_withdrawal(case_dir, rows)
+        result = _realized_withdrawal(case_dir, rows)
 
         assert "withdrawal_m3s" not in result.collect_schema().names()
 
