@@ -99,17 +99,41 @@ class ScenarioWeights:
         """The *q* quantile of *column*.
 
         Uniform, the linearly interpolated sample quantile. With
-        probabilities, each value sits at the midpoint of its probability
-        mass on the cumulative scale and the quantile interpolates linearly
-        between neighbouring values, clamped to the extreme values.
+        probabilities, the rows of one value share that value's probability
+        mass equally, each tied row taking its tie group's mean probability,
+        so the result depends only on the (value, probability) pairs. Each
+        row sits at the midpoint of its mass on the cumulative scale and the
+        quantile interpolates linearly between neighbouring rows, clamped to
+        the extreme values.
         """
         if self.uniform:
             return pl.col(column).quantile(q, interpolation="linear")
-        valid = pl.col(column).is_not_null()
-        present = pl.col(column).filter(valid)
-        values = present.sort()
-        weights = _valid_weight(column).sort_by(present)
-        position = (weights.cum_sum() - weights / 2) / weights.sum()
+        present = pl.col(column).filter(pl.col(column).is_not_null())
+        weight = _valid_weight(column)
+        # The probability key fixes the summation order of the cumulative sum
+        # across row orders, so equal values still tie to one result.
+        keys = [present, weight]
+        values, weights = present.sort_by(keys), weight.sort_by(keys)
+        cum = weights.cum_sum()
+        run_start = values.ne(values.shift(1)).fill_null(True)
+        run_end = values.ne(values.shift(-1)).fill_null(True)
+        before = pl.when(run_start).then(cum - weights).forward_fill()
+        after = pl.when(run_end).then(cum).backward_fill()
+        # values.len(), not pl.len(): the latter counts the null rows.
+        index = pl.int_range(values.len())
+        first = pl.when(run_start).then(index).forward_fill()
+        last = pl.when(run_end).then(index).backward_fill()
+        mixed = (
+            pl.when(run_start).then(weights).forward_fill()
+            != pl.when(run_end).then(weights).backward_fill()
+        )
+        tie_mean = (after - before) / (last - first + 1)
+        mass = (
+            pl.when(mixed)
+            .then(before + (index - first + 0.5) * tie_mean)
+            .otherwise(cum - weights / 2)
+        )
+        position = mass / weights.sum()
         next_value, next_position = values.shift(-1), position.shift(-1)
         between = (
             pl.when((position <= q) & (next_position > q))

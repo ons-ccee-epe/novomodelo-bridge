@@ -66,6 +66,9 @@ links are cobre-bridge's.
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
   only from its first machine's entry; reconvert and rerun novomodelo.
+- **`dashboard`, `compare decomp` and `compare novomodelo` give the same
+  percentile bands on every run of a case with scenario probabilities**: they
+  could differ between two runs of the same case. Rerun the command.
 
 ## [0.23.2] - 2026-12-09
 
