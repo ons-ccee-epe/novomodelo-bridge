@@ -74,8 +74,16 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def scan_entity(case_dir: Path, entity: str) -> pl.LazyFrame:
-    """Return a LazyFrame scanning all hive-partitioned parquet files for entity.
+#: Scenario ids from the first bound up to, but not including, the second; None
+#: leaves that side open.
+type ScenarioRange = tuple[int | None, int | None]
+
+
+def scan_entity(
+    case_dir: Path, entity: str, *, scenarios: ScenarioRange = (None, None)
+) -> pl.LazyFrame:
+    """Return a LazyFrame scanning all hive-partitioned parquet files for entity,
+    or those of *scenarios* alone.
 
     Returns an empty LazyFrame when the entity directory is missing or
     contains no parquet files, so callers can consume simulation-less cases
@@ -86,6 +94,13 @@ def scan_entity(case_dir: Path, entity: str) -> pl.LazyFrame:
     if not sim_dir.exists() or not any(sim_dir.rglob("*.parquet")):
         return pl.LazyFrame()
     lf = pl.scan_parquet(str(sim_dir / "**" / "*.parquet"), hive_partitioning=True)
+    # On the scan itself: a filter on a frame derived from it opens every
+    # partition once a group_by or a window drops scenario_id from its keys.
+    start, stop = scenarios
+    if start is not None:
+        lf = lf.filter(pl.col("scenario_id") >= start)
+    if stop is not None:
+        lf = lf.filter(pl.col("scenario_id") < stop)
     return without_coupling_auxiliaries(lf)
 
 

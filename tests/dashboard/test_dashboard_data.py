@@ -21,18 +21,22 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from polars.testing import assert_frame_equal
 from typer.testing import CliRunner
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.dashboard.data import (
     DashboardData,
     GenericConstraintData,
+    ScenarioRange,
     _cut_selection_per_stage,
     _effective_withdrawal_targets,
     _with_realized_withdrawal,
     _with_total_inflow,
     load_hydro_flow_inputs,
     load_temporal_context,
+    scan_entity,
+    with_derived_hydro_flows,
 )
 from novomodelo_bridge.novomodelo.constraint_expr import resolve_generic_constraints
 from novomodelo_bridge.novomodelo.hydro_derived import plant_total_inflow
@@ -1256,6 +1260,166 @@ def _add_oversized_solver_sim(case_dir: Path, *, n_rows: int, completed: int) ->
         case_dir / "output" / "simulation" / "metadata.json",
         {"scenarios": {"total": n_rows, "completed": completed, "failed": 0}},
     )
+
+
+_RANGE_SCENARIOS = (0, 1, 2, 3)
+
+
+def _write_range_case(tmp_path: Path) -> Path:
+    """:func:`_write_lagged_case` over four scenarios whose flows all differ, with
+    a third plant below plant 1, pre-filling at stage 0, a station pumping from
+    plant 1 to plant 2, and the withdrawal targets and slacks."""
+    case_dir = _write_lagged_case(tmp_path)
+    _write_json(
+        case_dir / "system" / "hydros.json",
+        {
+            "hydros": [
+                hydro_with_group(0, 0, downstream_id=1, travel_time_hours=360),
+                hydro_with_group(1, 0, downstream_id=2, filling={"start_stage_id": 1}),
+                hydro_with_group(2, 0),
+            ]
+        },
+    )
+    _write_json(
+        case_dir / "system" / "pumping_stations.json",
+        {
+            "pumping_stations": [
+                {"id": 0, "source_hydro_id": 1, "destination_hydro_id": 2}
+            ]
+        },
+    )
+    _write_hydro_bounds(
+        case_dir,
+        [(hydro, stage, 2.0 + hydro) for hydro in (0, 1, 2) for stage in (0, 1)],
+    )
+    keys = {
+        "stage_id": pa.array([0, 0, 0, 1, 1, 1], type=pa.int32()),
+        "block_id": pa.array([0] * 6, type=pa.int32()),
+        "hydro_id": pa.array([0, 1, 2] * 2, type=pa.int32()),
+    }
+    for scenario_id in _RANGE_SCENARIOS:
+        flow = pa.array(
+            [10.0 * (scenario_id + 1) + row for row in range(6)], type=pa.float64()
+        )
+        _write_partition(
+            case_dir,
+            "hydros",
+            scenario_id,
+            {
+                **keys,
+                "incremental_inflow_m3s": flow,
+                "inflow_nonnegativity_slack_m3s": pa.array([0.5] * 6),
+                "diverted_inflow_m3s": pa.array([0.0] * 6),
+                "outflow_m3s": flow,
+                "water_withdrawal_violation_pos_m3s": pa.array([0.0] * 6),
+                "water_withdrawal_violation_neg_m3s": pa.array([0.25] * 6),
+            },
+        )
+        _write_partition(
+            case_dir,
+            "pumping_stations",
+            scenario_id,
+            {
+                "stage_id": pa.array([0, 1], type=pa.int32()),
+                "block_id": pa.array([0, 0], type=pa.int32()),
+                "pumping_station_id": pa.array([0, 0], type=pa.int32()),
+                "pumped_flow_m3s": pa.array([1.0 + scenario_id, 2.0 + scenario_id]),
+            },
+        )
+    return case_dir
+
+
+def _partition(case_dir: Path, entity: str, scenario_id: int) -> Path:
+    simulation = case_dir / "output" / "simulation"
+    return simulation / entity / f"scenario_id={scenario_id:04d}" / "data.parquet"
+
+
+def _write_partition(
+    case_dir: Path, entity: str, scenario_id: int, columns: Mapping[str, pa.Array]
+) -> None:
+    path = _partition(case_dir, entity, scenario_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table(dict(columns)), path)
+
+
+def _derived_flows(
+    case_dir: Path, data: DashboardData, scenarios: ScenarioRange
+) -> pl.DataFrame:
+    return (
+        with_derived_hydro_flows(
+            scan_entity(case_dir, "hydros", scenarios=scenarios),
+            scan_entity(case_dir, "pumping_stations", scenarios=scenarios),
+            data.hydro_flow_inputs,
+        )
+        .collect(engine="streaming")
+        .sort("scenario_id", "stage_id", "block_id", "hydro_id")
+    )
+
+
+_RANGES = [
+    ((None, None), [0, 1, 2, 3]),
+    ((None, 1), [0]),
+    ((1, 3), [1, 2]),
+    ((3, None), [3]),
+]
+
+
+class TestScenarioRange:
+    @pytest.mark.parametrize(("scenarios", "expected"), _RANGES)
+    def test_a_scan_holds_the_scenarios_from_the_first_bound_up_to_the_second(
+        self, tmp_path: Path, scenarios: ScenarioRange, expected: list[int]
+    ) -> None:
+        lf = scan_entity(_write_range_case(tmp_path), "hydros", scenarios=scenarios)
+
+        ids = lf.select(pl.col("scenario_id").unique()).collect()["scenario_id"]
+        assert sorted(ids) == expected
+
+    def test_an_entity_without_output_is_an_empty_frame_over_any_range(
+        self, tmp_path: Path
+    ) -> None:
+        lf = scan_entity(_write_range_case(tmp_path), "thermals", scenarios=(1, 3))
+
+        assert lf.collect().is_empty()
+
+    @pytest.mark.parametrize(("scenarios", "expected"), _RANGES)
+    def test_the_derived_flows_of_a_range_equal_the_whole_case_over_it(
+        self, tmp_path: Path, scenarios: ScenarioRange, expected: list[int]
+    ) -> None:
+        case_dir = _write_range_case(tmp_path)
+        data = DashboardData.load(case_dir)
+
+        batch = _derived_flows(case_dir, data, scenarios)
+
+        whole = data.hydros_lf.collect().sort(
+            "scenario_id", "stage_id", "block_id", "hydro_id"
+        )
+        in_range = whole.filter(pl.col("scenario_id").is_in(expected))
+        assert {
+            "pumped_out_m3s",
+            "pumped_in_m3s",
+            "total_inflow_m3s",
+            "withdrawal_m3s",
+        } <= set(batch.columns)
+        assert_frame_equal(batch, in_range, rel_tol=1e-9, abs_tol=1e-9)
+
+    def test_the_derived_flows_of_a_range_read_no_other_partition_and_no_case_file(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_range_case(tmp_path)
+        data = DashboardData.load(case_dir)
+        expected = _derived_flows(case_dir, data, (1, 3))
+        # polars takes the schema from the first partition, so that one stays whole.
+        for entity in ("hydros", "pumping_stations"):
+            _partition(case_dir, entity, 3).write_bytes(b"not parquet")
+        for path in (*case_dir.glob("*.json"), *case_dir.glob("system/*.json")):
+            path.unlink()
+        (case_dir / "constraints" / "hydro_bounds.parquet").unlink()
+
+        with dx.collect() as found:
+            batch = _derived_flows(case_dir, data, (1, 3))
+
+        assert_frame_equal(batch, expected, rel_tol=1e-9, abs_tol=1e-9)
+        assert found == []
 
 
 class TestDashboardDataHoldsSubstructs:
