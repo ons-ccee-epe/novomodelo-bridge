@@ -1,1 +1,2 @@
 tests/fixtures/dessem_infofcf/*.dat -text
+tests/fixtures/dessem_ptoper/*.dat -text
