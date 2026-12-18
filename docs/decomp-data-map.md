@@ -43,62 +43,61 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 
 ### `system/`
 
-| Arquivo do deck | `buses.json` | `lines.json` | `thermals.json` | `hydros.json` | `hydro_production_models.json` | `hydro_geometry.parquet` | `hydro_energy_productivity.parquet` | `tailrace_curves.parquet` | `non_controllable_sources.json` | `pumping_stations.json` | `energy_contracts.json` |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `dadger.rvN` › `AC` |  |  |  | ● | ● | ● | ● |  |  |  |  |
-| `dadger.rvN` › `CD` | ● | ● |  |  |  |  |  |  |  |  |  |
-| `dadger.rvN` › `CE` |  |  |  |  |  |  |  |  |  |  | ● |
-| `dadger.rvN` › `CI` |  |  |  |  |  |  |  |  |  |  | ● |
-| `dadger.rvN` › `CQ` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `DF` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● | ● | ● |  | ● | ● | ● |
-| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● | ● | ● |  | ● | ● | ● |
-| `dadger.rvN` › `EV` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `FD` |  |  |  | ● | ● |  |  |  |  |  |  |
-| `dadger.rvN` › `FP` |  |  |  |  | ● |  |  |  |  |  |  |
-| `dadger.rvN` › `HQ` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `IA` |  | ● |  |  |  |  |  |  |  |  |  |
-| `dadger.rvN` › `LQ` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `MP` |  |  |  | ● | ● |  |  |  |  |  |  |
-| `dadger.rvN` › `PQ` |  |  |  |  |  |  |  |  | ● |  |  |
-| `dadger.rvN` › `RI` |  | ● |  |  |  |  |  |  |  |  |  |
-| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `UE` |  |  |  |  |  |  |  |  |  | ● |  |
-| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `VA` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `VI` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `VL` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `VM` |  |  |  | ● |  |  |  |  |  |  |  |
-| `dadger.rvN` › `VU` |  |  |  | ● |  |  |  |  |  |  |  |
-| `vazoes.rvN` |  |  |  | ● | ● |  |  |  |  |  |  |
-| `hidr.dat` |  | ● |  | ● | ● | ● | ● |  |  |  |  |
-| `mlt.dat` (opcional) |  |  |  |  | ● |  |  |  |  |  |  |
-| `dadgnl.rvN` › `GL` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |
-| `dadgnl.rvN` › `GS` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |
-| `dadgnl.rvN` › `NL` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |
-| `dadgnl.rvN` › `TG` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |
-| `renovaveis*` (opcional) |  |  |  |  |  |  |  |  | ● |  |  |
-| `polinjus.csv` (opcional) |  |  |  | ● | ● |  |  | ● |  |  |  |
-| `cortesh.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |
+| Arquivo do deck | `buses.json` | `lines.json` | `thermals.json` | `hydros.json` | `hydro_production_models.json` | `hydro_geometry.parquet` | `hydro_energy_productivity.parquet` | `tailrace_curves.parquet` | `non_controllable_sources.json` | `pumping_stations.json` | `energy_contracts.json` | `load_block_factors.parquet` | `load_series.parquet` | `loads.json` |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `dadger.rvN` › `AC` |  |  |  | ● | ● | ● | ● |  |  |  |  |  |  |  |
+| `dadger.rvN` › `CD` | ● | ● |  |  |  |  |  |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `CE` |  |  |  |  |  |  |  |  |  |  | ● |  |  |  |
+| `dadger.rvN` › `CI` |  |  |  |  |  |  |  |  |  |  | ● |  |  |  |
+| `dadger.rvN` › `CQ` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `DF` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● | ● | ● |  | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● | ● | ● |  | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `EV` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `FD` |  |  |  | ● | ● |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `FP` |  |  |  |  | ● |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `HQ` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `IA` |  | ● |  |  |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `LQ` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `MP` |  |  |  | ● | ● |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `PQ` |  |  |  |  |  |  |  |  | ● |  |  |  |  |  |
+| `dadger.rvN` › `RI` |  | ● |  |  |  |  |  |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `UE` |  |  |  |  |  |  |  |  |  | ● |  |  |  |  |
+| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `VA` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `VI` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `VL` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `VM` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `dadger.rvN` › `VU` |  |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `vazoes.rvN` |  |  |  | ● | ● |  |  |  |  |  |  |  |  |  |
+| `hidr.dat` |  | ● |  | ● | ● | ● | ● |  |  |  |  | ● | ● | ● |
+| `mlt.dat` (opcional) |  |  |  |  | ● |  |  |  |  |  |  |  |  |  |
+| `dadgnl.rvN` › `GL` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |  |
+| `dadgnl.rvN` › `GS` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |  |
+| `dadgnl.rvN` › `NL` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |  |
+| `dadgnl.rvN` › `TG` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |  |
+| `renovaveis*` (opcional) |  |  |  |  |  |  |  |  | ● |  |  |  |  |  |
+| `polinjus.csv` (opcional) |  |  |  | ● | ● |  |  | ● |  |  |  |  |  |  |
+| `cortesh.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |  |
 
 ### `scenarios/`
 
-| Arquivo do deck | `inflow_seasonal_stats.parquet` | `external_inflow_scenarios.parquet` | `load_seasonal_stats.parquet` | `load_factors.json` | `external_load_scenarios.parquet` | `non_controllable_stats.parquet` | `non_controllable_factors.json` | `external_ncs_scenarios.parquet` |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `dadger.rvN` › `AC` |  | ● |  |  |  |  |  |  |
-| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `CX` |  | ● |  |  |  |  |  |  |
-| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `PQ` |  |  |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `RI` |  |  | ● | ● | ● |  |  |  |
-| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `vazoes.rvN` |  | ● |  |  | ● |  |  | ● |
-| `hidr.dat` |  | ● | ● | ● | ● |  |  |  |
-| `renovaveis*` (opcional) |  |  |  |  |  | ● | ● | ● |
-| `cortesh.dat` (opcional) |  | ● |  |  |  |  |  |  |
+| Arquivo do deck | `inflow_seasonal_stats.parquet` | `external_inflow_scenarios.parquet` | `non_controllable_stats.parquet` | `non_controllable_factors.json` | `external_ncs_scenarios.parquet` |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| `dadger.rvN` › `AC` |  | ● |  |  |  |
+| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `CX` |  | ● |  |  |  |
+| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `PQ` |  |  | ● | ● | ● |
+| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● |
+| `vazoes.rvN` |  | ● |  |  | ● |
+| `hidr.dat` |  | ● |  |  |  |
+| `renovaveis*` (opcional) |  |  | ● | ● | ● |
+| `cortesh.dat` (opcional) |  | ● |  |  |  |
 
 ### `constraints/`
 
@@ -186,9 +185,8 @@ Critérios de parada (`GP` como gap relativo e `NI` como limite de iterações) 
 | `simulation.selection.method` | — *(constante)* | Sempre `enumerated`: a simulação percorre cada caminho raiz-folha do grafo de nós com a probabilidade do próprio nó. |
 | `simulation.cut_set` | — *(constante)* | Sempre `active`: a simulação usa os cortes ativos ao fim do treinamento. A conversão não ativa seleção de cortes, então todos os cortes gerados no treinamento estão ativos. |
 | `training.scenario_source.inflow.scheme` | — *(constante)* | Sempre `external`: as vazões vêm da árvore explícita em `scenarios/external_inflow_scenarios.parquet`. |
-| `training.scenario_source.load.scheme` | — *(constante)* | Sempre `external`: a carga determinística de `DP` é replicada em `scenarios/external_load_scenarios.parquet`. |
 | `training.scenario_source.ncs.scheme` | — *(constante)* | Sempre `external`: a geração não controlável determinística é replicada em `scenarios/external_ncs_scenarios.parquet`. |
-| `training.scenario_source.seed` | — *(constante)* | Sempre `0`. Com todas as classes externas e seleção enumerada nada é sorteado; o campo é exigido pelo esquema do Novomodelo e o valor é inerte. |
+| `training.scenario_source.seed` | — *(constante)* | Sempre `0`. Com vazão e geração não controlável externas e seleção enumerada nada é sorteado; o campo é exigido pelo esquema do Novomodelo e o valor é inerte. |
 | `training.selection.method` | — *(constante)* | Sempre `enumerated`: o treinamento percorre o tronco determinístico e o leque terminal por completo. |
 | `training.stopping_rules[].type` | — *(constante)* | Duas regras fixas, nesta ordem: `gap` (tolerância relativa) e `iteration_limit`. |
 | `training.stopping_rules[].relative_tolerance` | `dadger.rvN` › `GP` › `gap` | O critério de convergência `GP` do deck, usado como gap relativo (`100 * (Zsup/Zinf - 1) <= GP`, com GP em percentual). O Novomodelo acrescenta por conta própria uma regra de estagnação de limites. |
@@ -539,6 +537,49 @@ Contratos de importação (`CI`) e exportação (`CE`) de energia com os valores
 | `contracts[].limits.min_mw` | `dadger.rvN` › `CI` › `limite_inferior`, `dadger.rvN` › `CE` › `limite_inferior`, `dadger.rvN` › `DP` › `duracao` | `limite_inferior_k` do estágio 1 ponderado pelas horas de patamar (em branco lido como 0). |
 | `contracts[].limits.max_mw` | `dadger.rvN` › `CI` › `limite_superior`, `dadger.rvN` › `CE` › `limite_superior`, `dadger.rvN` › `DP` › `duracao` | `limite_superior_k` do estágio 1 ponderado pelas horas de patamar (em branco lido como 0). |
 
+### `system/load_block_factors.parquet`
+
+**Lê:** `dadger.rvN` (`DP`, `SB`, `CD`, `CT`, `UH`, `DT`, `RI`), `hidr.dat`  
+**Quando:** somente quando ao menos um par (carga, estágio) tem média positiva  
+**Código:** `src/novomodelo_bridge/decomp/load.py`
+
+Perfil por patamar de cada (carga, estágio) com média positiva, ordenado por (carga, estágio, patamar), da carga própria de cada barra (só a demanda `DP`) e da ANDE; um par de média zero (submercado fictício, barra `IV`) não recebe linha.
+
+| Coluna | Origem | Transformação |
+| --- | --- | --- |
+| `load_id` | `dadger.rvN` › `SB` › `codigo_submercado` *(derivado)* | O id da carga em `system/loads.json`: o id 0-based da barra na carga própria e `100 + id da barra` na ANDE. |
+| `stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | Índice 0-based do estágio (`estagio` − 1). |
+| `block_id` | `dadger.rvN` › `DP` › `numero_patamares` *(derivado)* | Índice 0-based do patamar, de 0 a `numero_patamares` − 1, na ordem dos campos `carga`. |
+| `factor` | `dadger.rvN` › `DP` › `carga`, `dadger.rvN` › `DP` › `duracao`, `dadger.rvN` › `RI` › `carga_ande` | `carga_b / média do estágio`, com a mesma carga por patamar usada em `value_mw`: a carga `DP` da barra na carga própria e a `carga_ande` do `RI` na ANDE, cada uma com a sua média e o seu fator, sem soma entre elas; arredondado a `--json-float-digits` algarismos significativos como os campos de ponto flutuante dos JSON; a invariante `Σ_b fator_b·duracao_b = horas do estágio` é verificada antes do arredondamento e uma violação aborta a conversão. |
+
+### `system/load_series.parquet`
+
+**Lê:** `dadger.rvN` (`DP`, `SB`, `CD`, `CT`, `UH`, `DT`, `RI`), `hidr.dat`  
+**Quando:** sempre.  
+**Código:** `src/novomodelo_bridge/decomp/load.py`
+
+Uma linha por carga e estágio com a carga média do estágio, em MW, ordenadas por (carga, estágio); a carga própria de uma barra é só a demanda `DP`, as barras de carga zero (como `IV`) levam linhas com valor 0, e a ANDE tem as suas linhas, com a mesma conta de média.
+
+| Coluna | Origem | Transformação |
+| --- | --- | --- |
+| `load_id` | `dadger.rvN` › `SB` › `codigo_submercado` *(derivado)* | O id da carga em `system/loads.json`: o id 0-based da barra na carga própria e `100 + id da barra` na ANDE. |
+| `stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | Índice 0-based do estágio (`estagio` − 1); o número de patamares do `DP` e o do `RI` devem coincidir com o calendário. |
+| `value_mw` | `dadger.rvN` › `DP` › `carga`, `dadger.rvN` › `DP` › `duracao`, `dadger.rvN` › `RI` › `carga_ande`, `hidr.dat` › `submercado` | Média do estágio ponderada pelas horas dos patamares, `Σ_b carga_b·duracao_b / Σ_b duracao_b`; campo de carga em branco lê 0; a carga própria de uma barra é só a carga `DP` do seu submercado, e uma barra sem linha no `DP` recebe 0. A ANDE é uma linha própria (id `100 + id da barra`, nome `ANDE`), quando Itaipu é operada e o deck tem registro `RI`: a mesma média sobre os MW por patamar do `RI` (herdados adiante entre estágios), na barra do submercado de Itaipu (`submercado` do `hidr`), sem somar à carga `DP` dessa barra. |
+
+### `system/loads.json`
+
+**Lê:** `dadger.rvN` (`DP`, `SB`, `CD`, `CT`, `UH`, `DT`, `RI`), `hidr.dat`  
+**Quando:** sempre.  
+**Esquema:** [loads.schema.json](https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/loads.schema.json) · **Código:** `src/novomodelo_bridge/core/loads.py`
+
+Uma carga própria por barra com estatística de carga (inclusive a barra de transbordo `IV` e as de carga zero), com o id e o nome da barra, só com a demanda `DP` do submercado: a carga do DECOMP é determinística e vai para a série. Quando Itaipu é operada e o deck tem registro `RI`, mais uma carga, a ANDE (`carga_ande`), na barra do submercado de Itaipu, com id `100 + id da barra` e nome `ANDE`, fora da carga própria da barra.
+
+| Campo | Origem | Transformação |
+| --- | --- | --- |
+| `loads[].id` | `dadger.rvN` › `SB` › `codigo_submercado`, `dadger.rvN` › `RI` › `carga_ande` *(derivado)* | Carga própria: o id 0-based da barra (`buses[].id` de `system/buses.json`), o que faz de `load_value(<id da barra>)` a demanda do submercado. ANDE: `100 + id da barra de Itaipu`, o código 1 da ANDE vezes 100 mais o id da barra. |
+| `loads[].name` | `dadger.rvN` › `SB` › `nome_submercado` *(derivado)* | Carga própria: o nome da barra em `system/buses.json` (nome do submercado sem espaços laterais; `IV` para a barra de transbordo). ANDE: `ANDE`. |
+| `loads[].bus_id` | `dadger.rvN` › `SB` › `codigo_submercado`, `hidr.dat` › `submercado` *(derivado)* | O id 0-based da barra da carga: o da própria barra na carga própria, igual a `loads[].id`; na ANDE, o da barra do submercado de Itaipu (`submercado` do `hidr`), que passa a ter duas cargas. |
+
 ### `scenarios/inflow_seasonal_stats.parquet`
 
 **Lê:** `dadger.rvN` (`SB`, `CT`, `UH`, `DP`, `DT`)  
@@ -568,51 +609,6 @@ Tabela identidade (média 0, desvio 1) por usina hidráulica e estágio: sob a c
 | `scenario_id` | `vazoes.rvN` › `cenarios_gerados · cenario` *(derivado)* | 0 em todo estágio do tronco; `cenario` − 1 no estágio terminal. |
 | `hydro_id` | `dadger.rvN` › `UH` › `codigo_usina` *(derivado)* | Id 0-based denso das usinas convertidas, em ordem crescente de `codigo_usina`. Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento, com id `1000 + codigo_usina`. |
 | `value_m3s` | `vazoes.rvN` › `previsoes · coluna do posto`, `vazoes.rvN` › `cenarios_gerados · coluna do posto`, `vazoes.rvN` › `previsoes_com_postos_artificiais · coluna do posto`, `vazoes.rvN` › `cenarios_calculados_com_postos_artificiais · coluna do posto`, `hidr.dat` › `posto`, `dadger.rvN` › `AC` › `NUMPOS · codigo_posto`, `dadger.rvN` › `AC` › `NPOSNW · codigo_posto`, `dadger.rvN` › `UH` › `configuracao_newave`, `cortesh.dat` › `codigos das usinas do corte`, `dadger.rvN` › `CX` › `codigo_newave, codigo_decomp` | Vazão incremental lida diretamente da coluna do posto da usina (`posto` do `hidr`, sobreposto por `AC NUMPOS` quando presente, avaliado no estágio inicial), sem subtração de montante: o arquivo de vazões do DECOMP já é incremental. Um `AC NUMPOS` que varia ao longo do horizonte gera aviso e usa o posto do estágio inicial. Exceção: as usinas marcadas `NW` e a primeira usina operada a jusante de cada uma (o absorvedor) formam um grupo. Se, em toda linha pareada (`previsoes` com `previsoes_com_postos_artificiais` por `estagio`; `cenarios_gerados` com `cenarios_calculados_com_postos_artificiais` por `estagio` e `cenario`), a vazão de operação do absorvedor difere da soma das vazões de acoplamento do grupo em até 1 m³/s e cada usina `NW` tem vazão de operação de no máximo 1 m³/s em valor absoluto, o grupo divide a vazão como o NEWAVE: cada usina `NW` leva a vazão da coluna do seu posto de acoplamento (`AC NPOSNW`, senão `AC NUMPOS`, senão o `posto` do `hidr`, cada um no último estágio) e o absorvedor leva a própria vazão de operação menos a soma dessas vazões. Se a condição falha em alguma linha, o grupo inteiro mantém a vazão de operação e a conversão emite o aviso `decomp-nw-inflow-split-fallback`. Uma usina `NW` sem usina operada a jusante mantém a vazão de operação e consta do mesmo aviso. Uma usina auxiliar de acoplamento leva 0 em todo estágio do tronco; no último estágio leva, por cenário, `y − x + C`: `y` é a coluna do posto de acoplamento da usina em `cenarios_calculados_com_postos_artificiais` (a vazão que a linha do corte lê), `x` a vazão que o caso carrega para ela (0 para uma usina do corte fora do caso) e `C` a menor constante que mantém o valor não negativo, descontada no RHS dos cortes. Os códigos das usinas do corte vêm do `cortesh.dat`, e os componentes do `CX` decidem qual usina leva a linha de um complexo. |
-
-### `scenarios/load_seasonal_stats.parquet`
-
-**Lê:** `dadger.rvN` (`DP`, `SB`, `CT`, `UH`, `DT`, `RI`), `hidr.dat`  
-**Quando:** sempre.  
-**Código:** `src/novomodelo_bridge/decomp/load.py`
-
-Uma linha por barra (inclusive a barra de transbordo `IV`) e estágio, com a carga média do estágio e desvio zero: a carga do DECOMP é determinística.
-
-| Coluna | Origem | Transformação |
-| --- | --- | --- |
-| `bus_id` | `dadger.rvN` › `SB` › `codigo_submercado` *(derivado)* | Id 0-based dos submercados `SB` em ordem crescente de código, seguido da barra de transbordo `IV` (última), criada pelo conversor e ausente do `DP`. |
-| `stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | Índice 0-based do estágio (`estagio` − 1); o número de patamares do `DP` deve coincidir com o calendário. |
-| `mean_mw` | `dadger.rvN` › `DP` › `carga`, `dadger.rvN` › `DP` › `duracao`, `dadger.rvN` › `RI` › `carga_ande`, `hidr.dat` › `submercado` | Média do estágio ponderada pelas horas dos patamares, `Σ_b carga_b·duracao_b / Σ_b duracao_b`; campo de carga em branco lê 0. Quando Itaipu é operada e o `RI` declara `carga_ande`, esse valor por patamar (herdado adiante entre estágios) soma-se à carga `DP` do submercado de Itaipu (`submercado` do `hidr`); uma barra sem linha no `DP` recebe 0. |
-| `std_mw` | — *(constante)* | Sempre 0.0: a carga do DECOMP é determinística, sem espalhamento estocástico. |
-
-### `scenarios/load_factors.json`
-
-**Lê:** `dadger.rvN` (`DP`, `SB`, `CT`, `UH`, `DT`, `RI`), `hidr.dat`  
-**Quando:** sempre.  
-**Esquema:** [load_factors.schema.json](https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/load_factors.schema.json) · **Código:** `src/novomodelo_bridge/decomp/load.py`
-
-Perfil por patamar da carga de cada (barra, estágio) com carga positiva; um par de média zero (submercado fictício, barra `IV`) não recebe entrada.
-
-| Campo | Origem | Transformação |
-| --- | --- | --- |
-| `load_factors[].bus_id` | `dadger.rvN` › `SB` › `codigo_submercado` *(derivado)* | Id 0-based do submercado, o mesmo de `load_seasonal_stats.parquet`; entradas ordenadas por (barra, estágio). |
-| `load_factors[].stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | Índice 0-based do estágio (`estagio` − 1). |
-| `load_factors[].block_factors[].block_id` | `dadger.rvN` › `DP` › `numero_patamares` *(derivado)* | Índice 0-based do patamar, de 0 a `numero_patamares` − 1, na ordem dos campos `carga`. |
-| `load_factors[].block_factors[].factor` | `dadger.rvN` › `DP` › `carga`, `dadger.rvN` › `DP` › `duracao`, `dadger.rvN` › `RI` › `carga_ande` | `carga_b / média do estágio`, com a mesma carga por patamar (inclusive `carga_ande` somada à barra de Itaipu) usada em `mean_mw`; a invariante `Σ_b fator_b·duracao_b = horas do estágio` é verificada e uma violação aborta a conversão. |
-
-### `scenarios/external_load_scenarios.parquet`
-
-**Lê:** `dadger.rvN` (`DP`, `SB`, `CT`, `UH`, `DT`, `RI`), `hidr.dat`, `vazoes.rvN`  
-**Quando:** sempre.  
-**Código:** `src/novomodelo_bridge/decomp/scenarios.py`
-
-Carga determinística replicada nas colunas de cenário da biblioteca de vazões (uma no tronco, a largura do leque no estágio terminal), para que toda classe estocástica seja externa com `scenario_id` coerente.
-
-| Coluna | Origem | Transformação |
-| --- | --- | --- |
-| `stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | Índice 0-based do estágio, herdado de `load_seasonal_stats.parquet`; linhas ordenadas por (estágio, cenário, barra). |
-| `scenario_id` | `vazoes.rvN` › `probabilidades · cenario` *(derivado)* | 0 em todo estágio do tronco; 0..N−1 no estágio terminal, com N igual ao número de cenários com probabilidade declarada para o último estágio em `vazoes`. |
-| `bus_id` | `dadger.rvN` › `SB` › `codigo_submercado` *(derivado)* | O mesmo id de `load_seasonal_stats.parquet`, incluindo a barra de transbordo `IV` (com carga zero). |
-| `value_mw` | `dadger.rvN` › `DP` › `carga`, `dadger.rvN` › `DP` › `duracao`, `dadger.rvN` › `RI` › `carga_ande`, `hidr.dat` › `submercado` | O valor de `mean_mw` de `load_seasonal_stats.parquet` (média do estágio ponderada pelas horas dos patamares, com `carga_ande` somada à barra de Itaipu), repetido sem alteração em cada coluna de cenário do estágio. |
 
 ### `scenarios/non_controllable_stats.parquet`
 
@@ -794,7 +790,7 @@ Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de
 **Quando:** somente quando ao menos uma restrição especial (RE com vários termos ou com termo `FE`, RHQ/RHV ou RHE) não se reduz a um limite de entidade e sobrevive como restrição genérica, quando Itaipu é operada e o `RI` declara `carga_ande` positiva, ou quando alguma restrição do arquivo LIBs de restrições elétricas vale em algum estágio e patamar  
 **Esquema:** [generic_constraints.schema.json](https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/generic_constraints.schema.json) · **Código:** `src/novomodelo_bridge/decomp/converters/constraints.py`
 
-Uma entrada por restrição especial que não se reduz a limite de entidade: `RE` com vários termos (`FU`/`FT`/`FI`/`FE`) ou com termo de contrato (`FE`), `RHQ`/`RHV` com vários termos ou coeficiente não unitário, `RHQ` de termo único cujos limites não têm valor comum com os de outra `RHQ` sobre a mesma variável da mesma usina (cada uma com a sua folga, ao mesmo custo, como no modelo de origem, que viola a mais barata), `RHE` (energia armazenada por REE), emitidas nessa ordem sobre um único espaço de ids. Por último vem `RI_ANDE`, quando Itaipu é operada e o `RI` declara `carga_ande` positiva: a geração de Itaipu na barra do seu submercado, onde fica o grupo de 50 Hz, maior ou igual à carga da ANDE em cada estágio e patamar, pois o DECOMP desconta essa carga da geração de 50 Hz entregue ao submercado, e só esse grupo a atende. Um termo nulo também no DECOMP sai da soma e o resto da restrição é mantido, com nota: `FU` de uma `RE` sobre usina cujo `UH` não traz volume inicial, que o DECOMP não opera (uma `RE` que fica com um só termo vira limite de entidade), e `FI` de uma `RE` sobre par que nenhum `IA` liga; uma restrição sem termo restante é pulada inteira, com aviso. Um termo `FT` de uma `RE` sobre térmica GNL do `dadgnl` sai da soma, e o seu coeficiente vezes a geração comandada no `GL` em cada estágio e patamar é descontado dos limites, como faz o DECOMP; uma `RE` que fica sem termo é pulada, com nota, e um estágio em que o termo vale sem semana `GL` interrompe a conversão, como interrompe o DECOMP. Uma restrição com termo não resolvível (`FU` de usina sem `UH`, `FU` por frequência, `FT` de térmica sem `CT` nem `TG`, `FI` com submercado sem `SB`, `FE` sem contrato `CI`/`CE` com o seu número no seu submercado, `QBOM`/`VBOM` sem estação `UE`, REE sem reservatório de regularização mensal) é pulada inteira, com diagnóstico. Uma restrição `RE`/`HQ`/`HV` sem nenhum coeficiente no seu primeiro estágio interrompe a conversão, como no modelo de origem. Em `HQ` e `HV`, um termo com coeficiente zero em todos os estágios da restrição sai dela, com nota, antes de a conversão decidir entre limite de entidade e restrição genérica; uma restrição que fica sem termo é deixada de fora e, se os seus limites excluem zero em algum estágio, a conversão para com `source-field-parse`. Um registro `CQ`/`CV` sem `tipo` e um termo `QDES`/`VDES` sobre usina sem desvio (sem `desvio` no `hidr.dat` e sem `AC DESVIO`) também param a conversão com `source-field-parse`, nomeando as restrições. Depois de todas essas vêm as restrições do arquivo LIBs de restrições elétricas, em ordem de id, e as expressões nomeadas que elas leem, em `expressions`. Cada restrição do arquivo é dividida em trechos de uma só relação e um só tratamento de violação, e cada trecho é uma restrição genérica que vale só nas suas células (estágio e patamar), contíguas ou não; uma restrição que não vale em nenhuma célula fica de fora, e as que não saem como uma só restrição com o seu código são listadas no diagnóstico informativo `decomp-electrical-restrictions-split`. Cada texto (fórmula, lado de inequação, condição de regra) é analisado e reescrito com espaçamento canônico, sem avaliar, dobrar ou selecionar nada: `ger_usih` → `hydro_generation`, `ger_usit` → `thermal_generation`, `ger_pee` → `non_controllable_generation`, `disp_usih` → `hydro_availability`, `val_demanda` → `bus_load_value`, `ener_comerc` → `contract_import` ou `contract_export` (pelo tipo declarado do contrato), `ener_interc(de, para)` → `line_flow(source_bus=…, target_bus=…)`, `ger_conjh(usina, conjunto)` → `hydro_generation(…, bus=…)` e `se` → `if`; numa condição, `&` e `|` saem como `and` e `or`, os únicos conectivos que o Novomodelo lê. Um número escrito junto da chamada ou do parêntese que multiplica, como em `0.5ger_usih(66)` ou `2 (a + b)`, sai com um `*`; ele deve abrir o seu produto, e um depois de `*` ou `/`, ou junto de um nome sem parênteses, interrompe a conversão. Cada código de entidade vira o id que a conversão deu à entidade: usina operada → id de `system/hydros.json`; térmica de `CT` ou GNL de `dadgnl` → id de `system/thermals.json`; `codigo_pee` → id de `system/non_controllable_sources.json` (a numeração dos parques continua a das séries `PQ`); `codigo_submercado` → id de `system/buses.json`, mais o código 6 → barra de transbordo (IV), salvo quando um submercado declarado já usa o 6; `numero_contrato` → id de `system/energy_contracts.json`; o conjunto de máquinas `n` → a barra do `n`-ésimo grupo, em ordem crescente de id, de `hydros[].unit_groups`, pois o Novomodelo lê a geração de uma usina por barra (Itaipu, código 66: conjunto 1 → a barra do submercado, onde fica o grupo de 50 Hz; 2 → a barra de transbordo (IV), onde fica o grupo de 60 Hz). Nenhum termo recebe argumento de patamar: uma chamada com mais ou menos argumentos do que o seu termo recebe, como uma com argumento de patamar, interrompe a conversão, com a restrição, a expressão ou a regra na mensagem. A carga do sistema, `val_demanda_sin` com ou sem parênteses, não tem termo no Novomodelo e é escrita no lugar como a soma de uma chamada `bus_load_value` por barra a que leva um `codigo_submercado`, uma vez cada, em ordem crescente de id, entre parênteses; com uma só barra, a chamada sozinha. `demanda` e `demanda_sin` são a carga como termo do LP no DECOMP, e o Novomodelo só lê a carga como dado: `demanda` vira `bus_load_value` e `demanda_sin` a mesma soma. Dentro de uma condição (o texto de uma regra de ativação e o primeiro argumento de `se`, com tudo o que está dentro dele) o DECOMP também só lê o valor da carga; fora dela, o DECOMP soma o multiplicador da restrição ao custo marginal de cada submercado cuja carga o termo lê, e o caso não, e o aviso `decomp-electrical-demand-in-cmo` lista cada restrição convertida cuja relação escreve um desses termos fora de condição, diretamente ou pelas expressões que ela cita fora de condição; `val_demanda` ou `val_demanda_sin` lê a mesma carga sem somar o multiplicador. Quando Itaipu é operada e o `RI` declara `carga_ande`, a carga da barra do submercado de Itaipu inclui a ANDE, que no DECOMP fica fora da carga do submercado e da do sistema; por isso todo termo de carga que lê essa barra (`val_demanda` e `demanda` com um código dessa barra, e todo `val_demanda_sin` e `demanda_sin`) é escrito como ele mesmo menos `@carga_ande`, entre parênteses, em restrição, expressão e regra de ativação. Se o arquivo declara um apelido ou uma expressão de nome `carga_ande`, que tomaria o lugar da carga da ANDE, um texto com um desses termos interrompe a conversão: o caso ainda não é convertido. Uma expressão, um apelido ou um termo de dado (`carga_ande`, `peq_*`) citado vira `@nome`, e `re(R)` vira `@restriction_<R>_formula`; os apelidos, os termos de dado e as expressões só de dados vão para `constraints/generic_parameters.json`. Um nome do deck que não é identificador do novomodelo, ou que colide com um parâmetro de outra conversão ou com um nome gerado, tem os caracteres inválidos trocados por `_` e recebe o menor sufixo `_<n>` livre a partir de 2, com o aviso `decomp-electrical-name-sanitized`. Nome ou função desconhecidos, `re(R)` de restrição sem fórmula própria, ciclo entre expressões, dois overrides de mesma precedência na mesma célula e um `se` cujos ramos escrevem termos do LP diferentes ou lhes dão coeficientes diferentes, ou que multiplica ou divide um termo do LP, interrompem a conversão, com a restrição, a expressão ou a regra na mensagem. O manual do DECOMP define a fórmula como expressão linear: um produto de dois termos do LP, uma divisão por uma expressão que lê um termo do LP, uma divisão por zero e um número ou uma operação entre dois números cujo valor não é finito, numa relação, numa condição ou numa expressão ou fórmula `re(R)` que elas leem, interrompem a conversão como texto malformado, com o passo recusado na mensagem; como na comparação dos ramos, só a operação entre dois números é dobrada, e uma divisão por apelido, termo de dado ou expressão só de dados é convertida, qualquer que seja o seu valor. Uma condição só lê dados de entrada, como manda o manual do DECOMP: cargas, apelidos, termos de dado e expressões e fórmulas `re(R)` sem termo do LP. Uma condição que lê um termo do LP, direta ou indiretamente por expressão ou fórmula `re(R)`, interrompe a conversão como texto malformado; `disp_usih` lido numa condição (diretamente, por expressão ou fórmula `re(R)`, ou pelos ramos de um `se`), `disp_usih` que multiplica ou divide um termo do LP e um `se` numa regra de ativação, também numa expressão que a regra lê, interrompem a conversão como texto que o Novomodelo não aceita. A mensagem traz a restrição, a expressão ou a regra, o texto e o termo, depois da referência pela qual ele é lido, quando há uma. Um termo sobre usina que o DECOMP não opera (cujo `UH` não traz volume inicial, ou marcada `NW`) e um `ener_interc` entre submercados que nenhuma linha de intercâmbio liga são nulos também no DECOMP: saem como `0`, o resto do texto é mantido e as notas `decomp-electrical-term-coupling-only-plant` e `decomp-electrical-term-interchange-no-line` listam esses termos. Um `ener_interc` entre submercados que mais de uma linha de intercâmbio liga, como quando o `IA` declara o par nos dois sentidos, interrompe a conversão: o termo ainda não é convertido, pois o Novomodelo recusa um `line_flow` que nomeia as duas barras sobre um par assim. Um termo sobre código sem entidade no caso convertido, ou sobre conjunto de máquinas que a usina não tem, deixa a sua restrição de fora, sem comparar os ramos dos seus `se` nem verificar as suas condições, e o mesmo vale para uma restrição que esses zeros deixam sem termo do LP em todas as suas relações; o aviso `decomp-electrical-bucket-a-unresolved` lista cada uma com os termos que a deixam de fora. Um termo `ger_conjh` sobre conjunto de máquinas cuja barra outro conjunto da mesma usina divide também deixa a restrição de fora, pois o Novomodelo lê a geração de uma usina por barra e não separa os dois conjuntos; o aviso `decomp-electrical-machine-set-shares-bus` lista cada uma com o termo. Um termo conta para cada restrição cujas relações ou regra de ativação o citam, direta ou indiretamente por expressões e fórmulas `re(R)`. Os ramos são comparados como o Novomodelo os compara: com as expressões e as fórmulas `re(R)` que citam incorporadas, só a operação entre dois números dobrada e nada reordenado; um apelido, um termo de dado e uma expressão só de dados são um valor cada. Só saem as expressões e os parâmetros que alguma restrição emitida alcança; os que nenhuma restrição do arquivo alcança são listados no diagnóstico informativo `decomp-electrical-unread-omitted`.
+Uma entrada por restrição especial que não se reduz a limite de entidade: `RE` com vários termos (`FU`/`FT`/`FI`/`FE`) ou com termo de contrato (`FE`), `RHQ`/`RHV` com vários termos ou coeficiente não unitário, `RHQ` de termo único cujos limites não têm valor comum com os de outra `RHQ` sobre a mesma variável da mesma usina (cada uma com a sua folga, ao mesmo custo, como no modelo de origem, que viola a mais barata), `RHE` (energia armazenada por REE), emitidas nessa ordem sobre um único espaço de ids. Por último vem `RI_ANDE`, quando Itaipu é operada e o `RI` declara `carga_ande` positiva: a geração de Itaipu na barra do seu submercado, onde fica o grupo de 50 Hz, maior ou igual à carga da ANDE em cada estágio e patamar, pois o DECOMP desconta essa carga da geração de 50 Hz entregue ao submercado, e só esse grupo a atende. Um termo nulo também no DECOMP sai da soma e o resto da restrição é mantido, com nota: `FU` de uma `RE` sobre usina cujo `UH` não traz volume inicial, que o DECOMP não opera (uma `RE` que fica com um só termo vira limite de entidade), e `FI` de uma `RE` sobre par que nenhum `IA` liga; uma restrição sem termo restante é pulada inteira, com aviso. Um termo `FT` de uma `RE` sobre térmica GNL do `dadgnl` sai da soma, e o seu coeficiente vezes a geração comandada no `GL` em cada estágio e patamar é descontado dos limites, como faz o DECOMP; uma `RE` que fica sem termo é pulada, com nota, e um estágio em que o termo vale sem semana `GL` interrompe a conversão, como interrompe o DECOMP. Uma restrição com termo não resolvível (`FU` de usina sem `UH`, `FU` por frequência, `FT` de térmica sem `CT` nem `TG`, `FI` com submercado sem `SB`, `FE` sem contrato `CI`/`CE` com o seu número no seu submercado, `QBOM`/`VBOM` sem estação `UE`, REE sem reservatório de regularização mensal) é pulada inteira, com diagnóstico. Uma restrição `RE`/`HQ`/`HV` sem nenhum coeficiente no seu primeiro estágio interrompe a conversão, como no modelo de origem. Em `HQ` e `HV`, um termo com coeficiente zero em todos os estágios da restrição sai dela, com nota, antes de a conversão decidir entre limite de entidade e restrição genérica; uma restrição que fica sem termo é deixada de fora e, se os seus limites excluem zero em algum estágio, a conversão para com `source-field-parse`. Um registro `CQ`/`CV` sem `tipo` e um termo `QDES`/`VDES` sobre usina sem desvio (sem `desvio` no `hidr.dat` e sem `AC DESVIO`) também param a conversão com `source-field-parse`, nomeando as restrições. Depois de todas essas vêm as restrições do arquivo LIBs de restrições elétricas, em ordem de id, e as expressões nomeadas que elas leem, em `expressions`. Cada restrição do arquivo é dividida em trechos de uma só relação e um só tratamento de violação, e cada trecho é uma restrição genérica que vale só nas suas células (estágio e patamar), contíguas ou não; uma restrição que não vale em nenhuma célula fica de fora, e as que não saem como uma só restrição com o seu código são listadas no diagnóstico informativo `decomp-electrical-restrictions-split`. Cada texto (fórmula, lado de inequação, condição de regra) é analisado e reescrito com espaçamento canônico, sem avaliar, dobrar ou selecionar nada: `ger_usih` → `hydro_generation`, `ger_usit` → `thermal_generation`, `ger_pee` → `non_controllable_generation`, `disp_usih` → `hydro_availability`, `val_demanda` → `load_value`, `ener_comerc` → `contract_import` ou `contract_export` (pelo tipo declarado do contrato), `ener_interc(de, para)` → `line_flow(source_bus=…, target_bus=…)`, `ger_conjh(usina, conjunto)` → `hydro_generation(…, bus=…)` e `se` → `if`; numa condição, `&` e `|` saem como `and` e `or`, os únicos conectivos que o Novomodelo lê. Um número escrito junto da chamada ou do parêntese que multiplica, como em `0.5ger_usih(66)` ou `2 (a + b)`, sai com um `*`; ele deve abrir o seu produto, e um depois de `*` ou `/`, ou junto de um nome sem parênteses, interrompe a conversão. Cada código de entidade vira o id que a conversão deu à entidade: usina operada → id de `system/hydros.json`; térmica de `CT` ou GNL de `dadgnl` → id de `system/thermals.json`; `codigo_pee` → id de `system/non_controllable_sources.json` (a numeração dos parques continua a das séries `PQ`); `codigo_submercado` → id de `system/buses.json`, mais o código 6 → barra de transbordo (IV), salvo quando um submercado declarado já usa o 6; `numero_contrato` → id de `system/energy_contracts.json`; o conjunto de máquinas `n` → a barra do `n`-ésimo grupo, em ordem crescente de id, de `hydros[].unit_groups`, pois o Novomodelo lê a geração de uma usina por barra (Itaipu, código 66: conjunto 1 → a barra do submercado, onde fica o grupo de 50 Hz; 2 → a barra de transbordo (IV), onde fica o grupo de 60 Hz). Nenhum termo recebe argumento de patamar: uma chamada com mais ou menos argumentos do que o seu termo recebe, como uma com argumento de patamar, interrompe a conversão, com a restrição, a expressão ou a regra na mensagem. A carga do sistema, `val_demanda_sin` com ou sem parênteses, não tem termo no Novomodelo e é escrita no lugar como a soma de uma chamada `load_value` por barra a que leva um `codigo_submercado`, uma vez cada, em ordem crescente de id, entre parênteses; com uma só barra, a chamada sozinha. `demanda` e `demanda_sin` são a carga como termo do LP no DECOMP, e o Novomodelo só lê a carga como dado: `demanda` vira `load_value` e `demanda_sin` a mesma soma. Em todos eles a chamada lê a carga própria da barra, que tem o id da barra. Dentro de uma condição (o texto de uma regra de ativação e o primeiro argumento de `se`, com tudo o que está dentro dele) o DECOMP também só lê o valor da carga; fora dela, o DECOMP soma o multiplicador da restrição ao custo marginal de cada submercado cuja carga o termo lê, e o caso não, e o aviso `decomp-electrical-demand-in-cmo` lista cada restrição convertida cuja relação escreve um desses termos fora de condição, diretamente ou pelas expressões que ela cita fora de condição; `val_demanda` ou `val_demanda_sin` lê a mesma carga sem somar o multiplicador. A ANDE, que no DECOMP fica fora da carga do submercado e da do sistema, é uma carga própria do caso na barra do submercado de Itaipu (id `100 + id da barra`), e nenhum termo de carga a lê: `val_demanda`, `demanda`, `val_demanda_sin` e `demanda_sin` leem só a carga `DP`, em restrição, expressão e regra de ativação, sem desconto. A `carga_ande` segue como termo de dado, escrita como `@carga_ande`; se o arquivo declara um apelido ou uma expressão com esse nome, as fórmulas que o citam leem a declaração e o parâmetro de dado não é criado, com o aviso informativo `decomp-electrical-data-alias-shadowed`. Uma expressão, um apelido ou um termo de dado (`carga_ande`, `peq_*`) citado vira `@nome`, e `re(R)` vira `@restriction_<R>_formula`; os apelidos, os termos de dado e as expressões só de dados vão para `constraints/generic_parameters.json`. Um nome do deck que não é identificador do novomodelo, ou que colide com um parâmetro de outra conversão ou com um nome gerado, tem os caracteres inválidos trocados por `_` e recebe o menor sufixo `_<n>` livre a partir de 2, com o aviso `decomp-electrical-name-sanitized`. Nome ou função desconhecidos, `re(R)` de restrição sem fórmula própria, ciclo entre expressões, dois overrides de mesma precedência na mesma célula e um `se` cujos ramos escrevem termos do LP diferentes ou lhes dão coeficientes diferentes, ou que multiplica ou divide um termo do LP, interrompem a conversão, com a restrição, a expressão ou a regra na mensagem. O manual do DECOMP define a fórmula como expressão linear: um produto de dois termos do LP, uma divisão por uma expressão que lê um termo do LP, uma divisão por zero e um número ou uma operação entre dois números cujo valor não é finito, numa relação, numa condição ou numa expressão ou fórmula `re(R)` que elas leem, interrompem a conversão como texto malformado, com o passo recusado na mensagem; como na comparação dos ramos, só a operação entre dois números é dobrada, e uma divisão por apelido, termo de dado ou expressão só de dados é convertida, qualquer que seja o seu valor. Uma condição só lê dados de entrada, como manda o manual do DECOMP: cargas, apelidos, termos de dado e expressões e fórmulas `re(R)` sem termo do LP. Uma condição que lê um termo do LP, direta ou indiretamente por expressão ou fórmula `re(R)`, interrompe a conversão como texto malformado; `disp_usih` lido numa condição (diretamente, por expressão ou fórmula `re(R)`, ou pelos ramos de um `se`), `disp_usih` que multiplica ou divide um termo do LP e um `se` numa regra de ativação, também numa expressão que a regra lê, interrompem a conversão como texto que o Novomodelo não aceita. A mensagem traz a restrição, a expressão ou a regra, o texto e o termo, depois da referência pela qual ele é lido, quando há uma. Um termo sobre usina que o DECOMP não opera (cujo `UH` não traz volume inicial, ou marcada `NW`) e um `ener_interc` entre submercados que nenhuma linha de intercâmbio liga são nulos também no DECOMP: saem como `0`, o resto do texto é mantido e as notas `decomp-electrical-term-coupling-only-plant` e `decomp-electrical-term-interchange-no-line` listam esses termos. Um `ener_interc` entre submercados que mais de uma linha de intercâmbio liga, como quando o `IA` declara o par nos dois sentidos, interrompe a conversão: o termo ainda não é convertido, pois o Novomodelo recusa um `line_flow` que nomeia as duas barras sobre um par assim. Um termo sobre código sem entidade no caso convertido, ou sobre conjunto de máquinas que a usina não tem, deixa a sua restrição de fora, sem comparar os ramos dos seus `se` nem verificar as suas condições, e o mesmo vale para uma restrição que esses zeros deixam sem termo do LP em todas as suas relações; o aviso `decomp-electrical-bucket-a-unresolved` lista cada uma com os termos que a deixam de fora. Um termo `ger_conjh` sobre conjunto de máquinas cuja barra outro conjunto da mesma usina divide também deixa a restrição de fora, pois o Novomodelo lê a geração de uma usina por barra e não separa os dois conjuntos; o aviso `decomp-electrical-machine-set-shares-bus` lista cada uma com o termo. Um termo conta para cada restrição cujas relações ou regra de ativação o citam, direta ou indiretamente por expressões e fórmulas `re(R)`. Os ramos são comparados como o Novomodelo os compara: com as expressões e as fórmulas `re(R)` que citam incorporadas, só a operação entre dois números dobrada e nada reordenado; um apelido, um termo de dado e uma expressão só de dados são um valor cada. Só saem as expressões e os parâmetros que alguma restrição emitida alcança; os que nenhuma restrição do arquivo alcança são listados no diagnóstico informativo `decomp-electrical-unread-omitted`.
 
 | Campo | Origem | Transformação |
 | --- | --- | --- |
@@ -822,7 +818,7 @@ Uma linha por (restrição genérica, estágio, patamar) com limite em pelo meno
 | `constraint_id` | `dadger.rvN` › `RE` › `codigo_restricao`, `dadger.rvN` › `HQ` › `codigo_restricao`, `dadger.rvN` › `HV` › `codigo_restricao`, `dadger.rvN` › `HE` › `codigo_restricao`, `dadger.rvN` › `RI` › `carga_ande`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA · codigo_restricao`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-INEQUACAO · codigo_restricao`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-INEQUACAO-PERIODO-PATAMAR · codigo_restricao`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-PERIODO-PATAMAR · codigo_restricao`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-DATA-PATAMAR · codigo_restricao`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR · codigo_restricao`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR · codigo_restricao` *(derivado)* | O `constraints[].id` de `generic_constraints.json`; linhas na ordem de emissão das restrições, e as das restrições do arquivo LIBs depois, em ordem de id. |
 | `stage_id` | `dadger.rvN` › `RE` › `estagio_inicial`, `dadger.rvN` › `RE` › `estagio_final`, `dadger.rvN` › `LU` › `estagio`, `dadger.rvN` › `HQ` › `estagio_inicial`, `dadger.rvN` › `HQ` › `estagio_final`, `dadger.rvN` › `LQ` › `estagio`, `dadger.rvN` › `HV` › `estagio_inicial`, `dadger.rvN` › `HV` › `estagio_final`, `dadger.rvN` › `LV` › `estagio`, `dadger.rvN` › `HE` › `estagio`, `dadger.rvN` › `RI` › `carga_ande`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-HORIZONTE-PERIODO · estagio_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-HORIZONTE-PERIODO · estagio_fim`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-HORIZONTE-DATA · data_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-HORIZONTE-DATA · data_fim`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR · estagio_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR · estagio_fim`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR · data_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR · data_fim`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-INEQUACAO-PERIODO-PATAMAR · estagio_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-INEQUACAO-PERIODO-PATAMAR · estagio_fim`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-PERIODO-PATAMAR · estagio_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-PERIODO-PATAMAR · estagio_fim`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-DATA-PATAMAR · data_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-DATA-PATAMAR · data_fim`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO-PERIODO · estagio_inicio`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-TRATAMENTO-VIOLACAO-PERIODO · estagio_fim` *(derivado)* | Índice 0-based (`estagio` − 1). `RE`/`HQ`/`HV`: cada estágio de `estagio_inicial` a `estagio_final`, com o limite `LU`/`LQ`/`LV` esparso herdado adiante (estágios antes da primeira declaração herdam a primeira). `HE`: os estágios com linha `HE`. `RI_ANDE`: os estágios com `carga_ande` positiva em algum patamar. Restrição do arquivo LIBs: os estágios em que o trecho tem célula, dentro do horizonte da restrição (todo o estudo quando ela não declara horizonte) e com o tratamento de violação do trecho (período − 1; no card por data, do estágio que contém a data de início ao que contém a data de fim, inclusive). |
 | `block_id` | `dadger.rvN` › `LU` › `limite_inferior`, `dadger.rvN` › `LQ` › `limite_inferior`, `dadger.rvN` › `DP` › `numero_patamares`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR · patamar`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR · patamar`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-INEQUACAO-PERIODO-PATAMAR · patamar`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-PERIODO-PATAMAR · patamar`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-FORMULA-DATA-PATAMAR · patamar` *(derivado)* | Famílias por patamar (`RE`, `HQ`, `RI_ANDE`): índice 0-based do patamar, limitado ao número de patamares do estágio no calendário (um slot além disso é descartado). Famílias por estágio (`HV`, `HE`): nulo. Restrição do arquivo LIBs: nulo, numa só linha do estágio, quando o trecho vale em todos os patamares do estágio e é uma inequação, ou uma fórmula cujos limites não têm linha de patamar nesse estágio; senão, uma linha por célula, com o índice 0-based do patamar (patamar − 1). Um patamar fora dos patamares do estágio, numa linha de limite ou de override, interrompe a conversão. |
-| `bound_lower` | `dadger.rvN` › `LU` › `limite_inferior`, `dadger.rvN` › `FT` › `coeficiente`, `dadger.rvN` › `LQ` › `limite_inferior`, `dadger.rvN` › `LV` › `limite_inferior`, `dadger.rvN` › `CV` › `coeficiente`, `hidr.dat` › `volume_minimo`, `hidr.dat` › `volume_maximo`, `dadger.rvN` › `AC` › `VOLMIN · volume`, `dadger.rvN` › `AC` › `VOLMAX · volume`, `dadger.rvN` › `HE` › `limite`, `dadger.rvN` › `HE` › `tipo_limite`, `dadger.rvN` › `RI` › `carga_ande`, `dadgnl.rvN` › `GL` › `geracao`, `dadgnl.rvN` › `GL` › `duracao`, `dadgnl.rvN` › `TG` › `inflexibilidade, disponibilidade`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR · limite_inferior`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR · limite_inferior` | `RE`/`HQ`: `limite_inferior` do patamar (nulo quando em branco); numa `RE`, menos o coeficiente vezes a geração comandada de cada termo `FT` sobre térmica GNL do `dadgnl` (média das semanas `GL` do estágio ponderada pela `duracao` do patamar, cada semana limitada à `inflexibilidade` e à `disponibilidade` do `TG` no patamar), termo que sai da soma; um estágio em que o termo vale sem semana `GL` interrompe a conversão. `HV`: `limite_inferior` do `LV` mais `Σ cᵢ·volume_minimo` efetivo das usinas com termo `VARM` no estágio, pois o `LV` é relativo ao volume útil e `hydro_storage` é absoluto; os termos `VDEF`/`VDES`/`VBOM` não deslocam o limite. `HE`: `limite` (MWmês, potência média do estágio) vezes as horas do estágio, em MWh, quando `tipo_limite` = 1 (outro valor trata como absoluto, com aviso); 0.0 com `tipo_limite` = 2, cujo limite está na expressão, nos estágios do registro. O caso prende a térmica GNL só ao compromisso do estágio, não ao `GL` de cada patamar, e seu despacho num patamar pode diferir da geração tirada do limite: a nota `decomp-re-gnl-patamar-values` lista os estágios em que essa geração difere entre patamares. `RI_ANDE`: a `carga_ande` do patamar, herdada adiante entre estágios como na carga do submercado; um patamar sem carga fica sem linha. Restrição do arquivo LIBs: na forma `FORMULA`, o `limite_inferior` da linha de limite do patamar, senão o da linha de todos os patamares do estágio, sem arredondar, com a sentinela ±1E+31 de lado sem limite como nulo; na inequação, nulo, porque a linha só ativa a restrição. |
+| `bound_lower` | `dadger.rvN` › `LU` › `limite_inferior`, `dadger.rvN` › `FT` › `coeficiente`, `dadger.rvN` › `LQ` › `limite_inferior`, `dadger.rvN` › `LV` › `limite_inferior`, `dadger.rvN` › `CV` › `coeficiente`, `hidr.dat` › `volume_minimo`, `hidr.dat` › `volume_maximo`, `dadger.rvN` › `AC` › `VOLMIN · volume`, `dadger.rvN` › `AC` › `VOLMAX · volume`, `dadger.rvN` › `HE` › `limite`, `dadger.rvN` › `HE` › `tipo_limite`, `dadger.rvN` › `RI` › `carga_ande`, `dadgnl.rvN` › `GL` › `geracao`, `dadgnl.rvN` › `GL` › `duracao`, `dadgnl.rvN` › `TG` › `inflexibilidade, disponibilidade`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR · limite_inferior`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR · limite_inferior` | `RE`/`HQ`: `limite_inferior` do patamar (nulo quando em branco); numa `RE`, menos o coeficiente vezes a geração comandada de cada termo `FT` sobre térmica GNL do `dadgnl` (média das semanas `GL` do estágio ponderada pela `duracao` do patamar, cada semana limitada à `inflexibilidade` e à `disponibilidade` do `TG` no patamar), termo que sai da soma; um estágio em que o termo vale sem semana `GL` interrompe a conversão. `HV`: `limite_inferior` do `LV` mais `Σ cᵢ·volume_minimo` efetivo das usinas com termo `VARM` no estágio, pois o `LV` é relativo ao volume útil e `hydro_storage` é absoluto; os termos `VDEF`/`VDES`/`VBOM` não deslocam o limite. `HE`: `limite` (MWmês, potência média do estágio) vezes as horas do estágio, em MWh, quando `tipo_limite` = 1 (outro valor trata como absoluto, com aviso); 0.0 com `tipo_limite` = 2, cujo limite está na expressão, nos estágios do registro. O caso prende a térmica GNL só ao compromisso do estágio, não ao `GL` de cada patamar, e seu despacho num patamar pode diferir da geração tirada do limite: a nota `decomp-re-gnl-patamar-values` lista os estágios em que essa geração difere entre patamares. `RI_ANDE`: a `carga_ande` do patamar, herdada adiante entre estágios como na carga ANDE de `system/load_series.parquet`; um patamar sem carga fica sem linha. Restrição do arquivo LIBs: na forma `FORMULA`, o `limite_inferior` da linha de limite do patamar, senão o da linha de todos os patamares do estágio, sem arredondar, com a sentinela ±1E+31 de lado sem limite como nulo; na inequação, nulo, porque a linha só ativa a restrição. |
 | `bound_upper` | `dadger.rvN` › `LU` › `limite_superior`, `dadger.rvN` › `FT` › `coeficiente`, `dadger.rvN` › `LQ` › `limite_superior`, `dadger.rvN` › `LV` › `limite_superior`, `dadger.rvN` › `CV` › `coeficiente`, `hidr.dat` › `volume_minimo`, `dadger.rvN` › `AC` › `VOLMIN · volume`, `dadger.rvN` › `RI` › `carga_ande`, `dadgnl.rvN` › `GL` › `geracao`, `dadgnl.rvN` › `GL` › `duracao`, `dadgnl.rvN` › `TG` › `inflexibilidade, disponibilidade`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-PERIODO-PATAMAR · limite_superior`, `lib_restricao-eletrica-especial*.csv` › `RESTRICAO-ELETRICA-LIMITES-FORMULA-DATA-PATAMAR · limite_superior` | `RE`/`HQ`: `limite_superior` do patamar (nulo quando em branco), com o mesmo desconto da geração GNL comandada que `bound_lower` numa `RE`. `HV`: `limite_superior` do `LV` mais o mesmo deslocamento `Σ cᵢ·volume_minimo` efetivo. `HE`: sempre nulo, o `limite` é só inferior. `RI_ANDE`: nulo. Restrição do arquivo LIBs: como `bound_lower`, com o `limite_superior`. |
 
 ### `constraints/generic_parameters.json`
@@ -842,7 +838,7 @@ Declara, para cada usina convertida, os parâmetros calculados pelo Novomodelo `
 | `scalar_parameters[].computed_spec.hydro_id` | `dadger.rvN` › `UH` › `codigo_usina` *(derivado)* | Id 0-based da usina a que o parâmetro calculado se refere. |
 | `scalar_parameters[].values[][]` | `dadger.rvN` › `HE` › `tipo_limite`, `dadger.rvN` › `HE` › `limite`, `dadger.rvN` › `FU` › `coeficiente`, `dadger.rvN` › `FU` › `estagio`, `dadger.rvN` › `FT` › `coeficiente`, `dadger.rvN` › `FT` › `estagio`, `dadger.rvN` › `FI` › `coeficiente`, `dadger.rvN` › `FI` › `estagio`, `dadger.rvN` › `FE` › `coeficiente`, `dadger.rvN` › `FE` › `estagio`, `dadger.rvN` › `CQ` › `coeficiente`, `dadger.rvN` › `CQ` › `estagio`, `dadger.rvN` › `CV` › `coeficiente`, `dadger.rvN` › `CV` › `estagio`, `dadger.rvN` › `AC` › `JUSENA`, `hidr.dat` › `produtibilidade_especifica`, `hidr.dat` › `volume_minimo`, `hidr.dat` › `volume_maximo` *(derivado; condicional: somente nas entradas `per_stage` (`pct_rhe{código}`, `coef_…` e `rho_eq_mwh_plant{código}`))* | Pares [estágio, valor] para todos os estágios. `pct_rhe{código}`: o `limite` (%) do `HE` dividido por 100 nos estágios do registro, 0 nos demais. `coef_…`: o coeficiente do termo declarado no estágio mais recente até aquele estágio, 0 antes da primeira declaração do termo, como o modelo de origem lê. `rho_eq_mwh_plant{código}`: a produtibilidade da usina fora da configuração que um `AC JUSENA` põe na cadeia energética (como COMP PAF-MOX), calculada como a de uma usina operada, em MWh/hm³ (× 10⁶/3600). |
 | `scalar_parameters[].expression` | `dadger.rvN` › `UH` › `codigo_ree`, `dadger.rvN` › `AC` › `JUSENA`, `dadger.rvN` › `EZ` › `codigo_usina`, `dadger.rvN` › `EZ` › `volume`, `hidr.dat` › `codigo_usina_jusante`, `dadger.rvN` › `AC` › `NUMJUS`, `lib_restricao-eletrica-especial*.csv` › `EXPRESSAO-ELETRICA · formula` *(derivado; condicional: somente nas entradas `expression`, de reservatórios cuja cadeia energética difere da rota hídrica ou é cortada por um registro `EZ` e de expressões elétricas só de dados)* | Aritmética sobre os parâmetros calculados. A cadeia energética de uma usina segue o `AC JUSENA` onde declarado e, nas demais, a jusante operada (`codigo_usina_jusante` com `AC NUMJUS`). Um reservatório com registro `EZ` tem a cadeia cortada onde ela sai do seu REE; sem registro `EZ` próprio, a cadeia vai até o fim, qualquer que seja o registro das demais usinas. `rho_chain_mwh_h{id}`: soma dos `@rho_eq_mwh_h<c>` das usinas da cadeia (e de `@rho_eq_mwh_plant<código>` para usina fora da configuração), com o trecho final que coincide com a rota hídrica do `hydros.json` lido como `@rho_acum_mwh_h<c>`; uma cadeia de uma só usina usa o `@rho_eq_mwh_h<id>` direto. `earm_max_chain_mwh_h{id}`: `(@max_storage_h{id} - @min_storage_h{id}) * <produtibilidade>`. `earm_max_ez_mwh_h{id}`: `<EZ / 100> * (@max_storage_h{id} - @min_storage_h{id}) * <produtibilidade da cadeia da primeira usina abaixo do corte>`, com o fator omitido quando o `EZ` é 100. Expressão elétrica: a fórmula traduzida como em `generic_constraints.json`, só com números, sinais, parênteses, `+ - * /` e `@nome` de apelidos, termos de dado e outras expressões só de dados; um ciclo entre expressões interrompe a conversão. |
-| `scalar_parameters[].block_values[][]` | `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · estagio_inicio`, `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · estagio_fim`, `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · patamar`, `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · valor`, `dadger.rvN` › `RI` › `carga_ande`, `dadger.rvN` › `PQ` › `geracao_k`, `dadger.rvN` › `DP` › `numero_patamares` *(derivado; condicional: somente nas entradas `per_stage_block`, dos apelidos e termos de dado elétricos)* | Triplas [estágio, patamar, valor], 0-based, para todo estágio e patamar do estudo. Apelido: o valor do patamar ou, sem ele, o valor de todos os patamares do estágio (`patamar` em branco); uma linha que cobre vários períodos vale em cada estágio do intervalo. `carga_ande`: os MW do `RI` (`carga_ande_k`); `peq_*`: os MW do `PQ` (`geracao_k`, em branco lido como 0); ambos herdam adiante o último estágio declarado. Uma célula sem valor que alguma restrição lê interrompe a conversão, com o nome e as células na mensagem; uma célula sem valor que nenhuma restrição lê é escrita como 0.0, com o aviso `decomp-electrical-unread-cells-filled`. A carga da ANDE continua somada ao barramento do submercado de Itaipu em `scenarios/load_*`; o parâmetro só fornece o valor às fórmulas. |
+| `scalar_parameters[].block_values[][]` | `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · estagio_inicio`, `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · estagio_fim`, `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · patamar`, `lib_restricao-eletrica-especial*.csv` › `ALIAS-ELETRICO-VALOR-PERIODO-PATAMAR · valor`, `dadger.rvN` › `RI` › `carga_ande`, `dadger.rvN` › `PQ` › `geracao_k`, `dadger.rvN` › `DP` › `numero_patamares` *(derivado; condicional: somente nas entradas `per_stage_block`, dos apelidos e termos de dado elétricos)* | Triplas [estágio, patamar, valor], 0-based, para todo estágio e patamar do estudo. Apelido: o valor do patamar ou, sem ele, o valor de todos os patamares do estágio (`patamar` em branco); uma linha que cobre vários períodos vale em cada estágio do intervalo. `carga_ande`: os MW do `RI` (`carga_ande_k`); `peq_*`: os MW do `PQ` (`geracao_k`, em branco lido como 0); ambos herdam adiante o último estágio declarado. Uma célula sem valor que alguma restrição lê interrompe a conversão, com o nome e as células na mensagem; uma célula sem valor que nenhuma restrição lê é escrita como 0.0, com o aviso `decomp-electrical-unread-cells-filled`. A ANDE é, além disso, uma carga própria do caso em `system/loads.json` (id `100 + id da barra`, na barra do submercado de Itaipu), fora da carga que `val_demanda` e `demanda` leem; o parâmetro só fornece o valor às fórmulas e não é uma segunda carga. |
 
 ### `boundary/`
 
@@ -1006,7 +1002,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `CD`
 
-**Estado:** convertido em parte. **Lido por:** `constraints/generic_constraint_bounds.parquet`, `constraints/generic_constraints.json`, `constraints/penalty_overrides_bus_deficit.parquet`, `penalties.json`, `system/buses.json`, `system/lines.json`.
+**Estado:** convertido em parte. **Lido por:** 9 arquivos gerados; ver a visão geral.
 
 - `custo` → `penalties.json` › `bus.deficit_segments[].cost`
 - `custo` → `penalties.json` › `hydro.storage_violation_below_cost`
@@ -1230,13 +1226,13 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `numero_patamares` → `constraints/hydro_unit_group_bounds.parquet` › `block_id`
 - `duracao_patamar` → `constraints/hydro_unit_group_bounds.parquet` › `max_turbined_m3s`
 - `estagio` → `scenarios/inflow_seasonal_stats.parquet` › `stage_id`
-- `estagio` → `scenarios/load_seasonal_stats.parquet` › `stage_id`
-- `carga` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `duracao` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `estagio` → `scenarios/load_factors.json` › `load_factors[].stage_id`
-- `numero_patamares` → `scenarios/load_factors.json` › `load_factors[].block_factors[].block_id`
-- `carga` → `scenarios/load_factors.json` › `load_factors[].block_factors[].factor`
-- `duracao` → `scenarios/load_factors.json` › `load_factors[].block_factors[].factor`
+- `estagio` → `system/load_series.parquet` › `stage_id`
+- `carga` → `system/load_series.parquet` › `value_mw`
+- `duracao` → `system/load_series.parquet` › `value_mw`
+- `estagio` → `system/load_block_factors.parquet` › `stage_id`
+- `numero_patamares` → `system/load_block_factors.parquet` › `block_id`
+- `carga` → `system/load_block_factors.parquet` › `factor`
+- `duracao` → `system/load_block_factors.parquet` › `factor`
 - `estagio` → `scenarios/non_controllable_stats.parquet` › `stage_id`
 - `duracao` → `scenarios/non_controllable_stats.parquet` › `mean`
 - `estagio` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].stage_id`
@@ -1244,9 +1240,6 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `duracao` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].block_factors[].factor`
 - `estagio` → `scenarios/external_ncs_scenarios.parquet` › `stage_id`
 - `duracao` → `scenarios/external_ncs_scenarios.parquet` › `availability_factor`
-- `estagio` → `scenarios/external_load_scenarios.parquet` › `stage_id`
-- `carga` → `scenarios/external_load_scenarios.parquet` › `value_mw`
-- `duracao` → `scenarios/external_load_scenarios.parquet` › `value_mw`
 - `numero_patamares` → `constraints/generic_constraint_bounds.parquet` › `block_id`
 
 ### `dadger.rvN` › `DT`
@@ -1666,9 +1659,9 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `geracao_minima_60_hz` → `constraints/hydro_unit_group_bounds.parquet` › `min_generation_mw`
 - `geracao_maxima_50_hz` → `constraints/hydro_unit_group_bounds.parquet` › `max_generation_mw`
 - `geracao_maxima_60_hz` → `constraints/hydro_unit_group_bounds.parquet` › `max_generation_mw`
-- `carga_ande` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `carga_ande` → `scenarios/load_factors.json` › `load_factors[].block_factors[].factor`
-- `carga_ande` → `scenarios/external_load_scenarios.parquet` › `value_mw`
+- `carga_ande` → `system/loads.json` › `loads[].id`
+- `carga_ande` → `system/load_series.parquet` › `value_mw`
+- `carga_ande` → `system/load_block_factors.parquet` › `factor`
 - `carga_ande` → `constraints/generic_constraints.json` › `constraints[].id`
 - `carga_ande` → `constraints/generic_constraints.json` › `constraints[].name`
 - `carga_ande` → `constraints/generic_constraints.json` › `constraints[].description`
@@ -1699,9 +1692,11 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `codigo_submercado` → `system/lines.json` › `lines[].exchange_cost`
 - `nome_submercado` → `constraints/generic_parameters.json` › `scalar_parameters[].name`
 - `codigo_submercado` → `system/hydros.json` › `hydros[].unit_groups[].bus_id`
-- `codigo_submercado` → `scenarios/load_seasonal_stats.parquet` › `bus_id`
-- `codigo_submercado` → `scenarios/load_factors.json` › `load_factors[].bus_id`
-- `codigo_submercado` → `scenarios/external_load_scenarios.parquet` › `bus_id`
+- `codigo_submercado` → `system/loads.json` › `loads[].id`
+- `nome_submercado` → `system/loads.json` › `loads[].name`
+- `codigo_submercado` → `system/loads.json` › `loads[].bus_id`
+- `codigo_submercado` → `system/load_series.parquet` › `load_id`
+- `codigo_submercado` → `system/load_block_factors.parquet` › `load_id`
 
 ### `dadger.rvN` › `TE`
 
@@ -1859,7 +1854,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `vazoes.rvN`
 
-**Estado:** convertido em parte. **Lido por:** 10 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 9 arquivos gerados; ver a visão geral.
 
 Árvore de cenários de vazão gerada pelo GEVAZP. O conversor lê probabilidades, previsões, cenários gerados e observações, mais as colunas de acoplamento das usinas marcadas `NW`; as seções abaixo ficam de fora ou são lidas só em parte.
 
@@ -1893,7 +1888,6 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `previsoes_com_postos_artificiais · coluna do posto` → `scenarios/external_inflow_scenarios.parquet` › `value_m3s`
 - `cenarios_calculados_com_postos_artificiais · coluna do posto` → `scenarios/external_inflow_scenarios.parquet` › `value_m3s`
 - `probabilidades · cenario` → `scenarios/external_ncs_scenarios.parquet` › `scenario_id`
-- `probabilidades · cenario` → `scenarios/external_load_scenarios.parquet` › `scenario_id`
 - `previsoes_com_postos_artificiais` — *adiado.* Previsões incluindo os postos artificiais de acoplamento. Lidas só para dividir a vazão de um grupo de usinas marcadas `NW` como o NEWAVE a divide (`value_m3s` de `scenarios/external_inflow_scenarios.parquet`, com o aviso `decomp-nw-inflow-split-fallback` quando a divisão não vale); as colunas dos demais postos não são convertidas.
 - `cenarios_calculados_com_postos_artificiais` — *adiado.* Cenários gerados incluindo postos artificiais. Lidos para o mesmo fim, nos estágios mensais do tronco e no leque terminal, e, no leque terminal, para a vazão das usinas auxiliares de acoplamento (`value_m3s` de `scenarios/external_inflow_scenarios.parquet`).
 - `numero_aberturas_estagios` — *não lido.* Número de aberturas por estágio. Não lido: a forma da árvore é deduzida dos próprios cenários e das probabilidades.
@@ -2115,8 +2109,8 @@ Cadastro binário das hidrelétricas, compartilhado com o NEWAVE. As colunas aba
 - `maquinas_conjunto_1..5` → `constraints/hydro_unit_group_bounds.parquet` › `max_generation_mw`
 - `potencia_nominal_conjunto_1..5` → `constraints/hydro_unit_group_bounds.parquet` › `max_generation_mw`
 - `posto` → `scenarios/external_inflow_scenarios.parquet` › `value_m3s`
-- `submercado` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `submercado` → `scenarios/external_load_scenarios.parquet` › `value_mw`
+- `submercado` → `system/loads.json` › `loads[].bus_id`
+- `submercado` → `system/load_series.parquet` › `value_mw`
 - `codigo_usina_jusante` → `constraints/generic_constraints.json` › `constraints[].expression`
 - `produtibilidade_especifica` → `constraints/generic_constraints.json` › `constraints[].slack.penalty`
 - `a0_volume_cota … a4_volume_cota` → `constraints/generic_constraints.json` › `constraints[].slack.penalty`

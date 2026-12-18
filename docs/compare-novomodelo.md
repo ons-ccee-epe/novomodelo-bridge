@@ -49,13 +49,18 @@ From the case directory that holds the output, which is its parent, it reads:
 - `constraints/hydro_bounds.parquet`, `constraints/thermal_bounds.parquet`,
   `constraints/pumping_bounds.parquet` and `constraints/line_bounds.parquet`;
 - `system/pumping_stations.json`;
-- `constraints/generic_constraints.json`;
-- `scenarios/load_seasonal_stats.parquet`.
+- `constraints/generic_constraints.json`.
 
 A `system/` file is looked up in the case directory, then in the output
 directory, then in the parent of the case directory. Every file other than
 `hydros.json` and `buses.json` is optional: [Results missing in one
 output](#results-missing-in-one-output) says what an absent one costs.
+
+A bus is a real bus, a market as against an accounting node such as a
+transshipment bus, when its `load_mw` in `simulation/buses` is above 0 in some
+row. The `bus` and `bus-net-import` sections need that column in both outputs:
+when either output's `simulation/buses` lacks `load_mw`, both sections are left
+out of the comparison and the `section-unavailable` warning names the column.
 
 The bound lines of the plant detail follow [the DECOMP
 guide](decomp.md#comparing-results) and do not depend on the `hydro-bounds`
@@ -127,7 +132,7 @@ listed below and the two final-bound rows described under
 | `system-spillage` | The energy the whole system spills: total, reservoirs and run-of-river plants. | Yes |
 | `thermal` | Generation of each thermal plant. | Yes |
 | `bus` | Spot price and deficit of each bus. | Yes |
-| `bus-net-import` | Net import of each bus: the flow its lines carry in less the flow they carry out. | Yes |
+| `bus-net-import` | Net import of each real bus: the flow its lines carry in less the flow they carry out. | Yes |
 | `line` | Net flow of each line, positive from its source bus to its target bus. | Yes |
 | `line-limits` | The per-stage direct and reverse limits of each line from `constraints/line_bounds.parquet`. | No |
 | `energy-balance` | Hydro and thermal generation, deficit, excess and net load, by bus. | No |

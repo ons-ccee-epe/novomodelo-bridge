@@ -672,18 +672,18 @@ class TestElectricFormula:
         [
             (
                 "ger_usih(66) - demanda(1) + 100",
-                "hydro_generation(0) - bus_load_value(0) + 100",
+                "hydro_generation(0) - load_value(0) + 100",
                 ("demanda(1)",),
             ),
             (
                 "ger_usih(66) - val_demanda(2)",
-                "hydro_generation(0) - bus_load_value(1)",
+                "hydro_generation(0) - load_value(1)",
                 (),
             ),
             (
                 "ger_usih(66) - demanda_sin",
-                "hydro_generation(0) - (bus_load_value(0) + bus_load_value(1) "
-                "+ bus_load_value(2) + bus_load_value(3) + bus_load_value(4))",
+                "hydro_generation(0) - (load_value(0) + load_value(1) "
+                "+ load_value(2) + load_value(3) + load_value(4))",
                 ("demanda_sin",),
             ),
         ],
@@ -703,11 +703,11 @@ class TestElectricFormula:
         [
             (
                 "ger_usih(66) + se(demanda(1) > 10, 100, 0)",
-                "hydro_generation(0) + if(bus_load_value(0) > 10, 100, 0)",
+                "hydro_generation(0) + if(load_value(0) > 10, 100, 0)",
             ),
             (
                 "se(demanda(1) > 10, 2ger_usih(66) + 100, 2ger_usih(66))",
-                "if(bus_load_value(0) > 10, 2 * hydro_generation(0) + 100, "
+                "if(load_value(0) > 10, 2 * hydro_generation(0) + 100, "
                 "2 * hydro_generation(0))",
             ),
         ],
@@ -1425,7 +1425,7 @@ class TestConvertElectricConstraintsEmission:
 
         assert result is not None
         assert {c["expression"] for c in result.constraints} == {
-            "hydro_generation(0) - bus_load_value(0) + 100"
+            "hydro_generation(0) - load_value(0) + 100"
         }
         rows = result.bounds.to_pylist()
         assert sorted(
@@ -1536,7 +1536,7 @@ class TestConvertElectricConstraintsEmission:
 
         assert result is not None
         assert {c["expression"] for c in result.constraints} == {
-            "hydro_generation(0) - bus_load_value(0) + 100"
+            "hydro_generation(0) - load_value(0) + 100"
         }
         assert sorted(
             (r["stage_id"], r["block_id"], r["bound_upper"])

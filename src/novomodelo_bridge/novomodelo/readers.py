@@ -2859,36 +2859,151 @@ def read_novomodelo_hydro_bus_labels(
     return {hid: frozenset(buses) for hid, buses in result.items()}
 
 
-def read_novomodelo_load_bus_ids(novomodelo_output_dir: Path) -> frozenset[int]:
-    """Return the buses with a positive mean load at one stage or more.
+_LOADS_FILE = "system/loads.json"
+_LOAD_SERIES_FILE = "system/load_series.parquet"
+_LOAD_STATS_FILE = "scenarios/load_seasonal_stats.parquet"
 
-    A bus with zero load at every stage of
-    ``scenarios/load_seasonal_stats.parquet`` is an accounting node, such as
-    a transshipment bus, rather than a market. Absent file: empty set.
+_LOAD_SERIES_SCHEMA = pl.Schema(
+    {"load_id": pl.Int32, "stage_id": pl.Int32, "value_mw": pl.Float64}
+)
+
+
+def read_novomodelo_loads(novomodelo_output_dir: Path) -> list[dict]:
+    """The loads of the case's ``system/loads.json`` (``id``, ``name``,
+    ``bus_id``), in file order; an absent file is a case without loads.
+
+    Raises:
+        NovomodeloReadError: the file does not parse, or holds no list of loads
+            each with an integer ``id`` and ``bus_id``.
     """
-    path = (
-        case_dir_for(novomodelo_output_dir)
-        / "scenarios"
-        / "load_seasonal_stats.parquet"
-    )
-    if not path.exists():
+    path = case_dir_for(novomodelo_output_dir) / _LOADS_FILE
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise NovomodeloReadError(f"Failed to read {_LOADS_FILE}: {path}") from exc
+    loads = data.get("loads") if isinstance(data, dict) else None
+    if not isinstance(loads, list) or not all(
+        isinstance(load, dict)
+        and type(load.get("id")) is int
+        and type(load.get("bus_id")) is int
+        for load in loads
+    ):
+        raise NovomodeloReadError(
+            f"{_LOADS_FILE} holds no list of loads with an id and a bus_id: {path}"
+        )
+    return loads
+
+
+def _read_load_parquet(path: Path, columns: list[str]) -> pl.DataFrame:
+    try:
+        return pl.read_parquet(path, columns=columns)
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        raise NovomodeloReadError(f"Failed to read {path.name}: {path}") from exc
+
+
+def read_novomodelo_load_series(novomodelo_output_dir: Path) -> pl.DataFrame:
+    """The case's ``system/load_series.parquet`` (``load_id``, ``stage_id``,
+    ``value_mw``); an absent file is an empty frame of that schema.
+
+    Raises:
+        NovomodeloReadError: the file is unreadable or lacks one of the columns.
+    """
+    path = case_dir_for(novomodelo_output_dir) / _LOAD_SERIES_FILE
+    if not path.is_file():
+        return pl.DataFrame(schema=_LOAD_SERIES_SCHEMA)
+    return _read_load_parquet(path, list(_LOAD_SERIES_SCHEMA))
+
+
+def _simulated_load_bus_ids(novomodelo_output_dir: Path) -> frozenset[int] | None:
+    """The buses with a positive ``load_mw`` in some row of ``simulation/buses``,
+    or ``None`` when the simulation cannot tell: the directory holds no parquet
+    file (such a run simulated nothing, and the directory alone is no
+    simulation), or the files lack ``bus_id`` or ``load_mw``, which is noted."""
+    sim_dir = novomodelo_output_dir / "simulation" / "buses"
+    if next(sim_dir.rglob("*.parquet"), None) is None:
+        return None
+    lf = scan_simulation_entity(novomodelo_output_dir, "buses")
+    assert lf is not None  # a parquet file was found, so the directory exists
+    present = lf.collect_schema().names()
+    required = ("bus_id", "load_mw")
+    if not set(required) <= set(present):
+        emit(
+            report_file_unreadable_diagnostic(
+                "output/simulation/buses",
+                sim_dir,
+                "the report takes the market buses from system/loads.json or "
+                "the load statistics instead.",
+                _missing_columns(required, present),
+            ),
+            logger=_LOG,
+        )
+        return None
+    try:
+        loaded = lf.filter(pl.col("load_mw") > 0).select("bus_id").unique().collect()
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        raise NovomodeloReadError(f"Failed to read the bus loads in {sim_dir}") from exc
+    return frozenset(int(b) for b in loaded["bus_id"])
+
+
+def _load_bus_ids_of_loads(
+    novomodelo_output_dir: Path, loads: list[dict]
+) -> frozenset[int]:
+    """The buses of the *loads* with a positive value in the case's load series
+    or, when it has them, a positive mean in the statistics keyed by load."""
+    series = read_novomodelo_load_series(novomodelo_output_dir)
+    loaded = set(series.filter(pl.col("value_mw") > 0)["load_id"])
+    stats_path = case_dir_for(novomodelo_output_dir) / _LOAD_STATS_FILE
+    if stats_path.is_file():
+        stats = _read_load_parquet(stats_path, ["load_id", "mean_mw"])
+        loaded |= set(stats.filter(pl.col("mean_mw") > 0)["load_id"])
+    bus_of_load = {load["id"]: load["bus_id"] for load in loads}
+    return frozenset(bus_of_load[i] for i in loaded if i in bus_of_load)
+
+
+def read_novomodelo_load_bus_ids(novomodelo_output_dir: Path) -> frozenset[int]:
+    """Return the buses with load: the market, as against the accounting nodes,
+    such as a transshipment bus, that carry none.
+
+    The first source the case has decides:
+
+    1. the simulation of the buses, ``simulation/buses`` of the output: the buses
+       with a positive ``load_mw`` in some row; files without ``bus_id`` or
+       ``load_mw`` are noted as unreadable and leave the decision to the sources
+       below;
+    2. ``system/loads.json``: the bus of each load with a positive value in
+       ``system/load_series.parquet`` or in ``scenarios/load_seasonal_stats.parquet``
+       keyed by load, when that file exists;
+    3. ``scenarios/load_seasonal_stats.parquet`` keyed by bus, the format of a
+       case without loads, which the version comparison still reads: the buses
+       with a positive mean load at one stage or more;
+    4. none of them: the empty set, with a missing-file note.
+    """
+    simulated = _simulated_load_bus_ids(novomodelo_output_dir)
+    if simulated is not None:
+        return simulated
+    case_dir = case_dir_for(novomodelo_output_dir)
+    if (case_dir / _LOADS_FILE).is_file():
+        return _load_bus_ids_of_loads(
+            novomodelo_output_dir, read_novomodelo_loads(novomodelo_output_dir)
+        )
+    path = case_dir / _LOAD_STATS_FILE
+    if not path.is_file():
         emit(
             report_file_missing_diagnostic(
-                "scenarios/load_seasonal_stats.parquet",
+                _LOAD_STATS_FILE,
                 path,
-                "the report cannot tell the market buses from the "
-                "transshipment buses: it places no hydro plant that spans "
-                "several buses and compares no bus's net import.",
+                "the report, which finds no load in the simulation output of "
+                "the buses or in system/loads.json either, cannot tell the "
+                "market buses from the transshipment buses: it places no "
+                "hydro plant that spans several buses and compares no bus's "
+                "net import.",
             ),
             logger=_LOG,
         )
         return frozenset()
-    try:
-        stats = pl.read_parquet(path, columns=["bus_id", "mean_mw"])
-    except (OSError, pl.exceptions.PolarsError) as exc:
-        raise NovomodeloReadError(
-            f"Failed to read load_seasonal_stats.parquet: {path}"
-        ) from exc
+    stats = _read_load_parquet(path, ["bus_id", "mean_mw"])
     loaded = stats.filter(pl.col("mean_mw") > 0)["bus_id"].unique()
     return frozenset(int(b) for b in loaded)
 

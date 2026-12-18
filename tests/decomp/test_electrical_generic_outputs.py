@@ -212,9 +212,8 @@ def test_records_carry_only_the_generic_fields() -> None:
         "id": 101,
         "name": "constraint_101",
         "expression": "hydro_generation(0) + @north_exchange "
-        "<= 0.1 * (bus_load_value(0) + bus_load_value(1))",
-        "active_when": "(bus_load_value(0) + bus_load_value(1)) > 500 "
-        "and bus_load_value(0) <= 900",
+        "<= 0.1 * (load_value(0) + load_value(1))",
+        "active_when": "(load_value(0) + load_value(1)) > 500 and load_value(0) <= 900",
         "slack": _DEFAULT_SLACK,
     }
     assert outputs.expressions == [
@@ -249,7 +248,7 @@ def test_a_split_restriction_is_one_record_per_segment() -> None:
         (451, "constraint_449_2", "hydro_generation(0) <= 80"),
     ]
     assert [record["active_when"] for record in outputs.constraints] == [
-        "(bus_load_value(0) + bus_load_value(1)) > 82000"
+        "(load_value(0) + load_value(1)) > 82000"
     ] * 2
 
 
@@ -406,9 +405,9 @@ def test_a_se_whose_branches_differ_in_constants_converts() -> None:
     )
 
     assert [record["expression"] for record in outputs.constraints] == [
-        "if(bus_load_value(0) > 0, @restriction_5_formula + 100, "
+        "if(load_value(0) > 0, @restriction_5_formula + 100, "
         "hydro_generation(0)) <= 100",
-        "if(bus_load_value(1) > 0, @E, 2 * hydro_generation(0)) <= 100",
+        "if(load_value(1) > 0, @E, 2 * hydro_generation(0)) <= 100",
     ]
 
 
@@ -969,16 +968,14 @@ def test_a_kept_restriction_writing_the_load_as_an_lp_term_is_listed() -> None:
     )
 
     assert {record["id"]: record["expression"] for record in outputs.constraints} == {
-        101: "hydro_generation(0) - bus_load_value(0) <= 100",
-        102: "hydro_generation(0) + @E <= bus_load_value(0)",
+        101: "hydro_generation(0) - load_value(0) <= 100",
+        102: "hydro_generation(0) + @E <= load_value(0)",
         103: (
-            "if((bus_load_value(0) + bus_load_value(1)) > 0, hydro_generation(0), "
+            "if((load_value(0) + load_value(1)) > 0, hydro_generation(0), "
             "hydro_generation(0)) <= 100"
         ),
     }
-    assert outputs.expressions == [
-        {"name": "E", "expression": "0.5 * bus_load_value(1)"}
-    ]
+    assert outputs.expressions == [{"name": "E", "expression": "0.5 * load_value(1)"}]
     [warning] = [d for d in sink if d.code == "decomp-electrical-demand-in-cmo"]
     assert warning.severity is dx.Severity.WARNING
     assert _rows(sink, "decomp-electrical-demand-in-cmo") == [

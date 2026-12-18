@@ -5,7 +5,7 @@ The ``DP`` records carry the deterministic per-block demand per
 
 - ``load_seasonal_stats.parquet``: ``mean_mw`` = the energy-weighted stage
   mean ``Σ_b MW_b·h_b / H`` with ``std_mw = 0.0``;
-- ``load_factors.json``: ``factor_b = MW_b / mean_mw`` per block, emitted
+- the block factors: ``factor_b = MW_b / mean_mw`` per block, kept
   only for buses with load — a zero-mean bus (the fictitious subsystem,
   the transhipment bus) gets its stats row and no factors entry.
 
@@ -13,13 +13,12 @@ The emission invariant ``Σ_b factor_b·h_b = H`` (per bus, stage) holds by
 construction and is asserted anyway: a violation means the block data and
 the calendar disagree.
 
-When Itaipu's ``RI`` register declares ``carga_ande``, the caller passes it as
-*extra_bus_loads*, keyed by Itaipu's own SE bus, and it adds onto that bus's
-``DP`` demand, never replacing it (:func:`_with_extra_loads`). *dp_loads* must
-therefore be the ``DP``-only mapping of :func:`dp_block_loads`: one already
-holding ANDE would count it twice. The transhipment (``IV``) bus is absent
-from ``DP`` by construction and carries no load of its own; it hosts only the
-60 Hz Itaipu group's generation.
+A bus's own load is its ``DP`` demand alone. Itaipu's ``RI`` register ANDE load
+is a load of its own on Itaipu's SE bus (:func:`additional_load_entry`), never
+summed into that demand, so *dp_loads* is the ``DP``-only mapping of
+:func:`dp_block_loads`. The transhipment (``IV``) bus is absent from ``DP`` by
+construction and carries no load of its own; it hosts only the 60 Hz Itaipu
+group's generation.
 """
 
 from __future__ import annotations
@@ -29,9 +28,9 @@ from typing import TYPE_CHECKING, Protocol
 import pandas as pd
 import pyarrow as pa
 
+from novomodelo_bridge.core.loads import LoadEntry, additional_load_id
 from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.decomp.temporal import hours_weighted
-from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -85,56 +84,60 @@ def dp_block_loads(
     return loads
 
 
-def _with_extra_loads(
-    loads: Mapping[tuple[int, int], tuple[float, ...]],
-    extra_bus_loads: Mapping[tuple[int, int], Sequence[float]] | None,
-) -> dict[tuple[int, int], tuple[float, ...]]:
-    """A new mapping of *loads* with *extra_bus_loads* summed element-wise
-    onto a shared key, never replacing it.
+def _stage_profile(
+    block_loads: Sequence[float], stage: OperativeStage, *, bus: int
+) -> tuple[float, list[float]]:
+    """The hours-weighted mean of *block_loads* over *stage* and its block factors.
 
-    *loads* is never mutated: the ``DP`` mapping is shared with consumers that
-    must not see ANDE.
+    The factors are ``MW_b / mean`` and empty for a zero mean, where they are
+    undefined.
+
+    Raises:
+        ValueError: *block_loads* does not hold one value per block of *stage*,
+            or the factors violate ``Σ f·h = H``.
     """
-    merged = dict(loads)
-    for key, extra_values in (extra_bus_loads or {}).items():
-        existing_values = merged.get(key)
-        if existing_values is None:
-            merged[key] = tuple(extra_values)
-            continue
-        if len(existing_values) != len(extra_values):
-            raise ValueError(
-                f"bus {key[0]} stage {key[1]}: extra_bus_loads block "
-                f"count ({len(extra_values)}) does not match DP's "
-                f"({len(existing_values)})"
-            )
-        merged[key] = tuple(
-            a + b for a, b in zip(existing_values, extra_values, strict=True)
+    if len(block_loads) != len(stage.block_hours):
+        raise ValueError(
+            f"bus {bus} stage {stage.index}: {len(block_loads)} block loads vs "
+            f"{len(stage.block_hours)} blocks in the calendar"
         )
-    return merged
+    mean = hours_weighted(block_loads, stage)
+    if mean == 0.0:
+        return mean, []
+    factors = [mw / mean for mw in block_loads]
+    weighted = sum(
+        f * hours for f, hours in zip(factors, stage.block_hours, strict=True)
+    )
+    if abs(weighted - stage.total_hours) > _INVARIANT_RTOL * stage.total_hours:
+        raise ValueError(
+            f"bus {bus} stage {stage.index}: block factors violate "
+            f"the hours invariant (Σ f·h = {weighted}, expected "
+            f"{stage.total_hours})"
+        )
+    return mean, factors
 
 
 def convert_load_stats(
     case: DecompCase,
     id_map: DecompIdMap,
     dp_loads: Mapping[tuple[int, int], tuple[float, ...]],
-    *,
-    extra_bus_loads: Mapping[tuple[int, int], list[float]] | None = None,
 ) -> pa.Table:
     """Build ``load_seasonal_stats`` rows: one per (bus, stage), ``std = 0``.
 
     Every bus in the id map gets a row for every stage; a bus absent from
     ``DP`` entirely (the transhipment bus, in practice) carries zero load.
     """
-    calendar = case.calendar
-    loads = _with_extra_loads(dp_loads, extra_bus_loads)
-
     bus_ids: list[int] = []
     stage_ids: list[int] = []
     means: list[float] = []
     for bus in range(id_map.n_buses):
-        for stage in calendar:
-            block_loads = loads.get((bus, stage.index))
-            mean = 0.0 if block_loads is None else hours_weighted(block_loads, stage)
+        for stage in case.calendar:
+            block_loads = dp_loads.get((bus, stage.index))
+            mean = (
+                0.0
+                if block_loads is None
+                else _stage_profile(block_loads, stage, bus=bus)[0]
+            )
             bus_ids.append(bus)
             stage_ids.append(stage.index)
             means.append(mean)
@@ -152,33 +155,19 @@ def convert_load_stats(
 def convert_load_factors(
     case: DecompCase,
     dp_loads: Mapping[tuple[int, int], tuple[float, ...]],
-    *,
-    extra_bus_loads: Mapping[tuple[int, int], list[float]] | None = None,
 ) -> dict:
-    """Build the ``load_factors.json`` dict from the ``DP`` block loads.
+    """Build the intermediate ``{"load_factors": entries}`` dict from the ``DP`` block loads.
 
-    Entries exist only for (bus, stage) pairs with load; factors of a zero
-    mean are undefined and deliberately absent.
+    The per-bus block factors feed the load emission and the preflight
+    load-factor check; no case file carries the dict. Entries exist only for
+    (bus, stage) pairs with load; factors of a zero mean are undefined and
+    deliberately absent.
     """
-    calendar = case.calendar
-    loads = _with_extra_loads(dp_loads, extra_bus_loads)
-
     entries: list[dict] = []
-    for (bus, stage_index), block_loads in sorted(loads.items()):
-        stage = calendar[stage_index]
-        mean = hours_weighted(block_loads, stage)
-        if mean == 0.0:
+    for (bus, stage_index), block_loads in sorted(dp_loads.items()):
+        _, factors = _stage_profile(block_loads, case.calendar[stage_index], bus=bus)
+        if not factors:
             continue
-        factors = [mw / mean for mw in block_loads]
-        weighted = sum(
-            f * hours for f, hours in zip(factors, stage.block_hours, strict=True)
-        )
-        if abs(weighted - stage.total_hours) > _INVARIANT_RTOL * stage.total_hours:
-            raise ValueError(
-                f"bus {bus} stage {stage_index}: block factors violate "
-                f"the hours invariant (Σ f·h = {weighted}, expected "
-                f"{stage.total_hours})"
-            )
         entries.append(
             {
                 "bus_id": bus,
@@ -190,7 +179,40 @@ def convert_load_factors(
             }
         )
 
-    return {
-        "$schema": novomodelo_schemas.schema_url_for("scenarios/load_factors.json"),
-        "load_factors": entries,
-    }
+    return {"load_factors": entries}
+
+
+def additional_load_entry(
+    case: DecompCase,
+    *,
+    name: str,
+    bus_id: int,
+    block_loads: Mapping[int, Sequence[float]],
+) -> LoadEntry:
+    """The load *name* on bus *bus_id*, from *block_loads* (stage → MW per block).
+
+    ``values`` holds the hours-weighted mean of every calendar stage, 0.0 where
+    *block_loads* has no record; ``block_factors`` only the stages of a non-zero
+    mean.
+
+    Raises:
+        ValueError: a stage's block count differs from the calendar's, naming
+            *bus_id* and the stage, or its factors violate ``Σ f·h = H``.
+    """
+    values: dict[int, float] = {}
+    block_factors: dict[int, list[float]] = {}
+    for stage in case.calendar:
+        loads = block_loads.get(stage.index)
+        if loads is None:
+            values[stage.index] = 0.0
+            continue
+        values[stage.index], factors = _stage_profile(loads, stage, bus=bus_id)
+        if factors:
+            block_factors[stage.index] = factors
+    return LoadEntry(
+        id=additional_load_id(name, bus_id),
+        name=name,
+        bus_id=bus_id,
+        values=values,
+        block_factors=block_factors,
+    )

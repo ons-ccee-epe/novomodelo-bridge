@@ -92,7 +92,9 @@ _JsonFloatDigitsOpt = Annotated[
         help=(
             "Write every float in the case's JSON files with N significant "
             f"digits (1-{MAX_FLOAT_DIGITS}); {MAX_FLOAT_DIGITS} keeps full "
-            "precision. Parquet files are unaffected. Below 10 digits novomodelo may "
+            "precision. The load block factors (the factor column of "
+            "system/load_block_factors.parquet) are rounded the same way; other "
+            "Parquet files are unaffected. Below 10 digits novomodelo may "
             "reject the case, since it cross-checks JSON values against Parquet "
             "tables and unit-group sums to a 1e-9 relative tolerance."
         ),

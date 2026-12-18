@@ -101,7 +101,7 @@ def _translate(text: str, tables: EntityTables = _TABLES) -> str:
     return render(node)
 
 
-_SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
+_SYSTEM_LOAD = "(load_value(0) + load_value(2) + load_value(4))"
 
 
 def test_entity_tables_carry_the_kind_of_each_contract() -> None:
@@ -137,10 +137,10 @@ def test_submarket_code_6_is_the_transhipment_bus() -> None:
     )
 
     assert _ID_MAP.transhipment_bus_id == 2
-    assert _translate("demanda(6)", tables) == "bus_load_value(2)"
+    assert _translate("demanda(6)", tables) == "load_value(2)"
     assert (
         _translate("val_demanda_sin()", tables)
-        == "(bus_load_value(0) + bus_load_value(1) + bus_load_value(2))"
+        == "(load_value(0) + load_value(1) + load_value(2))"
     )
     assert (
         _translate("ener_interc(6,1)", tables)
@@ -265,7 +265,7 @@ def test_names_references_and_conditionals_translate() -> None:
 
     assert (
         translator.relation(_REFERRING_LHS, "<=", _REFERRING_RHS, context=_CONTEXT).text
-        == "bus_load_value(0) - @restriction_701_formula - @FNESE <= "
+        == "load_value(0) - @restriction_701_formula - @FNESE <= "
         f"if({_SYSTEM_LOAD} <= 82000, @carga_ande + @peq_SE_PCHgd_SE, @C_AM_cMMGD)"
     )
     assert names.reference(701) == "restriction_701_formula"
@@ -502,7 +502,7 @@ def test_a_load_as_an_lp_term_read_only_by_a_rule_reads_the_value_unlisted() -> 
             default_penalty=1.0,
         )
 
-    assert outputs.expressions == [{"name": "E", "expression": "bus_load_value(0)"}]
+    assert outputs.expressions == [{"name": "E", "expression": "load_value(0)"}]
     assert [record["active_when"] for record in outputs.constraints] == ["@E > 1"]
     assert "decomp-electrical-demand-in-cmo" not in {d.code for d in collected}
 

@@ -63,7 +63,6 @@ _SCENARIO_SUMMARY = "simulation/scenario_summary.parquet"
 _FPHA = "hydro_models/fpha_hyperplanes.parquet"
 _HYDRO_BOUNDS = "constraints/hydro_bounds.parquet"
 _LINE_BOUNDS = "constraints/line_bounds.parquet"
-_LOAD_STATS = "scenarios/load_seasonal_stats.parquet"
 _ECHO_ROWS = "generic_constraints/rows.parquet"
 _ECHO_TERMS = "generic_constraints/terms.parquet"
 _THERMAL_LIST = ENTITY_LIST_KEYS["thermal"]
@@ -80,7 +79,6 @@ _LINE_ROW = _ROW_KEYS | {"line_id"}
 _NON_CONTROLLABLE_ROW = _ROW_KEYS | {"non_controllable_id"}
 
 _SCENARIO_SUMMARY_COLUMNS = frozenset({"scenario_id", "probability"})
-_LOAD_STATS_COLUMNS = frozenset({"bus_id", "mean_mw"})
 _HYDRO_BUS_GENERATION_COLUMNS = frozenset(
     {
         "hydro_id",
@@ -169,16 +167,15 @@ REQUIREMENTS: Mapping[str, SectionRequirement] = MappingProxyType(
             ),
             SectionRequirement(
                 BUS,
-                {_BUSES: _BUS_ROW},
+                {_BUSES: _BUS_ROW | {"load_mw"}},
                 _own_columns(_BUSES, ("spot_price", "deficit_mw")),
             ),
             SectionRequirement(
                 BUS_NET_IMPORT,
                 {
                     _LINE_LIST: _NO_COLUMNS,
-                    _BUSES: _BUS_ROW,
+                    _BUSES: _BUS_ROW | {"load_mw"},
                     _EXCHANGES: _LINE_ROW | {"net_flow_mw"},
-                    _LOAD_STATS: _LOAD_STATS_COLUMNS,
                 },
                 {"net_import_mw": (_EXCHANGES, _NO_COLUMNS)},
             ),
@@ -307,13 +304,7 @@ OPTIONAL_PARTITIONS: Mapping[str, Mapping[str, frozenset[str]]] = MappingProxyTy
             ),
             _SCENARIO_WEIGHTS,
         ),
-        BUS: MappingProxyType(
-            {
-                **_SCENARIO_WEIGHTS,
-                _EXCHANGES: _LINE_ROW,
-                _LOAD_STATS: _LOAD_STATS_COLUMNS,
-            }
-        ),
+        BUS: MappingProxyType({**_SCENARIO_WEIGHTS, _EXCHANGES: _LINE_ROW}),
         ENERGY_BALANCE: MappingProxyType(
             {
                 **_SCENARIO_WEIGHTS,

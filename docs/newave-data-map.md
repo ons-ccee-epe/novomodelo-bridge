@@ -35,45 +35,44 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 
 ### `system/`
 
-| Arquivo do deck | `buses.json` | `lines.json` | `thermals.json` | `hydros.json` | `hydro_production_models.json` | `hydro_geometry.parquet` | `hydro_energy_productivity.parquet` | `tailrace_curves.parquet` | `non_controllable_sources.json` | `pumping_stations.json` |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `dger.dat` | ● | ● | ● | ● | ● |  | ● |  | ● | ● |
-| `confhd.dat` |  |  |  | ● | ● | ● | ● | ● |  | ● |
-| `conft.dat` |  |  | ● |  |  |  |  |  |  |  |
-| `sistema.dat` | ● | ● | ● | ● |  |  |  |  | ● |  |
-| `clast.dat` |  |  | ● |  |  |  |  |  |  |  |
-| `term.dat` |  |  | ● |  |  |  |  |  |  |  |
-| `ree.dat` | ● | ● | ● | ● |  |  |  |  | ● |  |
-| `patamar.dat` |  |  | ● |  |  |  |  |  |  |  |
-| `hidr.dat` |  |  |  | ● | ● | ● | ● | ● |  |  |
-| `vazoes.dat` |  |  |  |  | ● |  |  |  |  |  |
-| `modif.dat` (opcional) |  |  |  | ● | ● | ● | ● |  |  |  |
-| `expt.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |
-| `exph.dat` (opcional) |  |  |  | ● | ● | ● | ● | ● |  |  |
-| `manutt.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |
-| `c_adic.dat` (opcional) | ● |  |  |  |  |  |  |  |  |  |
-| `volref_saz.dat` (opcional) |  |  |  | ● |  |  | ● |  |  |  |
-| `adterm.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |
-| `micropenalidades.dat` (opcional) |  | ● |  |  |  |  |  |  |  |  |
-| `polinjus.csv` (opcional) |  |  |  |  | ● |  |  | ● |  |  |
-| `volumes-referencia.csv` (opcional) |  |  |  |  | ● | ● |  |  |  |  |
-| `tratamento-fpha.csv` (opcional) |  |  |  |  | ● |  |  |  |  |  |
-| `estacao-bombeamento.csv` (opcional) |  |  |  | ● |  |  |  |  |  | ● |
-| `estacao-bombeamento-submercado.csv` (opcional) |  |  |  |  |  |  |  |  |  | ● |
+| Arquivo do deck | `buses.json` | `lines.json` | `thermals.json` | `hydros.json` | `hydro_production_models.json` | `hydro_geometry.parquet` | `hydro_energy_productivity.parquet` | `tailrace_curves.parquet` | `non_controllable_sources.json` | `pumping_stations.json` | `load_block_factors.parquet` | `load_series.parquet` | `loads.json` |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `dger.dat` | ● | ● | ● | ● | ● |  | ● |  | ● | ● | ● | ● | ● |
+| `confhd.dat` |  |  |  | ● | ● | ● | ● | ● |  | ● |  |  |  |
+| `conft.dat` |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `sistema.dat` | ● | ● | ● | ● |  |  |  |  | ● |  | ● | ● | ● |
+| `clast.dat` |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `term.dat` |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `ree.dat` | ● | ● | ● | ● |  |  |  |  | ● |  |  |  |  |
+| `patamar.dat` |  |  | ● |  |  |  |  |  |  |  | ● | ● | ● |
+| `hidr.dat` |  |  |  | ● | ● | ● | ● | ● |  |  |  |  |  |
+| `vazoes.dat` |  |  |  |  | ● |  |  |  |  |  |  |  |  |
+| `modif.dat` (opcional) |  |  |  | ● | ● | ● | ● |  |  |  |  |  |  |
+| `expt.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `exph.dat` (opcional) |  |  |  | ● | ● | ● | ● | ● |  |  |  |  |  |
+| `manutt.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `c_adic.dat` (opcional) | ● |  |  |  |  |  |  |  |  |  | ● | ● | ● |
+| `volref_saz.dat` (opcional) |  |  |  | ● |  |  | ● |  |  |  |  |  |  |
+| `adterm.dat` (opcional) |  |  | ● |  |  |  |  |  |  |  |  |  |  |
+| `micropenalidades.dat` (opcional) |  | ● |  |  |  |  |  |  |  |  |  |  |  |
+| `polinjus.csv` (opcional) |  |  |  |  | ● |  |  | ● |  |  |  |  |  |
+| `volumes-referencia.csv` (opcional) |  |  |  |  | ● | ● |  |  |  |  |  |  |  |
+| `tratamento-fpha.csv` (opcional) |  |  |  |  | ● |  |  |  |  |  |  |  |  |
+| `estacao-bombeamento.csv` (opcional) |  |  |  | ● |  |  |  |  |  | ● |  |  |  |
+| `estacao-bombeamento-submercado.csv` (opcional) |  |  |  |  |  |  |  |  |  | ● |  |  |  |
 
 ### `scenarios/`
 
-| Arquivo do deck | `inflow_history.parquet` | `load_seasonal_stats.parquet` | `load_factors.json` | `non_controllable_stats.parquet` | `non_controllable_factors.json` |
-| --- | :-: | :-: | :-: | :-: | :-: |
-| `dger.dat` | ● | ● | ● | ● | ● |
-| `confhd.dat` | ● |  |  |  |  |
-| `sistema.dat` |  | ● | ● | ● | ● |
-| `ree.dat` |  | ● | ● | ● | ● |
-| `patamar.dat` |  |  | ● |  | ● |
-| `hidr.dat` | ● |  |  |  |  |
-| `vazoes.dat` | ● |  |  |  |  |
-| `exph.dat` (opcional) | ● |  |  |  |  |
-| `c_adic.dat` (opcional) |  | ● |  |  |  |
+| Arquivo do deck | `inflow_history.parquet` | `non_controllable_stats.parquet` | `non_controllable_factors.json` |
+| --- | :-: | :-: | :-: |
+| `dger.dat` | ● | ● | ● |
+| `confhd.dat` | ● |  |  |
+| `sistema.dat` |  | ● | ● |
+| `ree.dat` |  | ● | ● |
+| `patamar.dat` |  |  | ● |
+| `hidr.dat` | ● |  |  |
+| `vazoes.dat` | ● |  |  |
+| `exph.dat` (opcional) | ● |  |  |
 
 ### `constraints/`
 
@@ -250,7 +249,7 @@ Uma barra por submercado de `sistema.dat` (fictícios incluídos), com os patama
 | `buses[].name` | `sistema.dat` › `custo_deficit · nome_submercado` | Nome do submercado, sem espaços nas pontas. |
 | `buses[].operational_start_date` | `dger.dat` › `ano_inicial_historico` *(derivado)* | 1º de janeiro de `ano_inicial_historico` (1931 quando ausente): submercados não têm data de entrada; o Novomodelo usa a data só como chave de ordenação. |
 | `buses[].deficit_segments[].cost` | `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · custo`, `sistema.dat` › `custo_deficit · patamar_deficit`, `sistema.dat` › `custo_deficit · ficticio` | Um segmento por patamar de déficit declarado (de 1 a `numero_patamares_deficit`), em ordem de patamar, R$/MWh direto; patamares além da contagem são ignorados; submercado não fictício sem custo positivo em um patamar declarado interrompe a conversão, assim como custos que não crescem de um patamar para o seguinte; os campos de déficit de um submercado fictício são ignorados, como no NEWAVE, e sua barra recebe um único segmento ilimitado ao maior custo de déficit dos submercados não fictícios, porque o Novomodelo exige uma curva de déficit em toda barra. |
-| `buses[].deficit_segments[].depth_mw` | `sistema.dat` › `custo_deficit · corte`, `sistema.dat` › `mercado_energia · valor`, `c_adic.dat` › `valor`, `dger.dat` › `considera_carga_adicional` | Profundidade `corte` do patamar, que o `sistema.dat` dá em p.u. da carga, multiplicada pela carga média da barra nos estágios de estudo: o mercado de `sistema.dat` mais a carga adicional de `c_adic.dat` quando o `dger.dat` a considera, ponderados pelas horas de cada estágio, sem o pós-estudo. É a curva-base que `constraints/penalty_overrides_bus_deficit.parquet` sobrescreve por estágio e patamar de carga. O último segmento de cada barra é sempre nulo (ilimitado), e seu `corte` não é verificado. Um `corte` ausente, negativo ou não finito em um patamar anterior ao último interrompe a conversão. |
+| `buses[].deficit_segments[].depth_mw` | `sistema.dat` › `custo_deficit · corte`, `sistema.dat` › `mercado_energia · valor`, `c_adic.dat` › `valor`, `dger.dat` › `considera_carga_adicional` | Profundidade `corte` do patamar, que o `sistema.dat` dá em p.u. da carga, multiplicada pela carga média da barra nos estágios de estudo. A referência é a carga total da barra, não só a carga própria: o mercado de `sistema.dat` mais as cargas adicionais de `c_adic.dat`, todas as razões, quando o `dger.dat` as considera, ponderados pelas horas de cada estágio, sem o pós-estudo. É a curva-base que `constraints/penalty_overrides_bus_deficit.parquet` sobrescreve por estágio e patamar de carga. O último segmento de cada barra é sempre nulo (ilimitado), e seu `corte` não é verificado. Um `corte` ausente, negativo ou não finito em um patamar anterior ao último interrompe a conversão. |
 
 ### `system/lines.json`
 
@@ -471,6 +470,49 @@ Estações de bombeamento convertidas dos arquivos LIBs. Usinas origem e destino
 | `pumping_stations[].flow.min_m3s` | — *(constante; condicional: lista não vazia)* | Sempre 0.0; o registro de estação não define mínimo. |
 | `pumping_stations[].flow.max_m3s` | `estacao-bombeamento.csv` › `bombeamento_maximo` *(condicional: lista não vazia)* | Vazão máxima bombeável. |
 
+### `system/load_block_factors.parquet`
+
+**Lê:** `sistema.dat`, `c_adic.dat` (opcional), `patamar.dat`, `dger.dat`  
+**Quando:** somente quando `patamar.dat` traz fatores de carga por patamar  
+**Código:** `src/novomodelo_bridge/newave/converters/stochastic.py`
+
+Fatores de carga por patamar (p.u.) de `patamar.dat`, uma linha por carga, estágio e patamar, ordenada por (carga, estágio, patamar); a carga adicional leva os fatores do submercado da sua barra, os mesmos da carga própria.
+
+| Coluna | Origem | Transformação |
+| --- | --- | --- |
+| `load_id` | `patamar.dat` › `carga_patamares · codigo_submercado`, `c_adic.dat` › `razao`, `c_adic.dat` › `codigo_submercado` *(derivado)* | O id da carga em `system/loads.json`: o id Novomodelo 0-based do submercado (ordem crescente de `codigo_submercado`) na carga própria, e `100 × código da razão + id da barra` na carga adicional. Só os submercados presentes em `carga_patamares` recebem linhas, na carga própria e em cada carga adicional da sua barra. |
+| `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Índice 0-based do estágio do horizonte do caso (estudo mais pós-estudo). |
+| `block_id` | `patamar.dat` › `carga_patamares · patamar`, `patamar.dat` › `numero_patamares` *(derivado)* | Patamar 0-based. O índice `patamar` de `carga_patamares` é global (corrido entre submercados) e é normalizado módulo `numero_patamares` antes de subtrair 1. |
+| `factor` | `patamar.dat` › `carga_patamares · valor`, `patamar.dat` › `carga_patamares · data` | Fator de carga (p.u.) do patamar no mês do estágio, arredondado a `--json-float-digits` algarismos significativos como os campos de ponto flutuante dos JSON. No pós-estudo repete o último ano de estudo com dado no mesmo mês-calendário; 1.0 quando o mês ou patamar não tem registro. |
+
+### `system/load_series.parquet`
+
+**Lê:** `sistema.dat`, `c_adic.dat` (opcional), `patamar.dat`, `dger.dat`  
+**Quando:** sempre.  
+**Código:** `src/novomodelo_bridge/newave/converters/stochastic.py`
+
+Valor por carga e estágio (MWmédio), ordenado por (carga, estágio): o mercado de energia de `sistema.dat` na carga própria de cada submercado e, em cada carga adicional, a razão de `c_adic.dat`; os submercados fictícios levam linhas com valor 0.
+
+| Coluna | Origem | Transformação |
+| --- | --- | --- |
+| `load_id` | `sistema.dat` › `mercado_energia · codigo_submercado`, `c_adic.dat` › `razao`, `c_adic.dat` › `codigo_submercado` *(derivado)* | O id da carga em `system/loads.json`. Carga própria: o id Novomodelo 0-based do submercado (ordem crescente de `codigo_submercado`, incluindo submercados fictícios de `custo_deficit`); submercados sem mercado em `sistema.dat` também recebem linhas. Carga adicional: `100 × código da razão + id da barra`, com linhas em todo estágio. |
+| `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Índice 0-based do estágio do horizonte do caso (estudo mais pós-estudo). |
+| `value_mw` | `dger.dat` › `considera_carga_adicional`, `sistema.dat` › `mercado_energia · valor`, `sistema.dat` › `mercado_energia · data`, `c_adic.dat` › `valor`, `c_adic.dat` › `data`, `c_adic.dat` › `razao`, `c_adic.dat` › `codigo_submercado` | Carga própria: o mercado do submercado no mês (MWmédio, já convertido pelo leitor), sem as cargas adicionais. Pós-estudo: valor do ano 9999 de `sistema.dat` ou, na falta, o do último ano de estudo no mesmo mês-calendário. Submercado sem mercado (fictício) recebe 0. Carga adicional: o valor da razão de `c_adic.dat` no submercado e no mês (MWmédio), 0 em um mês sem registro; pós-estudo, a parcela POS da razão. Um valor negativo em `c_adic.dat` interrompe a conversão com erro `source-unsupported`. |
+
+### `system/loads.json`
+
+**Lê:** `sistema.dat`, `c_adic.dat` (opcional), `patamar.dat`, `dger.dat`  
+**Quando:** sempre.  
+**Esquema:** [loads.schema.json](https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/loads.schema.json) · **Código:** `src/novomodelo_bridge/core/loads.py`
+
+A carga própria de cada submercado, inclusive os fictícios (de carga zero): o mercado de `sistema.dat`, com o id e o nome da barra; e uma carga adicional por razão de `c_adic.dat` de cada submercado, na barra do submercado. A carga do NEWAVE é determinística e vai para a série.
+
+| Campo | Origem | Transformação |
+| --- | --- | --- |
+| `loads[].id` | `sistema.dat` › `mercado_energia · codigo_submercado`, `c_adic.dat` › `razao`, `c_adic.dat` › `codigo_submercado` *(derivado)* | Carga própria: o id 0-based do submercado (`buses[].id` de `system/buses.json`), o id da sua barra. Carga adicional: `100 × código + id da barra`, com o código da razão de `c_adic.dat` (sem distinguir maiúsculas de minúsculas): 1 para `ANDE`, 2 para `CONS.ITAIPU`, 3 para `BOA VISTA` e 4 para um nome que começa por `MMGD`. Uma razão fora dessa tabela, em um submercado que tem barra e mercado em `sistema.dat`, interrompe a conversão com erro `source-unsupported`, assim como duas razões do mesmo submercado que levam o mesmo id (dois nomes `MMGD`). |
+| `loads[].name` | `sistema.dat` › `custo_deficit · nome_submercado`, `c_adic.dat` › `razao` | Carga própria: o nome da barra em `system/buses.json` (nome do submercado, sem espaços nas pontas). Carga adicional: a razão de `c_adic.dat`, sem espaços nas pontas. |
+| `loads[].bus_id` | `sistema.dat` › `mercado_energia · codigo_submercado`, `c_adic.dat` › `codigo_submercado` *(derivado)* | O id 0-based da barra do submercado: igual a `loads[].id` na carga própria; a carga adicional fica na barra do submercado que o registro de `c_adic.dat` nomeia. |
+
 ### `scenarios/inflow_history.parquet`
 
 **Lê:** `vazoes.dat`, `confhd.dat`, `dger.dat`, `hidr.dat`, `exph.dat` (opcional)  
@@ -485,36 +527,6 @@ Histórico de vazões incrementais mensais de `vazoes.dat`, uma linha por usina 
 | `start_date` | `dger.dat` › `ano_inicial_historico` *(derivado)* | Primeiro dia do mês. A linha i de `vazoes.dat` é tomada como o mês i contado a partir de janeiro de `ano_inicial_historico`. |
 | `end_date` | `dger.dat` › `ano_inicial_historico` *(derivado)* | Primeiro dia do mês seguinte (janela semiaberta `[start_date, end_date)`). |
 | `value_m3s` | `vazoes.dat` › `1..N (coluna por posto)`, `confhd.dat` › `posto`, `confhd.dat` › `codigo_usina_jusante`, `confhd.dat` › `usina_existente`, `dger.dat` › `ano_inicio_estudo`, `dger.dat` › `mes_inicio_estudo` | Vazão incremental (m³/s): vazão natural do posto menos a soma das vazões naturais dos postos das usinas imediatamente a montante da usina na cascata de `confhd.dat`, cada posto uma vez (usinas NE/NC no caminho são atravessadas; usinas NE com enchimento em `exph.dat` contam como nó da cascata). Usina no posto artificial (300), sem posto fluviométrico, tem vazão natural nula: recebe série zero, sem subtração, e um posto artificial a montante não é subtraído. A série é truncada no mês anterior ao início do estudo. |
-
-### `scenarios/load_seasonal_stats.parquet`
-
-**Lê:** `sistema.dat`, `c_adic.dat` (opcional), `dger.dat`, `ree.dat`  
-**Quando:** sempre.  
-**Código:** `src/novomodelo_bridge/newave/converters/stochastic.py`
-
-Mercado de energia por submercado e estágio (MWmédio) de `sistema.dat`, acrescido das cargas adicionais de `c_adic.dat`.
-
-| Coluna | Origem | Transformação |
-| --- | --- | --- |
-| `bus_id` | `sistema.dat` › `mercado_energia · codigo_submercado` *(derivado)* | Id Novomodelo 0-based do submercado (ordem crescente de `codigo_submercado`, incluindo submercados fictícios de `custo_deficit`). Submercados sem mercado em `sistema.dat` também recebem linhas. |
-| `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Índice 0-based do estágio do horizonte do caso (estudo mais pós-estudo). |
-| `mean_mw` | `dger.dat` › `considera_carga_adicional`, `sistema.dat` › `mercado_energia · valor`, `sistema.dat` › `mercado_energia · data`, `c_adic.dat` › `valor`, `c_adic.dat` › `data`, `c_adic.dat` › `codigo_submercado` | Mercado do submercado no mês (MWmédio, já convertido pelo leitor) somado às cargas adicionais de `c_adic.dat` do mesmo submercado e mês, todas as razões. Pós-estudo: valor do ano 9999 de `sistema.dat` ou, na falta, o do último ano de estudo no mesmo mês-calendário, mais a parcela POS de `c_adic.dat`. Submercado sem mercado (fictício) recebe 0. |
-| `std_mw` | — *(constante)* | Sempre 0.0: o mercado do NEWAVE é determinístico, sem dispersão por estágio. |
-
-### `scenarios/load_factors.json`
-
-**Lê:** `patamar.dat`, `dger.dat`, `sistema.dat`, `ree.dat`  
-**Quando:** sempre.  
-**Esquema:** [load_factors.schema.json](https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/load_factors.schema.json) · **Código:** `src/novomodelo_bridge/newave/converters/stochastic.py`
-
-Fatores de carga por patamar (p.u.) de `patamar.dat`, uma entrada por submercado e estágio.
-
-| Campo | Origem | Transformação |
-| --- | --- | --- |
-| `load_factors[].bus_id` | `patamar.dat` › `carga_patamares · codigo_submercado` *(derivado)* | Id Novomodelo 0-based do submercado (ordem crescente de `codigo_submercado`). Só os submercados presentes em `carga_patamares` recebem entradas. |
-| `load_factors[].stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Índice 0-based do estágio do horizonte do caso (estudo mais pós-estudo). |
-| `load_factors[].block_factors[].block_id` | `patamar.dat` › `carga_patamares · patamar`, `patamar.dat` › `numero_patamares` *(derivado)* | Patamar 0-based. O índice `patamar` de `carga_patamares` é global (corrido entre submercados) e é normalizado módulo `numero_patamares` antes de subtrair 1. |
-| `load_factors[].block_factors[].factor` | `patamar.dat` › `carga_patamares · valor`, `patamar.dat` › `carga_patamares · data` | Fator de carga (p.u.) do patamar no mês do estágio. No pós-estudo repete o último ano de estudo com dado no mesmo mês-calendário; 1.0 quando o mês ou patamar não tem registro. |
 
 ### `scenarios/non_controllable_stats.parquet`
 
@@ -644,7 +656,7 @@ Sobrescreve, por estágio e patamar de carga, a profundidade de cada segmento de
 | `stage_id` | `dger.dat` › `mes_inicio_estudo`, `dger.dat` › `num_anos_estudo`, `dger.dat` › `num_anos_pos_estudo` *(derivado)* | Todo estágio do estudo e do pós-estudo, por barra, patamar de carga e segmento. |
 | `block_id` | `patamar.dat` › `numero_patamares` *(derivado)* | Índice do patamar de carga − 1, para cada um dos `numero_patamares` patamares, por barra, estágio e segmento. |
 | `segment_index` | `sistema.dat` › `numero_patamares_deficit`, `sistema.dat` › `custo_deficit · patamar_deficit`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Posição 0-based do segmento em `deficit_segments` da barra em `system/buses.json`: um por patamar de déficit declarado (de 1 a `numero_patamares_deficit`), em ordem de patamar. |
-| `depth_mw` | `sistema.dat` › `custo_deficit · corte`, `sistema.dat` › `mercado_energia · valor`, `c_adic.dat` › `valor`, `dger.dat` › `considera_carga_adicional`, `patamar.dat` › `carga_patamares · valor` *(derivado)* | Profundidade em MW: a fração `corte` do segmento (p.u. da carga) vezes a carga do estágio e do patamar, isto é, o mercado de energia somado às cargas adicionais, vezes o fator do patamar; nula no último segmento de cada barra (ilimitado). |
+| `depth_mw` | `sistema.dat` › `custo_deficit · corte`, `sistema.dat` › `mercado_energia · valor`, `c_adic.dat` › `valor`, `dger.dat` › `considera_carga_adicional`, `patamar.dat` › `carga_patamares · valor` *(derivado)* | Profundidade em MW: a fração `corte` do segmento (p.u. da carga) vezes a carga total da barra no estágio e no patamar, isto é, o mercado de energia somado às cargas adicionais de todas as razões, vezes o fator do patamar; nula no último segmento de cada barra (ilimitado). |
 
 ### `constraints/penalty_overrides_hydro.parquet`
 
@@ -683,7 +695,7 @@ Restrições genéricas de quatro famílias concatenadas nesta ordem: curva de s
 | `constraints[].id` | `curva.dat` › `curva_seguranca · codigo_ree`, `restricao-eletrica.csv` › `RE · cod_rest`, `re.dat` › `usinas_conjuntos · conjunto`, `restricao-vazao.csv` › `RHQ · cod_rest`, `agrint.dat` › `agrupamentos · agrupamento` *(derivado)* | Id 0-based contíguo, compartilhado pelas quatro famílias na ordem de emissão: uma restrição por REE e estágio com curva (ordem crescente de `codigo_ree` e depois de estágio); para cada código de restrição elétrica (ordem crescente), uma restrição para o teto e, se houver piso, outra de mesmo nome; para cada código de restrição de vazão (ordem crescente), uma restrição de dois lados; uma por grupo de `agrint.dat` (ordem crescente). Restrições sem nenhum limite não recebem id. |
 | `constraints[].name` | `ree.dat` › `nome`, `restricao-eletrica.csv` › `RE · cod_rest`, `re.dat` › `usinas_conjuntos · conjunto`, `restricao-vazao.csv` › `RHQ · cod_rest`, `agrint.dat` › `agrupamentos · agrupamento` *(derivado)* | `VminOP_<nome do REE>` (nome de `ree.dat`; o código quando ausente), `RE_<código>`, `RHQ_<código>` ou `AGRINT_<grupo>`. |
 | `constraints[].description` | `curva.dat` › `curva_seguranca · codigo_ree`, `ree.dat` › `nome`, `restricao-eletrica.csv` › `RE · cod_rest`, `re.dat` › `usinas_conjuntos · conjunto`, `restricao-vazao.csv` › `RHQ · cod_rest`, `agrint.dat` › `agrupamentos · agrupamento` *(derivado)* | Texto fixo em inglês com o código da origem: energia armazenada mínima do REE (código, nome e estágio), restrição elétrica (código), restrição de vazão (código e arquivo) ou grupo de intercâmbio (número). |
-| `constraints[].expression` | `dger.dat` › `agrupamento_livre · restricoes_eletricas · restricoes_eletricas_especiais · restricoes_rhq`, `confhd.dat` › `ree`, `confhd.dat` › `codigo_usina`, `hidr.dat` › `tipo_regulacao`, `hidr.dat` › `volume_minimo`, `hidr.dat` › `volume_maximo`, `hidr.dat` › `produtibilidade_especifica`, `modif.dat` › `VOLMAX · volume`, `modif.dat` › `VOLMIN · volume`, `restricao-eletrica.csv` › `RE · formula`, `conft.dat` › `usinas · codigo_usina`, `re.dat` › `usinas_conjuntos · codigo_usina`, `restricao-vazao.csv` › `RHQ · formula`, `estacao-bombeamento.csv` › `codigo_estacao`, `confhd.dat` › `usina_existente`, `exph.dat` › `expansoes · data_inicio_enchimento`, `agrint.dat` › `agrupamentos · submercado_de`, `agrint.dat` › `agrupamentos · submercado_para`, `agrint.dat` › `agrupamentos · coeficiente`, `sistema.dat` › `limites_intercambio · submercado_de`, `sistema.dat` › `limites_intercambio · submercado_para`, `sistema.dat` › `custo_deficit · codigo_submercado` | Curva de segurança: `Σ @rho_acum_mwh_h<id> * hydro_useful_volume_final(<id>) >= @pct_vminop_ree<código> * (Σ @earm_max_mwh_h<id>)` sobre as usinas do REE (`ree` de `confhd.dat`) que são reservatório de regularização mensal (`tipo_regulacao` M) com volume útil positivo (após VOLMAX/VOLMIN de `modif.dat`) e produtibilidade acumulada positiva — energia armazenada útil em MWh de pelo menos a fração da curva da energia útil máxima. Acoplamento entre REEs (usina com `codigo_usina_jusante` = 0 e fictícia de mesmo `posto` em outro REE, como TRES MARIAS → FICT.TRES MA → SOBRADINHO): a cascata inteira conta no REE da usina, como na energia armazenada do NEWAVE (`pmo.dat`, energia armazenável máxima por REE), e nada no REE da fictícia. Restrição elétrica: a fórmula traduzida termo a termo para o vocabulário e os ids do Novomodelo, como a tradução do arquivo de restrições elétricas do DECOMP, com os parênteses, sinais e números como escritos (um número junto da chamada ou do parêntese que multiplica, como `0.5ger_usih(66)`, ganha um `*`; ele deve abrir o seu produto, e um depois de `*` ou `/` faz a fórmula malformada): `ger_usih(cod)` → `hydro_generation(id)`, `ger_usit(cod)` → `thermal_generation(id)` (código de `conft.dat`), `ener_interc(A, B)` → `line_flow(source_bus=id(A), target_bus=id(B))`, `demanda(X)` e `val_demanda(X)` → `bus_load_value(id)` do subsistema X, `demanda_sin` e `val_demanda_sin` → a soma de um `bus_load_value` por barra do caso, uma vez cada, em ordem crescente de id, entre parênteses, `se(c, a, b)` → `if(c, a, b)` e `re(X)` → `@restriction_<X>_formula` (ver `expressions[].name`). Um `se` cujos ramos escrevem termos de decisão diferentes ou com coeficientes diferentes interrompe a conversão com erro `source-unsupported`. A condição de um `se` só lê dados de entrada: uma que lê um termo de decisão, direta ou indiretamente por `re(X)`, interrompe a conversão com erro `source-field-parse`. O modelo de origem soma o multiplicador de uma restrição com `demanda(X)` ou `demanda_sin` fora de uma condição ao CMO dos subsistemas cuja carga o termo lê, e o caso não representa essa parcela: o aviso `electric-constraint-demand-in-cmo` lista essas restrições (as formas `val_` não entram no CMO). Um termo nulo também no NEWAVE é escrito como `0` e o resto da restrição é mantido: par sem linha em `sistema.dat` (nota `electric-constraint-interchange-no-line`) ou usina de `confhd.dat` que o caso deixa de fora por não gerar — fictícia, `NC` ou `NE` sem linha em `exph.dat` (nota `electric-constraint-term-idle-plant`); um termo com usina que `confhd.dat` ou `conft.dat` não declara, ou com usina `NE` que tem linhas de unidades mas não de enchimento em `exph.dat`, deixa a restrição inteira de fora, com os avisos `electric-constraint-hydro-unmapped` e `electric-constraint-thermal-unmapped`, também quando a restrição o lê por `re(X)`. Uma restrição com termo que o caso não representa (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande`, `peq_`) ou com subsistema que `sistema.dat` não declara fica de fora, com o aviso `electric-constraint-term-unsupported`; uma restrição sem termo de decisão, ou só com termos nulos, fica de fora, com o aviso `electric-constraint-skipped`. Uma fórmula malformada (que não se lê, com nome ou função que o NEWAVE não tem, com número errado de argumentos — um argumento de patamar inclusive —, `re(X)` sem fórmula X no arquivo, com produto de dois termos de decisão, divisão por uma expressão que lê um termo de decisão, divisão por zero ou valor que não é finito, ou fórmulas que se leem em ciclo) interrompe a conversão com erro `source-field-parse`. Restrição só em `re.dat`: soma de `hydro_generation` das usinas do conjunto, com a mesma regra para usina fora do caso. Restrição de vazão: a fórmula `RHQ` de `restricao-vazao.csv` traduzida termo a termo, com números, sinais, `+ - * /` e parênteses como escritos: `qtur(cod)` → `hydro_turbined(id)`, `qver(cod)` → `hydro_spillage(id)`, `qdef(cod)` → `hydro_outflow(id)` e `qdes(cod)` → `hydro_diversion(id)` com o código da usina de `confhd.dat`, e `qbom(cod)` → `pumping_flow(id)` com o código da estação de bombeamento. Um termo com usina ou estação que o caso não tem deixa a restrição inteira de fora, com o aviso `rhq-constraint-skipped`; uma restrição sem limite em estágio algum do período individualizado fica de fora, com a nota `rhq-constraint-unbounded`. Uma fórmula malformada ou não linear, ou com termo que não é de vazão, interrompe a conversão com erro `source-field-parse`, como a linha `RHQ-HORIZ-PER` ou `RHQ-LIM-FORM-PER-PAT` de um código sem linha `RHQ`. As linhas `RHQ-LS-LPP-VOLI` (restrições de vazão lineares por partes), em `restricao-vazao.csv` ou em `restricao-vazao-limites-lpp.csv`, interrompem a conversão com erro `source-unsupported`. Agrupamento: soma ponderada por `coeficiente` de `line_direct`/`line_reverse` do par de submercados. |
+| `constraints[].expression` | `dger.dat` › `agrupamento_livre · restricoes_eletricas · restricoes_eletricas_especiais · restricoes_rhq`, `confhd.dat` › `ree`, `confhd.dat` › `codigo_usina`, `hidr.dat` › `tipo_regulacao`, `hidr.dat` › `volume_minimo`, `hidr.dat` › `volume_maximo`, `hidr.dat` › `produtibilidade_especifica`, `modif.dat` › `VOLMAX · volume`, `modif.dat` › `VOLMIN · volume`, `restricao-eletrica.csv` › `RE · formula`, `conft.dat` › `usinas · codigo_usina`, `re.dat` › `usinas_conjuntos · codigo_usina`, `restricao-vazao.csv` › `RHQ · formula`, `estacao-bombeamento.csv` › `codigo_estacao`, `confhd.dat` › `usina_existente`, `exph.dat` › `expansoes · data_inicio_enchimento`, `agrint.dat` › `agrupamentos · submercado_de`, `agrint.dat` › `agrupamentos · submercado_para`, `agrint.dat` › `agrupamentos · coeficiente`, `sistema.dat` › `limites_intercambio · submercado_de`, `sistema.dat` › `limites_intercambio · submercado_para`, `sistema.dat` › `custo_deficit · codigo_submercado` | Curva de segurança: `Σ @rho_acum_mwh_h<id> * hydro_useful_volume_final(<id>) >= @pct_vminop_ree<código> * (Σ @earm_max_mwh_h<id>)` sobre as usinas do REE (`ree` de `confhd.dat`) que são reservatório de regularização mensal (`tipo_regulacao` M) com volume útil positivo (após VOLMAX/VOLMIN de `modif.dat`) e produtibilidade acumulada positiva — energia armazenada útil em MWh de pelo menos a fração da curva da energia útil máxima. Acoplamento entre REEs (usina com `codigo_usina_jusante` = 0 e fictícia de mesmo `posto` em outro REE, como TRES MARIAS → FICT.TRES MA → SOBRADINHO): a cascata inteira conta no REE da usina, como na energia armazenada do NEWAVE (`pmo.dat`, energia armazenável máxima por REE), e nada no REE da fictícia. Restrição elétrica: a fórmula traduzida termo a termo para o vocabulário e os ids do Novomodelo, como a tradução do arquivo de restrições elétricas do DECOMP, com os parênteses, sinais e números como escritos (um número junto da chamada ou do parêntese que multiplica, como `0.5ger_usih(66)`, ganha um `*`; ele deve abrir o seu produto, e um depois de `*` ou `/` faz a fórmula malformada): `ger_usih(cod)` → `hydro_generation(id)`, `ger_usit(cod)` → `thermal_generation(id)` (código de `conft.dat`), `ener_interc(A, B)` → `line_flow(source_bus=id(A), target_bus=id(B))`, `demanda(X)` e `val_demanda(X)` → `load_value(id)` do subsistema X, a carga própria da barra (o mercado de `sistema.dat` sozinho, de id igual ao da barra; as cargas adicionais de `c_adic.dat` são outras cargas e nenhum termo as lê), `demanda_sin` e `val_demanda_sin` → a soma de um `load_value` por barra do caso, uma vez cada, em ordem crescente de id, entre parênteses, `se(c, a, b)` → `if(c, a, b)` e `re(X)` → `@restriction_<X>_formula` (ver `expressions[].name`). Um `se` cujos ramos escrevem termos de decisão diferentes ou com coeficientes diferentes interrompe a conversão com erro `source-unsupported`. A condição de um `se` só lê dados de entrada: uma que lê um termo de decisão, direta ou indiretamente por `re(X)`, interrompe a conversão com erro `source-field-parse`. O modelo de origem soma o multiplicador de uma restrição com `demanda(X)` ou `demanda_sin` fora de uma condição ao CMO dos subsistemas cuja carga o termo lê, e o caso não representa essa parcela: o aviso `electric-constraint-demand-in-cmo` lista essas restrições (as formas `val_` não entram no CMO). Um termo nulo também no NEWAVE é escrito como `0` e o resto da restrição é mantido: par sem linha em `sistema.dat` (nota `electric-constraint-interchange-no-line`) ou usina de `confhd.dat` que o caso deixa de fora por não gerar — fictícia, `NC` ou `NE` sem linha em `exph.dat` (nota `electric-constraint-term-idle-plant`); um termo com usina que `confhd.dat` ou `conft.dat` não declara, ou com usina `NE` que tem linhas de unidades mas não de enchimento em `exph.dat`, deixa a restrição inteira de fora, com os avisos `electric-constraint-hydro-unmapped` e `electric-constraint-thermal-unmapped`, também quando a restrição o lê por `re(X)`. Uma restrição com termo que o caso não representa (`ener_comerc`, `ger_pee`, `ger_conjh`, `disp_usih`, `carga_ande`, `peq_`) ou com subsistema que `sistema.dat` não declara fica de fora, com o aviso `electric-constraint-term-unsupported`; uma restrição sem termo de decisão, ou só com termos nulos, fica de fora, com o aviso `electric-constraint-skipped`. Uma fórmula malformada (que não se lê, com nome ou função que o NEWAVE não tem, com número errado de argumentos — um argumento de patamar inclusive —, `re(X)` sem fórmula X no arquivo, com produto de dois termos de decisão, divisão por uma expressão que lê um termo de decisão, divisão por zero ou valor que não é finito, ou fórmulas que se leem em ciclo) interrompe a conversão com erro `source-field-parse`. Restrição só em `re.dat`: soma de `hydro_generation` das usinas do conjunto, com a mesma regra para usina fora do caso. Restrição de vazão: a fórmula `RHQ` de `restricao-vazao.csv` traduzida termo a termo, com números, sinais, `+ - * /` e parênteses como escritos: `qtur(cod)` → `hydro_turbined(id)`, `qver(cod)` → `hydro_spillage(id)`, `qdef(cod)` → `hydro_outflow(id)` e `qdes(cod)` → `hydro_diversion(id)` com o código da usina de `confhd.dat`, e `qbom(cod)` → `pumping_flow(id)` com o código da estação de bombeamento. Um termo com usina ou estação que o caso não tem deixa a restrição inteira de fora, com o aviso `rhq-constraint-skipped`; uma restrição sem limite em estágio algum do período individualizado fica de fora, com a nota `rhq-constraint-unbounded`. Uma fórmula malformada ou não linear, ou com termo que não é de vazão, interrompe a conversão com erro `source-field-parse`, como a linha `RHQ-HORIZ-PER` ou `RHQ-LIM-FORM-PER-PAT` de um código sem linha `RHQ`. As linhas `RHQ-LS-LPP-VOLI` (restrições de vazão lineares por partes), em `restricao-vazao.csv` ou em `restricao-vazao-limites-lpp.csv`, interrompem a conversão com erro `source-unsupported`. Agrupamento: soma ponderada por `coeficiente` de `line_direct`/`line_reverse` do par de submercados. |
 | `constraints[].slack.enabled` | `penalid.dat` › `ELETRI · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo` *(derivado)* | Verdadeiro para a curva de segurança e para as restrições de vazão; para restrições elétricas, verdadeiro salvo quando a penalidade ELETRI de `penalid.dat` não é positiva; falso para agrupamentos de intercâmbio (limite rígido). |
 | `constraints[].slack.penalty` | `curva.dat` › `custos_penalidades · penalidade`, `penalid.dat` › `ELETRI · valor_R$_MWh`, `penalid.dat` › `RESTHQ · valor_R$_MWh`, `penalid.dat` › `VAZMIN · valor_R$_MWh`, `sistema.dat` › `custo_deficit · custo`, `hidr.dat` › `cadastro · produtibilidade_especifica` *(condicional: somente quando `slack.enabled` é verdadeiro (curva de segurança, restrições elétricas e restrições de vazão))* | Curva de segurança: `penalidade` do REE em `curva.dat` (R$/MWh; 1000.0 quando o REE não tem entrada ou o valor declarado não é positivo), cobrada por MWh de violação (`penalty_basis` `per_unit`). Restrição elétrica: valor ELETRI de `penalid.dat` (primeiro patamar de penalidade) ou, na falta, 10 vezes o maior custo de déficit de `sistema.dat` (o maior custo dos patamares declarados dos submercados não fictícios). Restrição de vazão: valor RESTHQ de `penalid.dat` ou, na falta, o preço da folga da vazão mínima (VAZMIN; sem registro, 10 × maior custo de déficit), vezes PROD_MEDIA_SIN: R$/MWh × MW/(m³/s) = R$/(m³/s·h), cobrado por hora da restrição. |
 | `constraints[].slack.penalty_basis` | — *(derivado; condicional: somente quando `slack.enabled` é verdadeiro (curva de segurança, restrições elétricas e restrições de vazão))* | Como o Novomodelo cobra a folga: `per_unit` na curva de segurança (penalidade por MWh de violação, igual em todo estágio); `per_hour` nas restrições elétricas (penalidade × horas da restrição, pois a restrição está em MW) e nas de vazão (pois a restrição está em m³/s). |
@@ -729,7 +741,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dger.dat`
 
-**Estado:** convertido em parte. **Lido por:** 27 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 28 arquivos gerados; ver a visão geral.
 
 O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações, CVaR, curva de aversão, simulação final, reamostragem, seleção de cortes, GNL antecipado, FPHA, outros usos, sazonalização de VMAXT/VMINT/CFUGA-CMONT/GTMIN-GTMAX, estados dos cortes). Os demais flags são agrupados abaixo por tema.
 
@@ -883,13 +895,13 @@ O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, iterações
 - `ano_inicial_historico` → `scenarios/inflow_history.parquet` › `end_date`
 - `ano_inicio_estudo` → `scenarios/inflow_history.parquet` › `value_m3s`
 - `mes_inicio_estudo` → `scenarios/inflow_history.parquet` › `value_m3s`
-- `mes_inicio_estudo` → `scenarios/load_seasonal_stats.parquet` › `stage_id`
-- `num_anos_estudo` → `scenarios/load_seasonal_stats.parquet` › `stage_id`
-- `num_anos_pos_estudo` → `scenarios/load_seasonal_stats.parquet` › `stage_id`
-- `considera_carga_adicional` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `mes_inicio_estudo` → `scenarios/load_factors.json` › `load_factors[].stage_id`
-- `num_anos_estudo` → `scenarios/load_factors.json` › `load_factors[].stage_id`
-- `num_anos_pos_estudo` → `scenarios/load_factors.json` › `load_factors[].stage_id`
+- `mes_inicio_estudo` → `system/load_series.parquet` › `stage_id`
+- `num_anos_estudo` → `system/load_series.parquet` › `stage_id`
+- `num_anos_pos_estudo` → `system/load_series.parquet` › `stage_id`
+- `considera_carga_adicional` → `system/load_series.parquet` › `value_mw`
+- `mes_inicio_estudo` → `system/load_block_factors.parquet` › `stage_id`
+- `num_anos_estudo` → `system/load_block_factors.parquet` › `stage_id`
+- `num_anos_pos_estudo` → `system/load_block_factors.parquet` › `stage_id`
 - `mes_inicio_estudo` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].stage_id`
 - `num_anos_estudo` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].stage_id`
 - `num_anos_pos_estudo` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].stage_id`
@@ -993,7 +1005,7 @@ Entram no caso as usinas em operação e não fictícias — `usina_existente` i
 
 ### `sistema.dat`
 
-**Estado:** convertido em parte. **Lido por:** 16 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 17 arquivos gerados; ver a visão geral.
 
 - `custo_deficit · custo` → `penalties.json` › `bus.deficit_segments[].cost`
 - `numero_patamares_deficit` → `penalties.json` › `bus.deficit_segments[].cost`
@@ -1066,9 +1078,12 @@ Entram no caso as usinas em operação e não fictícias — `usina_existente` i
 - `custo_deficit · custo` → `constraints/penalty_overrides_hydro.parquet` › `water_withdrawal_violation_cost`
 - `custo_deficit · custo` → `constraints/penalty_overrides_hydro.parquet` › `inflow_nonnegativity_cost`
 - `custo_deficit · codigo_submercado` → `system/hydros.json` › `hydros[].unit_groups[].bus_id`
-- `mercado_energia · codigo_submercado` → `scenarios/load_seasonal_stats.parquet` › `bus_id`
-- `mercado_energia · valor` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `mercado_energia · data` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
+- `mercado_energia · codigo_submercado` → `system/loads.json` › `loads[].id`
+- `custo_deficit · nome_submercado` → `system/loads.json` › `loads[].name`
+- `mercado_energia · codigo_submercado` → `system/loads.json` › `loads[].bus_id`
+- `mercado_energia · codigo_submercado` → `system/load_series.parquet` › `load_id`
+- `mercado_energia · valor` → `system/load_series.parquet` › `value_mw`
+- `mercado_energia · data` → `system/load_series.parquet` › `value_mw`
 - `geracao_usinas_nao_simuladas · codigo_submercado` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].ncs_id`
 - `geracao_usinas_nao_simuladas · indice_bloco` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].ncs_id`
 - `geracao_usinas_nao_simuladas · codigo_submercado` → `scenarios/non_controllable_stats.parquet` › `ncs_id`
@@ -1120,7 +1135,7 @@ Todas as colunas de `usinas` são lidas (potência, FCMAX, TEIF, IP, GTMIN por m
 
 ### `ree.dat`
 
-**Estado:** convertido em parte. **Lido por:** 14 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 12 arquivos gerados; ver a visão geral.
 
 - `rees · submercado` → `system/buses.json` › `buses[].id`
 - `codigo` → `system/hydros.json` › `hydros[].unit_groups[].bus_id`
@@ -1133,7 +1148,7 @@ Todas as colunas de `usinas` são lidas (potência, FCMAX, TEIF, IP, GTMIN por m
 
 ### `patamar.dat`
 
-**Estado:** convertido. **Lido por:** 10 arquivos gerados; ver a visão geral.
+**Estado:** convertido. **Lido por:** 12 arquivos gerados; ver a visão geral.
 
 - `numero_patamares` → `stages.json` › `stages[].blocks[].id`
 - `numero_patamares` → `stages.json` › `stages[].blocks[].name`
@@ -1144,11 +1159,11 @@ Todas as colunas de `usinas` são lidas (potência, FCMAX, TEIF, IP, GTMIN por m
 - `intercambio_patamares · valor` → `constraints/line_bounds.parquet` › `reverse_mw`
 - `numero_patamares` → `constraints/penalty_overrides_bus_deficit.parquet` › `block_id`
 - `carga_patamares · valor` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
-- `carga_patamares · codigo_submercado` → `scenarios/load_factors.json` › `load_factors[].bus_id`
-- `carga_patamares · patamar` → `scenarios/load_factors.json` › `load_factors[].block_factors[].block_id`
-- `numero_patamares` → `scenarios/load_factors.json` › `load_factors[].block_factors[].block_id`
-- `carga_patamares · valor` → `scenarios/load_factors.json` › `load_factors[].block_factors[].factor`
-- `carga_patamares · data` → `scenarios/load_factors.json` › `load_factors[].block_factors[].factor`
+- `carga_patamares · codigo_submercado` → `system/load_block_factors.parquet` › `load_id`
+- `carga_patamares · patamar` → `system/load_block_factors.parquet` › `block_id`
+- `numero_patamares` → `system/load_block_factors.parquet` › `block_id`
+- `carga_patamares · valor` → `system/load_block_factors.parquet` › `factor`
+- `carga_patamares · data` → `system/load_block_factors.parquet` › `factor`
 - `usinas_nao_simuladas · patamar` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].block_factors[].block_id`
 - `numero_patamares` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].block_factors[].block_id`
 - `usinas_nao_simuladas · valor` → `scenarios/non_controllable_factors.json` › `non_controllable_factors[].block_factors[].factor`
@@ -1627,16 +1642,24 @@ Cada linha reduz a potência da usina proporcionalmente aos dias de sobreposiç�
 
 ### `c_adic.dat`
 
-**Estado:** convertido em parte. **Lido por:** `constraints/generic_constraint_bounds.parquet`, `constraints/penalty_overrides_bus_deficit.parquet`, `scenarios/load_seasonal_stats.parquet`, `system/buses.json`.
+**Estado:** convertido. **Lido por:** `constraints/generic_constraint_bounds.parquet`, `constraints/penalty_overrides_bus_deficit.parquet`, `system/buses.json`, `system/load_block_factors.parquet`, `system/load_series.parquet`, `system/loads.json`.
 
 - `valor` → `system/buses.json` › `buses[].deficit_segments[].depth_mw`
 - `valor` → `constraints/penalty_overrides_bus_deficit.parquet` › `depth_mw`
-- `valor` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `data` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
-- `codigo_submercado` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
+- `razao` → `system/loads.json` › `loads[].id`
+- `codigo_submercado` → `system/loads.json` › `loads[].id`
+- `razao` → `system/loads.json` › `loads[].name`
+- `codigo_submercado` → `system/loads.json` › `loads[].bus_id`
+- `razao` → `system/load_series.parquet` › `load_id`
+- `codigo_submercado` → `system/load_series.parquet` › `load_id`
+- `valor` → `system/load_series.parquet` › `value_mw`
+- `data` → `system/load_series.parquet` › `value_mw`
+- `razao` → `system/load_series.parquet` › `value_mw`
+- `codigo_submercado` → `system/load_series.parquet` › `value_mw`
+- `razao` → `system/load_block_factors.parquet` › `load_id`
+- `codigo_submercado` → `system/load_block_factors.parquet` › `load_id`
 - `valor` → `constraints/generic_constraint_bounds.parquet` › `bound_lower`
 - `valor` → `constraints/generic_constraint_bounds.parquet` › `bound_upper`
-- `razao · nome_submercado` — *não lido.* Motivo da carga adicional. Todas as razões do mesmo submercado e mês são somadas à carga em `scenarios/load_seasonal_stats.parquet`; a razão não é preservada.
 
 ### `cvar.dat`
 
@@ -2045,7 +2068,6 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 - `curva.dat` › `iteracao_a_partir_etapa2 · maximo_iteracoes_etapa2 · tolerancia_processo_etapa2 · impressao_relatorio_etapa2` — *não lido.* Parâmetros do processo iterativo da etapa 2 da curva; sem contraparte na penalização fixa.
 - `exph.dat` › `potencia_instalada · maquina_entrada` — *não lido.* Potência e número da máquina que entra. A rampa de capacidade é recalculada a partir dos conjuntos do `hidr.dat` (máquinas por conjunto, vazão e potência nominais), contando as máquinas por `conjunto_maquina_entrada`. Vale para a usina NE em enchimento e para a usina EE em expansão; nesta a contagem nunca passa do cadastro de `hidr.dat`.
 - `manutt.dat` › `codigo_empresa · nome_empresa · codigo_unidade · nome_usina` — *não lido.* Identificação da empresa e da unidade geradora; as reduções são somadas por usina sem distinguir a unidade.
-- `c_adic.dat` › `razao · nome_submercado` — *não lido.* Motivo da carga adicional. Todas as razões do mesmo submercado e mês são somadas à carga em `scenarios/load_seasonal_stats.parquet`; a razão não é preservada.
 - `agrint.dat` › `limites_agrupamentos · comentario` — *não lido.* Descrição livre do limite; sem contraparte.
 - `re.dat` › `restricoes · motivo` — *não lido.* Justificativa textual da restrição; sem contraparte.
 - `polinjus.csv` › `HidreletricaCurvaJusanteAfogamentoExplicitoPadrao · HidreletricaCurvaJusanteAfogamentoExplicitoUsina` — *não lido.* Flag de afogamento explícito do canal de fuga. O Novomodelo escolhe a família pelo nível de referência de jusante; o flag não é consultado.

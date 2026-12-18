@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pandas as pd
 import pyarrow as pa
@@ -308,7 +308,6 @@ def _run_libs_pipeline(
     ri_frame: pd.DataFrame | None = None,
     diagnostics_out: list[dx.Diagnostic] | None = None,
     report_out: list[ConversionReport] | None = None,
-    mocks_out: dict[str, MagicMock] | None = None,
     dry_run: bool = False,
     libs_read_error: Exception | None = None,
 ) -> Path:
@@ -325,9 +324,9 @@ def _run_libs_pipeline(
     file, a reader with no lines by default; *second_plant_code* is the code of
     the deck's second plant (66 makes it the two-group split plant, and Itaipu,
     so an *ri_frame* is read); *pq_frame*/*ri_frame* are the ``PQ``/``RI``
-    registers of the mock dadger; *mocks_out* receives each patched target's
-    mock; *dry_run* is forwarded to ``convert_decomp_case``;
-    *libs_read_error*, when given, is what ``read_libs_electrical`` raises.
+    registers of the mock dadger; *dry_run* is forwarded to
+    ``convert_decomp_case``; *libs_read_error*, when given, is what
+    ``read_libs_electrical`` raises.
     """
     from novomodelo_bridge.decomp import pipeline as decomp_pipeline
 
@@ -371,6 +370,7 @@ def _run_libs_pipeline(
             "bus_id": pa.array([0, 0, 0], type=pa.int32()),
             "stage_id": pa.array([0, 1, 2], type=pa.int32()),
             "mean_mw": pa.array([10.0, 10.0, 10.0], type=pa.float64()),
+            "std_mw": pa.array([0.0, 0.0, 0.0], type=pa.float64()),
         }
     )
     ncs_stats_table = pa.table(
@@ -413,7 +413,9 @@ def _run_libs_pipeline(
         ),
         "novomodelo_bridge.decomp.pipeline"
         ".hydro_conv.convert_energy_productivity": productivity_table,
-        "novomodelo_bridge.decomp.pipeline.network_conv.convert_buses": {"buses": []},
+        "novomodelo_bridge.decomp.pipeline.network_conv.convert_buses": {
+            "buses": [{"id": 0, "name": "SE"}]
+        },
         "novomodelo_bridge.decomp.pipeline.network_conv.convert_lines": (
             {"lines": []},
             _LINE_BOUNDS_SCHEMA.empty_table(),
@@ -466,9 +468,7 @@ def _run_libs_pipeline(
     }
     with ExitStack() as stack:
         for target, value in patches.items():
-            mock = stack.enter_context(patch(target, return_value=value))
-            if mocks_out is not None:
-                mocks_out[target] = mock
+            stack.enter_context(patch(target, return_value=value))
         if libs_read_error is not None:
             stack.enter_context(
                 patch(
@@ -976,14 +976,8 @@ class TestElectricalConstraintsInGenericFiles:
         assert note.table.rows == [[601, "ener_interc(1, 1)"]]
 
 
-_LOAD_STATS_TARGET = "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_stats"
-
-
 class TestDataTerms:
-    def test_ande_and_pq_values_are_parameters_and_the_ande_stays_on_the_itaipu_bus(
-        self, tmp_path: Path
-    ) -> None:
-        mocks: dict[str, MagicMock] = {}
+    def test_a_text_citing_carga_ande_is_read_as_data(self, tmp_path: Path) -> None:
         dst = _run_libs_pipeline(
             tmp_path,
             libs_restricao_eletrica=_LIBS_CSV,
@@ -993,9 +987,11 @@ class TestDataTerms:
             second_plant_code=_ITAIPU_CODE,
             pq_frame=_pq_frame(),
             ri_frame=_ri_frame(),
-            mocks_out=mocks,
         )
 
+        assert _constraint(dst, 601)["expression"] == (
+            "hydro_generation(0) - @carga_ande - @peq_SECO_PCHgd_SE"
+        )
         parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
         assert [
             (p["name"], p["block_values"]) for p in parameters[len(_HYDRO_PARAMETERS) :]
@@ -1003,10 +999,8 @@ class TestDataTerms:
             ("carga_ande", _block_values(_ANDE_MW)),
             ("peq_SECO_PCHgd_SE", _block_values(_PQ_MW)),
         ]
-        extra_bus_loads = mocks[_LOAD_STATS_TARGET].call_args.kwargs["extra_bus_loads"]
-        assert extra_bus_loads == {(0, stage): list(_ANDE_MW) for stage in range(3)}
 
-    def test_only_the_load_of_the_itaipu_bus_excludes_the_ande_load(
+    def test_the_se_demand_is_written_as_load_value_without_carga_ande(
         self, tmp_path: Path
     ) -> None:
         dst = _run_translated(
@@ -1017,14 +1011,27 @@ class TestDataTerms:
         )
 
         assert _constraint(dst, 601)["expression"] == (
-            "hydro_generation(0) - (bus_load_value(0) - @carga_ande) "
-            "- bus_load_value(1) - 0.01 * ((bus_load_value(0) + bus_load_value(1) "
-            "+ bus_load_value(2)) - @carga_ande)"
+            "hydro_generation(0) - load_value(0) - load_value(1) "
+            "- 0.01 * (load_value(0) + load_value(1) + load_value(2))"
         )
-        parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
-        assert [p["name"] for p in parameters[len(_HYDRO_PARAMETERS) :]] == [
-            "carga_ande"
-        ]
+        assert not (dst / _GENERIC_PARAMETERS_PATH).exists()
+
+    def test_a_declared_carga_ande_is_read_beside_a_demand_term(
+        self, tmp_path: Path
+    ) -> None:
+        dst = _run_libs_pipeline(
+            tmp_path,
+            libs_restricao_eletrica=_LIBS_CSV,
+            libs_electrical_model=replace(
+                _model("ger_usih(1) - val_demanda(1) - carga_ande"),
+                aliases=_alias_model("carga_ande").aliases,
+            ),
+            second_plant_code=_ITAIPU_CODE,
+        )
+
+        assert _constraint(dst, 601)["expression"] == (
+            "hydro_generation(0) - load_value(0) - @carga_ande"
+        )
 
     def test_without_the_ande_load_the_load_is_read_as_written(
         self, tmp_path: Path
@@ -1037,24 +1044,21 @@ class TestDataTerms:
         )
 
         assert _constraint(dst, 601)["expression"] == (
-            "hydro_generation(0) - bus_load_value(0)"
+            "hydro_generation(0) - load_value(0)"
         )
 
     def test_a_deck_without_ri_and_pq_writes_only_the_declared_alias(
         self, tmp_path: Path
     ) -> None:
-        mocks: dict[str, MagicMock] = {}
         dst = _run_libs_pipeline(
             tmp_path,
             libs_restricao_eletrica=_LIBS_CSV,
             libs_electrical_model=_alias_model(),
             second_plant_code=_ITAIPU_CODE,
-            mocks_out=mocks,
         )
 
         parameters = _read_json(dst / _GENERIC_PARAMETERS_PATH)["scalar_parameters"]
         assert [p["name"] for p in parameters[len(_HYDRO_PARAMETERS) :]] == ["MM"]
-        assert mocks[_LOAD_STATS_TARGET].call_args.kwargs["extra_bus_loads"] is None
 
 
 class TestElectricalCensusDiagnostic:

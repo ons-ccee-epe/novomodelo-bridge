@@ -240,8 +240,6 @@ _NOT_JSON = "{not json"
         ("system/pumping_stations.json", _NOT_JSON),
         ("config.json", _NOT_JSON),
         ("config.json", '{"discount_rate": "ten"}'),
-        ("scenarios/load_factors.json", _NOT_JSON),
-        ("scenarios/load_factors.json", '{"load_factors": [{"bus_id": 0}]}'),
         ("output/training/scaling_report.json", _NOT_JSON),
         ("output/training/scaling_report.json", '{"stages": [{"stage_id": 0}]}'),
         ("output/stochastic/fitting_report.json", _NOT_JSON),
@@ -434,39 +432,18 @@ def _build_full_case(tmp_path: Path, *, tree: bool) -> Path:
         {"non_controllable_sources": [{"id": 0, "name": "WIND_A", "bus_id": 0}]},
     )
 
-    (case / "scenarios").mkdir(parents=True, exist_ok=True)
-    load_stats_table = pa.table(
+    _write_json(
+        case / "system" / "loads.json",
+        {"loads": [{"id": 0, "name": "SE", "bus_id": 0}]},
+    )
+    load_series_table = pa.table(
         {
-            "bus_id": pa.array([0, 0], type=pa.int32()),
+            "load_id": pa.array([0, 0], type=pa.int32()),
             "stage_id": pa.array([0, 1], type=pa.int32()),
-            "mean_mw": pa.array([50000.0, 48000.0], type=pa.float64()),
-            "std_mw": pa.array([0.0, 0.0], type=pa.float64()),
+            "value_mw": pa.array([50000.0, 48000.0], type=pa.float64()),
         }
     )
-    pq.write_table(load_stats_table, case / "scenarios" / "load_seasonal_stats.parquet")
-    _write_json(
-        case / "scenarios" / "load_factors.json",
-        {
-            "load_factors": [
-                {
-                    "bus_id": 0,
-                    "stage_id": 0,
-                    "block_factors": [
-                        {"block_id": 0, "factor": 1.05},
-                        {"block_id": 1, "factor": 0.95},
-                    ],
-                },
-                {
-                    "bus_id": 0,
-                    "stage_id": 1,
-                    "block_factors": [
-                        {"block_id": 0, "factor": 1.03},
-                        {"block_id": 1, "factor": 0.97},
-                    ],
-                },
-            ]
-        },
-    )
+    pq.write_table(load_series_table, case / "system" / "load_series.parquet")
 
     conv_dir = case / "output" / "training"
     conv_dir.mkdir(parents=True)
@@ -693,6 +670,26 @@ def test_dashboard_data_reads_the_plant_bounds_of_the_case(tmp_path: Path) -> No
     assert hydro["max_generation_mw"].to_list() == [1000.0, 1000.0]
     thermal = data.plant_bounds.thermal.filter(pl.col("entity_id") == 0)
     assert thermal["max_generation_mw"].to_list() == [300.0, 300.0]
+
+
+def test_dashboard_data_takes_the_market_buses_from_the_simulated_load(
+    tmp_path: Path,
+) -> None:
+    case_dir = _build_full_case(tmp_path, tree=False)
+    for load_file in ("loads.json", "load_series.parquet"):
+        (case_dir / "system" / load_file).unlink()
+    for path in (case_dir / "output" / "simulation" / "buses").glob("*/data.parquet"):
+        buses = pl.read_parquet(path)
+        transshipment = buses.with_columns(
+            bus_id=pl.lit(1, dtype=pl.Int32), load_mw=pl.lit(0.0)
+        )
+        pl.concat([buses, transshipment]).write_parquet(path)
+
+    with dx.collect() as found:
+        data = DashboardData.load(case_dir)
+
+    assert data.non_fictitious_bus_ids == [0]
+    assert not [d for d in found if "load" in d.title]
 
 
 class TestPumpedFlows:

@@ -200,10 +200,13 @@ the same output.
   Novomodelo's vocabulary and entity ids, as the DECOMP electrical-constraint
   file is: `ger_usih` and `ger_usit` become the plant's generation,
   `ener_interc(x, y)` the flow from `x` to `y`, `demanda` and `val_demanda` the
-  subsystem's load, `demanda_sin` and `val_demanda_sin` the sum of every
-  subsystem's load, `se(c, a, b)` an `if(c, a, b)`, and `re(R)` a reference to
-  constraint R's formula, which `constraints/generic_constraints.json` writes
-  among its expressions. The bounds hold the limits as the file declares them:
+  own load of the subsystem's bus, `load_value`, `demanda_sin` and
+  `val_demanda_sin` the sum of the own load of every bus, `se(c, a, b)` an
+  `if(c, a, b)`, and `re(R)` a reference to constraint R's formula, which
+  `constraints/generic_constraints.json` writes among its expressions. A bus's
+  own load is the market of `sistema.dat` alone and has the bus's id; the
+  additional loads of `c_adic.dat` are loads of their own, which no `demanda`
+  term reads. The bounds hold the limits as the file declares them:
   the load and the constants of the formula shift them in Novomodelo as they do
   in NEWAVE. NEWAVE adds the multiplier of a constraint that writes a bare
   `demanda` or `demanda_sin` to the marginal cost of the subsystems whose load
@@ -259,9 +262,25 @@ the same output.
   negative entry and on a 0 in INTERCAMBIO, VERTIMENTO EM PERIODOS INDIV. or
   EXCESSO DE ENERGIA, which Novomodelo does not accept; a 0 diverted-flow entry
   converts.
-- **Stochastic data.** Historical inflows (`vazoes.dat`, `vazpast.dat`), load
-  (`sistema.dat`, `c_adic.dat`), and block factors (`patamar.dat`) are written
-  under `scenarios/`, stage-varying tables as Parquet.
+- **Stochastic data.** Historical inflows (`vazoes.dat`, `vazpast.dat`) and
+  the block factors of the non-controllable generation (`patamar.dat`) are
+  written under `scenarios/`, stage-varying tables as Parquet.
+- **Load.** The loads are written to `system/loads.json`, their MW per stage
+  to `system/load_series.parquet` and their block factors from `patamar.dat`
+  to `system/load_block_factors.parquet`. Each submarket, a fictitious one
+  included, has a load of its own with the id and the name of its bus: the
+  market of `sistema.dat`, 0 for a submarket without one. When `dger.dat`
+  switches `c_adic.dat` on, each reason (`razão`) the file gives a submarket
+  is one more load on that submarket's bus, named as the reason, with the
+  reason's MW per stage and the bus's block factors. Its id is 100 times the
+  code of the reason plus the bus id; the code is 1 for `ANDE`, 2 for
+  `CONS.ITAIPU`, 3 for `BOA VISTA` and 4 for a name that starts with `MMGD`,
+  whatever its letter case. A reason outside that table, and two reasons of
+  one submarket that take the same id, such as two `MMGD` names, stop the
+  conversion with a `source-unsupported` error, and so does a negative value in
+  `c_adic.dat`. The deficit depth of a bus is a fraction of the load of the
+  whole bus, the market plus every additional load. `--json-float-digits`
+  rounds the block factors, as it rounds the floats of the JSON files.
 - **Inflow model fit years.** Novomodelo fits the inflow model on the years
   `confhd.dat` gives the plants (INIC.HIST to FIM HIST). It fits every plant
   on one window, so the converter refuses a deck whose converted plants give

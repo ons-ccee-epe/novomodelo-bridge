@@ -667,9 +667,12 @@ def read_newave_net_load(files: NewaveFiles) -> pl.DataFrame:
     cadical_path = files.c_adic
     if cadical_path is not None:
         try:
-            from novomodelo_bridge.newave.converters.stochastic import parse_cadical
+            from novomodelo_bridge.newave.converters.stochastic import (
+                cadic_totals,
+                parse_cadical,
+            )
 
-            cadical = parse_cadical(cadical_path)
+            cadical = cadic_totals(parse_cadical(cadical_path))
             load_df = load_df.copy()
             load_df["valor"] = load_df.apply(
                 lambda row: (

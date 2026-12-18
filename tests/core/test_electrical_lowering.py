@@ -246,13 +246,13 @@ def test_a_text_that_is_not_linear_through_an_expression_is_malformed(
         pytest.param(f"2 * 3 * {_X}", "2 * 3 * hydro_generation(14)", id="numbers"),
         pytest.param(
             f"val_demanda(1) * val_demanda(3) * {_X}",
-            "bus_load_value(0) * bus_load_value(2) * hydro_generation(14)",
+            "load_value(0) * load_value(2) * hydro_generation(14)",
             id="data",
         ),
         pytest.param(f"0 * {_X}", "0 * hydro_generation(14)", id="a-zero-coefficient"),
         pytest.param(
             f"{_X} / val_demanda(1)",
-            "hydro_generation(14) / bus_load_value(0)",
+            "hydro_generation(14) / load_value(0)",
             id="a-data-divisor",
         ),
         pytest.param(
@@ -362,7 +362,7 @@ def test_an_availability_that_scales_an_lp_term_is_not_converted(
         ),
         pytest.param(
             f"val_demanda(1) * {_X}",
-            "bus_load_value(0) * hydro_generation(14)",
+            "load_value(0) * hydro_generation(14)",
             id="a-load-that-scales",
         ),
     ],
@@ -447,7 +447,7 @@ def test_a_relation_is_checked_side_by_side() -> None:
     with pytest.raises(UnsupportedSourceError, match=re.escape(_DIFFER)):
         translator.relation(text, "<=", "100", context=_CONTEXT)
     assert translator.relation(_X, "<=", _se("100", "200"), context=_CONTEXT).text == (
-        "hydro_generation(14) <= if(bus_load_value(0) > 0, 100, 200)"
+        "hydro_generation(14) <= if(load_value(0) > 0, 100, 200)"
     )
 
 
@@ -465,7 +465,7 @@ def test_branches_are_not_checked_when_an_absent_code_drops_the_constraint() -> 
         _se("ger_usih(999)", _X), context=_CONTEXT
     )
 
-    assert translated.text == "if(bus_load_value(0) > 0, 0, hydro_generation(14))"
+    assert translated.text == "if(load_value(0) > 0, 0, hydro_generation(14))"
     assert translated.drops_constraint
 
 
@@ -477,7 +477,7 @@ def test_a_restriction_formula_is_inlined_into_the_branch_that_reads_it() -> Non
     message = f"{_CONTEXT}: electrical expression {refused!r}: {refused}: {_DIFFER}"
 
     assert _formula(_se("re(7) - 5", _X), scope) == (
-        "if(bus_load_value(0) > 0, @restriction_7_formula - 5, hydro_generation(14))"
+        "if(load_value(0) > 0, @restriction_7_formula - 5, hydro_generation(14))"
     )
     with pytest.raises(UnsupportedSourceError, match=f"^{re.escape(message)}$"):
         _formula(refused, scope)

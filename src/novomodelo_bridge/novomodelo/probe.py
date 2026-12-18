@@ -45,7 +45,6 @@ PARQUET_FILES: dict[str, bool] = {
     "constraints/hydro_bounds.parquet": True,
     "constraints/line_bounds.parquet": True,
     "constraints/thermal_bounds.parquet": True,
-    "scenarios/load_seasonal_stats.parquet": True,
     "generic_constraints/rows.parquet": False,
     "generic_constraints/terms.parquet": False,
 }

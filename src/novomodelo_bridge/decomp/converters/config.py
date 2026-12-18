@@ -65,7 +65,7 @@ def convert_config(case: DecompCase) -> dict:
     training's external one.
 
     ``scenario_source.seed`` is a fixed ``0``. A seed controls random sampling;
-    with every class ``external`` (a deterministic replay of the explicit tree)
+    with inflow and NCS ``external`` (a deterministic replay of the explicit tree)
     and ``enumerated`` selection nothing samples, so the value is inert — but
     novomodelo's schema requires the field whenever any class is external, so a
     constant placeholder is emitted rather than a study-varying value that would
@@ -103,16 +103,13 @@ def convert_config(case: DecompCase) -> dict:
         "training": {
             "selection": {"method": "enumerated"},
             "stopping_rules": stopping_rules,
-            # Under the node-native explicit tree every stochastic class is
-            # external: inflow (the tree), NCS (renewables), and load. novomodelo's
-            # scheme-aware load membership admits an external load class
-            # regardless of σ (a deterministic std = 0 load standardizes to
-            # eta = 0), so load is external here. seed is a schema-required
-            # inert placeholder (0) — external + enumerated never samples.
+            # Under the node-native explicit tree inflow (the tree) and NCS
+            # (renewables) are external. Load is a deterministic series outside
+            # the noise, so it has no scheme. seed is a schema-required inert
+            # placeholder (0) — external + enumerated never samples.
             "scenario_source": {
                 "seed": 0,
                 "inflow": {"scheme": "external"},
-                "load": {"scheme": "external"},
                 "ncs": {"scheme": "external"},
             },
         },

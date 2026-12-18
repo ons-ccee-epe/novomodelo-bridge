@@ -43,6 +43,7 @@ from novomodelo_bridge.core.generic_constraint_builder import (
     is_bounded,
 )
 from novomodelo_bridge.core.libs_index import unread_lines_diagnostic
+from novomodelo_bridge.core.loads import load_files, own_load_entries
 from novomodelo_bridge.core.pandas_utils import as_float, as_int
 from novomodelo_bridge.core.source_text import tab_character_diagnostic
 from novomodelo_bridge.core.tolerances import beyond_written_precision
@@ -1421,42 +1422,43 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
             len(calendar),
         ),
     )
-    # Itaipu's carga_ande load nets into its own SE bus (the HVDC Elo
-    # delivers the 50 Hz group's output, and the ANDE demand, directly there
-    # -- see hydro.py's convert_hydros docstring) and is gated on the dadger
-    # RI register being present -- independent of (and additional to) the
-    # unconditional Itaipu-operated line above. An Itaipu deck with no RI
-    # register (ande_bus_load returns None) converts gracefully: SE carries only
-    # its own DP demand.
-    extra_bus_loads: dict[tuple[int, int], list[float]] | None = None
     artifacts.ande_bus_load = libs_electrical_conv.ande_bus_load(case, id_map)
-    if artifacts.ande_bus_load is not None:
-        ande_bus, carga_ande = artifacts.ande_bus_load
-        extra_bus_loads = {
-            (ande_bus, stage_index): values
-            for stage_index, values in carga_ande.items()
-        }
     dp_loads = artifacts.dp_block_loads
     assert dp_loads is not None
-    load_stats = load_conv.convert_load_stats(
-        case, id_map, dp_loads, extra_bus_loads=extra_bus_loads
+    load_stats = load_conv.convert_load_stats(case, id_map, dp_loads)
+    factors_doc = load_conv.convert_load_factors(case, dp_loads)
+    buses_doc = artifacts.buses_doc
+    assert buses_doc is not None
+    load_entries = own_load_entries(
+        load_stats, factors_doc.get("load_factors", []), buses_doc["buses"]
     )
-    writer.write_parquet("scenarios/load_seasonal_stats.parquet", load_stats)
-    writer.write_json(
-        "scenarios/load_factors.json",
-        load_conv.convert_load_factors(case, dp_loads, extra_bus_loads=extra_bus_loads),
+    if artifacts.ande_bus_load is not None:
+        ande_bus, carga_ande = artifacts.ande_bus_load
+        load_entries.append(
+            load_conv.additional_load_entry(
+                case, name="ANDE", bus_id=ande_bus, block_loads=carga_ande
+            )
+        )
+    files = load_files(
+        load_entries,
+        schema_url=novomodelo_schemas.schema_url_for("system/loads.json"),
     )
+    writer.write_json("system/loads.json", files.loads)
+    writer.write_parquet("system/load_series.parquet", files.series)
+    if files.block_factors is not None:
+        writer.write_parquet(
+            "system/load_block_factors.parquet",
+            files.block_factors,
+            round_columns=("factor",),
+        )
     ncs_stats = ncs_conv.convert_ncs_stats(case, id_map)
     writer.write_parquet("scenarios/non_controllable_stats.parquet", ncs_stats)
     writer.write_json(
         "scenarios/non_controllable_factors.json",
         ncs_conv.convert_ncs_factors(case, id_map),
     )
-    # Under the node-native explicit tree every stochastic class is sourced
-    # externally: inflow (the tree), NCS (renewables), and load. A
-    # deterministic (std = 0) external load class still occupies its noise slot
-    # and standardizes to eta = 0 (value == mean) under novomodelo's scheme-aware
-    # load membership (`std > 0 OR load_scheme == External`). Each deterministic
+    # Under the node-native explicit tree inflow (the tree) and NCS (renewables)
+    # are sourced externally; load is a deterministic series. Each deterministic
     # per-(entity, stage) mean fans out unchanged across the same per-stage
     # scenario columns as the inflow library (1 on the trunk, the terminal fan
     # width at the last stage) for joint scenario_id coherence.
@@ -1470,16 +1472,6 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
             # novomodelo reads the NCS availability column only as
             # ``availability_factor`` (external inflow/load keep value_m3s/value_mw).
             value_out="availability_factor",
-            scenario_counts=scenario_counts,
-        ),
-    )
-    writer.write_parquet(
-        "scenarios/external_load_scenarios.parquet",
-        scenarios_conv.deterministic_external_scenarios(
-            load_stats,
-            entity_column="bus_id",
-            value_in="mean_mw",
-            value_out="value_mw",
             scenario_counts=scenario_counts,
         ),
     )

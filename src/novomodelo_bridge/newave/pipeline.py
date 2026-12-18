@@ -6,7 +6,7 @@ Reads a source-model case directory and writes a complete Novomodelo case direct
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +25,7 @@ from novomodelo_bridge.core.generic_constraint_builder import (
     ConstraintIdAllocator,
     GenericConstraintResult,
 )
+from novomodelo_bridge.core.loads import LoadFiles, load_files, own_load_entries
 from novomodelo_bridge.core.source_text import tab_character_diagnostic
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters import constraints as constraints_conv
@@ -153,6 +154,9 @@ class _EntityArtifacts:
     geometry: pa.Table
     thermals: dict
     load_stats: pa.Table
+    """The load of each bus as the deficit reference and the load blocks read it:
+    the market plus every ``c_adic.dat`` record."""
+    cadic_records: dict[tuple[int, str, int, int], float]
     buses: dict
     lines: dict
     pumping: dict
@@ -185,7 +189,7 @@ class _ConstraintArtifacts:
     electric: constraints_conv.ElectricConstraintResult | None
     flow: GenericConstraintResult | None
     agrint: GenericConstraintResult | None
-    load_factors: dict
+    load_files: LoadFiles
     line_bounds: pa.Table
     ncs: dict
     ncs_factors: dict
@@ -257,7 +261,10 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
     thermals_dict = thermal_conv.convert_thermals(case, id_map)
 
     logger.debug("Converting load stats")
-    load_table = stochastic_conv.convert_load_stats(case, id_map)
+    cadic_records = stochastic_conv.read_cadic_records(case)
+    load_table = stochastic_conv.convert_load_stats(
+        case, id_map, additional=stochastic_conv.cadic_totals(cadic_records)
+    )
 
     logger.debug("Converting buses")
     buses_dict = network_conv.convert_buses(
@@ -304,6 +311,7 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
         geometry=geometry_table,
         thermals=thermals_dict,
         load_stats=load_table,
+        cadic_records=cadic_records,
         buses=buses_dict,
         lines=lines_dict,
         pumping=pumping_dict,
@@ -369,14 +377,18 @@ def _convert_constraints(
     case: NewaveCase,
     id_map: NewaveIdMap,
     load_stats: pa.Table,
+    cadic_records: Mapping[tuple[int, str, int, int], float],
+    buses: list[dict],
     prod_media_sin: float,
 ) -> _ConstraintArtifacts:
     """The ``step("Converting constraints")`` phase: the VminOP, electric, flow
     and AGRINT generic constraints over one shared :class:`ConstraintIdAllocator`,
-    plus the load factors, line and thermal bounds, non-controllable sources,
+    plus the load files, line and thermal bounds, non-controllable sources,
     production models, energy-productivity overrides, and tailrace curves.
-    *load_stats* gives the load blocks the bus deficit depths are sized on, and
-    *prod_media_sin* the flow constraints' slack price.
+    *load_stats* gives the load blocks the bus deficit depths are sized on,
+    *cadic_records* the additional loads, *buses* is the ``buses`` list of
+    ``system/buses.json``, which names the loads, and *prod_media_sin* the flow
+    constraints' slack price.
     """
     allocator = ConstraintIdAllocator()
 
@@ -390,6 +402,16 @@ def _convert_constraints(
 
     block_loads = stochastic_conv.block_loads(
         load_stats, load_factors_dict, case.patamar.numero_patamares or 1
+    )
+    own_load_stats = stochastic_conv.convert_load_stats(case, id_map, additional={})
+    loads = load_files(
+        [
+            *own_load_entries(own_load_stats, load_factors_dict["load_factors"], buses),
+            *stochastic_conv.cadic_load_entries(
+                case, id_map, cadic_records, load_factors_dict["load_factors"]
+            ),
+        ],
+        schema_url=novomodelo_schemas.schema_url_for("system/loads.json"),
     )
 
     logger.debug("Converting electric constraints")
@@ -438,7 +460,7 @@ def _convert_constraints(
         electric=electric_result,
         flow=flow_result,
         agrint=agrint_result,
-        load_factors=load_factors_dict,
+        load_files=loads,
         line_bounds=line_bounds_table,
         ncs=ncs_dict,
         ncs_factors=ncs_factors_dict,
@@ -613,7 +635,7 @@ def _write_json_outputs(
         writer.write_json("system/lines.json", entities.lines)
     writer.write_json("system/pumping_stations.json", entities.pumping)
     writer.write_json("system/non_controllable_sources.json", constraints.ncs)
-    writer.write_json("scenarios/load_factors.json", constraints.load_factors)
+    writer.write_json("system/loads.json", constraints.load_files.loads)
     writer.write_json(
         "scenarios/non_controllable_factors.json", constraints.ncs_factors
     )
@@ -648,7 +670,13 @@ def _write_parquet_outputs(
     if tailrace_table is not None and tailrace_table.num_rows > 0:
         writer.write_parquet("system/tailrace_curves.parquet", tailrace_table)
 
-    writer.write_parquet("scenarios/load_seasonal_stats.parquet", entities.load_stats)
+    writer.write_parquet("system/load_series.parquet", constraints.load_files.series)
+    if constraints.load_files.block_factors is not None:
+        writer.write_parquet(
+            "system/load_block_factors.parquet",
+            constraints.load_files.block_factors,
+            round_columns=("factor",),
+        )
 
     writer.write_parquet("scenarios/inflow_history.parquet", temporal.inflow_history)
 
@@ -857,7 +885,12 @@ def _convert_newave_case_impl(
 
     step("Converting constraints")
     constraints = _convert_constraints(
-        case, id_map, entities.load_stats, entities.prod_media_sin
+        case,
+        id_map,
+        entities.load_stats,
+        entities.cadic_records,
+        entities.buses["buses"],
+        entities.prod_media_sin,
     )
     hydro_bounds_table = _resolve_hydro_bounds(
         entities.hydros, temporal, id_map, case.files.modif

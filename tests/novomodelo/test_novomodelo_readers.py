@@ -70,6 +70,8 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_line_means,
     read_novomodelo_lines,
     read_novomodelo_load_bus_ids,
+    read_novomodelo_load_series,
+    read_novomodelo_loads,
     read_novomodelo_network_lines,
     read_novomodelo_non_controllable_sources,
     read_novomodelo_past_defluences,
@@ -884,6 +886,92 @@ def _write_load_stats(case_dir: Path, columns: dict[str, list]) -> None:
     pl.DataFrame(columns).write_parquet(path)
 
 
+def _write_loads_json(case_dir: Path, loads: list[tuple[int, int]]) -> None:
+    path = case_dir / "system" / "loads.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "loads": [
+                    {"id": load_id, "name": f"load-{load_id}", "bus_id": bus_id}
+                    for load_id, bus_id in loads
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _write_load_series(case_dir: Path, columns: dict[str, list]) -> None:
+    path = case_dir / "system" / "load_series.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(columns).write_parquet(path)
+
+
+class TestReadNovomodeloLoads:
+    def test_loads_come_back_in_file_order(self, tmp_path: Path) -> None:
+        _write_loads_json(tmp_path, [(100, 1), (0, 0)])
+
+        assert read_novomodelo_loads(tmp_path / "output") == [
+            {"id": 100, "name": "load-100", "bus_id": 1},
+            {"id": 0, "name": "load-0", "bus_id": 0},
+        ]
+
+    def test_absent_file_is_a_case_without_loads(self, tmp_path: Path) -> None:
+        assert read_novomodelo_loads(tmp_path / "output") == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "{not json",
+            json.dumps([1]),
+            json.dumps({"loads": {}}),
+            json.dumps({"loads": [{"id": 0, "name": "SIN"}]}),
+            json.dumps({"loads": [{"id": "0", "name": "SIN", "bus_id": 0}]}),
+        ],
+        ids=["unparseable", "not-an-object", "no-list", "no-bus", "id-not-integer"],
+    )
+    def test_unusable_file_raises(self, tmp_path: Path, text: str) -> None:
+        (tmp_path / "system").mkdir()
+        (tmp_path / "system" / "loads.json").write_text(text, encoding="utf-8")
+
+        with pytest.raises(NovomodeloReadError, match="system/loads.json"):
+            read_novomodelo_loads(tmp_path / "output")
+
+
+class TestReadNovomodeloLoadSeries:
+    def test_rows_come_back_with_the_three_columns(self, tmp_path: Path) -> None:
+        _write_load_series(
+            tmp_path,
+            {"load_id": [0, 0], "stage_id": [0, 1], "value_mw": [10.0, 12.5]},
+        )
+
+        series = read_novomodelo_load_series(tmp_path / "output")
+
+        assert series.columns == ["load_id", "stage_id", "value_mw"]
+        assert series["value_mw"].to_list() == [10.0, 12.5]
+
+    def test_absent_file_is_empty_with_the_schema(self, tmp_path: Path) -> None:
+        series = read_novomodelo_load_series(tmp_path / "output")
+
+        assert series.is_empty()
+        assert series.schema == pl.Schema(
+            {"load_id": pl.Int32, "stage_id": pl.Int32, "value_mw": pl.Float64}
+        )
+
+    def test_corrupt_file_raises(self, tmp_path: Path) -> None:
+        write_corrupt_parquet(tmp_path / "system" / "load_series.parquet")
+
+        with pytest.raises(NovomodeloReadError, match="load_series.parquet"):
+            read_novomodelo_load_series(tmp_path / "output")
+
+    def test_file_without_a_column_raises(self, tmp_path: Path) -> None:
+        _write_load_series(tmp_path, {"load_id": [0], "stage_id": [0]})
+
+        with pytest.raises(NovomodeloReadError, match="load_series.parquet"):
+            read_novomodelo_load_series(tmp_path / "output")
+
+
 class TestReadNovomodeloLoadBusIds:
     def test_bus_without_load_at_any_stage_is_left_out(self, tmp_path: Path) -> None:
         _write_load_stats(
@@ -916,6 +1004,157 @@ class TestReadNovomodeloLoadBusIds:
         _write_load_stats(tmp_path, {"bus_id": [0, 1], "stage_id": [0, 0]})
 
         with pytest.raises(NovomodeloReadError, match="load_seasonal_stats"):
+            read_novomodelo_load_bus_ids(tmp_path / "output")
+
+    def test_nothing_to_go_by_notes_the_missing_file(self, tmp_path: Path) -> None:
+        with dx.collect() as found:
+            assert read_novomodelo_load_bus_ids(tmp_path / "output") == frozenset()
+
+        assert [(d.code, d.severity) for d in found] == [
+            ("report-file-missing", Severity.INFO)
+        ]
+        assert "simulation output of the buses" in found[0].summary
+        assert "system/loads.json" in found[0].summary
+
+    def test_simulated_load_decides_before_the_case_files(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(
+            out,
+            "buses",
+            0,
+            [{"bus_id": 0, "load_mw": 90.0}, {"bus_id": 1, "load_mw": 0.0}],
+        )
+        write_sim_entity_partition(
+            out,
+            "buses",
+            1,
+            [{"bus_id": 1, "load_mw": 0.0}, {"bus_id": 2, "load_mw": 3.0}],
+        )
+        _write_loads_json(tmp_path, [(0, 1)])
+        _write_load_series(
+            tmp_path, {"load_id": [0], "stage_id": [0], "value_mw": [50.0]}
+        )
+        _write_load_stats(tmp_path, {"bus_id": [3], "stage_id": [0], "mean_mw": [40.0]})
+
+        assert read_novomodelo_load_bus_ids(out) == {0, 2}
+
+    def test_simulation_directory_without_a_parquet_file_is_no_simulation(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "output" / "simulation" / "buses").mkdir(parents=True)
+        _write_loads_json(tmp_path, [(0, 4)])
+        _write_load_series(
+            tmp_path, {"load_id": [0], "stage_id": [0], "value_mw": [50.0]}
+        )
+
+        assert read_novomodelo_load_bus_ids(tmp_path / "output") == {4}
+
+    @pytest.mark.parametrize(
+        ("row", "reason"),
+        [
+            ({"bus_id": 0, "spot_price": 5.0}, "no load_mw column"),
+            ({"load_mw": 9.0, "spot_price": 5.0}, "no bus_id column"),
+            ({"spot_price": 5.0}, "no bus_id or load_mw columns"),
+        ],
+        ids=["no-load", "no-bus", "neither"],
+    )
+    def test_simulation_without_the_load_columns_is_noted_and_left_to_the_case(
+        self, tmp_path: Path, row: dict[str, object], reason: str
+    ) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(out, "buses", 0, [row])
+        _write_loads_json(tmp_path, [(0, 4)])
+        _write_load_series(
+            tmp_path, {"load_id": [0], "stage_id": [0], "value_mw": [50.0]}
+        )
+
+        with dx.collect() as found:
+            assert read_novomodelo_load_bus_ids(out) == {4}
+
+        assert [(d.code, d.severity) for d in found] == [
+            ("report-file-unreadable", Severity.WARNING)
+        ]
+        assert found[0].title == "output/simulation/buses could not be read"
+        assert "system/loads.json or the load statistics" in found[0].summary
+        assert f"Reason: {reason}" in found[0].notes
+
+    def test_simulation_without_the_load_columns_falls_back_to_the_old_statistics(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(out, "buses", 0, [{"bus_id": 0}])
+        _write_load_stats(tmp_path, {"bus_id": [6], "stage_id": [0], "mean_mw": [8.0]})
+
+        with dx.collect() as found:
+            assert read_novomodelo_load_bus_ids(out) == {6}
+
+        assert [d.code for d in found] == ["report-file-unreadable"]
+
+    def test_corrupt_simulation_file_raises(self, tmp_path: Path) -> None:
+        write_corrupt_parquet(
+            tmp_path
+            / "output"
+            / "simulation"
+            / "buses"
+            / "scenario_id=0000"
+            / "d.parquet"
+        )
+
+        with pytest.raises(NovomodeloReadError, match="simulation/buses"):
+            read_novomodelo_load_bus_ids(tmp_path / "output")
+
+    def test_loads_without_a_simulation_take_the_series_and_the_statistics(
+        self, tmp_path: Path
+    ) -> None:
+        _write_loads_json(tmp_path, [(0, 0), (1, 1), (2, 2), (3, 3)])
+        _write_load_series(
+            tmp_path,
+            {
+                "load_id": [0, 0, 1, 1, 2],
+                "stage_id": [0, 1, 0, 1, 0],
+                "value_mw": [0.0, 30.0, 0.0, 0.0, 0.0],
+            },
+        )
+        _write_load_stats(
+            tmp_path,
+            {
+                "load_id": [2, 3],
+                "stage_id": [0, 0],
+                "mean_mw": [8.0, 0.0],
+                "std_mw": [1.0, 0.0],
+            },
+        )
+
+        assert read_novomodelo_load_bus_ids(tmp_path / "output") == {0, 2}
+
+    def test_additional_load_makes_a_bus_without_its_own_load_real(
+        self, tmp_path: Path
+    ) -> None:
+        _write_loads_json(tmp_path, [(0, 0), (100, 1), (1, 2)])
+        _write_load_series(
+            tmp_path,
+            {
+                "load_id": [0, 100, 1],
+                "stage_id": [0, 0, 0],
+                "value_mw": [70.0, 5.0, 0.0],
+            },
+        )
+
+        assert read_novomodelo_load_bus_ids(tmp_path / "output") == {0, 1}
+
+    def test_loads_without_any_value_leave_every_bus_out(self, tmp_path: Path) -> None:
+        _write_loads_json(tmp_path, [(0, 0)])
+
+        assert read_novomodelo_load_bus_ids(tmp_path / "output") == frozenset()
+
+    def test_unreadable_loads_file_raises_even_with_old_statistics(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "system").mkdir()
+        (tmp_path / "system" / "loads.json").write_text("{not json", encoding="utf-8")
+        _write_load_stats(tmp_path, {"bus_id": [0], "stage_id": [0], "mean_mw": [40.0]})
+
+        with pytest.raises(NovomodeloReadError, match="system/loads.json"):
             read_novomodelo_load_bus_ids(tmp_path / "output")
 
 

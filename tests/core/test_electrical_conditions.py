@@ -233,8 +233,8 @@ def test_an_expression_an_activation_rule_reads_counts_with_its_body() -> None:
     [
         pytest.param(
             "se(demanda(1) > 0 & val_demanda_sin <= A | carga_ande > 3, 1, 2)",
-            "if(bus_load_value(0) > 0 and (bus_load_value(0) + bus_load_value(2) + "
-            "bus_load_value(6)) <= @A or @carga_ande > 3, 1, 2)",
+            "if(load_value(0) > 0 and (load_value(0) + load_value(2) + "
+            "load_value(6)) <= @A or @carga_ande > 3, 1, 2)",
             id="loads-aliases-and-data-terms",
         ),
         pytest.param(
@@ -259,12 +259,12 @@ def test_an_expression_an_activation_rule_reads_counts_with_its_body() -> None:
         ),
         pytest.param(
             "se(se(demanda(1) > 0, 1, 2) > 1, 3, 4)",
-            "if(if(bus_load_value(0) > 0, 1, 2) > 1, 3, 4)",
+            "if(if(load_value(0) > 0, 1, 2) > 1, 3, 4)",
             id="a-se-in-a-condition",
         ),
         pytest.param(
             "se(demanda(1) <= 1, disp_usih(261) + 1, disp_usih(261))",
-            "if(bus_load_value(0) <= 1, hydro_availability(14) + 1, "
+            "if(load_value(0) <= 1, hydro_availability(14) + 1, "
             "hydro_availability(14))",
             id="an-availability-in-the-branches",
         ),
@@ -290,7 +290,7 @@ def test_an_activation_rule_reads_an_expression_of_data() -> None:
     scope = _named(K="val_demanda(3) - A")
 
     assert _rule("K > 0 | val_demanda(1) <= 5", scope).text == (
-        "@K > 0 or bus_load_value(0) <= 5"
+        "@K > 0 or load_value(0) <= 5"
     )
 
 

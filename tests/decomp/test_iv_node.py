@@ -2,10 +2,9 @@
 
 Covers the converter-created SE<->IV line, which carries Itaipu's 60 Hz
 group's output (``network.append_iv_se_line`` /
-``network._itaipu_60hz_capacity_mw``), and Itaipu's own SE bus's
-``carga_ande`` addition (the ``extra_bus_loads`` parameter on
-``load.convert_load_stats`` / ``convert_load_factors``, netted ADDITIVELY
-onto SE's real ``DP`` demand -- never replacing it).
+``network._itaipu_60hz_capacity_mw``), and the ``carga_ande`` load on Itaipu's
+own SE bus (``load.additional_load_entry``), a load of its own beside SE's
+``DP``-only demand.
 
 Stub-deck, tier-1 tests only: every fixture below is hand-built, mirroring
 the exact column shape idecomp's ``df=True`` accessors expand (mirroring
@@ -41,11 +40,16 @@ from novomodelo_bridge.decomp.converters.network import (
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.load import (
+    additional_load_entry,
     convert_load_factors,
     convert_load_stats,
     dp_block_loads,
 )
-from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
+from novomodelo_bridge.decomp.temporal import (
+    OperativeStage,
+    build_operative_calendar,
+    hours_weighted,
+)
 from tests.conftest import make_decomp_case
 
 _ITAIPU_CODE = 66
@@ -310,8 +314,8 @@ class TestItaipu60HzCapacity:
 
 class TestItaipuWithRi:
     """Itaipu (66) operated with an ``RI`` register -- the IV-SE
-    line (sized off the 60 Hz group's own generation ceiling) plus Itaipu's
-    own SE bus's ``carga_ande`` addition, both computed exactly the way
+    line (sized off the 60 Hz group's own generation ceiling) plus the
+    ``carga_ande`` load on Itaipu's own SE bus, both computed exactly the way
     ``pipeline.py`` assembles them."""
 
     def _build(self) -> tuple[list[OperativeStage], _StubDadger]:
@@ -346,78 +350,61 @@ class TestItaipuWithRi:
         assert (base_rows["direct_mw"] == 3700.0).all()
         assert (base_rows["reverse_mw"] == 3700.0).all()
 
-    def test_ande_nets_additively_onto_se_bus(self) -> None:
-        """The corrected model: ``carga_ande`` keys Itaipu's own SE bus and
-        must ADD to SE's real ``DP`` demand, never replace it -- a
-        regression to a plain ``dict.update``/replace merge would silently
-        erase SE's declared load, so both the preserved DP component and the
-        added ANDE component are asserted here."""
+    def test_ande_is_its_own_load_and_se_keeps_only_its_dp_demand(self) -> None:
         calendar, dadger = self._build()
         carga_ande = read_carga_ande(dadger, calendar)
         assert carga_ande  # RI present -> non-empty
         se_bus = _ID_MAP_ITAIPU.bus_id(1)
-        extra_bus_loads = {
-            (se_bus, stage): values for stage, values in carga_ande.items()
-        }
 
         case = _case(dadger, calendar)
-        dp_only = convert_load_stats(
-            case, _ID_MAP_ITAIPU, _dp_loads(case, _ID_MAP_ITAIPU)
-        ).to_pandas()
-        with_ande = convert_load_stats(
-            case,
-            _ID_MAP_ITAIPU,
-            _dp_loads(case, _ID_MAP_ITAIPU),
-            extra_bus_loads=extra_bus_loads,
-        ).to_pandas()
+        dp_loads = _dp_loads(case, _ID_MAP_ITAIPU)
+        stats = convert_load_stats(case, _ID_MAP_ITAIPU, dp_loads).to_pandas()
+        entry = additional_load_entry(
+            case, name="ANDE", bus_id=se_bus, block_loads=carga_ande
+        )
 
-        dp_se = dp_only[dp_only["bus_id"] == se_bus].set_index("stage_id")["mean_mw"]
-        combined_se = with_ande[with_ande["bus_id"] == se_bus].set_index("stage_id")[
-            "mean_mw"
-        ]
-        assert (dp_se > 0).all()  # SE's real DP demand is non-trivial
-        assert (combined_se > dp_se).all()  # ANDE strictly adds on top of it
+        se_mean = stats[stats["bus_id"] == se_bus].set_index("stage_id")["mean_mw"]
         for stage in calendar:
-            expected_ande = (
-                sum(
-                    v * h
-                    for v, h in zip(
-                        carga_ande[stage.index], stage.block_hours, strict=True
-                    )
-                )
-                / stage.total_hours
+            assert se_mean.loc[stage.index] == pytest.approx(
+                hours_weighted(dp_loads[se_bus, stage.index], stage)
             )
-            assert combined_se.loc[stage.index] == pytest.approx(
-                dp_se.loc[stage.index] + expected_ande
+            assert entry.values[stage.index] == pytest.approx(
+                hours_weighted(carga_ande[stage.index], stage)
             )
+        assert entry.id == 100 + se_bus
+        assert (entry.name, entry.bus_id) == ("ANDE", se_bus)
 
         # The IV bus itself carries no load under the corrected model.
         iv_bus = _ID_MAP_ITAIPU.transhipment_bus_id
-        assert set(with_ande[with_ande["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
+        assert set(stats[stats["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
 
-    def test_se_factors_entry_satisfies_hours_invariant(self) -> None:
+    def test_se_and_ande_factors_satisfy_hours_invariant(self) -> None:
         calendar, dadger = self._build()
         carga_ande = read_carga_ande(dadger, calendar)
         se_bus = _ID_MAP_ITAIPU.bus_id(1)
-        extra_bus_loads = {
-            (se_bus, stage): values for stage, values in carga_ande.items()
-        }
 
         case = _case(dadger, calendar)
-        doc = convert_load_factors(
-            case,
-            _dp_loads(case, _ID_MAP_ITAIPU),
-            extra_bus_loads=extra_bus_loads,
+        doc = convert_load_factors(case, _dp_loads(case, _ID_MAP_ITAIPU))
+        entry = additional_load_entry(
+            case, name="ANDE", bus_id=se_bus, block_loads=carga_ande
         )
         se_entries = [e for e in doc["load_factors"] if e["bus_id"] == se_bus]
         assert len(se_entries) == len(calendar)
-        for entry in se_entries:
-            stage = calendar[entry["stage_id"]]
-            weighted = sum(
-                bf["factor"] * stage.block_hours[bf["block_id"]]
-                for bf in entry["block_factors"]
+        for stage in calendar:
+            se_factors = next(
+                e["block_factors"] for e in se_entries if e["stage_id"] == stage.index
             )
-            assert weighted == pytest.approx(stage.total_hours, rel=1e-12)
+            weighted_se = sum(
+                bf["factor"] * stage.block_hours[bf["block_id"]] for bf in se_factors
+            )
+            weighted_ande = sum(
+                factor * hours
+                for factor, hours in zip(
+                    entry.block_factors[stage.index], stage.block_hours, strict=True
+                )
+            )
+            assert weighted_se == pytest.approx(stage.total_hours, rel=1e-12)
+            assert weighted_ande == pytest.approx(stage.total_hours, rel=1e-12)
 
         iv_bus = _ID_MAP_ITAIPU.transhipment_bus_id
         assert all(e["bus_id"] != iv_bus for e in doc["load_factors"])
@@ -427,7 +414,7 @@ class TestItaipuNoRi:
     """Itaipu operated but no ``RI`` register -- the line is still
     present (sized to the unbounded sentinel), but SE carries only its own
     ``DP`` demand (``read_carga_ande`` returns ``{}``, so ``pipeline.py``
-    builds no ``extra_bus_loads``)."""
+    adds no ANDE load)."""
 
     def _build(self) -> tuple[list[OperativeStage], _StubDadger]:
         calendar = _calendar()
@@ -458,30 +445,22 @@ class TestItaipuNoRi:
     def test_se_load_stays_at_dp_only(self) -> None:
         calendar, dadger = self._build()
         carga_ande = read_carga_ande(dadger, calendar)
-        assert carga_ande == {}  # no RI -> pipeline.py builds no extra_bus_loads
+        assert carga_ande == {}  # no RI -> pipeline.py adds no ANDE load
 
         case = _case(dadger, calendar)
-        dp_only = convert_load_stats(
-            case, _ID_MAP_ITAIPU, _dp_loads(case, _ID_MAP_ITAIPU)
-        ).to_pandas()
-        with_none = convert_load_stats(
-            case,
-            _ID_MAP_ITAIPU,
-            _dp_loads(case, _ID_MAP_ITAIPU),
-            extra_bus_loads=None,
-        ).to_pandas()
+        dp_loads = _dp_loads(case, _ID_MAP_ITAIPU)
+        stats = convert_load_stats(case, _ID_MAP_ITAIPU, dp_loads).to_pandas()
         se_bus = _ID_MAP_ITAIPU.bus_id(1)
-        pd.testing.assert_frame_equal(
-            dp_only[dp_only["bus_id"] == se_bus].reset_index(drop=True),
-            with_none[with_none["bus_id"] == se_bus].reset_index(drop=True),
-        )
+        se_mean = stats[stats["bus_id"] == se_bus].set_index("stage_id")["mean_mw"]
+        for stage in calendar:
+            assert se_mean.loc[stage.index] == pytest.approx(
+                hours_weighted(dp_loads[se_bus, stage.index], stage)
+            )
 
         iv_bus = _ID_MAP_ITAIPU.transhipment_bus_id
-        assert set(with_none[with_none["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
+        assert set(stats[stats["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
 
-        doc = convert_load_factors(
-            case, _dp_loads(case, _ID_MAP_ITAIPU), extra_bus_loads=None
-        )
+        doc = convert_load_factors(case, dp_loads)
         assert all(e["bus_id"] != iv_bus for e in doc["load_factors"])
 
 
@@ -506,19 +485,12 @@ class TestNoItaipu:
         dadger = _StubDadger(dp=_dp_frame())
         case = _case(dadger, calendar)
         stats = convert_load_stats(
-            case,
-            _ID_MAP_NO_ITAIPU,
-            _dp_loads(case, _ID_MAP_NO_ITAIPU),
-            extra_bus_loads=None,
+            case, _ID_MAP_NO_ITAIPU, _dp_loads(case, _ID_MAP_NO_ITAIPU)
         ).to_pandas()
         iv_bus = _ID_MAP_NO_ITAIPU.transhipment_bus_id
         assert set(stats[stats["bus_id"] == iv_bus]["mean_mw"]) == {0.0}
 
-        doc = convert_load_factors(
-            case,
-            _dp_loads(case, _ID_MAP_NO_ITAIPU),
-            extra_bus_loads=None,
-        )
+        doc = convert_load_factors(case, _dp_loads(case, _ID_MAP_NO_ITAIPU))
         assert all(e["bus_id"] != iv_bus for e in doc["load_factors"])
 
 

@@ -55,6 +55,90 @@ def test_write_parquet_uses_zstd_and_round_trips(tmp_path: Path) -> None:
     assert parquet_file.read().equals(table)
 
 
+def _read_factors(path: Path) -> list[float]:
+    return pq.read_table(path).column("factor").to_pylist()
+
+
+def test_write_parquet_rounds_the_named_columns_to_the_writer_digits(
+    tmp_path: Path,
+) -> None:
+    table = pa.table(
+        {
+            "factor": [1.0000000000000002, 0.1234567890123456789],
+            "other": [1.0000000000000002, 2.5],
+        }
+    )
+
+    CaseWriter(tmp_path, float_digits=15).write_parquet(
+        "system/f.parquet", table, round_columns=("factor",)
+    )
+
+    written = pq.read_table(tmp_path / "system" / "f.parquet")
+    assert written.column("factor").to_pylist() == [1.0, float("0.123456789012346")]
+    assert written.column("other").to_pylist() == [1.0000000000000002, 2.5]
+
+
+def test_write_parquet_keeps_the_value_intact_at_17_digits(tmp_path: Path) -> None:
+    values = [1.0000000000000002, 0.1234567890123456789]
+    table = pa.table({"factor": values})
+
+    CaseWriter(tmp_path, float_digits=17).write_parquet(
+        "system/f.parquet", table, round_columns=("factor",)
+    )
+
+    assert _read_factors(tmp_path / "system" / "f.parquet") == values
+
+
+def test_write_parquet_rounded_column_stays_float64_and_non_nullable(
+    tmp_path: Path,
+) -> None:
+    schema = pa.schema([pa.field("factor", pa.float64(), nullable=False)])
+    table = pa.table({"factor": [0.0, 1.0000000000000002, math.inf]}, schema=schema)
+
+    CaseWriter(tmp_path).write_parquet(
+        "system/f.parquet", table, round_columns=("factor",)
+    )
+
+    field = pq.read_schema(tmp_path / "system" / "f.parquet").field("factor")
+    assert field.type == pa.float64()
+    assert not field.nullable
+    assert _read_factors(tmp_path / "system" / "f.parquet") == [0.0, 1.0, math.inf]
+
+
+def test_write_parquet_round_columns_rejects_a_missing_column(tmp_path: Path) -> None:
+    table = pa.table({"factor": [1.0]})
+
+    with pytest.raises(ValueError, match=r"'nope'.*system/f\.parquet"):
+        CaseWriter(tmp_path).write_parquet(
+            "system/f.parquet", table, round_columns=("nope",)
+        )
+
+    assert not (tmp_path / "system").exists()
+
+
+def test_write_parquet_round_columns_rejects_a_non_float64_column(
+    tmp_path: Path,
+) -> None:
+    table = pa.table({"factor": pa.array([1.0], type=pa.float32())})
+
+    with pytest.raises(ValueError, match=r"'factor'.*system/f\.parquet"):
+        CaseWriter(tmp_path).write_parquet(
+            "system/f.parquet", table, round_columns=("factor",)
+        )
+
+
+def test_write_parquet_without_round_columns_is_byte_identical_to_pyarrow(
+    tmp_path: Path,
+) -> None:
+    table = pa.table({"factor": [1.0000000000000002, 0.1234567890123456789]})
+    reference = tmp_path / "reference.parquet"
+    pq.write_table(table, reference, compression="zstd")
+
+    CaseWriter(tmp_path / "out").write_parquet("f.parquet", table)
+
+    assert (tmp_path / "out" / "f.parquet").read_bytes() == reference.read_bytes()
+
+
 def test_write_json_creates_parent_directory(tmp_path: Path) -> None:
     CaseWriter(tmp_path).write_json("system/hydros.json", {})
 

@@ -30,11 +30,18 @@ _CANONICAL_PREFIX = (
 def test_schema_urls_has_sixteen_entries() -> None:
     assert len(novomodelo_schemas.SCHEMA_URLS) == 16
     assert "initial_conditions.json" not in novomodelo_schemas.SCHEMA_URLS
+    assert "scenarios/load_factors.json" not in novomodelo_schemas.SCHEMA_URLS
 
 
 def test_schema_url_for_boundary_conditions() -> None:
     assert novomodelo_schemas.schema_url_for("boundary_conditions.json").endswith(
         "/boundary_conditions.schema.json"
+    )
+
+
+def test_schema_url_for_loads() -> None:
+    assert novomodelo_schemas.schema_url_for("system/loads.json").endswith(
+        "/loads.schema.json"
     )
 
 
@@ -159,6 +166,16 @@ def test_generic_constraints_json_emit_matches_registry(tmp_path) -> None:
     with contextlib.ExitStack() as stack:
         for p in _all_converter_patches(fake_id_map):
             stack.enter_context(p)
+        # Each load is named after its bus, so the mocked buses must carry a name.
+        stack.enter_context(
+            patch(
+                "novomodelo_bridge.newave.pipeline.network_conv.convert_buses",
+                return_value={
+                    "$schema": "http://example",
+                    "buses": [{"id": 0, "name": "SE"}],
+                },
+            )
+        )
         # Override the vminop patch (entered last -> exits first) so the
         # pipeline's merge actually runs and writes the file.
         stack.enter_context(

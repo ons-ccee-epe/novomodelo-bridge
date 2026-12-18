@@ -7,9 +7,10 @@ cites the novomodelo id the conversion gave that entity (:class:`EntityTables`).
 term. A term's arguments are entity codes only: no source term takes a block,
 and a call given more arguments than its term takes is malformed.
 
-novomodelo reads the load only as data, ``bus_load_value``. The system load is
-written in place as the sum of the load of every bus of the case. The load as
-an LP term, ``demanda`` and ``demanda_sin``, is written as that data too.
+novomodelo reads the load only as data. The submarket's demand is the own
+load of its bus, ``load_value``, and the system load is written in place as the
+sum of the own loads of every bus of the case. The load as an LP term,
+``demanda`` and ``demanda_sin``, is written as that data too.
 Inside a condition, which novomodelo reads as data alone, the source model
 reads the same value; anywhere else it also adds the constraint's multiplier
 to the marginal cost of the buses whose load the term reads, which the case
@@ -147,7 +148,7 @@ TERMS: Mapping[str, TermRule] = {
     "ger_usit": TermRule("thermal_generation", TermShape.ENTITY, "thermals"),
     "ger_pee": TermRule("non_controllable_generation", TermShape.ENTITY, "ncs_pee"),
     "disp_usih": TermRule("hydro_availability", TermShape.ENTITY, "hydros"),
-    "val_demanda": TermRule("bus_load_value", TermShape.ENTITY, "submarkets"),
+    "val_demanda": TermRule("load_value", TermShape.ENTITY, "submarkets"),
     "ener_comerc": TermRule("contract_{kind}", TermShape.CONTRACT, "contracts"),
     "ener_interc": TermRule("line_flow", TermShape.LINE_FLOW, "submarkets"),
     "ger_conjh": TermRule("hydro_generation", TermShape.MACHINE_SET, "hydros"),
@@ -282,7 +283,7 @@ def translate_call(
             raise _TermCall(call, TermShape.NO_ENTITY, tables, context).malformed(
                 "wrong number of arguments"
             )
-        return bus_load_sum(tables)
+        return own_load_sum(tables)
     rule = TERMS.get(name)
     if rule is None:
         raise MalformedElectricalExpression(
@@ -398,11 +399,12 @@ def translate_flow_formula(
     )
 
 
-def bus_load_sum(tables: EntityTables) -> Node:
-    """The load of every bus of the case, each bus once however many
-    submarket codes name it, summed in ascending id order."""
+def own_load_sum(tables: EntityTables) -> Node:
+    """The own load of every bus of the case, each bus once however many
+    submarket codes name it, summed in ascending id order. A bus's own load
+    has the bus's id."""
     loads: list[Node] = [
-        Call("bus_load_value", (_number(bus),))
+        Call("load_value", (_number(bus),))
         for bus in sorted(set(tables.code_map["submarkets"].values()))
     ]
     if not loads:

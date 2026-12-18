@@ -54,16 +54,24 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def _write_bus_loads(case_dir: Path, mean_mw_by_bus: dict[int, float]) -> None:
-    path = case_dir / "scenarios" / "load_seasonal_stats.parquet"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """One load per bus, with the bus's id, valued at its stage 0 mean."""
+    _write_json(
+        case_dir / "system" / "loads.json",
+        {
+            "loads": [
+                {"id": bus_id, "name": f"load-{bus_id}", "bus_id": bus_id}
+                for bus_id in mean_mw_by_bus
+            ]
+        },
+    )
     pl.DataFrame(
         {
-            "bus_id": list(mean_mw_by_bus),
+            "load_id": list(mean_mw_by_bus),
             "stage_id": [0] * len(mean_mw_by_bus),
-            "mean_mw": list(mean_mw_by_bus.values()),
-            "std_mw": [0.0] * len(mean_mw_by_bus),
-        }
-    ).write_parquet(path)
+            "value_mw": list(mean_mw_by_bus.values()),
+        },
+        schema={"load_id": pl.Int32, "stage_id": pl.Int32, "value_mw": pl.Float64},
+    ).write_parquet(case_dir / "system" / "load_series.parquet")
 
 
 def _split_plant(hydro_id: int, bus_ids: tuple[int, int], name: str) -> dict:
@@ -981,42 +989,7 @@ class TestDashboardIntegration:
             {"non_controllable_sources": []},
         )
 
-        # ---- scenarios/ ----
-        (case / "scenarios").mkdir(parents=True, exist_ok=True)
-        load_stats_table = pa.table(
-            {
-                "bus_id": pa.array([0, 0], type=pa.int32()),
-                "stage_id": pa.array([0, 1], type=pa.int32()),
-                "mean_mw": pa.array([50000.0, 48000.0], type=pa.float64()),
-                "std_mw": pa.array([0.0, 0.0], type=pa.float64()),
-            }
-        )
-        pq.write_table(
-            load_stats_table, case / "scenarios" / "load_seasonal_stats.parquet"
-        )
-        _write_json(
-            case / "scenarios" / "load_factors.json",
-            {
-                "load_factors": [
-                    {
-                        "bus_id": 0,
-                        "stage_id": 0,
-                        "block_factors": [
-                            {"block_id": 0, "factor": 1.05},
-                            {"block_id": 1, "factor": 0.95},
-                        ],
-                    },
-                    {
-                        "bus_id": 0,
-                        "stage_id": 1,
-                        "block_factors": [
-                            {"block_id": 0, "factor": 1.03},
-                            {"block_id": 1, "factor": 0.97},
-                        ],
-                    },
-                ]
-            },
-        )
+        _write_bus_loads(case, {0: 50000.0})
 
         # ---- output/training/convergence.parquet ----
         conv_dir = case / "output" / "training"
@@ -1342,17 +1315,7 @@ def _v2_case(tmp_path: Path) -> Path:
         {"non_controllable_sources": []},
     )
 
-    (case / "scenarios").mkdir(parents=True, exist_ok=True)
-    load_stats_table = pa.table(
-        {
-            "bus_id": pa.array([], type=pa.int32()),
-            "stage_id": pa.array([], type=pa.int32()),
-            "mean_mw": pa.array([], type=pa.float64()),
-            "std_mw": pa.array([], type=pa.float64()),
-        }
-    )
-    pq.write_table(load_stats_table, case / "scenarios" / "load_seasonal_stats.parquet")
-    _write_json(case / "scenarios" / "load_factors.json", {"load_factors": []})
+    _write_bus_loads(case, {})
 
     conv_dir = case / "output" / "training"
     conv_dir.mkdir(parents=True)
@@ -1753,24 +1716,10 @@ def test_load_inflow_lags_lf_present(_v2_case: Path) -> None:
 
 def test_non_fictitious_bus_ids_field_on_data(_v2_case: Path) -> None:
     """non_fictitious_bus_ids is populated as a sorted list of int on DashboardData."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
     from novomodelo_bridge.dashboard.data import DashboardData
 
-    # Overwrite the load_stats with two buses: 0 has load, 1 is fictitious
-    load_stats_table = pa.table(
-        {
-            "bus_id": pa.array([0, 0, 1, 1], type=pa.int32()),
-            "stage_id": pa.array([0, 1, 0, 1], type=pa.int32()),
-            "mean_mw": pa.array([50000.0, 48000.0, 0.0, 0.0], type=pa.float64()),
-            "std_mw": pa.array([0.0, 0.0, 0.0, 0.0], type=pa.float64()),
-        }
-    )
-    pq.write_table(
-        load_stats_table,
-        _v2_case / "scenarios" / "load_seasonal_stats.parquet",
-    )
+    # Two buses: 0 has load, 1 is fictitious
+    _write_bus_loads(_v2_case, {0: 50000.0, 1: 0.0})
 
     data = DashboardData.load(_v2_case)
 
@@ -1943,7 +1892,7 @@ class TestSectionLoaders:
         assert isinstance(entities.hydro_meta, dict)
 
         scenario = load_scenario_inputs(_v2_case)
-        assert isinstance(scenario.load_factors_list, list)
+        assert isinstance(scenario.ncs_stats, pd.DataFrame)
 
     def test_loaders_compose_to_full_aggregate(self, _v2_case: Path) -> None:
         from novomodelo_bridge.dashboard.data import (

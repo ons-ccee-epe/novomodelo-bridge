@@ -40,12 +40,10 @@ class TestConvertConfigStateSpace:
     def test_convert_config_training_and_simulation_enumerated(self) -> None:
         result = convert_config(make_decomp_case(Path("unused"), dadger=_Dadger()))
 
-        # Training enumerates the explicit trunk-plus-fan node graph; every
-        # stochastic class is external — inflow (the tree), load, and NCS.
-        # novomodelo's scheme-aware load membership admits a deterministic (std = 0)
-        # external load class (it standardizes to eta = 0). The seed is a
-        # schema-required inert placeholder fixed at 0 (external + enumerated
-        # never samples).
+        # Training enumerates the explicit trunk-plus-fan node graph; inflow
+        # (the tree) and NCS are external. Load is a deterministic series outside
+        # the noise and has no scheme. The seed is a schema-required inert
+        # placeholder fixed at 0 (external + enumerated never samples).
         expected_training = {
             "selection": {"method": "enumerated"},
             "stopping_rules": [
@@ -55,7 +53,6 @@ class TestConvertConfigStateSpace:
             "scenario_source": {
                 "seed": 0,
                 "inflow": {"scheme": "external"},
-                "load": {"scheme": "external"},
                 "ncs": {"scheme": "external"},
             },
         }

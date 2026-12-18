@@ -11,7 +11,6 @@ import json
 import re
 from unittest.mock import MagicMock, patch
 
-import pandas as pd
 import plotly.graph_objects as go
 import polars as pl
 import pytest
@@ -106,34 +105,6 @@ def _make_exchanges_lf(n_scenarios: int = 2, n_stages: int = 3) -> pl.LazyFrame:
     ).lazy()
 
 
-def _make_load_stats(bus_ids: list[int] | None = None) -> pd.DataFrame:
-    """Return a minimal load_stats DataFrame."""
-    if bus_ids is None:
-        bus_ids = [0, 1]
-    rows: list[dict] = []
-    for bus_id in bus_ids:
-        for stage_id in range(3):
-            rows.append({"bus_id": bus_id, "stage_id": stage_id, "mean_mw": 100.0})
-    return pd.DataFrame(rows)
-
-
-def _make_load_factors(bus_ids: list[int] | None = None) -> list[dict]:
-    """Return a minimal load_factors_list."""
-    if bus_ids is None:
-        bus_ids = [0, 1]
-    result: list[dict] = []
-    for bus_id in bus_ids:
-        for stage_id in range(3):
-            result.append(
-                {
-                    "bus_id": bus_id,
-                    "stage_id": stage_id,
-                    "block_factors": [{"block_id": 0, "factor": 1.0}],
-                }
-            )
-    return result
-
-
 def _make_mock_data(
     *,
     non_fictitious_bus_ids: list[int] | None = None,
@@ -182,8 +153,6 @@ def _make_mock_data(
     data.ncs_bus_map = ncs_bus_map
     data.line_meta = line_meta
     data.names = {}  # prevent MagicMock auto-chaining OOM in entity_name()
-    data.load_stats = _make_load_stats(bus_ids)
-    data.load_factors_list = _make_load_factors(bus_ids)
     data.hydros_lf = _make_hydros_lf()
     data.hydro_bus_generation_lf = _hydro_bus_generation_lf(
         data.hydros_lf, hydro_bus_map
@@ -418,21 +387,21 @@ def test_chart_gen_mix_hero_returns_figure() -> None:
 
 
 def test_chart_gen_mix_hero_has_four_traces() -> None:
-    """_chart_gen_mix_hero must produce 4 traces: hydro, thermal, NCS, LP Load."""
+    """_chart_gen_mix_hero must produce 4 traces: hydro, thermal, NCS, Load."""
     data = _make_mock_data()
     fig = _chart_gen_mix_hero(data)
     assert len(fig.data) == 4
 
 
 def test_chart_gen_mix_hero_trace_names() -> None:
-    """_chart_gen_mix_hero traces must be named Hydro, Thermal, NCS, LP Load."""
+    """_chart_gen_mix_hero traces must be named Hydro, Thermal, NCS, Load."""
     data = _make_mock_data()
     fig = _chart_gen_mix_hero(data)
     names = [t.name for t in fig.data]
     assert "Hydro" in names
     assert "Thermal" in names
     assert "NCS" in names
-    assert "LP Load" in names
+    assert "Load" in names
 
 
 def test_chart_gen_mix_hero_stacked_area_for_generation() -> None:
@@ -445,12 +414,88 @@ def test_chart_gen_mix_hero_stacked_area_for_generation() -> None:
 
 
 def test_chart_gen_mix_hero_lp_load_is_dashed() -> None:
-    """LP Load trace must use a dashed line style."""
+    """Load trace must use a dashed line style."""
     data = _make_mock_data()
     fig = _chart_gen_mix_hero(data)
-    load_traces = [t for t in fig.data if t.name == "LP Load"]
+    load_traces = [t for t in fig.data if t.name == "Load"]
     assert len(load_traces) == 1
     assert load_traces[0].line.dash == "dash"
+
+
+_LOAD_PROBABILITIES = {0: 0.25, 1: 0.75}
+
+
+def _load_output_rows() -> list[dict]:
+    """Per-block ``load_mwh`` rows that differ by scenario, stage, block and bus.
+
+    Bus 9 stands for a fictitious bus the system line must leave out.
+    """
+    return [
+        {
+            "scenario_id": scenario_id,
+            "stage_id": stage_id,
+            "block_id": block_id,
+            "bus_id": bus_id,
+            "load_mwh": 1_000.0
+            * (1 + scenario_id * 2)
+            * (1 + stage_id)
+            * (1 + block_id)
+            * (1 + bus_id),
+        }
+        for scenario_id in (0, 1)
+        for stage_id in (0, 1, 2)
+        for block_id in (0, 1)
+        for bus_id in (0, 1, 9)
+    ]
+
+
+def _expected_load_mw(
+    rows: list[dict], stage_hours: dict[int, float], bus_ids: set[int]
+) -> dict[int, float]:
+    """Sum of ``load_mwh`` over blocks and buses, over the stage hours, expected
+    under the scenario probabilities."""
+    return {
+        stage_id: sum(
+            probability
+            * sum(
+                r["load_mwh"]
+                for r in rows
+                if r["scenario_id"] == scenario_id
+                and r["stage_id"] == stage_id
+                and r["bus_id"] in bus_ids
+            )
+            for scenario_id, probability in _LOAD_PROBABILITIES.items()
+        )
+        / hours
+        for stage_id, hours in stage_hours.items()
+    }
+
+
+def test_chart_gen_mix_hero_load_is_the_buses_load_mwh_over_the_stage_hours() -> None:
+    """The system line is the sum of ``load_mwh`` of the non-fictitious buses over
+    the stage hours, expected under the scenario probabilities."""
+    data = _make_mock_data(non_fictitious_bus_ids=[0, 1])
+    data.scenario_weights = ScenarioWeights.from_probabilities(
+        [0, 1], list(_LOAD_PROBABILITIES.values())
+    )
+    rows = _load_output_rows()
+    data.buses_lf = pl.DataFrame(rows).lazy()
+
+    fig = _chart_gen_mix_hero(data)
+
+    (load,) = [t for t in fig.data if t.name == "Load"]
+    expected = _expected_load_mw(rows, data.stage_hours, {0, 1})
+    assert list(load.y) == pytest.approx([expected[s] for s in (0, 1, 2)])
+
+
+def test_chart_gen_mix_hero_without_load_mwh_leaves_the_load_line_out() -> None:
+    """A run whose buses carry no ``load_mwh`` draws the generation alone."""
+    data = _make_mock_data()
+    data.buses_lf = _make_buses_lf_full().drop("load_mwh")
+
+    fig = _chart_gen_mix_hero(data)
+
+    assert [t.name for t in fig.data] == ["Hydro", "Thermal", "NCS"]
 
 
 # ---------------------------------------------------------------------------
@@ -468,7 +513,7 @@ def test_chart_gen_by_bus_returns_figure() -> None:
 def test_chart_gen_by_bus_has_five_traces_per_bus() -> None:
     """_chart_gen_by_bus must produce 5 traces per bus.
 
-    Traces: hydro, thermal, NCS, net import, LP load.
+    Traces: hydro, thermal, NCS, net import, load.
     """
     data = _make_mock_data(non_fictitious_bus_ids=[0, 1])
     fig = _chart_gen_by_bus(data)
@@ -529,6 +574,36 @@ def test_chart_gen_by_bus_first_row_shows_legend() -> None:
     second_bus_traces = fig.data[5:]
     assert all(t.showlegend is True for t in first_bus_traces)
     assert all(t.showlegend is False for t in second_bus_traces)
+
+
+def test_chart_gen_by_bus_load_is_the_bus_load_mwh_over_the_stage_hours() -> None:
+    """Each bus line is the sum of that bus's ``load_mwh`` over the stage hours,
+    expected under the scenario probabilities."""
+    data = _make_mock_data(non_fictitious_bus_ids=[0, 1])
+    data.scenario_weights = ScenarioWeights.from_probabilities(
+        [0, 1], list(_LOAD_PROBABILITIES.values())
+    )
+    rows = _load_output_rows()
+    data.buses_lf = pl.DataFrame(rows).lazy()
+
+    fig = _chart_gen_by_bus(data)
+
+    loads = [t for t in fig.data if t.name == "Load"]
+    assert len(loads) == 2
+    for bus_id, trace in enumerate(loads):
+        expected = _expected_load_mw(rows, data.stage_hours, {bus_id})
+        assert list(trace.y) == pytest.approx([expected[s] for s in (0, 1, 2)])
+
+
+def test_chart_gen_by_bus_without_load_mwh_leaves_the_load_line_out() -> None:
+    """A run whose buses carry no ``load_mwh`` draws four traces per bus."""
+    data = _make_mock_data(non_fictitious_bus_ids=[0, 1])
+    data.buses_lf = _make_buses_lf_full(bus_ids=[0, 1]).drop("load_mwh")
+
+    fig = _chart_gen_by_bus(data)
+
+    assert len(fig.data) == 8
+    assert "Load" not in [t.name for t in fig.data]
 
 
 # ---------------------------------------------------------------------------
@@ -748,11 +823,12 @@ def test_render_places_the_hydro_flows_after_the_inflow_energy() -> None:
 def _make_buses_lf_full(
     deficit_mwh: float = 500.0,
     excess_mwh: float = 100.0,
+    load_mwh: float = 90_000.0,
     bus_ids: list[int] | None = None,
     n_scenarios: int = 2,
     n_stages: int = 3,
 ) -> pl.LazyFrame:
-    """Return a buses LazyFrame with both deficit_mwh and excess_mwh columns."""
+    """Return a buses LazyFrame with load_mwh, deficit_mwh and excess_mwh columns."""
     if bus_ids is None:
         bus_ids = [0, 1]
     rows: list[dict] = []
@@ -764,6 +840,7 @@ def _make_buses_lf_full(
                         "scenario_id": scenario_id,
                         "stage_id": stage_id,
                         "bus_id": bus_id,
+                        "load_mwh": load_mwh,
                         "deficit_mwh": deficit_mwh,
                         "excess_mwh": excess_mwh,
                     }
@@ -910,8 +987,6 @@ def _make_mock_data_full(
     data.ncs_bus_map = ncs_bus_map
     data.line_meta = line_meta
     data.names = {}  # prevent MagicMock auto-chaining OOM in entity_name()
-    data.load_stats = _make_load_stats(bus_ids)
-    data.load_factors_list = _make_load_factors(bus_ids)
     data.hydros_lf = _make_hydros_lf_full()
     data.hydro_bus_generation_lf = _hydro_bus_generation_lf(
         data.hydros_lf, hydro_bus_map

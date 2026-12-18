@@ -13,7 +13,6 @@ builders.
 
 from __future__ import annotations
 
-import dataclasses
 import itertools
 import logging
 import math
@@ -42,7 +41,6 @@ from novomodelo_bridge.core.electrical_language import (
     is_data_term,
     parse_condition,
     parse_expression,
-    render,
 )
 from novomodelo_bridge.core.electrical_translate import (
     CodeMap,
@@ -52,7 +50,6 @@ from novomodelo_bridge.core.electrical_translate import (
     Translation,
     Translator,
     load_term_diagnostic,
-    parse_in_context,
     reject_cycles,
 )
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
@@ -306,9 +303,9 @@ def data_term_aliases(
 ) -> DataAliases:
     """Derive the aliases that give the formulas' data terms their values.
 
-    ``ande`` is the ``RI`` load of ``ande_load``, named ``carga_ande``: the load
-    the scenarios already add to the Itaipu bus, so the alias only supplies the
-    value to the formulas and is not a second load. ``pq`` is the
+    ``ande`` is the ``RI`` load of ``ande_load``, named ``carga_ande``: the case
+    writes it as a load of its own, so the alias only supplies the value to the
+    formulas and is not a second load. ``pq`` is the
     ``pq_block_generation`` output, one ``peq_<name>_<submarket>`` per series,
     ``<submarket>`` being the subsystem's name in the ``SB`` register, not its
     code. Every series is listed, not only the cited ones.
@@ -332,140 +329,16 @@ def data_term_aliases(
     return aliases
 
 
-#: The submarket load terms, which read the load of the submarket they cite.
-_SUBMARKET_LOADS = frozenset({"val_demanda", "demanda"})
-
-#: The system load terms, which read the load of every submarket.
-_SYSTEM_LOADS = frozenset({"val_demanda_sin", "demanda_sin"})
-
 #: The data term of the ``RI`` ANDE load (:func:`data_term_aliases`).
 ANDE_DATA_TERM = "carga_ande"
 
 
-def net_ande_load(
-    model: LibsElectricalModel, ande_submarkets: frozenset[int]
-) -> LibsElectricalModel:
-    """*model* with the ANDE load taken out of every load term that reads it.
-
-    The conversion adds the ``RI`` ANDE load to the bus of Itaipu's submarket,
-    while in the source model the load of that submarket and the system load
-    exclude it. So every load term reading that bus is written as itself minus
-    :data:`ANDE_DATA_TERM`, in parentheses: a submarket load term citing one of
-    *ande_submarkets* (the codes that name the bus) and every system load term,
-    written with or without parentheses. The rewritten texts are printed with
-    canonical spacing; every other text is kept verbatim. With no
-    *ande_submarkets*, *model* is returned unchanged. A load term given a block
-    argument is left as written: the translation refuses it.
-
-    Raises:
-        MalformedElectricalExpression: a text does not parse; the message
-            names the restriction, expression or activation rule that writes it.
-        UnsupportedSourceError: a text holds a load term to net while *model*
-            declares its own :data:`ANDE_DATA_TERM`, which would take the place
-            of the ANDE load.
-    """
-    if not ande_submarkets:
-        return model
-    declared = classify_name(ANDE_DATA_TERM, model)
-
-    def net(node: Node) -> Node:
-        match node:
-            case Name(name) if classify_name(name, model) is NameKind.LOAD:
-                return _minus_ande(node)
-            case Call(name, ()) if name in _SYSTEM_LOADS:
-                return _minus_ande(node)
-            case Call(name, (Number(code),)) if (
-                name in _SUBMARKET_LOADS
-                and code.isdigit()
-                and int(code) in ande_submarkets
-            ):
-                return _minus_ande(node)
-            case Call(name, args):
-                return Call(name, tuple(map(net, args)))
-            case Unary(op, operand):
-                return Unary(op, net(operand))
-            case Binary(op, left, right):
-                return Binary(op, net(left), net(right))
-            case Group(inner):
-                return Group(net(inner))
-            case _:
-                return node
-
-    def rewrite(text: str, parse: Callable[[str], Node], context: str) -> str:
-        tree = parse_in_context(parse, text, context)
-        netted = net(tree)
-        if netted == tree:
-            return text
-        if declared is not NameKind.DATA:
-            kind = "alias" if declared is NameKind.ALIAS else "expression"
-            raise UnsupportedSourceError(
-                f"{context}: electrical expression {text!r} reads the load of "
-                "Itaipu's submarket or the system load, which exclude the ANDE "
-                "load of the RI register, and the file declares its own "
-                f"{ANDE_DATA_TERM} as an {kind}. Reading those loads beside a "
-                f"declared {ANDE_DATA_TERM} is not converted yet, so rename the "
-                f"{kind} where the file declares and cites it."
-            )
-        return render(netted)
-
-    def restriction_texts(
-        code: int, restriction: ElectricalRestriction
-    ) -> ElectricalRestriction:
-        def expression(text: str) -> str:
-            return rewrite(text, parse_expression, f"restriction {code}")
-
-        def optional(text: str | None) -> str | None:
-            return None if text is None else expression(text)
-
-        return dataclasses.replace(
-            restriction,
-            lhs=optional(restriction.lhs),
-            rhs=optional(restriction.rhs),
-            overrides=tuple(
-                dataclasses.replace(
-                    row, lhs=expression(row.lhs), rhs=expression(row.rhs)
-                )
-                for row in restriction.overrides
-            ),
-            formula_overrides=tuple(
-                dataclasses.replace(row, formula=expression(row.formula))
-                for row in restriction.formula_overrides
-            ),
-        )
-
-    return dataclasses.replace(
-        model,
-        expressions={
-            name: dataclasses.replace(
-                entry,
-                formula=rewrite(entry.formula, parse_expression, f"expression {name}"),
-            )
-            for name, entry in model.expressions.items()
-        },
-        restrictions={
-            code: restriction_texts(code, restriction)
-            for code, restriction in model.restrictions.items()
-        },
-        rules={
-            code: rewrite(rule, parse_condition, f"activation rule {code}")
-            for code, rule in model.rules.items()
-        },
-    )
-
-
-def _minus_ande(load: Node) -> Node:
-    return Group(Binary("-", load, Name(ANDE_DATA_TERM)))
-
-
 class TranslationInputs(NamedTuple):
     """What :func:`build_generic_outputs` translates a model with, besides
-    the model and its calendar. ``ande_submarkets`` holds the submarket codes
-    that name the bus carrying the ``RI`` ANDE load, none without one
-    (:func:`net_ande_load`)."""
+    the model and its calendar."""
 
     tables: EntityTables
     data_terms: DataAliases
-    ande_submarkets: frozenset[int]
     reserved: frozenset[str]
     taken: frozenset[int]
     default_penalty: float
@@ -500,13 +373,6 @@ def translation_inputs(
     data_terms = data_term_aliases(
         ande, pq_block_generation(case.dadger, calendar), id_map
     )
-    ande_submarkets: frozenset[int] = frozenset()
-    if ande is not None:
-        submarkets = code_map["submarkets"]
-        ande_bus = submarkets[ande[0]]
-        ande_submarkets = frozenset(
-            code for code, bus in submarkets.items() if bus == ande_bus
-        )
     return TranslationInputs(
         tables=entity_tables(
             code_map,
@@ -516,7 +382,6 @@ def translation_inputs(
             idle_hydros=id_map.idle_hydro_codes,
         ),
         data_terms=data_terms,
-        ande_submarkets=ande_submarkets,
         reserved=reserved,
         taken=taken,
         default_penalty=default_penalty,
@@ -534,16 +399,15 @@ def translate_libs_electrical(
     constraints in novomodelo's vocabulary and ids (:func:`build_generic_outputs`).
 
     Raises:
-        FieldParseError: as :func:`net_ande_load` and
-            :func:`build_generic_outputs` raise
+        FieldParseError: :func:`build_generic_outputs` raises
             :class:`MalformedElectricalExpression`, naming *source*.
-        UnsupportedSourceError: as :func:`net_ande_load` and
-            :func:`build_generic_outputs`, naming *source*.
+        UnsupportedSourceError: as :func:`build_generic_outputs`, naming
+            *source*.
         ValueError: as :func:`build_generic_outputs`.
     """
     try:
         return build_generic_outputs(
-            net_ande_load(model, inputs.ande_submarkets),
+            model,
             calendar,
             inputs.tables,
             inputs.data_terms,

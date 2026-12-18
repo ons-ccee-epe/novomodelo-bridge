@@ -4,7 +4,7 @@ Implements the sections of the Energy Balance tab (Tab 4):
   A. Metrics row — 6 cards (hydro, thermal, NCS GWh; deficit GWh;
      spillage m3/s; curtailment GWh).
   B. System generation mix hero chart — stacked area of hydro/thermal/NCS
-     vs LP load (dashed overlay), stage-average MW.
+     vs the simulated bus load (dashed overlay), stage-average MW.
   C. Generation by bus — collapsible facet with one subplot per
      non-fictitious bus.
   D. Deficit & Excess — two side-by-side charts, one line per bus,
@@ -34,7 +34,6 @@ from novomodelo_bridge.dashboard.chart_helpers import (
     make_chart_card,
 )
 from novomodelo_bridge.dashboard.data import (
-    _compute_lp_load,
     _stage_avg_mw,
     entity_name,
 )
@@ -245,12 +244,17 @@ def _build_metrics_row(data: DashboardData) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _has_load_output(data: DashboardData) -> bool:
+    """Whether ``simulation/buses`` carries ``load_mwh``; an older run lacks it."""
+    return "load_mwh" in data.buses_lf.collect_schema().names()
+
+
 def _chart_gen_mix_hero(data: DashboardData) -> go.Figure:
     """Build the system-wide generation mix stacked area hero chart.
 
     Shows stage-average MW for hydro, thermal, and NCS (stacked areas) plus
-    LP load as a dashed overlay.  Uses ``data.non_fictitious_bus_ids`` for
-    the LP load filter instead of a hardcoded bus list.
+    the simulated load of the buses in ``data.non_fictitious_bus_ids`` as a
+    dashed overlay, left out when the run wrote no ``load_mwh``.
 
     Args:
         data: Full :class:`~novomodelo_bridge.dashboard.data.DashboardData` instance.
@@ -268,12 +272,15 @@ def _chart_gen_mix_hero(data: DashboardData) -> go.Figure:
         data.ncs_lf, "generation_mwh", data.stage_hours, data.scenario_weights
     )
 
-    load_ser = _compute_lp_load(
-        data.load_stats,
-        data.load_factors_list,
-        data.stage_hours,
-        data.block_hours,
-        bus_filter=data.non_fictitious_bus_ids,
+    load_ser = (
+        _stage_avg_mw(
+            data.buses_lf.filter(pl.col("bus_id").is_in(data.non_fictitious_bus_ids)),
+            "load_mwh",
+            data.stage_hours,
+            data.scenario_weights,
+        )
+        if _has_load_output(data)
+        else None
     )
 
     stages = sorted(h_gen.keys())
@@ -311,15 +318,16 @@ def _chart_gen_mix_hero(data: DashboardData) -> go.Figure:
             line={"color": GENERATION_COLORS["ncs"]},
         )
     )
-    fig.add_trace(
-        go.Scatter(
-            x=xdates,
-            y=[load_ser.get(s, 0) for s in stages],
-            name="LP Load",
-            line={"color": COLORS["load"], "width": 2.5, "dash": "dash"},
-            mode="lines",
+    if load_ser is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=xdates,
+                y=[load_ser.get(s, 0) for s in stages],
+                name="Load",
+                line={"color": COLORS["load"], "width": 2.5, "dash": "dash"},
+                mode="lines",
+            )
         )
-    )
     fig.update_layout(
         xaxis_title="Stage",
         yaxis_title="MW",
@@ -345,6 +353,7 @@ class _BusGenerationSeries(NamedTuple):
     hydro: pl.DataFrame
     thermal: pl.DataFrame
     ncs: pl.DataFrame
+    load: pl.DataFrame | None
     net_import: dict[int, dict[int, float]]
 
 
@@ -410,7 +419,7 @@ def _bus_net_import_mw(
 def _bus_generation_series(
     data: DashboardData, bus_ids: list[int]
 ) -> _BusGenerationSeries:
-    """Per-bus hydro, thermal, NCS and net-import series for ``_chart_gen_by_bus``.
+    """Per-bus hydro, thermal, NCS, load and net-import series for ``_chart_gen_by_bus``.
 
     Hydro generation comes per bus from ``simulation/hydro_bus_generation``,
     not from ``data.hydro_bus_map``: a plant split across buses, such as
@@ -454,6 +463,12 @@ def _bus_generation_series(
         data.scenario_weights,
     )
 
+    load_by_bus = (
+        _bus_stage_avg_mw(data.buses_lf, "load_mwh", hours_df, data.scenario_weights)
+        if _has_load_output(data)
+        else None
+    )
+
     # Collect the union of stage IDs across all entity types
     stages_all = sorted(
         set(h_by_bus["stage_id"].to_list())
@@ -469,6 +484,7 @@ def _bus_generation_series(
         hydro=h_by_bus,
         thermal=t_by_bus,
         ncs=n_by_bus,
+        load=load_by_bus,
         net_import=_bus_net_import_mw(data, bus_ids, hours_df),
     )
 
@@ -485,17 +501,10 @@ def _bus_generation_traces(
     bus_id: int,
     show_legend: bool,
 ) -> list[go.Scatter]:
-    """Stacked generation and net-import areas plus the dashed LP load of one bus."""
+    """Stacked generation and net-import areas plus the dashed load of one bus."""
     h_gen = _bus_stage_map(series.hydro, bus_id)
     t_gen = _bus_stage_map(series.thermal, bus_id)
     n_gen = _bus_stage_map(series.ncs, bus_id)
-    load_s = _compute_lp_load(
-        data.load_stats,
-        data.load_factors_list,
-        data.stage_hours,
-        data.block_hours,
-        bus_filter=[bus_id],
-    )
     net_imp = series.net_import.get(bus_id, {})
 
     traces = [
@@ -516,26 +525,29 @@ def _bus_generation_traces(
             ("Net Import", net_imp, COLORS["exchange"], "import"),
         ]
     ]
-    traces.append(
-        go.Scatter(
-            x=series.xdates,
-            y=[load_s.get(s, 0) for s in series.stages],
-            name="LP Load",
-            mode="lines",
-            line={"color": COLORS["load"], "width": 2, "dash": "dash"},
-            legendgroup="load",
-            showlegend=show_legend,
+    if series.load is not None:
+        load_s = _bus_stage_map(series.load, bus_id)
+        traces.append(
+            go.Scatter(
+                x=series.xdates,
+                y=[load_s.get(s, 0) for s in series.stages],
+                name="Load",
+                mode="lines",
+                line={"color": COLORS["load"], "width": 2, "dash": "dash"},
+                legendgroup="load",
+                showlegend=show_legend,
+            )
         )
-    )
     return traces
 
 
 def _chart_gen_by_bus(data: DashboardData) -> go.Figure:
-    """Build subplots per non-fictitious bus: hydro+thermal+NCS+net import vs LP load.
+    """Build subplots per non-fictitious bus: hydro+thermal+NCS+net import vs load.
 
     One row per bus in ``data.non_fictitious_bus_ids``.  Each subplot shows
     stacked area traces for hydro, thermal, and NCS generation plus a net
-    import area trace and a dashed LP load overlay.  Y-axis scales are
+    import area trace and a dashed overlay of the load the simulation served at
+    the bus, left out when the run wrote no ``load_mwh``.  Y-axis scales are
     independent across buses.
 
     Args:
@@ -1573,7 +1585,7 @@ def render(data: DashboardData) -> str:
 
     Sections:
       A. 6-card metrics row.
-      B. System generation mix hero chart (stacked area + LP load).
+      B. System generation mix hero chart (stacked area + simulated load).
       C. Generation by bus — collapsible facet, one subplot per
          non-fictitious bus.
       D. Deficit & Excess — two side-by-side per-bus charts with
@@ -1619,7 +1631,7 @@ def render(data: DashboardData) -> str:
             [
                 make_chart_card(
                     by_bus_fig,
-                    "Generation + Net Import vs LP Load by Bus (stage-avg MW)",
+                    "Generation + Net Import vs Load by Bus (stage-avg MW)",
                     "v2-energy-gen-by-bus",
                     height=max(350 * ((n_buses + 1) // 2), 400),
                 )

@@ -107,7 +107,7 @@ _SECTIONS = [
     "operating-points",
 ]
 _ALL_USABLE = {"thermal": True, "line": True, "generic_constraint": True}
-_FULL = SolvedCaseSpec(load_stats=True, non_controllables=("WIND_A",))
+_FULL = SolvedCaseSpec(non_controllables=("WIND_A",))
 _WEIGHTED_SECTIONS = [
     HYDRO,
     HYDRO_BOUNDS,
@@ -317,7 +317,7 @@ class TestDecideSections:
     def test_a_pair_without_the_bounds_files_lacks_exactly_their_sections(
         self, tmp_path: Path
     ) -> None:
-        spec = SolvedCaseSpec(load_stats=True)
+        spec = SolvedCaseSpec()
         baseline = _case(tmp_path / "baseline", spec, bounds=False)
         candidate = _case(tmp_path / "candidate", spec, bounds=False)
 
@@ -423,7 +423,6 @@ class TestDecideSections:
             ("simulation/non_controllables", []),
             ("simulation/thermals", ["thermal"]),
             ("simulation/exchanges", ["bus-net-import", "line"]),
-            ("scenarios/load_seasonal_stats.parquet", ["bus-net-import"]),
         ],
     )
     def test_an_absent_optional_partition_leaves_the_section_available(
@@ -460,9 +459,7 @@ class TestDecideSections:
         self, tmp_path: Path
     ) -> None:
         baseline = _availability(_case(tmp_path / "baseline"))
-        output = _case(
-            tmp_path / "candidate", SolvedCaseSpec(load_stats=True, thermals=())
-        )
+        output = _case(tmp_path / "candidate", SolvedCaseSpec(thermals=()))
 
         decisions = decide_sections(baseline, _availability(output))
 
@@ -475,7 +472,7 @@ class TestDecideSections:
         self, tmp_path: Path
     ) -> None:
         baseline = _availability(_case(tmp_path / "baseline"))
-        output = _case(tmp_path / "candidate", SolvedCaseSpec(load_stats=True))
+        output = _case(tmp_path / "candidate", SolvedCaseSpec())
         drop_column(output, "simulation/thermals", "thermal_id")
 
         decisions = decide_sections(baseline, _availability(output))
@@ -495,7 +492,6 @@ class TestDecideSections:
                 "line_id",
                 [BUS, GENERIC_CONSTRAINTS, LINE, BUS_NET_IMPORT],
             ),
-            ("scenarios/load_seasonal_stats.parquet", "mean_mw", [BUS, BUS_NET_IMPORT]),
             ("simulation/non_controllables", "non_controllable_id", [ENERGY_BALANCE]),
         ],
     )
@@ -515,6 +511,20 @@ class TestDecideSections:
             key=lambda row: row.section,
         )
         assert all(not decisions[name].available for name in sections)
+
+    @pytest.mark.parametrize("sides", ["candidate", "both"])
+    def test_a_buses_partition_without_load_mw_makes_the_bus_sections_unavailable(
+        self, tmp_path: Path, sides: str
+    ) -> None:
+        intact = _availability(_case(tmp_path / "intact"))
+        output = _case(tmp_path / "damaged")
+        _drop(output, "simulation/buses", "load_mw")
+        damaged = _availability(output)
+
+        decisions = decide_sections(damaged if sides == "both" else intact, damaged)
+
+        for name in (BUS, BUS_NET_IMPORT):
+            assert decisions[name].unavailable == (Unavailable(name, "load_mw", sides),)
 
 
 def _read_hydro(output: Path, cleared: tuple[str, ...]) -> None:

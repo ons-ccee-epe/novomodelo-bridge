@@ -52,7 +52,6 @@ from tests.conftest import (
     FloatDigitsKwargs,
     case_json_floats,
     geometry_gaps,
-    requires_bus_deficit_overrides,
     requires_novomodelo_python,
     requires_writer_binding,
     write_filling_overlay,
@@ -520,7 +519,6 @@ def test_decomp_mini_deck_writes_the_same_deficit_depths_on_every_run(
 
 
 @requires_novomodelo_python
-@requires_bus_deficit_overrides
 def test_decomp_mini_deck_validates_with_its_deficit_depth_file(
     decomp_mini_deck: Path, tmp_path: Path
 ) -> None:

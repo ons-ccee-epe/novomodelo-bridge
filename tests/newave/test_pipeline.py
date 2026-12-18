@@ -8,6 +8,7 @@ import logging
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pyarrow as pa
@@ -16,15 +17,67 @@ import pytest
 
 from tests.conftest import (
     _FAKE_BUSES,
-    _FAKE_LOAD_FACTORS,
     _FAKE_NCS_FACTORS,
     _FAKE_STAGES,
-    _all_converter_patches,
     _make_fake_newave_dir,
 )
-from tests.newave.conftest import _run_with_all_mocks
+from tests.conftest import _all_converter_patches as _shared_converter_patches
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.core.conversion import ConversionReport
 
 _LOG = logging.getLogger(__name__)
+
+_NAMED_BUSES = {
+    **_FAKE_BUSES,
+    "buses": [{"id": i, "name": f"BUS{i}"} for i in range(3)],
+}
+
+
+def _all_converter_patches(fake_id_map: MagicMock) -> list:
+    """The shared converter patches with named buses: a load takes its bus's name."""
+    return [
+        *_shared_converter_patches(fake_id_map),
+        patch(
+            "novomodelo_bridge.newave.pipeline.network_conv.convert_buses",
+            return_value=_NAMED_BUSES,
+        ),
+    ]
+
+
+def _run_with_all_mocks(
+    src: Path,
+    dst: Path,
+    *,
+    load_factors: dict | None = None,
+) -> ConversionReport:
+    from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+    with contextlib.ExitStack() as stack:
+        for p in _all_converter_patches(MagicMock()):
+            stack.enter_context(p)
+        if load_factors is not None:
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.stochastic_conv.convert_load_factors",
+                    return_value=load_factors,
+                )
+            )
+        return convert_newave_case(src, dst)
+
+
+_LOAD_PROFILE = {
+    "load_factors": [
+        {
+            "bus_id": 0,
+            "stage_id": 0,
+            "block_factors": [
+                {"block_id": 1, "factor": 1.1},
+                {"block_id": 0, "factor": 0.9},
+            ],
+        }
+    ]
+}
 
 
 def _deficit_table(*rows: tuple[int, int, int, int, float | None]) -> pa.Table:
@@ -48,6 +101,7 @@ def _two_tier_buses() -> dict:
         "buses": [
             {
                 "id": 0,
+                "name": "BUS0",
                 "deficit_segments": [
                     {"depth_mw": 100.0, "cost": 500.0},
                     {"depth_mw": None, "cost": 5000.0},
@@ -118,10 +172,10 @@ class TestConvertNewaweCasePipeline:
             dst / "system" / "buses.json",
             dst / "system" / "lines.json",
             dst / "system" / "pumping_stations.json",
-            dst / "scenarios" / "load_seasonal_stats.parquet",
+            dst / "system" / "loads.json",
+            dst / "system" / "load_series.parquet",
             dst / "scenarios" / "inflow_history.parquet",
             dst / "system" / "hydro_geometry.parquet",
-            dst / "scenarios" / "load_factors.json",
             dst / "constraints" / "line_bounds.parquet",
             dst / "system" / "non_controllable_sources.json",
             dst / "scenarios" / "non_controllable_factors.json",
@@ -170,20 +224,184 @@ class TestConvertNewaweCasePipeline:
         assert not (dst / "scenarios" / "inflow_seasonal_stats.parquet").exists()
         assert (dst / "scenarios" / "inflow_history.parquet").exists()
 
-    def test_load_factors_and_ncs_factors_written_verbatim(
+    def test_load_is_written_as_series_and_profile(self, tmp_path: Path) -> None:
+        from novomodelo_bridge.novomodelo.schemas import schema_url_for
+
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        _run_with_all_mocks(src, dst, load_factors=_LOAD_PROFILE)
+
+        with (dst / "system" / "loads.json").open(encoding="utf-8") as f:
+            assert json.load(f) == {
+                "$schema": schema_url_for("system/loads.json"),
+                "loads": [{"id": 0, "name": "BUS0", "bus_id": 0}],
+            }
+        assert pq.read_table(dst / "system" / "load_series.parquet").to_pylist() == [
+            {"load_id": 0, "stage_id": 0, "value_mw": 500.0}
+        ]
+        assert pq.read_table(
+            dst / "system" / "load_block_factors.parquet"
+        ).to_pylist() == [
+            {"load_id": 0, "stage_id": 0, "block_id": 0, "factor": 0.9},
+            {"load_id": 0, "stage_id": 0, "block_id": 1, "factor": 1.1},
+        ]
+        assert not (dst / "scenarios" / "load_factors.json").exists()
+        assert not (dst / "scenarios" / "load_seasonal_stats.parquet").exists()
+
+    def test_load_block_factors_are_not_written_without_a_profile(
         self, tmp_path: Path
     ) -> None:
-        """``load_factors.json`` and ``non_controllable_factors.json`` are
-        written verbatim; only the exchange factors fold into
-        ``line_bounds.parquet``."""
         src = _make_fake_newave_dir(tmp_path)
         dst = tmp_path / "novomodelo_case"
 
         _run_with_all_mocks(src, dst)
 
-        load_factors_path = dst / "scenarios" / "load_factors.json"
-        with load_factors_path.open(encoding="utf-8") as f:
-            assert json.load(f) == _FAKE_LOAD_FACTORS
+        assert not (dst / "system" / "load_block_factors.parquet").exists()
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_additional_loads_are_written_and_the_deficit_keeps_the_bus_total(
+        self, mock_cadic_cls, tmp_path: Path
+    ) -> None:
+        import datetime
+
+        import pandas as pd
+
+        from novomodelo_bridge.newave.converters import network, stochastic
+        from novomodelo_bridge.newave.horizon import study_horizon
+        from novomodelo_bridge.newave.id_map import NewaveIdMap
+        from novomodelo_bridge.newave.pipeline import convert_newave_case
+
+        # In this order the razões add up to 1.0000000000000002 and, summed
+        # on top of the market one by one, to 1001.0000000000001.
+        razoes = [("ANDE", 0.1), ("CONS.ITAIPU", 0.2), ("MMGD SE", 0.7)]
+        mock_cadic_cls.read.return_value = MagicMock(
+            cargas=pd.DataFrame(
+                [
+                    {
+                        "codigo_submercado": 1,
+                        "nome_submercado": "SE",
+                        "razao": razao,
+                        "data": datetime.datetime(2024, 1, 1),
+                        "valor": value,
+                    }
+                    for razao, value in razoes
+                ]
+            )
+        )
+        dger = MagicMock()
+        dger.ano_inicio_estudo = 2024
+        dger.mes_inicio_estudo = 1
+        dger.num_anos_estudo = 1
+        dger.num_anos_pos_estudo = 0
+        case = MagicMock()
+        case.horizon = study_horizon(dger)
+        case.id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[], thermal_codes=[])
+        case.files.c_adic = tmp_path / "c_adic.dat"
+        case.switches.c_adic.on = True
+        case.sistema.mercado_energia = pd.DataFrame(
+            [
+                {
+                    "codigo_submercado": 1,
+                    "data": datetime.datetime(2024, month, 1),
+                    "valor": 1000.0,
+                }
+                for month in range(1, 13)
+            ]
+        )
+        real_load_stats = stochastic.convert_load_stats
+        real_mean_bus_load_mw = network.mean_bus_load_mw
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        with contextlib.ExitStack() as stack:
+            for p in _all_converter_patches(MagicMock()):
+                stack.enter_context(p)
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.NewaveCase.from_directory",
+                    return_value=case,
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.stochastic_conv.convert_load_stats",
+                    side_effect=real_load_stats,
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.stochastic_conv.convert_load_factors",
+                    return_value=_LOAD_PROFILE,
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.mean_bus_load_mw",
+                    side_effect=real_mean_bus_load_mw,
+                )
+            )
+            buses = stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_buses",
+                    return_value=_NAMED_BUSES,
+                )
+            )
+            deficits = stack.enter_context(
+                patch(
+                    "novomodelo_bridge.newave.pipeline.network_conv.convert_bus_deficit_overrides",
+                    return_value=None,
+                )
+            )
+            convert_newave_case(src, dst)
+
+        with (dst / "system" / "loads.json").open(encoding="utf-8") as f:
+            assert [
+                (load["id"], load["name"], load["bus_id"])
+                for load in json.load(f)["loads"]
+            ] == [
+                (0, "BUS0", 0),
+                (100, "ANDE", 0),
+                (200, "CONS.ITAIPU", 0),
+                (400, "MMGD SE", 0),
+            ]
+        series = pq.read_table(dst / "system" / "load_series.parquet").to_pylist()
+        first_stage = {
+            row["load_id"]: row["value_mw"] for row in series if row["stage_id"] == 0
+        }
+        assert first_stage == {0: 1000.0, 100: 0.1, 200: 0.2, 400: 0.7}
+        assert {row["value_mw"] for row in series if row["load_id"] == 0} == {1000.0}
+        assert {
+            row["load_id"]
+            for row in pq.read_table(
+                dst / "system" / "load_block_factors.parquet"
+            ).to_pylist()
+        } == {0, 100, 200, 400}
+
+        total_first_stage = 1000.0 + (0.1 + 0.2 + 0.7)
+        assert total_first_stage != 1000.0 + 0.1 + 0.2 + 0.7
+        total = pa.table(
+            {
+                "bus_id": pa.array([0] * 12, type=pa.int32()),
+                "stage_id": pa.array(range(12), type=pa.int32()),
+                "mean_mw": [total_first_stage] + [1000.0] * 11,
+                "std_mw": [0.0] * 12,
+            }
+        )
+        assert buses.call_args.kwargs["reference_load_mw"] == network.mean_bus_load_mw(
+            total, case.horizon
+        )
+        assert deficits.call_args.kwargs["block_loads"][(0, 0)] == [
+            total_first_stage * 0.9
+        ]
+
+    def test_ncs_factors_written_verbatim(self, tmp_path: Path) -> None:
+        """``non_controllable_factors.json`` is written verbatim; only the
+        exchange factors fold into ``line_bounds.parquet``."""
+        src = _make_fake_newave_dir(tmp_path)
+        dst = tmp_path / "novomodelo_case"
+
+        _run_with_all_mocks(src, dst)
 
         ncs_factors_path = dst / "scenarios" / "non_controllable_factors.json"
         with ncs_factors_path.open(encoding="utf-8") as f:
@@ -213,8 +431,8 @@ class TestConvertNewaweCasePipeline:
 
         _run_with_all_mocks(src, dst)
 
-        load = pq.read_table(dst / "scenarios" / "load_seasonal_stats.parquet")
-        assert load.num_columns == 4
+        load = pq.read_table(dst / "system" / "load_series.parquet")
+        assert load.num_columns == 3
 
     def test_report_counts_from_converter_output(self, tmp_path: Path) -> None:
         src = _make_fake_newave_dir(tmp_path)
@@ -695,8 +913,6 @@ class TestEmissionCheckWiring:
     def test_the_block_loads_are_computed_once_for_the_deficit_depths(
         self, tmp_path: Path
     ) -> None:
-        import contextlib
-
         from novomodelo_bridge.newave.pipeline import convert_newave_case
 
         src = _make_fake_newave_dir(tmp_path)
@@ -799,8 +1015,6 @@ class TestEmissionCheckWiring:
     def test_a_valid_bus_deficit_curve_is_written_as_built(
         self, tmp_path: Path
     ) -> None:
-        import contextlib
-
         from novomodelo_bridge.newave.pipeline import convert_newave_case
 
         src = _make_fake_newave_dir(tmp_path)

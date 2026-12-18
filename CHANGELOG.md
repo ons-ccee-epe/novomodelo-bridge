@@ -14,6 +14,78 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-18
+
+Pairs the bridge with the **novomodelo 0.24.0** release and pins
+`novomodelo-python` to it; reconvert cases, or migrate them with novomodelo's
+`migrate_load_entity.py` script, as novomodelo 0.24.0 reads the load as an
+entity.
+
+### Added
+
+- **`convert newave` and `convert decomp` write the load as loads of the
+  case**, in `system/loads.json`, `system/load_series.parquet` and
+  `system/load_block_factors.parquet`. A bus's own load has the bus's id and
+  name; an additional load's id is 100 times its code plus the bus id.
+
+### Changed
+
+#### Both tracks
+
+- **`--json-float-digits` also rounds the load block factors**, the `factor`
+  column of `system/load_block_factors.parquet`, as it rounds the floats of the
+  JSON files. 17 keeps full precision.
+
+#### NEWAVE
+
+- **BREAKING: `convert newave` stops on a `c_adic.dat` reason it cannot write
+  as a load**: a name other than `ANDE`, `CONS.ITAIPU`, `BOA VISTA` or one
+  starting with `MMGD`, a negative value, or two names of a subsystem that take
+  one id, as two `MMGD` names do. Fix the deck.
+- **`convert newave` writes the `demanda` and `val_demanda` terms of electrical
+  constraints as the bus's own load**, the `sistema.dat` market without the
+  `c_adic.dat` loads, and `demanda_sin` as the sum of those. Reconvert NEWAVE
+  cases with `c_adic.dat`; results change.
+- **`convert newave` writes each `c_adic.dat` reason as a load of its own** on
+  the subsystem's bus, named as the reason: code 1 for `ANDE`, 2 for
+  `CONS.ITAIPU`, 3 for `BOA VISTA` and 4 for `MMGD`. It added the reasons to
+  the market before.
+
+#### DECOMP
+
+- **`convert decomp` writes the ANDE load of the `RI` register as a load of its
+  own**, named `ANDE`, on the bus of Itaipu's submarket; it added it to the
+  bus's `DP` load. The demand terms of electrical constraints no longer
+  subtract `@carga_ande`.
+
+#### Compare and dashboard
+
+- **`compare novomodelo` reads each bus's load from `load_mw` in
+  `simulation/buses`**, which runs of novomodelo 0.23 and 0.24 both write, not
+  from the case's load statistics. Without that column in either run it leaves
+  out the `bus` and `bus-net-import` sections and warns.
+- **`dashboard` and `compare` take the market buses from the run's
+  `simulation/buses`**: those with a `load_mw` above 0. Without `bus_id` or
+  `load_mw` there, they warn that the file could not be read and fall back to
+  the case's load files.
+- **`dashboard`'s Energy Balance tab plots the load the simulation served**,
+  from the output of the buses, and names the line Load, not LP Load. A run
+  whose buses output has no `load_mwh` shows no load line.
+- **`compare decomp` takes the ANDE load from the converted case's
+  `system/loads.json`**, not from the deck's `RI` register. A case converted
+  before 0.24.0 has none there: reconvert it.
+
+### Removed
+
+- **BREAKING: `convert newave` and `convert decomp` no longer write
+  `scenarios/load_seasonal_stats.parquet` or `scenarios/load_factors.json`.**
+  The load is in `system/loads.json` and its two tables. Update a reader of
+  those files; reconvert cases.
+- **BREAKING: `convert decomp` no longer writes
+  `scenarios/external_load_scenarios.parquet` or the `load` entry of
+  `training.scenario_source` in `config.json`.** The load is a series now.
+  Reconvert DECOMP cases.
+
 ## [0.23.2] - 2026-12-09
 
 Pairs the bridge with the **novomodelo 0.23.2** release and pins

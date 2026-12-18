@@ -105,8 +105,8 @@ reads: no term takes a block argument.
 | `ger_usit(c)` | `thermal_generation(id)` | thermal plants |
 | `ger_pee(c)` | `non_controllable_generation(id)` | renewable parks |
 | `disp_usih(c)` | `hydro_availability(id)` | hydro plants |
-| `val_demanda(s)` | `bus_load_value(id)`; `(bus_load_value(id) - @carga_ande)` on the bus that carries the ANDE load | submarkets |
-| `val_demanda_sin`, with or without `()` | the sum of `bus_load_value(id)` over every bus of the submarket table, in parentheses, in ascending id order; `(sum - @carga_ande)` when a bus carries the ANDE load | none |
+| `val_demanda(s)` | `load_value(id)`, the own load of the bus | submarkets |
+| `val_demanda_sin`, with or without `()` | the sum of `load_value(id)` over every bus of the submarket table, in parentheses, in ascending id order | none |
 | `demanda(s)` | as `val_demanda(s)` | submarkets |
 | `demanda_sin`, with or without `()` | as `val_demanda_sin` | none |
 | `ener_comerc(c)` | `contract_import(id)` or `contract_export(id)`, by the contract's declared kind | contracts |
@@ -119,10 +119,11 @@ reads: no term takes a block argument.
 | `carga_ande` or `carga_ande()` | `@carga_ande` | none |
 | `peq_<series>_<submarket>`, with or without `()` | `@peq_<series>_<submarket>` | none |
 
-novomodelo reads the load only as data, `bus_load_value`, and has no term for
-the system load: the conversion writes it in place as the sum of one
-`bus_load_value` call per bus of the submarket table, each bus once. With one
-bus the sum is that call alone, without parentheses. In DECOMP, `demanda` and
+novomodelo reads the load only as data, `load_value`, and has no term for the
+system load: the conversion writes it in place as the sum of one `load_value`
+call per bus of the submarket table, each bus once. A bus's own load has the
+bus's id, so `load_value(id)` reads the load that `DP` gives the submarket. With
+one bus the sum is that call alone, without parentheses. In DECOMP, `demanda` and
 `demanda_sin` are the load as an LP term: inside a condition they read the
 load value, and anywhere else DECOMP also adds the constraint's multiplier to
 the marginal cost of each submarket whose load they read. A condition is the
@@ -136,18 +137,16 @@ whose relation writes one of them outside a condition, directly or through
 the expressions it cites there, with the term; where the multiplier should not
 count, write `val_demanda` or `val_demanda_sin` in its place.
 
-The conversion adds the ANDE load of the `RI` register to the load of the bus
-of Itaipu's submarket, while in DECOMP the load of that submarket and the
-system load exclude it. So, when Itaipu is operated and the `RI` register gives
-the ANDE load, every load term that reads that bus is written as itself minus
-`@carga_ande`, in parentheses: `val_demanda` and `demanda` citing a code of
-that bus, and every `val_demanda_sin` and `demanda_sin`, in a constraint, an
-expression and an activation rule alike. The `carga_ande` parameter is then
-written over the cells that read it. The bus itself keeps the ANDE load, which
-its energy balance needs. A file that declares its own `carga_ande`, as an
-alias or an expression, would take the place of that parameter, so a text with
-one of those load terms then stops the conversion, as not converted yet: rename
-the declaration where the file declares and cites it.
+In DECOMP the load of Itaipu's submarket and the system load exclude the ANDE
+load of the `RI` register. When Itaipu is operated and the deck has an `RI`
+register, the conversion writes that load as a load of its own, named `ANDE`,
+on the bus of Itaipu's submarket, with id 100 plus the bus id, apart from the
+bus's own load. `val_demanda`, `demanda`, `val_demanda_sin` and `demanda_sin`
+therefore read the `DP` load alone, in a constraint, an expression and an
+activation rule alike, and no term subtracts the ANDE load. The `carga_ande`
+parameter stays available as data to a formula that cites it, and is written
+over the cells that read it; the bus's energy balance serves the ANDE load
+beside its own.
 
 novomodelo selects between the branches of a `se` only where they differ in
 constants and data: both branches must write the same LP terms with the same
@@ -290,8 +289,8 @@ diagnostic lists it.
 Each reached alias and data term is a `per_stage_block` parameter with a value
 at every stage and block of the study; an alias's value for one block wins over
 its value for every block of the stage. The data terms take their values from
-the deck: `carga_ande` from the ANDE load of the `RI` register, which also
-stays added to the load of the Itaipu submarket's bus, and
+the deck: `carga_ande` from the ANDE load of the `RI` register, which the case
+also holds as the load of its own on the bus of the Itaipu submarket, and
 `peq_<series>_<submarket>` from the generation of the `PQ` series, with
 `<submarket>` the subsystem's name in the `SB` register. Two `PQ` series that
 give the same name fail the conversion. A reached expression of arithmetic
@@ -372,10 +371,19 @@ The converter emits buses with their deficit curves plus the transshipment
 node, exchange lines, thermals (including the fuel-constrained anticipated
 dispatch declared in `dadgnl`, with its post-horizon commitments), hydros with
 the deck's registry overrides applied, small plants as must-run
-non-controllable sources, the explicit scenario tree (inflow, load, and
-non-controllable generation per node), pumping stations, energy contracts,
-generic constraints from the deck's restriction registers, and head-dependent
-production planes where the deck uses them.
+non-controllable sources, the explicit scenario tree (inflow and
+non-controllable generation per node), the loads, pumping stations, energy
+contracts, generic constraints from the deck's restriction registers, and
+head-dependent production planes where the deck uses them.
+
+Each bus has a load of its own, with the bus's id and name, in
+`system/loads.json`. Its value per stage in `system/load_series.parquet` is the
+`DP` demand of the submarket in MW, weighted by the hours of the blocks, and 0
+for a bus without a `DP` row, such as the transshipment bus. Its blocks'
+shape is the factors of `system/load_block_factors.parquet`, written for the
+stages of a positive mean and rounded to `--json-float-digits` significant
+digits. The ANDE load is one more load of those files, named `ANDE`, with the
+same mean and factors computed over the MW per block of the `RI` register.
 
 A `UH` row with an initial volume is an operated plant. A row marked `NW`
 (`configuracao_newave`) is a plant that enters after the study: the case holds
@@ -524,11 +532,12 @@ number alone.
 
 DECOMP takes the ANDE load of the deck's `RI` register out of Itaipu's 50 Hz
 generation before that generation reaches the submarket, so the 50 Hz units
-alone serve the ANDE load. The case adds the load to the demand of Itaipu's
-submarket, where the 50 Hz units sit, and the generic constraint `RI_ANDE`
-holds their generation at or above it in each stage and patamar, at the
-penalty of the `RE` constraints. Without it, the submarket's other plants
-could serve the ANDE load wherever the `RI` 50 Hz minimum is below it.
+alone serve the ANDE load. The case holds the load as a load of its own on the
+bus of Itaipu's submarket, where the 50 Hz units sit, and the generic
+constraint `RI_ANDE` holds their generation at or above it in each stage and
+patamar, at the penalty of the `RE` constraints. Without it, the submarket's
+other plants could serve the ANDE load wherever the `RI` 50 Hz minimum is below
+it.
 
 Incremental inflows are converted as the inflow file gives them, negative
 values included. DECOMP reports a negative incremental inflow as zero in its
@@ -930,8 +939,10 @@ model's bound; the bounds net of penalties compare the operation both models
 price. The table names the categories it counts and any cost category it
 cannot classify. `compare newave` shows the same table.
 
-On the Energy Balance tab, the ANDE load of the deck's `RI` register is added
-to the demand of Itaipu's submarket, as the conversion adds it to that bus:
+On the Energy Balance tab, every load that the converted case places on a bus
+besides the bus's own, read from `system/loads.json` and
+`system/load_series.parquet`, is added to the demand of that bus's submarket;
+that is the ANDE load of the deck's `RI` register on Itaipu's submarket.
 DECOMP's `dec_oper_sist` demand leaves it out, while its hydro generation
 includes the Itaipu output that serves it. DECOMP prints the system's natural
 inflow energy (ENA) as energy over the stage, in MWmês of 730.5 hours; the

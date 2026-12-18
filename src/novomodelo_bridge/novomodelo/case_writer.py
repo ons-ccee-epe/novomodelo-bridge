@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pyarrow as pa
@@ -70,12 +70,40 @@ class CaseWriter:
             json.dump(payload, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
 
-    def write_parquet(self, relpath: str, table: pa.Table) -> None:
+    def write_parquet(
+        self, relpath: str, table: pa.Table, *, round_columns: Sequence[str] = ()
+    ) -> None:
+        """Write *table*, rounding each ``float64`` column named in
+        *round_columns* to ``float_digits`` significant digits (as
+        :meth:`write_json` does); the column keeps its type and nullability.
+
+        Raises:
+            ValueError: a name in *round_columns* is not a ``float64`` column
+                of *table*.
+        """
+        indices = []
+        for name in round_columns:
+            index = table.schema.get_field_index(name)
+            if index < 0 or table.schema.field(index).type != pa.float64():
+                raise ValueError(
+                    f"cannot round column {name!r} of {relpath}: "
+                    "not a float64 column of the table"
+                )
+            indices.append(index)
         path = self.dst / relpath
         self.would_write.append(path)
         if self.dry_run:
             _LOG.debug("would write %s", path)
             return
+        if self.float_digits is not None:
+            for index in indices:
+                rounded = [
+                    round_floats(value, self.float_digits)
+                    for value in table.column(index).to_pylist()
+                ]
+                table = table.set_column(
+                    index, table.schema.field(index), pa.array(rounded, pa.float64())
+                )
         path.parent.mkdir(parents=True, exist_ok=True)
         # TRACKED NOVOMODELO-GAP WORKAROUND (C3): the solver's parquet reader is
         # built without snappy; zstd until the compression contract is settled.

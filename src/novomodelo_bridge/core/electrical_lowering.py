@@ -135,6 +135,7 @@ _ZERO = _Leaf("lit", 0.0)
 #: How novomodelo reads a data term, which is no LP term: a capacity cannot
 #: scale an LP variable.
 DATA_TERMS: Mapping[str, str] = {
+    "load_value": "data",
     "bus_load_value": "data",
     "hydro_availability": "capacity",
 }

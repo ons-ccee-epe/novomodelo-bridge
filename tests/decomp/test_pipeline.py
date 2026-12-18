@@ -49,6 +49,7 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     ac_overrides_deferred_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.hydro import TurbineLimits
+from novomodelo_bridge.decomp.converters.libs_electrical import read_carga_ande
 from novomodelo_bridge.decomp.converters.network import (
     _LINE_BOUNDS_SCHEMA,
     DecompDeficitCurves,
@@ -58,6 +59,7 @@ from novomodelo_bridge.decomp.converters.thermal import (
     ThermalBounds,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
+from novomodelo_bridge.decomp.load import dp_block_loads
 from novomodelo_bridge.decomp.pipeline import (
     ConversionReport,
     DecompCaseArtifacts,
@@ -83,9 +85,9 @@ from novomodelo_bridge.decomp.scenarios import (
     inflow_history_absent_diagnostic,
     terminal_fan_probabilities,
 )
-from novomodelo_bridge.decomp.temporal import build_operative_calendar
+from novomodelo_bridge.decomp.temporal import build_operative_calendar, hours_weighted
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
-from novomodelo_bridge.novomodelo.case_writer import CaseWriter
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 from tests.conftest import _FakeDadger, make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
 from tests.decomp.test_constraint_registers import (
@@ -1416,6 +1418,7 @@ def _run_cadastro_pipeline(
     ac_frames: Mapping[type, pd.DataFrame] | None = None,
     buses_doc: dict | None = None,
     bus_deficit_overrides: pa.Table | None = None,
+    load_factors: dict | None = None,
 ) -> Path:
     """Run ``convert_decomp_case`` against the fully synthetic mock deck
     above, patching every converter not under test to a canned
@@ -1462,6 +1465,7 @@ def _run_cadastro_pipeline(
     *turbine_limits* replaces the default flat turbined-flow limits.
     *ac_frames* gives the mock deck the ``AC`` frames of other registers.
     *bus_deficit_overrides* patches the table builder; ``None`` leaves it unpatched.
+    *load_factors* is the ``convert_load_factors`` document (default: no profile).
     """
     from novomodelo_bridge.decomp.files import DecompFiles
     from novomodelo_bridge.decomp.pipeline import convert_decomp_case
@@ -1502,6 +1506,7 @@ def _run_cadastro_pipeline(
             "bus_id": pa.array([0, 0, 0], type=pa.int32()),
             "stage_id": pa.array([0, 1, 2], type=pa.int32()),
             "mean_mw": pa.array([10.0, 10.0, 10.0], type=pa.float64()),
+            "std_mw": pa.array([0.0, 0.0, 0.0], type=pa.float64()),
         }
     )
     ncs_stats_table = pa.table(
@@ -1550,7 +1555,7 @@ def _run_cadastro_pipeline(
         "novomodelo_bridge.decomp.pipeline"
         ".hydro_conv.convert_energy_productivity": productivity_table,
         "novomodelo_bridge.decomp.pipeline.network_conv.convert_buses": (
-            {"buses": []} if buses_doc is None else buses_doc
+            {"buses": [{"id": 0, "name": "SE"}]} if buses_doc is None else buses_doc
         ),
         "novomodelo_bridge.decomp.pipeline.network_conv.convert_lines": (
             {"lines": []},
@@ -1571,7 +1576,9 @@ def _run_cadastro_pipeline(
         ".scenarios_conv.convert_recent_observation_windows": [],
         "novomodelo_bridge.decomp.pipeline.load_conv.dp_block_loads": {},
         "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_stats": load_stats_table,
-        "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_factors": {},
+        "novomodelo_bridge.decomp.pipeline.load_conv.convert_load_factors": (
+            {} if load_factors is None else load_factors
+        ),
         "novomodelo_bridge.decomp.pipeline.ncs_conv.convert_ncs_stats": ncs_stats_table,
         "novomodelo_bridge.decomp.pipeline.ncs_conv.convert_ncs_factors": {},
         "novomodelo_bridge.decomp.pipeline.thermal_conv.convert_thermal_bounds": (
@@ -1858,6 +1865,7 @@ def _two_segment_buses() -> dict:
         "buses": [
             {
                 "id": 0,
+                "name": "SE",
                 "deficit_segments": [
                     {"depth_mw": 100.0, "cost": 500.0},
                     {"depth_mw": None, "cost": 5000.0},
@@ -1989,6 +1997,104 @@ class TestBusDeficitOverrides:
             in report.would_write_paths
         )
         assert write_table.call_count == 0
+
+
+class TestLoadFiles:
+    _OLD_FILES = (
+        "scenarios/load_seasonal_stats.parquet",
+        "scenarios/load_factors.json",
+        "scenarios/external_load_scenarios.parquet",
+    )
+
+    def test_each_bus_with_statistics_gets_its_own_load_and_series(
+        self, tmp_path: Path
+    ) -> None:
+        dst = _run_cadastro_pipeline(tmp_path, ac_volmax_frame=None)
+
+        doc = json.loads((dst / "system" / "loads.json").read_text(encoding="utf-8"))
+        assert doc["loads"] == [{"id": 0, "name": "SE", "bus_id": 0}]
+        series = pq.read_table(dst / "system" / "load_series.parquet").to_pylist()
+        assert series == [
+            {"load_id": 0, "stage_id": stage, "value_mw": 10.0} for stage in range(3)
+        ]
+        assert not (dst / "system" / "load_block_factors.parquet").exists()
+        for relpath in self._OLD_FILES:
+            assert not (dst / relpath).exists()
+
+    def test_the_ri_ande_load_is_its_own_load_on_the_itaipu_se_bus(
+        self, decomp_mini_case: DecompCase, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        from novomodelo_bridge.decomp.pipeline import convert_decomp_case
+
+        case = decomp_mini_case
+        se_bus = case.id_map.bus_id(1)
+        ande_id = 100 + se_bus
+        ande = read_carga_ande(case.dadger, case.calendar)
+        own = dp_block_loads(case.dadger, case.id_map, case.calendar)
+
+        convert_decomp_case(decomp_mini_deck, tmp_path / "out")
+
+        system = tmp_path / "out" / "system"
+        loads = json.loads((system / "loads.json").read_text(encoding="utf-8"))["loads"]
+        assert [load for load in loads if load["id"] >= 100] == [
+            {"id": ande_id, "name": "ANDE", "bus_id": se_bus}
+        ]
+        series = pq.read_table(system / "load_series.parquet").to_pylist()
+        assert [row["value_mw"] for row in series if row["load_id"] == ande_id] == [
+            hours_weighted(ande[stage.index], stage) for stage in case.calendar
+        ]
+        assert [row["value_mw"] for row in series if row["load_id"] == se_bus] == [
+            hours_weighted(own[se_bus, stage.index], stage) for stage in case.calendar
+        ]
+
+    def test_a_deck_without_ri_has_no_additional_load(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        from novomodelo_bridge.decomp.pipeline import convert_decomp_case
+
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        lines = dadger.read_text(encoding="latin-1").splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith("RI ")]
+        assert len(kept) < len(lines)
+        dadger.write_text("".join(kept), encoding="latin-1")
+
+        convert_decomp_case(deck, tmp_path / "out")
+
+        system = tmp_path / "out" / "system"
+        loads = json.loads((system / "loads.json").read_text(encoding="utf-8"))["loads"]
+        assert all(load["id"] < 100 for load in loads)
+        series = pq.read_table(system / "load_series.parquet").to_pylist()
+        assert all(row["load_id"] < 100 for row in series)
+
+    def test_a_profile_is_written_with_its_factors_rounded_to_float_digits(
+        self, tmp_path: Path
+    ) -> None:
+        factor = 1.0 / 3.0
+        dst = _run_cadastro_pipeline(
+            tmp_path,
+            ac_volmax_frame=None,
+            load_factors={
+                "load_factors": [
+                    {
+                        "bus_id": 0,
+                        "stage_id": 0,
+                        "block_factors": [
+                            {"block_id": 0, "factor": factor},
+                            {"block_id": 1, "factor": 2.0 - factor},
+                        ],
+                    }
+                ]
+            },
+        )
+
+        rows = pq.read_table(dst / "system" / "load_block_factors.parquet").to_pylist()
+        assert [(row["load_id"], row["stage_id"], row["block_id"]) for row in rows] == [
+            (0, 0, 0),
+            (0, 0, 1),
+        ]
+        assert rows[0]["factor"] == float(f"{factor:.{DEFAULT_FLOAT_DIGITS}g}")
 
 
 class TestOptionalLinesAndThermals:

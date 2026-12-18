@@ -18,7 +18,6 @@ from idecomp.decomp import Dadger
 from novomodelo_bridge.comparators.decomp.results import _deficit_step_cost
 from novomodelo_bridge.decomp.pipeline import convert_decomp_case
 from tests.conftest import (
-    requires_bus_deficit_overrides,
     requires_novomodelo_python,
     solve_stage_deficit_costs,
 )
@@ -144,7 +143,6 @@ def test_without_its_deficit_file_the_decomp_case_costs_the_bus_curve(
 
 
 @requires_novomodelo_python
-@requires_bus_deficit_overrides
 def test_with_its_deficit_file_the_decomp_case_costs_the_cd_depths(
     raised_load_case: Path, tmp_path: Path
 ) -> None:

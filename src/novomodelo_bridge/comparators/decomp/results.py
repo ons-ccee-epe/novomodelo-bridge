@@ -87,8 +87,6 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     effective_storage_range,
 )
-from novomodelo_bridge.decomp.converters.libs_electrical import ande_load
-from novomodelo_bridge.decomp.temporal import hours_weighted
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
 from novomodelo_bridge.novomodelo.hydro_derived import MIN_TURBINED_M3S
@@ -959,9 +957,9 @@ def _energy_balance_frames(
 
     *stage_hours* (``{estagio: hours}``) turns ``ena_MWmes``, energy over the
     stage, into the stage-mean MW the Novomodelo series is in. *extra_demand*
-    (``{(codigo_submercado, estagio): MW}``) is load the converted case
-    places on a bus but ``demanda_MW`` leaves out (the ANDE load); it is
-    added before NET_LOAD is formed.
+    (``{(codigo_submercado, estagio): MW}``) is the load the converted case
+    places on a bus besides the bus's own, which ``demanda_MW`` leaves out
+    (the ANDE in DECOMP); it is added before NET_LOAD is formed.
     """
     empty = _empty_market_frame()
     table = read_or_note(
@@ -1732,6 +1730,30 @@ class _AlignedDecompFrames:
     nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
 
 
+def _additional_load_demand(
+    novomodelo_output_dir: Path, bus_codes: Mapping[int, int]
+) -> dict[tuple[int, int], float]:
+    """The load the converted case places on a bus besides the bus's own, as
+    ``{(codigo_submercado, estagio): MW}``; empty when the case has none.
+
+    A bus's own load carries the bus's id; any other load is additional (the
+    ANDE). The series' ``stage_id`` is 0-based, the DECOMP ``estagio`` 1-based.
+    """
+    submarket_of_bus = {bus_id: code for code, bus_id in bus_codes.items()}
+    submarket_of_load = {
+        load["id"]: submarket_of_bus[load["bus_id"]]
+        for load in novomodelo_readers.read_novomodelo_loads(novomodelo_output_dir)
+        if load["id"] != load["bus_id"]
+    }
+    series = novomodelo_readers.read_novomodelo_load_series(novomodelo_output_dir)
+    demand: dict[tuple[int, int], float] = {}
+    for load_id, stage_id, value_mw in series.iter_rows():
+        if load_id in submarket_of_load:
+            key = (submarket_of_load[load_id], stage_id + 1)
+            demand[key] = demand.get(key, 0.0) + value_mw
+    return demand
+
+
 def _read_aligned_frames(
     case: DecompCase,
     novomodelo_output_dir: Path,
@@ -1761,22 +1783,11 @@ def _read_aligned_frames(
     source_bus, unmapped_bus = _bus_side(
         decomp_dir, bus_codes, probabilities=probabilities
     )
-    calendar = case.calendar
-    extra_demand: dict[tuple[int, int], float] | None = None
-    ande = ande_load(case)
-    if ande is not None:
-        ande_submarket, carga_ande = ande
-        extra_demand = {
-            (ande_submarket, stage_index + 1): hours_weighted(
-                values, calendar[stage_index]
-            )
-            for stage_index, values in carga_ande.items()
-        }
     nw_market, nw_net_load, nw_sin = _energy_balance_frames(
         decomp_dir,
         bus_codes,
-        stage_hours={stage.index + 1: stage.total_hours for stage in calendar},
-        extra_demand=extra_demand,
+        stage_hours={stage.index + 1: stage.total_hours for stage in case.calendar},
+        extra_demand=_additional_load_demand(novomodelo_output_dir, bus_codes),
         probabilities=probabilities,
     )
 

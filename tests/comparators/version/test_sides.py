@@ -88,7 +88,6 @@ class TestCleanSide:
         assert [line["name"] for line in inputs.lines] == ["SE-S"]
         assert inputs.risk_aversion == {0: 0.0, 1: 0.0}
         assert isinstance(inputs.partitions["simulation/hydros"], frozenset)
-        assert inputs.partitions["scenarios/load_seasonal_stats.parquet"] is None
         assert inputs.usable_entity_lists == {"thermal": True, "line": True}
         assert _loud(sink) == []
 

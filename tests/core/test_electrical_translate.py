@@ -121,7 +121,7 @@ def _translator(scope: _Scope | None = None) -> Translator:
     return Translator(_Scope() if scope is None else scope, _TABLES)
 
 
-_SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
+_SYSTEM_LOAD = "(load_value(0) + load_value(2) + load_value(4))"
 
 
 @pytest.mark.parametrize(
@@ -131,8 +131,8 @@ _SYSTEM_LOAD = "(bus_load_value(0) + bus_load_value(2) + bus_load_value(4))"
         ("ger_usit(90)", "thermal_generation(5)"),
         ("ger_pee(11)", "non_controllable_generation(0)"),
         ("disp_usih(261)", "hydro_availability(14)"),
-        ("demanda(6)", "bus_load_value(4)"),
-        ("val_demanda(1)", "bus_load_value(0)"),
+        ("demanda(6)", "load_value(4)"),
+        ("val_demanda(1)", "load_value(0)"),
         ("demanda_sin()", _SYSTEM_LOAD),
         ("val_demanda_sin()", _SYSTEM_LOAD),
         ("ener_comerc(4)", "contract_import(1)"),
@@ -298,7 +298,7 @@ def test_names_and_references_translate_through_the_scope() -> None:
     rhs = "se(demanda_sin <= 82000, carga_ande() + peq_SE_PCHgd_SE, C_AM_cMMGD)"
 
     assert _translator(scope).relation(lhs, "<=", rhs, context=_CONTEXT).text == (
-        "bus_load_value(0) - 2 * @restriction_701_formula - @expression_FNESE <= "
+        "load_value(0) - 2 * @restriction_701_formula - @expression_FNESE <= "
         f"if({_SYSTEM_LOAD} <= 82000, @data_carga_ande + @data_peq_SE_PCHgd_SE, "
         "@alias_C_AM_cMMGD)"
     )
@@ -377,7 +377,7 @@ def test_conditions_write_the_connectives_as_and_or() -> None:
 
     assert (
         translated.text == f"82000 < {_SYSTEM_LOAD} and {_SYSTEM_LOAD} <= 95000 or "
-        "bus_load_value(2) > 1"
+        "load_value(2) > 1"
     )
 
 
@@ -387,7 +387,7 @@ def test_and_binds_tighter_than_or_in_the_translated_tree() -> None:
     translated = _translator().condition(source, context="activation rule 1")
 
     assert translated.text == (
-        "bus_load_value(0) > 0 or bus_load_value(2) > 1 and bus_load_value(4) > 2"
+        "load_value(0) > 0 or load_value(2) > 1 and load_value(4) > 2"
     )
     assert "&" not in translated.text
     assert "|" not in translated.text
@@ -400,8 +400,7 @@ def test_a_se_condition_writes_and_or_too() -> None:
     )
 
     assert translated.text == (
-        "if(bus_load_value(0) > 0 and bus_load_value(2) > 1 or "
-        "bus_load_value(4) > 2, 1, 0)"
+        "if(load_value(0) > 0 and load_value(2) > 1 or load_value(4) > 2, 1, 0)"
     )
 
 
@@ -432,17 +431,17 @@ def test_a_declared_name_shadows_a_load_term() -> None:
 @pytest.mark.parametrize(
     ("submarkets", "source", "neutral"),
     [
-        ({1: 0, 4: 1}, "val_demanda_sin()", "(bus_load_value(0) + bus_load_value(1))"),
+        ({1: 0, 4: 1}, "val_demanda_sin()", "(load_value(0) + load_value(1))"),
         (
             {9: 0, 1: 2, 6: 1},
             "val_demanda_sin()",
-            "(bus_load_value(0) + bus_load_value(1) + bus_load_value(2))",
+            "(load_value(0) + load_value(1) + load_value(2))",
         ),
-        ({1: 0}, "val_demanda_sin()", "bus_load_value(0)"),
+        ({1: 0}, "val_demanda_sin()", "load_value(0)"),
         (
             {1: 0, 4: 1, 6: 1},
             "val_demanda_sin()",
-            "(bus_load_value(0) + bus_load_value(1))",
+            "(load_value(0) + load_value(1))",
         ),
     ],
 )
@@ -462,12 +461,12 @@ def test_load_terms_in_a_condition_read_the_value() -> None:
     translator = _translator()
 
     assert translator.condition(rule, context="activation rule 1").text == (
-        f"{_SYSTEM_LOAD} > 1 and {_SYSTEM_LOAD} < 3 or bus_load_value(4) <= "
-        f"{_SYSTEM_LOAD} and bus_load_value(0) > 0"
+        f"{_SYSTEM_LOAD} > 1 and {_SYSTEM_LOAD} < 3 or load_value(4) <= "
+        f"{_SYSTEM_LOAD} and load_value(0) > 0"
     )
     assert (
         translator.formula("se(demanda(3) > demanda_sin, 1, 0)", context=_CONTEXT).text
-        == f"if(bus_load_value(2) > {_SYSTEM_LOAD}, 1, 0)"
+        == f"if(load_value(2) > {_SYSTEM_LOAD}, 1, 0)"
     )
     assert (
         translator.relation(
@@ -476,7 +475,7 @@ def test_load_terms_in_a_condition_read_the_value() -> None:
             "se(se(demanda(1) > 0, demanda_sin, 0) > 5, 800, 600)",
             context=_CONTEXT,
         ).text
-        == f"hydro_generation(20) <= if(if(bus_load_value(0) > 0, {_SYSTEM_LOAD}, "
+        == f"hydro_generation(20) <= if(if(load_value(0) > 0, {_SYSTEM_LOAD}, "
         "0) > 5, 800, 600)"
     )
 
@@ -486,7 +485,7 @@ def test_load_terms_in_a_condition_read_the_value() -> None:
     [
         (
             lambda t: t.formula("2 * demanda(1)", context=_CONTEXT),
-            "2 * bus_load_value(0)",
+            "2 * load_value(0)",
             ("demanda(1)",),
         ),
         (
@@ -508,32 +507,31 @@ def test_load_terms_in_a_condition_read_the_value() -> None:
                 "demanda(1) - demanda(3)",
                 context=_CONTEXT,
             ),
-            "bus_load_value(2) + bus_load_value(0) >= bus_load_value(0) - "
-            "bus_load_value(2)",
+            "load_value(2) + load_value(0) >= load_value(0) - load_value(2)",
             ("demanda(3)", "demanda(1)"),
         ),
         (
             lambda t: t.formula(
                 "se(val_demanda_sin > 1, demanda(1), 0)", context=_CONTEXT
             ),
-            f"if({_SYSTEM_LOAD} > 1, bus_load_value(0), 0)",
+            f"if({_SYSTEM_LOAD} > 1, load_value(0), 0)",
             ("demanda(1)",),
         ),
         (
             lambda t: t.formula("demanda(9) + demanda(1)", context=_CONTEXT),
-            "0 + bus_load_value(0)",
+            "0 + load_value(0)",
             ("demanda(1)",),
         ),
         (
             lambda t: t.formula("se(demanda(1) > 0, 1, 0)", context=_CONTEXT),
-            "if(bus_load_value(0) > 0, 1, 0)",
+            "if(load_value(0) > 0, 1, 0)",
             (),
         ),
         (
             lambda t: t.condition(
                 "demanda(1) > demanda_sin", context="activation rule 1"
             ),
-            f"bus_load_value(0) > {_SYSTEM_LOAD}",
+            f"load_value(0) > {_SYSTEM_LOAD}",
             (),
         ),
     ],

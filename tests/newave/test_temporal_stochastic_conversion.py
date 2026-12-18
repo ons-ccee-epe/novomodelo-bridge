@@ -1129,7 +1129,6 @@ class TestConvertConfig:
         case = make_case(tmp_path, dger=dger, shist=mock_shist, patamar=patamar)
 
         from novomodelo_bridge.newave.converters.temporal import convert_stages
-        from novomodelo_bridge.newave.id_map import NewaveIdMap
 
         result = convert_stages(
             case,
@@ -1154,7 +1153,6 @@ class TestConvertConfig:
         case = make_case(tmp_path, dger=dger, patamar=patamar)
 
         from novomodelo_bridge.newave.converters.temporal import convert_stages
-        from novomodelo_bridge.newave.id_map import NewaveIdMap
 
         result = convert_stages(
             case,
@@ -1779,7 +1777,7 @@ class TestConvertLoadStats:
 
         from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        result = convert_load_stats(case, id_map)
+        result = convert_load_stats(case, id_map, additional={})
         assert isinstance(result, pa.Table)
 
     def test_schema_columns(self, tmp_path) -> None:
@@ -1792,7 +1790,7 @@ class TestConvertLoadStats:
 
         from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        result = convert_load_stats(case, id_map)
+        result = convert_load_stats(case, id_map, additional={})
         assert result.column_names == ["bus_id", "stage_id", "mean_mw", "std_mw"]
 
     def test_column_types(self, tmp_path) -> None:
@@ -1805,7 +1803,7 @@ class TestConvertLoadStats:
 
         from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        result = convert_load_stats(case, id_map)
+        result = convert_load_stats(case, id_map, additional={})
         assert result.schema.field("bus_id").type == pa.int32()
         assert result.schema.field("stage_id").type == pa.int32()
         assert result.schema.field("mean_mw").type == pa.float64()
@@ -1821,7 +1819,7 @@ class TestConvertLoadStats:
 
         from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        result = convert_load_stats(case, id_map)
+        result = convert_load_stats(case, id_map, additional={})
         assert result.num_rows == 4 * 60
 
     def test_std_mw_all_zeros(self, tmp_path) -> None:
@@ -1834,7 +1832,7 @@ class TestConvertLoadStats:
 
         from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        result = convert_load_stats(case, id_map)
+        result = convert_load_stats(case, id_map, additional={})
         std_vals = result.column("std_mw").to_pylist()
         assert all(v == 0.0 for v in std_vals)
 
@@ -1848,7 +1846,7 @@ class TestConvertLoadStats:
 
         from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        result = convert_load_stats(case, id_map)
+        result = convert_load_stats(case, id_map, additional={})
         df = result.to_pydict()
         for bus_id in [0, 1]:
             stages = [
@@ -1893,7 +1891,7 @@ class TestConvertLoadStats:
 
         from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        result = convert_load_stats(case, id_map)
+        result = convert_load_stats(case, id_map, additional={})
         df = result.to_pydict()
 
         # Bus 0 (subsystem 1), stage 0 -> 3000.0; stage 1 -> 2800.0.
@@ -1905,7 +1903,11 @@ class TestConvertLoadStats:
     def _market_and_additional_load_means(
         tmp_path, mock_cadic_cls, study_months: int | None
     ) -> list[float]:
-        from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
+        from novomodelo_bridge.newave.converters.stochastic import (
+            cadic_totals,
+            convert_load_stats,
+            read_cadic_records,
+        )
 
         market = [
             {
@@ -1944,7 +1946,11 @@ class TestConvertLoadStats:
             dger=dger,
             horizon=study_horizon(dger, study_months=study_months),
         )
-        return convert_load_stats(case, _make_id_map_buses([1])).to_pydict()["mean_mw"]
+        return convert_load_stats(
+            case,
+            _make_id_map_buses([1]),
+            additional=cadic_totals(read_cadic_records(case)),
+        ).to_pydict()["mean_mw"]
 
     @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
     def test_shortened_post_study_repeats_the_window(
@@ -1980,16 +1986,42 @@ def _make_cadic_mock(rows: list[dict]) -> MagicMock:
     return mock
 
 
+def _cadic_row(sub: int, razao: str, year: int, month: int, value: float) -> dict:
+    return {
+        "codigo_submercado": sub,
+        "nome_submercado": "SE",
+        "razao": razao,
+        "data": datetime.datetime(year, month, 1),
+        "valor": value,
+    }
+
+
+def _razoes_summed_in_file_order(
+    cargas: pd.DataFrame,
+) -> dict[tuple[int, int, int], float]:
+    """Reference total: every razão of a (subsystem, year, month) summed from
+    0.0 in the order of the file's rows, NaN rows skipped."""
+    result: dict[tuple[int, int, int], float] = {}
+    for _, row in cargas.iterrows():
+        value = row["valor"]
+        if pd.isna(value):
+            continue
+        dt = row["data"]
+        key = (int(row["codigo_submercado"]), int(dt.year), int(dt.month))
+        result[key] = result.get(key, 0.0) + float(value)
+    return result
+
+
 class TestParseCadical:
-    """``parse_cadical`` aggregates inewave's ``Cadic.cargas`` into a lookup."""
+    """``parse_cadical`` keeps inewave's ``Cadic.cargas`` apart by razão."""
 
     @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
-    def test_sums_razoes_per_subsystem_year_month(
+    def test_keys_records_by_subsystem_razao_year_month(
         self, mock_cadic_cls, tmp_path
     ) -> None:
         from novomodelo_bridge.newave.converters.stochastic import parse_cadical
 
-        # Two razões for (sub 1, 2024-01) sum; sub 2 and POS (year 9999) distinct.
+        # Two razões for (sub 1, 2024-01) stay apart; sub 2 and POS (year 9999) distinct.
         mock_cadic_cls.read.return_value = _make_cadic_mock(
             [
                 {
@@ -2023,9 +2055,58 @@ class TestParseCadical:
             ]
         )
         result = parse_cadical(tmp_path / "c_adic.dat")
-        assert result[(1, 2024, 1)] == pytest.approx(12.5)  # 10.0 + 2.5
-        assert result[(2, 2024, 1)] == pytest.approx(7.0)
-        assert result[(1, 9999, 6)] == pytest.approx(4.0)
+        assert result == {
+            (1, "SMALL PLANTS", 2024, 1): 10.0,
+            (1, "OTHER", 2024, 1): 2.5,
+            (2, "SMALL PLANTS", 2024, 1): 7.0,
+            (1, "SMALL PLANTS", 9999, 6): 4.0,
+        }
+        assert list(result) == [
+            (1, "SMALL PLANTS", 2024, 1),
+            (1, "OTHER", 2024, 1),
+            (2, "SMALL PLANTS", 2024, 1),
+            (1, "SMALL PLANTS", 9999, 6),
+        ]
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_two_razoes_in_one_month_are_two_records_with_stripped_names(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import parse_cadical
+
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
+            [
+                _cadic_row(1, "MMGD SE   ", 2024, 3, 4.0),
+                _cadic_row(1, "CONS.ITAIPU", 2024, 3, 18.0),
+            ]
+        )
+
+        assert parse_cadical(tmp_path / "c_adic.dat") == {
+            (1, "MMGD SE", 2024, 3): 4.0,
+            (1, "CONS.ITAIPU", 2024, 3): 18.0,
+        }
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_a_repeated_record_key_sums_in_file_order(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import parse_cadical
+
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
+            [
+                _cadic_row(1, "MMGD SE", 2024, 3, 0.1),
+                _cadic_row(1, "OTHER", 2024, 3, 5.0),
+                _cadic_row(1, "MMGD SE", 2024, 3, 0.2),
+            ]
+        )
+
+        result = parse_cadical(tmp_path / "c_adic.dat")
+
+        assert result == {
+            (1, "MMGD SE", 2024, 3): 0.1 + 0.2,
+            (1, "OTHER", 2024, 3): 5.0,
+        }
+        assert list(result) == [(1, "MMGD SE", 2024, 3), (1, "OTHER", 2024, 3)]
 
     @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
     def test_skips_nan_values(self, mock_cadic_cls, tmp_path) -> None:
@@ -2054,7 +2135,11 @@ class TestParseCadical:
     @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
     def test_cadic_additions_reach_load(self, mock_cadic_cls, tmp_path) -> None:
         """C_ADIC must-take energy is added to the per-(subsystem, stage) load."""
-        from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
+        from novomodelo_bridge.newave.converters.stochastic import (
+            cadic_totals,
+            convert_load_stats,
+            read_cadic_records,
+        )
 
         rows = [
             {
@@ -2084,44 +2169,521 @@ class TestParseCadical:
             dger=_make_load_stats_dger_mock(ano_inicio=2024, num_anos=1),
         )
 
-        df = convert_load_stats(case, id_map).to_pydict()
+        df = convert_load_stats(
+            case, id_map, additional=cadic_totals(read_cadic_records(case))
+        ).to_pydict()
         bus0 = [m for bid, m in zip(df["bus_id"], df["mean_mw"]) if bid == 0]
         assert bus0[0] == pytest.approx(1050.0)  # Jan load + C_ADIC
         assert bus0[1] == pytest.approx(1000.0)  # Feb load, no C_ADIC
 
-    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
-    def test_switched_off_cadic_is_never_read(self, mock_cadic_cls, tmp_path) -> None:
-        """``CONS. CARGA ADICIONAL = 0`` leaves a present c_adic.dat unread and
-        the load unchanged, with one INFO diagnostic naming the switch."""
-        from novomodelo_bridge.core import diagnostics as dx
-        from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
 
-        mock = MagicMock()
-        mock.mercado_energia = pd.DataFrame(
+_CADIC_FIXTURE = (
+    Path(__file__).parent.parent / "fixtures" / "newave_results" / "c_adic.dat"
+)
+
+
+class TestCadicTotals:
+    """``cadic_totals`` adds the razões of each (subsystem, year, month) in file
+    order, from 0.0."""
+
+    def test_totals_of_the_fixture_equal_the_razao_sum_bit_for_bit(self) -> None:
+        from inewave.newave import Cadic
+
+        from novomodelo_bridge.newave.converters.stochastic import (
+            cadic_totals,
+            parse_cadical,
+        )
+
+        cargas = Cadic.read(str(_CADIC_FIXTURE)).cargas
+        assert cargas is not None
+        expected = _razoes_summed_in_file_order(cargas)
+
+        totals = cadic_totals(parse_cadical(_CADIC_FIXTURE))
+
+        assert totals == expected
+        assert list(totals) == list(expected)
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_totals_follow_file_order_where_the_float_sum_depends_on_it(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import (
+            cadic_totals,
+            parse_cadical,
+        )
+
+        # (0.1 + 0.2) + 0.3 is 0.6000000000000001; 0.1 + (0.2 + 0.3) is 0.6.
+        rows = [
+            _cadic_row(1, "A", 2024, 1, 0.1),
+            _cadic_row(2, "A", 2024, 1, 7.0),
+            _cadic_row(1, "B", 2024, 1, 0.2),
+            _cadic_row(1, "C", 2024, 1, 0.3),
+            _cadic_row(1, "A", 9999, 6, 4.0),
+        ]
+        mock_cadic_cls.read.return_value = _make_cadic_mock(rows)
+        expected = _razoes_summed_in_file_order(pd.DataFrame(rows))
+        assert expected[(1, 2024, 1)] == 0.1 + 0.2 + 0.3 != 0.1 + (0.2 + 0.3)
+
+        totals = cadic_totals(parse_cadical(tmp_path / "c_adic.dat"))
+
+        assert totals == expected
+        assert list(totals) == [(1, 2024, 1), (2, 2024, 1), (1, 9999, 6)]
+
+    def test_no_records_total_nothing(self) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import cadic_totals
+
+        assert cadic_totals({}) == {}
+
+
+def _cadic_case(
+    tmp_path: Path,
+    *,
+    subsystems: Sequence[int] = (1,),
+    study_months: int | None = None,
+):
+    """A three-year study from 2024 with one post-study year, a market of
+    ``100 + stage`` MW in the study and 500 MW in the post-study of each of
+    *subsystems*, and a ``c_adic.dat`` for the mocked ``Cadic`` to answer."""
+    market = [
+        {
+            "codigo_submercado": sub,
+            "data": datetime.datetime(2024 + stage // 12, stage % 12 + 1, 1),
+            "valor": 100.0 + stage,
+        }
+        for sub in subsystems
+        for stage in range(36)
+    ] + [
+        {
+            "codigo_submercado": sub,
+            "data": datetime.datetime(POST_STUDY_YEAR, month, 1),
+            "valor": 500.0,
+        }
+        for sub in subsystems
+        for month in range(1, 13)
+    ]
+    sistema = MagicMock()
+    sistema.mercado_energia = pd.DataFrame(market)
+    dger = _make_load_stats_dger_mock(ano_inicio=2024, num_anos=3, num_anos_pos=1)
+    return make_case(
+        make_nw_files(tmp_path, c_adic=tmp_path / "c_adic.dat"),
+        sistema=sistema,
+        dger=dger,
+        horizon=study_horizon(dger, study_months=study_months),
+    )
+
+
+class TestReadCadicRecords:
+    """``read_cadic_records`` gives ``parse_cadical``'s records and refuses a
+    negative one."""
+
+    def test_a_deck_without_c_adic_has_no_records(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import read_cadic_records
+
+        assert read_cadic_records(make_case(tmp_path)) == {}
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_the_records_are_the_files(self, mock_cadic_cls, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import (
+            parse_cadical,
+            read_cadic_records,
+        )
+
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
             [
-                {
-                    "codigo_submercado": 1,
-                    "data": datetime.datetime(2024, month, 1),
-                    "valor": 1000.0,
-                }
-                for month in (1, 2)
+                _cadic_row(1, "ANDE", 2024, 1, 5.0),
+                _cadic_row(1, "MMGD SE", 2024, 1, 0.0),
+                _cadic_row(2, "ANDE", 9999, 6, 4.0),
             ]
         )
-        dger = _make_load_stats_dger_mock(ano_inicio=2024, num_anos=1)
-        dger.considera_carga_adicional = 0
-        case = make_case(
-            make_nw_files(tmp_path, c_adic=tmp_path / "c_adic.dat"),
-            sistema=mock,
-            dger=dger,
-        )
+        case = _cadic_case(tmp_path)
+
+        records = read_cadic_records(case)
+
+        assert records == parse_cadical(tmp_path / "c_adic.dat")
+        assert list(records) == [
+            (1, "ANDE", 2024, 1),
+            (1, "MMGD SE", 2024, 1),
+            (2, "ANDE", 9999, 6),
+        ]
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_switched_off_cadic_is_never_read(self, mock_cadic_cls, tmp_path) -> None:
+        """``CONS. CARGA ADICIONAL = 0`` leaves a present c_adic.dat unread, with
+        one INFO diagnostic naming the switch."""
+        from novomodelo_bridge.newave.converters.stochastic import read_cadic_records
+
+        case = _cadic_case(tmp_path)
+        case.dger.considera_carga_adicional = 0
 
         with dx.collect() as collected:
-            df = convert_load_stats(case, _make_id_map_buses([1])).to_pydict()
+            records = read_cadic_records(case)
 
         mock_cadic_cls.read.assert_not_called()
-        assert df["mean_mw"][:2] == [pytest.approx(1000.0), pytest.approx(1000.0)]
+        assert records == {}
         assert [d.code for d in collected] == ["dger-switch-off"]
         assert "c_adic.dat" in collected[0].title
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_unreadable_file_is_reported_and_has_no_records(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import read_cadic_records
+
+        mock_cadic_cls.read.side_effect = ValueError("bad record")
+        case = _cadic_case(tmp_path)
+
+        with dx.collect() as found:
+            records = read_cadic_records(case)
+
+        assert records == {}
+        assert [d.code for d in found] == ["c-adic-unreadable"]
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_a_negative_record_is_refused_naming_it(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import read_cadic_records
+
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
+            [
+                _cadic_row(1, "ANDE", 2024, 1, 5.0),
+                _cadic_row(2, "MMGD SUL", 2025, 3, -4.5),
+            ]
+        )
+        case = _cadic_case(tmp_path)
+
+        with dx.collect() as found, pytest.raises(UnsupportedSourceError) as refused:
+            read_cadic_records(case)
+
+        message = str(refused.value)
+        assert '"MMGD SUL"' in message
+        assert "subsystem 2" in message
+        assert "2025-03" in message
+        assert "-4.5" in message
+        assert refused.value.path == str(tmp_path / "c_adic.dat")
+        assert [d.code for d in found] == []
+
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_a_negative_post_study_record_says_post_study(
+        self, mock_cadic_cls, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import read_cadic_records
+
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
+            [_cadic_row(1, "ANDE", POST_STUDY_YEAR, 7, -1.0)]
+        )
+
+        with pytest.raises(UnsupportedSourceError, match="post-study month 7"):
+            read_cadic_records(_cadic_case(tmp_path))
+
+
+class TestCadicLoadEntries:
+    """``cadic_load_entries`` gives each razão of each subsystem its own load."""
+
+    @staticmethod
+    def _entries(tmp_path, rows, *, subsystems=(1,), buses=(1,), study_months=None):
+        from novomodelo_bridge.newave.converters.stochastic import (
+            cadic_load_entries,
+            parse_cadical,
+        )
+
+        with patch("novomodelo_bridge.newave.converters.stochastic.Cadic") as cadic:
+            cadic.read.return_value = _make_cadic_mock(rows)
+            records = parse_cadical(tmp_path / "c_adic.dat")
+        case = _cadic_case(tmp_path, subsystems=subsystems, study_months=study_months)
+        return cadic_load_entries(
+            case, _make_id_map_buses(list(buses)), records, _PROFILE
+        )
+
+    def test_each_razao_of_each_subsystem_is_a_load_with_its_id_and_name(
+        self, tmp_path
+    ) -> None:
+        entries = self._entries(
+            tmp_path,
+            [
+                _cadic_row(1, "ANDE", 2024, 1, 5.0),
+                _cadic_row(1, "ANDE", 2024, 3, 7.0),
+                _cadic_row(1, "CONS.ITAIPU", 2024, 2, 18.0),
+                _cadic_row(2, "ANDE", 2024, 1, 2.0),
+                _cadic_row(2, "BOA VISTA", 2024, 1, 3.0),
+            ],
+            subsystems=(1, 2),
+            buses=(1, 2),
+        )
+
+        assert [(e.id, e.name, e.bus_id) for e in entries] == [
+            (100, "ANDE", 0),
+            (200, "CONS.ITAIPU", 0),
+            (101, "ANDE", 1),
+            (301, "BOA VISTA", 1),
+        ]
+        ande, itaipu, ande_south, _ = entries
+        assert dict(ande.values) == {
+            stage: {0: 5.0, 2: 7.0}.get(stage, 0.0) for stage in range(48)
+        }
+        assert dict(itaipu.values) == {
+            stage: {1: 18.0}.get(stage, 0.0) for stage in range(48)
+        }
+        assert ande_south.values[0] == 2.0
+
+    def test_a_razao_with_surrounding_blanks_is_named_without_them(
+        self, tmp_path
+    ) -> None:
+        [entry] = self._entries(tmp_path, [_cadic_row(1, "  ANDE ", 2024, 1, 5.0)])
+
+        assert (entry.id, entry.name) == (100, "ANDE")
+
+    def test_every_mmgd_razao_is_the_mmgd_code(self, tmp_path) -> None:
+        [south, southeast] = self._entries(
+            tmp_path,
+            [
+                _cadic_row(2, "MMGD SUL", 2024, 1, 1.0),
+                _cadic_row(1, "MMGD SE", 2024, 1, 4.0),
+            ],
+            subsystems=(1, 2),
+            buses=(1, 2),
+        )
+
+        assert [(e.id, e.name, e.bus_id) for e in (south, southeast)] == [
+            (401, "MMGD SUL", 1),
+            (400, "MMGD SE", 0),
+        ]
+
+    def test_the_post_study_takes_the_9999_records(self, tmp_path) -> None:
+        [entry] = self._entries(
+            tmp_path,
+            [_cadic_row(1, "ANDE", 2025, 3, 7.0)]
+            + [_cadic_row(1, "ANDE", POST_STUDY_YEAR, m, 9.0) for m in range(1, 13)],
+        )
+
+        assert [entry.values[stage] for stage in range(48)] == [
+            7.0 if stage == 14 else 9.0 if stage >= 36 else 0.0 for stage in range(48)
+        ]
+
+    def test_a_shortened_study_repeats_its_last_twelve_stages_in_the_post_study(
+        self, tmp_path
+    ) -> None:
+        [entry] = self._entries(
+            tmp_path,
+            [_cadic_row(1, "ANDE", 2025, 3, 7.0)]
+            + [_cadic_row(1, "ANDE", POST_STUDY_YEAR, m, 9.0) for m in range(1, 13)],
+            study_months=20,
+        )
+
+        assert [entry.values[stage] for stage in range(32)] == [
+            7.0 if stage in (14, 26) else 0.0 for stage in range(32)
+        ]
+
+    def test_the_load_has_the_profile_of_its_bus(self, tmp_path) -> None:
+        ande, mmgd = self._entries(
+            tmp_path,
+            [
+                _cadic_row(1, "ANDE", 2024, 1, 5.0),
+                _cadic_row(2, "MMGD SUL", 2024, 1, 1.0),
+            ],
+            subsystems=(1, 2),
+            buses=(1, 2),
+        )
+
+        assert dict(ande.block_factors) == {0: [0.9, 1.1]}
+        assert dict(mmgd.block_factors) == {}
+
+    def test_a_subsystem_without_a_bus_or_a_market_has_no_loads(self, tmp_path) -> None:
+        entries = self._entries(
+            tmp_path,
+            [
+                _cadic_row(1, "ANDE", 2024, 1, 5.0),
+                _cadic_row(2, "ANDE", 2024, 1, 5.0),
+                _cadic_row(9, "ANDE", 2024, 1, 5.0),
+            ],
+            subsystems=(1, 9),
+            buses=(1, 2),
+        )
+
+        assert [e.id for e in entries] == [100]
+
+    def test_no_records_give_no_loads_and_leave_the_market_unread(
+        self, tmp_path
+    ) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import cadic_load_entries
+
+        case = make_case(tmp_path)
+
+        assert cadic_load_entries(case, _make_id_map_buses([1]), {}, _PROFILE) == []
+
+    def test_a_razao_without_a_load_code_is_refused(self, tmp_path) -> None:
+        with pytest.raises(UnsupportedSourceError, match='"PCH SUL" has no load code'):
+            self._entries(tmp_path, [_cadic_row(1, "PCH SUL", 2024, 1, 5.0)])
+
+    def test_two_razoes_with_one_load_id_in_a_subsystem_are_refused(
+        self, tmp_path
+    ) -> None:
+        with pytest.raises(UnsupportedSourceError) as refused:
+            self._entries(
+                tmp_path,
+                [
+                    _cadic_row(1, "MMGD SE", 2024, 1, 4.0),
+                    _cadic_row(1, "MMGD SUL", 2024, 1, 1.0),
+                ],
+            )
+
+        message = str(refused.value)
+        assert '"MMGD SE"' in message
+        assert '"MMGD SUL"' in message
+        assert "400" in message
+        assert refused.value.path == str(tmp_path / "c_adic.dat")
+
+
+_PROFILE = [
+    {
+        "bus_id": 0,
+        "stage_id": 0,
+        "block_factors": [
+            {"block_id": 1, "factor": 1.1},
+            {"block_id": 0, "factor": 0.9},
+        ],
+    }
+]
+
+
+def _load_stats_before_the_split(
+    case, subsystems: Sequence[int], cadical_lookup: dict[tuple[int, int, int], float]
+) -> pa.Table:
+    """``convert_load_stats`` as it was when it added the ``c_adic.dat`` totals
+    itself, with *cadical_lookup* in place of the file; every subsystem of
+    *subsystems* has a market and a bus."""
+    horizon = case.horizon
+    columns: dict[str, list] = {
+        "bus_id": [],
+        "stage_id": [],
+        "mean_mw": [],
+        "std_mw": [],
+    }
+    for sub_int, group in case.sistema.mercado_energia.groupby(
+        "codigo_submercado", sort=True
+    ):
+        sub_int = int(sub_int)
+        study_values: dict[tuple[int, int], float] = {}
+        pos_values: dict[int, float] = {}
+        for _, row in group.iterrows():
+            dt = row["data"]
+            if dt.year == POST_STUDY_YEAR:
+                pos_values[dt.month] = float(row["valor"])
+            else:
+                study_values[(dt.year, dt.month)] = float(row["valor"])
+
+        y, m = horizon.start_year, horizon.start_month
+        for stage_id in range(horizon.total_stages):
+            if horizon.is_post_study(stage_id):
+                if horizon.is_shortened:
+                    source = horizon.post_study_source_stage(stage_id, seasonalize=True)
+                    source_year, source_month = horizon.year_month(source)
+                    val = study_values.get(
+                        (source_year, source_month), 0.0
+                    ) + cadical_lookup.get((sub_int, source_year, source_month), 0.0)
+                else:
+                    val = pos_values.get(m)
+                    if val is None:
+                        val = study_values.get(
+                            (horizon.start_year + horizon.num_anos - 1, m), 0.0
+                        )
+                    val += cadical_lookup.get((sub_int, POST_STUDY_YEAR, m), 0.0)
+            else:
+                val = study_values.get((y, m), 0.0)
+                val += cadical_lookup.get((sub_int, y, m), 0.0)
+            columns["bus_id"].append(subsystems.index(sub_int))
+            columns["stage_id"].append(stage_id)
+            columns["mean_mw"].append(val)
+            columns["std_mw"].append(0.0)
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+    return pa.table(
+        {
+            "bus_id": pa.array(columns["bus_id"], type=pa.int32()),
+            "stage_id": pa.array(columns["stage_id"], type=pa.int32()),
+            "mean_mw": pa.array(columns["mean_mw"], type=pa.float64()),
+            "std_mw": pa.array(columns["std_mw"], type=pa.float64()),
+        }
+    )
+
+
+class TestLoadStatsOfTheWholeBus:
+    """The market plus the totals of the records is the table ``convert_load_stats``
+    gave when it read ``c_adic.dat`` itself; the market alone is the own load."""
+
+    @staticmethod
+    def _tables(case, subsystems):
+        from novomodelo_bridge.newave.converters.stochastic import (
+            cadic_totals,
+            convert_load_stats,
+            read_cadic_records,
+        )
+
+        id_map = _make_id_map_buses(list(subsystems))
+        totals = cadic_totals(read_cadic_records(case))
+        return (
+            convert_load_stats(case, id_map, additional={}),
+            convert_load_stats(case, id_map, additional=totals),
+            totals,
+        )
+
+    @pytest.mark.parametrize("study_months", [None, 20, 35])
+    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
+    def test_total_table_equals_the_table_the_function_gave_before(
+        self, mock_cadic_cls, tmp_path, study_months
+    ) -> None:
+        # (0.1 + 0.2) + 0.3 is 0.6000000000000001; 0.1 + (0.2 + 0.3) is 0.6.
+        mock_cadic_cls.read.return_value = _make_cadic_mock(
+            [
+                _cadic_row(1, "ANDE", 2024, 1, 0.1),
+                _cadic_row(2, "ANDE", 2024, 1, 3.0),
+                _cadic_row(1, "CONS.ITAIPU", 2024, 1, 0.2),
+                _cadic_row(1, "MMGD SE", 2024, 1, 0.3),
+                _cadic_row(1, "ANDE", 2025, 3, 7.0),
+                *(
+                    _cadic_row(1, "MMGD SE", POST_STUDY_YEAR, m, 9.1)
+                    for m in range(1, 13)
+                ),
+                *(_cadic_row(2, "ANDE", POST_STUDY_YEAR, m, 2.2) for m in range(1, 13)),
+            ]
+        )
+        case = _cadic_case(tmp_path, subsystems=(1, 2), study_months=study_months)
+
+        own, total, totals = self._tables(case, (1, 2))
+
+        assert totals[(1, 2024, 1)] == 0.1 + 0.2 + 0.3
+        assert total.equals(_load_stats_before_the_split(case, [1, 2], totals))
+        assert own.equals(_load_stats_before_the_split(case, [1, 2], {}))
+        assert not own.equals(total)
+
+    def test_total_table_equals_the_table_for_the_fixture_file(self, tmp_path) -> None:
+        case = make_case(
+            make_nw_files(tmp_path, c_adic=_CADIC_FIXTURE),
+            sistema=_make_sistema_mock([1], num_months=12, start_year=2021),
+            dger=_make_load_stats_dger_mock(
+                ano_inicio=2021, num_anos=1, num_anos_pos=1
+            ),
+        )
+
+        own, total, totals = self._tables(case, (1,))
+
+        assert totals == {(1, 2021, month): 18.0 for month in range(7, 13)}
+        assert total.equals(_load_stats_before_the_split(case, [1], totals))
+        assert own.equals(_load_stats_before_the_split(case, [1], {}))
+
+    def test_own_load_is_the_market_alone(self, tmp_path) -> None:
+        from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
+
+        case = _cadic_case(tmp_path)
+
+        own = convert_load_stats(case, _make_id_map_buses([1]), additional={})
+
+        assert (
+            own.column("mean_mw").to_pylist()
+            == [100.0 + stage for stage in range(36)] + [500.0] * 12
+        )
 
 
 class TestLoadFactorsWithoutBlockFactors:
@@ -2357,29 +2919,10 @@ class TestLoadInputFindings:
         )
 
         with dx.collect() as found:
-            df = convert_load_stats(case, self._ID_MAP).to_pydict()
+            df = convert_load_stats(case, self._ID_MAP, additional={}).to_pydict()
 
         assert set(df["bus_id"]) == {0}
         [undeclared] = found
         assert undeclared.code == "load-subsystem-undeclared"
         assert undeclared.table is not None
         assert undeclared.table.rows == [[9]]
-
-    @patch("novomodelo_bridge.newave.converters.stochastic.Cadic")
-    def test_unreadable_additional_load_leaves_the_market_alone(
-        self, mock_cadic_cls, tmp_path
-    ) -> None:
-        from novomodelo_bridge.newave.converters.stochastic import convert_load_stats
-
-        mock_cadic_cls.read.side_effect = ValueError("bad record")
-        case = make_case(
-            make_nw_files(tmp_path, c_adic=tmp_path / "c_adic.dat"),
-            sistema=self._sistema(1),
-            dger=_make_load_stats_dger_mock(ano_inicio=2024, num_anos=1),
-        )
-
-        with dx.collect() as found:
-            df = convert_load_stats(case, self._ID_MAP).to_pydict()
-
-        assert df["mean_mw"][:2] == [pytest.approx(1000.0), pytest.approx(1000.0)]
-        assert [d.code for d in found] == ["c-adic-unreadable"]

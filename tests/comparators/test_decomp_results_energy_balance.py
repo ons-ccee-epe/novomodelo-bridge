@@ -6,6 +6,7 @@ Balance frames feeding ``build_decomp_dataset``.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import polars as pl
@@ -13,6 +14,7 @@ import pytest
 
 from novomodelo_bridge.comparators.charts import _BALANCE_VARS
 from novomodelo_bridge.comparators.decomp.results import (
+    _additional_load_demand,
     _energy_balance_frames,
     build_decomp_dataset,
 )
@@ -329,6 +331,73 @@ class TestEnergyBalanceFrames:
         for frame in (nw_market, nw_net_load, nw_sin):
             assert frame.is_empty()
             assert frame.columns == ["newave_code", "stage", "variable", "value"]
+
+
+def _write_load_case(
+    case_dir: Path,
+    loads: list[dict[str, object]] | None,
+    series: list[tuple[int, int, float]],
+) -> Path:
+    """Lay ``system/loads.json`` (when *loads* is given) and the load series
+    into *case_dir*; returns the case's ``output`` directory."""
+    system = case_dir / "system"
+    system.mkdir()
+    if loads is not None:
+        (system / "loads.json").write_text(json.dumps({"loads": loads}))
+    pl.DataFrame(
+        series,
+        schema={"load_id": pl.Int32, "stage_id": pl.Int32, "value_mw": pl.Float64},
+        orient="row",
+    ).write_parquet(system / "load_series.parquet")
+    return case_dir / "output"
+
+
+class TestAdditionalLoadDemand:
+    """The DECOMP side adds to ``demanda_MW`` the loads the converted case
+    places on a bus besides its own, read from the case."""
+
+    _BUS_CODES = {1: 0, 2: 1}
+
+    def test_additional_loads_are_summed_per_submarket_and_stage(
+        self, tmp_path: Path
+    ) -> None:
+        output = _write_load_case(
+            tmp_path,
+            [
+                {"id": 0, "name": "SUDESTE", "bus_id": 0},
+                {"id": 1, "name": "SUL", "bus_id": 1},
+                {"id": 100, "name": "ANDE", "bus_id": 0},
+                {"id": 300, "name": "BOA VISTA", "bus_id": 0},
+            ],
+            [
+                (0, 0, 1000.0),
+                (0, 1, 1100.0),
+                (1, 0, 500.0),
+                (1, 1, 600.0),
+                (100, 0, 60.0),
+                (100, 1, 70.0),
+                (300, 0, 5.0),
+                (300, 1, 6.0),
+            ],
+        )
+
+        demand = _additional_load_demand(output, self._BUS_CODES)
+
+        assert demand == {(1, 1): 65.0, (1, 2): 76.0}
+
+    def test_no_additional_load_gives_no_demand(self, tmp_path: Path) -> None:
+        output = _write_load_case(
+            tmp_path,
+            [{"id": 0, "name": "SUDESTE", "bus_id": 0}],
+            [(0, 0, 1000.0)],
+        )
+
+        assert _additional_load_demand(output, self._BUS_CODES) == {}
+
+    def test_case_without_loads_file_gives_no_demand(self, tmp_path: Path) -> None:
+        output = _write_load_case(tmp_path, None, [(0, 0, 1000.0)])
+
+        assert _additional_load_demand(output, self._BUS_CODES) == {}
 
 
 def _bus_aggregates_fixture() -> pl.DataFrame:

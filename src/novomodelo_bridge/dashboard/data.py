@@ -462,48 +462,6 @@ def _stage_avg_mw(
     return dict(zip(result["stage_id"].to_list(), result["_avg_mw"].to_list()))
 
 
-def _compute_lp_load(
-    load_stats: pd.DataFrame,
-    load_factors: list[dict],
-    stage_hours: dict[int, float],
-    block_hours: dict[tuple[int, int], float],
-    bus_filter: list[int] | None = None,
-) -> dict[int, float]:
-    """Compute LP load balance RHS from input files as stage-average MW."""
-    factor_lk: dict[tuple[int, int, int], float] = {}
-    for entry in load_factors:
-        bid, sid = entry["bus_id"], entry["stage_id"]
-        for bf in entry["block_factors"]:
-            factor_lk[(bid, sid, bf["block_id"])] = bf["factor"]
-
-    rows: list[dict] = []
-    for _, r in load_stats.iterrows():
-        bid, sid = int(r["bus_id"]), int(r["stage_id"])
-        if bus_filter is not None and bid not in bus_filter:
-            continue
-        mean = float(r["mean_mw"])
-        for blk_id in range(20):
-            bh = block_hours.get((sid, blk_id))
-            if bh is None:
-                break
-            factor = factor_lk.get((bid, sid, blk_id), 1.0)
-            rows.append(
-                {"scenario_id": 0, "stage_id": sid, "_lp_mwh": mean * factor * bh}
-            )
-
-    if not rows:
-        return {}
-    df = pd.DataFrame(rows)
-    hours_map = {
-        sid: stage_hours[sid] for sid in df["stage_id"].unique() if sid in stage_hours
-    }
-    scen_stage = df.groupby(["scenario_id", "stage_id"])["_lp_mwh"].sum().reset_index()
-    scen_stage["_hours"] = scen_stage["stage_id"].map(hours_map)
-    scen_stage["_avg_mw"] = scen_stage["_lp_mwh"] / scen_stage["_hours"]
-    ser = scen_stage.groupby("stage_id")["_avg_mw"].mean()
-    return dict(zip(ser.index.tolist(), ser.values.tolist()))
-
-
 def _aggregate_timing_by_iteration(timing_raw: pd.DataFrame) -> pd.DataFrame:
     """Collapse the multi-row-per-iteration timing shape.
 
@@ -917,8 +875,6 @@ def _attach_hydro_flows(
 class ScenarioInputs:
     """Optional Novomodelo scenario/constraint input artifacts (empty when absent)."""
 
-    load_stats: pd.DataFrame
-    load_factors_list: list[dict]
     ncs_stats: pd.DataFrame
     inflow_history: pd.DataFrame
     line_bounds: pd.DataFrame
@@ -926,45 +882,9 @@ class ScenarioInputs:
     plant_bounds: PlantBounds
 
 
-def _load_factors_problem(data: dict) -> str | None:
-    entries = data.get("load_factors")
-    if not isinstance(entries, list):
-        return "no list of load factors"
-    for e in entries:
-        factors = e.get("block_factors") if isinstance(e, dict) else None
-        if not (
-            isinstance(factors, list)
-            and type(e.get("bus_id")) is int
-            and type(e.get("stage_id")) is int
-            and all(
-                isinstance(f, dict)
-                and type(f.get("block_id")) is int
-                and _is_number(f.get("factor"))
-                for f in factors
-            )
-        ):
-            return "a load factor without its bus, stage or block factors"
-    return None
-
-
 def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
-    """Load the optional scenario inputs and input constraint bounds.
-
-    Both load files are optional Novomodelo inputs (see case-format.md); they fall
-    back to empty structures so cases without an explicit load scenario still
-    render — charts degrade to a zero-load series via ``_compute_lp_load``.
-    """
-    ls_path = case_dir / "scenarios" / "load_seasonal_stats.parquet"
-    load_stats = (
-        pq.read_table(ls_path).to_pandas() if ls_path.exists() else pd.DataFrame()
-    )
-    load_factors_list: list[dict] = _read_report_json(
-        case_dir / "scenarios" / "load_factors.json",
-        "scenarios/load_factors.json",
-        "the dashboard takes each bus's load in every block as its stage mean.",
-        _load_factors_problem,
-    ).get("load_factors", [])
-
+    """Load the optional scenario inputs and input constraint bounds, as empty
+    structures when absent so the case still renders."""
     ncs_stats_path = case_dir / "scenarios" / "non_controllable_stats.parquet"
     ncs_stats = (
         pq.read_table(ncs_stats_path).to_pandas()
@@ -991,8 +911,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
     )
 
     return ScenarioInputs(
-        load_stats=load_stats,
-        load_factors_list=load_factors_list,
         ncs_stats=ncs_stats,
         inflow_history=inflow_history,
         line_bounds=line_bounds,
@@ -1578,14 +1496,6 @@ class DashboardData:
     @property
     def line_meta(self) -> list[dict]:
         return self.temporal.line_meta
-
-    @property
-    def load_stats(self) -> pd.DataFrame:
-        return self.scenario.load_stats
-
-    @property
-    def load_factors_list(self) -> list[dict]:
-        return self.scenario.load_factors_list
 
     @property
     def timing(self) -> pd.DataFrame:

@@ -36,7 +36,6 @@ from tests.conftest import (
     FloatDigitsKwargs,
     case_json_floats,
     geometry_gaps,
-    requires_bus_deficit_overrides,
     requires_novomodelo_python,
     write_cut_months_overlay,
     write_dormant_overlay,
@@ -138,14 +137,10 @@ def test_newave_mini_deck_writes_a_deficit_depth_per_real_bus_stage_block_and_ti
     buses = _read_json(case / "system/buses.json")["buses"]
     stages = _read_json(case / "stages.json")["stages"]
     rows = _read_rows(case, _BUS_DEFICIT_OVERRIDES)
-    mean_mw = {
-        (row["bus_id"], row["stage_id"]): row["mean_mw"]
-        for row in _read_rows(case, "scenarios/load_seasonal_stats.parquet")
-    }
+    mean_mw = _load_means(case)
     factors = {
-        (entry["bus_id"], entry["stage_id"], block["block_id"]): block["factor"]
-        for entry in _read_json(case / "scenarios/load_factors.json")["load_factors"]
-        for block in entry["block_factors"]
+        (row["load_id"], row["stage_id"], row["block_id"]): row["factor"]
+        for row in _read_rows(case, "system/load_block_factors.parquet")
     }
     real_buses = {bus["id"] for bus in buses if len(bus["deficit_segments"]) == 2}
     [fictitious] = [bus["id"] for bus in buses if bus["name"] == "NOFICT1"]
@@ -184,10 +179,7 @@ def test_newave_mini_deck_prices_its_two_deficit_tiers_in_the_case_files(
     study_months = NewaveCase.from_directory(newave_mini_deck).horizon.study_months
     study_stages = stages[:study_months]
     study_hours = sum(b["hours"] for s in study_stages for b in s["blocks"])
-    mean_mw = {
-        (row["bus_id"], row["stage_id"]): row["mean_mw"]
-        for row in _read_rows(case, "scenarios/load_seasonal_stats.parquet")
-    }
+    mean_mw = _load_means(case)
     real = [bus for bus in buses if bus["name"] != "NOFICT1"]
     [fictitious] = [bus for bus in buses if bus["name"] == "NOFICT1"]
 
@@ -218,7 +210,6 @@ def test_newave_mini_deck_prices_its_two_deficit_tiers_in_the_case_files(
 
 
 @requires_novomodelo_python
-@requires_bus_deficit_overrides
 def test_newave_mini_deck_validates_with_its_deficit_depth_file(
     converted_newave_mini_case: Path,
 ) -> None:
@@ -377,8 +368,9 @@ def _base_direct_mw(dst: Path, line_id: int) -> dict[int, float]:
 
 
 def _load_means(dst: Path) -> dict[tuple[int, int], float]:
-    rows = _read_rows(dst, "scenarios/load_seasonal_stats.parquet")
-    return {(row["bus_id"], row["stage_id"]): row["mean_mw"] for row in rows}
+    """Mean load by ``(bus_id, stage_id)``: an own load takes its bus's id."""
+    rows = _read_rows(dst, "system/load_series.parquet")
+    return {(row["load_id"], row["stage_id"]): row["value_mw"] for row in rows}
 
 
 def _entity_ids(dst: Path, entity: str) -> list[int]:
