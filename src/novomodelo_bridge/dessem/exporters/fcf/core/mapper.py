@@ -245,7 +245,7 @@ def gnl_drop_audit(
     deliveries: GnlDeliveries,
 ) -> GnlDropAudit:
     """Count the GNL coefficients the written cuts leave out, per cut-building pool."""
-    delivered = sum(position is not None for position in deliveries.positions)
+    delivered = sum(slot is not None for slot in deliveries.slots)
     per_pool = []
     for node, pool_id in enumerate(trunk_pool_ids):
         pool = pools[pool_id]
@@ -374,98 +374,80 @@ def gnl_lag_months(
 
 
 @dataclass(frozen=True)
-class GnlDeliveries:
-    """The stage whose delivery is priced and each GNL thermal's slot for it.
+class GnlSlot:
+    """A GNL thermal's priced slot: its position in the pool and its delivery interval."""
 
-    `positions` holds one slot position per GNL thermal, in the thermals' order,
-    `None` where the pool has no slot for that delivery. `stage` is `None` only
-    when the case has no GNL thermal.
-    """
-
-    stage: StageInfo | None
-    positions: tuple[int | None, ...]
-
-    @property
-    def block_hours(self) -> tuple[float, ...]:
-        """The stage's block hours, `()` when there is no stage."""
-        if self.stage is None:
-            return ()
-        return tuple(block.hours for block in self.stage.blocks)
+    position: int
+    start: date
+    end: date
 
     @property
     def hours(self) -> float:
-        """The stage's total hours, the divisor of a GNL coefficient."""
-        return math.fsum(self.block_hours)
+        """The interval's hours, the divisor of the plant's GNL coefficient."""
+        return hours_between(self.start, self.end)
 
 
-def select_gnl_deliveries(
-    pool: StageCutPool,
-    gnl_thermals: Sequence[ThermalInfo],
-    stages: Sequence[StageInfo],
-) -> GnlDeliveries:
-    """Each GNL thermal's slot for the delivery of the stage after the first.
+@dataclass(frozen=True)
+class GnlDeliveries:
+    """Each GNL thermal's slot for the delivery decided in the first stage.
 
-    *pool* is the first cut-building pool. A slot is found by its
-    `interval_start`, never by its rotating ring index, which names a different
-    delivery in every pool.
-
-    Raises:
-        MappingError: the pool is not at stage 0, the case has no stage after the
-            first, a thermal has two slots for the delivery, a slot's interval
-            hours differ from the stage's block hours, or a candidate's dates are
-            not valid.
+    `slots` holds one entry per GNL thermal, in the thermals' order, `None` where
+    the pool has no such slot. `block_hours` are the load-block hours of the stage
+    after the first, which `mapcut` register 9 carries (premise P12); no
+    coefficient is divided by them. `first_stage` is `None` only when the case has
+    no GNL thermal.
     """
-    if not gnl_thermals:
-        return GnlDeliveries(stage=None, positions=())
-    if pool.graph_stage_id != 0:
-        raise MappingError(
-            f"the first cut-building pool is at stage {pool.graph_stage_id}, but "
-            "GNL coefficients are exported only from a pool at stage 0, whose "
-            "next stage holds the delivery they price"
-        )
-    target = pool.graph_stage_id + 1
-    if target >= len(stages):
-        raise MappingError(
-            f"the case has {counted(len(stages), 'stage')} but holds "
-            f"{len(gnl_thermals)} GNL "
-            "thermals, whose coefficients price the delivery of the stage after "
-            "the first"
+
+    first_stage: StageInfo | None
+    slots: tuple[GnlSlot | None, ...]
+    block_hours: tuple[float, ...]
+
+    @property
+    def first_stage_hours(self) -> float:
+        """The first stage's calendar hours, `0.0` when there is no stage."""
+        if self.first_stage is None:
+            return 0.0
+        return hours_between(
+            parse_start_date(self.first_stage), parse_end_date(self.first_stage)
         )
 
-    stage = stages[target]
-    start = parse_start_date(stage)
-    stage_hours = math.fsum(block.hours for block in stage.blocks)
-    positions: list[int | None] = []
-    for thermal in gnl_thermals:
-        matches: list[int] = []
-        for position, slot in enumerate(pool.slots):
-            if (
-                slot.entity_type != ENTITY_TYPE_ANTICIPATED_THERMAL
-                or slot.entity_id != thermal.id
-                or not has_interval(slot)
-            ):
-                continue
-            try:
-                slot_start = date_from_yyyymmdd(slot.interval_start)
-            except ValueError as exc:
-                raise MappingError(
-                    f"GNL thermal {thermal.id} ({thermal.name}) has a delivery slot "
-                    f"starting {slot.interval_start}, which is not a YYYYMMDD date"
-                ) from exc
-            if slot_start == start:
-                matches.append(position)
 
-        if len(matches) > 1:
-            raise MappingError(
-                f"GNL thermal {thermal.id} ({thermal.name}) has {len(matches)} "
-                f"slots delivering from {start}; exactly one is expected, so the "
-                "coefficient to export is ambiguous"
-            )
-        if not matches:
-            positions.append(None)
+def _decided_in_first_stage(
+    delivery_end: date, lead_hours: float, first_start: date, first_end: date
+) -> bool:
+    """Whether novomodelo's lead-time resolver names the first stage as the decider
+    of a delivery ending at *delivery_end*.
+
+    The decider is the stage holding `delivery end - lead`, anchored at the
+    delivery's end, not its start; a boundary resolves to the earlier stage, so the
+    first stage holds the target in `(start, end]`.
+    """
+    target = hours_between(first_start, delivery_end) - lead_hours
+    span = hours_between(first_start, first_end)
+    after_start = target > 0.0 and floats_differ(target, 0.0)
+    up_to_end = target < span or not floats_differ(target, span)
+    return after_start and up_to_end
+
+
+def _dated_slots(
+    pool: StageCutPool, thermal: ThermalInfo
+) -> list[tuple[int, date, date]]:
+    """The thermal's delivery slots with an interval, as `(position, start, end)`."""
+    dated: list[tuple[int, date, date]] = []
+    for position, slot in enumerate(pool.slots):
+        if (
+            slot.entity_type != ENTITY_TYPE_ANTICIPATED_THERMAL
+            or slot.entity_id != thermal.id
+            or not has_interval(slot)
+        ):
             continue
-
-        slot = pool.slots[matches[0]]
+        try:
+            start = date_from_yyyymmdd(slot.interval_start)
+        except ValueError as exc:
+            raise MappingError(
+                f"GNL thermal {thermal.id} ({thermal.name}) has a delivery slot "
+                f"starting {slot.interval_start}, which is not a YYYYMMDD date"
+            ) from exc
         try:
             end = date_from_yyyymmdd(slot.interval_end)
         except ValueError as exc:
@@ -473,17 +455,91 @@ def select_gnl_deliveries(
                 f"GNL thermal {thermal.id} ({thermal.name}) has a slot delivering "
                 f"from {start} whose end {slot.interval_end} is not a YYYYMMDD date"
             ) from exc
-        slot_hours = hours_between(start, end)
-        if floats_differ(slot_hours, stage_hours):
-            raise MappingError(
-                f"GNL thermal {thermal.id} ({thermal.name}) delivers from {start} "
-                f"to {end} ({slot_hours:g} h) but the blocks of stage {stage.id} "
-                f"sum to {stage_hours:g} h; the coefficient is divided by the "
-                "stage's hours, so both must agree"
-            )
-        positions.append(matches[0])
+        dated.append((position, start, end))
+    return dated
 
-    return GnlDeliveries(stage=stage, positions=tuple(positions))
+
+def _first_stage_slot(
+    pool: StageCutPool, thermal: ThermalInfo, first_start: date, first_end: date
+) -> GnlSlot | None:
+    """The thermal's slot of the delivery it commits in the first stage, if any."""
+    lead = thermal.lead_time_hours
+    if lead is None:
+        raise ValueError(f"GNL thermal {thermal.id} ({thermal.name}) has no lead time")
+    dated = _dated_slots(pool, thermal)
+    decided = [
+        slot
+        for slot in dated
+        if _decided_in_first_stage(slot[2], lead, first_start, first_end)
+    ]
+    if len(decided) > 1:
+        starts = ", ".join(str(start) for _, start, _ in decided)
+        raise MappingError(
+            f"GNL thermal {thermal.id} ({thermal.name}) has {len(decided)} slots "
+            f"decided in the first stage, delivering from {starts}; exactly one is "
+            "expected, so the coefficient to export is ambiguous"
+        )
+    if not decided:
+        return None
+
+    position, start, end = decided[0]
+    later_starts = [other for _, other, _ in dated if other > start]
+    if later_starts:
+        raise ValueError(
+            f"GNL thermal {thermal.id} ({thermal.name}) has a slot delivering from "
+            f"{max(later_starts)}, later than the slot decided in the first stage (from "
+            f"{start}); the policy does not match the case's lead time of "
+            f"{lead:g} h, so export from the case the policy was trained on"
+        )
+    return GnlSlot(position=position, start=start, end=end)
+
+
+def select_gnl_deliveries(
+    pool: StageCutPool,
+    gnl_thermals: Sequence[ThermalInfo],
+    stages: Sequence[StageInfo],
+) -> GnlDeliveries:
+    """Each GNL thermal's slot for the delivery it commits in the first stage.
+
+    *pool* is the first cut-building pool. A slot is found by its delivery
+    interval, never by its rotating ring index, which names a different delivery
+    in every pool. The stage after the first is needed for the block hours of
+    `mapcut` register 9 only.
+
+    Raises:
+        MappingError: the pool is not at stage 0, the case has no stage after the
+            first, a thermal has more than one slot decided in the first stage, or
+            a candidate's dates are not valid.
+        ValueError: a thermal has a slot delivering later than the one decided in
+            the first stage.
+    """
+    if not gnl_thermals:
+        return GnlDeliveries(first_stage=None, slots=(), block_hours=())
+    if pool.graph_stage_id != 0:
+        raise MappingError(
+            f"the first cut-building pool is at stage {pool.graph_stage_id}, but "
+            "GNL coefficients are exported only from a pool at stage 0, whose "
+            "decisions they price"
+        )
+    if len(stages) < 2:
+        raise MappingError(
+            f"the case has {counted(len(stages), 'stage')} but holds "
+            f"{len(gnl_thermals)} GNL "
+            "thermals, and mapcut register 9 carries the load-block hours of the "
+            "stage after the first"
+        )
+
+    first_stage = stages[0]
+    first_start = parse_start_date(first_stage)
+    first_end = parse_end_date(first_stage)
+    return GnlDeliveries(
+        first_stage=first_stage,
+        slots=tuple(
+            _first_stage_slot(pool, thermal, first_start, first_end)
+            for thermal in gnl_thermals
+        ),
+        block_hours=tuple(block.hours for block in stages[1].blocks),
+    )
 
 
 def gnl_block(
@@ -493,34 +549,34 @@ def gnl_block(
 ) -> NDArray[np.float64]:
     """One cut's `pi_gnl` block, each GNL coefficient in R$/MWh on every load block.
 
-    Divides the R$/MW coefficient by the delivery stage's hours; a multiply by the
-    reciprocal is 1 ulp off. The sign is kept: the writer negates it (premise P4).
+    Divides the R$/MW coefficient by the hours of the plant's own slot, never by
+    the stage's or the month's; a multiply by the reciprocal is 1 ulp off. The sign
+    is kept: the writer negates it (premise P4).
 
     Raises:
-        MappingError: the positions do not match `offsets.n_sbm_gnl`, a position is
-            outside *coefficients*, or the delivery stage has no hours.
+        MappingError: the slot count does not match `offsets.n_sbm_gnl`, a slot
+            position is outside *coefficients*, or a slot has no hours.
     """
-    if len(deliveries.positions) != offsets.n_sbm_gnl:
+    if len(deliveries.slots) != offsets.n_sbm_gnl:
         raise MappingError(
-            f"{len(deliveries.positions)} GNL delivery positions but the cut layout "
+            f"{len(deliveries.slots)} GNL delivery slots but the cut layout "
             f"holds {offsets.n_sbm_gnl} GNL entries"
         )
     block = np.zeros(offsets.ncoef - offsets.pi_gnl)
-    hours = deliveries.hours
-    for entry, position in enumerate(deliveries.positions):
-        if position is None:
+    for entry, slot in enumerate(deliveries.slots):
+        if slot is None:
             continue
-        if not 0 <= position < len(coefficients):
+        if not 0 <= slot.position < len(coefficients):
             raise MappingError(
-                f"GNL entry {entry} points at coefficient {position} but the "
+                f"GNL entry {entry} points at coefficient {slot.position} but the "
                 f"coefficient vector has {len(coefficients)} elements"
             )
-        if hours <= 0.0:
+        if slot.hours <= 0.0:
             raise MappingError(
-                f"GNL entry {entry} is priced on a delivery stage with {hours:g} "
+                f"GNL entry {entry} is priced on a delivery of {slot.hours:g} "
                 "hours, which cannot convert R$/MW to R$/MWh"
             )
-        value = coefficients[position] / hours
+        value = coefficients[slot.position] / slot.hours
         # TRACKED NOVOMODELO-GAP (C24): novomodelo prices one value per delivery, not per load block.
         for patamar in range(offsets.n_patamares):
             index = cortdeco_gnl_offset(

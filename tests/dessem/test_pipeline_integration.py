@@ -671,8 +671,13 @@ class TestTravelTimeExport:
 
 
 _DELIVERY_MISSING = "dessem-fcf-gnl-delivery-missing"
-_NO_SLOT = "no slot in the policy"
-_SHORT_LEAD = "lead time shorter than the delivery stage"
+_NO_SLOT = "no slot decided in the first stage"
+_SHORT_LEAD = "lead time shorter than the first stage"
+_FIRST_STAGE = "2026-01-01 to 2026-01-08"
+# The first stage starts on 2026-01-01, so a lead of 1512 h (63 days) commits
+# there the delivery of the week from 2026-03-05.
+_DECIDED_DELIVERY = (20260305, 20260312)
+_COMMANDED_DELIVERY = (20260108, 20260115)
 
 
 def _rewrite_gnl_lead(case_dir: Path, lead_time_hours: float | None) -> None:
@@ -703,7 +708,7 @@ def _keep_first_stage(case_dir: Path) -> None:
 
 
 class TestGnlDeliverySelection:
-    """Each GNL plant's slot for the second stage's delivery, found before any write."""
+    """Each GNL plant's slot for the delivery decided in the first stage, found before any write."""
 
     @staticmethod
     def _pools(*slots: EntitySlotRecord) -> dict[int, StageCutPool]:
@@ -750,17 +755,17 @@ class TestGnlDeliverySelection:
         (missing,) = self._missing(diagnostics)
         assert missing.severity == dx.Severity.WARNING
         assert missing.table is not None
-        assert missing.table.rows == [[86, "GNL_A", "2026-01-08", 1512.0, _NO_SLOT]]
+        assert missing.table.rows == [[86, "GNL_A", _FIRST_STAGE, 1512.0, _NO_SLOT]]
         assert len(missing.notes) == 1
 
     @pytest.mark.parametrize(
         ("lead_time_hours", "cause"),
         [
-            pytest.param(24.0, _SHORT_LEAD, id="shorter-than-the-stage"),
-            pytest.param(168.0, _NO_SLOT, id="equal-to-the-stage"),
+            pytest.param(24.0, _SHORT_LEAD, id="shorter-than-the-first-stage"),
+            pytest.param(168.0, _NO_SLOT, id="equal-to-the-first-stage"),
         ],
     )
-    def test_lead_time_against_the_delivery_stage_decides_the_cause(
+    def test_lead_time_against_the_first_stage_decides_the_cause(
         self,
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
@@ -779,7 +784,7 @@ class TestGnlDeliverySelection:
         assert missing.severity == dx.Severity.WARNING
         assert missing.table is not None
         assert missing.table.rows == [
-            [86, "GNL_A", "2026-01-08", lead_time_hours, cause]
+            [86, "GNL_A", _FIRST_STAGE, lead_time_hours, cause]
         ]
         assert len(missing.notes) == 1
 
@@ -804,8 +809,8 @@ class TestGnlDeliverySelection:
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         pools = self._pools(
-            _anticipated(100, 0, 20260108, 20260115),
-            _anticipated(102, 0, 20260108, 20260115),
+            _anticipated(100, 0, *_DECIDED_DELIVERY),
+            _anticipated(102, 0, *_DECIDED_DELIVERY),
         )
 
         result, diagnostics = self._export(gnl_case_dir, gnl_source, tmp_path, pools)
@@ -818,18 +823,19 @@ class TestGnlDeliverySelection:
         [
             pytest.param(
                 (
-                    _anticipated(100, 0, 20260108, 20260116),
-                    _anticipated(102, 0, 20260108, 20260115),
+                    _anticipated(100, 0, *_DECIDED_DELIVERY),
+                    _anticipated(100, 1, *_DECIDED_DELIVERY),
+                    _anticipated(102, 0, *_DECIDED_DELIVERY),
                 ),
-                id="hours-differ-from-the-blocks",
+                id="two-slots-for-one-delivery",
             ),
             pytest.param(
                 (
-                    _anticipated(100, 0, 20260108, 20260115),
-                    _anticipated(100, 1, 20260108, 20260115),
-                    _anticipated(102, 0, 20260108, 20260115),
+                    _anticipated(100, 0, 20260305, 20260308),
+                    _anticipated(100, 1, 20260308, 20260312),
+                    _anticipated(102, 0, *_DECIDED_DELIVERY),
                 ),
-                id="two-slots-for-one-delivery",
+                id="one-delivery-split-over-two-slots",
             ),
         ],
     )
@@ -846,6 +852,28 @@ class TestGnlDeliverySelection:
 
         assert result == 1
         assert [d.code for d in diagnostics].count("dessem-fcf-export-failed") == 1
+        manifest = json.loads(
+            (tmp_path / "export_manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "validate premises"
+        assert not (tmp_path / "mapcut.rv0").exists()
+        assert not (tmp_path / "cortdeco.rv0").exists()
+
+    def test_a_slot_later_than_the_decided_one_stops_the_export_before_any_write(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        pools = self._pools(
+            _anticipated(100, 0, *_DECIDED_DELIVERY),
+            _anticipated(100, 1, 20260312, 20260319),
+            _anticipated(102, 0, *_DECIDED_DELIVERY),
+        )
+
+        with pytest.raises(
+            ValueError, match=r"thermal 100 \(GNL_A\).*later than the slot decided"
+        ):
+            self._export(gnl_case_dir, gnl_source, tmp_path, pools)
+
         manifest = json.loads(
             (tmp_path / "export_manifest.json").read_text(encoding="utf-8")
         )
@@ -890,13 +918,13 @@ class TestGnlDeliverySelection:
 
 _MAPPER_LOGGER = "novomodelo_bridge.dessem.exporters.fcf.core.mapper"
 
-# Positions 3-6 on weekly stages: thermal 100's delivery from 2026-01-08 is
-# position 3 and thermal 102's is position 6; positions 4 and 5 are decoys.
+# Positions 3-6: thermal 100's slot decided in the first stage is position 3 and
+# thermal 102's is position 6; positions 4 and 5 are deliveries already commanded.
 _GNL_SLOTS = _make_slots(3) + (
-    _anticipated(100, 0, 20260108, 20260115),
-    _anticipated(100, 1, 20260115, 20260122),
-    _anticipated(102, 0, 20260115, 20260122),
-    _anticipated(102, 2, 20260108, 20260115),
+    _anticipated(100, 0, *_DECIDED_DELIVERY),
+    _anticipated(100, 1, *_COMMANDED_DELIVERY),
+    _anticipated(102, 0, *_COMMANDED_DELIVERY),
+    _anticipated(102, 2, *_DECIDED_DELIVERY),
 )
 
 
@@ -932,7 +960,7 @@ def _gnl_pool(
 
 
 class TestGnlExport:
-    """Only node 0's cuts carry GNL, in R$/MWh, at the second stage's delivery."""
+    """Only node 0's cuts carry GNL, in R$/MWh, at the delivery decided in the first stage."""
 
     @pytest.fixture
     def exported(
@@ -994,6 +1022,21 @@ class TestGnlExport:
             expected[9:12] = 150 + piece
             assert cut.pi_gnl.tolist() == expected.tolist()
 
+    def test_each_plant_is_divided_by_the_hours_of_its_own_slot(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        scenario = _GnlScenario(slots=_LONGER_GNL_B_SLOTS, gnl_b_lead_time_hours=1344.0)
+
+        result, diagnostics = _export_gnl(gnl_case_dir, gnl_source, tmp_path, scenario)
+
+        assert result == 0
+        (exported,) = _with_code(diagnostics, _EXPORTED)
+        assert exported.table is not None
+        assert exported.table.rows == [
+            _GNL_A_ROW,
+            [87, "GNL_B", 3, "2026-02-19 to 2026-03-05", 336.0, 75.0, 77.0],
+        ]
+
     def test_later_nodes_and_the_extra_record_carry_zeros(
         self, exported: tuple[CortdecoContents, list[str]]
     ) -> None:
@@ -1029,12 +1072,12 @@ class TestGnlExport:
 
 
 _EXPORTED = "dessem-fcf-gnl-coefficients-exported"
-_ZERO = "dessem-fcf-gnl-coefficient-zero"
+_RETIRED_ZERO = "dessem-fcf-gnl-coefficient-zero"
 _REPEATED = "dessem-fcf-gnl-submarket-repeated"
 _ZEROED = "dessem-fcf-gnl-coefficients-zeroed"
 _COMMITTED = "dessem-fcf-gnl-committed-cost-exported"
-_GNL_A_ROW = [86, "GNL_A", 1, "2026-01-08 to 2026-01-15", 168.0, 200.0, 204.0]
-_GNL_B_ROW = [87, "GNL_B", 3, "2026-01-08 to 2026-01-15", 168.0, 150.0, 154.0]
+_GNL_A_ROW = [86, "GNL_A", 1, "2026-03-05 to 2026-03-12", 168.0, 200.0, 204.0]
+_GNL_B_ROW = [87, "GNL_B", 3, "2026-03-05 to 2026-03-12", 168.0, 150.0, 154.0]
 _REPOSITORY_TOKENS = (
     "docs/",
     "plans/",
@@ -1052,6 +1095,10 @@ _UNDATED_GNL_B_SLOTS = _GNL_SLOTS[:5] + tuple(
     replace(slot, interval_start=UNDATED, interval_end=UNDATED)
     for slot in _GNL_SLOTS[5:]
 )
+
+# With a lead of 1344 h, thermal 102's delivery decided in the first stage is the
+# fortnight ending on 2026-03-05, twice the length of the stage.
+_LONGER_GNL_B_SLOTS = _GNL_SLOTS[:6] + (_anticipated(102, 2, 20260219, 20260305),)
 
 
 @dataclass(frozen=True)
@@ -1345,7 +1392,9 @@ class TestGnlDiagnostics:
             if note.startswith("50 ") and "intercept" in note
         ]
         assert len(drop_notes) == 1
-        assert {d.code for d in diagnostics}.isdisjoint({_ZERO, _REPEATED, _ZEROED})
+        assert {d.code for d in diagnostics}.isdisjoint(
+            {_RETIRED_ZERO, _REPEATED, _ZEROED}
+        )
 
     def test_no_drop_note_when_nothing_is_dropped(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
@@ -1376,7 +1425,7 @@ class TestGnlDiagnostics:
         assert exported.table.rows == [_GNL_A_ROW, _GNL_B_ROW]
         assert not any("not written" in note for note in exported.notes)
 
-    def test_a_zero_in_one_first_node_cut_is_counted_per_plant(
+    def test_an_exact_zero_in_a_first_node_cut_is_written_unchanged_without_a_warning(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         result, diagnostics = _export_gnl(
@@ -1387,39 +1436,10 @@ class TestGnlDiagnostics:
         )
 
         assert result == 0
-        (zero,) = _with_code(diagnostics, _ZERO)
-        assert zero.severity == dx.Severity.WARNING
-        assert zero.table is not None
-        assert zero.table.columns == ["Code", "Name", "Zero cuts", "Cuts"]
-        assert zero.table.rows == [[87, "GNL_B", 1, 5]]
+        assert _with_code(diagnostics, _RETIRED_ZERO) == []
         (exported,) = _with_code(diagnostics, _EXPORTED)
         assert exported.table is not None
         assert exported.table.rows[1][5:] == [0.0, 154.0]
-
-    def test_the_extra_record_is_not_counted_with_one_cut_building_node(
-        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
-    ) -> None:
-        stages_path = gnl_case_dir / "stages.json"
-        stages = json.loads(stages_path.read_text(encoding="utf-8"))
-        stages["stages"] = stages["stages"][:2]
-        stages_path.write_text(json.dumps(stages), encoding="utf-8")
-        vectors = [_gnl_coefficients(k) for k in range(5)]
-        last_cut = vectors[4].copy()
-        last_cut[6] = 0.0
-        pools = {0: _gnl_pool(0, _GNL_SLOTS, [*vectors[:4], last_cut])}
-
-        result, diagnostics = _run_export_on_policy(
-            gnl_case_dir,
-            gnl_source,
-            tmp_path,
-            pools,
-            _make_manifest(n_stages=2, n_pools=2),
-        )
-
-        assert result == 0
-        (zero,) = _with_code(diagnostics, _ZERO)
-        assert zero.table is not None
-        assert zero.table.rows == [[87, "GNL_B", 1, 5]]
 
     def test_plants_sharing_a_submarket_are_listed_once(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
@@ -1439,10 +1459,10 @@ class TestGnlDiagnostics:
         ("lead_time_hours", "missing_row"),
         [
             pytest.param(
-                1512.0, [87, "GNL_B", "2026-01-08", 1512.0, _NO_SLOT], id="no-slot"
+                1512.0, [87, "GNL_B", _FIRST_STAGE, 1512.0, _NO_SLOT], id="no-slot"
             ),
             pytest.param(
-                24.0, [87, "GNL_B", "2026-01-08", 24.0, _SHORT_LEAD], id="short-lead"
+                24.0, [87, "GNL_B", _FIRST_STAGE, 24.0, _SHORT_LEAD], id="short-lead"
             ),
         ],
     )
@@ -1470,13 +1490,11 @@ class TestGnlDiagnostics:
         (missing,) = _with_code(diagnostics, _DELIVERY_MISSING)
         assert missing.table is not None
         assert missing.table.rows == [missing_row]
-        assert _with_code(diagnostics, _ZERO) == []
 
     @pytest.mark.parametrize(
         ("scenario", "code"),
         [
             pytest.param(_GnlScenario(), _EXPORTED, id="exported"),
-            pytest.param(_GnlScenario(zero_gnl_b_in_first_cut=True), _ZERO, id="zero"),
             pytest.param(_GnlScenario(gnl_b_bus=1), _REPEATED, id="repeated"),
             pytest.param(
                 _GnlScenario(slots=_UNDATED_GNL_B_SLOTS),
@@ -1509,7 +1527,7 @@ class TestGnlDiagnostics:
 
 
 class TestGnlMapcutHours:
-    """Reg 9 carries the delivery stage's block hours, not the first stage's."""
+    """Reg 9 carries the block hours of the stage after the first, whatever slot a GNL coefficient prices."""
 
     @pytest.fixture
     def exported_pair(
@@ -1520,10 +1538,24 @@ class TestGnlMapcutHours:
         assert result == 0
         return output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
 
-    def test_reg9_trailing_block_is_the_delivery_stages_hours_patamar_major(
+    def test_reg9_trailing_block_is_the_stage_after_the_firsts_hours_patamar_major(
         self, exported_pair: tuple[Path, Path]
     ) -> None:
         mapcut, _ = cross_check_pair(*exported_pair)
+
+        assert mapcut.gnl_trailing_block == (27.0, 27.0, 68.0, 68.0, 73.0, 73.0)
+
+    def test_reg9_trailing_block_does_not_follow_a_slot_longer_than_the_stage(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        scenario = _GnlScenario(slots=_LONGER_GNL_B_SLOTS, gnl_b_lead_time_hours=1344.0)
+        result, _ = _export_gnl(gnl_case_dir, gnl_source, output_dir, scenario)
+        assert result == 0
+
+        mapcut, _ = cross_check_pair(
+            output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
+        )
 
         assert mapcut.gnl_trailing_block == (27.0, 27.0, 68.0, 68.0, 73.0, 73.0)
 

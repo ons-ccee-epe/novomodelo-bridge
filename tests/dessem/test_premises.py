@@ -63,8 +63,19 @@ class TestPremises:
     def test_p12_states_the_block_hours(self) -> None:
         assert "hours" in P12
 
-    def test_p14_states_the_exported_coefficient(self) -> None:
-        assert "second stage" in P14
+    def test_p14_prices_the_delivery_decided_in_the_first_stage(self) -> None:
+        assert "first stage" in P14
+        assert "second stage" not in P14
+
+    def test_p14_divides_by_the_hours_of_the_delivery_itself(self) -> None:
+        assert "own hours" in P14
+
+    def test_p14_writes_an_exact_zero_unchanged_without_a_warning(self) -> None:
+        assert "exact zero is written unchanged" in P14
+        assert "unchanged with a warning" not in P14
+
+    def test_p12_keeps_the_delivery_stage_block_hours(self) -> None:
+        assert "delivery stage's block hours from stages.json" in P12
 
     def test_p14_states_the_drop_without_folding_it_into_the_intercept(self) -> None:
         assert "intercept" in P14

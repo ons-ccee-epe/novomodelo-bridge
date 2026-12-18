@@ -294,18 +294,18 @@ def _mapcut_zero_fields_diagnostic(mapcut_name: str) -> Diagnostic:
     )
 
 
-_GNL_MISSING_SHORT_LEAD = "lead time shorter than the delivery stage"
-_GNL_MISSING_NO_SLOT = "no slot in the policy"
+_GNL_MISSING_SHORT_LEAD = "lead time shorter than the first stage"
+_GNL_MISSING_NO_SLOT = "no slot decided in the first stage"
 _GNL_MISSING_NOTES = {
     _GNL_MISSING_SHORT_LEAD: (
-        "A plant whose lead time is shorter than the delivery stage carries no "
-        "commitment for that delivery in the policy, so 0.0 is its exact "
-        "coefficient."
+        "A plant whose lead time is shorter than the first stage delivers what "
+        "it commits there inside that stage, so the policy holds no slot for it "
+        "and 0.0 is its exact coefficient."
     ),
     _GNL_MISSING_NO_SLOT: (
-        "The policy should hold a slot for the plant's delivery and does not; "
-        "0.0 is written, so the cuts do not price that plant's commitment. "
-        "Check that the policy was produced from this case."
+        "The policy should hold a slot for the delivery the plant commits in the "
+        "first stage and does not; 0.0 is written, so the cuts do not price that "
+        "plant's commitment. Check that the policy was produced from this case."
     ),
 }
 
@@ -316,23 +316,33 @@ def _emit_gnl_delivery_missing(
     deliveries: GnlDeliveries,
 ) -> None:
     """Report the GNL plants whose cuts carry 0.0 for want of a delivery slot."""
-    stage = deliveries.stage
-    if stage is None or None not in deliveries.positions:
+    stage = deliveries.first_stage
+    if stage is None or None not in deliveries.slots:
         return
     rows: list[list[object]] = []
     causes: set[str] = set()
-    for thermal, plant, position in zip(
-        gnl_thermals, source_plants, deliveries.positions, strict=True
+    for thermal, plant, slot in zip(
+        gnl_thermals, source_plants, deliveries.slots, strict=True
     ):
-        if position is not None:
+        if slot is not None:
             continue
         lead = thermal.lead_time_hours
         assert lead is not None  # anticipated_thermals keeps only thermals with a lead
         cause = (
-            _GNL_MISSING_SHORT_LEAD if lead < deliveries.hours else _GNL_MISSING_NO_SLOT
+            _GNL_MISSING_SHORT_LEAD
+            if lead < deliveries.first_stage_hours
+            else _GNL_MISSING_NO_SLOT
         )
         causes.add(cause)
-        rows.append([plant.code, thermal.name, stage.start_date, lead, cause])
+        rows.append(
+            [
+                plant.code,
+                thermal.name,
+                f"{stage.start_date} to {stage.end_date}",
+                lead,
+                cause,
+            ]
+        )
     emit(
         Diagnostic(
             code="dessem-fcf-gnl-delivery-missing",
@@ -340,14 +350,14 @@ def _emit_gnl_delivery_missing(
             category="FCF export",
             title=f"GNL delivery missing from the policy ({len(rows)})",
             summary=(
-                "The listed GNL plants have no coefficient for the delivery of "
-                "the case's second stage, so their cuts carry 0.0 for GNL."
+                "The listed GNL plants have no coefficient for the delivery they "
+                "commit in the case's first stage, so their cuts carry 0.0 for GNL."
             ),
             table=DiagnosticTable(
                 columns=[
                     "Code",
                     "Name",
-                    "Delivery start",
+                    "First stage",
                     "Lead time (h)",
                     "Cause",
                 ],
@@ -380,8 +390,8 @@ def _first_node_gnl_values(
         and node_and_iteration(cut.record_index, n_nodes)[0] == 0
     ]
     values: dict[int, tuple[float, ...]] = {}
-    for entry, position in enumerate(deliveries.positions):
-        if position is None:
+    for entry, slot in enumerate(deliveries.slots):
+        if slot is None:
             continue
         index = (
             cortdeco_gnl_offset(offsets, entry, GNL_EXPORT_MIDDLE_OFFSET, 0)
@@ -402,29 +412,30 @@ def _emit_gnl_coefficients_exported(
     dropped: int,
 ) -> None:
     """Report the GNL coefficients the file holds and those it leaves out."""
-    stage = deliveries.stage
     values = _first_node_gnl_values(cortdeco, n_nodes, offsets, deliveries)
-    if stage is None or not values:
-        return
-    rows: list[list[object]] = [
-        [
-            plant.code,
-            thermal.name,
-            submarket,
-            f"{stage.start_date} to {stage.end_date}",
-            deliveries.hours,
-            min(values[entry]),
-            max(values[entry]),
-        ]
-        for entry, (thermal, plant, submarket) in enumerate(
-            zip(gnl_thermals, source_plants, submarket_codes, strict=True)
+    rows: list[list[object]] = []
+    for entry, (thermal, plant, submarket, slot) in enumerate(
+        zip(gnl_thermals, source_plants, submarket_codes, deliveries.slots, strict=True)
+    ):
+        if slot is None:
+            continue
+        rows.append(
+            [
+                plant.code,
+                thermal.name,
+                submarket,
+                f"{slot.start} to {slot.end}",
+                slot.hours,
+                min(values[entry]),
+                max(values[entry]),
+            ]
         )
-        if entry in values
-    ]
+    if not rows:
+        return
     notes = [
         "Only the first cut-building node's cuts carry GNL coefficients.",
-        "The policy holds one coefficient per delivery; the file writes it, "
-        "unchanged, on every load block of the delivery.",
+        "The policy holds one coefficient per delivery; the file divides it by "
+        "the delivery's own hours and writes the same value on every load block.",
     ]
     if dropped:
         notes.append(
@@ -441,8 +452,8 @@ def _emit_gnl_coefficients_exported(
             title=f"GNL coefficients exported ({len(rows)})",
             summary=(
                 "The cuts of the first cut-building node carry GNL coefficients "
-                "for the listed plants, at the delivery of the case's second "
-                "stage."
+                "for the listed plants, at the delivery each commits in the "
+                "case's first stage."
             ),
             table=DiagnosticTable(
                 columns=[
@@ -458,48 +469,6 @@ def _emit_gnl_coefficients_exported(
                 justify=["right", "left", "right", "left", "right", "right", "right"],
             ),
             notes=notes,
-        ),
-        logger=_LOG,
-    )
-
-
-def _emit_gnl_coefficient_zero(
-    cortdeco: CortdecoContents,
-    n_nodes: int,
-    offsets: CutBlockOffsets,
-    deliveries: GnlDeliveries,
-    gnl_thermals: Sequence[ThermalInfo],
-    source_plants: Sequence[SourceGnlThermal],
-) -> None:
-    """Report the plants with a delivery whose first-node cuts hold an exact 0.0."""
-    values = _first_node_gnl_values(cortdeco, n_nodes, offsets, deliveries)
-    rows: list[list[object]] = [
-        [plant.code, thermal.name, zeros, len(values[entry])]
-        for entry, (thermal, plant) in enumerate(
-            zip(gnl_thermals, source_plants, strict=True)
-        )
-        if entry in values and (zeros := values[entry].count(0.0))
-    ]
-    if not rows:
-        return
-    emit(
-        Diagnostic(
-            code="dessem-fcf-gnl-coefficient-zero",
-            severity=Severity.WARNING,
-            category="FCF export",
-            title=f"GNL coefficient zero in some cuts ({len(rows)})",
-            summary=(
-                "The listed GNL plants have cuts whose GNL coefficient is "
-                "exactly 0.0 although the policy holds their delivery. The "
-                "export writes the policy's value unchanged, so DESSEM prices "
-                "that commitment at zero where DECOMP's own cuts may not."
-            ),
-            table=DiagnosticTable(
-                columns=["Code", "Name", "Zero cuts", "Cuts"],
-                rows=rows,
-                justify=["right", "left", "right", "right"],
-            ),
-            notes=["A commitment at the plant's capacity is a known cause."],
         ),
         logger=_LOG,
     )
@@ -787,7 +756,7 @@ def _assemble_cuts(
         for piece in pool.pieces:
             if piece.slot_index < pool.warm_start_count:
                 continue
-            # Only the first cut-building node prices the second-stage delivery.
+            # Only the first cut-building node prices the first-stage delivery.
             pi_gnl = (
                 gnl_block(gnl_deliveries, piece.coefficients, offsets)
                 if pool_id == trunk_pool_ids[0]
@@ -1077,14 +1046,6 @@ def _emit_gnl_reports(
         source_plants,
         plan.header.codigos_submercados_gnl,
         plan.gnl_dropped,
-    )
-    _emit_gnl_coefficient_zero(
-        cortdeco_contents,
-        n_nodes,
-        plan.offsets,
-        plan.gnl_deliveries,
-        plan.gnl_thermals,
-        source_plants,
     )
     _emit_gnl_committed_cost(mapcut_contents, plan.committed_costs, source_plants)
 
