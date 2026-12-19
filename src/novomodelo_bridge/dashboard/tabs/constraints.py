@@ -20,6 +20,7 @@ from novomodelo_bridge.dashboard.chart_helpers import (
     compute_cost_summary,
     cost_color,
 )
+from novomodelo_bridge.dashboard.scenario_batches import reduce_in_scenario_batches
 from novomodelo_bridge.dashboard.tabs.constraints_utils import (
     build_constraints_summary_table,
     derive_constraint_shape,
@@ -48,7 +49,7 @@ from novomodelo_bridge.ui.html.plotly import (
 )
 
 if TYPE_CHECKING:
-    from novomodelo_bridge.dashboard.data import DashboardData
+    from novomodelo_bridge.dashboard.data import DashboardData, ScenarioRange
 
 # ---------------------------------------------------------------------------
 # Module constants
@@ -722,9 +723,9 @@ def can_render(data: DashboardData) -> bool:
     return data.simulation_available and len(data.gc_constraints) > 0
 
 
-def render(data: DashboardData) -> str:
-    """Return the full HTML string for the v2 Constraints tab content area."""
-    block_hours = pl.DataFrame(
+def _block_hours(data: DashboardData) -> pl.DataFrame:
+    """The hours of each stage and block, as the LHS evaluator reads them."""
+    return pl.DataFrame(
         {
             "stage_id": [s for s, _ in data.block_hours],
             "block_id": [b for _, b in data.block_hours],
@@ -732,7 +733,31 @@ def render(data: DashboardData) -> str:
         },
         schema=BLOCK_HOURS_SCHEMA,
     )
-    lhs_df = evaluate_lhs(data.gc_resolved, data.lhs_frames, block_hours)
+
+
+def _batched_lhs(data: DashboardData, block_hours: pl.DataFrame) -> pd.DataFrame:
+    """:func:`evaluate_lhs` of every scenario, evaluated in batches."""
+
+    def lhs_of(scenarios: ScenarioRange) -> pl.LazyFrame:
+        lhs = evaluate_lhs(data.gc_resolved, data.lhs_frames(scenarios), block_hours)
+        return pl.from_pandas(lhs, schema_overrides=_LHS_SCHEMA).lazy()
+
+    return (
+        reduce_in_scenario_batches(
+            lhs_of,
+            data.scenario_ids,
+            rows_per_scenario=block_hours.height
+            * max(len(data.hydro_meta), len(data.thermal_meta)),
+        )
+        .collect()
+        .to_pandas()
+    )
+
+
+def render(data: DashboardData) -> str:
+    """Return the full HTML string for the v2 Constraints tab content area."""
+    block_hours = _block_hours(data)
+    lhs_df = _batched_lhs(data, block_hours)
 
     # --- Section A: metrics row ---
     section_a = _build_metrics_row(data)

@@ -7,6 +7,7 @@ convergence, generation mix).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -20,7 +21,8 @@ from novomodelo_bridge.dashboard.chart_helpers import (
     compute_cost_summary,
     make_chart_card,
 )
-from novomodelo_bridge.dashboard.data import _stage_avg_mw
+from novomodelo_bridge.dashboard.data import ScenarioRange, _stage_avg_mw, scan_entity
+from novomodelo_bridge.dashboard.scenario_batches import reduce_in_scenario_batches
 from novomodelo_bridge.dashboard.tabs import energy_balance, training
 from novomodelo_bridge.novomodelo.readers import novomodelo_software_version
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
@@ -132,7 +134,6 @@ def _run_status_strip(data: DashboardData) -> str:
         "termination_reason", "N/A"
     )
     n_iterations = len(data.conv)
-    policy_states = data.policy_metadata.get("state_dimension", "N/A")
 
     if not data.conv.empty:
         lb_str = f"{float(data.conv.iloc[-1]['lower_bound']):,.2f}"
@@ -154,8 +155,7 @@ def _run_status_strip(data: DashboardData) -> str:
         f"<span><strong>Termination:</strong> {termination}</span>"
         f"<span><strong>Training Iterations:</strong> {n_iterations}</span>"
         + cuts_fields
-        + f"<span><strong>Policy states:</strong> {policy_states}</span>"
-        "</div>"
+        + "</div>"
     )
 
 
@@ -269,7 +269,9 @@ def _hex_rgb(hex_color: str) -> str:
     return f"{int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)}"
 
 
-def _chart_gen_mix(data: DashboardData) -> go.Figure | None:
+def _chart_gen_mix(
+    data: DashboardData, generation: Mapping[str, pl.LazyFrame]
+) -> go.Figure | None:
     """Build a stacked area chart of mean generation MW per stage.
 
     Computes stage-average MW for hydro, thermal, and NCS using
@@ -278,6 +280,7 @@ def _chart_gen_mix(data: DashboardData) -> go.Figure | None:
 
     Args:
         data: Full :class:`~novomodelo_bridge.dashboard.data.DashboardData` instance.
+        generation: :func:`_generation_by_stage` of *data*.
 
     Returns:
         A :class:`plotly.graph_objects.Figure`, or ``None`` when all three
@@ -287,9 +290,9 @@ def _chart_gen_mix(data: DashboardData) -> go.Figure | None:
         return None
 
     sources: list[tuple[str, pl.LazyFrame, str]] = [
-        ("Hydro", data.hydros_lf, GENERATION_COLORS["hydro"]),
-        ("Thermal", data.thermals_lf, GENERATION_COLORS["thermal"]),
-        ("NCS", data.ncs_lf, GENERATION_COLORS["ncs"]),
+        ("Hydro", generation["hydro"], GENERATION_COLORS["hydro"]),
+        ("Thermal", generation["thermal"], GENERATION_COLORS["thermal"]),
+        ("NCS", generation["ncs"], GENERATION_COLORS["ncs"]),
     ]
 
     has_data = False
@@ -338,9 +341,10 @@ def _chart_gen_mix(data: DashboardData) -> go.Figure | None:
     return fig
 
 
-def _render_metric_cards(data: DashboardData) -> str:
+def _render_metric_cards(
+    data: DashboardData, generation: Mapping[str, pl.LazyFrame]
+) -> str:
     """Render the four key-metric cards."""
-    # Expected cost (NPV)
     if data.costs.empty:
         cost_value_str = "N/A"
     else:
@@ -350,9 +354,9 @@ def _render_metric_cards(data: DashboardData) -> str:
         else:
             cost_value_str = f"R$ {float(summary['mean'].sum()):,.0f}"
 
-    hydro_gwh = _compute_gen_gwh(data.hydros_lf, data.scenario_weights)
-    thermal_gwh = _compute_gen_gwh(data.thermals_lf, data.scenario_weights)
-    ncs_gwh = _compute_gen_gwh(data.ncs_lf, data.scenario_weights)
+    hydro_gwh = _compute_gen_gwh(generation["hydro"], data.scenario_weights)
+    thermal_gwh = _compute_gen_gwh(generation["thermal"], data.scenario_weights)
+    ncs_gwh = _compute_gen_gwh(generation["ncs"], data.scenario_weights)
 
     cards = [
         metric_card(
@@ -429,11 +433,13 @@ def _training_quick_look_cell(conv: pd.DataFrame) -> str:
     return _quick_look_cell(chart, _tab_link(training.TAB_ID, "Full training analysis"))
 
 
-def _render_quick_look_charts(data: DashboardData) -> str:
+def _render_quick_look_charts(
+    data: DashboardData, generation: Mapping[str, pl.LazyFrame]
+) -> str:
     """Render the quick-look mini charts."""
     cells = [_training_quick_look_cell(data.conv)] if data.training_available else []
 
-    gen_fig = _chart_gen_mix(data)
+    gen_fig = _chart_gen_mix(data, generation)
     if gen_fig is None:
         gen_cell = wrap_chart("<p>No generation data.</p>")
     else:
@@ -456,12 +462,45 @@ def can_render(data: DashboardData) -> bool:
     return data.simulation_available
 
 
+#: Each generation source's simulation output, by its key in GENERATION_COLORS.
+_GENERATION_ENTITIES = {
+    "hydro": "hydros",
+    "thermal": "thermals",
+    "ncs": "non_controllables",
+}
+
+
+def _generation_by_stage(data: DashboardData) -> dict[str, pl.LazyFrame]:
+    """The ``generation_mwh`` of each source per scenario and stage, summed over
+    its plants and blocks in batches of scenarios."""
+
+    def of_source(entity: str) -> pl.LazyFrame:
+        def summed(scenarios: ScenarioRange) -> pl.LazyFrame:
+            return (
+                scan_entity(data.case_dir, entity, scenarios=scenarios)
+                .group_by("scenario_id", "stage_id")
+                .agg(pl.col("generation_mwh").sum())
+            )
+
+        return reduce_in_scenario_batches(
+            summed,
+            data.scenario_ids,
+            rows_per_scenario=data.bh_df.height
+            * max(len(data.hydro_meta), len(data.thermal_meta), len(data.ncs_bus_map)),
+        )
+
+    return {
+        source: of_source(entity) for source, entity in _GENERATION_ENTITIES.items()
+    }
+
+
 def render(data: DashboardData) -> str:
     """Return the full HTML string for the v2 Overview tab content area."""
+    generation = _generation_by_stage(data)
     return (
         _run_identity_strip(data)
         + _run_status_strip(data)
-        + _render_metric_cards(data)
+        + _render_metric_cards(data, generation)
         + _render_cost_breakdown(data)
-        + _render_quick_look_charts(data)
+        + _render_quick_look_charts(data, generation)
     )

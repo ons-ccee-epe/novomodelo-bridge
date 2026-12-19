@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from novomodelo_bridge.dashboard.data import hydro_bus_label
+from novomodelo_bridge.dashboard.data import (
+    ScenarioRange,
+    hydro_bus_label,
+    scan_entity,
+    with_derived_hydro_flows,
+)
+from novomodelo_bridge.dashboard.scenario_batches import reduce_in_scenario_batches
 from novomodelo_bridge.novomodelo.plant_bounds import (
     HYDRO_BOUND_COLUMNS,
     THERMAL_BOUND_COLUMNS,
@@ -109,69 +115,57 @@ def _block_hours_mean(column: str) -> pl.Expr:
     )
 
 
-def _compute_hydro_percentiles(
-    hydros_lf: pl.LazyFrame,
-    bh_df: pl.DataFrame,
-    *,
-    weights: ScenarioWeights,
-) -> pl.DataFrame:
-    """Compute per-plant p10/p50/p90 across scenarios of each variable the rows carry.
+_HYDRO_KEYS = ["scenario_id", "stage_id", "hydro_id"]
+_THERMAL_KEYS = ["scenario_id", "stage_id", "thermal_id"]
 
-    Each ``_FLOW_VARS`` variable is first reduced per scenario and stage by
-    ``_block_hours_mean``; each ``_STAGE_VARS`` variable is read at block_id == 0.
-    A scenario with no value is left out of the percentiles, so a stage is null
-    only when every scenario is null.
 
-    Returns a single DataFrame with columns:
-        hydro_id, stage_id, <var>_p10, <var>_p50, <var>_p90 for each var.
+def _hydro_scenario_values(
+    hydros_lf: pl.LazyFrame, bh_df: pl.DataFrame
+) -> pl.LazyFrame:
+    """Each plant's value per scenario and stage of every variable the rows carry.
+
+    A ``_FLOW_VARS`` variable is the ``_block_hours_mean`` of its blocks; a
+    ``_STAGE_VARS`` variable is read at block_id == 0.
     """
     schema = hydros_lf.collect_schema()
+    flow = [v for v in _FLOW_VARS if v in schema]
+    stage = [v for v in _STAGE_VARS if v in schema]
+    if not flow and not stage:
+        return pl.LazyFrame(schema=dict.fromkeys(_HYDRO_KEYS, pl.Int32))
+    flow_values = (
+        hydros_lf.join(bh_df.lazy(), on=["stage_id", "block_id"])
+        .group_by(_HYDRO_KEYS)
+        .agg(_block_hours_mean(v) for v in flow)
+    )
+    stage_values = (
+        hydros_lf.filter(pl.col("block_id") == 0)
+        .group_by(_HYDRO_KEYS)
+        .agg(pl.col(v).mean() for v in stage)
+    )
+    return flow_values.join(stage_values, on=_HYDRO_KEYS, how="full", coalesce=True)
 
-    # --- Flow variables -------------------------------------------------------
-    available_flow = [v for v in _FLOW_VARS if v in schema]
-    flow_pcts: pl.DataFrame | None = None
-    if available_flow:
-        flow_pcts = (
-            hydros_lf.join(bh_df.lazy(), on=["stage_id", "block_id"])
-            .group_by(["scenario_id", "stage_id", "hydro_id"])
-            .agg([_block_hours_mean(m) for m in available_flow])
-            .pipe(weights.attach)
-            .group_by(["stage_id", "hydro_id"])
-            .agg(_percentile_bands(available_flow, weights))
-            .sort(["hydro_id", "stage_id"])
-            .collect(engine="streaming")
-        )
 
-    # --- Stage-level variables ------------------------------------------------
-    available_stage = [v for v in _STAGE_VARS if v in schema]
-    stage_pcts: pl.DataFrame | None = None
-    if available_stage:
-        stage_pcts = (
-            hydros_lf.filter(pl.col("block_id") == 0)
-            .group_by(["scenario_id", "stage_id", "hydro_id"])
-            .agg([pl.col(m).mean() for m in available_stage])
-            .pipe(weights.attach)
-            .group_by(["stage_id", "hydro_id"])
-            .agg(_percentile_bands(available_stage, weights))
-            .sort(["hydro_id", "stage_id"])
-            .collect(engine="streaming")
-        )
+def _percentiles_across_scenarios(
+    values_lf: pl.LazyFrame, plant_key: str, weights: ScenarioWeights
+) -> pl.DataFrame:
+    """``<var>_p10``/``_p50``/``_p90`` across scenarios of each variable of
+    *values_lf*, one row per plant and stage.
 
-    # --- Merge ---------------------------------------------------------------
-    if flow_pcts is not None and stage_pcts is not None:
-        return flow_pcts.join(
-            stage_pcts, on=["stage_id", "hydro_id"], how="full", coalesce=True
-        )
-    if flow_pcts is not None:
-        return flow_pcts
-    if stage_pcts is not None:
-        return stage_pcts
-    # Neither set of variables is available — return empty
-    return pl.DataFrame(
-        {
-            "hydro_id": pl.Series([], dtype=pl.Int32),
-            "stage_id": pl.Series([], dtype=pl.Int32),
-        }
+    A scenario with no value is left out of the percentiles, so a stage is null
+    only when every scenario is null.
+    """
+    keys = [plant_key, "stage_id"]
+    variables = [
+        name
+        for name in values_lf.collect_schema().names()
+        if name not in (*keys, "scenario_id")
+    ]
+    return (
+        values_lf.pipe(weights.attach)
+        .group_by(keys)
+        .agg(_percentile_bands(variables, weights))
+        .sort(keys)
+        .collect(engine="streaming")
     )
 
 
@@ -333,46 +327,58 @@ _THERMAL_VAR_SHORT: dict[str, str] = {
 }
 
 
-def _compute_thermal_percentiles(
-    thermals_lf: pl.LazyFrame,
-    bh_df: pl.DataFrame,
-    *,
-    weights: ScenarioWeights,
-) -> pl.DataFrame:
-    """Compute per-plant p10/p50/p90 percentiles for all 3 thermal variables.
-
-    Each scenario's stage value follows ``_THERMAL_FLOW_VARS`` (block-hours
-    weighted mean) or ``_THERMAL_TOTAL_VARS`` (sum over the stage's blocks)
-    before computing percentiles across scenarios.
-
-    Returns a DataFrame with columns:
-        thermal_id, stage_id, <var>_p10, <var>_p50, <var>_p90 for each var.
+def _thermal_scenario_values(
+    thermals_lf: pl.LazyFrame, bh_df: pl.DataFrame
+) -> pl.LazyFrame:
+    """Each plant's value per scenario and stage of every variable the rows carry:
+    the block-hours weighted mean of a ``_THERMAL_FLOW_VARS`` variable, and the sum
+    over the stage's blocks of a ``_THERMAL_TOTAL_VARS`` one.
     """
     schema = thermals_lf.collect_schema()
     weighted = [m for m in _THERMAL_FLOW_VARS if m in schema]
     totals = [m for m in _THERMAL_TOTAL_VARS if m in schema]
-    available = weighted + totals
-
-    if not available:
-        return pl.DataFrame(
-            {
-                "thermal_id": pl.Series([], dtype=pl.Int32),
-                "stage_id": pl.Series([], dtype=pl.Int32),
-            }
-        )
-
+    if not weighted and not totals:
+        return pl.LazyFrame(schema=dict.fromkeys(_THERMAL_KEYS, pl.Int32))
     return (
         thermals_lf.join(bh_df.lazy(), on=["stage_id", "block_id"])
-        .group_by(["scenario_id", "stage_id", "thermal_id"])
+        .group_by(_THERMAL_KEYS)
         .agg(
             [(pl.col(m) * pl.col("_bh")).sum() / pl.col("_bh").sum() for m in weighted]
             + [pl.col(m).sum() for m in totals]
         )
-        .pipe(weights.attach)
-        .group_by(["stage_id", "thermal_id"])
-        .agg(_percentile_bands(available, weights))
-        .sort(["thermal_id", "stage_id"])
-        .collect(engine="streaming")
+    )
+
+
+def _batched_hydro_values(data: DashboardData) -> pl.LazyFrame:
+    """``_hydro_scenario_values`` of every scenario, reduced in batches."""
+
+    def values_of(scenarios: ScenarioRange) -> pl.LazyFrame:
+        hydros_lf = with_derived_hydro_flows(
+            scan_entity(data.case_dir, "hydros", scenarios=scenarios),
+            scan_entity(data.case_dir, "pumping_stations", scenarios=scenarios),
+            data.hydro_flow_inputs,
+        )
+        return _hydro_scenario_values(hydros_lf, data.bh_df)
+
+    return reduce_in_scenario_batches(
+        values_of,
+        data.scenario_ids,
+        rows_per_scenario=data.bh_df.height * len(data.hydro_meta),
+    )
+
+
+def _batched_thermal_values(data: DashboardData) -> pl.LazyFrame:
+    """``_thermal_scenario_values`` of every scenario, reduced in batches."""
+
+    def values_of(scenarios: ScenarioRange) -> pl.LazyFrame:
+        return _thermal_scenario_values(
+            scan_entity(data.case_dir, "thermals", scenarios=scenarios), data.bh_df
+        )
+
+    return reduce_in_scenario_batches(
+        values_of,
+        data.scenario_ids,
+        rows_per_scenario=data.bh_df.height * len(data.thermal_meta),
     )
 
 
@@ -629,12 +635,11 @@ syncHover(['tt-gen','tt-cost','tt-energy']);
 
 
 def build_thermal_explorer(
-    thermals_lf: pl.LazyFrame,
+    thermal_values: pl.LazyFrame,
     thermal_meta: dict[int, dict],
     bus_names: dict[int, str],
     stage_dates: dict[int, str],
     bounds: pl.DataFrame,
-    bh_df: pl.DataFrame,
     *,
     weights: ScenarioWeights,
 ) -> str:
@@ -649,7 +654,7 @@ def build_thermal_explorer(
     if not thermal_meta:
         return "<p>No thermal plant data available.</p>"
 
-    percentiles = _compute_thermal_percentiles(thermals_lf, bh_df, weights=weights)
+    percentiles = _percentiles_across_scenarios(thermal_values, "thermal_id", weights)
     thermal_data, xdates = _build_thermal_json(
         thermal_meta=thermal_meta,
         percentiles=percentiles,
@@ -1132,11 +1137,10 @@ initComparisonMode({
 
 
 def build_hydro_explorer(
-    hydros_lf: pl.LazyFrame,
+    hydro_values: pl.LazyFrame,
     hydro_meta: dict[int, dict],
     bus_names: dict[int, str],
     stage_dates: dict[int, str],
-    bh_df: pl.DataFrame,
     bounds: pl.DataFrame,
     *,
     weights: ScenarioWeights,
@@ -1149,7 +1153,7 @@ def build_hydro_explorer(
     if not hydro_meta:
         return "<p>No hydro plant data available.</p>"
 
-    percentiles = _compute_hydro_percentiles(hydros_lf, bh_df, weights=weights)
+    percentiles = _percentiles_across_scenarios(hydro_values, "hydro_id", weights)
     hydro_data, xdates = _build_hydro_json(
         hydro_meta=hydro_meta,
         percentiles=percentiles,
@@ -1163,7 +1167,7 @@ def build_hydro_explorer(
     if not options:
         return "<p>No hydro plant data available.</p>"
 
-    sections = _sections_for_columns(hydros_lf.collect_schema().names())
+    sections = _sections_for_columns(hydro_values.collect_schema().names())
     explorer_html = (
         '<div class="explorer-container">'
         + _hydro_table_pane(options)
@@ -1201,21 +1205,19 @@ def render(data: DashboardData) -> str:
     once in the document shell, not inline here.
     """
     hydro_content = build_hydro_explorer(
-        hydros_lf=data.hydros_lf,
+        hydro_values=_batched_hydro_values(data),
         hydro_meta=data.hydro_meta,
         bus_names=data.bus_names,
         stage_dates=data.stage_dates,
-        bh_df=data.bh_df,
         bounds=data.plant_bounds.hydro,
         weights=data.scenario_weights,
     )
     thermal_content = build_thermal_explorer(
-        thermals_lf=data.thermals_lf,
+        thermal_values=_batched_thermal_values(data),
         thermal_meta=data.thermal_meta,
         bus_names=data.bus_names,
         stage_dates=data.stage_dates,
         bounds=data.plant_bounds.thermal,
-        bh_df=data.bh_df,
         weights=data.scenario_weights,
     )
 

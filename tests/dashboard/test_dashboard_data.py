@@ -13,7 +13,7 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 
 import pandas as pd
@@ -21,26 +21,30 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from polars.testing import assert_frame_equal
 from typer.testing import CliRunner
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.dashboard.data import (
     DashboardData,
     GenericConstraintData,
+    ScenarioRange,
     _cut_selection_per_stage,
-    _load_policy_metadata,
+    _effective_withdrawal_targets,
     _with_realized_withdrawal,
     _with_total_inflow,
+    load_hydro_flow_inputs,
     load_stochastic_data,
     load_temporal_context,
+    scan_entity,
+    with_derived_hydro_flows,
 )
 from novomodelo_bridge.novomodelo.constraint_expr import resolve_generic_constraints
 from novomodelo_bridge.novomodelo.hydro_derived import plant_total_inflow
+from novomodelo_bridge.novomodelo.readers import read_novomodelo_hydros
 from tests.conftest import (
     generic_constraint_echo,
     hydro_with_group,
-    requires_novomodelo_python,
-    requires_writer_binding,
 )
 from tests.dashboard.conftest import write_hydro_productivity
 
@@ -58,6 +62,19 @@ _SIMULATION_ENTITIES = (
 def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _partition(case_dir: Path, entity: str, scenario_id: int) -> Path:
+    simulation = case_dir / "output" / "simulation"
+    return simulation / entity / f"scenario_id={scenario_id:04d}" / "data.parquet"
+
+
+def _write_partition(
+    case_dir: Path, entity: str, scenario_id: int, columns: Mapping[str, pa.Array]
+) -> None:
+    path = _partition(case_dir, entity, scenario_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table(dict(columns)), path)
 
 
 #: A DECOMP-shaped node list: a trunk node feeding a two-way terminal fan
@@ -729,24 +746,16 @@ class TestPumpedFlows:
             },
         )
         for scenario_id in (0, 1):
-            partition = (
-                case_dir
-                / "output"
-                / "simulation"
-                / "pumping_stations"
-                / f"scenario_id={scenario_id:04d}"
-            )
-            partition.mkdir(parents=True)
-            pq.write_table(
-                pa.table(
-                    {
-                        "stage_id": pa.array([0], type=pa.int32()),
-                        "block_id": pa.array([0], type=pa.int32()),
-                        "pumping_station_id": pa.array([0], type=pa.int32()),
-                        "pumped_flow_m3s": pa.array([4.0], type=pa.float64()),
-                    }
-                ),
-                partition / "data.parquet",
+            _write_partition(
+                case_dir,
+                "pumping_stations",
+                scenario_id,
+                {
+                    "stage_id": pa.array([0], type=pa.int32()),
+                    "block_id": pa.array([0], type=pa.int32()),
+                    "pumping_station_id": pa.array([0], type=pa.int32()),
+                    "pumped_flow_m3s": pa.array([4.0], type=pa.float64()),
+                },
             )
 
         data = DashboardData.load(case_dir)
@@ -820,33 +829,25 @@ def _write_lagged_case(
         )
     for scenario_id in (0, 1):
         scale = 1.0 + scenario_id
-        partition = (
-            case_dir
-            / "output"
-            / "simulation"
-            / "hydros"
-            / f"scenario_id={scenario_id:04d}"
-        )
-        partition.mkdir(parents=True)
-        pq.write_table(
-            pa.table(
-                {
-                    "stage_id": pa.array([0, 0, 1, 1], type=pa.int32()),
-                    "block_id": pa.array([0, 0, 0, 0], type=pa.int32()),
-                    "hydro_id": pa.array([0, 1, 0, 1], type=pa.int32()),
-                    "incremental_inflow_m3s": pa.array(
-                        [100.0 * scale, 10.0, 100.0 * scale, 10.0], type=pa.float64()
-                    ),
-                    "inflow_nonnegativity_slack_m3s": pa.array(
-                        [0.0] * 4, type=pa.float64()
-                    ),
-                    "diverted_inflow_m3s": pa.array([0.0] * 4, type=pa.float64()),
-                    "outflow_m3s": pa.array(
-                        [100.0 * scale, 0.0, 80.0 * scale, 0.0], type=pa.float64()
-                    ),
-                }
-            ),
-            partition / "data.parquet",
+        _write_partition(
+            case_dir,
+            "hydros",
+            scenario_id,
+            {
+                "stage_id": pa.array([0, 0, 1, 1], type=pa.int32()),
+                "block_id": pa.array([0, 0, 0, 0], type=pa.int32()),
+                "hydro_id": pa.array([0, 1, 0, 1], type=pa.int32()),
+                "incremental_inflow_m3s": pa.array(
+                    [100.0 * scale, 10.0, 100.0 * scale, 10.0], type=pa.float64()
+                ),
+                "inflow_nonnegativity_slack_m3s": pa.array(
+                    [0.0] * 4, type=pa.float64()
+                ),
+                "diverted_inflow_m3s": pa.array([0.0] * 4, type=pa.float64()),
+                "outflow_m3s": pa.array(
+                    [100.0 * scale, 0.0, 80.0 * scale, 0.0], type=pa.float64()
+                ),
+            },
         )
     return case_dir
 
@@ -967,7 +968,8 @@ class TestTotalInflow:
         )
 
         result = _with_total_inflow(
-            case_dir, pl.concat([rows, undated]), load_temporal_context(case_dir)
+            pl.concat([rows, undated]),
+            load_hydro_flow_inputs(case_dir, rows, load_temporal_context(case_dir)),
         )
 
         totals = _total_inflows(result)
@@ -1055,6 +1057,12 @@ def _withdrawals(frame: pl.LazyFrame) -> dict[tuple[int, int], float | None]:
     return {(stage, hydro): value for stage, hydro, value in rows}
 
 
+def _realized_withdrawal(case_dir: Path, rows: pl.LazyFrame) -> pl.LazyFrame:
+    plants = read_novomodelo_hydros(case_dir / "output")
+    targets = _effective_withdrawal_targets(case_dir, plants, rows.collect_schema())
+    return _with_realized_withdrawal(rows, targets)
+
+
 class TestRealizedWithdrawal:
     @pytest.mark.parametrize(
         ("plant_0", "expected"),
@@ -1079,9 +1087,7 @@ class TestRealizedWithdrawal:
     ) -> None:
         case_dir = _write_withdrawal_case(tmp_path, plant_0)
 
-        result = _with_realized_withdrawal(
-            case_dir, _withdrawal_rows(**_WITHDRAWAL_SLACKS)
-        )
+        result = _realized_withdrawal(case_dir, _withdrawal_rows(**_WITHDRAWAL_SLACKS))
 
         assert isinstance(result, pl.LazyFrame)
         assert _withdrawals(result) == expected
@@ -1095,7 +1101,7 @@ class TestRealizedWithdrawal:
             evaporation_violation_neg_m3s=[0.1] * 4,
         )
 
-        result = _with_realized_withdrawal(case_dir, rows).collect()
+        result = _realized_withdrawal(case_dir, rows).collect()
 
         assert "withdrawal_m3s" in result.columns
         assert result["evaporation_m3s"].to_list() == [1.0] * 4
@@ -1110,7 +1116,7 @@ class TestRealizedWithdrawal:
             ]
         )
 
-        result = _with_realized_withdrawal(case_dir, rows)
+        result = _realized_withdrawal(case_dir, rows)
 
         assert "withdrawal_m3s" not in result.collect_schema().names()
 
@@ -1271,6 +1277,153 @@ def _add_oversized_solver_sim(case_dir: Path, *, n_rows: int, completed: int) ->
         case_dir / "output" / "simulation" / "metadata.json",
         {"scenarios": {"total": n_rows, "completed": completed, "failed": 0}},
     )
+
+
+_RANGE_SCENARIOS = (0, 1, 2, 3)
+
+
+def _write_range_case(tmp_path: Path) -> Path:
+    """:func:`_write_lagged_case` over four scenarios whose flows all differ, with
+    a third plant below plant 1, pre-filling at stage 0, a station pumping from
+    plant 1 to plant 2, and the withdrawal targets and slacks."""
+    case_dir = _write_lagged_case(tmp_path)
+    _write_json(
+        case_dir / "system" / "hydros.json",
+        {
+            "hydros": [
+                hydro_with_group(0, 0, downstream_id=1, travel_time_hours=360),
+                hydro_with_group(1, 0, downstream_id=2, filling={"start_stage_id": 1}),
+                hydro_with_group(2, 0),
+            ]
+        },
+    )
+    _write_json(
+        case_dir / "system" / "pumping_stations.json",
+        {
+            "pumping_stations": [
+                {"id": 0, "source_hydro_id": 1, "destination_hydro_id": 2}
+            ]
+        },
+    )
+    _write_hydro_bounds(
+        case_dir,
+        [(hydro, stage, 2.0 + hydro) for hydro in (0, 1, 2) for stage in (0, 1)],
+    )
+    keys = {
+        "stage_id": pa.array([0, 0, 0, 1, 1, 1], type=pa.int32()),
+        "block_id": pa.array([0] * 6, type=pa.int32()),
+        "hydro_id": pa.array([0, 1, 2] * 2, type=pa.int32()),
+    }
+    for scenario_id in _RANGE_SCENARIOS:
+        flow = pa.array(
+            [10.0 * (scenario_id + 1) + row for row in range(6)], type=pa.float64()
+        )
+        _write_partition(
+            case_dir,
+            "hydros",
+            scenario_id,
+            {
+                **keys,
+                "incremental_inflow_m3s": flow,
+                "inflow_nonnegativity_slack_m3s": pa.array([0.5] * 6),
+                "diverted_inflow_m3s": pa.array([0.0] * 6),
+                "outflow_m3s": flow,
+                "water_withdrawal_violation_pos_m3s": pa.array([0.0] * 6),
+                "water_withdrawal_violation_neg_m3s": pa.array([0.25] * 6),
+            },
+        )
+        _write_partition(
+            case_dir,
+            "pumping_stations",
+            scenario_id,
+            {
+                "stage_id": pa.array([0, 1], type=pa.int32()),
+                "block_id": pa.array([0, 0], type=pa.int32()),
+                "pumping_station_id": pa.array([0, 0], type=pa.int32()),
+                "pumped_flow_m3s": pa.array([1.0 + scenario_id, 2.0 + scenario_id]),
+            },
+        )
+    return case_dir
+
+
+def _derived_flows(
+    case_dir: Path, data: DashboardData, scenarios: ScenarioRange
+) -> pl.DataFrame:
+    return (
+        with_derived_hydro_flows(
+            scan_entity(case_dir, "hydros", scenarios=scenarios),
+            scan_entity(case_dir, "pumping_stations", scenarios=scenarios),
+            data.hydro_flow_inputs,
+        )
+        .collect(engine="streaming")
+        .sort("scenario_id", "stage_id", "block_id", "hydro_id")
+    )
+
+
+_RANGES = [
+    ((None, None), [0, 1, 2, 3]),
+    ((None, 1), [0]),
+    ((1, 3), [1, 2]),
+    ((3, None), [3]),
+]
+
+
+class TestScenarioRange:
+    @pytest.mark.parametrize(("scenarios", "expected"), _RANGES)
+    def test_a_scan_holds_the_scenarios_from_the_first_bound_up_to_the_second(
+        self, tmp_path: Path, scenarios: ScenarioRange, expected: list[int]
+    ) -> None:
+        lf = scan_entity(_write_range_case(tmp_path), "hydros", scenarios=scenarios)
+
+        ids = lf.select(pl.col("scenario_id").unique()).collect()["scenario_id"]
+        assert sorted(ids) == expected
+
+    def test_an_entity_without_output_is_an_empty_frame_over_any_range(
+        self, tmp_path: Path
+    ) -> None:
+        lf = scan_entity(_write_range_case(tmp_path), "thermals", scenarios=(1, 3))
+
+        assert lf.collect().is_empty()
+
+    @pytest.mark.parametrize(("scenarios", "expected"), _RANGES)
+    def test_the_derived_flows_of_a_range_equal_the_whole_case_over_it(
+        self, tmp_path: Path, scenarios: ScenarioRange, expected: list[int]
+    ) -> None:
+        case_dir = _write_range_case(tmp_path)
+        data = DashboardData.load(case_dir)
+
+        batch = _derived_flows(case_dir, data, scenarios)
+
+        whole = data.hydros_lf.collect().sort(
+            "scenario_id", "stage_id", "block_id", "hydro_id"
+        )
+        in_range = whole.filter(pl.col("scenario_id").is_in(expected))
+        assert {
+            "pumped_out_m3s",
+            "pumped_in_m3s",
+            "total_inflow_m3s",
+            "withdrawal_m3s",
+        } <= set(batch.columns)
+        assert_frame_equal(batch, in_range, rel_tol=1e-9, abs_tol=1e-9)
+
+    def test_the_derived_flows_of_a_range_read_no_other_partition_and_no_case_file(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_range_case(tmp_path)
+        data = DashboardData.load(case_dir)
+        expected = _derived_flows(case_dir, data, (1, 3))
+        # polars takes the schema from the first partition, so that one stays whole.
+        for entity in ("hydros", "pumping_stations"):
+            _partition(case_dir, entity, 3).write_bytes(b"not parquet")
+        for path in (*case_dir.glob("*.json"), *case_dir.glob("system/*.json")):
+            path.unlink()
+        (case_dir / "constraints" / "hydro_bounds.parquet").unlink()
+
+        with dx.collect() as found:
+            batch = _derived_flows(case_dir, data, (1, 3))
+
+        assert_frame_equal(batch, expected, rel_tol=1e-9, abs_tol=1e-9)
+        assert found == []
 
 
 class TestDashboardDataHoldsSubstructs:
@@ -1682,185 +1835,50 @@ class TestLoadStochasticDataFittedInflow:
         assert list(found) == []
 
 
-# ---------------------------------------------------------------------------
-# _load_policy_metadata: repoints the policy read onto the self-describing
-# manifest.bin checkpoint instead of the (now-gone) output/policy/metadata.json.
-# ---------------------------------------------------------------------------
-
-
-class TestLoadPolicyMetadataAbsent:
-    """An absent ``output/policy`` degrades to ``{}`` with no novomodelo import."""
-
-    def test_absent_policy_dir_returns_empty_without_importing_novomodelo(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+class TestDashboardBuildsWithoutNovomodelo:
+    @pytest.mark.parametrize("tree", [False, True])
+    def test_a_case_with_an_unreadable_policy_builds_without_importing_novomodelo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tree: bool
     ) -> None:
-        case_dir = tmp_path / "case"
-        (case_dir / "output").mkdir(parents=True)
+        from novomodelo_bridge.cli import app
 
+        case_dir = _build_full_case(tmp_path, tree=tree)
+        policy = case_dir / "output" / "policy"
+        policy.mkdir(parents=True, exist_ok=True)
+        (policy / "manifest.bin").write_bytes(b"not a policy checkpoint")
+        output_path = case_dir / "d.html"
+        imported: list[str] = []
         real_import = builtins.__import__
 
-        def _guarded_import(
+        def _recording_import(
             name: str,
             globals: Mapping[str, object] | None = None,
             locals: Mapping[str, object] | None = None,
             fromlist: Sequence[str] = (),
             level: int = 0,
         ) -> ModuleType:
-            if name == "novomodelo":
-                raise AssertionError(
-                    "novomodelo must not be imported when output/policy is absent"
-                )
+            if level == 0 and (name == "novomodelo" or name.startswith("novomodelo.")):
+                imported.append(name)
+                raise ModuleNotFoundError(name)
             return real_import(name, globals, locals, fromlist, level)
 
-        monkeypatch.setattr(builtins, "__import__", _guarded_import)
-
-        assert _load_policy_metadata(case_dir) == {}
-
-
-class TestLoadPolicyMetadataFailureDegrades:
-    """A failing ``novomodelo.results.load_policy`` degrades to ``{}`` + one warning.
-
-    Stubs ``sys.modules['novomodelo']`` (the ``fcf/bootstrap.py`` test convention)
-    so this exercises the failure path without a real novomodelo install or a
-    real checkpoint on disk.
-    """
-
-    def test_load_policy_raising_degrades_and_warns(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        case_dir = tmp_path / "case"
-        (case_dir / "output" / "policy").mkdir(parents=True)
-
-        def _raise_load_policy(*_args: object, **_kwargs: object) -> None:
-            raise RuntimeError("checkpoint format not recognized")
-
-        stub_novomodelo = SimpleNamespace(
-            results=SimpleNamespace(load_policy=_raise_load_policy)
+        monkeypatch.setattr(builtins, "__import__", _recording_import)
+        monkeypatch.setitem(sys.modules, "novomodelo", None)
+        result = CliRunner().invoke(
+            app, ["dashboard", str(case_dir), "--json", "-o", str(output_path)]
         )
-        monkeypatch.setitem(sys.modules, "novomodelo", stub_novomodelo)
 
-        with dx.collect() as collected:
-            result = _load_policy_metadata(case_dir)
-
-        assert result == {}
-        assert [(d.code, d.title) for d in collected] == [
-            ("report-file-unreadable", "output/policy could not be read")
+        assert imported == []
+        assert result.exit_code == 0, result.output
+        document = json.loads(result.stdout)
+        assert document["status"] == "ok"
+        assert "dashboard-tab-failed" not in [
+            d["code"] for d in document["diagnostics"]
         ]
-
-    def test_malformed_pool_state_dimension_degrades_and_warns(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A reloaded pool whose ``state_dimension`` is not int-able degrades to
-        ``{}`` rather than crashing: ``int(None)`` raises ``TypeError``, which is
-        in :data:`_POLICY_READ_FAILURE_TYPES`.
-        """
-        case_dir = tmp_path / "case"
-        (case_dir / "output" / "policy").mkdir(parents=True)
-
-        def _load_malformed(*_args: object, **_kwargs: object) -> dict:
-            return {"stage_cuts": [{"stage_id": 0, "state_dimension": None}]}
-
-        stub_novomodelo = SimpleNamespace(
-            results=SimpleNamespace(load_policy=_load_malformed)
-        )
-        monkeypatch.setitem(sys.modules, "novomodelo", stub_novomodelo)
-
-        with dx.collect() as collected:
-            result = _load_policy_metadata(case_dir)
-
-        assert result == {}
-        assert [(d.code, d.title) for d in collected] == [
-            ("report-file-unreadable", "output/policy could not be read")
+        assert "output/policy could not be read" not in [
+            d["title"] for d in document["diagnostics"]
         ]
-
-
-@requires_novomodelo_python
-@requires_writer_binding
-class TestLoadPolicyMetadataHappyPath:
-    """A real ``write_policy_checkpoint`` output yields the terminal
-    ``state_dimension``.
-
-    Mirrors ``decomp.fcf.capability``'s synthetic-checkpoint construction: a
-    minimal one-cut, one-pool checkpoint with ``state_dimension=7`` (a
-    slot count deliberately unlike the neighbouring fixtures' ``1``, so a
-    test that accidentally reads a wrong/default value fails loudly).
-    """
-
-    def test_state_dimension_extracted_from_real_checkpoint(
-        self, tmp_path: Path
-    ) -> None:
-        from novomodelo_bridge.decomp.fcf.bootstrap import TerminalManifest
-        from novomodelo_bridge.decomp.fcf.mapper import MappingResult
-        from novomodelo_bridge.decomp.fcf.writer import (
-            build_metadata,
-            build_stage_cuts_payload,
-            write_boundary_checkpoint,
-        )
-        from tests._fcf_fixtures import make_mapped_cut, pack_mapped_cuts
-
-        state_dimension = 7
-        manifest = TerminalManifest(
-            entity_manifest=tuple(
-                {
-                    "entity_type": 0,
-                    "entity_id": slot,
-                    "subindex": 0,
-                    "was_active": True,
-                }
-                for slot in range(state_dimension)
-            ),
-            state_dimension=state_dimension,
-            node_id=0,
-            graph_stage_id=0,
-            priced_state_date=20_261_101,
-            season_manifest={"cycle_code": 255, "n_seasons": 0, "hydro_orders": []},
-        )
-        mapping = MappingResult(
-            cuts=pack_mapped_cuts(
-                (
-                    make_mapped_cut(
-                        intercept=0.0,
-                        coefficients=tuple(0.0 for _ in range(state_dimension)),
-                        cut_id=0,
-                        iteration=0,
-                        forward_pass_index=0,
-                        is_active=True,
-                    ),
-                )
-            ),
-            dropped=(),
-        )
-        payload = build_stage_cuts_payload(
-            mapping,
-            manifest,
-            stage_id=0,
-            cost_scale_factor=1.0,
-            node_id=0,
-            graph_stage_id=0,
-            priced_state_date=manifest.priced_state_date,
-        )
-        metadata = build_metadata(
-            num_stages=1,
-            cost_scale_factor=1.0,
-            completed_iterations=0,
-            final_lower_bound=0.0,
-            max_iterations=0,
-            forward_passes=0,
-            warm_start_cuts=0,
-            rng_seed=0,
-            created_at="1970-01-01T00:00:00Z",
-        )
-
-        case_dir = tmp_path / "case"
-        write_boundary_checkpoint(case_dir / "output" / "policy", payload, metadata)
-
-        result = _load_policy_metadata(case_dir)
-
-        assert result == {"state_dimension": state_dimension}
+        assert output_path.is_file()
 
 
 class TestCutSelectionPerStage:

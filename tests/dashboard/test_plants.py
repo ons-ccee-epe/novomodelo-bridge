@@ -1,7 +1,7 @@
 """Unit tests for novomodelo_bridge.dashboard.tabs.plants.
 
-Covers module constants, can_render, _compute_hydro_percentiles,
-_build_hydro_json, build_hydro_explorer, _compute_thermal_percentiles,
+Covers module constants, can_render, the hydro and thermal percentiles,
+_build_hydro_json, build_hydro_explorer,
 _build_thermal_json, build_thermal_explorer, and render() sub-tab structure.
 Uses real polars/pandas objects; never calls render() with Plotly generation.
 """
@@ -11,20 +11,25 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
+from novomodelo_bridge.dashboard.tabs import plants
 from novomodelo_bridge.dashboard.tabs.plants import (
     TAB_ID,
     TAB_LABEL,
     TAB_ORDER,
+    _batched_hydro_values,
+    _batched_thermal_values,
     _build_hydro_json,
     _build_thermal_json,
-    _compute_hydro_percentiles,
-    _compute_thermal_percentiles,
+    _hydro_scenario_values,
+    _percentiles_across_scenarios,
+    _thermal_scenario_values,
     build_hydro_explorer,
     build_thermal_explorer,
     can_render,
@@ -35,7 +40,30 @@ from novomodelo_bridge.novomodelo.plant_bounds import (
     THERMAL_BOUND_COLUMNS,
     PlantBounds,
 )
-from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM
+from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from novomodelo_bridge.dashboard.data import DashboardData
+    from tests.dashboard.conftest import BatchedScans
+
+
+def _hydro_percentiles(
+    hydros_lf: pl.LazyFrame, bh_df: pl.DataFrame, *, weights: ScenarioWeights
+) -> pl.DataFrame:
+    return _percentiles_across_scenarios(
+        _hydro_scenario_values(hydros_lf, bh_df), "hydro_id", weights
+    )
+
+
+def _thermal_percentiles(
+    thermals_lf: pl.LazyFrame, bh_df: pl.DataFrame, *, weights: ScenarioWeights
+) -> pl.DataFrame:
+    return _percentiles_across_scenarios(
+        _thermal_scenario_values(thermals_lf, bh_df), "thermal_id", weights
+    )
+
 
 # ---------------------------------------------------------------------------
 # Data factories
@@ -174,28 +202,26 @@ def test_module_constants() -> None:
 
 def test_can_render_true_when_simulation_available() -> None:
     data = MagicMock()
-    data.scenario_weights = UNIFORM
     data.simulation_available = True
     assert can_render(data) is True
 
 
 def test_can_render_false_when_simulation_missing() -> None:
     data = MagicMock()
-    data.scenario_weights = UNIFORM
     data.simulation_available = False
     assert can_render(data) is False
 
 
 # ---------------------------------------------------------------------------
-# 3. _compute_hydro_percentiles
+# 3. hydro percentiles
 # ---------------------------------------------------------------------------
 
 
-def test_compute_hydro_percentiles_returns_correct_columns() -> None:
+def test_hydro_percentiles_returns_correct_columns() -> None:
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, n_blocks=1, hydro_ids=[0, 1])
     bh_df = _make_bh_df(n_stages=2, n_blocks=1)
 
-    result = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
+    result = _hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
 
     assert isinstance(result, pl.DataFrame)
     # Should have hydro_id and stage_id columns
@@ -211,22 +237,22 @@ def test_compute_hydro_percentiles_returns_correct_columns() -> None:
             assert f"{var}_{sfx}" in result.columns, f"Missing column: {var}_{sfx}"
 
 
-def test_compute_hydro_percentiles_correct_row_count() -> None:
+def test_hydro_percentiles_correct_row_count() -> None:
     """2 hydros x 2 stages = 4 rows."""
     hydros_lf = _make_hydros_lf(n_scenarios=3, n_stages=2, n_blocks=1, hydro_ids=[0, 1])
     bh_df = _make_bh_df(n_stages=2, n_blocks=1)
 
-    result = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
+    result = _hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
 
     assert len(result) == 4  # 2 hydros x 2 stages
 
 
-def test_compute_hydro_percentiles_p50_between_p10_p90() -> None:
+def test_hydro_percentiles_p50_between_p10_p90() -> None:
     """P50 must be between P10 and P90 for each row and variable."""
     hydros_lf = _make_hydros_lf(n_scenarios=5, n_stages=2, n_blocks=1, hydro_ids=[0])
     bh_df = _make_bh_df(n_stages=2, n_blocks=1)
 
-    result = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
+    result = _hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
 
     for var in ["generation_mw", "storage_final_hm3"]:
         p10_col = f"{var}_p10"
@@ -250,7 +276,7 @@ def test_compute_hydro_percentiles_p50_between_p10_p90() -> None:
 def _hydro_entry(bounds: pl.DataFrame, n_stages: int = 3) -> dict[str, Any]:
     """Plant 0's entry of the hydro JSON built over *bounds*."""
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=n_stages, hydro_ids=[0])
-    percentiles = _compute_hydro_percentiles(
+    percentiles = _hydro_percentiles(
         hydros_lf, _make_bh_df(n_stages=n_stages), weights=UNIFORM
     )
     hydro_data, _ = _build_hydro_json(
@@ -329,7 +355,7 @@ def test_build_hydro_json_with_bounds_has_stor_keys() -> None:
     hydro_meta = _make_hydro_meta([0, 1])
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, hydro_ids=[0, 1])
     bh_df = _make_bh_df(n_stages=2)
-    percentiles = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
+    percentiles = _hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
     stages = sorted(percentiles["stage_id"].unique().to_list())
 
     hydro_data, xlabels = _build_hydro_json(
@@ -366,7 +392,7 @@ def test_build_hydro_json_sorted_alphabetically() -> None:
     # Plant 0 = "Agua Vermelha", Plant 1 = "Barra Grande"
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, hydro_ids=[0, 1])
     bh_df = _make_bh_df(n_stages=2)
-    percentiles = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
+    percentiles = _hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
     stages = sorted(percentiles["stage_id"].unique().to_list())
 
     hydro_data, _ = _build_hydro_json(
@@ -387,7 +413,7 @@ def test_build_hydro_json_outflow_is_turbined_plus_spillage() -> None:
     hydro_meta = _make_hydro_meta([0])
     hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=3, hydro_ids=[0])
     bh_df = _make_bh_df(n_stages=3)
-    percentiles = _compute_hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
+    percentiles = _hydro_percentiles(hydros_lf, bh_df, weights=UNIFORM)
     stages = sorted(percentiles["stage_id"].unique().to_list())
 
     hydro_data, _ = _build_hydro_json(
@@ -412,11 +438,12 @@ def test_build_hydro_json_outflow_is_turbined_plus_spillage() -> None:
 def test_build_hydro_explorer_empty_meta_returns_no_data_paragraph() -> None:
     result = build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=pl.LazyFrame(),
+        hydro_values=_hydro_scenario_values(
+            pl.LazyFrame(), pl.DataFrame({"stage_id": [], "block_id": [], "_bh": []})
+        ),
         hydro_meta={},
         bus_names={},
         stage_dates={},
-        bh_df=pl.DataFrame({"stage_id": [], "block_id": [], "_bh": []}),
         bounds=_NO_PLANT_BOUNDS.hydro,
     )
     assert result == "<p>No hydro plant data available.</p>"
@@ -435,11 +462,10 @@ def test_build_hydro_explorer_normal_contains_expected_ids() -> None:
 
     html = build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(hydros_lf, bh_df),
         hydro_meta=hydro_meta,
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"},
-        bh_df=bh_df,
         bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 3}),
     )
 
@@ -482,11 +508,12 @@ def _normal_hydro_explorer_html(
         )
     return build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(
+            hydros_lf, _make_bh_df(n_stages=3, n_blocks=1)
+        ),
         hydro_meta=_make_hydro_meta([0, 1]),
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"},
-        bh_df=_make_bh_df(n_stages=3, n_blocks=1),
         bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 3})
         if bounds is None
         else bounds,
@@ -744,11 +771,10 @@ def _single_stage_explorer_html(
     ).with_columns(**columns)
     return build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(hydros_lf, bh_df),
         hydro_meta=_make_hydro_meta([0]),
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01"},
-        bh_df=bh_df,
         bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS]}),
     )
 
@@ -839,11 +865,10 @@ def test_build_hydro_explorer_has_two_table_rows() -> None:
 
     html = build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(hydros_lf, bh_df),
         hydro_meta=hydro_meta,
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={},
-        bh_df=bh_df,
         bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
@@ -864,11 +889,10 @@ def test_build_hydro_explorer_rows_sorted_alphabetically() -> None:
 
     html = build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(hydros_lf, bh_df),
         hydro_meta=hydro_meta,
         bus_names={},
         stage_dates={},
-        bh_df=bh_df,
         bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
@@ -887,11 +911,10 @@ def test_build_hydro_explorer_bounds_json_embedded() -> None:
 
     html = build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(hydros_lf, bh_df),
         hydro_meta=hydro_meta,
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
-        bh_df=bh_df,
         bounds=_bounds(HYDRO_BOUND_COLUMNS, {0: [_PLANT_BOUNDS] * 2}),
     )
 
@@ -908,11 +931,10 @@ def test_build_hydro_explorer_empty_bounds_skips_bound_keys() -> None:
 
     html = build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(hydros_lf, bh_df),
         hydro_meta=hydro_meta,
         bus_names={0: "Bus-A"},
         stage_dates={},
-        bh_df=bh_df,
         bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
@@ -973,18 +995,18 @@ def _make_thermal_meta(thermal_ids: list[int] | None = None) -> dict[int, dict]:
 
 
 # ---------------------------------------------------------------------------
-# 7. _compute_thermal_percentiles
+# 7. thermal percentiles
 # ---------------------------------------------------------------------------
 
 
-def test_compute_thermal_percentiles_returns_correct_columns() -> None:
+def test_thermal_percentiles_returns_correct_columns() -> None:
     """Output must have thermal_id, stage_id, and p10/p50/p90 for all 3 metrics."""
     thermals_lf = _make_thermals_lf(
         n_scenarios=2, n_stages=2, n_blocks=1, thermal_ids=[0, 1]
     )
     bh_df = _make_bh_df(n_stages=2, n_blocks=1)
 
-    result = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
+    result = _thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
 
     assert isinstance(result, pl.DataFrame)
     assert "thermal_id" in result.columns
@@ -994,26 +1016,26 @@ def test_compute_thermal_percentiles_returns_correct_columns() -> None:
             assert f"{var}_{sfx}" in result.columns, f"Missing column: {var}_{sfx}"
 
 
-def test_compute_thermal_percentiles_correct_row_count() -> None:
+def test_thermal_percentiles_correct_row_count() -> None:
     """2 thermals x 2 stages = 4 rows."""
     thermals_lf = _make_thermals_lf(
         n_scenarios=3, n_stages=2, n_blocks=1, thermal_ids=[0, 1]
     )
     bh_df = _make_bh_df(n_stages=2, n_blocks=1)
 
-    result = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
+    result = _thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
 
     assert len(result) == 4  # 2 thermals x 2 stages
 
 
-def test_compute_thermal_percentiles_p50_between_p10_p90() -> None:
+def test_thermal_percentiles_p50_between_p10_p90() -> None:
     """P50 must be between P10 and P90 for each row."""
     thermals_lf = _make_thermals_lf(
         n_scenarios=5, n_stages=2, n_blocks=1, thermal_ids=[0]
     )
     bh_df = _make_bh_df(n_stages=2, n_blocks=1)
 
-    result = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
+    result = _thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
 
     for var in ["generation_mw", "generation_cost", "generation_mwh"]:
         for row in result.iter_rows(named=True):
@@ -1039,7 +1061,7 @@ def _two_block_thermal_p50(column: str, values: tuple[float, float]) -> float:
     bh_df = pl.DataFrame(
         {"stage_id": [0, 0], "block_id": [0, 1], "_bh": [100.0, 300.0]}
     )
-    result = _compute_thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
+    result = _thermal_percentiles(thermals_lf, bh_df, weights=UNIFORM)
     return result[f"{column}_p50"].item()
 
 
@@ -1062,7 +1084,7 @@ def test_the_thermal_power_is_the_hours_weighted_mean_of_the_stage_blocks() -> N
 
 def _thermal_entries(bounds: pl.DataFrame, thermal_ids: list[int]) -> dict[str, dict]:
     thermals_lf = _make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=thermal_ids)
-    percentiles = _compute_thermal_percentiles(
+    percentiles = _thermal_percentiles(
         thermals_lf, _make_bh_df(n_stages=2), weights=UNIFORM
     )
     thermal_data, _ = _build_thermal_json(
@@ -1130,12 +1152,13 @@ def test_build_thermal_json_empty_bounds() -> None:
 def test_build_thermal_explorer_empty_meta_returns_no_data_paragraph() -> None:
     result = build_thermal_explorer(
         weights=UNIFORM,
-        thermals_lf=pl.LazyFrame(),
+        thermal_values=_thermal_scenario_values(
+            pl.LazyFrame(), pl.DataFrame({"stage_id": [], "block_id": [], "_bh": []})
+        ),
         thermal_meta={},
         bus_names={},
         stage_dates={},
         bounds=_NO_PLANT_BOUNDS.thermal,
-        bh_df=pl.DataFrame({"stage_id": [], "block_id": [], "_bh": []}),
     )
     assert result == "<p>No thermal plant data available.</p>"
 
@@ -1155,12 +1178,11 @@ def test_build_thermal_explorer_normal_contains_expected_ids() -> None:
 
     html = build_thermal_explorer(
         weights=UNIFORM,
-        thermals_lf=thermals_lf,
+        thermal_values=_thermal_scenario_values(thermals_lf, bh_df),
         thermal_meta=thermal_meta,
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"},
         bounds=_bounds(THERMAL_BOUND_COLUMNS, {0: [{"max_generation_mw": 500.0}] * 3}),
-        bh_df=bh_df,
     )
 
     # Table structure
@@ -1186,12 +1208,11 @@ def test_build_thermal_explorer_has_two_table_rows() -> None:
 
     html = build_thermal_explorer(
         weights=UNIFORM,
-        thermals_lf=thermals_lf,
+        thermal_values=_thermal_scenario_values(thermals_lf, bh_df),
         thermal_meta=thermal_meta,
         bus_names={0: "Bus-A", 1: "Bus-B"},
         stage_dates={},
         bounds=_NO_PLANT_BOUNDS.thermal,
-        bh_df=bh_df,
     )
 
     tbody_start = html.find('id="tt-tbody"')
@@ -1210,12 +1231,11 @@ def test_build_thermal_explorer_rows_sorted_alphabetically() -> None:
 
     html = build_thermal_explorer(
         weights=UNIFORM,
-        thermals_lf=thermals_lf,
+        thermal_values=_thermal_scenario_values(thermals_lf, bh_df),
         thermal_meta=thermal_meta,
         bus_names={},
         stage_dates={},
         bounds=_NO_PLANT_BOUNDS.thermal,
-        bh_df=bh_df,
     )
 
     pos_angra = html.find("Angra 1")
@@ -1230,30 +1250,9 @@ def test_build_thermal_explorer_rows_sorted_alphabetically() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_render_contains_subtab_structure() -> None:
+def test_render_contains_subtab_structure(scenario_data: DashboardData) -> None:
     """render() output must contain sub-tab group, panel IDs, and switchSubTab."""
-    # Build real polars LazyFrames for both hydro and thermal
-    hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, n_blocks=1, hydro_ids=[0])
-    thermals_lf = _make_thermals_lf(
-        n_scenarios=2, n_stages=2, n_blocks=1, thermal_ids=[0]
-    )
-    bh_df = _make_bh_df(n_stages=2, n_blocks=1)
-    hydro_meta = _make_hydro_meta([0])
-    thermal_meta = _make_thermal_meta([0])
-
-    data = MagicMock()
-
-    data.scenario_weights = UNIFORM
-    data.hydros_lf = hydros_lf
-    data.thermals_lf = thermals_lf
-    data.bh_df = bh_df
-    data.hydro_meta = hydro_meta
-    data.thermal_meta = thermal_meta
-    data.bus_names = {0: "Bus-A"}
-    data.stage_dates = {0: "2024-01-01", 1: "2024-02-01"}
-    data.plant_bounds = _NO_PLANT_BOUNDS
-
-    html = render(data)
+    html = render(scenario_data)
 
     # Sub-tab group wrapper
     assert 'data-subtab-group="plants-explorer"' in html
@@ -1281,49 +1280,17 @@ def test_render_contains_subtab_structure() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_render_band_toggle_checkbox() -> None:
+def test_render_band_toggle_checkbox(scenario_data: DashboardData) -> None:
     """render() HTML must contain the pe-band-toggle checkbox and its label."""
-    hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, n_blocks=1, hydro_ids=[0])
-    bh_df = _make_bh_df(n_stages=2, n_blocks=1)
-    hydro_meta = _make_hydro_meta([0])
-
-    data = MagicMock()
-
-    data.scenario_weights = UNIFORM
-    data.hydros_lf = hydros_lf
-    data.thermals_lf = pl.LazyFrame()
-    data.bh_df = bh_df
-    data.hydro_meta = hydro_meta
-    data.thermal_meta = {}
-    data.bus_names = {0: "Bus-A"}
-    data.stage_dates = {0: "2024-01-01", 1: "2024-02-01"}
-    data.plant_bounds = _NO_PLANT_BOUNDS
-
-    html = render(data)
+    html = render(scenario_data)
 
     assert 'id="pe-band-toggle"' in html
     assert "Show p10-p90" in html
 
 
-def test_render_band_toggle_js_variable() -> None:
+def test_render_band_toggle_js_variable(scenario_data: DashboardData) -> None:
     """render() HTML must contain the _peBandVisible JS variable declaration."""
-    hydros_lf = _make_hydros_lf(n_scenarios=2, n_stages=2, n_blocks=1, hydro_ids=[0])
-    bh_df = _make_bh_df(n_stages=2, n_blocks=1)
-    hydro_meta = _make_hydro_meta([0])
-
-    data = MagicMock()
-
-    data.scenario_weights = UNIFORM
-    data.hydros_lf = hydros_lf
-    data.thermals_lf = pl.LazyFrame()
-    data.bh_df = bh_df
-    data.hydro_meta = hydro_meta
-    data.thermal_meta = {}
-    data.bus_names = {0: "Bus-A"}
-    data.stage_dates = {0: "2024-01-01", 1: "2024-02-01"}
-    data.plant_bounds = _NO_PLANT_BOUNDS
-
-    html = render(data)
+    html = render(scenario_data)
 
     assert "var _peBandVisible = true" in html
 
@@ -1336,11 +1303,10 @@ def test_render_hydro_detail_respects_band_var() -> None:
 
     html = build_hydro_explorer(
         weights=UNIFORM,
-        hydros_lf=hydros_lf,
+        hydro_values=_hydro_scenario_values(hydros_lf, bh_df),
         hydro_meta=hydro_meta,
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
-        bh_df=bh_df,
         bounds=_NO_PLANT_BOUNDS.hydro,
     )
 
@@ -1361,12 +1327,11 @@ def test_render_thermal_detail_respects_band_var() -> None:
 
     html = build_thermal_explorer(
         weights=UNIFORM,
-        thermals_lf=thermals_lf,
+        thermal_values=_thermal_scenario_values(thermals_lf, bh_df),
         thermal_meta=thermal_meta,
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
         bounds=_NO_PLANT_BOUNDS.thermal,
-        bh_df=bh_df,
     )
 
     render_start = html.find("function renderThermalDetail")
@@ -1394,12 +1359,14 @@ def _hydro_charts(html: str) -> dict[str, dict]:
 def _thermal_explorer_html() -> str:
     return build_thermal_explorer(
         weights=UNIFORM,
-        thermals_lf=_make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=[0]),
+        thermal_values=_thermal_scenario_values(
+            _make_thermals_lf(n_scenarios=2, n_stages=2, thermal_ids=[0]),
+            _make_bh_df(n_stages=2),
+        ),
         thermal_meta=_make_thermal_meta([0]),
         bus_names={0: "Bus-A"},
         stage_dates={0: "2024-01-01", 1: "2024-02-01"},
         bounds=_NO_PLANT_BOUNDS.thermal,
-        bh_df=_make_bh_df(n_stages=2),
     )
 
 
@@ -1478,3 +1445,35 @@ def test_the_bound_lines_are_drawn_when_any_stage_has_a_value() -> None:
         assert not re.search(r"return\s+\w+\s*>\s*0", detail)
     assert re.search(r"return\s+\w+\s*!==\s*null", hydro_detail)
     assert len(re.findall(r"return\s+\w+\s*!==\s*null", thermal_detail)) == 2
+
+
+@pytest.mark.parametrize(
+    ("batched_values", "scenario_values", "plant_key", "entity"),
+    [
+        (_batched_hydro_values, _hydro_scenario_values, "hydro_id", "hydros"),
+        (_batched_thermal_values, _thermal_scenario_values, "thermal_id", "thermals"),
+    ],
+    ids=["hydro", "thermal"],
+)
+def test_the_percentiles_do_not_change_with_the_batch_size(
+    scenario_data: DashboardData,
+    batched_scans: BatchedScans,
+    batched_values: Callable[[DashboardData], pl.LazyFrame],
+    scenario_values: Callable[[pl.LazyFrame, pl.DataFrame], pl.LazyFrame],
+    plant_key: str,
+    entity: str,
+) -> None:
+    scanned = batched_scans.record(plants)
+
+    batched = batched_values(scenario_data)
+
+    assert scanned[entity] == batched_scans.ranges
+    whole = scenario_values(getattr(scenario_data, f"{entity}_lf"), scenario_data.bh_df)
+    assert_frame_equal(
+        _percentiles_across_scenarios(
+            batched, plant_key, scenario_data.scenario_weights
+        ),
+        _percentiles_across_scenarios(whole, plant_key, scenario_data.scenario_weights),
+        rel_tol=1e-9,
+        abs_tol=1e-9,
+    )

@@ -78,6 +78,12 @@ links are cobre-bridge's.
   history and simulated inflow statistics and says what is missing. Rerun
   `dashboard`.
 
+### Removed
+
+- **`dashboard` no longer reads `output/policy` or shows Policy states in the
+  Overview tab**: reading the policy's cuts got it killed for lack of memory on
+  a case with a large `output/policy`.
+
 ### Fixed
 
 - **`convert decomp` and `check decomp` warn when the `FC` records of
@@ -88,6 +94,9 @@ links are cobre-bridge's.
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
   only from its first machine's entry; reconvert and rerun novomodelo.
+- **`dashboard`, `compare decomp` and `compare novomodelo` give the same
+  percentile bands on every run of a case with scenario probabilities**: they
+  could differ between two runs of the same case. Rerun the command.
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for
