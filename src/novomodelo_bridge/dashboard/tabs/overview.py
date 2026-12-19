@@ -345,7 +345,6 @@ def _render_metric_cards(
     data: DashboardData, generation: Mapping[str, pl.LazyFrame]
 ) -> str:
     """Render the four key-metric cards."""
-    # Expected cost (NPV)
     if data.costs.empty:
         cost_value_str = "N/A"
     else:
@@ -487,7 +486,7 @@ def _generation_by_stage(data: DashboardData) -> dict[str, pl.LazyFrame]:
             summed,
             data.scenario_ids,
             rows_per_scenario=data.bh_df.height
-            * max(len(data.hydro_meta), len(data.thermal_meta)),
+            * max(len(data.hydro_meta), len(data.thermal_meta), len(data.ncs_bus_map)),
         )
 
     return {
