@@ -3,11 +3,13 @@
 Covers the three scalar mnemonics (``PROESP``/``PERHID``/``JUSMED``, flowing
 through the existing scalar-override machinery), the ``COTVOL`` polynomial
 (the fifth, multi-row-per-plant shape, via ``_read_polynomial_overrides``),
+the plants a dated ``COTVOL`` selects under the cadastro range precondition,
 and the resulting per-stage, full-range equivalent productivity
 (``_equivalent_productivity_mw_per_m3s``) both ``convert_energy_
 productivity`` and ``convert_hydro_group_availability`` consume. Tier-1
 only: synthetic ``_FakeDadger``/``_StubDadger`` doubles and a synthetic
-``build_operative_calendar``, no real deck.
+``build_operative_calendar``, plus the committed DECOMP mini-deck for the
+selection; no real deck.
 """
 
 from __future__ import annotations
@@ -18,7 +20,14 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
-from idecomp.decomp.modelos.dadger import ACCOTVOL, ACJUSMED, ACPERHID, ACPROESP
+from idecomp.decomp.modelos.dadger import (
+    ACCOTVOL,
+    ACJUSMED,
+    ACPERHID,
+    ACPROESP,
+    ACVOLMAX,
+    ACVOLMIN,
+)
 
 from novomodelo_bridge.core.productivity import apply_hydraulic_loss, mean_cota
 from novomodelo_bridge.decomp.converters.cadastro import (
@@ -37,6 +46,7 @@ from tests.conftest import make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
 
 if TYPE_CHECKING:
+    from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
 
@@ -98,6 +108,7 @@ def _plant_row(
     submercado: int = 1,
     jusante: int = 0,
     name: str = "PLANT",
+    vref: float | None = None,
 ) -> dict:
     """One synthetic ``hidr`` row — every column the tests below touch."""
     row: dict = {
@@ -121,6 +132,8 @@ def _plant_row(
     }
     for i, a in enumerate(cota):
         row[f"a{i}_volume_cota"] = a
+    if vref is not None:
+        row["volume_referencia"] = vref
     return row
 
 
@@ -324,6 +337,145 @@ def test_cotvol_out_of_horizon_reported_not_dropped() -> None:
     )
     assert records == {}
     assert out_of_horizon == [OutOfHorizon(1, "cota_volume", 10, 2026)] * 5
+
+
+# ---------------------------------------------------------------------------
+# The plants a dated AC COTVOL selects, and the range precondition.
+# ---------------------------------------------------------------------------
+
+
+def _cotvol_rows(code: int, mes: str | float, ano: float) -> pd.DataFrame:
+    """A constant-level ``ACCOTVOL`` group for plant *code* dated ``(mes, ano)``."""
+    return pd.DataFrame(
+        [
+            {
+                "codigo_usina": code,
+                "ordem": ordem,
+                "coeficiente": 90.0 if ordem == 1 else 0.0,
+                "mes": mes,
+                "semana": float("nan"),
+                "ano": ano,
+            }
+            for ordem in range(1, 6)
+        ]
+    )
+
+
+def test_dated_cotvol_with_reference_volume_in_range_is_selected() -> None:
+    """``MAR`` precedes the July horizon, so it resolves to stage 0 exactly
+    like a blank ``mes``, yet it is dated; ``volume_referencia`` at
+    ``volume_maximo`` is inside the range. A reservoir is selected too: the
+    selection reads the ``AC``, not ``tipo_regulacao``."""
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=100.0, vmax=200.0, tipo_regulacao="M", vref=200.0)}
+    )
+    dadger = _FakeDadger({ACCOTVOL: _cotvol_rows(1, "MAR", 2026.0)})
+
+    effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert effective.dated_cota_codes == frozenset({1})
+    assert 1 not in effective.dated_cota_excluded
+
+
+@pytest.mark.parametrize("vref", [100.0 * (1 - 1e-12), 200.0 * (1 + 1e-12)])
+def test_reference_volume_within_float_noise_of_the_range_is_inside(
+    vref: float,
+) -> None:
+    hidr = _hidr_frame({1: _plant_row(vmin=100.0, vmax=200.0, vref=vref)})
+    dadger = _FakeDadger({ACCOTVOL: _cotvol_rows(1, "AGO", 2026.0)})
+
+    effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert effective.dated_cota_codes == frozenset({1})
+
+
+def test_undated_cotvol_selects_nothing_but_still_overrides_the_polynomial() -> None:
+    hidr = _hidr_frame(
+        {
+            135: _plant_row(
+                vmin=56.0, vmax=89.0, cota=(10.0, 1.0, 0.0, 0.0, 0.0), vref=89.0
+            )
+        }
+    )
+    dadger = _FakeDadger({ACCOTVOL: _cotvol_rows(135, float("nan"), float("nan"))})
+
+    effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert 135 not in effective.dated_cota_codes
+    assert 135 not in effective.dated_cota_excluded
+    assert effective.cota_polynomial(135, 0) == (90.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def test_runofriver_volmin_equal_to_volmax_without_cotvol_selects_nothing() -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=100.0, vmax=200.0, tipo_regulacao="D", vref=150.0)}
+    )
+    lock = pd.DataFrame(
+        [
+            {
+                "codigo_usina": 1,
+                "volume": 150.0,
+                "mes": "AGO",
+                "semana": 1.0,
+                "ano": 2026.0,
+            }
+        ]
+    )
+    dadger = _FakeDadger({ACVOLMIN: lock, ACVOLMAX: lock})
+
+    effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert effective.value(1, "volume_minimo", 2) == 150.0
+    assert effective.value(1, "volume_maximo", 2) == 150.0
+    assert effective.dated_cota_codes == frozenset()
+    assert effective.dated_cota_excluded == {}
+
+
+def test_cotvol_dated_past_the_horizon_selects_nothing_and_stays_reported() -> None:
+    hidr = _hidr_frame({1: _plant_row(vmin=100.0, vmax=200.0, vref=200.0)})
+    dadger = _FakeDadger({ACCOTVOL: _cotvol_rows(1, "OUT", 2026.0)})
+
+    effective, report = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert 1 not in effective.dated_cota_codes
+    assert 1 not in effective.dated_cota_excluded
+    assert OutOfHorizon(1, "cota_volume", 10, 2026) in report.out_of_horizon
+
+
+@pytest.mark.parametrize(
+    ("vmin", "vmax", "vref", "cause"),
+    [
+        (150.0, 150.0, 150.0, "degenerate cadastro range"),
+        (100.0, 200.0, 0.0, "missing reference volume"),
+        (100.0, 200.0, 250.0, "reference volume outside the cadastro range"),
+    ],
+)
+def test_dated_cotvol_failing_the_range_precondition_is_excluded_with_its_cause(
+    vmin: float, vmax: float, vref: float, cause: str
+) -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=vmin, vmax=vmax, tipo_regulacao="D", vref=vref)}
+    )
+    dadger = _FakeDadger({ACCOTVOL: _cotvol_rows(1, "AGO", 2026.0)})
+
+    effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert effective.dated_cota_excluded == {1: cause}
+    assert 1 not in effective.dated_cota_codes
+
+
+def test_mini_deck_selects_its_dated_cotvol_plants(
+    decomp_mini_case: DecompCase,
+) -> None:
+    """The deck's dated ``AC COTVOL`` plants (JIRAU, STO ANTONIO, BELO MONTE,
+    PIMENTAL) all hold ``volume_referencia`` in range; the locked reservoirs
+    135 and 311 carry an undated ``COTVOL`` and stay out."""
+    effective, _ = build_effective_cadastro(
+        decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
+    )
+
+    assert effective.dated_cota_codes == frozenset({285, 287, 288, 314})
+    assert effective.dated_cota_excluded == {}
 
 
 # ---------------------------------------------------------------------------

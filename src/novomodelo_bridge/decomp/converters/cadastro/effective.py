@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
+from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.converters.cadastro.overrides import (
     AcRegisters,
     DiversionChannel,
@@ -33,6 +34,11 @@ from novomodelo_bridge.decomp.converters.cadastro.overrides import (
     _read_machine_set_overrides,
     _read_polynomial_overrides,
     _read_scalar_overrides,
+    ac_frame,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_resolution import (
+    _parse_month,
+    resolve_effective_stage,
 )
 
 #: The ``hidr.dat`` evaporation coefficient column of each calendar month,
@@ -63,6 +69,14 @@ class EffectiveCadastro:
     :func:`_forward_fill_series`. A ``(code, param)`` pair absent from
     *stage_varying* has no override and falls through to *base* for every
     stage.
+
+    ``dated_cota_codes`` is the one selection of the plants whose ``AC
+    COTVOL`` is treated stage by stage, whatever their ``tipo_regulacao``: an
+    in-horizon ``COTVOL`` with a non-blank date, and a base range with
+    ``volume_minimo < volume_maximo`` that holds ``volume_referencia``.
+    ``dated_cota_excluded`` maps each plant with such a ``COTVOL`` whose base
+    range fails that precondition to the cause; it keeps the base treatment
+    and the caller reports it. The two key sets are disjoint.
     """
 
     base: pd.DataFrame
@@ -78,6 +92,8 @@ class EffectiveCadastro:
     cota_polynomials: Mapping[int, tuple[tuple[float, ...], ...]] = field(
         default_factory=dict
     )
+    dated_cota_codes: frozenset[int] = field(default_factory=frozenset)
+    dated_cota_excluded: Mapping[int, str] = field(default_factory=dict)
     downstream_links: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     inflow_gauges: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     coupling_gauges: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
@@ -646,6 +662,51 @@ def _evaporation_series(
     return series
 
 
+def _dated_cota_selection(
+    dadger: AcRegisters, calendar: Sequence[OperativeStage], base: pd.DataFrame
+) -> tuple[frozenset[int], dict[int, str]]:
+    """The :class:`EffectiveCadastro` ``dated_cota_codes`` and
+    ``dated_cota_excluded`` of *dadger*'s ``AC COTVOL`` rows.
+
+    A date is read off each row's own ``mes``, never off
+    :attr:`EffectiveCadastro.cota_polynomials`, where a blank ``mes`` and a
+    first-month date both land on stage 0. The range is *base*'s, not the
+    ``AC VOLMIN``/``VOLMAX``-effective one, and ``volume_referencia`` is valid
+    as :func:`effective_storage_range` reads it.
+    """
+    table = ac_frame(dadger, ACCOTVOL)
+    if not isinstance(table, pd.DataFrame) or table.empty:
+        return frozenset(), {}
+    dated = {
+        int(row["codigo_usina"])
+        for _, row in table.iterrows()
+        if _parse_month(row["mes"]) is not None
+        and resolve_effective_stage(row["mes"], row["semana"], row["ano"], calendar)
+        is not None
+    }
+    selected: set[int] = set()
+    excluded: dict[int, str] = {}
+    for code in sorted(dated):
+        _require_cadastro_row(base, code)
+        row = base.loc[code]
+        vmin = float(row["volume_minimo"])
+        vmax = float(row["volume_maximo"])
+        vol_ref = row.get("volume_referencia")
+        if not vmin < vmax:
+            excluded[code] = "degenerate cadastro range"
+        elif vol_ref is None or pd.isna(vol_ref) or vol_ref <= 0:
+            excluded[code] = "missing reference volume"
+        elif not (
+            vmin - relative_tolerance(vmin)
+            <= vol_ref
+            <= vmax + relative_tolerance(vmax)
+        ):
+            excluded[code] = "reference volume outside the cadastro range"
+        else:
+            selected.add(code)
+    return frozenset(selected), excluded
+
+
 def build_effective_cadastro(
     dadger: AcRegisters,
     hidr: pd.DataFrame,
@@ -688,7 +749,11 @@ def build_effective_cadastro(
     (the fifth, multi-row-per-plant shape): sparse by plant code, seeded from
     the base ``a{0..4}_volume_cota`` columns and densified the same way as
     every other per-stage series, one full 5-coefficient polynomial per
-    stage rather than one scalar.
+    stage rather than one scalar. ``dated_cota_codes``/``dated_cota_excluded``
+    split the plants with a dated ``AC COTVOL`` by the base range
+    precondition, from the same ``AC COTVOL`` rows: the per-stage selection
+    and its exclusions, which the caller diagnoses (see
+    :class:`EffectiveCadastro`).
 
     Also builds ``downstream_links``/``inflow_gauges`` from
     :func:`_read_keyed_overrides`: sparse by plant
@@ -720,6 +785,9 @@ def build_effective_cadastro(
         machine-set override.
     """
     overrides = _read_ac_overrides(dadger, calendar)
+    dated_cota_codes, dated_cota_excluded = _dated_cota_selection(
+        dadger, calendar, hidr
+    )
     n_stages = len(calendar)
     effective = EffectiveCadastro(
         base=hidr,
@@ -741,6 +809,8 @@ def build_effective_cadastro(
             ),
             n_stages,
         ),
+        dated_cota_codes=dated_cota_codes,
+        dated_cota_excluded=dated_cota_excluded,
         downstream_links=_plant_series(
             hidr,
             overrides.topology,

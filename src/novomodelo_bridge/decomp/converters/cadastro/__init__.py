@@ -1,7 +1,8 @@
 """AC-override ingestion, the per-stage-effective cadastro view, and its findings.
 
 Thin facade — defines nothing itself; re-exports the public API from
-:mod:`.stage_resolution`, :mod:`.overrides`, :mod:`.effective`, :mod:`.findings`.
+:mod:`.stage_resolution`, :mod:`.overrides`, :mod:`.effective`, :mod:`.findings`,
+:mod:`.stage_volume`.
 """
 
 from __future__ import annotations
@@ -86,4 +87,16 @@ from novomodelo_bridge.decomp.converters.cadastro.overrides import (
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_resolution import (
     resolve_effective_stage as resolve_effective_stage,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    COTA_TOLERANCE_M as COTA_TOLERANCE_M,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    StageVolume as StageVolume,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    plant_stage_volumes as plant_stage_volumes,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    resolve_stage_volume as resolve_stage_volume,
 )
