@@ -35,9 +35,9 @@ function gapTableOpen(row) {
         </select>
         <div class="plant-info" id="hydro-info"></div>
     </div>
-    <div class="chart-grid"><div class="chart-card"><div id="hydro-chart-storage-final-hm3" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-generation-mw" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-turbined-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-productivity-mw-per-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-spillage-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-outflow-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-inflow-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-total-inflow-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-evaporation-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-withdrawal-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-water-value-per-hm3" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-stored-energy-initial-mwh" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-stored-energy-final-mwh" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-incremental-inflow-energy-mw" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-water-withdrawal-violation-neg-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-water-withdrawal-violation-pos-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-inflow-nonnegativity-slack-m3s" style="width:100%;height:350px;"></div></div></div>
+    <div class="chart-grid"><div class="chart-card"><div id="hydro-chart-storage-final-hm3" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-generation-mw" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-turbined-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-productivity-mw-per-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-spillage-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-outflow-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-incremental-inflow-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-total-inflow-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-evaporation-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-withdrawal-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-water-value-per-hm3" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-stored-energy-initial-mwh" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-stored-energy-final-mwh" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-incremental-inflow-energy-mw" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-water-withdrawal-violation-neg-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-water-withdrawal-violation-pos-m3s" style="width:100%;height:350px;"></div></div><div class="chart-card"><div id="hydro-chart-inflow-nonnegativity-slack-m3s" style="width:100%;height:350px;"></div></div></div>
     <script>
-    var hydroData = {"1_PLANT_A":{"name":"PLANT_A","code":1,"novomodelo_id":0,"storage_final_hm3_stages":[1],"storage_final_hm3_nw":[4500.0],"storage_final_hm3_cb":[4510.0],"generation_mw_stages":[0],"generation_mw_nw":[1200.0],"generation_mw_cb":[1195.0],"turbined_m3s_stages":[],"turbined_m3s_nw":[],"turbined_m3s_cb":[],"productivity_mw_per_m3s_stages":[],"productivity_mw_per_m3s_nw":[],"productivity_mw_per_m3s_cb":[],"spillage_m3s_stages":[],"spillage_m3s_nw":[],"spillage_m3s_cb":[],"outflow_m3s_stages":[],"outflow_m3s_nw":[],"outflow_m3s_cb":[],"inflow_m3s_stages":[],"inflow_m3s_nw":[],"inflow_m3s_cb":[],"total_inflow_m3s_stages":[],"total_inflow_m3s_nw":[],"total_inflow_m3s_cb":[],"evaporation_m3s_stages":[],"evaporation_m3s_nw":[],"evaporation_m3s_cb":[],"withdrawal_m3s_stages":[],"withdrawal_m3s_nw":[],"withdrawal_m3s_cb":[],"water_value_per_hm3_stages":[],"water_value_per_hm3_nw":[],"water_value_per_hm3_cb":[],"stored_energy_initial_mwh_stages":[],"stored_energy_initial_mwh_nw":[],"stored_energy_initial_mwh_cb":[],"stored_energy_final_mwh_stages":[],"stored_energy_final_mwh_nw":[],"stored_energy_final_mwh_cb":[],"incremental_inflow_energy_mw_stages":[],"incremental_inflow_energy_mw_nw":[],"incremental_inflow_energy_mw_cb":[],"water_withdrawal_violation_neg_m3s_stages":[],"water_withdrawal_violation_neg_m3s_nw":[],"water_withdrawal_violation_neg_m3s_cb":[],"water_withdrawal_violation_pos_m3s_stages":[],"water_withdrawal_violation_pos_m3s_nw":[],"water_withdrawal_violation_pos_m3s_cb":[],"inflow_nonnegativity_slack_m3s_stages":[],"inflow_nonnegativity_slack_m3s_nw":[],"inflow_nonnegativity_slack_m3s_cb":[],"storage_final_hm3_p10":[4100.0],"storage_final_hm3_p90":[5050.0],"generation_mw_p10":[1000.0],"generation_mw_p90":[1400.0]}};
+    var hydroData = {"1_PLANT_A":{"name":"PLANT_A","code":1,"novomodelo_id":0,"storage_final_hm3_stages":[1],"storage_final_hm3_nw":[4500.0],"storage_final_hm3_cb":[4510.0],"generation_mw_stages":[0],"generation_mw_nw":[1200.0],"generation_mw_cb":[1195.0],"turbined_m3s_stages":[],"turbined_m3s_nw":[],"turbined_m3s_cb":[],"productivity_mw_per_m3s_stages":[],"productivity_mw_per_m3s_nw":[],"productivity_mw_per_m3s_cb":[],"spillage_m3s_stages":[],"spillage_m3s_nw":[],"spillage_m3s_cb":[],"outflow_m3s_stages":[],"outflow_m3s_nw":[],"outflow_m3s_cb":[],"incremental_inflow_m3s_stages":[],"incremental_inflow_m3s_nw":[],"incremental_inflow_m3s_cb":[],"total_inflow_m3s_stages":[],"total_inflow_m3s_nw":[],"total_inflow_m3s_cb":[],"evaporation_m3s_stages":[],"evaporation_m3s_nw":[],"evaporation_m3s_cb":[],"withdrawal_m3s_stages":[],"withdrawal_m3s_nw":[],"withdrawal_m3s_cb":[],"water_value_per_hm3_stages":[],"water_value_per_hm3_nw":[],"water_value_per_hm3_cb":[],"stored_energy_initial_mwh_stages":[],"stored_energy_initial_mwh_nw":[],"stored_energy_initial_mwh_cb":[],"stored_energy_final_mwh_stages":[],"stored_energy_final_mwh_nw":[],"stored_energy_final_mwh_cb":[],"incremental_inflow_energy_mw_stages":[],"incremental_inflow_energy_mw_nw":[],"incremental_inflow_energy_mw_cb":[],"water_withdrawal_violation_neg_m3s_stages":[],"water_withdrawal_violation_neg_m3s_nw":[],"water_withdrawal_violation_neg_m3s_cb":[],"water_withdrawal_violation_pos_m3s_stages":[],"water_withdrawal_violation_pos_m3s_nw":[],"water_withdrawal_violation_pos_m3s_cb":[],"inflow_nonnegativity_slack_m3s_stages":[],"inflow_nonnegativity_slack_m3s_nw":[],"inflow_nonnegativity_slack_m3s_cb":[],"storage_final_hm3_p10":[4100.0],"storage_final_hm3_p90":[5050.0],"generation_mw_p10":[1000.0],"generation_mw_p90":[1400.0]}};
     function updateHydroCharts() {
         var sel = document.getElementById('hydro-select');
         var pid = sel.value;
@@ -467,11 +467,11 @@ function gapTableOpen(row) {
             }, {responsive: true});
         })();
         (function() {
-            var s = d['inflow_m3s_stages'] || [];
-            var nw = d['inflow_m3s_nw'] || [];
-            var cb = d['inflow_m3s_cb'] || [];
-            var p10 = d['inflow_m3s_p10'] || null;
-            var p90 = d['inflow_m3s_p90'] || null;
+            var s = d['incremental_inflow_m3s_stages'] || [];
+            var nw = d['incremental_inflow_m3s_nw'] || [];
+            var cb = d['incremental_inflow_m3s_cb'] || [];
+            var p10 = d['incremental_inflow_m3s_p10'] || null;
+            var p90 = d['incremental_inflow_m3s_p90'] || null;
             var traces = [];
             if (p10 && p90 && p10.length > 0) {
                 traces.push({
@@ -513,19 +513,19 @@ function gapTableOpen(row) {
             // Rendered in a muted grey so they sit behind the comparison
             // traces without competing for attention.  ``connectgaps:false``
             // leaves a gap in the dashed line at an unbounded stage.
-            var bMin = d['inflow_m3s_bound_min'];
+            var bMin = d['incremental_inflow_m3s_bound_min'];
             if (bMin && bMin.length > 0) {
                 traces.push({x: s, y: bMin, name: 'Lower bound',
                     type: 'scatter', mode: 'lines', connectgaps: false,
                     line: {color: '#888', width: 1.2, dash: 'dash'}});
             }
-            var bMax = d['inflow_m3s_bound_max'];
+            var bMax = d['incremental_inflow_m3s_bound_max'];
             if (bMax && bMax.length > 0) {
                 traces.push({x: s, y: bMax, name: 'Upper bound',
                     type: 'scatter', mode: 'lines', connectgaps: false,
                     line: {color: '#888', width: 1.2, dash: 'dash'}});
             }
-            Plotly.react('hydro-chart-inflow-m3s', traces, {
+            Plotly.react('hydro-chart-incremental-inflow-m3s', traces, {
                 title: d.name + ' — Incremental Inflow (m³/s)',
                 xaxis: {title: 'Stage', automargin: true},
                 yaxis: {title: 'Incremental Inflow (m³/s)'},

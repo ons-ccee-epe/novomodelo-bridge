@@ -81,7 +81,7 @@ _HYDRO_VAR_MAP: dict[str, str] = {
     "GHIDUH": "generation_mw",
     "QTURUH": "turbined_m3s",
     "QVERTUH": "spillage_m3s",
-    "QINCRUH": "inflow_m3s",
+    "QINCRUH": "incremental_inflow_m3s",
     "PIVARM": "water_value_per_hm3",
     "VEVAPUH": "evaporation_m3s",
     # Novomodelo emits water withdrawal as an input constant (target) in

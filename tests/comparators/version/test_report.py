@@ -221,7 +221,7 @@ class TestNotice:
     def test_the_rows_follow_the_order_of_the_record(self) -> None:
         items = [
             _item("hydro", None, "baseline"),
-            _item("hydro", "inflow_m3s", "candidate"),
+            _item("hydro", "incremental_inflow_m3s", "candidate"),
             _item("system-spillage", None, "both"),
         ]
 
@@ -229,12 +229,12 @@ class TestNotice:
 
         assert _notice_rows(tabs["tab-hydro"]) == [
             ("hydro", "—", _BASELINE_LABEL),
-            ("hydro", "inflow_m3s", _CANDIDATE_LABEL),
+            ("hydro", "incremental_inflow_m3s", _CANDIDATE_LABEL),
             ("system-spillage", "—", "both"),
         ]
         assert _notice_rows(tabs["tab-hydro-detail"]) == [
             ("hydro", "—", _BASELINE_LABEL),
-            ("hydro", "inflow_m3s", _CANDIDATE_LABEL),
+            ("hydro", "incremental_inflow_m3s", _CANDIDATE_LABEL),
         ]
 
     def test_without_an_item_every_tab_but_the_overview_is_the_shared_one(

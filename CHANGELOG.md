@@ -63,6 +63,10 @@ links are cobre-bridge's.
   `dashboard` and `export dessem` refuse a run output left from an earlier
   conversion of the case** (`case-deck-mismatch`; `dashboard` and `export
   dessem` exit 1). Run novomodelo on the case again.
+- **BREAKING: `compare newave` and `compare novomodelo` name the incremental
+  inflow `incremental_inflow_m3s`** in their files and in `--json`; it was
+  `inflow_m3s`. Update scripts that filter on it. They and `dashboard` keep
+  showing the incremental inflow for runs of the next novomodelo release.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.

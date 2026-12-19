@@ -66,7 +66,7 @@ _HYDRO_VARIABLES = (
     "generation_mw",
     "turbined_m3s",
     "spillage_m3s",
-    "inflow_m3s",
+    "incremental_inflow_m3s",
     "water_value_per_hm3",
     "evaporation_m3s",
     "outflow_m3s",
@@ -494,6 +494,20 @@ class TestSolvedCases:
         assert ("hydro", "total_inflow_m3s") not in _variables_of(run.rows)
         assert ("hydro", "generation_mw") in _variables_of(run.rows)
         assert run.diagnostics == []
+
+    def test_an_inflow_column_holding_the_total_in_one_run_is_no_difference(
+        self, tmp_path: Path
+    ) -> None:
+        baseline, candidate = _pair(tmp_path, _FULL, _FULL)
+        for path in (baseline / "simulation" / "hydros").rglob("*.parquet"):
+            pl.read_parquet(path, hive_partitioning=False).with_columns(
+                inflow_m3s=pl.col("incremental_inflow_m3s")
+            ).write_parquet(path)
+
+        run = _run(baseline, candidate)
+
+        assert ("hydro", "incremental_inflow_m3s") in _variables_of(run.rows)
+        assert {row.abs_diff for row in run.rows} == {0.0}
 
     def test_a_withdrawal_no_target_supplies_is_zero_and_builds_rows(
         self, tmp_path: Path

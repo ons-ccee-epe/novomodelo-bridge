@@ -401,13 +401,13 @@ def report_hydro_detail(case_dir: Path, hydro_id: int) -> None:
     avg = h0.groupby("stage_id").mean(numeric_only=True)
 
     print(
-        f"  {'Stage':>6s} {'Storage':>10s} {'Inflow':>10s} {'Turbined':>10s} "
+        f"  {'Stage':>6s} {'Storage':>10s} {'IncrInflow':>10s} {'Turbined':>10s} "
         f"{'Spillage':>10s} {'GenMW':>10s} {'InfSlack':>10s} {'WaterVal':>10s}"
     )
     for sid in avg.index[:30]:
         r = avg.loc[sid]
         print(
-            f"  {sid:>6d} {r['storage_final_hm3']:>10.1f} {r['inflow_m3s']:>10.1f} "
+            f"  {sid:>6d} {r['storage_final_hm3']:>10.1f} {r['incremental_inflow_m3s']:>10.1f} "
             f"{r['turbined_m3s']:>10.1f} {r['spillage_m3s']:>10.1f} "
             f"{r['generation_mw']:>10.1f} {r['inflow_nonnegativity_slack_m3s']:>10.1f} "
             f"{r['water_value_per_hm3']:>10.0f}"

@@ -1000,7 +1000,7 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
 
     Returns DataFrame with columns: ``entity_id``, ``stage_id``,
     ``storage_final_hm3``, ``generation_mw``, ``turbined_m3s``,
-    ``spillage_m3s``, ``inflow_m3s``, ``water_value_per_hm3``,
+    ``spillage_m3s``, ``water_value_per_hm3``,
     ``stored_energy_initial_mwh``, ``stored_energy_final_mwh``,
     ``incremental_inflow_energy_mw``, ``evaporation_m3s``,
     ``outflow_m3s``, ``incremental_inflow_m3s``,
@@ -1021,7 +1021,6 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
             "generation_mw": pl.Float64,
             "turbined_m3s": pl.Float64,
             "spillage_m3s": pl.Float64,
-            "inflow_m3s": pl.Float64,
             "water_value_per_hm3": pl.Float64,
             "stored_energy_initial_mwh": pl.Float64,
             "stored_energy_final_mwh": pl.Float64,
@@ -1069,7 +1068,6 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     ]
     stage_cols = [
         "storage_final_hm3",
-        "inflow_m3s",
         "incremental_inflow_m3s",
         "water_value_per_hm3",
         "stored_energy_initial_mwh",
@@ -2343,7 +2341,6 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
     ]
     stage_cols = [
         "storage_final_hm3",
-        "inflow_m3s",
         "incremental_inflow_m3s",
         "water_value_per_hm3",
         "stored_energy_initial_mwh",

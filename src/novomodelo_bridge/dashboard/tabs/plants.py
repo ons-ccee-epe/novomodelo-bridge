@@ -83,7 +83,7 @@ _FLOW_VARS: list[str] = [
 # Stage-level variables: filter block_id == 0
 _STAGE_VARS: list[str] = [
     "storage_final_hm3",
-    "inflow_m3s",
+    "incremental_inflow_m3s",
     # The stage value on every block row of the stage: read once, not block-weighted.
     "total_inflow_m3s",
     "water_value_per_hm3",
@@ -288,7 +288,7 @@ def _var_short(var: str) -> str:
         "spillage_m3s": "spill",
         "evaporation_m3s": "evap",
         "storage_final_hm3": "stor",
-        "inflow_m3s": "inflow",
+        "incremental_inflow_m3s": "inflow",
         "water_value_per_hm3": "wv",
         "stored_energy_final_mwh": "earm",
         "incremental_inflow_energy_mw": "ena",

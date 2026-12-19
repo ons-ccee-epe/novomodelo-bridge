@@ -347,7 +347,7 @@ def _hydro_variables(names: ChartNames) -> list[tuple[str, str]]:
         ("productivity_mw_per_m3s", "Productivity = Gen / Turbined (MW per m³/s)"),
         ("spillage_m3s", "Spillage (m³/s)"),
         ("outflow_m3s", "Total Outflow (m³/s)"),
-        ("inflow_m3s", "Incremental Inflow (m³/s)"),
+        ("incremental_inflow_m3s", "Incremental Inflow (m³/s)"),
         ("total_inflow_m3s", f"{names.total_inflow} (m³/s)"),
         ("evaporation_m3s", "Evaporation (m³/s)"),
         ("withdrawal_m3s", "Water Withdrawal (m³/s)"),
@@ -1201,7 +1201,7 @@ def _build_hydro_operation_tab(
         ("generation_mw", "Hydro Generation by Bus (MW)"),
         ("spillage_m3s", "Spillage by Bus (m³/s)"),
         ("turbined_m3s", "Turbined by Bus (m³/s)"),
-        ("inflow_m3s", "Inflow by Bus (m³/s)"),
+        ("incremental_inflow_m3s", "Inflow by Bus (m³/s)"),
         ("water_value_per_hm3", "Water Value by Bus (R$/hm³)"),
     ]:
         hydro_parts.append(section_title(title))
@@ -1247,7 +1247,7 @@ def _build_hydro_operation_tab(
         ("generation_mw", "Hydro Generation (MW)"),
         ("spillage_m3s", "Total Spillage (m³/s)"),
         ("turbined_m3s", "Total Turbined (m³/s)"),
-        ("inflow_m3s", "Total Inflow (m³/s)"),
+        ("incremental_inflow_m3s", "Total Inflow (m³/s)"),
         ("water_value_per_hm3", "Water Value (R$/hm³)"),
     ]:
         aggregate_charts.append(
