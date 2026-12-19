@@ -23,6 +23,7 @@ import pytest
 import novomodelo_bridge.dashboard.tabs.constraints as tab_constraints
 from novomodelo_bridge.core.generic_constraint_format import sense_to_interval
 from novomodelo_bridge.dashboard import data as dashboard_data
+from novomodelo_bridge.dashboard import scenario_batches
 from novomodelo_bridge.dashboard.data import DashboardData
 from novomodelo_bridge.dashboard.tabs.constraints import (
     _batched_lhs,
@@ -958,11 +959,6 @@ def test_type_filter_has_no_family_absent_from_the_case() -> None:
 
 
 # ---------------------------------------------------------------------------
-# test_no_three_separate_sections
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # test_render (existing + updated)
 # ---------------------------------------------------------------------------
 
@@ -1169,7 +1165,6 @@ class TestLoadGenericConstraintsIntervalBounds:
 
     def test_loads_interval_bounds_from_the_echo(self, tmp_path: Path) -> None:
         from novomodelo_bridge.dashboard.data import load_generic_constraints
-        from tests.conftest import write_generic_constraint_echo
 
         constraints_dir = tmp_path / "constraints"
         constraints_dir.mkdir()
@@ -1269,3 +1264,17 @@ def test_the_lhs_does_not_change_with_the_batch_size(
     )
     assert _lhs_views(constrained_data, batched) == _lhs_views(constrained_data, whole)
     assert len(whole) == 7 * 2 * (3 + 1)
+
+
+def test_a_batch_without_rows_concatenates_with_the_others(
+    constrained_data: DashboardData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scenario_batches, "ROW_BUDGET", 1)
+    block_hours = _block_hours(constrained_data)
+    expected = _batched_lhs(constrained_data, block_hours)
+    simulated = constrained_data.scenario_ids
+    monkeypatch.setattr(DashboardData, "scenario_ids", [*simulated, max(simulated) + 1])
+
+    batched = _batched_lhs(constrained_data, block_hours)
+
+    pd.testing.assert_frame_equal(batched, expected, rtol=1e-9, atol=1e-9)
