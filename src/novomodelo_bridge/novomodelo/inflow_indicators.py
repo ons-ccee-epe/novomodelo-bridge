@@ -1,0 +1,650 @@
+"""Kernels over an inflow scenario set.
+
+- A kernel, such as :func:`season_moment_rows`, reads a set and returns a
+  :func:`~novomodelo_bridge.novomodelo.inflow_indicators_schema.kernel_frame`.
+- :func:`sample_side_rows` joins the kernels of one side into the full table.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+
+import numpy as np
+import polars as pl
+
+from novomodelo_bridge.novomodelo.inflow_dry_spells import (
+    DRY_SPELL_INDICATORS,
+    dry_spell_rows,
+    sliding_windows,
+)
+from novomodelo_bridge.novomodelo.inflow_indicator_table import (
+    SYSTEM_GROUP_ID,
+    IndicatorContext,
+    label_indicator_rows,
+)
+from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
+    SORT_KEY,
+    kernel_frame,
+    validate_indicator_table,
+)
+from novomodelo_bridge.novomodelo.inflow_scenario_set import (
+    InflowScenarioSet,
+    normalized_weights,
+)
+
+_MOMENT_INDICATORS = ("mean", "std", "skewness", "negative_fraction")
+_CORRELATION_INDICATORS = ("spatial_correlation", "bus_correlation")
+_MIN_CORRELATION_CELLS = 3
+_ZERO_VARIANCE_TOLERANCE = 1e-12
+_Outcome = tuple[float | None, str | None]
+_Scale = tuple[float, float, str | None]
+_MeanStd = tuple[float, float]
+_SAMPLE_SIDES = ("historical", "synthetic")
+
+
+def _uniform_start(scenarios: InflowScenarioSet) -> int:
+    """The one ``compare_start`` of every entity, for ``aggregate_entities``
+    without ``group_starts``; a set whose starts differ has no such start.
+    """
+    starts = scenarios.compare_start
+    if not starts.size:
+        return 0
+    if (starts != starts[0]).any():
+        raise ValueError(
+            "compare_start differs per entity, got "
+            f"{np.unique(starts).tolist()}; this reads a single start"
+        )
+    return int(starts[0])
+
+
+def system_groups(entity_ids: Iterable[int]) -> dict[int, int]:
+    """Every entity in group :data:`SYSTEM_GROUP_ID`, the system series."""
+    return dict.fromkeys(entity_ids, SYSTEM_GROUP_ID)
+
+
+def aggregate_entities(
+    scenarios: InflowScenarioSet,
+    groups: Mapping[int, int],
+    group_starts: Mapping[int, int] | None = None,
+) -> InflowScenarioSet:
+    """One summed series per group, in ascending group id.
+
+    *groups* maps an entity id to its group id; an entity outside it joins no
+    group, and a group with no entity in *scenarios* is absent from the result.
+    The values are added per trajectory and occurrence, in the unit of the
+    set, before any statistic: a std of the sum is not a root of summed
+    variances. A cell is ``NaN`` when any member's cell is, so a kernel
+    renormalises the weights over the cells where every member was observed.
+    The result keeps the origin, weights, seasons and cycle.
+
+    The group starts are the caller's: *group_starts* maps a group id to its
+    ``compare_start``, and keys of groups absent from the result are ignored.
+    Without it every group takes the members' common start.
+
+    Raises:
+        ValueError: when *group_starts* lacks a group of the result, or is
+            ``None`` and the members' starts differ per entity.
+    """
+    group_of = [groups.get(int(entity_id)) for entity_id in scenarios.entity_ids]
+    group_ids = sorted({group for group in group_of if group is not None})
+    if group_starts is None:
+        starts = _uniform_start(scenarios)
+    else:
+        missing = sorted(set(group_ids) - set(group_starts))
+        if missing:
+            raise ValueError(f"group_starts lacks the groups: {missing}")
+        starts = np.array([group_starts[g] for g in group_ids], dtype=np.int64)
+    values = np.empty((*scenarios.values.shape[:2], len(group_ids)))
+    for column, group in enumerate(group_ids):
+        members = [i for i, member_of in enumerate(group_of) if member_of == group]
+        values[:, :, column] = scenarios.values[:, :, members].sum(axis=2)
+    return InflowScenarioSet.build(
+        scenarios.origin,
+        values,
+        scenarios.season_ids,
+        group_ids,
+        scenarios.cycle_length,
+        scenarios.weights,
+        starts,
+    )
+
+
+def season_moment_rows(scenarios: InflowScenarioSet) -> pl.DataFrame:
+    """Weighted mean, std, skewness and negative fraction per (entity, season).
+
+    Rows run by indicator, then entity, then season of the cycle. Each moment
+    is taken over the occurrences of the season from the entity's
+    ``compare_start`` on, with the trajectory weights renormalised over the
+    valid cells, and divides by the weight sum, never by N-1:
+    ``ScenarioWeights.std`` is not this kernel. Skewness is g1, without bias
+    correction. ``sample_size`` counts the valid cells.
+
+    A group with no weighted observation, such as any group of an entity
+    without a compared occurrence, is null with ``insufficient_sample``. A
+    group whose std is within ``1e-12 * max(1, |mean|)`` of zero keeps its
+    std, mean and negative fraction and has a null skewness with
+    ``zero_variance``.
+    """
+    groups = {
+        (e, season): _season_moments(scenarios.weights, cells)
+        for e, season, cells in _compared_cells(scenarios)
+    }
+    return kernel_frame(
+        {
+            "indicator": indicator,
+            "entity_id": int(entity_id),
+            "season_id": season,
+            "value": groups[e, season][1][indicator][0],
+            "sample_size": groups[e, season][0],
+            "null_reason": groups[e, season][1][indicator][1],
+        }
+        for indicator in _MOMENT_INDICATORS
+        for e, entity_id in enumerate(scenarios.entity_ids)
+        for season in range(scenarios.cycle_length)
+    )
+
+
+def autocorrelation_rows(scenarios: InflowScenarioSet, max_lag: int) -> pl.DataFrame:
+    """Weighted periodic autocorrelation per (entity, season, lag in ``1..max_lag``).
+
+    Rows run by entity, then season of the cycle, then lag. A pair is a cell of
+    the season at ``t`` from the entity's ``compare_start`` on and the cell
+    ``t - lag`` of the same trajectory, which may lie before that start; a pair
+    with a ``NaN`` member is dropped and the trajectory weights are
+    renormalised over the rest. Each member is centred and scaled by the mean
+    and std of its own season over the entity's compared occurrences, as in
+    :func:`season_moment_rows`; the lagged member's season is
+    ``(season - lag) % cycle_length``. The value is not clipped to ``[-1, 1]``.
+    ``sample_size`` counts the pairs.
+
+    A season whose std is within the zero-variance tolerance of zero, on either
+    member, is null with ``zero_variance``, whatever its pair count. Otherwise
+    a season with no weighted observation, or fewer than 2 pairs, is null with
+    ``insufficient_sample``.
+    """
+    weights = scenarios.weights
+    scale: dict[tuple[int, int], _Scale] = {}
+    for e, season, cells in _compared_cells(scenarios):
+        _, probabilities, _, mean, std = _group_mean_std(weights, cells)
+        if not probabilities.any():
+            scale[e, season] = (mean, std, "insufficient_sample")
+        elif _is_zero_variance(mean, std):
+            scale[e, season] = (mean, std, "zero_variance")
+        else:
+            scale[e, season] = (mean, std, None)
+    n_occurrences = scenarios.values.shape[1]
+    n_entities = len(scenarios.entity_ids)
+    columns_by_start = _columns_by_start(scenarios)
+    groups: dict[tuple[int, int, int], tuple[int, _Outcome]] = {}
+    for lag in range(1, max_lag + 1):
+        for start, columns in columns_by_start.items():
+            first = max(start, lag)
+            stop = max(n_occurrences, first)
+            index = slice(None) if len(columns) == n_entities else columns
+            current = scenarios.values[:, first:stop, index]
+            lagged = scenarios.values[:, first - lag : stop - lag, index]
+            valid = ~(np.isnan(current) | np.isnan(lagged))
+            pair_seasons = scenarios.season_ids[first:stop]
+            for season in range(scenarios.cycle_length):
+                at = pair_seasons == season
+                partner = (season - lag) % scenarios.cycle_length
+                for position, e in enumerate(columns):
+                    groups[e, season, lag] = _lag_correlation(
+                        weights,
+                        current[:, at, position],
+                        lagged[:, at, position],
+                        valid[:, at, position],
+                        scale[e, season],
+                        scale[e, partner],
+                    )
+    return kernel_frame(
+        {
+            "indicator": "autocorrelation",
+            "entity_id": int(entity_id),
+            "season_id": season,
+            "lag": lag,
+            "value": groups[e, season, lag][1][0],
+            "sample_size": groups[e, season, lag][0],
+            "null_reason": groups[e, season, lag][1][1],
+        }
+        for e, entity_id in enumerate(scenarios.entity_ids)
+        for season in range(scenarios.cycle_length)
+        for lag in range(1, max_lag + 1)
+    )
+
+
+def correlation_rows(scenarios: InflowScenarioSet, indicator: str) -> pl.DataFrame:
+    """Weighted contemporaneous Pearson correlation per (season, entity pair).
+
+    Rows run by season of the cycle, then by pair ``i < j`` in ``entity_ids``
+    order: ``entity_id`` is ``i``, ``peer_entity_id`` is ``j`` and ``lag`` is
+    null. A cell is a (trajectory, occurrence) of the season at ``t`` from the
+    pair's start, the later of its two entities' ``compare_start``, where both
+    entities are present, and the trajectory weights are renormalised over the
+    cells of the pair. Each mean and std is taken over the cells of the pair,
+    not over the whole season, and divides by the weight sum. ``sample_size``
+    counts the cells.
+
+    A pair with no weighted cell is null with ``insufficient_sample``.
+    Otherwise a pair with an entity whose std is within the zero-variance
+    tolerance of zero is null with ``zero_variance``, whatever its cell count,
+    and a pair of fewer than 3 cells is null with ``insufficient_sample``.
+
+    Raises:
+        ValueError: when *indicator* is not ``"spatial_correlation"`` or
+            ``"bus_correlation"``.
+    """
+    if indicator not in _CORRELATION_INDICATORS:
+        raise ValueError(
+            f"indicator must be one of {_CORRELATION_INDICATORS}, got {indicator!r}"
+        )
+    if len(scenarios.entity_ids) < 2:
+        return kernel_frame(())
+    groups = _pair_start_correlations(scenarios)
+    entity_ids = scenarios.entity_ids.tolist()
+    return kernel_frame(
+        {
+            "indicator": indicator,
+            "entity_id": entity_ids[i],
+            "peer_entity_id": entity_ids[j],
+            "season_id": season,
+            "value": groups[season, i, j][1][0],
+            "sample_size": groups[season, i, j][0],
+            "null_reason": groups[season, i, j][1][1],
+        }
+        for season in range(scenarios.cycle_length)
+        for i, j in itertools.combinations(range(len(entity_ids)), 2)
+    )
+
+
+def sample_side_rows(
+    scenarios: InflowScenarioSet,
+    side: str,
+    context: IndicatorContext,
+    history: InflowScenarioSet | None,
+    group_starts: Mapping[str, Mapping[int, int]] | None = None,
+) -> pl.DataFrame:
+    """Every indicator row of one sample side, in the indicator table schema.
+
+    Rows cover the plants of *scenarios* (hydro), their buses (bus) and the
+    system, and come back sorted by ``SORT_KEY`` and validated. Origin is
+    ``scenarios.origin``, which must be valid for *side*. The bus and system
+    series sum the ``aggregate_ids`` plants, which *scenarios* must hold.
+
+    The bus and system starts are the caller's: *group_starts* maps ``"bus"``
+    and ``"system"`` to a group id's ``compare_start``, as for
+    :func:`aggregate_entities`; a level it omits takes the plants' common start.
+
+    The dry-spell threshold is the long-term mean of *history*, summed like the
+    level; *history* is *scenarios* itself on the historical side. An entity
+    *history* lacks, a bus or the system short of one of its ``aggregate_ids``
+    plants there, and every entity when *history* is ``None``, have their five
+    dry-spell rows null with ``no_history``. When the historical windows do not
+    fit, the rows are null with ``insufficient_sample``. Both carry
+    ``sample_size`` 0. A historical window is the entity's own in
+    ``context.dry_spell_entity_windows``, else ``context.dry_spell_window``.
+
+    Raises:
+        ValueError: when *side* is not ``"historical"`` or ``"synthetic"``, or
+            the origin of *scenarios* is not valid for it. Kernel errors
+            propagate.
+    """
+    if side not in _SAMPLE_SIDES:
+        raise ValueError(f"side must be one of {_SAMPLE_SIDES}, got {side!r}")
+    wanted = context.aggregate_ids
+    plants = scenarios.select_entities(wanted)
+    system = system_groups(wanted)
+    starts = group_starts or {}
+    levels = (
+        ("hydro", scenarios, history, "spatial_correlation"),
+        (
+            "bus",
+            aggregate_entities(plants, context.hydro_bus, starts.get("bus")),
+            _history_level(history, wanted, context.hydro_bus),
+            "bus_correlation",
+        ),
+        (
+            "system",
+            aggregate_entities(plants, system, starts.get("system")),
+            _history_level(history, wanted, system),
+            None,
+        ),
+    )
+    table = pl.concat(
+        label_indicator_rows(
+            _level_kernels(
+                level, level_history, correlation, context, side, entity_type
+            ),
+            side,
+            scenarios.origin,
+            entity_type,
+            context,
+        )
+        for entity_type, level, level_history, correlation in levels
+    ).sort(list(SORT_KEY), nulls_last=False)
+    validate_indicator_table(table)
+    return table
+
+
+def _columns_by_start(scenarios: InflowScenarioSet) -> dict[int, list[int]]:
+    columns: dict[int, list[int]] = {}
+    for e, start in enumerate(scenarios.compare_start.tolist()):
+        columns.setdefault(start, []).append(e)
+    return columns
+
+
+def _compared_cells(
+    scenarios: InflowScenarioSet,
+) -> Iterator[tuple[int, int, np.ndarray]]:
+    """``(entity column, season, cells)`` of every group, from each entity's start.
+
+    *cells* has shape ``(trajectory, k)``: the occurrences of the season from
+    the entity's ``compare_start`` on, ``k = 0`` when it has none.
+    """
+    for start, columns in _columns_by_start(scenarios).items():
+        seasons = scenarios.season_ids[start:]
+        for season in range(scenarios.cycle_length):
+            at = seasons == season
+            for e in columns:
+                yield e, season, scenarios.values[:, start:, e][:, at]
+
+
+def _group_mean_std(
+    weights: np.ndarray, cells: np.ndarray
+) -> tuple[int, np.ndarray, np.ndarray, float, float]:
+    """Valid-cell count, probabilities, cells with ``NaN`` as 0, mean and std of one group.
+
+    *cells* is one group of ``(trajectory, k)`` cells; the std divides by the
+    weight sum. A group with no weighted observation has all-zero
+    probabilities, and its mean and std are 0 and meaningless.
+    """
+    valid = ~np.isnan(cells)
+    probabilities = normalized_weights(weights, valid)
+    present = np.where(valid, cells, 0.0)
+    mean = (probabilities * present).sum()
+    std = np.sqrt((probabilities * (present - mean) ** 2).sum())
+    return int(valid.sum()), probabilities, present, mean, std
+
+
+def _is_zero_variance(mean: float, std: float) -> bool:
+    return bool(std <= _ZERO_VARIANCE_TOLERANCE * max(1.0, abs(mean)))
+
+
+def _season_moments(
+    weights: np.ndarray, cells: np.ndarray
+) -> tuple[int, dict[str, _Outcome]]:
+    """The valid-cell count and each moment of one group of ``(trajectory, k)`` cells."""
+    sample_size, probabilities, present, mean, std = _group_mean_std(weights, cells)
+    if not probabilities.any():
+        return sample_size, dict.fromkeys(
+            _MOMENT_INDICATORS, (None, "insufficient_sample")
+        )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        skewness = (probabilities * (present - mean) ** 3).sum() / std**3
+    return sample_size, {
+        "mean": (float(mean), None),
+        "std": (float(std), None),
+        "skewness": (None, "zero_variance")
+        if _is_zero_variance(mean, std)
+        else (float(skewness), None),
+        "negative_fraction": (float((probabilities * (present < 0)).sum()), None),
+    }
+
+
+def _lag_correlation(
+    weights: np.ndarray,
+    current: np.ndarray,
+    lagged: np.ndarray,
+    valid: np.ndarray,
+    own: _Scale,
+    partner: _Scale,
+) -> tuple[int, _Outcome]:
+    """The pair count and correlation of one (entity, season, lag) group of pairs."""
+    own_mean, own_std, own_reason = own
+    partner_mean, partner_std, partner_reason = partner
+    sample_size = int(valid.sum())
+    reasons = (own_reason, partner_reason)
+    if "zero_variance" in reasons:
+        return sample_size, (None, "zero_variance")
+    probabilities = normalized_weights(weights, valid)
+    if "insufficient_sample" in reasons or sample_size < 2 or not probabilities.any():
+        return sample_size, (None, "insufficient_sample")
+    product = np.where(valid, (current - own_mean) * (lagged - partner_mean), 0.0)
+    return sample_size, (
+        float((probabilities * product).sum() / (own_std * partner_std)),
+        None,
+    )
+
+
+def _pair_start_correlations(
+    scenarios: InflowScenarioSet,
+) -> dict[tuple[int, int, int], tuple[int, _Outcome]]:
+    """``(season, i, j)`` to the cell count and correlation of every pair ``i < j``.
+
+    A pair starts at the later of its entities' ``compare_start``. Each
+    distinct pair start takes the season's cells of the entities starting at or
+    before it, from that start on, and computes the pairs that start there.
+    """
+    starts = scenarios.compare_start
+    n_entities = len(starts)
+    pair_start = np.maximum.outer(starts, starts)
+    groups: dict[tuple[int, int, int], tuple[int, _Outcome]] = {}
+    for start in np.unique(pair_start[np.triu_indices(n_entities, 1)]).tolist():
+        members = np.flatnonzero(starts <= start).tolist()
+        index = slice(None) if len(members) == n_entities else members
+        rows, columns = np.nonzero(
+            np.triu(pair_start[np.ix_(members, members)] == start, 1)
+        )
+        pairs = list(zip(rows.tolist(), columns.tolist()))
+        seasons = scenarios.season_ids[start:]
+        for season in range(scenarios.cycle_length):
+            cells = scenarios.values[:, start:][:, seasons == season][:, :, index]
+            for (a, b), result in _season_correlations(
+                scenarios.weights, cells, pairs
+            ).items():
+                groups[season, members[a], members[b]] = result
+    return groups
+
+
+def _season_correlations(
+    weights: np.ndarray, cells: np.ndarray, pairs: Sequence[tuple[int, int]]
+) -> dict[tuple[int, int], tuple[int, _Outcome]]:
+    """The cell count and correlation of each of *pairs* in one season.
+
+    *cells* has shape ``(trajectory, occurrence, entity)`` and a pair is
+    ``(i, j)`` with ``i < j`` indexing its last axis. A season without
+    ``NaN`` takes one weighted covariance matrix for all its pairs, which is
+    only valid while every pair keeps every cell; with ``NaN`` the weights are
+    renormalised, and the moments taken, per pair. The matrix divides by the
+    weight sum: ``np.cov(aweights=...)`` divides by another one.
+    """
+    if np.isnan(cells).any():
+        return {
+            (i, j): _pair_correlation(weights, cells[:, :, i], cells[:, :, j])
+            for i, j in pairs
+        }
+    sample_size = cells.shape[0] * cells.shape[1]
+    probabilities = normalized_weights(
+        weights, np.ones(cells.shape[:2], dtype=bool)
+    ).reshape(-1)
+    flat = cells.reshape(sample_size, cells.shape[2])
+    mean = probabilities @ flat
+    centred = flat - mean
+    covariance = (centred * probabilities[:, None]).T @ centred
+    std = np.sqrt(np.diag(covariance))
+    weighted = bool(probabilities.any())
+    return {
+        (i, j): (
+            sample_size,
+            _correlation_outcome(
+                weighted,
+                sample_size,
+                (mean[i], std[i]),
+                (mean[j], std[j]),
+                covariance[i, j],
+            ),
+        )
+        for i, j in pairs
+    }
+
+
+def _pair_correlation(
+    weights: np.ndarray, own: np.ndarray, peer: np.ndarray
+) -> tuple[int, _Outcome]:
+    """The cell count and correlation of one pair of ``(trajectory, occurrence)`` cells."""
+    both = ~(np.isnan(own) | np.isnan(peer))
+    sample_size, probabilities, own_present, own_mean, own_std = _group_mean_std(
+        weights, np.where(both, own, np.nan)
+    )
+    _, _, peer_present, peer_mean, peer_std = _group_mean_std(
+        weights, np.where(both, peer, np.nan)
+    )
+    covariance = (
+        probabilities * (own_present - own_mean) * (peer_present - peer_mean)
+    ).sum()
+    return sample_size, _correlation_outcome(
+        bool(probabilities.any()),
+        sample_size,
+        (own_mean, own_std),
+        (peer_mean, peer_std),
+        covariance,
+    )
+
+
+def _correlation_outcome(
+    weighted: bool,
+    sample_size: int,
+    own: _MeanStd,
+    peer: _MeanStd,
+    covariance: float,
+) -> _Outcome:
+    """The correlation of one pair from its moments, or the reason it is null."""
+    if not weighted:
+        return None, "insufficient_sample"
+    if _is_zero_variance(*own) or _is_zero_variance(*peer):
+        return None, "zero_variance"
+    if sample_size < _MIN_CORRELATION_CELLS:
+        return None, "insufficient_sample"
+    return float(covariance / (own[1] * peer[1])), None
+
+
+def _history_level(
+    history: InflowScenarioSet | None,
+    wanted: frozenset[int],
+    groups: Mapping[int, int],
+) -> InflowScenarioSet | None:
+    """*history* summed like a level, without the groups that lose a *wanted* plant.
+
+    A group short of one of its plants would give a long-term mean over other
+    plants than the side's series, so it is left out and its entity has no
+    history.
+    """
+    if history is None:
+        return None
+    available = frozenset(history.entity_ids.tolist())
+    incomplete = {groups[i] for i in wanted - available if i in groups}
+    complete = {i: group for i, group in groups.items() if group not in incomplete}
+    return aggregate_entities(history.select_entities(wanted & available), complete)
+
+
+def _level_kernels(
+    scenarios: InflowScenarioSet,
+    history: InflowScenarioSet | None,
+    correlation: str | None,
+    context: IndicatorContext,
+    side: str,
+    entity_type: str,
+) -> pl.DataFrame:
+    """The kernel rows of one level; the system level takes no correlation."""
+    frames = [
+        season_moment_rows(scenarios),
+        autocorrelation_rows(scenarios, context.max_lag),
+        _dry_spell_kernels(scenarios, history, context, side, entity_type),
+    ]
+    if correlation is not None:
+        frames.append(correlation_rows(scenarios, correlation))
+    return pl.concat(frames)
+
+
+def _dry_spell_kernels(
+    scenarios: InflowScenarioSet,
+    history: InflowScenarioSet | None,
+    context: IndicatorContext,
+    side: str,
+    entity_type: str,
+) -> pl.DataFrame:
+    """The dry-spell rows of one level, the entities with no history set apart."""
+    entity_ids = scenarios.entity_ids.tolist()
+    in_history = (
+        frozenset() if history is None else frozenset(history.entity_ids.tolist())
+    )
+    kept = [i for i in entity_ids if i in in_history]
+    frames = [
+        _unmeasured_rows([i for i in entity_ids if i not in in_history], "no_history")
+    ]
+    if history is not None and kept:
+        means = _long_term_means(history, kept, scenarios.cycle_length)
+        column_of = {entity_id: at for at, entity_id in enumerate(kept)}
+        own_windows = context.dry_spell_entity_windows.get(entity_type, {})
+        by_window: dict[int | None, list[int]] = {}
+        for entity_id in kept:
+            window = (
+                own_windows.get(entity_id, context.dry_spell_window)
+                if side == "historical"
+                else None
+            )
+            by_window.setdefault(window, []).append(entity_id)
+        for window, group in by_window.items():
+            measured: InflowScenarioSet | None = scenarios.select_entities(group)
+            if window is not None:
+                measured = sliding_windows(
+                    measured,
+                    window,
+                    scenarios.cycle_length,
+                    context.dry_spell_start_season,
+                )
+            if measured is None:
+                frames.append(_unmeasured_rows(group, "insufficient_sample"))
+            else:
+                frames.append(
+                    dry_spell_rows(
+                        measured,
+                        means[:, [column_of[i] for i in group]],
+                    )
+                )
+    return pl.concat(frames)
+
+
+def _unmeasured_rows(entity_ids: Iterable[int], reason: str) -> pl.DataFrame:
+    """Null dry-spell rows with ``sample_size`` 0, as the kernel writes its own."""
+    return kernel_frame(
+        {
+            "indicator": indicator,
+            "entity_id": entity_id,
+            "sample_size": 0,
+            "null_reason": reason,
+        }
+        for entity_id in entity_ids
+        for indicator in DRY_SPELL_INDICATORS
+    )
+
+
+def _long_term_means(
+    history: InflowScenarioSet, entity_ids: Sequence[int], cycle_length: int
+) -> np.ndarray:
+    """The ``(cycle_length, len(entity_ids))`` season means of *history*; a null mean is NaN."""
+    means = season_moment_rows(history).filter(pl.col("indicator") == "mean")
+    by_cell = {
+        (entity_id, season_id): value
+        for entity_id, season_id, value in means.select(
+            "entity_id", "season_id", "value"
+        ).iter_rows()
+    }
+    return np.array(
+        [
+            [by_cell.get((entity_id, season)) for entity_id in entity_ids]
+            for season in range(cycle_length)
+        ],
+        dtype=np.float64,
+    )

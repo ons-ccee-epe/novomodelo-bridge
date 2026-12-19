@@ -27,6 +27,10 @@ from novomodelo_bridge.core.diagnostics import (
     report_file_unreadable_diagnostic,
 )
 from novomodelo_bridge.core.errors import NovomodeloOutputError
+from novomodelo_bridge.dashboard.inflow_quality import (
+    InflowQualityData,
+    load_inflow_quality,
+)
 from novomodelo_bridge.novomodelo.case_io import resolve_hydro_productivities
 from novomodelo_bridge.novomodelo.constraint_expr import (
     LHS_ENTITIES,
@@ -47,10 +51,12 @@ from novomodelo_bridge.novomodelo.plant_bounds import (
 from novomodelo_bridge.novomodelo.readers import (
     SPLIT_PLANT_COLUMNS,
     SPLIT_PLANT_SUMMARY,
+    FittedInflowInputs,
     hydro_home_bus,
     inflow_non_negativity_method,
     read_novomodelo_buses,
     read_novomodelo_coupling_auxiliary_count,
+    read_novomodelo_fitted_inflow_inputs,
     read_novomodelo_hydro_withdrawal,
     read_novomodelo_hydros,
     read_novomodelo_line_bounds,
@@ -63,8 +69,8 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_scenario_weights,
     read_novomodelo_thermals,
     read_novomodelo_training_metadata,
+    scan_simulation_entity,
     split_plant_row,
-    without_coupling_auxiliaries,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
 
@@ -83,18 +89,13 @@ type ScenarioRange = tuple[int | None, int | None]
 def scan_entity(
     case_dir: Path, entity: str, *, scenarios: ScenarioRange = (None, None)
 ) -> pl.LazyFrame:
-    """Return a LazyFrame scanning all hive-partitioned parquet files for entity,
-    or those of *scenarios* alone.
-
-    Returns an empty LazyFrame when the entity directory is missing or
-    contains no parquet files, so callers can consume simulation-less cases
-    without triggering polars' "expanded paths were empty" error. Rows of
-    coupling auxiliary plants are left out, as the compare readers do.
+    """Return :func:`~novomodelo_bridge.novomodelo.readers.scan_simulation_entity`
+    of *entity*, or its rows of *scenarios* alone; an entity with no partition
+    scans as an empty frame.
     """
-    sim_dir = case_dir / "output" / "simulation" / entity
-    if not sim_dir.exists() or not any(sim_dir.rglob("*.parquet")):
+    lf = scan_simulation_entity(case_dir / "output", entity)
+    if lf is None:
         return pl.LazyFrame()
-    lf = pl.scan_parquet(str(sim_dir / "**" / "*.parquet"), hive_partitioning=True)
     # On the scan itself: a filter on a frame derived from it opens every
     # partition once a group_by or a window drops scenario_id from its keys.
     start, stop = scenarios
@@ -102,7 +103,7 @@ def scan_entity(
         lf = lf.filter(pl.col("scenario_id") >= start)
     if stop is not None:
         lf = lf.filter(pl.col("scenario_id") < stop)
-    return without_coupling_auxiliaries(lf)
+    return lf
 
 
 _ENTITY_READERS: dict[str, Callable[[Path], list[dict]]] = {
@@ -746,7 +747,6 @@ class SimulationData:
     exchanges_lf: pl.LazyFrame
     pumping_stations_lf: pl.LazyFrame
     hydro_bus_generation_lf: pl.LazyFrame
-    inflow_lags_lf: pl.LazyFrame
     costs: pd.DataFrame
     gc_violations: pd.DataFrame
     scenario_weights: ScenarioWeights
@@ -754,7 +754,12 @@ class SimulationData:
 
 def load_simulation_data(case_dir: Path) -> SimulationData:
     """Scan the hive-partitioned simulation outputs (LazyFrames) and collect the
-    small cost/violation frames consumed eagerly by chart functions."""
+    small cost/violation frames consumed eagerly by chart functions.
+
+    An entity with no partition scans as an empty frame. An unreadable partition
+    raises :class:`~novomodelo_bridge.novomodelo.readers.NovomodeloReadError`.
+    """
+    output_dir = case_dir / "output"
     hydros_lf = scan_entity(case_dir, "hydros")
     thermals_lf = scan_entity(case_dir, "thermals")
     ncs_lf = scan_entity(case_dir, "non_controllables")
@@ -762,8 +767,6 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
     exchanges_lf = scan_entity(case_dir, "exchanges")
     pumping_stations_lf = scan_entity(case_dir, "pumping_stations")
     hydro_bus_generation_lf = scan_entity(case_dir, "hydro_bus_generation")
-
-    inflow_lags_lf = scan_entity(case_dir, "inflow_lags")
 
     # Collected eagerly: stage-level only, and the chart_cost_* functions and
     # build_constraints_summary_table consume pandas.
@@ -782,10 +785,9 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
         exchanges_lf=exchanges_lf,
         pumping_stations_lf=pumping_stations_lf,
         hydro_bus_generation_lf=hydro_bus_generation_lf,
-        inflow_lags_lf=inflow_lags_lf,
         costs=costs,
         gc_violations=gc_violations,
-        scenario_weights=read_novomodelo_scenario_weights(case_dir / "output"),
+        scenario_weights=read_novomodelo_scenario_weights(output_dir),
     )
 
 
@@ -1003,7 +1005,6 @@ class ScenarioInputs:
     load_stats: pd.DataFrame
     load_factors_list: list[dict]
     ncs_stats: pd.DataFrame
-    inflow_history: pd.DataFrame
     line_bounds: pd.DataFrame
     line_block_bounds: pd.DataFrame
     plant_bounds: PlantBounds
@@ -1055,11 +1056,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         else pd.DataFrame()
     )
 
-    ih_path = case_dir / "scenarios" / "inflow_history.parquet"
-    inflow_history = (
-        pq.read_table(ih_path).to_pandas() if ih_path.exists() else pd.DataFrame()
-    )
-
     line_bounds = read_novomodelo_line_bounds(case_dir / "output").to_pandas()
     # ``block_id`` is non-null only on the absolute-MW per-block override rows
     # (the exchange factor lives there now), never on the stage-level base row.
@@ -1077,7 +1073,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         load_stats=load_stats,
         load_factors_list=load_factors_list,
         ncs_stats=ncs_stats,
-        inflow_history=inflow_history,
         line_bounds=line_bounds,
         line_block_bounds=line_block_bounds,
         plant_bounds=read_novomodelo_plant_bounds(case_dir / "output"),
@@ -1196,12 +1191,22 @@ def load_solver_performance(case_dir: Path, conv: pd.DataFrame) -> SolverPerform
 class StochasticData:
     """Stochastic model fitting outputs (empty/absent for training-less cases)."""
 
-    available: bool
-    inflow_stats_stoch: pd.DataFrame
-    ar_coefficients: pd.DataFrame
     noise_openings: pd.DataFrame
     fitting_report: dict
-    correlation: dict
+    fitted_inflow: FittedInflowInputs | None
+
+    @property
+    def available(self) -> bool:
+        return self.fitted_inflow is not None
+
+
+#: What the Stochastic Model tab leaves out without each fitted-inflow file.
+_FITTED_INFLOW_CONTENT = {
+    "inflow_seasonal_stats.parquet": "the fitted inflow statistics",
+    "inflow_ar_coefficients.parquet": "the fitted autoregressive coefficients",
+    "inflow_annual_component.parquet": "the fitted annual inflow component",
+    "correlation.json": "the inflow correlation",
+}
 
 
 def _stochastic_effect(content: str) -> str:
@@ -1244,34 +1249,29 @@ def _fitting_report_problem(data: dict) -> str | None:
     return None
 
 
-def _correlation_problem(data: dict) -> str | None:
-    if not isinstance(data.get("profiles", {}), dict):
-        return "no correlation profiles"
-    return None
-
-
 def load_stochastic_data(case_dir: Path) -> StochasticData:
     """Load output/stochastic/* (inflow fit, AR coefficients, correlation).
 
     Every file below is optional: a directory that exists but is missing one
-    of them (e.g. a fit with no AR-coefficient file) degrades that one field
+    of them (e.g. a fit with no noise-openings file) degrades that one field
     to an empty DataFrame/dict with a ``report-file-missing`` note instead of
-    raising.
+    raising; an absent ``inflow_annual_component.parquet`` gets no note, as an
+    earlier novomodelo release does not write it. A file that is present but
+    unusable degrades the same way with a ``report-file-unreadable`` warning.
     """
     stochastic_dir = case_dir / "output" / "stochastic"
-    available = stochastic_dir.exists()
-    inflow_stats_stoch = pd.DataFrame()
-    ar_coefficients = pd.DataFrame()
+    fitted_inflow = read_novomodelo_fitted_inflow_inputs(case_dir / "output")
     noise_openings = pd.DataFrame()
     fitting_report: dict = {}
-    correlation: dict = {}
-    if available:
-        path = stochastic_dir / "inflow_seasonal_stats.parquet"
-        if _stochastic_file_present(path, "the fitted inflow statistics"):
-            inflow_stats_stoch = pq.read_table(path).to_pandas()
-        path = stochastic_dir / "inflow_ar_coefficients.parquet"
-        if _stochastic_file_present(path, "the fitted autoregressive coefficients"):
-            ar_coefficients = pq.read_table(path).to_pandas()
+    if fitted_inflow is not None:
+        for name in (
+            "inflow_seasonal_stats.parquet",
+            "inflow_ar_coefficients.parquet",
+            "correlation.json",
+        ):
+            _stochastic_file_present(
+                stochastic_dir / name, _FITTED_INFLOW_CONTENT[name]
+            )
         path = stochastic_dir / "noise_openings.parquet"
         if _stochastic_file_present(path, "the noise openings"):
             noise_openings = pq.read_table(path).to_pandas()
@@ -1280,18 +1280,20 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
             fitting_report = _read_stochastic_json(
                 path, "the fitting report", _fitting_report_problem
             )
-        path = stochastic_dir / "correlation.json"
-        if _stochastic_file_present(path, "the inflow correlation"):
-            correlation = _read_stochastic_json(
-                path, "the inflow correlation", _correlation_problem
+        for name, reason in fitted_inflow.problems:
+            emit(
+                report_file_unreadable_diagnostic(
+                    f"output/stochastic/{name}",
+                    stochastic_dir / name,
+                    _stochastic_effect(_FITTED_INFLOW_CONTENT[name]),
+                    reason,
+                ),
+                logger=logger,
             )
     return StochasticData(
-        available=available,
-        inflow_stats_stoch=inflow_stats_stoch,
-        ar_coefficients=ar_coefficients,
         noise_openings=noise_openings,
         fitting_report=fitting_report,
-        correlation=correlation,
+        fitted_inflow=fitted_inflow,
     )
 
 
@@ -1382,12 +1384,12 @@ def _phase_note(training_available: bool, simulation_available: bool) -> str:
 class DashboardData:
     """All data sources required to render the Novomodelo dashboard.
 
-    Holds the eight ``load_*``-produced sub-structs verbatim (``temporal``,
+    Holds the ``load_*``-produced sub-structs verbatim (``temporal``,
     ``entities``, ``simulation``, ``scenario``, ``performance``,
-    ``stochastic``, ``metadata``, ``gc``) plus the handful of values derived
-    at load time that belong to none of them. Each flat ``data.<field>`` name a
-    tab module reads is a read-only ``@property`` forwarding to its sub-struct.
-    Populated via ``DashboardData.load(case_dir)``.
+    ``stochastic``, ``metadata``, ``gc``, ``inflow_quality``) plus the handful
+    of values derived at load time that belong to none of them. Each flat
+    ``data.<field>`` name a tab module reads is a read-only ``@property``
+    forwarding to its sub-struct. Populated via ``DashboardData.load(case_dir)``.
     """
 
     case_dir: Path
@@ -1415,6 +1417,7 @@ class DashboardData:
     stochastic: StochasticData
     metadata: OutputMetadata
     gc: GenericConstraintData
+    inflow_quality: InflowQualityData
 
     @classmethod
     def load(cls, case_dir: Path) -> DashboardData:
@@ -1446,6 +1449,14 @@ class DashboardData:
         stochastic = load_stochastic_data(case_dir)
         metadata = load_output_metadata(case_dir)
         gc = load_generic_constraints(case_dir)
+        inflow_quality = load_inflow_quality(
+            case_dir,
+            temporal,
+            entities,
+            stochastic,
+            metadata,
+            simulation.scenario_weights,
+        )
 
         case_name = case_dir.resolve().name
         training_available = not conv.empty
@@ -1494,6 +1505,7 @@ class DashboardData:
             stochastic=stochastic,
             metadata=metadata,
             gc=gc,
+            inflow_quality=inflow_quality,
         )
 
     # ---------------------------------------------------------------------------
@@ -1643,32 +1655,12 @@ class DashboardData:
         return self.stochastic.available
 
     @property
-    def inflow_stats_stoch(self) -> pd.DataFrame:
-        return self.stochastic.inflow_stats_stoch
-
-    @property
-    def ar_coefficients(self) -> pd.DataFrame:
-        return self.stochastic.ar_coefficients
-
-    @property
     def noise_openings(self) -> pd.DataFrame:
         return self.stochastic.noise_openings
 
     @property
     def fitting_report(self) -> dict:
         return self.stochastic.fitting_report
-
-    @property
-    def inflow_history(self) -> pd.DataFrame:
-        return self.scenario.inflow_history
-
-    @property
-    def correlation(self) -> dict:
-        return self.stochastic.correlation
-
-    @property
-    def inflow_lags_lf(self) -> pl.LazyFrame:
-        return self.simulation.inflow_lags_lf
 
     @property
     def training_metadata(self) -> dict:

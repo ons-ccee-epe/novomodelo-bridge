@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from novomodelo_bridge.dashboard import DashboardArtifacts
 from tests.conftest import _make_fake_newave_dir
 
 
@@ -104,7 +105,6 @@ class TestVerbosityAndLogFile:
         assert log_path.exists()
         contents = log_path.read_text(encoding="utf-8")
         assert "DEBUG novomodelo_bridge.newave.pipeline: converting widgets" in contents
-        # The FileHandler was removed + closed in main()'s finally.
         assert self._file_handlers() == []
 
     def test_log_file_creates_missing_parent_directories(
@@ -228,8 +228,6 @@ class TestVerbosityAndLogFile:
             )
 
         assert code == 0
-        # conversion_progress consulted the gate with verbose=False (not suppressed)
-        # and, on the simulated TTY, the gate returned True (progress shown).
         assert calls == [(False, True)]
 
     def test_vv_threads_int_and_suppresses_progress(
@@ -251,8 +249,14 @@ class TestVerbosityAndLogFile:
         case_dir = tmp_path / "case"
         (case_dir / "output" / "simulation").mkdir(parents=True)
 
-        def _fake_build(_case_dir: Path, output_path: Path) -> None:
+        def _fake_build(_case_dir: Path, output_path: Path) -> DashboardArtifacts:
             output_path.write_text("x", encoding="utf-8")
+            return DashboardArtifacts(
+                html=output_path,
+                inflow_indicators=output_path.with_name(
+                    f"{output_path.stem}_inflow_indicators.parquet"
+                ),
+            )
 
         monkeypatch.setattr("novomodelo_bridge.dashboard.build_dashboard", _fake_build)
 
@@ -280,10 +284,7 @@ class TestVerbosityAndLogFile:
             )
 
         assert code == 0
-        # The int count threaded through unchanged.
         assert configure_calls == [2]
-        # The spinner consulted the gate with verbose=True (count 2 → > 0) and the
-        # gate (here forced False) suppressed it.
         assert progress_calls == [True]
 
     def test_vv_accepted_via_subprocess(

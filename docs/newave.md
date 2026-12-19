@@ -551,3 +551,7 @@ releases of the plants above it to the first operating plant below. The rest
 of the Plant Explorer, the Energy Balance tab's SIN and submarket sums and the
 Constraints tab read as on a DECOMP case, as does the plant detail of
 `compare newave` (see [the DECOMP guide](decomp.md#comparing-results)).
+
+The history that the `dashboard`'s Stochastic Model tab compares with the run
+is the deck's own: `vazoes.dat` becomes `scenarios/inflow_history.parquet` in
+the converted case, and the tab reads it from there.
