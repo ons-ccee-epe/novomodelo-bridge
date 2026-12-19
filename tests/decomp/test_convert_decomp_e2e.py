@@ -306,7 +306,7 @@ def test_rhv_volume_tipos_write_stage_level_generic_rows(
     assert hv_118["expression"] == (
         f"hydro_outflow_volume({hydro_id}) + 0.5 * hydro_storage({hydro_id})"
     )
-    assert hv_119["expression"] == "pumping_volume(0)"
+    assert hv_119["expression"] == "pumping_volume(1)"
 
     rows = pq.read_table(
         dst / "constraints" / "generic_constraint_bounds.parquet"
@@ -460,7 +460,7 @@ def test_decomp_mini_deck_writes_a_deficit_depth_per_curve_bus_stage_block_and_s
         for row in rows
     } == {
         (bus_id, stage["id"], block["id"], segment)
-        for bus_id in (0, 1, 2, 3)
+        for bus_id in (1, 2, 3, 4)
         for stage in stages
         for block in stage["blocks"]
         for segment in (0, 1)
@@ -470,14 +470,14 @@ def test_decomp_mini_deck_writes_a_deficit_depth_per_curve_bus_stage_block_and_s
             assert row["depth_mw"] is None
             continue
         load = loads.loc[
-            (row["stage_id"] + 1, row["bus_id"] + 1), f"carga_{row['block_id'] + 1}"
+            (row["stage_id"] + 1, row["bus_id"]), f"carga_{row['block_id'] + 1}"
         ]
         assert row["depth_mw"] == pytest.approx(0.01 * load, rel=1e-12)
     [first] = [
         row
         for row in rows
         if (row["bus_id"], row["stage_id"], row["block_id"], row["segment_index"])
-        == (0, 0, 0, 0)
+        == (1, 0, 0, 0)
     ]
     assert first["depth_mw"] == pytest.approx(512.59, rel=1e-12)
     for bus in buses[:4]:
@@ -796,10 +796,10 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     salto = _hydro_named(hydros, "SALTO")
     id_map = decomp_mini_case.id_map
     assert id_map.dormant_hydro_codes == (_ESTRELA,)
-    assert [h["id"] for h in hydros] == list(range(len(id_map.hydro_codes)))
+    assert [h["id"] for h in hydros] == list(id_map.hydro_codes)
     assert estrela["id"] == id_map.hydro_id(_ESTRELA)
     assert estrela["entry_stage_id"] == len(decomp_mini_case.calendar)
-    assert estrela["operational_start_date"] == "2026-05-01"
+    assert estrela["operational_start_date"] == "2027-06-01"
     assert estrela["downstream_id"] == salto["id"]
     assert "entry_stage_id" not in salto
 
@@ -812,6 +812,22 @@ def test_decomp_mini_converts_estrela_as_a_dormant_hydro(
     (held,) = [d for d in report.diagnostics if d.code == "hydro-dormant-storage-held"]
     assert held.table is not None
     assert [row[0] for row in held.table.rows] == [_ESTRELA]
+
+
+def test_decomp_mini_gives_each_plant_its_registered_start_date(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, boundary_fcf=False)
+
+    thermals = json.loads(
+        (dst / "system" / "thermals.json").read_text(encoding="utf-8")
+    )["thermals"]
+    thermal_dates = {t["name"]: t["operational_start_date"] for t in thermals}
+    itaipu = _hydro_named(_hydros(dst), "ITAIPU")
+    assert itaipu["operational_start_date"] == "1989-04-01"
+    assert thermal_dates["ANGRA 1"] == "1985-01-01"
+    assert thermal_dates["W.ARJONA"] == "2021-07-10"
 
 
 def test_decomp_mini_geometry_covers_every_declared_storage_range(
@@ -1271,7 +1287,7 @@ def test_decomp_filling_overlay_enters_camargos_at_its_uh_field_7_stage(
 
     assert camargos["entry_stage_id"] == 2
     assert camargos["filling"] == {"start_stage_id": 0, "filling_min_rate_m3s": 0.0}
-    assert camargos["operational_start_date"] == "2026-03-28"
+    assert camargos["operational_start_date"] == "1960-01-01"
 
 
 def test_decomp_filling_overlay_writes_the_vm_rates_beside_the_ti_withdrawal(

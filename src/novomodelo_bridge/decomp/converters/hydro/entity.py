@@ -440,7 +440,6 @@ def _hydro_context(
     the entry stage of a plant that enters past the case reads the horizon end."""
     dadger = case.dadger
     hidr = case.hidr
-    start_date = case.start_date
     operated = _operated_uh(dadger)
     coupling_only = _coupling_only_codes(dadger)
     if coupling_only:
@@ -477,7 +476,7 @@ def _hydro_context(
         max_spillage_by_code=max_spillage_by_code,
         mp=mp,
         fd=fd,
-        op_date=start_date.isoformat(),
+        op_date=case.start_date.isoformat(),
         evaporation_codes=evaporation_codes,
         stage_months=tuple(stage.start_date.month for stage in case.calendar),
         evaporation_references=evaporation_references,

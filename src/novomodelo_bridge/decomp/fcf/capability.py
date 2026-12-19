@@ -25,8 +25,10 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 from novomodelo_bridge.decomp.fcf.bootstrap import TerminalManifest
-from novomodelo_bridge.decomp.fcf.mapper import MappedCut, MappingResult
+from novomodelo_bridge.decomp.fcf.mapper import MappedCuts, MappingResult
 from novomodelo_bridge.decomp.fcf.writer import build_metadata, build_stage_cuts_payload
 
 #: The probe's single synthetic terminal-manifest slot. The per-slot date
@@ -55,15 +57,13 @@ _PROBE_MANIFEST = TerminalManifest(
     season_manifest={"cycle_code": 255, "n_seasons": 0, "hydro_orders": []},
 )
 _PROBE_MAPPING = MappingResult(
-    cuts=(
-        MappedCut(
-            intercept=0.0,
-            coefficients=(0.0,),
-            cut_id=0,
-            iteration=0,
-            forward_pass_index=0,
-            is_active=True,
-        ),
+    cuts=MappedCuts(
+        intercept=np.zeros(1),
+        coefficients=np.zeros((1, 1)),
+        cut_id=np.zeros(1, dtype=np.int64),
+        iteration=np.zeros(1, dtype=np.int64),
+        forward_pass_index=np.zeros(1, dtype=np.int64),
+        is_active=np.ones(1, dtype=np.bool_),
     ),
     dropped=(),
 )

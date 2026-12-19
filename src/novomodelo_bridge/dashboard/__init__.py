@@ -19,6 +19,7 @@ from novomodelo_bridge.dashboard.inflow_indicators_file import (
     write_inflow_indicators,
 )
 from novomodelo_bridge.dashboard.tabs import collect_required_js, get_renderable_tabs
+from novomodelo_bridge.novomodelo.readers import refuse_stale_run_output
 from novomodelo_bridge.ui.html.css import dashboard_css
 from novomodelo_bridge.ui.html.document import build_html
 from novomodelo_bridge.ui.html.js import PLOTLY_TITLE_SHIM_JS, TAB_SWITCH_JS
@@ -44,10 +45,12 @@ def build_dashboard(case_dir: Path, output_path: Path) -> DashboardArtifacts:
     from. Returns the paths of the two files.
 
     Raises:
+        StaleRunOutputError: the run output holds a hydro id the case lacks.
         NovomodeloOutputError: from :meth:`DashboardData.load`.
         IndicatorTableError: when the inflow indicator table breaks its schema.
         OutputWriteError: the HTML or the indicators file could not be written.
     """
+    refuse_stale_run_output(case_dir / "output")
     data = DashboardData.load(case_dir)
 
     renderable = get_renderable_tabs(data)

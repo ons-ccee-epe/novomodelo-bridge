@@ -62,8 +62,10 @@ from novomodelo_bridge.newave.converters.hydro.reference_volumes import (
     seasonal_useful_volumes,
 )
 from novomodelo_bridge.newave.converters.inflow_windows import natural_monthly_means
+from novomodelo_bridge.newave.filling import exph_first_operation_stage
 from novomodelo_bridge.newave.horizon import stage_dates_for, study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
+from novomodelo_bridge.newave.plants import IN_SERVICE_STATUSES
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 _LOG = logging.getLogger(__name__)
@@ -140,8 +142,29 @@ def _parse_fpha_plane_reduction(case: NewaveCase) -> dict | None:
     return methods[0]
 
 
+def _operating_since(case: NewaveCase) -> dict[int, int]:
+    """``{code: first operating stage}`` of the active hydros, in confhd order.
+
+    In-service plants operate from stage 0; an ``NE`` plant from its first
+    machine's ``data_entrada_operacao`` (:func:`exph_first_operation_stage`), not
+    from its filling. An ``NE`` plant with no machine entering the case is left out.
+    """
+    exph_df = case.exph.expansoes if case.exph is not None else None
+    since: dict[int, int] = {}
+    for _, row in case.active_hydros.iterrows():
+        code = int(row["codigo_usina"])
+        if str(row["usina_existente"]).strip() in IN_SERVICE_STATUSES:
+            since[code] = 0
+        elif exph_df is not None:
+            first = exph_first_operation_stage(exph_df, code, case.horizon)
+            if first is not None:
+                since[code] = max(first, 0)
+    return since
+
+
 def compute_prodt_sin_mean(case: NewaveCase) -> float:
-    """Return ``PROD_MEDIA_SIN`` = mean PRODT over existing plants (the source model).
+    """Return ``PROD_MEDIA_SIN`` = mean PRODT over the plants operating at the
+    first stage (the source model).
 
     This is the system-average productivity the source model uses to convert the PENALID
     R$/MWh penalties to the flow/volume domain (pmo.dat "PENALIDADE POR VIOLACAO
@@ -149,41 +172,45 @@ def compute_prodt_sin_mean(case: NewaveCase) -> float:
 
     - the per-plant productivity is **PRODT** (:func:`equivalent_productivity`),
       not the 65%-reference point value used for energy; and
-    - the mean is over **all** existing non-fictitious plants **including** those
-      with zero PRODT — no ``ρ > 0`` filter and no fictitious-cascade fold-in.
+    - plants with zero PRODT **stay in** the mean — no ``ρ > 0`` filter and no
+      fictitious-cascade fold-in.
 
-    On the example case this returns ≈ 0.6299, matching pmo's penalty-implied ρ
-    (0.6294) to 0.06%; the 65%-reference mean is 0.656 (~4% high).
+    The plants are those :func:`_operating_since` places at stage 0;
+    :func:`compute_per_stage_prodt_sin_mean` gives the later stages their own mean.
     """
     cadastro = _apply_permanent_overrides(case.hidr.cadastro, case)
 
-    existing = case.active_hydros
-
-    prodt: list[float] = []
-    for _, row in existing.iterrows():
-        code = int(row["codigo_usina"])
-        if code in cadastro.index:
-            prodt.append(equivalent_productivity(cadastro.loc[code]))
+    prodt = [
+        equivalent_productivity(cadastro.loc[code])
+        for code, first in _operating_since(case).items()
+        if first == 0 and code in cadastro.index
+    ]
     return sum(prodt) / len(prodt) if prodt else 1.0
 
 
 def compute_per_stage_prodt_sin_mean(case: NewaveCase) -> list[float]:
     """Return ``PROD_MEDIA_SIN[s]`` = mean PRODT per stage (CFUGA/CMONT-driven).
 
-    Same plant set and convention as :func:`compute_prodt_sin_mean` (mean PRODT
-    over all existing plants, zeros included, no FICT fold), but **per stage**:
-    the handful of plants carrying MODIF.DAT CFUGA/CMONT temporal overrides make
-    the SIN mean drift slightly per configuration — ≈0.15% on the example case,
-    the decimal wiggle pmo.dat shows on the VAZMIN / TURBMN / TURBMX penalties
-    (820.53…821.78). PRODT ignores VOLREF_SAZ, so only CFUGA/CMONT move it.
+    Same convention as :func:`compute_prodt_sin_mean` (zeros included, no FICT
+    fold), but **per stage**, over the plants :func:`_operating_since` places at
+    that stage: the handful of plants carrying MODIF.DAT CFUGA/CMONT temporal
+    overrides make the SIN mean drift slightly per configuration — ≈0.15% on the
+    example case, the decimal wiggle pmo.dat shows on the VAZMIN / TURBMN / TURBMX
+    penalties (820.53…821.78). PRODT ignores VOLREF_SAZ, so only CFUGA/CMONT move it.
 
-    Returns ``[]`` when the case has no existing plants.
+    Returns ``[]`` when the case has no operating plant.
     """
     total_stages = case.horizon.total_stages
 
     cadastro = _apply_permanent_overrides(case.hidr.cadastro, case)
-    existing = case.active_hydros
-    codes = [int(r["codigo_usina"]) for _, r in existing.iterrows()]
+    since = {
+        code: first
+        for code, first in _operating_since(case).items()
+        if code in cadastro.index
+    }
+    if not since:
+        return []
+    codes = list(since)
 
     temporal = _extract_temporal_overrides(case, codes)
     drop_by_plant = {
@@ -192,10 +219,8 @@ def compute_per_stage_prodt_sin_mean(case: NewaveCase) -> list[float]:
     }
 
     stage_sum = [0.0] * total_stages
-    count = 0
-    for code in codes:
-        if code not in cadastro.index:
-            continue
+    stage_count = [0] * total_stages
+    for code, first in since.items():
         hreg = cadastro.loc[code]
         series = _per_stage_equivalent_productivities(
             hreg,
@@ -204,10 +229,13 @@ def compute_per_stage_prodt_sin_mean(case: NewaveCase) -> list[float]:
             case,
             total_stages,
         )
-        for s in range(total_stages):
+        for s in range(first, total_stages):
             stage_sum[s] += series[s]
-        count += 1
-    return [v / count for v in stage_sum] if count else []
+            stage_count[s] += 1
+    return [
+        total / count if count else 1.0
+        for total, count in zip(stage_sum, stage_count, strict=True)
+    ]
 
 
 def _fpha_computed_config(
@@ -451,7 +479,7 @@ def convert_production_models(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         Parsed the source model case.
     id_map:
         Pre-built entity ID map used to translate the source model plant codes to
-        0-based Novomodelo hydro IDs.
+        Novomodelo hydro IDs.
 
     Returns
     -------

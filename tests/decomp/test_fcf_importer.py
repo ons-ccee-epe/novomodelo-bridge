@@ -61,8 +61,10 @@ from tests._fcf_fixtures import (
     make_manifest,
     make_mapped_cut,
     make_slot,
+    pack_boundary_cuts,
+    pack_mapped_cuts,
 )
-from tests.conftest import make_decomp_case, make_decomp_files
+from tests.conftest import fc_register_line, make_decomp_case, make_decomp_files
 
 _MAY = month_key(2026, 5)
 _JUNE = month_key(2026, 6)
@@ -83,14 +85,15 @@ def _no_coupling() -> _DeckCoupling:
 
 def _storage_only_mapping() -> MappingResult:
     return MappingResult(
-        cuts=(make_mapped_cut(coefficients=(1.5,), intercept=10.0),), dropped=()
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(1.5,), intercept=10.0),)),
+        dropped=(),
     )
 
 
 def test_emit_import_diagnostics_reports_family_summary_and_dropped_plants() -> None:
     cuts = make_boundary_cuts((1,), (make_cut_record(pi_varm=(1.5,), rhs=10.0),))
     mapping = MappingResult(
-        cuts=(make_mapped_cut(coefficients=(1.5,), intercept=10.0),),
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(1.5,), intercept=10.0),)),
         dropped=(
             DroppedTerm(plant_code=20, beta=0.4, inflow_folded=True),
             DroppedTerm(plant_code=30, beta=0.7),
@@ -152,6 +155,30 @@ def test_import_boundary_fcf_no_cut_files_is_noop(tmp_path: Path) -> None:
     assert result is None
     assert not (case_dir / "boundary").exists()
     assert [d.code for d in found] == ["boundary-fcf-cut-files-absent"]
+
+
+def test_import_boundary_fcf_cut_files_the_fc_records_name_but_lacks_warns(
+    tmp_path: Path,
+) -> None:
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    dadger = tmp_path / "dadger.rv0"
+    dadger.write_text(fc_register_line("NEWV21", "cortesh.dat"), encoding="latin-1")
+    files = make_decomp_files(tmp_path, dadger=dadger)
+
+    with dx.collect() as found:
+        result = import_boundary_fcf(
+            case_dir,
+            make_decomp_case(files),
+            work_dir=tmp_path / "work",
+            cost_scale_factor=1.0,
+        )
+
+    assert result is None
+    assert not (case_dir / "boundary").exists()
+    assert [(d.code, d.severity) for d in found] == [
+        ("boundary-fcf-cut-files-missing", dx.Severity.WARNING)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +540,7 @@ def _one_submercado_cuts(pi_gnl: tuple[float, ...]) -> BoundaryCuts:
         (), lag_maximo_gnl=2, n_patamares=3, submercado_codes=(1,)
     )
     record = make_cut_record(pi_varm=(), pi_gnl=pi_gnl, rhs=5.0)
-    return BoundaryCuts(header=header, boundary_stage=10, records=(record,))
+    return pack_boundary_cuts(header, (record,))
 
 
 def test_emit_import_diagnostics_gnl_deviation_reports_the_patamar_spread() -> None:
@@ -569,7 +596,7 @@ def test_emit_import_diagnostics_gnl_deviation_gated_off_without_plan() -> None:
 def test_emit_import_diagnostics_gnl_deviation_lists_every_dropped_term() -> None:
     cuts = _one_submercado_cuts(_gnl_row(6, {1: 0.1, 3: 0.2, 5: 0.3}))
     mapping = MappingResult(
-        cuts=(make_mapped_cut(coefficients=(0.0,), intercept=0.0),),
+        cuts=pack_mapped_cuts((make_mapped_cut(coefficients=(0.0,), intercept=0.0),)),
         dropped=(),
         gnl_dropped=(
             GnlDroppedTerm(None, 2, 1, 0.75, "no GNL thermal in the submarket"),
@@ -607,7 +634,7 @@ def test_emit_import_diagnostics_headline_excludes_near_zero_sum_group() -> None
     # lag_maximo_gnl = 1: col(s, p, 1) = (s - 1) * 3 + (p - 1).
     pi_gnl = (-1340.0, -1340.0, -1732.0, -1e-05, -1e-05, -2e-05)
     record = make_cut_record(pi_varm=(), pi_gnl=pi_gnl, rhs=0.0)
-    cuts = BoundaryCuts(header=header, boundary_stage=10, records=(record,))
+    cuts = pack_boundary_cuts(header, (record,))
     plan = GnlRingPlan(
         targets=(GnlThermalTarget(94, 1), GnlThermalTarget(95, 2)),
         months={_MAY: GnlDeliveryMonth(1, (0.2, 0.3, 0.5))},
@@ -690,13 +717,14 @@ def test_emit_coupling_diagnostics_unowned_plant_is_an_error() -> None:
 
 def test_emit_transit_pricing_names_each_plant_and_its_price() -> None:
     mapping = MappingResult(
-        cuts=(),
+        cuts=pack_mapped_cuts(()),
         dropped=(),
-        transit=(TransitPricing(0, by_storage=True), TransitPricing(2, False)),
+        transit=(TransitPricing(156, by_storage=True), TransitPricing(169, False)),
     )
+    id_map = make_id_map((156, 158, 169))
 
     with dx.collect() as sink:
-        _emit_transit_pricing(mapping, (156, 158, 169), names=_NAMES)
+        _emit_transit_pricing(mapping, id_map.hydro_code, names=_NAMES)
 
     (transit,) = sink
     assert transit.code == "boundary-fcf-transit-water-priced"
@@ -710,7 +738,11 @@ def test_emit_transit_pricing_names_each_plant_and_its_price() -> None:
 
 def test_emit_transit_pricing_is_silent_without_transit_slots() -> None:
     with dx.collect() as sink:
-        _emit_transit_pricing(MappingResult(cuts=(), dropped=()), (156,), names={})
+        _emit_transit_pricing(
+            MappingResult(cuts=pack_mapped_cuts(()), dropped=()),
+            make_id_map((156,)).hydro_code,
+            names={},
+        )
 
     assert sink == []
 
@@ -719,7 +751,7 @@ def test_emit_unpriced_filling_storage_names_each_plant_and_its_representative_b
     None
 ):
     resolution = CouplingResolution(
-        (HydroCoupling(0, 0, 100.0), HydroCoupling(1, 1, None)),
+        (HydroCoupling(10, 0, 100.0), HydroCoupling(20, 1, None)),
         (),
         (),
         unpriced_fillings=(20,),
@@ -736,7 +768,7 @@ def test_emit_unpriced_filling_storage_names_each_plant_and_its_representative_b
         _emit_unpriced_filling_storage(
             resolution,
             cuts,
-            (10, 20),
+            make_id_map((10, 20)).hydro_code,
             names={10: "PLANT 10", 20: "PLANT 20"},
         )
 
@@ -750,23 +782,28 @@ def test_emit_unpriced_filling_storage_names_each_plant_and_its_representative_b
 
 
 def test_emit_unpriced_filling_storage_is_silent_without_an_unpriced_filling() -> None:
-    resolution = CouplingResolution((HydroCoupling(0, 0, 100.0),), (), ())
+    resolution = CouplingResolution((HydroCoupling(10, 0, 100.0),), (), ())
     cuts = make_boundary_cuts((10,), (make_cut_record(pi_varm=(0.4,)),))
 
     with dx.collect() as sink:
-        _emit_unpriced_filling_storage(resolution, cuts, (10,), names={})
+        _emit_unpriced_filling_storage(
+            resolution, cuts, make_id_map((10,)).hydro_code, names={}
+        )
 
     assert sink == []
 
 
 def test_emit_unpriced_filling_storage_gives_a_zero_beta_without_cut_records() -> None:
     resolution = CouplingResolution(
-        (HydroCoupling(0, 0, None),), (), (), unpriced_fillings=(20,)
+        (HydroCoupling(20, 0, None),), (), (), unpriced_fillings=(20,)
     )
 
     with dx.collect() as sink:
         _emit_unpriced_filling_storage(
-            resolution, make_boundary_cuts((20,), ()), (20,), names={}
+            resolution,
+            make_boundary_cuts((20,), ()),
+            make_id_map((20,)).hydro_code,
+            names={},
         )
 
     (unpriced,) = sink

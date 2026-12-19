@@ -67,7 +67,7 @@ _EMPTY_LINE_MEANS = pl.DataFrame(
 
 
 def _id_map() -> NewaveIdMap:
-    # hydro_codes sorted ascending -> novomodelo id: 10 -> 0, 20 -> 1.
+    # A hydro's novomodelo id is its deck code: 10 -> 10, 20 -> 20.
     return NewaveIdMap(subsystem_ids=[1], hydro_codes=[10, 20], thermal_codes=[])
 
 
@@ -89,12 +89,12 @@ def _write_case(
             {
                 "hydros": [
                     hydro_with_group(
-                        0,
+                        10,
                         0,
                         reservoir={"min_storage_hm3": 100.0, "max_storage_hm3": 500.0},
                     ),
                     hydro_with_group(
-                        1,
+                        20,
                         0,
                         reservoir={"min_storage_hm3": 50.0, "max_storage_hm3": 500.0},
                     ),
@@ -114,7 +114,7 @@ def _write_case(
         ),
         encoding="utf-8",
     )
-    useful = "hydro_useful_volume_final(id=0, block=all)"
+    useful = "hydro_useful_volume_final(id=10, block=all)"
     write_generic_constraint_echo(
         output_dir,
         [
@@ -123,7 +123,7 @@ def _write_case(
                 "RE_generation_sum",
                 0,
                 0,
-                "hydro_generation(id=0, bus=all, block=0)",
+                "hydro_generation(id=10, bus=all, block=0)",
                 1.0,
                 None,
                 200.0,
@@ -133,7 +133,7 @@ def _write_case(
                 "RE_generation_sum",
                 0,
                 0,
-                "hydro_generation(id=1, bus=all, block=0)",
+                "hydro_generation(id=20, bus=all, block=0)",
                 1.0,
                 None,
                 200.0,
@@ -143,7 +143,7 @@ def _write_case(
                 "RE_generation_sum",
                 1,
                 0,
-                "hydro_generation(id=0, bus=all, block=0)",
+                "hydro_generation(id=10, bus=all, block=0)",
                 1.0,
                 None,
                 210.0,
@@ -153,7 +153,7 @@ def _write_case(
                 "RE_generation_sum",
                 1,
                 0,
-                "hydro_generation(id=1, bus=all, block=0)",
+                "hydro_generation(id=20, bus=all, block=0)",
                 1.0,
                 None,
                 210.0,
@@ -170,7 +170,7 @@ def _write_case(
             {
                 "stage_id": pa.array([0, 0, 1, 1], type=pa.int32()),
                 "block_id": pa.array([0, 0, 0, 0], type=pa.int32()),
-                "hydro_id": pa.array([0, 1, 0, 1], type=pa.int32()),
+                "hydro_id": pa.array([10, 20, 10, 20], type=pa.int32()),
                 "storage_final_hm3": pa.array([500.0, 300.0, 480.0, 290.0]),
                 "generation_mw": pa.array([95.0, 88.0, 97.0, 90.0]),
             }
@@ -425,7 +425,7 @@ class TestEvaluateLhsNovomodelo:
             (r["constraint_id"], r["stage_id"]): r["lhs_value"]
             for r in lhs.iter_rows(named=True)
         }
-        # constraint 0: generation_mw(hydro 0) + generation_mw(hydro 1).
+        # constraint 0: generation_mw(hydro 10) + generation_mw(hydro 20).
         assert rows[(_NON_VMINOP_ID, 0)] == 95.0 + 88.0
         assert rows[(_NON_VMINOP_ID, 1)] == 97.0 + 90.0
         # VminOP: novomodelo's integrated ρ × (storage_final − min_storage), useful energy.

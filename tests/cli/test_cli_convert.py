@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch, sentinel
 
 import pytest
 
-from tests.conftest import _make_fake_newave_dir
+from tests.conftest import _make_fake_newave_dir, fc_register_lines
 
 _LOG = logging.getLogger(__name__)
 
@@ -543,7 +543,7 @@ class TestCliInProcess:
         """The manifest's ``min_novomodelo_version`` tracks the CLI constant, pinned.
 
         A manifest written after the bump must record the real
-        floor (``"0.23.1"``), not a stale value — the manifest is provenance,
+        floor (``"0.23.2"``), not a stale value — the manifest is provenance,
         and a wrong floor there is false provenance. Pinning the literal (not
         just equality with the constant) catches an accidental revert of the
         constant itself.
@@ -552,7 +552,7 @@ class TestCliInProcess:
         from novomodelo_bridge.cli.conversion_manifest import ConversionManifest
         from novomodelo_bridge.core.conversion import ConversionReport
 
-        assert MIN_NOVOMODELO_VERSION == "0.23.1"
+        assert MIN_NOVOMODELO_VERSION == "0.23.2"
 
         src = _make_fake_newave_dir(tmp_path)
         dst = tmp_path / "dst"
@@ -571,7 +571,7 @@ class TestCliInProcess:
 
         assert code == 0
         manifest = ConversionManifest.from_json(dst / "conversion_manifest.json")
-        assert manifest.min_novomodelo_version == "0.23.1"
+        assert manifest.min_novomodelo_version == "0.23.2"
         assert manifest.min_novomodelo_version == MIN_NOVOMODELO_VERSION
 
     def test_manifest_not_in_json_verdict(
@@ -1278,7 +1278,7 @@ class TestCliInProcess:
         from novomodelo_bridge.cli import MIN_NOVOMODELO_VERSION
         from novomodelo_bridge.core.conversion import ConversionReport
 
-        assert MIN_NOVOMODELO_VERSION == "0.23.1"
+        assert MIN_NOVOMODELO_VERSION == "0.23.2"
 
         src = _make_fake_newave_dir(tmp_path)
         dst = tmp_path / "dst"
@@ -1308,7 +1308,7 @@ class TestCliInProcess:
         # validation did not run (not that it ran and passed).
         assert "skipping novomodelo-python validation" in stderr
         assert "0.12.0" in stderr
-        assert "0.23.1" in stderr
+        assert "0.23.2" in stderr
         assert MIN_NOVOMODELO_VERSION in stderr
         doc = json.loads(stdout)
         assert doc["status"] == "ok"
@@ -2288,6 +2288,49 @@ class TestCliInProcess:
         assert [d["code"] for d in doc["diagnostics"]] == [
             "boundary-fcf-cut-files-absent"
         ]
+        mock_import.assert_not_called()
+        assert not (dst / "boundary").exists()
+
+    def test_convert_decomp_cut_files_the_fc_records_name_but_lacks_warn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FC records naming cut files the deck lacks convert without the
+        boundary, with exit 0 and a WARNING listing the records."""
+        from novomodelo_bridge.core.conversion import ConversionReport
+
+        src = _make_fake_decomp_dir(tmp_path)
+        (src / "dadger.rv0").write_text(
+            fc_register_lines(("NEWV21", "cortesh.dat"), ("NEWCUT", "cortes-004.dat")),
+            encoding="latin-1",
+        )
+        dst = tmp_path / "dst"
+
+        fake_report = ConversionReport(
+            hydro_count=1, thermal_count=1, bus_count=1, line_count=0, stage_count=4
+        )
+
+        with (
+            patch(
+                "novomodelo_bridge.decomp.pipeline.convert_decomp_case",
+                return_value=fake_report,
+            ),
+            patch(
+                "novomodelo_bridge.decomp.fcf.importer.import_boundary_fcf"
+            ) as mock_import,
+        ):
+            code, stdout, _stderr = self._invoke_main(
+                ["convert", "decomp", str(src), str(dst), "--json"],
+                monkeypatch,
+            )
+
+        assert code == 0
+        doc = json.loads(stdout)
+        assert doc["status"] == "ok"
+        [diagnostic] = doc["diagnostics"]
+        assert (diagnostic["code"], diagnostic["severity"]) == (
+            "boundary-fcf-cut-files-missing",
+            "warning",
+        )
         mock_import.assert_not_called()
         assert not (dst / "boundary").exists()
 

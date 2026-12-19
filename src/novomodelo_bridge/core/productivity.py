@@ -13,8 +13,9 @@ productivity, all **pure functions over a ``Hidr.cadastro`` row** (``hreg``):
 - :func:`compute_productivity` — point ρ at a single reference volume (the LP's
   ``gen = ρ·Q`` coefficient); the source model ``produtibilidade_altura_65``.
 - :func:`equivalent_productivity` — PRODT, the mean head over ``[vmin, vmax]``
-  (used to convert PENALID R$/MWh penalties to the flow domain); a thin
-  coeffs adapter over :func:`equivalent_productivity_from_coeffs`.
+  for 'M' plants and the point at ``volume_referencia`` for 'D' / 'S' (used to
+  convert PENALID R$/MWh penalties to the flow domain); a thin coeffs adapter
+  over :func:`equivalent_productivity_from_coeffs`.
 - :func:`integrated_productivity` — the volume-integrated ρ over the useful
   range (the source model's stored-energy / EARM convention, used by VminOP).
 """
@@ -313,8 +314,9 @@ def equivalent_productivity(
     physics (mean-cota anchor, hydraulic loss, and the non-negative net-head
     clamp).
 
-    Run-of-river plants (``Vmax == Vmin``) fall back to the point head at ``Vmin``;
-    all-zero polynomials log a WARNING naming the plant and return 0.
+    Daily ("D") and weekly ("S") regulating plants take the point head at
+    ``volume_referencia`` instead, as pmo.dat prints them; only monthly ("M")
+    reservoirs average over the range. All-zero polynomials return 0.
 
     ``canal_fuga_override`` / ``cmont_override`` carry MODIF.DAT CFUGA / CMONT
     temporal overrides: CFUGA replaces the mean tailrace; CMONT pins the upstream
@@ -343,7 +345,11 @@ def equivalent_productivity(
         canal_fuga_m=canal_fuga,
         tipo_perda=tipo_perda,
         perdas=perdas,
-        reference_volume_hm3=None,
+        reference_volume_hm3=(
+            None
+            if str(hreg["tipo_regulacao"]).strip() == "M"
+            else float(hreg["volume_referencia"])
+        ),
     )
 
 

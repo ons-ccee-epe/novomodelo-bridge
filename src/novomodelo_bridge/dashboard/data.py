@@ -1288,7 +1288,6 @@ def load_output_metadata(case_dir: Path) -> OutputMetadata:
     instead (see :func:`_load_policy_metadata`) — that subdirectory carries
     no ``metadata.json`` of its own.
     """
-
     simulation = _read_report_json(
         case_dir / "output" / "simulation" / "metadata.json",
         "output/simulation/metadata.json",

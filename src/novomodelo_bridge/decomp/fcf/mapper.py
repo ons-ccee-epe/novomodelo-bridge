@@ -49,6 +49,8 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.policy_dates import (
@@ -60,6 +62,8 @@ from novomodelo_bridge.core.units import C_M3S2HM3, MEAN_MONTH_HOURS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+
+    from numpy.typing import NDArray
 
     from novomodelo_bridge.decomp.fcf.bootstrap import TerminalManifest
     from novomodelo_bridge.decomp.fcf.cortes import BoundaryCuts
@@ -74,6 +78,8 @@ _HYDRO_TRANSIT_BUCKET = 3
 _STORAGE_SUBINDEX = 0
 
 _INFLOW_LAG_FACTOR = MEAN_MONTH_HOURS * C_M3S2HM3
+
+_MAP_ROWS = 512
 
 
 def month_key(year: int, month: int) -> int:
@@ -97,31 +103,49 @@ class HydroCoupling:
     storage_floor_hm3: float | None = None
 
 
-@dataclass(frozen=True)
-class MappedCut:
-    """One source cut mapped onto the target's state-vector layout.
+@dataclass(frozen=True, eq=False)
+class MappedCuts:
+    """Every source cut mapped onto the target's state-vector layout, columnar.
 
-    ``coefficients`` is aligned to ``TerminalManifest.state_dimension``, every
-    slot explicit. ``intercept`` is the scaled source ``rhs`` plus every
+    Row ``i`` of every array is row ``i`` of the source
+    :class:`~novomodelo_bridge.decomp.fcf.cortes.BoundaryCuts`; the arrays are
+    read-only. ``coefficients`` is ``(n, TerminalManifest.state_dimension)``,
+    every slot explicit. ``intercept`` is the scaled source ``rhs`` plus every
     constant the mapper folds in (storage floors, inflow-lag terms novomodelo cannot
     carry, already-commanded GNL deliveries). ``cut_id``, ``iteration``,
-    ``forward_pass_index`` and ``is_active`` are the source record's, verbatim.
+    ``forward_pass_index`` and ``is_active`` are the source cuts', verbatim.
     """
 
-    intercept: float
-    coefficients: tuple[float, ...]
-    cut_id: int
-    iteration: int
-    forward_pass_index: int
-    is_active: bool
-    #: Inflow-lag terms keyed by novomodelo hydro id (depth 1..N), used when the
-    #: manifest carries no ``HydroInflowLag`` slots (``map_boundary_cuts``'s
-    #: ``inflow_lag_depth``): novomodelo's ``write_policy_checkpoint`` reserves the
-    #: canonical slots and places these. Empty when the slots are already in
-    #: ``coefficients`` or the boundary prices no inflow-lag state.
-    inflow_lag_coefficients: Mapping[int, tuple[float, ...]] = field(
+    intercept: NDArray[np.float64]
+    coefficients: NDArray[np.float64]
+    cut_id: NDArray[np.int64]
+    iteration: NDArray[np.int64]
+    forward_pass_index: NDArray[np.int64]
+    is_active: NDArray[np.bool_]
+    #: Inflow-lag terms keyed by novomodelo hydro id, ``(n, N)`` for depths 1..N,
+    #: used when the manifest carries no ``HydroInflowLag`` slots
+    #: (``map_boundary_cuts``'s ``inflow_lag_depth``): novomodelo's
+    #: ``write_policy_checkpoint`` reserves the canonical slots and places these.
+    #: Empty when the slots are already in ``coefficients`` or the boundary prices
+    #: no inflow-lag state.
+    inflow_lag_coefficients: Mapping[int, NDArray[np.float64]] = field(
         default_factory=dict
     )
+
+    def __post_init__(self) -> None:
+        for array in (
+            self.intercept,
+            self.coefficients,
+            self.cut_id,
+            self.iteration,
+            self.forward_pass_index,
+            self.is_active,
+            *self.inflow_lag_coefficients.values(),
+        ):
+            array.flags.writeable = False
+
+    def __len__(self) -> int:
+        return len(self.intercept)
 
 
 @dataclass(frozen=True)
@@ -144,7 +168,7 @@ class GnlThermalTarget:
 
     ``thermal_id`` is the novomodelo ring ``entity_id``; ``submercado`` is the
     1-based source submercado index of the ``pi_gnl`` layout
-    (``cortes.py::_gnl_columns``).
+    (:class:`~novomodelo_bridge.decomp.fcf.cortes.BoundaryCuts`).
     """
 
     thermal_id: int
@@ -228,7 +252,7 @@ class TransitPricing:
 class MappingResult:
     """The mapped cuts plus every dropped source term."""
 
-    cuts: tuple[MappedCut, ...]
+    cuts: MappedCuts
     dropped: tuple[DroppedTerm, ...]
     gnl_dropped: tuple[GnlDroppedTerm, ...] = ()
     transit: tuple[TransitPricing, ...] = ()
@@ -324,7 +348,7 @@ class _GnlLayout:
     def __init__(self, cuts: BoundaryCuts) -> None:
         self.n_patamares = cuts.header.n_patamares
         self.lag_max = cuts.header.lag_maximo_gnl
-        width = len(cuts.records[0].pi_gnl) if cuts.records else 0
+        width = cuts.pi_gnl.shape[1] if len(cuts) else 0
         block = self.n_patamares * self.lag_max
         if block == 0 or width == 0:
             self.n_submercados = 0
@@ -367,7 +391,7 @@ def _resolve_gnl(
 
     Returns ``({}, (), ())`` when there is no plan, no record, or no GNL axis.
     """
-    if gnl_plan is None or not cuts.records:
+    if gnl_plan is None or not len(cuts):
         return {}, (), ()
     layout = _GnlLayout(cuts)
     if layout.n_submercados == 0:
@@ -451,26 +475,24 @@ def _resolve_gnl(
         )
 
     targeted = {target.submercado for target in gnl_plan.targets}
-    active = tuple(record for record in cuts.records if record.is_active)
     for submercado in range(1, layout.n_submercados + 1):
         if submercado in targeted:
             continue
         for lag in range(1, layout.lag_max + 1):
-            columns = tuple(
+            columns = [
                 layout.column(submercado, patamar, lag)
                 for patamar in range(1, layout.n_patamares + 1)
+            ]
+            carrying = np.flatnonzero(
+                cuts.is_active & (cuts.pi_gnl[:, columns] != 0.0).any(axis=1)
             )
-            first = next(
-                (r for r in active if any(r.pi_gnl[c] != 0.0 for c in columns)),
-                None,
-            )
-            if first is not None:
+            if carrying.size:
                 dropped.append(
                     GnlDroppedTerm(
                         None,
                         submercado,
                         lag,
-                        math.fsum(first.pi_gnl[c] for c in columns),
+                        math.fsum(cuts.pi_gnl[carrying[0], columns].tolist()),
                         "no GNL thermal in the submarket",
                     )
                 )
@@ -488,13 +510,13 @@ def map_boundary_cuts(
     source_only_inflows: Mapping[int, Sequence[float]] | None = None,
     gnl_plan: GnlRingPlan | None = None,
 ) -> MappingResult:
-    """Map every cut in `cuts.records` onto `manifest`'s state-vector layout.
+    """Map every cut in `cuts` onto `manifest`'s state-vector layout.
 
     Each coupling places its cut plant's storage term (when it carries a
     floor) on the hydro's ``HydroStorage`` slot and the inflow-lag terms on its
     ``HydroInflowLag`` slots via `lag_slot_of`, or into
-    `MappedCut.inflow_lag_coefficients` (depths ``1..inflow_lag_depth``) when the
-    manifest has none. Every record maps, active or not.
+    `MappedCuts.inflow_lag_coefficients` (depths ``1..inflow_lag_depth``) when the
+    manifest has none. Every cut maps, active or not.
 
     `inflow_lag_offsets` (``{hydro_id: per-depth m³/s}``) is the part of the
     source's lag value novomodelo's state will not carry for that hydro; it folds as
@@ -509,7 +531,8 @@ def map_boundary_cuts(
     ValueError
         If the manifest has no ``HydroStorage`` slot at all, a coupling with a
         storage floor names a hydro without one, `lag_slot_of` is out of range,
-        or the ``pi_gnl`` width does not fit the header's layout.
+        a `source_only_inflows` entry does not carry every lag depth, or the
+        ``pi_gnl`` width does not fit the header's layout.
     """
     slot_positions = _index_manifest(manifest)
     if not any(entity_type == _HYDRO_STORAGE for entity_type, _, _ in slot_positions):
@@ -553,38 +576,67 @@ def map_boundary_cuts(
         for coupling in couplings
         if not is_coupling_auxiliary(coupling.hydro_id)
     }
-    representative = cuts.records[0].pi_varm if cuts.records else ()
     dropped = tuple(
         DroppedTerm(
             plant_code=code,
-            beta=representative[index] if representative else 0.0,
+            beta=float(cuts.pi_varm[0, index]) if len(cuts) else 0.0,
             inflow_folded=index in source_only,
         )
         for index, code in enumerate(cuts.header.plant_codes)
         if index not in coupled
     )
 
-    gnl_slots, gnl_commanded, gnl_dropped = _resolve_gnl(cuts, manifest, gnl_plan)
+    n_lags = cuts.pi_qafl.shape[2]
+    source_only_values: dict[int, NDArray[np.float64]] = {}
+    for plant_index, values in source_only.items():
+        if len(values) != n_lags:
+            raise ValueError(
+                f"source_only_inflows[{plant_index}] has {len(values)} lag "
+                f"depths, the cuts carry {n_lags}"
+            )
+        source_only_values[plant_index] = np.array(values, dtype=np.float64)
 
-    mapped_cuts: list[MappedCut] = []
-    for record in cuts.records:
-        coefficients = [0.0] * manifest.state_dimension
-        inflow_lag_coefficients: dict[int, tuple[float, ...]] = {}
-        folds: list[float] = []
+    gnl_slots, gnl_commanded, gnl_dropped = _resolve_gnl(cuts, manifest, gnl_plan)
+    gnl_slot_terms = {
+        position: (
+            [column for column, _ in weights],
+            np.array([weight for _, weight in weights]),
+        )
+        for position, weights in gnl_slots.items()
+    }
+    commanded_columns = [column for column, _ in gnl_commanded]
+    commanded_weights = np.array([weight for _, weight in gnl_commanded])
+
+    n_cuts = len(cuts)
+    coefficients = np.zeros((n_cuts, manifest.state_dimension))
+    intercept = np.empty(n_cuts)
+    lag_blocks: dict[int, NDArray[np.float64]] = {}
+    if lag_bound == 0 and inflow_lag_depth > 0:
+        lag_blocks = {
+            coupling.hydro_id: np.empty((n_cuts, inflow_lag_depth))
+            for coupling in couplings
+        }
+
+    # Every sum is `math.fsum` per row, never `np.sum`: pairwise rounding would
+    # move each intercept and GNL coefficient by ulps.
+    for start in range(0, n_cuts, _MAP_ROWS):
+        rows = slice(start, start + _MAP_ROWS)
+        block = coefficients[rows]
+        varm = cuts.pi_varm[rows]
+        qafl = cuts.pi_qafl[rows]
+        gnl = cuts.pi_gnl[rows]
+        folds: list[NDArray[np.float64]] = []
         for coupling in couplings:
             if coupling.storage_floor_hm3 is not None:
-                storage = record.pi_varm[coupling.plant_index] * MEAN_MONTH_HOURS
-                coefficients[storage_positions[coupling.hydro_id]] = storage
+                storage = varm[:, coupling.plant_index] * MEAN_MONTH_HOURS
+                block[:, storage_positions[coupling.hydro_id]] = storage
                 folds.append(-storage * coupling.storage_floor_hm3)
                 in_transit = storage
             else:
-                in_transit = record.pi_qafl[coupling.plant_index][0] * MEAN_MONTH_HOURS
+                in_transit = qafl[:, coupling.plant_index, 0] * MEAN_MONTH_HOURS
             for position in transit_positions.get(coupling.hydro_id, ()):
-                coefficients[position] = in_transit
-            lags = tuple(
-                value * _INFLOW_LAG_FACTOR
-                for value in record.pi_qafl[coupling.plant_index]
-            )
+                block[:, position] = in_transit
+            lags = qafl[:, coupling.plant_index, :] * _INFLOW_LAG_FACTOR
             offset = offsets.get(coupling.hydro_id)
             if lag_bound > 0:
                 for depth_index, subindex in enumerate(lag_subindices):
@@ -593,40 +645,45 @@ def map_boundary_cuts(
                     )
                     if position is None:
                         continue
-                    coefficients[position] = lags[depth_index]
+                    block[:, position] = lags[:, depth_index]
                     if offset is not None:
-                        folds.append(lags[depth_index] * offset[depth_index])
+                        folds.append(lags[:, depth_index] * offset[depth_index])
             elif inflow_lag_depth > 0:
-                inflow_lag_coefficients[coupling.hydro_id] = lags[:inflow_lag_depth]
+                lag_blocks[coupling.hydro_id][rows] = lags[:, :inflow_lag_depth]
                 if offset is not None:
-                    folds.extend(lags[d] * offset[d] for d in range(inflow_lag_depth))
-        for plant_index, values in source_only.items():
-            folds.extend(
-                coefficient * _INFLOW_LAG_FACTOR * value
-                for coefficient, value in zip(
-                    record.pi_qafl[plant_index], values, strict=True
-                )
-            )
-        for position, weights in gnl_slots.items():
-            coefficients[position] = math.fsum(
-                record.pi_gnl[column] * weight for column, weight in weights
-            )
-        folds.extend(record.pi_gnl[column] * weight for column, weight in gnl_commanded)
+                    folds.append(
+                        lags[:, :inflow_lag_depth]
+                        * np.array([offset[d] for d in range(inflow_lag_depth)])
+                    )
+        for plant_index, values in source_only_values.items():
+            folds.append(qafl[:, plant_index, :] * _INFLOW_LAG_FACTOR * values)
+        for position, (columns, weights) in gnl_slot_terms.items():
+            block[:, position] = [
+                math.fsum(row) for row in (gnl[:, columns] * weights).tolist()
+            ]
+        if commanded_columns:
+            folds.append(gnl[:, commanded_columns] * commanded_weights)
 
-        mapped_cuts.append(
-            MappedCut(
-                intercept=record.rhs * MEAN_MONTH_HOURS + math.fsum(folds),
-                coefficients=tuple(coefficients),
-                cut_id=record.cut_id,
-                iteration=record.iteration,
-                forward_pass_index=record.forward_pass_index,
-                is_active=record.is_active,
-                inflow_lag_coefficients=inflow_lag_coefficients,
-            )
+        n_rows = block.shape[0]
+        fold_rows = (
+            np.concatenate([fold.reshape(n_rows, -1) for fold in folds], axis=1)
+            if folds
+            else np.zeros((n_rows, 0))
+        )
+        intercept[rows] = cuts.rhs[rows] * MEAN_MONTH_HOURS + np.array(
+            [math.fsum(row) for row in fold_rows.tolist()]
         )
 
     return MappingResult(
-        cuts=tuple(mapped_cuts),
+        cuts=MappedCuts(
+            intercept=intercept,
+            coefficients=coefficients,
+            cut_id=cuts.cut_id,
+            iteration=cuts.iteration,
+            forward_pass_index=cuts.forward_pass_index,
+            is_active=cuts.is_active,
+            inflow_lag_coefficients=lag_blocks,
+        ),
         dropped=dropped,
         gnl_dropped=gnl_dropped,
         transit=transit,

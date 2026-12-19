@@ -56,7 +56,7 @@ class BoundContribution:
     ``family`` is one of the family strings :data:`AXES` keys on (``"hydro"``,
     ``"thermal"``, ``"pumping"``, ``"line"``, ``"hydro_unit_group"``,
     ``"contract"``); ``entity_id`` is the
-    novomodelo 0-based id; ``block_id`` is ``None`` for a base/all-blocks row or the
+    novomodelo id; ``block_id`` is ``None`` for a base/all-blocks row or the
     0-based block index for a per-block override; ``axis`` names the novomodelo
     bound axis (a key alongside ``family`` into :data:`AXES`); ``contributor``
     is a diagnostic label identifying the source (e.g. ``"RQ"``, ``"RE_12"``,

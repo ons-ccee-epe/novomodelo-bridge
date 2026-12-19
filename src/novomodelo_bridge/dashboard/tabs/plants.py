@@ -97,20 +97,30 @@ def _percentile_bands(columns: list[str], weights: ScenarioWeights) -> list[pl.E
     ]
 
 
+def _block_hours_mean(column: str) -> pl.Expr:
+    """The block-hours weighted mean of *column* over its blocks with a value;
+    null when no block has one."""
+    hours = pl.col("_bh").filter(pl.col(column).is_not_null()).sum()
+    return (
+        pl.when(pl.col(column).count() > 0)
+        .then((pl.col(column) * pl.col("_bh")).sum() / hours)
+        .otherwise(None)
+        .alias(column)
+    )
+
+
 def _compute_hydro_percentiles(
     hydros_lf: pl.LazyFrame,
     bh_df: pl.DataFrame,
     *,
     weights: ScenarioWeights,
 ) -> pl.DataFrame:
-    """Compute per-plant p10/p50/p90 percentiles for all 7 variables.
+    """Compute per-plant p10/p50/p90 across scenarios of each variable the rows carry.
 
-    Flow variables (generation_mw, turbined_m3s, spillage_m3s, evaporation_m3s)
-    are aggregated via block-hours weighted average before computing percentiles
-    across scenarios.
-
-    Stage-level variables (storage_final_hm3, inflow_m3s, water_value_per_hm3)
-    are filtered to block_id == 0 before computing percentiles.
+    Each ``_FLOW_VARS`` variable is first reduced per scenario and stage by
+    ``_block_hours_mean``; each ``_STAGE_VARS`` variable is read at block_id == 0.
+    A scenario with no value is left out of the percentiles, so a stage is null
+    only when every scenario is null.
 
     Returns a single DataFrame with columns:
         hydro_id, stage_id, <var>_p10, <var>_p50, <var>_p90 for each var.
@@ -124,12 +134,7 @@ def _compute_hydro_percentiles(
         flow_pcts = (
             hydros_lf.join(bh_df.lazy(), on=["stage_id", "block_id"])
             .group_by(["scenario_id", "stage_id", "hydro_id"])
-            .agg(
-                [
-                    (pl.col(m) * pl.col("_bh")).sum() / pl.col("_bh").sum()
-                    for m in available_flow
-                ]
-            )
+            .agg([_block_hours_mean(m) for m in available_flow])
             .pipe(weights.attach)
             .group_by(["stage_id", "hydro_id"])
             .agg(_percentile_bands(available_flow, weights))

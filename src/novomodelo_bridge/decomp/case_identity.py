@@ -1,17 +1,19 @@
-"""Whether a converted case and a source deck hold the same hydro plants.
-
-`convert decomp` writes each hydro's id and name from the deck, so a deck the case
-was not converted from shows as a different plant set or a renamed plant. Every
-command that reads a deck and a case together checks this one rule.
-"""
+"""The plants and buses a DECOMP deck converts, under the names
+:func:`~novomodelo_bridge.core.case_identity.pair_by_name` pairs them by with
+a converted case."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from novomodelo_bridge.core.errors import CaseIdentityError, FieldParseError
+from novomodelo_bridge.core.case_identity import EntityNames
+from novomodelo_bridge.core.errors import FieldParseError
+from novomodelo_bridge.core.pandas_utils import as_frame
+from novomodelo_bridge.core.transhipment_bus import (
+    TRANSHIPMENT_BUS_ID,
+    TRANSHIPMENT_BUS_NAME,
+)
 
 if TYPE_CHECKING:
     from novomodelo_bridge.decomp.case import DecompCase
@@ -58,32 +60,31 @@ def deck_hydros(case: DecompCase) -> dict[int, SourceHydro]:
     return hydros
 
 
-def match_case_hydros(
-    case_names: Mapping[int, str], deck: Mapping[int, SourceHydro]
-) -> None:
-    """Refuse a deck other than the one the case was converted from.
+def deck_entity_names(case: DecompCase) -> EntityNames:
+    """The converted hydros, the `CT` thermals and the buses of the deck, each
+    under its deck code and the name `convert decomp` writes for it.
 
-    *case_names* maps each of the case's hydro ids to its name; *deck* is keyed by
-    novomodelo hydro id. The deck must convert exactly the case's hydros, each
-    under the name the case gives it.
+    A hydro's name is its `hidr.dat` one, a thermal's the one of its first
+    `CT` record and a bus's its `SB` one; the transhipment bus is
+    :data:`~novomodelo_bridge.core.transhipment_bus.TRANSHIPMENT_BUS_NAME`
+    under
+    :data:`~novomodelo_bridge.core.transhipment_bus.TRANSHIPMENT_BUS_ID`.
 
     Raises:
-        CaseIdentityError: the plant sets or any plant name differ.
+        FieldParseError: `hidr.dat` misses a converted plant.
     """
-    if case_names.keys() != deck.keys():
-        raise CaseIdentityError(
-            f"the deck converts {len(deck)} hydro plants but the case holds "
-            f"{len(case_names)}"
-        )
-    renamed = [
-        (hydro_id, case_names[hydro_id], deck[hydro_id])
-        for hydro_id in sorted(case_names)
-        if case_names[hydro_id] != deck[hydro_id].name
-    ]
-    if renamed:
-        hydro_id, case_name, plant = renamed[0]
-        raise CaseIdentityError(
-            f"{len(renamed)} hydro plant names differ between the case and the "
-            f"deck, first hydro {hydro_id}: {case_name!r} in the case, "
-            f"{plant.name!r} (plant {plant.code}) in the deck"
-        )
+    hydros = deck_hydros(case)
+    id_map = case.id_map
+    thermals: dict[int, str] = {}
+    ct = as_frame(case.dadger.ct(df=True))
+    if ct is not None:
+        for code, name in zip(ct["codigo_usina"], ct["nome_usina"], strict=True):
+            thermals.setdefault(int(code), str(name).strip())
+    return EntityNames(
+        hydros={plant.code: plant.name for plant in hydros.values()},
+        thermals=thermals,
+        buses={
+            **dict(zip(id_map.bus_codes, id_map.bus_names, strict=True)),
+            TRANSHIPMENT_BUS_ID: TRANSHIPMENT_BUS_NAME,
+        },
+    )

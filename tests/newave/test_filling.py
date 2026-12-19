@@ -12,6 +12,7 @@ import pytest
 from novomodelo_bridge.newave.filling import (
     expansion_machine_counts,
     exph_dropped_machines,
+    exph_first_operation_stage,
     exph_machine_stages,
     exph_unit_rows,
     filling_completion_date,
@@ -213,6 +214,21 @@ def test_exph_unit_rows_leaves_out_machines_after_the_transition() -> None:
     # The deck has 36 study stages; at 24 the 2026-05 machine (stage 28) is
     # dated after the transition, the 2025-03 one (stage 14) is not.
     assert exph_unit_rows(_exph_machines(), 10, _exph_horizon(24)) == ((1, 14),)
+
+
+def test_exph_first_operation_stage_is_the_first_machine_entry() -> None:
+    assert (
+        exph_first_operation_stage(_late_exph_machines(), 10, _exph_horizon(None)) == 14
+    )
+
+
+def test_exph_first_operation_stage_is_none_without_a_dated_machine() -> None:
+    assert exph_first_operation_stage(_exph_machines(), 99, _exph_horizon(None)) is None
+
+
+def test_exph_first_operation_stage_skips_machines_after_the_transition() -> None:
+    # At 12 study stages both machines (stages 14 and 28) fall after the cutoff.
+    assert exph_first_operation_stage(_exph_machines(), 10, _exph_horizon(12)) is None
 
 
 def test_exph_unit_rows_keeps_every_machine_on_the_full_horizon() -> None:

@@ -25,6 +25,7 @@ from novomodelo_bridge.core.generic_constraint_builder import (
     ConstraintIdAllocator,
     GenericConstraintResult,
 )
+from novomodelo_bridge.core.plant_start_dates import apply_start_dates
 from novomodelo_bridge.core.source_text import tab_character_diagnostic
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters import constraints as constraints_conv
@@ -243,6 +244,7 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
     """
     logger.debug("Converting hydros")
     hydros_dict = hydro_conv.convert_hydros(case, id_map)
+    apply_start_dates("hydro", hydros_dict["hydros"], logger=logger)
 
     logger.debug("Generating hydro geometry")
     cadastro = hydro_conv.read_cadastro(case)
@@ -255,6 +257,7 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
 
     logger.debug("Converting thermals")
     thermals_dict = thermal_conv.convert_thermals(case, id_map)
+    apply_start_dates("thermal", thermals_dict["thermals"], logger=logger)
 
     logger.debug("Converting load stats")
     load_table = stochastic_conv.convert_load_stats(case, id_map)
@@ -275,16 +278,14 @@ def _convert_core_entities(case: NewaveCase, id_map: NewaveIdMap) -> _EntityArti
 
     logger.debug("Converting pumping stations")
     pumping_inputs = pumping_conv.read_pumping_inputs(case)
-    pumping_station_ids = (
-        pumping_conv.pumping_station_id_map(pumping_inputs)
+    pumping_codes = (
+        pumping_conv.pumping_station_codes(pumping_inputs)
         if pumping_inputs is not None
-        else {}
+        else frozenset()
     )
-    pumping_dict = pumping_conv.convert_pumping_stations(
-        case, id_map, pumping_inputs, pumping_station_ids
-    )
+    pumping_dict = pumping_conv.convert_pumping_stations(case, id_map, pumping_inputs)
     pumping_bounds_table = pumping_conv.convert_pumping_bounds(
-        case, pumping_inputs, pumping_station_ids
+        case, pumping_inputs, pumping_codes
     )
 
     logger.debug("Converting penalties")
