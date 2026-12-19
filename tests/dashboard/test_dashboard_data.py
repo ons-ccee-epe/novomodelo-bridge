@@ -63,6 +63,19 @@ def _write_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _partition(case_dir: Path, entity: str, scenario_id: int) -> Path:
+    simulation = case_dir / "output" / "simulation"
+    return simulation / entity / f"scenario_id={scenario_id:04d}" / "data.parquet"
+
+
+def _write_partition(
+    case_dir: Path, entity: str, scenario_id: int, columns: Mapping[str, pa.Array]
+) -> None:
+    path = _partition(case_dir, entity, scenario_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table(dict(columns)), path)
+
+
 #: A DECOMP-shaped node list: a trunk node feeding a two-way terminal fan
 #: (mirrors ``decomp.temporal.build_node_graph``'s node shape).
 _TREE_NODES: list[dict[str, Any]] = [
@@ -713,24 +726,16 @@ class TestPumpedFlows:
             },
         )
         for scenario_id in (0, 1):
-            partition = (
-                case_dir
-                / "output"
-                / "simulation"
-                / "pumping_stations"
-                / f"scenario_id={scenario_id:04d}"
-            )
-            partition.mkdir(parents=True)
-            pq.write_table(
-                pa.table(
-                    {
-                        "stage_id": pa.array([0], type=pa.int32()),
-                        "block_id": pa.array([0], type=pa.int32()),
-                        "pumping_station_id": pa.array([0], type=pa.int32()),
-                        "pumped_flow_m3s": pa.array([4.0], type=pa.float64()),
-                    }
-                ),
-                partition / "data.parquet",
+            _write_partition(
+                case_dir,
+                "pumping_stations",
+                scenario_id,
+                {
+                    "stage_id": pa.array([0], type=pa.int32()),
+                    "block_id": pa.array([0], type=pa.int32()),
+                    "pumping_station_id": pa.array([0], type=pa.int32()),
+                    "pumped_flow_m3s": pa.array([4.0], type=pa.float64()),
+                },
             )
 
         data = DashboardData.load(case_dir)
@@ -804,33 +809,25 @@ def _write_lagged_case(
         )
     for scenario_id in (0, 1):
         scale = 1.0 + scenario_id
-        partition = (
-            case_dir
-            / "output"
-            / "simulation"
-            / "hydros"
-            / f"scenario_id={scenario_id:04d}"
-        )
-        partition.mkdir(parents=True)
-        pq.write_table(
-            pa.table(
-                {
-                    "stage_id": pa.array([0, 0, 1, 1], type=pa.int32()),
-                    "block_id": pa.array([0, 0, 0, 0], type=pa.int32()),
-                    "hydro_id": pa.array([0, 1, 0, 1], type=pa.int32()),
-                    "incremental_inflow_m3s": pa.array(
-                        [100.0 * scale, 10.0, 100.0 * scale, 10.0], type=pa.float64()
-                    ),
-                    "inflow_nonnegativity_slack_m3s": pa.array(
-                        [0.0] * 4, type=pa.float64()
-                    ),
-                    "diverted_inflow_m3s": pa.array([0.0] * 4, type=pa.float64()),
-                    "outflow_m3s": pa.array(
-                        [100.0 * scale, 0.0, 80.0 * scale, 0.0], type=pa.float64()
-                    ),
-                }
-            ),
-            partition / "data.parquet",
+        _write_partition(
+            case_dir,
+            "hydros",
+            scenario_id,
+            {
+                "stage_id": pa.array([0, 0, 1, 1], type=pa.int32()),
+                "block_id": pa.array([0, 0, 0, 0], type=pa.int32()),
+                "hydro_id": pa.array([0, 1, 0, 1], type=pa.int32()),
+                "incremental_inflow_m3s": pa.array(
+                    [100.0 * scale, 10.0, 100.0 * scale, 10.0], type=pa.float64()
+                ),
+                "inflow_nonnegativity_slack_m3s": pa.array(
+                    [0.0] * 4, type=pa.float64()
+                ),
+                "diverted_inflow_m3s": pa.array([0.0] * 4, type=pa.float64()),
+                "outflow_m3s": pa.array(
+                    [100.0 * scale, 0.0, 80.0 * scale, 0.0], type=pa.float64()
+                ),
+            },
         )
     return case_dir
 
@@ -1329,19 +1326,6 @@ def _write_range_case(tmp_path: Path) -> Path:
     return case_dir
 
 
-def _partition(case_dir: Path, entity: str, scenario_id: int) -> Path:
-    simulation = case_dir / "output" / "simulation"
-    return simulation / entity / f"scenario_id={scenario_id:04d}" / "data.parquet"
-
-
-def _write_partition(
-    case_dir: Path, entity: str, scenario_id: int, columns: Mapping[str, pa.Array]
-) -> None:
-    path = _partition(case_dir, entity, scenario_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.table(dict(columns)), path)
-
-
 def _derived_flows(
     case_dir: Path, data: DashboardData, scenarios: ScenarioRange
 ) -> pl.DataFrame:
@@ -1593,7 +1577,6 @@ def _add_partial_stochastic_dir(case_dir: Path) -> None:
         stochastic_dir / "fitting_report.json",
         {"hydros": {"0": {"selected_order": 1}}},
     )
-    # inflow_ar_coefficients.parquet deliberately omitted.
 
 
 class TestLoadStochasticDataPartialDirectory:
