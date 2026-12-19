@@ -12,7 +12,7 @@ from novomodelo_bridge.dashboard.data import ScenarioRange
 
 #: Rows of one entity that a batch of scenarios may scan. Read at each call, so
 #: never bind it as a parameter default.
-ROW_BUDGET = 120_000
+ROW_BUDGET = 230_000
 
 
 def plan_scenario_batches(
