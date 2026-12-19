@@ -56,10 +56,6 @@ def probe_simulation_entity(output_dir: Path, entity: str) -> frozenset[str] | N
 
     An *entity* outside :data:`SIMULATION_ENTITIES` is probed all the same.
     """
-    # Checked before the scan: a directory without a parquet file makes the scan
-    # raise, and it is absent, not unreadable.
-    if next((output_dir / "simulation" / entity).rglob("*.parquet"), None) is None:
-        return None
     lf = scan_simulation_entity(output_dir, entity)
     return None if lf is None else frozenset(lf.collect_schema().names())
 

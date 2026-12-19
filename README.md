@@ -147,6 +147,54 @@ untouched. Its `comparison.json` also records what only one of the two outputs
 holds. See
 [Comparing two Novomodelo runs](https://github.com/ons-ccee-epe/novomodelo-bridge/blob/main/docs/compare-novomodelo.md).
 
+### What `dashboard` writes
+
+`dashboard` writes the page to `--output` (default `CASE_DIR/dashboard.html`)
+and, beside it, `<stem>_inflow_indicators.parquet`, where `<stem>` is the page's
+file name without its extension. The file holds the inflow statistics behind the
+Stochastic Model tab, one Parquet row per statistic, for each plant, each bus
+and the SIN, on the historical, synthetic and model sides. A statistic that
+cannot be computed has a null `value` and a `null_reason`, never a zero. The
+command writes the Parquet file first: if the indicators fail, it exits 1 and
+writes no page, so a page from an earlier run stays as it was. A run with
+nothing to compute the indicators from still writes the file, with no rows.
+
+The settings the table was computed under travel as JSON in the Parquet file's
+metadata, under the key `novomodelo_bridge.inflow_indicators`, together with
+`schema_version`. A reader checks `schema_version` and accepts values it does
+not know in the vocabulary columns (`indicator`, `side`, `entity_type`,
+`origin`, `unit` and `null_reason`) and columns it does not know: neither
+changes the version. A renamed or dropped column, a changed column type, a
+change in the unit or meaning of an existing value, and a change in the key
+that identifies a row each give a new `schema_version`.
+
+On the synthetic rows, the column `burn_in_occurrences` gives the burn-in: the
+season occurrences the comparison leaves out. Under the rules that judge the
+fitted model, `conditional_mean` and `amplitude`, each plant, each bus and the
+SIN leave out their own, and a correlation between two of them takes the later
+of the two; under the other rules every synthetic row carries the same value.
+Under `conditional_mean` and `amplitude`, a series whose burn-in leaves less
+than one cycle of the simulation has a null synthetic `value`, with
+`null_reason` `burn_in_exceeds_horizon`, and keeps its burn-in in the column.
+Under the other rules the synthetic rows are blank only when the burn-in covers
+the whole simulation. The column is null on the historical and model rows.
+
+The settings name the case that applies in `burn_in_scope`, `entity` or
+`global`, and give the simulated season occurrences in `horizon_occurrences`.
+Under `entity`, `burn_in_entity_min_occurrences`,
+`burn_in_entity_median_occurrences` and `burn_in_entity_max_occurrences` give
+the smallest, median and largest burn-in of the plants, the buses and the SIN,
+and `burn_in_entities_without_window` counts those left with less than one
+cycle. Also under `entity`, the settings keys `burn_in_occurrences` and
+`dry_spell_window_occurrences`, which hold one value for every series under
+`global`, are null. Under `global`, the keys that summarise the entities are
+null.
+
+With `--json`, `summary.output` is the page's path and
+`summary.inflow_indicators` is the file's. The
+[novomodelo documentation](https://docs.modelossetoreletrico.org.br/), on its
+Case conversion page, explains each indicator.
+
 ### Machine-readable output
 
 With `--json`, a command prints exactly one JSON document to stdout,

@@ -38,6 +38,12 @@ Every test runs from the repository alone:
   solver binary** is written up in `docs/real-deck-checks.md` (what it
   verified, what it needs) instead of being kept as a skipped test.
 
+## No slow gate
+
+The suite has one mode. The engine solves of `tests/novomodelo_engine_cases.py`
+are a small share of a full run, so they carry no `slow` marker. Measure with
+`pytest --durations` before adding one.
+
 ## Test architecture
 
 - **Mock discipline: patch public entry points only.** Patching an

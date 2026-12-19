@@ -247,6 +247,30 @@ def plant_explorer_table(
     )
 
 
+def explorer_table_pane(
+    prefix: str,
+    columns: list[tuple[str, str]],
+    rows_html: str,
+    *,
+    width: int,
+    min_width: int,
+    max_height: int | None = None,
+) -> str:
+    """Left pane: the explorer table with ``{prefix}-*`` ids, sizes in pixels.
+
+    Without *max_height* the pane keeps the stylesheet's limit.
+    """
+    limit = "" if max_height is None else f"max-height:{max_height}px;"
+    table = plant_explorer_table(
+        f"{prefix}-tbody", f"{prefix}-search", columns, rows_html
+    )
+    return (
+        '<div class="explorer-table-pane"'
+        f' style="width:{width}px;min-width:{min_width}px;flex-shrink:0;{limit}">'
+        f"{table}</div>"
+    )
+
+
 def build_html(
     title: str,
     tab_defs: list[tuple[str, str]],

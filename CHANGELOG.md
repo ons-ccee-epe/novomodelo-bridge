@@ -14,6 +14,17 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+- **`dashboard` writes `<name>_inflow_indicators.parquet` beside
+  `<name>.html`**: inflow statistics of the history, scenarios and fitted model
+  by plant, bus, SIN and season. The Stochastic Model tab shows them. Notes list
+  the statistics left blank and why. `--json` gives its path. Rerun `dashboard`.
+- **`dashboard` compares each plant, bus and the SIN from the end of its own
+  warm-up**, so a recent PMO now shows the simulated scenarios; the Stochastic
+  Model tab gives where each comparison starts. A note says when the scenario
+  scheme does not draw from the fitted model. Rerun `dashboard`.
+
 ### Changed
 
 #### Both tracks
@@ -55,6 +66,17 @@ links are cobre-bridge's.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
+- **`dashboard` warns and goes on when an inflow file cannot be read**: an
+  unreadable `scenarios/inflow_history.parquet` used to stop it with an error.
+  So did `output/simulation/inflow_lags/`, `inflow_seasonal_stats.parquet` and
+  `inflow_ar_coefficients.parquet` in `output/stochastic/`.
+- **`dashboard` stops with `novomodelo-output-unreadable` on an unreadable
+  result in `output/simulation/` other than `inflow_lags/`**: it used to stop
+  with `unexpected-error`. The error names the directory. It still exits 1.
+- **`dashboard` shows the Stochastic Model tab without
+  `output/stochastic/`**: the tab used to be left out. It now shows the
+  history and simulated inflow statistics and says what is missing. Rerun
+  `dashboard`.
 
 ### Fixed
 
@@ -66,6 +88,10 @@ links are cobre-bridge's.
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
   only from its first machine's entry; reconvert and rerun novomodelo.
+- **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
+  for the SIN, and a Synthetic correlation map of the fitted model, not the
+  scenarios**. Both follow the case's seasons, with a map per side, none for
+  the fitted model under lognormal residuals. Rerun `dashboard`.
 
 ## [0.23.2] - 2026-12-09
 

@@ -31,6 +31,7 @@ from novomodelo_bridge.dashboard.data import (
     _load_policy_metadata,
     _with_realized_withdrawal,
     _with_total_inflow,
+    load_stochastic_data,
     load_temporal_context,
 )
 from novomodelo_bridge.novomodelo.constraint_expr import resolve_generic_constraints
@@ -168,6 +169,22 @@ def test_unparseable_config_json_without_a_stages_json_rate_warns(
     )
 
 
+def test_a_config_json_that_cannot_be_opened_warns_like_an_unparseable_one(
+    tmp_path: Path,
+) -> None:
+    case_dir = tmp_path / "case"
+    _write_json(case_dir / "stages.json", {"stages": _ONE_STAGE})
+    (case_dir / "config.json").mkdir()
+
+    with dx.collect() as found:
+        context = load_temporal_context(case_dir)
+
+    assert context.config == {}
+    assert context.inflow_method is None
+    config_findings = [d for d in found if d.title == "config.json could not be read"]
+    assert [d.code for d in config_findings] == ["report-file-unreadable"]
+
+
 class TestLoadTemporalContextInflowMethod:
     @staticmethod
     def _case(tmp_path: Path, config: dict[str, Any] | None) -> Path:
@@ -246,6 +263,9 @@ _NOT_JSON = "{not json"
         ("output/training/scaling_report.json", '{"stages": [{"stage_id": 0}]}'),
         ("output/stochastic/fitting_report.json", _NOT_JSON),
         ("output/stochastic/fitting_report.json", '{"hydros": []}'),
+        ("output/stochastic/inflow_seasonal_stats.parquet", "not parquet"),
+        ("output/stochastic/inflow_ar_coefficients.parquet", "not parquet"),
+        ("output/stochastic/inflow_annual_component.parquet", "not parquet"),
         ("output/stochastic/correlation.json", _NOT_JSON),
         ("output/stochastic/correlation.json", '{"profiles": []}'),
         ("output/simulation/metadata.json", _NOT_JSON),
@@ -1278,7 +1298,7 @@ class TestDashboardDataHoldsSubstructs:
         assert data.stage_hours is data.temporal.stage_hours
         assert data.hydro_meta is data.entities.hydro_meta
         assert data.hydros_lf is data.simulation.hydros_lf
-        assert data.correlation is data.stochastic.correlation
+        assert data.noise_openings is data.stochastic.noise_openings
 
     def test_solver_sim_head_filter_has_one_source_of_truth(
         self, tmp_path: Path
@@ -1328,7 +1348,6 @@ class TestDashboardDataHoldsSubstructs:
         assert data.simulation_available is False
         assert data.simulation.costs.empty
         assert data.simulation.gc_violations.empty
-        assert data.simulation.inflow_lags_lf.collect().is_empty()
 
 
 class TestSimulationOnlyCase:
@@ -1424,7 +1443,6 @@ def _add_partial_stochastic_dir(case_dir: Path) -> None:
         stochastic_dir / "fitting_report.json",
         {"hydros": {"0": {"selected_order": 1}}},
     )
-    # inflow_ar_coefficients.parquet deliberately omitted.
 
 
 class TestLoadStochasticDataPartialDirectory:
@@ -1440,7 +1458,8 @@ class TestLoadStochasticDataPartialDirectory:
         with dx.collect() as collected:
             data = DashboardData.load(case_dir)
 
-        assert data.ar_coefficients.empty is True
+        assert data.stochastic.fitted_inflow is not None
+        assert data.stochastic.fitted_inflow.ar_coefficients is None
         assert data.stochastic_available is True
         stochastic_notes = [
             (d.code, d.severity, d.title)
@@ -1471,6 +1490,196 @@ class TestLoadStochasticDataPartialDirectory:
 
         assert isinstance(html, str)
         assert html
+
+
+def _fitted_correlation(matrix: list[list[float]]) -> dict[str, Any]:
+    entities = [{"type": "inflow", "id": 0}, {"type": "inflow", "id": 1}]
+    group = {"name": "all", "entities": entities, "matrix": matrix}
+    return {
+        "method": "cholesky",
+        "profiles": {"default": {"correlation_groups": [group]}},
+        "schedule": [],
+    }
+
+
+_FITTED_CORRELATION = _fitted_correlation([[1.0, 0.4], [0.4, 1.0]])
+
+
+def _write_fitted_inflow_files(case_dir: Path) -> Path:
+    stochastic_dir = case_dir / "output" / "stochastic"
+    stochastic_dir.mkdir(parents=True)
+    pl.DataFrame(
+        {
+            "hydro_id": [0, 0],
+            "stage_id": [0, 1],
+            "mean_m3s": [500.0, 480.0],
+            "std_m3s": [50.0, 45.0],
+        }
+    ).write_parquet(stochastic_dir / "inflow_seasonal_stats.parquet")
+    pl.DataFrame(
+        {
+            "hydro_id": [0, 0],
+            "stage_id": [0, 1],
+            "lag": [1, 1],
+            "coefficient": [0.6, 0.5],
+        }
+    ).write_parquet(stochastic_dir / "inflow_ar_coefficients.parquet")
+    pl.DataFrame(
+        {
+            "hydro_id": [0, 0],
+            "stage_id": [0, 1],
+            "annual_coefficient": [0.1, 0.2],
+            "annual_mean_m3s": [900.0, 910.0],
+            "annual_std_m3s": [90.0, 95.0],
+        }
+    ).write_parquet(stochastic_dir / "inflow_annual_component.parquet")
+    _write_json(stochastic_dir / "correlation.json", _FITTED_CORRELATION)
+    return stochastic_dir
+
+
+def _spoil_fitted_inflow_files(stochastic_dir: Path) -> None:
+    stats_path = stochastic_dir / "inflow_seasonal_stats.parquet"
+    pl.read_parquet(stats_path).drop("std_m3s").write_parquet(stats_path)
+    (stochastic_dir / "inflow_ar_coefficients.parquet").write_bytes(b"not parquet")
+    _write_json(
+        stochastic_dir / "correlation.json", _fitted_correlation([[1.0] * 3] * 3)
+    )
+
+
+class TestLoadStochasticDataFittedInflow:
+    """The loader reads the fitted inflow files once, through the reader, and
+    is the only emitter of what the reader finds unusable."""
+
+    def test_fitted_inflow_unusable_files_warn_once_each_and_degrade(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_files(tmp_path)
+        _spoil_fitted_inflow_files(stochastic_dir)
+
+        with dx.collect() as found:
+            data = load_stochastic_data(tmp_path)
+
+        unreadable = [d for d in found if d.code == "report-file-unreadable"]
+        assert [(d.title, d.severity) for d in unreadable] == [
+            (f"output/stochastic/{name} could not be read", dx.Severity.WARNING)
+            for name in (
+                "inflow_seasonal_stats.parquet",
+                "inflow_ar_coefficients.parquet",
+                "correlation.json",
+            )
+        ]
+        assert [d.summary.split(", so ")[1] for d in unreadable] == [
+            "the dashboard's Stochastic Model tab leaves out the fitted inflow "
+            "statistics.",
+            "the dashboard's Stochastic Model tab leaves out the fitted "
+            "autoregressive coefficients.",
+            "the dashboard's Stochastic Model tab leaves out the inflow correlation.",
+        ]
+        assert "Reason: no std_m3s column" in unreadable[0].notes
+        assert data.fitted_inflow is not None
+        assert data.fitted_inflow.ar_coefficients is None
+        assert data.fitted_inflow.seasonal_stats is None
+        assert data.fitted_inflow.correlation is None
+        assert len(data.fitted_inflow.problems) == 3
+        assert data.fitted_inflow.annual_component is not None
+
+    def test_fitted_inflow_unusable_annual_component_warns_with_its_own_effect(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_files(tmp_path)
+        (stochastic_dir / "inflow_annual_component.parquet").write_bytes(b"x")
+
+        with dx.collect() as found:
+            data = load_stochastic_data(tmp_path)
+
+        unreadable = [d for d in found if d.code == "report-file-unreadable"]
+        assert [d.title for d in unreadable] == [
+            "output/stochastic/inflow_annual_component.parquet could not be read"
+        ]
+        assert unreadable[0].summary.endswith(
+            "leaves out the fitted annual inflow component."
+        )
+        assert data.fitted_inflow is not None
+        assert data.fitted_inflow.annual_component is None
+        assert data.fitted_inflow.seasonal_stats is not None
+
+    def test_fitted_inflow_absent_annual_component_has_no_note(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_files(tmp_path)
+        (stochastic_dir / "inflow_annual_component.parquet").unlink()
+
+        with dx.collect() as found:
+            data = load_stochastic_data(tmp_path)
+
+        assert not [
+            d
+            for d in found
+            if "inflow_annual_component" in " ".join([d.title, d.summary, *d.notes])
+        ]
+        assert data.fitted_inflow is not None
+        assert data.fitted_inflow.annual_component is None
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "inflow_seasonal_stats.parquet",
+            "inflow_ar_coefficients.parquet",
+            "correlation.json",
+        ],
+    )
+    def test_fitted_inflow_absent_file_keeps_its_missing_note(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_files(tmp_path)
+        (stochastic_dir / name).unlink()
+
+        with dx.collect() as found:
+            load_stochastic_data(tmp_path)
+
+        assert [
+            (d.code, d.severity, d.title)
+            for d in found
+            if f"output/stochastic/{name}" in d.title
+        ] == [
+            (
+                "report-file-missing",
+                dx.Severity.INFO,
+                f"output/stochastic/{name} not found",
+            )
+        ]
+
+    def test_fitted_inflow_frames_feed_the_fields_without_a_second_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_fitted_inflow_files(tmp_path)
+
+        def fail(*args: object, **kwargs: object) -> None:
+            raise AssertionError("pyarrow read a fitted inflow file")
+
+        monkeypatch.setattr(pq, "read_table", fail)
+
+        with dx.collect() as found:
+            data = load_stochastic_data(tmp_path)
+
+        fitted = data.fitted_inflow
+        assert fitted is not None
+        assert fitted.seasonal_stats is not None
+        assert fitted.ar_coefficients is not None
+        assert fitted.ar_coefficients["coefficient"].to_list() == [0.6, 0.5]
+        assert fitted.correlation == _FITTED_CORRELATION
+        assert fitted.problems == ()
+        assert not [d for d in found if d.code == "report-file-unreadable"]
+
+    def test_fitted_inflow_is_none_without_a_stochastic_directory(
+        self, tmp_path: Path
+    ) -> None:
+        with dx.collect() as found:
+            data = load_stochastic_data(tmp_path)
+
+        assert data.available is False
+        assert data.fitted_inflow is None
+        assert list(found) == []
 
 
 # ---------------------------------------------------------------------------
