@@ -106,6 +106,12 @@ def scan_entity(
     return lf
 
 
+def has_output(lf: pl.LazyFrame) -> bool:
+    """Whether *lf* scans any partition: :func:`scan_entity` gives an entity type
+    the case lacks a frame with no columns, which a ``group_by`` cannot resolve."""
+    return bool(lf.collect_schema().names())
+
+
 _ENTITY_READERS: dict[str, Callable[[Path], list[dict]]] = {
     "hydros": read_novomodelo_hydros,
     "buses": read_novomodelo_buses,
@@ -460,8 +466,10 @@ def _stage_avg_mw(
     (scenario, stage), divides by total stage hours, then takes the
     expectation across scenarios with *weights*.
 
-    Returns ``{stage_id: avg_mw}``.
+    Returns ``{stage_id: avg_mw}``, empty when *lf* has no output.
     """
+    if not has_output(lf):
+        return {}
     hours_df = pl.DataFrame(
         {"stage_id": list(stage_hours.keys()), "_hours": list(stage_hours.values())}
     )

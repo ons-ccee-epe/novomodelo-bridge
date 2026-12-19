@@ -105,6 +105,10 @@ links are cobre-bridge's.
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for
   the fitted model under lognormal residuals. Rerun `dashboard`.
+- **`dashboard` Overview and Energy Balance tabs showed an error in place of
+  their charts on a case without non-controllable sources**, thermals or
+  hydros. They now show the generation of the sources the case has. Rerun
+  `dashboard`.
 
 ## [0.23.2] - 2026-12-09
 

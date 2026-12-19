@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -1295,6 +1296,34 @@ class TestDashboardIntegration:
         assert output_path.exists(), "Dashboard HTML file was not written"
         html = output_path.read_text(encoding="utf-8")
         assert "<!DOCTYPE html>" in html
+
+    @pytest.mark.parametrize(
+        "absent",
+        [
+            ("non_controllables",),
+            ("non_controllables", "thermals"),
+            ("non_controllables", "hydros"),
+            ("non_controllables", "thermals", "hydros"),
+        ],
+        ids="-".join,
+    )
+    def test_every_tab_renders_for_a_case_without_a_generation_source(
+        self, case_dir: Path, absent: tuple[str, ...]
+    ) -> None:
+        from novomodelo_bridge.dashboard.data import DashboardData
+
+        for entity in absent:
+            shutil.rmtree(case_dir / "output" / "simulation" / entity)
+            system_file = case_dir / "system" / f"{entity}.json"
+            if system_file.exists():
+                _write_json(system_file, {entity: []})
+
+        data = DashboardData.load(case_dir)
+        with dx.collect() as sink:
+            tabs = get_renderable_tabs(data)
+
+        assert {"tab-overview", "tab-energy-balance"} <= {tab[0] for tab in tabs}
+        assert [d for d in sink if d.code == "dashboard-tab-failed"] == []
 
 
 # ---------------------------------------------------------------------------
