@@ -33,7 +33,7 @@ import polars as pl
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.dashboard.chart_helpers import make_chart_card
 from novomodelo_bridge.dashboard.data import hydro_bus_label
-from novomodelo_bridge.dashboard.inflow_quality import ENTITY_LEVEL_LABELS
+from novomodelo_bridge.dashboard.inflow_findings import ENTITY_LEVEL_LABELS
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INDICATORS,
     INFLOW_INDICATORS_SCHEMA,
@@ -44,8 +44,8 @@ from novomodelo_bridge.ui.html.document import (
     collapsible_section,
     escape_attr,
     escape_text,
+    explorer_table_pane,
     json_for_script,
-    plant_explorer_table,
     wrap_chart,
 )
 from novomodelo_bridge.ui.html.js import PLANT_EXPLORER_JS
@@ -735,17 +735,13 @@ def _render_per_hydro_inflow_explorer(data: DashboardData) -> str:
         )
 
     columns = [("Name", "string"), ("Bus", "string")]
-    table_pane = (
-        '<div class="explorer-table-pane"'
-        ' style="width:300px;min-width:200px;flex-shrink:0;'
-        'overflow-y:auto;max-height:500px;">'
-        + plant_explorer_table(
-            "stoch-hydro-tbody",
-            "stoch-hydro-search",
-            columns,
-            "".join(table_rows),
-        )
-        + "</div>"
+    table_pane = explorer_table_pane(
+        "stoch-hydro",
+        columns,
+        "".join(table_rows),
+        width=300,
+        min_width=200,
+        max_height=500,
     )
 
     chart_div = wrap_chart('<div id="stoch-hydro-chart" style="width:100%;"></div>')
@@ -1199,17 +1195,13 @@ def _render_indicator_table(data: DashboardData) -> str:
             f"<td>{escape_text(bus_label)}</td>"
             f"</tr>"
         )
-    table_pane = (
-        '<div class="explorer-table-pane"'
-        ' style="width:360px;min-width:200px;flex-shrink:0;'
-        'overflow-y:auto;max-height:500px;">'
-        + plant_explorer_table(
-            "stoch-ind-tbody",
-            "stoch-ind-search",
-            [("Name", "string"), ("Type", "string"), ("Bus", "string")],
-            "".join(table_rows),
-        )
-        + "</div>"
+    table_pane = explorer_table_pane(
+        "stoch-ind",
+        [("Name", "string"), ("Type", "string"), ("Bus", "string")],
+        "".join(table_rows),
+        width=360,
+        min_width=200,
+        max_height=500,
     )
 
     legend = ""

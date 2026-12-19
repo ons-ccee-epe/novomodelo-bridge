@@ -1421,7 +1421,12 @@ class DashboardData:
         metadata = load_output_metadata(case_dir)
         gc = load_generic_constraints(case_dir)
         inflow_quality = load_inflow_quality(
-            case_dir, temporal, entities, stochastic, metadata
+            case_dir,
+            temporal,
+            entities,
+            stochastic,
+            metadata,
+            simulation.scenario_weights,
         )
 
         case_name = case_dir.resolve().name

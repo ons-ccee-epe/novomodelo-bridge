@@ -62,9 +62,12 @@ The inflow indicators of the `dashboard` take their own path.
 it in `DashboardData`, where the Stochastic Model tab and the indicators file
 both read it. It composes the scenario sets and kernels of
 `novomodelo/inflow_scenarios.py`, `novomodelo/inflow_scenario_set.py`,
-`novomodelo/inflow_indicators.py`, `novomodelo/inflow_model_moments.py` and
-`novomodelo/inflow_dry_spells.py`, and the table's columns and vocabulary are
-those of `novomodelo/inflow_indicators_schema.py`. The kernels sit in `novomodelo/` and
+`novomodelo/inflow_indicators.py`, `novomodelo/inflow_model_moments.py`,
+`novomodelo/inflow_burn_in.py` and `novomodelo/inflow_dry_spells.py` under the
+`config.json` settings of `novomodelo/inflow_settings.py`, and reports what the
+table leaves blank through `dashboard/inflow_findings.py`. The sides are joined
+by `novomodelo/inflow_indicator_table.py`, and the table's columns and vocabulary
+are those of `novomodelo/inflow_indicators_schema.py`. The kernels sit in `novomodelo/` and
 the dashboard imports them, never the reverse (`test_import_direction`). Every
 scan of `output/simulation/` goes through `scan_simulation_entity` in
 `novomodelo/readers.py`, which leaves out the coupling auxiliary plants

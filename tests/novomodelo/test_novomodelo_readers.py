@@ -4349,7 +4349,6 @@ _FITTED_INFLOW_COLUMNS = {
         "hydro_id",
         "stage_id",
         "annual_coefficient",
-        "annual_mean_m3s",
         "annual_std_m3s",
     ],
 }

@@ -23,20 +23,22 @@ import numpy as np
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_dry_spells import DrySpellSettings
+from novomodelo_bridge.novomodelo.inflow_burn_in import (
+    amplitude_burn_in_occurrences,
+    burn_in_tolerances,
+)
+from novomodelo_bridge.novomodelo.inflow_indicator_table import IndicatorContext
 from novomodelo_bridge.novomodelo.inflow_indicators import (
-    IndicatorContext,
     autocorrelation_rows,
     sample_side_rows,
 )
 from novomodelo_bridge.novomodelo.inflow_model_moments import (
     FittedInflowModel,
-    amplitude_burn_in_occurrences,
-    burn_in_tolerances,
     implied_response,
     model_side_rows,
 )
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
+from tests.inflow_builders import fitted_model, indicator_context
 from tests.inflow_quality_standard_errors import (
     SEED,
     assert_within_standard_errors,
@@ -69,30 +71,14 @@ class _Case:
 
 
 def _model(psi: np.ndarray, mean: float = _MEAN) -> FittedInflowModel:
-    n_hydro = len(_PLANTS)
-    return FittedInflowModel(
-        np.array(_PLANTS),
-        _CYCLE,
-        np.full((_CYCLE, n_hydro), mean),
-        np.full((_CYCLE, n_hydro), _STD),
-        psi[:, :, None].copy(),
-        np.broadcast_to(_CORRELATION, (_CYCLE, n_hydro, n_hydro)).copy(),
-        frozenset(),
-        frozenset(),
+    return fitted_model(
+        psi[:, :, None], hydro_ids=_PLANTS, mean=mean, std=_STD, noise=_CORRELATION
     )
 
 
 def _context() -> IndicatorContext:
-    return IndicatorContext(
-        hydro_names={plant: f"Plant {plant}" for plant in _PLANTS},
-        bus_names={10: "North", 20: "South"},
-        season_labels={season: f"S{season:02d}" for season in range(_CYCLE)},
-        hydro_bus={1: 10, 2: 10, 3: 20},
-        aggregate_ids=frozenset(_PLANTS),
-        max_lag=1,
-        dry_spell_settings=DrySpellSettings(),
-        dry_spell_window=None,
-        dry_spell_start_season=0,
+    return indicator_context(
+        hydro_names={plant: f"Plant {plant}" for plant in _PLANTS}, max_lag=1
     )
 
 

@@ -14,39 +14,19 @@ import math
 import warnings
 
 import numpy as np
-import numpy.typing as npt
 import polars as pl
 import pytest
 
 from novomodelo_bridge.novomodelo.inflow_indicators import correlation_rows
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import KERNEL_SCHEMA
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
+from tests.inflow_builders import scenario_set
 from tests.inflow_quality_oracle import weighted_pearson_reference
 
 SEED = 20261209
 SPATIAL = "spatial_correlation"
 CORRELATION = np.array([[1.0, 0.6, 0.3], [0.6, 1.0, 0.5], [0.3, 0.5, 1.0]])
 CONTEXT_CORRELATION = np.array([[1.0, -0.9, -0.9], [-0.9, 1.0, 0.7], [-0.9, 0.7, 1.0]])
-
-
-def _build(
-    values: npt.ArrayLike,
-    *,
-    cycle_length: int = 12,
-    weights: npt.ArrayLike | None = None,
-    compare_start: int | npt.ArrayLike = 0,
-    entity_ids: npt.ArrayLike | None = None,
-) -> InflowScenarioSet:
-    cube = np.asarray(values, dtype=np.float64)
-    return InflowScenarioSet.build(
-        "simulation",
-        cube,
-        np.arange(cube.shape[1]) % cycle_length,
-        np.arange(cube.shape[2]) + 1 if entity_ids is None else entity_ids,
-        cycle_length,
-        weights,
-        compare_start,
-    )
 
 
 def _normal(
@@ -121,7 +101,7 @@ def _assert_matches_reference(
 
 def test_kernel_matches_the_reference_on_a_multivariate_normal_sample() -> None:
     rng = np.random.default_rng(SEED)
-    inflow = _build(_normal(rng, CORRELATION, (2000, 12)))
+    inflow = scenario_set(_normal(rng, CORRELATION, (2000, 12)))
 
     reasons = _assert_matches_reference(inflow)
 
@@ -136,7 +116,7 @@ def test_kernel_matches_the_reference_on_a_multivariate_normal_sample() -> None:
 
 def test_three_weighted_trajectories_match_the_hand_computation() -> None:
     values = np.array([[[1.0, 2.0]], [[2.0, 1.0]], [[3.0, 3.0]]])
-    inflow = _build(values, cycle_length=1, weights=[0.2, 0.3, 0.5])
+    inflow = scenario_set(values, cycle_length=1, weights=[0.2, 0.3, 0.5])
 
     frame = correlation_rows(inflow, SPATIAL)
 
@@ -153,7 +133,7 @@ def test_constant_entity_is_zero_variance_in_every_pair_that_includes_it() -> No
     values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(30, 2, 3))
     values[:, :, 1] = 5.0
     values[0, 0, 2] = np.nan
-    inflow = _build(values, cycle_length=2)
+    inflow = scenario_set(values, cycle_length=2)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -182,7 +162,7 @@ def test_pair_with_fewer_than_three_cells_is_insufficient_sample() -> None:
             [[5.0, nan, nan]],
         ]
     )
-    inflow = _build(values, cycle_length=1)
+    inflow = scenario_set(values, cycle_length=1)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -203,7 +183,7 @@ def test_zero_variance_outranks_a_pair_of_fewer_than_three_cells() -> None:
     nan = np.nan
     values = np.array([[[5.0, 1.0]], [[5.0, 2.0]], [[5.0, nan]], [[5.0, nan]]])
 
-    frame = correlation_rows(_build(values, cycle_length=1), SPATIAL)
+    frame = correlation_rows(scenario_set(values, cycle_length=1), SPATIAL)
 
     row = frame.row(0, named=True)
     assert row["sample_size"] == 2
@@ -213,7 +193,7 @@ def test_zero_variance_outranks_a_pair_of_fewer_than_three_cells() -> None:
 
 @pytest.mark.parametrize("indicator", ["mean", "autocorrelation", ""])
 def test_indicator_other_than_a_correlation_is_refused(indicator: str) -> None:
-    inflow = _build(np.ones((2, 12, 2)))
+    inflow = scenario_set(np.ones((2, 12, 2)))
 
     with pytest.raises(ValueError, match="spatial_correlation"):
         correlation_rows(inflow, indicator)
@@ -222,7 +202,7 @@ def test_indicator_other_than_a_correlation_is_refused(indicator: str) -> None:
 def test_bus_correlation_is_written_under_its_own_indicator() -> None:
     values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(10, 12, 2))
 
-    frame = correlation_rows(_build(values), "bus_correlation")
+    frame = correlation_rows(scenario_set(values), "bus_correlation")
 
     assert set(frame["indicator"]) == {"bus_correlation"}
 
@@ -236,7 +216,7 @@ def test_occurrences_before_compare_start_do_not_enter_the_correlation() -> None
         ],
         axis=1,
     )
-    inflow = _build(values, compare_start=12)
+    inflow = scenario_set(values, compare_start=12)
 
     reasons = _assert_matches_reference(inflow)
 
@@ -259,7 +239,7 @@ def test_a_missing_cell_leaves_the_pair_without_its_trajectory() -> None:
     )
     values[3, 5, 0] = np.nan
     values[7, 12 + 5, 0] = np.nan
-    inflow = _build(values, compare_start=12)
+    inflow = scenario_set(values, compare_start=12)
 
     frame = correlation_rows(inflow, SPATIAL)
 
@@ -292,14 +272,16 @@ def test_kernel_matches_the_reference_on_random_sets_with_gaps() -> None:
         weights = rng.uniform(0.05, 1.0, size=n_trajectories)
         weights *= rng.random(n_trajectories) > 0.2
         weights[0] = 1.0
-        inflow = _build(values, weights=weights, compare_start=int(rng.integers(0, 25)))
+        inflow = scenario_set(
+            values, weights=weights, compare_start=int(rng.integers(0, 25))
+        )
         reasons |= _assert_matches_reference(inflow)
     assert reasons == {None, "zero_variance", "insufficient_sample"}
 
 
 def test_rows_run_by_season_then_pair_in_entity_order() -> None:
     values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(6, 24, 4))
-    inflow = _build(
+    inflow = scenario_set(
         values, cycle_length=3, entity_ids=[10, 20, 30, 40], compare_start=4
     )
 
@@ -318,7 +300,7 @@ def test_rows_run_by_season_then_pair_in_entity_order() -> None:
 
 @pytest.mark.parametrize("n_entities", [0, 1])
 def test_fewer_than_two_entities_have_no_rows(n_entities: int) -> None:
-    frame = correlation_rows(_build(np.ones((2, 24, n_entities))), SPATIAL)
+    frame = correlation_rows(scenario_set(np.ones((2, 24, n_entities))), SPATIAL)
 
     assert frame.height == 0
     assert frame.schema == KERNEL_SCHEMA
@@ -327,7 +309,7 @@ def test_fewer_than_two_entities_have_no_rows(n_entities: int) -> None:
 def test_each_pair_starts_at_its_later_entity() -> None:
     rng = np.random.default_rng(SEED)
     n_trajectories = 40
-    inflow = _build(
+    inflow = scenario_set(
         rng.normal(100.0, 40.0, size=(n_trajectories, 36, 3)),
         weights=rng.uniform(0.1, 1.0, size=n_trajectories),
         compare_start=[0, 12, 24],
@@ -358,7 +340,7 @@ def test_a_pair_starts_at_its_later_entity_whatever_the_entity_order(
 ) -> None:
     rng = np.random.default_rng(SEED)
     n_trajectories = 40
-    inflow = _build(
+    inflow = scenario_set(
         rng.normal(100.0, 40.0, size=(n_trajectories, 36, 3)),
         weights=rng.uniform(0.1, 1.0, size=n_trajectories),
         compare_start=starts,
@@ -381,7 +363,7 @@ def test_kernel_matches_the_reference_on_random_sets_with_per_entity_starts() ->
         weights[0] = 1.0
         starts = rng.integers(0, n_occurrences + 1, size=4)
         reasons |= _assert_matches_reference(
-            _build(values, weights=weights, compare_start=starts)
+            scenario_set(values, weights=weights, compare_start=starts)
         )
     assert reasons == {None, "zero_variance", "insufficient_sample"}
 
@@ -389,15 +371,15 @@ def test_kernel_matches_the_reference_on_random_sets_with_per_entity_starts() ->
 def test_equal_starts_keep_the_single_covariance() -> None:
     values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(20, 36, 3))
 
-    shifted = correlation_rows(_build(values, compare_start=12), SPATIAL)
+    shifted = correlation_rows(scenario_set(values, compare_start=12), SPATIAL)
 
-    assert shifted.equals(correlation_rows(_build(values[:, 12:]), SPATIAL))
+    assert shifted.equals(correlation_rows(scenario_set(values[:, 12:]), SPATIAL))
 
 
 def test_a_pair_without_compared_cells_is_an_insufficient_sample() -> None:
     values = np.random.default_rng(SEED).normal(100.0, 40.0, size=(10, 36, 2))
 
-    frame = correlation_rows(_build(values, compare_start=[0, 36]), SPATIAL)
+    frame = correlation_rows(scenario_set(values, compare_start=[0, 36]), SPATIAL)
 
     assert frame.height == 12
     assert frame["value"].null_count() == 12
@@ -411,12 +393,12 @@ def test_a_nan_before_a_pair_start_does_not_reach_the_pair(starts: list[int]) ->
     gapped = values.copy()
     gapped[3, 5, 0] = np.nan
 
-    inflow = _build(gapped, compare_start=starts)
+    inflow = scenario_set(gapped, compare_start=starts)
 
     frame = correlation_rows(inflow, SPATIAL)
 
     _assert_matches_reference(inflow)
-    complete = correlation_rows(_build(values, compare_start=starts), SPATIAL)
+    complete = correlation_rows(scenario_set(values, compare_start=starts), SPATIAL)
     for i, j in itertools.combinations(range(3), 2):
         if max(starts[i], starts[j]) > 5:
             for season in range(12):

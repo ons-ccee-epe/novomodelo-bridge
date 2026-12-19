@@ -17,18 +17,21 @@ import numpy as np
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_model_moments import (
+from novomodelo_bridge.novomodelo.inflow_burn_in import (
     BurnIn,
     BurnInTolerances,
-    FittedInflowModel,
     amplitude_burn_in_occurrences,
     burn_in_tolerances,
     choose_burn_in,
     conditional_mean_burn_in_occurrences,
     group_burn_in_occurrences,
-    implied_response,
     plant_burn_in_occurrences,
 )
+from novomodelo_bridge.novomodelo.inflow_model_moments import (
+    FittedInflowModel,
+    implied_response,
+)
+from tests.inflow_builders import fitted_model
 
 _CYCLE = 12
 _HORIZON = 120
@@ -51,16 +54,7 @@ def _model(
     psi = np.zeros((cycle, n_hydro, max(len(p) for p in psi_by_plant)))
     for plant, coefficients in enumerate(psi_by_plant):
         psi[:, plant, : len(coefficients)] = coefficients
-    return FittedInflowModel(
-        np.arange(1, n_hydro + 1),
-        cycle,
-        np.broadcast_to(np.asarray(mean, dtype=np.float64), (cycle, n_hydro)).copy(),
-        np.broadcast_to(np.asarray(std, dtype=np.float64), (cycle, n_hydro)).copy(),
-        psi,
-        np.tile(np.eye(n_hydro), (cycle, 1, 1)),
-        frozenset(),
-        frozenset(),
-    )
+    return fitted_model(psi, mean=mean, std=std)
 
 
 def _lags(rows: Sequence[tuple[int, int, float]]) -> pl.DataFrame:
@@ -388,7 +382,7 @@ def test_dynamics_in_a_single_season_keep_the_burn_in_of_the_model() -> None:
 def test_a_model_without_dynamics_chooses_no_burn_in_under_both_rules() -> None:
     burn_in = _choose(_model([[0.0]]), _lags([(1, 0, _Z["z2"])]), horizon=_CYCLE)
 
-    assert burn_in == BurnIn(0, "conditional_mean", 0, 0, burn_in_tolerances(_N_EFF))
+    assert burn_in == BurnIn(0, "conditional_mean", burn_in_tolerances(_N_EFF))
 
 
 def test_the_conditional_mean_burn_in_refuses_a_position_outside_the_study() -> None:
@@ -707,10 +701,10 @@ def _choose(
     )
 
 
-def test_seeded_lags_choose_the_conditional_mean_and_keep_the_amplitude_value() -> None:
+def test_seeded_lags_choose_the_conditional_mean() -> None:
     burn_in = _choose(_model([[0.7]]), _lags([(1, 0, _Z["z2"])]))
 
-    assert burn_in == BurnIn(12, "conditional_mean", 24, 12, burn_in_tolerances(_N_EFF))
+    assert burn_in == BurnIn(12, "conditional_mean", burn_in_tolerances(_N_EFF))
 
 
 @pytest.mark.parametrize(
@@ -722,7 +716,7 @@ def test_lags_that_are_absent_or_empty_choose_the_amplitude(
     lags: pl.DataFrame | None,
 ) -> None:
     assert _choose(_model([[0.7]]), lags) == BurnIn(
-        24, "amplitude", 24, None, burn_in_tolerances(_N_EFF)
+        24, "amplitude", burn_in_tolerances(_N_EFF)
     )
 
 
@@ -736,15 +730,13 @@ def test_a_frame_of_plants_outside_the_model_still_chooses_the_conditional_mean(
 
 def test_a_missing_model_chooses_two_cycles() -> None:
     assert _choose(None, _lags([(1, 0, _Z["z2"])])) == BurnIn(
-        24, "default_two_cycles", None, None, None
+        24, "default_two_cycles", None
     )
-    assert _choose(None, None, cycle_length=6) == BurnIn(
-        12, "default_two_cycles", None, None, None
-    )
+    assert _choose(None, None, cycle_length=6) == BurnIn(12, "default_two_cycles", None)
 
 
 def test_an_invalid_comparison_chooses_no_burn_in_and_reads_nothing() -> None:
-    expected = BurnIn(0, "none", None, None, None)
+    expected = BurnIn(0, "none", None)
 
     assert _choose(_model([[0.7]]), None, comparison_valid=False) == expected
     assert _choose(None, None, comparison_valid=False, n_eff=0.0, horizon=0) == expected
@@ -781,7 +773,7 @@ def test_the_burn_in_scope_follows_the_rule(
     rule: Literal["conditional_mean", "amplitude", "default_two_cycles", "none"],
     scope: str,
 ) -> None:
-    assert BurnIn(0, rule, None, None, None).scope == scope
+    assert BurnIn(0, rule, None).scope == scope
 
 
 def test_the_burn_in_is_immutable() -> None:

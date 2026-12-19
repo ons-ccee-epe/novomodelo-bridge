@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 from novomodelo_bridge.novomodelo import inflow_indicators_schema as schema_module
-from novomodelo_bridge.novomodelo.inflow_indicators import (
+from novomodelo_bridge.novomodelo.inflow_indicator_table import (
     IndicatorSource,
     indicator_table,
 )

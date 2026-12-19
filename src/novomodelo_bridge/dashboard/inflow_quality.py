@@ -20,7 +20,6 @@ import logging
 import math
 from collections.abc import Mapping
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -28,54 +27,52 @@ import polars as pl
 
 import novomodelo_bridge
 from novomodelo_bridge.core.diagnostics import (
-    Diagnostic,
-    DiagnosticTable,
-    Severity,
-    counted,
     emit,
     report_file_unreadable_diagnostic,
 )
-from novomodelo_bridge.novomodelo.inflow_dry_spells import DrySpellSettings
-from novomodelo_bridge.novomodelo.inflow_indicators import (
-    SYSTEM_GROUP_ID,
+from novomodelo_bridge.dashboard.inflow_findings import inflow_findings
+from novomodelo_bridge.novomodelo.inflow_burn_in import (
+    BurnIn,
+    EntityStarts,
+    choose_burn_in,
+    entity_starts,
+)
+from novomodelo_bridge.novomodelo.inflow_dry_spells import DRY_SPELL_THRESHOLD_FACTOR
+from novomodelo_bridge.novomodelo.inflow_indicator_table import (
     IndicatorContext,
     IndicatorSource,
     indicator_table,
-    sample_side_rows,
 )
+from novomodelo_bridge.novomodelo.inflow_indicators import sample_side_rows
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INFLOW_INDICATORS_SCHEMA,
     ORIGINS_BY_SIDE,
     SCHEMA_VERSION,
-    SIDES,
     validate_indicator_table,
 )
 from novomodelo_bridge.novomodelo.inflow_model_moments import (
-    BurnIn,
     FittedInflowModel,
     ImpliedResponse,
-    choose_burn_in,
     fitted_inflow_model,
-    group_burn_in_occurrences,
     has_plant_with_response,
     implied_response,
     model_side_rows,
-    plant_burn_in_occurrences,
 )
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
 from novomodelo_bridge.novomodelo.inflow_scenarios import (
-    InflowScenarioSettings,
-    inflow_scenario_settings,
     occurrence_seasons,
     read_historical_inflow_scenarios,
     read_seeded_inflow_lags,
     read_synthetic_inflow_scenarios,
 )
+from novomodelo_bridge.novomodelo.inflow_settings import (
+    InflowScenarioSettings,
+    inflow_scenario_settings,
+)
 from novomodelo_bridge.novomodelo.readers import (
     NovomodeloReadError,
     StageSeasons,
     novomodelo_software_version,
-    read_novomodelo_scenario_weights,
     read_novomodelo_stage_seasons,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
@@ -93,16 +90,6 @@ logger = logging.getLogger(__name__)
 _MAX_LAG = 12
 _MONTHS = tuple(range(1, 13))
 _Fit = tuple[FittedInflowModel, ImpliedResponse]
-# The key order is the order of the indicator list and of the burn-in rows.
-ENTITY_LEVEL_LABELS: Mapping[str, str] = MappingProxyType(
-    {"system": "SIN", "bus": "Bus", "hydro": "Plant"}
-)
-_CATEGORY = "Inflow scenario quality"
-_MODEL_BLANK_REASONS = {
-    "nonperiodic_inputs": "values differ within a season",
-    "model_not_stationary": "model not stationary",
-    "noise_variance_inflated": "noise variance above 1",
-}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -126,6 +113,7 @@ def load_inflow_quality(
     entities: EntityMetadata,
     stochastic: StochasticData,
     metadata: OutputMetadata,
+    weights: ScenarioWeights,
 ) -> InflowQualityData:
     """The :class:`InflowQualityData` of the case in *case_dir*, read once.
 
@@ -148,7 +136,6 @@ def load_inflow_quality(
         return InflowQualityData(pl.DataFrame(schema=INFLOW_INDICATORS_SCHEMA), header)
 
     season_of_occurrence = occurrence_seasons(seasons)
-    weights = _scenario_weights(case_dir)
     synthetic, synthetic_reason = _synthetic(case_dir, seasons, weights)
     historical = _historical(case_dir, seasons, settings.history_years)
     history = historical.scenarios
@@ -168,19 +155,21 @@ def load_inflow_quality(
     if burn_in.scope == "global" and synthetic is not None and compared <= 0:
         synthetic, synthetic_reason = None, "burn_in_exceeds_horizon"
     aggregate_ids = _aggregate_ids(synthetic, history, fit)
-    per_entity = (
-        _entity_starts(
-            chosen,
-            fit,
-            synthetic,
+    per_entity = None
+    if burn_in.scope == "entity":
+        # Every per-entity rule judges a fitted model against a synthetic set.
+        assert fit is not None and synthetic is not None
+        assert burn_in.tolerances is not None
+        per_entity = entity_starts(
+            *fit,
+            synthetic.entity_ids.tolist(),
             aggregate_ids,
             entities.hydro_bus_map,
+            chosen.lags,
             first_season,
             horizon,
+            burn_in.tolerances,
         )
-        if burn_in.scope == "entity"
-        else None
-    )
     if synthetic is not None:
         synthetic = synthetic.with_compare_start(
             burn_in.occurrences
@@ -203,7 +192,6 @@ def load_inflow_quality(
         hydro_bus=entities.hydro_bus_map,
         aggregate_ids=aggregate_ids,
         max_lag=max_lag,
-        dry_spell_settings=DrySpellSettings(),
         dry_spell_window=compared if compared > 0 else None,
         dry_spell_start_season=season_of_occurrence[
             0 if per_entity is not None else min(burn_in.occurrences, horizon - 1)
@@ -255,7 +243,7 @@ def load_inflow_quality(
     )
     table = _blank_entities_without_a_cycle(table, per_entity, horizon)
     validate_indicator_table(table)
-    _report_findings(
+    for finding in inflow_findings(
         settings,
         context,
         table,
@@ -265,7 +253,8 @@ def load_inflow_quality(
         per_entity,
         horizon,
         historical.partial_months,
-    )
+    ):
+        emit(finding, logger=logger)
     return InflowQualityData(
         table,
         _header(
@@ -320,25 +309,10 @@ def _settings(
     return inflow_scenario_settings({}), False
 
 
-def _scenario_weights(case_dir: Path) -> ScenarioWeights | None:
-    try:
-        return read_novomodelo_scenario_weights(case_dir / "output")
-    except NovomodeloReadError as exc:
-        _warn(
-            case_dir,
-            "output/simulation/scenario_summary.parquet",
-            _leaves_out("synthetic"),
-            exc,
-        )
-        return None
-
-
 def _synthetic(
-    case_dir: Path, seasons: StageSeasons, weights: ScenarioWeights | None
+    case_dir: Path, seasons: StageSeasons, weights: ScenarioWeights
 ) -> tuple[InflowScenarioSet | None, str | None]:
     """The synthetic scenario set, or why there is none."""
-    if weights is None:
-        return None, "input_unreadable"
     try:
         scenarios = read_synthetic_inflow_scenarios(
             case_dir / "output", seasons, weights
@@ -474,102 +448,6 @@ def _burn_in(
     return _BurnInChoice(burn_in, None)
 
 
-class _EntityStarts(NamedTuple):
-    """The burn-in of each plant, bus and the SIN of the synthetic set under a
-    per-entity rule, by level (``hydro``, ``bus``, ``system``) and entity id."""
-
-    #: Occurrences the rule gives, possibly beyond the horizon.
-    occurrences: dict[str, dict[int, int]]
-    #: The compare start the kernels take: the occurrences, or the horizon for
-    #: an entity left with less than one cycle.
-    starts: dict[str, dict[int, int]]
-
-    def windows(self, horizon: int) -> dict[str, dict[int, int | None]]:
-        """The historical dry-spell window of each entity: the occurrences its
-        synthetic side keeps, ``None`` when there are none."""
-        return {
-            level: {
-                entity: horizon - k if k < horizon else None
-                for entity, k in by_entity.items()
-            }
-            for level, by_entity in self.occurrences.items()
-        }
-
-    def blank(self, horizon: int) -> dict[str, frozenset[int]]:
-        """The ids of each level left with less than one cycle to compare."""
-        return {
-            level: frozenset(
-                entity for entity, start in by_entity.items() if start >= horizon
-            )
-            for level, by_entity in self.starts.items()
-        }
-
-    def max_lag(self, cap: int, horizon: int) -> int:
-        """The deepest lag worth computing: *cap*, limited by the compared
-        occurrences of the entity that starts first among those with a one-cycle
-        window."""
-        blank = self.blank(horizon)
-        windowed = [
-            start
-            for level, by_entity in self.starts.items()
-            for entity, start in by_entity.items()
-            if entity not in blank[level]
-        ]
-        return min(cap, horizon - min(windowed) - 1) if windowed else cap
-
-
-def _entity_starts(
-    chosen: _BurnInChoice,
-    fit: _Fit | None,
-    synthetic: InflowScenarioSet | None,
-    aggregate_ids: frozenset[int],
-    hydro_bus: Mapping[int, int],
-    first_season: int,
-    horizon: int,
-) -> _EntityStarts:
-    """The :class:`_EntityStarts` of the synthetic set under a per-entity rule.
-
-    The bus and SIN groups hold the *aggregate_ids* plants, as the series do.
-    """
-    tolerances = chosen.burn_in.tolerances
-    # Every per-entity rule judges a fitted model against a synthetic set.
-    assert fit is not None and synthetic is not None and tolerances is not None
-    model, response = fit
-    plants = synthetic.entity_ids.tolist()
-    buses: dict[int, list[int]] = {}
-    for hydro_id in sorted(aggregate_ids):
-        if hydro_id in hydro_bus:
-            buses.setdefault(hydro_bus[hydro_id], []).append(hydro_id)
-    system = {SYSTEM_GROUP_ID: sorted(aggregate_ids)} if aggregate_ids else {}
-    lags = chosen.lags
-    plant_burn_ins = plant_burn_in_occurrences(
-        model, response, plants, lags, first_season, horizon, tolerances
-    )
-    occurrences = {
-        "hydro": dict(zip(plants, plant_burn_ins.tolist(), strict=True)),
-        "bus": group_burn_in_occurrences(
-            model, response, buses, lags, first_season, horizon, tolerances
-        ),
-        "system": (
-            group_burn_in_occurrences(
-                model, response, system, lags, first_season, horizon, tolerances
-            )
-            if system
-            else {}
-        ),
-    }
-    return _EntityStarts(
-        occurrences,
-        {
-            level: {
-                entity: k if horizon - k >= model.cycle_length else horizon
-                for entity, k in by_entity.items()
-            }
-            for level, by_entity in occurrences.items()
-        },
-    )
-
-
 def _aggregate_ids(
     synthetic: InflowScenarioSet | None,
     history: InflowScenarioSet | None,
@@ -597,7 +475,7 @@ def _source(
 
 
 def _mark_burn_in(
-    table: pl.DataFrame, occurrences: int | None, per_entity: _EntityStarts | None
+    table: pl.DataFrame, occurrences: int | None, per_entity: EntityStarts | None
 ) -> pl.DataFrame:
     """*table* with ``burn_in_occurrences`` set on its synthetic rows.
 
@@ -653,7 +531,7 @@ def _mark_burn_in(
 
 
 def _blank_entities_without_a_cycle(
-    table: pl.DataFrame, per_entity: _EntityStarts | None, horizon: int
+    table: pl.DataFrame, per_entity: EntityStarts | None, horizon: int
 ) -> pl.DataFrame:
     """*table* with the synthetic rows of each entity left with less than one
     cycle, and of each pair that holds one, null as ``burn_in_exceeds_horizon``.
@@ -711,7 +589,7 @@ def _header(
     historical: _Historical | None,
     burn_in: BurnIn | None,
     context: IndicatorContext | None,
-    per_entity: _EntityStarts | None,
+    per_entity: EntityStarts | None,
     horizon: int | None,
 ) -> dict[str, object]:
     tolerances = None if burn_in is None else burn_in.tolerances
@@ -750,12 +628,6 @@ def _header(
             None if burn_in is None or per_entity is not None else burn_in.occurrences
         ),
         "burn_in_rule": None if burn_in is None else burn_in.rule,
-        "burn_in_amplitude_occurrences": (
-            None if burn_in is None else burn_in.amplitude_occurrences
-        ),
-        "burn_in_conditional_mean_occurrences": (
-            None if burn_in is None else burn_in.conditional_mean_occurrences
-        ),
         **_entity_burn_in_summary(per_entity, horizon),
         "burn_in_amplitude_tolerance": (
             None if tolerances is None else tolerances.amplitude
@@ -768,7 +640,7 @@ def _header(
         "skewness_estimator": "g1",
         "moment_divisor": "N",
         "dry_spell_threshold": "historical_season_mean",
-        "dry_spell_threshold_factor": DrySpellSettings().threshold_factor,
+        "dry_spell_threshold_factor": DRY_SPELL_THRESHOLD_FACTOR,
         "dry_spell_window_occurrences": (
             None
             if context is None or per_entity is not None
@@ -783,7 +655,7 @@ def _header(
 
 
 def _entity_burn_in_summary(
-    per_entity: _EntityStarts | None, horizon: int | None
+    per_entity: EntityStarts | None, horizon: int | None
 ) -> dict[str, int | float | None]:
     """The spread of the burn-in over every plant of the synthetic set, bus and
     the SIN, and how many are left with less than one cycle to compare; null
@@ -809,262 +681,3 @@ def _entity_burn_in_summary(
         ),
         "burn_in_entities_without_window": without_window,
     }
-
-
-def _report_findings(
-    settings: InflowScenarioSettings,
-    context: IndicatorContext,
-    table: pl.DataFrame,
-    synthetic: InflowScenarioSet | None,
-    synthetic_reason: str | None,
-    burn_in_occurrences: int,
-    per_entity: _EntityStarts | None,
-    horizon: int,
-    partial_months: Mapping[int, int],
-) -> None:
-    names = context.hydro_names
-    for finding in (
-        _comparison_invalid(settings),
-        _burn_in_leaves_blank(
-            synthetic_reason, burn_in_occurrences, per_entity, horizon, context
-        ),
-        _model_moments_unavailable(table, names),
-        _zero_variance(table, names),
-        _history_plant_missing(synthetic, context.aggregate_ids, names),
-        _history_partial_months(partial_months, names),
-    ):
-        if finding is not None:
-            emit(finding, logger=logger)
-
-
-def _plant_row(names: Mapping[int, str], hydro_id: int, *cells: object) -> list[object]:
-    return [hydro_id, names.get(hydro_id, str(hydro_id)), *cells]
-
-
-def _comparison_invalid(settings: InflowScenarioSettings) -> Diagnostic | None:
-    if settings.comparison_valid:
-        return None
-    return Diagnostic(
-        code="inflow-scenario-comparison-invalid",
-        severity=Severity.INFO,
-        category=_CATEGORY,
-        title="Simulated inflows not drawn from the fitted model",
-        summary=(
-            f"The simulation uses the {settings.scheme} inflow scheme, so the "
-            "dashboard's comparison of the simulated inflows with the inflow "
-            "history and the fitted model does not measure the model."
-        ),
-    )
-
-
-def _blank_entity_rows(
-    per_entity: _EntityStarts, horizon: int, context: IndicatorContext
-) -> list[list[object]]:
-    blank = per_entity.blank(horizon)
-    rows: list[list[object]] = []
-    for level, label in ENTITY_LEVEL_LABELS.items():
-        for entity, burn_in in sorted(per_entity.occurrences[level].items()):
-            if entity not in blank[level]:
-                continue
-            if level == "system":
-                rows.append([label, "", "", burn_in])
-            else:
-                names = context.bus_names if level == "bus" else context.hydro_names
-                rows.append([label, entity, names.get(entity, str(entity)), burn_in])
-    return rows
-
-
-def _burn_in_leaves_blank(
-    synthetic_reason: str | None,
-    burn_in_occurrences: int,
-    per_entity: _EntityStarts | None,
-    horizon: int,
-    context: IndicatorContext,
-) -> Diagnostic | None:
-    if per_entity is not None:
-        rows = _blank_entity_rows(per_entity, horizon, context)
-        if not rows:
-            return None
-        return Diagnostic(
-            code="inflow-burn-in-exceeds-horizon",
-            severity=Severity.INFO,
-            category=_CATEGORY,
-            title=(
-                "Simulated inflows left blank: burn-in leaves less than one cycle "
-                f"({len(rows)})"
-            ),
-            summary=(
-                "The burn-in of each listed series leaves less than one cycle of "
-                f"a simulation of {counted(horizon, 'season occurrence')}, so the "
-                "Stochastic Model tab and the indicators file leave its simulated "
-                "statistics blank. The other series, the history and the fitted "
-                "model keep theirs."
-            ),
-            table=DiagnosticTable(
-                columns=["Level", "ID", "Name", "Burn-in (occurrences)"],
-                rows=rows,
-                justify=["left", "right", "left", "right"],
-            ),
-        )
-    if synthetic_reason != "burn_in_exceeds_horizon":
-        return None
-    return Diagnostic(
-        code="inflow-burn-in-exceeds-horizon",
-        severity=Severity.INFO,
-        category=_CATEGORY,
-        title="Simulated inflows not compared: burn-in covers the horizon",
-        summary=(
-            "The burn-in leaves out the first "
-            f"{counted(burn_in_occurrences, 'season occurrence')} of a "
-            f"simulation of {counted(horizon, 'season occurrence')}, so no "
-            "simulated scenario is left to compare. The Stochastic Model tab "
-            "and the indicators file leave the simulated side blank and keep "
-            "the statistics of the history and of the fitted model where the "
-            "case has them."
-        ),
-    )
-
-
-def _model_moments_unavailable(
-    table: pl.DataFrame, names: Mapping[int, str]
-) -> Diagnostic | None:
-    blank = (
-        table.filter(
-            (pl.col("side") == "model")
-            & (pl.col("entity_type") == "hydro")
-            & (pl.col("indicator") == "mean")
-            & pl.col("null_reason").is_in(list(_MODEL_BLANK_REASONS))
-        )
-        .unique("entity_id")
-        .sort("entity_id")
-    )
-    rows = [
-        _plant_row(names, hydro_id, _MODEL_BLANK_REASONS[reason])
-        for hydro_id, reason in blank.select("entity_id", "null_reason").iter_rows()
-    ]
-    if not rows:
-        return None
-    return Diagnostic(
-        code="inflow-model-moments-unavailable",
-        severity=Severity.INFO,
-        category=_CATEGORY,
-        title=f"Fitted-model inflow statistics left blank ({len(rows)})",
-        summary=(
-            "The dashboard leaves blank the fitted-model inflow statistics of the "
-            "listed plants, for the reason shown. For a plant whose values differ "
-            "within a season or whose model is not stationary, every statistic is "
-            "blank, for the plant and for the buses and the SIN that include it. "
-            "For a plant whose noise variance is above 1, its mean is blank, and "
-            "so are the standard deviation, autocorrelation, negative share and "
-            "correlations of the plant and of the buses and the SIN that include "
-            "it. The historical and simulated statistics are not affected."
-        ),
-        table=DiagnosticTable(
-            columns=["Hydro ID", "Name", "Reason"],
-            rows=rows,
-            justify=["right", "left", "left"],
-        ),
-    )
-
-
-def _zero_variance(table: pl.DataFrame, names: Mapping[int, str]) -> Diagnostic | None:
-    # The skewness of a series is null with zero_variance only when that series
-    # is constant; a correlation is also null when just the other plant is.
-    constant = table.filter(
-        (pl.col("indicator") == "skewness")
-        & (pl.col("entity_type") == "hydro")
-        & (pl.col("null_reason") == "zero_variance")
-    )
-    plants = (
-        constant.sort("entity_id", "season_id")
-        .group_by("entity_id", maintain_order=True)
-        .agg(
-            pl.col("season_label").unique(maintain_order=True),
-            pl.col("side").unique(),
-        )
-    )
-    rows = [
-        _plant_row(
-            names,
-            hydro_id,
-            ", ".join(seasons),
-            ", ".join(side.capitalize() for side in SIDES if side in sides),
-        )
-        for hydro_id, seasons, sides in plants.iter_rows()
-    ]
-    if not rows:
-        return None
-    return Diagnostic(
-        code="inflow-zero-variance",
-        severity=Severity.INFO,
-        category=_CATEGORY,
-        title=f"Inflow statistics undefined for constant series ({len(rows)})",
-        summary=(
-            "The listed plants have a constant inflow, with a standard deviation "
-            "of zero, in some of the listed seasons on some of the listed sides, "
-            "so the dashboard leaves blank the skewness, autocorrelations and "
-            "correlations that divide by it."
-        ),
-        table=DiagnosticTable(
-            columns=["Hydro ID", "Name", "Season", "Side"],
-            rows=rows,
-            justify=["right", "left", "left", "left"],
-        ),
-    )
-
-
-def _history_plant_missing(
-    synthetic: InflowScenarioSet | None,
-    aggregate_ids: frozenset[int],
-    names: Mapping[int, str],
-) -> Diagnostic | None:
-    if synthetic is None:
-        return None
-    rows = [
-        _plant_row(names, hydro_id)
-        for hydro_id in sorted(set(synthetic.entity_ids.tolist()) - aggregate_ids)
-    ]
-    if not rows:
-        return None
-    return Diagnostic(
-        code="inflow-history-plant-missing",
-        severity=Severity.INFO,
-        category=_CATEGORY,
-        title=f"Plants missing from the inflow history ({len(rows)})",
-        summary=(
-            "The listed plants are in the simulation but not in the inflow "
-            "history, so the dashboard leaves them out of the bus and SIN series "
-            "of the historical, simulated and fitted-model statistics."
-        ),
-        table=DiagnosticTable(
-            columns=["Hydro ID", "Name"], rows=rows, justify=["right", "left"]
-        ),
-    )
-
-
-def _history_partial_months(
-    partial_months: Mapping[int, int], names: Mapping[int, str]
-) -> Diagnostic | None:
-    rows = [
-        _plant_row(names, hydro_id, skipped)
-        for hydro_id, skipped in sorted(partial_months.items())
-    ]
-    if not rows:
-        return None
-    return Diagnostic(
-        code="inflow-history-partial-months",
-        severity=Severity.INFO,
-        category=_CATEGORY,
-        title=f"Inflow history months left out ({len(rows)})",
-        summary=(
-            "Months the inflow history does not cover in full are left out of the "
-            "historical statistics of the plants listed, as the fitted model "
-            "leaves them out. The count covers the history years the statistics "
-            "use."
-        ),
-        table=DiagnosticTable(
-            columns=["Hydro ID", "Name", "Months skipped"],
-            rows=rows,
-            justify=["right", "left", "right"],
-        ),
-    )

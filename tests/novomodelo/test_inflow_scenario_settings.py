@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_scenarios import (
+from novomodelo_bridge.novomodelo.inflow_settings import (
     RESIDUAL_DISTRIBUTIONS,
     SCHEMES,
     SELECTIONS,

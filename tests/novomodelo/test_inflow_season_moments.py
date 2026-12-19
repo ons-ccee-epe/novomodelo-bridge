@@ -20,6 +20,7 @@ import pytest
 from novomodelo_bridge.novomodelo.inflow_indicators import season_moment_rows
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import KERNEL_SCHEMA
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
+from tests.inflow_builders import scenario_set
 from tests.inflow_quality_oracle import weighted_moments_reference
 
 MOMENTS = ("mean", "std", "skewness", "negative_fraction")
@@ -33,15 +34,12 @@ def _set(
     cycle_length: int = 1,
     compare_start: int | npt.ArrayLike = 0,
 ) -> InflowScenarioSet:
-    cube = np.asarray(values, dtype=np.float64)
-    return InflowScenarioSet.build(
-        "simulation",
-        cube,
-        np.zeros(cube.shape[1], dtype=np.int64) if season_ids is None else season_ids,
-        np.arange(cube.shape[2]) + 1,
-        cycle_length,
-        weights,
-        compare_start,
+    return scenario_set(
+        values,
+        weights=weights,
+        season_ids=season_ids,
+        cycle_length=cycle_length,
+        compare_start=compare_start,
     )
 
 
@@ -62,14 +60,11 @@ def _random_set(rng: np.random.Generator, *, compare_start: int) -> InflowScenar
     n_occurrences = 12 * int(rng.integers(1, 4))
     values = rng.normal(100.0, 40.0, size=(n_trajectories, n_occurrences, 3))
     values[rng.random(values.shape) < rng.choice([0.0, 0.15, 0.5])] = np.nan
-    return InflowScenarioSet.build(
-        "simulation",
+    return scenario_set(
         values,
-        np.arange(n_occurrences) % 12,
-        [10, 20, 30],
-        12,
-        rng.uniform(0.05, 1.0, size=n_trajectories),
-        compare_start,
+        entity_ids=[10, 20, 30],
+        weights=rng.uniform(0.05, 1.0, size=n_trajectories),
+        compare_start=compare_start,
     )
 
 

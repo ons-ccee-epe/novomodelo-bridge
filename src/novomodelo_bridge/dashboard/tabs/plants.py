@@ -25,8 +25,8 @@ from novomodelo_bridge.ui.html.document import (
     collapsible_section,
     escape_attr,
     escape_text,
+    explorer_table_pane,
     json_for_script,
-    plant_explorer_table,
     section_title,
     sparkline_svg,
     wrap_chart,
@@ -451,19 +451,6 @@ def _gen_sparkline(gen_p50: list[float], color: str) -> str:
     return ""
 
 
-def _explorer_table_pane(
-    prefix: str, columns: list[tuple[str, str]], rows_html: str
-) -> str:
-    """Left pane: the searchable, sortable plant table with ``{prefix}-*`` ids."""
-    return (
-        '<div class="explorer-table-pane" style="width:480px;min-width:320px;flex-shrink:0;">'
-        + plant_explorer_table(
-            f"{prefix}-tbody", f"{prefix}-search", columns, rows_html
-        )
-        + "</div>"
-    )
-
-
 def _chart_div(div_id: str) -> str:
     """Empty chart placeholder that the detail render functions fill."""
     return f'<div id="{div_id}" style="width:100%;height:350px;"></div>'
@@ -533,7 +520,9 @@ def _thermal_table_pane(options: list[tuple[str, dict]]) -> str:
         ("Cost (R$/MWh)", "number"),
         ("Gen", "none"),
     ]
-    return _explorer_table_pane("tt", columns, "".join(table_rows))
+    return explorer_table_pane(
+        "tt", columns, "".join(table_rows), width=480, min_width=320
+    )
 
 
 def _thermal_detail_pane() -> str:
@@ -712,7 +701,9 @@ def _hydro_table_pane(options: list[tuple[str, dict]]) -> str:
         ("Vol Max (hm3)", "number"),
         ("Gen", "none"),
     ]
-    return _explorer_table_pane("hp", columns, "".join(table_rows))
+    return explorer_table_pane(
+        "hp", columns, "".join(table_rows), width=480, min_width=320
+    )
 
 
 @dataclass(frozen=True)

@@ -32,14 +32,12 @@ from novomodelo_bridge.dashboard.data import (
     load_stochastic_data,
     load_temporal_context,
 )
+from novomodelo_bridge.dashboard.inflow_findings import _blank_entity_rows
 from novomodelo_bridge.dashboard.inflow_quality import (
     InflowQualityData,
-    _blank_entity_rows,
-    _EntityStarts,
     load_inflow_quality,
 )
-from novomodelo_bridge.novomodelo.inflow_dry_spells import DrySpellSettings
-from novomodelo_bridge.novomodelo.inflow_indicators import IndicatorContext
+from novomodelo_bridge.novomodelo.inflow_burn_in import EntityStarts
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INFLOW_INDICATORS_SCHEMA,
     METADATA_KEY,
@@ -52,6 +50,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_scenario_weights,
     read_novomodelo_stage_seasons,
 )
+from tests.inflow_builders import indicator_context
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
@@ -144,9 +143,10 @@ def _load_directly(case_dir: Path) -> tuple[InflowQualityData, list[dx.Diagnosti
     entities = load_entity_metadata(case_dir, temporal.stages_data)
     stochastic = load_stochastic_data(case_dir)
     metadata = load_output_metadata(case_dir)
+    weights = read_novomodelo_scenario_weights(case_dir / "output")
     with dx.collect() as found:
         quality = load_inflow_quality(
-            case_dir, temporal, entities, stochastic, metadata
+            case_dir, temporal, entities, stochastic, metadata, weights
         )
     return quality, found
 
@@ -338,13 +338,12 @@ def test_every_side_has_a_mean_per_plant_and_the_header_records_the_conditional_
         assert means.height == len(HYDROS) * CYCLE
         assert means["value"].null_count() == 0
     header = quality.header
-    burn_in = header["burn_in_conditional_mean_occurrences"]
+    burn_in = header["burn_in_entity_max_occurrences"]
     assert header["burn_in_rule"] == "conditional_mean"
     assert header["burn_in_scope"] == "entity"
     assert header["burn_in_occurrences"] is None
     assert isinstance(burn_in, int)
     assert burn_in % CYCLE == 0 and 0 < burn_in < STAGES
-    assert isinstance(header["burn_in_amplitude_occurrences"], int)
     assert header["max_lag"] == CYCLE
     assert header["novomodelo_version"] == "0.21.0"
     assert header["cycle_type"] == "monthly"
@@ -421,12 +420,11 @@ def test_a_case_without_seeded_lags_takes_the_amplitude_burn_in_rule(
 
     assert quality.header["burn_in_rule"] == "amplitude"
     assert quality.header["burn_in_scope"] == "entity"
-    assert quality.header["burn_in_conditional_mean_occurrences"] is None
     assert quality.header["burn_in_occurrences"] is None
     plants = _hydro_means(quality.table, "synthetic")
     assert (
         plants["burn_in_occurrences"].max()
-        == quality.header["burn_in_amplitude_occurrences"]
+        == quality.header["burn_in_entity_max_occurrences"]
     )
     assert _warnings(found) == []
 
@@ -560,7 +558,7 @@ def test_the_header_summarises_the_entity_burn_in(tmp_path: Path) -> None:
     assert header["burn_in_entity_median_occurrences"] == statistics.median(entities)
     assert isinstance(header["burn_in_entity_median_occurrences"], float)
     assert header["burn_in_entities_without_window"] == 0
-    assert header["burn_in_conditional_mean_occurrences"] == 2 * CYCLE
+    assert header["burn_in_entity_max_occurrences"] == 2 * CYCLE
     assert header["burn_in_occurrences"] is None
     assert header["dry_spell_window_occurrences"] is None
     assert header["dry_spell_window_step_occurrences"] == CYCLE
@@ -947,19 +945,18 @@ def test_the_blank_entities_are_listed_by_level_then_id_with_the_id_as_missing_n
         "hydro": {7: STAGES, 1: CYCLE},
         "system": {0: STAGES},
     }
-    context = IndicatorContext(
+    context = indicator_context(
         hydro_names={1: "FURNAS"},
         bus_names={1: "SUDESTE"},
         season_labels={},
         hydro_bus={},
         aggregate_ids=frozenset(),
         max_lag=0,
-        dry_spell_settings=DrySpellSettings(),
         dry_spell_window=None,
         dry_spell_start_season=0,
     )
 
-    assert _blank_entity_rows(_EntityStarts(by_level, by_level), STAGES, context) == [
+    assert _blank_entity_rows(EntityStarts(by_level, by_level), STAGES, context) == [
         ["SIN", "", "", STAGES],
         ["Bus", 1, "SUDESTE", STAGES],
         ["Bus", 2, "2", STAGES],
@@ -1131,22 +1128,6 @@ def test_malformed_seeded_lags_warn_once_and_fall_back_to_the_amplitude_rule(
     assert quality.header["burn_in_rule"] == "amplitude"
     for side in ("historical", "synthetic", "model"):
         assert _hydro_means(quality.table, side)["value"].null_count() == 0
-
-
-def test_a_malformed_scenario_summary_nulls_the_synthetic_side_after_one_warning(
-    tmp_path: Path,
-) -> None:
-    case_dir = _case(tmp_path)
-    write_corrupt_parquet(
-        case_dir / "output" / "simulation" / "scenario_summary.parquet"
-    )
-
-    quality, found = _load_directly(case_dir)
-
-    [warning] = _warnings(found)
-    assert "output/simulation/scenario_summary.parquet" in warning.summary
-    assert _reasons(_side(quality.table, "synthetic")) == ["input_unreadable"]
-    assert quality.header["weighting"] is None
 
 
 def test_scenario_probabilities_set_the_weighting_to_probability(

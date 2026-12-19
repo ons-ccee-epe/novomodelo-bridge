@@ -18,18 +18,21 @@ import numpy as np
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_model_moments import (
+from novomodelo_bridge.novomodelo.inflow_burn_in import (
     BurnInTolerances,
-    FittedInflowModel,
-    ImpliedResponse,
     _tail_variance_shares,
     amplitude_burn_in_occurrences,
     burn_in_tolerances,
+)
+from novomodelo_bridge.novomodelo.inflow_model_moments import (
+    FittedInflowModel,
+    ImpliedResponse,
     fitted_inflow_model,
     implied_lagged_covariance,
     implied_response,
 )
 from novomodelo_bridge.novomodelo.readers import FittedInflowInputs, StageSeasons
+from tests.inflow_builders import fitted_model
 
 _CYCLE = 12
 _SEASON_PHASE = 2 * np.pi * np.arange(_CYCLE) / _CYCLE
@@ -51,23 +54,7 @@ def _model(
     for plant, coefficients in enumerate(psi_by_plant):
         values = np.asarray(coefficients, dtype=np.float64)
         psi[:, plant, : values.shape[-1]] = values
-    noise_by_season = (
-        np.tile(np.eye(n_hydro), (cycle, 1, 1))
-        if noise is None
-        else np.broadcast_to(
-            np.asarray(noise, dtype=np.float64), (cycle, n_hydro, n_hydro)
-        )
-    )
-    return FittedInflowModel(
-        np.array(hydro_ids or range(1, n_hydro + 1)),
-        cycle,
-        np.zeros((cycle, n_hydro)),
-        np.ones((cycle, n_hydro)),
-        psi,
-        noise_by_season,
-        frozenset(),
-        frozenset(),
-    )
+    return fitted_model(psi, hydro_ids=hydro_ids, noise=noise)
 
 
 def _variance(model: FittedInflowModel, response: ImpliedResponse) -> np.ndarray:

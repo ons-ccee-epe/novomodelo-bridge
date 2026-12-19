@@ -8,7 +8,6 @@ and, for the periodic case, a plain-loop recursion of the process covariance.
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from collections.abc import Sequence
 from statistics import NormalDist
@@ -18,14 +17,13 @@ import numpy as np
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo.inflow_dry_spells import DrySpellSettings
-from novomodelo_bridge.novomodelo.inflow_indicators import (
+from novomodelo_bridge.novomodelo.inflow_indicator_table import (
     IndicatorContext,
     IndicatorSource,
     indicator_table,
     label_indicator_rows,
-    sample_side_rows,
 )
+from novomodelo_bridge.novomodelo.inflow_indicators import sample_side_rows
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INFLOW_INDICATORS_SCHEMA,
     kernel_frame,
@@ -37,6 +35,7 @@ from novomodelo_bridge.novomodelo.inflow_model_moments import (
     model_side_rows,
 )
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
+from tests.inflow_builders import fitted_model, indicator_context
 
 _CYCLE = 12
 _CORRELATED = [[1.0, 0.6], [0.6, 1.0]]
@@ -68,33 +67,19 @@ def _model(
     coefficients = np.asarray(psi, dtype=np.float64)
     if coefficients.ndim == 1:
         coefficients = coefficients[None, :, None]
-    return FittedInflowModel(
-        np.array(hydro_ids),
-        cycle,
-        np.broadcast_to(np.asarray(mean, dtype=np.float64), (cycle, n_hydro)).copy(),
-        np.broadcast_to(np.asarray(std, dtype=np.float64), (cycle, n_hydro)).copy(),
-        np.broadcast_to(coefficients, (cycle, n_hydro, coefficients.shape[2])).copy(),
-        np.broadcast_to(
-            np.asarray(noise, dtype=np.float64), (cycle, n_hydro, n_hydro)
-        ).copy(),
-        nonperiodic,
-        inflated,
+    return fitted_model(
+        np.broadcast_to(coefficients, (cycle, n_hydro, coefficients.shape[2])),
+        hydro_ids=hydro_ids,
+        mean=mean,
+        std=std,
+        noise=noise,
+        nonperiodic=nonperiodic,
+        inflated=inflated,
     )
 
 
 def _context(**changes: object) -> IndicatorContext:
-    context = IndicatorContext(
-        hydro_names={1: "Alpha", 2: "Beta", 3: "Gamma"},
-        bus_names={10: "North", 20: "South"},
-        season_labels={season: f"S{season:02d}" for season in range(_CYCLE)},
-        hydro_bus={1: 10, 2: 10, 3: 20},
-        aggregate_ids=frozenset({1, 2}),
-        max_lag=2,
-        dry_spell_settings=DrySpellSettings(),
-        dry_spell_window=None,
-        dry_spell_start_season=0,
-    )
-    return dataclasses.replace(context, **changes)
+    return indicator_context(**{"aggregate_ids": frozenset({1, 2}), **changes})
 
 
 def _rows(

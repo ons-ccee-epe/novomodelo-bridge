@@ -11,15 +11,19 @@ import numpy as np
 import polars as pl
 import pytest
 
-from novomodelo_bridge.novomodelo import inflow_indicators, inflow_indicators_schema
+from novomodelo_bridge.novomodelo import (
+    inflow_indicator_table,
+    inflow_indicators_schema,
+)
 from novomodelo_bridge.novomodelo.inflow_dry_spells import (
-    DrySpellSettings,
     dry_spell_rows,
     sliding_windows,
 )
-from novomodelo_bridge.novomodelo.inflow_indicators import (
+from novomodelo_bridge.novomodelo.inflow_indicator_table import (
     SYSTEM_GROUP_ID,
     IndicatorContext,
+)
+from novomodelo_bridge.novomodelo.inflow_indicators import (
     aggregate_entities,
     sample_side_rows,
     season_moment_rows,
@@ -32,6 +36,7 @@ from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     validate_indicator_table,
 )
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
+from tests.inflow_builders import indicator_context, scenario_set
 
 CYCLE = 12
 HYDRO_BUS = {1: 10, 2: 10, 3: 20}
@@ -57,12 +62,11 @@ def _set(
     cube = np.random.default_rng(seed).gamma(
         4.0, 25.0, (n_trajectories, n_occurrences, len(entity_ids))
     )
-    return InflowScenarioSet.build(
-        origin,
+    return scenario_set(
         cube,
-        np.arange(n_occurrences) % CYCLE,
-        entity_ids,
-        CYCLE,
+        origin=origin,
+        entity_ids=entity_ids,
+        cycle_length=CYCLE,
         compare_start=compare_start,
     )
 
@@ -82,16 +86,10 @@ def _context(
     hydro_bus: dict[int, int] | None = None,
     entity_windows: dict[str, dict[int, int | None]] | None = None,
 ) -> IndicatorContext:
-    return IndicatorContext(
-        hydro_names={1: "Alpha", 2: "Beta", 3: "Gamma"},
-        bus_names={10: "North", 20: "South"},
-        season_labels={season: f"S{season:02d}" for season in range(CYCLE)},
+    return indicator_context(
         hydro_bus=HYDRO_BUS if hydro_bus is None else hydro_bus,
         aggregate_ids=aggregate_ids,
-        max_lag=2,
-        dry_spell_settings=DrySpellSettings(),
         dry_spell_window=window,
-        dry_spell_start_season=0,
         dry_spell_entity_windows={} if entity_windows is None else entity_windows,
     )
 
@@ -171,14 +169,13 @@ def test_names_labels_and_units_are_filled_with_a_fallback_to_the_id() -> None:
         for indicator, unit in named.select("indicator", "unit").iter_rows()
     )
 
-    bare = IndicatorContext(
+    bare = indicator_context(
         hydro_names={},
         bus_names={},
         season_labels={},
         hydro_bus=HYDRO_BUS,
         aggregate_ids=frozenset({1, 2, 3}),
         max_lag=2,
-        dry_spell_settings=DrySpellSettings(),
         dry_spell_window=None,
         dry_spell_start_season=0,
     )
@@ -325,7 +322,6 @@ def test_a_system_threshold_is_the_history_summed_over_the_same_plants() -> None
     by_hand = dry_spell_rows(
         aggregate_entities(synthetic, system_groups([1, 2, 3])),
         reference,
-        DrySpellSettings(),
     )
     got = _dry_reasons(result, "system", None).sort("indicator")
     want = by_hand.sort("indicator")
@@ -416,7 +412,6 @@ def test_historical_windows_follow_each_entity_window() -> None:
         alone = dry_spell_rows(
             windows,
             _reference_means(history, entity_id),
-            DrySpellSettings(),
         ).sort("indicator")
         got = _dry_reasons(result, "hydro", entity_id).sort("indicator")
         for column in ("value", "sample_size", "null_reason"):
@@ -436,9 +431,9 @@ def test_an_entity_without_a_window_takes_the_whole_record() -> None:
     result = sample_side_rows(history, "historical", context, history)
 
     summed = aggregate_entities(history, system_groups([1, 2, 3]))
-    whole = dry_spell_rows(
-        summed, _reference_means(summed, SYSTEM_GROUP_ID), DrySpellSettings()
-    ).sort("indicator")
+    whole = dry_spell_rows(summed, _reference_means(summed, SYSTEM_GROUP_ID)).sort(
+        "indicator"
+    )
     got = _dry_reasons(result, "system", None).sort("indicator")
     for column in ("value", "sample_size", "null_reason"):
         assert got[column].to_list() == whole[column].to_list()
@@ -491,7 +486,7 @@ def test_the_origin_of_a_row_is_the_origin_of_the_set_not_a_function_of_the_side
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     widened = {**ORIGINS_BY_SIDE, "synthetic": ("simulation", "training_forward")}
-    monkeypatch.setattr(inflow_indicators, "ORIGINS_BY_SIDE", widened)
+    monkeypatch.setattr(inflow_indicator_table, "ORIGINS_BY_SIDE", widened)
     monkeypatch.setattr(inflow_indicators_schema, "ORIGINS_BY_SIDE", widened)
     forward = _set("training_forward", 4, 24, seed=1)
 

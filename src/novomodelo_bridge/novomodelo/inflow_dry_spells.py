@@ -1,7 +1,7 @@
 """Dry spells of the inflow series, censored at the edges of the comparison.
 
 A spell is a maximal run of compared occurrences whose inflow is strictly below
-the threshold ``threshold_factor * reference_means[season, entity]``. Its
+the threshold ``DRY_SPELL_THRESHOLD_FACTOR * reference_means[season, entity]``. Its
 duration is the number of occurrences, its deficit the sum of ``threshold -
 inflow`` over them and its intensity the deficit over the duration.
 
@@ -12,8 +12,6 @@ counted, never averaged, so the two sides lose their edge spells alike.
 """
 
 from __future__ import annotations
-
-import dataclasses
 
 import numpy as np
 import polars as pl
@@ -31,23 +29,16 @@ DRY_SPELL_INDICATORS = (
     "dry_spell_intensity_mean",
     "dry_spell_censored_fraction",
 )
+DRY_SPELL_THRESHOLD_FACTOR = 1.0
 _Row = tuple[float | None, int, str | None]
 _UNSAMPLED: tuple[_Row, ...] = ((None, 0, "insufficient_sample"),) * len(
     DRY_SPELL_INDICATORS
 )
 
 
-@dataclasses.dataclass(frozen=True)
-class DrySpellSettings:
-    """The threshold of a season is ``threshold_factor`` times its long-term mean."""
-
-    threshold_factor: float = 1.0
-
-
 def dry_spell_rows(
     scenarios: InflowScenarioSet,
     reference_means: np.ndarray,
-    settings: DrySpellSettings,
 ) -> pl.DataFrame:
     """Weighted dry-spell frequency, duration, deficit, intensity and censoring.
 
@@ -92,7 +83,7 @@ def dry_spell_rows(
         _entity_rows(
             scenarios.weights,
             scenarios.values[:, starts[e] :, e],
-            settings.threshold_factor
+            DRY_SPELL_THRESHOLD_FACTOR
             * reference_means[scenarios.season_ids[starts[e] :], e],
             scenarios.cycle_length,
         )

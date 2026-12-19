@@ -411,7 +411,6 @@ def read_novomodelo_fitted_inflow_inputs(
             "hydro_id",
             "stage_id",
             "annual_coefficient",
-            "annual_mean_m3s",
             "annual_std_m3s",
         ),
     )

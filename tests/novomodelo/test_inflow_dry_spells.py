@@ -16,12 +16,12 @@ import polars as pl
 import pytest
 
 from novomodelo_bridge.novomodelo.inflow_dry_spells import (
-    DrySpellSettings,
     dry_spell_rows,
     sliding_windows,
 )
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import KERNEL_SCHEMA
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
+from tests.inflow_builders import scenario_set
 
 INDICATORS = (
     "dry_spell_frequency",
@@ -32,7 +32,6 @@ INDICATORS = (
 )
 NAN = float("nan")
 FLAT_YEAR = [12.0, 8.0, 7.0, 11.0, 13.0, 9.0, 6.0, 5.0, 12.0, 14.0, 15.0, 11.0]
-SETTINGS = DrySpellSettings()
 
 
 def _set(
@@ -46,14 +45,8 @@ def _set(
     cube = np.asarray(values, dtype=np.float64)
     if cube.ndim == 2:
         cube = cube[:, :, None]
-    return InflowScenarioSet.build(
-        "simulation",
-        cube,
-        np.arange(cube.shape[1]) % cycle_length,
-        np.arange(cube.shape[2]) + 1,
-        cycle_length,
-        weights,
-        compare_start,
+    return scenario_set(
+        cube, weights=weights, compare_start=compare_start, cycle_length=cycle_length
     )
 
 
@@ -64,11 +57,10 @@ def _flat(level: float = 10.0, n_entities: int = 1) -> np.ndarray:
 def _rows(
     inflow: InflowScenarioSet,
     means: np.ndarray | None = None,
-    settings: DrySpellSettings = SETTINGS,
 ) -> pl.DataFrame:
     n_entities = len(inflow.entity_ids)
     return dry_spell_rows(
-        inflow, _flat(n_entities=n_entities) if means is None else means, settings
+        inflow, _flat(n_entities=n_entities) if means is None else means
     )
 
 
@@ -203,20 +195,6 @@ def test_threshold_is_the_mean_of_each_occurrences_own_season() -> None:
 
     assert _row(frame, "dry_spell_frequency")["value"] == pytest.approx(1.0)
     assert _row(frame, "dry_spell_deficit_mean")["value"] == pytest.approx(2.0)
-
-
-def test_threshold_factor_scales_the_threshold() -> None:
-    frame = _rows(_set([FLAT_YEAR]), settings=DrySpellSettings(threshold_factor=0.9))
-
-    assert _values(frame) == pytest.approx(
-        {
-            "dry_spell_frequency": 2.0,
-            "dry_spell_duration_mean": 2.0,
-            "dry_spell_deficit_mean": ((9 - 8) + (9 - 7) + (9 - 6) + (9 - 5)) / 2,
-            "dry_spell_intensity_mean": (3 / 2 + 7 / 2) / 2,
-            "dry_spell_censored_fraction": 0.0,
-        }
-    )
 
 
 def test_frequency_is_per_compared_cycle() -> None:
@@ -390,7 +368,7 @@ def test_rows_run_by_entity_then_indicator_with_null_keys() -> None:
 
 def test_wrong_reference_shape_is_refused() -> None:
     with pytest.raises(ValueError, match=r"reference_means must have shape \(12, 1\)"):
-        dry_spell_rows(_set([FLAT_YEAR]), np.full((1, 12), 10.0), SETTINGS)
+        dry_spell_rows(_set([FLAT_YEAR]), np.full((1, 12), 10.0))
 
 
 def _reference_rows(
@@ -461,13 +439,13 @@ def test_kernel_matches_a_cell_by_cell_scan_on_random_sets(seed: int) -> None:
         compare_start,
     )
 
-    frame = dry_spell_rows(inflow, means, DrySpellSettings(threshold_factor=1.1))
+    frame = dry_spell_rows(inflow, means)
 
     for e, entity_id in enumerate((1, 2)):
         expected = _reference_rows(
             inflow.weights,
             cube[:, compare_start:, e],
-            1.1 * means[np.arange(n_occurrences)[compare_start:] % 12, e],
+            means[np.arange(n_occurrences)[compare_start:] % 12, e],
             12,
         )
         actual = _values(frame, entity_id)
@@ -480,12 +458,10 @@ def test_kernel_matches_a_cell_by_cell_scan_on_random_sets(seed: int) -> None:
 
 def _history(n_occurrences: int, n_entities: int = 1) -> InflowScenarioSet:
     values = np.arange(n_occurrences * n_entities, dtype=np.float64)
-    return InflowScenarioSet.build(
-        "inflow_history",
+    return scenario_set(
         values.reshape(1, n_occurrences, n_entities),
-        np.arange(n_occurrences) % 12,
-        np.arange(n_entities) + 7,
-        12,
+        origin="inflow_history",
+        entity_ids=np.arange(n_entities) + 7,
     )
 
 

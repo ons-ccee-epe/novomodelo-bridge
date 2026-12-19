@@ -15,6 +15,7 @@ from novomodelo_bridge.novomodelo.inflow_scenario_set import (
     InflowScenarioSet,
     normalized_weights,
 )
+from tests.inflow_builders import scenario_set
 
 
 def _cube(
@@ -36,15 +37,15 @@ def _build(
     compare_start: int | npt.ArrayLike = 0,
 ) -> InflowScenarioSet:
     cube = _cube() if values is None else values
-    _, n_occurrences, n_entities = np.shape(cube)
-    return InflowScenarioSet.build(
-        origin,
+    n_occurrences = np.shape(cube)[1]
+    return scenario_set(
         cube,
-        np.arange(n_occurrences) % 12 if season_ids is None else season_ids,
-        np.arange(n_entities) + 1 if entity_ids is None else entity_ids,
-        cycle_length,
-        weights,
-        compare_start,
+        origin=origin,
+        season_ids=np.arange(n_occurrences) % 12 if season_ids is None else season_ids,
+        entity_ids=entity_ids,
+        cycle_length=cycle_length,
+        weights=weights,
+        compare_start=compare_start,
     )
 
 

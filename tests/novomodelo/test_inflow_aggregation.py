@@ -10,13 +10,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from novomodelo_bridge.novomodelo.inflow_indicator_table import SYSTEM_GROUP_ID
 from novomodelo_bridge.novomodelo.inflow_indicators import (
-    SYSTEM_GROUP_ID,
     aggregate_entities,
     season_moment_rows,
     system_groups,
 )
 from novomodelo_bridge.novomodelo.inflow_scenario_set import InflowScenarioSet
+from tests.inflow_builders import scenario_set
 
 SEED = 20261209
 
@@ -28,14 +29,8 @@ def _plants(
     weights: np.ndarray | None = None,
     compare_start: int = 0,
 ) -> InflowScenarioSet:
-    return InflowScenarioSet.build(
-        "simulation",
-        values,
-        np.arange(values.shape[1]) % 12,
-        entity_ids,
-        12,
-        weights,
-        compare_start,
+    return scenario_set(
+        values, entity_ids=entity_ids, weights=weights, compare_start=compare_start
     )
 
 
