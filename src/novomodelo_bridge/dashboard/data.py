@@ -1103,10 +1103,13 @@ def load_solver_performance(case_dir: Path, conv: pd.DataFrame) -> SolverPerform
 class StochasticData:
     """Stochastic model fitting outputs (empty/absent for training-less cases)."""
 
-    available: bool
     noise_openings: pd.DataFrame
     fitting_report: dict
     fitted_inflow: FittedInflowInputs | None
+
+    @property
+    def available(self) -> bool:
+        return self.fitted_inflow is not None
 
 
 #: What the Stochastic Model tab leaves out without each fitted-inflow file.
@@ -1200,7 +1203,6 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
                 logger=logger,
             )
     return StochasticData(
-        available=fitted_inflow is not None,
         noise_openings=noise_openings,
         fitting_report=fitting_report,
         fitted_inflow=fitted_inflow,

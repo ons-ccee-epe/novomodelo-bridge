@@ -18,13 +18,13 @@ import numpy as np
 import polars as pl
 
 from novomodelo_bridge.novomodelo.inflow_dry_spells import (
+    DRY_SPELL_INDICATORS,
     DrySpellSettings,
     dry_spell_rows,
     sliding_windows,
 )
 from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
     INDICATOR_UNITS,
-    INDICATORS,
     INFLOW_INDICATORS_SCHEMA,
     NULL_REASONS,
     ORIGINS_BY_SIDE,
@@ -48,7 +48,6 @@ _Scale = tuple[float, float, str | None]
 _MeanStd = tuple[float, float]
 _SAMPLE_SIDES = ("historical", "synthetic")
 _SYSTEM_NAME = "system"
-_DRY_SPELL_INDICATORS = tuple(i for i in INDICATORS if i.startswith("dry_spell_"))
 _GRID_KEY = (
     "indicator",
     "entity_type",
@@ -621,7 +620,7 @@ def _pair_start_correlations(
 
     A pair starts at the later of its entities' ``compare_start``. Each
     distinct pair start takes the season's cells of the entities starting at or
-    before it, from that start on, and keeps the pairs that start there.
+    before it, from that start on, and computes the pairs that start there.
     """
     starts = scenarios.compare_start
     n_entities = len(starts)
@@ -630,30 +629,32 @@ def _pair_start_correlations(
     for start in np.unique(pair_start[np.triu_indices(n_entities, 1)]).tolist():
         members = np.flatnonzero(starts <= start).tolist()
         index = slice(None) if len(members) == n_entities else members
+        rows, columns = np.nonzero(
+            np.triu(pair_start[np.ix_(members, members)] == start, 1)
+        )
+        pairs = list(zip(rows.tolist(), columns.tolist()))
         seasons = scenarios.season_ids[start:]
         for season in range(scenarios.cycle_length):
             cells = scenarios.values[:, start:][:, seasons == season][:, :, index]
             for (a, b), result in _season_correlations(
-                scenarios.weights, cells
+                scenarios.weights, cells, pairs
             ).items():
-                i, j = members[a], members[b]
-                if pair_start[i, j] == start:
-                    groups[season, i, j] = result
+                groups[season, members[a], members[b]] = result
     return groups
 
 
 def _season_correlations(
-    weights: np.ndarray, cells: np.ndarray
+    weights: np.ndarray, cells: np.ndarray, pairs: Sequence[tuple[int, int]]
 ) -> dict[tuple[int, int], tuple[int, _Outcome]]:
-    """The cell count and correlation of each pair ``i < j`` of one season.
+    """The cell count and correlation of each of *pairs* in one season.
 
-    *cells* has shape ``(trajectory, occurrence, entity)``. A season without
+    *cells* has shape ``(trajectory, occurrence, entity)`` and a pair is
+    ``(i, j)`` with ``i < j`` indexing its last axis. A season without
     ``NaN`` takes one weighted covariance matrix for all its pairs, which is
     only valid while every pair keeps every cell; with ``NaN`` the weights are
     renormalised, and the moments taken, per pair. The matrix divides by the
     weight sum: ``np.cov(aweights=...)`` divides by another one.
     """
-    pairs = itertools.combinations(range(cells.shape[2]), 2)
     if np.isnan(cells).any():
         return {
             (i, j): _pair_correlation(weights, cells[:, :, i], cells[:, :, j])
@@ -779,6 +780,8 @@ def _dry_spell_kernels(
         _unmeasured_rows([i for i in entity_ids if i not in in_history], "no_history")
     ]
     if history is not None and kept:
+        means = _long_term_means(history, kept, scenarios.cycle_length)
+        column_of = {entity_id: at for at, entity_id in enumerate(kept)}
         own_windows = context.dry_spell_entity_windows.get(entity_type, {})
         by_window: dict[int | None, list[int]] = {}
         for entity_id in kept:
@@ -803,7 +806,7 @@ def _dry_spell_kernels(
                 frames.append(
                     dry_spell_rows(
                         measured,
-                        _long_term_means(history, group, scenarios.cycle_length),
+                        means[:, [column_of[i] for i in group]],
                         context.dry_spell_settings,
                     )
                 )
@@ -820,7 +823,7 @@ def _unmeasured_rows(entity_ids: Iterable[int], reason: str) -> pl.DataFrame:
             "null_reason": reason,
         }
         for entity_id in entity_ids
-        for indicator in _DRY_SPELL_INDICATORS
+        for indicator in DRY_SPELL_INDICATORS
     )
 
 
@@ -846,6 +849,7 @@ def _long_term_means(
 
 def _labels(ids: pl.Series, names: Mapping[int, str]) -> pl.Series:
     """The name of each id, ``str(id)`` for one *names* lacks, null for a null id."""
-    return pl.Series(
-        [None if i is None else names.get(i, str(i)) for i in ids], dtype=pl.String
-    )
+    as_text = ids.cast(pl.String)
+    if not names:
+        return as_text
+    return ids.replace_strict(names, default=as_text, return_dtype=pl.String)

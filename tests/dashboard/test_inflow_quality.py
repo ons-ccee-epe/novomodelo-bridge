@@ -407,7 +407,7 @@ def test_a_case_without_an_inflow_history_has_no_historical_side_and_no_finding(
     quality, found = _load(_case(tmp_path, history=()))
 
     assert _reasons(_side(quality.table, "historical")) == ["no_history"]
-    assert quality.partial_months == {}
+    assert _findings(found, "inflow-history-partial-months") == []
     assert quality.header["history_years"] is None
     assert quality.header["history_window"] is None
     assert _warnings(found) == []
@@ -779,7 +779,7 @@ def test_a_month_covered_in_part_is_dropped_from_one_plant_and_counted(
 ) -> None:
     quality, found = _load(_case(tmp_path, partial_months={2: (2001, 3)}))
 
-    assert quality.partial_months == {2: 1}
+    assert _rows(_finding(found, "inflow-history-partial-months")) == [[2, "ITAIPU", 1]]
     assert _history_cell(quality.table, 1, MARCH)[1] == 30
     assert _history_cell(quality.table, 3, MARCH)[1] == 30
     value, sample_size = _history_cell(quality.table, 2, MARCH)
@@ -1067,7 +1067,7 @@ def test_a_stages_file_without_seasons_gives_a_table_of_no_rows(
         *ENTITY_BURN_IN_KEYS,
     ):
         assert quality.header[key] is None, key
-    assert quality.partial_months == {}
+    assert _findings(found, "inflow-history-partial-months") == []
     assert _warnings(found) == []
 
 
@@ -1113,7 +1113,7 @@ def test_a_malformed_inflow_history_nulls_the_historical_side_after_one_warning(
     [warning] = _warnings(found)
     assert "scenarios/inflow_history.parquet" in warning.summary
     assert _reasons(_side(quality.table, "historical")) == ["input_unreadable"]
-    assert quality.partial_months == {}
+    assert _findings(found, "inflow-history-partial-months") == []
     assert _hydro_means(quality.table, "synthetic")["value"].null_count() == 0
 
 
@@ -1324,7 +1324,7 @@ def test_months_the_history_covers_in_part_are_counted_for_the_plant_that_misses
     case_dir = _case(tmp_path)
     _cover_in_part(case_dir, 2, (2001, 3), (2005, 7))
 
-    quality, found = _load(case_dir)
+    _, found = _load(case_dir)
 
     finding = _finding(found, "inflow-history-partial-months")
     assert finding.title == "Inflow history months left out (1)"
@@ -1332,7 +1332,6 @@ def test_months_the_history_covers_in_part_are_counted_for_the_plant_that_misses
     assert finding.table is not None
     assert finding.table.columns == ["Hydro ID", "Name", "Months skipped"]
     assert finding.table.justify == ["right", "left", "right"]
-    assert quality.partial_months == {2: 2}
     assert _warnings(found) == []
 
 

@@ -27,7 +27,7 @@ import numpy.typing as npt
 class InflowScenarioSet:
     """A cube of inflow values with its weights, built by :meth:`build`."""
 
-    #: ``"simulation"``, ``"inflow_history"`` or ``"training_forward"``.
+    #: Where the values come from, a value of ``ORIGINS_BY_SIDE``.
     origin: str
     #: float64, shape ``(n_trajectories, n_occurrences, n_entities)``.
     values: np.ndarray
@@ -123,6 +123,9 @@ class InflowScenarioSet:
     def select_entities(self, ids: Iterable[int]) -> InflowScenarioSet:
         """Only the entities *ids*, in ascending id order.
 
+        The set itself when *ids* are all its entities, else a set that shares
+        ``season_ids`` and ``weights`` with it.
+
         Raises:
             ValueError: when an id is not in ``entity_ids``.
         """
@@ -130,15 +133,15 @@ class InflowScenarioSet:
         missing = np.setdiff1d(wanted, self.entity_ids)
         if missing.size:
             raise ValueError(f"entity_ids not in the set: {missing.tolist()}")
+        if wanted.size == self.entity_ids.size:
+            return self
         columns = np.searchsorted(self.entity_ids, wanted)
-        return self.build(
-            self.origin,
-            self.values[:, :, columns],
-            self.season_ids,
-            wanted,
-            self.cycle_length,
-            self.weights,
-            self.compare_start[columns],
+        values = self.values[:, :, columns]
+        starts = self.compare_start[columns]
+        for array in (values, wanted, starts):
+            array.flags.writeable = False
+        return dataclasses.replace(
+            self, values=values, entity_ids=wanted, compare_start=starts
         )
 
 

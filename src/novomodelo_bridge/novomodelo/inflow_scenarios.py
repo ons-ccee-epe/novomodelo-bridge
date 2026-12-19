@@ -307,15 +307,6 @@ def _occurrence_cube(stage_cube: np.ndarray, occurrences: pl.DataFrame) -> np.nd
     return cube
 
 
-def _cube(
-    lf: pl.LazyFrame, occurrences: pl.DataFrame, path: Path
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The scenario ids, the plant ids and the ``[scenario, occurrence, plant]``
-    cube of the inflow, as :func:`_stage_cube` and :func:`_occurrence_cube` say."""
-    scenario_ids, hydro_ids, stage_cube = _stage_cube(lf, occurrences, path)
-    return scenario_ids, hydro_ids, _occurrence_cube(stage_cube, occurrences)
-
-
 def _trajectory_weights(
     weights: ScenarioWeights, scenario_ids: np.ndarray, path: Path
 ) -> np.ndarray | None:
@@ -365,7 +356,10 @@ def read_synthetic_inflow_scenarios(
         return None
     season_ids = occurrence_seasons(seasons)
     path = novomodelo_output_dir / "simulation" / "hydros"
-    scenario_ids, hydro_ids, cube = _cube(lf, _occurrences(seasons), path)
+    occurrences = _occurrences(seasons)
+    scenario_ids, hydro_ids, stage_cube = _stage_cube(lf, occurrences, path)
+    cube = _occurrence_cube(stage_cube, occurrences)
+    del stage_cube  # freed before build copies the cube: the dashboard memory budget
     return InflowScenarioSet.build(
         "simulation",
         cube,

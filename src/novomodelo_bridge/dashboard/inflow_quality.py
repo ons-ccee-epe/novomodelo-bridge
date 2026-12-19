@@ -113,13 +113,11 @@ class InflowQualityData:
     the JSON-ready settings of the computation, a key null when its value does
     not apply or is unknown; ``history_years`` counts the cycles of the
     historical sample and ``history_window`` is the first and last year it
-    observed. ``partial_months`` maps a plant to the months of its
-    history discarded for covering only part of the month.
+    observed.
     """
 
     table: pl.DataFrame
     header: Mapping[str, object]
-    partial_months: Mapping[int, int]
 
 
 def load_inflow_quality(
@@ -147,9 +145,7 @@ def load_inflow_quality(
         header = _header(
             metadata, settings, declared, None, None, None, None, None, None, None
         )
-        return InflowQualityData(
-            pl.DataFrame(schema=INFLOW_INDICATORS_SCHEMA), header, {}
-        )
+        return InflowQualityData(pl.DataFrame(schema=INFLOW_INDICATORS_SCHEMA), header)
 
     season_of_occurrence = occurrence_seasons(seasons)
     weights = _scenario_weights(case_dir)
@@ -284,7 +280,6 @@ def load_inflow_quality(
             per_entity,
             horizon,
         ),
-        historical.partial_months,
     )
 
 

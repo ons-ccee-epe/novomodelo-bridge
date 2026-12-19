@@ -164,7 +164,6 @@ def _make_data(
     data.inflow_quality = InflowQualityData(
         table if table is not None else pl.DataFrame(schema=INFLOW_INDICATORS_SCHEMA),
         header if header is not None else {},
-        {},
     )
     data.hydro_bus_map = hydro_bus_map if hydro_bus_map is not None else {}
     data.hydro_meta = hydro_meta if hydro_meta is not None else {}

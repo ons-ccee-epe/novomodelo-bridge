@@ -24,7 +24,7 @@ from novomodelo_bridge.novomodelo.inflow_scenario_set import (
     normalized_weights,
 )
 
-_INDICATORS = (
+DRY_SPELL_INDICATORS = (
     "dry_spell_frequency",
     "dry_spell_duration_mean",
     "dry_spell_deficit_mean",
@@ -32,7 +32,9 @@ _INDICATORS = (
     "dry_spell_censored_fraction",
 )
 _Row = tuple[float | None, int, str | None]
-_UNSAMPLED: tuple[_Row, ...] = ((None, 0, "insufficient_sample"),) * len(_INDICATORS)
+_UNSAMPLED: tuple[_Row, ...] = ((None, 0, "insufficient_sample"),) * len(
+    DRY_SPELL_INDICATORS
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,7 +109,9 @@ def dry_spell_rows(
             "null_reason": null_reason,
         }
         for e, entity_id in enumerate(scenarios.entity_ids)
-        for indicator, (value, sample_size, null_reason) in zip(_INDICATORS, rows[e])
+        for indicator, (value, sample_size, null_reason) in zip(
+            DRY_SPELL_INDICATORS, rows[e]
+        )
     )
 
 
