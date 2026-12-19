@@ -18,8 +18,8 @@ Three conventions keep either side from being silently privileged:
   (:func:`_probability_weighted_stage_cost`). novomodelo's side is the
   expectation under the same tree probabilities, so the sides stay comparable.
 - **Storage is compared as useful volume.** The source model reports useful
-  volume; Novomodelo's ``storage_final_hm3`` is absolute, so the registry's
-  ``min_storage_hm3`` is subtracted before comparing.
+  volume; Novomodelo's ``storage_final_hm3`` is absolute, so each plant's
+  :func:`_storage_floors` is subtracted before comparing.
 
 Entities the id map cannot resolve are counted and reported, never dropped in
 silence.
@@ -1647,14 +1647,22 @@ def _operated_hydro_ids(id_map: DecompIdMap) -> dict[int, int]:
     return {code: id_map.hydro_id(code) for code in id_map.operated_hydro_codes}
 
 
-def _storage_floors(metadata: Mapping[int, dict]) -> pl.DataFrame:
-    """Each hydro's ``min_storage_hm3``, the volume DECOMP's useful storage
-    leaves out."""
+def _storage_floors(
+    metadata: Mapping[int, dict], pinned_floors_hm3: Mapping[int, float]
+) -> pl.DataFrame:
+    """Each hydro's storage floor (hm³), the volume DECOMP's useful storage
+    leaves out: its ``min_storage_hm3``, or its *pinned_floors_hm3* entry
+    (:func:`~novomodelo_bridge.novomodelo.readers.read_novomodelo_pinned_storage_floors`).
+
+    A plant whose storage the case pins in every stage measures useful volume
+    from the pinned value, as DECOMP measures it from ``volume_referencia``.
+    """
     return pl.DataFrame(
         {
             "entity_id": list(metadata.keys()),
             "min_storage_hm3": [
-                float(m.get("min_storage_hm3") or 0.0) for m in metadata.values()
+                pinned_floors_hm3.get(entity_id, float(m.get("min_storage_hm3") or 0.0))
+                for entity_id, m in metadata.items()
             ],
         },
         schema={"entity_id": pl.Int64, "min_storage_hm3": pl.Float64},
@@ -1673,7 +1681,8 @@ def _novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFrame:
     if not columns:
         return bands
     floors = _storage_floors(
-        novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir)
+        novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir),
+        novomodelo_readers.read_novomodelo_pinned_storage_floors(novomodelo_output_dir),
     )
     return (
         bands.join(floors, on="entity_id", how="left")
@@ -1693,11 +1702,14 @@ def _novomodelo_hydro(
     metadata = novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir)
     names = {i: str(m.get("name", "")) for i, m in metadata.items()}
 
-    if means.is_empty():
+    if means.is_empty() or "storage_final_hm3" not in means.columns:
         return means, names
 
-    floors = _storage_floors(metadata)
-    if "storage_final_hm3" not in means.columns or floors.is_empty():
+    floors = _storage_floors(
+        metadata,
+        novomodelo_readers.read_novomodelo_pinned_storage_floors(novomodelo_output_dir),
+    )
+    if floors.is_empty():
         return means, names
     return (
         means.join(floors, on="entity_id", how="left").with_columns(

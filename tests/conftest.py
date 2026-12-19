@@ -729,6 +729,59 @@ def write_filling_overlay(dst: Path) -> Path:
     return dst
 
 
+def write_dated_cotvol_findings_copy(dst: Path) -> Path:
+    """Copy the DECOMP mini deck to *dst* with ``AC`` edits in ``dadger.rv2``:
+
+    - JIRAU (285)'s ``COTVOL`` for ``ABR 1 2026`` lowered from 90.00 to
+      82.50 m, below the foot of its ``hidr.dat`` curve, so stage 3 is held at
+      the curve's lower end;
+    - BELO MONTE (288)'s ``VOLMIN`` and ``VOLMAX`` for ``MAR 1 2026`` raised
+      from 2244.02 to 2260.00 hm³, a level whose cota lies about 0.045 m above
+      the ``COTVOL`` level on stages 0-1;
+    - a ``COTVOL`` added for ITUTINGA (2), 885.00 m from ``MAR 3 2026`` and
+      886.00 m from ``ABR 1 2026``, and one for ESTREITO (8), 122.00 m from
+      ``MAR 1 2026``. Both plants have ``hidr.dat`` minimum volume equal to
+      maximum, so the conversion does not follow these levels: ITUTINGA's
+      differ from its first stage's on stages 2-3, ESTREITO's is the same on
+      every stage.
+    """
+    shutil.copytree(DECOMP_MINI_DECK, dst)
+    path = dst / "dadger.rv2"
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+
+    def line_index(prefix: str, month: str) -> int:
+        matches = [
+            i
+            for i, line in enumerate(lines)
+            if line.startswith(prefix) and line.rstrip().endswith(month)
+        ]
+        assert len(matches) == 1
+        return matches[0]
+
+    for prefix, month, old, new in (
+        ("AC  285  COTVOL        1", "ABR  1 2026", "90.00", "82.50"),
+        ("AC  288  VOLMIN", "MAR  1 2026", "2244.02", "2260.00"),
+        ("AC  288  VOLMAX", "MAR  1 2026", "2244.02", "2260.00"),
+    ):
+        index = line_index(prefix, month)
+        assert lines[index].count(old) == 1
+        lines[index] = lines[index].replace(old, new)
+    anchor = line_index("AC  285  COTVOL        5", "ABR  1 2026")
+    eol = "\r\n" if lines[anchor].endswith("\r\n") else "\n"
+    lines[anchor + 1 : anchor + 1] = [
+        f"AC  {code:>3}  COTVOL        {ordem}"
+        f"{level if ordem == 1 else 0.0:>15.2f}{'':30}{month}{eol}"
+        for code, month, level in (
+            (2, "MAR  3 2026", 885.0),
+            (2, "ABR  1 2026", 886.0),
+            (8, "MAR  1 2026", 122.0),
+        )
+        for ordem in range(1, 6)
+    ]
+    path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
+
+
 # Overlay decks ``test_every_emitted_field_is_documented`` converts after each
 # track's mini deck, so a field only an overlay writes must be documented.
 LINEAGE_OVERLAYS: dict[str, tuple[Callable[[Path], Path], ...]] = {

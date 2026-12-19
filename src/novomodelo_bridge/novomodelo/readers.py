@@ -72,8 +72,9 @@ from novomodelo_bridge.core.errors import (
     NovomodeloPartitionMissingError,
     SourceFileError,
 )
+from novomodelo_bridge.core.hydro_geometry import declared_storage_ranges
 from novomodelo_bridge.core.pandas_utils import as_int
-from novomodelo_bridge.core.tolerances import BIG_M
+from novomodelo_bridge.core.tolerances import BIG_M, floats_differ
 from novomodelo_bridge.novomodelo.case_io import (
     case_dir_for,
     resolve_hydro_productivities,
@@ -92,7 +93,7 @@ from novomodelo_bridge.novomodelo.hydro_derived import with_pumped_flows
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator
 
 _LOG = logging.getLogger(__name__)
 
@@ -1665,7 +1666,7 @@ def read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir: Path) -> pl.Da
         df = pl.read_parquet(bounds_path)
     except Exception as exc:
         raise NovomodeloReadError(
-            f"Failed to read hydro_bounds.parquet for dashboard bounds: {bounds_path}"
+            f"Failed to read hydro_bounds.parquet: {bounds_path}"
         ) from exc
     available = [c for c in bound_cols if c in df.columns]
     if not available:
@@ -1676,6 +1677,84 @@ def read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir: Path) -> pl.Da
     ]
     select_exprs.extend(pl.col(c).cast(pl.Float64) for c in available)
     return df.select(select_exprs).sort("entity_id", "stage_id")
+
+
+def pinned_storage_floors(
+    storage_ranges: Mapping[int, tuple[float, float]],
+    storage_bounds: pl.DataFrame,
+    stage_ids: Collection[int],
+) -> dict[int, float]:
+    """The useful-storage floor (hm³) of each plant whose storage the case pins
+    at one volume over the whole study, by hydro id.
+
+    A plant qualifies when its entity range in *storage_ranges*
+    (``{hydro_id: (min_storage_hm3, max_storage_hm3)}``) is not degenerate,
+    its storage rows in *storage_bounds* (a
+    :func:`read_novomodelo_hydro_per_stage_bounds` frame) cover exactly
+    *stage_ids*, and both sides of every such row equal, within
+    :func:`floats_differ`, the minimum of its first one, which is the floor. A
+    storage row has either storage side set: the per-block rows, which carry
+    none, count neither as coverage nor as a divergence.
+
+    That is what the DECOMP track's ``storage-lock``
+    (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
+    writes for a plant with a dated ``AC COTVOL``: the entity declares the
+    cadastro range, which only bounds the FPHA fitting window, while the lock
+    holds storage at ``volume_referencia``, so the entity minimum as floor
+    would count useful storage the source model does not. A plant left out
+    keeps its entity minimum.
+    """
+    storage_columns = ["min_storage_hm3", "max_storage_hm3"]
+    if not stage_ids or not set(storage_columns) <= set(storage_bounds.columns):
+        return {}
+    wide_range_ids = [
+        hydro_id
+        for hydro_id, (lo, hi) in storage_ranges.items()
+        if lo < hi and floats_differ(hi, lo)
+    ]
+    storage_rows = storage_bounds.filter(
+        pl.col("entity_id").is_in(wide_range_ids),
+        pl.any_horizontal(pl.col(storage_columns).is_not_null()),
+    )
+    study = set(stage_ids)
+    floors: dict[int, float] = {}
+    for (hydro_id,), rows in storage_rows.partition_by(
+        "entity_id", as_dict=True
+    ).items():
+        floor = rows["min_storage_hm3"][0]
+        sides = [*rows["min_storage_hm3"], *rows["max_storage_hm3"]]
+        if (
+            set(rows["stage_id"]) == study
+            and floor is not None
+            and not any(s is None or floats_differ(s, floor) for s in sides)
+        ):
+            floors[hydro_id] = floor
+    return floors
+
+
+def read_novomodelo_pinned_storage_floors(
+    novomodelo_output_dir: Path,
+) -> dict[int, float]:
+    """:func:`pinned_storage_floors` of the case, from
+    :func:`read_novomodelo_hydros`, :func:`read_novomodelo_hydro_per_stage_bounds`
+    and the non-negative stage ids of the first readable ``stages.json``.
+
+    A ``stages.json`` whose ``"stages"`` is not a list counts as unreadable.
+    Without a readable one no plant has a floor, and nothing is noted; an
+    unreadable ``hydro_bounds.parquet`` raises ``NovomodeloReadError``.
+    """
+    stages = next(
+        (s for s in _parsed_stages(novomodelo_output_dir) if isinstance(s, list)), []
+    )
+    return pinned_storage_floors(
+        declared_storage_ranges(read_novomodelo_hydros(novomodelo_output_dir)),
+        read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir),
+        {
+            s["id"]
+            for s in stages
+            if isinstance(s, dict) and type(s.get("id")) is int and s["id"] >= 0
+        },
+    )
 
 
 #: The columns the converter's ``constraints/line_bounds.parquet`` carries

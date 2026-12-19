@@ -1259,6 +1259,8 @@ def _cadastro_plant_row(
         "desvio": 0,
         "volume_minimo": vmin,
         "volume_maximo": vmax,
+        "volume_vertedouro": 0.0,
+        "volume_desvio": 0.0,
         # emit_rhe_generics computes a per-stage integrated ρ_acum
         # for every operated plant (not only ones an HE record references), so
         # this synthetic fixture needs a regulation type ("M" -- a reservoir --
@@ -1396,6 +1398,9 @@ class _CadastroDadger:
         return None
 
     def fp(self, df: bool = False) -> pd.DataFrame | None:
+        return None
+
+    def rt(self, df: bool = False) -> pd.DataFrame | None:
         return None
 
     def ac(

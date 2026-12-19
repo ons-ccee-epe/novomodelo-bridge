@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import shutil
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 import typer.main
@@ -20,7 +21,10 @@ from typer.core import TyperGroup
 from typer.testing import CliRunner
 
 from novomodelo_bridge.cli import app
-from tests.conftest import write_hydro_coded_1004_copy
+from tests.conftest import (
+    write_dated_cotvol_findings_copy,
+    write_hydro_coded_1004_copy,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -374,6 +378,51 @@ class TestTwinTrackParity:
             )
 
         assert outcome("newave") == outcome("decomp")
+
+
+_DATED_COTVOL_CODES = {
+    "decomp-ac-cotvol-outside-curve",
+    "decomp-ac-cotvol-level-conference",
+    "decomp-ac-cotvol-not-followed",
+    "decomp-ac-cotvol-fixed-level",
+    "decomp-ac-cotvol-held-levels",
+    "decomp-spill-sill-not-modeled",
+}
+
+
+class TestCheckDecompDeckFindings:
+    """The deck-only findings ``convert decomp`` reports set the ``check decomp``
+    exit code and ``--json`` status."""
+
+    def test_check_decomp_exits_one_on_the_dated_cotvol_findings(
+        self, tmp_path: Path
+    ) -> None:
+        deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
+
+        result = _run(["check", "decomp", str(deck), "--json"])
+
+        assert result.exit_code == 1
+        document = _envelope(result)
+        assert document["status"] == "warnings"
+        codes = {diagnostic["code"] for diagnostic in document["diagnostics"]}
+        assert _DATED_COTVOL_CODES <= codes
+
+    def test_check_decomp_exits_two_when_a_stage_volume_cannot_be_resolved(
+        self, decomp_mini_deck: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "novomodelo_bridge.decomp.converters.cadastro.findings.plant_stage_volumes",
+            MagicMock(side_effect=ValueError("plant 285, stage 3: boom")),
+        )
+
+        result = _run(["check", "decomp", str(decomp_mini_deck), "--json"])
+
+        assert result.exit_code == 2
+        document = _envelope(result)
+        assert document["status"] == "will-not-convert"
+        assert [error["summary"] for error in _errors(document)] == [
+            "plant 285, stage 3: boom"
+        ]
 
 
 class TestOtherFamilies:

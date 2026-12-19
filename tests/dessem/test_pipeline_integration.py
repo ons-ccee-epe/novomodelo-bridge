@@ -63,6 +63,7 @@ from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
 from tests.dessem.conftest import weekly_windows, write_commitments
+from tests.novomodelo_output_builders import write_storage_bounds
 
 
 def _make_pool(
@@ -1917,6 +1918,26 @@ class TestFailureManifest:
         assert unwritten.severity is dx.Severity.WARNING
         assert output_dir.read_text(encoding="utf-8") == "not a directory"
 
+    def test_an_unreadable_storage_bounds_file_fails_the_export(
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        bounds = synthetic_case_dir / "constraints" / "hydro_bounds.parquet"
+        bounds.parent.mkdir(exist_ok=True)
+        bounds.write_bytes(b"not a parquet file")
+
+        result, diagnostics = _run_export_on_policy(
+            synthetic_case_dir,
+            synthetic_source,
+            tmp_path / "dessem_fcf",
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 1
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert "hydro_bounds.parquet" in failed.summary
+        assert failed.notes == ["Failed step: build mapping quantities"]
+
 
 class TestExportFindings:
     """What the exported pair leaves out is reported, never only logged."""
@@ -2310,6 +2331,23 @@ class TestUsefulVolumeRhs:
         cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "useful")
 
         assert cortdeco.cuts[-1].is_extra_record
+        for cut in cortdeco.cuts:
+            piece = _written_piece(pools, cut)
+            assert cut.rhs == _useful_rhs(piece, {0: 150.0, 1: 20.0})
+
+    def test_a_wide_range_plant_pinned_at_every_stage_takes_the_pinned_storage(
+        self, case_dir: Path, source: SourceDeck, tmp_path: Path
+    ) -> None:
+        pools = _priced_pools()
+        _set_min_storage(case_dir, {101: 20.0, 103: 50.0})
+        stages = json.loads((case_dir / "stages.json").read_text(encoding="utf-8"))
+        write_storage_bounds(
+            case_dir,
+            [(103, stage["id"], None, 150.0, 150.0) for stage in stages["stages"]],
+        )
+
+        cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "pinned")
+
         for cut in cortdeco.cuts:
             piece = _written_piece(pools, cut)
             assert cut.rhs == _useful_rhs(piece, {0: 150.0, 1: 20.0})

@@ -87,6 +87,9 @@ class TestPremises:
         assert "in force" in P17
         assert "AC VOLMIN" in P17
 
+    def test_p17_takes_the_pinned_storage_of_a_wide_range_plant(self) -> None:
+        assert "constraints/hydro_bounds.parquet" in P17
+
     def test_premises_numbered_correctly(self) -> None:
         """Each premise starts with its number (P1, P2, etc.)."""
         for i, premise in enumerate(PREMISES, start=1):

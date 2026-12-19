@@ -42,6 +42,7 @@ from novomodelo_bridge.dashboard.tabs import (
 from novomodelo_bridge.ui.html.document import build_html
 from tests.conftest import hydro_with_group
 from tests.dashboard.conftest import write_hydro_productivity
+from tests.novomodelo_output_builders import write_stages_json, write_storage_bounds
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -439,6 +440,47 @@ def test_load_hydro_metadata_extracts_fields(tmp_path: Path) -> None:
     assert result[0]["max_gen_mw"] == pytest.approx(11000.0)
     assert result[0]["max_turbined"] == pytest.approx(150000.0)
     assert result[0]["productivity"] == pytest.approx(0.08)
+
+
+def _write_wide_range_plant_case(case_dir: Path) -> None:
+    """Plant 0 declares 100-5000 hm³ over stages 0-2."""
+    _write_json(
+        case_dir / "system" / "hydros.json",
+        {
+            "hydros": [
+                hydro_with_group(
+                    0,
+                    1,
+                    reservoir={"min_storage_hm3": 100.0, "max_storage_hm3": 5000.0},
+                )
+            ]
+        },
+    )
+    write_stages_json(case_dir, {stage: [(0, 1.0)] for stage in range(3)})
+
+
+def test_load_hydro_metadata_takes_the_storage_a_plant_is_pinned_at_every_stage_as_vol_min(
+    tmp_path: Path,
+) -> None:
+    _write_wide_range_plant_case(tmp_path)
+    write_storage_bounds(
+        tmp_path, [(0, stage, None, 5000.0, 5000.0) for stage in range(3)]
+    )
+
+    result = load_hydro_metadata(tmp_path)
+
+    assert result[0]["vol_min"] == 5000.0
+    assert result[0]["vol_max"] == 5000.0
+
+
+def test_load_hydro_metadata_without_storage_bounds_keeps_the_entity_minimum(
+    tmp_path: Path,
+) -> None:
+    _write_wide_range_plant_case(tmp_path)
+
+    result = load_hydro_metadata(tmp_path)
+
+    assert result[0]["vol_min"] == 100.0
 
 
 def test_load_hydro_metadata_missing_file_returns_empty(tmp_path: Path) -> None:

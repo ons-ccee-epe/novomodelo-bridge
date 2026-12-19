@@ -55,6 +55,9 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     ac_overrides_deferred_diagnostic,
     ac_register_table,
     ac_registers_present,
+    dated_cota_findings,
+    retired_sills,
+    sill_exposure_diagnostic,
     topology_varies_diagnostic,
     unregulated_runofriver_codes,
 )
@@ -891,6 +894,33 @@ def _canal_plant_floor_check(
     return [], [] if finding is None else [finding]
 
 
+def _dated_cota_and_sill_checks(
+    case: DecompCase,
+    dadger: Dadger,
+    id_map: DecompIdMap,
+    effective: EffectiveCadastro,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The dated ``AC COTVOL`` and sill-exposure findings ``convert decomp``
+    reports, from the same builders: a stage volume that cannot be resolved
+    fails the check with the text the conversion stops with. No item otherwise."""
+    from novomodelo_bridge.decomp.converters import hydro
+
+    try:
+        findings = dated_cota_findings(effective, id_map.hydro_codes)
+        sill = sill_exposure_diagnostic(
+            effective,
+            hydro.converted_initial_volumes(case, effective=effective),
+            operated_codes=id_map.operated_hydro_codes,
+            retired=retired_sills(dadger),
+        )
+    except ValueError as exc:
+        failed = CheckItem(
+            label="AC COTVOL stage volumes resolvable", passed=False, detail=str(exc)
+        )
+        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
+    return [], findings if sill is None else [*findings, sill]
+
+
 def _cadastro_and_constraint_checks(
     case: DecompCase,
     dadger: Dadger,
@@ -935,6 +965,11 @@ def _cadastro_and_constraint_checks(
         cov_checks, cov_diags = _ac_coverage(dadger, effective, cadastro_report)
         checks.extend(cov_checks)
         diagnostics.extend(cov_diags)
+        cota_checks, cota_diags = _dated_cota_and_sill_checks(
+            case, dadger, id_map, effective
+        )
+        checks.extend(cota_checks)
+        diagnostics.extend(cota_diags)
 
         try:
             tailrace_check, tailrace_diags = _tailrace_records(

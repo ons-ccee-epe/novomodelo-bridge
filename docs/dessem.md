@@ -114,10 +114,12 @@ writes, run-of-river plants included, the plant's storage coefficient times
 its minimum storage. A reservoir's minimum is the one in force at the end of
 the stage the cut's pool belongs to, which the deck gives as its `hidr.dat`
 minimum with the dated `AC VOLMIN` records applied. A run-of-river plant takes
-its `reservoir.min_storage_hm3` in `system/hydros.json`. It then divides the
-right-hand sides and the storage and in-transit water coefficients by 1000
-for DECOMP's 10³ R$; the GNL coefficients are written in R$/MWh and are not
-divided.
+its `reservoir.min_storage_hm3` in `system/hydros.json`; when
+`constraints/hydro_bounds.parquet` holds its storage at one value at every
+stage while `system/hydros.json` declares a wider range, it takes that value
+as its minimum instead. The export then divides the right-hand sides and the
+storage and in-transit water coefficients by 1000 for DECOMP's 10³ R$; the GNL
+coefficients are written in R$/MWh and are not divided.
 
 ## Options
 
@@ -175,7 +177,7 @@ and every export copies it into `export_manifest.json`. In brief:
 | P14 | The first cut-building node's cuts carry each GNL plant's coefficient for the delivery of the case's second stage, divided by that stage's hours; the other GNL coefficients are dropped and counted in the `dessem-fcf-gnl-coefficients-exported` note. |
 | P15 | GNL lag months are read from the deck's `NL` records; a GNL plant with no `NL` record is refused. |
 | P16 | A hydro that never enters the case's horizon is left out of `mapcut` and `cortdeco`, and each cut's intercept takes its storage coefficient times its initial storage. The export is refused unless these hydros are exactly the deck's `NW` plants, and when another plant drains into one, a cut prices a transit bucket of one, or `boundary_conditions.json` (or the deprecated `initial_conditions.json`) gives one no storage. |
-| P17 | Each cut's right-hand side is written in useful volume: its intercept takes, for every plant written to the pair, the plant's storage coefficient times its minimum storage, run-of-river plants included. A reservoir's minimum is the one in force at the end of the stage the cut's pool belongs to, from the deck's `hidr.dat` and dated `AC VOLMIN` records; a run-of-river plant's is its `reservoir.min_storage_hm3` in `system/hydros.json`. The coefficients are unchanged, and the hydros P16 leaves out take no such term. The export is refused when the deck holds another number of stages than the case. |
+| P17 | Each cut's right-hand side is written in useful volume: its intercept takes, for every plant written to the pair, the plant's storage coefficient times its minimum storage, run-of-river plants included. A reservoir's minimum is the one in force at the end of the stage the cut's pool belongs to, from the deck's `hidr.dat` and dated `AC VOLMIN` records; a run-of-river plant's is its `reservoir.min_storage_hm3` in `system/hydros.json`, or, when `constraints/hydro_bounds.parquet` holds its storage at one value at every stage while `system/hydros.json` declares a wider range, that value. The coefficients are unchanged, and the hydros P16 leaves out take no such term. The export is refused when the deck holds another number of stages than the case. |
 
 ## Exit codes
 
@@ -222,10 +224,12 @@ and every export copies it into `export_manifest.json`. In brief:
 6. **Terminal pool excluded (P7).** DESSEM supplies its own terminal value.
 7. **Run-of-river plants keep one minimum volume (P17).** A run-of-river
    plant's useful volume is measured from its `reservoir.min_storage_hm3` in
-   `system/hydros.json` at every stage. How DESSEM reads the minimum volume of
-   such a plant is not documented. Where it is another value, the
-   right-hand side differs from the one DESSEM expects by the plant's
-   storage coefficient times the difference.
+   `system/hydros.json` at every stage, or, when
+   `constraints/hydro_bounds.parquet` holds its storage at one value at every
+   stage while `system/hydros.json` declares a wider range, from that value.
+   How DESSEM reads the minimum volume of such a plant is not documented.
+   Where it is another value, the right-hand side differs from the one DESSEM
+   expects by the plant's storage coefficient times the difference.
 
 ## See also
 

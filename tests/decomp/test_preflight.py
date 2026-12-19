@@ -75,7 +75,12 @@ from novomodelo_bridge.decomp.preflight import (
     run_decomp_preflight,
 )
 from tests._fcf_fixtures import make_cortes_header
-from tests.conftest import branching_vazoes, make_decomp_case, write_filling_overlay
+from tests.conftest import (
+    branching_vazoes,
+    make_decomp_case,
+    write_dated_cotvol_findings_copy,
+    write_filling_overlay,
+)
 from tests.decomp.conftest import (
     StubRestricoes,
     re_formula,
@@ -614,6 +619,60 @@ class TestCanalPlantFloors:
         assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
         [diagnostic] = [d for d in result.diagnostics if d.code == "source-field-parse"]
         assert diagnostic.summary == str(refusal)
+
+
+_DATED_COTVOL_CODES = (
+    "decomp-ac-cotvol-outside-curve",
+    "decomp-ac-cotvol-level-conference",
+    "decomp-ac-cotvol-not-followed",
+    "decomp-ac-cotvol-fixed-level",
+    "decomp-ac-cotvol-held-levels",
+    "decomp-spill-sill-not-modeled",
+)
+_STAGE_VOLUMES_LABEL = "AC COTVOL stage volumes resolvable"
+_STAGE_VOLUMES_RESOLVER = (
+    "novomodelo_bridge.decomp.converters.cadastro.findings.plant_stage_volumes"
+)
+
+
+def _dated_cotvol_findings(diagnostics: list[Diagnostic]) -> list[dict[str, object]]:
+    return [d.to_dict() for d in diagnostics if d.code in _DATED_COTVOL_CODES]
+
+
+class TestDatedCotvolFindings:
+    def test_findings_match_what_convert_decomp_reports(self, tmp_path: Path) -> None:
+        deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
+
+        report = convert_decomp_case(deck, tmp_path / "out")
+        result = run_decomp_preflight(deck)
+
+        findings = _dated_cotvol_findings(result.diagnostics)
+        assert findings == _dated_cotvol_findings(report.diagnostics)
+        assert [finding["code"] for finding in findings] == list(_DATED_COTVOL_CODES)
+
+    def test_the_findings_warn_without_a_check_item(self, tmp_path: Path) -> None:
+        deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
+
+        result = run_decomp_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WARNINGS
+        assert all(check.passed for check in result.checks)
+        assert _STAGE_VOLUMES_LABEL not in {check.label for check in result.checks}
+
+    def test_a_stage_volume_that_cannot_be_resolved_fails_the_item(
+        self, decomp_mini_deck: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refusal = ValueError("plant 285, stage 3: boom")
+        monkeypatch.setattr(_STAGE_VOLUMES_RESOLVER, MagicMock(side_effect=refusal))
+
+        result = run_decomp_preflight(decomp_mini_deck)
+
+        [item] = [c for c in result.checks if c.label == _STAGE_VOLUMES_LABEL]
+        assert (item.passed, item.detail) == (False, "plant 285, stage 3: boom")
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        assert [
+            d.summary for d in result.diagnostics if d.severity is Severity.ERROR
+        ] == ["plant 285, stage 3: boom"]
 
 
 class TestTabCharacterAdvisory:
@@ -1758,7 +1817,7 @@ class TestLibsElectricalTranslation:
         # The mini deck's FC records name cut files it does not carry.
         assert {
             d.code for d in result.diagnostics if d.severity is Severity.WARNING
-        } == {_CANAL_CODE, _MISSING_CUT_FILES_CODE}
+        } == {_CANAL_CODE, _MISSING_CUT_FILES_CODE, "decomp-spill-sill-not-modeled"}
         assert all(check.passed for check in result.checks)
 
     def test_the_warnings_convert_raises_are_raised(
