@@ -11,6 +11,7 @@ import polars as pl
 
 from novomodelo_bridge.core.policy_dates import hours_between
 from novomodelo_bridge.core.units import HM3_PER_M3S_HOUR
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
 
 _LOG = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ def with_pumped_flows(
     """*hydros_lf* with the pumped flow (m³/s) of each plant per scenario, stage
     and block: ``pumped_out_m3s`` summed over the stations it is the source of,
     ``pumped_in_m3s`` over those it is the destination of, 0.0 where it has none.
+    A stage row (null ``block_id``) keeps both columns null.
 
     *hydros_lf* as it is, with no new column, when there is no station or
     either frame lacks the columns to join on.
@@ -116,7 +118,9 @@ def with_pumped_flows(
         )
         attached = attached.join(summed, on=[*_BLOCK_KEYS, "hydro_id"], how="left")
     return attached.with_columns(
-        pl.col("pumped_out_m3s", "pumped_in_m3s").fill_null(0.0)
+        pl.col("pumped_out_m3s", "pumped_in_m3s").fill_null(
+            pl.when(pl.col("block_id").is_not_null()).then(0.0)
+        )
     )
 
 
@@ -437,6 +441,26 @@ def _with_travel_arrivals(
     )
 
 
+def written_total_inflow(
+    flows: pl.LazyFrame, block_hours: pl.DataFrame
+) -> pl.LazyFrame:
+    """Each plant's total inflow per stage, in m³/s, as novomodelo writes it in
+    ``inflow_m3s``: the mean over the blocks weighted by their hours.
+
+    *flows* must have the stage row, which only files of 0.24.0 or later have; in
+    older files ``inflow_m3s`` holds the incremental inflow (see
+    :func:`plant_total_inflow`). *block_hours* is as in :func:`plant_total_inflow`.
+    *flows* without ``inflow_m3s`` raise :class:`polars.exceptions.ColumnNotFoundError`.
+
+    Returns:
+        The columns and types of :func:`plant_total_inflow`.
+    """
+    return stage_level_rows(flows, "hydro_id", ["inflow_m3s"], block_hours).select(
+        pl.col("scenario_id", "stage_id", "hydro_id").cast(pl.Int32),
+        pl.col("inflow_m3s").cast(pl.Float64).alias("total_inflow_m3s"),
+    )
+
+
 def plant_total_inflow(
     flows: pl.LazyFrame,
     block_hours: pl.DataFrame,
@@ -446,7 +470,9 @@ def plant_total_inflow(
     stages: Sequence[Mapping[str, object]] | None = None,
     past_defluences: Mapping[int, Sequence[Mapping[str, object]]] | None = None,
 ) -> pl.LazyFrame:
-    """Each plant's total inflow per stage, in m³/s, from a run's simulated flows.
+    """Each plant's total inflow per stage, in m³/s, derived from the simulated flows
+    of a file older than 0.24.0, whose ``inflow_m3s`` holds the incremental inflow.
+    A file with the stage row takes :func:`written_total_inflow`.
 
     Follows novomodelo's ``resolve_hydro_inflow``: the plant's incremental inflow,
     plus the non-negativity correction when *inflow_method* is in
@@ -482,9 +508,6 @@ def plant_total_inflow(
         One row per (scenario, stage, plant) of *flows*: ``scenario_id``,
         ``stage_id``, ``hydro_id`` (Int32) and ``total_inflow_m3s`` (Float64).
     """
-    # TRACKED NOVOMODELO-GAP (C55): novomodelo writes no per-plant total inflow, so
-    # it is rebuilt from the run's flows as its HydroInflow variable sums them.
-    # Remove when novomodelo writes a per-plant total inflow column.
     columns = set(flows.collect_schema().names())
     if not {"incremental_inflow_m3s", "outflow_m3s"} <= columns:
         return pl.LazyFrame(schema=_TOTAL_INFLOW_SCHEMA)

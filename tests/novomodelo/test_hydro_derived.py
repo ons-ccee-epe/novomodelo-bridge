@@ -12,7 +12,9 @@ from novomodelo_bridge.novomodelo.hydro_derived import (
     prefilling_targets,
     with_pumped_flows,
     with_realized_slack_flows,
+    written_total_inflow,
 )
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
 
 _SLACKS = {
     "evaporation_violation_pos_m3s": [2.0, None],
@@ -167,6 +169,52 @@ class TestWithPumpedFlows:
         no_hydros = pl.LazyFrame()
         assert with_pumped_flows(no_hydros, pumping, [_STATION_0]) is no_hydros
 
+    def test_the_pumped_flows_resolve_alike_in_both_layouts(self) -> None:
+        blocks = [0, 1]
+        old = pl.LazyFrame(
+            {
+                "scenario_id": [0] * 4,
+                "stage_id": [0] * 4,
+                "block_id": blocks * 2,
+                "hydro_id": [1, 1, 2, 2],
+                "turbined_m3s": [1.0] * 4,
+            },
+            schema=_HYDRO_ROW_SCHEMA,
+        )
+        new = pl.concat(
+            [
+                pl.LazyFrame(
+                    {
+                        "scenario_id": [0] * 2,
+                        "stage_id": [0] * 2,
+                        "block_id": [None] * 2,
+                        "hydro_id": [1, 2],
+                        "turbined_m3s": [None] * 2,
+                    },
+                    schema=_HYDRO_ROW_SCHEMA,
+                ),
+                old,
+            ]
+        )
+        pumping = _pumping_rows([(0, 0, 40.0), (0, 1, 80.0)])
+        hours = pl.DataFrame(
+            {"stage_id": [0, 0], "block_id": blocks, "hours": [100.0, 300.0]}
+        )
+
+        for rows in (old, new):
+            attached = with_pumped_flows(rows, pumping, [_STATION_0])
+            resolved = stage_level_rows(
+                attached, "hydro_id", ["pumped_out_m3s", "pumped_in_m3s"], hours
+            )
+
+            assert resolved.sort("hydro_id").collect().rows() == [
+                (0, 0, 1, 70.0, 0.0),
+                (0, 0, 2, 0.0, 70.0),
+            ]
+        stage_row = attached.filter(pl.col("block_id").is_null()).collect()
+        assert stage_row["pumped_out_m3s"].null_count() == 2
+        assert stage_row["pumped_in_m3s"].null_count() == 2
+
 
 # (stage, block, hydro, incremental, slack, diverted in, outflow): plants 0 and 1
 # flow into plant 2, none with a travel time; stage 0 has blocks of 100 h and 200 h.
@@ -312,6 +360,31 @@ def _lagged_totals(
             past_defluences=past_defluences,
         )
     )
+
+
+class TestWrittenTotalInflow:
+    def test_the_written_total_is_the_hours_weighted_mean_of_the_blocks(self) -> None:
+        flows = pl.LazyFrame(
+            {
+                "scenario_id": [0, 0, 0],
+                "stage_id": [0, 0, 0],
+                "block_id": [None, 0, 1],
+                "hydro_id": [0, 0, 0],
+                "incremental_inflow_m3s": [10.0, None, None],
+                "inflow_m3s": [None, 40.0, 48.0],
+            },
+            schema_overrides={
+                key: pl.Int32 for key in ("stage_id", "block_id", "hydro_id")
+            },
+        )
+        hours = pl.DataFrame(
+            {"stage_id": [0, 0], "block_id": [0, 1], "hours": [100.0, 300.0]}
+        )
+
+        result = written_total_inflow(flows, hours)
+
+        assert result.collect_schema() == _total_inflow(_flows()).collect_schema()
+        assert _totals(result) == {(0, 0, 0): 46.0}
 
 
 class TestPlantTotalInflow:

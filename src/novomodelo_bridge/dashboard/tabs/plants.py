@@ -25,6 +25,7 @@ from novomodelo_bridge.novomodelo.plant_bounds import (
     HYDRO_BOUND_COLUMNS,
     THERMAL_BOUND_COLUMNS,
 )
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
 from novomodelo_bridge.ui.html.document import (
     chart_grid,
@@ -80,14 +81,12 @@ _FLOW_VARS: list[str] = [
     "pumped_in_m3s",
 ]
 
-# Stage-level variables: filter block_id == 0
+# Stage-level variables: read from the stage row, else per the classes of `row_layout`
 _STAGE_VARS: list[str] = [
     "storage_final_hm3",
-    "inflow_m3s",
-    # The stage value on every block row of the stage: read once, not block-weighted.
+    "incremental_inflow_m3s",
     "total_inflow_m3s",
     "water_value_per_hm3",
-    # novomodelo HEAD energy columns: stage-level at block_id=0
     "stored_energy_final_mwh",
     "incremental_inflow_energy_mw",
     "equivalent_productivity_mw_per_m3s",
@@ -103,18 +102,6 @@ def _percentile_bands(columns: list[str], weights: ScenarioWeights) -> list[pl.E
     ]
 
 
-def _block_hours_mean(column: str) -> pl.Expr:
-    """The block-hours weighted mean of *column* over its blocks with a value;
-    null when no block has one."""
-    hours = pl.col("_bh").filter(pl.col(column).is_not_null()).sum()
-    return (
-        pl.when(pl.col(column).count() > 0)
-        .then((pl.col(column) * pl.col("_bh")).sum() / hours)
-        .otherwise(None)
-        .alias(column)
-    )
-
-
 _HYDRO_KEYS = ["scenario_id", "stage_id", "hydro_id"]
 _THERMAL_KEYS = ["scenario_id", "stage_id", "thermal_id"]
 
@@ -122,27 +109,15 @@ _THERMAL_KEYS = ["scenario_id", "stage_id", "thermal_id"]
 def _hydro_scenario_values(
     hydros_lf: pl.LazyFrame, bh_df: pl.DataFrame
 ) -> pl.LazyFrame:
-    """Each plant's value per scenario and stage of every variable the rows carry.
-
-    A ``_FLOW_VARS`` variable is the ``_block_hours_mean`` of its blocks; a
-    ``_STAGE_VARS`` variable is read at block_id == 0.
-    """
+    """Each plant's value per scenario and stage of every variable the rows carry,
+    as :func:`stage_level_rows` reads it in a file with and one without stage rows."""
     schema = hydros_lf.collect_schema()
-    flow = [v for v in _FLOW_VARS if v in schema]
-    stage = [v for v in _STAGE_VARS if v in schema]
-    if not flow and not stage:
+    columns = [v for v in (*_FLOW_VARS, *_STAGE_VARS) if v in schema]
+    if not columns:
         return pl.LazyFrame(schema=dict.fromkeys(_HYDRO_KEYS, pl.Int32))
-    flow_values = (
-        hydros_lf.join(bh_df.lazy(), on=["stage_id", "block_id"])
-        .group_by(_HYDRO_KEYS)
-        .agg(_block_hours_mean(v) for v in flow)
+    return stage_level_rows(
+        hydros_lf, "hydro_id", columns, bh_df.rename({"_bh": "hours"})
     )
-    stage_values = (
-        hydros_lf.filter(pl.col("block_id") == 0)
-        .group_by(_HYDRO_KEYS)
-        .agg(pl.col(v).mean() for v in stage)
-    )
-    return flow_values.join(stage_values, on=_HYDRO_KEYS, how="full", coalesce=True)
 
 
 def _percentiles_across_scenarios(
@@ -288,7 +263,7 @@ def _var_short(var: str) -> str:
         "spillage_m3s": "spill",
         "evaporation_m3s": "evap",
         "storage_final_hm3": "stor",
-        "inflow_m3s": "inflow",
+        "incremental_inflow_m3s": "inflow",
         "water_value_per_hm3": "wv",
         "stored_energy_final_mwh": "earm",
         "incremental_inflow_energy_mw": "ena",

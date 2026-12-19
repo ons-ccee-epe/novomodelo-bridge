@@ -22,7 +22,10 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_stage_seasons,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
-from tests.novomodelo_output_builders import write_sim_entity_partition
+from tests.novomodelo_output_builders import (
+    to_stage_row_layout,
+    write_sim_entity_partition,
+)
 
 SCENARIOS = (0, 1, 2)
 HYDROS = (3, 7)
@@ -128,6 +131,30 @@ def test_cube_holds_the_first_block_inflow_of_each_scenario_stage_and_plant(
     assert scenarios.cycle_length == 4
     assert scenarios.weights.dtype == np.float64
     assert scenarios.entity_ids.dtype == np.int64
+
+
+def test_a_stage_row_file_reads_as_the_same_set_as_the_block_rows_it_came_from(
+    tmp_path: Path,
+) -> None:
+    for case in ("before", "after"):
+        (tmp_path / case).mkdir()
+        _write_stages(tmp_path / case, [_stage(s, s, 300, 444) for s in range(4)])
+    _write_scenarios(
+        tmp_path / "before",
+        SCENARIOS,
+        lambda sc: _two_block_rows(sc, range(4)),
+    )
+    _write_scenarios(
+        tmp_path / "after",
+        SCENARIOS,
+        lambda sc: to_stage_row_layout(_two_block_rows(sc, range(4)), "parallel"),
+    )
+
+    before, after = _read_set(tmp_path / "before"), _read_set(tmp_path / "after")
+
+    np.testing.assert_array_equal(after.values, before.values)
+    assert after.values.shape == (3, 4, 2)
+    assert not np.isnan(after.values).any()
 
 
 def test_axes_follow_ascending_ids_whatever_the_partition_and_row_order(

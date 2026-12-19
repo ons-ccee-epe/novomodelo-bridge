@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.novomodelo.readers import (
@@ -22,6 +25,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_fpha_planes,
     read_novomodelo_hydro_block_operation,
     read_novomodelo_hydro_means,
+    read_novomodelo_hydro_percentiles,
     read_novomodelo_hydros,
     read_novomodelo_line_means,
     read_novomodelo_lines,
@@ -40,6 +44,7 @@ from tests.novomodelo_output_builders import (
     corrupt_file,
     drop_column,
     drop_partition,
+    to_stage_row_layout,
 )
 
 
@@ -424,6 +429,36 @@ def test_scale_multiplies_every_simulated_flow_price_and_cost(
     assert base.height >= 1
     assert (base[column] > 0).all()
     assert doubled[column].to_list() == pytest.approx([2 * v for v in base[column]])
+
+
+def _to_stage_row_layout(output: Path, entity: str, id_column: str) -> None:
+    for path in sorted((output / "simulation" / entity).rglob("*.parquet")):
+        rows = to_stage_row_layout(
+            pq.read_table(path).to_pylist(), "parallel", id_column
+        )
+        pq.write_table(pa.Table.from_pylist(rows), path)
+
+
+@pytest.mark.parametrize(
+    ("reader", "entity", "id_column"),
+    [
+        (read_novomodelo_hydro_means, "hydros", "hydro_id"),
+        (read_novomodelo_hydro_percentiles, "hydros", "hydro_id"),
+        (read_novomodelo_thermal_means, "thermals", "thermal_id"),
+    ],
+)
+def test_a_default_build_reads_back_the_same_from_the_stage_row_layout(
+    tmp_path: Path,
+    reader: Callable[[Path], pl.DataFrame],
+    entity: str,
+    id_column: str,
+) -> None:
+    output = build_solved_case(tmp_path / "case")
+    old = reader(output)
+
+    _to_stage_row_layout(output, entity, id_column)
+
+    assert_frame_equal(reader(output), old, check_exact=False, rel_tol=1e-9)
 
 
 def test_scale_does_not_change_which_rows_exist(tmp_path: Path) -> None:

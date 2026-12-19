@@ -15,6 +15,7 @@ import logging
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import Literal, cast
 from unittest.mock import MagicMock, patch
 
 import polars as pl
@@ -22,6 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import typer
+from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.cli.args import CompareArgs
 from novomodelo_bridge.core import diagnostics as dx
@@ -96,6 +98,7 @@ from novomodelo_bridge.novomodelo.readers import (
 )
 from tests.conftest import finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
+    to_stage_row_layout,
     write_corrupt_parquet,
     write_corrupt_sim_parquet,
     write_entity_bus_json,
@@ -4788,3 +4791,293 @@ class TestReadNovomodeloFittedInflowInputs:
         assert result is not None
         assert result.correlation == document
         assert result.problems == ()
+
+
+class TestStageRowLayout:
+    """The means and percentiles of a run read the same from the rows of 0.23,
+    which hold every value on every block row, and from the same rows with the
+    stage row of 0.24.0 ahead of the block rows, on blocks of 100 h and 300 h."""
+
+    _HOURS = (100.0, 300.0)
+    _LAYOUTS = ("0.23", "0.24")
+    _HYDRO_COLUMNS = (
+        "generation_mw",
+        "turbined_m3s",
+        "evaporation_m3s",
+        "evaporation_violation_pos_m3s",
+        "inflow_nonnegativity_slack_m3s",
+        "water_withdrawal_violation_pos_m3s",
+        "storage_final_hm3",
+        "stored_energy_initial_mwh",
+        "stored_energy_final_mwh",
+        "incremental_inflow_m3s",
+        "incremental_inflow_energy_mw",
+        "water_value_per_hm3",
+        "equivalent_productivity_mw_per_m3s",
+    )
+
+    @classmethod
+    def _hydro_rows(cls, scenario: int, chronological: bool) -> list[dict[str, object]]:
+        scale = 1.0 + scenario
+        return [
+            {
+                "stage_id": 0,
+                "block_id": block,
+                "hydro_id": hydro,
+                "generation_mw": scale * (50.0 + 10.0 * hydro + 20.0 * block),
+                "turbined_m3s": scale * (30.0 + hydro + 5.0 * block),
+                "evaporation_m3s": scale
+                * (2.0 + hydro + (block if chronological else 0)),
+                "evaporation_violation_pos_m3s": scale * 0.5,
+                "inflow_nonnegativity_slack_m3s": scale * 0.25,
+                "water_withdrawal_violation_pos_m3s": scale * 0.75,
+                "storage_initial_hm3": scale * (100.0 + 10.0 * block * chronological),
+                "storage_final_hm3": scale
+                * (110.0 + 10.0 * block * chronological - 10.0 * (not chronological)),
+                "stored_energy_initial_mwh": scale * 1000.0,
+                "stored_energy_final_mwh": scale * 1100.0,
+                "incremental_inflow_m3s": scale * 40.0,
+                "incremental_inflow_energy_mw": scale * 60.0,
+                "water_value_per_hm3": scale
+                * (10.0 + hydro + (10.0 * block if chronological else 0)),
+                "equivalent_productivity_mw_per_m3s": 0.8,
+            }
+            for hydro in (0, 1)
+            for block in (0, 1)
+        ]
+
+    @classmethod
+    def _write_run(
+        cls,
+        tmp_path: Path,
+        layout: str,
+        entity: str,
+        rows: Callable[[int], list[dict[str, object]]],
+        block_mode: Literal["parallel", "chronological"],
+    ) -> Path:
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        write_stages_json(
+            tmp_path, {0: [(block, h) for block, h in enumerate(cls._HOURS)]}
+        )
+        out = tmp_path / "output"
+        _write_scenario_summary(out, [None, None])
+        for scenario in (0, 1):
+            scenario_rows = rows(scenario)
+            if layout == "0.24":
+                scenario_rows = to_stage_row_layout(
+                    scenario_rows,
+                    block_mode,
+                    f"{entity[:-1]}_id",
+                )
+            write_sim_entity_partition(out, entity, scenario, scenario_rows)
+        return out
+
+    @classmethod
+    def _hydro_run(cls, tmp_path: Path, layout: str, chronological: bool) -> Path:
+        return cls._write_run(
+            tmp_path / layout,
+            layout,
+            "hydros",
+            lambda scenario: cls._hydro_rows(scenario, chronological),
+            "chronological" if chronological else "parallel",
+        )
+
+    @pytest.mark.parametrize("chronological", [False, True])
+    def test_the_hydro_means_are_equal_in_both_layouts(
+        self, tmp_path: Path, chronological: bool
+    ) -> None:
+        old, new = (
+            read_novomodelo_hydro_means(
+                self._hydro_run(tmp_path, layout, chronological)
+            )
+            for layout in self._LAYOUTS
+        )
+
+        assert_frame_equal(old, new, check_exact=False, rel_tol=1e-9)
+        for column in self._HYDRO_COLUMNS:
+            assert new[column].null_count() < new.height, column
+
+    @pytest.mark.parametrize("chronological", [False, True])
+    def test_the_hydro_percentiles_are_equal_in_both_layouts(
+        self, tmp_path: Path, chronological: bool
+    ) -> None:
+        old, new = (
+            read_novomodelo_hydro_percentiles(
+                self._hydro_run(tmp_path, layout, chronological)
+            )
+            for layout in self._LAYOUTS
+        )
+
+        assert_frame_equal(old, new, check_exact=False, rel_tol=1e-9)
+        for column in self._HYDRO_COLUMNS:
+            assert new[f"{column}_p50"].null_count() < new.height, column
+
+    @pytest.mark.parametrize("layout", _LAYOUTS)
+    def test_the_chronological_water_value_is_the_hours_weighted_mean(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        out = self._write_run(
+            tmp_path,
+            layout,
+            "hydros",
+            lambda _: [
+                {"stage_id": 0, "block_id": b, "hydro_id": 0, "water_value_per_hm3": v}
+                for b, v in enumerate((10.0, 20.0))
+            ],
+            "chronological",
+        )
+
+        means = read_novomodelo_hydro_means(out)
+
+        assert means["water_value_per_hm3"].to_list() == pytest.approx([17.5])
+
+    def test_an_anticipated_thermal_keeps_its_generation_mean(
+        self, tmp_path: Path
+    ) -> None:
+        def rows(scenario: int) -> list[dict[str, object]]:
+            return [
+                {
+                    "stage_id": 0,
+                    "block_id": block,
+                    "thermal_id": 0,
+                    "generation_mw": (1.0 + scenario) * (50.0 + 100.0 * block),
+                    "generation_cost": (1.0 + scenario) * (10.0 + 20.0 * block),
+                }
+                for block in (0, 1)
+            ]
+
+        old, new = (
+            (
+                read_novomodelo_thermal_means(out),
+                read_novomodelo_thermal_percentiles(out),
+            )
+            for out in (
+                self._write_run(tmp_path / layout, layout, "thermals", rows, "parallel")
+                for layout in self._LAYOUTS
+            )
+        )
+
+        assert old[0]["generation_mw"].to_list() == pytest.approx([187.5])
+        assert old[0]["generation_cost"].to_list() == pytest.approx([60.0])
+        assert_frame_equal(old[0], new[0], check_exact=False, rel_tol=1e-9)
+        assert_frame_equal(old[1], new[1], check_exact=False, rel_tol=1e-9)
+
+    @classmethod
+    def _block_operation_rows(
+        cls, scenario: int, chronological: bool
+    ) -> list[dict[str, object]]:
+        rows = cls._hydro_rows(scenario, chronological)
+        hydros = [cast("int", row["hydro_id"]) for row in rows]
+        blocks = [cast("int", row["block_id"]) for row in rows]
+        return [
+            {
+                **row,
+                "spillage_m3s": 7.0 + hydro + 3.0 * block,
+                "outflow_m3s": 40.0 + hydro + 3.0 * block,
+                "accumulated_productivity_mw_per_m3s": 0.5 + 0.1 * hydro,
+            }
+            for row, hydro, block in zip(rows, hydros, blocks, strict=True)
+        ]
+
+    @pytest.mark.parametrize("chronological", [False, True])
+    def test_the_block_operation_is_equal_in_both_layouts(
+        self, tmp_path: Path, chronological: bool
+    ) -> None:
+        old, new = (
+            read_novomodelo_hydro_block_operation(
+                self._write_run(
+                    tmp_path / layout,
+                    layout,
+                    "hydros",
+                    lambda scenario: self._block_operation_rows(
+                        scenario, chronological
+                    ),
+                    "chronological" if chronological else "parallel",
+                )
+            )
+            for layout in self._LAYOUTS
+        )
+
+        keys = ["scenario_id", "stage_id", "hydro_id", "block_id"]
+        assert_frame_equal(
+            old.sort(keys), new.sort(keys), check_exact=False, rel_tol=1e-9
+        )
+        assert new.height == 2 * 2 * 2
+        assert new.null_count().row(0) == (0,) * new.width
+
+    def test_the_pumped_flows_are_equal_in_both_layouts(self, tmp_path: Path) -> None:
+        def run(layout: str) -> Path:
+            case = tmp_path / layout
+            out = self._hydro_run(tmp_path, layout, chronological=False)
+            self._write_run(
+                case,
+                layout,
+                "pumping_stations",
+                lambda scenario: [
+                    {
+                        "stage_id": 0,
+                        "block_id": block,
+                        "pumping_station_id": 0,
+                        "pumped_flow_m3s": (1.0 + scenario) * (10.0 + 20.0 * block),
+                    }
+                    for block in (0, 1)
+                ],
+                "parallel",
+            )
+            (case / "system").mkdir()
+            (case / "system" / "pumping_stations.json").write_text(
+                json.dumps(
+                    {
+                        "pumping_stations": [
+                            {"id": 0, "source_hydro_id": 0, "destination_hydro_id": 1}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return out
+
+        old, new = (run(layout) for layout in self._LAYOUTS)
+
+        old_means, new_means = (read_novomodelo_hydro_means(out) for out in (old, new))
+        old_pct, new_pct = (
+            read_novomodelo_hydro_percentiles(out) for out in (old, new)
+        )
+        assert_frame_equal(old_means, new_means, check_exact=False, rel_tol=1e-9)
+        assert_frame_equal(old_pct, new_pct, check_exact=False, rel_tol=1e-9)
+        source, destination = (
+            new_means.filter(pl.col("entity_id") == hydro).to_dicts()[0]
+            for hydro in (0, 1)
+        )
+        assert source["pumped_out_m3s"] == pytest.approx(37.5)
+        assert destination["pumped_in_m3s"] == pytest.approx(37.5)
+        assert source["pumped_in_m3s"] == pytest.approx(0.0)
+
+    @pytest.mark.parametrize("layout", _LAYOUTS)
+    def test_the_spillage_energy_is_equal_in_both_layouts(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        out = self._write_run(
+            tmp_path,
+            layout,
+            "hydros",
+            lambda _: [
+                {
+                    "stage_id": 0,
+                    "block_id": block,
+                    "hydro_id": 0,
+                    "spillage_m3s": spill,
+                    "equivalent_productivity_mw_per_m3s": 0.8,
+                }
+                for block, spill in enumerate((100.0, 0.0))
+            ],
+            "parallel",
+        )
+        write_minimal_hydros_json(
+            out.parent, [{"id": 0, "reservoir": {"max_storage_hm3": 100.0}}]
+        )
+
+        energy = read_novomodelo_spillage_energy(out)
+
+        assert energy["total_mw"].to_list() == pytest.approx([20.0])
+        assert energy["reservoir_mw"].to_list() == pytest.approx([20.0])

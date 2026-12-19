@@ -12,6 +12,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.comparators.charts import ree_energy_chart
 from novomodelo_bridge.comparators.decomp.results import (
@@ -41,6 +42,11 @@ from tests.comparators.conftest import (
     _unmapped_codes,
 )
 from tests.conftest import make_decomp_case
+from tests.novomodelo_output_builders import (
+    to_stage_row_layout,
+    write_sim_entity_partition,
+    write_stages_json,
+)
 
 _RESULTS = "novomodelo_bridge.comparators.decomp.results"
 
@@ -77,6 +83,43 @@ class TestNovomodeloReeEnergies:
                 "ena_mwmes": pytest.approx(150.0),
             }
         ]
+
+    def test_values_are_equal_in_both_layouts(self, tmp_path: Path) -> None:
+        zeros = dict.fromkeys(
+            (
+                "turbined_m3s",
+                "spillage_m3s",
+                "outflow_m3s",
+                "inflow_nonnegativity_slack_m3s",
+                "storage_initial_hm3",
+                "generation_mw",
+                "water_value_per_hm3",
+                "accumulated_productivity_mw_per_m3s",
+            ),
+            0.0,
+        )
+        rows = [{**zeros, **row} for row in _ree_block_fixture().to_dicts()]
+        found = []
+        for layout in ("0.23", "0.24"):
+            case = tmp_path / layout
+            case.mkdir()
+            write_stages_json(case, {0: [(0, 100.0), (1, 300.0)]})
+            write_sim_entity_partition(
+                case / "output",
+                "hydros",
+                0,
+                to_stage_row_layout(rows, "parallel") if layout == "0.24" else rows,
+            )
+            found.append(
+                _novomodelo_ree_energies(
+                    _ree_rule_fixture(), {10: 10, 20: 20}, case / "output", {}
+                )
+            )
+
+        old, new = found
+        assert_frame_equal(old, new, check_exact=False, rel_tol=1e-9)
+        assert new["earm_mwmes"].to_list() == pytest.approx([1000.0])
+        assert new["ena_mwmes"].to_list() == pytest.approx([150.0])
 
     def test_scenarios_are_weighted_by_their_probability(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

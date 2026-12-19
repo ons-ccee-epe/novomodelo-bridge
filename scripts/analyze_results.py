@@ -16,7 +16,10 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import polars as pl
 import pyarrow.parquet as pq
+
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
 
 # ---------------------------------------------------------------------------
 # Data loading
@@ -396,9 +399,20 @@ def report_hydro_detail(case_dir: Path, hydro_id: int) -> None:
     print(f"HYDRO DETAIL: {hname} (id={hydro_id})")
     print("=" * 70)
 
-    # Block 0 only for stage-level view
-    h0 = h[h["block_id"] == 0]
-    avg = h0.groupby("stage_id").mean(numeric_only=True)
+    stage_values = stage_level_rows(
+        pl.from_pandas(h).lazy(),
+        "hydro_id",
+        [
+            "storage_final_hm3",
+            "incremental_inflow_m3s",
+            "turbined_m3s",
+            "spillage_m3s",
+            "generation_mw",
+            "inflow_nonnegativity_slack_m3s",
+            "water_value_per_hm3",
+        ],
+    )
+    avg = stage_values.collect().to_pandas().groupby("stage_id").mean(numeric_only=True)
 
     print(
         f"  {'Stage':>6s} {'Storage':>10s} {'Inflow':>10s} {'Turbined':>10s} "
@@ -407,7 +421,7 @@ def report_hydro_detail(case_dir: Path, hydro_id: int) -> None:
     for sid in avg.index[:30]:
         r = avg.loc[sid]
         print(
-            f"  {sid:>6d} {r['storage_final_hm3']:>10.1f} {r['inflow_m3s']:>10.1f} "
+            f"  {sid:>6d} {r['storage_final_hm3']:>10.1f} {r['incremental_inflow_m3s']:>10.1f} "
             f"{r['turbined_m3s']:>10.1f} {r['spillage_m3s']:>10.1f} "
             f"{r['generation_mw']:>10.1f} {r['inflow_nonnegativity_slack_m3s']:>10.1f} "
             f"{r['water_value_per_hm3']:>10.0f}"

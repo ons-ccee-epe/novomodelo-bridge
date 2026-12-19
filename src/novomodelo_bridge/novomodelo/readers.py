@@ -91,6 +91,11 @@ from novomodelo_bridge.novomodelo.cost_categories import (
     NOVOMODELO_COST_COMPONENT_COLUMNS,
 )
 from novomodelo_bridge.novomodelo.hydro_derived import with_pumped_flows
+from novomodelo_bridge.novomodelo.row_layout import (
+    has_stage_rows,
+    stage_level_rows,
+    with_stage_values,
+)
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 if TYPE_CHECKING:
@@ -976,8 +981,9 @@ def _attach_pumped_flows(
     novomodelo_output_dir: Path, hydros: pl.LazyFrame
 ) -> pl.LazyFrame:
     """*hydros* with the pumped flows of the case's stations, as the dashboard
-    attaches them (:func:`with_pumped_flows`); *hydros* as it is for a run
-    without the ``pumping_stations`` partition or without a station.
+    attaches them (:func:`with_pumped_flows`), null on a stage row, which holds
+    no block value; *hydros* as it is for a run without the
+    ``pumping_stations`` partition or without a station.
 
     The stations file is read even without the partition, so an unusable one is
     reported either way.
@@ -996,7 +1002,7 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     block-hours-weighted scenario means for flow variables (generation,
     turbined, spillage, evaporation, outflow, diverted flows, minimum slacks,
     pumped flows) and plain scenario means for stage-level variables (storage,
-    inflow, water value, energy, equivalent productivity).
+    incremental inflow, water value, energy, equivalent productivity).
 
     Returns DataFrame with columns: ``entity_id``, ``stage_id``,
     ``storage_final_hm3``, ``generation_mw``, ``turbined_m3s``,
@@ -1012,6 +1018,14 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     ``outflow_slack_below_m3s``, ``pumped_out_m3s``, ``pumped_in_m3s`` and
     ``equivalent_productivity_mw_per_m3s``. A column the run lacks is null; the
     pumped flows are null for a case without stations.
+
+    ``inflow_m3s`` is the total inflow in a file with the stage row (novomodelo
+    0.24.0 on) and the incremental inflow in an older file.
+
+    The water value of a stage is the value of its stage row when it has one,
+    otherwise the mean over its blocks weighted by their hours, which is the
+    single value of a parallel stage of a file older than 0.24.0 and the mean of
+    the block values of a chronological stage in every file.
     """
     empty = pl.DataFrame(
         schema={
@@ -1140,6 +1154,15 @@ _HYDRO_BLOCK_COLUMNS = pl.Schema(
     }
 )
 
+_HYDRO_STAGE_VALUES = [
+    "incremental_inflow_m3s",
+    "inflow_nonnegativity_slack_m3s",
+    "storage_initial_hm3",
+    "storage_final_hm3",
+    "water_value_per_hm3",
+    "accumulated_productivity_mw_per_m3s",
+]
+
 
 def read_novomodelo_hydro_block_operation(novomodelo_output_dir: Path) -> pl.DataFrame:
     """Novomodelo's simulated hydro operation per (scenario, stage, block, hydro).
@@ -1157,7 +1180,10 @@ def read_novomodelo_hydro_block_operation(novomodelo_output_dir: Path) -> pl.Dat
     try:
         frame = (
             lf.select(columns)
-            .join(block_hours.lazy(), on=["stage_id", "block_id"])
+            .pipe(with_stage_values, "hydro_id", _HYDRO_STAGE_VALUES)
+            .join(
+                block_hours.lazy(), on=["stage_id", "block_id"], maintain_order="left"
+            )
             .collect()
         )
     except Exception as exc:
@@ -1357,14 +1383,19 @@ def read_novomodelo_hydro_total_flows(
     """Compute per-(entity_id, stage_id) the source-model-equivalent total inflow.
 
     ``QAFLUH`` in the source model is the *total* inflow arriving at a hydro
-    plant: the local incremental inflow plus the outflow (turbined +
-    spilled) of every immediate upstream plant. Novomodelo emits the
-    components separately; this helper sums them via the
-    ``downstream_id`` topology from ``system/hydros.json``.
+    plant. It has two sources, chosen by the layout of ``simulation/hydros``.
+
+    A file with a stage row (null ``block_id``, 0.24.0 and later) writes the
+    total as the LP sums it in ``inflow_m3s``, and the result is that column of
+    the means, weighted by hours. A file without a stage row is read as older than
+    0.24.0, whose ``inflow_m3s`` repeats the incremental inflow: the result is
+    the local incremental inflow plus the outflow (turbined + spilled) of every
+    immediate upstream plant, summed via the ``downstream_id`` topology of
+    ``system/hydros.json``. That sum has no term for diversions, travel time,
+    truncation slack or pre-filling plants.
 
     The total *outflow* is already in the Novomodelo simulation parquet
-    (``outflow_m3s``) and is exposed by :func:`read_novomodelo_hydro_means`,
-    so this function only computes the inflow side.
+    (``outflow_m3s``) and is exposed by :func:`read_novomodelo_hydro_means`.
 
     Parameters
     ----------
@@ -1372,8 +1403,9 @@ def read_novomodelo_hydro_total_flows(
         Path to ``<case_dir>/output``.
     novomodelo_hydro_means:
         Output of :func:`read_novomodelo_hydro_means` containing
-        ``entity_id``, ``stage_id``, ``incremental_inflow_m3s`` and
-        ``outflow_m3s`` columns.
+        ``entity_id``, ``stage_id`` and ``inflow_m3s`` columns for a file with a
+        stage row, ``entity_id``, ``stage_id``, ``incremental_inflow_m3s`` and
+        ``outflow_m3s`` for an older one.
 
     Returns
     -------
@@ -1392,7 +1424,13 @@ def read_novomodelo_hydro_total_flows(
     )
     if novomodelo_hydro_means.is_empty():
         return empty
-    required = {"entity_id", "stage_id", "incremental_inflow_m3s", "outflow_m3s"}
+    hydros_lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
+    written = hydros_lf is not None and has_stage_rows(hydros_lf)
+    required = (
+        {"entity_id", "stage_id", "inflow_m3s"}
+        if written
+        else {"entity_id", "stage_id", "incremental_inflow_m3s", "outflow_m3s"}
+    )
     if not required.issubset(novomodelo_hydro_means.columns):
         emit(
             report_file_unreadable_diagnostic(
@@ -1404,6 +1442,13 @@ def read_novomodelo_hydro_total_flows(
             logger=_LOG,
         )
         return empty
+
+    if written:
+        return novomodelo_hydro_means.select(
+            pl.col("entity_id").cast(pl.Int64),
+            pl.col("stage_id").cast(pl.Int64),
+            pl.col("inflow_m3s").cast(pl.Float64).alias("total_inflow_m3s"),
+        ).drop_nulls("total_inflow_m3s")
 
     hydros = read_novomodelo_hydros(novomodelo_output_dir)
     if not hydros:
@@ -1529,7 +1574,10 @@ def read_novomodelo_spillage_energy(novomodelo_output_dir: Path) -> pl.DataFrame
 
     try:
         per_stage = (
-            lf.with_columns(
+            lf.pipe(
+                with_stage_values, "hydro_id", ["equivalent_productivity_mw_per_m3s"]
+            )
+            .with_columns(
                 (
                     pl.col("spillage_m3s")
                     * pl.col("equivalent_productivity_mw_per_m3s")
@@ -2242,45 +2290,23 @@ def _weighted_scenario_values(
     *,
     summed_cols: Sequence[str] = (),
 ) -> pl.LazyFrame:
-    """Compute per-scenario weighted-mean values (one row per scenario+entity+stage).
+    """Compute per-scenario values (one row per scenario+entity+stage).
 
     Returns LazyFrame with columns: scenario_id, entity_id, stage_id, and
     one column per variable in *flow_cols* + *stage_cols* + *summed_cols*.
 
-    *summed_cols* hold per-block totals (R$, MWh): the stage value is their sum
-    over the stage's blocks, with or without block hours, never the
-    hours-weighted mean that *flow_cols* take, which would understate it by the
-    stage's hours.
+    *flow_cols* and *stage_cols* resolve as :func:`stage_level_rows` does, which
+    reads a file with and one without stage rows alike. *summed_cols* hold
+    per-block totals (R$, MWh): the stage value is their sum over the rows of the
+    stage, with or without block hours, never the hours-weighted mean that
+    *flow_cols* take, which would understate it by the stage's hours.
     """
-    if block_hours is not None and flow_cols:
-        bh = block_hours.lazy()
-        w_aggs = [
-            (pl.col(c) * pl.col("hours")).sum().alias(f"_{c}_w") for c in flow_cols
-        ]
-        h_sum = pl.col("hours").sum().alias("_h")
-        s_aggs = [pl.col(c).first().alias(c) for c in stage_cols]
-        t_aggs = [pl.col(c).sum() for c in summed_cols]
-
-        per_sc = (
-            lf.join(bh, on=["stage_id", "block_id"])
-            .group_by(["scenario_id", id_col, "stage_id"])
-            .agg(w_aggs + [h_sum] + s_aggs + t_aggs)
-        )
-        for c in flow_cols:
-            per_sc = per_sc.with_columns((pl.col(f"_{c}_w") / pl.col("_h")).alias(c))
-        return per_sc.drop([f"_{c}_w" for c in flow_cols] + ["_h"]).rename(
-            {id_col: "entity_id"}
-        )
-
-    first_block = pl.col("block_id") == 0
-    return (
-        lf.group_by(["scenario_id", id_col, "stage_id"])
-        .agg(
-            [pl.col(c).filter(first_block).mean() for c in flow_cols + stage_cols]
-            + [pl.col(c).sum() for c in summed_cols]
-        )
-        .rename({id_col: "entity_id"})
-    )
+    keys = ["scenario_id", id_col, "stage_id"]
+    values = stage_level_rows(lf, id_col, [*flow_cols, *stage_cols], block_hours)
+    if summed_cols:
+        totals = lf.group_by(keys).agg([pl.col(c).sum() for c in summed_cols])
+        values = values.join(totals, on=keys)
+    return values.rename({id_col: "entity_id"})
 
 
 def _compute_percentiles(
@@ -2312,6 +2338,10 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
 
     Returns DataFrame with columns: entity_id, stage_id, and for each
     hydro variable: ``{var}_p10``, ``{var}_p50``, ``{var}_p90``.
+
+    The water value of a stage follows the rule of
+    :func:`read_novomodelo_hydro_means`: its stage row's value, otherwise the mean
+    over its blocks weighted by their hours.
     """
     lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
     if lf is None:
@@ -2343,7 +2373,6 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
     ]
     stage_cols = [
         "storage_final_hm3",
-        "inflow_m3s",
         "incremental_inflow_m3s",
         "water_value_per_hm3",
         "stored_energy_initial_mwh",

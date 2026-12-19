@@ -63,6 +63,13 @@ links are cobre-bridge's.
   `dashboard` and `export dessem` refuse a run output left from an earlier
   conversion of the case** (`case-deck-mismatch`; `dashboard` and `export
   dessem` exit 1). Run novomodelo on the case again.
+- **`compare` and `dashboard` read runs of novomodelo 0.24.0 and of earlier
+  releases,** and show the total inflow novomodelo writes from 0.24.0 on. In
+  chronological stages they show the hours-weighted mean water value and the
+  storage at the end of the stage.
+- **The system inflow charts of `compare` and of the stochastic tab of
+  `dashboard` are now labelled "Total Incremental Inflow",** the quantity they
+  already added up.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.

@@ -540,11 +540,12 @@ stage. A point where NEWAVE's marginal cost (`cmarg`) is zero, or where
 Novomodelo's spot price or water value is, is a tie, handled as on the DECOMP
 report (see [the DECOMP guide](decomp.md#comparing-results)).
 
-The `dashboard`'s Plant Explorer derives each plant's total inflow, which
-Novomodelo does not write, from the run's flows: the incremental inflow, with
-its non-negativity correction under a truncating inflow method, the turbined
-and spilled flow of the plants directly upstream, which reaches the plant in
-the same stage, and the diverted flow the plant receives. A plant that is
+The `dashboard`'s Plant Explorer shows each plant's total inflow as Novomodelo
+writes it from 0.24.0 on. For an older run it derives the total from the run's
+flows: the incremental inflow, with its non-negativity correction under a
+truncating inflow method, the turbined and spilled flow of the plants directly
+upstream, which reaches the plant in the same stage, and the diverted flow the
+plant receives. A plant that is
 neither filling its dead volume nor operating at a stage, such as one whose
 `exph.dat` filling starts after the first stage, passes its inflow and the
 releases of the plants above it to the first operating plant below. The rest

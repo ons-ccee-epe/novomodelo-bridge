@@ -905,9 +905,9 @@ submarket sums of the plant flows. The `dashboard`'s generation by bus counts
 each bus's own share, and the 60 Hz output reaches the submarket's bus as an
 import over the transshipment line.
 
-The `dashboard`'s Plant Explorer plots each plant's total inflow, which
-Novomodelo does not write, so the dashboard derives it from the run's flows:
-the incremental inflow, with its non-negativity correction under a truncating
+The `dashboard`'s Plant Explorer plots each plant's total inflow as Novomodelo
+writes it from 0.24.0 on. For an older run the dashboard derives it from the
+run's flows: the incremental inflow, with its non-negativity correction under a truncating
 inflow method, the turbined and spilled flow of the plants directly upstream,
 delayed by their `VI` travel time, and the diverted flow the plant receives.
 In the first stages the delayed releases

@@ -25,6 +25,7 @@ from novomodelo_bridge.novomodelo.readers import (
     StageSeasons,
     scan_simulation_entity,
 )
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
 from novomodelo_bridge.novomodelo.scenario_weights import WEIGHT, ScenarioWeights
 
 _LOG = logging.getLogger(__name__)
@@ -85,21 +86,40 @@ def _collect(plan: pl.LazyFrame, path: Path) -> pl.DataFrame:
         raise NovomodeloReadError(f"Failed to read {path}") from exc
 
 
-def _first_block_values(lf: pl.LazyFrame, stage_ids: list[int]) -> pl.LazyFrame:
-    """The ``scenario_id``, ``stage_id`` and ``hydro_id`` (Int32) and the
-    ``incremental_inflow_m3s`` (Float64, NaN where null) of the first block of
-    the stages *stage_ids*, a block without ``block_id`` counting as the first."""
-    one_block = (pl.col("block_id") == 0) | pl.col("block_id").is_null()
+def _stage_values(lf: pl.LazyFrame, stage_ids: list[int]) -> pl.LazyFrame:
+    """The ``scenario_id``, ``stage_id`` and ``hydro_id`` (Int32), the
+    ``incremental_inflow_m3s`` (Float64, NaN where null) and ``repeated`` (whether
+    the key has two rows in one block) of the stages *stage_ids*.
+
+    The inflow is the stage row's when the file has stage rows, otherwise the
+    first block's, which every block repeats.
+    """
+    keys = ["scenario_id", "stage_id", "hydro_id"]
+    rows = lf.select(
+        pl.col("scenario_id").cast(pl.Int32),
+        pl.col("stage_id").cast(pl.Int32),
+        "block_id",
+        pl.col("hydro_id").cast(pl.Int32),
+        pl.col("incremental_inflow_m3s").cast(pl.Float64),
+    ).filter(
+        (pl.col("block_id").is_null() | (pl.col("block_id") == 0))
+        & pl.col("stage_id").is_in(stage_ids)
+    )
+    repeated = (
+        rows.group_by(*keys, "block_id")
+        .len()
+        .filter(pl.col("len") > 1)
+        .select(*keys, pl.lit(True).alias("repeated"))
+        .unique()
+    )
     return (
-        lf.select(
-            pl.col("scenario_id").cast(pl.Int32),
-            pl.col("stage_id").cast(pl.Int32),
-            "block_id",
-            pl.col("hydro_id").cast(pl.Int32),
-            pl.col("incremental_inflow_m3s").cast(pl.Float64).fill_null(math.nan),
+        stage_level_rows(rows, "hydro_id", ["incremental_inflow_m3s"])
+        .join(repeated, on=keys, how="left")
+        .select(
+            *keys,
+            pl.col("incremental_inflow_m3s").fill_null(math.nan),
+            pl.col("repeated").fill_null(False),
         )
-        .filter(one_block & pl.col("stage_id").is_in(stage_ids))
-        .select("scenario_id", "stage_id", "hydro_id", "incremental_inflow_m3s")
     )
 
 
@@ -131,7 +151,7 @@ def _stage_cube(
     """
     stage_ids = occurrences["stage_id"].to_numpy()
     occurrence_of = occurrences["occurrence"].to_numpy()
-    frame = _collect(_first_block_values(lf, stage_ids.tolist()), path)
+    frame = _collect(_stage_values(lf, stage_ids.tolist()), path)
     if frame.height == 0:
         raise NovomodeloReadError(
             f"Failed to read {path}: no row for a stage of stages.json"
@@ -139,6 +159,15 @@ def _stage_cube(
     scenario_ids, flat = _axis(frame.drop_in_place("scenario_id").to_numpy())
     hydro_ids, hydro_at = _axis(frame.drop_in_place("hydro_id").to_numpy())
     _, stage_at = _axis(frame.drop_in_place("stage_id").to_numpy(), stage_ids)
+    repeated = frame.drop_in_place("repeated").to_numpy()
+    if repeated.any():
+        scenario, stage, hydro = flat[repeated], stage_at[repeated], hydro_at[repeated]
+        first = np.lexsort((stage, hydro, occurrence_of[stage], scenario))[0]
+        raise NovomodeloReadError(
+            f"Failed to read {path}: more than one row for scenario_id "
+            f"{scenario_ids[scenario[first]]}, stage_id {stage_ids[stage[first]]}, "
+            f"hydro_id {hydro_ids[hydro[first]]} in one block"
+        )
     shape = (scenario_ids.size, stage_ids.size, hydro_ids.size)
     if math.prod(shape) > np.iinfo(np.int32).max:
         flat = flat.astype(np.int64)
@@ -147,17 +176,6 @@ def _stage_cube(
     flat *= shape[2]
     flat += hydro_at
     del stage_at, hydro_at
-    ordered = np.sort(flat)
-    repeated = np.unique(ordered[1:][ordered[1:] == ordered[:-1]])
-    del ordered
-    if repeated.size:
-        scenario, stage, hydro = np.unravel_index(repeated, shape)
-        first = np.lexsort((stage, hydro, occurrence_of[stage], scenario))[0]
-        raise NovomodeloReadError(
-            f"Failed to read {path}: more than one row for scenario_id "
-            f"{scenario_ids[scenario[first]]}, stage_id {stage_ids[stage[first]]}, "
-            f"hydro_id {hydro_ids[hydro[first]]} in one block"
-        )
     inflow = frame.drop_in_place("incremental_inflow_m3s").to_numpy()
     cube = np.full(shape, np.nan)
     cube.reshape(-1)[flat] = inflow
@@ -221,9 +239,10 @@ def read_synthetic_inflow_scenarios(
     """The inflow scenario set of the simulation, with every occurrence of
     *seasons* compared.
 
-    The value of a cell is ``incremental_inflow_m3s`` of the plant in the first
-    block of the stage, which every block repeats, before the inflow
-    non-negativity slack, so it can be negative. Consecutive stages of one
+    The value of a cell is ``incremental_inflow_m3s`` of the plant in the stage,
+    from the stage row of a 0.24.0 file or the first block of an older one, which
+    every block repeats, before the inflow non-negativity slack, so it can be
+    negative. Consecutive stages of one
     season make one occurrence, weighted by the stage hours. A cell is NaN
     where the plant has no row, or a null inflow, in a stage of the occurrence.
     The scenarios weigh as *weights* says, those without simulated rows left

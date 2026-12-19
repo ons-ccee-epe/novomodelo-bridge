@@ -410,7 +410,7 @@ def _chart_system_inflow(moments: pl.DataFrame) -> go.Figure:
     for side in _SIDES:
         _add_side(fig, moments, side)
     fig.update_layout(
-        yaxis_title="Total Inflow (m³/s)",
+        yaxis_title="Total Incremental Inflow (m³/s)",
         legend=LEGEND_DEFAULTS,
         margin=MARGIN_DEFAULTS,
         template="plotly_white",
