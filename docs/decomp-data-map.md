@@ -1702,9 +1702,9 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `RT`
 
-**Estado:** não lido.
+**Estado:** lido, não convertido.
 
-- todo o registro — *não lido.* Retirada das restrições de soleira de vertedouro e de canal de desvio. Não lido; converter exige suprimir o limite correspondente em `hydro_bounds.parquet`.
+- todo o registro — *adiado.* Retirada das restrições de soleira de vertedouro e de canal de desvio. Lido só pelo aviso `decomp-spill-sill-not-modeled`: `CRISTA` tira dele as linhas de vertedouro e `DESVIO` as de desvio, para todas as usinas do deck. Não há limite a suprimir no caso, porque a soleira não é modelada.
 
 ### `dadger.rvN` › `SB`
 
@@ -2149,7 +2149,7 @@ Cadastro binário das hidrelétricas, compartilhado com o NEWAVE. As colunas aba
 - `volume_minimo` → `constraints/generic_constraint_bounds.parquet` › `bound_upper`
 - `a0..a4_jusante_1..6, referencia_jusante_1..6, numero_polinomios_jusante` — *não lido.* Polinômios cota-vazão de jusante do cadastro. Não lidos: as curvas de jusante de `tailrace_curves.parquet` vêm de `polinjus`; sem `polinjus`, a usina fica com o `canal_fuga_medio` constante.
 - `cota_minima, cota_maxima` — *não lido.* Cotas mínima e máxima do reservatório. Não lidas: a geometria usa o polinômio cota-volume avaliado nos volumes limites.
-- `volume_vertedouro, volume_desvio` — *não lido.* Volumes de soleira do vertedouro e do canal de desvio. A tabela efetiva os carrega (com as alterações `AC VSVERT`/`VMDESV`), mas nenhum emissor os consome. Converter exige derivar deles um limite de vertimento/desvio por faixa de armazenamento, que o Novomodelo não modela.
+- `volume_vertedouro, volume_desvio` — *adiado.* Volumes de soleira do vertedouro e do canal de desvio. Lidos (com as alterações `AC VSVERT`/`VMDESV`) só pelo aviso `decomp-spill-sill-not-modeled`, que lista as usinas operadas cujo armazenamento inicial fica abaixo de uma soleira num estágio em que o armazenamento pode variar. A soleira não é modelada: o DECOMP a aplica fora do PL, entre iterações, e a regra exata é uma disjunção que exige variáveis inteiras.
 - `fator_carga_maximo, fator_carga_minimo` — *não lido.* Fatores de carga máximo e mínimo. Não lidos; o Novomodelo não limita o fator de carga.
 - `teif, ip` — *não lido.* Taxas de indisponibilidade forçada e programada. Não lidas na via DECOMP: a disponibilidade vem dos registros `MP` e `FD` do `dadger`.
 - `numero_unidades_base, representacao_conjunto` — *não lido.* Número de unidades de base e forma de representação dos conjuntos. Não lidos: os grupos de unidades são derivados de `numero_conjuntos_maquinas` e das colunas por conjunto.
@@ -2466,7 +2466,7 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 - `dadger.rvN` › `PE` — *não lido.* Alteração das penalidades de vertimento, intercâmbio e desvio por submercado. Não lido: `penalties.json` usa os valores padrão do conversor. Converter exige mapear cada `tipo` para o campo de penalidade correspondente. O campo do Novomodelo que o `tipo` 2 sobrepõe (custo de desvio ou folga de retirada de água) não está confirmado.
 - `dadger.rvN` › `PV` — *não lido.* Penalidades das variáveis de folga e tolerâncias de viabilidade das restrições. Parâmetros internos do solver do DECOMP; sem contrapartida.
 - `dadger.rvN` › `QI` — *não lido.* Tempo de viagem por usina usado no cálculo da ENA. Não lido: só afeta a agregação em energia, que o Novomodelo não faz.
-- `dadger.rvN` › `RT` — *não lido.* Retirada das restrições de soleira de vertedouro e de canal de desvio. Não lido; converter exige suprimir o limite correspondente em `hydro_bounds.parquet`.
+- `dadger.rvN` › `RT` — *adiado.* Retirada das restrições de soleira de vertedouro e de canal de desvio. Lido só pelo aviso `decomp-spill-sill-not-modeled`: `CRISTA` tira dele as linhas de vertedouro e `DESVIO` as de desvio, para todas as usinas do deck. Não há limite a suprimir no caso, porque a soleira não é modelada.
 - `dadger.rvN` › `TS` — *não lido.* Tolerâncias do solver do DECOMP. Sem contrapartida.
 - `dadger.rvN` › `CS` — *não lido.* Habilita a consistência de dados do DECOMP. Sem contrapartida.
 - `dadger.rvN` › `FA` — *arquivo de índice, lido para localizar os demais.* Nome do arquivo índice CSV das LIBs. Lido para localizar o índice; sem `FA`, nenhum arquivo LIBs é lido.
@@ -2479,7 +2479,7 @@ Tudo o que o conversor deixa de fora, reunido em um só lugar. Cada item aparece
 - `dadgnl.rvN` › `NL` › `codigo_submercado` — *não lido.* Submercado repetido no registro de lag. Não lido: só `codigo_usina` e `lag` são usados.
 - `hidr.dat` › `a0..a4_jusante_1..6, referencia_jusante_1..6, numero_polinomios_jusante` — *não lido.* Polinômios cota-vazão de jusante do cadastro. Não lidos: as curvas de jusante de `tailrace_curves.parquet` vêm de `polinjus`; sem `polinjus`, a usina fica com o `canal_fuga_medio` constante.
 - `hidr.dat` › `cota_minima, cota_maxima` — *não lido.* Cotas mínima e máxima do reservatório. Não lidas: a geometria usa o polinômio cota-volume avaliado nos volumes limites.
-- `hidr.dat` › `volume_vertedouro, volume_desvio` — *não lido.* Volumes de soleira do vertedouro e do canal de desvio. A tabela efetiva os carrega (com as alterações `AC VSVERT`/`VMDESV`), mas nenhum emissor os consome. Converter exige derivar deles um limite de vertimento/desvio por faixa de armazenamento, que o Novomodelo não modela.
+- `hidr.dat` › `volume_vertedouro, volume_desvio` — *adiado.* Volumes de soleira do vertedouro e do canal de desvio. Lidos (com as alterações `AC VSVERT`/`VMDESV`) só pelo aviso `decomp-spill-sill-not-modeled`, que lista as usinas operadas cujo armazenamento inicial fica abaixo de uma soleira num estágio em que o armazenamento pode variar. A soleira não é modelada: o DECOMP a aplica fora do PL, entre iterações, e a regra exata é uma disjunção que exige variáveis inteiras.
 - `hidr.dat` › `fator_carga_maximo, fator_carga_minimo` — *não lido.* Fatores de carga máximo e mínimo. Não lidos; o Novomodelo não limita o fator de carga.
 - `hidr.dat` › `teif, ip` — *não lido.* Taxas de indisponibilidade forçada e programada. Não lidas na via DECOMP: a disponibilidade vem dos registros `MP` e `FD` do `dadger`.
 - `hidr.dat` › `numero_unidades_base, representacao_conjunto` — *não lido.* Número de unidades de base e forma de representação dos conjuntos. Não lidos: os grupos de unidades são derivados de `numero_conjuntos_maquinas` e das colunas por conjunto.

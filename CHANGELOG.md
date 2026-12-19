@@ -39,6 +39,27 @@ links are cobre-bridge's.
   a tiny positive factor before. Reconvert such decks. The converted case needs
   a novomodelo release that accepts a zero factor.
 
+#### DECOMP
+
+- **BREAKING: `system/hydros.json` gives a dated `AC COTVOL` plant its
+  `hidr.dat` storage range**, and `constraints/hydro_bounds.parquet` holds its
+  storage at the reference volume: take useful volume from that held storage.
+  novomodelo's stored energy counts it; DECOMP's does not.
+- **`convert decomp` follows a dated `AC COTVOL` level stage by stage**: a
+  plant's FPHA reads the head at each stage's level, as DECOMP does, and its
+  evaporation one level per month. A note lists the plants; a warning flags a
+  level off the `hidr.dat` curve or one not followed. Results change; reconvert.
+- **`convert decomp` warns when a plant starts below a spillway or diversion
+  sill** (`hidr.dat`, `AC VSVERT`, `AC VMDESV`) that the case does not model.
+  An `RT` register that removes the sill drops it from the warning.
+
+#### Check
+
+- **BREAKING: `check decomp` now exits 1 on `decomp-ac-cotvol-outside-curve`,
+  `decomp-ac-cotvol-not-followed` or `decomp-spill-sill-not-modeled`.** It
+  reports them and the other dated `AC COTVOL` findings of `convert decomp`; a
+  script that reads the exit code must expect it.
+
 #### Compare and dashboard
 
 - **BREAKING: `compare newave`, `compare decomp` and `export dessem` refuse a

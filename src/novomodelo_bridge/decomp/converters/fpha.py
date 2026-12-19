@@ -494,9 +494,16 @@ def _plant_vha_curve(
     if all(c == 0.0 for c in vc_base):
         return None
     stage_volumes = plant_stage_volumes(effective, code)
+    # TRACKED NOVOMODELO-GAP (C58): novomodelo reads one evaporation reference
+    # volume per month, so each month's volume gets a zero-slope area plateau;
+    # the decomp-ac-cotvol-held-levels note says so.
     monthly = monthly_reference_volumes(
         stage_volumes, calendar, float_digits=float_digits
     )
+    # TRACKED NOVOMODELO-GAP (C57): novomodelo's hydro_geometry.parquet has no
+    # stage axis, so a plant with a dated AC COTVOL gets one hidr.dat curve
+    # with each stage's volume as a point, its storage held at the reference
+    # volume; the decomp-ac-cotvol-held-levels note lists these plants.
     return sample_vha_curve(
         vc_base,
         ca_coeffs,

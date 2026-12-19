@@ -787,6 +787,11 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
             references = context.evaporation_references
             reference = None if references is None else references.get(code)
             if dated_cota:
+                # TRACKED NOVOMODELO-GAP (C58): novomodelo reads one evaporation
+                # reference volume per calendar month, so a plant with a dated
+                # AC COTVOL evaporates at the hours-weighted mean of the volumes
+                # of the stages that start in the month; a note of
+                # decomp-ac-cotvol-held-levels says so.
                 if reference is None:
                     reference = float(effective.base.loc[code, "volume_referencia"])
                 monthly = monthly_reference_volumes(

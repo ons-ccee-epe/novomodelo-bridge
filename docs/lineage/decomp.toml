@@ -3596,8 +3596,8 @@ note = "Arquivo principal de registros do DECOMP. Os registros abaixo são os qu
 
   [[source.item]]
   register = "RT"
-  status = "unread"
-  note = "Retirada das restrições de soleira de vertedouro e de canal de desvio. Não lido; converter exige suprimir o limite correspondente em `hydro_bounds.parquet`."
+  status = "deferred"
+  note = "Retirada das restrições de soleira de vertedouro e de canal de desvio. Lido só pelo aviso `decomp-spill-sill-not-modeled`: `CRISTA` tira dele as linhas de vertedouro e `DESVIO` as de desvio, para todas as usinas do deck. Não há limite a suprimir no caso, porque a soleira não é modelada."
 
   [[source.item]]
   register = "TS"
@@ -3677,8 +3677,8 @@ note = "Cadastro binário das hidrelétricas, compartilhado com o NEWAVE. As col
 
   [[source.item]]
   item = "volume_vertedouro, volume_desvio"
-  status = "unread"
-  note = "Volumes de soleira do vertedouro e do canal de desvio. A tabela efetiva os carrega (com as alterações `AC VSVERT`/`VMDESV`), mas nenhum emissor os consome. Converter exige derivar deles um limite de vertimento/desvio por faixa de armazenamento, que o Novomodelo não modela."
+  status = "deferred"
+  note = "Volumes de soleira do vertedouro e do canal de desvio. Lidos (com as alterações `AC VSVERT`/`VMDESV`) só pelo aviso `decomp-spill-sill-not-modeled`, que lista as usinas operadas cujo armazenamento inicial fica abaixo de uma soleira num estágio em que o armazenamento pode variar. A soleira não é modelada: o DECOMP a aplica fora do PL, entre iterações, e a regra exata é uma disjunção que exige variáveis inteiras."
 
   [[source.item]]
   item = "fator_carga_maximo, fator_carga_minimo"
