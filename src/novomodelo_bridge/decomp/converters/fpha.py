@@ -16,10 +16,15 @@ constant-productivity path.
 **Fitting window.** Each stage is fit over the source model's volume window
 (:class:`VolumeWindowRule`): a band around the plant's ``UH`` initial volume,
 set by the ``FP`` records, clamped to the stage's storage range, and a single
-volume for a run-of-river plant. :func:`convert_hydro_geometry` samples the
-whole storage envelope, which holds every stage's window, since novomodelo clamps
-the window to the geometry table. Below the window novomodelo's planes are negative
-at zero turbined flow and force a minimum flow, as the source model's do.
+volume for a run-of-river plant. A plant with a dated ``AC COTVOL`` is fit at
+the single volume of each stage's ``COTVOL`` cota instead
+(:func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`),
+as the source model's planes for it carry no volume term.
+:func:`convert_hydro_geometry` samples the whole storage envelope, or the base
+cadastro range of a plant with a dated ``AC COTVOL``, which holds every stage's
+window, since novomodelo clamps the window to the geometry table. Below the
+window novomodelo's planes are negative at zero turbined flow and force a
+minimum flow, as the source model's do.
 """
 
 from __future__ import annotations
@@ -40,26 +45,28 @@ from novomodelo_bridge.core.diagnostics import (
     format_stage_ranges,
 )
 from novomodelo_bridge.core.hydro_geometry import (
+    VHA_CURVE_POINTS,
     cover_storage_range,
     declared_storage_ranges,
+    sample_vha_curve,
 )
 from novomodelo_bridge.core.hydro_units import fpha_zero_capacity_diagnostic
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
-from novomodelo_bridge.core.productivity import (
-    evaluate_cota,
-    fpha_spillage_fit_max_m3s,
-)
+from novomodelo_bridge.core.productivity import fpha_spillage_fit_max_m3s
 from novomodelo_bridge.core.tailrace import (
     build_tailrace_table,
     spill_outside_tailrace_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.cadastro import (
     effective_storage_range,
+    monthly_reference_volumes,
+    plant_stage_volumes,
     storage_envelope,
 )
 from novomodelo_bridge.decomp.converters.hydro.bounds import _rated_envelope
 from novomodelo_bridge.decomp.converters.hydro.entity import initial_volume_percentages
 from novomodelo_bridge.decomp.temporal import weekly_stage_count
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -89,10 +96,6 @@ _UNCONVERTED_FP_DEFAULTS = {
     "numero_pontos_turbinamento": 5,
     "numero_pontos_volume": 5,
 }
-
-#: Number of volume samples per plant in the VHA geometry table — matches
-#: :func:`novomodelo_bridge.newave.converters.hydro.generate_hydro_geometry`.
-_GEOMETRY_N_POINTS = 100
 
 _GEOMETRY_SCHEMA = pa.schema(
     [
@@ -377,14 +380,25 @@ def fpha_config(
     windows: VolumeWindowRule,
     *,
     turbined_fit_max_m3s: float,
+    pinned_volume_hm3: float | None = None,
 ) -> dict:
     """Plant *code*'s computed ``fpha_config`` at *stage_index*: its volume
     ``fitting_window``, its ``turbined_fit_max_m3s``
     (:attr:`~novomodelo_bridge.decomp.converters.hydro.TurbineLimits.fit_maxima`)
-    and, when :func:`spillage_fit_max` has one, its ``spillage_fit_max_m3s``."""
+    and, when :func:`spillage_fit_max` has one, its ``spillage_fit_max_m3s``.
+
+    The window is *windows*' band, or the single volume *pinned_volume_hm3*
+    (hm³) when given, which fits the planes at that volume's forebay level
+    with a zero volume coefficient.
+    """
+    fitting_window = (
+        windows.fitting_window(effective, code, stage_index)
+        if pinned_volume_hm3 is None
+        else {"volume_min_hm3": pinned_volume_hm3, "volume_max_hm3": pinned_volume_hm3}
+    )
     config: dict = {
         "source": "computed",
-        "fitting_window": windows.fitting_window(effective, code, stage_index),
+        "fitting_window": fitting_window,
         "turbined_fit_max_m3s": turbined_fit_max_m3s,
     }
     spillage_max = spillage_fit_max(effective, mlt, code, stage_index)
@@ -459,24 +473,77 @@ def mlt_absent_diagnostic(plant_count: int) -> Diagnostic:
     )
 
 
+def _plant_vha_curve(
+    effective: EffectiveCadastro,
+    code: int,
+    calendar: Sequence[OperativeStage],
+    float_digits: int | None,
+) -> tuple[list[float], list[float], list[float]] | None:
+    """Plant *code*'s sampled ``(volumes, heights, areas)`` VHA curve as
+    :func:`convert_hydro_geometry` writes it, ``None`` when its volume→cota
+    polynomial is degenerate."""
+    base = effective.base.loc[code]
+    ca_coeffs = [float(base[f"a{i}_cota_area"]) for i in range(5)]
+    if code not in effective.dated_cota_codes:
+        vc_coeffs = effective.cota_polynomial(code, 0)
+        if all(c == 0.0 for c in vc_coeffs):
+            return None
+        vmin, vmax = storage_envelope(effective, code)
+        return sample_vha_curve(vc_coeffs, ca_coeffs, vmin, vmax, VHA_CURVE_POINTS)
+    vc_base = [float(base[f"a{i}_volume_cota"]) for i in range(5)]
+    if all(c == 0.0 for c in vc_base):
+        return None
+    stage_volumes = plant_stage_volumes(effective, code)
+    monthly = monthly_reference_volumes(
+        stage_volumes, calendar, float_digits=float_digits
+    )
+    return sample_vha_curve(
+        vc_base,
+        ca_coeffs,
+        float(base["volume_minimo"]),
+        float(base["volume_maximo"]),
+        VHA_CURVE_POINTS,
+        extra_volumes=[stage.fitting_volume_hm3 for stage in stage_volumes],
+        plateau_volumes=list(monthly.values()),
+    )
+
+
 def convert_hydro_geometry(
     effective: EffectiveCadastro,
     id_map: DecompIdMap,
     *,
     hydros: Sequence[Mapping[str, Any]] = (),
+    calendar: Sequence[OperativeStage] = (),
+    float_digits: int | None = DEFAULT_FLOAT_DIGITS,
 ) -> pa.Table:
     """Build ``system/hydro_geometry.parquet`` (volume→height→area VHA curves).
 
-    Mirrors :func:`novomodelo_bridge.newave.converters.hydro.generate_hydro_geometry` but
-    reads the **effective** (post-``AC COTVOL``) volume→cota polynomial and the
-    base ``a*_cota_area`` height→area polynomial, sampling
-    :data:`_GEOMETRY_N_POINTS` uniform volume points over the plant's storage
-    envelope. Emitted for every converted plant with a
-    non-degenerate cota polynomial (so any plant is a valid backwater reference
-    for its upstream FPHA neighbour); a run-of-river plant (``vmin == vmax``)
-    contributes a single point; heights/areas are clamped to ``>= 0``. The curve
-    also covers the storage range the *hydros* entries of ``hydros.json``
-    declare, with flat end rows.
+    Mirrors :func:`novomodelo_bridge.newave.converters.hydro.generate_hydro_geometry`:
+    each plant's curve is :func:`sample_vha_curve` over
+    :data:`VHA_CURVE_POINTS` uniform volumes, with the base ``a*_cota_area``
+    height→area polynomial. A plant in ``dated_cota_codes`` (dated ``AC
+    COTVOL``) reads the base volume→cota polynomial over the base
+    ``(volume_minimo, volume_maximo)`` range, with a breakpoint at each
+    :func:`plant_stage_volumes` volume, where novomodelo then reads the stage's
+    ``COTVOL`` cota, and an area plateau at each
+    :func:`monthly_reference_volumes` volume of *calendar*, where novomodelo's
+    evaporation then reads a zero area slope. Every other plant reads the
+    effective stage-0 (post-``AC COTVOL``) volume→cota polynomial over its
+    :func:`storage_envelope`.
+
+    *float_digits* must be the case writer's: the plateau holds only at the
+    very float ``hydros.json`` holds after the writer rounds it, and novomodelo
+    reads the area slope 1 ulp below a plateau off the real curve.
+
+    Emitted for every converted plant with a non-degenerate cota polynomial (so
+    any plant is a valid backwater reference for its upstream FPHA neighbour);
+    a run-of-river plant (``vmin == vmax``) contributes a single point;
+    heights/areas are clamped to ``>= 0``. The curve also covers the storage
+    range the *hydros* entries of ``hydros.json`` declare, with flat end rows.
+
+    Raises:
+        ValueError: a dated-``AC COTVOL`` plant's stage volumes cannot be
+            resolved, or *calendar* does not hold one entry per stage.
     """
     hydro_ids: list[int] = []
     volumes: list[float] = []
@@ -487,22 +554,11 @@ def convert_hydro_geometry(
     for code in id_map.hydro_codes:
         if code not in effective.base.index:
             continue
-        vc_coeffs = effective.cota_polynomial(code, 0)
-        if all(c == 0.0 for c in vc_coeffs):
+        curve = _plant_vha_curve(effective, code, calendar, float_digits)
+        if curve is None:
             continue
-        base = effective.base.loc[code]
-        ca_coeffs = [float(base[f"a{i}_cota_area"]) for i in range(5)]
-        vmin, vmax = storage_envelope(effective, code)
+        grid, plant_heights, plant_areas = curve
         hydro_id = id_map.hydro_id(code)
-
-        if vmax <= vmin:
-            grid = [vmin]
-        else:
-            step = (vmax - vmin) / (_GEOMETRY_N_POINTS - 1)
-            grid = [vmin + step * i for i in range(_GEOMETRY_N_POINTS)]
-
-        plant_heights = [max(evaluate_cota(vc_coeffs, v), 0.0) for v in grid]
-        plant_areas = [max(evaluate_cota(ca_coeffs, h), 0.0) for h in plant_heights]
         if hydro_id in declared:
             grid, plant_heights, plant_areas = cover_storage_range(
                 grid, plant_heights, plant_areas, declared[hydro_id]

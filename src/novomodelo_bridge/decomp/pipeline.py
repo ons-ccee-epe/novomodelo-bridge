@@ -1095,7 +1095,17 @@ def _fpha_stage_models(
 ) -> dict[int, list[dict]]:
     """Each FPHA-eligible plant's per-stage production model: the FPHA fit
     anchored at its initial volume, or the outage model on a stage whose
-    plant turbine limit is zero."""
+    plant turbine limit is zero.
+
+    A plant in ``dated_cota_codes`` (dated ``AC COTVOL``) is fit at each
+    stage's :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
+    volume instead, a one-point window, and every one of its stage models,
+    the outage model included, carries that volume as its ``reference_volume``.
+
+    Raises:
+        ValueError: a dated-``AC COTVOL`` plant's stage volumes cannot be
+            resolved.
+    """
     stage_models: dict[int, list[dict]] = {}
     if not fpha_codes:
         return stage_models
@@ -1104,11 +1114,26 @@ def _fpha_stage_models(
     if case.mlt is None:
         dx.emit(fpha_conv.mlt_absent_diagnostic(len(fpha_codes)), logger=_LOG)
     fpha_windows = fpha_conv.volume_window_rule(artifacts.dadger, artifacts.calendar)
+    n_stages = len(artifacts.calendar)
     for code in fpha_codes:
-        vmin, _ = cadastro_conv.effective_storage_range(effective, code, 0)
-        reference_volume = {"volume_hm3": initial_volumes.get(code, vmin)}
+        pinned: list[float | None]
+        if code in effective.dated_cota_codes:
+            stage_volumes = cadastro_conv.plant_stage_volumes(effective, code)
+            pinned = [volume.fitting_volume_hm3 for volume in stage_volumes]
+            references = [
+                {"volume_hm3": volume.reference_volume_hm3} for volume in stage_volumes
+            ]
+            outages = [
+                {**hydro_conv.outage_stage_model(), "reference_volume": reference}
+                for reference in references
+            ]
+        else:
+            vmin, _ = cadastro_conv.effective_storage_range(effective, code, 0)
+            pinned = [None] * n_stages
+            references = [{"volume_hm3": initial_volumes.get(code, vmin)}] * n_stages
+            outages = [hydro_conv.outage_stage_model()] * n_stages
         stage_models[code] = [
-            hydro_conv.outage_stage_model()
+            outages[stage.index]
             if turbine_limits.plant_limit(code, stage.index) <= 0.0
             else {
                 "model": "fpha",
@@ -1119,8 +1144,9 @@ def _fpha_stage_models(
                     stage.index,
                     fpha_windows,
                     turbined_fit_max_m3s=turbine_limits.fit_maxima[code][stage.index],
+                    pinned_volume_hm3=pinned[stage.index],
                 ),
-                "reference_volume": reference_volume,
+                "reference_volume": references[stage.index],
             }
             for stage in artifacts.calendar
         ]
@@ -1128,6 +1154,34 @@ def _fpha_stage_models(
     if outside_tailrace is not None:
         dx.emit(outside_tailrace, logger=_LOG)
     return stage_models
+
+
+def _dated_cota_constant_models(
+    artifacts: DecompCaseArtifacts, fpha_codes: set[int]
+) -> dict[int, list[dict]]:
+    """Each converted plant in ``dated_cota_codes`` (dated ``AC COTVOL``) outside
+    *fpha_codes*: a ``constant_productivity`` model per stage whose
+    ``reference_volume`` is the stage's
+    :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
+    volume. Without it novomodelo reads the plant's level, and the backwater it
+    sets on its upstream neighbour, at a default point of the wide base
+    cadastro range ``hydros.json`` declares for it.
+
+    Raises:
+        ValueError: a plant's stage volumes cannot be resolved.
+    """
+    effective = artifacts.effective
+    return {
+        code: [
+            {
+                "model": "constant_productivity",
+                "reference_volume": {"volume_hm3": volume.reference_volume_hm3},
+            }
+            for volume in cadastro_conv.plant_stage_volumes(effective, code)
+        ]
+        for code in artifacts.id_map.hydro_codes
+        if code in effective.dated_cota_codes and code not in fpha_codes
+    }
 
 
 def _convert_thermals_with_gnl(
@@ -1217,7 +1271,11 @@ def _write_hydro_production_files(
     writer.write_parquet(
         "system/hydro_geometry.parquet",
         fpha_conv.convert_hydro_geometry(
-            artifacts.effective, id_map, hydros=hydros_dict["hydros"]
+            artifacts.effective,
+            id_map,
+            hydros=hydros_dict["hydros"],
+            calendar=artifacts.calendar,
+            float_digits=writer.float_digits,
         ),
     )
     tailrace_table = fpha_conv.convert_tailrace_curves(case, id_map)
@@ -1246,9 +1304,9 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     )
     _convert_config_and_stages(artifacts, writer)
 
-    # Both the FPHA reference volume and the constant-productivity ρ_eq are
-    # anchored at the initial volume, not the full-range mean — see
-    # hydro._equivalent_productivity_mw_per_m3s.
+    # The FPHA reference volume outside dated_cota_codes and the
+    # constant-productivity ρ_eq are anchored at the initial volume, not the
+    # full-range mean — see hydro._equivalent_productivity_mw_per_m3s.
     initial_volumes = hydro_conv.converted_initial_volumes(case, effective=effective)
     turbine_limits = hydro_conv.compute_turbine_limits(
         effective,
@@ -1270,9 +1328,10 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     artifacts.turbine_limits = turbine_limits
     fpha_codes = fpha_conv.fpha_eligible_codes(effective, id_map)
     artifacts.fpha_codes = fpha_codes
-    stage_models = _fpha_stage_models(
-        artifacts, fpha_codes, initial_volumes, turbine_limits
-    )
+    stage_models = {
+        **_fpha_stage_models(artifacts, fpha_codes, initial_volumes, turbine_limits),
+        **_dated_cota_constant_models(artifacts, fpha_codes),
+    }
     fpha_stage_codes = {
         code
         for code, models in stage_models.items()
@@ -1349,6 +1408,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
             effective=effective,
         ),
         filling=filling,
+        float_digits=writer.float_digits,
     )
     apply_start_dates("hydro", artifacts.hydros_dict["hydros"], logger=_LOG)
     # hydros.json is written after the bound tables are resolved (below): its

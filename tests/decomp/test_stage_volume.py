@@ -1,14 +1,16 @@
 """Tests for each stage's volume at its ``AC COTVOL`` cota on the base cadastro curve.
 
-Pins ``resolve_stage_volume`` on hand-built curves and ``plant_stage_volumes``
+Pins ``resolve_stage_volume`` on hand-built curves, ``plant_stage_volumes``
 on a hand-built ``EffectiveCadastro`` whose base polynomial is linear, so the
-sampled curve is exact and every expected volume is closed-form. Tier-1: no
-deck, no ``novomodelo``.
+sampled curve is exact and every expected volume is closed-form, and
+``monthly_reference_volumes`` on hand-built calendars. Tier-1: no deck, no
+``novomodelo``.
 """
 
 from __future__ import annotations
 
 import math
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -16,9 +18,13 @@ import pytest
 
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
+    StageVolume,
+    monthly_reference_volumes,
     plant_stage_volumes,
     resolve_stage_volume,
 )
+from novomodelo_bridge.decomp.temporal import OperativeStage
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, round_floats
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -199,3 +205,95 @@ def test_a_cadastro_minimum_above_the_maximum_names_the_plant() -> None:
     effective = _effective([_constant(90.0)], vmin=1200.0, vmax=100.0)
     with pytest.raises(ValueError, match=rf"plant {_CODE}: .*volume_minimo"):
         plant_stage_volumes(effective, _CODE)
+
+
+def _stage_volume(volume_hm3: float) -> StageVolume:
+    return StageVolume(
+        fitting_volume_hm3=volume_hm3,
+        reference_volume_hm3=volume_hm3,
+        forebay_cota_m=0.0,
+        cotvol_cota_m=0.0,
+        clamped_side=None,
+        conference_delta_m=None,
+    )
+
+
+def _stages(start: date, *hours: float) -> list[OperativeStage]:
+    """Back-to-back stages from *start*, one per entry of *hours*."""
+    stages: list[OperativeStage] = []
+    for index, stage_hours in enumerate(hours):
+        end = start + timedelta(hours=stage_hours)
+        stages.append(
+            OperativeStage(
+                index=index,
+                start_date=start,
+                end_date=end,
+                season_id=start.month - 1,
+                block_hours=(stage_hours,),
+            )
+        )
+        start = end
+    return stages
+
+
+def test_the_stages_starting_in_a_month_weigh_by_their_hours() -> None:
+    monthly = monthly_reference_volumes(
+        [_stage_volume(100.0), _stage_volume(200.0)],
+        _stages(date(2026, 3, 1), 168.0, 552.0),
+        float_digits=None,
+    )
+    assert monthly == {3: pytest.approx((168 * 100 + 552 * 200) / 720, abs=0.1)}
+
+
+def test_a_stage_counts_only_in_the_month_it_starts_in() -> None:
+    monthly = monthly_reference_volumes(
+        [_stage_volume(100.0), _stage_volume(200.0)],
+        _stages(date(2026, 10, 31), 168.0, 552.0),
+        float_digits=None,
+    )
+    assert monthly == {
+        10: pytest.approx(100.0, abs=0.1),
+        11: pytest.approx(200.0, abs=0.1),
+    }
+
+
+def test_a_month_no_stage_starts_in_is_absent() -> None:
+    monthly = monthly_reference_volumes(
+        [_stage_volume(100.0), _stage_volume(200.0)],
+        _stages(date(2026, 2, 21), 168.0, 168.0),
+        float_digits=None,
+    )
+    assert set(monthly) == {2}
+    assert 1 not in monthly
+
+
+@pytest.mark.parametrize("digits", [4, DEFAULT_FLOAT_DIGITS])
+def test_each_monthly_volume_is_rounded_as_the_case_json_is(digits: int) -> None:
+    """The rounded volume is what the JSON writer writes back unchanged."""
+    volumes = [_stage_volume(2244.0168996712086), _stage_volume(2236.8778056506017)]
+    calendar = _stages(date(2026, 3, 14), 168.0, 168.0)
+    unrounded = monthly_reference_volumes(volumes, calendar, float_digits=None)
+
+    monthly = monthly_reference_volumes(volumes, calendar, float_digits=digits)
+
+    assert monthly == {3: round_floats(unrounded[3], digits)}
+    assert round_floats(monthly, digits) == monthly
+
+
+@pytest.mark.parametrize(
+    ("volumes", "hours", "message"),
+    [
+        ([100.0], (168.0, 168.0), "1 stage volumes for a calendar of 2 stages"),
+        ([100.0, 200.0], (0.0, 0.0), "month 3 last zero hours"),
+    ],
+    ids=["length-mismatch", "zero-hours"],
+)
+def test_an_inconsistent_calendar_is_refused(
+    volumes: list[float], hours: tuple[float, ...], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        monthly_reference_volumes(
+            [_stage_volume(v) for v in volumes],
+            _stages(date(2026, 3, 1), *hours),
+            float_digits=None,
+        )

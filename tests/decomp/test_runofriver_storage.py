@@ -9,7 +9,10 @@ volume_maximo)`` band straight through for a ``D`` plant, emitting phantom
 weekly storage the plant does not have. :func:`~novomodelo_bridge.decomp.
 cadastro.effective_storage_range` collapses that band to a single point
 (``volume_referencia``) for a ``D`` plant only; every storage consumer now
-routes through it, while productivity keeps reading the full range.
+routes through it, while productivity keeps reading the full range. A plant
+with a dated ``AC COTVOL`` (``dated_cota_codes``) is the exception: its entity
+block declares the cadastro range, and a ``storage-lock`` bound holds its
+storage at the reference volume.
 
 Tier-1 only: synthetic ``_StubDadger`` doubles and a synthetic
 ``EffectiveCadastro``/calendar, no real deck.
@@ -88,9 +91,18 @@ def _hidr_frame(rows: dict[int, dict]) -> pd.DataFrame:
     return df
 
 
-def _effective(hidr: pd.DataFrame, n_stages: int = 1) -> EffectiveCadastro:
+def _effective(
+    hidr: pd.DataFrame,
+    n_stages: int = 1,
+    dated_cota_codes: frozenset[int] = frozenset(),
+) -> EffectiveCadastro:
     """No-override view of *hidr*: every accessor falls through to the base."""
-    return EffectiveCadastro(base=hidr, n_stages=n_stages, stage_varying={})
+    return EffectiveCadastro(
+        base=hidr,
+        n_stages=n_stages,
+        stage_varying={},
+        dated_cota_codes=dated_cota_codes,
+    )
 
 
 def _calendar(n_stages: int) -> list[OperativeStage]:
@@ -325,6 +337,77 @@ def test_collapse_diagnostic_counts_d_plants(caplog: pytest.LogCaptureFixture) -
         "storage range collapsed to their reference volume (volume_referencia): 2"
         in (caplog.text)
     )
+
+
+# ---------------------------------------------------------------------------
+# A plant with a dated AC COTVOL declares its cadastro range.
+# ---------------------------------------------------------------------------
+
+
+def _convert_with_dated_cota(
+    hidr: pd.DataFrame, dated_cota_codes: frozenset[int]
+) -> dict[str, dict]:
+    """``convert_hydros`` over every plant of *hidr*, entries by name."""
+    codes = tuple(int(code) for code in hidr.index)
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=codes)
+    case = make_decomp_case(
+        Path("unused"),
+        dadger=_StubDadger(_uh_frame(list(codes))),
+        hidr=hidr,
+        calendar=_calendar(2),
+    )
+    doc = convert_hydros(
+        case,
+        id_map,
+        effective=_effective(hidr, n_stages=2, dated_cota_codes=dated_cota_codes),
+        turbine_limits=flat_turbine_limits(id_map, 2),
+    )
+    return {entry["name"]: entry for entry in doc["hydros"]}
+
+
+def test_dated_cota_d_plant_declares_its_cadastro_range() -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=100.0, vmax=500.0, vol_ref=300.0, tipo_regulacao="D")}
+    )
+
+    reservoir = _convert_with_dated_cota(hidr, frozenset({1}))["PLANT"]["reservoir"]
+
+    assert reservoir["min_storage_hm3"] == pytest.approx(100.0, abs=0.1)
+    assert reservoir["max_storage_hm3"] == pytest.approx(500.0, abs=0.1)
+
+
+def test_collapse_log_leaves_out_the_dated_cota_plant(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    hidr = _hidr_frame(
+        {
+            1: _plant_row(name="DATED", vmin=100.0, vmax=500.0, vol_ref=300.0),
+            2: _plant_row(name="UNDATED", vmin=50.0, vmax=250.0, vol_ref=150.0),
+        }
+    )
+
+    with caplog.at_level(
+        logging.INFO, logger="novomodelo_bridge.decomp.converters.hydro.entity"
+    ):
+        entries = _convert_with_dated_cota(hidr, frozenset({1}))
+
+    assert entries["UNDATED"]["reservoir"] == {
+        "min_storage_hm3": 150.0,
+        "max_storage_hm3": 150.0,
+    }
+    assert (
+        "storage range collapsed to their reference volume (volume_referencia): 1"
+        in caplog.text
+    )
+
+
+def test_dated_cota_plant_with_an_inverted_cadastro_range_is_refused() -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=500.0, vmax=100.0, vol_ref=300.0, tipo_regulacao="D")}
+    )
+
+    with pytest.raises(ValueError, match=r"plant 1 \(PLANT\).*volume_minimo"):
+        _convert_with_dated_cota(hidr, frozenset({1}))
 
 
 # ---------------------------------------------------------------------------

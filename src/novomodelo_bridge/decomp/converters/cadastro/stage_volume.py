@@ -3,14 +3,15 @@
 The volume is where the base cadastro curve reaches the stage's ``COTVOL`` cota,
 with or without ``AC VOLMIN``/``VOLMAX``, which only feed a conference. Findings
 are :class:`StageVolume` fields, never emitted: the caller that sees every plant
-emits them.
+emits them. :func:`monthly_reference_volumes` folds the stage volumes into the
+plant's monthly evaporation reference volumes.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 
@@ -24,6 +25,7 @@ from novomodelo_bridge.core.tolerances import floats_differ
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
     effective_storage_range,
 )
+from novomodelo_bridge.novomodelo.case_writer import round_floats
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.converters.cadastro.effective import (
         EffectiveCadastro,
     )
+    from novomodelo_bridge.decomp.temporal import OperativeStage
 
 #: Gap in m within which two cotas name the same forebay level.
 COTA_TOLERANCE_M: float = 0.01
@@ -150,3 +153,46 @@ def plant_stage_volumes(
         except ValueError as exc:
             raise ValueError(f"plant {code}, stage {stage}: {exc}") from exc
     return tuple(stage_volumes)
+
+
+def monthly_reference_volumes(
+    stage_volumes: Sequence[StageVolume],
+    calendar: Sequence[OperativeStage],
+    *,
+    float_digits: int | None,
+) -> dict[int, float]:
+    """``{calendar month: evaporation reference volume (hm³)}``: the mean of
+    the ``reference_volume_hm3`` of the stages that start in the month,
+    weighted by stage hours, since novomodelo reads a stage's evaporation from
+    the month of its start date. A month no stage starts in is absent.
+
+    Each volume is rounded once, by :func:`round_floats` at *float_digits* as
+    the case writer rounds JSON floats (``None``: unrounded), so the
+    ``hydros.json`` value and a parquet row written from this same float stay
+    equal after the JSON is written.
+
+    Raises:
+        ValueError: *stage_volumes* and *calendar* differ in length, or the
+            stages starting in a month last zero hours.
+    """
+    if len(stage_volumes) != len(calendar):
+        raise ValueError(
+            f"{len(stage_volumes)} stage volumes for a calendar of "
+            f"{len(calendar)} stages"
+        )
+    hours: dict[int, float] = {}
+    weighted: dict[int, float] = {}
+    for volume, stage in zip(stage_volumes, calendar, strict=True):
+        month = stage.start_date.month
+        hours[month] = hours.get(month, 0.0) + stage.total_hours
+        weighted[month] = (
+            weighted.get(month, 0.0) + stage.total_hours * volume.reference_volume_hm3
+        )
+    monthly: dict[int, float] = {}
+    for month, total_hours in hours.items():
+        if total_hours == 0.0:
+            raise ValueError(f"the stages starting in month {month} last zero hours")
+        monthly[month] = weighted[month] / total_hours
+    if float_digits is None:
+        return monthly
+    return cast("dict[int, float]", round_floats(monthly, float_digits))

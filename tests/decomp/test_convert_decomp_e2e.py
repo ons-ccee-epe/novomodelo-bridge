@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import shutil
+from calendar import monthrange
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -27,9 +29,15 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core import emission_checks
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.errors import FieldParseError
+from novomodelo_bridge.core.hydro_geometry import AREA_PLATEAU_HM3
+from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters import bounds as bounds_conv
-from novomodelo_bridge.decomp.converters.cadastro import build_effective_cadastro
+from novomodelo_bridge.decomp.converters.cadastro import (
+    build_effective_cadastro,
+    monthly_reference_volumes,
+    plant_stage_volumes,
+)
 from novomodelo_bridge.decomp.converters.hydro import converted_initial_volumes
 from novomodelo_bridge.decomp.converters.penalties import FICTITIOUS_EXCHANGE_FACTOR
 from novomodelo_bridge.decomp.fcf.bootstrap import bootstrap_terminal_manifest
@@ -41,7 +49,7 @@ from novomodelo_bridge.decomp.fcf.coupling import (
 from novomodelo_bridge.decomp.fcf.importer import _patch_policy_boundary
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.decomp.pipeline import FcfInputs, convert_decomp_case
-from novomodelo_bridge.novomodelo.case_writer import CaseWriter
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
 from novomodelo_bridge.novomodelo.readers import read_novomodelo_hydro_block_operation
 from tests._fcf_fixtures import (
     make_boundary_cuts,
@@ -49,6 +57,7 @@ from tests._fcf_fixtures import (
     synthetic_roundtrip,
 )
 from tests.conftest import (
+    DECOMP_MINI_DECK,
     FloatDigitsKwargs,
     case_json_floats,
     geometry_gaps,
@@ -56,6 +65,11 @@ from tests.conftest import (
     requires_novomodelo_python,
     requires_writer_binding,
     write_filling_overlay,
+)
+from tests.core.test_hydro_geometry import (
+    _enclosing_interval,
+    _mirrored_area,
+    _mirrored_area_slope,
 )
 
 if TYPE_CHECKING:
@@ -108,6 +122,8 @@ _RAISED_CD_3 = (
 #: DECOMP plant codes: BELO MONTE carries a converted ``tailrace_flow``; P. ESTRELA is an
 #: FPHA plant without one.
 _BELO_MONTE, _PORTO_ESTRELA = 288, 135
+#: DECOMP plant codes with a dated ``AC COTVOL``, as BELO MONTE.
+_JIRAU, _SANTO_ANTONIO, _PIMENTAL = 285, 287, 314
 
 
 def _deck_with_lines(
@@ -369,6 +385,314 @@ def test_decomp_mini_deck_writes_json_floats_at_requested_digits(
     floats = case_json_floats(dst)
     assert floats
     assert all(value == float(f"{value:.{digits}g}") for value in floats)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "digits"),
+    [({"float_digits": 17}, 17), ({}, DEFAULT_FLOAT_DIGITS)],
+    ids=["17", "default"],
+)
+def test_decomp_mini_deck_reads_back_each_dated_cotvol_monthly_volume_unchanged(
+    decomp_mini_deck: Path,
+    decomp_mini_case: DecompCase,
+    tmp_path: Path,
+    kwargs: FloatDigitsKwargs,
+    digits: int,
+) -> None:
+    """``hydros.json`` holds, read back from disk, the very float
+    ``monthly_reference_volumes`` gives at the writer's precision, which a
+    parquet row written from that volume holds too."""
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, **kwargs)
+    effective, _ = build_effective_cadastro(
+        decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
+    )
+    hydros = {hydro["id"]: hydro for hydro in _hydros(dst)}
+
+    checked: list[int] = []
+    for code in sorted(effective.dated_cota_codes):
+        evaporation = hydros[decomp_mini_case.id_map.hydro_id(code)].get("evaporation")
+        if evaporation is None:
+            continue
+        monthly = monthly_reference_volumes(
+            plant_stage_volumes(effective, code),
+            decomp_mini_case.calendar,
+            float_digits=digits,
+        )
+        written = evaporation["reference_volumes_hm3"]
+        assert {month: written[month - 1] for month in monthly} == monthly
+        checked.append(code)
+    assert checked
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"float_digits": 17}, {}, {"float_digits": 9}],
+    ids=["17", "default", "9"],
+)
+def test_decomp_mini_deck_reads_each_dated_cotvol_monthly_volume_on_an_area_plateau(
+    decomp_mini_deck: Path,
+    decomp_mini_case: DecompCase,
+    tmp_path: Path,
+    kwargs: FloatDigitsKwargs,
+) -> None:
+    """Read back from disk, the evaporation reference volume a dated ``AC
+    COTVOL`` plant's ``hydros.json`` entry holds for each month a stage starts
+    in lies on two ``hydro_geometry.parquet`` rows ``AREA_PLATEAU_HM3`` apart at
+    one area, where novomodelo reads a zero area slope and the plant's area."""
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, **kwargs)
+    effective, _ = build_effective_cadastro(
+        decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
+    )
+    hydros = {hydro["id"]: hydro for hydro in _hydros(dst)}
+    geometry = pq.read_table(dst / "system" / "hydro_geometry.parquet").to_pandas()
+    months = {stage.start_date.month for stage in decomp_mini_case.calendar}
+
+    checked: list[int] = []
+    for code in sorted(effective.dated_cota_codes):
+        hydro_id = decomp_mini_case.id_map.hydro_id(code)
+        evaporation = hydros[hydro_id].get("evaporation")
+        if evaporation is None:
+            continue
+        rows = geometry[geometry["hydro_id"] == hydro_id]
+        volumes = rows["volume_hm3"].tolist()
+        areas = rows["area_km2"].tolist()
+        base = effective.base.loc[code]
+        vc = [float(base[f"a{i}_volume_cota"]) for i in range(5)]
+        ca = [float(base[f"a{i}_cota_area"]) for i in range(5)]
+        for month in months:
+            reference = evaporation["reference_volumes_hm3"][month - 1]
+            lo, hi = _enclosing_interval(volumes, reference)
+            assert volumes[lo] <= reference < volumes[hi]
+            assert volumes[hi] - volumes[lo] == pytest.approx(
+                AREA_PLATEAU_HM3, abs=1e-9
+            )
+            assert _mirrored_area_slope(volumes, areas, reference) == 0.0
+            assert _mirrored_area(volumes, areas, reference) == pytest.approx(
+                evaluate_cota(ca, evaluate_cota(vc, reference)), abs=0.1
+            )
+        checked.append(code)
+    assert checked
+
+
+def _evaporation_models_by_stage(out: Path) -> dict[int, dict[int, dict]]:
+    """novomodelo's resolved evaporation model rows in the run output *out*,
+    by hydro id and then study stage id."""
+    by_hydro: dict[int, dict[int, dict]] = {}
+    for row in pq.read_table(
+        out / "hydro_models" / "evaporation_models.parquet"
+    ).to_pylist():
+        by_hydro.setdefault(row["hydro_id"], {})[row["stage_id"]] = row
+    return by_hydro
+
+
+@requires_novomodelo_python
+@pytest.mark.parametrize("kwargs", [{}, {"float_digits": 17}], ids=["default", "17"])
+def test_dated_cotvol_evaporation_reads_the_monthly_plateau(
+    decomp_mini_deck: Path,
+    decomp_mini_case: DecompCase,
+    tmp_path: Path,
+    kwargs: FloatDigitsKwargs,
+) -> None:
+    """novomodelo resolves every study stage of a dated ``AC COTVOL`` plant's
+    evaporation at the ``hydros.json`` reference volume of the stage's start
+    month, with a zero volume slope and an intercept of ``k`` times the
+    ``hydro_geometry.parquet`` area there."""
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+    import novomodelo.run
+
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True, **kwargs)
+    result = novomodelo.io.validate(str(dst))
+    assert result["valid"] is True
+    assert result["errors"] == []
+    config_path = dst / "config.json"
+    config = json.loads(config_path.read_text())
+    config["training"]["stopping_rules"] = [{"type": "iteration_limit", "limit": 2}]
+    config_path.write_text(json.dumps(config))
+    out = tmp_path / "out"
+    novomodelo.run.run(str(dst), output_dir=str(out))
+
+    effective, _ = build_effective_cadastro(
+        decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
+    )
+    hydros = {hydro["id"]: hydro for hydro in _hydros(dst)}
+    stages = json.loads((dst / "stages.json").read_text(encoding="utf-8"))["stages"]
+    stage_starts = {
+        stage["id"]: date.fromisoformat(stage["start_date"]) for stage in stages
+    }
+    geometry = pq.read_table(dst / "system" / "hydro_geometry.parquet").to_pandas()
+    models = _evaporation_models_by_stage(out)
+
+    checked: list[int] = []
+    for code in sorted(effective.dated_cota_codes):
+        hydro_id = decomp_mini_case.id_map.hydro_id(code)
+        evaporation = hydros[hydro_id].get("evaporation")
+        if evaporation is None or not any(
+            evaporation["coefficients_mm"][start.month - 1]
+            for start in stage_starts.values()
+        ):
+            continue
+        rows = geometry[geometry["hydro_id"] == hydro_id]
+        volumes, areas = rows["volume_hm3"].tolist(), rows["area_km2"].tolist()
+        assert models[hydro_id].keys() == stage_starts.keys(), f"plant {code}"
+        for stage_id, start in stage_starts.items():
+            model = models[hydro_id][stage_id]
+            reference = evaporation["reference_volumes_hm3"][start.month - 1]
+            # mm over km² per month -> m³/s: the calendar month's hours, not the
+            # stage's (novomodelo's evaporation.rs::hours_in_calendar_month).
+            k = evaporation["coefficients_mm"][start.month - 1] / (
+                3.6 * 24 * monthrange(start.year, start.month)[1]
+            )
+            where = f"plant {code}, stage {stage_id}"
+            assert model["volume_slope_m3s_per_hm3"] == pytest.approx(0.0, abs=1e-12), (
+                where
+            )
+            assert model["reference_volume_hm3"] == reference, where
+            assert _mirrored_area_slope(volumes, areas, reference) == 0.0, where
+            assert model["intercept_m3s"] == pytest.approx(
+                k * _mirrored_area(volumes, areas, reference), rel=1e-6
+            ), where
+        checked.append(code)
+    assert checked, "no dated AC COTVOL plant evaporates in a study stage's month"
+
+
+def _stage_models_by_code(dst: Path, case: DecompCase) -> dict[int, list[dict]]:
+    """Each plant's model entry per stage, by plant code, read back from
+    *dst*'s ``hydro_production_models.json``."""
+    codes = {case.id_map.hydro_id(code): code for code in case.id_map.hydro_codes}
+    n_stages = len(case.calendar)
+    by_code: dict[int, list[dict]] = {}
+    for model in json.loads(
+        (dst / "system" / "hydro_production_models.json").read_text(encoding="utf-8")
+    )["production_models"]:
+        entries: list[dict] = []
+        for stage_range in model["stage_ranges"]:
+            end = stage_range.pop("end_stage_id")
+            start = stage_range.pop("start_stage_id")
+            last = n_stages - 1 if end is None else end
+            entries.extend([stage_range] * (last - start + 1))
+        assert len(entries) == n_stages
+        by_code[codes[model["hydro_id"]]] = entries
+    return by_code
+
+
+def test_decomp_mini_deck_fits_each_dated_cotvol_plant_at_its_stage_volume(
+    decomp_mini_deck: Path, decomp_mini_case: DecompCase, tmp_path: Path
+) -> None:
+    """Read back from disk, every stage of a dated ``AC COTVOL`` plant is fit
+    over a one-point window at its ``plant_stage_volumes`` volume and
+    references that volume: JIRAU off its initial volume, BELO MONTE at a
+    second volume from the stage its ``COTVOL`` changes."""
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True)
+    effective, _ = build_effective_cadastro(
+        decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
+    )
+    models = _stage_models_by_code(dst, decomp_mini_case)
+
+    assert effective.dated_cota_codes == {
+        _JIRAU,
+        _SANTO_ANTONIO,
+        _BELO_MONTE,
+        _PIMENTAL,
+    }
+    for code in sorted(effective.dated_cota_codes):
+        for entry, volume in zip(
+            models[code], plant_stage_volumes(effective, code), strict=True
+        ):
+            assert entry["model"] == "fpha"
+            assert entry["fpha_config"]["fitting_window"] == {
+                "volume_min_hm3": pytest.approx(volume.fitting_volume_hm3, abs=1e-9),
+                "volume_max_hm3": pytest.approx(volume.fitting_volume_hm3, abs=1e-9),
+            }
+            assert entry["reference_volume"] == {
+                "volume_hm3": pytest.approx(volume.reference_volume_hm3, abs=1e-9)
+            }
+    initial = converted_initial_volumes(decomp_mini_case, effective=effective)
+    assert models[_JIRAU][0]["reference_volume"]["volume_hm3"] != pytest.approx(
+        initial[_JIRAU], abs=0.1
+    )
+    assert len({e["reference_volume"]["volume_hm3"] for e in models[_BELO_MONTE]}) == 2
+
+
+#: ``MP 285`` (JIRAU) with a zero maintenance factor on stage 0, which zeroes the
+#: stage's turbined-flow limit.
+_JIRAU_STAGE_0_OUTAGE = (
+    "MP  285  0.9800.9800.9801.000\n",
+    "MP  285  0.0000.9800.9801.000\n",
+)
+#: ``AC PROESP`` zeroing SANTO ANTONIO's specific productivity, which takes it
+#: off the FPHA set, after its first ``AC COTVOL`` record.
+_SANTO_ANTONIO_COTVOL = (
+    "AC  287  COTVOL        1          71.30                              MAR  1 2026"
+)
+_SANTO_ANTONIO_ZERO_PROESP = ("AC  287  PROESP       0.00000",)
+
+
+@pytest.fixture(scope="module")
+def dated_cotvol_without_fpha_stages(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, DecompCase]:
+    """The mini deck with JIRAU out of service on stage 0 and SANTO ANTONIO
+    off the FPHA set, converted, and the edited deck parsed."""
+    root = tmp_path_factory.mktemp("dated_cotvol_without_fpha_stages")
+    deck = _deck_with_lines(
+        DECOMP_MINI_DECK, root, _SANTO_ANTONIO_COTVOL, _SANTO_ANTONIO_ZERO_PROESP
+    )
+    dadger = deck / "dadger.rv2"
+    text = dadger.read_text(encoding="latin-1")
+    available, outage = _JIRAU_STAGE_0_OUTAGE
+    assert text.count(available) == 1
+    dadger.write_text(text.replace(available, outage), encoding="latin-1")
+    dst = root / "converted"
+    convert_decomp_case(deck, dst, force=True)
+    return dst, DecompCase.from_directory(deck)
+
+
+def test_dated_cotvol_constant_productivity_stages_reference_the_stage_volume(
+    dated_cotvol_without_fpha_stages: tuple[Path, DecompCase],
+) -> None:
+    """Read back from disk, JIRAU's stage-0 outage model and every stage of
+    SANTO ANTONIO, off the FPHA set, reference the stage's ``COTVOL`` volume."""
+    dst, case = dated_cotvol_without_fpha_stages
+    effective, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
+    models = _stage_models_by_code(dst, case)
+
+    jirau = plant_stage_volumes(effective, _JIRAU)[0]
+    assert models[_JIRAU][0] == {
+        "model": "constant_productivity",
+        "productivity_mw_per_m3s": 0.0,
+        "reference_volume": {
+            "volume_hm3": pytest.approx(jirau.reference_volume_hm3, abs=1e-9)
+        },
+    }
+    assert models[_JIRAU][1]["model"] == "fpha"
+    assert _SANTO_ANTONIO in effective.dated_cota_codes
+    for entry, volume in zip(
+        models[_SANTO_ANTONIO],
+        plant_stage_volumes(effective, _SANTO_ANTONIO),
+        strict=True,
+    ):
+        assert entry == {
+            "model": "constant_productivity",
+            "reference_volume": {
+                "volume_hm3": pytest.approx(volume.reference_volume_hm3, abs=1e-9)
+            },
+        }
+
+
+@requires_novomodelo_python
+def test_dated_cotvol_constant_productivity_stages_validate(
+    dated_cotvol_without_fpha_stages: tuple[Path, DecompCase],
+) -> None:
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    dst, _ = dated_cotvol_without_fpha_stages
+    result = novomodelo.io.validate(str(dst))
+    assert result["valid"] is True
+    assert result["errors"] == []
 
 
 _BUS_DEFICIT_OVERRIDES = "constraints/penalty_overrides_bus_deficit.parquet"

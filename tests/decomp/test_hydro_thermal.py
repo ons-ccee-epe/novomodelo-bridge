@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections import Counter
 from datetime import date
@@ -17,7 +18,11 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.decomp.case import DecompCase
-from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+from novomodelo_bridge.decomp.converters.cadastro import (
+    EffectiveCadastro,
+    monthly_reference_volumes,
+    plant_stage_volumes,
+)
 from novomodelo_bridge.decomp.converters.hydro import (
     TurbineLimits,
     _build_split_unit_groups,
@@ -46,6 +51,7 @@ from novomodelo_bridge.decomp.filling import (
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import build_operative_calendar
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS
 from tests.conftest import make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
 
@@ -796,6 +802,122 @@ class TestEvaporationReference:
     def test_linear_model_without_a_reference_is_refused(self) -> None:
         with pytest.raises(FieldParseError, match="EV record"):
             _convert_evaporating_hydros(SimpleNamespace(modelo=1, volume_referencia=""))
+
+
+#: UP_RES's dated ``AC COTVOL`` cota at each stage (m). Its base curve rises
+#: 1 m per 100 hm³ from 100 m at 0 hm³, so the stages sit near 234.5, 345.67
+#: (both starting in July) and 412.34 hm³ (August).
+_DATED_COTAS = (102.345, 103.4567, 104.1234)
+_JULY, _AUGUST = 7, 8
+_DATED_REFERENCE_HM3 = 320.0
+
+
+def _dated_cotvol_case(ev: object | None) -> tuple[DecompCase, EffectiveCadastro]:
+    """UP_RES with a dated ``AC COTVOL`` and MID_RES without one, both evaporating."""
+    hidr = _evaporating_hidr()
+    hidr.loc[1, "a1_volume_cota"] = 0.01
+    for i in range(5):
+        hidr[f"a{i}_cota_area"] = 0.0
+    hidr["volume_referencia"] = _DATED_REFERENCE_HM3
+    uh = _evaporating_uh(25.0)
+    uh["evaporacao"] = [1, 1, 0, 0]
+    effective = EffectiveCadastro(
+        base=hidr,
+        n_stages=3,
+        stage_varying={},
+        cota_polynomials={
+            1: tuple((cota, 0.0, 0.0, 0.0, 0.0) for cota in _DATED_COTAS)
+        },
+        dated_cota_codes=frozenset({1}),
+    )
+    return _case(_StubDadger(uh=uh, ev=ev), hidr), effective
+
+
+def _convert_dated_cotvol_hydros(
+    case: DecompCase,
+    effective: EffectiveCadastro,
+    float_digits: int | None = DEFAULT_FLOAT_DIGITS,
+) -> tuple[dict[str, dict], list[dx.Diagnostic]]:
+    with dx.collect() as collected:
+        doc = convert_hydros(
+            case,
+            _ID_MAP,
+            effective=effective,
+            turbine_limits=flat_turbine_limits(_ID_MAP, 3),
+            float_digits=float_digits,
+        )
+    return {h["name"]: h for h in doc["hydros"]}, collected
+
+
+class TestDatedCotvolEvaporationReference:
+    """A plant with a dated ``AC COTVOL`` is linearized, in each month a stage
+    starts in, at that month's stage volume; the other plants keep the ``EV``
+    reference."""
+
+    @pytest.mark.parametrize("float_digits", [None, 4, DEFAULT_FLOAT_DIGITS])
+    def test_a_stage_month_reads_its_monthly_volume_and_the_others_the_ev_reference(
+        self, float_digits: int | None
+    ) -> None:
+        case, effective = _dated_cotvol_case(
+            SimpleNamespace(modelo=1, volume_referencia="INI")
+        )
+        monthly = monthly_reference_volumes(
+            plant_stage_volumes(effective, 1), case.calendar, float_digits=float_digits
+        )
+
+        hydros, _ = _convert_dated_cotvol_hydros(case, effective, float_digits)
+
+        volumes = hydros["UP_RES"]["evaporation"]["reference_volumes_hm3"]
+        assert set(monthly) == {_JULY, _AUGUST}
+        assert volumes[_JULY - 1] == monthly[_JULY]
+        assert volumes[_AUGUST - 1] == monthly[_AUGUST]
+        assert volumes[_JULY - 1] == pytest.approx((234.5 + 345.67) / 2, abs=0.1)
+        assert volumes[_AUGUST - 1] == pytest.approx(412.34, abs=0.1)
+        others = [v for month, v in enumerate(volumes, 1) if month not in monthly]
+        # UP_RES's INI reference: 100 + 25% of (500 - 100) hm³.
+        assert others == [200.0] * 10
+        # MID_RES's INI reference: 100% of its range, 250 hm³.
+        assert hydros["MID_RES"]["evaporation"]["reference_volumes_hm3"] == [250.0] * 12
+
+    def test_without_an_ev_reference_the_other_months_read_the_reference_volume(
+        self,
+    ) -> None:
+        case, effective = _dated_cotvol_case(None)
+
+        hydros, _ = _convert_dated_cotvol_hydros(case, effective)
+
+        volumes = hydros["UP_RES"]["evaporation"]["reference_volumes_hm3"]
+        others = [
+            v for month, v in enumerate(volumes, 1) if month not in (_JULY, _AUGUST)
+        ]
+        assert len(volumes) == 12
+        assert others == [_DATED_REFERENCE_HM3] * 10
+        assert "reference_volumes_hm3" not in hydros["MID_RES"]["evaporation"]
+
+    def test_the_dated_cotvol_leaves_the_evaporation_coefficients_unchanged(
+        self,
+    ) -> None:
+        case, effective = _dated_cotvol_case(None)
+        undated = dataclasses.replace(effective, dated_cota_codes=frozenset())
+
+        dated_hydros, _ = _convert_dated_cotvol_hydros(case, effective)
+        undated_hydros, _ = _convert_dated_cotvol_hydros(case, undated)
+
+        assert (
+            dated_hydros["UP_RES"]["evaporation"]["coefficients_mm"]
+            == undated_hydros["UP_RES"]["evaporation"]["coefficients_mm"]
+        )
+
+    def test_outside_the_lp_lists_only_the_plants_without_a_dated_cotvol(
+        self,
+    ) -> None:
+        case, effective = _dated_cotvol_case(None)
+
+        _, collected = _convert_dated_cotvol_hydros(case, effective)
+
+        (finding,) = [d for d in collected if d.code == "decomp-evaporation-outside-lp"]
+        assert finding.table is not None
+        assert finding.table.rows == [[2, "MID_RES"]]
 
 
 class TestNwPlants:

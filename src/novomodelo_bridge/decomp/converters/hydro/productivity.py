@@ -245,10 +245,12 @@ def convert_production_models(
 
     A plant in *stage_models* (``{code: model entry per study stage}``, built by
     the pipeline: an ``fpha`` entry with its ``fpha_config`` and
-    ``reference_volume``, or :func:`outage_stage_model`) gets one stage range per
-    run of equal entries, the last open-ended. Every other converted plant keeps
-    one open-ended ``constant_productivity`` range, its ρ_eq riding in
-    ``hydro_energy_productivity.parquet``.
+    ``reference_volume``, :func:`outage_stage_model`, or a
+    ``constant_productivity`` entry, the last two carrying a
+    ``reference_volume`` for a plant with a dated ``AC COTVOL``) gets one stage
+    range per run of equal entries, the last open-ended. Every other converted
+    plant keeps one open-ended ``constant_productivity`` range, its ρ_eq riding
+    in ``hydro_energy_productivity.parquet``.
     """
     stage_models = stage_models or {}
     models: list[dict] = []

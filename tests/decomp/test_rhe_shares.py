@@ -14,10 +14,13 @@ from novomodelo_bridge.core.stored_energy import cascade_share
 from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
 from novomodelo_bridge.decomp.converters.rhe_shares import (
     RheShare,
+    build_rhe_shares,
     energy_chain_next,
     ez_cap_unmodeled_stages,
+    is_stored_energy_reservoir,
     read_ez_fractions,
 )
+from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.decomp.test_rhe import _hidr_frame, _hydro_row
 
 
@@ -112,3 +115,29 @@ def test_energy_chain_next_link_to_the_sink_ends_the_chain() -> None:
 def test_energy_chain_next_rejects_a_link_outside_hidr() -> None:
     with pytest.raises(ValueError, match="plant 1's AC JUSENA names plant 77"):
         energy_chain_next(_chain_cadastro({1: (77,)}), 1, {1, 5})
+
+
+def test_dated_cota_run_of_river_plant_has_no_share_of_its_ree() -> None:
+    """A ``D`` plant with a dated ``AC COTVOL`` declares its whole cadastro
+    range in ``hydros.json``, yet stores no energy in the REE it shares with a
+    reservoir."""
+    effective = EffectiveCadastro(
+        base=_hidr_frame(
+            {
+                5: _hydro_row(tipo_regulacao="M"),
+                7: _hydro_row(
+                    tipo_regulacao="D", volume_minimo=100.0, volume_maximo=900.0
+                ),
+            }
+        ),
+        n_stages=1,
+        stage_varying={},
+        dated_cota_codes=frozenset({7}),
+    )
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(5, 7))
+
+    shares = build_rhe_shares(effective, id_map, {5: 1, 7: 1}, {})
+
+    assert not is_stored_energy_reservoir(effective, 7)
+    assert [s.share.hydro_id for s in shares.by_ree[1]] == [id_map.hydro_id(5)]
+    assert shares.couplings == []

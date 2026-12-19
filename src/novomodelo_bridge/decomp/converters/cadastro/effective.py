@@ -307,6 +307,11 @@ def storage_envelope(effective: EffectiveCadastro, code: int) -> tuple[float, fl
     declares as its default storage bounds;
     :func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds` emits a
     per-stage override wherever a stage's effective bounds differ from it.
+    A plant in :attr:`EffectiveCadastro.dated_cota_codes` (dated ``AC
+    COTVOL``) is the exception: its ``reservoir`` block declares the base
+    ``(volume_minimo, volume_maximo)`` range instead, and that emitter holds
+    its storage at ``volume_referencia`` with a ``storage-lock`` contribution
+    at every stage.
     """
     ranges = [
         effective_storage_range(effective, code, stage_index)

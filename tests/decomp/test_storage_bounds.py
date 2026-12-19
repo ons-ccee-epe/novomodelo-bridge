@@ -15,6 +15,8 @@ to the envelope emits no contribution and simply inherits it from the entity
 ``convert_storage_bounds`` returns ``list[BoundContribution]`` (the bounds
 accumulator's contribution type) instead of a ``pa.Table`` — the accumulator,
 not this emitter, fans contributions into the ``hydro_bounds`` parquet rows.
+A plant with a dated ``AC COTVOL`` (``dated_cota_codes``) instead contributes
+a ``storage-lock`` at its reference volume at every stage.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import pandas as pd
 import pytest
 from idecomp.decomp import Dadger
 
+from novomodelo_bridge.decomp import bounds_accumulator
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.bounds import (
     convert_irrigation_withdrawal,
@@ -142,6 +145,103 @@ def test_convert_storage_bounds_no_stage_varying_volumes_emits_no_contributions(
         _case(None, calendar), id_map, effective=no_override
     )
     assert contributions == []
+
+
+# ---------------------------------------------------------------------------
+# Dated AC COTVOL — storage held at the reference volume
+# ---------------------------------------------------------------------------
+
+_VOL_REF = 60.0
+
+
+def _dated_cota_cadastro() -> EffectiveCadastro:
+    """Plant 1: run-of-river with a dated ``AC COTVOL``, range 20..100 around
+    its reference volume; plant 2: the same range outside the selection, its
+    ceiling raised at stage 2."""
+    plant = {
+        "volume_minimo": 20.0,
+        "volume_maximo": 100.0,
+        "volume_referencia": _VOL_REF,
+    }
+    base = pd.DataFrame(
+        {
+            1: {**plant, "tipo_regulacao": "D"},
+            2: {**plant, "tipo_regulacao": "M"},
+        }
+    ).T
+    base.index.name = "codigo_usina"
+    return EffectiveCadastro(
+        base=base,
+        n_stages=3,
+        stage_varying={(2, "volume_maximo"): (100.0, 100.0, 250.0)},
+        dated_cota_codes=frozenset({1}),
+    )
+
+
+_TWO_PLANT_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, 2))
+
+
+def _dated_cota_contributions(
+    calendar: list[OperativeStage],
+) -> list[bounds_accumulator.BoundContribution]:
+    return convert_storage_bounds(
+        _case(None, calendar), _TWO_PLANT_ID_MAP, effective=_dated_cota_cadastro()
+    )
+
+
+def test_dated_cota_plant_locks_storage_at_the_reference_volume_every_stage(
+    calendar: list[OperativeStage],
+) -> None:
+    hydro_id = _TWO_PLANT_ID_MAP.hydro_id(1)
+    locks = [c for c in _dated_cota_contributions(calendar) if c.entity_id == hydro_id]
+
+    assert [c.stage_id for c in locks] == [0, 1, 2]
+    for lock in locks:
+        assert lock.family == "hydro"
+        assert lock.contributor == "storage-lock"
+        assert lock.axis == "storage"
+        assert lock.block_id is None
+        assert lock.lower == pytest.approx(_VOL_REF, abs=0.1)
+        assert lock.upper == pytest.approx(_VOL_REF, abs=0.1)
+
+
+def test_dated_cota_lock_resolves_to_a_pinned_storage_row_per_stage(
+    calendar: list[OperativeStage],
+) -> None:
+    rows = bounds_accumulator.resolve(
+        _dated_cota_contributions(calendar), {stage.index: 1 for stage in calendar}
+    )
+    hydro = bounds_accumulator.build_bound_tables(rows).hydro.to_pylist()
+
+    hydro_id = _TWO_PLANT_ID_MAP.hydro_id(1)
+    pinned = {
+        row["stage_id"]: (row["min_storage_hm3"], row["max_storage_hm3"])
+        for row in hydro
+        if row["hydro_id"] == hydro_id
+    }
+    assert sorted(pinned) == [0, 1, 2]
+    for lower, upper in pinned.values():
+        assert lower == pytest.approx(_VOL_REF, abs=0.1)
+        assert upper == pytest.approx(_VOL_REF, abs=0.1)
+
+
+def test_plant_outside_dated_cota_codes_gets_no_storage_lock(
+    calendar: list[OperativeStage],
+) -> None:
+    hydro_id = _TWO_PLANT_ID_MAP.hydro_id(2)
+    others = [c for c in _dated_cota_contributions(calendar) if c.entity_id == hydro_id]
+
+    assert [(c.stage_id, c.contributor) for c in others] == [
+        (0, "storage-envelope"),
+        (1, "storage-envelope"),
+    ]
+
+
+def test_storage_lock_is_reported_as_the_reference_volume() -> None:
+    assert (
+        bounds_accumulator.bound_source_label("storage-lock")
+        == "reference volume (hidr.dat)"
+    )
 
 
 # ---------------------------------------------------------------------------

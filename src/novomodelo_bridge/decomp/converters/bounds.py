@@ -229,27 +229,50 @@ def convert_storage_bounds(
     *,
     effective: EffectiveCadastro,
 ) -> list[BoundContribution]:
-    """Sparse per-stage storage contributions wherever a stage tightens the envelope.
+    """Per-stage storage contributions: envelope overrides and storage locks.
 
-    For each operated hydro *code*, the outer envelope is ``storage_envelope(effective,
-    code)`` — the widest floor/ceiling the plant's per-stage volumes ever
-    reach, and the default the entity ``reservoir`` block
-    declares. A stage whose effective range (:func:`~novomodelo_bridge.decomp.
-    cadastro.effective_storage_range`) differs from that envelope (past float
-    noise) contributes a stage-level (``block_id = None``) override; a stage
-    equal to the envelope contributes nothing and simply inherits it. A plant
-    with no temporal ``VOLMIN``/``VOLMAX`` override never differs from its own
-    envelope, so it contributes nothing at all — and neither does a
-    run-of-river (``D``) plant, whose per-stage range is already the same
-    single-point collapse as its envelope. Storage is a
-    stage-level axis (``block_eligible=False``), so no ``block_id`` is ever
-    emitted here.
+    For each operated hydro *code* outside ``effective.dated_cota_codes``, the
+    outer envelope is ``storage_envelope(effective, code)`` — the widest
+    floor/ceiling the plant's per-stage volumes ever reach, and the default
+    the entity ``reservoir`` block declares. A stage whose effective range
+    (:func:`~novomodelo_bridge.decomp.converters.cadastro.effective_storage_range`)
+    differs from that envelope (past float noise) contributes a stage-level
+    (``block_id = None``) override; a stage equal to the envelope contributes
+    nothing and simply inherits it. A plant with no temporal
+    ``VOLMIN``/``VOLMAX`` override never differs from its own envelope, so it
+    contributes nothing at all — and neither does such a run-of-river (``D``)
+    plant, whose per-stage range is already the same single-point collapse as
+    its envelope. Storage is a stage-level axis (``block_eligible=False``),
+    so no ``block_id`` is ever emitted here.
+
+    A plant in ``dated_cota_codes`` (dated ``AC COTVOL``), a ``D`` plant
+    included, declares its base cadastro range in the entity ``reservoir``
+    block instead, so it contributes a ``storage-lock`` with both sides at
+    ``volume_referencia`` at every stage, whatever its envelope: the lock
+    holds its storage, while the wide range only bounds the FPHA fitting
+    window.
     """
     calendar = case.calendar
     contributions: list[BoundContribution] = []
     for code in id_map.operated_hydro_codes:
-        env_min, env_max = storage_envelope(effective, code)
         hydro_id = id_map.hydro_id(code)
+        if code in effective.dated_cota_codes:
+            vol_ref = float(effective.base.loc[code, "volume_referencia"])
+            contributions.extend(
+                BoundContribution(
+                    family="hydro",
+                    entity_id=hydro_id,
+                    stage_id=stage_index,
+                    block_id=None,
+                    axis="storage",
+                    lower=vol_ref,
+                    upper=vol_ref,
+                    contributor="storage-lock",
+                )
+                for stage_index in range(len(calendar))
+            )
+            continue
+        env_min, env_max = storage_envelope(effective, code)
         for stage_index in range(len(calendar)):
             vmin, vmax = effective_storage_range(effective, code, stage_index)
             if not (floats_differ(vmin, env_min) or floats_differ(vmax, env_max)):

@@ -9,13 +9,27 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
-from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro, MachineSet
+from novomodelo_bridge.core.hydro_geometry import (
+    AREA_PLATEAU_HM3,
+    BREAKPOINT_DEDUP_HM3,
+    VHA_CURVE_POINTS,
+    invert_forebay_cota,
+)
+from novomodelo_bridge.core.productivity import evaluate_cota
+from novomodelo_bridge.decomp.converters.cadastro import (
+    EffectiveCadastro,
+    MachineSet,
+    StageVolume,
+    monthly_reference_volumes,
+    plant_stage_volumes,
+)
 from novomodelo_bridge.decomp.converters.fpha import (
     VolumeWindowRule,
     convert_hydro_geometry,
@@ -30,7 +44,17 @@ from novomodelo_bridge.decomp.converters.fpha import (
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS
 from tests.conftest import make_decomp_case
+from tests.core.test_hydro_geometry import (
+    _enclosing_interval,
+    _mirrored_area,
+    _mirrored_area_slope,
+    _mirrored_forebay_height,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 def _plant_row(
@@ -398,6 +422,36 @@ def test_fpha_config_carries_the_spillage_range_only_when_there_is_one() -> None
     )
 
 
+def test_fpha_config_fits_at_the_pinned_volume_instead_of_the_band() -> None:
+    windows = VolumeWindowRule.from_fp(None, {1: 50.0}, weekly_stages=2)
+    effective = _gauged_effective(12)
+    banded = fpha_config(effective, _MLT, 1, 0, windows, turbined_fit_max_m3s=250.0)
+    assert (
+        fpha_config(
+            effective,
+            _MLT,
+            1,
+            0,
+            windows,
+            turbined_fit_max_m3s=250.0,
+            pinned_volume_hm3=None,
+        )
+        == banded
+    )
+    assert fpha_config(
+        effective,
+        _MLT,
+        1,
+        0,
+        windows,
+        turbined_fit_max_m3s=250.0,
+        pinned_volume_hm3=312.5,
+    ) == {
+        **banded,
+        "fitting_window": {"volume_min_hm3": 312.5, "volume_max_hm3": 312.5},
+    }
+
+
 def test_mlt_absent_diagnostic_is_a_warning_naming_the_plant_count() -> None:
     diagnostic = mlt_absent_diagnostic(3)
     assert diagnostic.severity is Severity.WARNING
@@ -559,7 +613,7 @@ def test_convert_hydro_geometry_samples_vha_curve() -> None:
     table = convert_hydro_geometry(eff, _id_map((1,)))
     df = table.to_pandas()
     assert set(df.columns) == {"hydro_id", "volume_hm3", "height_m", "area_km2"}
-    assert len(df) == 100  # _GEOMETRY_N_POINTS
+    assert len(df) == VHA_CURVE_POINTS
     assert df["volume_hm3"].min() == 100.0 and df["volume_hm3"].max() == 500.0
     # height = 200 + 0.2 * V (from volume_cota), monotone here
     assert abs(df.iloc[0]["height_m"] - (200.0 + 0.2 * 100.0)) < 1e-6
@@ -593,6 +647,323 @@ def test_convert_hydro_geometry_covers_a_declared_minimum_below_the_envelope() -
 def test_convert_hydro_geometry_skips_degenerate_cota() -> None:
     eff = _effective({1: _plant_row(volume_cota=(0.0, 0.0, 0.0, 0.0, 0.0))})
     assert convert_hydro_geometry(eff, _id_map((1,))).num_rows == 0
+
+
+# ---------------------------------------------------------------------------
+# hydro geometry of a plant with a dated AC COTVOL
+# ---------------------------------------------------------------------------
+
+_DATED_VC = (300.0, 0.02, -5e-6, 0.0, 0.0)
+_DATED_CA = (0.0, 0.0, 1e-3, 0.0, 0.0)
+# A 10 hm³ grid step at VHA_CURVE_POINTS.
+_DATED_VMIN, _DATED_VMAX = 100.0, 1090.0
+
+
+def _stage_calendar(*stages: tuple[date, float]) -> list[OperativeStage]:
+    """One single-block stage per ``(start date, hours)``."""
+    return [
+        OperativeStage(
+            index=i,
+            start_date=start,
+            end_date=start + timedelta(hours=hours),
+            season_id=start.month - 1,
+            block_hours=(hours,),
+        )
+        for i, (start, hours) in enumerate(stages)
+    ]
+
+
+# Three March stages and two April stages.
+_CALENDAR = _stage_calendar(
+    (date(2026, 3, 1), 168.0),
+    (date(2026, 3, 8), 168.0),
+    (date(2026, 3, 15), 168.0),
+    (date(2026, 4, 1), 168.0),
+    (date(2026, 4, 8), 480.0),
+)
+# March at two levels, its monthly volume away from both; April at two levels
+# 0.17 hm³ apart, the second within its monthly volume's plateau.
+_COTAS = (306.0, 310.0, 310.0, 313.4, 313.402)
+
+
+def _dated_effective(cotas: Sequence[float] = _COTAS) -> EffectiveCadastro:
+    """Plant 1, run-of-river, its dated ``AC COTVOL`` holding each stage at
+    one cota (m)."""
+    row = _plant_row(
+        vmin=_DATED_VMIN,
+        vmax=_DATED_VMAX,
+        volume_cota=_DATED_VC,
+        cota_area=_DATED_CA,
+        tipo_regulacao="D",
+    )
+    row["volume_referencia"] = 600.0
+    base = pd.DataFrame({1: row}).T
+    base.index.name = "codigo_usina"
+    return EffectiveCadastro(
+        base=base,
+        n_stages=len(cotas),
+        stage_varying={},
+        cota_polynomials={1: tuple((c, 0.0, 0.0, 0.0, 0.0) for c in cotas)},
+        dated_cota_codes=frozenset({1}),
+    )
+
+
+def _dated_curve(
+    eff: EffectiveCadastro, float_digits: int | None = DEFAULT_FLOAT_DIGITS
+) -> tuple[list[float], list[float], list[float]]:
+    """Plant 1's written ``(volumes, heights, areas)``, its ``hydros.json``
+    entry declaring the base cadastro range."""
+    id_map = _id_map((1,))
+    hydros = [
+        {
+            "id": id_map.hydro_id(1),
+            "reservoir": {
+                "min_storage_hm3": _DATED_VMIN,
+                "max_storage_hm3": _DATED_VMAX,
+            },
+        }
+    ]
+    df = convert_hydro_geometry(
+        eff, id_map, hydros=hydros, calendar=_CALENDAR, float_digits=float_digits
+    ).to_pandas()
+    return (
+        df["volume_hm3"].tolist(),
+        df["height_m"].tolist(),
+        df["area_km2"].tolist(),
+    )
+
+
+def _plateau_spans(
+    volumes: Sequence[float], areas: Sequence[float], plateaus: Sequence[float]
+) -> list[tuple[float, float]]:
+    """The first and last volume of the run of same-area rows novomodelo reads
+    each of *plateaus* on: the plateau's real extent, chained plateaus
+    included, on a curve whose area otherwise rises."""
+    spans: list[tuple[float, float]] = []
+    for volume in plateaus:
+        lo, _ = _enclosing_interval(volumes, volume)
+        first, last = lo, lo
+        while first > 0 and areas[first - 1] == areas[lo]:
+            first -= 1
+        while last + 1 < len(volumes) and areas[last + 1] == areas[lo]:
+            last += 1
+        spans.append((volumes[first], volumes[last]))
+    return spans
+
+
+def _expected_stage_cota(stage: StageVolume) -> float:
+    """The ``COTVOL`` cota, or the height at the range end it clamps to."""
+    if stage.clamped_side is None:
+        return stage.cotvol_cota_m
+    end = _DATED_VMIN if stage.clamped_side == "below" else _DATED_VMAX
+    return max(evaluate_cota(_DATED_VC, end), 0.0)
+
+
+def _base_area(volume: float) -> float:
+    return max(evaluate_cota(_DATED_CA, evaluate_cota(_DATED_VC, volume)), 0.0)
+
+
+def test_a_dated_cotvol_plant_gets_a_multi_row_increasing_curve() -> None:
+    volumes, heights, _ = _dated_curve(_dated_effective())
+
+    assert len(volumes) > 1
+    assert all(a < b for a, b in zip(volumes, volumes[1:], strict=False))
+    assert all(a <= b for a, b in zip(heights, heights[1:], strict=False))
+
+
+def test_each_stage_volume_is_a_breakpoint_reading_its_cotvol_cota() -> None:
+    eff = _dated_effective()
+    volumes, heights, areas = _dated_curve(eff)
+    stages = plant_stage_volumes(eff, 1)
+    monthly = monthly_reference_volumes(
+        stages, _CALENDAR, float_digits=DEFAULT_FLOAT_DIGITS
+    )
+    spans = _plateau_spans(volumes, areas, list(monthly.values()))
+
+    present: list[float] = []
+    dropped: list[float] = []
+    for stage in stages:
+        volume = stage.fitting_volume_hm3
+        assert _mirrored_forebay_height(volumes, heights, volume) == pytest.approx(
+            _expected_stage_cota(stage), abs=0.01
+        )
+        if any(row == pytest.approx(volume, abs=1e-9) for row in volumes):
+            present.append(volume)
+            continue
+        assert any(
+            first - BREAKPOINT_DEDUP_HM3 < volume < last + BREAKPOINT_DEDUP_HM3
+            for first, last in spans
+        ) or any(abs(row - volume) <= BREAKPOINT_DEDUP_HM3 for row in volumes)
+        dropped.append(volume)
+    assert (len(present), len(dropped)) == (4, 1)
+
+
+def test_each_cotvol_cota_inverts_and_reads_back_on_the_written_curve() -> None:
+    eff = _dated_effective()
+    volumes, heights, _ = _dated_curve(eff)
+
+    for stage in plant_stage_volumes(eff, 1):
+        assert stage.clamped_side is None
+        volume = invert_forebay_cota(volumes, heights, stage.cotvol_cota_m)
+        assert _mirrored_forebay_height(volumes, heights, volume) == pytest.approx(
+            stage.cotvol_cota_m, abs=0.01
+        )
+
+
+def test_dated_cotvol_areas_follow_the_base_polynomial_and_never_decrease() -> None:
+    eff = _dated_effective()
+    volumes, heights, areas = _dated_curve(eff)
+
+    assert all(area >= 0.0 for area in areas)
+    assert all(a <= b for a, b in zip(areas, areas[1:], strict=False))
+    for stage in plant_stage_volumes(eff, 1):
+        rows = [
+            i
+            for i, row in enumerate(volumes)
+            if row == pytest.approx(stage.fitting_volume_hm3, abs=1e-9)
+        ]
+        for i in rows:
+            plateau_twin = i > 0 and areas[i - 1] == areas[i]
+            if not plateau_twin:
+                assert areas[i] == pytest.approx(
+                    max(evaluate_cota(_DATED_CA, heights[i]), 0.0), abs=0.1
+                )
+
+
+@pytest.mark.parametrize(
+    "float_digits", [None, DEFAULT_FLOAT_DIGITS, 9], ids=["unrounded", "default", "9"]
+)
+def test_each_monthly_reference_volume_starts_a_zero_slope_area_plateau(
+    float_digits: int | None,
+) -> None:
+    eff = _dated_effective()
+    volumes, _, areas = _dated_curve(eff, float_digits)
+    monthly = monthly_reference_volumes(
+        plant_stage_volumes(eff, 1), _CALENDAR, float_digits=float_digits
+    )
+
+    assert len(set(monthly.values())) == 2
+    for reference in monthly.values():
+        i = volumes.index(reference)
+        assert volumes[i + 1] == pytest.approx(reference + AREA_PLATEAU_HM3, abs=1e-9)
+        assert areas[i + 1] == areas[i]
+        assert _mirrored_area_slope(volumes, areas, reference) == 0.0
+
+
+def test_months_on_one_cotvol_level_read_one_zero_slope_plateau() -> None:
+    eff = _dated_effective((310.0,) * len(_CALENDAR))
+    volumes, _, areas = _dated_curve(eff)
+    monthly = monthly_reference_volumes(
+        plant_stage_volumes(eff, 1), _CALENDAR, float_digits=DEFAULT_FLOAT_DIGITS
+    )
+
+    assert len(monthly) == 2
+    for reference in monthly.values():
+        assert _mirrored_area_slope(volumes, areas, reference) == 0.0
+        assert _mirrored_area(volumes, areas, reference) == pytest.approx(
+            _base_area(reference), abs=0.1
+        )
+
+
+@pytest.mark.parametrize(
+    ("cotas", "first_volume", "last_volume"),
+    [
+        ((301.951,) * 3 + (310.0,) * 2, _DATED_VMIN, _DATED_VMAX),
+        ((310.0,) * 3 + (315.9,) * 2, _DATED_VMIN, _DATED_VMAX + AREA_PLATEAU_HM3),
+    ],
+    ids=["plateau-just-above-vmin", "plateau-at-vmax"],
+)
+def test_a_plateau_at_either_end_keeps_the_declared_range_covered(
+    cotas: tuple[float, ...], first_volume: float, last_volume: float
+) -> None:
+    eff = _dated_effective(cotas)
+    volumes, heights, areas = _dated_curve(eff)
+    stages = plant_stage_volumes(eff, 1)
+    monthly = monthly_reference_volumes(
+        stages, _CALENDAR, float_digits=DEFAULT_FLOAT_DIGITS
+    )
+
+    assert volumes[0] == first_volume
+    assert volumes[-1] == pytest.approx(last_volume, abs=1e-9)
+    for reference in monthly.values():
+        assert _mirrored_area_slope(volumes, areas, reference) == 0.0
+        assert _mirrored_area(volumes, areas, reference) == pytest.approx(
+            _base_area(reference), abs=0.1
+        )
+    for stage in stages:
+        assert _mirrored_forebay_height(
+            volumes, heights, stage.fitting_volume_hm3
+        ) == pytest.approx(_expected_stage_cota(stage), abs=0.01)
+
+
+def test_a_dated_cotvol_plant_without_its_calendar_is_refused() -> None:
+    with pytest.raises(ValueError, match="for a calendar of 0 stages"):
+        convert_hydro_geometry(_dated_effective(), _id_map((1,)))
+
+
+def _previous_curve(
+    vc: Sequence[float], ca: Sequence[float], vmin: float, vmax: float
+) -> tuple[list[float], list[float], list[float]]:
+    """The uniform VHA_CURVE_POINTS-point curve a plant outside the dated
+    ``AC COTVOL`` selection is written with."""
+    if vmax <= vmin:
+        grid = [vmin]
+    else:
+        step = (vmax - vmin) / (VHA_CURVE_POINTS - 1)
+        grid = [vmin + step * i for i in range(VHA_CURVE_POINTS)]
+    heights = [max(evaluate_cota(vc, v), 0.0) for v in grid]
+    return grid, heights, [max(evaluate_cota(ca, h), 0.0) for h in heights]
+
+
+@pytest.mark.parametrize(
+    ("tipo_regulacao", "cota_polynomials", "excluded"),
+    [
+        ("M", None, {}),
+        ("M", ((305.0, 0.0, 0.0, 0.0, 0.0),), {}),
+        ("D", ((305.0, 0.0, 0.0, 0.0, 0.0),), {}),
+        ("M", ((305.0, 0.0, 0.0, 0.0, 0.0),), {2: "missing reference volume"}),
+    ],
+    ids=["no-cotvol", "undated-cotvol", "undated-cotvol-run-of-river", "excluded"],
+)
+def test_a_plant_outside_the_dated_cotvol_selection_keeps_its_previous_curve(
+    tipo_regulacao: str,
+    cota_polynomials: tuple[tuple[float, ...], ...] | None,
+    excluded: dict[int, str],
+) -> None:
+    dated = _dated_effective()
+    row = _plant_row(
+        vmin=200.0,
+        vmax=800.0,
+        volume_cota=_DATED_VC,
+        cota_area=_DATED_CA,
+        tipo_regulacao=tipo_regulacao,
+    )
+    row["volume_referencia"] = 450.0
+    base = pd.concat([dated.base, pd.DataFrame({2: row}).T])
+    base.index.name = "codigo_usina"
+    eff = EffectiveCadastro(
+        base=base,
+        n_stages=dated.n_stages,
+        stage_varying={},
+        cota_polynomials={
+            **dated.cota_polynomials,
+            **({2: cota_polynomials * dated.n_stages} if cota_polynomials else {}),
+        },
+        dated_cota_codes=dated.dated_cota_codes,
+        dated_cota_excluded=excluded,
+    )
+    id_map = _id_map((1, 2))
+
+    df = convert_hydro_geometry(eff, id_map, calendar=_CALENDAR).to_pandas()
+    plant = df[df["hydro_id"] == id_map.hydro_id(2)]
+
+    vc = cota_polynomials[0] if cota_polynomials else _DATED_VC
+    vmin, vmax = (450.0, 450.0) if tipo_regulacao == "D" else (200.0, 800.0)
+    assert (
+        plant["volume_hm3"].tolist(),
+        plant["height_m"].tolist(),
+        plant["area_km2"].tolist(),
+    ) == _previous_curve(vc, _DATED_CA, vmin, vmax)
 
 
 # ---------------------------------------------------------------------------
