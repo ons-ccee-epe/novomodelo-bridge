@@ -391,6 +391,49 @@ def synthetic_case_dir(tmp_path: Path, synthetic_inputs: CaseInputs) -> Path:
     return case_dir
 
 
+#: The load-block hours of February 2026, the month after `synthetic_case_dir`'s
+#: study, in `medium_term_dir`.
+MEDIUM_TERM_FEBRUARY_HOURS = (98.0, 252.0, 322.0)
+
+
+def write_medium_term_case(medium_term_dir: Path) -> Path:
+    """Write a medium-term case holding only stages.json, monthly from January 2026."""
+    medium_term_dir.mkdir(exist_ok=True)
+    months = (
+        ("2026-01-01", "2026-02-01", (100.0, 280.0, 364.0)),
+        ("2026-02-01", "2026-03-01", MEDIUM_TERM_FEBRUARY_HOURS),
+        ("2026-03-01", "2026-04-01", (100.0, 280.0, 364.0)),
+    )
+    stages_data = {
+        "policy_graph": {"annual_discount_rate": 0.12},
+        "stages": [
+            {
+                "id": stage_id,
+                "start_date": start,
+                "end_date": end,
+                "blocks": [
+                    {"id": block_id, "name": name, "hours": block_hours}
+                    for block_id, (name, block_hours) in enumerate(
+                        zip(("leve", "media", "pesada"), hours, strict=True)
+                    )
+                ],
+                "state_variables": {"storage": True, "inflow_lags": True},
+            }
+            for stage_id, (start, end, hours) in enumerate(months)
+        ],
+    }
+    (medium_term_dir / "stages.json").write_text(
+        json.dumps(stages_data, indent=2), encoding="utf-8"
+    )
+    return medium_term_dir
+
+
+@pytest.fixture
+def medium_term_dir(tmp_path: Path) -> Path:
+    """A medium-term case whose stages.json covers the month after the synthetic study."""
+    return write_medium_term_case(tmp_path / "medium_term_case")
+
+
 @pytest.fixture
 def gnl_case_dir(synthetic_case_dir: Path) -> Path:
     """`synthetic_case_dir` with a second GNL thermal, GNL_B, and stage 1's blocks at 27, 68 and 73 h."""

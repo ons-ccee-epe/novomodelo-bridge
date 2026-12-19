@@ -74,8 +74,12 @@ class TestPremises:
         assert "exact zero is written unchanged" in P14
         assert "unchanged with a warning" not in P14
 
-    def test_p12_keeps_the_delivery_stage_block_hours(self) -> None:
-        assert "delivery stage's block hours from stages.json" in P12
+    def test_p12_takes_the_month_after_the_study_from_the_medium_term_case(
+        self,
+    ) -> None:
+        assert "month after the study" in P12
+        assert "medium-term case's stages.json" in P12
+        assert "delivery stage" not in P12
 
     def test_p14_states_the_drop_without_folding_it_into_the_intercept(self) -> None:
         assert "intercept" in P14

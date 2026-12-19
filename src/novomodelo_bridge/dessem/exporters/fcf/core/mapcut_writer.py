@@ -64,7 +64,7 @@ class MapcutHeader:
     codigos_submercados_gnl: tuple[int, ...]
     lag_meses_gnl: tuple[int, ...]
     patamares_gnl: tuple[int, ...]
-    #: The delivery stage's block hours, one per patamar; reg 9 repeats each per GNL entry.
+    #: The block hours of the month after the study, one per patamar; reg 9 repeats each per GNL entry.
     gnl_patamar_hours: tuple[float, ...]
     taxa_desconto: tuple[float, ...]
     #: Per stage, the committed GNL cost in 10^3 R$, already divided by premise P2's

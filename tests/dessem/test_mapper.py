@@ -47,6 +47,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     gnl_committed_costs,
     gnl_drop_audit,
     gnl_lag_months,
+    month_after_study_block_hours,
     negate_gnl_array,
     never_active_hydro_ids,
     parse_end_date,
@@ -363,7 +364,11 @@ class TestNeverActiveHydros:
             storage_coefficients(piece, slots, (7,), dropped={5})
 
     def test_a_dropped_hydro_without_initial_storage_raises(
-        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         hydros_path = synthetic_case_dir / "system" / "hydros.json"
         hydros = json.loads(hydros_path.read_text(encoding="utf-8"))
@@ -373,6 +378,7 @@ class TestNeverActiveHydros:
 
         with dx.collect() as diagnostics:
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=replace(synthetic_source, dormant_codes=(103,)),
                 output_dir=output_dir,
@@ -643,28 +649,12 @@ class TestSelectGnlDeliveries:
 
         assert deliveries.slots == (None, _week_slot(3))
 
-    def test_register_9_block_hours_are_the_stage_after_the_first_not_the_slot(
-        self,
-    ) -> None:
-        stages = [
-            _weekly_stages()[0],
-            _stage(1, "2026-08-22", "2026-09-17", (100.0, 250.0, 274.0)),
-        ]
-
-        deliveries = select_gnl_deliveries(_ring_pool(), [_gnl(100, "PLANT")], stages)
-
-        (slot,) = deliveries.slots
-        assert slot is not None
-        assert deliveries.block_hours == (100.0, 250.0, 274.0)
-        assert slot.hours == 168.0
-
-    def test_a_plant_without_a_slot_keeps_the_first_stage_and_block_hours(self) -> None:
+    def test_a_plant_without_a_slot_keeps_the_first_stage(self) -> None:
         deliveries = select_gnl_deliveries(
             _pool(_storage_slots()), [_gnl(100, "PLANT")], _weekly_stages()
         )
 
         assert deliveries.slots == (None,)
-        assert deliveries.block_hours == (27.0, 68.0, 73.0)
         assert deliveries.first_stage == _weekly_stages()[0]
         assert deliveries.first_stage_hours == 168.0
 
@@ -713,11 +703,12 @@ class TestSelectGnlDeliveries:
         ):
             select_gnl_deliveries(pool, [_gnl(100, "PLANT")], _weekly_stages())
 
-    def test_single_stage_case_with_gnl_raises(self) -> None:
-        with pytest.raises(MappingError, match="has 1 stage"):
-            select_gnl_deliveries(
-                _ring_pool(), [_gnl(100, "PLANT")], _weekly_stages()[:1]
-            )
+    def test_single_stage_case_with_gnl_is_priced(self) -> None:
+        deliveries = select_gnl_deliveries(
+            _ring_pool(), [_gnl(100, "PLANT")], _weekly_stages()[:1]
+        )
+
+        assert deliveries.slots == (_week_slot(5),)
 
     def test_first_pool_off_stage_zero_raises(self) -> None:
         pool = _pool([*_storage_slots()], graph_stage_id=1)
@@ -749,7 +740,7 @@ class TestSelectGnlDeliveries:
     def test_no_gnl_thermal_gives_no_stage(self) -> None:
         deliveries = select_gnl_deliveries(_ring_pool(), [], _weekly_stages())
 
-        assert deliveries == GnlDeliveries(first_stage=None, slots=(), block_hours=())
+        assert deliveries == GnlDeliveries(first_stage=None, slots=())
         assert deliveries.first_stage_hours == 0.0
 
     def test_no_gnl_thermal_is_never_refused(self) -> None:
@@ -761,11 +752,7 @@ class TestSelectGnlDeliveries:
 
 
 def _deliveries(*slots: GnlSlot | None) -> GnlDeliveries:
-    return GnlDeliveries(
-        first_stage=_weekly_stages()[0],
-        slots=slots,
-        block_hours=(27.0, 68.0, 73.0),
-    )
+    return GnlDeliveries(first_stage=_weekly_stages()[0], slots=slots)
 
 
 class TestGnlBlock:
@@ -801,17 +788,6 @@ class TestGnlBlock:
 
         assert block.tolist() == [-100.0, -100.0, -100.0]
 
-    def test_register_9_block_hours_are_not_the_divisor(self) -> None:
-        deliveries = GnlDeliveries(
-            first_stage=_weekly_stages()[0],
-            slots=(_week_slot(0),),
-            block_hours=(100.0, 250.0, 274.0),
-        )
-
-        block = gnl_block(deliveries, np.array([-16800.0]), _gnl_offsets(1, 1, 3))
-
-        assert block.tolist() == [-100.0] * 3
-
     def test_missing_slot_leaves_its_entry_zero(self) -> None:
         coefficients = np.array([0.0, 0.0, 0.0, -33600.0, 0.0, -25200.0])
 
@@ -829,7 +805,7 @@ class TestGnlBlock:
         assert block.tolist() == [-5.9523809523809526] * 3
 
     def test_no_gnl_entries_give_an_empty_block(self) -> None:
-        deliveries = GnlDeliveries(first_stage=None, slots=(), block_hours=())
+        deliveries = GnlDeliveries(first_stage=None, slots=())
 
         block = gnl_block(deliveries, np.array([1.0]), _gnl_offsets(0, 3, 3))
 
@@ -904,6 +880,97 @@ def _mapper_messages(
     ]
 
 
+def _decomp_like_stages() -> list[StageInfo]:
+    """Two June weeks, then the month stage that ends the study on 2026-08-01."""
+    return [
+        _stage(0, "2026-06-06", "2026-06-13", (15.0, 64.0, 89.0)),
+        _stage(1, "2026-06-13", "2026-07-04", (45.0, 192.0, 267.0)),
+        _stage(2, "2026-07-04", "2026-08-01", (60.0, 256.0, 356.0)),
+    ]
+
+
+def _medium_term_stages() -> list[StageInfo]:
+    return [
+        _stage(0, "2026-06-01", "2026-07-01", (63.0, 273.024, 383.976)),
+        _stage(1, "2026-07-01", "2026-08-01", (68.9688, 285.9936, 389.0376)),
+        _stage(2, "2026-08-01", "2026-09-01", (63.0168, 279.9672, 401.016)),
+        _stage(3, "2026-09-01", "2026-10-01", (60.0, 270.0, 390.0)),
+    ]
+
+
+class TestMonthAfterStudyBlockHours:
+    """Register 9 carries the medium-term case's hours of the month after the study."""
+
+    def test_hours_are_the_medium_term_stage_of_the_month_after_the_study(
+        self,
+    ) -> None:
+        hours = month_after_study_block_hours(
+            _decomp_like_stages(), _medium_term_stages(), 3
+        )
+
+        assert hours == (63.0168, 279.9672, 401.016)
+
+    def test_a_study_ending_in_december_takes_january_of_the_next_year(self) -> None:
+        stages = [_stage(0, "2026-11-28", "2027-01-01", (100.0, 300.0, 412.0))]
+        medium_term = [
+            _stage(6, "2026-12-01", "2027-01-01", (1.0, 2.0, 3.0)),
+            _stage(7, "2027-01-01", "2027-02-01", (70.0, 290.0, 384.0)),
+        ]
+
+        hours = month_after_study_block_hours(stages, medium_term, 3)
+
+        assert hours == (70.0, 290.0, 384.0)
+
+    def test_a_study_ending_inside_a_month_takes_the_next_whole_month(self) -> None:
+        medium_term = [
+            *_medium_term_stages(),
+            _stage(4, "2026-10-01", "2026-11-01", (66.0, 280.0, 398.0)),
+        ]
+
+        hours = month_after_study_block_hours(_weekly_stages(), medium_term, 3)
+
+        assert hours == (66.0, 280.0, 398.0)
+
+    def test_a_medium_term_case_without_that_month_is_refused(self) -> None:
+        with pytest.raises(
+            MappingError,
+            match=r"holds 0 stages running from 2026-08-01 to 2026-09-01",
+        ):
+            month_after_study_block_hours(
+                _decomp_like_stages(), _medium_term_stages()[:2], 3
+            )
+
+    def test_a_stage_starting_that_month_but_not_a_whole_month_is_refused(
+        self,
+    ) -> None:
+        medium_term = [_stage(2, "2026-08-01", "2026-08-08", (15.0, 64.0, 89.0))]
+
+        with pytest.raises(MappingError, match="holds 0 stages running"):
+            month_after_study_block_hours(_decomp_like_stages(), medium_term, 3)
+
+    def test_two_stages_running_that_month_are_refused(self) -> None:
+        medium_term = [*_medium_term_stages(), _medium_term_stages()[2]]
+
+        with pytest.raises(MappingError, match="holds 2 stages running"):
+            month_after_study_block_hours(_decomp_like_stages(), medium_term, 3)
+
+    def test_a_different_load_block_count_is_refused(self) -> None:
+        with pytest.raises(
+            MappingError, match=r"stage 2 .* has 3 load blocks but .* have 4"
+        ):
+            month_after_study_block_hours(
+                _decomp_like_stages(), _medium_term_stages(), 4
+            )
+
+    def test_a_malformed_medium_term_date_is_refused(self) -> None:
+        medium_term = [_stage(9, "2026-13-01", "2026-09-01", (1.0, 2.0, 3.0))]
+
+        with pytest.raises(
+            MappingError, match=r"medium-term case's stage 9 .* not both ISO-8601"
+        ):
+            month_after_study_block_hours(_decomp_like_stages(), medium_term, 3)
+
+
 class TestGnlDropAudit:
     """Premise P14 counts the GNL coefficients the written cuts leave out."""
 
@@ -952,9 +1019,7 @@ class TestGnlDropAudit:
         assert audit.total == 30
 
     def test_no_trunk_pool_drops_nothing(self) -> None:
-        audit = gnl_drop_audit(
-            {}, (), GnlDeliveries(first_stage=None, slots=(), block_hours=())
-        )
+        audit = gnl_drop_audit({}, (), GnlDeliveries(first_stage=None, slots=()))
 
         assert audit.per_pool == ()
         assert audit.total == 0
@@ -968,7 +1033,7 @@ class TestGnlDropAudit:
             audit = gnl_drop_audit(
                 pools,
                 (0, 1, 2),
-                GnlDeliveries(first_stage=None, slots=(), block_hours=()),
+                GnlDeliveries(first_stage=None, slots=()),
             )
 
         assert audit.total == 0

@@ -99,10 +99,15 @@ P11 = (
 )
 
 P12 = (
-    "P12: mapcut reg 9's trailing float64 block holds the delivery stage's "
-    "block hours from stages.json, patamar-major with GNL entries inner: "
+    "P12: mapcut reg 9's trailing float64 block holds the load-block hours of "
+    "the month after the study, patamar-major with GNL entries inner: "
     "ngnl*npat values, each patamar's hours once per GNL plant, then record "
-    "padding. The delivery stage is the one whose delivery P14 prices."
+    "padding. That month is the first calendar month starting on or after the "
+    "day the case's last stage ends, and its hours come from the stage of the "
+    "medium-term case's stages.json that runs that whole month, the only file "
+    "of the medium-term case read. The export is refused, when the case has "
+    "GNL plants, if the medium-term case holds no single stage running that "
+    "month, or if that stage's load-block count differs from the case's"
 )
 
 P13 = (
@@ -135,8 +140,7 @@ P14 = (
     "GNL value. A plant with no such slot is written as 0.0 with a warning, "
     "and an exact zero is written unchanged, with no warning. The export is "
     "refused when a plant has more than one slot decided in the first stage, "
-    "when a plant has a slot delivering later than the one decided there, or "
-    "when a single-stage case has GNL plants"
+    "or when a plant has a slot delivering later than the one decided there"
 )
 
 P15 = (

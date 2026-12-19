@@ -56,6 +56,15 @@ links are cobre-bridge's.
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
 
+#### DESSEM export
+
+- **BREAKING: `export dessem` takes a medium-term case as its first argument**
+  (`MEDIUM_TERM_DIR DECOMP_DIR CASE_DIR`): `mapcut` register 9 holds the
+  load-block hours of the month after the study from its `stages.json`, the
+  only file read. Update scripts; results change.
+- **`export dessem` exports a single-stage case with GNL plants**, which it
+  refused before.
+
 ### Removed
 
 - **`export dessem` no longer warns of a GNL coefficient of exactly zero**

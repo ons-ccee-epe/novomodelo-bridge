@@ -356,7 +356,13 @@ $ novomodelo-bridge export [OPTIONS] COMMAND [ARGS]...
 Export Novomodelo FCF to DESSEM-compatible mapcut/cortdeco format.
 
 Reads a Novomodelo policy checkpoint from a solved case directory and writes
-DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
+DECOMP-format mapcut and cortdeco binary files that DESSEM can consume. The
+arguments follow the chain of models: the medium-term case, the DECOMP deck,
+then the solved short-term case.
+
+MEDIUM_TERM_DIR is the medium-term Novomodelo case, such as one converted
+from NEWAVE. Only its stages.json is read, so a directory holding that file
+alone is enough.
 
 DECOMP_DIR is the deck the case was converted from. Its caso.dat names the
 revision, which sets the output file extension (mapcut.rv0, cortdeco.rv0,
@@ -366,8 +372,9 @@ its VI records numbers the plants with a water travel time.
 
 The cuts of the first cut-building node carry each GNL plant&#x27;s coefficient
 for the delivery the plant commits in the case&#x27;s first stage, in R$/MWh
-and the same on every load block, and mapcut register 9 carries the
-load-block hours of the case&#x27;s second stage. The policy&#x27;s other GNL
+and the same on every load block. mapcut register 9 carries the load-block
+hours of the month after the study, from the stage of MEDIUM_TERM_DIR&#x27;s
+stages.json that runs that whole month. The policy&#x27;s other GNL
 coefficients are left out and counted in the export notes. A plant with
 no coefficient for that delivery gets 0.0 and a warning. Each stage&#x27;s mapcut
 register 10 also carries the cost of the GNL generation committed before
@@ -378,11 +385,12 @@ physical records and register 10&#x27;s other cost parcels are written as zeros.
 **Usage**:
 
 ```console
-$ novomodelo-bridge export dessem [OPTIONS] {decomp_dir} {case_dir}
+$ novomodelo-bridge export dessem [OPTIONS] {medium_term_dir} {decomp_dir} {case_dir}
 ```
 
 **Arguments**:
 
+* `medium_term_dir <path>`: Path to the medium-term Novomodelo case; only its stages.json is read.  [required]
 * `decomp_dir <path>`: Path to the DECOMP deck directory the case was converted from.  [required]
 * `case_dir <path>`: Path to the solved Novomodelo case directory.  [required]
 

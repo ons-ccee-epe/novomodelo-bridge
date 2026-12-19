@@ -384,20 +384,40 @@ class TestOtherFamilies:
         document = _envelope(result)
         assert (document["command"], document["status"]) == ("dashboard", "error")
 
+    def test_export_dessem_missing_medium_term_case_exits_one(
+        self, missing: Path, empty: Path
+    ) -> None:
+        result = _run(
+            ["export", "dessem", str(missing), str(empty), str(empty), "--json"]
+        )
+
+        assert result.exit_code == 1
+        document = _envelope(result)
+        assert (document["command"], document["status"]) == ("export dessem", "error")
+
     def test_export_dessem_missing_deck_exits_one(
         self, missing: Path, empty: Path
     ) -> None:
-        result = _run(["export", "dessem", str(missing), str(empty), "--json"])
+        result = _run(
+            ["export", "dessem", str(empty), str(missing), str(empty), "--json"]
+        )
 
         assert result.exit_code == 1
         document = _envelope(result)
         assert (document["command"], document["status"]) == ("export dessem", "error")
 
     def test_export_dessem_missing_case_exits_one(
-        self, decomp_mini_deck: Path, missing: Path
+        self, decomp_mini_deck: Path, missing: Path, empty: Path
     ) -> None:
         result = _run(
-            ["export", "dessem", str(decomp_mini_deck), str(missing), "--json"]
+            [
+                "export",
+                "dessem",
+                str(empty),
+                str(decomp_mini_deck),
+                str(missing),
+                "--json",
+            ]
         )
 
         assert result.exit_code == 1

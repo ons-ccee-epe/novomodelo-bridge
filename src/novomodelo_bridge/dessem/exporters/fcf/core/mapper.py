@@ -392,15 +392,12 @@ class GnlDeliveries:
     """Each GNL thermal's slot for the delivery decided in the first stage.
 
     `slots` holds one entry per GNL thermal, in the thermals' order, `None` where
-    the pool has no such slot. `block_hours` are the load-block hours of the stage
-    after the first, which `mapcut` register 9 carries (premise P12); no
-    coefficient is divided by them. `first_stage` is `None` only when the case has
-    no GNL thermal.
+    the pool has no such slot. `first_stage` is `None` only when the case has no
+    GNL thermal.
     """
 
     first_stage: StageInfo | None
     slots: tuple[GnlSlot | None, ...]
-    block_hours: tuple[float, ...]
 
     @property
     def first_stage_hours(self) -> float:
@@ -503,30 +500,21 @@ def select_gnl_deliveries(
 
     *pool* is the first cut-building pool. A slot is found by its delivery
     interval, never by its rotating ring index, which names a different delivery
-    in every pool. The stage after the first is needed for the block hours of
-    `mapcut` register 9 only.
+    in every pool.
 
     Raises:
-        MappingError: the pool is not at stage 0, the case has no stage after the
-            first, a thermal has more than one slot decided in the first stage, or
-            a candidate's dates are not valid.
+        MappingError: the pool is not at stage 0, a thermal has more than one slot
+            decided in the first stage, or a candidate's dates are not valid.
         ValueError: a thermal has a slot delivering later than the one decided in
             the first stage.
     """
     if not gnl_thermals:
-        return GnlDeliveries(first_stage=None, slots=(), block_hours=())
+        return GnlDeliveries(first_stage=None, slots=())
     if pool.graph_stage_id != 0:
         raise MappingError(
             f"the first cut-building pool is at stage {pool.graph_stage_id}, but "
             "GNL coefficients are exported only from a pool at stage 0, whose "
             "decisions they price"
-        )
-    if len(stages) < 2:
-        raise MappingError(
-            f"the case has {counted(len(stages), 'stage')} but holds "
-            f"{len(gnl_thermals)} GNL "
-            "thermals, and mapcut register 9 carries the load-block hours of the "
-            "stage after the first"
         )
 
     first_stage = stages[0]
@@ -538,8 +526,69 @@ def select_gnl_deliveries(
             _first_stage_slot(pool, thermal, first_start, first_end)
             for thermal in gnl_thermals
         ),
-        block_hours=tuple(block.hours for block in stages[1].blocks),
     )
+
+
+# ---------------------------------------------------------------------------
+# Premise P12: GNL load-block hours of the month after the study
+# ---------------------------------------------------------------------------
+
+
+def _first_day_of_next_month(day: date) -> date:
+    return date(day.year + day.month // 12, day.month % 12 + 1, 1)
+
+
+def _medium_term_stage_dates(stage: StageInfo) -> tuple[date, date]:
+    try:
+        return date.fromisoformat(stage.start_date), date.fromisoformat(stage.end_date)
+    except ValueError as exc:
+        raise MappingError(
+            f"the medium-term case's stage {stage.id} runs from "
+            f"{stage.start_date!r} to {stage.end_date!r}, which are not both "
+            "ISO-8601 dates"
+        ) from exc
+
+
+def month_after_study_block_hours(
+    stages: Sequence[StageInfo],
+    medium_term_stages: Sequence[StageInfo],
+    n_patamares: int,
+) -> tuple[float, ...]:
+    """The load-block hours of the month after the study, from the medium-term case.
+
+    That month is the first calendar month starting on or after the day the
+    case's last stage ends, and its stage in *medium_term_stages* must run that
+    whole month: the short-term case holds no load blocks past its study.
+
+    Raises:
+        MappingError: the medium-term case holds no single stage running that
+            whole month, or that stage's load blocks are not *n_patamares*.
+    """
+    study_end = parse_end_date(stages[-1])
+    month_start = (
+        study_end if study_end.day == 1 else _first_day_of_next_month(study_end)
+    )
+    month_end = _first_day_of_next_month(month_start)
+    matches = [
+        stage
+        for stage in medium_term_stages
+        if _medium_term_stage_dates(stage) == (month_start, month_end)
+    ]
+    if len(matches) != 1:
+        raise MappingError(
+            f"the medium-term case's stages.json holds "
+            f"{counted(len(matches), 'stage')} running from {month_start} to "
+            f"{month_end}, the month after the study, where exactly one is "
+            "expected; mapcut register 9 carries that month's load-block hours"
+        )
+    stage = matches[0]
+    if len(stage.blocks) != n_patamares:
+        raise MappingError(
+            f"the medium-term case's stage {stage.id} ({month_start} to "
+            f"{month_end}) has {counted(len(stage.blocks), 'load block')} but "
+            f"the case's stages have {n_patamares}"
+        )
+    return tuple(block.hours for block in stage.blocks)
 
 
 def gnl_block(
