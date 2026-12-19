@@ -92,7 +92,8 @@ def _make_hydros_lf(
                             "hydro_id": hydro_id,
                             "storage_initial_hm3": 100.0 + hydro_id,
                             "storage_final_hm3": 90.0 + hydro_id,
-                            "inflow_m3s": 50.0 + hydro_id,
+                            "inflow_m3s": 70.0 + hydro_id,
+                            "incremental_inflow_m3s": 50.0 + hydro_id,
                             "evaporation_m3s": 1.0,
                             "turbined_m3s": 30.0 + hydro_id,
                             "spillage_m3s": 5.0,
@@ -232,7 +233,7 @@ def test_hydro_percentiles_returns_correct_columns() -> None:
         for sfx in ["p10", "p50", "p90"]:
             assert f"{var}_{sfx}" in result.columns, f"Missing column: {var}_{sfx}"
     # Verify stage-level variable percentile columns are present
-    for var in ["storage_final_hm3", "inflow_m3s", "water_value_per_hm3"]:
+    for var in ["storage_final_hm3", "incremental_inflow_m3s", "water_value_per_hm3"]:
         for sfx in ["p10", "p50", "p90"]:
             assert f"{var}_{sfx}" in result.columns, f"Missing column: {var}_{sfx}"
 
@@ -692,6 +693,13 @@ def test_the_incremental_inflow_chart_is_named_for_what_it_plots() -> None:
         "m³/s",
     )
     assert "Incremental Inflow" in html
+
+
+def test_the_incremental_inflow_chart_plots_the_incremental_column() -> None:
+    plants = _embedded(_flow_explorer_html(**_FLOW_COLUMNS), "HP")
+
+    assert plants["0"]["inflow_p50"] == [50.0] * 3
+    assert plants["1"]["inflow_p50"] == [51.0] * 3
 
 
 def test_hydro_explorer_clears_a_skipped_optional_chart() -> None:
