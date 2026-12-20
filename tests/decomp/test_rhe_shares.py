@@ -117,7 +117,7 @@ def test_energy_chain_next_rejects_a_link_outside_hidr() -> None:
         energy_chain_next(_chain_cadastro({1: (77,)}), 1, {1, 5})
 
 
-def test_dated_cota_run_of_river_plant_has_no_share_of_its_ree() -> None:
+def test_stage_level_run_of_river_plant_has_no_share_of_its_ree() -> None:
     """A ``D`` plant with a dated ``AC COTVOL`` declares its whole cadastro
     range in ``hydros.json``, yet stores no energy in the REE it shares with a
     reservoir."""
@@ -132,7 +132,7 @@ def test_dated_cota_run_of_river_plant_has_no_share_of_its_ree() -> None:
         ),
         n_stages=1,
         stage_varying={},
-        dated_cota_codes=frozenset({7}),
+        stage_level_codes=frozenset({7}),
     )
     id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(5, 7))
 

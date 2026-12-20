@@ -231,7 +231,7 @@ def convert_storage_bounds(
 ) -> list[BoundContribution]:
     """Per-stage storage contributions: envelope overrides and storage locks.
 
-    For each operated hydro *code* outside ``effective.dated_cota_codes``, the
+    For each operated hydro *code* outside ``effective.stage_level_codes``, the
     outer envelope is ``storage_envelope(effective, code)`` — the widest
     floor/ceiling the plant's per-stage volumes ever reach, and the default
     the entity ``reservoir`` block declares. A stage whose effective range
@@ -245,7 +245,7 @@ def convert_storage_bounds(
     its envelope. Storage is a stage-level axis (``block_eligible=False``),
     so no ``block_id`` is ever emitted here.
 
-    A plant in ``dated_cota_codes`` (dated ``AC COTVOL``), a ``D`` plant
+    A plant in ``stage_level_codes`` (dated ``AC COTVOL``), a ``D`` plant
     included, declares its base cadastro range in the entity ``reservoir``
     block instead, so it contributes a ``storage-lock`` with both sides at
     ``volume_referencia`` at every stage, whatever its envelope: the lock
@@ -256,7 +256,7 @@ def convert_storage_bounds(
     contributions: list[BoundContribution] = []
     for code in id_map.operated_hydro_codes:
         hydro_id = id_map.hydro_id(code)
-        if code in effective.dated_cota_codes:
+        if code in effective.stage_level_codes:
             vol_ref = float(effective.base.loc[code, "volume_referencia"])
             contributions.extend(
                 BoundContribution(

@@ -704,7 +704,7 @@ def _dated_effective(cotas: Sequence[float] = _COTAS) -> EffectiveCadastro:
         n_stages=len(cotas),
         stage_varying={},
         cota_polynomials={1: tuple((c, 0.0, 0.0, 0.0, 0.0) for c in cotas)},
-        dated_cota_codes=frozenset({1}),
+        stage_level_codes=frozenset({1}),
     )
 
 
@@ -949,8 +949,8 @@ def test_a_plant_outside_the_dated_cotvol_selection_keeps_its_previous_curve(
             **dated.cota_polynomials,
             **({2: cota_polynomials * dated.n_stages} if cota_polynomials else {}),
         },
-        dated_cota_codes=dated.dated_cota_codes,
-        dated_cota_excluded=excluded,
+        stage_level_codes=dated.stage_level_codes,
+        stage_level_excluded=excluded,
     )
     id_map = _id_map((1, 2))
 

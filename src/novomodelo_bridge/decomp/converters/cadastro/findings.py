@@ -140,11 +140,11 @@ def topology_varies_diagnostic(effective: EffectiveCadastro) -> Diagnostic | Non
     )
 
 
-def dated_cota_stage_volumes(
+def stage_level_volumes(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> dict[int, tuple[StageVolume, ...]]:
     """:func:`plant_stage_volumes` of each converted plant in
-    ``effective.dated_cota_codes``, by ascending code; a plant outside
+    ``effective.stage_level_codes``, by ascending code; a plant outside
     *hydro_codes* is not converted, so it has none.
 
     Raises:
@@ -152,7 +152,7 @@ def dated_cota_stage_volumes(
     """
     return {
         code: plant_stage_volumes(effective, code)
-        for code in sorted(effective.dated_cota_codes & set(hydro_codes))
+        for code in sorted(effective.stage_level_codes & set(hydro_codes))
     }
 
 
@@ -266,7 +266,7 @@ def cotvol_level_conference_diagnostic(
     )
 
 
-#: The user text of each cause in ``EffectiveCadastro.dated_cota_excluded``;
+#: The user text of each cause in ``EffectiveCadastro.stage_level_excluded``;
 #: indexed, never ``.get``, so a cause without text raises ``KeyError``
 #: instead of reaching the user raw.
 _EXCLUSION_CAUSES: dict[str, str] = {
@@ -282,18 +282,18 @@ def _excluded_rows(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> list[tuple[int, str, str, list[int]]]:
     """``(code, name, cause, stages)`` of each converted plant in
-    ``effective.dated_cota_excluded``, by ascending code; *stages* are those
+    ``effective.stage_level_excluded``, by ascending code; *stages* are those
     whose ``COTVOL`` polynomial differs from stage 0's."""
     names = effective.plant_names()
     rows: list[tuple[int, str, str, list[int]]] = []
-    for code in sorted(effective.dated_cota_excluded.keys() & set(hydro_codes)):
+    for code in sorted(effective.stage_level_excluded.keys() & set(hydro_codes)):
         first = effective.cota_polynomial(code, 0)
         changed = [
             stage
             for stage in range(1, effective.n_stages)
             if effective.cota_polynomial(code, stage) != first
         ]
-        cause = _EXCLUSION_CAUSES[effective.dated_cota_excluded[code]]
+        cause = _EXCLUSION_CAUSES[effective.stage_level_excluded[code]]
         rows.append((code, names[code], cause, changed))
     return rows
 
@@ -302,7 +302,7 @@ def cotvol_not_followed_diagnostic(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-not-followed`` WARNING, or ``None`` when no
-    converted plant of ``effective.dated_cota_excluded`` has a ``COTVOL``
+    converted plant of ``effective.stage_level_excluded`` has a ``COTVOL``
     level that changes between stages."""
     rows: list[list[object]] = [
         [code, name, cause, format_stage_ranges(changed)]
@@ -341,7 +341,7 @@ def cotvol_fixed_level_diagnostic(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-fixed-level`` INFO, or ``None`` when no
-    converted plant of ``effective.dated_cota_excluded`` has the same
+    converted plant of ``effective.stage_level_excluded`` has the same
     ``COTVOL`` level on every stage."""
     rows: list[list[object]] = [
         [code, name, cause]
@@ -431,17 +431,17 @@ def cotvol_held_levels_diagnostic(
     )
 
 
-def dated_cota_findings(
+def stage_level_findings(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> list[Diagnostic]:
     """The findings on the converted plants with a dated ``AC COTVOL``, in a
-    fixed order; those on ``effective.dated_cota_codes`` share one
-    :func:`dated_cota_stage_volumes` pass.
+    fixed order; those on ``effective.stage_level_codes`` share one
+    :func:`stage_level_volumes` pass.
 
     Raises:
         ValueError: a stage's ``COTVOL`` cota is not finite.
     """
-    stage_volumes = dated_cota_stage_volumes(effective, hydro_codes)
+    stage_volumes = stage_level_volumes(effective, hydro_codes)
     findings = (
         cotvol_outside_curve_diagnostic(effective, stage_volumes),
         cotvol_level_conference_diagnostic(effective, stage_volumes),

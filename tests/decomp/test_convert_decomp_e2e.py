@@ -431,7 +431,7 @@ def test_decomp_mini_deck_reads_back_each_dated_cotvol_monthly_volume_unchanged(
     hydros = {hydro["id"]: hydro for hydro in _hydros(dst)}
 
     checked: list[int] = []
-    for code in sorted(effective.dated_cota_codes):
+    for code in sorted(effective.stage_level_codes):
         evaporation = hydros[decomp_mini_case.id_map.hydro_id(code)].get("evaporation")
         if evaporation is None:
             continue
@@ -471,7 +471,7 @@ def test_decomp_mini_deck_reads_each_dated_cotvol_monthly_volume_on_an_area_plat
     months = {stage.start_date.month for stage in decomp_mini_case.calendar}
 
     checked: list[int] = []
-    for code in sorted(effective.dated_cota_codes):
+    for code in sorted(effective.stage_level_codes):
         hydro_id = decomp_mini_case.id_map.hydro_id(code)
         evaporation = hydros[hydro_id].get("evaporation")
         if evaporation is None:
@@ -542,7 +542,7 @@ def test_dated_cotvol_evaporation_reads_the_monthly_plateau(
     models = _evaporation_models_by_stage(out)
 
     checked: list[int] = []
-    for code in sorted(effective.dated_cota_codes):
+    for code in sorted(effective.stage_level_codes):
         hydro_id = decomp_mini_case.id_map.hydro_id(code)
         evaporation = hydros[hydro_id].get("evaporation")
         if evaporation is None or not any(
@@ -608,13 +608,13 @@ def test_decomp_mini_deck_fits_each_dated_cotvol_plant_at_its_stage_volume(
     )
     models = _stage_models_by_code(dst, decomp_mini_case)
 
-    assert effective.dated_cota_codes == {
+    assert effective.stage_level_codes == {
         _JIRAU,
         _SANTO_ANTONIO,
         _BELO_MONTE,
         _PIMENTAL,
     }
-    for code in sorted(effective.dated_cota_codes):
+    for code in sorted(effective.stage_level_codes):
         for entry, volume in zip(
             models[code], plant_stage_volumes(effective, code), strict=True
         ):
@@ -701,7 +701,7 @@ def test_dated_cotvol_fpha_matches_decomp_planes_off_clamp(
     }
 
     checked: list[tuple[int, int]] = []
-    for code in sorted(effective.dated_cota_codes):
+    for code in sorted(effective.stage_level_codes):
         hydro_id = decomp_mini_case.id_map.hydro_id(code)
         hidr_minimum = float(decomp_mini_case.hidr.loc[code, "volume_minimo"])
         rows = geometry[geometry["hydro_id"] == hydro_id]
@@ -831,7 +831,7 @@ def test_dated_cotvol_constant_productivity_stages_reference_the_stage_volume(
         },
     }
     assert models[_JIRAU][1]["model"] == "fpha"
-    assert _SANTO_ANTONIO in effective.dated_cota_codes
+    assert _SANTO_ANTONIO in effective.stage_level_codes
     for entry, volume in zip(
         models[_SANTO_ANTONIO],
         plant_stage_volumes(effective, _SANTO_ANTONIO),

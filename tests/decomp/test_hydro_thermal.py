@@ -828,7 +828,7 @@ def _dated_cotvol_case(ev: object | None) -> tuple[DecompCase, EffectiveCadastro
         cota_polynomials={
             1: tuple((cota, 0.0, 0.0, 0.0, 0.0) for cota in _DATED_COTAS)
         },
-        dated_cota_codes=frozenset({1}),
+        stage_level_codes=frozenset({1}),
     )
     return _case(_StubDadger(uh=uh, ev=ev), hidr), effective
 
@@ -898,7 +898,7 @@ class TestDatedCotvolEvaporationReference:
         self,
     ) -> None:
         case, effective = _dated_cotvol_case(None)
-        undated = dataclasses.replace(effective, dated_cota_codes=frozenset())
+        undated = dataclasses.replace(effective, stage_level_codes=frozenset())
 
         dated_hydros, _ = _convert_dated_cotvol_hydros(case, effective)
         undated_hydros, _ = _convert_dated_cotvol_hydros(case, undated)

@@ -70,11 +70,11 @@ class EffectiveCadastro:
     *stage_varying* has no override and falls through to *base* for every
     stage.
 
-    ``dated_cota_codes`` is the one selection of the plants whose ``AC
+    ``stage_level_codes`` is the one selection of the plants whose ``AC
     COTVOL`` is treated stage by stage, whatever their ``tipo_regulacao``: an
     in-horizon ``COTVOL`` with a non-blank date, and a base range with
     ``volume_minimo < volume_maximo`` that holds ``volume_referencia``.
-    ``dated_cota_excluded`` maps each plant with such a ``COTVOL`` whose base
+    ``stage_level_excluded`` maps each plant with such a ``COTVOL`` whose base
     range fails that precondition to the cause; it keeps the base treatment
     and the caller reports it. The two key sets are disjoint.
     """
@@ -92,8 +92,8 @@ class EffectiveCadastro:
     cota_polynomials: Mapping[int, tuple[tuple[float, ...], ...]] = field(
         default_factory=dict
     )
-    dated_cota_codes: frozenset[int] = field(default_factory=frozenset)
-    dated_cota_excluded: Mapping[int, str] = field(default_factory=dict)
+    stage_level_codes: frozenset[int] = field(default_factory=frozenset)
+    stage_level_excluded: Mapping[int, str] = field(default_factory=dict)
     downstream_links: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     inflow_gauges: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     coupling_gauges: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
@@ -307,7 +307,7 @@ def storage_envelope(effective: EffectiveCadastro, code: int) -> tuple[float, fl
     declares as its default storage bounds;
     :func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds` emits a
     per-stage override wherever a stage's effective bounds differ from it.
-    A plant in :attr:`EffectiveCadastro.dated_cota_codes` (dated ``AC
+    A plant in :attr:`EffectiveCadastro.stage_level_codes` (dated ``AC
     COTVOL``) is the exception: its ``reservoir`` block declares the base
     ``(volume_minimo, volume_maximo)`` range instead, and that emitter holds
     its storage at ``volume_referencia`` with a ``storage-lock`` contribution
@@ -667,11 +667,11 @@ def _evaporation_series(
     return series
 
 
-def _dated_cota_selection(
+def _stage_level_selection(
     dadger: AcRegisters, calendar: Sequence[OperativeStage], base: pd.DataFrame
 ) -> tuple[frozenset[int], dict[int, str]]:
-    """The :class:`EffectiveCadastro` ``dated_cota_codes`` and
-    ``dated_cota_excluded`` of *dadger*'s ``AC COTVOL`` rows.
+    """The :class:`EffectiveCadastro` ``stage_level_codes`` and
+    ``stage_level_excluded`` of *dadger*'s ``AC COTVOL`` rows.
 
     A date is read off each row's own ``mes``, never off
     :attr:`EffectiveCadastro.cota_polynomials`, where a blank ``mes`` and a
@@ -754,7 +754,7 @@ def build_effective_cadastro(
     (the fifth, multi-row-per-plant shape): sparse by plant code, seeded from
     the base ``a{0..4}_volume_cota`` columns and densified the same way as
     every other per-stage series, one full 5-coefficient polynomial per
-    stage rather than one scalar. ``dated_cota_codes``/``dated_cota_excluded``
+    stage rather than one scalar. ``stage_level_codes``/``stage_level_excluded``
     split the plants with a dated ``AC COTVOL`` by the base range
     precondition, from the same ``AC COTVOL`` rows: the per-stage selection
     and its exclusions, which the caller diagnoses (see
@@ -790,7 +790,7 @@ def build_effective_cadastro(
         machine-set override.
     """
     overrides = _read_ac_overrides(dadger, calendar)
-    dated_cota_codes, dated_cota_excluded = _dated_cota_selection(
+    stage_level_codes, stage_level_excluded = _stage_level_selection(
         dadger, calendar, hidr
     )
     n_stages = len(calendar)
@@ -814,8 +814,8 @@ def build_effective_cadastro(
             ),
             n_stages,
         ),
-        dated_cota_codes=dated_cota_codes,
-        dated_cota_excluded=dated_cota_excluded,
+        stage_level_codes=stage_level_codes,
+        stage_level_excluded=stage_level_excluded,
         downstream_links=_plant_series(
             hidr,
             overrides.topology,

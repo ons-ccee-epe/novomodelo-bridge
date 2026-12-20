@@ -680,7 +680,7 @@ class _PlantEntry(NamedTuple):
     rows it adds to :func:`convert_hydros`'s capped-FPHA-efficiency,
     invalid-cascade-link and held-storage reports.
 
-    A plant in ``dated_cota_codes`` (dated ``AC COTVOL``) is never collapsed:
+    A plant in ``stage_level_codes`` (dated ``AC COTVOL``) is never collapsed:
     its entry declares the base cadastro range and the ``storage-lock`` bound
     contribution holds its storage at the reference volume."""
 
@@ -703,8 +703,8 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
     downstream, invalid_link = _cascade_walk(
         effective, code, context.converted_codes, 0
     )
-    dated_cota = code in effective.dated_cota_codes
-    if dated_cota:
+    stage_level = code in effective.stage_level_codes
+    if stage_level:
         min_storage_hm3 = float(effective.base.loc[code, "volume_minimo"])
         max_storage_hm3 = float(effective.base.loc[code, "volume_maximo"])
         if not min_storage_hm3 <= max_storage_hm3:
@@ -724,7 +724,7 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
                 code, name, plants.NW_STORAGE_HM3, deck_minimum_hm3
             )
     runofriver_collapsed = (
-        not dated_cota
+        not stage_level
         and str(hreg.get("tipo_regulacao", "")).strip() == "D"
         and float(hreg["volume_minimo"]) != float(hreg["volume_maximo"])
     )
@@ -786,7 +786,7 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
             evaporation: dict = {"coefficients_mm": evaporation_mm}
             references = context.evaporation_references
             reference = None if references is None else references.get(code)
-            if dated_cota:
+            if stage_level:
                 # TRACKED NOVOMODELO-GAP (C58): novomodelo reads one evaporation
                 # reference volume per calendar month, so a plant with a dated
                 # AC COTVOL evaporates at the hours-weighted mean of the volumes
@@ -955,7 +955,7 @@ def convert_hydros(
     horizon end when the plant enters past the case. ``None`` converts no plant as
     filling.
 
-    A plant in ``dated_cota_codes`` (dated ``AC COTVOL``) with evaporation reads,
+    A plant in ``stage_level_codes`` (dated ``AC COTVOL``) with evaporation reads,
     in each month a stage starts in, its :func:`monthly_reference_volumes`
     evaporation reference volume, rounded at *float_digits* (the case writer's
     ``float_digits``) so a parquet row written from the same volume matches the
@@ -997,7 +997,7 @@ def convert_hydros(
     outer per-stage storage envelope (:func:`storage_envelope`), so
     per-stage bound overrides
     (:func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
-    always sit inside it. A plant in ``dated_cota_codes`` (dated ``AC
+    always sit inside it. A plant in ``stage_level_codes`` (dated ``AC
     COTVOL``) declares its base cadastro range ``(volume_minimo,
     volume_maximo)`` instead, the range novomodelo clamps its FPHA fitting
     window to, while the per-stage ``storage-lock`` contribution of that same
@@ -1032,7 +1032,7 @@ def convert_hydros(
         if (
             "evaporation" in plant.entry
             and context.evaporation_references is None
-            and code not in effective.dated_cota_codes
+            and code not in effective.stage_level_codes
         ):
             outside_lp_rows.append([code, plant.entry["name"]])
         if plant.runofriver_collapsed:

@@ -373,8 +373,8 @@ def test_dated_cotvol_with_reference_volume_in_range_is_selected() -> None:
 
     effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
 
-    assert effective.dated_cota_codes == frozenset({1})
-    assert 1 not in effective.dated_cota_excluded
+    assert effective.stage_level_codes == frozenset({1})
+    assert 1 not in effective.stage_level_excluded
 
 
 @pytest.mark.parametrize("vref", [100.0 * (1 - 1e-12), 200.0 * (1 + 1e-12)])
@@ -386,7 +386,7 @@ def test_reference_volume_within_float_noise_of_the_range_is_inside(
 
     effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
 
-    assert effective.dated_cota_codes == frozenset({1})
+    assert effective.stage_level_codes == frozenset({1})
 
 
 def test_undated_cotvol_selects_nothing_but_still_overrides_the_polynomial() -> None:
@@ -401,8 +401,8 @@ def test_undated_cotvol_selects_nothing_but_still_overrides_the_polynomial() -> 
 
     effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
 
-    assert 135 not in effective.dated_cota_codes
-    assert 135 not in effective.dated_cota_excluded
+    assert 135 not in effective.stage_level_codes
+    assert 135 not in effective.stage_level_excluded
     assert effective.cota_polynomial(135, 0) == (90.0, 0.0, 0.0, 0.0, 0.0)
 
 
@@ -427,8 +427,8 @@ def test_runofriver_volmin_equal_to_volmax_without_cotvol_selects_nothing() -> N
 
     assert effective.value(1, "volume_minimo", 2) == 150.0
     assert effective.value(1, "volume_maximo", 2) == 150.0
-    assert effective.dated_cota_codes == frozenset()
-    assert effective.dated_cota_excluded == {}
+    assert effective.stage_level_codes == frozenset()
+    assert effective.stage_level_excluded == {}
 
 
 def test_cotvol_dated_past_the_horizon_selects_nothing_and_stays_reported() -> None:
@@ -437,8 +437,8 @@ def test_cotvol_dated_past_the_horizon_selects_nothing_and_stays_reported() -> N
 
     effective, report = build_effective_cadastro(dadger, hidr, _calendar())
 
-    assert 1 not in effective.dated_cota_codes
-    assert 1 not in effective.dated_cota_excluded
+    assert 1 not in effective.stage_level_codes
+    assert 1 not in effective.stage_level_excluded
     assert OutOfHorizon(1, "cota_volume", 10, 2026) in report.out_of_horizon
 
 
@@ -460,8 +460,8 @@ def test_dated_cotvol_failing_the_range_precondition_is_excluded_with_its_cause(
 
     effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
 
-    assert effective.dated_cota_excluded == {1: cause}
-    assert 1 not in effective.dated_cota_codes
+    assert effective.stage_level_excluded == {1: cause}
+    assert 1 not in effective.stage_level_codes
 
 
 def test_mini_deck_selects_its_dated_cotvol_plants(
@@ -474,8 +474,8 @@ def test_mini_deck_selects_its_dated_cotvol_plants(
         decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
     )
 
-    assert effective.dated_cota_codes == frozenset({285, 287, 288, 314})
-    assert effective.dated_cota_excluded == {}
+    assert effective.stage_level_codes == frozenset({285, 287, 288, 314})
+    assert effective.stage_level_excluded == {}
 
 
 # ---------------------------------------------------------------------------

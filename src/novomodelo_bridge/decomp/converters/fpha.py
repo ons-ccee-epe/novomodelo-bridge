@@ -484,7 +484,7 @@ def _plant_vha_curve(
     polynomial is degenerate."""
     base = effective.base.loc[code]
     ca_coeffs = [float(base[f"a{i}_cota_area"]) for i in range(5)]
-    if code not in effective.dated_cota_codes:
+    if code not in effective.stage_level_codes:
         vc_coeffs = effective.cota_polynomial(code, 0)
         if all(c == 0.0 for c in vc_coeffs):
             return None
@@ -528,7 +528,7 @@ def convert_hydro_geometry(
     Mirrors :func:`novomodelo_bridge.newave.converters.hydro.generate_hydro_geometry`:
     each plant's curve is :func:`sample_vha_curve` over
     :data:`VHA_CURVE_POINTS` uniform volumes, with the base ``a*_cota_area``
-    height→area polynomial. A plant in ``dated_cota_codes`` (dated ``AC
+    height→area polynomial. A plant in ``stage_level_codes`` (dated ``AC
     COTVOL``) reads the base volume→cota polynomial over the base
     ``(volume_minimo, volume_maximo)`` range, with a breakpoint at each
     :func:`plant_stage_volumes` volume, where novomodelo then reads the stage's

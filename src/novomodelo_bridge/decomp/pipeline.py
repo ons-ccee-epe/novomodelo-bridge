@@ -945,7 +945,7 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
     varies_diagnostic = cadastro_conv.topology_varies_diagnostic(effective)
     if varies_diagnostic is not None:
         dx.emit(varies_diagnostic, logger=_LOG)
-    for finding in cadastro_conv.dated_cota_findings(effective, id_map.hydro_codes):
+    for finding in cadastro_conv.stage_level_findings(effective, id_map.hydro_codes):
         dx.emit(finding, logger=_LOG)
     sill_exposure = cadastro_conv.sill_exposure_diagnostic(
         effective,
@@ -1107,7 +1107,7 @@ def _fpha_stage_models(
     anchored at its initial volume, or the outage model on a stage whose
     plant turbine limit is zero.
 
-    A plant in ``dated_cota_codes`` (dated ``AC COTVOL``) is fit at each
+    A plant in ``stage_level_codes`` (dated ``AC COTVOL``) is fit at each
     stage's :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
     volume instead, a one-point window, and every one of its stage models,
     the outage model included, carries that volume as its ``reference_volume``.
@@ -1127,7 +1127,7 @@ def _fpha_stage_models(
     n_stages = len(artifacts.calendar)
     for code in fpha_codes:
         pinned: list[float | None]
-        if code in effective.dated_cota_codes:
+        if code in effective.stage_level_codes:
             stage_volumes = cadastro_conv.plant_stage_volumes(effective, code)
             pinned = [volume.fitting_volume_hm3 for volume in stage_volumes]
             references = [
@@ -1166,10 +1166,10 @@ def _fpha_stage_models(
     return stage_models
 
 
-def _dated_cota_constant_models(
+def _stage_level_constant_models(
     artifacts: DecompCaseArtifacts, fpha_codes: set[int]
 ) -> dict[int, list[dict]]:
-    """Each converted plant in ``dated_cota_codes`` (dated ``AC COTVOL``) outside
+    """Each converted plant in ``stage_level_codes`` (dated ``AC COTVOL``) outside
     *fpha_codes*: a ``constant_productivity`` model per stage whose
     ``reference_volume`` is the stage's
     :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
@@ -1190,7 +1190,7 @@ def _dated_cota_constant_models(
             for volume in cadastro_conv.plant_stage_volumes(effective, code)
         ]
         for code in artifacts.id_map.hydro_codes
-        if code in effective.dated_cota_codes and code not in fpha_codes
+        if code in effective.stage_level_codes and code not in fpha_codes
     }
 
 
@@ -1314,7 +1314,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     )
     _convert_config_and_stages(artifacts, writer)
 
-    # The FPHA reference volume outside dated_cota_codes and the
+    # The FPHA reference volume outside stage_level_codes and the
     # constant-productivity ρ_eq are anchored at the initial volume, not the
     # full-range mean — see hydro._equivalent_productivity_mw_per_m3s.
     initial_volumes = hydro_conv.converted_initial_volumes(case, effective=effective)
@@ -1340,7 +1340,7 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     artifacts.fpha_codes = fpha_codes
     stage_models = {
         **_fpha_stage_models(artifacts, fpha_codes, initial_volumes, turbine_limits),
-        **_dated_cota_constant_models(artifacts, fpha_codes),
+        **_stage_level_constant_models(artifacts, fpha_codes),
     }
     fpha_stage_codes = {
         code

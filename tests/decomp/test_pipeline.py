@@ -77,7 +77,6 @@ from novomodelo_bridge.decomp.pipeline import (
     _close_diversion,
     _convert_config_and_stages,
     _couple_diversion_channels,
-    _dated_cota_constant_models,
     _diversion_channel_dropped_diagnostic,
     _diversion_channels,
     _fpha_stage_models,
@@ -86,6 +85,7 @@ from novomodelo_bridge.decomp.pipeline import (
     _PenaltyOverrideArtifacts,
     _read_constraint_census,
     _released_runofriver_codes,
+    _stage_level_constant_models,
 )
 from novomodelo_bridge.decomp.scenarios import (
     convert_external_inflows,
@@ -3616,7 +3616,7 @@ _STAGE_VOLUMES = (500.0, 500.0, 650.0, 700.0, 400.0)
 _INITIAL_VOLUME_HM3 = 600.0
 
 
-def _dated_cota_row(code: int) -> dict:
+def _stage_level_row(code: int) -> dict:
     row: dict = {
         "nome_usina": f"PLANT_{code}",
         "tipo_regulacao": "M",
@@ -3632,13 +3632,13 @@ def _dated_cota_row(code: int) -> dict:
     return row
 
 
-def _dated_cota_effective(
+def _stage_level_effective(
     stage_cotas: Sequence[float] = _STAGE_COTAS,
     stage_varying: Mapping[tuple[int, str], tuple[float, ...]] | None = None,
 ) -> EffectiveCadastro:
     """Plants 1 and 3 with a dated ``COTVOL`` cota per stage, plant 2 without."""
     base = pd.DataFrame(
-        {code: _dated_cota_row(code) for code in _DATED_ID_MAP.hydro_codes}
+        {code: _stage_level_row(code) for code in _DATED_ID_MAP.hydro_codes}
     ).T
     base.index.name = "codigo_usina"
     polynomials = tuple((cota, 0.0, 0.0, 0.0, 0.0) for cota in stage_cotas)
@@ -3647,11 +3647,11 @@ def _dated_cota_effective(
         n_stages=len(stage_cotas),
         stage_varying=dict(stage_varying or {}),
         cota_polynomials={_DATED_FPHA: polynomials, _DATED_CONSTANT: polynomials},
-        dated_cota_codes=frozenset({_DATED_FPHA, _DATED_CONSTANT}),
+        stage_level_codes=frozenset({_DATED_FPHA, _DATED_CONSTANT}),
     )
 
 
-def _dated_cota_artifacts(
+def _stage_level_artifacts(
     tmp_path: Path, effective: EffectiveCadastro
 ) -> DecompCaseArtifacts:
     """Weekly stages, every plant's ``UH`` initial volume at 50 %, no ``FP``
@@ -3706,8 +3706,8 @@ class TestDatedCotvolStageModels:
             )
 
     def test_each_stage_is_fit_at_its_own_cotvol_volume(self, tmp_path: Path) -> None:
-        effective = _dated_cota_effective()
-        models = self._stage_models(_dated_cota_artifacts(tmp_path, effective))
+        effective = _stage_level_effective()
+        models = self._stage_models(_stage_level_artifacts(tmp_path, effective))
         volumes = [
             volume.fitting_volume_hm3
             for volume in plant_stage_volumes(effective, _DATED_FPHA)
@@ -3720,8 +3720,8 @@ class TestDatedCotvolStageModels:
             assert window["volume_max_hm3"] == pytest.approx(volume, abs=1e-9)
 
     def test_each_stage_references_its_own_cotvol_volume(self, tmp_path: Path) -> None:
-        effective = _dated_cota_effective()
-        models = self._stage_models(_dated_cota_artifacts(tmp_path, effective))
+        effective = _stage_level_effective()
+        models = self._stage_models(_stage_level_artifacts(tmp_path, effective))
         for model, volume in zip(
             models[_DATED_FPHA],
             plant_stage_volumes(effective, _DATED_FPHA),
@@ -3734,8 +3734,8 @@ class TestDatedCotvolStageModels:
     def test_a_cotvol_below_the_minimum_volume_cota_is_fit_at_the_minimum_volume(
         self, tmp_path: Path
     ) -> None:
-        effective = _dated_cota_effective((80.5, *_STAGE_COTAS[1:]))
-        first = self._stage_models(_dated_cota_artifacts(tmp_path, effective))[
+        effective = _stage_level_effective((80.5, *_STAGE_COTAS[1:]))
+        first = self._stage_models(_stage_level_artifacts(tmp_path, effective))[
             _DATED_FPHA
         ][0]
         assert plant_stage_volumes(effective, _DATED_FPHA)[0].clamped_side == "below"
@@ -3748,7 +3748,7 @@ class TestDatedCotvolStageModels:
         self, tmp_path: Path
     ) -> None:
         level = (1000.0,) * len(_STAGE_COTAS)
-        effective = _dated_cota_effective(
+        effective = _stage_level_effective(
             stage_varying={
                 (_DATED_FPHA, "volume_minimo"): level,
                 (_DATED_FPHA, "volume_maximo"): level,
@@ -3756,9 +3756,9 @@ class TestDatedCotvolStageModels:
         )
         windows = [
             model["fpha_config"]["fitting_window"]
-            for model in self._stage_models(_dated_cota_artifacts(tmp_path, effective))[
-                _DATED_FPHA
-            ]
+            for model in self._stage_models(
+                _stage_level_artifacts(tmp_path, effective)
+            )[_DATED_FPHA]
         ]
         assert [w["volume_min_hm3"] for w in windows] == pytest.approx(
             _STAGE_VOLUMES, abs=1e-6
@@ -3770,7 +3770,7 @@ class TestDatedCotvolStageModels:
     def test_a_plant_without_a_dated_cotvol_keeps_its_band_and_initial_volume(
         self, tmp_path: Path
     ) -> None:
-        artifacts = _dated_cota_artifacts(tmp_path, _dated_cota_effective())
+        artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
         models = self._stage_models(artifacts)[_UNDATED_FPHA]
         windows = volume_window_rule(artifacts.dadger, artifacts.calendar)
         assert models == [
@@ -3794,7 +3794,7 @@ class TestDatedCotvolStageModels:
     def test_an_outage_stage_keeps_the_cotvol_reference_volume(
         self, tmp_path: Path
     ) -> None:
-        effective = _dated_cota_effective()
+        effective = _stage_level_effective()
         n_stages = effective.n_stages
         outage_first = TurbineLimits(
             {
@@ -3804,7 +3804,7 @@ class TestDatedCotvolStageModels:
             fit_maxima=dict.fromkeys(_DATED_ID_MAP.hydro_codes, (100.0,) * n_stages),
         )
         models = self._stage_models(
-            _dated_cota_artifacts(tmp_path, effective), outage_first
+            _stage_level_artifacts(tmp_path, effective), outage_first
         )
         volume = plant_stage_volumes(effective, _DATED_FPHA)[0].reference_volume_hm3
         assert models[_DATED_FPHA][0] == {
@@ -3820,12 +3820,12 @@ class TestDatedCotvolStageModels:
     def test_a_dated_cotvol_plant_outside_fpha_references_each_stage_volume(
         self, tmp_path: Path
     ) -> None:
-        artifacts = _dated_cota_artifacts(tmp_path, _dated_cota_effective())
+        artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
         document = convert_production_models(
             _DATED_ID_MAP,
             {
                 **self._stage_models(artifacts),
-                **_dated_cota_constant_models(artifacts, set(self._FPHA_CODES)),
+                **_stage_level_constant_models(artifacts, set(self._FPHA_CODES)),
             },
         )
         (model,) = [
@@ -3851,20 +3851,21 @@ class TestDatedCotvolStageModels:
     def test_only_dated_cotvol_plants_outside_fpha_take_constant_models(
         self, tmp_path: Path
     ) -> None:
-        artifacts = _dated_cota_artifacts(tmp_path, _dated_cota_effective())
-        assert _dated_cota_constant_models(artifacts, set(self._FPHA_CODES)).keys() == {
-            _DATED_CONSTANT
-        }
+        artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+        assert _stage_level_constant_models(
+            artifacts, set(self._FPHA_CODES)
+        ).keys() == {_DATED_CONSTANT}
         assert (
-            _dated_cota_constant_models(artifacts, set(_DATED_ID_MAP.hydro_codes)) == {}
+            _stage_level_constant_models(artifacts, set(_DATED_ID_MAP.hydro_codes))
+            == {}
         )
 
     def test_an_unresolvable_cotvol_stops_the_conversion_naming_plant_and_stage(
         self, tmp_path: Path
     ) -> None:
-        effective = _dated_cota_effective((float("nan"), *_STAGE_COTAS[1:]))
-        artifacts = _dated_cota_artifacts(tmp_path, effective)
+        effective = _stage_level_effective((float("nan"), *_STAGE_COTAS[1:]))
+        artifacts = _stage_level_artifacts(tmp_path, effective)
         with pytest.raises(ValueError, match="plant 1, stage 0"):
             self._stage_models(artifacts)
         with pytest.raises(ValueError, match="plant 3, stage 0"):
-            _dated_cota_constant_models(artifacts, set(self._FPHA_CODES))
+            _stage_level_constant_models(artifacts, set(self._FPHA_CODES))
