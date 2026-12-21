@@ -7,7 +7,6 @@ Converts ``dger.dat`` and ``patamar.dat`` into the ``stages.json`` and
 
 from __future__ import annotations
 
-import calendar
 import logging
 import math
 from dataclasses import dataclass, field
@@ -17,6 +16,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import pandas as pd
 from inewave.newave import Dger
 
+from novomodelo_bridge.core.calendar_months import first_of_next_month, month_hours
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     DiagnosticTable,
@@ -48,19 +48,6 @@ logger = logging.getLogger(__name__)
 def _month_start_date(year: int, month: int) -> date:
     """Return the first day of the given calendar month."""
     return date(year, month, 1)
-
-
-def _month_end_date(year: int, month: int) -> date:
-    """Return the first day of the *following* month (exclusive end date)."""
-    if month == 12:
-        return date(year + 1, 1, 1)
-    return date(year, month + 1, 1)
-
-
-def _month_hours(year: int, month: int) -> float:
-    """Total number of hours in the given calendar month."""
-    days_in_month = calendar.monthrange(year, month)[1]
-    return float(days_in_month * 24)
 
 
 def block_fractions(case: NewaveCase) -> list[tuple[float, ...]]:
@@ -281,7 +268,7 @@ def _study_stage(
     deterministic: bool,
 ) -> dict:
     """The ``stages.json`` entry of study or post-study stage *stage_id*."""
-    total_hours = _month_hours(year, month)
+    total_hours = month_hours(year, month)
     blocks = [
         {"id": block, "name": names[block], "hours": fraction * total_hours}
         for block, fraction in enumerate(fractions)
@@ -289,7 +276,7 @@ def _study_stage(
     stage_entry: dict = {
         "id": stage_id,
         "start_date": _month_start_date(year, month).isoformat(),
-        "end_date": _month_end_date(year, month).isoformat(),
+        "end_date": first_of_next_month(_month_start_date(year, month)).isoformat(),
         "season_id": month - 1,  # 0-based: Jan=0, ..., Dec=11
         "blocks": blocks,
         "num_openings": num_openings,
@@ -338,7 +325,9 @@ def _pre_study_stages(
                 {
                     "id": pre_id,
                     "start_date": _month_start_date(py, pm).isoformat(),
-                    "end_date": _month_end_date(py, pm).isoformat(),
+                    "end_date": first_of_next_month(
+                        _month_start_date(py, pm)
+                    ).isoformat(),
                     "season_id": pm - 1,  # 0-based calendar month index
                 }
             )

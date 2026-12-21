@@ -29,6 +29,7 @@ from novomodelo_bridge.core.bus_deficit import (
     bus_deficit_override_table,
     deficit_curve_violation,
 )
+from novomodelo_bridge.core.calendar_months import month_hours
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
     DiagnosticTable,
@@ -48,7 +49,6 @@ from novomodelo_bridge.core.penalties import (
     hydro_penalty_costs,
 )
 from novomodelo_bridge.newave.case import NewaveCase
-from novomodelo_bridge.newave.filling import month_hours
 from novomodelo_bridge.newave.horizon import (
     POST_STUDY_YEAR,
     StudyHorizon,
