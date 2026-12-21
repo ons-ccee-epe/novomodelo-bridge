@@ -34,6 +34,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BusInfo,
     StageInfo,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.mapper import GnlSignal
 from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
     Ptoper,
     render_ptoper,
@@ -515,6 +516,9 @@ class InfofcfOutcome:
     gnl_variation: tuple[GnlVariation, ...] = ()
     ptoper: PtoperRecords | None = None
     """``None`` when the files are not written or the case has no GNL plant."""
+    gnl_signals: tuple[GnlSignal, ...] = ()
+    """One per GNL plant, in *gnl_plants* order, its mean unrounded; empty when
+    the files are not written."""
 
 
 def _unwritten(*problems: str) -> InfofcfOutcome:
@@ -637,4 +641,23 @@ def build_infofcf(
         PtoperRecords(ptoper_records, render_ptoper(ptoper_records), ptoper_variation)
         if ptoper_records
         else None,
+        tuple(
+            GnlSignal(
+                plant.thermal_id,
+                _decided_mw(plant, gnl_values),
+                _delivery_starts(lanes, plant.thermal_id),
+            )
+            for plant in gnl_plants
+        ),
+    )
+
+
+def _delivery_starts(gnl_lanes: pl.DataFrame, thermal_id: int) -> frozenset[date]:
+    """The start days of every delivery the simulation's stages decide for
+    *thermal_id*."""
+    return frozenset(
+        gnl_lanes.filter(pl.col("thermal_id") == thermal_id)
+        .get_column("delivery_start_date")
+        .unique()
+        .to_list()
     )

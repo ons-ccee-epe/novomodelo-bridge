@@ -17,6 +17,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.premises import (
     P22,
     P23,
     P24,
+    P25,
     PREMISES,
 )
 
@@ -25,8 +26,8 @@ class TestPremises:
     """Test the PREMISES tuple and individual premise constants."""
 
     def test_premises_count(self) -> None:
-        """PREMISES contains exactly 24 premises."""
-        assert len(PREMISES) == 24
+        """PREMISES contains exactly 25 premises."""
+        assert len(PREMISES) == 25
 
     def test_premises_are_strings(self) -> None:
         """All premises are non-empty strings."""
@@ -137,14 +138,14 @@ class TestPremises:
         assert "last study stage" not in P20
 
     def test_infofcf_premises_hold_no_internal_reference(self) -> None:
-        for premise in (P18, P19, P20, P21, P22, P23, P24):
+        for premise in (P18, P19, P20, P21, P22, P23, P24, P25):
             for token in ("epic", "ticket", "plans/", "/home"):
                 assert token not in premise.lower()
 
     def test_ptoper_premises_follow_the_infofcf_ones(self) -> None:
         assert P23.startswith("P23: ")
         assert P24.startswith("P24: ")
-        assert PREMISES[-2:] == (P23, P24)
+        assert PREMISES[-3:-1] == (P23, P24)
 
     def test_p23_never_reads_a_dessem_deck(self) -> None:
         assert "never reads a DESSEM deck" in P23
@@ -156,3 +157,14 @@ class TestPremises:
         assert "weighted by their hours" in P24
         assert "first study stage" in P24
         assert "deleted before mapcut" in P24
+
+    def test_p25_prices_the_gterf_generation_for_a_whole_month(self) -> None:
+        assert P25.startswith("P25: ")
+        assert PREMISES[-1] == P25
+        assert "P20 GTERF generation" in P25
+        assert "medium-term case" in P25
+        assert "share of the month's" in P25
+        assert "every stage does when infofcf.dat is not written" in P25
+
+    def test_p11_leaves_the_signalled_cost_to_p25(self) -> None:
+        assert "P25 signalled cost" in P11

@@ -85,6 +85,8 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapcut_writer import (
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     GnlCommittedCost,
     GnlDeliveries,
+    GnlSignal,
+    GnlSignalledCost,
     InflowLagAudit,
     MappingError,
     SourceGnlThermal,
@@ -98,11 +100,13 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     gnl_committed_costs,
     gnl_drop_audit,
     gnl_lag_months,
+    gnl_signalled_costs,
     inflow_lag_drop_audit,
     month_after_study_block_hours,
     never_active_hydro_ids,
     plant_codes,
     refuse_priced_dropped_buckets,
+    second_month_after_study_block_hours,
     select_gnl_deliveries,
     select_submarket_buses,
     storage_plant_ids,
@@ -268,13 +272,12 @@ def _emit_inflow_lag_drop_warning(audit: InflowLagAudit) -> None:
     )
 
 
-#: mapcut register 10's cost parcels other than the committed GNL cost, with
-#: the names docs/dessem.md gives them.
+#: mapcut register 10's cost parcels other than the GNL costs, with the names
+#: docs/dessem.md gives them.
 _ZERO_COST_PARCELS = {
     "parcela_custo_geracao_termica_minima": "thermal minimum-generation cost",
     "parcela_custo_contrato_importacao_minimo": "import contract minimum cost",
     "parcela_custo_contrato_exportacao_minimo": "export contract minimum cost",
-    "geracao_termica_minima_sinalizada_gnl": "signalled GNL generation",
 }
 
 
@@ -542,6 +545,77 @@ def _emit_gnl_committed_cost(
     )
 
 
+def _emit_gnl_signalled_cost(
+    mapcut: MapcutContents,
+    costs: Sequence[GnlSignalledCost],
+    signals: Sequence[GnlSignal],
+    source_plants: Sequence[SourceGnlThermal],
+) -> None:
+    """Report each signalling stage's GNL cost as read back from `mapcut` register 10."""
+    if not source_plants or not signals:
+        return
+    value_field = COST_FIELDS.index("geracao_termica_minima_sinalizada_gnl")
+    rows: list[list[object]] = []
+    for index, cost in enumerate(costs):
+        if cost.month_start is None:
+            continue
+        entries = [
+            f"{plant.code} {plant.name}: {signal.mw:g} MW x {share}"
+            for plant, signal, share in zip(
+                source_plants, signals, cost.shares, strict=True
+            )
+        ]
+        rows.append(
+            [
+                cost.stage.id,
+                f"{cost.month_start:%Y-%m}",
+                cost.hours,
+                ", ".join(entries),
+                f"{cost.discount:.6f}",
+                mapcut.cost_records[index][value_field],
+            ]
+        )
+    emit(
+        Diagnostic(
+            code="dessem-fcf-gnl-signalled-cost-exported",
+            severity=Severity.INFO,
+            category="FCF export",
+            title=f"GNL signalled cost exported ({len(rows)})",
+            summary=(
+                "Reg 10 of mapcut holds the cost of the GNL generation each "
+                "listed stage signals past the study; the other stages hold 0.0."
+            ),
+            table=DiagnosticTable(
+                columns=[
+                    "Stage",
+                    "Month",
+                    "Hours",
+                    "GNL plants",
+                    "Discount factor",
+                    "10³ R$",
+                ],
+                rows=rows,
+                justify=["right", "left", "right", "left", "right", "right"],
+                caption="Stage ids are 0-based.",
+            ),
+            notes=[
+                "Each plant's MW is its FCFFIX GTERF value in infofcf.dat, the "
+                "generation the first stage decides for the delivery the cuts "
+                "price; it stands for the whole month.",
+                "The first stage prices the month after the study, for the "
+                "share of that month's deliveries the study decides rather than "
+                "those committed before it, discounted to the month's first day. "
+                "The last stage prices the month after that one whole, at its "
+                "own discount factor.",
+                "Each value is the sum, over the GNL plants, of the MW times the "
+                "share times the month's load-block hours from the medium-term "
+                "case times the plant's unit cost in the case, in 10³ R$.",
+            ],
+        ),
+        logger=_LOG,
+    )
+
+
 def _emit_gnl_submarket_repeated(
     submarket_codes: Sequence[int], source_plants: Sequence[SourceGnlThermal]
 ) -> None:
@@ -706,6 +780,7 @@ def _assemble_mapcut_header(
     gnl_lags: tuple[int, ...],
     gnl_patamar_hours: tuple[float, ...],
     gnl_committed_cost: tuple[float, ...],
+    gnl_signalled_cost: tuple[float, ...],
     n_patamares: int,
     travel_time: tuple[TravelTimePlant, ...],
 ) -> MapcutHeader:
@@ -753,6 +828,7 @@ def _assemble_mapcut_header(
         gnl_patamar_hours=gnl_patamar_hours,
         taxa_desconto=factors,
         geracao_termica_minima_gerada_gnl=gnl_committed_cost,
+        geracao_termica_minima_sinalizada_gnl=gnl_signalled_cost,
         tempo_viagem=travel_time,
     )
 
@@ -846,6 +922,7 @@ class _ExportPlan:
     gnl_deliveries: GnlDeliveries
     gnl_dropped: int
     committed_costs: tuple[GnlCommittedCost, ...]
+    signalled_costs: tuple[GnlSignalledCost, ...]
     infofcf: InfofcfOutcome
 
 
@@ -890,6 +967,40 @@ def _build_infofcf(
     )
 
 
+def _drop_never_active(
+    inputs: CaseInputs, source: SourceDeck
+) -> tuple[CaseInputs, SourceDeck, frozenset[int], dict[int, float]]:
+    """Leave out the hydros that never enter the horizon (P16).
+
+    Returns the case and deck without them, their ids, and their initial
+    storage in hm³, which each cut's intercept takes.
+    """
+    dropped = never_active_hydro_ids(inputs.hydros, len(inputs.stages))
+    check_never_active_hydros(
+        inputs.hydros, source.hydros, source.dormant_codes, dropped
+    )
+    for hydro in inputs.hydros:
+        if hydro.id in dropped and hydro.id not in inputs.initial_storage_hm3:
+            raise MappingError(
+                f"hydro {hydro.id} ({hydro.name}, plant "
+                f"{source.hydros[hydro.id].code}) never enters the horizon "
+                "but the case's boundary_conditions.json (or deprecated "
+                "initial_conditions.json) holds no storage for it"
+            )
+    never_active_storage_hm3 = {
+        hydro_id: inputs.initial_storage_hm3[hydro_id] for hydro_id in sorted(dropped)
+    }
+    return (
+        replace(inputs, hydros=tuple(h for h in inputs.hydros if h.id not in dropped)),
+        replace(
+            source,
+            hydros={i: h for i, h in source.hydros.items() if i not in dropped},
+        ),
+        dropped,
+        never_active_storage_hm3,
+    )
+
+
 def _plan_export(
     medium_term_dir: Path,
     case_dir: Path,
@@ -909,30 +1020,8 @@ def _plan_export(
                 buses={bus.id: bus.name for bus in inputs.buses},
             ),
         )
-        source = source.with_case_ids(case_ids)
-        dropped = never_active_hydro_ids(inputs.hydros, len(inputs.stages))
-        check_never_active_hydros(
-            inputs.hydros, source.hydros, source.dormant_codes, dropped
-        )
-        for hydro in inputs.hydros:
-            if hydro.id in dropped and hydro.id not in inputs.initial_storage_hm3:
-                raise MappingError(
-                    f"hydro {hydro.id} ({hydro.name}, plant "
-                    f"{source.hydros[hydro.id].code}) never enters the horizon "
-                    "but the case's boundary_conditions.json (or deprecated "
-                    "initial_conditions.json) holds no storage for it"
-                )
-        never_active_storage_hm3 = {
-            hydro_id: inputs.initial_storage_hm3[hydro_id]
-            for hydro_id in sorted(dropped)
-        }
-        inputs = replace(
-            inputs,
-            hydros=tuple(h for h in inputs.hydros if h.id not in dropped),
-        )
-        source = replace(
-            source,
-            hydros={i: h for i, h in source.hydros.items() if i not in dropped},
+        inputs, source, dropped, never_active_storage_hm3 = _drop_never_active(
+            inputs, source.with_case_ids(case_ids)
         )
 
     with progress.step("read the policy checkpoint", 1):
@@ -982,6 +1071,13 @@ def _plan_export(
                 inputs.stages, medium_term_stages, n_patamares
             )
             if gnl_thermals
+            else ()
+        )
+        gnl_next_month_hours = (
+            second_month_after_study_block_hours(
+                inputs.stages, medium_term_stages, n_patamares
+            )
+            if gnl_thermals and len(inputs.stages) > 1
             else ()
         )
 
@@ -1050,6 +1146,15 @@ def _plan_export(
         )
 
     with progress.step("assemble mapcut header", 7):
+        signalled_costs = gnl_signalled_costs(
+            inputs.stages,
+            gnl_thermals,
+            infofcf.gnl_signals if infofcf.data is not None else None,
+            inputs.past_anticipated_commitments,
+            gnl_patamar_hours,
+            gnl_next_month_hours,
+            inputs.annual_discount_rate,
+        )
         header = _assemble_mapcut_header(
             manifest,
             pools,
@@ -1062,6 +1167,7 @@ def _plan_export(
             gnl_lags,
             gnl_patamar_hours,
             tuple(cost.value for cost in committed_costs),
+            tuple(cost.value for cost in signalled_costs),
             n_patamares,
             travel_time,
         )
@@ -1081,6 +1187,7 @@ def _plan_export(
         gnl_deliveries=gnl_deliveries,
         gnl_dropped=gnl_drop.total,
         committed_costs=committed_costs,
+        signalled_costs=signalled_costs,
         infofcf=infofcf,
     )
 
@@ -1150,6 +1257,9 @@ def _emit_gnl_reports(
         plan.gnl_dropped,
     )
     _emit_gnl_committed_cost(mapcut_contents, plan.committed_costs, source_plants)
+    _emit_gnl_signalled_cost(
+        mapcut_contents, plan.signalled_costs, plan.infofcf.gnl_signals, source_plants
+    )
 
 
 _STALE_INFOFCF_REMOVED_NOTE = (
@@ -1171,8 +1281,18 @@ def _stale_removed_notes(progress: _ExportProgress) -> list[str]:
     return notes
 
 
+_SIGNALLED_COST_ZERO_NOTE = (
+    "Reg 10 of mapcut holds 0.0 for the signalled GNL generation in every "
+    "stage, since the simulation's GNL decisions price it."
+)
+
+
 def _emit_infofcf_unwritten(
-    gaps: SimulationGaps, paths: OutputPaths, stale_notes: Sequence[str]
+    gaps: SimulationGaps,
+    paths: OutputPaths,
+    stale_notes: Sequence[str],
+    *,
+    has_gnl: bool,
 ) -> None:
     """Report an export that wrote the pair without infofcf.dat and ptoper.dat."""
     table = (
@@ -1200,7 +1320,11 @@ def _emit_infofcf_unwritten(
         if gaps.missing
         else None
     )
-    notes = [*gaps.problems, *stale_notes]
+    notes = [
+        *gaps.problems,
+        *([_SIGNALLED_COST_ZERO_NOTE] if has_gnl else []),
+        *stale_notes,
+    ]
     emit(
         Diagnostic(
             code="dessem-fcf-infofcf-unwritten",
@@ -1420,7 +1544,10 @@ def run_export(
             infofcf = plan.infofcf
             if infofcf.content is None or infofcf.data is None:
                 _emit_infofcf_unwritten(
-                    infofcf.gaps, paths, _stale_removed_notes(progress)
+                    infofcf.gaps,
+                    paths,
+                    _stale_removed_notes(progress),
+                    has_gnl=bool(plan.gnl_thermals),
                 )
             else:
                 try:

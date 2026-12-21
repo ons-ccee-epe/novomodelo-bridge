@@ -73,6 +73,10 @@ links are cobre-bridge's.
   `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
   exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
   to a new one.
+- **`export dessem` writes in `mapcut` register 10 the cost of the GNL
+  generation the study signals**, from `infofcf.dat`'s `GTERF`, in the first
+  and last stages, and refuses a medium-term case without the second month
+  after the study. Results change; re-export.
 - **`export dessem` exports a single-stage case with GNL plants**, which it
   refused before.
 

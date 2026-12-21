@@ -433,7 +433,7 @@ class TestPipelineIntegration:
         assert manifest["revision"] == "rv0"
         assert manifest["source_path"] == str(synthetic_source.directory.resolve())
         assert "premises" in manifest
-        assert len(manifest["premises"]) == 24
+        assert len(manifest["premises"]) == 25
         assert "outputs" in manifest
         assert "mapcut" in manifest["outputs"]
         assert "cortdeco" in manifest["outputs"]
@@ -1692,6 +1692,103 @@ class TestGnlCommittedCostExport:
         assert all(record[1:5] == (0.0, 0.0, 0.0, 0.0) for record in records)
 
 
+_SIGNALLED = "dessem-fcf-gnl-signalled-cost-exported"
+
+
+class TestGnlSignalledCostExport:
+    """Reg 10's signalled GNL cost prices infofcf.dat's GTERF past the study."""
+
+    def test_the_last_stage_prices_gterf_over_the_second_month(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir, synthetic_inputs, lambda _scenario, thermal: thermal + 0.5
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        records = read_mapcut(output_dir / "mapcut.rv0").cost_records
+        # The study ends on 2026-01-22: February holds no delivery, March is priced whole.
+        march = (100.5 * 200.0 + 102.5 * 300.0) * 744.0 / 1000
+        march *= 1.12 ** (-14 / 365.25)
+        assert [record[4] for record in records] == pytest.approx(
+            [0.0, 0.0, march], rel=1e-12
+        )
+        [signalled] = _with_code(diagnostics, _SIGNALLED)
+        assert signalled.severity is dx.Severity.INFO
+        assert signalled.title == "GNL signalled cost exported (2)"
+        assert signalled.table is not None
+        assert signalled.table.columns == [
+            "Stage",
+            "Month",
+            "Hours",
+            "GNL plants",
+            "Discount factor",
+            "10³ R$",
+        ]
+        assert [row[:3] for row in signalled.table.rows] == [
+            [0, "2026-02", 672.0],
+            [2, "2026-03", 744.0],
+        ]
+        assert (
+            signalled.table.rows[0][3]
+            == "86 GNL_A: 100.5 MW x 0, 87 GNL_B: 102.5 MW x 0"
+        )
+        assert (
+            signalled.table.rows[1][3]
+            == "86 GNL_A: 100.5 MW x 1, 87 GNL_B: 102.5 MW x 1"
+        )
+        assert signalled.table.rows[1][5] == records[2][4]
+        wording = json.dumps(signalled.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+
+    def test_an_export_without_a_simulation_reports_no_signalled_cost(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        records = read_mapcut(output_dir / "mapcut.rv0").cost_records
+        assert [record[4] for record in records] == [0.0, 0.0, 0.0]
+        assert _with_code(diagnostics, _SIGNALLED) == []
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert _SIGNALLED_ZERO_NOTE in unwritten.notes
+
+    def test_a_medium_term_case_without_the_second_month_is_refused(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        medium_term_dir = write_medium_term_case(tmp_path / "medium_term")
+        stages_path = medium_term_dir / "stages.json"
+        stages = json.loads(stages_path.read_text(encoding="utf-8"))
+        stages["stages"] = stages["stages"][:2]
+        stages_path.write_text(json.dumps(stages), encoding="utf-8")
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir,
+            gnl_source,
+            tmp_path / "dessem_fcf",
+            _GnlScenario(),
+            medium_term_dir,
+        )
+
+        assert result != 0
+        assert "second month after the study" in json.dumps(
+            [d.to_dict() for d in diagnostics]
+        )
+
+
 class TestGnlCommittedCostDiagnostic:
     """The committed-cost diagnostic reads its value back from mapcut and keeps a fixed header."""
 
@@ -2079,7 +2176,7 @@ class TestExportFindings:
         assert zeros.title == "mapcut.rv0 fields written as zeros"
         assert zeros.table is not None
         assert zeros.table.rows[0] == ["records 4-17", "physical hydro data", "P1"]
-        assert [row[2] for row in zeros.table.rows[1:]] == ["P11"] * 4
+        assert [row[2] for row in zeros.table.rows[1:]] == ["P11"] * 3
         assert {row[0] for row in zeros.table.rows[1:]} == {
             "reg 10, one record per stage"
         }
@@ -2088,6 +2185,7 @@ class TestExportFindings:
     def test_the_zero_cost_parcels_are_reg_10s_other_fields(self) -> None:
         assert set(_ZERO_COST_PARCELS) == set(COST_FIELDS) - {
             "taxa_desconto",
+            "geracao_termica_minima_sinalizada_gnl",
             "geracao_termica_minima_gerada_gnl",
         }
 
@@ -2676,6 +2774,10 @@ class TestInfofcfPlanning:
 
 
 _INFOFCF_UNWRITTEN = "dessem-fcf-infofcf-unwritten"
+_SIGNALLED_ZERO_NOTE = (
+    "Reg 10 of mapcut holds 0.0 for the signalled GNL generation in every "
+    "stage, since the simulation's GNL decisions price it."
+)
 
 
 def _corrupt_bus_partition(case_dir: Path) -> None:
@@ -2749,8 +2851,12 @@ class TestInfofcfUnwritten:
             in unwritten.summary
         )
         assert "FCFFIX GTERF, BENFUT or PTOPER" in unwritten.summary
-        [note] = unwritten.notes
+        [note, signalled_note] = unwritten.notes
         assert note.startswith(problem)
+        assert signalled_note == _SIGNALLED_ZERO_NOTE
+        assert [
+            record[4] for record in read_mapcut(output_dir / "mapcut.rv0").cost_records
+        ] == [0.0] * 3
         assert unwritten.table is None
         assert unwritten.remediation is None
         wording = json.dumps(unwritten.to_dict())
@@ -2781,7 +2887,7 @@ class TestInfofcfUnwritten:
         assert not (output_dir / "infofcf.dat").exists()
         [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
         assert unwritten.title == "infofcf.dat and ptoper.dat not written (1)"
-        assert unwritten.notes == []
+        assert unwritten.notes == [_SIGNALLED_ZERO_NOTE]
         assert unwritten.table is not None
         assert unwritten.table.columns == [
             "File",

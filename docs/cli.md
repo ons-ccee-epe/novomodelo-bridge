@@ -380,7 +380,7 @@ no coefficient for that delivery gets 0.0 and a warning. Each stage&#x27;s mapcu
 register 10 also carries the cost of the GNL generation committed before
 the study, from the case&#x27;s boundary_conditions.json (or the deprecated
 initial_conditions.json), in 10³ R$. Every export warns that mapcut&#x27;s
-physical records and register 10&#x27;s other cost parcels are written as zeros.
+physical records and register 10&#x27;s remaining cost parcels are zeros.
 
 When the case holds its simulation output, the export also writes
 infofcf.dat: the GNL generation the first study stage decides for the
@@ -390,10 +390,12 @@ submarkets numbered by the deck&#x27;s SB records. It writes ptoper.dat too: the
 GNL generation of the first study stage, PTOPER, which fixes the GNL plants
 over the DESSEM horizon, from the day that stage starts to the end of the
 study. The export assumes the DESSEM study starts on that day and reads no
-DESSEM deck. A case without simulation output, or with an incomplete one,
-gets the pair and a warning instead, and an earlier infofcf.dat or
-ptoper.dat in the output directory is deleted. --force is needed to write
-into a directory that holds any of these files.
+DESSEM deck. Register 10 then prices the GTERF generation for the month
+after the study and, in the last stage, the month after that one. A case
+without simulation output, or with an incomplete one, gets the pair and a
+warning instead, and an earlier infofcf.dat or ptoper.dat in the output
+directory is deleted. --force is needed to write into a directory that
+holds any of these files.
 
 **Usage**:
 

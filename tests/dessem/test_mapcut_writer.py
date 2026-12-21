@@ -48,6 +48,7 @@ def minimal_header() -> MapcutHeader:
         gnl_patamar_hours=(27.0, 68.0, 73.0),
         taxa_desconto=(1.0, 0.998),
         geracao_termica_minima_gerada_gnl=(1234.5, 0.0),
+        geracao_termica_minima_sinalizada_gnl=(987.25, 0.0),
     )
 
 
@@ -270,8 +271,9 @@ class TestGnlTrailingBlock:
         assert written.gnl_trailing_block == ()
 
 
-class TestCommittedGnlCost:
-    """Reg 10's last value is the committed GNL cost, written without scaling."""
+class TestGnlCosts:
+    """Reg 10's last two values are the signalled and committed GNL costs, written
+    without scaling."""
 
     @pytest.fixture
     def written(self, tmp_path: Path, minimal_header: MapcutHeader) -> Path:
@@ -279,11 +281,11 @@ class TestCommittedGnlCost:
         write_mapcut(minimal_header, path)
         return path
 
-    def test_round_trip_carries_the_cost_in_the_last_position(
+    def test_round_trip_carries_the_costs_in_the_last_two_positions(
         self, written: Path
     ) -> None:
         assert read_mapcut(written).cost_records == (
-            (1.0, 0.0, 0.0, 0.0, 0.0, 1234.5),
+            (1.0, 0.0, 0.0, 0.0, 987.25, 1234.5),
             (0.998, 0.0, 0.0, 0.0, 0.0, 0.0),
         )
 
@@ -309,25 +311,32 @@ class TestCommittedGnlCost:
         assert costs is not None
 
         assert costs["geracao_termica_minima_gerada_gnl"].tolist() == [1234.5, 0.0]
+        assert costs["geracao_termica_minima_sinalizada_gnl"].tolist() == [987.25, 0.0]
         for column in (
             "parcela_custo_geracao_termica_minima",
             "parcela_custo_contrato_importacao_minimo",
             "parcela_custo_contrato_exportacao_minimo",
-            "geracao_termica_minima_sinalizada_gnl",
         ):
             assert set(costs[column]) == {0.0}
 
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "geracao_termica_minima_gerada_gnl",
+            "geracao_termica_minima_sinalizada_gnl",
+        ],
+    )
     @pytest.mark.parametrize(
         ("values", "message"),
         [
             pytest.param(
                 (1.0,),
-                r"geracao_termica_minima_gerada_gnl has 1 entries but numero_estagios is 2",
+                r" has 1 entries but numero_estagios is 2",
                 id="length",
             ),
             pytest.param(
                 (float("nan"), 0.0),
-                r"geracao_termica_minima_gerada_gnl holds a non-finite value",
+                r" holds a non-finite value",
                 id="non-finite",
             ),
         ],
@@ -336,11 +345,13 @@ class TestCommittedGnlCost:
         self,
         tmp_path: Path,
         minimal_header: MapcutHeader,
+        field: str,
         values: tuple[float, ...],
         message: str,
     ) -> None:
         path = tmp_path / "mapcut.rv0"
-        header = replace(minimal_header, geracao_termica_minima_gerada_gnl=values)
+        header = replace(minimal_header, **{field: values})
+        message = field + message
 
         with pytest.raises(LayoutError, match=message):
             write_mapcut(header, path)

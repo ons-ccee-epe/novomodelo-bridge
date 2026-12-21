@@ -89,13 +89,13 @@ P11 = (
     "stage's block hours from stages.json, times the thermal's "
     "cost_per_mwh from thermals.json, summed, converted to 10^3 R$ as in P2 and "
     "not discounted. Novomodelo treats these commitments as sunk, so its cut "
-    "intercepts leave this cost out. parcela_custo_geracao_termica_minima, "
-    "parcela_custo_contrato_importacao_minimo, "
-    "parcela_custo_contrato_exportacao_minimo and "
-    "geracao_termica_minima_sinalizada_gnl are written as zeros: they are DECOMP "
-    "operational quantities from the deck's own data, non-zero in the reference, "
-    "and are not derivable from a Novomodelo policy checkpoint. taxa_desconto "
-    "holds the P9 discount factors."
+    "intercepts leave this cost out. geracao_termica_minima_sinalizada_gnl holds "
+    "the P25 signalled cost. parcela_custo_geracao_termica_minima, "
+    "parcela_custo_contrato_importacao_minimo and "
+    "parcela_custo_contrato_exportacao_minimo are written as zeros: they are "
+    "DECOMP operational quantities from the deck's own data, non-zero in the "
+    "reference, and are not derivable from a Novomodelo policy checkpoint. "
+    "taxa_desconto holds the P9 discount factors."
 )
 
 P12 = (
@@ -241,6 +241,24 @@ P24 = (
     "deleted before mapcut is written."
 )
 
+P25 = (
+    "P25: mapcut reg 10's geracao_termica_minima_sinalizada_gnl holds the cost "
+    "of the GNL generation a stage signals past the study, in 10^3 R$ as in P2. "
+    "Each GNL plant's signal is its P20 GTERF generation, the decision of the "
+    "first stage for the delivery P14 prices, and it stands for a whole month. "
+    "The first stage signals the month after the study (P12): the MW times "
+    "that month's load-block hours from the medium-term case times the "
+    "plant's cost_per_mwh from thermals.json, times the share of the month's "
+    "deliveries the study decides, those starting in the month in the "
+    "simulation's anticipated lanes over those plus the commitment windows "
+    "starting in it, discounted as in P9 from the study's start to the "
+    "month's first day. The last stage, when it is not the first, signals the "
+    "month after that one whole, at its P9 discount factor; the export is "
+    "refused when the medium-term case holds no single stage running that "
+    "month. The other stages hold 0.0, and every stage does when infofcf.dat "
+    "is not written."
+)
+
 
 PREMISES: tuple[str, ...] = (
     P1,
@@ -267,4 +285,5 @@ PREMISES: tuple[str, ...] = (
     P22,
     P23,
     P24,
+    P25,
 )

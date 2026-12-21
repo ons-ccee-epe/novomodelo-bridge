@@ -1,9 +1,11 @@
 """Tests for dessem/exporters/fcf/core/mapper.py."""
 
+import itertools
 import json
 import logging
 from dataclasses import replace
 from datetime import date
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +38,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     EXCLUDED_BUS_ID,
     SUBMARKET_COUNT,
     GnlDeliveries,
+    GnlSignal,
     GnlSlot,
     MappingError,
     SourceGnlThermal,
@@ -47,12 +50,14 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     gnl_committed_costs,
     gnl_drop_audit,
     gnl_lag_months,
+    gnl_signalled_costs,
     month_after_study_block_hours,
     negate_gnl_array,
     never_active_hydro_ids,
     parse_end_date,
     plant_codes,
     refuse_priced_dropped_buckets,
+    second_month_after_study_block_hours,
     select_gnl_deliveries,
     select_submarket_buses,
     storage_plant_ids,
@@ -971,6 +976,27 @@ class TestMonthAfterStudyBlockHours:
             month_after_study_block_hours(_decomp_like_stages(), medium_term, 3)
 
 
+class TestSecondMonthAfterStudyBlockHours:
+    """The last stage signals the month after the month register 9 carries."""
+
+    def test_hours_are_the_medium_term_stage_of_the_second_month(self) -> None:
+        hours = second_month_after_study_block_hours(
+            _decomp_like_stages(), _medium_term_stages(), 3
+        )
+
+        assert hours == (60.0, 270.0, 390.0)
+
+    def test_a_medium_term_case_without_that_month_is_refused(self) -> None:
+        with pytest.raises(
+            MappingError,
+            match=r"holds 0 stages running from 2026-09-01 to 2026-10-01, the "
+            r"second month after the study, .* signals for that month",
+        ):
+            second_month_after_study_block_hours(
+                _decomp_like_stages(), _medium_term_stages()[:3], 3
+            )
+
+
 class TestGnlDropAudit:
     """Premise P14 counts the GNL coefficients the written cuts leave out."""
 
@@ -1362,3 +1388,193 @@ class TestGnlCommittedCosts:
         costs = gnl_committed_costs(_weekly_stages(), (), ())
 
         assert [c.value for c in costs] == [0.0, 0.0, 0.0]
+
+
+def _june_like_stages() -> list[StageInfo]:
+    """Four June weeks, then the July month stage that ends the study on 2026-08-01."""
+    weeks = ("2026-06-06", "2026-06-13", "2026-06-20", "2026-06-27", "2026-07-04")
+    return [
+        *(
+            _stage(k, start, end, (15.0, 64.0, 89.0))
+            for k, (start, end) in enumerate(itertools.pairwise(weeks))
+        ),
+        _stage(4, "2026-07-04", "2026-08-01", (60.0, 256.0, 356.0)),
+    ]
+
+
+_AUGUST_HOURS = (63.0168, 279.9672, 401.016)
+_SEPTEMBER_HOURS = (126.0, 293.976, 300.024)
+_AUGUST_DELIVERIES = frozenset(date(2026, 8, day) for day in (8, 15, 22, 29)) | {
+    date(2026, 9, 5)
+}
+
+
+def _june_signals(mw_a: float = 350.0, mw_b: float = 0.0) -> list[GnlSignal]:
+    return [
+        GnlSignal(100, mw_a, _AUGUST_DELIVERIES),
+        GnlSignal(102, mw_b, _AUGUST_DELIVERIES),
+    ]
+
+
+def _june_thermals() -> list[ThermalInfo]:
+    return [_gnl(100, "GNL_A", 168.79), _gnl(102, "GNL_B", 496.34)]
+
+
+def _june_windows() -> list[CommitmentWindow]:
+    return [
+        _window(thermal_id, "2026-08-01", "2026-08-08", mw)
+        for thermal_id, mw in ((100, 350.0), (102, 0.0))
+    ]
+
+
+class TestGnlSignalledCosts:
+    """Premise P25: the GNL generation the first and last stages signal past the study."""
+
+    def test_first_and_last_stages_price_the_signal_and_the_rest_hold_zero(
+        self,
+    ) -> None:
+        costs = gnl_signalled_costs(
+            _june_like_stages(),
+            _june_thermals(),
+            _june_signals(),
+            _june_windows(),
+            _AUGUST_HOURS,
+            _SEPTEMBER_HOURS,
+            0.12,
+        )
+
+        august = 350.0 * 744.0 * 168.79 / 1000 * 1.12 ** (-56 / DAYS_PER_YEAR)
+        september = 350.0 * 720.0 * 168.79 / 1000 * 1.12 ** (-28 / DAYS_PER_YEAR)
+        assert [c.value for c in costs] == pytest.approx(
+            [august * 4 / 5, 0.0, 0.0, 0.0, september], rel=1e-12
+        )
+        assert [c.month_start for c in costs] == [
+            date(2026, 8, 1),
+            None,
+            None,
+            None,
+            date(2026, 9, 1),
+        ]
+        assert [c.hours for c in costs] == pytest.approx([744.0, 0, 0, 0, 720.0])
+
+    def test_the_first_stage_prices_the_deliveries_not_committed_before_the_study(
+        self,
+    ) -> None:
+        costs = gnl_signalled_costs(
+            _june_like_stages(),
+            _june_thermals(),
+            _june_signals(),
+            _june_windows(),
+            _AUGUST_HOURS,
+            _SEPTEMBER_HOURS,
+            0.12,
+        )
+
+        assert costs[0].shares == (Fraction(4, 5), Fraction(4, 5))
+        assert costs[-1].shares == (Fraction(1), Fraction(1))
+
+    def test_a_month_without_a_committed_delivery_is_priced_whole(self) -> None:
+        costs = gnl_signalled_costs(
+            _june_like_stages(),
+            _june_thermals(),
+            _june_signals(),
+            [],
+            _AUGUST_HOURS,
+            _SEPTEMBER_HOURS,
+            0.0,
+        )
+
+        assert costs[0].shares == (Fraction(1), Fraction(1))
+        assert costs[0].value == pytest.approx(350.0 * 744.0 * 168.79 / 1000)
+
+    def test_a_month_without_any_delivery_is_priced_at_zero(self) -> None:
+        signals = [GnlSignal(100, 350.0, frozenset()), GnlSignal(102, 0.0, frozenset())]
+
+        costs = gnl_signalled_costs(
+            _june_like_stages(),
+            _june_thermals(),
+            signals,
+            [],
+            _AUGUST_HOURS,
+            _SEPTEMBER_HOURS,
+            0.12,
+        )
+
+        assert costs[0].shares == (Fraction(0), Fraction(0))
+        assert costs[0].value == 0.0
+
+    def test_the_first_stage_is_discounted_to_the_months_first_day(self) -> None:
+        costs = gnl_signalled_costs(
+            _june_like_stages(),
+            _june_thermals(),
+            _june_signals(),
+            _june_windows(),
+            _AUGUST_HOURS,
+            _SEPTEMBER_HOURS,
+            0.12,
+        )
+
+        assert costs[0].discount == pytest.approx(1.12 ** (-56 / DAYS_PER_YEAR))
+        assert costs[-1].discount == discount_factors(_june_like_stages(), 0.12)[-1]
+
+    def test_each_plant_is_priced_at_its_own_cost(self) -> None:
+        costs = gnl_signalled_costs(
+            _june_like_stages(),
+            _june_thermals(),
+            _june_signals(mw_a=0.0, mw_b=100.0),
+            [],
+            _AUGUST_HOURS,
+            _SEPTEMBER_HOURS,
+            0.0,
+        )
+
+        assert costs[-1].value == pytest.approx(100.0 * 720.0 * 496.34 / 1000)
+
+    def test_a_single_stage_signals_only_the_month_after_the_study(self) -> None:
+        stages = [_stage(0, "2026-07-04", "2026-08-01", (60.0, 256.0, 356.0))]
+
+        costs = gnl_signalled_costs(
+            stages,
+            _june_thermals(),
+            _june_signals(),
+            _june_windows(),
+            _AUGUST_HOURS,
+            (),
+            0.0,
+        )
+
+        assert [c.value for c in costs] == pytest.approx(
+            [350.0 * 744.0 * 168.79 / 1000 * 4 / 5]
+        )
+
+    @pytest.mark.parametrize(
+        "thermals",
+        [pytest.param(_june_thermals(), id="with-gnl"), pytest.param([], id="no-gnl")],
+    )
+    def test_no_signal_gives_zero_on_every_stage(
+        self, thermals: list[ThermalInfo]
+    ) -> None:
+        costs = gnl_signalled_costs(
+            _june_like_stages(),
+            thermals,
+            None if thermals else [],
+            _june_windows(),
+            _AUGUST_HOURS,
+            _SEPTEMBER_HOURS,
+            0.12,
+        )
+
+        assert [c.value for c in costs] == [0.0] * 5
+        assert {c.month_start for c in costs} == {None}
+
+    def test_signals_out_of_the_thermals_order_raise(self) -> None:
+        with pytest.raises(ValueError, match=r"name thermals \[102, 100\]"):
+            gnl_signalled_costs(
+                _june_like_stages(),
+                _june_thermals(),
+                list(reversed(_june_signals())),
+                [],
+                _AUGUST_HOURS,
+                _SEPTEMBER_HOURS,
+                0.12,
+            )

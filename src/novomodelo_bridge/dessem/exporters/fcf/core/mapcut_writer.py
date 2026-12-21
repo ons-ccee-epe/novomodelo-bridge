@@ -70,6 +70,8 @@ class MapcutHeader:
     #: Per stage, the committed GNL cost in 10^3 R$, already divided by premise P2's
     #: divisor and never multiplied; DECOMP's name says generation but it holds a cost.
     geracao_termica_minima_gerada_gnl: tuple[float, ...]
+    #: Per stage, the signalled GNL cost in 10^3 R$, discounted (premise P25).
+    geracao_termica_minima_sinalizada_gnl: tuple[float, ...]
     tempo_viagem: tuple[TravelTimePlant, ...] = ()
 
     @property
@@ -143,6 +145,12 @@ def _validate(header: MapcutHeader) -> None:
             header.numero_estagios,
         ),
         (
+            "geracao_termica_minima_sinalizada_gnl",
+            len(header.geracao_termica_minima_sinalizada_gnl),
+            "numero_estagios",
+            header.numero_estagios,
+        ),
+        (
             "lag_meses_gnl",
             len(header.lag_meses_gnl),
             "codigos_submercados_gnl",
@@ -175,11 +183,13 @@ def _validate(header: MapcutHeader) -> None:
         )
     if not all(math.isfinite(value) for value in hours):
         raise LayoutError(f"gnl_patamar_hours holds a non-finite value: {hours}")
-    values = header.geracao_termica_minima_gerada_gnl
-    if not all(math.isfinite(value) for value in values):
-        raise LayoutError(
-            f"geracao_termica_minima_gerada_gnl holds a non-finite value: {values}"
-        )
+    for name in (
+        "geracao_termica_minima_gerada_gnl",
+        "geracao_termica_minima_sinalizada_gnl",
+    ):
+        values = getattr(header, name)
+        if not all(math.isfinite(value) for value in values):
+            raise LayoutError(f"{name} holds a non-finite value: {values}")
     for plant in header.tempo_viagem:
         if len(plant.arrival_shares) != header.numero_estagios:
             raise LayoutError(
@@ -300,9 +310,12 @@ def _gnl_record(header: MapcutHeader, index: int) -> bytes:
 
 
 def _cost_record(header: MapcutHeader, stage: int, index: int) -> bytes:
-    """Reg 10: taxa_desconto and the committed GNL cost; the other parcels are zeros (P11)."""
+    """Reg 10: taxa_desconto and the GNL costs; the other parcels are zeros (P11)."""
     values = {
         "taxa_desconto": header.taxa_desconto[stage],
+        "geracao_termica_minima_sinalizada_gnl": (
+            header.geracao_termica_minima_sinalizada_gnl[stage]
+        ),
         "geracao_termica_minima_gerada_gnl": header.geracao_termica_minima_gerada_gnl[
             stage
         ],

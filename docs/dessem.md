@@ -32,7 +32,10 @@ monthly stage ends on 1 August. The export takes the stage of
 `MEDIUM_TERM_DIR/stages.json` that runs from that month's first day to the
 next month's, and is refused, when the case has GNL plants, if there is no
 such stage, if there is more than one, or if its number of load blocks
-differs from the short-term case's.
+differs from the short-term case's. When the short-term case has more than
+one stage, the export also takes, under the same conditions, the stage
+running the month after that one, September for a June deck, whose hours
+price the GNL generation the last stage signals (premise P25).
 
 `DECOMP_DIR` is the DECOMP deck the case was converted from with
 `convert decomp`. The export reads from it:
@@ -130,6 +133,29 @@ export is refused when:
 
 A window that lies entirely before the study, or starts at or after the
 study's end, counts for no stage and adds nothing.
+
+When the export writes `infofcf.dat`, `mapcut` register 10 also carries the
+cost of the GNL generation the study signals past its end (premise P25), in
+10³ R$. Each GNL plant's signalled generation is its `GTERF` value, which
+stands for the whole month it is delivered in:
+
+- The first stage prices the month after the study: the MW times that
+  month's load-block hours from the medium-term case times the plant's
+  `cost_per_mwh`, times the share of the month's deliveries the study
+  decides. The share counts the deliveries starting in the month in the
+  simulation's `output/simulation/anticipated_lanes` over those plus the
+  commitment windows of `boundary_conditions.json` starting in it; in a
+  June deck, the weekly deliveries from 8 August over those and the window
+  from 1 August, 4/5. The value is discounted, as the stage factors are,
+  from the study's start to the month's first day.
+- The last stage, when it is not the first, prices the month after that one
+  whole, with that month's hours from the medium-term case, at the stage's
+  own discount factor.
+- The other stages hold 0.0, and every stage does when `infofcf.dat` is not
+  written.
+
+The `dessem-fcf-gnl-signalled-cost-exported` note lists each priced stage
+with its month, hours, plants, share and value.
 
 Novomodelo stores cut values in the run's scaled cost units and records the scale
 in each pool's `cost_scale_factor`. The export multiplies every intercept and
@@ -264,7 +290,7 @@ GNL plant, which gets no `ptoper.dat`, the note is the
 
 | Artifact | Description |
 |----------|-------------|
-| `mapcut.<rev>` | DECOMP cut-header binary: iteration and cut counts, hydro plant codes in Novomodelo's plant order, each plant's downstream plant (as its 1-based position in that list, as DECOMP writes it), the node tree, discount factors, the per-node cut-chain heads, and, per travel-time plant, the share of each stage's release that arrives in each later stage. Per GNL plant it also holds the submarket, the lag in months and the load-block hours of the month after the study, from the medium-term case. Each stage's register 10 holds the discount factor and the cost of the GNL generation committed before the study, in 10³ R$. |
+| `mapcut.<rev>` | DECOMP cut-header binary: iteration and cut counts, hydro plant codes in Novomodelo's plant order, each plant's downstream plant (as its 1-based position in that list, as DECOMP writes it), the node tree, discount factors, the per-node cut-chain heads, and, per travel-time plant, the share of each stage's release that arrives in each later stage. Per GNL plant it also holds the submarket, the lag in months and the load-block hours of the month after the study, from the medium-term case. Each stage's register 10 holds the discount factor, the cost of the GNL generation committed before the study and the cost of the GNL generation the stage signals past it, in 10³ R$. |
 | `cortdeco.<rev>` | DECOMP cut binary: one record per cut with its right-hand side in useful volume (premise P17), storage coefficients, coefficients of the water released and still in transit, and GNL coefficients. |
 | `infofcf.dat` | Text file in DESSEM's fixed-column format, written when the case holds a complete simulation output: the `MAPFCF` travel-time, GNL submarket and load-block hours records, each GNL plant's generation decided in the first study stage for its priced delivery (`FCFFIX USIT GTERF`), and each submarket's mean spot price per stage (`BENFUT`). Its name carries no revision suffix. |
 | `ptoper.dat` | Text file in DESSEM's fixed-column format, written with `infofcf.dat` when the case has GNL plants: one `PTOPER USIT GERA` record per GNL plant, fixing its first-stage generation in MW from the first study day to the end of the study. Its name carries no revision suffix. |
@@ -307,7 +333,7 @@ and every export copies it into `export_manifest.json`. In brief:
 | P8 | Inflow-lag coefficients are dropped; a policy that has any gets a `dessem-fcf-inflow-lag-coefficients-dropped` warning counting them per pool. |
 | P9 | Discount factors are `(1+r)^(-days/365.25)` from the stage dates. |
 | P10 | Every populated cut past the warm-start slots is written; `is_active` is recorded, not used as a filter. |
-| P11 | `mapcut` register 10 holds the committed GNL cost from the case's commitment windows, load-block hours and plant costs, in 10³ R$ and not discounted; its other four cost parcels are written as zeros. |
+| P11 | `mapcut` register 10 holds the committed GNL cost from the case's commitment windows, load-block hours and plant costs, in 10³ R$ and not discounted, and the signalled GNL cost of P25; its other three cost parcels are written as zeros. |
 | P12 | `mapcut` register 9's trailing GNL hours block holds the load-block hours of the month after the study, from the medium-term case's `stages.json`. |
 | P13 | `cortdeco` holds one extra record duplicating the last cut. |
 | P14 | The first cut-building node's cuts carry each GNL plant's coefficient for the delivery the plant commits in the case's first stage, divided by the hours of that delivery's own slot; the other GNL coefficients are dropped and counted in the `dessem-fcf-gnl-coefficients-exported` note. |
@@ -321,6 +347,7 @@ and every export copies it into `export_manifest.json`. In brief:
 | P22 | `infofcf.dat` values are rounded to 2 decimals and `-0.00` is written `0.00`; a value too wide for its column refuses the export. When the simulation output is absent, unreadable or incomplete, or a GNL mean rounds below zero, the pair is written without `infofcf.dat` and the `dessem-fcf-infofcf-unwritten` warning says so; an earlier `infofcf.dat` is deleted before `mapcut` is written. |
 | P23 | `ptoper.dat` fixes each GNL plant's generation over the DESSEM horizon with one `PTOPER USIT GERA` record per GNL plant, in ascending deck code order, from the day of the first study stage's start date at hour 0 to the end of the study. The export assumes the DESSEM study starts on that date and never reads a DESSEM deck. A case with no GNL plant gets no `ptoper.dat`. |
 | P24 | Each `PTOPER` value is the GNL plant's simulated generation in MW in the first study stage: the probability-weighted mean over the scenarios, then the mean over the stage's load blocks weighted by their hours, written with at most 2 decimals, trailing zeros dropped and `-0.00` as `0`. A value too wide for its column refuses the export, and a mean that writes as negative leaves `infofcf.dat` and `ptoper.dat` unwritten with a warning. `ptoper.dat` is written with `infofcf.dat` or not at all, and an earlier `ptoper.dat` is deleted before `mapcut` is written. |
+| P25 | `mapcut` register 10's signalled GNL generation holds, in 10³ R$, the cost of each GNL plant's `GTERF` generation (P20) taken for a whole month. The first stage prices the month after the study (P12) for the share of its deliveries the study decides, discounted to the month's first day; the last stage, when it is not the first, prices the month after that one whole, at its own discount factor (P9), and the export is refused when the medium-term case has no single stage running that month. The other stages hold 0.0, and every stage does when `infofcf.dat` is not written. |
 
 ## Exit codes
 
@@ -343,9 +370,9 @@ and every export copies it into `export_manifest.json`. In brief:
    `infofcf.dat`'s `GTERF` the same generation on every load block, where
    DECOMP prices and commits each load block separately.
 3. **`mapcut` register 10's other cost parcels are zeros (P11).** The
-   thermal minimum-generation cost, the import and export contract minimum
-   costs and the signalled GNL generation are DECOMP quantities that a
-   Novomodelo policy does not hold. Every export lists them, with the
+   thermal minimum-generation cost and the import and export contract
+   minimum costs are DECOMP quantities that a Novomodelo policy does not
+   hold. Every export lists them, with the
    physical records of P1, in its `dessem-fcf-mapcut-fields-zero` warning.
 4. **The committed GNL cost is priced from the case's values (P11).** The
    export prices every committed stage at the plant's `cost_per_mwh` in
@@ -395,6 +422,15 @@ and every export copies it into `export_manifest.json`. In brief:
 11. **The DESSEM start day is assumed (P23).** `ptoper.dat` starts on the
     first study stage's start date; the export reads no DESSEM deck and
     cannot check that DESSEM's study starts there.
+12. **The signalled GNL cost takes one decision for a month (P25).** DECOMP
+    prices the generation each stage signals from its own decisions; the
+    export takes the first stage's `GTERF` decision for the whole month,
+    and the last stage reuses it for the month after. Its hours are the
+    medium-term case's, where DECOMP's `mapcut` uses an average month of
+    730.5 h, so the value differs from DECOMP's by the ratio of the two. The
+    share of decided deliveries and the discounting reproduce the `mapcut`
+    of one June DECOMP deck, which [real-deck checks](real-deck-checks.md)
+    records; how DESSEM uses this field is not documented.
 
 ## See also
 

@@ -12,6 +12,7 @@ import math
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from fractions import Fraction
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -312,8 +313,12 @@ def discount_factors(
             raise MappingError(
                 f"stage {stage.id} starts {abs(elapsed_days)} days before stage 0"
             )
-        factors.append((1.0 + annual_rate) ** (-elapsed_days / DAYS_PER_YEAR))
+        factors.append(_discount_factor(elapsed_days, annual_rate))
     return tuple(factors)
+
+
+def _discount_factor(elapsed_days: int, annual_rate: float) -> float:
+    return (1.0 + annual_rate) ** (-elapsed_days / DAYS_PER_YEAR)
 
 
 # ---------------------------------------------------------------------------
@@ -549,6 +554,13 @@ def _medium_term_stage_dates(stage: StageInfo) -> tuple[date, date]:
         ) from exc
 
 
+def month_after_study(stages: Sequence[StageInfo]) -> date:
+    """The first day of the first calendar month starting on or after the day
+    the case's last stage ends."""
+    study_end = parse_end_date(stages[-1])
+    return study_end if study_end.day == 1 else _first_day_of_next_month(study_end)
+
+
 def month_after_study_block_hours(
     stages: Sequence[StageInfo],
     medium_term_stages: Sequence[StageInfo],
@@ -556,18 +568,64 @@ def month_after_study_block_hours(
 ) -> tuple[float, ...]:
     """The load-block hours of the month after the study, from the medium-term case.
 
-    That month is the first calendar month starting on or after the day the
-    case's last stage ends, and its stage in *medium_term_stages* must run that
-    whole month: the short-term case holds no load blocks past its study.
+    Its stage in *medium_term_stages* must run that whole month: the
+    short-term case holds no load blocks past its study.
 
     Raises:
         MappingError: the medium-term case holds no single stage running that
             whole month, or that stage's load blocks are not *n_patamares*.
     """
-    study_end = parse_end_date(stages[-1])
-    month_start = (
-        study_end if study_end.day == 1 else _first_day_of_next_month(study_end)
+    return medium_term_month_block_hours(
+        medium_term_stages,
+        month_after_study(stages),
+        n_patamares,
+        month_label="the month after the study",
+        purpose="mapcut register 9 carries that month's load-block hours",
     )
+
+
+def second_month_after_study_block_hours(
+    stages: Sequence[StageInfo],
+    medium_term_stages: Sequence[StageInfo],
+    n_patamares: int,
+) -> tuple[float, ...]:
+    """The load-block hours of the month after the month after the study, the
+    month whose generation the last stage signals (P25).
+
+    Raises:
+        MappingError: the medium-term case holds no single stage running that
+            whole month, or that stage's load blocks are not *n_patamares*.
+    """
+    return medium_term_month_block_hours(
+        medium_term_stages,
+        _first_day_of_next_month(month_after_study(stages)),
+        n_patamares,
+        month_label="the second month after the study",
+        purpose=(
+            "mapcut register 10 prices the GNL generation the last stage "
+            "signals for that month"
+        ),
+    )
+
+
+def medium_term_month_block_hours(
+    medium_term_stages: Sequence[StageInfo],
+    month_start: date,
+    n_patamares: int,
+    *,
+    month_label: str,
+    purpose: str,
+) -> tuple[float, ...]:
+    """The load-block hours of the stage of *medium_term_stages* that runs the
+    whole calendar month starting on *month_start*.
+
+    *month_label* names that month and *purpose* the field its hours feed,
+    for the refusal.
+
+    Raises:
+        MappingError: the medium-term case holds no single stage running that
+            whole month, or that stage's load blocks are not *n_patamares*.
+    """
     month_end = _first_day_of_next_month(month_start)
     matches = [
         stage
@@ -578,8 +636,8 @@ def month_after_study_block_hours(
         raise MappingError(
             f"the medium-term case's stages.json holds "
             f"{counted(len(matches), 'stage')} running from {month_start} to "
-            f"{month_end}, the month after the study, where exactly one is "
-            "expected; mapcut register 9 carries that month's load-block hours"
+            f"{month_end}, {month_label}, where exactly one is expected; "
+            f"{purpose}"
         )
     stage = matches[0]
     if len(stage.blocks) != n_patamares:
@@ -1061,6 +1119,153 @@ def gnl_committed_costs(
                 hours=hours,
                 committed_mw=tuple(committed_mw),
                 value=value,
+            )
+        )
+    return tuple(costs)
+
+
+# ---------------------------------------------------------------------------
+# Premise P25: signalled GNL generation cost
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GnlSignal:
+    """What the study decides for one GNL thermal past its horizon.
+
+    `mw` is the generation the first stage decides for the delivery P14
+    prices, the value of infofcf.dat's GTERF; `decided_starts` are the start
+    days of every delivery the study's stages decide.
+    """
+
+    thermal_id: int
+    mw: float
+    decided_starts: frozenset[date]
+
+
+@dataclass(frozen=True)
+class GnlSignalledCost:
+    """One stage's signalled GNL cost; `value` is in 10^3 R$, discounted.
+
+    `month_start` is the first day of the month whose generation the stage
+    signals, `None` for a stage that signals none. `shares` follows the GNL
+    thermals' order: the part of that month's deliveries priced.
+    """
+
+    stage: StageInfo
+    month_start: date | None
+    hours: float
+    shares: tuple[Fraction, ...]
+    discount: float
+    value: float
+
+
+def _in_month(day: date, month_start: date) -> bool:
+    return (day.year, day.month) == (month_start.year, month_start.month)
+
+
+def _decided_share(
+    signal: GnlSignal, windows: Sequence[CommitmentWindow], month_start: date
+) -> Fraction:
+    """The month's deliveries the study decides, over those it decides plus
+    those the commitment windows already hold, `0` when the month has none."""
+    decided = sum(1 for day in signal.decided_starts if _in_month(day, month_start))
+    committed = sum(
+        1
+        for window in windows
+        if window.thermal_id == signal.thermal_id
+        and _in_month(window.start_date, month_start)
+    )
+    total = decided + committed
+    return Fraction(decided, total) if total else Fraction(0)
+
+
+def _signalled_cost(
+    stage: StageInfo,
+    month_start: date,
+    block_hours: Sequence[float],
+    shares: tuple[Fraction, ...],
+    discount: float,
+    gnl_thermals: Sequence[ThermalInfo],
+    signals: Sequence[GnlSignal],
+) -> GnlSignalledCost:
+    hours = math.fsum(block_hours)
+    cost = math.fsum(
+        signal.mw * hours * thermal.cost_per_mwh * float(share)
+        for thermal, signal, share in zip(gnl_thermals, signals, shares, strict=True)
+    )
+    return GnlSignalledCost(
+        stage=stage,
+        month_start=month_start,
+        hours=hours,
+        shares=shares,
+        discount=discount,
+        value=to_decomp_cost(cost) * discount,
+    )
+
+
+def gnl_signalled_costs(
+    stages: Sequence[StageInfo],
+    gnl_thermals: Sequence[ThermalInfo],
+    signals: Sequence[GnlSignal] | None,
+    windows: Sequence[CommitmentWindow],
+    month_hours: Sequence[float],
+    next_month_hours: Sequence[float],
+    annual_rate: float,
+) -> tuple[GnlSignalledCost, ...]:
+    """The cost of the GNL generation each stage signals past the study.
+
+    The first stage signals the month after the study (P12), for the share of
+    that month's deliveries the study decides, discounted from the study's
+    start to that month's first day. The last stage, when it is not the first,
+    signals the next month whole, at its own stage discount factor. Both price
+    each thermal's *signals* MW over the month's load-block hours at the
+    thermal's cost_per_mwh; the other stages signal nothing. *signals* follows
+    *gnl_thermals* and is `None` when the simulation gives no decision: every
+    stage then gets 0.0. *month_hours* and *next_month_hours* are the
+    load-block hours of those two months.
+
+    Raises:
+        ValueError: *signals* does not follow *gnl_thermals*.
+    """
+    factors = discount_factors(stages, annual_rate)
+    if signals is None or not gnl_thermals:
+        return tuple(
+            GnlSignalledCost(stage, None, 0.0, (), factor, 0.0)
+            for stage, factor in zip(stages, factors, strict=True)
+        )
+    if [signal.thermal_id for signal in signals] != [t.id for t in gnl_thermals]:
+        raise ValueError(
+            f"the GNL signals name thermals {[s.thermal_id for s in signals]}, "
+            f"not the GNL thermals {[t.id for t in gnl_thermals]} in their order"
+        )
+    month_start = month_after_study(stages)
+    elapsed_days = (month_start - parse_start_date(stages[0])).days
+    costs = [
+        _signalled_cost(
+            stages[0],
+            month_start,
+            month_hours,
+            tuple(_decided_share(signal, windows, month_start) for signal in signals),
+            _discount_factor(elapsed_days, annual_rate),
+            gnl_thermals,
+            signals,
+        )
+    ]
+    costs.extend(
+        GnlSignalledCost(stage, None, 0.0, (), factor, 0.0)
+        for stage, factor in zip(stages[1:-1], factors[1:-1], strict=True)
+    )
+    if len(stages) > 1:
+        costs.append(
+            _signalled_cost(
+                stages[-1],
+                _first_day_of_next_month(month_start),
+                next_month_hours,
+                tuple(Fraction(1) for _ in signals),
+                factors[-1],
+                gnl_thermals,
+                signals,
             )
         )
     return tuple(costs)
