@@ -13,6 +13,7 @@ import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.case_identity import CaseIds, EntityNames, pair_by_name
+from novomodelo_bridge.core.errors import StaleRunOutputError
 from novomodelo_bridge.core.policy_dates import UNDATED
 from novomodelo_bridge.core.tolerances import floats_differ
 from novomodelo_bridge.decomp.case_identity import SourceHydro
@@ -701,7 +702,7 @@ class TestSelectGnlDeliveries:
         )
 
         with pytest.raises(
-            ValueError,
+            StaleRunOutputError,
             match=r"thermal 100 \(PLANT\).*2026-10-24.*later than.*2026-10-17",
         ):
             select_gnl_deliveries(pool, [_gnl(100, "PLANT")], _weekly_stages())

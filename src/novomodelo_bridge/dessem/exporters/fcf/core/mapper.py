@@ -21,6 +21,7 @@ from numpy.typing import NDArray
 from novomodelo_bridge.core.calendar_months import first_of_next_month, month_hours
 from novomodelo_bridge.core.case_identity import CaseIds, name_key
 from novomodelo_bridge.core.diagnostics import counted
+from novomodelo_bridge.core.errors import StaleRunOutputError
 from novomodelo_bridge.core.policy_dates import (
     UNDATED,
     date_from_yyyymmdd,
@@ -488,11 +489,11 @@ def _first_stage_slot(
     position, start, end = decided[0]
     later_starts = [other for _, other, _ in dated if other > start]
     if later_starts:
-        raise ValueError(
+        raise StaleRunOutputError(
             f"GNL thermal {thermal.id} ({thermal.name}) has a slot delivering from "
-            f"{max(later_starts)}, later than the slot decided in the first stage (from "
-            f"{start}); the policy does not match the case's lead time of "
-            f"{lead:g} h, so export from the case the policy was trained on"
+            f"{max(later_starts)}, later than the slot decided in the first stage, "
+            f"which delivers from {start}. The policy does not match the case's "
+            f"lead time of {lead:g} h."
         )
     return GnlSlot(position=position, start=start, end=end)
 
@@ -511,8 +512,8 @@ def select_gnl_deliveries(
     Raises:
         MappingError: the pool is not at stage 0, a thermal has more than one slot
             decided in the first stage, or a candidate's dates are not valid.
-        ValueError: a thermal has a slot delivering later than the one decided in
-            the first stage.
+        StaleRunOutputError: a thermal has a slot delivering later than the one
+            decided in the first stage.
     """
     if not gnl_thermals:
         return GnlDeliveries(first_stage=None, slots=())

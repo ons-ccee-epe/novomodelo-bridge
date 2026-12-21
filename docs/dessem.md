@@ -108,8 +108,10 @@ divisor. A plant for
 which the policy holds no slot for that delivery is written as 0.0 with a
 warning, and a coefficient of exactly zero is written unchanged. The export
 is refused when a plant has more than one slot decided in the first stage,
-when a plant has a slot delivering later than the one decided there, or when
-the first cut-building node is not at the case's first stage.
+when a plant has a slot delivering later than the one decided there (refused
+with `case-deck-mismatch`: the policy does not match the case's lead time, so
+run novomodelo on the case again), or when the first cut-building node is not
+at the case's first stage.
 
 `mapcut` register 10 carries, for each study stage, the cost of the GNL
 generation committed before the study (premise P11). For every GNL plant, the

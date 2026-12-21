@@ -901,10 +901,16 @@ class TestGnlDeliverySelection:
         )
 
         with pytest.raises(
-            ValueError, match=r"thermal 100 \(GNL_A\).*later than the slot decided"
-        ):
+            StaleRunOutputError,
+            match=r"thermal 100 \(GNL_A\).*later than the slot decided",
+        ) as raised:
             self._export(gnl_case_dir, gnl_source, tmp_path, pools)
 
+        diagnostic = diagnostic_from_exception(raised.value, context="Export")
+        assert diagnostic.code == "case-deck-mismatch"
+        assert diagnostic.remediation == (
+            "Run novomodelo on the case again, then run this command again."
+        )
         manifest = json.loads(
             (tmp_path / "export_manifest.json").read_text(encoding="utf-8")
         )
