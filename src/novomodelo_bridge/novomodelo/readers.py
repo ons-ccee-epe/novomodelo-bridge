@@ -1203,7 +1203,7 @@ def read_novomodelo_thermal_block_generation(
         )
     try:
         return (
-            lf.filter(pl.col("is_anticipated"))
+            lf.filter(pl.col("is_anticipated") & pl.col("block_id").is_not_null())
             .select(list(schema))
             .collect()
             .cast(schema)

@@ -4492,7 +4492,7 @@ class TestThermalBlockGeneration:
 
     @staticmethod
     def _row(
-        block_id: int,
+        block_id: int | None,
         thermal_id: int,
         generation_mw: float | str | None,
         anticipated: bool,
@@ -4527,6 +4527,33 @@ class TestThermalBlockGeneration:
             (0, 4, 1, 7, 50.0),
             (1, 4, 0, 7, 101.0),
             (1, 4, 1, 7, None),
+        ]
+
+    def test_a_stage_row_of_an_anticipated_thermal_is_not_a_block_row(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "thermals",
+                scenario,
+                [
+                    self._row(0, 7, 100.0 + scenario, True),
+                    self._row(1, 7, 50.0, True),
+                    self._row(None, 7, None, True),
+                    self._row(0, 8, 999.0, False),
+                ],
+            )
+
+        frame = read_novomodelo_thermal_block_generation(out)
+
+        assert frame.schema == self.SCHEMA
+        assert frame.sort("scenario_id", "block_id").rows() == [
+            (0, 4, 0, 7, 100.0),
+            (0, 4, 1, 7, 50.0),
+            (1, 4, 0, 7, 101.0),
+            (1, 4, 1, 7, 50.0),
         ]
 
     def test_absent_entity_is_empty(self, tmp_path: Path) -> None:
