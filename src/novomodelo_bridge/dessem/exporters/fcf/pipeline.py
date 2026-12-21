@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -918,10 +918,8 @@ class _ExportProgress:
     on_phase: Callable[[str], None] | None
     current_step: str = "create the output directory"
     unvalidated_pair_published: bool = False
-    stale_infofcf_removed: bool = False
-    stale_ptoper_removed: bool = False
-    infofcf_rejected: bool = False
-    ptoper_rejected: bool = False
+    stale_removed: list[Path] = field(default_factory=list)
+    rejected: list[Path] = field(default_factory=list)
 
     @contextmanager
     def step(self, step_name: str, phase: ExportPhase) -> Generator[None, None, None]:
@@ -1233,8 +1231,9 @@ def _write_validated_pair(
     with progress.step("write mapcut", ExportPhase.WRITING_MAPCUT):
         # Deleted before the pair is marked published, so that a failed deletion
         # does not rename the earlier pair to .rejected in `run_export`.
-        progress.stale_infofcf_removed = _remove_stale(paths.infofcf)
-        progress.stale_ptoper_removed = _remove_stale(paths.ptoper)
+        for stale in (paths.infofcf, paths.ptoper):
+            if _remove_stale(stale):
+                progress.stale_removed.append(stale)
         progress.unvalidated_pair_published = True
         write_mapcut(plan.header, paths.mapcut)
 
@@ -1289,23 +1288,16 @@ def _emit_gnl_reports(
     )
 
 
-_STALE_INFOFCF_REMOVED_NOTE = (
-    "An earlier infofcf.dat in the output directory was deleted so that "
-    "it is not read with the new pair."
-)
-_STALE_PTOPER_REMOVED_NOTE = (
-    "An earlier ptoper.dat in the output directory was deleted so that "
+_STALE_REMOVED_NOTE = (
+    "An earlier {name} in the output directory was deleted so that "
     "it is not read with the new pair."
 )
 
 
 def _stale_removed_notes(progress: _ExportProgress) -> list[str]:
-    notes = []
-    if progress.stale_infofcf_removed:
-        notes.append(_STALE_INFOFCF_REMOVED_NOTE)
-    if progress.stale_ptoper_removed:
-        notes.append(_STALE_PTOPER_REMOVED_NOTE)
-    return notes
+    return [
+        _STALE_REMOVED_NOTE.format(name=path.name) for path in progress.stale_removed
+    ]
 
 
 _SIGNALLED_COST_ZERO_NOTE = (
@@ -1574,7 +1566,7 @@ def run_export(
                 try:
                     write_infofcf(infofcf.data, infofcf.content, paths.infofcf)
                 except LayoutError:
-                    progress.infofcf_rejected = True
+                    progress.rejected.append(paths.infofcf)
                     raise
                 _emit_gnl_generation_varies(infofcf.gnl_variation)
 
@@ -1584,10 +1576,12 @@ def run_export(
                 try:
                     write_ptoper(ptoper.data, ptoper.records, paths.ptoper)
                 except LayoutError:
-                    progress.ptoper_rejected = True
+                    progress.rejected.append(paths.ptoper)
                     raise
                 _emit_ptoper_generation_varies(ptoper.variation)
-            elif plan.infofcf.data is not None and progress.stale_ptoper_removed:
+            elif (
+                plan.infofcf.data is not None and paths.ptoper in progress.stale_removed
+            ):
                 _emit_ptoper_removed(paths)
 
         with progress.step("write content CSVs", ExportPhase.WRITING_CONTENT_CSVS):
@@ -1614,15 +1608,12 @@ def run_export(
         PolicyFormatError,
         OSError,
     ) as exc:
-        rejected = (
+        pair_rejected = (
             reject_pair(paths.mapcut, paths.cortdeco)
             if progress.unvalidated_pair_published
             else []
         )
-        if progress.infofcf_rejected:
-            rejected.append(paths.infofcf)
-        if progress.ptoper_rejected:
-            rejected.append(paths.ptoper)
+        rejected = [*pair_rejected, *progress.rejected]
         notes = [f"Failed step: {progress.current_step}"] + [
             f"{path.name} is kept as {path.name}.rejected, so DESSEM "
             "cannot read it by mistake."
