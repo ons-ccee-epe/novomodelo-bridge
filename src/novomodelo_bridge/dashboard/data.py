@@ -386,9 +386,11 @@ def load_hydro_metadata(
     *bus_map* defaults to :func:`load_hydro_bus_map`.
 
     ``vol_min`` is the plant's entity minimum storage (hm³) and
-    ``vol_min_by_stage`` the floor (hm³) of each stage at which the case pins
-    its storage (:func:`read_novomodelo_stage_storage_floors`), ``{}`` when
-    none; a stage left out measures from ``vol_min``.
+    ``vol_min_by_stage`` the storage (hm³) locked on each stage when
+    ``constraints/hydro_bounds.parquet`` locks the plant at one value on each
+    stage of the study, a value that may change between stages
+    (:func:`read_novomodelo_stage_storage_floors`), else ``{}``; a stage left
+    out measures from ``vol_min``.
 
     Productivity comes from :func:`resolve_hydro_productivities`.
     """

@@ -368,48 +368,42 @@ def _write_locked_storage_case(case_dir: Path) -> Path:
 
 
 class TestStageStorageFloors:
-    def test_a_partially_locked_plant_has_a_floor_only_on_its_locked_stages(
-        self,
-    ) -> None:
+    def test_a_partially_locked_plant_has_no_floor(self) -> None:
         bounds = _storage_bounds((1, 0, 250.0, 250.0), (1, 1, 300.0, 300.0))
 
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {}
+
+    def test_a_plant_locked_on_every_stage_at_changing_levels_has_each_floor(
+        self,
+    ) -> None:
+        bounds = _storage_bounds(
+            (1, 0, 250.0, 250.0), (1, 1, 300.0, 300.0), (1, 2, 300.0, 300.0)
+        )
+
         assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {
-            1: {0: 250.0, 1: 300.0}
+            1: {0: 250.0, 1: 300.0, 2: 300.0}
         }
 
     @pytest.mark.parametrize(
         ("storage_range", "stage_2_rows", "expected"),
         [
             pytest.param(
-                (100.0, 500.0),
-                [(1, 2, 300.0, 310.0)],
-                {1: {0: 300.0, 1: 300.0}},
-                id="unlocked-stage",
+                (100.0, 500.0), [(1, 2, 300.0, 310.0)], {}, id="unlocked-stage"
             ),
             pytest.param(
                 (300.0, 300.0), [(1, 2, 300.0, 300.0)], {}, id="degenerate-range"
             ),
-            pytest.param(
-                (100.0, 500.0),
-                [(1, 2, 300.0, None)],
-                {1: {0: 300.0, 1: 300.0}},
-                id="one-sided",
-            ),
+            pytest.param((100.0, 500.0), [(1, 2, 300.0, None)], {}, id="one-sided"),
             pytest.param(
                 (100.0, 500.0),
                 [(1, 2, 300.0, 300.0), (1, 3, 290.0, 290.0)],
                 {1: {0: 300.0, 1: 300.0, 2: 300.0}},
                 id="stage-outside-the-study",
             ),
-            pytest.param(
-                (100.0, 500.0),
-                [(1, 2, None, None)],
-                {1: {0: 300.0, 1: 300.0}},
-                id="per-block-row",
-            ),
+            pytest.param((100.0, 500.0), [(1, 2, None, None)], {}, id="per-block-row"),
         ],
     )
-    def test_each_stage_is_judged_on_its_own_storage_row(
+    def test_a_plant_needs_a_locked_row_on_every_stage(
         self,
         storage_range: tuple[float, float],
         stage_2_rows: list[tuple[int, int, float | None, float | None]],

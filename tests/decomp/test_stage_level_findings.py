@@ -1,14 +1,19 @@
 """Tests for the findings on the converted plants whose ``AC`` sets their level.
 
-Pins ``stage_level_findings`` on the DECOMP mini deck's ``EffectiveCadastro``,
-as read, where it lists the levels the plants are held at and P. ESTRELA's
-curve prolonged above its ``hidr.dat`` range, and edited
-with ``dataclasses.replace`` so a ``COTVOL`` level falls below the
-``hidr.dat`` storage range, an ``AC VOLMIN = VOLMAX`` level moves away from
-it, or a plant's ``hidr.dat`` data keeps its ``COTVOL`` or ``AC VOLMIN =
-VOLMAX`` level from being followed;
-on a deck copy whose ``dadger.rv2`` carries one edit per finding; and the
-convert discovery phase emitting them for that copy.
+Pins ``stage_level_findings`` in three groups:
+
+- the DECOMP mini deck's ``EffectiveCadastro`` as read: the levels its plants
+  are held at, P. ESTRELA's volume-cota curve prolonged above its ``hidr.dat``
+  range, and no ``AC`` point out of order;
+- that ``EffectiveCadastro`` edited in memory with ``dataclasses.replace``: a
+  ``COTVOL`` level below the ``hidr.dat`` storage range, an ``AC VOLMIN =
+  VOLMAX`` level apart from its ``COTVOL`` level or out of order on the curve,
+  a level without ``COTVOL``, and an excluded plant whose ``hidr.dat`` data
+  keeps its ``COTVOL`` or ``AC VOLMIN = VOLMAX`` level from being followed;
+- a deck copy whose ``dadger.rv2`` carries one edit per finding: the findings'
+  fixed order, and the convert discovery phase (``_discover``) emitting every
+  one of them.
+
 Tier-1: no ``novomodelo``.
 """
 
@@ -31,7 +36,7 @@ from novomodelo_bridge.decomp.converters.cadastro.findings import (
     cotvol_not_followed_diagnostic,
 )
 from novomodelo_bridge.decomp.pipeline import _discover
-from tests.conftest import write_dated_cotvol_findings_copy
+from tests.conftest import write_stage_level_findings_copy
 from tests.newave.conftest import assert_no_repo_internal_leaks
 
 if TYPE_CHECKING:
@@ -72,7 +77,7 @@ def hydro_codes(decomp_mini_case: DecompCase) -> tuple[int, ...]:
 
 @pytest.fixture(scope="module")
 def edited_case(tmp_path_factory: pytest.TempPathFactory) -> DecompCase:
-    deck = write_dated_cotvol_findings_copy(tmp_path_factory.mktemp("edited") / "deck")
+    deck = write_stage_level_findings_copy(tmp_path_factory.mktemp("edited") / "deck")
     return DecompCase.from_directory(deck)
 
 
@@ -449,7 +454,7 @@ def test_a_reservoir_stage_without_a_rule_is_in_no_row(
 ) -> None:
     base = mini_effective.base.copy()
     base.loc[_JIRAU, "tipo_regulacao"] = "M"
-    base_poly = tuple(float(base.loc[_JIRAU, f"a{i}_volume_cota"]) for i in range(5))
+    base_poly = _base_polynomial(mini_effective, _JIRAU)
     effective = dataclasses.replace(
         mini_effective,
         base=base,
@@ -609,7 +614,7 @@ def test_an_exclusion_cause_without_user_text_raises(
 
 
 def test_discovering_a_deck_emits_every_stage_level_finding(tmp_path: Path) -> None:
-    deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
+    deck = write_stage_level_findings_copy(tmp_path / "deck")
 
     with dx.collect() as collected:
         _discover(deck, boundary_fcf=False)

@@ -54,6 +54,11 @@ EVAPORATION_MONTH_COLUMNS = (
 )
 
 
+def _base_cota_polynomial(base: pd.DataFrame, code: int) -> tuple[float, ...]:
+    """Plant *code*'s ``hidr`` ``a{0..4}_volume_cota`` coefficients, ``ordem 0..4``."""
+    return tuple(float(base.loc[code, f"a{i}_volume_cota"]) for i in range(5))
+
+
 @dataclass(frozen=True)
 class EffectiveCadastro:
     """Per-stage-effective view of the cadastro.
@@ -175,9 +180,7 @@ class EffectiveCadastro:
         every other accessor here follows.
         """
         if code not in self.cota_polynomials:
-            return tuple(
-                float(self.base.loc[code, f"a{i}_volume_cota"]) for i in range(5)
-            )
+            return _base_cota_polynomial(self.base, code)
         return self.cota_polynomials[code][stage_index]
 
     def downstream_plant(self, code: int, stage_index: int) -> int:
@@ -707,16 +710,13 @@ def _stage_level_selection(
     """
     candidates: set[int] = set()
     for code, polynomials in cota_polynomials.items():
-        base_polynomial = tuple(
-            float(base.loc[code, f"a{i}_volume_cota"]) for i in range(5)
-        )
+        base_polynomial = _base_cota_polynomial(base, code)
         if any(_ac_cotvol_cota(base_polynomial, p) is not None for p in polynomials):
             candidates.add(code)
-    for code, param in stage_varying:
+    for (code, param), volume_minimo in stage_varying.items():
         volume_maximo = stage_varying.get((code, "volume_maximo"))
         if param == "volume_minimo" and any(
-            _ac_level_hm3(stage_varying[(code, param)], volume_maximo, stage)
-            is not None
+            _ac_level_hm3(volume_minimo, volume_maximo, stage) is not None
             for stage in range(n_stages)
         ):
             candidates.add(code)
@@ -825,9 +825,7 @@ def build_effective_cadastro(
     cota_polynomials = _plant_series(
         hidr,
         overrides.cota,
-        lambda code: tuple(
-            float(hidr.loc[code, f"a{i}_volume_cota"]) for i in range(5)
-        ),
+        lambda code: _base_cota_polynomial(hidr, code),
         n_stages,
     )
     stage_level_codes, stage_level_excluded = _stage_level_selection(

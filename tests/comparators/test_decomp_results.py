@@ -914,8 +914,11 @@ class TestHydroDefinitions:
 
 
 class TestLockedStorageFloor:
-    """A stage at which the case locks a plant's storage measures useful volume
-    from the locked value, a free stage from the plant's ``min_storage_hm3``."""
+    """A plant that ``constraints/hydro_bounds.parquet`` locks at one value on
+    each stage of the study, a value that may change between stages, measures
+    useful volume from the value locked on each stage, as
+    ``read_novomodelo_stage_storage_floors`` gives it; a stage it gives no
+    floor measures from the plant's ``min_storage_hm3``."""
 
     def test_locked_floor_replaces_the_entity_minimum_on_its_stage_only(
         self,

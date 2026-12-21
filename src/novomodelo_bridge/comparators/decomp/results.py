@@ -1655,11 +1655,12 @@ def _storage_floors(
     """*frame* with the storage floor (hm³) of each ``(entity_id, stage_id)``
     row as ``min_storage_hm3``, the volume DECOMP's useful storage leaves out.
 
-    On a stage at which the case locks the plant's storage, the floor is that
-    locked storage (*stage_floors_hm3*,
+    For a plant that ``constraints/hydro_bounds.parquet`` locks at one value on
+    each stage of the study, a value that may change between stages, the floor
+    is the storage locked on the row's stage (*stage_floors_hm3*,
     :func:`~novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors`),
-    as DECOMP measures useful volume from the locked level; on a free stage it
-    is the entity's ``min_storage_hm3``, else 0.
+    as DECOMP measures useful volume from the locked level; for any other
+    plant it is the entity's ``min_storage_hm3``, else 0.
     """
     entity_floors = pl.DataFrame(
         {

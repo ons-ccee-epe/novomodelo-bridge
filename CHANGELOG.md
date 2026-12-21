@@ -41,24 +41,30 @@ links are cobre-bridge's.
 
 #### DECOMP
 
-- **BREAKING: `system/hydros.json` gives a dated `AC COTVOL` plant its
-  `hidr.dat` storage range**, and `constraints/hydro_bounds.parquet` holds its
-  storage at the reference volume: take useful volume from that held storage.
-  novomodelo's stored energy counts it; DECOMP's does not.
-- **`convert decomp` follows a dated `AC COTVOL` level stage by stage**: a
-  plant's FPHA reads the head at each stage's level, as DECOMP does, and its
-  evaporation one level per month. A note lists the plants; a warning flags a
-  level off the `hidr.dat` curve or one not followed. Results change; reconvert.
+- **BREAKING: `system/hydros.json` gives a run-of-river plant whose `AC` sets
+  its level a storage range out to each stage's volume**: take useful volume
+  from the storage `constraints/hydro_bounds.parquet` holds at the reference
+  volume. novomodelo's stored energy counts that storage; DECOMP's does not.
+- **BREAKING: `convert decomp` stops with `source-field-parse` when the
+  `hidr.dat` volume-cota polynomial, prolonged past its range, does not reach
+  an `AC` level.** Fix the `AC` or `hidr.dat` record; `check decomp` reports it.
+- **`convert decomp` follows each stage's level set by `AC COTVOL` or by
+  `AC VOLMIN` equal to `AC VOLMAX`, dated or not, past the `hidr.dat` range
+  too**: the FPHA reads that level, as DECOMP does, and evaporation one level a
+  month. A note lists the plants. Results change; reconvert.
+- **`convert decomp` warns about an `AC` level point left out of the curve, an
+  `AC VOLMIN`/`VOLMAX` level apart from the `AC COTVOL` level and a level the
+  conversion does not follow.** Check those `AC` registers against `hidr.dat`.
 - **`convert decomp` warns when a plant starts below a spillway or diversion
   sill** (`hidr.dat`, `AC VSVERT`, `AC VMDESV`) that the case does not model.
   An `RT` register that removes the sill drops it from the warning.
 
 #### Check
 
-- **BREAKING: `check decomp` now exits 1 on `decomp-ac-cotvol-outside-curve`,
-  `decomp-ac-cotvol-not-followed` or `decomp-spill-sill-not-modeled`.** It
-  reports them and the other dated `AC COTVOL` findings of `convert decomp`; a
-  script that reads the exit code must expect it.
+- **BREAKING: `check decomp` exits 1 on `decomp-ac-level-out-of-order`,
+  `decomp-ac-cotvol-level-conference`, `decomp-ac-cotvol-not-followed` or
+  `decomp-spill-sill-not-modeled`.** It exits 2 when an `AC` level stops the
+  conversion. A script that reads the exit code must expect both.
 
 #### Compare and dashboard
 
@@ -76,6 +82,16 @@ links are cobre-bridge's.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
+- **`compare decomp` and `dashboard` measure the useful volume of a plant
+  whose storage the case holds on every stage from each stage's held value.**
+  Results change for a reservoir whose `AC` holds it on every stage at a level
+  that changes over the horizon.
+
+#### DESSEM export
+
+- **`export dessem` writes in `export_manifest.json` a P17 that cites the
+  storage `constraints/hydro_bounds.parquet` holds for a run-of-river plant
+  at the pool stage.** The cuts it writes do not change.
 
 ### Fixed
 

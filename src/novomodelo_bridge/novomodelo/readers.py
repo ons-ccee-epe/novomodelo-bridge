@@ -1684,29 +1684,37 @@ def stage_storage_floors(
     storage_bounds: pl.DataFrame,
     stage_ids: Collection[int],
 ) -> dict[int, dict[int, float]]:
-    """The useful-storage floor (hm³) of each stage at which the case pins a
-    plant's storage at one volume, as ``{hydro_id: {stage_id: floor}}``.
+    """The useful-storage floor (hm³) of each stage of every plant whose
+    storage the case pins on every stage of the study, as
+    ``{hydro_id: {stage_id: floor}}``.
 
-    Each stage of *stage_ids* is judged on its own storage row in
-    *storage_bounds* (a :func:`read_novomodelo_hydro_per_stage_bounds` frame):
-    for a plant whose entity range in *storage_ranges*
-    (``{hydro_id: (min_storage_hm3, max_storage_hm3)}``) is not degenerate, a
-    row with both storage sides set and equal within :func:`floats_differ`
-    gives that stage its minimum as floor. A stage without such a row is left
-    out and measures from the entity minimum; a plant with no pinned stage is
-    left out. The per-block rows, which carry no storage, and the rows of
-    stages outside *stage_ids* count for nothing.
+    A plant qualifies when its entity range in *storage_ranges*
+    (``{hydro_id: (min_storage_hm3, max_storage_hm3)}``) is not degenerate and
+    each stage of *stage_ids* has a row in *storage_bounds* (a
+    :func:`read_novomodelo_hydro_per_stage_bounds` frame) with both storage
+    sides set and equal within :func:`floats_differ`. Each stage's floor is
+    the minimum of its own row, so the pinned volume may change between
+    stages. The per-block rows, which carry no storage, and the rows of stages
+    outside *stage_ids* count for nothing. A plant left out measures from its
+    entity minimum on every stage.
+
+    A plant pinned on only part of the study is left out: an ``HV`` whose
+    bounds are equal on some stages pins the storage there, yet DECOMP
+    measures that plant's useful storage from its minimum.
 
     The criterion reads only the case, so it holds for any track. On the
     DECOMP track
     (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
     it picks up the ``storage-lock`` at ``volume_referencia`` of a
     run-of-river plant whose ``AC`` sets its level, and the
-    ``storage-envelope`` ``(X, X)`` at each stage where ``AC VOLMIN = VOLMAX``
-    holds a reservoir whose declared range is ``[min X, max X]``; there the
-    entity minimum as floor would count useful storage the source model does
-    not. A reservoir held at one X throughout declares ``[X, X]`` and is left
-    out: its entity minimum is already X.
+    ``storage-envelope`` ``(X, X)`` of a reservoir that ``AC VOLMIN = VOLMAX``
+    holds on every stage at an X that changes, whose declared range is
+    ``[min X, max X]``; there the entity minimum as floor would count useful
+    storage the source model does not. A reservoir held at one X throughout
+    declares ``[X, X]`` and is left out: its entity minimum is already X. A
+    reservoir the ``AC`` holds on only part of the study measures from its
+    entity minimum, as in the ``HE``/``RHE`` stored-energy shares of
+    :mod:`~novomodelo_bridge.decomp.converters.rhe_shares`.
     """
     storage_columns = ["min_storage_hm3", "max_storage_hm3"]
     if not stage_ids or not set(storage_columns) <= set(storage_bounds.columns):
@@ -1721,11 +1729,16 @@ def stage_storage_floors(
         pl.col("stage_id").is_in(list(stage_ids)),
         pl.all_horizontal(pl.col(storage_columns).is_not_null()),
     ).select("entity_id", "stage_id", *storage_columns)
-    floors: dict[int, dict[int, float]] = {}
+    pinned: dict[int, dict[int, float]] = {}
     for hydro_id, stage_id, floor, ceiling in storage_rows.iter_rows():
         if not floats_differ(floor, ceiling):
-            floors.setdefault(hydro_id, {})[stage_id] = floor
-    return floors
+            pinned.setdefault(hydro_id, {})[stage_id] = floor
+    study = set(stage_ids)
+    return {
+        hydro_id: floors
+        for hydro_id, floors in pinned.items()
+        if floors.keys() == study
+    }
 
 
 def read_novomodelo_stage_storage_floors(

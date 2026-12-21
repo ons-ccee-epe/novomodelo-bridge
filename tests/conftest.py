@@ -729,7 +729,7 @@ def write_filling_overlay(dst: Path) -> Path:
     return dst
 
 
-def write_dated_cotvol_findings_copy(dst: Path) -> Path:
+def write_stage_level_findings_copy(dst: Path) -> Path:
     """Copy the DECOMP mini deck to *dst* with ``AC`` edits in ``dadger.rv2``:
 
     - JIRAU (285)'s ``COTVOL`` for ``ABR 1 2026`` lowered from 90.00 to
@@ -779,6 +779,43 @@ def write_dated_cotvol_findings_copy(dst: Path) -> Path:
         )
         for ordem in range(1, 6)
     ]
+    path.write_bytes("".join(lines).encode("latin-1"))
+    return dst
+
+
+def write_october_ac_levels_copy(dst: Path) -> Path:
+    """Copy the DECOMP mini deck to *dst* with the ``AC`` levels of the October
+    2026 PMO in ``dadger.rv2``, below the plants' ``hidr.dat`` minimum volume:
+
+    - JIRAU (285)'s ``COTVOL`` at 82.50 m on every stage;
+    - BELO MONTE (288)'s and PIMENTAL (314)'s ``COTVOL`` at 95.32 m, and their
+      ``VOLMIN``, ``VOLMAX``, ``VSVERT`` and ``VMDESV`` at 1715.01 hm³, on
+      every stage.
+    """
+    shutil.copytree(DECOMP_MINI_DECK, dst)
+    path = dst / "dadger.rv2"
+    lines = path.read_bytes().decode("latin-1").splitlines(keepends=True)
+    xingu_levels = ("96.91", "96.89")
+    xingu_volumes = ("2244.02", "2236.88")
+    edits = (
+        ("AC  285  COTVOL        1", ("90.00",), "82.50"),
+        ("AC  288  COTVOL        1", xingu_levels, "95.32"),
+        ("AC  314  COTVOL        1", xingu_levels, "95.32"),
+        *(
+            (f"AC  {code}  {record}", xingu_volumes, "1715.01")
+            for code in (288, 314)
+            for record in ("VOLMIN", "VOLMAX", "VSVERT", "VMDESV")
+        ),
+    )
+    edited = 0
+    for index, line in enumerate(lines):
+        for prefix, olds, new in edits:
+            if line.startswith(prefix):
+                (old,) = [old for old in olds if old in line]
+                assert line.count(old) == 1
+                lines[index] = line.replace(old, new)
+                edited += 1
+    assert edited == 24
     path.write_bytes("".join(lines).encode("latin-1"))
     return dst
 

@@ -796,9 +796,11 @@ def written_min_storage_hm3(
     A cut pool prices the storage at the end of its stage, so a reservoir takes
     the minimum in force at that stage from *reservoir_min_storage_hm3*, its
     per-stage minima keyed by hydro id; any other plant takes its floor at
-    *stage* in *stage_floors_hm3*, the storage the case locks it at on that
-    stage, keyed by hydro id and stage id, and otherwise keeps its
-    `reservoir.min_storage_hm3`.
+    *stage* in *stage_floors_hm3*, keyed by hydro id and stage id, the storage
+    locked on that stage when `constraints/hydro_bounds.parquet` locks the
+    plant at one value on each stage of the study, a value that may change
+    between stages (`read_novomodelo_stage_storage_floors`), and otherwise
+    keeps its `reservoir.min_storage_hm3`.
 
     Raises:
         MappingError: *stage* is not one of the case's *n_stages*, or the deck

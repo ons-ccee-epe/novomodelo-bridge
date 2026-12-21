@@ -9,7 +9,7 @@ silently. The others are tier 1.
 
 The tier-2 tests of a plant held at an ``AC`` level past its ``hidr.dat``
 volume range take P. ESTRELA from the mini deck, held above its maximum volume,
-and JIRAU from ``write_dated_cotvol_findings_copy``, whose stage-3 ``COTVOL``
+and JIRAU from ``write_stage_level_findings_copy``, whose stage-3 ``COTVOL``
 lies below its minimum volume.
 
 DECOMP's FPHA planes and fitting grids for the plants with a dated ``AC
@@ -17,6 +17,13 @@ COTVOL`` are the excerpts under ``tests/fixtures/decomp_results_dated_cotvol/``:
 the report header and those plants' rows of ``avl_cortesfpha_dec.rv2`` and
 ``eco_fpha_.rv2``, copied unedited from a DECOMP 33 run of the March 2026 RV2
 PMO, whose plant data the mini deck carries.
+
+DECOMP's FPHA planes and fitting grids for ``AC`` levels below the ``hidr.dat``
+volume range are the excerpts under
+``tests/fixtures/decomp_results_ac_levels_below_range/``: the report header and
+JIRAU's and BELO MONTE's rows for periods 1 to 4 of ``avl_cortesfpha_dec.rv0``
+and ``eco_fpha_.rv0``, copied unedited from a DECOMP 32.15.1 run of the October
+2026 RV0 PMO, and compared with ``write_october_ac_levels_copy``.
 """
 
 from __future__ import annotations
@@ -84,8 +91,9 @@ from tests.conftest import (
     requires_bus_deficit_overrides,
     requires_novomodelo_python,
     requires_writer_binding,
-    write_dated_cotvol_findings_copy,
     write_filling_overlay,
+    write_october_ac_levels_copy,
+    write_stage_level_findings_copy,
 )
 from tests.core.test_hydro_geometry import (
     _mirrored_area,
@@ -464,11 +472,10 @@ def test_decomp_mini_deck_reads_each_ac_level_monthly_volume_on_an_area_plateau(
     tmp_path: Path,
     kwargs: FloatDigitsKwargs,
 ) -> None:
-    """Read back from disk, the evaporation reference volume the ``hydros.json``
-    entry of a plant whose ``AC`` sets its level holds for each month a stage
-    starts in starts a run of ``hydro_geometry.parquet`` rows ``AREA_PLATEAU_HM3`` long
-    at one area, where novomodelo reads a zero area slope and the plant's
-    area."""
+    """Read back from disk, the ``hydros.json`` evaporation reference volume of
+    each plant whose ``AC`` sets its level, for each month a stage starts in,
+    begins a run of ``hydro_geometry.parquet`` rows ``AREA_PLATEAU_HM3`` long at
+    one area, where novomodelo reads a zero area slope and the plant's area."""
     dst = tmp_path / "converted"
     convert_decomp_case(decomp_mini_deck, dst, force=True, **kwargs)
     effective, _ = build_effective_cadastro(
@@ -554,7 +561,7 @@ def _evaporation_models_by_stage(out: Path) -> dict[int, dict[int, dict]]:
 def test_ac_level_evaporation_reads_the_monthly_plateau(
     tmp_path: Path, kwargs: FloatDigitsKwargs, edited: bool
 ) -> None:
-    """On the mini deck and on ``write_dated_cotvol_findings_copy``,
+    """On the mini deck and on ``write_stage_level_findings_copy``,
     novomodelo resolves every study stage of the evaporation of a plant
     whose ``AC`` sets its level at the ``hydros.json`` reference volume of the stage's start
     month, with a zero volume slope and an intercept of ``k`` times the
@@ -562,7 +569,7 @@ def test_ac_level_evaporation_reads_the_monthly_plateau(
     import novomodelo.io  # tier-2: guarded import inside the body, never module scope
 
     deck = (
-        write_dated_cotvol_findings_copy(tmp_path / "deck")
+        write_stage_level_findings_copy(tmp_path / "deck")
         if edited
         else DECOMP_MINI_DECK
     )
@@ -730,12 +737,17 @@ def test_decomp_mini_deck_holds_each_reservoir_at_its_ac_level(
 _DATED_COTVOL_FPHA_REPORTS = (
     Path(__file__).resolve().parents[1] / "fixtures" / "decomp_results_dated_cotvol"
 )
+_AC_LEVELS_BELOW_RANGE_FPHA_REPORTS = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures"
+    / "decomp_results_ac_levels_below_range"
+)
 _FPHA_TURBINED_POINTS = 5
 #: Largest gap between the two models' FPHA envelopes, as a fraction of
 #: DECOMP's generation at the grid's largest turbined flow.
 _FPHA_GENERATION_TOLERANCE = 0.01
 #: The stage and ``COTVOL`` level (m), below JIRAU's ``hidr.dat`` minimum
-#: volume, that ``write_dated_cotvol_findings_copy`` gives JIRAU.
+#: volume, that ``write_stage_level_findings_copy`` gives JIRAU.
 _JIRAU_EXTENDED_STAGE, _JIRAU_EXTENDED_COTVOL_M = 3, 82.5
 
 _Plane = tuple[float, float, float]
@@ -745,6 +757,44 @@ def _envelope_mw(planes: Iterable[_Plane], v: float, q: float) -> float:
     """The lowest of *planes*, each ``(MW, MW/hm³, MW/(m³/s))``, at storage *v*
     (hm³) and turbined flow *q* (m³/s), with no spillage or lateral flow."""
     return min(intercept + dv * v + dq * q for intercept, dv, dq in planes)
+
+
+def _fpha_planes(
+    out: Path, reports: Path
+) -> tuple[
+    dict[tuple[int, int], list[_Plane]],
+    dict[tuple[int, int], list[_Plane]],
+    dict[tuple[int, int], dict],
+]:
+    """The planes novomodelo fit in the run *out*, by ``(hydro_id, stage_id)``,
+    and DECOMP's planes and ``eco_fpha_`` grid rows in *reports*, by ``(plant
+    code, period)``, periods counting from 1; DECOMP's planes are scaled by
+    their correction factor.
+
+    novomodelo's ``gamma_v`` multiplies absolute storage; DECOMP's volume
+    coefficient, the storage above the ``hidr.dat`` minimum."""
+    fitted = read_novomodelo_fpha_planes(out)
+    assert fitted is not None
+    converted: dict[tuple[int, int], list[_Plane]] = {}
+    for row in fitted.iter_rows(named=True):
+        converted.setdefault((row["hydro_id"], row["stage_id"]), []).append(
+            (row["kappa"] * row["gamma_0"], row["gamma_v"], row["gamma_q"])
+        )
+    source: dict[tuple[int, int], list[_Plane]] = {}
+    for row in read_avl_cortesfpha(reports).iter_rows(named=True):
+        factor = row["fator_correcao"]
+        source.setdefault((row["codigo_usina"], row["estagio"]), []).append(
+            (
+                factor * row["rhs"],
+                factor * row["coeficiente_volume_util"],
+                factor * row["coeficiente_vazao_turbinada"],
+            )
+        )
+    grids = {
+        (row["codigo_usina"], row["estagio"]): row
+        for row in read_eco_fpha(reports).iter_rows(named=True)
+    }
+    return converted, source, grids
 
 
 @requires_novomodelo_python
@@ -770,27 +820,7 @@ def test_dated_cotvol_fpha_matches_decomp_planes(
     )
     models = _stage_models_by_code(dst, decomp_mini_case)
     geometry = pq.read_table(dst / "system" / "hydro_geometry.parquet").to_pandas()
-    fitted = read_novomodelo_fpha_planes(out)
-    assert fitted is not None
-    converted: dict[tuple[int, int], list[_Plane]] = {}
-    for row in fitted.iter_rows(named=True):
-        converted.setdefault((row["hydro_id"], row["stage_id"]), []).append(
-            (row["kappa"] * row["gamma_0"], row["gamma_v"], row["gamma_q"])
-        )
-    source: dict[tuple[int, int], list[_Plane]] = {}
-    for row in read_avl_cortesfpha(_DATED_COTVOL_FPHA_REPORTS).iter_rows(named=True):
-        factor = row["fator_correcao"]
-        source.setdefault((row["codigo_usina"], row["estagio"]), []).append(
-            (
-                factor * row["rhs"],
-                factor * row["coeficiente_volume_util"],
-                factor * row["coeficiente_vazao_turbinada"],
-            )
-        )
-    grids = {
-        (row["codigo_usina"], row["estagio"]): row
-        for row in read_eco_fpha(_DATED_COTVOL_FPHA_REPORTS).iter_rows(named=True)
-    }
+    converted, source, grids = _fpha_planes(out, _DATED_COTVOL_FPHA_REPORTS)
 
     checked: list[tuple[int, int]] = []
     for code in (_JIRAU, _SANTO_ANTONIO, _BELO_MONTE, _PIMENTAL):
@@ -800,12 +830,10 @@ def test_dated_cotvol_fpha_matches_decomp_planes(
         for stage_id, volume in enumerate(plant_stage_volumes(effective, code)):
             where = f"plant {code}, stage {stage_id}"
             assert volume is not None, where
-            period = stage_id + 1  # DECOMP's periods count from 1
+            period = stage_id + 1
             grid = grids[code, period]
             storage = grid["volume_armazenado_minimo"]
             q_max = grid["vazao_turbinada_maxima"]
-            # novomodelo's gamma_v multiplies absolute storage; DECOMP's volume
-            # coefficient, the storage above the hidr.dat minimum.
             useful = storage - hidr_minimum
             tolerance = _FPHA_GENERATION_TOLERANCE * _envelope_mw(
                 source[code, period], useful, q_max
@@ -831,13 +859,74 @@ def test_dated_cotvol_fpha_matches_decomp_planes(
     ]
 
 
+@requires_novomodelo_python
+def test_ac_levels_below_the_range_match_the_october_decomp_planes(
+    tmp_path: Path,
+) -> None:
+    """With the October 2026 ``AC`` levels below the ``hidr.dat`` minimum
+    volume, JIRAU (``COTVOL`` only) and BELO MONTE (``COTVOL`` and ``VOLMIN =
+    VOLMAX``) are fit on every stage over a one-point window below that
+    minimum, and the planes novomodelo fits there give the generation of
+    DECOMP's October planes within 1% up to the smaller of the ``eco_fpha_``
+    and the converted fit's largest turbined flow."""
+    import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+    deck = write_october_ac_levels_copy(tmp_path / "deck")
+    dst = tmp_path / "converted"
+    convert_decomp_case(deck, dst, force=True, boundary_fcf=False)
+    result = novomodelo.io.validate(str(dst))
+    assert result["valid"] is True
+    assert result["errors"] == []
+    out = tmp_path / "out"
+    _run_two_iterations(dst, out)
+
+    case = DecompCase.from_directory(deck)
+    models = _stage_models_by_code(dst, case)
+    converted, source, grids = _fpha_planes(out, _AC_LEVELS_BELOW_RANGE_FPHA_REPORTS)
+
+    checked: list[tuple[int, int]] = []
+    for code, fitting_volume in (
+        (_JIRAU, pytest.approx(1239.916, abs=1e-3)),
+        (_BELO_MONTE, pytest.approx(1715.01, abs=1e-9)),
+    ):
+        hydro_id = case.id_map.hydro_id(code)
+        hidr_minimum = float(case.hidr.loc[code, "volume_minimo"])
+        for stage_id in range(4):
+            where = f"plant {code}, stage {stage_id}"
+            fpha_config = models[code][stage_id]["fpha_config"]
+            window = fpha_config["fitting_window"]
+            assert window["volume_min_hm3"] == window["volume_max_hm3"], where
+            assert window["volume_min_hm3"] == fitting_volume, where
+            assert window["volume_min_hm3"] < hidr_minimum, where
+            period = stage_id + 1
+            grid = grids[code, period]
+            storage = grid["volume_armazenado_minimo"]
+            useful = storage - hidr_minimum
+            q_top = min(
+                grid["vazao_turbinada_maxima"], fpha_config["turbined_fit_max_m3s"]
+            )
+            tolerance = _FPHA_GENERATION_TOLERANCE * _envelope_mw(
+                source[code, period], useful, q_top
+            )
+            for q in np.linspace(0.0, q_top, _FPHA_TURBINED_POINTS):
+                assert _envelope_mw(
+                    converted[hydro_id, stage_id], storage, q
+                ) == pytest.approx(
+                    _envelope_mw(source[code, period], useful, q), abs=tolerance
+                ), f"{where}, {q:.1f} m³/s"
+            checked.append((code, stage_id))
+    assert checked == [
+        (code, stage_id) for code in (_JIRAU, _BELO_MONTE) for stage_id in range(4)
+    ]
+
+
 def test_dated_cotvol_stage_below_the_range_reads_its_level_past_the_minimum(
     tmp_path: Path,
 ) -> None:
     """On the stage whose ``COTVOL`` level lies below JIRAU's ``hidr.dat``
     minimum volume, the stage is fit below that volume, on the prolonged
     polynomial, and ``hydro_geometry.parquet`` reads the level there."""
-    deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
+    deck = write_stage_level_findings_copy(tmp_path / "deck")
     dst = tmp_path / "converted"
     convert_decomp_case(deck, dst, force=True, boundary_fcf=False)
     case = DecompCase.from_directory(deck)
@@ -869,7 +958,7 @@ def test_a_runofriver_plant_extended_below_its_range_validates_and_fits(
     stage 3 where ``hydro_geometry.parquet`` reads the level."""
     import novomodelo.io  # tier-2: guarded import inside the body, never module scope
 
-    deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
+    deck = write_stage_level_findings_copy(tmp_path / "deck")
     dst = tmp_path / "converted"
     convert_decomp_case(deck, dst, force=True)
     result = novomodelo.io.validate(str(dst))

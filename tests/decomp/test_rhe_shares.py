@@ -118,7 +118,7 @@ def test_energy_chain_next_rejects_a_link_outside_hidr() -> None:
 
 
 def test_stage_level_run_of_river_plant_has_no_share_of_its_ree() -> None:
-    """A ``D`` plant with a dated ``AC COTVOL`` declares its whole cadastro
+    """A ``D`` plant whose ``AC`` sets its level declares its whole cadastro
     range in ``hydros.json``, yet stores no energy in the REE it shares with a
     reservoir."""
     effective = EffectiveCadastro(
@@ -147,7 +147,6 @@ def _held_cadastro(
     volume_minimo: tuple[float, ...],
     volume_maximo: tuple[float, ...],
     others: dict[int, dict[str, object]] | None = None,
-    downstream: int = 0,
 ) -> EffectiveCadastro:
     """Plant 7, a reservoir over 400-600 hm³ selected for its ``AC`` levels,
     with its ``AC VOLMIN``/``VOLMAX`` per stage."""
@@ -156,7 +155,6 @@ def _held_cadastro(
             tipo_regulacao="M",
             volume_minimo=400.0,
             volume_maximo=600.0,
-            codigo_usina_jusante=downstream,
         ),
         **{f"a{i}_cota_area": 0.0 for i in range(5)},
     }
@@ -191,54 +189,22 @@ def test_a_reservoir_held_at_one_level_keeps_its_cascade_share() -> None:
     [share] = build_rhe_shares(effective, id_map, {7: 1}, {}).by_ree[1]
 
     assert share.share == cascade_share(hydro_id)
-    assert f"storage_free_h{hydro_id}" not in share.constants
 
 
-def test_a_reservoir_level_that_changes_stores_no_energy_in_its_locked_stages() -> None:
+def test_a_reservoir_held_at_changing_levels_counts_its_declared_range() -> None:
     effective = _held_cadastro((450.0, 520.0), (450.0, 520.0))
     id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(7,))
     hydro_id = id_map.hydro_id(7)
 
     [share] = build_rhe_shares(effective, id_map, {7: 1}, {}).by_ree[1]
 
-    assert share.max_energy_mwh(0) == 0.0
-    assert share.max_energy_mwh(1) == 0.0
-    assert share.share.coefficient == f"rho_free_mwh_h{hydro_id}"
-    assert share.share.parameters[f"rho_free_mwh_h{hydro_id}"].endswith(
-        f"* @storage_free_h{hydro_id}"
-    )
-    assert share.constants[f"storage_free_h{hydro_id}"] == (0.0, 0.0)
-
-
-def test_a_reservoir_level_held_in_some_stages_stores_energy_only_where_free() -> None:
-    effective = _held_cadastro((450.0, 400.0), (450.0, 600.0))
-    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(7,))
-    hydro_id = id_map.hydro_id(7)
-
-    [share] = build_rhe_shares(effective, id_map, {7: 1}, {}).by_ree[1]
-
-    assert share.max_energy_mwh(0) == 0.0
-    assert share.max_energy_mwh(1) > 0.0
-    assert share.constants[f"storage_free_h{hydro_id}"] == (0.0, 1.0)
-
-
-def test_a_reservoir_level_that_changes_gives_the_ree_below_no_energy_in_its_locked_stages() -> (
-    None
-):
-    effective = _held_cadastro(
-        (450.0, 520.0),
-        (450.0, 520.0),
-        others={5: _hydro_row(tipo_regulacao="D")},
-        downstream=5,
-    )
-    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(5, 7))
-    hydro_id = id_map.hydro_id(7)
-
-    shares = build_rhe_shares(effective, id_map, {5: 2, 7: 1}, {7: 0.5})
-
-    [below] = shares.by_ree[2]
-    assert below.share.coefficient == f"rho_free_ez_mwh_h{hydro_id}"
-    assert [below.max_energy_mwh(stage) for stage in range(2)] == [0.0, 0.0]
+    assert share.share == cascade_share(hydro_id)
+    assert share.useful_hm3 == 70.0
+    assert not [
+        name
+        for name in {*share.share.parameters, *share.constants}
+        if name.startswith(("storage_free_", "rho_free_"))
+    ]
 
 
 def test_a_reservoir_share_counts_its_range_widened_out_to_its_stage_volumes() -> None:

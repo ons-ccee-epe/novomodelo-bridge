@@ -408,8 +408,8 @@ def test_collapse_log_leaves_out_the_stage_level_plant(
 ) -> None:
     hidr = _hidr_frame(
         {
-            1: _plant_row(name="DATED", vmin=100.0, vmax=500.0, vol_ref=300.0),
-            2: _plant_row(name="UNDATED", vmin=50.0, vmax=250.0, vol_ref=150.0),
+            1: _plant_row(name="STAGE_LEVEL", vmin=100.0, vmax=500.0, vol_ref=300.0),
+            2: _plant_row(name="PLAIN", vmin=50.0, vmax=250.0, vol_ref=150.0),
         }
     )
 
@@ -418,7 +418,7 @@ def test_collapse_log_leaves_out_the_stage_level_plant(
     ):
         entries = _convert_with_stage_level(hidr, frozenset({1}))
 
-    assert entries["UNDATED"]["reservoir"] == {
+    assert entries["PLAIN"]["reservoir"] == {
         "min_storage_hm3": 150.0,
         "max_storage_hm3": 150.0,
     }

@@ -22,8 +22,8 @@ from typer.testing import CliRunner
 
 from novomodelo_bridge.cli import app
 from tests.conftest import (
-    write_dated_cotvol_findings_copy,
     write_hydro_coded_1004_copy,
+    write_stage_level_findings_copy,
 )
 
 if TYPE_CHECKING:
@@ -396,7 +396,7 @@ class TestCheckDecompDeckFindings:
     def test_check_decomp_reports_each_ac_level_finding_at_its_severity(
         self, tmp_path: Path
     ) -> None:
-        deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
+        deck = write_stage_level_findings_copy(tmp_path / "deck")
 
         result = _run(["check", "decomp", str(deck), "--json"])
 

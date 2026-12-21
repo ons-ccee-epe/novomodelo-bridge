@@ -2352,14 +2352,13 @@ class TestUsefulVolumeRhs:
             piece = _written_piece(pools, cut)
             assert cut.rhs == _useful_rhs(piece, {0: 150.0, 1: 20.0})
 
-    def test_a_run_of_river_plant_locked_on_some_stages_takes_each_stage_floor(
+    def test_a_run_of_river_plant_locked_on_some_stages_keeps_its_entity_minimum(
         self, case_dir: Path, source: SourceDeck, tmp_path: Path
     ) -> None:
         pools = _priced_pools()
         _set_min_storage(case_dir, {101: 20.0, 103: 50.0})
-        locked_stages = {0, 2}
         write_storage_bounds(
-            case_dir, [(103, stage, None, 150.0, 150.0) for stage in locked_stages]
+            case_dir, [(103, stage, None, 150.0, 150.0) for stage in (0, 2)]
         )
 
         cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "partly")
@@ -2368,8 +2367,7 @@ class TestUsefulVolumeRhs:
         for cut in cortdeco.cuts:
             stage, piece = _written_node_and_piece(pools, cut)
             written_stages.add(stage)
-            floor = 150.0 if stage in locked_stages else 50.0
-            assert cut.rhs == _useful_rhs(piece, {0: floor, 1: 20.0})
+            assert cut.rhs == _useful_rhs(piece, {0: 50.0, 1: 20.0})
         assert written_stages == {0, 1, 2}
 
     def test_only_the_rhs_moves_from_the_total_volume_export(
