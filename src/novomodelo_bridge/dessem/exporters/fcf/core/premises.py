@@ -103,11 +103,14 @@ P12 = (
     "the month after the study, patamar-major with GNL entries inner: "
     "ngnl*npat values, each patamar's hours once per GNL plant, then record "
     "padding. That month is the first calendar month starting on or after the "
-    "day the case's last stage ends, and its hours come from the stage of the "
-    "medium-term case's stages.json that runs that whole month, the only file "
-    "of the medium-term case read. The export is refused, when the case has "
-    "GNL plants, if the medium-term case holds no single stage running that "
-    "month, or if that stage's load-block count differs from the case's"
+    "day the case's last stage ends. Each patamar's hours are the month's "
+    "calendar hours, its days times 24, times the patamar's duration share for "
+    "that month in the deck's cortesh.dat, the header of the NEWAVE cuts the "
+    "dadger FC NEWV21 record names: the product convert newave writes a "
+    "monthly stage's block hours as. cortesh.dat is read only when the deck "
+    "has GNL plants, and then the export is refused if the deck holds none, "
+    "if it gives no shares for that month, or if their count differs from the "
+    "case's load blocks"
 )
 
 P13 = (
@@ -247,16 +250,16 @@ P25 = (
     "Each GNL plant's signal is its P20 GTERF generation, the decision of the "
     "first stage for the delivery P14 prices, and it stands for a whole month. "
     "The first stage signals the month after the study (P12): the MW times "
-    "that month's load-block hours from the medium-term case times the "
+    "that month's load-block hours as P12 gives them times the "
     "plant's cost_per_mwh from thermals.json, times the share of the month's "
     "deliveries the study decides, those starting in the month in the "
     "simulation's anticipated lanes over those plus the commitment windows "
     "starting in it, discounted as in P9 from the study's start to the "
     "month's first day. The last stage, when it is not the first, signals the "
-    "month after that one whole, at its P9 discount factor; the export is "
-    "refused when the medium-term case holds no single stage running that "
-    "month. The other stages hold 0.0, and every stage does when infofcf.dat "
-    "is not written."
+    "month after that one whole, with that month's hours as P12 gives them, "
+    "at its P9 discount factor; the export is refused when cortesh.dat gives "
+    "no shares for that month. The other stages hold 0.0, and every stage does "
+    "when infofcf.dat is not written."
 )
 
 

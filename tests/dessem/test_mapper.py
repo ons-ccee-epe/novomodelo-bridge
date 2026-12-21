@@ -373,7 +373,6 @@ class TestNeverActiveHydros:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         hydros_path = synthetic_case_dir / "system" / "hydros.json"
         hydros = json.loads(hydros_path.read_text(encoding="utf-8"))
@@ -383,7 +382,6 @@ class TestNeverActiveHydros:
 
         with dx.collect() as diagnostics:
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=replace(synthetic_source, dormant_codes=(103,)),
                 output_dir=output_dir,
@@ -894,107 +892,105 @@ def _decomp_like_stages() -> list[StageInfo]:
     ]
 
 
-def _medium_term_stages() -> list[StageInfo]:
-    return [
-        _stage(0, "2026-06-01", "2026-07-01", (63.0, 273.024, 383.976)),
-        _stage(1, "2026-07-01", "2026-08-01", (68.9688, 285.9936, 389.0376)),
-        _stage(2, "2026-08-01", "2026-09-01", (63.0168, 279.9672, 401.016)),
-        _stage(3, "2026-09-01", "2026-10-01", (60.0, 270.0, 390.0)),
-    ]
+#: The June deck's cortesh.dat shares of June to September 2026.
+_JUNE_DECK_FRACTIONS = {
+    (2026, 6): (0.0875, 0.3792, 0.5333),
+    (2026, 7): (0.0927, 0.3844, 0.5229),
+    (2026, 8): (0.0847, 0.3763, 0.539),
+    (2026, 9): (0.175, 0.4083, 0.4167),
+}
 
 
 class TestMonthAfterStudyBlockHours:
-    """Register 9 carries the medium-term case's hours of the month after the study."""
+    """Register 9 splits the calendar hours of the month after the study by cortesh.dat."""
 
-    def test_hours_are_the_medium_term_stage_of_the_month_after_the_study(
-        self,
-    ) -> None:
+    def test_hours_are_the_calendar_hours_split_by_the_month_shares(self) -> None:
         hours = month_after_study_block_hours(
-            _decomp_like_stages(), _medium_term_stages(), 3
+            _decomp_like_stages(), _JUNE_DECK_FRACTIONS, 3
         )
 
-        assert hours == (63.0168, 279.9672, 401.016)
+        assert hours == tuple(share * 744.0 for share in _JUNE_DECK_FRACTIONS[2026, 8])
+        assert hours == pytest.approx((63.0168, 279.9672, 401.016), abs=1e-12)
 
     def test_a_study_ending_in_december_takes_january_of_the_next_year(self) -> None:
         stages = [_stage(0, "2026-11-28", "2027-01-01", (100.0, 300.0, 412.0))]
-        medium_term = [
-            _stage(6, "2026-12-01", "2027-01-01", (1.0, 2.0, 3.0)),
-            _stage(7, "2027-01-01", "2027-02-01", (70.0, 290.0, 384.0)),
-        ]
+        fractions = {(2026, 12): (0.2, 0.3, 0.5), (2027, 1): (0.25, 0.25, 0.5)}
 
-        hours = month_after_study_block_hours(stages, medium_term, 3)
+        hours = month_after_study_block_hours(stages, fractions, 3)
 
-        assert hours == (70.0, 290.0, 384.0)
+        assert hours == (186.0, 186.0, 372.0)
 
     def test_a_study_ending_inside_a_month_takes_the_next_whole_month(self) -> None:
-        medium_term = [
-            *_medium_term_stages(),
-            _stage(4, "2026-10-01", "2026-11-01", (66.0, 280.0, 398.0)),
-        ]
+        fractions = {(2026, 9): (0.5, 0.25, 0.25), (2026, 10): (0.25, 0.25, 0.5)}
 
-        hours = month_after_study_block_hours(_weekly_stages(), medium_term, 3)
+        hours = month_after_study_block_hours(_weekly_stages(), fractions, 3)
 
-        assert hours == (66.0, 280.0, 398.0)
+        assert hours == (186.0, 186.0, 372.0)
 
-    def test_a_medium_term_case_without_that_month_is_refused(self) -> None:
+    def test_a_leap_february_has_29_days(self) -> None:
+        stages = [_stage(0, "2028-01-29", "2028-02-01", (12.0, 24.0, 36.0))]
+        fractions = {(2028, 2): (0.25, 0.25, 0.5)}
+
+        hours = month_after_study_block_hours(stages, fractions, 3)
+
+        assert hours == (174.0, 174.0, 348.0)
+
+    def test_cortesh_without_that_month_is_refused(self) -> None:
+        fractions = {
+            key: shares
+            for key, shares in _JUNE_DECK_FRACTIONS.items()
+            if key < (2026, 8)
+        }
+
         with pytest.raises(
             MappingError,
-            match=r"holds 0 stages running from 2026-08-01 to 2026-09-01",
+            match=r"cortesh.dat gives no patamar durations for 2026-08, the month "
+            r"after the study, where it covers 2026-06 to 2026-07; mapcut register 9",
+        ):
+            month_after_study_block_hours(_decomp_like_stages(), fractions, 3)
+
+    def test_no_shares_at_all_are_refused(self) -> None:
+        with pytest.raises(
+            MappingError,
+            match=r"no patamar durations for 2026-08, the month after the study; ",
+        ):
+            month_after_study_block_hours(_decomp_like_stages(), {}, 3)
+
+    def test_a_different_patamar_count_is_refused(self) -> None:
+        with pytest.raises(
+            MappingError,
+            match=r"gives 3 patamar durations for 2026-08 but the case's stages "
+            r"have 4 load blocks",
         ):
             month_after_study_block_hours(
-                _decomp_like_stages(), _medium_term_stages()[:2], 3
+                _decomp_like_stages(), _JUNE_DECK_FRACTIONS, 4
             )
-
-    def test_a_stage_starting_that_month_but_not_a_whole_month_is_refused(
-        self,
-    ) -> None:
-        medium_term = [_stage(2, "2026-08-01", "2026-08-08", (15.0, 64.0, 89.0))]
-
-        with pytest.raises(MappingError, match="holds 0 stages running"):
-            month_after_study_block_hours(_decomp_like_stages(), medium_term, 3)
-
-    def test_two_stages_running_that_month_are_refused(self) -> None:
-        medium_term = [*_medium_term_stages(), _medium_term_stages()[2]]
-
-        with pytest.raises(MappingError, match="holds 2 stages running"):
-            month_after_study_block_hours(_decomp_like_stages(), medium_term, 3)
-
-    def test_a_different_load_block_count_is_refused(self) -> None:
-        with pytest.raises(
-            MappingError, match=r"stage 2 .* has 3 load blocks but .* have 4"
-        ):
-            month_after_study_block_hours(
-                _decomp_like_stages(), _medium_term_stages(), 4
-            )
-
-    def test_a_malformed_medium_term_date_is_refused(self) -> None:
-        medium_term = [_stage(9, "2026-13-01", "2026-09-01", (1.0, 2.0, 3.0))]
-
-        with pytest.raises(
-            MappingError, match=r"medium-term case's stage 9 .* not both ISO-8601"
-        ):
-            month_after_study_block_hours(_decomp_like_stages(), medium_term, 3)
 
 
 class TestSecondMonthAfterStudyBlockHours:
     """The last stage signals the month after the month register 9 carries."""
 
-    def test_hours_are_the_medium_term_stage_of_the_second_month(self) -> None:
+    def test_hours_are_that_months_calendar_hours_split_by_its_shares(self) -> None:
         hours = second_month_after_study_block_hours(
-            _decomp_like_stages(), _medium_term_stages(), 3
+            _decomp_like_stages(), _JUNE_DECK_FRACTIONS, 3
         )
 
-        assert hours == (60.0, 270.0, 390.0)
+        assert hours == tuple(share * 720.0 for share in _JUNE_DECK_FRACTIONS[2026, 9])
+        assert hours == pytest.approx((126.0, 293.976, 300.024), abs=1e-12)
 
-    def test_a_medium_term_case_without_that_month_is_refused(self) -> None:
+    def test_cortesh_without_that_month_is_refused(self) -> None:
+        fractions = {
+            key: shares
+            for key, shares in _JUNE_DECK_FRACTIONS.items()
+            if key < (2026, 9)
+        }
+
         with pytest.raises(
             MappingError,
-            match=r"holds 0 stages running from 2026-09-01 to 2026-10-01, the "
-            r"second month after the study, .* signals for that month",
+            match=r"no patamar durations for 2026-09, the second month after the "
+            r"study, where it covers 2026-06 to 2026-08; .* signals for that month",
         ):
-            second_month_after_study_block_hours(
-                _decomp_like_stages(), _medium_term_stages()[:3], 3
-            )
+            second_month_after_study_block_hours(_decomp_like_stages(), fractions, 3)
 
 
 class TestGnlDropAudit:

@@ -7,16 +7,24 @@ All fixtures are generated programmatically - no external data dependencies.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from novomodelo_bridge.core.case_identity import EntityNames
+from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.case_identity import SourceHydro
+from novomodelo_bridge.decomp.converters.anticipated import (
+    GnlCommitmentModel,
+    GnlThermal,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BlockInfo,
     BusInfo,
@@ -288,6 +296,19 @@ def synthetic_offsets() -> CutBlockOffsets:
     )
 
 
+#: The load-block hours of February 2026, the month after `synthetic_case_dir`'s
+#: study: its 672 calendar hours split by `PATAMAR_FRACTIONS`.
+FEBRUARY_BLOCK_HOURS = (98.0, 252.0, 322.0)
+
+#: The patamar duration shares of the deck's cortesh.dat from January to March
+#: 2026, each month's block hours over its calendar hours.
+PATAMAR_FRACTIONS = {
+    (2026, 1): (100.0 / 744.0, 280.0 / 744.0, 364.0 / 744.0),
+    (2026, 2): tuple(hours / 672.0 for hours in FEBRUARY_BLOCK_HOURS),
+    (2026, 3): (100.0 / 744.0, 280.0 / 744.0, 364.0 / 744.0),
+}
+
+
 @pytest.fixture
 def synthetic_source(tmp_path: Path) -> SourceDeck:
     """The deck `synthetic_case_dir` was converted from; a hydro id is its plant
@@ -305,6 +326,7 @@ def synthetic_source(tmp_path: Path) -> SourceDeck:
             hydros={101: "UHE_A", 102: "UHE_B", 103: "UHE_C"},
             buses={1: "SE", 2: "S", 3: "NE", 4: "N", 6: "IV", 11: "FC"},
         ),
+        patamar_fractions=PATAMAR_FRACTIONS,
     )
 
 
@@ -392,49 +414,6 @@ def synthetic_case_dir(tmp_path: Path, synthetic_inputs: CaseInputs) -> Path:
     return case_dir
 
 
-#: The load-block hours of February 2026, the month after `synthetic_case_dir`'s
-#: study, in `medium_term_dir`.
-MEDIUM_TERM_FEBRUARY_HOURS = (98.0, 252.0, 322.0)
-
-
-def write_medium_term_case(medium_term_dir: Path) -> Path:
-    """Write a medium-term case holding only stages.json, monthly from January 2026."""
-    medium_term_dir.mkdir(exist_ok=True)
-    months = (
-        ("2026-01-01", "2026-02-01", (100.0, 280.0, 364.0)),
-        ("2026-02-01", "2026-03-01", MEDIUM_TERM_FEBRUARY_HOURS),
-        ("2026-03-01", "2026-04-01", (100.0, 280.0, 364.0)),
-    )
-    stages_data = {
-        "policy_graph": {"annual_discount_rate": 0.12},
-        "stages": [
-            {
-                "id": stage_id,
-                "start_date": start,
-                "end_date": end,
-                "blocks": [
-                    {"id": block_id, "name": name, "hours": block_hours}
-                    for block_id, (name, block_hours) in enumerate(
-                        zip(("leve", "media", "pesada"), hours, strict=True)
-                    )
-                ],
-                "state_variables": {"storage": True, "inflow_lags": True},
-            }
-            for stage_id, (start, end, hours) in enumerate(months)
-        ],
-    }
-    (medium_term_dir / "stages.json").write_text(
-        json.dumps(stages_data, indent=2), encoding="utf-8"
-    )
-    return medium_term_dir
-
-
-@pytest.fixture
-def medium_term_dir(tmp_path: Path) -> Path:
-    """A medium-term case whose stages.json covers the month after the synthetic study."""
-    return write_medium_term_case(tmp_path / "medium_term_case")
-
-
 @pytest.fixture
 def gnl_case_dir(synthetic_case_dir: Path) -> Path:
     """`synthetic_case_dir` with a second GNL thermal, GNL_B, and stage 1's blocks at 27, 68 and 73 h."""
@@ -508,3 +487,26 @@ def travel_time_case_dir(synthetic_case_dir: Path) -> Path:
     hydros["hydros"][1]["travel_time_hours"] = 240.0
     hydros_path.write_text(json.dumps(hydros), encoding="utf-8")
     return synthetic_case_dir
+
+
+@contextmanager
+def declaring_gnl_plants() -> Generator[None]:
+    """Any DECOMP deck read as declaring GNL plants 86 (lag 2) and 224 in `dadgnl`."""
+    model = GnlCommitmentModel(
+        thermals=(
+            GnlThermal(code=86, name="SANTA CRUZ", submarket_code=1),
+            GnlThermal(code=224, name="PSERGIPE I", submarket_code=3),
+        ),
+        commitments={},
+        weeks_per_month={},
+        nl_lag_months={86: 2},
+        tg=pd.DataFrame(),
+    )
+    with (
+        patch.object(DecompCase, "dadgnl", new=object()),
+        patch(
+            "novomodelo_bridge.decomp.converters.anticipated.read_gnl_model",
+            return_value=model,
+        ),
+    ):
+        yield

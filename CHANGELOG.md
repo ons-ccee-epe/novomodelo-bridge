@@ -65,18 +65,17 @@ links are cobre-bridge's.
 
 #### DESSEM export
 
-- **BREAKING: `export dessem` takes a medium-term case as its first argument**
-  (`MEDIUM_TERM_DIR DECOMP_DIR CASE_DIR`): `mapcut` register 9 holds the
-  load-block hours of the month after the study from its `stages.json`, the
-  only file read. Update scripts; results change.
+- **BREAKING: `export dessem` refuses a deck with GNL plants and no
+  `cortesh.dat`**: `mapcut` register 9 holds the calendar hours of the month
+  after the study, split by the file's load-block shares. Put in the deck the
+  `cortesh.dat` its `FC NEWV21` record names; results change.
 - **BREAKING: `export dessem` needs `--force` for an output directory holding
   `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
   exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
   to a new one.
 - **`export dessem` writes in `mapcut` register 10 the cost of the GNL
   generation the study signals**, from `infofcf.dat`'s `GTERF`, in the first
-  and last stages, and refuses a medium-term case without the second month
-  after the study. Results change; re-export.
+  and last stages. Results change; re-export.
 - **`export dessem` exports a single-stage case with GNL plants**, which it
   refused before.
 

@@ -64,7 +64,6 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     ThermalInfo,
     anticipated_thermals,
     read_case_inputs,
-    read_medium_term_stages,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     COST_FIELDS,
@@ -608,8 +607,9 @@ def _emit_gnl_signalled_cost(
                 "The last stage prices the month after that one whole, at its "
                 "own discount factor.",
                 "Each value is the sum, over the GNL plants, of the MW times the "
-                "share times the month's load-block hours from the medium-term "
-                "case times the plant's unit cost in the case, in 10³ R$.",
+                "share times the month's hours times the plant's unit cost in "
+                "the case, in 10³ R$. The month's hours are its calendar hours, "
+                "split by the patamar durations of the deck's cortesh.dat.",
             ],
         ),
         logger=_LOG,
@@ -727,7 +727,6 @@ def _log_step(step_name: str) -> Generator[None, None, None]:
 
 
 def _write_failure_manifest(
-    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     settings: ExportSettings,
@@ -737,7 +736,6 @@ def _write_failure_manifest(
     """Write a failure manifest, suppressing errors."""
     try:
         manifest = build_export_manifest(
-            medium_term_case_path=medium_term_dir,
             case_path=case_dir,
             source_path=source.directory,
             revision=source.revision,
@@ -1002,7 +1000,6 @@ def _drop_never_active(
 
 
 def _plan_export(
-    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     output_dir: Path,
@@ -1012,7 +1009,6 @@ def _plan_export(
     """Read the case and its policy, check the premises, and lay out the pair."""
     with progress.step("read settings-derived inputs", 0):
         inputs = read_case_inputs(case_dir)
-        medium_term_stages = read_medium_term_stages(medium_term_dir)
         case_ids = pair_by_name(
             source.names,
             EntityNames(
@@ -1068,14 +1064,14 @@ def _plan_export(
         n_patamares = assert_uniform_blocks(tuple(len(s.blocks) for s in inputs.stages))
         gnl_patamar_hours = (
             month_after_study_block_hours(
-                inputs.stages, medium_term_stages, n_patamares
+                inputs.stages, source.patamar_fractions, n_patamares
             )
             if gnl_thermals
             else ()
         )
         gnl_next_month_hours = (
             second_month_after_study_block_hours(
-                inputs.stages, medium_term_stages, n_patamares
+                inputs.stages, source.patamar_fractions, n_patamares
             )
             if gnl_thermals and len(inputs.stages) > 1
             else ()
@@ -1468,7 +1464,6 @@ def _write_content_csvs(
 
 
 def _write_success_manifest(
-    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     settings: ExportSettings,
@@ -1490,7 +1485,6 @@ def _write_success_manifest(
         outputs["mapcut_content"] = paths.mapcut_content
         outputs["cortdeco_content"] = paths.cortdeco_content
     manifest = build_export_manifest(
-        medium_term_case_path=medium_term_dir,
         case_path=case_dir,
         source_path=source.directory,
         revision=source.revision,
@@ -1501,7 +1495,6 @@ def _write_success_manifest(
 
 
 def run_export(
-    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     output_dir: Path,
@@ -1515,9 +1508,8 @@ def run_export(
     phase label (see EXPORT_PHASE_LABELS). Used by the CLI to drive a progress bar.
 
     *source* is the deck the case was converted from; it supplies the output
-    revision and the plant codes. *medium_term_dir* is the medium-term case whose
-    `stages.json` gives `mapcut` register 9 the load-block hours of the month
-    after the study (premise P12); no other file of it is read.
+    revision, the plant codes and the patamar durations of the months after the
+    study (premise P12).
 
     Returns exit code: 0 success, non-zero failure.
 
@@ -1531,9 +1523,7 @@ def run_export(
 
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
-        plan = _plan_export(
-            medium_term_dir, case_dir, source, output_dir, settings, progress
-        )
+        plan = _plan_export(case_dir, source, output_dir, settings, progress)
         mapcut_contents, cortdeco_contents = _write_validated_pair(
             plan, paths, progress
         )
@@ -1575,7 +1565,6 @@ def run_export(
 
         with progress.step("write export manifest", 15):
             _write_success_manifest(
-                medium_term_dir,
                 case_dir,
                 source,
                 settings,
@@ -1621,7 +1610,7 @@ def run_export(
             logger=_LOG,
         )
         _write_failure_manifest(
-            medium_term_dir, case_dir, source, settings, paths, progress.current_step
+            case_dir, source, settings, paths, progress.current_step
         )
         return 1
 
@@ -1630,6 +1619,6 @@ def run_export(
         if progress.unvalidated_pair_published:
             reject_pair(paths.mapcut, paths.cortdeco)
         _write_failure_manifest(
-            medium_term_dir, case_dir, source, settings, paths, progress.current_step
+            case_dir, source, settings, paths, progress.current_step
         )
         raise

@@ -82,12 +82,17 @@ class TestPremises:
         assert "exact zero is written unchanged" in P14
         assert "unchanged with a warning" not in P14
 
-    def test_p12_takes_the_month_after_the_study_from_the_medium_term_case(
+    def test_p12_splits_the_calendar_hours_of_the_month_after_the_study_by_cortesh(
         self,
     ) -> None:
         assert "month after the study" in P12
-        assert "medium-term case's stages.json" in P12
+        assert "calendar hours, its days times 24" in P12
+        assert "duration share for that month in the deck's cortesh.dat" in P12
         assert "delivery stage" not in P12
+
+    def test_p12_refuses_a_gnl_deck_without_the_shares_it_needs(self) -> None:
+        assert "read only when the deck has GNL plants" in P12
+        assert "refused if the deck holds none" in P12
 
     def test_p14_states_the_drop_without_folding_it_into_the_intercept(self) -> None:
         assert "intercept" in P14
@@ -162,7 +167,8 @@ class TestPremises:
         assert P25.startswith("P25: ")
         assert PREMISES[-1] == P25
         assert "P20 GTERF generation" in P25
-        assert "medium-term case" in P25
+        assert "hours as P12 gives them" in P25
+        assert "refused when cortesh.dat gives no shares" in P25
         assert "share of the month's" in P25
         assert "every stage does when infofcf.dat is not written" in P25
 

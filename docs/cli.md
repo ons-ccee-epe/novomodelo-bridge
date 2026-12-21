@@ -356,27 +356,24 @@ $ novomodelo-bridge export [OPTIONS] COMMAND [ARGS]...
 Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco, infofcf.dat and ptoper.dat files.
 
 Reads a Novomodelo policy checkpoint from a solved case directory and writes
-DECOMP-format mapcut and cortdeco binary files that DESSEM can consume. The
-arguments follow the chain of models: the medium-term case, the DECOMP deck,
-then the solved short-term case.
-
-MEDIUM_TERM_DIR is the medium-term Novomodelo case, such as one converted
-from NEWAVE. Only its stages.json is read, so a directory holding that file
-alone is enough.
+DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
 
 DECOMP_DIR is the deck the case was converted from. Its caso.dat names the
 revision, which sets the output file extension (mapcut.rv0, cortdeco.rv0,
 etc.), its hidr.dat codes label the hydro plants in the cut files, its
 dadgnl NL records give each GNL plant&#x27;s lag in months, and the order of
-its VI records numbers the plants with a water travel time.
+its VI records numbers the plants with a water travel time. A deck with
+GNL plants must also hold cortesh.dat, the header of the NEWAVE cuts its
+FC NEWV21 record names, whose patamar durations split the hours of the
+months after the study.
 
 The cuts of the first cut-building node carry each GNL plant&#x27;s coefficient
 for the delivery the plant commits in the case&#x27;s first stage, in R$/MWh
 and the same on every load block. mapcut register 9 carries the load-block
-hours of the month after the study, from the stage of MEDIUM_TERM_DIR&#x27;s
-stages.json that runs that whole month. The policy&#x27;s other GNL
-coefficients are left out and counted in the export notes. A plant with
-no coefficient for that delivery gets 0.0 and a warning. Each stage&#x27;s mapcut
+hours of the month after the study: its calendar hours, split by the
+patamar durations of cortesh.dat. The policy&#x27;s other GNL coefficients are
+left out and counted in the export notes. A plant with no coefficient for
+that delivery gets 0.0 and a warning. Each stage&#x27;s mapcut
 register 10 also carries the cost of the GNL generation committed before
 the study, from the case&#x27;s boundary_conditions.json (or the deprecated
 initial_conditions.json), in 10³ R$. Every export warns that mapcut&#x27;s
@@ -400,12 +397,11 @@ holds any of these files.
 **Usage**:
 
 ```console
-$ novomodelo-bridge export dessem [OPTIONS] {medium_term_dir} {decomp_dir} {case_dir}
+$ novomodelo-bridge export dessem [OPTIONS] {decomp_dir} {case_dir}
 ```
 
 **Arguments**:
 
-* `medium_term_dir <path>`: Path to the medium-term Novomodelo case; only its stages.json is read.  [required]
 * `decomp_dir <path>`: Path to the DECOMP deck directory the case was converted from.  [required]
 * `case_dir <path>`: Path to the solved Novomodelo case directory.  [required]
 

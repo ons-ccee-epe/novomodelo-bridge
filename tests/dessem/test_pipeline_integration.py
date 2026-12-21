@@ -82,10 +82,10 @@ from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
 from tests.dessem.conftest import (
-    MEDIUM_TERM_FEBRUARY_HOURS,
+    FEBRUARY_BLOCK_HOURS,
+    PATAMAR_FRACTIONS,
     weekly_windows,
     write_commitments,
-    write_medium_term_case,
 )
 from tests.novomodelo_output_builders import (
     write_corrupt_sim_parquet,
@@ -206,7 +206,6 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that export produces expected files."""
         output_dir = tmp_path / "dessem_fcf"
@@ -225,7 +224,6 @@ class TestPipelineIntegration:
             )
 
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -243,7 +241,6 @@ class TestPipelineIntegration:
         synthetic_source: SourceDeck,
         mock_manifest: PolicyManifest,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         slots = _make_slots(3)
@@ -256,7 +253,6 @@ class TestPipelineIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(mock_manifest, pools)
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -277,7 +273,6 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         # The synthetic cascade sends UHE_B and UHE_C into UHE_A, the first plant.
         output_dir = tmp_path / "dessem_fcf"
@@ -287,7 +282,6 @@ class TestPipelineIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(mock_manifest, mock_pools)
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -306,7 +300,6 @@ class TestPipelineIntegration:
         synthetic_source: SourceDeck,
         mock_manifest: PolicyManifest,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         # novomodelo orders plants by start date before id, so slots can run 3, 1, 2.
         slots = _make_slots(3, entity_ids=(103, 101, 102))
@@ -318,7 +311,6 @@ class TestPipelineIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(mock_manifest, pools)
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -362,7 +354,6 @@ class TestPipelineIntegration:
         tmp_path: Path,
         hydros: dict[int, SourceHydro],
         match: str,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         wrong_deck = replace(
@@ -380,7 +371,6 @@ class TestPipelineIntegration:
             read.return_value = PolicyCheckpoint(mock_manifest, mock_pools)
             with pytest.raises(CaseIdentityError, match=match):
                 run_export(
-                    medium_term_dir=medium_term_dir,
                     case_dir=synthetic_case_dir,
                     source=wrong_deck,
                     output_dir=output_dir,
@@ -400,7 +390,6 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that export manifest contains required metadata."""
         output_dir = tmp_path / "dessem_fcf"
@@ -419,7 +408,6 @@ class TestPipelineIntegration:
             )
 
             run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -445,7 +433,6 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that ECO CSVs are created when emit_audit_csv is True."""
         output_dir = tmp_path / "dessem_fcf"
@@ -465,7 +452,6 @@ class TestPipelineIntegration:
             )
 
             run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -485,7 +471,6 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that content CSVs are created when emit_audit_csv is True."""
         output_dir = tmp_path / "dessem_fcf"
@@ -505,7 +490,6 @@ class TestPipelineIntegration:
             )
 
             run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -578,9 +562,6 @@ def _export_travel_time(
     ):
         read.return_value = PolicyCheckpoint(_make_manifest(), pools)
         result = run_export(
-            medium_term_dir=write_medium_term_case(
-                output_dir.parent / "medium_term_case"
-            ),
             case_dir=case_dir,
             source=replace(source, travel_time_codes=(102,)),
             output_dir=output_dir,
@@ -781,9 +762,6 @@ class TestGnlDeliverySelection:
         ):
             read.return_value = PolicyCheckpoint(manifest or _make_manifest(), pools)
             result = run_export(
-                medium_term_dir=write_medium_term_case(
-                    output_dir.parent / "medium_term_case"
-                ),
                 case_dir=case_dir,
                 source=source,
                 output_dir=output_dir,
@@ -1020,7 +998,6 @@ class TestGnlExport:
         gnl_source: SourceDeck,
         tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
-        medium_term_dir: Path,
     ) -> tuple[CortdecoContents, list[str]]:
         pools = {
             pool_id: _gnl_pool(
@@ -1037,7 +1014,6 @@ class TestGnlExport:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), pools)
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=gnl_case_dir,
                 source=gnl_source,
                 output_dir=output_dir,
@@ -1182,7 +1158,6 @@ def _run_export_on_policy(
     *,
     emit_audit_csv: bool = False,
     on_phase: Callable[[str], None] | None = None,
-    medium_term_dir: Path | None = None,
 ) -> tuple[int, list[dx.Diagnostic]]:
     with (
         patch("novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy") as read,
@@ -1190,8 +1165,6 @@ def _run_export_on_policy(
     ):
         read.return_value = PolicyCheckpoint(manifest, pools)
         result = run_export(
-            medium_term_dir=medium_term_dir
-            or write_medium_term_case(output_dir.parent / "medium_term_case"),
             case_dir=case_dir,
             source=source,
             output_dir=output_dir,
@@ -1206,7 +1179,6 @@ def _export_gnl(
     source: SourceDeck,
     output_dir: Path,
     scenario: _GnlScenario,
-    medium_term_dir: Path | None = None,
 ) -> tuple[int, list[dx.Diagnostic]]:
     _edit_gnl_b(
         case_dir,
@@ -1228,7 +1200,6 @@ def _export_gnl(
         output_dir,
         pools,
         _make_manifest(),
-        medium_term_dir=medium_term_dir,
     )
 
 
@@ -1313,7 +1284,6 @@ class TestStalePolicy:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         stale = _make_slots(3, entity_ids=(0, 1, 2))
@@ -1327,7 +1297,6 @@ class TestStalePolicy:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), pools)
             run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -1598,12 +1567,12 @@ class TestGnlDiagnostics:
 
 
 _FEBRUARY_PATAMAR_MAJOR = tuple(
-    hours for hours in MEDIUM_TERM_FEBRUARY_HOURS for _ in ("GNL_A", "GNL_B")
+    hours for hours in FEBRUARY_BLOCK_HOURS for _ in ("GNL_A", "GNL_B")
 )
 
 
 class TestGnlMapcutHours:
-    """Reg 9 carries the medium-term case's hours of the month after the study, whatever slot a GNL coefficient prices."""
+    """Reg 9 carries the cortesh.dat hours of the month after the study, whatever slot a GNL coefficient prices."""
 
     @pytest.fixture
     def exported_pair(
@@ -1621,25 +1590,26 @@ class TestGnlMapcutHours:
 
         assert mapcut.gnl_trailing_block == _FEBRUARY_PATAMAR_MAJOR
 
-    def test_a_medium_term_case_without_that_month_stops_the_export_before_any_write(
+    def test_a_cortesh_without_that_month_stops_the_export_before_any_write(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
-        medium_term_dir = write_medium_term_case(tmp_path / "other_medium_term")
-        stages_path = medium_term_dir / "stages.json"
-        stages = json.loads(stages_path.read_text(encoding="utf-8"))
-        stages["stages"] = [
-            s for s in stages["stages"] if s["start_date"] != "2026-02-01"
-        ]
-        stages_path.write_text(json.dumps(stages), encoding="utf-8")
+        source = replace(
+            gnl_source,
+            patamar_fractions={
+                key: shares
+                for key, shares in PATAMAR_FRACTIONS.items()
+                if key != (2026, 2)
+            },
+        )
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _export_gnl(
-            gnl_case_dir, gnl_source, output_dir, _GnlScenario(), medium_term_dir
+            gnl_case_dir, source, output_dir, _GnlScenario()
         )
 
         assert result == 1
         [failure] = _with_code(diagnostics, "dessem-fcf-export-failed")
-        assert "from 2026-02-01 to 2026-03-01" in failure.summary
+        assert "cortesh.dat gives no patamar durations for 2026-02" in failure.summary
         assert failure.notes == ["Failed step: validate premises"]
         assert not (output_dir / "mapcut.rv0").exists()
 
@@ -1766,21 +1736,20 @@ class TestGnlSignalledCostExport:
         [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
         assert _SIGNALLED_ZERO_NOTE in unwritten.notes
 
-    def test_a_medium_term_case_without_the_second_month_is_refused(
+    def test_a_cortesh_without_the_second_month_is_refused(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
-        medium_term_dir = write_medium_term_case(tmp_path / "medium_term")
-        stages_path = medium_term_dir / "stages.json"
-        stages = json.loads(stages_path.read_text(encoding="utf-8"))
-        stages["stages"] = stages["stages"][:2]
-        stages_path.write_text(json.dumps(stages), encoding="utf-8")
+        source = replace(
+            gnl_source,
+            patamar_fractions={
+                key: shares
+                for key, shares in PATAMAR_FRACTIONS.items()
+                if key != (2026, 3)
+            },
+        )
 
         result, diagnostics = _export_gnl(
-            gnl_case_dir,
-            gnl_source,
-            tmp_path / "dessem_fcf",
-            _GnlScenario(),
-            medium_term_dir,
+            gnl_case_dir, source, tmp_path / "dessem_fcf", _GnlScenario()
         )
 
         assert result != 0
@@ -1947,7 +1916,6 @@ class TestCrossCheckIntegration:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         with patch(
@@ -1955,7 +1923,6 @@ class TestCrossCheckIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -1988,7 +1955,6 @@ class TestFailureManifest:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that failure manifest is written on PolicyFormatError."""
         from novomodelo_bridge.dessem.exporters.fcf.core.reader import PolicyFormatError
@@ -2007,7 +1973,6 @@ class TestFailureManifest:
             )
 
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -2027,7 +1992,6 @@ class TestFailureManifest:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that failure manifest is written on MappingError."""
         from novomodelo_bridge.dessem.exporters.fcf.core.mapper import MappingError
@@ -2056,7 +2020,6 @@ class TestFailureManifest:
             )
 
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -2075,7 +2038,6 @@ class TestFailureManifest:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """A missing initial_conditions.json is a handled export failure."""
         (synthetic_case_dir / "initial_conditions.json").unlink()
@@ -2089,7 +2051,6 @@ class TestFailureManifest:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -2239,7 +2200,6 @@ class TestExportFindings:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         from novomodelo_bridge.dessem.exporters.fcf.core.reader import PolicyFormatError
 
@@ -2255,7 +2215,6 @@ class TestExportFindings:
             dx.collect() as diagnostics,
         ):
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=tmp_path / "dessem_fcf",
@@ -2428,7 +2387,6 @@ class TestNeverActiveHydroExport:
         uhe_b_downstream: int,
         priced_bucket: bool,
         named: str,
-        medium_term_dir: Path,
     ) -> None:
         _add_nw_hydro(
             synthetic_case_dir,
@@ -2448,7 +2406,6 @@ class TestNeverActiveHydroExport:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), pools)
             result = run_export(
-                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=_nw_source(synthetic_source, dormant_codes),
                 output_dir=output_dir,
@@ -3055,9 +3012,7 @@ class TestInfofcfWritten:
         assert (output_dir / "cortdeco.rv0").exists()
         content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
         assert content.sisgnl == (Sisgnl(1, 3, 3),)
-        assert [record.hours for record in content.durpat] == list(
-            MEDIUM_TERM_FEBRUARY_HOURS
-        )
+        assert [record.hours for record in content.durpat] == list(FEBRUARY_BLOCK_HOURS)
         assert [record.mw for record in content.gterf] == [0.0, 0.0, 0.0]
         assert len(content.benfut) == 15
         manifest = _exported_manifest(output_dir)
@@ -3257,9 +3212,9 @@ class TestInfofcfWritten:
         mapcut, _ = cross_check_pair(
             output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
         )
-        assert mapcut.gnl_trailing_block[::2] == MEDIUM_TERM_FEBRUARY_HOURS
+        assert mapcut.gnl_trailing_block[::2] == FEBRUARY_BLOCK_HOURS
         assert tuple(d.hours for d in content.durpat) == (
-            MEDIUM_TERM_FEBRUARY_HOURS * len(content.sisgnl)
+            FEBRUARY_BLOCK_HOURS * len(content.sisgnl)
         )
         assert _with_code(diagnostics, _GNL_VARIES) == []
 

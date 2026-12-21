@@ -23,6 +23,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     StageCutPool,
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
+from tests.dessem.conftest import declaring_gnl_plants
 
 runner = CliRunner()
 
@@ -128,27 +129,21 @@ class TestExportDessemCli:
         """Test dessem command help."""
         result = runner.invoke(app, ["export", "dessem", "--help"])
         assert result.exit_code == 0
-        usage = result.stdout.index("MEDIUM_TERM_DIR")
-        assert usage < result.stdout.index("DECOMP_DIR", usage)
-        assert result.stdout.index("DECOMP_DIR", usage) < result.stdout.index(
-            "CASE_DIR", usage
-        )
+        usage = result.stdout.index("DECOMP_DIR")
+        assert usage < result.stdout.index("CASE_DIR", usage)
         assert "--revision" not in result.stdout
         assert "--hydro-codes" not in result.stdout
         assert "--output" in result.stdout
         assert "--force" in result.stdout
         assert "--include-terminal" in result.stdout
 
-    def test_missing_case_dir(
-        self, tmp_path: Path, deck_dir: Path, medium_term_dir: Path
-    ) -> None:
+    def test_missing_case_dir(self, tmp_path: Path, deck_dir: Path) -> None:
         """Test error when case directory doesn't exist."""
         result = runner.invoke(
             app,
             [
                 "export",
                 "dessem",
-                str(medium_term_dir),
                 str(deck_dir),
                 str(tmp_path / "nonexistent"),
             ],
@@ -158,23 +153,18 @@ class TestExportDessemCli:
         assert "Re-run novomodelo" in result.stderr
 
     def test_missing_deck_argument_is_a_usage_error(
-        self, synthetic_case_dir: Path, medium_term_dir: Path
+        self, synthetic_case_dir: Path
     ) -> None:
-        result = runner.invoke(
-            app, ["export", "dessem", str(medium_term_dir), str(synthetic_case_dir)]
-        )
+        result = runner.invoke(app, ["export", "dessem", str(synthetic_case_dir)])
 
         assert result.exit_code == 2
 
-    def test_missing_deck_dir(
-        self, synthetic_case_dir: Path, tmp_path: Path, medium_term_dir: Path
-    ) -> None:
+    def test_missing_deck_dir(self, synthetic_case_dir: Path, tmp_path: Path) -> None:
         result = runner.invoke(
             app,
             [
                 "export",
                 "dessem",
-                str(medium_term_dir),
                 str(tmp_path / "nonexistent"),
                 str(synthetic_case_dir),
             ],
@@ -185,38 +175,26 @@ class TestExportDessemCli:
         assert "Check the named file or directory exists." in result.stderr
 
     def test_directory_without_a_deck_fails(
-        self, synthetic_case_dir: Path, tmp_path: Path, medium_term_dir: Path
+        self, synthetic_case_dir: Path, tmp_path: Path
     ) -> None:
         not_a_deck = tmp_path / "not_a_deck"
         not_a_deck.mkdir()
 
         result = runner.invoke(
-            app,
-            [
-                "export",
-                "dessem",
-                str(medium_term_dir),
-                str(not_a_deck),
-                str(synthetic_case_dir),
-            ],
+            app, ["export", "dessem", str(not_a_deck), str(synthetic_case_dir)]
         )
 
         assert result.exit_code == 1
         assert "caso.dat" in result.stderr
 
     def test_deck_the_case_was_not_converted_from_fails(
-        self,
-        decomp_mini_deck: Path,
-        synthetic_case_dir: Path,
-        tmp_path: Path,
-        medium_term_dir: Path,
+        self, decomp_mini_deck: Path, synthetic_case_dir: Path, tmp_path: Path
     ) -> None:
         result = runner.invoke(
             app,
             [
                 "export",
                 "dessem",
-                str(medium_term_dir),
                 str(decomp_mini_deck),
                 str(synthetic_case_dir),
                 "--output",
@@ -238,7 +216,6 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test successful export with mocked pipeline."""
         output_dir = tmp_path / "output"
@@ -257,7 +234,6 @@ class TestExportDessemCli:
                 [
                     "export",
                     "dessem",
-                    str(medium_term_dir),
                     str(deck_dir),
                     str(synthetic_case_dir),
                     "--output",
@@ -275,7 +251,6 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test error when outputs exist and --force not provided."""
         output_dir = tmp_path / "output"
@@ -287,7 +262,6 @@ class TestExportDessemCli:
             [
                 "export",
                 "dessem",
-                str(medium_term_dir),
                 str(deck_dir),
                 str(synthetic_case_dir),
                 "--output",
@@ -308,7 +282,6 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that --force allows overwriting existing outputs."""
         output_dir = tmp_path / "output"
@@ -330,7 +303,6 @@ class TestExportDessemCli:
                 [
                     "export",
                     "dessem",
-                    str(medium_term_dir),
                     str(deck_dir),
                     str(synthetic_case_dir),
                     "--output",
@@ -346,16 +318,13 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "output"
         output_dir.mkdir()
         earlier = output_dir / "infofcf.dat"
         earlier.write_bytes(b"earlier")
 
-        refused = self._invoke_json(
-            medium_term_dir, deck_dir, synthetic_case_dir, output_dir
-        )
+        refused = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
 
         assert refused.exit_code == 1
         [diagnostic] = json.loads(refused.stdout)["diagnostics"]
@@ -373,7 +342,6 @@ class TestExportDessemCli:
                 [
                     "export",
                     "dessem",
-                    str(medium_term_dir),
                     str(deck_dir),
                     str(synthetic_case_dir),
                     "--output",
@@ -390,16 +358,13 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "output"
         output_dir.mkdir()
         earlier = output_dir / "ptoper.dat"
         earlier.write_bytes(b"earlier")
 
-        refused = self._invoke_json(
-            medium_term_dir, deck_dir, synthetic_case_dir, output_dir
-        )
+        refused = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
 
         assert refused.exit_code == 1
         [diagnostic] = json.loads(refused.stdout)["diagnostics"]
@@ -417,7 +382,6 @@ class TestExportDessemCli:
                 [
                     "export",
                     "dessem",
-                    str(medium_term_dir),
                     str(deck_dir),
                     str(synthetic_case_dir),
                     "--output",
@@ -433,7 +397,6 @@ class TestExportDessemCli:
         self,
         synthetic_case_dir: Path,
         deck_dir: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that default output is CASE_DIR/dessem_fcf/."""
         mock_manifest = _make_manifest()
@@ -451,7 +414,6 @@ class TestExportDessemCli:
                 [
                     "export",
                     "dessem",
-                    str(medium_term_dir),
                     str(deck_dir),
                     str(synthetic_case_dir),
                 ],
@@ -467,7 +429,6 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that --audit-csv emits eco/ and content/ directories."""
         output_dir = tmp_path / "output"
@@ -486,7 +447,6 @@ class TestExportDessemCli:
                 [
                     "export",
                     "dessem",
-                    str(medium_term_dir),
                     str(deck_dir),
                     str(synthetic_case_dir),
                     "--output",
@@ -504,7 +464,6 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         """Test that eco/ and content/ are NOT emitted without --audit-csv."""
         output_dir = tmp_path / "output"
@@ -523,7 +482,6 @@ class TestExportDessemCli:
                 [
                     "export",
                     "dessem",
-                    str(medium_term_dir),
                     str(deck_dir),
                     str(synthetic_case_dir),
                     "--output",
@@ -535,15 +493,12 @@ class TestExportDessemCli:
         assert not (output_dir / "eco").exists()
         assert not (output_dir / "content").exists()
 
-    def _invoke_json(
-        self, medium_term_dir: Path, deck: Path, case_dir: Path, output_dir: Path
-    ):
+    def _invoke_json(self, deck: Path, case_dir: Path, output_dir: Path):
         return runner.invoke(
             app,
             [
                 "export",
                 "dessem",
-                str(medium_term_dir),
                 str(deck),
                 str(case_dir),
                 "--output",
@@ -557,16 +512,13 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "output"
         with patch(
             "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
         ) as read:
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
-            result = self._invoke_json(
-                medium_term_dir, deck_dir, synthetic_case_dir, output_dir
-            )
+            result = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
 
         assert result.exit_code == 0
         verdict = json.loads(result.stdout)
@@ -579,7 +531,6 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         from novomodelo_bridge.dessem.exporters.fcf.core.reader import PolicyFormatError
 
@@ -588,7 +539,7 @@ class TestExportDessemCli:
         ) as read:
             read.side_effect = PolicyFormatError("no checkpoint here")
             result = self._invoke_json(
-                medium_term_dir, deck_dir, synthetic_case_dir, tmp_path / "output"
+                deck_dir, synthetic_case_dir, tmp_path / "output"
             )
 
         assert result.exit_code == 1
@@ -603,16 +554,13 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "output"
         with patch(
             "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
         ) as read:
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
-            result = self._invoke_json(
-                medium_term_dir, deck_dir, synthetic_case_dir, output_dir
-            )
+            result = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
 
         assert result.exit_code == 0
         verdict = json.loads(result.stdout)
@@ -631,7 +579,6 @@ class TestExportDessemCli:
         simulated_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         with (
             patch(
@@ -644,7 +591,7 @@ class TestExportDessemCli:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             result = self._invoke_json(
-                medium_term_dir, deck_dir, simulated_case_dir, tmp_path / "output"
+                deck_dir, simulated_case_dir, tmp_path / "output"
             )
 
         assert result.exit_code == 1
@@ -660,7 +607,6 @@ class TestExportDessemCli:
         simulated_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         with (
             patch(
@@ -673,7 +619,7 @@ class TestExportDessemCli:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             result = self._invoke_json(
-                medium_term_dir, deck_dir, simulated_case_dir, tmp_path / "output"
+                deck_dir, simulated_case_dir, tmp_path / "output"
             )
 
         assert result.exit_code == 1
@@ -689,7 +635,6 @@ class TestExportDessemCli:
         synthetic_case_dir: Path,
         deck_dir: Path,
         tmp_path: Path,
-        medium_term_dir: Path,
     ) -> None:
         (synthetic_case_dir / "initial_conditions.json").unlink()
 
@@ -698,7 +643,7 @@ class TestExportDessemCli:
         ) as read:
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             result = self._invoke_json(
-                medium_term_dir, deck_dir, synthetic_case_dir, tmp_path / "output"
+                deck_dir, synthetic_case_dir, tmp_path / "output"
             )
 
         assert result.exit_code == 1
@@ -709,20 +654,14 @@ class TestExportDessemCli:
         assert "initial_conditions.json" in errors[0]["summary"]
 
     def test_json_deck_with_an_empty_hydro_registry_is_a_field_parse_error(
-        self,
-        decomp_mini_deck: Path,
-        synthetic_case_dir: Path,
-        tmp_path: Path,
-        medium_term_dir: Path,
+        self, decomp_mini_deck: Path, synthetic_case_dir: Path, tmp_path: Path
     ) -> None:
         deck = tmp_path / "deck"
         shutil.copytree(decomp_mini_deck, deck)
         (deck / "hidr.dat").write_bytes(b"")
 
         with pytest.warns(UserWarning):
-            result = self._invoke_json(
-                medium_term_dir, deck, synthetic_case_dir, tmp_path / "output"
-            )
+            result = self._invoke_json(deck, synthetic_case_dir, tmp_path / "output")
 
         assert result.exit_code == 1
         verdict = json.loads(result.stdout)
@@ -730,19 +669,29 @@ class TestExportDessemCli:
         assert error["code"] == "source-field-parse"
         assert error["summary"].startswith("hidr.dat holds no hydro plant records")
 
+    def test_json_gnl_deck_without_cortesh_is_a_missing_source(
+        self, decomp_mini_deck: Path, synthetic_case_dir: Path, tmp_path: Path
+    ) -> None:
+        with declaring_gnl_plants():
+            result = self._invoke_json(
+                decomp_mini_deck, synthetic_case_dir, tmp_path / "output"
+            )
+
+        assert result.exit_code == 1
+        verdict = json.loads(result.stdout)
+        [error] = verdict["diagnostics"]
+        assert error["code"] == "source-file-missing"
+        assert "GNL plants but no cortesh.dat" in error["summary"]
+        assert "field: FC NEWV21" in error["notes"]
+        assert not (tmp_path / "output").exists()
+
     def test_json_output_path_that_is_a_file_emits_export_failed(
-        self,
-        synthetic_case_dir: Path,
-        deck_dir: Path,
-        tmp_path: Path,
-        medium_term_dir: Path,
+        self, synthetic_case_dir: Path, deck_dir: Path, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "output"
         output_dir.write_text("not a directory", encoding="utf-8")
 
-        result = self._invoke_json(
-            medium_term_dir, deck_dir, synthetic_case_dir, output_dir
-        )
+        result = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
 
         assert result.exit_code == 1
         verdict = json.loads(result.stdout)
@@ -751,12 +700,12 @@ class TestExportDessemCli:
         assert errors[0]["notes"] == ["Failed step: create the output directory"]
 
     def test_json_missing_deck_dir_is_a_missing_source(
-        self, deck_dir: Path, tmp_path: Path, medium_term_dir: Path
+        self, deck_dir: Path, tmp_path: Path
     ) -> None:
         case_dir = tmp_path / "case"
         case_dir.mkdir()
         result = self._invoke_json(
-            medium_term_dir, tmp_path / "nonexistent", case_dir, tmp_path / "output"
+            tmp_path / "nonexistent", case_dir, tmp_path / "output"
         )
 
         assert result.exit_code == 1
@@ -765,47 +714,11 @@ class TestExportDessemCli:
         assert error["code"] == "source-file-missing"
         assert "DECOMP deck directory" in error["summary"]
 
-    def test_json_missing_medium_term_dir_emits_one_error_verdict(
-        self, deck_dir: Path, synthetic_case_dir: Path, tmp_path: Path
-    ) -> None:
-        result = self._invoke_json(
-            tmp_path / "nonexistent", deck_dir, synthetic_case_dir, tmp_path / "output"
-        )
-
-        assert result.exit_code == 1
-        verdict = json.loads(result.stdout)
-        [error] = verdict["diagnostics"]
-        assert error["code"] == "source-file-missing"
-        assert "medium-term case directory" in error["summary"]
-        assert error["remediation"] == "Check the named file or directory exists."
-        assert not (tmp_path / "output").exists()
-
-    def test_json_medium_term_dir_without_stages_json_fails_the_export(
-        self, deck_dir: Path, synthetic_case_dir: Path, tmp_path: Path
-    ) -> None:
-        empty = tmp_path / "empty_medium_term"
-        empty.mkdir()
-        with patch(
-            "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
-        ) as mock_read:
-            mock_read.return_value = PolicyCheckpoint(
-                _make_manifest(), _make_pools_dict()
-            )
-            result = self._invoke_json(
-                empty, deck_dir, synthetic_case_dir, tmp_path / "output"
-            )
-
-        assert result.exit_code == 1
-        verdict = json.loads(result.stdout)
-        [error] = [d for d in verdict["diagnostics"] if d["severity"] == "error"]
-        assert error["code"] == "dessem-fcf-export-failed"
-        assert "stages.json" in error["summary"]
-
     def test_json_missing_case_dir_emits_one_error_verdict(
-        self, deck_dir: Path, tmp_path: Path, medium_term_dir: Path
+        self, deck_dir: Path, tmp_path: Path
     ) -> None:
         result = self._invoke_json(
-            medium_term_dir, deck_dir, tmp_path / "nonexistent", tmp_path / "output"
+            deck_dir, tmp_path / "nonexistent", tmp_path / "output"
         )
 
         assert result.exit_code == 1

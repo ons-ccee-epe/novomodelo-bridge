@@ -1,5 +1,5 @@
 """The source deck a case was converted from: its revision, hydro and GNL
-plants and its buses."""
+plants, its buses and the patamar durations of its boundary cuts."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.core.case_identity import EntityNames
+from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
 from novomodelo_bridge.decomp.case_identity import (
     SourceHydro,
     deck_entity_names,
@@ -32,6 +33,9 @@ class SourceDeck:
     force at each stage, in hm³, keyed by novomodelo hydro id; a run-of-river
     plant is absent. *names* holds the deck's converted hydros, `CT` thermals
     and buses under their deck codes, as `deck_entity_names` gives them.
+    *patamar_fractions* holds the patamar duration shares of each calendar
+    `(year, month)` in the deck's `cortesh.dat`; it is empty for a deck with
+    no GNL plant, whose `cortesh.dat` is not read.
     """
 
     directory: Path
@@ -42,6 +46,9 @@ class SourceDeck:
     travel_time_codes: tuple[int, ...] = ()
     dormant_codes: tuple[int, ...] = ()
     reservoir_min_storage_hm3: Mapping[int, tuple[float, ...]] = field(
+        default_factory=dict
+    )
+    patamar_fractions: Mapping[tuple[int, int], tuple[float, ...]] = field(
         default_factory=dict
     )
 
@@ -72,10 +79,15 @@ def read_source_deck(directory: Path) -> SourceDeck:
     dated `AC VOLMIN` records applied; `convert decomp` writes the smallest of
     these to `hydros.json`.
 
+    A deck with GNL plants must hold the `cortesh.dat` its `FC NEWV21` record
+    names: its patamar durations give the load-block hours of the months after
+    the study.
+
     Raises:
-        SourceFileError: *directory* is not a deck directory.
+        SourceFileError: *directory* is not a deck directory, or the deck has
+            GNL plants and no `cortesh.dat`.
         FieldParseError: `hidr.dat` holds no plant or misses a converted one,
-            or `dadgnl` has a malformed record.
+            `dadgnl` has a malformed record, or `cortesh.dat` cannot be read.
     """
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.anticipated import read_gnl_model
@@ -115,4 +127,39 @@ def read_source_deck(directory: Path) -> SourceDeck:
             if is_reservoir(effective, plant.code)
         },
         names=deck_entity_names(case),
+        patamar_fractions=_patamar_fractions(case.files.cortesh, directory)
+        if gnl_thermals
+        else {},
     )
+
+
+def _patamar_fractions(
+    cortesh: Path | None, directory: Path
+) -> dict[tuple[int, int], tuple[float, ...]]:
+    """The patamar duration shares per calendar month of the deck's `cortesh.dat`.
+
+    Raises:
+        SourceFileError: the deck holds no `cortesh.dat`.
+        FieldParseError: `cortesh.dat` cannot be read.
+    """
+    from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
+
+    # inewave's Cortesh reader raises a bare ValueError on a short or foreign file.
+    try:
+        fractions = patamar_fractions_at(cortesh)
+    except ValueError as exc:
+        raise FieldParseError(
+            f"cortesh.dat cannot be read as a NEWAVE cut header: {exc}.",
+            path=str(cortesh),
+        ) from exc
+    if fractions is None:
+        raise SourceFileError(
+            "The DECOMP deck has GNL plants but no cortesh.dat, the header of "
+            "the NEWAVE cuts its dadger FC NEWV21 record names. Its patamar "
+            "durations split the hours of the months after the study that "
+            "mapcut and infofcf.dat carry. Put cortesh.dat where that record "
+            "points, relative to the deck folder.",
+            path=str(directory),
+            field="FC NEWV21",
+        )
+    return fractions

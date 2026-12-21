@@ -37,7 +37,6 @@ class ExportManifest:
 
     tool_version: str
     created_at: str
-    medium_term_case_path: str
     case_path: str
     source_path: str
     revision: str
@@ -71,7 +70,6 @@ def _get_tool_version() -> str:
 
 
 def build_export_manifest(
-    medium_term_case_path: Path,
     case_path: Path,
     source_path: Path,
     revision: str,
@@ -80,15 +78,13 @@ def build_export_manifest(
     status: str = "ok",
     failed_step: str | None = None,
 ) -> ExportManifest:
-    """Assemble the manifest for a run over `case_path`, converted from `source_path`,
-    with the month after the study read from `medium_term_case_path`.
+    """Assemble the manifest for a run over `case_path`, converted from `source_path`.
 
     `status`/`failed_step` default to the success case.
     """
     return ExportManifest(
         tool_version=_get_tool_version(),
         created_at=datetime.now(UTC).isoformat(),
-        medium_term_case_path=str(medium_term_case_path.resolve()),
         case_path=str(case_path.resolve()),
         source_path=str(source_path.resolve()),
         revision=revision,

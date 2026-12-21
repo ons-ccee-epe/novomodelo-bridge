@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
+from novomodelo_bridge.core.calendar_months import first_of_next_month, month_hours
 from novomodelo_bridge.core.case_identity import CaseIds, name_key
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.policy_dates import (
@@ -539,44 +540,29 @@ def select_gnl_deliveries(
 # ---------------------------------------------------------------------------
 
 
-def _first_day_of_next_month(day: date) -> date:
-    return date(day.year + day.month // 12, day.month % 12 + 1, 1)
-
-
-def _medium_term_stage_dates(stage: StageInfo) -> tuple[date, date]:
-    try:
-        return date.fromisoformat(stage.start_date), date.fromisoformat(stage.end_date)
-    except ValueError as exc:
-        raise MappingError(
-            f"the medium-term case's stage {stage.id} runs from "
-            f"{stage.start_date!r} to {stage.end_date!r}, which are not both "
-            "ISO-8601 dates"
-        ) from exc
-
-
 def month_after_study(stages: Sequence[StageInfo]) -> date:
     """The first day of the first calendar month starting on or after the day
     the case's last stage ends."""
     study_end = parse_end_date(stages[-1])
-    return study_end if study_end.day == 1 else _first_day_of_next_month(study_end)
+    return study_end if study_end.day == 1 else first_of_next_month(study_end)
 
 
 def month_after_study_block_hours(
     stages: Sequence[StageInfo],
-    medium_term_stages: Sequence[StageInfo],
+    patamar_fractions: Mapping[tuple[int, int], Sequence[float]],
     n_patamares: int,
 ) -> tuple[float, ...]:
-    """The load-block hours of the month after the study, from the medium-term case.
+    """The load-block hours of the month after the study.
 
-    Its stage in *medium_term_stages* must run that whole month: the
-    short-term case holds no load blocks past its study.
+    The short-term case holds no load blocks past its study, so they are the
+    month's calendar hours split by the deck's `cortesh.dat` shares.
 
     Raises:
-        MappingError: the medium-term case holds no single stage running that
-            whole month, or that stage's load blocks are not *n_patamares*.
+        MappingError: *patamar_fractions* holds no shares for that month, or
+            not *n_patamares* of them.
     """
-    return medium_term_month_block_hours(
-        medium_term_stages,
+    return month_block_hours(
+        patamar_fractions,
         month_after_study(stages),
         n_patamares,
         month_label="the month after the study",
@@ -586,19 +572,19 @@ def month_after_study_block_hours(
 
 def second_month_after_study_block_hours(
     stages: Sequence[StageInfo],
-    medium_term_stages: Sequence[StageInfo],
+    patamar_fractions: Mapping[tuple[int, int], Sequence[float]],
     n_patamares: int,
 ) -> tuple[float, ...]:
     """The load-block hours of the month after the month after the study, the
     month whose generation the last stage signals (P25).
 
     Raises:
-        MappingError: the medium-term case holds no single stage running that
-            whole month, or that stage's load blocks are not *n_patamares*.
+        MappingError: *patamar_fractions* holds no shares for that month, or
+            not *n_patamares* of them.
     """
-    return medium_term_month_block_hours(
-        medium_term_stages,
-        _first_day_of_next_month(month_after_study(stages)),
+    return month_block_hours(
+        patamar_fractions,
+        first_of_next_month(month_after_study(stages)),
         n_patamares,
         month_label="the second month after the study",
         purpose=(
@@ -608,45 +594,50 @@ def second_month_after_study_block_hours(
     )
 
 
-def medium_term_month_block_hours(
-    medium_term_stages: Sequence[StageInfo],
+def _year_month(key: tuple[int, int]) -> str:
+    return f"{key[0]}-{key[1]:02d}"
+
+
+def month_block_hours(
+    patamar_fractions: Mapping[tuple[int, int], Sequence[float]],
     month_start: date,
     n_patamares: int,
     *,
     month_label: str,
     purpose: str,
 ) -> tuple[float, ...]:
-    """The load-block hours of the stage of *medium_term_stages* that runs the
-    whole calendar month starting on *month_start*.
+    """The load-block hours of the calendar month starting on *month_start*.
 
-    *month_label* names that month and *purpose* the field its hours feed,
-    for the refusal.
+    Each is the month's calendar hours times its patamar's share in
+    *patamar_fractions*, keyed by calendar `(year, month)`, the product
+    `convert newave` writes a monthly stage's block hours as. *month_label*
+    names that month and *purpose* the field its hours feed, for the refusal.
 
     Raises:
-        MappingError: the medium-term case holds no single stage running that
-            whole month, or that stage's load blocks are not *n_patamares*.
+        MappingError: *patamar_fractions* holds no shares for that month, or
+            not *n_patamares* of them.
     """
-    month_end = _first_day_of_next_month(month_start)
-    matches = [
-        stage
-        for stage in medium_term_stages
-        if _medium_term_stage_dates(stage) == (month_start, month_end)
-    ]
-    if len(matches) != 1:
-        raise MappingError(
-            f"the medium-term case's stages.json holds "
-            f"{counted(len(matches), 'stage')} running from {month_start} to "
-            f"{month_end}, {month_label}, where exactly one is expected; "
-            f"{purpose}"
+    key = (month_start.year, month_start.month)
+    shares = patamar_fractions.get(key)
+    if shares is None:
+        covered = (
+            f", where it covers {_year_month(min(patamar_fractions))} to "
+            f"{_year_month(max(patamar_fractions))}"
+            if patamar_fractions
+            else ""
         )
-    stage = matches[0]
-    if len(stage.blocks) != n_patamares:
         raise MappingError(
-            f"the medium-term case's stage {stage.id} ({month_start} to "
-            f"{month_end}) has {counted(len(stage.blocks), 'load block')} but "
-            f"the case's stages have {n_patamares}"
+            f"the deck's cortesh.dat gives no patamar durations for "
+            f"{_year_month(key)}, {month_label}{covered}; {purpose}"
         )
-    return tuple(block.hours for block in stage.blocks)
+    if len(shares) != n_patamares:
+        raise MappingError(
+            f"the deck's cortesh.dat gives {counted(len(shares), 'patamar duration')} for "
+            f"{_year_month(key)} but the case's stages have {n_patamares} load "
+            "blocks"
+        )
+    hours = month_hours(month_start.year, month_start.month)
+    return tuple(share * hours for share in shares)
 
 
 def gnl_block(
@@ -1209,8 +1200,8 @@ def gnl_signalled_costs(
     gnl_thermals: Sequence[ThermalInfo],
     signals: Sequence[GnlSignal] | None,
     windows: Sequence[CommitmentWindow],
-    month_hours: Sequence[float],
-    next_month_hours: Sequence[float],
+    month_patamar_hours: Sequence[float],
+    next_month_patamar_hours: Sequence[float],
     annual_rate: float,
 ) -> tuple[GnlSignalledCost, ...]:
     """The cost of the GNL generation each stage signals past the study.
@@ -1222,8 +1213,8 @@ def gnl_signalled_costs(
     each thermal's *signals* MW over the month's load-block hours at the
     thermal's cost_per_mwh; the other stages signal nothing. *signals* follows
     *gnl_thermals* and is `None` when the simulation gives no decision: every
-    stage then gets 0.0. *month_hours* and *next_month_hours* are the
-    load-block hours of those two months.
+    stage then gets 0.0. *month_patamar_hours* and *next_month_patamar_hours*
+    are the load-block hours of those two months.
 
     Raises:
         ValueError: *signals* does not follow *gnl_thermals*.
@@ -1245,7 +1236,7 @@ def gnl_signalled_costs(
         _signalled_cost(
             stages[0],
             month_start,
-            month_hours,
+            month_patamar_hours,
             tuple(_decided_share(signal, windows, month_start) for signal in signals),
             _discount_factor(elapsed_days, annual_rate),
             gnl_thermals,
@@ -1260,8 +1251,8 @@ def gnl_signalled_costs(
         costs.append(
             _signalled_cost(
                 stages[-1],
-                _first_day_of_next_month(month_start),
-                next_month_hours,
+                first_of_next_month(month_start),
+                next_month_patamar_hours,
                 tuple(Fraction(1) for _ in signals),
                 factors[-1],
                 gnl_thermals,
