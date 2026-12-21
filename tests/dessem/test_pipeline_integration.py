@@ -9,6 +9,7 @@ import re
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1639,7 +1640,7 @@ class TestGnlMapcutHours:
         assert result == 1
         [failure] = _with_code(diagnostics, "dessem-fcf-export-failed")
         assert "from 2026-02-01 to 2026-03-01" in failure.summary
-        assert failure.notes == ["Failed step: build mapping quantities"]
+        assert failure.notes == ["Failed step: validate premises"]
         assert not (output_dir / "mapcut.rv0").exists()
 
     def test_reg9_trailing_block_does_not_follow_a_slot_longer_than_the_stage(
@@ -2948,8 +2949,10 @@ class TestInfofcfWritten:
         assert (output_dir / "cortdeco.rv0").exists()
         content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
         assert content.sisgnl == (Sisgnl(1, 3, 3),)
-        assert [record.hours for record in content.durpat] == [24.0, 72.0, 72.0]
-        assert len(content.gterf) == 3
+        assert [record.hours for record in content.durpat] == list(
+            MEDIUM_TERM_FEBRUARY_HOURS
+        )
+        assert [record.mw for record in content.gterf] == [0.0, 0.0, 0.0]
         assert len(content.benfut) == 15
         manifest = _exported_manifest(output_dir)
         assert manifest["status"] == "ok"
@@ -3122,7 +3125,101 @@ class TestInfofcfWritten:
         assert "infofcf.dat.rejected" not in json.dumps(failed.to_dict())
         assert len(_with_code(diagnostics, _MAPCUT_ZEROS)) == 1
 
-    def test_varying_generation_warns_with_min_and_max(
+    def test_gterf_carries_the_decision_for_the_delivery_the_cuts_price(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir, synthetic_inputs, lambda _scenario, thermal: thermal + 0.5
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
+        assert [(g.plant_code, g.block, g.mw) for g in content.gterf] == [
+            (code, block, mw)
+            for code, mw in ((86, 100.5), (87, 102.5))
+            for block in (1, 2, 3)
+        ]
+        mapcut, _ = cross_check_pair(
+            output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
+        )
+        assert mapcut.gnl_trailing_block[::2] == MEDIUM_TERM_FEBRUARY_HOURS
+        assert tuple(d.hours for d in content.durpat) == (
+            MEDIUM_TERM_FEBRUARY_HOURS * len(content.sisgnl)
+        )
+        assert _with_code(diagnostics, _GNL_VARIES) == []
+
+    def test_a_missing_lane_leaves_infofcf_unwritten(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir, synthetic_inputs, lambda *_: 350.0, lanes_of=(100,)
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.table is not None
+        assert unwritten.table.rows == [
+            ["output/simulation/anticipated_lanes", 102, 0, "-", "0, 1"]
+        ]
+
+    def test_varying_decision_warns_with_min_and_max(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir,
+            synthetic_inputs,
+            lambda scenario, thermal: 10.0 + 10.0 * scenario if thermal == 100 else 5.0,
+        )
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, tmp_path / "varying", _GnlScenario()
+        )
+
+        assert result == 0
+        [varies] = _with_code(diagnostics, _GNL_VARIES)
+        assert varies.severity is dx.Severity.WARNING
+        assert varies.category == "FCF export"
+        assert varies.title == "GNL generation varies across scenarios (1)"
+        assert varies.remediation is None
+        assert varies.table is not None
+        assert varies.table.columns == [
+            "Code",
+            "Name",
+            "Delivery",
+            "Mean (MW)",
+            "Min (MW)",
+            "Max (MW)",
+        ]
+        assert varies.table.rows == [
+            [86, "GNL_A", "2026-03-05 to 2026-03-12", "15.00", "10.00", "20.00"]
+        ]
+        wording = json.dumps(varies.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+
+    def test_generation_varying_after_the_first_stage_does_not_warn(
         self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 20.0})
@@ -3136,39 +3233,37 @@ class TestInfofcfWritten:
         )
 
         assert result == 0
-        [varies] = _with_code(diagnostics, _GNL_VARIES)
-        assert varies.severity is dx.Severity.WARNING
-        assert varies.category == "FCF export"
-        assert varies.title == "GNL generation varies across scenarios (3)"
-        assert varies.remediation is None
-        assert varies.table is not None
-        assert varies.table.columns == [
-            "Code",
-            "Name",
-            "Block",
-            "Mean (MW)",
-            "Min (MW)",
-            "Max (MW)",
-        ]
-        assert varies.table.rows == [
-            [86, "GNL_A", block, "15.00", "10.00", "20.00"] for block in range(3)
-        ]
-        assert varies.table.caption == "Stage and block ids are 0-based."
-        wording = json.dumps(varies.to_dict())
-        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
-
-        _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 10.0})
-
-        result, diagnostics = _run_export_on_policy(
-            simulated_case_dir,
-            synthetic_source,
-            tmp_path / "equal",
-            _make_pools_dict(),
-            _make_manifest(),
-        )
-
-        assert result == 0
         assert _with_code(diagnostics, _GNL_VARIES) == []
+
+
+#: The delivery `_GNL_SLOTS` prices for both GNL plants of `gnl_case_dir`.
+_GNL_DELIVERY = (date(2026, 3, 5), date(2026, 3, 12))
+
+
+def _simulate_gnl_case(
+    case_dir: Path,
+    inputs: CaseInputs,
+    decision: Callable[[int, int], float],
+    lanes_of: Sequence[int] = (100, 102),
+) -> None:
+    """Give `gnl_case_dir` a simulation of two equiprobable scenarios whose
+    first stage decides *decision* MW for each plant of *lanes_of*."""
+    stages_path = case_dir / "stages.json"
+    stages_json = stages_path.read_text(encoding="utf-8")
+    write_infofcf_simulation(
+        case_dir,
+        scenarios=(0, 1),
+        stage_blocks={s.id: [(b.id, b.hours) for b in s.blocks] for s in inputs.stages},
+        bus_ids=[bus.id for bus in inputs.buses],
+        gnl_thermal_ids=[100, 102],
+        spot_price=lambda *_: 100.0,
+        generation=lambda *_: 50.0,
+        probabilities=(0.5, 0.5),
+        lanes=[(thermal, *_GNL_DELIVERY) for thermal in lanes_of],
+        decision=decision,
+    )
+    # The builder writes its own minimal stages.json over the case's.
+    stages_path.write_text(stages_json, encoding="utf-8")
 
 
 _PTOPER_VARIES = "dessem-fcf-ptoper-generation-varies"

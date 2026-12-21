@@ -122,6 +122,20 @@ class TestPremises:
         assert "SB" in P18
         assert "P6" in P18
 
+    def test_p19_durpat_takes_the_month_after_the_study_as_reg9(self) -> None:
+        assert "month after the study" in P19
+        assert "P12" in P19
+        assert "last study stage" not in P19
+
+    def test_p20_gterf_is_the_first_stage_decision_for_the_priced_delivery(
+        self,
+    ) -> None:
+        assert "first study stage decides" in P20
+        assert "P14" in P20
+        assert "anticipated lanes" in P20
+        assert "gets 0.0" in P20
+        assert "last study stage" not in P20
+
     def test_infofcf_premises_hold_no_internal_reference(self) -> None:
         for premise in (P18, P19, P20, P21, P22, P23, P24):
             for token in ("epic", "ticket", "plans/", "/home"):

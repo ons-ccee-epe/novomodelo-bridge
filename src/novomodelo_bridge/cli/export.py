@@ -199,8 +199,9 @@ def _export_dessem(
     physical records and register 10's other cost parcels are written as zeros.
 
     When the case holds its simulation output, the export also writes
-    infofcf.dat: the GNL generation of the last study stage per block (FCFFIX
-    GTERF) and each submarket's mean spot price per stage (BENFUT), with
+    infofcf.dat: the GNL generation the first study stage decides for the
+    delivery the cuts price (FCFFIX GTERF), the load-block hours of register 9
+    (DURPAT) and each submarket's mean spot price per stage (BENFUT), with
     submarkets numbered by the deck's SB records. It writes ptoper.dat too: the
     GNL generation of the first study stage, PTOPER, which fixes the GNL plants
     over the DESSEM horizon, from the day that stage starts to the end of the

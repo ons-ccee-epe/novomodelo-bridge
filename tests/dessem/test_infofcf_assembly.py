@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
+from datetime import date
 from itertools import product
 from pathlib import Path
 
@@ -13,8 +14,9 @@ import pytest
 from novomodelo_bridge.core.diagnostics import collect
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     ExpectedGrid,
-    GnlBlockValue,
+    GnlDelivery,
     GnlPlant,
+    GnlValue,
     GnlVariation,
     InfofcfOutcome,
     MissingValues,
@@ -24,6 +26,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     build_infofcf,
     check_simulation,
     gnl_block_values,
+    gnl_delivery_values,
     ptoper_generation,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
@@ -58,11 +61,14 @@ from tests.novomodelo_output_builders import (
 
 _BUSES = "output/simulation/buses"
 _THERMALS = "output/simulation/thermals"
+_LANES = "output/simulation/anticipated_lanes"
 _GNL = 7
+_WEEK = GnlDelivery(date(2026, 8, 8), date(2026, 8, 15))
 _GRID = ExpectedGrid(
     stage_blocks=((0, (0, 1)), (1, (0, 1))),
     bus_ids=(1, 2),
     gnl_thermal_ids=(_GNL,),
+    gnl_deliveries=((_GNL, _WEEK),),
 )
 _RUN = SimulationRun("complete", 0, (0, 1))
 _BUS_SCHEMA = pl.Schema(
@@ -83,6 +89,16 @@ _THERMAL_SCHEMA = pl.Schema(
         "generation_mw": pl.Float64,
     }
 )
+_LANE_SCHEMA = pl.Schema(
+    {
+        "scenario_id": pl.Int64,
+        "stage_id": pl.Int64,
+        "thermal_id": pl.Int64,
+        "delivery_start_date": pl.Date,
+        "delivery_end_date": pl.Date,
+        "deposited_decision_mw": pl.Float64,
+    }
+)
 
 _Row = tuple[int, int, int, int, float | None]
 
@@ -98,12 +114,23 @@ _DROPS: dict[str, Callable[[int, int, int], bool]] = {
 # The one scenario 1 value each defect replaces: (entity id, stage, block, value).
 _BLANKS: dict[str, tuple[int, int, int, float | None]] = {
     "null": (1, 0, 1, None),
-    "nan": (_GNL, 1, 0, math.nan),
+    "nan": (_GNL, 0, 0, math.nan),
 }
 
 
-def _frames(defect: str | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Bus prices and GNL generation over `_GRID` and `_RUN`, with *defect* injected.
+def _lane(scenario: int, value: float, *, stage: int = 0) -> tuple[object, ...]:
+    return (scenario, stage, _GNL, _WEEK.start, _WEEK.end, value)
+
+
+def _lanes(*rows: tuple[object, ...]) -> pl.DataFrame:
+    return pl.DataFrame(list(rows), schema=_LANE_SCHEMA, orient="row")
+
+
+def _frames(
+    defect: str | None = None,
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """Bus prices, GNL generation and GNL lanes over `_GRID` and `_RUN`, with
+    *defect* injected.
 
     GNL generation has rows at every stage, as the reader returns them.
     """
@@ -122,9 +149,13 @@ def _frames(defect: str | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
             if scenario == 1 and blank and blank[:3] == (entity, stage, block):
                 value = blank[3]
             rows.append((scenario, stage, block, entity, value))
+    lane_rows = [_lane(0, 350.0)]
+    if defect not in ("scenario", "lane"):
+        lane_rows.append(_lane(1, math.nan if defect == "lane_nan" else 350.0))
     return (
         pl.DataFrame(bus_rows, schema=_BUS_SCHEMA, orient="row"),
         pl.DataFrame(gnl_rows, schema=_THERMAL_SCHEMA, orient="row"),
+        _lanes(*lane_rows),
     )
 
 
@@ -136,19 +167,21 @@ def _gnl(stage: int, block: int) -> MissingValues:
     return MissingValues(_THERMALS, _GNL, stage, block, (1,))
 
 
+_MISSING_LANE = MissingValues(_LANES, _GNL, 0, None, (1,))
 _EXPECTED_MISSING: dict[str, list[MissingValues]] = {
     "scenario": [
         _bus(bus, stage, block) for bus, stage, block in product((1, 2), (0, 1), (0, 1))
     ]
-    + [_gnl(stage, block) for stage, block in product((0, 1), (0, 1))],
-    "stage": [_bus(bus, 1, block) for bus, block in product((1, 2), (0, 1))]
-    + [_gnl(1, 0), _gnl(1, 1)],
+    + [_gnl(0, 0), _gnl(0, 1), _MISSING_LANE],
+    "stage": [_bus(bus, 1, block) for bus, block in product((1, 2), (0, 1))],
     "bus": [_bus(2, stage, block) for stage, block in product((0, 1), (0, 1))],
     "block": [_bus(bus, stage, 1) for bus, stage in product((1, 2), (0, 1))]
-    + [_gnl(0, 1), _gnl(1, 1)],
-    "plant": [_gnl(stage, block) for stage, block in product((0, 1), (0, 1))],
+    + [_gnl(0, 1)],
+    "plant": [_gnl(0, 0), _gnl(0, 1)],
     "null": [_bus(1, 0, 1)],
-    "nan": [_gnl(1, 0)],
+    "nan": [_gnl(0, 0)],
+    "lane": [_MISSING_LANE],
+    "lane_nan": [_MISSING_LANE],
 }
 
 
@@ -175,6 +208,37 @@ class TestCheckSimulation:
         assert gaps.problems == ()
         assert gaps.missing == (_gnl(0, 0), _gnl(0, 1))
 
+    def test_gnl_generation_after_the_first_stage_is_not_checked(self) -> None:
+        bus_prices, generation, lanes = _frames()
+        generation = generation.filter(pl.col("stage_id") == 0)
+
+        assert check_simulation(_RUN, bus_prices, generation, lanes, _GRID).complete
+
+    def test_a_plant_without_a_delivery_needs_no_lane(self) -> None:
+        bus_prices, generation, _ = _frames()
+        no_delivery = ExpectedGrid(
+            stage_blocks=_GRID.stage_blocks,
+            bus_ids=_GRID.bus_ids,
+            gnl_thermal_ids=(_GNL,),
+        )
+
+        gaps = check_simulation(_RUN, bus_prices, generation, _lanes(), no_delivery)
+
+        assert gaps.complete
+
+    def test_a_lane_for_another_delivery_does_not_fill_the_grid(self) -> None:
+        bus_prices, generation, _ = _frames()
+        lanes = _lanes(
+            *(
+                (scenario, 0, _GNL, date(2026, 8, 15), date(2026, 8, 22), 350.0)
+                for scenario in (0, 1)
+            )
+        )
+
+        gaps = check_simulation(_RUN, bus_prices, generation, lanes, _GRID)
+
+        assert gaps.missing == (MissingValues(_LANES, _GNL, 0, None, (0, 1)),)
+
     def test_single_stage_study_reports_a_gap_once(self) -> None:
         one_stage = ExpectedGrid(
             stage_blocks=((0, (0, 1)),), bus_ids=(1, 2), gnl_thermal_ids=(_GNL,)
@@ -188,7 +252,7 @@ class TestCheckSimulation:
         empty_buses = pl.DataFrame(schema=_BUS_SCHEMA)
         empty_generation = pl.DataFrame(schema=_THERMAL_SCHEMA)
 
-        gaps = check_simulation(_RUN, empty_buses, empty_generation, _GRID)
+        gaps = check_simulation(_RUN, empty_buses, empty_generation, _lanes(), _GRID)
 
         both = (0, 1)
         assert gaps.missing == (
@@ -196,10 +260,8 @@ class TestCheckSimulation:
                 MissingValues(_BUSES, bus, stage, block, both)
                 for bus, stage, block in product((1, 2), (0, 1), (0, 1))
             ),
-            *(
-                MissingValues(_THERMALS, _GNL, stage, block, both)
-                for stage, block in product((0, 1), (0, 1))
-            ),
+            *(MissingValues(_THERMALS, _GNL, 0, block, both) for block in (0, 1)),
+            MissingValues(_LANES, _GNL, 0, None, both),
         )
 
     def test_missing_summary_is_a_problem(self) -> None:
@@ -277,35 +339,39 @@ class TestCheckSimulation:
     def test_duplicate_and_unknown_scenarios_are_problems(
         self, extra: _Row, problem: str
     ) -> None:
-        bus_prices, generation = _frames()
+        bus_prices, generation, lanes = _frames()
         bus_prices = pl.concat(
             [bus_prices, pl.DataFrame([extra], schema=_BUS_SCHEMA, orient="row")]
         )
 
-        gaps = check_simulation(_RUN, bus_prices, generation, _GRID)
+        gaps = check_simulation(_RUN, bus_prices, generation, lanes, _GRID)
 
         assert gaps.problems == (problem,)
         assert gaps.missing == ()
 
     def test_problems_name_each_file(self) -> None:
-        bus_prices, generation = _frames()
+        bus_prices, generation, lanes = _frames()
         unknown = [(scenario, 1, 1, 1, 1.0) for scenario in (9, 8)]
         bus_prices = pl.concat(
             [bus_prices, pl.DataFrame(unknown, schema=_BUS_SCHEMA, orient="row")]
         )
-        last_stage = generation.filter(pl.col("stage_id") == 1)
-        generation = pl.concat([generation, last_stage.head(2)])
+        first_stage = generation.filter(pl.col("stage_id") == 0)
+        generation = pl.concat([generation, first_stage.head(2)])
+        lanes = pl.concat([lanes, lanes.head(1), _lanes(_lane(5, 1.0))])
 
-        gaps = check_simulation(_RUN, bus_prices, generation, _GRID)
+        gaps = check_simulation(_RUN, bus_prices, generation, lanes, _GRID)
 
         assert gaps.problems == (
             f"{_BUSES} has rows for 2 scenarios absent from"
             " output/simulation/scenario_summary.parquet: 8, 9",
+            f"{_LANES} has rows for 1 scenario absent from"
+            " output/simulation/scenario_summary.parquet: 5",
             f"{_THERMALS} repeats 2 scenario, stage, block and thermal keys",
+            f"{_LANES} repeats 1 scenario, stage, thermal and delivery key",
         )
 
     def test_rows_outside_the_grid_are_ignored(self) -> None:
-        bus_prices, generation = _frames()
+        bus_prices, generation, lanes = _frames()
         outside_buses = [(scenario, 0, 0, 5, 1.0) for scenario in (0, 1)] + [
             (scenario, 2, 0, 1, 1.0) for scenario in (0, 1)
         ]
@@ -319,13 +385,14 @@ class TestCheckSimulation:
                 pl.DataFrame(outside_generation, schema=_THERMAL_SCHEMA, orient="row"),
             ]
         )
+        lanes = pl.concat([lanes, _lanes(_lane(9, math.nan, stage=1))])
 
-        assert check_simulation(_RUN, bus_prices, generation, _GRID).complete
+        assert check_simulation(_RUN, bus_prices, generation, lanes, _GRID).complete
 
     def test_rows_outside_the_grid_are_not_checked_for_repeats_or_scenarios(
         self,
     ) -> None:
-        bus_prices, generation = _frames()
+        bus_prices, generation, lanes = _frames()
         outside_buses = [(0, 0, 0, 5, 1.0), (0, 0, 0, 5, 1.0), (9, 0, 0, 5, 1.0)]
         outside_generation = [(0, 0, 0, 8, 1.0), (0, 0, 0, 8, math.nan)]
         bus_prices = pl.concat(
@@ -337,8 +404,11 @@ class TestCheckSimulation:
                 pl.DataFrame(outside_generation, schema=_THERMAL_SCHEMA, orient="row"),
             ]
         )
+        lanes = pl.concat(
+            [lanes, _lanes(_lane(0, 1.0, stage=1), _lane(9, 1.0, stage=1))]
+        )
 
-        assert check_simulation(_RUN, bus_prices, generation, _GRID).complete
+        assert check_simulation(_RUN, bus_prices, generation, lanes, _GRID).complete
 
     def test_null_probabilities_do_not_affect_the_check(self, tmp_path: Path) -> None:
         summary = tmp_path / "output" / "simulation" / "scenario_summary.parquet"
@@ -361,7 +431,7 @@ def _two_scenarios(first: float, second: float) -> pl.DataFrame:
     return _generation((0, 1, 0, _GNL, first), (1, 1, 0, _GNL, second))
 
 
-class TestGnlBlockValues:
+class TestGnlValues:
     """Test the generation statistics of the last stage."""
 
     def test_weighted_mean_with_min_and_max(self) -> None:
@@ -369,7 +439,7 @@ class TestGnlBlockValues:
 
         values = gnl_block_values(_two_scenarios(10.0, 20.0), weights, 1)
 
-        assert values == {(_GNL, 0): GnlBlockValue(17.5, 10.0, 20.0)}
+        assert values == {(_GNL, 0): GnlValue(17.5, 10.0, 20.0)}
         assert values[(_GNL, 0)].varies
 
     def test_uniform_weights_take_the_plain_mean(self) -> None:
@@ -406,7 +476,38 @@ class TestGnlBlockValues:
 
         values = gnl_block_values(generation, UNIFORM, 1)
 
-        assert values == {(_GNL, 0): GnlBlockValue(15.0, 10.0, 20.0)}
+        assert values == {(_GNL, 0): GnlValue(15.0, 10.0, 20.0)}
+
+
+class TestGnlDeliveryValues:
+    """Test the decision statistics of the delivery the first stage decides."""
+
+    def test_weighted_mean_with_min_and_max(self) -> None:
+        weights = ScenarioWeights.from_probabilities([0, 1], [0.25, 0.75])
+        lanes = _lanes(_lane(0, 300.0), _lane(1, 400.0))
+
+        values = gnl_delivery_values(lanes, weights, 0, ((_GNL, _WEEK),))
+
+        assert values == {_GNL: GnlValue(375.0, 300.0, 400.0)}
+        assert values[_GNL].varies
+
+    def test_only_the_delivery_decided_in_that_stage_counts(self) -> None:
+        later = GnlDelivery(date(2026, 8, 15), date(2026, 8, 22))
+        lanes = _lanes(
+            _lane(0, 350.0),
+            _lane(1, 350.0),
+            (0, 0, _GNL, later.start, later.end, 1.0),
+            (0, 1, _GNL, later.start, later.end, 2.0),
+            (0, 0, 8, _WEEK.start, _WEEK.end, 3.0),
+        )
+
+        values = gnl_delivery_values(lanes, UNIFORM, 0, ((_GNL, _WEEK),))
+
+        assert values == {_GNL: GnlValue(350.0, 350.0, 350.0)}
+        assert not values[_GNL].varies
+
+    def test_no_delivery_gives_no_value(self) -> None:
+        assert gnl_delivery_values(_lanes(_lane(0, 350.0)), UNIFORM, 0, ()) == {}
 
 
 _CASE_BUSES = tuple(
@@ -440,17 +541,23 @@ def _prices(stages: tuple[StageInfo, ...] = _STAGES) -> dict[tuple[int, int], fl
 
 
 def _plant(
-    code: int, bus_id: int, lag: int = 2, thermal_id: int | None = None
+    code: int,
+    bus_id: int,
+    lag: int = 2,
+    thermal_id: int | None = None,
+    delivery: GnlDelivery | None = _WEEK,
 ) -> GnlPlant:
-    return GnlPlant(code, f"G{code}", thermal_id or code, bus_id, lag)
+    return GnlPlant(code, f"G{code}", thermal_id or code, bus_id, lag, delivery)
 
 
-def _gnl_values(*thermal_ids: int) -> dict[tuple[int, int], GnlBlockValue]:
+def _gnl_values(*thermal_ids: int) -> dict[int, GnlValue]:
     return {
-        (thermal_id, block): GnlBlockValue(thermal_id + block / 10, 0.0, 1000.0)
+        thermal_id: GnlValue(thermal_id + 0.5, 0.0, 1000.0)
         for thermal_id in thermal_ids
-        for block in range(3)
     }
+
+
+_MONTH_HOURS = (63.0168, 279.9672, 401.016)
 
 
 def _assemble(
@@ -458,7 +565,8 @@ def _assemble(
     stages: Sequence[StageInfo] = _STAGES,
     travel_time_codes: Sequence[int] = (),
     gnl_plants: Sequence[GnlPlant] = (),
-    gnl_values: Mapping[tuple[int, int], GnlBlockValue] | None = None,
+    gnl_block_hours: Sequence[float] = _MONTH_HOURS,
+    gnl_values: Mapping[int, GnlValue] | None = None,
     bus_spot_prices: Mapping[tuple[int, int], float] | None = None,
 ) -> InfofcfContent:
     return assemble_infofcf(
@@ -467,6 +575,7 @@ def _assemble(
         submarket_codes=_SUBMARKET_CODES,
         travel_time_codes=travel_time_codes,
         gnl_plants=gnl_plants,
+        gnl_block_hours=gnl_block_hours,
         gnl_values={} if gnl_values is None else gnl_values,
         bus_spot_prices=_prices(tuple(stages))
         if bus_spot_prices is None
@@ -505,12 +614,25 @@ class TestAssemble:
         assert (
             content.durpat
             == (
-                Durpat(2, 1, 102.0),
-                Durpat(2, 2, 250.0),
-                Durpat(2, 3, 272.0),
+                Durpat(2, 1, 63.0168),
+                Durpat(2, 2, 279.9672),
+                Durpat(2, 3, 401.016),
             )
             * 2
         )
+
+    def test_durpat_and_sisgnl_follow_the_month_after_the_study_not_a_stage(
+        self,
+    ) -> None:
+        content = _assemble(
+            gnl_plants=[_plant(86, 0)],
+            gnl_block_hours=(300.0, 444.0),
+            gnl_values=_gnl_values(86),
+        )
+
+        assert content.sisgnl == (Sisgnl(1, 2, 2),)
+        assert content.durpat == (Durpat(2, 1, 300.0), Durpat(2, 2, 444.0))
+        assert [g.block for g in content.gterf] == [1, 2]
 
     def test_plants_with_different_lags_get_their_own_sisgnl_and_durpat(self) -> None:
         content = _assemble(
@@ -522,10 +644,10 @@ class TestAssemble:
         assert [(d.lag, d.block, d.hours) for d in content.durpat] == [
             (lag, block, hours)
             for lag in (1, 2)
-            for block, hours in enumerate((102.0, 250.0, 272.0), 1)
+            for block, hours in enumerate(_MONTH_HOURS, 1)
         ]
 
-    def test_gterf_lists_each_plant_in_code_order_with_blocks_one_to_n(self) -> None:
+    def test_gterf_repeats_each_plants_decision_on_blocks_one_to_n(self) -> None:
         content = _assemble(
             gnl_plants=[
                 _plant(86, 0, lag=1, thermal_id=4),
@@ -535,13 +657,22 @@ class TestAssemble:
         )
 
         assert content.gterf == (
-            Gterf(86, 1, 1, 4.0),
-            Gterf(86, 1, 2, 4.1),
-            Gterf(86, 1, 3, 4.2),
-            Gterf(224, 2, 1, 5.0),
-            Gterf(224, 2, 2, 5.1),
-            Gterf(224, 2, 3, 5.2),
+            Gterf(86, 1, 1, 4.5),
+            Gterf(86, 1, 2, 4.5),
+            Gterf(86, 1, 3, 4.5),
+            Gterf(224, 2, 1, 5.5),
+            Gterf(224, 2, 2, 5.5),
+            Gterf(224, 2, 3, 5.5),
         )
+
+    def test_plant_without_a_delivery_gets_zero_without_a_value(self) -> None:
+        content = _assemble(
+            gnl_plants=[_plant(86, 0), _plant(224, 2, delivery=None)],
+            gnl_values=_gnl_values(86),
+        )
+
+        assert [g.mw for g in content.gterf if g.plant_code == 224] == [0.0, 0.0, 0.0]
+        assert [g.mw for g in content.gterf if g.plant_code == 86] == [86.5] * 3
 
     def test_case_without_gnl_has_no_gnl_records(self) -> None:
         content = _assemble()
@@ -562,7 +693,7 @@ class TestAssemble:
     def test_values_are_not_rounded(self) -> None:
         content = _assemble(
             gnl_plants=[_plant(86, 0)],
-            gnl_values={(86, b): GnlBlockValue(1 / 3, 0.0, 1.0) for b in range(3)},
+            gnl_values={86: GnlValue(1 / 3, 0.0, 1.0)},
             bus_spot_prices=dict.fromkeys(_prices(), 2 / 3),
         )
 
@@ -570,11 +701,8 @@ class TestAssemble:
         assert content.benfut[0].cmo == 2 / 3
 
     def test_missing_gnl_value_raises(self) -> None:
-        with pytest.raises(ValueError, match=r"gnl_values.*\(86, 2\)"):
-            _assemble(
-                gnl_plants=[_plant(86, 0)],
-                gnl_values={k: v for k, v in _gnl_values(86).items() if k[1] != 2},
-            )
+        with pytest.raises(ValueError, match="gnl_values has no value for 86"):
+            _assemble(gnl_plants=[_plant(86, 0)], gnl_values=_gnl_values(224))
 
     def test_missing_spot_price_raises(self) -> None:
         prices = _prices()
@@ -586,9 +714,9 @@ class TestAssemble:
 
 def _flat_values(
     value: float, thermal_ids: Sequence[int], blocks: int
-) -> dict[tuple[int, int], GnlBlockValue]:
+) -> dict[tuple[int, int], GnlValue]:
     return {
-        (thermal_id, block): GnlBlockValue(value, value, value)
+        (thermal_id, block): GnlValue(value, value, value)
         for thermal_id in thermal_ids
         for block in range(blocks)
     }
@@ -611,7 +739,7 @@ class TestPtoperGeneration:
     def test_blocks_are_weighted_by_their_hours(self) -> None:
         stage = _study_stage(0, 1.0, 2.0, 3.0)
         values = {
-            (_GNL, block): GnlBlockValue(mw, mw, mw)
+            (_GNL, block): GnlValue(mw, mw, mw)
             for block, mw in enumerate((30.0, 60.0, 90.0))
         }
 
@@ -635,7 +763,7 @@ class TestPtoperGeneration:
         assert variation == (PtoperVariation(86, "G86", 55.0, 40.0, 60.0),)
 
     def test_variation_is_judged_at_two_decimals(self) -> None:
-        values = {(_GNL, 0): GnlBlockValue(50.002, 50.0, 50.004)}
+        values = {(_GNL, 0): GnlValue(50.002, 50.0, 50.004)}
 
         _, variation = ptoper_generation(
             _study_stage(0, 168.0), (_plant(86, 0, thermal_id=_GNL),), values
@@ -679,6 +807,7 @@ class TestPtoperGeneration:
 _SUMMARY = "output/simulation/scenario_summary.parquet"
 _BUILD_STAGES = (_study_stage(0, 10.0, 30.0), _study_stage(1, 10.0, 30.0))
 _BUILD_PLANTS = (_plant(86, 0, thermal_id=_GNL),)
+_BUILD_MONTH_HOURS = (200.0, 544.0)
 
 
 def _block_price(scenario: int, stage: int, block: int, bus: int) -> float:
@@ -689,12 +818,17 @@ def _flat_generation(scenario: int, stage: int, block: int, thermal: int) -> flo
     return 50.0
 
 
+def _flat_decision(scenario: int, thermal: int) -> float:
+    return 350.0
+
+
 def _simulation(
     case_dir: Path,
     *,
     scenarios: Sequence[int] = (0, 1),
     probabilities: Sequence[float] | None = (0.5, 0.5),
     generation: Callable[[int, int, int, int], float] = _flat_generation,
+    decision: Callable[[int, int], float] = _flat_decision,
     plants: Sequence[GnlPlant] = _BUILD_PLANTS,
 ) -> Path:
     return write_infofcf_simulation(
@@ -706,6 +840,12 @@ def _simulation(
         spot_price=_block_price,
         generation=generation,
         probabilities=probabilities,
+        lanes=[
+            (plant.thermal_id, *plant.delivery)
+            for plant in plants
+            if plant.delivery is not None
+        ],
+        decision=decision,
     )
 
 
@@ -720,6 +860,7 @@ def _build(
         buses=_CASE_BUSES,
         travel_time_codes=(),
         gnl_plants=plants,
+        gnl_block_hours=_BUILD_MONTH_HOURS,
         submarket_codes=_SUBMARKET_CODES,
     )
 
@@ -757,7 +898,8 @@ class TestBuildInfofcf:
         decoded = read_infofcf(outcome.data)
         assert len(decoded.benfut) == len(_CASE_BUSES) * len(_BUILD_STAGES)
         assert {r.cmo for r in decoded.benfut} == {175.0}
-        assert decoded.gterf == (Gterf(86, 2, 1, 50.0), Gterf(86, 2, 2, 50.0))
+        assert decoded.durpat == (Durpat(2, 1, 200.0), Durpat(2, 2, 544.0))
+        assert decoded.gterf == (Gterf(86, 2, 1, 350.0), Gterf(86, 2, 2, 350.0))
         assert outcome.gnl_variation == ()
         assert outcome.ptoper is not None
         first_day = int(_BUILD_STAGES[0].start_date[-2:])
@@ -817,37 +959,81 @@ class TestBuildInfofcf:
         assert outcome.gaps.problems == (f"{_SUMMARY} is missing",)
         assert diagnostics == []
 
-    def test_negative_gnl_generation_leaves_infofcf_unwritten(
+    def test_negative_gnl_decision_leaves_infofcf_unwritten(
         self, tmp_path: Path
     ) -> None:
-        negative = _build(_simulation(tmp_path / "a", generation=lambda *_: -0.01))
-        rounds_to_zero = _build(
-            _simulation(tmp_path / "b", generation=lambda *_: -0.004)
-        )
+        negative = _build(_simulation(tmp_path / "a", decision=lambda *_: -0.01))
+        rounds_to_zero = _build(_simulation(tmp_path / "b", decision=lambda *_: -0.004))
 
         assert negative.content is None
         assert negative.data is None
         assert negative.ptoper is None
         assert negative.gaps.problems == (
             "GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
-            " in the first study stage",
-            *(
-                f"GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
-                f" in block {block}"
-                for block in (0, 1)
-            ),
+            " decided for the delivery from 2026-08-08 to 2026-08-15",
         )
         assert rounds_to_zero.data is not None
         assert {g.mw for g in read_infofcf(rounds_to_zero.data).gterf} == {0.0}
 
-    def test_varying_generation_is_reported(self, tmp_path: Path) -> None:
+    def test_varying_decision_is_reported(self, tmp_path: Path) -> None:
+        outcome = _build(
+            _simulation(tmp_path, decision=lambda scenario, _: 10.0 + 10.0 * scenario)
+        )
+
+        assert outcome.gnl_variation == (
+            GnlVariation(86, "G86", _WEEK, 15.0, 10.0, 20.0),
+        )
+        assert outcome.data is not None
+        assert {g.mw for g in read_infofcf(outcome.data).gterf} == {15.0}
+
+    def test_gterf_ignores_the_generation_after_the_first_stage(
+        self, tmp_path: Path
+    ) -> None:
         def generation(scenario: int, stage: int, block: int, thermal: int) -> float:
-            return 10.0 + 10.0 * scenario if block == 0 else 15.0
+            return 50.0 if stage == 0 else 10.0 + 10.0 * scenario + block
 
         outcome = _build(_simulation(tmp_path, generation=generation))
 
-        assert outcome.gnl_variation == (GnlVariation(86, "G86", 0, 15.0, 10.0, 20.0),)
         assert outcome.data is not None
+        assert {g.mw for g in read_infofcf(outcome.data).gterf} == {350.0}
+        assert outcome.gnl_variation == ()
+
+    def test_missing_lane_leaves_infofcf_unwritten(self, tmp_path: Path) -> None:
+        output = _simulation(
+            tmp_path, plants=(_plant(86, 0, thermal_id=_GNL, delivery=None),)
+        )
+
+        outcome = _build(output)
+
+        assert outcome.data is None
+        assert outcome.gaps.missing == (MissingValues(_LANES, _GNL, 0, None, (0, 1)),)
+
+    def test_unreadable_lanes_give_the_reason(self, tmp_path: Path) -> None:
+        output = _simulation(tmp_path)
+        write_corrupt_sim_parquet(output, "anticipated_lanes")
+
+        outcome = _build(output)
+
+        (problem,) = outcome.gaps.problems
+        assert "output/simulation/anticipated_lanes" in problem
+
+    def test_plant_without_a_delivery_gets_zero_and_needs_no_lane(
+        self, tmp_path: Path
+    ) -> None:
+        plants = (
+            _plant(86, 0, thermal_id=_GNL),
+            _plant(224, 2, thermal_id=8, delivery=None),
+        )
+
+        outcome = _build(_simulation(tmp_path, plants=plants), plants=plants)
+
+        assert outcome.data is not None
+        assert read_infofcf(outcome.data).gterf == (
+            Gterf(86, 2, 1, 350.0),
+            Gterf(86, 2, 2, 350.0),
+            Gterf(224, 2, 1, 0.0),
+            Gterf(224, 2, 2, 0.0),
+        )
 
     def test_a_case_without_gnl_plants_still_builds_infofcf_but_no_ptoper(
         self, tmp_path: Path

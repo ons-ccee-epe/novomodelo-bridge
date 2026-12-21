@@ -14,6 +14,7 @@ import json
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -149,13 +150,17 @@ def write_infofcf_simulation(
     generation: Callable[[int, int, int, int], float],
     probabilities: Sequence[float] | None = None,
     status: str = "complete",
+    lanes: Sequence[tuple[int, date, date]] = (),
+    decision: Callable[[int, int], float] = lambda _scenario, _thermal: 0.0,
 ) -> Path:
     """Write a simulation with a price per bus and a generation per GNL thermal
     for every scenario, stage and block, and return the case's ``output/``.
 
     *stage_blocks* is as in :func:`write_stages_json`. *spot_price* and
     *generation* take ``(scenario, stage, block, entity)``. *probabilities*
-    follow *scenarios*, and are null when omitted.
+    follow *scenarios*, and are null when omitted. Each ``(thermal, start,
+    end)`` of *lanes* gets, in every scenario, an anticipated lane decided in
+    the first stage for that delivery, of ``decision(scenario, thermal)`` MW.
     """
     case_dir.mkdir(parents=True, exist_ok=True)
     write_stages_json(case_dir, stage_blocks)
@@ -199,6 +204,24 @@ def write_infofcf_simulation(
                 for thermal_id in gnl_thermal_ids
             ],
         )
+        if lanes:
+            write_sim_entity_partition(
+                output,
+                "anticipated_lanes",
+                scenario,
+                [
+                    {
+                        "stage_id": min(stage_blocks),
+                        "node_id": 0,
+                        "thermal_id": thermal_id,
+                        "deposited_decision_mw": decision(scenario, thermal_id),
+                        "carried_committed_mw": decision(scenario, thermal_id),
+                        "delivery_start_date": start,
+                        "delivery_end_date": end,
+                    }
+                    for thermal_id, start, end in lanes
+                ],
+            )
     _write_json(
         output / "simulation" / "metadata.json",
         {"status": status, "scenarios": {"failed": 0}},

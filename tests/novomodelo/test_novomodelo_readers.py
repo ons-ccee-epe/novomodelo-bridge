@@ -42,6 +42,7 @@ from novomodelo_bridge.novomodelo.readers import (
     hydro_home_bus,
     inflow_non_negativity_method,
     novomodelo_software_version,
+    read_novomodelo_anticipated_lanes,
     read_novomodelo_block_hours,
     read_novomodelo_bus_aggregates,
     read_novomodelo_bus_block_prices,
@@ -4565,3 +4566,87 @@ class TestThermalBlockGeneration:
             read_novomodelo_thermal_block_generation(out)
 
         assert str(out / "simulation" / "thermals") in str(raised.value)
+
+
+class TestAnticipatedLanes:
+    SCHEMA = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "delivery_start_date": pl.Date,
+            "delivery_end_date": pl.Date,
+            "deposited_decision_mw": pl.Float64,
+        }
+    )
+
+    @staticmethod
+    def _row(thermal_id: int, decision_mw: float | str | None) -> dict[str, object]:
+        return {
+            "stage_id": 0,
+            "node_id": 0,
+            "thermal_id": thermal_id,
+            "deposited_decision_mw": decision_mw,
+            "carried_committed_mw": decision_mw,
+            "delivery_start_date": date(2026, 8, 8),
+            "delivery_end_date": date(2026, 8, 15),
+        }
+
+    def test_returns_each_decision_with_its_delivery(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "anticipated_lanes",
+                scenario,
+                [self._row(95, 350.0 + scenario), self._row(96, None)],
+            )
+
+        frame = read_novomodelo_anticipated_lanes(out)
+
+        assert frame.schema == self.SCHEMA
+        week = (date(2026, 8, 8), date(2026, 8, 15))
+        assert frame.sort("scenario_id", "thermal_id").rows() == [
+            (0, 0, 95, *week, 350.0),
+            (0, 0, 96, *week, None),
+            (1, 0, 95, *week, 351.0),
+            (1, 0, 96, *week, None),
+        ]
+
+    def test_absent_entity_is_empty(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        frame = read_novomodelo_anticipated_lanes(out)
+
+        assert frame.is_empty()
+        assert frame.schema == self.SCHEMA
+
+    def test_missing_column_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        row = self._row(95, 350.0)
+        del row["deposited_decision_mw"]
+        write_sim_entity_partition(out, "anticipated_lanes", 0, [row])
+
+        with pytest.raises(
+            NovomodeloReadError, match="deposited_decision_mw"
+        ) as raised:
+            read_novomodelo_anticipated_lanes(out)
+
+        assert str(out / "simulation" / "anticipated_lanes") in str(raised.value)
+
+    def test_corrupt_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_corrupt_sim_parquet(out, "anticipated_lanes")
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_anticipated_lanes(out)
+
+        assert str(out / "simulation" / "anticipated_lanes") in str(raised.value)
+
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(out, "anticipated_lanes", 0, [self._row(95, "n/a")])
+
+        with pytest.raises(NovomodeloReadError, match="anticipated lane rows"):
+            read_novomodelo_anticipated_lanes(out)

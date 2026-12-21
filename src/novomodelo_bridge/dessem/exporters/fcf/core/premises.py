@@ -193,17 +193,19 @@ P18 = (
 P19 = (
     "P19: infofcf.dat's MAPFCF TVIAG lists mapcut's travel-time plants in VI "
     "order; MAPFCF SISGNL holds one record per (SB submarket, NL lag) of the "
-    "GNL plants, in the order of each pair's first plant, with the last study "
-    "stage's block count; MAPFCF DURPAT repeats, per SISGNL, the hours of each "
-    "block of the last study stage from stages.json, never "
-    "post_study_stages.json."
+    "GNL plants, in the order of each pair's first plant, with the block count "
+    "of the month after the study; MAPFCF DURPAT repeats, per SISGNL, the hours "
+    "of each block of that month, the hours mapcut reg 9 carries (P12)."
 )
 
 P20 = (
-    "P20: each FCFFIX USIT GTERF value is the probability-weighted mean over "
-    "the simulation scenarios of the GNL plant's generation in MW in that "
-    "block of the last study stage; a warning lists the blocks whose minimum "
-    "and maximum differ at 2 decimals."
+    "P20: each FCFFIX USIT GTERF value is the GNL plant's generation in MW the "
+    "first study stage decides for the delivery whose coefficient the cuts "
+    "carry (P14), read from the simulation's anticipated lanes: the "
+    "probability-weighted mean over the scenarios, written on every block of "
+    "the plant, since novomodelo decides one value per delivery. A plant the "
+    "policy holds no such delivery for gets 0.0. A warning lists the plants "
+    "whose minimum and maximum differ at 2 decimals."
 )
 
 P21 = (

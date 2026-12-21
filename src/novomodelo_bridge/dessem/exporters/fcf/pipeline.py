@@ -45,6 +45,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.cross_check import (
     reject_pair,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
+    GnlDelivery,
     GnlPlant,
     GnlVariation,
     InfofcfOutcome,
@@ -367,7 +368,8 @@ def _emit_gnl_delivery_missing(
             title=f"GNL delivery missing from the policy ({len(rows)})",
             summary=(
                 "The listed GNL plants have no coefficient for the delivery they "
-                "commit in the case's first stage, so their cuts carry 0.0 for GNL."
+                "commit in the case's first stage, so their cuts carry 0.0 for GNL "
+                "and infofcf.dat, when written, gives them an FCFFIX GTERF of 0.00."
             ),
             table=DiagnosticTable(
                 columns=[
@@ -855,6 +857,8 @@ def _build_infofcf(
     travel_time: tuple[TravelTimePlant, ...],
     gnl_thermals: Sequence[ThermalInfo],
     gnl_lags: Sequence[int],
+    gnl_deliveries: GnlDeliveries,
+    gnl_patamar_hours: Sequence[float],
 ) -> InfofcfOutcome:
     submarket_buses = select_submarket_buses(inputs.buses)
     return build_infofcf(
@@ -869,11 +873,17 @@ def _build_infofcf(
                 thermal_id=thermal.id,
                 bus_id=thermal.bus_id,
                 lag=lag,
+                delivery=None if slot is None else GnlDelivery(slot.start, slot.end),
             )
-            for thermal, plant, lag in zip(
-                gnl_thermals, source.gnl_thermals, gnl_lags, strict=True
+            for thermal, plant, lag, slot in zip(
+                gnl_thermals,
+                source.gnl_thermals,
+                gnl_lags,
+                gnl_deliveries.slots,
+                strict=True,
             )
         ),
+        gnl_block_hours=gnl_patamar_hours,
         submarket_codes={
             bus.id: submarket_for_bus(bus.id, case_ids) for bus in submarket_buses
         },
@@ -966,10 +976,26 @@ def _plan_export(
         committed_costs = gnl_committed_costs(
             inputs.stages, gnl_thermals, inputs.past_anticipated_commitments
         )
+        n_patamares = assert_uniform_blocks(tuple(len(s.blocks) for s in inputs.stages))
+        gnl_patamar_hours = (
+            month_after_study_block_hours(
+                inputs.stages, medium_term_stages, n_patamares
+            )
+            if gnl_thermals
+            else ()
+        )
 
     with progress.step("assemble infofcf.dat", 4):
         infofcf = _build_infofcf(
-            case_dir, inputs, source, case_ids, travel_time, gnl_thermals, gnl_lags
+            case_dir,
+            inputs,
+            source,
+            case_ids,
+            travel_time,
+            gnl_thermals,
+            gnl_lags,
+            gnl_deliveries,
+            gnl_patamar_hours,
         )
 
     with progress.step("emit ECO CSVs", 5):
@@ -1013,16 +1039,6 @@ def _plan_export(
             submarket_for_bus(t.bus_id, case_ids) for t in gnl_thermals
         )
         _emit_gnl_submarket_repeated(gnl_submarket_codes, source.gnl_thermals)
-
-        # Uniform blocks for P3/NCOEF
-        n_patamares = assert_uniform_blocks(tuple(len(s.blocks) for s in inputs.stages))
-        gnl_patamar_hours = (
-            month_after_study_block_hours(
-                inputs.stages, medium_term_stages, n_patamares
-            )
-            if gnl_thermals
-            else ()
-        )
 
         offsets = cortdeco_block_offsets(
             n_uhes=len(hydro_codes),
@@ -1173,7 +1189,7 @@ def _emit_infofcf_unwritten(
                     value.file,
                     value.entity_id,
                     value.stage_id,
-                    value.block_id,
+                    "-" if value.block_id is None else value.block_id,
                     ", ".join(str(scenario) for scenario in value.scenarios),
                 ]
                 for value in gaps.missing
@@ -1210,7 +1226,7 @@ def _emit_infofcf_unwritten(
 
 
 def _emit_gnl_generation_varies(variation: Sequence[GnlVariation]) -> None:
-    """Report the GNL blocks whose generation differs between the scenarios."""
+    """Report the GNL plants whose decided delivery differs between the scenarios."""
     if not variation:
         return
     emit(
@@ -1220,16 +1236,17 @@ def _emit_gnl_generation_varies(variation: Sequence[GnlVariation]) -> None:
             category="FCF export",
             title=f"GNL generation varies across scenarios ({len(variation)})",
             summary=(
-                "The listed GNL plants generate differently across the simulation "
-                "scenarios in the last study stage, so infofcf.dat's FCFFIX GTERF "
-                "records carry the probability-weighted mean, and DESSEM sees one "
-                "value where the scenarios differ."
+                "The listed GNL plants decide a different generation across the "
+                "simulation scenarios for the delivery the first study stage "
+                "commits, so infofcf.dat's FCFFIX GTERF records carry the "
+                "probability-weighted mean, and DESSEM sees one value where the "
+                "scenarios differ."
             ),
             table=DiagnosticTable(
                 columns=[
                     "Code",
                     "Name",
-                    "Block",
+                    "Delivery",
                     "Mean (MW)",
                     "Min (MW)",
                     "Max (MW)",
@@ -1238,15 +1255,14 @@ def _emit_gnl_generation_varies(variation: Sequence[GnlVariation]) -> None:
                     [
                         plant.code,
                         plant.name,
-                        plant.block_id,
+                        f"{plant.delivery.start} to {plant.delivery.end}",
                         format_fixed(plant.mean),
                         format_fixed(plant.minimum),
                         format_fixed(plant.maximum),
                     ]
                     for plant in variation
                 ],
-                justify=["right", "left", "right", "right", "right", "right"],
-                caption="Stage and block ids are 0-based.",
+                justify=["right", "left", "left", "right", "right", "right"],
             ),
         ),
         logger=_LOG,

@@ -1214,6 +1214,39 @@ def read_novomodelo_thermal_block_generation(
         ) from exc
 
 
+def read_novomodelo_anticipated_lanes(novomodelo_output_dir: Path) -> pl.DataFrame:
+    """Novomodelo's anticipated-thermal decisions for deliveries after the study,
+    in MW per (scenario, deciding stage, thermal, delivery); empty when absent.
+
+    The delivery end date is exclusive.
+    """
+    schema = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "delivery_start_date": pl.Date,
+            "delivery_end_date": pl.Date,
+            "deposited_decision_mw": pl.Float64,
+        }
+    )
+    lf = scan_simulation_entity(novomodelo_output_dir, "anticipated_lanes")
+    if lf is None:
+        return pl.DataFrame(schema=schema)
+    sim_dir = novomodelo_output_dir / "simulation" / "anticipated_lanes"
+    missing = [c for c in schema if c not in lf.collect_schema().names()]
+    if missing:
+        raise NovomodeloReadError(
+            f"The anticipated lane rows in {sim_dir} lack {', '.join(missing)}"
+        )
+    try:
+        return lf.select(list(schema)).collect().cast(schema)
+    except Exception as exc:
+        raise NovomodeloReadError(
+            f"Failed to read the anticipated lane rows in {sim_dir}"
+        ) from exc
+
+
 def read_novomodelo_hydro_total_flows(
     novomodelo_output_dir: Path,
     novomodelo_hydro_means: pl.DataFrame,
