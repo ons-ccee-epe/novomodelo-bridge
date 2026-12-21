@@ -33,7 +33,6 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BusInfo,
     StageInfo,
 )
-from novomodelo_bridge.dessem.exporters.fcf.core.mapper import MappingError
 from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
     Ptoper,
     render_ptoper,
@@ -274,41 +273,11 @@ def gnl_block_values(
     }
 
 
-def submarket_codes(
-    buses: Sequence[BusInfo], sb_codes: Sequence[int], sb_names: Sequence[str]
-) -> dict[int, int]:
-    """Each bus's submarket code: bus *i* is the deck's *i*-th SB record.
-
-    *buses* are the case's buses without the fictitious IV bus, and the names
-    must agree so a reordered case cannot take another submarket's code.
-
-    Raises:
-        MappingError: a bus has no SB record or a different name.
-    """
-    codes: dict[int, int] = {}
-    for bus in buses:
-        if bus.id >= len(sb_codes):
-            raise MappingError(
-                f"bus {bus.id} ({bus.name!r}) has no SB record in the deck, which "
-                f"lists {counted(len(sb_codes), 'submarket')}; export from the deck "
-                "the case was converted from"
-            )
-        if bus.name.strip() != sb_names[bus.id]:
-            raise MappingError(
-                f"bus {bus.id} is {bus.name!r} in the case but SB record "
-                f"{bus.id + 1} in the deck is {sb_names[bus.id]!r}; export from the "
-                "deck the case was converted from"
-            )
-        codes[bus.id] = sb_codes[bus.id]
-    return codes
-
-
 def assemble_infofcf(
     *,
     stages: Sequence[StageInfo],
     buses: Sequence[BusInfo],
-    sb_codes: Sequence[int],
-    sb_names: Sequence[str],
+    submarket_codes: Mapping[int, int],
     travel_time_codes: Sequence[int],
     gnl_plants: Sequence[GnlPlant],
     gnl_values: Mapping[tuple[int, int], GnlBlockValue],
@@ -316,21 +285,20 @@ def assemble_infofcf(
 ) -> InfofcfContent:
     """The records of ``infofcf.dat``, with the values unrounded.
 
-    *buses* exclude the fictitious IV bus; see :func:`submarket_codes`.
-    *gnl_plants* ascend by code. *gnl_values* is keyed ``(thermal_id,
-    block_id)`` as :func:`gnl_block_values` returns it, and *bus_spot_prices*
-    ``(bus_id, stage_id)``, the means of the simulation's spot prices; both
+    *buses* exclude the fictitious IV bus, and *submarket_codes* maps each of
+    them to its deck's `SB` code (premise P6). *gnl_plants* ascend by code.
+    *gnl_values* is keyed ``(thermal_id, block_id)`` as
+    :func:`gnl_block_values` returns it, and *bus_spot_prices* ``(bus_id,
+    stage_id)``, the means of the simulation's spot prices; both
     must hold every key the records need, as :func:`check_simulation`
     guarantees. BENFUT covers every stage; SISGNL, DURPAT and GTERF use the
     last stage's blocks.
 
     Raises:
-        MappingError: see :func:`submarket_codes`.
         ValueError: *gnl_values* or *bus_spot_prices* lacks a key.
     """
-    codes = submarket_codes(buses, sb_codes, sb_names)
     last_blocks = stages[-1].blocks
-    pairs = dict.fromkeys((codes[p.bus_id], p.lag) for p in gnl_plants)
+    pairs = dict.fromkeys((submarket_codes[p.bus_id], p.lag) for p in gnl_plants)
     sisgnl = tuple(Sisgnl(sb, lag, len(last_blocks)) for sb, lag in pairs)
     durpat = tuple(
         Durpat(s.lag, position, block.hours)
@@ -349,7 +317,7 @@ def assemble_infofcf(
     )
     benfut = tuple(
         Benfut(
-            codes[bus.id],
+            submarket_codes[bus.id],
             position,
             _lookup(bus_spot_prices, (bus.id, stage.id), "bus_spot_prices"),
         )
@@ -472,8 +440,7 @@ def build_infofcf(
     buses: Sequence[BusInfo],
     travel_time_codes: Sequence[int],
     gnl_plants: Sequence[GnlPlant],
-    sb_codes: Sequence[int],
-    sb_names: Sequence[str],
+    submarket_codes: Mapping[int, int],
 ) -> InfofcfOutcome:
     """The bytes of ``infofcf.dat`` and ``ptoper.dat`` from the case's
     ``output/`` directory.
@@ -481,12 +448,11 @@ def build_infofcf(
     A simulation that is absent, unreadable, incomplete, or whose GNL mean
     generation writes as negative in the first stage or in a block of the last
     leaves both files unwritten: the outcome then has no content and says why
-    in ``gaps``. The submarket and width refusals
-    apply only to a usable simulation. *buses* exclude the fictitious IV bus
-    and *gnl_plants* ascend by code; see :func:`assemble_infofcf`.
+    in ``gaps``. The width refusal applies only to a usable simulation;
+    *buses*, *submarket_codes* and *gnl_plants* are as :func:`assemble_infofcf`
+    takes them.
 
     Raises:
-        MappingError: see :func:`submarket_codes`.
         LayoutError: a value does not fit its column in the file.
     """
     grid = ExpectedGrid(
@@ -543,8 +509,7 @@ def build_infofcf(
     content = assemble_infofcf(
         stages=stages,
         buses=buses,
-        sb_codes=sb_codes,
-        sb_names=sb_names,
+        submarket_codes=submarket_codes,
         travel_time_codes=travel_time_codes,
         gnl_plants=gnl_plants,
         gnl_values=gnl_values,

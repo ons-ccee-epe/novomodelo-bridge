@@ -25,7 +25,6 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     check_simulation,
     gnl_block_values,
     ptoper_generation,
-    submarket_codes,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
     Benfut,
@@ -41,7 +40,6 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BusInfo,
     StageInfo,
 )
-from novomodelo_bridge.dessem.exporters.fcf.core.mapper import MappingError
 from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
     Ptoper,
     read_ptoper,
@@ -414,8 +412,7 @@ class TestGnlBlockValues:
 _CASE_BUSES = tuple(
     BusInfo(i, name) for i, name in enumerate(["SE", "S", "NE", "N", "FC"])
 )
-_SB_NAMES = ["SE", "S", "NE", "N", "FC"]
-_SB_CODES = [1, 2, 3, 4, 11]
+_SUBMARKET_CODES = {0: 1, 1: 2, 2: 3, 3: 4, 4: 11}
 
 
 def _study_stage(
@@ -459,8 +456,6 @@ def _gnl_values(*thermal_ids: int) -> dict[tuple[int, int], GnlBlockValue]:
 def _assemble(
     *,
     stages: Sequence[StageInfo] = _STAGES,
-    sb_codes: Sequence[int] = _SB_CODES,
-    sb_names: Sequence[str] = _SB_NAMES,
     travel_time_codes: Sequence[int] = (),
     gnl_plants: Sequence[GnlPlant] = (),
     gnl_values: Mapping[tuple[int, int], GnlBlockValue] | None = None,
@@ -469,8 +464,7 @@ def _assemble(
     return assemble_infofcf(
         stages=stages,
         buses=_CASE_BUSES,
-        sb_codes=sb_codes,
-        sb_names=sb_names,
+        submarket_codes=_SUBMARKET_CODES,
         travel_time_codes=travel_time_codes,
         gnl_plants=gnl_plants,
         gnl_values={} if gnl_values is None else gnl_values,
@@ -575,22 +569,6 @@ class TestAssemble:
         assert content.gterf[0].mw == 1 / 3
         assert content.benfut[0].cmo == 2 / 3
 
-    def test_bus_without_sb_code_raises(self) -> None:
-        with pytest.raises(MappingError, match="bus 4") as error:
-            _assemble(sb_codes=_SB_CODES[:4], sb_names=_SB_NAMES[:4])
-
-        assert str(error.value).endswith(
-            "; export from the deck the case was converted from"
-        )
-
-    def test_bus_name_differing_from_sb_raises(self) -> None:
-        with pytest.raises(MappingError, match="bus 4.*'FC'.*'NO'") as error:
-            _assemble(sb_names=[*_SB_NAMES[:4], "NO"])
-
-        assert str(error.value).endswith(
-            "; export from the deck the case was converted from"
-        )
-
     def test_missing_gnl_value_raises(self) -> None:
         with pytest.raises(ValueError, match=r"gnl_values.*\(86, 2\)"):
             _assemble(
@@ -604,22 +582,6 @@ class TestAssemble:
 
         with pytest.raises(ValueError, match=r"bus_spot_prices.*\(2, 1\)"):
             _assemble(bus_spot_prices=prices)
-
-
-class TestSubmarketCodes:
-    """Test the pairing of case buses with the deck's SB records."""
-
-    def test_bus_takes_the_code_at_its_position(self) -> None:
-        assert submarket_codes(_CASE_BUSES, _SB_CODES, _SB_NAMES) == {
-            0: 1,
-            1: 2,
-            2: 3,
-            3: 4,
-            4: 11,
-        }
-
-    def test_case_name_is_compared_stripped(self) -> None:
-        assert submarket_codes([BusInfo(0, "SE ")], [1], ["SE"]) == {0: 1}
 
 
 def _flat_values(
@@ -750,8 +712,6 @@ def _simulation(
 def _build(
     output_dir: Path,
     *,
-    sb_codes: Sequence[int] = _SB_CODES,
-    sb_names: Sequence[str] = _SB_NAMES,
     plants: Sequence[GnlPlant] = _BUILD_PLANTS,
 ) -> InfofcfOutcome:
     return build_infofcf(
@@ -760,8 +720,7 @@ def _build(
         buses=_CASE_BUSES,
         travel_time_codes=(),
         gnl_plants=plants,
-        sb_codes=sb_codes,
-        sb_names=sb_names,
+        submarket_codes=_SUBMARKET_CODES,
     )
 
 
@@ -880,17 +839,6 @@ class TestBuildInfofcf:
         )
         assert rounds_to_zero.data is not None
         assert {g.mw for g in read_infofcf(rounds_to_zero.data).gterf} == {0.0}
-
-    def test_sb_refusal_applies_only_to_a_usable_simulation(
-        self, tmp_path: Path
-    ) -> None:
-        four = {"sb_codes": _SB_CODES[:4], "sb_names": _SB_NAMES[:4]}
-
-        with pytest.raises(MappingError, match="bus 4"):
-            _build(_simulation(tmp_path / "complete"), **four)
-
-        outcome = _build(_incomplete(tmp_path / "incomplete"), **four)
-        assert outcome.data is None
 
     def test_varying_generation_is_reported(self, tmp_path: Path) -> None:
         def generation(scenario: int, stage: int, block: int, thermal: int) -> float:

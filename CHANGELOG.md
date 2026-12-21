@@ -73,9 +73,6 @@ links are cobre-bridge's.
   `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
   exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
   to a new one.
-- **`export dessem` refuses a case with simulation output whose buses do not
-  match the deck's `SB` records**; export from the deck the case was converted
-  from.
 - **`export dessem` exports a single-stage case with GNL plants**, which it
   refused before.
 

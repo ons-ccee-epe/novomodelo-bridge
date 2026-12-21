@@ -185,10 +185,9 @@ P17 = (
 )
 
 P18 = (
-    "P18: infofcf.dat numbers submarkets with the source deck's SB codes: case "
-    "bus i is the i-th SB record and must carry its name; bus 5 (IV) is left "
-    "out. A bus without a matching SB record refuses the export. mapcut's GNL "
-    "submarkets still follow P6."
+    "P18: infofcf.dat numbers submarkets as mapcut does (P6): each case bus "
+    "takes the SB code of the deck subsystem of the same name; the IV bus is "
+    "left out."
 )
 
 P19 = (

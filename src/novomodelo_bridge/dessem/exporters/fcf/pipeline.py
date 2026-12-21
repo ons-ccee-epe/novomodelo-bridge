@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from novomodelo_bridge.core.case_identity import (
+    CaseIds,
     EntityNames,
     match_policy_hydros,
     pair_by_name,
@@ -846,6 +847,39 @@ class _ExportPlan:
     infofcf: InfofcfOutcome
 
 
+def _build_infofcf(
+    case_dir: Path,
+    inputs: CaseInputs,
+    source: SourceDeck,
+    case_ids: CaseIds,
+    travel_time: tuple[TravelTimePlant, ...],
+    gnl_thermals: Sequence[ThermalInfo],
+    gnl_lags: Sequence[int],
+) -> InfofcfOutcome:
+    submarket_buses = select_submarket_buses(inputs.buses)
+    return build_infofcf(
+        case_dir / "output",
+        stages=inputs.stages,
+        buses=submarket_buses,
+        travel_time_codes=tuple(plant.code for plant in travel_time),
+        gnl_plants=tuple(
+            GnlPlant(
+                code=plant.code,
+                name=plant.name,
+                thermal_id=thermal.id,
+                bus_id=thermal.bus_id,
+                lag=lag,
+            )
+            for thermal, plant, lag in zip(
+                gnl_thermals, source.gnl_thermals, gnl_lags, strict=True
+            )
+        ),
+        submarket_codes={
+            bus.id: submarket_for_bus(bus.id, case_ids) for bus in submarket_buses
+        },
+    )
+
+
 def _plan_export(
     medium_term_dir: Path,
     case_dir: Path,
@@ -934,25 +968,8 @@ def _plan_export(
         )
 
     with progress.step("assemble infofcf.dat", 4):
-        infofcf = build_infofcf(
-            case_dir / "output",
-            stages=inputs.stages,
-            buses=select_submarket_buses(inputs.buses),
-            travel_time_codes=tuple(plant.code for plant in travel_time),
-            gnl_plants=tuple(
-                GnlPlant(
-                    code=plant.code,
-                    name=plant.name,
-                    thermal_id=thermal.id,
-                    bus_id=thermal.bus_id,
-                    lag=lag,
-                )
-                for thermal, plant, lag in zip(
-                    gnl_thermals, source.gnl_thermals, gnl_lags, strict=True
-                )
-            ),
-            sb_codes=source.bus_codes,
-            sb_names=source.bus_names,
+        infofcf = _build_infofcf(
+            case_dir, inputs, source, case_ids, travel_time, gnl_thermals, gnl_lags
         )
 
     with progress.step("emit ECO CSVs", 5):

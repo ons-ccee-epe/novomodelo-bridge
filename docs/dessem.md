@@ -164,15 +164,14 @@ the deck supplies only codes and order. The records, in file order:
 | `FCFFIX USIT GTERF` | For each GNL plant and load block, the plant's generation in MW in the last study stage: the probability-weighted mean over the simulation scenarios. |
 | `BENFUT` | For each study stage and submarket, the bus's spot price averaged over the load blocks by their hours and over the scenarios by their probability, in R$/MWh. |
 
-Submarkets are numbered by the deck's `SB` records: case bus `i` is the
-`i`-th `SB` record and must carry its name, and the `IV` transhipment bus is
-left out (premise P18). A case whose buses do not match is refused when it
-holds a complete simulation; export from the deck the case was converted
-from. Values are written with 2 decimals, `-0.00` as `0.00`, and a value too
-wide for its column refuses the export (premise P22). The file follows the
-layout of the `infofcf.dat` written by DECODESS, the program that hands
-DECOMP's results to DESSEM: fixed columns, CRLF line ends and the same comment
-lines. It holds no other record the DESSEM manual describes.
+Submarkets are numbered by the deck's `SB` codes, as in `mapcut`: each case
+bus takes the code of the deck subsystem of the same name, and the `IV`
+transhipment bus is left out (premise P18). Values are written with 2
+decimals, `-0.00` as `0.00`, and a value too wide for its column refuses the
+export (premise P22). The file follows the layout of the `infofcf.dat` written
+by DECODESS, the program that hands DECOMP's results to DESSEM: fixed columns,
+CRLF line ends and the same comment lines. It holds no other record the DESSEM
+manual describes.
 
 Where a GNL plant's generation in a load block differs between scenarios at 2
 decimals, the file carries the mean, and the `dessem-fcf-gnl-generation-varies`
@@ -303,7 +302,7 @@ and every export copies it into `export_manifest.json`. In brief:
 | P15 | GNL lag months are read from the deck's `NL` records; a GNL plant with no `NL` record is refused. |
 | P16 | A hydro that never enters the case's horizon is left out of `mapcut` and `cortdeco`, and each cut's intercept takes its storage coefficient times its initial storage. The export is refused unless these hydros are exactly the deck's `NW` plants, and when another plant drains into one, a cut prices a transit bucket of one, or `boundary_conditions.json` (or the deprecated `initial_conditions.json`) gives one no storage. |
 | P17 | Each cut's right-hand side is written in useful volume: its intercept takes, for every plant written to the pair, the plant's storage coefficient times its minimum storage, run-of-river plants included. A reservoir's minimum is the one in force at the end of the stage the cut's pool belongs to, from the deck's `hidr.dat` and dated `AC VOLMIN` records; a run-of-river plant's is its `reservoir.min_storage_hm3` in `system/hydros.json`. The coefficients are unchanged, and the hydros P16 leaves out take no such term. The export is refused when the deck holds another number of stages than the case. |
-| P18 | `infofcf.dat` numbers submarkets with the deck's `SB` codes: case bus `i` is the `i`-th `SB` record and must carry its name, the `IV` bus is left out, and a bus without a matching `SB` record refuses the export. |
+| P18 | `infofcf.dat` numbers submarkets as `mapcut` does (P6): each case bus takes the `SB` code of the deck subsystem of the same name, and the `IV` bus is left out. |
 | P19 | `MAPFCF TVIAG` lists `mapcut`'s travel-time plants in `VI` order; `MAPFCF SISGNL` holds one record per submarket and `NL` lag of the GNL plants, with the last study stage's load-block count; `MAPFCF DURPAT` repeats, per `SISGNL`, the hours of the last study stage's load blocks from `stages.json`. |
 | P20 | Each `FCFFIX USIT GTERF` value is the probability-weighted mean over the simulation scenarios of the GNL plant's generation in MW in that load block of the last study stage; the `dessem-fcf-gnl-generation-varies` warning lists the blocks whose minimum and maximum differ at 2 decimals. |
 | P21 | Each `BENFUT` value is the bus's simulated spot price averaged over the load blocks by their hours and over the scenarios by their probability, for every study stage. |
@@ -368,38 +367,33 @@ and every export copies it into `export_manifest.json`. In brief:
    writes carries those of an average month, 730.5 h, split by the load-block
    shares of the month after the last study stage.
 9. **`DURPAT` hours differ from `mapcut` register 9 (P12, P19).** Register 9
-   carries the load-block hours of the delivery P14 prices, the case's second
-   stage, and `DURPAT` those of the last study stage; in the pair and
-   `infofcf.dat` DECODESS writes, the two are equal. The DESSEM manual says
+   carries the load-block hours of the month after the study, from the
+   medium-term case, and `DURPAT` those of the last study stage; in the pair
+   and `infofcf.dat` DECODESS writes, the two are equal. The DESSEM manual says
    DESSEM takes these hours from `mapcut`, so `DURPAT` is not expected to
    change its result.
 10. **`GTERF` and the GNL coefficient belong to different stages (P14, P20).**
     DESSEM multiplies each `GTERF` value by the cut's GNL coefficient. The
-    coefficient prices the delivery of the case's second stage (P14) and
-    `GTERF` is the generation of the last study stage, so the deduction from
-    the cut's right-hand side combines the two.
+    coefficient prices the delivery the plant commits in the case's first
+    stage (P14) and `GTERF` is the generation of the last study stage, so the
+    deduction from the cut's right-hand side combines the two.
 11. **No mean marginal cost record in `mapcut` (P21).** A `mapcut` written by
     DECOMP holds one more record, the mean marginal cost per stage and
     submarket. The export does not write it; `infofcf.dat`'s `BENFUT` records
     carry that quantity, from the simulation's spot prices. The DESSEM manual
     says DESSEM uses `BENFUT` only with its `TRATA_TERM_TON` option, where
     `BENFUT` prevails over the value in `mapcut`.
-12. **A submarket can carry two codes (P6, P18).** `infofcf.dat` numbers
-    submarkets by their `SB` codes, and `mapcut` its GNL submarkets by bus
-    position plus one. Where the two differ, as for a fifth `SB` record with
-    code 11, which `mapcut` numbers 5, a GNL plant of that submarket carries
-    one code in `SISGNL` and another in `mapcut`.
-13. **One `SISGNL` record per submarket and lag is not confirmed (P19).** GNL
+12. **One `SISGNL` record per submarket and lag is not confirmed (P19).** GNL
     plants that share a submarket and an `NL` lag share one `SISGNL` record and
     its `DURPAT` records. The DECODESS file whose layout the export follows has
     no two GNL plants in one submarket and lag, so whether DECODESS writes one
     record for them, or one per plant, is not confirmed.
-14. **`ptoper.dat` carries one value per GNL plant (P24).** The case holds a
+13. **`ptoper.dat` carries one value per GNL plant (P24).** The case holds a
     GNL plant to its commitment for the stage, not to each load block's `GL`
     value in the DECOMP deck, so the simulated generation can differ between
     the first stage's load blocks. The file holds their hours-weighted mean,
     which `dessem-fcf-ptoper-generation-varies` reports.
-15. **The DESSEM start day is assumed (P23).** `ptoper.dat` starts on the
+14. **The DESSEM start day is assumed (P23).** `ptoper.dat` starts on the
     first study stage's start date; the export reads no DESSEM deck and
     cannot check that DESSEM's study starts there.
 

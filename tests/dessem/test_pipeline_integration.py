@@ -41,6 +41,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
     Sisgnl,
     read_infofcf,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import CaseInputs
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     COST_FIELDS,
     RECORD_SIZE,
@@ -87,6 +88,7 @@ from tests.dessem.conftest import (
 )
 from tests.novomodelo_output_builders import (
     write_corrupt_sim_parquet,
+    write_infofcf_simulation,
     write_sim_entity_partition,
 )
 
@@ -2650,37 +2652,15 @@ class TestInfofcfPlanning:
         assert EXPORT_PHASE_LABELS[12] == "Writing infofcf.dat"
         assert EXPORT_PHASE_LABELS[13] == "Writing ptoper.dat"
 
-    def test_bus_without_sb_code_refuses_the_export_before_any_write(
-        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
-    ) -> None:
-        output_dir = tmp_path / "dessem_fcf"
-
-        result, diagnostics = _run_export_on_policy(
-            simulated_case_dir,
-            synthetic_source,
-            output_dir,
-            _make_pools_dict(),
-            _make_manifest(),
-        )
-
-        assert result == 1
-        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
-        assert failed.notes == ["Failed step: assemble infofcf.dat"]
-        manifest = _exported_manifest(output_dir)
-        assert manifest["status"] == "failed"
-        assert manifest["failed_step"] == "assemble infofcf.dat"
-        assert not (output_dir / "mapcut.rv0").exists()
-        assert not (output_dir / "cortdeco.rv0").exists()
-
     def test_too_wide_value_refuses_the_export_before_any_write(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _price_every_bus_at(simulated_case_dir, 1e8)
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -2692,23 +2672,6 @@ class TestInfofcfPlanning:
         assert "BENFUT" in failed.summary
         assert not (output_dir / "mapcut.rv0").exists()
         assert not (output_dir / "cortdeco.rv0").exists()
-
-    def test_sb_codes_are_not_needed_without_a_simulation(
-        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
-    ) -> None:
-        output_dir = tmp_path / "dessem_fcf"
-
-        result, _ = _run_export_on_policy(
-            synthetic_case_dir,
-            synthetic_source,
-            output_dir,
-            _make_pools_dict(),
-            _make_manifest(),
-        )
-
-        assert result == 0
-        assert (output_dir / "mapcut.rv0").exists()
-        assert (output_dir / "cortdeco.rv0").exists()
 
 
 _INFOFCF_UNWRITTEN = "dessem-fcf-infofcf-unwritten"
@@ -2756,7 +2719,7 @@ class TestInfofcfUnwritten:
     def test_missing_simulation_writes_the_pair_only(
         self,
         request: pytest.FixtureRequest,
-        sb_source: SourceDeck,
+        synthetic_source: SourceDeck,
         tmp_path: Path,
         case_fixture: str,
         damage: Callable[[Path], None] | None,
@@ -2768,7 +2731,7 @@ class TestInfofcfUnwritten:
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
-            case_dir, sb_source, output_dir, _make_pools_dict(), _make_manifest()
+            case_dir, synthetic_source, output_dir, _make_pools_dict(), _make_manifest()
         )
 
         assert result == 0
@@ -2798,14 +2761,14 @@ class TestInfofcfUnwritten:
         assert "ptoper" not in manifest["outputs"]
 
     def test_incomplete_simulation_writes_the_pair_only(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         removed = _drop_first_bus_row(simulated_case_dir)
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -2838,7 +2801,7 @@ class TestInfofcfUnwritten:
         assert unwritten.table.caption == "Stage and block ids are 0-based."
 
     def test_force_deletes_an_earlier_infofcf_before_the_pair(
-        self, synthetic_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         earlier = _earlier_infofcf(output_dir)
@@ -2854,7 +2817,7 @@ class TestInfofcfUnwritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 synthetic_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -2870,7 +2833,7 @@ class TestInfofcfUnwritten:
         )
 
     def test_rejected_pair_leaves_no_infofcf(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         earlier = _earlier_infofcf(output_dir)
@@ -2881,7 +2844,7 @@ class TestInfofcfUnwritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 simulated_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -2900,7 +2863,7 @@ class TestInfofcfUnwritten:
     def test_failed_deletion_keeps_the_earlier_pair(
         self,
         synthetic_case_dir: Path,
-        sb_source: SourceDeck,
+        synthetic_source: SourceDeck,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -2918,7 +2881,7 @@ class TestInfofcfUnwritten:
 
         result, diagnostics = _run_export_on_policy(
             synthetic_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -2968,13 +2931,13 @@ class TestInfofcfWritten:
     """infofcf.dat is written after the pair is validated and its diagnostics are out."""
 
     def test_complete_simulation_writes_infofcf(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -2993,15 +2956,70 @@ class TestInfofcfWritten:
         assert manifest["outputs"]["infofcf"] == str(output_dir / "infofcf.dat")
         assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
 
+    def test_a_case_numbered_by_position_carries_the_sb_codes_of_its_buses(
+        self,
+        synthetic_case_dir: Path,
+        synthetic_inputs: CaseInputs,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+    ) -> None:
+        position = {1: 0, 2: 1, 3: 2, 4: 3, 11: 4, 6: 5}
+        system_dir = synthetic_case_dir / "system"
+        buses = json.loads((system_dir / "buses.json").read_text(encoding="utf-8"))
+        for bus in buses["buses"]:
+            bus["id"] = position[bus["id"]]
+        (system_dir / "buses.json").write_text(json.dumps(buses), encoding="utf-8")
+        thermals_path = system_dir / "thermals.json"
+        thermals = json.loads(thermals_path.read_text(encoding="utf-8"))
+        for thermal in thermals["thermals"]:
+            thermal["bus_id"] = position[thermal["bus_id"]]
+        thermals_path.write_text(json.dumps(thermals), encoding="utf-8")
+        stages_path = synthetic_case_dir / "stages.json"
+        stages_json = stages_path.read_text(encoding="utf-8")
+        write_infofcf_simulation(
+            synthetic_case_dir,
+            scenarios=(0,),
+            stage_blocks={
+                s.id: [(b.id, b.hours) for b in s.blocks]
+                for s in synthetic_inputs.stages
+            },
+            bus_ids=sorted(position.values()),
+            gnl_thermal_ids=[100],
+            spot_price=lambda _scenario, _stage, _block, bus: 100.0 + bus,
+            generation=lambda _scenario, _stage, _block, _thermal: 50.0,
+            probabilities=(1.0,),
+        )
+        stages_path.write_text(stages_json, encoding="utf-8")
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, _ = _run_export_on_policy(
+            synthetic_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
+        assert content.sisgnl == (Sisgnl(1, 3, 3),)
+        assert {(b.submarket, b.cmo) for b in content.benfut if b.stage == 1} == {
+            (1, 100.0),
+            (2, 101.0),
+            (3, 102.0),
+            (4, 103.0),
+            (11, 104.0),
+        }
+
     def test_pair_is_identical_with_and_without_simulation(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         with_simulation = tmp_path / "with_simulation"
         without_simulation = tmp_path / "without_simulation"
 
         result, _ = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             with_simulation,
             _make_pools_dict(),
             _make_manifest(),
@@ -3010,7 +3028,7 @@ class TestInfofcfWritten:
         shutil.rmtree(simulated_case_dir / "output" / "simulation")
         result, _ = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             without_simulation,
             _make_pools_dict(),
             _make_manifest(),
@@ -3036,7 +3054,7 @@ class TestInfofcfWritten:
     def test_read_back_mismatch_keeps_the_pair(
         self,
         simulated_case_dir: Path,
-        sb_source: SourceDeck,
+        synthetic_source: SourceDeck,
         tmp_path: Path,
         read_back: Callable[[bytes], InfofcfContent],
     ) -> None:
@@ -3048,7 +3066,7 @@ class TestInfofcfWritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 simulated_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -3076,7 +3094,7 @@ class TestInfofcfWritten:
         assert len(_with_code(diagnostics, _MAPCUT_ZEROS)) == 1
 
     def test_disk_error_keeps_the_pair(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
 
@@ -3086,7 +3104,7 @@ class TestInfofcfWritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 simulated_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -3105,13 +3123,13 @@ class TestInfofcfWritten:
         assert len(_with_code(diagnostics, _MAPCUT_ZEROS)) == 1
 
     def test_varying_generation_warns_with_min_and_max(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 20.0})
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             tmp_path / "varying",
             _make_pools_dict(),
             _make_manifest(),
@@ -3143,7 +3161,7 @@ class TestInfofcfWritten:
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             tmp_path / "equal",
             _make_pools_dict(),
             _make_manifest(),
@@ -3191,13 +3209,13 @@ class TestPtoperWritten:
     """ptoper.dat is written beside infofcf.dat, or not at all."""
 
     def test_complete_simulation_writes_ptoper(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -3215,11 +3233,11 @@ class TestPtoperWritten:
         assert list(output_dir.glob("ptoper.dat.*")) == []
 
     def test_blocks_that_generate_differently_warn_with_min_and_max(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             tmp_path / "dessem_fcf",
             _make_pools_dict(),
             _make_manifest(),
@@ -3246,14 +3264,14 @@ class TestPtoperWritten:
         assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
 
     def test_equal_generation_writes_ptoper_without_a_warning(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 10.0})
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -3266,14 +3284,14 @@ class TestPtoperWritten:
         assert data.endswith(b"F" + b" " * 14 + b"10.")
 
     def test_unusable_simulation_leaves_both_files_unwritten(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _corrupt_bus_partition(simulated_case_dir)
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -3288,14 +3306,14 @@ class TestPtoperWritten:
         assert "ptoper" not in _exported_manifest(output_dir)["outputs"]
 
     def test_gnl_rows_missing_at_the_first_stage_leave_both_files_unwritten(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _drop_stage_zero_gnl_rows(simulated_case_dir)
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -3311,14 +3329,14 @@ class TestPtoperWritten:
         ]
 
     def test_negative_first_stage_mean_leaves_both_files_unwritten(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _generate_gnl_at(simulated_case_dir, {0: -5.0, 1: -5.0})
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            sb_source,
+            synthetic_source,
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -3334,7 +3352,7 @@ class TestPtoperWritten:
         ) in unwritten.notes
 
     def test_force_deletes_an_earlier_ptoper_before_the_pair(
-        self, synthetic_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         earlier = _earlier_ptoper(output_dir)
@@ -3350,7 +3368,7 @@ class TestPtoperWritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 synthetic_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -3363,7 +3381,7 @@ class TestPtoperWritten:
         assert unwritten.notes[-1] == _STALE_PTOPER_NOTE
 
     def test_rejected_pair_leaves_no_ptoper(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         earlier = _earlier_ptoper(output_dir)
@@ -3374,7 +3392,7 @@ class TestPtoperWritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 simulated_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -3395,7 +3413,7 @@ class TestPtoperWritten:
     def test_failed_ptoper_read_back_keeps_the_pair_and_infofcf(
         self,
         simulated_case_dir: Path,
-        sb_source: SourceDeck,
+        synthetic_source: SourceDeck,
         tmp_path: Path,
         read_back: Callable[[bytes], tuple[Ptoper, ...]],
     ) -> None:
@@ -3407,7 +3425,7 @@ class TestPtoperWritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 simulated_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -3435,7 +3453,7 @@ class TestPtoperWritten:
         assert _with_code(diagnostics, _PTOPER_VARIES) == []
 
     def test_ptoper_oserror_leaves_no_ptoper_file(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
 
@@ -3445,7 +3463,7 @@ class TestPtoperWritten:
         ):
             result, diagnostics = _run_export_on_policy(
                 simulated_case_dir,
-                sb_source,
+                synthetic_source,
                 output_dir,
                 _make_pools_dict(),
                 _make_manifest(),
@@ -3461,14 +3479,14 @@ class TestPtoperWritten:
         assert "ptoper.dat.rejected" not in json.dumps(failed.to_dict())
 
     def test_case_without_gnl_plants_writes_infofcf_and_no_ptoper(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _rewrite_gnl_lead(simulated_case_dir, None)
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            replace(sb_source, gnl_thermals=()),
+            replace(synthetic_source, gnl_thermals=()),
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -3485,7 +3503,7 @@ class TestPtoperWritten:
         assert _with_code(diagnostics, _PTOPER_REMOVED) == []
 
     def test_case_without_gnl_plants_reports_the_earlier_ptoper_it_deleted(
-        self, simulated_case_dir: Path, sb_source: SourceDeck, tmp_path: Path
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _rewrite_gnl_lead(simulated_case_dir, None)
         output_dir = tmp_path / "dessem_fcf"
@@ -3493,7 +3511,7 @@ class TestPtoperWritten:
 
         result, diagnostics = _run_export_on_policy(
             simulated_case_dir,
-            replace(sb_source, gnl_thermals=()),
+            replace(synthetic_source, gnl_thermals=()),
             output_dir,
             _make_pools_dict(),
             _make_manifest(),
@@ -3586,7 +3604,7 @@ class TestExportDiagnostics:
     def test_export_emits_no_report_diagnostic(
         self,
         request: pytest.FixtureRequest,
-        sb_source: SourceDeck,
+        synthetic_source: SourceDeck,
         tmp_path: Path,
         case_fixture: str,
         damage: Callable[[Path], object] | None,
@@ -3598,7 +3616,7 @@ class TestExportDiagnostics:
         output_dir = tmp_path / "dessem_fcf"
 
         result, diagnostics = _run_export_on_policy(
-            case_dir, sb_source, output_dir, _make_pools_dict(), _make_manifest()
+            case_dir, synthetic_source, output_dir, _make_pools_dict(), _make_manifest()
         )
 
         assert result == 0

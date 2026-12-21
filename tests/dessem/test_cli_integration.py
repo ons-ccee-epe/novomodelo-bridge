@@ -118,16 +118,6 @@ class TestExportDessemCli:
         ):
             yield synthetic_source.directory
 
-    @pytest.fixture
-    def sb_deck_dir(self, sb_source: SourceDeck) -> Iterator[Path]:
-        """A deck directory whose reading yields `sb_source`."""
-        sb_source.directory.mkdir()
-        with patch(
-            "novomodelo_bridge.cli.export.read_source_deck",
-            return_value=sb_source,
-        ):
-            yield sb_source.directory
-
     def test_help_shows_command(self, dumb_terminal: None) -> None:
         """Test that help shows the dessem command."""
         result = runner.invoke(app, ["export", "--help"])
@@ -639,7 +629,7 @@ class TestExportDessemCli:
     def test_json_infofcf_failure_emits_one_error_verdict(
         self,
         simulated_case_dir: Path,
-        sb_deck_dir: Path,
+        deck_dir: Path,
         tmp_path: Path,
         medium_term_dir: Path,
     ) -> None:
@@ -654,7 +644,7 @@ class TestExportDessemCli:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             result = self._invoke_json(
-                medium_term_dir, sb_deck_dir, simulated_case_dir, tmp_path / "output"
+                medium_term_dir, deck_dir, simulated_case_dir, tmp_path / "output"
             )
 
         assert result.exit_code == 1
@@ -668,7 +658,7 @@ class TestExportDessemCli:
     def test_json_ptoper_failure_emits_one_error_verdict(
         self,
         simulated_case_dir: Path,
-        sb_deck_dir: Path,
+        deck_dir: Path,
         tmp_path: Path,
         medium_term_dir: Path,
     ) -> None:
@@ -683,7 +673,7 @@ class TestExportDessemCli:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             result = self._invoke_json(
-                medium_term_dir, sb_deck_dir, simulated_case_dir, tmp_path / "output"
+                medium_term_dir, deck_dir, simulated_case_dir, tmp_path / "output"
             )
 
         assert result.exit_code == 1

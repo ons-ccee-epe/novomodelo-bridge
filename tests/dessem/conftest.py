@@ -475,16 +475,6 @@ def gnl_source(synthetic_source: SourceDeck) -> SourceDeck:
 
 
 @pytest.fixture
-def sb_source(synthetic_source: SourceDeck) -> SourceDeck:
-    """`synthetic_source` with the deck's SB records SE, S, NE, N and FC at codes 1, 2, 3, 4 and 11."""
-    return replace(
-        synthetic_source,
-        bus_codes=(1, 2, 3, 4, 11),
-        bus_names=("SE", "S", "NE", "N", "FC"),
-    )
-
-
-@pytest.fixture
 def simulated_case_dir(synthetic_case_dir: Path, synthetic_inputs: CaseInputs) -> Path:
     """`synthetic_case_dir` with a simulation of two equiprobable scenarios.
 
