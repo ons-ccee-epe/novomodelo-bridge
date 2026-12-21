@@ -79,6 +79,7 @@ from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
     ExportSettings,
     _emit_cut_pool_mismatch,
     _emit_inflow_lag_drop_warning,
+    protected_output_paths,
     run_export,
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
@@ -3388,6 +3389,33 @@ class TestPtoperWritten:
         assert (output_dir / "infofcf.dat").exists()
         assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
         assert list(output_dir.glob("ptoper.dat.*")) == []
+
+    def test_the_protected_outputs_are_the_files_an_export_writes_beside_its_csvs(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, _ = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+            emit_audit_csv=True,
+        )
+
+        assert result == 0
+        protected = protected_output_paths(output_dir, synthetic_source.revision)
+        assert [path.name for path in protected] == [
+            f"mapcut.{synthetic_source.revision}",
+            f"cortdeco.{synthetic_source.revision}",
+            "infofcf.dat",
+            "ptoper.dat",
+            "export_manifest.json",
+        ]
+        assert {path for path in output_dir.iterdir() if path.is_file()} == set(
+            protected
+        )
 
     def test_blocks_that_generate_differently_warn_with_min_and_max(
         self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path

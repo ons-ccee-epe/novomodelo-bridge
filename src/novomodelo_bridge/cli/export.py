@@ -20,7 +20,10 @@ from novomodelo_bridge.core.errors import (
     OutputExistsError,
     SourceFileError,
 )
-from novomodelo_bridge.dessem.exporters.fcf import EXPORT_PHASE_LABELS
+from novomodelo_bridge.dessem.exporters.fcf import (
+    EXPORT_PHASE_LABELS,
+    protected_output_paths,
+)
 from novomodelo_bridge.dessem.exporters.fcf.pipeline import ExportSettings, run_export
 from novomodelo_bridge.dessem.exporters.fcf.source import read_source_deck
 from novomodelo_bridge.ui.console import (
@@ -82,14 +85,11 @@ _JsonOpt = Annotated[
 
 def _existing_outputs(output_dir: Path, revision: str) -> list[str]:
     """The names of the files an export of *revision* writes that already exist."""
-    names = (
-        f"mapcut.{revision}",
-        f"cortdeco.{revision}",
-        "infofcf.dat",
-        "ptoper.dat",
-        "export_manifest.json",
-    )
-    return [name for name in names if (output_dir / name).exists()]
+    return [
+        path.name
+        for path in protected_output_paths(output_dir, revision)
+        if path.exists()
+    ]
 
 
 def _require_input_directories(command: str, args: ExportDessemArgs) -> None:

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -686,6 +686,32 @@ class ExportSettings:
     emit_audit_csv: bool = False
 
 
+class ProtectedOutputs(NamedTuple):
+    """The files an export replaces only under ``--force``, in the order the
+    guard names them."""
+
+    mapcut: Path
+    cortdeco: Path
+    infofcf: Path
+    ptoper: Path
+    manifest: Path
+
+
+def protected_output_paths(output_dir: Path, revision: str) -> ProtectedOutputs:
+    """The files an export of *revision* writes into *output_dir* that it
+    refuses to overwrite without ``--force``.
+
+    The content CSVs and the ECO directory are not among them.
+    """
+    return ProtectedOutputs(
+        mapcut=output_dir / f"mapcut.{revision}",
+        cortdeco=output_dir / f"cortdeco.{revision}",
+        infofcf=output_dir / "infofcf.dat",
+        ptoper=output_dir / "ptoper.dat",
+        manifest=output_dir / "export_manifest.json",
+    )
+
+
 @dataclass(frozen=True)
 class OutputPaths:
     """Paths to output artifacts."""
@@ -703,12 +729,13 @@ def _resolve_output_paths(
     output_dir: Path, revision: str, settings: ExportSettings
 ) -> OutputPaths:
     """Resolve all output paths."""
+    protected = protected_output_paths(output_dir, revision)
     return OutputPaths(
-        mapcut=output_dir / f"mapcut.{revision}",
-        cortdeco=output_dir / f"cortdeco.{revision}",
-        manifest=output_dir / "export_manifest.json",
-        infofcf=output_dir / "infofcf.dat",
-        ptoper=output_dir / "ptoper.dat",
+        mapcut=protected.mapcut,
+        cortdeco=protected.cortdeco,
+        manifest=protected.manifest,
+        infofcf=protected.infofcf,
+        ptoper=protected.ptoper,
         mapcut_content=content_csv_path(
             output_dir, settings.content_subdirectory, "mapcut_content.csv"
         ),
