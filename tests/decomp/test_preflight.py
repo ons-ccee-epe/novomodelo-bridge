@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from idecomp.decomp.hidr import Hidr
 from idecomp.decomp.modelos.dadger import (
     ACALTEFE,
     ACCOTVAZ,
@@ -622,7 +623,6 @@ class TestCanalPlantFloors:
 
 
 _DATED_COTVOL_CODES = (
-    "decomp-ac-cotvol-outside-curve",
     "decomp-ac-cotvol-level-conference",
     "decomp-ac-cotvol-not-followed",
     "decomp-ac-cotvol-fixed-level",
@@ -637,6 +637,92 @@ _STAGE_VOLUMES_RESOLVER = (
 
 def _dated_cotvol_findings(diagnostics: list[Diagnostic]) -> list[dict[str, object]]:
     return [d.to_dict() for d in diagnostics if d.code in _DATED_COTVOL_CODES]
+
+
+#: JIRAU's ``COTVOL`` level (m) by ``AC`` date: stage 1 asks 320 m of a
+#: ``hidr.dat`` polynomial that peaks at 306.25 m.
+_UNREACHABLE_COTVOL_LEVELS = {
+    "MAR  1 2026": "306.00",
+    "MAR  2 2026": "320.00",
+    "MAR  3 2026": "306.00",
+    "ABR  1 2026": "306.00",
+}
+
+
+#: JIRAU's (285) volume-cota polynomial ``300 + 0.02·V − 1.6e-5·V²`` (m, V in
+#: hm³), peaking at 625 hm³.
+_PEAKED_VC = (300.0, 0.02, -1.6e-5, 0.0, 0.0)
+
+
+def _copy_with_peaked_jirau(src: Path, dst: Path, **cadastro: object) -> list[str]:
+    """The ``dadger.rv2`` lines of the mini deck at *src* copied to *dst*,
+    JIRAU (285) given the ``hidr.dat`` polynomial :data:`_PEAKED_VC` over
+    [400, 600] hm³ and the *cadastro* columns."""
+    shutil.copytree(src, dst)
+    hidr = Hidr.read(str(dst / "hidr.dat"))
+    frame = hidr.cadastro
+    for column, value in {
+        "volume_minimo": 400.0,
+        "volume_maximo": 600.0,
+        "volume_referencia": 500.0,
+        **{f"a{i}_volume_cota": c for i, c in enumerate(_PEAKED_VC)},
+        **cadastro,
+    }.items():
+        frame.loc[285, column] = value
+    hidr.cadastro = frame
+    hidr.write(str(dst / "hidr.dat"))
+    return (dst / "dadger.rv2").read_text(encoding="latin-1").splitlines(keepends=True)
+
+
+def _jirau_cotvol_index(lines: list[str], ordem: int, month: str) -> int:
+    (index,) = [
+        i
+        for i, line in enumerate(lines)
+        if line.startswith(f"AC  285  COTVOL        {ordem}")
+        and line.rstrip().endswith(month)
+    ]
+    return index
+
+
+def _write_unreachable_cotvol_copy(src: Path, dst: Path) -> Path:
+    """The mini deck at *src* copied to *dst*, JIRAU (285) given
+    :data:`_PEAKED_VC` and :data:`_UNREACHABLE_COTVOL_LEVELS`."""
+    lines = _copy_with_peaked_jirau(src, dst)
+    for month, level in _UNREACHABLE_COTVOL_LEVELS.items():
+        index = _jirau_cotvol_index(lines, 1, month)
+        lines[index] = lines[index].replace(" 90.00", level)
+    (dst / "dadger.rv2").write_text("".join(lines), encoding="latin-1")
+    return dst
+
+
+def _write_falling_level_copy(src: Path, dst: Path) -> Path:
+    """The mini deck at *src* copied to *dst*, JIRAU (285) a ``M`` plant on
+    :data:`_PEAKED_VC` held at ``AC VOLMIN = VOLMAX`` 700 hm³ on stages 1-2,
+    past the polynomial's peak, with no ``COTVOL`` there: its ``MAR 2`` and
+    ``MAR 3`` rows restate the base polynomial, its ``MAR 1`` and ``ABR 1``
+    rows ask 306.00 m (500 hm³), and ``ABR 1`` restores [400, 600] hm³."""
+    lines = _copy_with_peaked_jirau(src, dst, tipo_regulacao="M")
+    for month in ("MAR  1 2026", "ABR  1 2026"):
+        index = _jirau_cotvol_index(lines, 1, month)
+        lines[index] = lines[index].replace(" 90.00", "306.00")
+    for month in ("MAR  2 2026", "MAR  3 2026"):
+        for ordem, coefficient in enumerate(_PEAKED_VC, start=1):
+            index = _jirau_cotvol_index(lines, ordem, month)
+            line = lines[index]
+            # ACCOTVOL's coefficient is the 15-column field from column 24.
+            lines[index] = f"{line[:24]}{coefficient:15.6f}{line[39:]}"
+    anchor = _jirau_cotvol_index(lines, 5, "ABR  1 2026")
+    eol = "\r\n" if lines[anchor].endswith("\r\n") else "\n"
+    lines[anchor + 1 : anchor + 1] = [
+        f"AC  285  {register}{volume:>14.2f}{'':40}{month}{eol}"
+        for month, volmin, volmax in (
+            ("MAR  2 2026", 700.0, 700.0),
+            ("ABR  1 2026", 400.0, 600.0),
+        )
+        for register, volume in (("VOLMIN", volmin), ("VOLMAX", volmax))
+    ]
+    (dst / "dadger.rv2").write_text("".join(lines), encoding="latin-1")
+    return dst
 
 
 class TestDatedCotvolFindings:
@@ -673,6 +759,45 @@ class TestDatedCotvolFindings:
         assert [
             d.summary for d in result.diagnostics if d.severity is Severity.ERROR
         ] == ["plant 285, stage 3: boom"]
+
+    def test_an_unreachable_cotvol_fails_the_stage_volume_check(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _write_unreachable_cotvol_copy(decomp_mini_deck, tmp_path / "deck")
+
+        result = run_decomp_preflight(deck)
+
+        [item] = [c for c in result.checks if c.label == _STAGE_VOLUMES_LABEL]
+        assert item.passed is False
+        assert item.detail is not None
+        assert item.detail.startswith(
+            "hidr.dat: the volume-cota polynomial of plant 285 (JIRAU)"
+        )
+        assert "AC COTVOL level 320.0 m of stage 1;" in item.detail
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [error] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert error.summary == item.detail
+
+    def test_a_non_monotonic_extension_fails_the_stage_volume_check(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = _write_falling_level_copy(decomp_mini_deck, tmp_path / "deck")
+
+        result = run_decomp_preflight(deck)
+
+        [item] = [c for c in result.checks if c.label == _STAGE_VOLUMES_LABEL]
+        assert item.passed is False
+        assert item.detail is not None
+        assert item.detail.startswith(
+            "hidr.dat: the volume-cota polynomial of plant 285 (JIRAU) stops rising"
+        )
+        assert item.detail.endswith(
+            "above its maximum volume; the AC VOLMIN/VOLMAX level of stages 1-2 "
+            "lies beyond it."
+        )
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [error] = [d for d in result.diagnostics if d.code == "source-field-parse"]
+        assert error.summary == item.detail
 
 
 class TestTabCharacterAdvisory:

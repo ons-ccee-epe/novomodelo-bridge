@@ -142,13 +142,17 @@ def topology_varies_diagnostic(effective: EffectiveCadastro) -> Diagnostic | Non
 
 def stage_level_volumes(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
-) -> dict[int, tuple[StageVolume, ...]]:
+) -> dict[int, tuple[StageVolume | None, ...]]:
     """:func:`plant_stage_volumes` of each converted plant in
     ``effective.stage_level_codes``, by ascending code; a plant outside
     *hydro_codes* is not converted, so it has none.
 
     Raises:
-        ValueError: a stage's ``COTVOL`` cota is not finite.
+        FieldParseError: a plant's prolonged ``hidr.dat`` polynomial never
+            reaches a stage's ``COTVOL`` cota, stops short of a stage's ``AC``
+            level, or stops rising before a stage volume past the range.
+        ValueError: a stage's ``COTVOL`` cota or ``AC`` level is not finite,
+            or two stage points share a volume at different cotas.
     """
     return {
         code: plant_stage_volumes(effective, code)
@@ -156,67 +160,9 @@ def stage_level_volumes(
     }
 
 
-def cotvol_outside_curve_diagnostic(
-    effective: EffectiveCadastro, stage_volumes: Mapping[int, Sequence[StageVolume]]
-) -> Diagnostic | None:
-    """The ``decomp-ac-cotvol-outside-curve`` WARNING, or ``None`` when no
-    stage of *stage_volumes* has a ``clamped_side``."""
-    names = effective.plant_names()
-    groups: dict[tuple[int, str, float], tuple[StageVolume, list[int]]] = {}
-    for code in sorted(stage_volumes):
-        for stage, volume in enumerate(stage_volumes[code]):
-            if volume.clamped_side is None:
-                continue
-            key = (code, volume.clamped_side, round(volume.cotvol_cota_m, 3))
-            groups.setdefault(key, (volume, []))[1].append(stage)
-    if not groups:
-        return None
-    rows: list[list[object]] = [
-        [
-            code,
-            names[code],
-            side,
-            level,
-            round(volume.forebay_cota_m, 3),
-            round(abs(volume.forebay_cota_m - volume.cotvol_cota_m), 3),
-            format_stage_ranges(stages),
-        ]
-        for (code, side, level), (volume, stages) in groups.items()
-    ]
-    return Diagnostic(
-        code="decomp-ac-cotvol-outside-curve",
-        severity=Severity.WARNING,
-        category=_CATEGORY,
-        title=f"AC COTVOL levels outside the cadastro curve ({len(rows)})",
-        summary=(
-            "On the listed stages the deck's AC COTVOL level lies outside the "
-            "hidr.dat volume-cota curve of the plant. The conversion holds the "
-            "plant at the volume at that end of the curve, so the head its FPHA "
-            "reads differs from DECOMP's by the listed gap."
-        ),
-        table=DiagnosticTable(
-            columns=[
-                "Code",
-                "Name",
-                "Side",
-                "AC COTVOL level (m)",
-                "Curve end (m)",
-                "Gap (m)",
-                "Stages",
-            ],
-            rows=rows,
-            justify=["right", "left", "left", "right", "right", "right", "left"],
-            caption="Stage ids are 0-based.",
-        ),
-        remediation=(
-            "Check the AC COTVOL level of each listed plant and stage in "
-            "dadger.rvN against the plant's hidr.dat volume-cota curve."
-        ),
-    )
-
-
 def cotvol_level_conference_diagnostic(
-    effective: EffectiveCadastro, stage_volumes: Mapping[int, Sequence[StageVolume]]
+    effective: EffectiveCadastro,
+    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-level-conference`` INFO, or ``None`` when no
     stage of *stage_volumes* has a ``conference_delta_m`` beyond
@@ -227,7 +173,8 @@ def cotvol_level_conference_diagnostic(
         gaps = {
             stage: abs(volume.conference_delta_m)
             for stage, volume in enumerate(stage_volumes[code])
-            if volume.conference_delta_m is not None
+            if volume is not None
+            and volume.conference_delta_m is not None
             and abs(volume.conference_delta_m) > COTA_TOLERANCE_M
         }
         if gaps:
@@ -371,24 +318,31 @@ def cotvol_fixed_level_diagnostic(
 
 
 def cotvol_held_levels_diagnostic(
-    effective: EffectiveCadastro, stage_volumes: Mapping[int, Sequence[StageVolume]]
+    effective: EffectiveCadastro,
+    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-held-levels`` INFO, one row per run of
     consecutive stages of a plant at the same level and volume, or ``None``
-    when *stage_volumes* is empty."""
+    when *stage_volumes* holds no :class:`StageVolume`. A ``None`` stage is in
+    no row."""
     names = effective.plant_names()
     rows: list[list[object]] = []
     for code in sorted(stage_volumes):
         runs = groupby(
             enumerate(stage_volumes[code]),
             key=lambda item: (
-                round(item[1].cotvol_cota_m, 3),
-                round(item[1].fitting_volume_hm3, 3),
+                None
+                if item[1] is None
+                else (
+                    round(item[1].forebay_cota_m, 3),
+                    round(item[1].fitting_volume_hm3, 3),
+                )
             ),
         )
         rows.extend(
-            [code, names[code], level, volume, format_stage_ranges(s for s, _ in run)]
-            for (level, volume), run in runs
+            [code, names[code], *held, format_stage_ranges(s for s, _ in run)]
+            for held, run in runs
+            if held is not None
         )
     if not rows:
         return None
@@ -422,8 +376,6 @@ def cotvol_held_levels_diagnostic(
             "A plant that evaporates reads one evaporation area per month, at "
             "the mean of the volumes of the stages that start in that month "
             "weighted by their hours, where DECOMP reads each stage's own level.",
-            "On a stage whose AC COTVOL level lies outside the curve, the "
-            "evaporation area is the one at the end of the curve.",
             "The stored energy novomodelo reports for these plants counts their "
             "storage above the hidr.dat minimum volume, which DECOMP does not "
             "count.",
@@ -439,11 +391,14 @@ def stage_level_findings(
     :func:`stage_level_volumes` pass.
 
     Raises:
-        ValueError: a stage's ``COTVOL`` cota is not finite.
+        FieldParseError: a plant's prolonged ``hidr.dat`` polynomial never
+            reaches a stage's ``COTVOL`` cota, stops short of a stage's ``AC``
+            level, or stops rising before a stage volume past the range.
+        ValueError: a stage's ``COTVOL`` cota or ``AC`` level is not finite,
+            or two stage points share a volume at different cotas.
     """
     stage_volumes = stage_level_volumes(effective, hydro_codes)
     findings = (
-        cotvol_outside_curve_diagnostic(effective, stage_volumes),
         cotvol_level_conference_diagnostic(effective, stage_volumes),
         cotvol_not_followed_diagnostic(effective, hydro_codes),
         cotvol_fixed_level_diagnostic(effective, hydro_codes),

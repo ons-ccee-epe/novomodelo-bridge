@@ -1,8 +1,8 @@
-"""Tests for each stage's volume at its ``AC COTVOL`` cota on the base cadastro curve.
+"""Tests for each stage's volume and forebay cota by the ``AC COTVOL`` and
+``AC VOLMIN = VOLMAX`` registers in force at the stage.
 
-Pins ``resolve_stage_volume`` on hand-built curves, ``plant_stage_volumes``
-on a hand-built ``EffectiveCadastro`` whose base polynomial is linear, so the
-sampled curve is exact and every expected volume is closed-form, and
+Pins ``resolve_stage_volume`` and ``plant_stage_volumes`` on hand-built
+polynomials, linear where every expected volume is closed-form, and
 ``monthly_reference_volumes`` on hand-built calendars. Tier-1: no deck, no
 ``novomodelo``.
 """
@@ -16,6 +16,13 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.core.errors import FieldParseError
+from novomodelo_bridge.core.hydro_geometry import (
+    BREAKPOINT_DEDUP_HM3,
+    CotaUnreachableError,
+    sample_vha_curve,
+)
+from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     StageVolume,
@@ -32,11 +39,12 @@ if TYPE_CHECKING:
 _CODE = 7
 # 80 m at 0 hm³, rising 1 m per 100 hm³.
 _LINEAR_VC = (80.0, 0.01, 0.0, 0.0, 0.0)
-
-
-def _curve(bottom_m: float) -> tuple[list[float], list[float]]:
-    """Three rows from 100 to 300 hm³, rising 1 m per 100 hm³ from *bottom_m*."""
-    return [100.0, 200.0, 300.0], [bottom_m, bottom_m + 1.0, bottom_m + 2.0]
+# 308 m at 400 hm³ and 312 m at 600 hm³, rising 1 m per 50 hm³.
+_STEEP_VC = (300.0, 0.02, 0.0, 0.0, 0.0)
+_VMIN, _VMAX = 400.0, 600.0
+# 305.44 m at 400 hm³ and 306.24 m at 600 hm³, peaking at 306.25 m at 625 hm³
+# and falling to 300 m at 0 hm³.
+_PEAKED_VC = (300.0, 0.02, -1.6e-5, 0.0, 0.0)
 
 
 def _constant(cota_m: float) -> tuple[float, ...]:
@@ -47,21 +55,27 @@ def _effective(
     cota_polynomials: Sequence[tuple[float, ...]],
     *,
     vc: Sequence[float] = _LINEAR_VC,
+    ca: Sequence[float] = (0.0, 0.0, 0.0, 0.0, 0.0),
     vmin: float = 100.0,
     vmax: float = 1200.0,
     stage_varying: Mapping[tuple[int, str], tuple[float, ...]] | None = None,
+    reference_hm3: float | None = None,
+    tipo_regulacao: str = "D",
 ) -> EffectiveCadastro:
-    """One run-of-river plant, its reference volume mid-range, one effective
-    cota polynomial per stage."""
+    """One plant, run-of-river by default, its reference volume
+    *reference_hm3* or mid-range, one effective cota polynomial per stage."""
     row: dict[str, object] = {
-        "tipo_regulacao": "D",
+        "nome_usina": "PLANT",
+        "tipo_regulacao": tipo_regulacao,
         "volume_minimo": vmin,
         "volume_maximo": vmax,
-        "volume_referencia": (vmin + vmax) / 2,
+        "volume_referencia": (
+            (vmin + vmax) / 2 if reference_hm3 is None else reference_hm3
+        ),
     }
     for i in range(5):
         row[f"a{i}_volume_cota"] = vc[i]
-        row[f"a{i}_cota_area"] = 0.0
+        row[f"a{i}_cota_area"] = ca[i]
     base = pd.DataFrame({_CODE: row}).T
     base.index.name = "codigo_usina"
     return EffectiveCadastro(
@@ -72,73 +86,67 @@ def _effective(
     )
 
 
-def test_an_interior_cota_resolves_unclamped_on_the_curve() -> None:
-    volumes, heights = _curve(85.0)
-    stage = resolve_stage_volume(85.90, volumes, heights)
-    assert stage.clamped_side is None
-    assert stage.fitting_volume_hm3 == pytest.approx(190.0)
-    assert stage.forebay_cota_m == pytest.approx(85.90, abs=0.01)
+def _resolved(effective: EffectiveCadastro) -> list[StageVolume]:
+    """``plant_stage_volumes`` of a plant with a :class:`StageVolume` at every
+    stage."""
+    stages = plant_stage_volumes(effective, _CODE)
+    resolved = [stage for stage in stages if stage is not None]
+    assert len(resolved) == len(stages)
+    return resolved
+
+
+def test_a_cota_inside_the_range_resolves_on_the_polynomial() -> None:
+    stage = resolve_stage_volume(310.0, _STEEP_VC, _VMIN, _VMAX)
+    assert stage.rule == "cotvol"
+    assert stage.extended_side is None
+    assert stage.fitting_volume_hm3 == pytest.approx(500.0, abs=1e-6)
     assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
-    assert stage.cotvol_cota_m == 85.90
+    assert stage.forebay_cota_m == stage.cotvol_cota_m == 310.0
     assert stage.conference_delta_m is None
 
 
+def test_a_cota_below_the_range_resolves_on_the_prolonged_polynomial() -> None:
+    stage = resolve_stage_volume(307.0, _STEEP_VC, _VMIN, _VMAX)
+    assert stage.fitting_volume_hm3 == pytest.approx(350.0, abs=1e-6)
+    assert stage.forebay_cota_m == 307.0
+    assert stage.extended_side == "below"
+
+    at_end = resolve_stage_volume(307.995, _STEEP_VC, _VMIN, _VMAX)
+    assert at_end.fitting_volume_hm3 == 400.0
+    assert at_end.forebay_cota_m == 307.995
+    assert at_end.extended_side is None
+
+
+def test_a_cota_above_the_range_resolves_on_the_prolonged_polynomial() -> None:
+    stage = resolve_stage_volume(313.0, _STEEP_VC, _VMIN, _VMAX)
+    assert stage.fitting_volume_hm3 == pytest.approx(650.0, abs=1e-6)
+    assert stage.forebay_cota_m == 313.0
+    assert stage.extended_side == "above"
+
+    at_end = resolve_stage_volume(312.005, _STEEP_VC, _VMIN, _VMAX)
+    assert at_end.fitting_volume_hm3 == 600.0
+    assert at_end.forebay_cota_m == 312.005
+    assert at_end.extended_side is None
+
+
 @pytest.mark.parametrize(
-    ("bottom_m", "cotvol_m"),
-    [(95.50, 95.32), (82.575, 82.50)],
-    ids=["0.18-m-below", "0.075-m-below"],
+    ("cotvol_m", "side"), [(290.0, "below"), (320.0, "above")], ids=["below", "above"]
 )
-def test_a_cota_below_the_curve_clamps_to_its_first_volume(
-    bottom_m: float, cotvol_m: float
+def test_a_cota_the_prolonged_polynomial_never_reaches_is_refused(
+    cotvol_m: float, side: str
 ) -> None:
-    volumes, heights = _curve(bottom_m)
-    stage = resolve_stage_volume(cotvol_m, volumes, heights)
-    assert stage.clamped_side == "below"
-    assert stage.fitting_volume_hm3 == pytest.approx(volumes[0], abs=1e-9)
-    assert stage.forebay_cota_m == pytest.approx(bottom_m, abs=0.01)
-
-
-def test_a_cota_above_the_curve_clamps_to_its_last_volume() -> None:
-    volumes, heights = _curve(85.0)
-    stage = resolve_stage_volume(87.5, volumes, heights)
-    assert stage.clamped_side == "above"
-    assert stage.fitting_volume_hm3 == pytest.approx(volumes[-1], abs=1e-9)
-    assert stage.forebay_cota_m == pytest.approx(heights[-1], abs=0.01)
-
-
-@pytest.mark.parametrize(
-    ("cotvol_m", "end_volume"),
-    [(84.995, 100.0), (87.005, 300.0)],
-    ids=["below", "above"],
-)
-def test_a_cota_within_the_tolerance_past_an_end_is_not_clamped(
-    cotvol_m: float, end_volume: float
-) -> None:
-    volumes, heights = _curve(85.0)
-    stage = resolve_stage_volume(cotvol_m, volumes, heights)
-    assert stage.clamped_side is None
-    assert stage.fitting_volume_hm3 == pytest.approx(end_volume, abs=1e-9)
-    assert stage.forebay_cota_m == pytest.approx(cotvol_m, abs=0.01)
-
-
-def test_the_ac_level_sets_the_conference_delta_without_moving_the_volume() -> None:
-    volumes, heights = _curve(85.0)
-    unchecked = resolve_stage_volume(85.90, volumes, heights)
-    checked = resolve_stage_volume(85.90, volumes, heights, ac_cota_m=85.95)
-    assert checked.conference_delta_m == pytest.approx(0.05, abs=1e-6)
-    assert checked.fitting_volume_hm3 == unchecked.fitting_volume_hm3
+    with pytest.raises(CotaUnreachableError) as caught:
+        resolve_stage_volume(cotvol_m, _PEAKED_VC, _VMIN, _VMAX)
+    assert caught.value.side == side
 
 
 @pytest.mark.parametrize("cotvol_m", [math.nan, math.inf, -math.inf])
 def test_a_non_finite_cota_is_refused(cotvol_m: float) -> None:
-    volumes, heights = _curve(85.0)
     with pytest.raises(ValueError, match="AC COTVOL cota"):
-        resolve_stage_volume(cotvol_m, volumes, heights)
+        resolve_stage_volume(cotvol_m, _STEEP_VC, _VMIN, _VMAX)
 
 
-def test_the_ac_level_is_checked_on_the_unclamped_base_polynomial() -> None:
-    """A level below the cadastro minimum agrees with a ``COTVOL`` below the
-    curve; the curve's own height there, the minimum's, would not."""
+def test_an_ac_level_below_the_range_agrees_with_a_cotvol_below_it() -> None:
     slope = (95.50 - 95.319) / (1770.93 - 1715.01)
     effective = _effective(
         [_constant(95.32)],
@@ -150,33 +158,176 @@ def test_the_ac_level_is_checked_on_the_unclamped_base_polynomial() -> None:
             (_CODE, "volume_maximo"): (1715.01,),
         },
     )
-    (stage,) = plant_stage_volumes(effective, _CODE)
-    assert stage.clamped_side == "below"
+    (stage,) = _resolved(effective)
+    assert stage.rule == "cotvol-level"
+    assert stage.fitting_volume_hm3 == 1715.01
+    assert stage.forebay_cota_m == 95.32
+    assert stage.extended_side == "below"
     assert stage.conference_delta_m is not None
     assert abs(stage.conference_delta_m) <= 0.01
 
 
-def test_each_stage_resolves_its_own_cotvol_and_checks_only_a_declared_level() -> None:
+def test_a_cotvol_with_a_single_ac_level_takes_the_ac_point() -> None:
     effective = _effective(
-        [_constant(90.0), _constant(91.0)],
+        [_constant(307.0)],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
         stage_varying={
-            (_CODE, "volume_minimo"): (100.0, 1050.0),
-            (_CODE, "volume_maximo"): (1200.0, 1050.0),
+            (_CODE, "volume_minimo"): (350.0,),
+            (_CODE, "volume_maximo"): (350.0,),
         },
     )
-    first, second = plant_stage_volumes(effective, _CODE)
-    assert [first.cotvol_cota_m, second.cotvol_cota_m] == [90.0, 91.0]
-    assert first.fitting_volume_hm3 == pytest.approx(1000.0, abs=1e-6)
-    assert second.fitting_volume_hm3 == pytest.approx(1100.0, abs=1e-6)
-    assert first.conference_delta_m is None
-    assert second.conference_delta_m == pytest.approx(90.5 - 91.0, abs=1e-6)
+    (stage,) = _resolved(effective)
+    assert stage.rule == "cotvol-level"
+    assert stage.fitting_volume_hm3 == 350.0
+    assert stage.reference_volume_hm3 == 350.0
+    assert stage.forebay_cota_m == 307.0
+    assert stage.cotvol_cota_m == 307.0
+    assert stage.extended_side == "below"
+    assert stage.conference_delta_m == pytest.approx(0.0, abs=1e-9)
 
 
-def test_a_stage_without_a_cotvol_resolves_at_its_storage_floor() -> None:
-    effective = _effective([_LINEAR_VC, _constant(90.0)])
-    before, _ = plant_stage_volumes(effective, _CODE)
-    assert before.fitting_volume_hm3 == pytest.approx(650.0, abs=1e-6)
-    assert before.clamped_side is None
+def test_a_single_ac_level_alone_reads_the_base_polynomial() -> None:
+    effective = _effective(
+        [_STEEP_VC],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying={
+            (_CODE, "volume_minimo"): (650.0,),
+            (_CODE, "volume_maximo"): (650.0,),
+        },
+    )
+    (stage,) = _resolved(effective)
+    assert stage.rule == "level"
+    assert stage.fitting_volume_hm3 == 650.0
+    assert stage.forebay_cota_m == pytest.approx(313.0)
+    assert stage.cotvol_cota_m is None
+    assert stage.extended_side == "above"
+    assert stage.conference_delta_m is None
+
+
+def test_an_operating_range_or_a_replaced_curve_is_not_a_level() -> None:
+    effective = _effective(
+        [(290.0, 0.03, 0.0, 0.0, 0.0)] * 2,
+        stage_varying={
+            (_CODE, "volume_minimo"): (100.0, 100.0),
+            (_CODE, "volume_maximo"): (1200.0, 1200.0),
+        },
+    )
+    stages = _resolved(effective)
+    assert [stage.rule for stage in stages] == ["reference", "reference"]
+    assert [stage.cotvol_cota_m for stage in stages] == [None, None]
+    assert [stage.conference_delta_m for stage in stages] == [None, None]
+    assert [stage.fitting_volume_hm3 for stage in stages] == [650.0, 650.0]
+    assert [stage.forebay_cota_m for stage in stages] == pytest.approx([86.5, 86.5])
+
+
+def test_stages_before_a_cotvol_from_stage_2_take_the_floor_or_the_level() -> None:
+    effective = _effective(
+        [_LINEAR_VC, _LINEAR_VC, _constant(90.0), _constant(91.0)],
+        stage_varying={
+            (_CODE, "volume_minimo"): (100.0, 800.0, 100.0, 1050.0),
+            (_CODE, "volume_maximo"): (1200.0, 800.0, 1200.0, 1050.0),
+        },
+    )
+    stages = _resolved(effective)
+    assert [stage.rule for stage in stages] == [
+        "reference",
+        "level",
+        "cotvol",
+        "cotvol-level",
+    ]
+    assert [stage.fitting_volume_hm3 for stage in stages] == pytest.approx(
+        [650.0, 800.0, 1000.0, 1100.0], abs=1e-6
+    )
+    assert [stage.forebay_cota_m for stage in stages] == pytest.approx(
+        [86.5, 88.0, 90.0, 91.0], abs=1e-9
+    )
+    assert [stage.cotvol_cota_m for stage in stages] == [None, None, 90.0, 91.0]
+    assert [stage.conference_delta_m for stage in stages] == [
+        None,
+        None,
+        None,
+        pytest.approx(90.5 - 91.0, abs=1e-9),
+    ]
+    assert [stage.ac_point_out_of_order for stage in stages] == [
+        False,
+        False,
+        False,
+        True,
+    ]
+
+
+def test_a_reservoir_stage_without_a_rule_has_no_stage_volume() -> None:
+    cotvol_from_stage_2 = [_LINEAR_VC, _LINEAR_VC, _constant(90.0), _constant(91.0)]
+
+    reservoir = plant_stage_volumes(
+        _effective(cotvol_from_stage_2, tipo_regulacao="M"), _CODE
+    )
+    run_of_river = plant_stage_volumes(_effective(cotvol_from_stage_2), _CODE)
+
+    assert [None if stage is None else stage.rule for stage in reservoir] == [
+        None,
+        None,
+        "cotvol",
+        "cotvol",
+    ]
+    assert [None if stage is None else stage.rule for stage in run_of_river] == [
+        "reference",
+        "reference",
+        "cotvol",
+        "cotvol",
+    ]
+    assert reservoir[2:] == run_of_river[2:]
+
+
+#: A volume (hm³) on each side of the 400-600 hm³ range, where ``_STEEP_VC``
+#: reads ``300 + 0.02·V`` m.
+_SIDE_VOLUMES = {"below": 350.0, "inside": 500.0, "above": 650.0}
+
+
+def _single_rule_effective(rule: str, volume_hm3: float) -> EffectiveCadastro:
+    """A plant on ``_STEEP_VC`` over [400, 600] hm³ whose one stage resolves by
+    *rule* at *volume_hm3*, its ``COTVOL`` cota, if any, the polynomial's
+    there."""
+    with_cotvol = rule in ("cotvol-level", "cotvol")
+    level = (volume_hm3,)
+    return _effective(
+        [_constant(evaluate_cota(_STEEP_VC, volume_hm3)) if with_cotvol else _STEEP_VC],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying=(
+            {(_CODE, "volume_minimo"): level, (_CODE, "volume_maximo"): level}
+            if rule in ("cotvol-level", "level")
+            else None
+        ),
+        reference_hm3=volume_hm3,
+    )
+
+
+@pytest.mark.parametrize("side", list(_SIDE_VOLUMES))
+@pytest.mark.parametrize("rule", ["cotvol-level", "cotvol", "level", "reference"])
+def test_each_rule_reads_its_point_on_the_polynomial_past_either_end_of_the_range(
+    rule: str, side: str
+) -> None:
+    volume = _SIDE_VOLUMES[side]
+    cota = evaluate_cota(_STEEP_VC, volume)
+
+    (stage,) = _resolved(_single_rule_effective(rule, volume))
+
+    assert stage.rule == rule
+    assert stage.fitting_volume_hm3 == pytest.approx(volume, abs=1e-6)
+    assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
+    assert stage.forebay_cota_m == pytest.approx(cota, abs=1e-9)
+    assert stage.extended_side == (None if side == "inside" else side)
+    assert stage.cotvol_cota_m == (cota if rule in ("cotvol-level", "cotvol") else None)
+    assert stage.conference_delta_m == (
+        pytest.approx(0.0, abs=1e-9) if rule == "cotvol-level" else None
+    )
+    assert stage.ac_point_out_of_order is False
 
 
 @pytest.mark.parametrize(
@@ -191,12 +342,54 @@ def test_without_a_single_ac_level_the_conference_is_empty(
     stage_varying: Mapping[tuple[int, str], tuple[float, ...]],
 ) -> None:
     effective = _effective([_constant(90.0)], stage_varying=stage_varying)
-    (stage,) = plant_stage_volumes(effective, _CODE)
+    (stage,) = _resolved(effective)
+    assert stage.rule == "cotvol"
     assert stage.conference_delta_m is None
 
 
-def test_a_non_finite_cotvol_names_the_plant_and_its_stage() -> None:
-    effective = _effective([_constant(90.0), _constant(math.nan)])
+@pytest.mark.parametrize(
+    ("cotvol_m", "side"),
+    [(320.0, "above its maximum"), (290.0, "below its minimum")],
+    ids=["above", "below"],
+)
+def test_an_unreachable_cotvol_names_the_file_the_plant_and_the_stage(
+    cotvol_m: float, side: str
+) -> None:
+    effective = _effective(
+        [_constant(306.0), _constant(cotvol_m)],
+        vc=_PEAKED_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+    )
+    with pytest.raises(FieldParseError) as caught:
+        plant_stage_volumes(effective, _CODE)
+    assert (caught.value.path, caught.value.field) == (
+        "hidr.dat",
+        "volume-cota polynomial",
+    )
+    message = str(caught.value)
+    assert message.startswith(f"hidr.dat: the volume-cota polynomial of plant {_CODE} ")
+    assert f"AC COTVOL level {cotvol_m} m of stage 1;" in message
+    assert f"prolonged {side} volume it stops at" in message
+
+
+@pytest.mark.parametrize(
+    "stage_varying",
+    [
+        {},
+        {
+            (_CODE, "volume_minimo"): (500.0, 500.0),
+            (_CODE, "volume_maximo"): (500.0, 500.0),
+        },
+    ],
+    ids=["cotvol", "cotvol-level"],
+)
+def test_a_non_finite_cotvol_names_the_plant_and_its_stage(
+    stage_varying: Mapping[tuple[int, str], tuple[float, ...]],
+) -> None:
+    effective = _effective(
+        [_constant(90.0), _constant(math.nan)], stage_varying=stage_varying
+    )
     with pytest.raises(ValueError, match=rf"plant {_CODE}, stage 1: .*AC COTVOL"):
         plant_stage_volumes(effective, _CODE)
 
@@ -207,14 +400,385 @@ def test_a_cadastro_minimum_above_the_maximum_names_the_plant() -> None:
         plant_stage_volumes(effective, _CODE)
 
 
+#: Area (km²) equal to the cota (m), rising with it.
+_RISING_CA = (0.0, 1.0, 0.0, 0.0, 0.0)
+#: ``10.24·(h − 310)²`` km²: falling up to 310 m, where ``_STEEP_VC`` reaches
+#: 500 hm³, and rising past it.
+_DIPPING_CA = (984064.0, -6348.8, 10.24, 0.0, 0.0)
+
+
+def _ac_points(
+    cotvol_m: Sequence[float],
+    level_hm3: Sequence[float],
+    *,
+    ca: Sequence[float] = _RISING_CA,
+) -> list[StageVolume]:
+    """The stages of a plant on ``_STEEP_VC`` over [400, 600] hm³ whose stage
+    ``s`` has the ``AC COTVOL`` cota ``cotvol_m[s]`` and the ``AC VOLMIN =
+    VOLMAX`` level ``level_hm3[s]``."""
+    return _resolved(
+        _effective(
+            [_constant(cota) for cota in cotvol_m],
+            vc=_STEEP_VC,
+            ca=ca,
+            vmin=_VMIN,
+            vmax=_VMAX,
+            stage_varying={
+                (_CODE, "volume_minimo"): tuple(level_hm3),
+                (_CODE, "volume_maximo"): tuple(level_hm3),
+            },
+        )
+    )
+
+
+@pytest.mark.parametrize("cotvol_m", [310.004, 309.996], ids=["above", "below"])
+def test_a_coherent_ac_point_is_kept(cotvol_m: float) -> None:
+    (stage,) = _ac_points([cotvol_m], [500.0])
+    assert stage.fitting_volume_hm3 == 500.0
+    assert stage.forebay_cota_m == cotvol_m
+    assert stage.ac_point_out_of_order is False
+
+
+def test_an_incoherent_ac_point_that_breaks_the_order_falls_back_to_the_polynomial() -> (
+    None
+):
+    (stage,) = _ac_points([310.5], [500.0])
+    assert stage.ac_point_out_of_order is True
+    assert stage.fitting_volume_hm3 == pytest.approx(525.0, abs=1e-6)
+    assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
+    assert stage.forebay_cota_m == 310.5
+    assert stage.extended_side is None
+    assert stage.rule == "cotvol-level"
+    assert stage.conference_delta_m == pytest.approx(-0.5)
+
+
+def test_an_incoherent_ac_point_in_order_is_kept() -> None:
+    (stage,) = _ac_points([310.012], [500.0])
+    assert stage.ac_point_out_of_order is False
+    assert stage.fitting_volume_hm3 == 500.0
+    assert stage.forebay_cota_m == 310.012
+    assert stage.conference_delta_m is not None
+    assert abs(stage.conference_delta_m) > 0.01
+
+
+def test_a_second_ac_point_at_the_same_volume_falls_back() -> None:
+    first, second = _ac_points([310.0, 310.008], [500.0, 500.0])
+    assert first.ac_point_out_of_order is False
+    assert second.ac_point_out_of_order is True
+    assert second.fitting_volume_hm3 == pytest.approx(500.4, abs=1e-6)
+
+
+def test_an_order_break_away_from_the_ac_point_does_not_reject_it() -> None:
+    (stage,) = _ac_points([313.0], [650.0], ca=_DIPPING_CA)
+    assert stage.ac_point_out_of_order is False
+    assert stage.fitting_volume_hm3 == 650.0
+
+
+@pytest.mark.parametrize(
+    ("kept_level_hm3", "cotvol_m", "fallback_hm3"),
+    [(500.2, 310.008, 500.4), (499.8, 309.992, 499.6)],
+    ids=["next-row", "own-row"],
+)
+def test_a_coherent_ac_point_out_of_order_with_a_kept_point_falls_back(
+    kept_level_hm3: float, cotvol_m: float, fallback_hm3: float
+) -> None:
+    """Stage 0's ``"level"`` point, 0.2 hm³ from stage 1's ``AC`` point at
+    500 hm³, reads a cota on the wrong side of it: the row after the ``AC``
+    point falls when the level lies above it, its own row when below."""
+    effective = _effective(
+        [_STEEP_VC, _constant(cotvol_m)],
+        vc=_STEEP_VC,
+        ca=_RISING_CA,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying={
+            (_CODE, "volume_minimo"): (kept_level_hm3, 500.0),
+            (_CODE, "volume_maximo"): (kept_level_hm3, 500.0),
+        },
+    )
+    level, ac_point = _resolved(effective)
+    assert level.rule == "level"
+    assert ac_point.conference_delta_m is not None
+    assert abs(ac_point.conference_delta_m) <= 0.01
+    assert ac_point.ac_point_out_of_order is True
+    assert ac_point.fitting_volume_hm3 == pytest.approx(fallback_hm3, abs=1e-6)
+
+
+def test_a_coherent_ac_point_that_drops_a_sample_is_kept() -> None:
+    sampled, _, _ = sample_vha_curve(_STEEP_VC, _RISING_CA, _VMIN, _VMAX)
+    with_point, _, _ = sample_vha_curve(
+        _STEEP_VC, _RISING_CA, _VMIN, _VMAX, stage_points=[(500.8, 310.024)]
+    )
+    assert any(
+        abs(volume - 500.8) > BREAKPOINT_DEDUP_HM3
+        for volume in set(sampled).difference(with_point)
+    )
+
+    (stage,) = _ac_points([310.024], [500.8])
+
+    assert stage.conference_delta_m is not None
+    assert abs(stage.conference_delta_m) <= 0.01
+    assert stage.ac_point_out_of_order is False
+    assert stage.fitting_volume_hm3 == 500.8
+    assert stage.forebay_cota_m == 310.024
+
+
+def test_an_incoherent_ac_point_repeated_across_stages_is_kept() -> None:
+    stages = _ac_points([310.012, 310.012], [500.0, 500.0])
+    assert [stage.ac_point_out_of_order for stage in stages] == [False, False]
+    assert [stage.fitting_volume_hm3 for stage in stages] == [500.0, 500.0]
+    assert [stage.forebay_cota_m for stage in stages] == [310.012, 310.012]
+
+
+def test_a_coherent_ac_point_where_the_area_falls_falls_back_to_the_polynomial() -> (
+    None
+):
+    (stage,) = _ac_points([309.004], [450.0], ca=_DIPPING_CA)
+    assert stage.ac_point_out_of_order is True
+    assert stage.fitting_volume_hm3 == pytest.approx(450.2, abs=1e-6)
+    assert stage.forebay_cota_m == 309.004
+    assert stage.conference_delta_m == pytest.approx(-0.004)
+
+
+@pytest.mark.parametrize(
+    ("cotvol_m", "level_hm3", "fallback_hm3", "side"),
+    [(307.5, 350.0, 375.0, "below"), (312.5, 650.0, 625.0, "above")],
+    ids=["below", "above"],
+)
+def test_an_incoherent_ac_point_past_the_range_falls_back_on_the_prolonged_polynomial(
+    cotvol_m: float, level_hm3: float, fallback_hm3: float, side: str
+) -> None:
+    (stage,) = _ac_points([cotvol_m], [level_hm3])
+    assert stage.ac_point_out_of_order is True
+    assert stage.rule == "cotvol-level"
+    assert stage.fitting_volume_hm3 == pytest.approx(fallback_hm3, abs=1e-6)
+    assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
+    assert stage.forebay_cota_m == cotvol_m
+    assert stage.extended_side == side
+    assert stage.conference_delta_m == pytest.approx(
+        evaluate_cota(_STEEP_VC, level_hm3) - cotvol_m
+    )
+
+
+def test_a_refused_ac_point_the_polynomial_never_reaches_names_its_stage() -> None:
+    effective = _effective(
+        [_constant(306.3)],
+        vc=_PEAKED_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying={
+            (_CODE, "volume_minimo"): (500.0,),
+            (_CODE, "volume_maximo"): (500.0,),
+        },
+    )
+    with pytest.raises(FieldParseError) as caught:
+        plant_stage_volumes(effective, _CODE)
+    assert (caught.value.path, caught.value.field) == (
+        "hidr.dat",
+        "volume-cota polynomial",
+    )
+    assert (
+        "AC COTVOL level 306.3 m of stage 0; prolonged above its maximum volume"
+        in str(caught.value)
+    )
+
+
+#: ``1000 − 3·h`` km²: falling as the cota rises.
+_FALLING_CA = (1000.0, -3.0, 0.0, 0.0, 0.0)
+
+
+def test_a_level_past_where_the_polynomial_stops_rising_is_refused() -> None:
+    effective = _effective(
+        [_PEAKED_VC] * 3,
+        vc=_PEAKED_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying={
+            (_CODE, "volume_minimo"): (_VMIN, 700.0, 700.0),
+            (_CODE, "volume_maximo"): (_VMAX, 700.0, 700.0),
+        },
+        tipo_regulacao="M",
+    )
+    with pytest.raises(FieldParseError) as caught:
+        plant_stage_volumes(effective, _CODE)
+    assert (caught.value.path, caught.value.field) == (
+        "hidr.dat",
+        "volume-cota polynomial",
+    )
+    assert str(caught.value) == (
+        f"hidr.dat: the volume-cota polynomial of plant {_CODE} (PLANT) stops "
+        "rising at 625.253 hm³, above its maximum volume; the AC VOLMIN/VOLMAX "
+        "level of stages 1-2 lies beyond it."
+    )
+
+
+def test_an_ac_point_past_where_the_polynomial_stops_rising_is_refused() -> None:
+    cotvol_m = evaluate_cota(_PEAKED_VC, 700.0)
+    effective = _effective(
+        [_constant(cotvol_m)],
+        vc=_PEAKED_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying={
+            (_CODE, "volume_minimo"): (700.0,),
+            (_CODE, "volume_maximo"): (700.0,),
+        },
+    )
+    with pytest.raises(FieldParseError) as caught:
+        plant_stage_volumes(effective, _CODE)
+    assert caught.value.field == "volume-cota polynomial"
+    assert str(caught.value).endswith(
+        "above its maximum volume; the AC COTVOL and AC VOLMIN/VOLMAX level of "
+        "stage 0 lies beyond it."
+    )
+
+
+@pytest.mark.parametrize(
+    ("cotvol_m", "side"),
+    [(307.0, "below its minimum"), (313.0, "above its maximum")],
+    ids=["below", "above"],
+)
+def test_an_area_that_falls_on_the_extended_stretch_is_refused(
+    cotvol_m: float, side: str
+) -> None:
+    effective = _effective(
+        [_constant(cotvol_m)], vc=_STEEP_VC, ca=_FALLING_CA, vmin=_VMIN, vmax=_VMAX
+    )
+    with pytest.raises(FieldParseError) as caught:
+        plant_stage_volumes(effective, _CODE)
+    assert (caught.value.path, caught.value.field) == (
+        "hidr.dat",
+        "cota-area polynomial",
+    )
+    message = str(caught.value)
+    assert message.startswith(f"hidr.dat: the cota-area polynomial of plant {_CODE} ")
+    assert f"{side} volume; the AC COTVOL level of stage 0 lies beyond it." in message
+
+
+def test_an_order_break_inside_the_range_is_not_examined() -> None:
+    effective = _effective(
+        [_constant(310.0)], vc=_STEEP_VC, ca=_FALLING_CA, vmin=_VMIN, vmax=_VMAX
+    )
+    (stage,) = _resolved(effective)
+    assert stage.rule == "cotvol"
+    assert stage.fitting_volume_hm3 == pytest.approx(500.0, abs=1e-6)
+    assert stage.extended_side is None
+
+
+@pytest.mark.parametrize("level_hm3", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize(
+    "cota_polynomial", [_LINEAR_VC, _constant(90.0)], ids=["level", "cotvol-level"]
+)
+def test_a_non_finite_level_names_the_plant_and_its_stage(
+    level_hm3: float, cota_polynomial: tuple[float, ...]
+) -> None:
+    effective = _effective(
+        [cota_polynomial] * 2,
+        stage_varying={
+            (_CODE, "volume_minimo"): (500.0, level_hm3),
+            (_CODE, "volume_maximo"): (500.0, level_hm3),
+        },
+    )
+    with pytest.raises(
+        ValueError, match=rf"plant {_CODE}, stage 1: the AC VOLMIN/VOLMAX level is"
+    ):
+        plant_stage_volumes(effective, _CODE)
+
+
+@pytest.mark.parametrize(
+    ("level_hm3", "reach"),
+    [
+        (2601.0, "above its maximum volume as far as 2600.0 hm³"),
+        (-1.0, "below its minimum volume as far as 0.0 hm³"),
+    ],
+    ids=["past-ten-range-widths", "below-volume-0"],
+)
+def test_a_level_past_the_search_limit_is_refused(level_hm3: float, reach: str) -> None:
+    with pytest.raises(FieldParseError) as caught:
+        plant_stage_volumes(_single_rule_effective("level", level_hm3), _CODE)
+    assert (caught.value.path, caught.value.field) == (
+        "hidr.dat",
+        "volume-cota polynomial",
+    )
+    assert str(caught.value) == (
+        f"hidr.dat: the volume-cota polynomial of plant {_CODE} (PLANT) is "
+        f"prolonged {reach}; the AC VOLMIN/VOLMAX level {level_hm3} hm³ of "
+        "stage 0 lies beyond it."
+    )
+
+
+def test_a_level_at_the_search_limit_resolves() -> None:
+    (stage,) = _resolved(_single_rule_effective("level", 2600.0))
+    assert stage.rule == "level"
+    assert stage.fitting_volume_hm3 == 2600.0
+    assert stage.extended_side == "above"
+
+
+def test_a_level_off_a_zero_width_range_is_beyond_the_prolonged_stretch() -> None:
+    """The stage-level selection requires ``volume_minimo < volume_maximo``,
+    so no converted plant reaches this."""
+    effective = _effective(
+        [_STEEP_VC],
+        vc=_STEEP_VC,
+        vmin=500.0,
+        vmax=500.0,
+        stage_varying={
+            (_CODE, "volume_minimo"): (510.0,),
+            (_CODE, "volume_maximo"): (510.0,),
+        },
+    )
+    with pytest.raises(FieldParseError) as caught:
+        plant_stage_volumes(effective, _CODE)
+    assert str(caught.value) == (
+        f"hidr.dat: the volume-cota polynomial of plant {_CODE} (PLANT) is "
+        "prolonged above its maximum volume as far as 500.0 hm³; the AC "
+        "VOLMIN/VOLMAX level 510.0 hm³ of stage 0 lies beyond it."
+    )
+
+
+@pytest.mark.parametrize(
+    "stage_varying",
+    [
+        {},
+        {
+            (_CODE, "volume_minimo"): (_VMIN, 500.0),
+            (_CODE, "volume_maximo"): (_VMAX, 500.0),
+        },
+    ],
+    ids=["two-cotvol-stages", "a-refused-ac-point"],
+)
+def test_two_stage_points_at_one_volume_name_the_plant_and_the_stage(
+    stage_varying: Mapping[tuple[int, str], tuple[float, ...]],
+) -> None:
+    """Both ``COTVOL`` cotas lie within ``COTA_TOLERANCE_M`` below the 308 m
+    the polynomial reads at the 400 hm³ minimum, so both take that volume."""
+    effective = _effective(
+        [_constant(307.995), _constant(307.998)],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying=stage_varying,
+    )
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"^plant {_CODE}, stage 1: its stage point at 400.0 hm³ reads "
+            r"307.998 m and stage 0's 307.995 m$"
+        ),
+    ):
+        plant_stage_volumes(effective, _CODE)
+
+
 def _stage_volume(volume_hm3: float) -> StageVolume:
     return StageVolume(
+        rule="reference",
         fitting_volume_hm3=volume_hm3,
         reference_volume_hm3=volume_hm3,
         forebay_cota_m=0.0,
-        cotvol_cota_m=0.0,
-        clamped_side=None,
+        cotvol_cota_m=None,
+        extended_side=None,
         conference_delta_m=None,
+        ac_point_out_of_order=False,
     )
 
 
@@ -265,6 +829,24 @@ def test_a_month_no_stage_starts_in_is_absent() -> None:
     )
     assert set(monthly) == {2}
     assert 1 not in monthly
+
+
+def test_stages_without_a_rule_leave_their_month_out() -> None:
+    monthly = monthly_reference_volumes(
+        [None, None, _stage_volume(500.0), _stage_volume(500.0)],
+        _stages(date(2026, 3, 18), 168.0, 168.0, 168.0, 168.0),
+        float_digits=None,
+    )
+    assert monthly == {4: 500.0}
+
+
+def test_a_stage_without_a_rule_takes_no_hours_from_its_month() -> None:
+    monthly = monthly_reference_volumes(
+        [None, _stage_volume(200.0)],
+        _stages(date(2026, 3, 1), 168.0, 552.0),
+        float_digits=None,
+    )
+    assert monthly == {3: 200.0}
 
 
 @pytest.mark.parametrize("digits", [4, DEFAULT_FLOAT_DIGITS])

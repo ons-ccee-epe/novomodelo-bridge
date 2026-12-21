@@ -40,7 +40,7 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core import emission_checks
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.errors import FieldParseError
-from novomodelo_bridge.core.hydro_geometry import AREA_PLATEAU_HM3
+from novomodelo_bridge.core.hydro_geometry import AREA_PLATEAU_HM3, order_breaks
 from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters import bounds as bounds_conv
@@ -83,7 +83,6 @@ from tests.conftest import (
     write_filling_overlay,
 )
 from tests.core.test_hydro_geometry import (
-    _enclosing_interval,
     _mirrored_area,
     _mirrored_area_slope,
 )
@@ -459,8 +458,9 @@ def test_decomp_mini_deck_reads_each_dated_cotvol_monthly_volume_on_an_area_plat
 ) -> None:
     """Read back from disk, the evaporation reference volume a dated ``AC
     COTVOL`` plant's ``hydros.json`` entry holds for each month a stage starts
-    in lies on two ``hydro_geometry.parquet`` rows ``AREA_PLATEAU_HM3`` apart at
-    one area, where novomodelo reads a zero area slope and the plant's area."""
+    in starts a run of ``hydro_geometry.parquet`` rows ``AREA_PLATEAU_HM3`` long
+    at one area, where novomodelo reads a zero area slope and the plant's
+    area."""
     dst = tmp_path / "converted"
     convert_decomp_case(decomp_mini_deck, dst, force=True, **kwargs)
     effective, _ = build_effective_cadastro(
@@ -484,17 +484,42 @@ def test_decomp_mini_deck_reads_each_dated_cotvol_monthly_volume_on_an_area_plat
         ca = [float(base[f"a{i}_cota_area"]) for i in range(5)]
         for month in months:
             reference = evaporation["reference_volumes_hm3"][month - 1]
-            lo, hi = _enclosing_interval(volumes, reference)
-            assert volumes[lo] <= reference < volumes[hi]
-            assert volumes[hi] - volumes[lo] == pytest.approx(
-                AREA_PLATEAU_HM3, abs=1e-9
-            )
+            start = volumes.index(reference)
+            end = volumes.index(reference + AREA_PLATEAU_HM3)
+            assert len(set(areas[start : end + 1])) == 1
             assert _mirrored_area_slope(volumes, areas, reference) == 0.0
             assert _mirrored_area(volumes, areas, reference) == pytest.approx(
                 evaluate_cota(ca, evaluate_cota(vc, reference)), abs=0.1
             )
         checked.append(code)
     assert checked
+
+
+def test_decomp_mini_deck_geometry_rises_through_each_dated_cotvol_stage_point(
+    decomp_mini_deck: Path, decomp_mini_case: DecompCase, tmp_path: Path
+) -> None:
+    """Read back from disk, each dated ``AC COTVOL`` plant's
+    ``hydro_geometry.parquet`` rows rise in volume, never fall in height or
+    area, and hold each stage's volume and cota as one exact row."""
+    dst = tmp_path / "converted"
+    convert_decomp_case(decomp_mini_deck, dst, force=True)
+    effective, _ = build_effective_cadastro(
+        decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
+    )
+    geometry = pq.read_table(dst / "system" / "hydro_geometry.parquet").to_pandas()
+
+    checked: list[int] = []
+    for code in sorted(effective.stage_level_codes):
+        rows = geometry[geometry["hydro_id"] == decomp_mini_case.id_map.hydro_id(code)]
+        volumes = rows["volume_hm3"].tolist()
+        heights = rows["height_m"].tolist()
+        assert order_breaks(volumes, heights, rows["area_km2"].tolist()) == [], code
+        written = set(zip(volumes, heights, strict=True))
+        for stage in plant_stage_volumes(effective, code):
+            assert stage is not None, code
+            assert (stage.fitting_volume_hm3, stage.forebay_cota_m) in written, code
+        checked.append(code)
+    assert checked == [_JIRAU, _SANTO_ANTONIO, _BELO_MONTE, _PIMENTAL]
 
 
 def _evaporation_models_by_stage(out: Path) -> dict[int, dict[int, dict]]:
@@ -599,8 +624,8 @@ def test_decomp_mini_deck_fits_each_dated_cotvol_plant_at_its_stage_volume(
 ) -> None:
     """Read back from disk, every stage of a dated ``AC COTVOL`` plant is fit
     over a one-point window at its ``plant_stage_volumes`` volume and
-    references that volume: JIRAU off its initial volume, BELO MONTE at a
-    second volume from the stage its ``COTVOL`` changes."""
+    references that volume: JIRAU off its initial volume, BELO MONTE and
+    PIMENTAL at their ``AC VOLMIN = VOLMAX`` level, which changes on stage 2."""
     dst = tmp_path / "converted"
     convert_decomp_case(decomp_mini_deck, dst, force=True)
     effective, _ = build_effective_cadastro(
@@ -618,6 +643,7 @@ def test_decomp_mini_deck_fits_each_dated_cotvol_plant_at_its_stage_volume(
         for entry, volume in zip(
             models[code], plant_stage_volumes(effective, code), strict=True
         ):
+            assert volume is not None
             assert entry["model"] == "fpha"
             assert entry["fpha_config"]["fitting_window"] == {
                 "volume_min_hm3": pytest.approx(volume.fitting_volume_hm3, abs=1e-9),
@@ -630,7 +656,11 @@ def test_decomp_mini_deck_fits_each_dated_cotvol_plant_at_its_stage_volume(
     assert models[_JIRAU][0]["reference_volume"]["volume_hm3"] != pytest.approx(
         initial[_JIRAU], abs=0.1
     )
-    assert len({e["reference_volume"]["volume_hm3"] for e in models[_BELO_MONTE]}) == 2
+    for code in (_BELO_MONTE, _PIMENTAL):
+        assert [
+            entry["fpha_config"]["fitting_window"]["volume_min_hm3"]
+            for entry in models[code]
+        ] == [2244.02, 2244.02, 2236.88, 2236.88]
 
 
 _DATED_COTVOL_FPHA_REPORTS = (
@@ -640,11 +670,9 @@ _FPHA_TURBINED_POINTS = 5
 #: Largest gap between the two models' FPHA envelopes, as a fraction of
 #: DECOMP's generation at the grid's largest turbined flow.
 _FPHA_GENERATION_TOLERANCE = 0.01
-#: Half a unit of the third decimal the outside-curve warning rounds its gap to.
-_GAP_COLUMN_TOLERANCE_M = 0.0005
-#: The stage and ``COTVOL`` level (m), below JIRAU's ``hidr.dat`` curve, that
-#: ``write_dated_cotvol_findings_copy`` gives JIRAU.
-_JIRAU_CLAMPED_STAGE, _JIRAU_CLAMPED_COTVOL_M = 3, 82.5
+#: The stage and ``COTVOL`` level (m), below JIRAU's ``hidr.dat`` minimum
+#: volume, that ``write_dated_cotvol_findings_copy`` gives JIRAU.
+_JIRAU_EXTENDED_STAGE, _JIRAU_EXTENDED_COTVOL_M = 3, 82.5
 
 _Plane = tuple[float, float, float]
 
@@ -659,10 +687,10 @@ def _envelope_mw(planes: Iterable[_Plane], v: float, q: float) -> float:
 def test_dated_cotvol_fpha_matches_decomp_planes_off_clamp(
     decomp_mini_deck: Path, decomp_mini_case: DecompCase, tmp_path: Path
 ) -> None:
-    """On every stage of every dated ``AC COTVOL`` plant, none clamped, the
-    planes novomodelo fits give the generation of DECOMP's planes on the
+    """On every stage of every dated ``AC COTVOL`` plant, the planes
+    novomodelo fits give the generation of DECOMP's planes on the
     ``eco_fpha_`` turbined-flow grid within 1%, and ``hydro_geometry.parquet``
-    reads the stage's ``COTVOL`` cota at its fitting volume."""
+    reads the stage's forebay cota at its fitting volume."""
     import novomodelo.io  # tier-2: guarded import inside the body, never module scope
 
     dst = tmp_path / "converted"
@@ -707,7 +735,7 @@ def test_dated_cotvol_fpha_matches_decomp_planes_off_clamp(
         rows = geometry[geometry["hydro_id"] == hydro_id]
         for stage_id, volume in enumerate(plant_stage_volumes(effective, code)):
             where = f"plant {code}, stage {stage_id}"
-            assert volume.clamped_side is None, f"{where} is clamped"
+            assert volume is not None, where
             period = stage_id + 1  # DECOMP's periods count from 1
             grid = grids[code, period]
             storage = grid["volume_armazenado_minimo"]
@@ -729,7 +757,7 @@ def test_dated_cotvol_fpha_matches_decomp_planes_off_clamp(
             assert window["volume_max_hm3"] == fitting_volume, where
             height = np.interp(fitting_volume, rows["volume_hm3"], rows["height_m"])
             assert height == pytest.approx(
-                volume.cotvol_cota_m, abs=COTA_TOLERANCE_M
+                volume.forebay_cota_m, abs=COTA_TOLERANCE_M
             ), where
             checked.append((code, stage_id))
     assert checked == [
@@ -739,44 +767,31 @@ def test_dated_cotvol_fpha_matches_decomp_planes_off_clamp(
     ]
 
 
-def test_dated_cotvol_fpha_clamped_stage_reads_the_curve_end(tmp_path: Path) -> None:
+def test_dated_cotvol_stage_below_the_range_reads_its_level_past_the_minimum(
+    tmp_path: Path,
+) -> None:
     """On the stage whose ``COTVOL`` level lies below JIRAU's ``hidr.dat``
-    curve, the stage is fit at the curve's minimum volume,
-    ``hydro_geometry.parquet`` reads the curve's height there, and that height
-    less the ``COTVOL`` level is the gap the outside-curve warning lists."""
+    minimum volume, the stage is fit below that volume, on the prolonged
+    polynomial, and ``hydro_geometry.parquet`` reads the level there."""
     deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
     dst = tmp_path / "converted"
-    report = convert_decomp_case(deck, dst, force=True, boundary_fcf=False)
+    convert_decomp_case(deck, dst, force=True, boundary_fcf=False)
     case = DecompCase.from_directory(deck)
     effective, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
 
-    stage = plant_stage_volumes(effective, _JIRAU)[_JIRAU_CLAMPED_STAGE]
-    assert stage.clamped_side == "below"
-    assert stage.cotvol_cota_m == pytest.approx(_JIRAU_CLAMPED_COTVOL_M)
-    hidr = case.hidr.loc[_JIRAU]
-    hidr_minimum = float(hidr["volume_minimo"])
-    window = _stage_models_by_code(dst, case)[_JIRAU][_JIRAU_CLAMPED_STAGE][
+    stage = plant_stage_volumes(effective, _JIRAU)[_JIRAU_EXTENDED_STAGE]
+    assert stage is not None
+    assert stage.extended_side == "below"
+    assert stage.cotvol_cota_m == pytest.approx(_JIRAU_EXTENDED_COTVOL_M)
+    window = _stage_models_by_code(dst, case)[_JIRAU][_JIRAU_EXTENDED_STAGE][
         "fpha_config"
     ]["fitting_window"]
-    assert window == {
-        "volume_min_hm3": pytest.approx(hidr_minimum, abs=1e-9),
-        "volume_max_hm3": pytest.approx(hidr_minimum, abs=1e-9),
-    }
+    assert window["volume_min_hm3"] == window["volume_max_hm3"]
+    assert window["volume_min_hm3"] < float(case.hidr.loc[_JIRAU, "volume_minimo"])
     geometry = pq.read_table(dst / "system" / "hydro_geometry.parquet").to_pandas()
     rows = geometry[geometry["hydro_id"] == case.id_map.hydro_id(_JIRAU)]
     height = np.interp(window["volume_min_hm3"], rows["volume_hm3"], rows["height_m"])
-    curve = [float(hidr[f"a{i}_volume_cota"]) for i in range(5)]
-    assert height == pytest.approx(evaluate_cota(curve, hidr_minimum), abs=1e-9)
-
-    (finding,) = [
-        d for d in report.diagnostics if d.code == "decomp-ac-cotvol-outside-curve"
-    ]
-    assert finding.table is not None
-    (row,) = [row for row in finding.table.rows if row[0] == _JIRAU]
-    gap = row[finding.table.columns.index("Gap (m)")]
-    assert height - stage.cotvol_cota_m == pytest.approx(
-        gap, abs=_GAP_COLUMN_TOLERANCE_M
-    )
+    assert height == pytest.approx(_JIRAU_EXTENDED_COTVOL_M, abs=COTA_TOLERANCE_M)
 
 
 #: ``MP 285`` (JIRAU) with a zero maintenance factor on stage 0, which zeroes the
@@ -823,6 +838,7 @@ def test_dated_cotvol_constant_productivity_stages_reference_the_stage_volume(
     models = _stage_models_by_code(dst, case)
 
     jirau = plant_stage_volumes(effective, _JIRAU)[0]
+    assert jirau is not None
     assert models[_JIRAU][0] == {
         "model": "constant_productivity",
         "productivity_mw_per_m3s": 0.0,
@@ -837,6 +853,7 @@ def test_dated_cotvol_constant_productivity_stages_reference_the_stage_volume(
         plant_stage_volumes(effective, _SANTO_ANTONIO),
         strict=True,
     ):
+        assert volume is not None
         assert entry == {
             "model": "constant_productivity",
             "reference_volume": {

@@ -733,8 +733,8 @@ def write_dated_cotvol_findings_copy(dst: Path) -> Path:
     """Copy the DECOMP mini deck to *dst* with ``AC`` edits in ``dadger.rv2``:
 
     - JIRAU (285)'s ``COTVOL`` for ``ABR 1 2026`` lowered from 90.00 to
-      82.50 m, below the foot of its ``hidr.dat`` curve, so stage 3 is held at
-      the curve's lower end;
+      82.50 m, below the foot of its ``hidr.dat`` curve, so stage 3 lies below
+      its ``hidr.dat`` minimum volume;
     - BELO MONTE (288)'s ``VOLMIN`` and ``VOLMAX`` for ``MAR 1 2026`` raised
       from 2244.02 to 2260.00 hm³, a level whose cota lies about 0.045 m above
       the ``COTVOL`` level on stages 0-1;

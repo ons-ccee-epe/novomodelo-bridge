@@ -2,9 +2,10 @@
 
 Pins ``stage_level_findings`` on the DECOMP mini deck's ``EffectiveCadastro``,
 as read, where it lists only the levels the plants are held at, and edited
-with ``dataclasses.replace`` so a ``COTVOL`` level falls off the
-``hidr.dat`` curve, an ``AC VOLMIN = VOLMAX`` level moves away from it, or a
-plant's ``hidr.dat`` storage range keeps its ``COTVOL`` from being followed;
+with ``dataclasses.replace`` so a ``COTVOL`` level falls below the
+``hidr.dat`` storage range, an ``AC VOLMIN = VOLMAX`` level moves away from
+it, or a plant's ``hidr.dat`` storage range keeps its ``COTVOL`` from being
+followed;
 on a deck copy whose ``dadger.rv2`` carries one edit per finding; and the
 convert discovery phase emitting them for that copy.
 Tier-1: no ``novomodelo``.
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
@@ -40,7 +42,6 @@ _JIRAU = 285
 _SANTO_ANTONIO = 287
 _BELO_MONTE = 288
 _PIMENTAL = 314
-_OUTSIDE_CURVE = "decomp-ac-cotvol-outside-curve"
 _LEVEL_CONFERENCE = "decomp-ac-cotvol-level-conference"
 _NOT_FOLLOWED = "decomp-ac-cotvol-not-followed"
 _FIXED_LEVEL = "decomp-ac-cotvol-fixed-level"
@@ -124,32 +125,19 @@ def _with_volmin_volmax(
     )
 
 
-def test_a_cotvol_level_below_the_curve_is_a_warning_row_with_the_gap(
+def test_a_cotvol_level_below_the_range_is_only_a_held_level(
     mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
 ) -> None:
     effective = _with_cotvol_level(mini_effective, _JIRAU, 3, 82.5)
 
-    finding = _finding(stage_level_findings(effective, hydro_codes), _OUTSIDE_CURVE)
+    (finding,) = stage_level_findings(effective, hydro_codes)
 
-    assert finding.severity is dx.Severity.WARNING
-    assert finding.title.endswith("(1)")
+    assert finding.code == _HELD_LEVELS
     assert finding.table is not None
-    assert [list(row) for row in finding.table.rows] == [
-        [_JIRAU, "JIRAU", "below", 82.5, 82.575, 0.075, "3"]
+    assert [list(row) for row in finding.table.rows if row[0] == _JIRAU] == [
+        [_JIRAU, "JIRAU", 90.0, 2738.974, "0-2"],
+        [_JIRAU, "JIRAU", 82.5, 1239.916, "3"],
     ]
-    assert finding.table.caption == "Stage ids are 0-based."
-
-
-def test_a_cotvol_level_above_the_curve_is_listed_on_the_above_side(
-    mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
-) -> None:
-    effective = _with_cotvol_level(mini_effective, _JIRAU, 1, 91.0)
-
-    finding = _finding(stage_level_findings(effective, hydro_codes), _OUTSIDE_CURVE)
-
-    assert finding.table is not None
-    ((code, _, side, level, *_, stages),) = finding.table.rows
-    assert (code, side, level, stages) == (_JIRAU, "above", 91.0, "1")
 
 
 def test_a_volmin_volmax_level_apart_from_cotvol_is_an_info_row(
@@ -171,7 +159,7 @@ def test_a_volmin_volmax_level_apart_from_cotvol_is_an_info_row(
     assert finding.table.caption == "Stage ids are 0-based."
 
 
-def test_both_findings_come_outside_curve_first_and_name_nothing_internal(
+def test_the_conference_comes_before_the_held_levels_and_names_nothing_internal(
     mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
 ) -> None:
     effective = _with_volmin_volmax(
@@ -182,11 +170,7 @@ def test_both_findings_come_outside_curve_first_and_name_nothing_internal(
 
     findings = stage_level_findings(effective, hydro_codes)
 
-    assert [finding.code for finding in findings] == [
-        _OUTSIDE_CURVE,
-        _LEVEL_CONFERENCE,
-        _HELD_LEVELS,
-    ]
+    assert [finding.code for finding in findings] == [_LEVEL_CONFERENCE, _HELD_LEVELS]
     assert_no_repo_internal_leaks(findings)
 
 
@@ -200,16 +184,72 @@ def test_the_unedited_mini_deck_lists_each_level_its_plants_are_held_at(
     assert finding.title == "Plants held at their dated AC COTVOL level (6)"
     assert finding.table is not None
     assert [list(row) for row in finding.table.rows] == [
-        [_JIRAU, "JIRAU", 90.0, 2738.987, "0-3"],
+        [_JIRAU, "JIRAU", 90.0, 2738.974, "0-3"],
         [_SANTO_ANTONIO, "STO ANTONIO", 71.3, 2282.8, "0-3"],
-        [_BELO_MONTE, "BELO MONTE", 96.91, 2244.017, "0-1"],
-        [_BELO_MONTE, "BELO MONTE", 96.89, 2236.878, "2-3"],
-        [_PIMENTAL, "PIMENTAL", 96.91, 2244.017, "0-1"],
-        [_PIMENTAL, "PIMENTAL", 96.89, 2236.878, "2-3"],
+        [_BELO_MONTE, "BELO MONTE", 96.91, 2244.02, "0-1"],
+        [_BELO_MONTE, "BELO MONTE", 96.89, 2236.88, "2-3"],
+        [_PIMENTAL, "PIMENTAL", 96.91, 2244.02, "0-1"],
+        [_PIMENTAL, "PIMENTAL", 96.89, 2236.88, "2-3"],
     ]
     assert finding.table.caption == "Stage ids are 0-based."
     assert finding.remediation is None
     assert_no_repo_internal_leaks([finding])
+
+
+def test_a_stage_with_only_an_ac_level_is_held_at_the_base_cota_of_that_level(
+    mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
+) -> None:
+    base = mini_effective.base.loc[_BELO_MONTE]
+    base_poly = tuple(float(base[f"a{i}_volume_cota"]) for i in range(5))
+    first_two = mini_effective.cota_polynomials[_BELO_MONTE][:2]
+    effective = dataclasses.replace(
+        mini_effective,
+        cota_polynomials={
+            **mini_effective.cota_polynomials,
+            _BELO_MONTE: (*first_two, base_poly, base_poly),
+        },
+    )
+
+    (finding,) = stage_level_findings(effective, hydro_codes)
+
+    assert finding.table is not None
+    assert [list(row) for row in finding.table.rows if row[0] == _BELO_MONTE] == [
+        [_BELO_MONTE, "BELO MONTE", 96.91, 2244.02, "0-1"],
+        [
+            _BELO_MONTE,
+            "BELO MONTE",
+            round(evaluate_cota(base_poly, 2236.88), 3),
+            2236.88,
+            "2-3",
+        ],
+    ]
+
+
+def test_a_reservoir_stage_without_a_rule_is_in_no_row(
+    mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
+) -> None:
+    base = mini_effective.base.copy()
+    base.loc[_JIRAU, "tipo_regulacao"] = "M"
+    base_poly = tuple(float(base.loc[_JIRAU, f"a{i}_volume_cota"]) for i in range(5))
+    effective = dataclasses.replace(
+        mini_effective,
+        base=base,
+        cota_polynomials={
+            **mini_effective.cota_polynomials,
+            _JIRAU: (
+                base_poly,
+                base_poly,
+                *mini_effective.cota_polynomials[_JIRAU][2:],
+            ),
+        },
+    )
+
+    (finding,) = stage_level_findings(effective, hydro_codes)
+
+    assert finding.table is not None
+    assert [list(row) for row in finding.table.rows if row[0] == _JIRAU] == [
+        [_JIRAU, "JIRAU", 90.0, 2738.974, "2-3"]
+    ]
 
 
 def test_the_held_levels_notes_say_the_move_between_levels_is_not_checked(
@@ -217,7 +257,7 @@ def test_the_held_levels_notes_say_the_move_between_levels_is_not_checked(
 ) -> None:
     (finding,) = stage_level_findings(mini_effective, hydro_codes)
 
-    assert len(finding.notes) == 4
+    assert len(finding.notes) == 3
     assert (
         "does not check that the reservoir can move from one level to the next"
         in finding.notes[0]
@@ -274,7 +314,6 @@ def test_every_stage_level_finding_comes_in_a_fixed_order_naming_nothing_interna
     edited_findings: list[dx.Diagnostic],
 ) -> None:
     assert [finding.code for finding in edited_findings] == [
-        _OUTSIDE_CURVE,
         _LEVEL_CONFERENCE,
         _NOT_FOLLOWED,
         _FIXED_LEVEL,
@@ -320,7 +359,6 @@ def test_discovering_a_deck_emits_every_stage_level_finding(tmp_path: Path) -> N
 
     codes = {diagnostic.code for diagnostic in collected}
     assert {
-        _OUTSIDE_CURVE,
         _LEVEL_CONFERENCE,
         _NOT_FOLLOWED,
         _FIXED_LEVEL,

@@ -510,7 +510,11 @@ def _plant_vha_curve(
         float(base["volume_minimo"]),
         float(base["volume_maximo"]),
         VHA_CURVE_POINTS,
-        extra_volumes=[stage.fitting_volume_hm3 for stage in stage_volumes],
+        stage_points=[
+            (s.fitting_volume_hm3, s.forebay_cota_m)
+            for s in stage_volumes
+            if s is not None
+        ],
         plateau_volumes=list(monthly.values()),
     )
 
@@ -549,6 +553,8 @@ def convert_hydro_geometry(
     range the *hydros* entries of ``hydros.json`` declare, with flat end rows.
 
     Raises:
+        FieldParseError: a dated-``AC COTVOL`` plant's ``hidr.dat`` polynomial
+            does not sustain its stage volumes.
         ValueError: a dated-``AC COTVOL`` plant's stage volumes cannot be
             resolved, or *calendar* does not hold one entry per stage.
     """

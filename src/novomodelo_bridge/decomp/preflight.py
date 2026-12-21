@@ -913,7 +913,7 @@ def _stage_level_and_sill_checks(
             operated_codes=id_map.operated_hydro_codes,
             retired=retired_sills(dadger),
         )
-    except ValueError as exc:
+    except (FieldParseError, ValueError) as exc:
         failed = CheckItem(
             label="AC COTVOL stage volumes resolvable", passed=False, detail=str(exc)
         )

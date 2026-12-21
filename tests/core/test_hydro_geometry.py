@@ -5,37 +5,49 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Sequence
+from typing import cast
 
 import pytest
 
 from novomodelo_bridge.core.hydro_geometry import (
     AREA_PLATEAU_HM3,
     BREAKPOINT_DEDUP_HM3,
+    EXTENSION_SEARCH_RANGES,
     VHA_CURVE_POINTS,
+    CotaUnreachableError,
     cover_storage_range,
     declared_storage_ranges,
-    invert_forebay_cota,
+    invert_cota_polynomial,
+    order_breaks,
     sample_vha_curve,
 )
 from novomodelo_bridge.core.productivity import evaluate_cota
+from novomodelo_bridge.decomp.case import DecompCase
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, round_floats
 
 _VC = (300.0, 0.02, -5e-6, 0.0, 0.0)
+_LINEAR_VC = (300.0, 0.02, 0.0, 0.0, 0.0)
 _CA = (0.0, 0.0, 1e-3, 0.0, 0.0)
 # A 10 hm³ grid step at VHA_CURVE_POINTS.
 _VMIN, _VMAX = 0.0, 990.0
 
 
 def _curve(
-    extra_volumes: Sequence[float] = (), plateau_volumes: Sequence[float] = ()
+    stage_points: Sequence[tuple[float, float]] = (),
+    plateau_volumes: Sequence[float] = (),
 ) -> tuple[list[float], list[float], list[float]]:
     return sample_vha_curve(
         _VC,
         _CA,
         _VMIN,
         _VMAX,
-        extra_volumes=extra_volumes,
+        stage_points=stage_points,
         plateau_volumes=plateau_volumes,
     )
+
+
+def _on_polynomial(volume: float) -> tuple[float, float]:
+    return volume, evaluate_cota(_VC, volume)
 
 
 def _area_at(volume: float) -> float:
@@ -97,6 +109,7 @@ def test_vha_curve_constants() -> None:
     assert VHA_CURVE_POINTS == 100
     assert BREAKPOINT_DEDUP_HM3 == pytest.approx(0.1)
     assert AREA_PLATEAU_HM3 == pytest.approx(0.2)
+    assert EXTENSION_SEARCH_RANGES == 10
 
 
 def test_curve_without_extras_is_the_uniform_grid() -> None:
@@ -114,8 +127,14 @@ def test_a_range_without_width_samples_its_minimum_once(vmax: float) -> None:
     assert volumes == pytest.approx([500.0])
     assert heights == pytest.approx([evaluate_cota(_VC, 500.0)])
     assert len(areas) == 1
-    with_extras = sample_vha_curve(_VC, _CA, 500.0, vmax, extra_volumes=[450.0, 700.0])
-    assert with_extras[0] == pytest.approx([500.0])
+    with_points, _, _ = sample_vha_curve(
+        _VC,
+        _CA,
+        500.0,
+        vmax,
+        stage_points=[_on_polynomial(450.0), _on_polynomial(700.0)],
+    )
+    assert with_points == [450.0, 500.0, 700.0]
 
 
 def test_curve_heights_and_areas_never_go_negative() -> None:
@@ -132,37 +151,103 @@ def test_curve_rejects_fewer_than_one_point() -> None:
         sample_vha_curve(_VC, _CA, _VMIN, _VMAX, n_points=0)
 
 
-def test_an_extra_volume_away_from_the_grid_becomes_a_breakpoint() -> None:
-    v_star = 505.0
+def test_a_repeated_stage_point_off_the_polynomial_is_one_exact_row() -> None:
+    point = (505.0, 308.83)
 
-    volumes, heights, _ = _curve(extra_volumes=[v_star])
-
-    matches = [i for i, v in enumerate(volumes) if v == pytest.approx(v_star, abs=1e-9)]
-    assert len(matches) == 1
-    assert _strictly_increasing(volumes)
-    assert heights[matches[0]] == pytest.approx(evaluate_cota(_VC, v_star), abs=0.01)
-
-
-def test_extra_volumes_near_a_sampled_volume_are_dropped() -> None:
-    uniform, _, _ = _curve()
-
-    volumes, _, _ = _curve(extra_volumes=[500.05, 499.95, -3.0, 1200.0])
-
-    assert len(volumes) == len(uniform)
-
-
-def test_extra_volumes_near_each_other_keep_the_lowest() -> None:
-    volumes, _, _ = _curve(extra_volumes=[505.05, 505.0])
+    volumes, heights, _ = _curve(stage_points=[point, point])
 
     assert len(volumes) == VHA_CURVE_POINTS + 1
-    assert [v for v in volumes if 500.0 < v < 510.0] == pytest.approx([505.0])
+    assert _strictly_increasing(volumes)
+    assert heights[volumes.index(505.0)] == 308.83
+
+
+@pytest.mark.parametrize("point_volume", [500.05, 499.95])
+def test_a_sample_near_a_stage_point_gives_way_to_it(point_volume: float) -> None:
+    volumes, _, _ = _curve(stage_points=[_on_polynomial(point_volume)])
+
+    assert point_volume in volumes
+    assert 500.0 not in volumes
+    assert len(volumes) == VHA_CURVE_POINTS
+
+
+def test_stage_points_near_each_other_both_stay() -> None:
+    volumes, _, _ = _curve(stage_points=[_on_polynomial(505.05), _on_polynomial(505.0)])
+
+    assert len(volumes) == VHA_CURVE_POINTS + 2
+    assert [v for v in volumes if 500.0 < v < 510.0] == [505.0, 505.05]
+
+
+def test_two_stage_points_at_one_volume_and_two_cotas_are_refused() -> None:
+    with pytest.raises(ValueError, match=r"505\.0 hm³.*308\.8 m and 308\.9 m"):
+        _curve(stage_points=[(505.0, 308.8), (505.0, 308.9)])
+
+
+def test_stage_points_are_exact_rows_inside_and_outside_the_range() -> None:
+    step = 200 / 99
+    below = [400 - k * step for k in range(1, 100) if 400 - k * step > 350.0]
+
+    volumes, heights, _ = sample_vha_curve(
+        _LINEAR_VC,
+        _CA,
+        400.0,
+        600.0,
+        stage_points=[(350.0, 307.0), (498.95, 309.979)],
+    )
+
+    rows = list(zip(volumes, heights, strict=True))
+    assert (350.0, 307.0) in rows
+    assert (498.95, 309.979) in rows
+    assert [v for v in volumes if v < 400.0] == sorted([350.0, *below])
+    assert 400 + 49 * step not in volumes
+
+
+def test_the_curve_extends_above_the_range_to_the_farthest_stage_point() -> None:
+    step = 200 / 99
+    above = [600 + k * step for k in range(1, 25)]
+
+    volumes, heights, _ = sample_vha_curve(
+        _LINEAR_VC,
+        _CA,
+        400.0,
+        600.0,
+        stage_points=[(650.0, 313.0), (620.0, 312.4)],
+    )
+
+    assert above[-1] < 650.0 < 600 + 25 * step
+    assert [v for v in volumes if v > 600.0] == sorted([*above, 620.0, 650.0])
+    assert heights[-1] == 313.0
+
+
+def test_the_extension_below_the_range_stops_above_volume_zero() -> None:
+    volumes, _, _ = sample_vha_curve(
+        _LINEAR_VC, _CA, 400.0, 600.0, stage_points=[(-50.0, 299.0)]
+    )
+
+    assert volumes[0] == -50.0
+    assert volumes[1] == pytest.approx(200 / 99)
+
+
+def test_a_sample_out_of_order_with_a_stage_point_is_dropped() -> None:
+    sample = 400 + 50 * (200 / 99)
+
+    curve = sample_vha_curve(
+        _LINEAR_VC, _CA, 400.0, 600.0, stage_points=[(500.0, 310.03)]
+    )
+
+    volumes, heights, _ = curve
+    assert evaluate_cota(_LINEAR_VC, sample) < 310.03
+    assert sample not in volumes
+    assert (500.0, 310.03) in zip(volumes, heights, strict=True)
+    assert order_breaks(*curve) == []
 
 
 def test_areas_follow_the_heights_except_at_plateau_twins() -> None:
     plateaus = [303.7, 700.0]
     twins = [p + AREA_PLATEAU_HM3 for p in plateaus]
 
-    volumes, heights, areas = _curve(extra_volumes=[505.0], plateau_volumes=plateaus)
+    volumes, heights, areas = _curve(
+        stage_points=[_on_polynomial(505.0)], plateau_volumes=plateaus
+    )
 
     for volume, height, area in zip(volumes, heights, areas, strict=True):
         if volume not in twins:
@@ -199,19 +284,134 @@ def test_a_plateau_replaces_the_sampled_volumes_it_covers() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("requested", "plateau"),
-    [(_VMIN, _VMIN), (_VMAX, _VMAX), (-5.0, _VMIN), (1200.0, _VMAX)],
-)
-def test_a_plateau_at_either_end_of_the_range_has_zero_slope(
-    requested: float, plateau: float
+@pytest.mark.parametrize("p", [_VMIN, _VMAX, _VMIN - 5.0, _VMAX + 210.0])
+def test_a_plateau_at_or_past_either_end_of_the_range_has_zero_slope(
+    p: float,
 ) -> None:
-    volumes, _, areas = _curve(plateau_volumes=[requested])
+    volumes, _, areas = _curve(plateau_volumes=[p])
 
-    assert plateau in volumes
-    assert plateau + AREA_PLATEAU_HM3 in volumes
+    assert p in volumes
+    assert p + AREA_PLATEAU_HM3 in volumes
     assert _strictly_increasing(volumes)
-    assert _mirrored_area_slope(volumes, areas, plateau) == pytest.approx(0.0)
+    assert _mirrored_area_slope(volumes, areas, p) == pytest.approx(0.0)
+
+
+def test_a_plateau_below_every_cota_row_reads_the_first_row_cota() -> None:
+    p = _VMIN - 5.0
+
+    volumes, heights, areas = _curve(plateau_volumes=[p])
+
+    assert volumes[:3] == [p, p + AREA_PLATEAU_HM3, _VMIN]
+    assert heights[:3] == [evaluate_cota(_VC, _VMIN)] * 3
+    assert areas[0] == areas[1] == areas[2]
+
+
+@pytest.mark.parametrize(
+    ("stage_points", "twin_cota"),
+    [
+        ((), evaluate_cota(_VC, _VMAX + AREA_PLATEAU_HM3)),
+        (((_VMAX, 315.0),), 315.0),
+    ],
+    ids=["polynomial", "last-row"],
+)
+def test_a_plateau_twin_past_the_last_cota_row_reads_the_higher_of_both(
+    stage_points: tuple[tuple[float, float], ...], twin_cota: float
+) -> None:
+    volumes, heights, areas = _curve(stage_points=stage_points, plateau_volumes=[_VMAX])
+
+    assert volumes[-2:] == [_VMAX, _VMAX + AREA_PLATEAU_HM3]
+    assert heights[-1] == twin_cota
+    assert areas[-1] == areas[-2]
+
+
+def test_a_plateau_on_a_stage_point_starts_at_that_row() -> None:
+    volumes, heights, areas = _curve(
+        stage_points=[(505.0, 308.83)], plateau_volumes=[505.0]
+    )
+
+    i = volumes.index(505.0)
+    assert heights[i] == 308.83
+    assert volumes[i + 1] == 505.0 + AREA_PLATEAU_HM3
+    assert areas[i] == areas[i + 1] == pytest.approx(evaluate_cota(_CA, 308.83))
+    assert _mirrored_area_slope(volumes, areas, 505.0) == 0.0
+
+
+def test_a_plateau_keeps_the_stage_point_inside_its_span() -> None:
+    twin = 500.0 + AREA_PLATEAU_HM3
+
+    volumes, heights, areas = sample_vha_curve(
+        _LINEAR_VC,
+        _CA,
+        400.0,
+        600.0,
+        stage_points=[(500.05, 310.001)],
+        plateau_volumes=[500.0],
+    )
+
+    rows = [volumes.index(v) for v in (500.0, 500.05, twin)]
+    assert rows == [rows[0], rows[0] + 1, rows[0] + 2]
+    assert len({areas[i] for i in rows}) == 1
+    assert heights[rows[1]] == 310.001
+    assert _mirrored_area_slope(volumes, areas, 500.0) == 0.0
+
+
+@pytest.mark.parametrize(
+    "offset_hm3",
+    [-4e-12, 4e-12, -0.05, AREA_PLATEAU_HM3 + 0.05],
+    ids=["just-below", "just-above", "within-dedup-below", "within-dedup-past-twin"],
+)
+def test_a_stage_point_beside_a_plateau_takes_its_area(offset_hm3: float) -> None:
+    p = 505.0
+    stage_volume, stage_cota = _on_polynomial(p + offset_hm3)
+
+    volumes, heights, areas = _curve(
+        stage_points=[(stage_volume, stage_cota)], plateau_volumes=[p]
+    )
+
+    assert heights[volumes.index(stage_volume)] == stage_cota
+    assert areas[volumes.index(stage_volume)] == areas[volumes.index(p)]
+    assert order_breaks(volumes, heights, areas) == []
+    assert _mirrored_area_slope(volumes, areas, p) == 0.0
+
+
+def test_a_stage_point_past_the_dedup_distance_keeps_its_own_area() -> None:
+    p = 505.0
+    stage_volume, stage_cota = _on_polynomial(p - 0.15)
+
+    volumes, _, areas = _curve(
+        stage_points=[(stage_volume, stage_cota)], plateau_volumes=[p]
+    )
+
+    own_area = areas[volumes.index(stage_volume)]
+    assert own_area == pytest.approx(evaluate_cota(_CA, stage_cota))
+    assert own_area < areas[volumes.index(p)]
+
+
+def test_a_plateau_rounded_above_its_stage_volume_keeps_the_areas_in_order(
+    decomp_mini_case: DecompCase,
+) -> None:
+    """BELO MONTE's 96.89 m volume rounds up to the plateau start the case
+    writer gives it, where the cota-area polynomial reads an area 6e-11 km²
+    below the stage point's own."""
+    belo_monte = decomp_mini_case.hidr.loc[288]
+    vc_coeffs = [float(belo_monte[f"a{i}_volume_cota"]) for i in range(5)]
+    ca_coeffs = [float(belo_monte[f"a{i}_cota_area"]) for i in range(5)]
+    vmin = float(belo_monte["volume_minimo"])
+    vmax = float(belo_monte["volume_maximo"])
+    volume = invert_cota_polynomial(vc_coeffs, 96.89, vmin, vmax)
+    p = cast("float", round_floats(volume, DEFAULT_FLOAT_DIGITS))
+    assert p > volume
+
+    volumes, heights, areas = sample_vha_curve(
+        vc_coeffs,
+        ca_coeffs,
+        vmin,
+        vmax,
+        stage_points=[(volume, 96.89)],
+        plateau_volumes=[p],
+    )
+
+    assert order_breaks(volumes, heights, areas) == []
 
 
 def test_plateaus_closer_than_the_plateau_width_share_one() -> None:
@@ -260,84 +460,116 @@ def test_every_requested_plateau_has_zero_slope() -> None:
         assert _strictly_increasing(volumes), plateaus
         assert all(a <= b for a, b in zip(areas, areas[1:], strict=False)), plateaus
         for p in plateaus:
-            clamped = min(max(p, _VMIN), _VMAX)
-            assert _mirrored_area_slope(volumes, areas, clamped) == pytest.approx(
-                0.0
-            ), plateaus
+            assert _mirrored_area_slope(volumes, areas, p) == pytest.approx(0.0), (
+                plateaus
+            )
 
 
-def test_inverting_a_breakpoint_cota_returns_its_volume() -> None:
-    volumes, heights, _ = _curve(extra_volumes=[505.0])
-
-    for volume, height in zip(volumes, heights, strict=True):
-        assert invert_forebay_cota(volumes, heights, height) == pytest.approx(
-            volume, abs=1e-9
-        )
+def test_order_breaks_lists_each_row_below_its_predecessor() -> None:
+    assert order_breaks([1, 2, 3, 4], [10, 9, 11, 11], [5, 5, 4, 6]) == [1, 2]
 
 
-def test_inverting_a_cota_between_breakpoints_reads_it_back() -> None:
-    volumes, heights, _ = _curve()
-
-    for k in range(len(volumes) - 1):
-        cota = (heights[k] + heights[k + 1]) / 2
-        volume = invert_forebay_cota(volumes, heights, cota)
-
-        assert volumes[k] < volume < volumes[k + 1]
-        assert _mirrored_forebay_height(volumes, heights, volume) == pytest.approx(
-            cota, abs=0.01
-        )
+def test_order_breaks_lists_a_row_that_repeats_its_predecessor_volume() -> None:
+    assert order_breaks([1.0, 2.0, 2.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]) == [2]
 
 
-def test_a_cota_outside_the_curve_clamps_to_its_end_volume() -> None:
-    volumes, heights, _ = _curve()
+def test_order_breaks_refuses_sequences_of_different_lengths() -> None:
+    with pytest.raises(ValueError, match="1, 2 and 2 rows"):
+        order_breaks([1.0], [1.0, 2.0], [1.0, 2.0])
 
-    assert invert_forebay_cota(volumes, heights, heights[0] - 1.0) == pytest.approx(
-        volumes[0]
+
+def test_a_cota_inside_the_range_inverts_on_the_polynomial() -> None:
+    volume = invert_cota_polynomial(_LINEAR_VC, 310.0, 400.0, 600.0)
+
+    assert volume == pytest.approx(500.0, abs=1e-6)
+
+
+@pytest.mark.parametrize(("cota", "volume"), [(307.0, 350.0), (313.0, 650.0)])
+def test_a_cota_past_either_end_inverts_on_the_prolonged_polynomial(
+    cota: float, volume: float
+) -> None:
+    assert invert_cota_polynomial(_LINEAR_VC, cota, 400.0, 600.0) == pytest.approx(
+        volume, abs=1e-6
     )
-    assert invert_forebay_cota(volumes, heights, heights[-1] + 1.0) == pytest.approx(
-        volumes[-1]
-    )
+
+
+def test_a_cadastro_polynomial_reaches_a_cota_below_its_minimum_volume(
+    decomp_mini_case: DecompCase,
+) -> None:
+    jirau = decomp_mini_case.hidr.loc[285]
+    vc_coeffs = [float(jirau[f"a{i}_volume_cota"]) for i in range(5)]
+    vmin, vmax = float(jirau["volume_minimo"]), float(jirau["volume_maximo"])
+
+    volume = invert_cota_polynomial(vc_coeffs, 82.50, vmin, vmax)
+
+    assert 1230.0 < volume < vmin
+    assert evaluate_cota(vc_coeffs, volume) == pytest.approx(82.50, abs=1e-9)
+
+
+def test_a_cota_the_polynomial_never_reaches_names_where_it_stopped() -> None:
+    peaking_at_625_hm3 = (300.0, 0.02, -1.6e-5, 0.0, 0.0)
+
+    with pytest.raises(CotaUnreachableError) as excinfo:
+        invert_cota_polynomial(peaking_at_625_hm3, 320.0, 400.0, 600.0)
+
+    assert excinfo.value.side == "above"
+    assert 600.0 < excinfo.value.stopped_at_hm3 <= 630.0
+
+
+def test_a_cota_below_the_polynomial_at_zero_volume_is_unreachable() -> None:
+    with pytest.raises(CotaUnreachableError) as excinfo:
+        invert_cota_polynomial(_LINEAR_VC, 299.0, 400.0, 600.0)
+
+    assert excinfo.value.side == "below"
+    assert excinfo.value.stopped_at_hm3 == 0.0
+    assert "below" in str(excinfo.value)
+    assert "299.0 m" in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
-    ("heights", "cota", "volume"),
+    ("cota", "side", "stopped_at"),
     [
-        ([300.0, 300.0, 305.0, 310.0], 300.0, 0.0),
-        ([300.0, 305.0, 305.0, 310.0], 305.0, 10.0),
-        ([300.0, 305.0, 310.0, 310.0], 310.0, 20.0),
+        (350.0, "below", 5000.0 - EXTENSION_SEARCH_RANGES * 100.0),
+        (450.0, "above", 5100.0 + EXTENSION_SEARCH_RANGES * 100.0),
     ],
 )
-def test_a_cota_held_over_several_rows_inverts_to_the_first(
-    heights: list[float], cota: float, volume: float
+def test_a_cota_past_the_search_limit_is_unreachable(
+    cota: float, side: str, stopped_at: float
 ) -> None:
-    assert invert_forebay_cota([0.0, 10.0, 20.0, 30.0], heights, cota) == pytest.approx(
-        volume
-    )
+    with pytest.raises(CotaUnreachableError) as excinfo:
+        invert_cota_polynomial(_LINEAR_VC, cota, 5000.0, 5100.0)
+
+    assert excinfo.value.side == side
+    assert excinfo.value.stopped_at_hm3 == pytest.approx(stopped_at)
 
 
-@pytest.mark.parametrize("cota", [400.0, 500.0, 600.0])
-def test_a_one_row_curve_inverts_to_its_volume(cota: float) -> None:
-    assert invert_forebay_cota([232.54], [500.0], cota) == pytest.approx(232.54)
-
-
-def test_inverting_an_empty_curve_names_the_volumes() -> None:
-    with pytest.raises(ValueError, match="volumes"):
-        invert_forebay_cota([], [], 300.0)
-
-
-@pytest.mark.parametrize("heights", [[], [300.0, 310.0], [300.0, 305.0, 310.0, 315.0]])
-def test_inverting_heights_not_parallel_to_the_volumes_names_the_heights(
-    heights: list[float],
+@pytest.mark.parametrize("cota", [math.nan, math.inf, -math.inf])
+def test_inverting_the_polynomial_at_a_non_finite_cota_names_the_cota(
+    cota: float,
 ) -> None:
-    with pytest.raises(ValueError, match="heights"):
-        invert_forebay_cota([0.0, 10.0, 20.0], heights, 305.0)
+    with pytest.raises(ValueError, match="cota_m") as excinfo:
+        invert_cota_polynomial(_LINEAR_VC, cota, 400.0, 600.0)
+
+    assert excinfo.type is ValueError
 
 
-def test_inverting_a_nan_cota_names_the_cota() -> None:
-    volumes, heights, _ = _curve()
+@pytest.mark.parametrize("vmax", [400.0, 300.0])
+def test_inverting_the_polynomial_over_a_range_without_width_names_the_range(
+    vmax: float,
+) -> None:
+    with pytest.raises(ValueError, match="not below vmax") as excinfo:
+        invert_cota_polynomial(_LINEAR_VC, 305.0, 400.0, vmax)
 
-    with pytest.raises(ValueError, match="cota_m"):
-        invert_forebay_cota(volumes, heights, math.nan)
+    assert excinfo.type is ValueError
+
+
+def test_inverting_a_polynomial_falling_over_the_range_names_its_end_cotas() -> None:
+    falling = (316.0, -0.02, 0.0, 0.0, 0.0)
+
+    with pytest.raises(ValueError, match="reads .* m at vmin") as excinfo:
+        invert_cota_polynomial(falling, 310.0, 400.0, 600.0)
+
+    assert excinfo.type is ValueError
 
 
 def test_declared_storage_ranges_reads_each_reservoir_range() -> None:

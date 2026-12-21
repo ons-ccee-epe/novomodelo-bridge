@@ -1110,9 +1110,12 @@ def _fpha_stage_models(
     A plant in ``stage_level_codes`` (dated ``AC COTVOL``) is fit at each
     stage's :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
     volume instead, a one-point window, and every one of its stage models,
-    the outage model included, carries that volume as its ``reference_volume``.
+    the outage model included, carries that volume as its ``reference_volume``;
+    a stage without one keeps the models of a plant outside it.
 
     Raises:
+        FieldParseError: a dated-``AC COTVOL`` plant's ``hidr.dat`` polynomial
+            does not sustain its stage volumes.
         ValueError: a dated-``AC COTVOL`` plant's stage volumes cannot be
             resolved.
     """
@@ -1126,22 +1129,29 @@ def _fpha_stage_models(
     fpha_windows = fpha_conv.volume_window_rule(artifacts.dadger, artifacts.calendar)
     n_stages = len(artifacts.calendar)
     for code in fpha_codes:
-        pinned: list[float | None]
-        if code in effective.stage_level_codes:
-            stage_volumes = cadastro_conv.plant_stage_volumes(effective, code)
-            pinned = [volume.fitting_volume_hm3 for volume in stage_volumes]
-            references = [
-                {"volume_hm3": volume.reference_volume_hm3} for volume in stage_volumes
-            ]
-            outages = [
-                {**hydro_conv.outage_stage_model(), "reference_volume": reference}
-                for reference in references
-            ]
-        else:
-            vmin, _ = cadastro_conv.effective_storage_range(effective, code, 0)
-            pinned = [None] * n_stages
-            references = [{"volume_hm3": initial_volumes.get(code, vmin)}] * n_stages
-            outages = [hydro_conv.outage_stage_model()] * n_stages
+        stage_volumes = (
+            cadastro_conv.plant_stage_volumes(effective, code)
+            if code in effective.stage_level_codes
+            else (None,) * n_stages
+        )
+        vmin, _ = cadastro_conv.effective_storage_range(effective, code, 0)
+        initial_reference = {"volume_hm3": initial_volumes.get(code, vmin)}
+        pinned = [
+            None if volume is None else volume.fitting_volume_hm3
+            for volume in stage_volumes
+        ]
+        references = [
+            initial_reference
+            if volume is None
+            else {"volume_hm3": volume.reference_volume_hm3}
+            for volume in stage_volumes
+        ]
+        outages = [
+            hydro_conv.outage_stage_model()
+            if volume is None
+            else {**hydro_conv.outage_stage_model(), "reference_volume": reference}
+            for volume, reference in zip(stage_volumes, references, strict=True)
+        ]
         stage_models[code] = [
             outages[stage.index]
             if turbine_limits.plant_limit(code, stage.index) <= 0.0
@@ -1173,17 +1183,22 @@ def _stage_level_constant_models(
     *fpha_codes*: a ``constant_productivity`` model per stage whose
     ``reference_volume`` is the stage's
     :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
-    volume. Without it novomodelo reads the plant's level, and the backwater it
-    sets on its upstream neighbour, at a default point of the wide base
-    cadastro range ``hydros.json`` declares for it.
+    volume, absent on a stage without one. Without it novomodelo reads the
+    plant's level, and the backwater it sets on its upstream neighbour, at a
+    default point of the wide base cadastro range ``hydros.json`` declares for
+    it.
 
     Raises:
+        FieldParseError: a plant's ``hidr.dat`` polynomial does not sustain its
+            stage volumes.
         ValueError: a plant's stage volumes cannot be resolved.
     """
     effective = artifacts.effective
     return {
         code: [
-            {
+            {"model": "constant_productivity"}
+            if volume is None
+            else {
                 "model": "constant_productivity",
                 "reference_volume": {"volume_hm3": volume.reference_volume_hm3},
             }

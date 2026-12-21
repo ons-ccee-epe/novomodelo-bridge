@@ -381,7 +381,6 @@ class TestTwinTrackParity:
 
 
 _DATED_COTVOL_CODES = {
-    "decomp-ac-cotvol-outside-curve",
     "decomp-ac-cotvol-level-conference",
     "decomp-ac-cotvol-not-followed",
     "decomp-ac-cotvol-fixed-level",
