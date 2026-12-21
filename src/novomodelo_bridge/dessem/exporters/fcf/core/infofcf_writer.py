@@ -208,7 +208,7 @@ _BENFUT_HEADER = (
     _RULE,
     "& Beneficio futuro da geracao termica residual",
     _EMPTY_COMMENT,
-    "&      ss  est CMO medio Decomp",
+    "&      ss  est CMO medio Novomodelo",
     "&XXXXX XXX XXX XXXXXXXXXX",
 )
 

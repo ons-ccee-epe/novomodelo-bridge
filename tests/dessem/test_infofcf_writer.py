@@ -149,7 +149,7 @@ class TestRender:
             f"{_RULE}\r\n"
             "& Beneficio futuro da geracao termica residual\r\n"
             "& \r\n"
-            "&      ss  est CMO medio Decomp\r\n"
+            "&      ss  est CMO medio Novomodelo\r\n"
             "&XXXXX XXX XXX XXXXXXXXXX\r\n"
             "BENFUT   4   1     289.25\r\n"
             "&"
@@ -337,9 +337,11 @@ class TestOfficialFixture:
         assert content.benfut[0] == Benfut(1, 1, 2.56)
         assert content.benfut[-1] == Benfut(11, 4, 2.27)
 
-    def test_rerender_matches_official(self) -> None:
+    def test_rerender_matches_official_but_for_the_benfut_cmo_header(self) -> None:
         data = _OFFICIAL.read_bytes()
-        assert render_infofcf(read_infofcf(data)) == data
+        decodess, ours = b"CMO medio Decomp\r\n", b"CMO medio Novomodelo\r\n"
+        assert data.count(decodess) == 1
+        assert render_infofcf(read_infofcf(data)) == data.replace(decodess, ours)
 
 
 class TestContentMismatch:

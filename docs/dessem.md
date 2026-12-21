@@ -170,8 +170,9 @@ transhipment bus is left out (premise P18). Values are written with 2
 decimals, `-0.00` as `0.00`, and a value too wide for its column refuses the
 export (premise P22). The file follows the layout of the `infofcf.dat` written
 by DECODESS, the program that hands DECOMP's results to DESSEM: fixed columns,
-CRLF line ends and the same comment lines. It holds no other record the DESSEM
-manual describes.
+CRLF line ends and the same comment lines, except the `BENFUT` column header,
+which reads `CMO medio Novomodelo` where DECODESS writes `CMO medio Decomp`. It
+holds no other record the DESSEM manual describes.
 
 Each `GTERF` value comes from the simulation's
 `output/simulation/anticipated_lanes`, which holds, per scenario, what each GNL
