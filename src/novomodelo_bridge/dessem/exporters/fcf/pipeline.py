@@ -50,6 +50,9 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     GnlPlant,
     GnlVariation,
     InfofcfOutcome,
+    InfofcfUnwritten,
+    InfofcfWritten,
+    PtoperRecords,
     PtoperVariation,
     SimulationGaps,
     build_infofcf,
@@ -548,7 +551,7 @@ def _emit_gnl_committed_cost(
 def _emit_gnl_signalled_cost(
     mapcut: MapcutContents,
     costs: Sequence[GnlSignalledCost],
-    signals: Sequence[GnlSignal],
+    signals: Sequence[GnlSignal] | None,
     source_plants: Sequence[SourceGnlThermal],
 ) -> None:
     """Report each signalling stage's GNL cost as read back from `mapcut` register 10."""
@@ -994,6 +997,15 @@ def _build_infofcf(
     )
 
 
+def _gnl_signals(infofcf: InfofcfOutcome) -> tuple[GnlSignal, ...] | None:
+    """The simulation's GNL decisions, or ``None`` when infofcf.dat is not written."""
+    match infofcf:
+        case InfofcfWritten(gnl_signals=signals):
+            return signals
+        case InfofcfUnwritten():
+            return None
+
+
 def _drop_never_active(
     inputs: CaseInputs, source: SourceDeck
 ) -> tuple[CaseInputs, SourceDeck, frozenset[int], dict[int, float]]:
@@ -1174,7 +1186,7 @@ def _plan_export(
         signalled_costs = gnl_signalled_costs(
             inputs.stages,
             gnl_thermals,
-            infofcf.gnl_signals if infofcf.data is not None else None,
+            _gnl_signals(infofcf),
             inputs.past_anticipated_commitments,
             gnl_patamar_hours,
             gnl_next_month_hours,
@@ -1284,7 +1296,7 @@ def _emit_gnl_reports(
     )
     _emit_gnl_committed_cost(mapcut_contents, plan.committed_costs, source_plants)
     _emit_gnl_signalled_cost(
-        mapcut_contents, plan.signalled_costs, plan.infofcf.gnl_signals, source_plants
+        mapcut_contents, plan.signalled_costs, _gnl_signals(plan.infofcf), source_plants
     )
 
 
@@ -1491,19 +1503,17 @@ def _write_success_manifest(
     source: SourceDeck,
     settings: ExportSettings,
     paths: OutputPaths,
-    *,
-    infofcf_written: bool,
-    ptoper_written: bool,
+    infofcf: InfofcfOutcome,
 ) -> None:
     """Write the manifest of a completed export."""
     outputs: dict[str, Path] = {
         "mapcut": paths.mapcut,
         "cortdeco": paths.cortdeco,
     }
-    if infofcf_written:
+    if isinstance(infofcf, InfofcfWritten):
         outputs["infofcf"] = paths.infofcf
-    if ptoper_written:
-        outputs["ptoper"] = paths.ptoper
+        if infofcf.ptoper is not None:
+            outputs["ptoper"] = paths.ptoper
     if settings.emit_audit_csv:
         outputs["mapcut_content"] = paths.mapcut_content
         outputs["cortdeco_content"] = paths.cortdeco_content
@@ -1554,35 +1564,35 @@ def run_export(
         _emit_gnl_reports(plan, source.gnl_thermals, mapcut_contents, cortdeco_contents)
 
         with progress.step("write infofcf.dat", ExportPhase.WRITING_INFOFCF):
-            infofcf = plan.infofcf
-            if infofcf.content is None or infofcf.data is None:
-                _emit_infofcf_unwritten(
-                    infofcf.gaps,
-                    paths,
-                    _stale_removed_notes(progress),
-                    has_gnl=bool(plan.gnl_thermals),
-                )
-            else:
-                try:
-                    write_infofcf(infofcf.data, infofcf.content, paths.infofcf)
-                except LayoutError:
-                    progress.rejected.append(paths.infofcf)
-                    raise
-                _emit_gnl_generation_varies(infofcf.gnl_variation)
+            match plan.infofcf:
+                case InfofcfUnwritten(gaps=gaps):
+                    _emit_infofcf_unwritten(
+                        gaps,
+                        paths,
+                        _stale_removed_notes(progress),
+                        has_gnl=bool(plan.gnl_thermals),
+                    )
+                case InfofcfWritten() as written:
+                    try:
+                        write_infofcf(written.data, written.content, paths.infofcf)
+                    except LayoutError:
+                        progress.rejected.append(paths.infofcf)
+                        raise
+                    _emit_gnl_generation_varies(written.gnl_variation)
 
         with progress.step("write ptoper.dat", ExportPhase.WRITING_PTOPER):
-            ptoper = plan.infofcf.ptoper
-            if ptoper is not None:
-                try:
-                    write_ptoper(ptoper.data, ptoper.records, paths.ptoper)
-                except LayoutError:
-                    progress.rejected.append(paths.ptoper)
-                    raise
-                _emit_ptoper_generation_varies(ptoper.variation)
-            elif (
-                plan.infofcf.data is not None and paths.ptoper in progress.stale_removed
-            ):
-                _emit_ptoper_removed(paths)
+            match plan.infofcf:
+                case InfofcfWritten(ptoper=PtoperRecords() as ptoper):
+                    try:
+                        write_ptoper(ptoper.data, ptoper.records, paths.ptoper)
+                    except LayoutError:
+                        progress.rejected.append(paths.ptoper)
+                        raise
+                    _emit_ptoper_generation_varies(ptoper.variation)
+                case InfofcfWritten(ptoper=None) if (
+                    paths.ptoper in progress.stale_removed
+                ):
+                    _emit_ptoper_removed(paths)
 
         with progress.step("write content CSVs", ExportPhase.WRITING_CONTENT_CSVS):
             if settings.emit_audit_csv:
@@ -1594,8 +1604,7 @@ def run_export(
                 source,
                 settings,
                 paths,
-                infofcf_written=plan.infofcf.data is not None,
-                ptoper_written=plan.infofcf.ptoper is not None,
+                plan.infofcf,
             )
 
         _LOG.info("export completed successfully")

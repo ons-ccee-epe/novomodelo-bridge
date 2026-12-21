@@ -505,24 +505,31 @@ class PtoperRecords:
 
 
 @dataclass(frozen=True)
-class InfofcfOutcome:
-    """The files :func:`build_infofcf` made, or why it made none."""
+class InfofcfWritten:
+    """The files :func:`build_infofcf` made."""
 
-    content: InfofcfContent | None
-    data: bytes | None
-    """``render_infofcf(content)``; ``None`` when the files are not written."""
+    content: InfofcfContent
+    data: bytes
+    """``render_infofcf(content)``."""
+    gnl_variation: tuple[GnlVariation, ...]
+    ptoper: PtoperRecords | None
+    """``None`` when the case has no GNL plant."""
+    gnl_signals: tuple[GnlSignal, ...]
+    """One per GNL plant, in *gnl_plants* order, its mean unrounded."""
+
+
+@dataclass(frozen=True)
+class InfofcfUnwritten:
+    """Why :func:`build_infofcf` made no file."""
+
     gaps: SimulationGaps
-    """Why the files are not written; complete when they are."""
-    gnl_variation: tuple[GnlVariation, ...] = ()
-    ptoper: PtoperRecords | None = None
-    """``None`` when the files are not written or the case has no GNL plant."""
-    gnl_signals: tuple[GnlSignal, ...] = ()
-    """One per GNL plant, in *gnl_plants* order, its mean unrounded; empty when
-    the files are not written."""
 
 
-def _unwritten(*problems: str) -> InfofcfOutcome:
-    return InfofcfOutcome(None, None, SimulationGaps(problems=problems))
+type InfofcfOutcome = InfofcfWritten | InfofcfUnwritten
+
+
+def _unwritten(*problems: str) -> InfofcfUnwritten:
+    return InfofcfUnwritten(SimulationGaps(problems=problems))
 
 
 def build_infofcf(
@@ -540,10 +547,11 @@ def build_infofcf(
 
     A simulation that is absent, unreadable, incomplete, or whose GNL mean
     generation in the first stage or mean decision for a plant's delivery
-    writes as negative leaves both files unwritten: the outcome then has no
-    content and says why in ``gaps``. The width refusal applies only to a
-    usable simulation; *buses*, *submarket_codes*, *gnl_plants* and
-    *gnl_block_hours* are as :func:`assemble_infofcf` takes them.
+    writes as negative leaves both files unwritten: the outcome is then an
+    :class:`InfofcfUnwritten` whose ``gaps`` say why. The width refusal
+    applies only to a usable simulation; *buses*, *submarket_codes*,
+    *gnl_plants* and *gnl_block_hours* are as :func:`assemble_infofcf` takes
+    them.
 
     Raises:
         LayoutError: a value does not fit its column in the file.
@@ -568,7 +576,7 @@ def build_infofcf(
         lanes = read_novomodelo_anticipated_lanes(output_dir)
         gaps = check_simulation(run, bus_prices, generation, lanes, grid)
         if not gaps.complete:
-            return InfofcfOutcome(None, None, gaps)
+            return InfofcfUnwritten(gaps)
         weights = read_novomodelo_scenario_weights(output_dir)
         gnl_values = gnl_delivery_values(lanes, weights, stages[0].id, deliveries)
         first_stage_values = gnl_block_values(generation, weights, stages[0].id)
@@ -622,10 +630,9 @@ def build_infofcf(
             ).iter_rows()
         },
     )
-    return InfofcfOutcome(
+    return InfofcfWritten(
         content,
         render_infofcf(content),
-        SimulationGaps(),
         tuple(
             GnlVariation(
                 plant.code,

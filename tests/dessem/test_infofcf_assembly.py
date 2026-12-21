@@ -19,6 +19,8 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     GnlValue,
     GnlVariation,
     InfofcfOutcome,
+    InfofcfUnwritten,
+    InfofcfWritten,
     MissingValues,
     PtoperVariation,
     SimulationGaps,
@@ -892,9 +894,7 @@ class TestBuildInfofcf:
     def test_complete_simulation_renders_the_file(self, tmp_path: Path) -> None:
         outcome = _build(_simulation(tmp_path))
 
-        assert outcome.gaps.complete
-        assert outcome.content is not None
-        assert outcome.data is not None
+        assert isinstance(outcome, InfofcfWritten)
         decoded = read_infofcf(outcome.data)
         assert len(decoded.benfut) == len(_CASE_BUSES) * len(_BUILD_STAGES)
         assert {r.cmo for r in decoded.benfut} == {175.0}
@@ -915,19 +915,19 @@ class TestBuildInfofcf:
     ) -> None:
         outcome = _build(damage(tmp_path))
 
-        assert outcome.content is None
-        assert outcome.data is None
-        assert outcome.ptoper is None
+        assert isinstance(outcome, InfofcfUnwritten)
         assert not outcome.gaps.complete
 
     def test_absent_simulation_directory_is_the_problem(self, tmp_path: Path) -> None:
         outcome = _build(_absent(tmp_path))
 
+        assert isinstance(outcome, InfofcfUnwritten)
         assert outcome.gaps.problems == ("the case has no output/simulation directory",)
 
     def test_unreadable_simulation_gives_the_reason(self, tmp_path: Path) -> None:
         outcome = _build(_unreadable(tmp_path))
 
+        assert isinstance(outcome, InfofcfUnwritten)
         (problem,) = outcome.gaps.problems
         assert problem.startswith("output/simulation could not be read: ")
         assert "output/simulation/buses" in problem
@@ -937,6 +937,7 @@ class TestBuildInfofcf:
     ) -> None:
         outcome = _build(_incomplete(tmp_path))
 
+        assert isinstance(outcome, InfofcfUnwritten)
         assert outcome.gaps.problems == ()
         assert MissingValues(_BUSES, 1, 0, 1, (1,)) in outcome.gaps.missing
 
@@ -945,8 +946,7 @@ class TestBuildInfofcf:
     ) -> None:
         outcome = _build(_simulation(tmp_path, scenarios=(), probabilities=None))
 
-        assert outcome.content is None
-        assert outcome.data is None
+        assert isinstance(outcome, InfofcfUnwritten)
         assert outcome.gaps.problems == (f"{_SUMMARY} lists no scenarios",)
 
     def test_unusable_simulation_emits_no_diagnostic(self, tmp_path: Path) -> None:
@@ -956,6 +956,7 @@ class TestBuildInfofcf:
         with collect() as diagnostics:
             outcome = _build(output)
 
+        assert isinstance(outcome, InfofcfUnwritten)
         assert outcome.gaps.problems == (f"{_SUMMARY} is missing",)
         assert diagnostics == []
 
@@ -965,14 +966,12 @@ class TestBuildInfofcf:
         negative = _build(_simulation(tmp_path / "a", decision=lambda *_: -0.01))
         rounds_to_zero = _build(_simulation(tmp_path / "b", decision=lambda *_: -0.004))
 
-        assert negative.content is None
-        assert negative.data is None
-        assert negative.ptoper is None
+        assert isinstance(negative, InfofcfUnwritten)
         assert negative.gaps.problems == (
             "GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
             " decided for the delivery from 2026-08-08 to 2026-08-15",
         )
-        assert rounds_to_zero.data is not None
+        assert isinstance(rounds_to_zero, InfofcfWritten)
         assert {g.mw for g in read_infofcf(rounds_to_zero.data).gterf} == {0.0}
 
     def test_varying_decision_is_reported(self, tmp_path: Path) -> None:
@@ -980,10 +979,10 @@ class TestBuildInfofcf:
             _simulation(tmp_path, decision=lambda scenario, _: 10.0 + 10.0 * scenario)
         )
 
+        assert isinstance(outcome, InfofcfWritten)
         assert outcome.gnl_variation == (
             GnlVariation(86, "G86", _WEEK, 15.0, 10.0, 20.0),
         )
-        assert outcome.data is not None
         assert {g.mw for g in read_infofcf(outcome.data).gterf} == {15.0}
 
     def test_gterf_ignores_the_generation_after_the_first_stage(
@@ -994,7 +993,7 @@ class TestBuildInfofcf:
 
         outcome = _build(_simulation(tmp_path, generation=generation))
 
-        assert outcome.data is not None
+        assert isinstance(outcome, InfofcfWritten)
         assert {g.mw for g in read_infofcf(outcome.data).gterf} == {350.0}
         assert outcome.gnl_variation == ()
 
@@ -1005,7 +1004,7 @@ class TestBuildInfofcf:
 
         outcome = _build(output)
 
-        assert outcome.data is None
+        assert isinstance(outcome, InfofcfUnwritten)
         assert outcome.gaps.missing == (MissingValues(_LANES, _GNL, 0, None, (0, 1)),)
 
     def test_unreadable_lanes_give_the_reason(self, tmp_path: Path) -> None:
@@ -1014,6 +1013,7 @@ class TestBuildInfofcf:
 
         outcome = _build(output)
 
+        assert isinstance(outcome, InfofcfUnwritten)
         (problem,) = outcome.gaps.problems
         assert "output/simulation/anticipated_lanes" in problem
 
@@ -1027,7 +1027,7 @@ class TestBuildInfofcf:
 
         outcome = _build(_simulation(tmp_path, plants=plants), plants=plants)
 
-        assert outcome.data is not None
+        assert isinstance(outcome, InfofcfWritten)
         assert read_infofcf(outcome.data).gterf == (
             Gterf(86, 2, 1, 350.0),
             Gterf(86, 2, 2, 350.0),
@@ -1057,8 +1057,7 @@ class TestBuildInfofcf:
 
         outcome = _build(output, plants=())
 
-        assert outcome.gaps.complete
-        assert outcome.data is not None
+        assert isinstance(outcome, InfofcfWritten)
         assert read_infofcf(outcome.data).gterf == ()
         assert outcome.ptoper is None
 
@@ -1070,9 +1069,7 @@ class TestBuildInfofcf:
 
         outcome = _build(_simulation(tmp_path, generation=generation))
 
-        assert outcome.content is None
-        assert outcome.data is None
-        assert outcome.ptoper is None
+        assert isinstance(outcome, InfofcfUnwritten)
         assert outcome.gaps.problems == (
             "GNL plant 86 (G86) has a negative mean generation of -0.01 MW"
             " in the first study stage",
@@ -1086,7 +1083,7 @@ class TestBuildInfofcf:
 
         outcome = _build(_simulation(tmp_path, generation=generation))
 
-        assert outcome.data is not None
+        assert isinstance(outcome, InfofcfWritten)
         assert outcome.ptoper is not None
         assert read_ptoper(outcome.ptoper.data) == (Ptoper(86, 1, 0.0),)
         assert outcome.ptoper.data.endswith(b"F               0.")
@@ -1097,6 +1094,7 @@ class TestBuildInfofcf:
 
         outcome = _build(_simulation(tmp_path, generation=generation))
 
+        assert isinstance(outcome, InfofcfWritten)
         assert outcome.ptoper is not None
         assert outcome.ptoper.variation == (
             PtoperVariation(86, "G86", 15.0, 10.0, 20.0),
