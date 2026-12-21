@@ -820,8 +820,8 @@ class HydroFlowInputs:
     # Columns: ["stage_id", "hydro_id", "withdrawal_m3s"]; None when the rows
     # get no realized withdrawal.
     withdrawal_targets: pl.DataFrame | None
-    # True when the rows have the stage row and ``inflow_m3s``, the total inflow
-    # novomodelo wrote; the fields above that derive the total are then unused.
+    # True when the rows have ``total_inflow_m3s``, the total inflow novomodelo
+    # wrote; the fields above that derive the total are then unused.
     written_inflow: bool = False
 
 
@@ -842,9 +842,7 @@ def load_hydro_flow_inputs(
     inflow_method = temporal.inflow_method
     names = set(schema.names())
     has_flow_keys = {*_FLOW_KEYS, "hydro_id"} <= names
-    written_inflow = (
-        has_flow_keys and "inflow_m3s" in names and has_stage_rows(hydros_lf)
-    )
+    written_inflow = has_flow_keys and "total_inflow_m3s" in names
     if written_inflow or not plants or not has_flow_keys:
         inflow_method = None
 
@@ -940,7 +938,7 @@ def _with_total_inflow(
     """*hydros_lf* with ``total_inflow_m3s``, each plant's total inflow per
     scenario and stage, on every row of the stage.
 
-    A run with the stage row takes the total novomodelo wrote in ``inflow_m3s``
+    A run with ``total_inflow_m3s`` takes the total novomodelo wrote
     (see :func:`written_total_inflow`); an older run's is derived (see
     :func:`plant_total_inflow`). *hydros_lf* as it is, with no new column, when
     that run's inflow non-negativity method is unknown, the case holds no plant,
@@ -951,6 +949,7 @@ def _with_total_inflow(
     keys = ["scenario_id", "stage_id", "hydro_id"]
     if inputs.written_inflow:
         totals = written_total_inflow(hydros_lf, inputs.block_hours)
+        hydros_lf = hydros_lf.drop("total_inflow_m3s")
     elif inputs.inflow_method is None:
         return hydros_lf
     else:

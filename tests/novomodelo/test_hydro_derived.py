@@ -371,7 +371,7 @@ class TestWrittenTotalInflow:
                 "block_id": [None, 0, 1],
                 "hydro_id": [0, 0, 0],
                 "incremental_inflow_m3s": [10.0, None, None],
-                "inflow_m3s": [None, 40.0, 48.0],
+                "total_inflow_m3s": [None, 40.0, 48.0],
             },
             schema_overrides={
                 key: pl.Int32 for key in ("stage_id", "block_id", "hydro_id")

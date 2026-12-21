@@ -1608,7 +1608,6 @@ def test_the_inflow_series_is_the_incremental_column() -> None:
     rows = (
         _make_hydros_lf(n_scenarios=2, n_stages=3, n_blocks=1, hydro_ids=[0, 1])
         .with_columns(
-            inflow_m3s=pl.lit(5100.0),
             incremental_inflow_m3s=pl.lit(600.0),
             total_inflow_m3s=pl.lit(5100.0),
         )

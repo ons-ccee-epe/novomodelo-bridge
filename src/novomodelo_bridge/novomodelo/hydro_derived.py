@@ -445,19 +445,21 @@ def written_total_inflow(
     flows: pl.LazyFrame, block_hours: pl.DataFrame
 ) -> pl.LazyFrame:
     """Each plant's total inflow per stage, in m³/s, as novomodelo writes it in
-    ``inflow_m3s``: the mean over the blocks weighted by their hours.
+    ``total_inflow_m3s``: the mean over the blocks weighted by their hours.
 
-    *flows* must have the stage row, which only files of 0.24.0 or later have; in
-    older files ``inflow_m3s`` holds the incremental inflow (see
-    :func:`plant_total_inflow`). *block_hours* is as in :func:`plant_total_inflow`.
-    *flows* without ``inflow_m3s`` raise :class:`polars.exceptions.ColumnNotFoundError`.
+    *flows* must have the stage row and ``total_inflow_m3s``, which only files of
+    0.24.0 or later have (see :func:`plant_total_inflow`). *block_hours* is as in
+    :func:`plant_total_inflow`. *flows* without ``total_inflow_m3s`` raise
+    :class:`polars.exceptions.ColumnNotFoundError`.
 
     Returns:
         The columns and types of :func:`plant_total_inflow`.
     """
-    return stage_level_rows(flows, "hydro_id", ["inflow_m3s"], block_hours).select(
+    return stage_level_rows(
+        flows, "hydro_id", ["total_inflow_m3s"], block_hours
+    ).select(
         pl.col("scenario_id", "stage_id", "hydro_id").cast(pl.Int32),
-        pl.col("inflow_m3s").cast(pl.Float64).alias("total_inflow_m3s"),
+        pl.col("total_inflow_m3s").cast(pl.Float64),
     )
 
 
@@ -471,8 +473,8 @@ def plant_total_inflow(
     past_defluences: Mapping[int, Sequence[Mapping[str, object]]] | None = None,
 ) -> pl.LazyFrame:
     """Each plant's total inflow per stage, in m³/s, derived from the simulated flows
-    of a file older than 0.24.0, whose ``inflow_m3s`` holds the incremental inflow.
-    A file with the stage row takes :func:`written_total_inflow`.
+    of a file without ``total_inflow_m3s``. A file with ``total_inflow_m3s`` takes
+    :func:`written_total_inflow`.
 
     Follows novomodelo's ``resolve_hydro_inflow``: the plant's incremental inflow,
     plus the non-negativity correction when *inflow_method* is in
