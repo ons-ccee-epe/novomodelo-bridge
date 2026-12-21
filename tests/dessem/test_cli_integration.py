@@ -683,6 +683,12 @@ class TestExportDessemCli:
         assert error["code"] == "source-file-missing"
         assert "GNL plants but no cortesh.dat" in error["summary"]
         assert "field: FC NEWV21" in error["notes"]
+        assert error["remediation"] == (
+            "Copy the cortesh.dat of the NEWAVE run whose cuts the deck uses to "
+            "where the FC NEWV21 record of the dadger points, relative to the "
+            "deck folder, then run this command again. The file comes with the "
+            "NEWAVE cuts, and ONS's DECOMP zip does not include it."
+        )
         assert not (tmp_path / "output").exists()
 
     def test_json_output_path_that_is_a_file_emits_export_failed(

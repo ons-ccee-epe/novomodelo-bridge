@@ -50,6 +50,9 @@ GNL plants is refused when it holds no `cortesh.dat`, when the file cannot
 be read as a NEWAVE cut header, when it gives no shares for one of those
 months, or when it gives another number of shares than the case's load
 blocks. A deck without GNL plants is exported without reading `cortesh.dat`.
+ONS's DECOMP zip does not include the file: it comes with the NEWAVE cuts
+the deck's `FC NEWV21` record names. Copy it from the NEWAVE run those cuts
+belong to into the folder the record points to, relative to the deck folder.
 
 The export pairs each hydro plant and subsystem of the deck with the entity
 of the same name in the case, the `IV` node with the case's bus named `IV`.

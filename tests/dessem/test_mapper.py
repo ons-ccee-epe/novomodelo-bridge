@@ -943,29 +943,37 @@ class TestMonthAfterStudyBlockHours:
             if key < (2026, 8)
         }
 
-        with pytest.raises(
-            MappingError,
-            match=r"cortesh.dat gives no patamar durations for 2026-08, the month "
-            r"after the study, where it covers 2026-06 to 2026-07; mapcut register 9",
-        ):
+        with pytest.raises(MappingError) as refused:
             month_after_study_block_hours(_decomp_like_stages(), fractions, 3)
+
+        assert str(refused.value) == (
+            "The deck's cortesh.dat gives no patamar durations for 2026-08, the "
+            "month after the study, where it covers 2026-06 to 2026-07. Register "
+            "9 of mapcut carries that month's load-block hours. This cortesh.dat "
+            "is not the one that comes with the NEWAVE cuts the deck's FC NEWV21 "
+            "record names, or those cuts do not reach the month. Get the "
+            "cortesh.dat that comes with those cuts."
+        )
 
     def test_no_shares_at_all_are_refused(self) -> None:
         with pytest.raises(
             MappingError,
-            match=r"no patamar durations for 2026-08, the month after the study; ",
+            match=r"no patamar durations for 2026-08, the month after the study\. ",
         ):
             month_after_study_block_hours(_decomp_like_stages(), {}, 3)
 
     def test_a_different_patamar_count_is_refused(self) -> None:
-        with pytest.raises(
-            MappingError,
-            match=r"gives 3 patamar durations for 2026-08 but the case's stages "
-            r"have 4 load blocks",
-        ):
+        with pytest.raises(MappingError) as refused:
             month_after_study_block_hours(
                 _decomp_like_stages(), _JUNE_DECK_FRACTIONS, 4
             )
+
+        assert str(refused.value) == (
+            "The deck's cortesh.dat gives 3 patamar durations for 2026-08, but the "
+            "case's stages have 4 load blocks. This cortesh.dat is not the one "
+            "that comes with the NEWAVE cuts the deck's FC NEWV21 record names. "
+            "Get the cortesh.dat that comes with those cuts."
+        )
 
 
 class TestSecondMonthAfterStudyBlockHours:
@@ -989,7 +997,8 @@ class TestSecondMonthAfterStudyBlockHours:
         with pytest.raises(
             MappingError,
             match=r"no patamar durations for 2026-09, the second month after the "
-            r"study, where it covers 2026-06 to 2026-08; .* signals for that month",
+            r"study, where it covers 2026-06 to 2026-08\. Register 10 of mapcut "
+            r"prices the GNL generation the last stage signals for that month\.",
         ):
             second_month_after_study_block_hours(_decomp_like_stages(), fractions, 3)
 

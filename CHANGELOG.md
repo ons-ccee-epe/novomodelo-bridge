@@ -67,8 +67,8 @@ links are cobre-bridge's.
 
 - **BREAKING: `export dessem` refuses a deck with GNL plants and no
   `cortesh.dat`**: `mapcut` register 9 holds the calendar hours of the month
-  after the study, split by the file's load-block shares. Put in the deck the
-  `cortesh.dat` its `FC NEWV21` record names; results change.
+  after the study, split by its shares. ONS's DECOMP zip lacks the file: copy
+  it from the NEWAVE run whose cuts `FC NEWV21` names; results change.
 - **BREAKING: `export dessem` needs `--force` for an output directory holding
   `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
   exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export

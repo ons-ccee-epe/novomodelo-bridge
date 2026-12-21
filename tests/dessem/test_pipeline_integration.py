@@ -1618,6 +1618,7 @@ class TestGnlMapcutHours:
         assert result == 1
         [failure] = _with_code(diagnostics, "dessem-fcf-export-failed")
         assert "cortesh.dat gives no patamar durations for 2026-02" in failure.summary
+        assert "Get the cortesh.dat that comes with those cuts." in failure.summary
         assert failure.notes == ["Failed step: validate premises"]
         assert not (output_dir / "mapcut.rv0").exists()
 

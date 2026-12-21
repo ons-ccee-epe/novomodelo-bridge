@@ -567,7 +567,7 @@ def month_after_study_block_hours(
         month_after_study(stages),
         n_patamares,
         month_label="the month after the study",
-        purpose="mapcut register 9 carries that month's load-block hours",
+        purpose="Register 9 of mapcut carries that month's load-block hours.",
     )
 
 
@@ -589,8 +589,8 @@ def second_month_after_study_block_hours(
         n_patamares,
         month_label="the second month after the study",
         purpose=(
-            "mapcut register 10 prices the GNL generation the last stage "
-            "signals for that month"
+            "Register 10 of mapcut prices the GNL generation the last stage "
+            "signals for that month."
         ),
     )
 
@@ -612,7 +612,8 @@ def month_block_hours(
     Each is the month's calendar hours times its patamar's share in
     *patamar_fractions*, keyed by calendar `(year, month)`, the product
     `convert newave` writes a monthly stage's block hours as. *month_label*
-    names that month and *purpose* the field its hours feed, for the refusal.
+    names that month and *purpose* is the sentence saying what its hours feed,
+    for the refusal.
 
     Raises:
         MappingError: *patamar_fractions* holds no shares for that month, or
@@ -628,14 +629,19 @@ def month_block_hours(
             else ""
         )
         raise MappingError(
-            f"the deck's cortesh.dat gives no patamar durations for "
-            f"{_year_month(key)}, {month_label}{covered}; {purpose}"
+            f"The deck's cortesh.dat gives no patamar durations for "
+            f"{_year_month(key)}, {month_label}{covered}. {purpose} This "
+            "cortesh.dat is not the one that comes with the NEWAVE cuts the "
+            "deck's FC NEWV21 record names, or those cuts do not reach the "
+            "month. Get the cortesh.dat that comes with those cuts."
         )
     if len(shares) != n_patamares:
         raise MappingError(
-            f"the deck's cortesh.dat gives {counted(len(shares), 'patamar duration')} for "
-            f"{_year_month(key)} but the case's stages have {n_patamares} load "
-            "blocks"
+            f"The deck's cortesh.dat gives {counted(len(shares), 'patamar duration')} "
+            f"for {_year_month(key)}, but the case's stages have "
+            f"{counted(n_patamares, 'load block')}. This cortesh.dat is not the "
+            "one that comes with the NEWAVE cuts the deck's FC NEWV21 record "
+            "names. Get the cortesh.dat that comes with those cuts."
         )
     hours = month_hours(month_start.year, month_start.month)
     return tuple(share * hours for share in shares)

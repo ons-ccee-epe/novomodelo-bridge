@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.core.case_identity import EntityNames
-from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
+from novomodelo_bridge.core.errors import CorteshMissingError, FieldParseError
 from novomodelo_bridge.decomp.case_identity import (
     SourceHydro,
     deck_entity_names,
@@ -84,8 +84,8 @@ def read_source_deck(directory: Path) -> SourceDeck:
     the study.
 
     Raises:
-        SourceFileError: *directory* is not a deck directory, or the deck has
-            GNL plants and no `cortesh.dat`.
+        SourceFileError: *directory* is not a deck directory.
+        CorteshMissingError: the deck has GNL plants and no `cortesh.dat`.
         FieldParseError: `hidr.dat` holds no plant or misses a converted one,
             `dadgnl` has a malformed record, or `cortesh.dat` cannot be read.
     """
@@ -139,7 +139,7 @@ def _patamar_fractions(
     """The patamar duration shares per calendar month of the deck's `cortesh.dat`.
 
     Raises:
-        SourceFileError: the deck holds no `cortesh.dat`.
+        CorteshMissingError: the deck holds no `cortesh.dat`.
         FieldParseError: `cortesh.dat` cannot be read.
     """
     from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
@@ -153,12 +153,11 @@ def _patamar_fractions(
             path=str(cortesh),
         ) from exc
     if fractions is None:
-        raise SourceFileError(
+        raise CorteshMissingError(
             "The DECOMP deck has GNL plants but no cortesh.dat, the header of "
             "the NEWAVE cuts its dadger FC NEWV21 record names. Its patamar "
             "durations split the hours of the months after the study that "
-            "mapcut and infofcf.dat carry. Put cortesh.dat where that record "
-            "points, relative to the deck folder.",
+            "mapcut and infofcf.dat carry.",
             path=str(directory),
             field="FC NEWV21",
         )

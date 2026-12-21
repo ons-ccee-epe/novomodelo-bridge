@@ -9,7 +9,11 @@ from unittest.mock import patch
 import pytest
 
 from novomodelo_bridge.core.case_identity import EntityNames, pair_by_name
-from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
+from novomodelo_bridge.core.errors import (
+    CorteshMissingError,
+    FieldParseError,
+    SourceFileError,
+)
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import read_case_inputs
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import SourceGnlThermal
@@ -222,12 +226,14 @@ def test_a_gnl_deck_without_cortesh_is_refused(decomp_mini_deck: Path) -> None:
     with (
         declaring_gnl_plants(),
         pytest.raises(
-            SourceFileError, match="has GNL plants but no cortesh.dat"
+            CorteshMissingError, match="has GNL plants but no cortesh.dat"
         ) as refused,
     ):
         read_source_deck(decomp_mini_deck)
 
     assert refused.value.field == "FC NEWV21"
+    assert isinstance(refused.value, SourceFileError)
+    assert "Put cortesh.dat" not in str(refused.value)
 
 
 def test_an_unreadable_cortesh_of_a_gnl_deck_is_a_field_parse_error(
