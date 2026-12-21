@@ -3052,13 +3052,11 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
     ``upper_bound_std`` (Float64) and ``upper_bound_kind`` (Utf8), sorted by
     ``iteration``. Bounds are in R$; ``upper_bound_std`` is the sample standard
     deviation of a statistical upper bound and null under an exact one;
-    ``upper_bound_kind`` is constant within one run and null for outputs written
-    before novomodelo 0.14.
+    ``upper_bound_kind`` is constant within one run.
 
-    The upper bound is read from ``upper_bound`` or, when that is absent, the legacy
-    ``upper_bound_mean``. Columns are matched by exact name, so a file without them
-    is reported, not guessed at. Empty frame when the file is absent or lacks
-    ``iteration``, ``lower_bound`` or an upper bound.
+    Columns are matched by exact name, so a file without them is reported, not
+    guessed at. Empty frame when the file is absent or lacks ``iteration``,
+    ``lower_bound``, ``upper_bound`` or ``upper_bound_kind``.
     """
     schema = pl.Schema(
         {
@@ -3090,11 +3088,7 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
             f"Failed to read convergence.parquet: {conv_path}"
         ) from exc
 
-    upper = next(
-        (c for c in ("upper_bound", "upper_bound_mean") if c in df.columns),
-        "upper_bound",
-    )
-    required = ("iteration", "lower_bound", upper)
+    required = ("iteration", "lower_bound", "upper_bound", "upper_bound_kind")
     if not set(required) <= set(df.columns):
         emit(
             report_file_unreadable_diagnostic(
@@ -3107,14 +3101,13 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
         )
         return empty
 
-    optional = [
-        pl.col(c) if c in df.columns else pl.lit(None).alias(c)
-        for c in ("upper_bound_std", "upper_bound_kind")
-    ]
+    std = (
+        pl.col("upper_bound_std")
+        if "upper_bound_std" in df.columns
+        else pl.lit(None).alias("upper_bound_std")
+    )
     return (
-        df.select(
-            "iteration", "lower_bound", pl.col(upper).alias("upper_bound"), *optional
-        )
+        df.select("iteration", "lower_bound", "upper_bound", std, "upper_bound_kind")
         .cast(schema)
         .sort("iteration")
     )

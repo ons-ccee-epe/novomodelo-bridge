@@ -3468,33 +3468,6 @@ class TestReadNovomodeloConvergenceBounds:
         assert result["upper_bound_std"].to_list() == [9.0, 7.0]
         assert result["upper_bound_kind"].to_list() == ["statistical", "statistical"]
 
-    def test_the_schema_before_0_14_reads_the_legacy_upper_bound(
-        self, tmp_path: Path
-    ) -> None:
-        frame = pl.DataFrame(
-            {
-                "iteration": [1, 2],
-                "lower_bound": [100.0, 200.0],
-                "upper_bound_mean": [150.0, 260.0],
-            }
-        )
-
-        result = read_novomodelo_convergence_bounds(self._write(tmp_path, frame))
-
-        assert result.columns == self.COLUMNS
-        assert result["upper_bound"].to_list() == [150.0, 260.0]
-        assert result["upper_bound_kind"].to_list() == [None, None]
-        assert result.schema["upper_bound_kind"] == pl.Utf8
-        assert result["upper_bound_std"].to_list() == [None, None]
-        assert result.schema["upper_bound_std"] == pl.Float64
-
-    def test_upper_bound_wins_over_the_legacy_column(self, tmp_path: Path) -> None:
-        frame = self._current().with_columns(upper_bound_mean=pl.Series([999.0, 999.0]))
-
-        result = read_novomodelo_convergence_bounds(self._write(tmp_path, frame))
-
-        assert result["upper_bound"].to_list() == [150.0, 260.0]
-
     def test_without_a_training_directory_the_empty_frame_is_silent(
         self, tmp_path: Path
     ) -> None:
@@ -3532,6 +3505,8 @@ class TestReadNovomodeloConvergenceBounds:
             ("iteration", None, "no iteration column"),
             ("upper_bound", None, "no upper_bound column"),
             ("upper_bound", "zsup", "no upper_bound column"),
+            ("upper_bound", "upper_bound_mean", "no upper_bound column"),
+            ("upper_bound_kind", None, "no upper_bound_kind column"),
         ],
     )
     def test_a_file_lacking_a_required_column_is_reported(

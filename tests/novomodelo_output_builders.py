@@ -251,9 +251,8 @@ class SolvedCaseSpec:
     case check or pair with a deck by code needs. Every hydro sits on
     the first bus and every thermal on the last. From two hydros on, one
     pumping station moves water from the first hydro to the second. *lines*
-    holds ``(line name, source bus name, target bus name)``. ``"pre_0_14"`` selects
-    the convergence columns of novomodelo before 0.14. *scale* multiplies the
-    convergence bounds and their standard deviation, and every simulated
+    holds ``(line name, source bus name, target bus name)``. *scale* multiplies
+    the convergence bounds and their standard deviation, and every simulated
     flow, price and cost. A simulated value depends on the entity's position,
     never its id. *scenarios* is the number of simulated scenarios, all of
     equal weight. *fpha_planes* writes two production hyperplanes per hydro
@@ -283,7 +282,6 @@ class SolvedCaseSpec:
     scenarios: int = 2
     scale: float = 1.0
     fpha_planes: bool = True
-    convergence_schema: Literal["current", "pre_0_14"] = "current"
     upper_bound_kind: str = "statistical"
     software_version: str | None = "0.21.0"
     version_key: str = "software_version"
@@ -295,7 +293,6 @@ class SolvedCaseSpec:
 
 
 _VERSION_KEYS = ("software_version", "cobre_version")
-_CONVERGENCE_SCHEMAS = ("current", "pre_0_14")
 _BLOCK_HOURS = 744.0
 
 
@@ -306,9 +303,9 @@ def build_solved_case(case_dir: Path, spec: SolvedCaseSpec = SolvedCaseSpec()) -
     station of :class:`SolvedCaseSpec` and its simulated pumped flow.
 
     Raises :class:`ValueError` before writing when *spec* names a line bus
-    outside ``spec.buses`` or a ``convergence_schema`` or ``version_key`` this
-    builder does not know. An entity list that is empty leaves its simulation
-    partition out, as novomodelo does.
+    outside ``spec.buses`` or a ``version_key`` this builder does not know. An
+    entity list that is empty leaves its simulation partition out, as novomodelo
+    does.
     """
     _check_spec(spec)
     output = case_dir / "output"
@@ -324,11 +321,6 @@ def build_solved_case(case_dir: Path, spec: SolvedCaseSpec = SolvedCaseSpec()) -
 
 
 def _check_spec(spec: SolvedCaseSpec) -> None:
-    if spec.convergence_schema not in _CONVERGENCE_SCHEMAS:
-        raise ValueError(
-            f"convergence_schema must be one of {_CONVERGENCE_SCHEMAS}, "
-            f"got {spec.convergence_schema!r}"
-        )
     if spec.version_key not in _VERSION_KEYS:
         raise ValueError(
             f"version_key must be one of {_VERSION_KEYS}, got {spec.version_key!r}"
@@ -477,19 +469,13 @@ def _convergence_table(spec: SolvedCaseSpec) -> pa.Table:
     lower = [spec.scale * 1.0e9 * (1 - 0.5**k) for k in iterations]
     upper = [spec.scale * 1.0e9 * (1 + 0.5**k) for k in iterations]
     std = None if spec.upper_bound_kind == "exact" else spec.scale * 1.0e7
-    current = spec.convergence_schema == "current"
     columns: dict[str, pa.Array] = {
         "iteration": pa.array(iterations, type=pa.int32()),
         "lower_bound": pa.array(lower, type=pa.float64()),
-        ("upper_bound" if current else "upper_bound_mean"): pa.array(
-            upper, type=pa.float64()
-        ),
+        "upper_bound": pa.array(upper, type=pa.float64()),
         "upper_bound_std": pa.array([std] * n, type=pa.float64()),
+        "upper_bound_kind": pa.array([spec.upper_bound_kind] * n, type=pa.string()),
     }
-    if current:
-        columns["upper_bound_kind"] = pa.array(
-            [spec.upper_bound_kind] * n, type=pa.string()
-        )
     columns["gap_percent"] = pa.array(
         [100 * (hi - lo) / lo for lo, hi in zip(lower, upper, strict=True)],
         type=pa.float64(),

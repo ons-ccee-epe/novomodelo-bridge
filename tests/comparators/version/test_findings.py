@@ -58,7 +58,7 @@ def _alignment(
 
 
 def _final(
-    iteration: int = 3, kind: str | None = "statistical", upper: float | None = 1.1e9
+    iteration: int = 3, kind: str = "statistical", upper: float | None = 1.1e9
 ) -> FinalBounds:
     return FinalBounds(iteration=iteration, lower=1.0e9, upper=upper, kind=kind)
 
@@ -555,26 +555,14 @@ class TestUpperBoundNotComparable:
             for reason in _NOT_COMPARABLE
         }
 
-        assert len(_NOT_COMPARABLE) == 6
-        assert len(set(summaries.values())) == 6
+        assert len(set(summaries.values())) == len(_NOT_COMPARABLE)
 
-    def test_bounds_missing_judges_neither_bound_and_never_mentions_the_version(
-        self,
-    ) -> None:
+    def test_bounds_missing_judges_neither_bound(self) -> None:
         bounds = _bounds("bounds-missing", baseline=_final(), candidate=_final())
 
         summary = _present(upper_bound_not_comparable(bounds)).summary
 
         assert "judges neither" in summary
-        assert "0.14" not in summary
-
-    def test_kind_missing_names_the_novomodelo_version_that_records_the_kind(
-        self,
-    ) -> None:
-        summary = _present(upper_bound_not_comparable(_bounds("kind-missing"))).summary
-
-        assert "novomodelo 0.14" in summary
-        assert "final lower bound only" in summary
 
     def test_kind_differs_says_one_run_simulated_and_the_other_was_exact(self) -> None:
         summary = _present(upper_bound_not_comparable(_bounds("kind-differs"))).summary
@@ -629,7 +617,7 @@ class TestUpperBoundNotComparable:
 
     @pytest.mark.parametrize(
         "reason",
-        ["bounds-missing", "kind-missing", "kind-differs", "bound-nonpositive"],
+        ["bounds-missing", "kind-differs", "bound-nonpositive"],
     )
     def test_other_reasons_without_the_flag_omit_the_sentence(
         self, reason: str
@@ -676,16 +664,6 @@ class TestUpperBoundNotComparable:
         assert notes == [
             "Baseline output: no training convergence data.",
             "Candidate output: upper bound kind exact.",
-        ]
-
-    def test_a_side_whose_kind_is_null_says_the_kind_is_not_recorded(self) -> None:
-        bounds = _bounds("kind-missing", candidate=_final(kind=None))
-
-        notes = _present(upper_bound_not_comparable(bounds)).notes
-
-        assert notes == [
-            "Baseline output: upper bound kind statistical.",
-            "Candidate output: the kind of its upper bound is not recorded.",
         ]
 
 

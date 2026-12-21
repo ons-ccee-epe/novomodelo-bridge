@@ -98,6 +98,10 @@ links are cobre-bridge's.
 - **`dashboard` no longer reads `output/policy` or shows Policy states in the
   Overview tab**: reading the policy's cuts got it killed for lack of memory on
   a case with a large `output/policy`.
+- **`compare novomodelo` no longer reports `kind-missing` as the upper-bound
+  comparability** in `report.html` and `comparison.json`. An output whose
+  `output/training/convergence.parquet` does not record how its upper bound was
+  computed is now reported unreadable, and its final bounds count as missing.
 
 ### Fixed
 

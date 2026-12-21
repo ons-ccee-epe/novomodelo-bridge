@@ -94,7 +94,6 @@ _TABS_OF_SECTION = {
 _GAP_CASES = [
     ("comparable", 1.5, 2.25, 0.75, _RISING),
     ("bounds-missing", None, None, None, _NO_GAP),
-    ("kind-missing", 1.5, 2.25, 0.75, _RISING),
     ("kind-differs", 2.25, 1.5, -0.75, _FALLING),
     ("risk-averse", 1.5, 2.25, 0.75, _RISING),
     ("risk-unknown", 1.5, 2.25, 0.75, _RISING),

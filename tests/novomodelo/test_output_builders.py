@@ -141,25 +141,12 @@ def test_scale_multiplies_the_bounds(tmp_path: Path) -> None:
     )
 
 
-def test_current_schema_columns(tmp_path: Path) -> None:
+def test_the_convergence_file_has_the_upper_bound_columns(tmp_path: Path) -> None:
     output = build_solved_case(tmp_path / "case")
 
     columns = pl.read_parquet(output / "training" / "convergence.parquet").columns
 
     assert {"upper_bound", "upper_bound_std", "upper_bound_kind"} <= set(columns)
-    assert "upper_bound_mean" not in columns
-
-
-def test_pre_0_14_schema_columns(tmp_path: Path) -> None:
-    output = build_solved_case(
-        tmp_path / "case", SolvedCaseSpec(convergence_schema="pre_0_14")
-    )
-
-    columns = pl.read_parquet(output / "training" / "convergence.parquet").columns
-
-    assert {"upper_bound_mean", "upper_bound_std"} <= set(columns)
-    assert "upper_bound" not in columns
-    assert "upper_bound_kind" not in columns
 
 
 def test_exact_upper_bound_has_a_null_standard_deviation(tmp_path: Path) -> None:
@@ -283,15 +270,11 @@ def test_line_with_an_unknown_bus_raises_naming_the_line(tmp_path: Path) -> None
         build_solved_case(tmp_path / "case", spec)
 
 
-@pytest.mark.parametrize(
-    "override",
-    [{"convergence_schema": "pre_0_15"}, {"version_key": "novomodelo_version"}],
-)
-def test_unknown_choice_raises_naming_the_field(
-    tmp_path: Path, override: dict[str, Any]
-) -> None:
-    with pytest.raises(ValueError, match=next(iter(override))):
-        build_solved_case(tmp_path / "case", SolvedCaseSpec(**override))
+def test_an_unknown_version_key_raises_naming_the_field(tmp_path: Path) -> None:
+    spec = SolvedCaseSpec(version_key="novomodelo_version")
+
+    with pytest.raises(ValueError, match="version_key"):
+        build_solved_case(tmp_path / "case", spec)
 
 
 _MEANS_READERS: list[Callable[[Path], pl.DataFrame]] = [
