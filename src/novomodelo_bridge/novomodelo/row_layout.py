@@ -105,8 +105,7 @@ def with_stage_values(
 
 def has_stage_rows(rows: pl.LazyFrame) -> bool:
     """Whether any row of *rows* has a null ``block_id``, which only a file of 0.24.0
-    or later has. It tells the total inflow in ``inflow_m3s`` of such a file from
-    the incremental inflow of an older one."""
+    or later has."""
     return bool(rows.select(_BLOCK.is_null().any()).collect().item())
 
 

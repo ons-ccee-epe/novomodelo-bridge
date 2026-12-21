@@ -578,7 +578,7 @@ class TestReadOperationFrames:
                 "hydro_id": hydro,
                 "outflow_m3s": outflow,
                 "incremental_inflow_m3s": incremental,
-                "inflow_m3s": inflow,
+                "total_inflow_m3s": inflow,
             }
             for hydro, outflow, incremental, inflows in (
                 (0, 30.0, 5.0, (5.0, 5.0)),

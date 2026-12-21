@@ -124,11 +124,11 @@ REQUIREMENTS: Mapping[str, SectionRequirement] = MappingProxyType(
                             "outflow_m3s",
                         ),
                     ),
+                    # A file with `total_inflow_m3s` is read from that column, so it
+                    # is not required: every file can derive the total from these.
                     "total_inflow_m3s": (
                         _HYDROS,
-                        frozenset(
-                            {"inflow_m3s", "incremental_inflow_m3s", "outflow_m3s"}
-                        ),
+                        frozenset({"incremental_inflow_m3s", "outflow_m3s"}),
                     ),
                     "productivity_mw_per_m3s": (
                         _HYDROS,

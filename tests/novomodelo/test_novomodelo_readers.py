@@ -848,6 +848,70 @@ class TestReadNovomodeloHydros:
 
         assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [10.0, 34.0]
 
+    @staticmethod
+    def _total_inflow_run(
+        tmp_path: Path, total_column: str | None, *, stage_rows: bool
+    ) -> Path:
+        write_stages_json(tmp_path, {0: [(0, 100.0), (1, 300.0)]})
+        write_minimal_hydros_json(
+            tmp_path, [{"id": 0, "downstream_id": 1}, {"id": 1, "downstream_id": None}]
+        )
+        rows = [
+            {
+                "scenario_id": 0,
+                "stage_id": 0,
+                "block_id": block,
+                "hydro_id": hydro,
+                "outflow_m3s": outflow,
+                "incremental_inflow_m3s": incremental,
+                **({total_column: total} if total_column else {}),
+            }
+            for hydro, outflow, incremental, totals in (
+                (0, 30.0, 5.0, (5.0, 5.0)),
+                (1, 50.0, 10.0, (40.0, 48.0)),
+            )
+            for block, total in enumerate(totals)
+        ]
+        out = tmp_path / "output"
+        write_sim_entity_partition(
+            out,
+            "hydros",
+            0,
+            to_stage_row_layout(rows, "parallel") if stage_rows else rows,
+        )
+        return out
+
+    def test_the_total_inflow_of_a_0_24_run_is_its_total_inflow_column(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._total_inflow_run(tmp_path, "total_inflow_m3s", stage_rows=True)
+
+        result = read_novomodelo_hydro_total_flows(
+            out, read_novomodelo_hydro_means(out)
+        )
+
+        assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [5.0, 46.0]
+
+    def test_a_run_older_than_0_24_derives_the_total_inflow(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._total_inflow_run(tmp_path, "inflow_m3s", stage_rows=False)
+
+        result = read_novomodelo_hydro_total_flows(
+            out, read_novomodelo_hydro_means(out)
+        )
+
+        assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [5.0, 40.0]
+
+    def test_inflow_m3s_is_never_read_as_the_total_inflow(self, tmp_path: Path) -> None:
+        out = self._total_inflow_run(tmp_path, "inflow_m3s", stage_rows=True)
+
+        result = read_novomodelo_hydro_total_flows(
+            out, read_novomodelo_hydro_means(out)
+        )
+
+        assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [5.0, 40.0]
+
 
 class TestHydroBusLabels:
     """The plant->bus label map is derived from the hydro_bus_generation

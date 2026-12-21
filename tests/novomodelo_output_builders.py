@@ -510,7 +510,7 @@ _HYDRO_BASES: dict[str, float] = {
     "spillage_m3s": 50.0,
     "evaporation_m3s": 5.0,
     "outflow_m3s": 5050.0,
-    "inflow_m3s": 5100.0,
+    "total_inflow_m3s": 5100.0,
     "incremental_inflow_m3s": 600.0,
     "storage_initial_hm3": 2000.0,
     "storage_final_hm3": 2100.0,
