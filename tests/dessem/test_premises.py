@@ -87,8 +87,13 @@ class TestPremises:
         assert "in force" in P17
         assert "AC VOLMIN" in P17
 
-    def test_p17_takes_the_pinned_storage_of_a_wide_range_plant(self) -> None:
-        assert "constraints/hydro_bounds.parquet" in P17
+    def test_p17_takes_the_locked_storage_of_the_pool_stage(self) -> None:
+        assert (
+            "constraints/hydro_bounds.parquet holds its storage at one value on "
+            "the stage the cut's pool belongs to"
+        ) in P17
+        assert "at every stage" not in P17
+        assert "dated" not in P17
 
     def test_premises_numbered_correctly(self) -> None:
         """Each premise starts with its number (P1, P2, etc.)."""

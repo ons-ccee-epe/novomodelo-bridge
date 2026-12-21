@@ -913,30 +913,38 @@ class TestHydroDefinitions:
         }
 
 
-class TestPinnedStorageFloor:
-    """A plant whose storage the case pins in every stage measures useful
-    volume from the pinned value, the others from their ``min_storage_hm3``."""
+class TestLockedStorageFloor:
+    """A stage at which the case locks a plant's storage measures useful volume
+    from the locked value, a free stage from the plant's ``min_storage_hm3``."""
 
-    def test_pinned_floor_replaces_the_entity_minimum(self) -> None:
+    def test_locked_floor_replaces_the_entity_minimum_on_its_stage_only(
+        self,
+    ) -> None:
+        frame = pl.DataFrame({"entity_id": [0, 0, 1, 2], "stage_id": [0, 1, 0, 0]})
+
         floors = _storage_floors(
-            {0: {"min_storage_hm3": 100.0}, 1: {"min_storage_hm3": 20.0}}, {0: 300.0}
+            frame,
+            {0: {"min_storage_hm3": 100.0}, 1: {"min_storage_hm3": 20.0}},
+            {0: {0: 300.0}},
         )
 
-        assert dict(zip(floors["entity_id"], floors["min_storage_hm3"])) == {
-            0: 300.0,
-            1: 20.0,
-        }
+        assert floors.sort("entity_id", "stage_id").rows() == [
+            (0, 0, 300.0),
+            (0, 1, 100.0),
+            (1, 0, 20.0),
+            (2, 0, 0.0),
+        ]
 
-    def test_storage_bands_start_at_the_pinned_volume(
+    def test_storage_bands_start_at_the_locked_volume_of_each_stage(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         bands = pl.DataFrame(
             {
-                "entity_id": [0],
-                "stage_id": [0],
-                "storage_final_hm3_p10": [150.0],
-                "storage_final_hm3_p50": [200.0],
-                "storage_final_hm3_p90": [250.0],
+                "entity_id": [0, 0],
+                "stage_id": [0, 1],
+                "storage_final_hm3_p10": [150.0, 150.0],
+                "storage_final_hm3_p50": [200.0, 200.0],
+                "storage_final_hm3_p90": [250.0, 250.0],
             }
         )
         monkeypatch.setattr(
@@ -948,19 +956,43 @@ class TestPinnedStorageFloor:
             lambda _dir: {0: {"min_storage_hm3": 100.0}},
         )
         monkeypatch.setattr(
-            "novomodelo_bridge.novomodelo.readers.read_novomodelo_pinned_storage_floors",
-            lambda _dir: {0: 200.0},
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors",
+            lambda _dir: {0: {0: 200.0}},
         )
 
-        assert _novomodelo_hydro_percentiles(tmp_path).row(0, named=True) == {
-            "entity_id": 0,
-            "stage_id": 0,
-            "storage_final_hm3_p10": -50.0,
-            "storage_final_hm3_p50": 0.0,
-            "storage_final_hm3_p90": 50.0,
-        }
+        assert _novomodelo_hydro_percentiles(tmp_path).sort("stage_id").rows() == [
+            (0, 0, -50.0, 0.0, 50.0),
+            (0, 1, 50.0, 100.0, 150.0),
+        ]
 
-    def test_useful_storage_is_zero_at_the_pinned_volume(
+    def test_useful_storage_is_zero_only_on_the_locked_stage(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        means = pl.DataFrame(
+            {
+                "entity_id": [0, 0],
+                "stage_id": [0, 1],
+                "storage_final_hm3": [200.0, 200.0],
+            }
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_means",
+            lambda _dir: means,
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_metadata",
+            lambda _dir: {0: {"min_storage_hm3": 100.0}},
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors",
+            lambda _dir: {0: {0: 200.0}},
+        )
+
+        hydro, _names = _novomodelo_hydro(tmp_path)
+
+        assert hydro.sort("stage_id")["useful_storage_hm3"].to_list() == [0.0, 100.0]
+
+    def test_useful_storage_is_zero_at_the_locked_volume(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         means = pl.DataFrame(
@@ -982,8 +1014,8 @@ class TestPinnedStorageFloor:
             },
         )
         monkeypatch.setattr(
-            "novomodelo_bridge.novomodelo.readers.read_novomodelo_pinned_storage_floors",
-            lambda _dir: {0: 200.0},
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors",
+            lambda _dir: {0: {0: 200.0}},
         )
 
         hydro, _names = _novomodelo_hydro(tmp_path)

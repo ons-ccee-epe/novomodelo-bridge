@@ -22,6 +22,7 @@ from novomodelo_bridge.dashboard.tabs.energy_balance import (
     _build_metrics_row,
     _bus_generation_series,
     _bus_stage_map,
+    _bus_storage_pct_fig,
     _chart_gen_by_bus,
     _chart_gen_mix_hero,
     _compute_total_gwh,
@@ -30,6 +31,7 @@ from novomodelo_bridge.dashboard.tabs.energy_balance import (
     _render_ncs_curtailment,
     _render_reservoir_storage,
     _stage_mean_hydro_flows,
+    _system_storage_pct_fig,
     can_render,
     render,
 )
@@ -1033,6 +1035,52 @@ def test_render_reservoir_storage_empty_hydros_lf_does_not_raise() -> None:
     html = _render_reservoir_storage(data)
     assert isinstance(html, str)
     assert "collapsible-section" in html
+
+
+def _two_plants_with_a_stage_floor() -> MagicMock:
+    """Plants 0 and 1 at bus 0 range 20-100 hm³, plant 0 locked at 60 hm³ in
+    stage 1; each stores 60 hm³ at stages 0 and 1 in every scenario."""
+    data = _make_mock_data_full(
+        non_fictitious_bus_ids=[0],
+        hydro_bus_map={0: 0, 1: 0},
+        hydro_meta={
+            0: {"vol_max": 100.0, "vol_min": 20.0, "vol_min_by_stage": {1: 60.0}},
+            1: {"vol_max": 100.0, "vol_min": 20.0},
+        },
+    )
+    data.hydros_lf = pl.DataFrame(
+        [
+            {
+                "scenario_id": scenario_id,
+                "stage_id": stage_id,
+                "hydro_id": hydro_id,
+                "block_id": 0,
+                "storage_final_hm3": 60.0,
+            }
+            for scenario_id in range(2)
+            for stage_id in range(2)
+            for hydro_id in (0, 1)
+        ]
+    ).lazy()
+    return data
+
+
+def test_system_storage_pct_uses_each_stage_floor() -> None:
+    fig = _system_storage_pct_fig(_two_plants_with_a_stage_floor())
+
+    p50 = next(t for t in fig.data if t.name == "P50")
+    assert list(p50.y) == pytest.approx(
+        [(120 - 40) / 160 * 100, (120 - 80) / 120 * 100]
+    )
+
+
+def test_bus_storage_pct_uses_each_stage_floor() -> None:
+    fig = _bus_storage_pct_fig(_two_plants_with_a_stage_floor(), [0])
+
+    p50 = next(t for t in fig.data if t.name == "Bus 0 P50")
+    assert list(p50.y) == pytest.approx(
+        [(120 - 40) / 160 * 100, (120 - 80) / 120 * 100]
+    )
 
 
 # ---------------------------------------------------------------------------

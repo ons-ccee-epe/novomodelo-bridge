@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 from itertools import groupby
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 
 from idecomp.decomp.modelos import dadger as _dadger_models
 
@@ -17,7 +17,9 @@ from novomodelo_bridge.core.diagnostics import (
 from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.tolerances import floats_differ
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
+    _ac_level_hm3,
     effective_storage_range,
+    is_reservoir,
 )
 from novomodelo_bridge.decomp.converters.cadastro.overrides import (
     APPLIED_AC_CLASSES,
@@ -160,13 +162,85 @@ def stage_level_volumes(
     }
 
 
+def ac_point_out_of_order_diagnostic(
+    effective: EffectiveCadastro,
+    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+) -> Diagnostic | None:
+    """The ``decomp-ac-level-out-of-order`` WARNING, one row per run of
+    consecutive stages of a plant whose ``AC`` point :func:`plant_stage_volumes`
+    refused (``ac_point_out_of_order``) at the same ``COTVOL`` cota, ``AC
+    VOLMIN`` level and fitting volume, or ``None`` when it refused none.
+
+    The ``AC VOLMIN`` level comes from :meth:`EffectiveCadastro.value`: a
+    refused stage's ``fitting_volume_hm3`` is the polynomial's volume, not the
+    level."""
+    names = effective.plant_names()
+    rows: list[list[object]] = []
+    for code in sorted(stage_volumes):
+        runs = groupby(
+            enumerate(stage_volumes[code]),
+            key=lambda item: (
+                (
+                    round(item[1].cotvol_cota_m, 3),
+                    round(effective.value(code, "volume_minimo", item[0]), 3),
+                    round(item[1].fitting_volume_hm3, 3),
+                )
+                if item[1] is not None
+                and item[1].ac_point_out_of_order
+                and item[1].cotvol_cota_m is not None
+                else None
+            ),
+        )
+        rows.extend(
+            [code, names[code], *point, format_stage_ranges(s for s, _ in run)]
+            for point, run in runs
+            if point is not None
+        )
+    if not rows:
+        return None
+    return Diagnostic(
+        code="decomp-ac-level-out-of-order",
+        severity=Severity.WARNING,
+        category=_CATEGORY,
+        title=f"AC levels left out of the volume-cota curve ({len(rows)})",
+        summary=(
+            "On the listed stages the listed plants declare AC VOLMIN equal to "
+            "AC VOLMAX and an AC COTVOL whose point would break the ascending "
+            "order of the volume-cota or cota-area curve the case writes in "
+            "system/hydro_geometry.parquet. The case leaves the point out and "
+            "fits the FPHA at the volume where the hidr.dat polynomial reaches "
+            "the AC COTVOL level, not at the AC VOLMIN level, so it fits the "
+            "FPHA at a different volume than DECOMP does."
+        ),
+        table=DiagnosticTable(
+            columns=[
+                "Code",
+                "Name",
+                "AC COTVOL level (m)",
+                "AC VOLMIN/VOLMAX level (hm³)",
+                "Volume used (hm³)",
+                "Stages",
+            ],
+            rows=rows,
+            justify=["right", "left", "right", "right", "right", "left"],
+            caption="Stage ids are 0-based.",
+        ),
+        remediation=(
+            "Check AC VOLMIN, VOLMAX and COTVOL of each listed plant in "
+            "dadger.rvN against its hidr.dat volume-cota curve."
+        ),
+    )
+
+
 def cotvol_level_conference_diagnostic(
     effective: EffectiveCadastro,
     stage_volumes: Mapping[int, Sequence[StageVolume | None]],
 ) -> Diagnostic | None:
-    """The ``decomp-ac-cotvol-level-conference`` INFO, or ``None`` when no
+    """The ``decomp-ac-cotvol-level-conference`` WARNING, or ``None`` when no
     stage of *stage_volumes* has a ``conference_delta_m`` beyond
-    :data:`COTA_TOLERANCE_M`."""
+    :data:`COTA_TOLERANCE_M`. A stage whose ``AC`` point
+    :func:`plant_stage_volumes` refused (``ac_point_out_of_order``) is in no
+    row."""
     names = effective.plant_names()
     rows: list[list[object]] = []
     for code in sorted(stage_volumes):
@@ -176,6 +250,7 @@ def cotvol_level_conference_diagnostic(
             if volume is not None
             and volume.conference_delta_m is not None
             and abs(volume.conference_delta_m) > COTA_TOLERANCE_M
+            and not volume.ac_point_out_of_order
         }
         if gaps:
             rows.append(
@@ -190,15 +265,18 @@ def cotvol_level_conference_diagnostic(
         return None
     return Diagnostic(
         code="decomp-ac-cotvol-level-conference",
-        severity=Severity.INFO,
+        severity=Severity.WARNING,
         category=_CATEGORY,
         title=f"AC VOLMIN/VOLMAX levels apart from AC COTVOL ({len(rows)})",
         summary=(
-            "The listed plants declare one storage level with AC VOLMIN equal "
-            "to AC VOLMAX whose hidr.dat cota differs from the AC COTVOL level "
-            f"by more than {COTA_TOLERANCE_M:g} m on the listed stages. The "
-            "conversion follows the AC COTVOL level, as DECOMP does, so the AC "
-            "VOLMIN/VOLMAX level changes nothing."
+            "On the listed stages the listed plants declare AC VOLMIN equal to "
+            "AC VOLMAX at a level whose hidr.dat cota differs from the AC COTVOL "
+            f"level by more than {COTA_TOLERANCE_M:g} m. The case writes the "
+            "point at the AC VOLMIN level and the AC COTVOL cota into the "
+            "volume-cota curve of system/hydro_geometry.parquet and fits the "
+            "FPHA there, so near that volume the curve leaves the hidr.dat "
+            "polynomial by up to the Max gap, and the cota the case reads "
+            "between levels can differ from DECOMP's."
         ),
         table=DiagnosticTable(
             columns=["Code", "Name", "Max gap (m)", "Stages"],
@@ -208,7 +286,8 @@ def cotvol_level_conference_diagnostic(
         ),
         remediation=(
             "Set AC VOLMIN and VOLMAX of each listed plant in dadger.rvN to the "
-            "volume at its AC COTVOL level."
+            "volume at its AC COTVOL level, or its AC COTVOL to the hidr.dat "
+            "cota at its AC VOLMIN level."
         ),
     )
 
@@ -230,16 +309,29 @@ def _excluded_rows(
 ) -> list[tuple[int, str, str, list[int]]]:
     """``(code, name, cause, stages)`` of each converted plant in
     ``effective.stage_level_excluded``, by ascending code; *stages* are those
-    whose ``COTVOL`` polynomial differs from stage 0's."""
+    from 1 on whose ``COTVOL`` polynomial or :func:`_ac_level_hm3` level
+    differs from stage 0's. A stage with a level and one without differ; two
+    levels differ past :func:`floats_differ`."""
     names = effective.plant_names()
     rows: list[tuple[int, str, str, list[int]]] = []
     for code in sorted(effective.stage_level_excluded.keys() & set(hydro_codes)):
-        first = effective.cota_polynomial(code, 0)
-        changed = [
-            stage
-            for stage in range(1, effective.n_stages)
-            if effective.cota_polynomial(code, stage) != first
-        ]
+        volume_minimo = effective.stage_varying.get((code, "volume_minimo"))
+        volume_maximo = effective.stage_varying.get((code, "volume_maximo"))
+        first_polynomial = effective.cota_polynomial(code, 0)
+        first_level = _ac_level_hm3(volume_minimo, volume_maximo, 0)
+        changed: list[int] = []
+        for stage in range(1, effective.n_stages):
+            level = _ac_level_hm3(volume_minimo, volume_maximo, stage)
+            if (
+                effective.cota_polynomial(code, stage) != first_polynomial
+                or (level is None) != (first_level is None)
+                or (
+                    level is not None
+                    and first_level is not None
+                    and floats_differ(level, first_level)
+                )
+            ):
+                changed.append(stage)
         cause = _EXCLUSION_CAUSES[effective.stage_level_excluded[code]]
         rows.append((code, names[code], cause, changed))
     return rows
@@ -249,8 +341,8 @@ def cotvol_not_followed_diagnostic(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-not-followed`` WARNING, or ``None`` when no
-    converted plant of ``effective.stage_level_excluded`` has a ``COTVOL``
-    level that changes between stages."""
+    converted plant of ``effective.stage_level_excluded`` has an ``AC`` level
+    that changes between stages, as :func:`_excluded_rows` compares them."""
     rows: list[list[object]] = [
         [code, name, cause, format_stage_ranges(changed)]
         for code, name, cause, changed in _excluded_rows(effective, hydro_codes)
@@ -262,14 +354,15 @@ def cotvol_not_followed_diagnostic(
         code="decomp-ac-cotvol-not-followed",
         severity=Severity.WARNING,
         category=_CATEGORY,
-        title=f"Dated AC COTVOL levels the conversion does not follow ({len(rows)})",
+        title=f"AC levels the conversion does not follow ({len(rows)})",
         summary=(
-            "The listed plants carry a dated AC COTVOL whose level changes "
-            "between stages, but their hidr.dat storage range fails a condition "
-            "the conversion needs to follow the level stage by stage, as given "
-            "in Cause. The case writes one volume-cota curve, from the first "
-            "stage's level, so on the listed stages the head the FPHA reads "
-            "differs from DECOMP's."
+            "The listed plants carry an AC COTVOL, or an AC VOLMIN equal to AC "
+            "VOLMAX, that fixes their level, and that level changes between "
+            "stages, but their hidr.dat data fails the condition given in "
+            "Cause, which the conversion needs to follow the level stage by "
+            "stage. The case reads one volume-cota curve, the first stage's, "
+            "and fits the FPHA over each plant's storage range, so on the "
+            "listed stages the cota the FPHA reads differs from DECOMP's."
         ),
         table=DiagnosticTable(
             columns=["Code", "Name", "Cause", "Differs on stages"],
@@ -279,7 +372,8 @@ def cotvol_not_followed_diagnostic(
         ),
         remediation=(
             "Check the hidr.dat minimum, maximum and reference volumes of each "
-            "listed plant, or its AC COTVOL register in dadger.rvN."
+            "listed plant, or its AC COTVOL, VOLMIN and VOLMAX registers in "
+            "dadger.rvN."
         ),
     )
 
@@ -288,8 +382,8 @@ def cotvol_fixed_level_diagnostic(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-fixed-level`` INFO, or ``None`` when no
-    converted plant of ``effective.stage_level_excluded`` has the same
-    ``COTVOL`` level on every stage."""
+    converted plant of ``effective.stage_level_excluded`` has the same ``AC``
+    level on every stage, as :func:`_excluded_rows` compares them."""
     rows: list[list[object]] = [
         [code, name, cause]
         for code, name, cause, changed in _excluded_rows(effective, hydro_codes)
@@ -301,13 +395,13 @@ def cotvol_fixed_level_diagnostic(
         code="decomp-ac-cotvol-fixed-level",
         severity=Severity.INFO,
         category=_CATEGORY,
-        title=f"Dated AC COTVOL levels read as one fixed level ({len(rows)})",
+        title=f"AC levels read as one fixed level ({len(rows)})",
         summary=(
-            "The listed plants carry a dated AC COTVOL with the same level on "
-            "every stage, and their hidr.dat storage range fails a condition "
-            "the conversion needs to follow the level stage by stage, as given "
-            "in Cause. The case reads that one level on every stage, as DECOMP "
-            "does."
+            "The listed plants carry an AC COTVOL, or an AC VOLMIN equal to AC "
+            "VOLMAX, that fixes their level, and that level is the same on "
+            "every stage, but their hidr.dat data fails the condition given in "
+            "Cause, which the conversion needs to follow the level stage by "
+            "stage. The case reads that level on every stage, as DECOMP does."
         ),
         table=DiagnosticTable(
             columns=["Code", "Name", "Cause"],
@@ -317,14 +411,26 @@ def cotvol_fixed_level_diagnostic(
     )
 
 
+def _held_storage(effective: EffectiveCadastro, code: int, stage: int) -> float | str:
+    """Plant *code*'s held storage on *stage*, as
+    :func:`cotvol_held_levels_diagnostic` lists it."""
+    lo, hi = effective_storage_range(effective, code, stage)
+    return "not held" if floats_differ(lo, hi) else round(lo, 3)
+
+
 def cotvol_held_levels_diagnostic(
     effective: EffectiveCadastro,
     stage_volumes: Mapping[int, Sequence[StageVolume | None]],
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-held-levels`` INFO, one row per run of
-    consecutive stages of a plant at the same level and volume, or ``None``
-    when *stage_volumes* holds no :class:`StageVolume`. A ``None`` stage is in
-    no row."""
+    consecutive stages of a plant at the same level, volume and held storage,
+    or ``None`` when *stage_volumes* holds no :class:`StageVolume`. A ``None``
+    stage is in no row.
+
+    The held storage, in hm³, is the one value of the stage's
+    :func:`effective_storage_range` (a run-of-river plant's reference volume,
+    a reservoir's ``AC VOLMIN = VOLMAX`` level), or ``"not held"`` where that
+    range is open (a reservoir's stage with only ``COTVOL``)."""
     names = effective.plant_names()
     rows: list[list[object]] = []
     for code in sorted(stage_volumes):
@@ -336,6 +442,7 @@ def cotvol_held_levels_diagnostic(
                 else (
                     round(item[1].forebay_cota_m, 3),
                     round(item[1].fitting_volume_hm3, 3),
+                    _held_storage(effective, code, item[0]),
                 )
             ),
         )
@@ -350,45 +457,205 @@ def cotvol_held_levels_diagnostic(
         code="decomp-ac-cotvol-held-levels",
         severity=Severity.INFO,
         category=_CATEGORY,
-        title=f"Plants held at their dated AC COTVOL level ({len(rows)})",
+        title=f"Forebay levels set by the AC registers ({len(rows)})",
         summary=(
-            "The listed plants carry a dated AC COTVOL. On each listed stage the "
-            "case fits the FPHA at the volume where the hidr.dat volume-cota "
-            "curve reaches the AC COTVOL level, and holds the storage at the "
-            "hidr.dat reference volume, as DECOMP does."
+            "On the listed stages the AC COTVOL, an AC VOLMIN equal to AC "
+            "VOLMAX, or both, set the level of the listed plants; on a "
+            "run-of-river plant with neither on a stage, the hidr.dat reference "
+            "volume sets it. The case reads the listed level at the listed "
+            "volume in system/hydro_geometry.parquet, fits the FPHA there and, "
+            "where the table gives a Storage held at volume, keeps the storage "
+            "there, as DECOMP does."
         ),
         table=DiagnosticTable(
             columns=[
                 "Code",
                 "Name",
-                "AC COTVOL level (m)",
-                "Volume at level (hm³)",
+                "Level (m)",
+                "Volume (hm³)",
+                "Storage held at (hm³)",
+                "Stages",
+            ],
+            rows=rows,
+            justify=["right", "left", "right", "right", "right", "left"],
+            caption="Stage ids are 0-based.",
+        ),
+        notes=[
+            "Where the AC registers hold a reservoir at a level that changes "
+            "between stages, the case holds the storage at each level and does "
+            "not check that the reservoir can move from one level to the next.",
+            "A plant that evaporates reads one evaporation area per month, at "
+            "the mean of the volumes of the stages that start in that month "
+            "weighted by their hours, where DECOMP reads each stage's own level.",
+            "The stored energy novomodelo reports for a run-of-river plant "
+            "counts its storage above the hidr.dat minimum volume, which DECOMP "
+            "does not count; for a reservoir whose AC VOLMIN = VOLMAX level "
+            "changes between stages, it counts the storage between the lowest "
+            "and the highest level.",
+        ],
+    )
+
+
+def level_without_cotvol_diagnostic(
+    effective: EffectiveCadastro,
+    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+) -> Diagnostic | None:
+    """The ``decomp-ac-level-without-cotvol`` INFO, one row per run of
+    consecutive ``"level"`` stages of a plant at the same level and forebay
+    cota, or ``None`` when it lists none. A run-of-river
+    plant's stage whose level is its :func:`effective_storage_range` floor is
+    in no row: the ``"reference"`` rule reads the same point there."""
+    names = effective.plant_names()
+    rows: list[list[object]] = []
+    for code in sorted(stage_volumes):
+        reservoir = is_reservoir(effective, code)
+        runs = groupby(
+            enumerate(stage_volumes[code]),
+            key=lambda item: (
+                (
+                    round(item[1].fitting_volume_hm3, 3),
+                    round(item[1].forebay_cota_m, 3),
+                )
+                if item[1] is not None
+                and item[1].rule == "level"
+                and (
+                    reservoir
+                    or floats_differ(
+                        item[1].fitting_volume_hm3,
+                        effective_storage_range(effective, code, item[0])[0],
+                    )
+                )
+                else None
+            ),
+        )
+        rows.extend(
+            [code, names[code], *level, format_stage_ranges(s for s, _ in run)]
+            for level, run in runs
+            if level is not None
+        )
+    if not rows:
+        return None
+    return Diagnostic(
+        code="decomp-ac-level-without-cotvol",
+        severity=Severity.INFO,
+        category=_CATEGORY,
+        title=f"AC VOLMIN/VOLMAX levels without an AC COTVOL ({len(rows)})",
+        summary=(
+            "On the listed stages the listed plants declare AC VOLMIN equal to "
+            "AC VOLMAX and no AC COTVOL. The case reads the level the hidr.dat "
+            "volume-cota polynomial gives at that volume and fits the FPHA "
+            "there. DECOMP may change the level only through an AC COTVOL and "
+            "keep the hidr.dat level without one, which no deck has confirmed; "
+            "where it does, the cota the FPHA reads differs from DECOMP's."
+        ),
+        table=DiagnosticTable(
+            columns=[
+                "Code",
+                "Name",
+                "AC VOLMIN/VOLMAX level (hm³)",
+                "Level read (m)",
                 "Stages",
             ],
             rows=rows,
             justify=["right", "left", "right", "right", "left"],
             caption="Stage ids are 0-based.",
         ),
-        notes=[
-            "The storage stays at the reference volume on every stage, so the "
-            "case does not check that the reservoir can move from one level to "
-            "the next.",
-            "A plant that evaporates reads one evaporation area per month, at "
-            "the mean of the volumes of the stages that start in that month "
-            "weighted by their hours, where DECOMP reads each stage's own level.",
-            "The stored energy novomodelo reports for these plants counts their "
-            "storage above the hidr.dat minimum volume, which DECOMP does not "
-            "count.",
-        ],
+    )
+
+
+#: The ``Side`` text and the ``hidr.dat`` range-end column of each
+#: ``StageVolume.extended_side``.
+_EXTENDED_SIDES: dict[Literal["below", "above"], tuple[str, str]] = {
+    "below": ("below minimum", "volume_minimo"),
+    "above": ("above maximum", "volume_maximo"),
+}
+
+
+def curve_extended_diagnostic(
+    effective: EffectiveCadastro,
+    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+) -> Diagnostic | None:
+    """The ``decomp-ac-curve-extended`` INFO, one row per run of consecutive
+    stages of a plant past the same side of its storage range at the same
+    level and volume, or ``None`` when no stage lies past it.
+
+    The range end is the ``hidr.dat`` one ``extended_side`` is measured
+    against, never the wider :func:`declared_storage_range`."""
+    names = effective.plant_names()
+    rows: list[list[object]] = []
+    for code in sorted(stage_volumes):
+        runs = groupby(
+            enumerate(stage_volumes[code]),
+            key=lambda item: (
+                (
+                    item[1].extended_side,
+                    round(item[1].forebay_cota_m, 3),
+                    round(item[1].fitting_volume_hm3, 3),
+                )
+                if item[1] is not None and item[1].extended_side is not None
+                else None
+            ),
+        )
+        for extended, run in runs:
+            if extended is None:
+                continue
+            side, level, volume = extended
+            text, range_end_column = _EXTENDED_SIDES[side]
+            range_end = round(float(effective.base.loc[code, range_end_column]), 3)
+            rows.append(
+                [
+                    code,
+                    names[code],
+                    text,
+                    level,
+                    volume,
+                    range_end,
+                    format_stage_ranges(s for s, _ in run),
+                ]
+            )
+    if not rows:
+        return None
+    return Diagnostic(
+        code="decomp-ac-curve-extended",
+        severity=Severity.INFO,
+        category=_CATEGORY,
+        title=f"Volume-cota curves prolonged past the hidr.dat range ({len(rows)})",
+        summary=(
+            "On the listed stages the level of the listed plants lies past their "
+            "hidr.dat storage range. The case prolongs the hidr.dat volume-cota "
+            "polynomial in system/hydro_geometry.parquet to the listed volume "
+            "and declares in system/hydros.json a storage range that reaches "
+            "it, so it reads the polynomial there as DECOMP does."
+        ),
+        table=DiagnosticTable(
+            columns=[
+                "Code",
+                "Name",
+                "Side",
+                "Level (m)",
+                "Volume (hm³)",
+                "Range end (hm³)",
+                "Stages",
+            ],
+            rows=rows,
+            justify=["right", "left", "left", "right", "right", "right", "left"],
+            caption="Stage ids are 0-based.",
+        ),
     )
 
 
 def stage_level_findings(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> list[Diagnostic]:
-    """The findings on the converted plants with a dated ``AC COTVOL``, in a
-    fixed order; those on ``effective.stage_level_codes`` share one
-    :func:`stage_level_volumes` pass.
+    """The findings on the converted plants whose ``AC`` registers set their
+    level, in this order: :func:`ac_point_out_of_order_diagnostic`,
+    :func:`cotvol_level_conference_diagnostic`,
+    :func:`cotvol_not_followed_diagnostic`,
+    :func:`cotvol_fixed_level_diagnostic`,
+    :func:`cotvol_held_levels_diagnostic`,
+    :func:`level_without_cotvol_diagnostic`,
+    :func:`curve_extended_diagnostic`; those on
+    ``effective.stage_level_codes`` share one :func:`stage_level_volumes` pass.
 
     Raises:
         FieldParseError: a plant's prolonged ``hidr.dat`` polynomial never
@@ -399,10 +666,13 @@ def stage_level_findings(
     """
     stage_volumes = stage_level_volumes(effective, hydro_codes)
     findings = (
+        ac_point_out_of_order_diagnostic(effective, stage_volumes),
         cotvol_level_conference_diagnostic(effective, stage_volumes),
         cotvol_not_followed_diagnostic(effective, hydro_codes),
         cotvol_fixed_level_diagnostic(effective, hydro_codes),
         cotvol_held_levels_diagnostic(effective, stage_volumes),
+        level_without_cotvol_diagnostic(effective, stage_volumes),
+        curve_extended_diagnostic(effective, stage_volumes),
     )
     return [finding for finding in findings if finding is not None]
 

@@ -1679,32 +1679,34 @@ def read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir: Path) -> pl.Da
     return df.select(select_exprs).sort("entity_id", "stage_id")
 
 
-def pinned_storage_floors(
+def stage_storage_floors(
     storage_ranges: Mapping[int, tuple[float, float]],
     storage_bounds: pl.DataFrame,
     stage_ids: Collection[int],
-) -> dict[int, float]:
-    """The useful-storage floor (hm³) of each plant whose storage the case pins
-    at one volume over the whole study, by hydro id.
+) -> dict[int, dict[int, float]]:
+    """The useful-storage floor (hm³) of each stage at which the case pins a
+    plant's storage at one volume, as ``{hydro_id: {stage_id: floor}}``.
 
-    A plant qualifies when its entity range in *storage_ranges*
-    (``{hydro_id: (min_storage_hm3, max_storage_hm3)}``) is not degenerate,
-    its storage rows in *storage_bounds* (a
-    :func:`read_novomodelo_hydro_per_stage_bounds` frame) cover exactly
-    *stage_ids*, and both sides of every such row equal, within
-    :func:`floats_differ`, the minimum of its first one, which is the floor. A
-    storage row has either storage side set: the per-block rows, which carry
-    none, count neither as coverage nor as a divergence.
+    Each stage of *stage_ids* is judged on its own storage row in
+    *storage_bounds* (a :func:`read_novomodelo_hydro_per_stage_bounds` frame):
+    for a plant whose entity range in *storage_ranges*
+    (``{hydro_id: (min_storage_hm3, max_storage_hm3)}``) is not degenerate, a
+    row with both storage sides set and equal within :func:`floats_differ`
+    gives that stage its minimum as floor. A stage without such a row is left
+    out and measures from the entity minimum; a plant with no pinned stage is
+    left out. The per-block rows, which carry no storage, and the rows of
+    stages outside *stage_ids* count for nothing.
 
-    That is what the DECOMP track's ``storage-lock``
+    The criterion reads only the case, so it holds for any track. On the
+    DECOMP track
     (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
-    writes for a run-of-river plant whose ``AC`` sets its level, a ``COTVOL``
-    or ``VOLMIN`` equal to ``VOLMAX``: the entity declares the cadastro range
-    widened out to its stage volumes, which only bounds the FPHA fitting
-    window, while the lock holds storage at
-    ``volume_referencia``, so the entity minimum as floor would count useful
-    storage the source model does not. A plant left out keeps its entity
-    minimum.
+    it picks up the ``storage-lock`` at ``volume_referencia`` of a
+    run-of-river plant whose ``AC`` sets its level, and the
+    ``storage-envelope`` ``(X, X)`` at each stage where ``AC VOLMIN = VOLMAX``
+    holds a reservoir whose declared range is ``[min X, max X]``; there the
+    entity minimum as floor would count useful storage the source model does
+    not. A reservoir held at one X throughout declares ``[X, X]`` and is left
+    out: its entity minimum is already X.
     """
     storage_columns = ["min_storage_hm3", "max_storage_hm3"]
     if not stage_ids or not set(storage_columns) <= set(storage_bounds.columns):
@@ -1716,28 +1718,20 @@ def pinned_storage_floors(
     ]
     storage_rows = storage_bounds.filter(
         pl.col("entity_id").is_in(wide_range_ids),
-        pl.any_horizontal(pl.col(storage_columns).is_not_null()),
-    )
-    study = set(stage_ids)
-    floors: dict[int, float] = {}
-    for (hydro_id,), rows in storage_rows.partition_by(
-        "entity_id", as_dict=True
-    ).items():
-        floor = rows["min_storage_hm3"][0]
-        sides = [*rows["min_storage_hm3"], *rows["max_storage_hm3"]]
-        if (
-            set(rows["stage_id"]) == study
-            and floor is not None
-            and not any(s is None or floats_differ(s, floor) for s in sides)
-        ):
-            floors[hydro_id] = floor
+        pl.col("stage_id").is_in(list(stage_ids)),
+        pl.all_horizontal(pl.col(storage_columns).is_not_null()),
+    ).select("entity_id", "stage_id", *storage_columns)
+    floors: dict[int, dict[int, float]] = {}
+    for hydro_id, stage_id, floor, ceiling in storage_rows.iter_rows():
+        if not floats_differ(floor, ceiling):
+            floors.setdefault(hydro_id, {})[stage_id] = floor
     return floors
 
 
-def read_novomodelo_pinned_storage_floors(
+def read_novomodelo_stage_storage_floors(
     novomodelo_output_dir: Path,
-) -> dict[int, float]:
-    """:func:`pinned_storage_floors` of the case, from
+) -> dict[int, dict[int, float]]:
+    """:func:`stage_storage_floors` of the case, from
     :func:`read_novomodelo_hydros`, :func:`read_novomodelo_hydro_per_stage_bounds`
     and the non-negative stage ids of the first readable ``stages.json``.
 
@@ -1748,7 +1742,7 @@ def read_novomodelo_pinned_storage_floors(
     stages = next(
         (s for s in _parsed_stages(novomodelo_output_dir) if isinstance(s, list)), []
     )
-    return pinned_storage_floors(
+    return stage_storage_floors(
         declared_storage_ranges(read_novomodelo_hydros(novomodelo_output_dir)),
         read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir),
         {

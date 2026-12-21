@@ -459,7 +459,7 @@ def _write_wide_range_plant_case(case_dir: Path) -> None:
     write_stages_json(case_dir, {stage: [(0, 1.0)] for stage in range(3)})
 
 
-def test_load_hydro_metadata_takes_the_storage_a_plant_is_pinned_at_every_stage_as_vol_min(
+def test_load_hydro_metadata_takes_each_locked_stage_storage_as_its_floor(
     tmp_path: Path,
 ) -> None:
     _write_wide_range_plant_case(tmp_path)
@@ -469,8 +469,8 @@ def test_load_hydro_metadata_takes_the_storage_a_plant_is_pinned_at_every_stage_
 
     result = load_hydro_metadata(tmp_path)
 
-    assert result[0]["vol_min"] == 5000.0
-    assert result[0]["vol_max"] == 5000.0
+    assert result[0]["vol_min"] == 100.0
+    assert result[0]["vol_min_by_stage"] == {0: 5000.0, 1: 5000.0, 2: 5000.0}
 
 
 def test_load_hydro_metadata_without_storage_bounds_keeps_the_entity_minimum(
@@ -481,6 +481,7 @@ def test_load_hydro_metadata_without_storage_bounds_keeps_the_entity_minimum(
     result = load_hydro_metadata(tmp_path)
 
     assert result[0]["vol_min"] == 100.0
+    assert result[0]["vol_min_by_stage"] == {}
 
 
 def test_load_hydro_metadata_missing_file_returns_empty(tmp_path: Path) -> None:

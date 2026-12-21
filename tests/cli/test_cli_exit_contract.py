@@ -380,12 +380,12 @@ class TestTwinTrackParity:
         assert outcome("newave") == outcome("decomp")
 
 
-_DATED_COTVOL_CODES = {
-    "decomp-ac-cotvol-level-conference",
-    "decomp-ac-cotvol-not-followed",
-    "decomp-ac-cotvol-fixed-level",
-    "decomp-ac-cotvol-held-levels",
-    "decomp-spill-sill-not-modeled",
+_AC_LEVEL_SEVERITIES = {
+    "decomp-ac-level-out-of-order": "warning",
+    "decomp-ac-cotvol-not-followed": "warning",
+    "decomp-ac-cotvol-fixed-level": "info",
+    "decomp-ac-cotvol-held-levels": "info",
+    "decomp-ac-curve-extended": "info",
 }
 
 
@@ -393,7 +393,7 @@ class TestCheckDecompDeckFindings:
     """The deck-only findings ``convert decomp`` reports set the ``check decomp``
     exit code and ``--json`` status."""
 
-    def test_check_decomp_exits_one_on_the_dated_cotvol_findings(
+    def test_check_decomp_reports_each_ac_level_finding_at_its_severity(
         self, tmp_path: Path
     ) -> None:
         deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
@@ -403,8 +403,83 @@ class TestCheckDecompDeckFindings:
         assert result.exit_code == 1
         document = _envelope(result)
         assert document["status"] == "warnings"
-        codes = {diagnostic["code"] for diagnostic in document["diagnostics"]}
-        assert _DATED_COTVOL_CODES <= codes
+        severities = {d["code"]: d["severity"] for d in document["diagnostics"]}
+        assert _AC_LEVEL_SEVERITIES.items() <= severities.items()
+        assert "decomp-ac-cotvol-outside-curve" not in severities
+
+    def test_check_decomp_notes_the_extended_curve_without_a_warning(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        result = _run(["check", "decomp", str(decomp_mini_deck), "--json"])
+
+        document = _envelope(result)
+        severities = {d["code"]: d["severity"] for d in document["diagnostics"]}
+        assert severities["decomp-ac-curve-extended"] == "info"
+        assert [
+            code
+            for code, severity in severities.items()
+            if code.startswith("decomp-ac-") and severity == "warning"
+        ] == []
+
+    def test_check_decomp_warns_on_an_ac_level_apart_from_cotvol(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        text = dadger.read_bytes().decode("latin-1")
+        for register in ("VOLMIN", "VOLMAX"):
+            record = f"AC  135  {register}         95.37"
+            assert text.count(record) == 1
+            text = text.replace(record, record.replace("95.37", "95.00"))
+        dadger.write_bytes(text.encode("latin-1"))
+
+        result = _run(["check", "decomp", str(deck), "--json"])
+
+        assert result.exit_code == 1
+        document = _envelope(result)
+        severities = {d["code"]: d["severity"] for d in document["diagnostics"]}
+        assert severities["decomp-ac-cotvol-level-conference"] == "warning"
+
+    def test_check_and_convert_decomp_refuse_an_ac_level_past_the_prolonged_polynomial_alike(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        lines = dadger.read_bytes().decode("latin-1").splitlines(keepends=True)
+        [anchor] = [
+            i
+            for i, line in enumerate(lines)
+            if line.startswith("AC  285  COTVOL        5")
+            and line.rstrip().endswith("ABR  1 2026")
+        ]
+        eol = "\r\n" if lines[anchor].endswith("\r\n") else "\n"
+        lines[anchor + 1 : anchor + 1] = [
+            f"AC  285  {register}{20000.0:>14.2f}{'':40}MAR  2 2026{eol}"
+            for register in ("VOLMIN", "VOLMAX")
+        ]
+        dadger.write_bytes("".join(lines).encode("latin-1"))
+
+        check = _run(["check", "decomp", str(deck), "--json"])
+        convert = _run(
+            ["convert", "decomp", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        check_document = _envelope(check)
+        assert check_document["status"] == "will-not-convert"
+        assert convert.exit_code == 1
+        convert_document = _envelope(convert)
+        assert convert_document["status"] == "error"
+        [check_error] = _errors(check_document)
+        [convert_error] = _errors(convert_document)
+        assert check_error["code"] == convert_error["code"] == "source-field-parse"
+        assert check_error["summary"].startswith(
+            "hidr.dat: the volume-cota polynomial of plant 285 (JIRAU) is "
+            "prolonged above its maximum volume"
+        )
+        assert check_error["summary"] == convert_error["summary"]
 
     def test_check_decomp_exits_two_when_a_stage_volume_cannot_be_resolved(
         self, decomp_mini_deck: Path, monkeypatch: pytest.MonkeyPatch

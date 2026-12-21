@@ -506,8 +506,8 @@ def _plant_vha_curve(
     # stage axis, so a plant whose AC registers set its level gets one hidr.dat
     # curve with each stage's point, prolonged past the physical range where a
     # point lies outside it, and hydros.json declares the widened range so the
-    # fitting window reaches the point; the decomp-ac-cotvol-held-levels note
-    # lists these plants.
+    # fitting window reaches the point; the decomp-ac-curve-extended note lists
+    # these plants.
     return sample_vha_curve(
         vc_base,
         ca_coeffs,

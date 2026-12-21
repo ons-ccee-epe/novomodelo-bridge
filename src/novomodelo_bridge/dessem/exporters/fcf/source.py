@@ -29,9 +29,10 @@ class SourceDeck:
     records, in record order, the order DECOMP numbers travel-time plants in.
     *dormant_codes* ascend and are the codes of the `UH` records marked `NW`.
     *reservoir_min_storage_hm3* holds each reservoir plant's minimum storage in
-    force at each stage, in hm³, keyed by novomodelo hydro id; a run-of-river
-    plant is absent. *names* holds the deck's converted hydros, `CT` thermals
-    and buses under their deck codes, as `deck_entity_names` gives them.
+    force at each stage, with the deck's `AC VOLMIN` records applied, in hm³,
+    keyed by novomodelo hydro id; a run-of-river plant is absent. *names* holds
+    the deck's converted hydros, `CT` thermals and buses under their deck
+    codes, as `deck_entity_names` gives them.
     """
 
     directory: Path
@@ -69,8 +70,8 @@ def read_source_deck(directory: Path) -> SourceDeck:
     Hydro ids come from `DecompIdMap.hydro_id` and names from `hidr.dat`, the
     same sources `convert decomp` writes `hydros.json` from. A reservoir's
     minimum storage at each stage is its `hidr.dat` `volume_minimo` with the
-    dated `AC VOLMIN` records applied; `convert decomp` writes the smallest of
-    these to `hydros.json`.
+    deck's `AC VOLMIN` records applied; the `hydros.json` `convert decomp`
+    writes declares a range that covers these minima.
 
     Raises:
         SourceFileError: *directory* is not a deck directory.

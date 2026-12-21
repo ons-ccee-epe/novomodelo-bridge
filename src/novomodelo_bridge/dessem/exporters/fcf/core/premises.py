@@ -165,15 +165,15 @@ P17 = (
     "intercept, for every plant written to mapcut and cortdeco, the plant's "
     "storage coefficient times its minimum storage, in R$ and hm3 before P2's "
     "division. A reservoir's minimum is the one in force at the end of the "
-    "stage the cut's pool belongs to, from the deck's hidr.dat and its dated "
+    "stage the cut's pool belongs to, from the deck's hidr.dat and its "
     "AC VOLMIN records; the export is refused when the deck holds another "
     "number of stages than the case. A run-of-river plant takes its "
     "reservoir.min_storage_hm3 in system/hydros.json; when "
-    "constraints/hydro_bounds.parquet holds its storage at one value at every "
-    "stage while system/hydros.json declares a wider range, it takes that "
-    "value as its minimum instead. The coefficients are unchanged. The hydros "
-    "P16 leaves out take no such term: their storage is already a constant in "
-    "the intercept."
+    "constraints/hydro_bounds.parquet holds its storage at one value on the "
+    "stage the cut's pool belongs to while system/hydros.json declares a wider "
+    "range, it takes that value as its minimum instead. The coefficients are "
+    "unchanged. The hydros P16 leaves out take no such term: their storage is "
+    "already a constant in the intercept."
 )
 
 

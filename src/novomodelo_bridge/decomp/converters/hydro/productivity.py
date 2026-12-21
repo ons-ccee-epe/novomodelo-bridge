@@ -247,7 +247,7 @@ def convert_production_models(
     the pipeline: an ``fpha`` entry with its ``fpha_config`` and
     ``reference_volume``, :func:`outage_stage_model`, or a
     ``constant_productivity`` entry, the last two carrying a
-    ``reference_volume`` for a plant with a dated ``AC COTVOL``) gets one stage
+    ``reference_volume`` for a plant whose ``AC`` registers set its level) gets one stage
     range per run of equal entries, the last open-ended. Every other converted
     plant keeps one open-ended ``constant_productivity`` range, its ρ_eq riding
     in ``hydro_energy_productivity.parquet``.

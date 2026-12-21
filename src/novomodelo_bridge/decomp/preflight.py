@@ -900,9 +900,10 @@ def _stage_level_and_sill_checks(
     id_map: DecompIdMap,
     effective: EffectiveCadastro,
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
-    """The dated ``AC COTVOL`` and sill-exposure findings ``convert decomp``
-    reports, from the same builders: a stage volume that cannot be resolved
-    fails the check with the text the conversion stops with. No item otherwise."""
+    """The findings on the plants whose ``AC`` registers set their level, and
+    the sill-exposure finding, ``convert decomp`` reports, from the same
+    builders: a stage volume that cannot be resolved fails the check with the
+    text the conversion stops with. No item otherwise."""
     from novomodelo_bridge.decomp.converters import hydro
 
     try:
@@ -915,7 +916,7 @@ def _stage_level_and_sill_checks(
         )
     except (FieldParseError, ValueError) as exc:
         failed = CheckItem(
-            label="AC COTVOL stage volumes resolvable", passed=False, detail=str(exc)
+            label="AC level stage volumes resolvable", passed=False, detail=str(exc)
         )
         return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
     return [], findings if sill is None else [*findings, sill]

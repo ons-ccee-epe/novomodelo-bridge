@@ -622,21 +622,22 @@ class TestCanalPlantFloors:
         assert diagnostic.summary == str(refusal)
 
 
-_DATED_COTVOL_CODES = (
-    "decomp-ac-cotvol-level-conference",
+_STAGE_LEVEL_CODES = (
+    "decomp-ac-level-out-of-order",
     "decomp-ac-cotvol-not-followed",
     "decomp-ac-cotvol-fixed-level",
     "decomp-ac-cotvol-held-levels",
+    "decomp-ac-curve-extended",
     "decomp-spill-sill-not-modeled",
 )
-_STAGE_VOLUMES_LABEL = "AC COTVOL stage volumes resolvable"
+_STAGE_VOLUMES_LABEL = "AC level stage volumes resolvable"
 _STAGE_VOLUMES_RESOLVER = (
     "novomodelo_bridge.decomp.converters.cadastro.findings.plant_stage_volumes"
 )
 
 
 def _dated_cotvol_findings(diagnostics: list[Diagnostic]) -> list[dict[str, object]]:
-    return [d.to_dict() for d in diagnostics if d.code in _DATED_COTVOL_CODES]
+    return [d.to_dict() for d in diagnostics if d.code in _STAGE_LEVEL_CODES]
 
 
 #: JIRAU's ``COTVOL`` level (m) by ``AC`` date: stage 1 asks 320 m of a
@@ -725,7 +726,7 @@ def _write_falling_level_copy(src: Path, dst: Path) -> Path:
     return dst
 
 
-class TestDatedCotvolFindings:
+class TestStageLevelFindings:
     def test_findings_match_what_convert_decomp_reports(self, tmp_path: Path) -> None:
         deck = write_dated_cotvol_findings_copy(tmp_path / "deck")
 
@@ -734,7 +735,7 @@ class TestDatedCotvolFindings:
 
         findings = _dated_cotvol_findings(result.diagnostics)
         assert findings == _dated_cotvol_findings(report.diagnostics)
-        assert [finding["code"] for finding in findings] == list(_DATED_COTVOL_CODES)
+        assert [finding["code"] for finding in findings] == list(_STAGE_LEVEL_CODES)
 
     def test_the_findings_warn_without_a_check_item(self, tmp_path: Path) -> None:
         deck = write_dated_cotvol_findings_copy(tmp_path / "deck")

@@ -2335,7 +2335,7 @@ class TestUsefulVolumeRhs:
             piece = _written_piece(pools, cut)
             assert cut.rhs == _useful_rhs(piece, {0: 150.0, 1: 20.0})
 
-    def test_a_wide_range_plant_pinned_at_every_stage_takes_the_pinned_storage(
+    def test_a_wide_range_plant_locked_at_every_stage_takes_the_locked_storage(
         self, case_dir: Path, source: SourceDeck, tmp_path: Path
     ) -> None:
         pools = _priced_pools()
@@ -2346,11 +2346,31 @@ class TestUsefulVolumeRhs:
             [(103, stage["id"], None, 150.0, 150.0) for stage in stages["stages"]],
         )
 
-        cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "pinned")
+        cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "locked")
 
         for cut in cortdeco.cuts:
             piece = _written_piece(pools, cut)
             assert cut.rhs == _useful_rhs(piece, {0: 150.0, 1: 20.0})
+
+    def test_a_run_of_river_plant_locked_on_some_stages_takes_each_stage_floor(
+        self, case_dir: Path, source: SourceDeck, tmp_path: Path
+    ) -> None:
+        pools = _priced_pools()
+        _set_min_storage(case_dir, {101: 20.0, 103: 50.0})
+        locked_stages = {0, 2}
+        write_storage_bounds(
+            case_dir, [(103, stage, None, 150.0, 150.0) for stage in locked_stages]
+        )
+
+        cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "partly")
+
+        written_stages = set()
+        for cut in cortdeco.cuts:
+            stage, piece = _written_node_and_piece(pools, cut)
+            written_stages.add(stage)
+            floor = 150.0 if stage in locked_stages else 50.0
+            assert cut.rhs == _useful_rhs(piece, {0: floor, 1: 20.0})
+        assert written_stages == {0, 1, 2}
 
     def test_only_the_rhs_moves_from_the_total_volume_export(
         self, case_dir: Path, source: SourceDeck, tmp_path: Path
