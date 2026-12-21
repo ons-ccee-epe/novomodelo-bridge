@@ -99,35 +99,31 @@ class ScenarioWeights:
         """The *q* quantile of *column*.
 
         Uniform, the linearly interpolated sample quantile. With
-        probabilities, each value sits at the midpoint of its probability
-        mass on the cumulative scale and the quantile interpolates linearly
-        between neighbouring values, clamped to the extreme values.
+        probabilities, the rows of one value share that value's probability
+        mass equally, each tied row taking its tie group's mean probability,
+        so the result depends only on the (value, probability) pairs. Each
+        row sits at the midpoint of its mass on the cumulative scale and the
+        quantile interpolates linearly between neighbouring rows, clamped to
+        the extreme values.
         """
         if self.uniform:
             return pl.col(column).quantile(q, interpolation="linear")
-        valid = pl.col(column).is_not_null()
-        present = pl.col(column).filter(valid)
-        values = present.sort()
-        weights = _valid_weight(column).sort_by(present)
-        position = (weights.cum_sum() - weights / 2) / weights.sum()
-        next_value, next_position = values.shift(-1), position.shift(-1)
-        between = (
-            pl.when((position <= q) & (next_position > q))
-            .then(
-                values
-                + (q - position) / (next_position - position) * (next_value - values)
-            )
-            .otherwise(None)
-            .sum()
-        )
+        present = pl.col(column).filter(pl.col(column).is_not_null())
+        weight = _valid_weight(column)
+        # The probability key fixes the summation order of the cumulative sum
+        # across row orders, so equal values still tie to one result.
+        keys = [present, weight]
+        rows = pl.struct(present.alias("value"), weight.alias("weight"))
+        # Inside group_by().agg() polars evaluates a sub-expression once per
+        # reference, so each step reads the materialized rows of the one before
+        # through list.eval instead of the sorted rows again.
         return (
-            pl.when(values.len() == 0)
-            .then(None)
-            .when(q <= position.first())
-            .then(values.first())
-            .when(q >= position.last())
-            .then(values.last())
-            .otherwise(between)
+            rows.sort_by(keys)
+            .implode()
+            .list.eval(_runs())
+            .list.eval(_positions())
+            .list.eval(_interpolate(q))
+            .list.first()
             .alias(column)
         )
 
@@ -135,6 +131,64 @@ class ScenarioWeights:
 def _valid_weight(column: str) -> pl.Expr:
     """The probabilities of the rows where *column* has a value."""
     return pl.col(WEIGHT).filter(pl.col(column).is_not_null())
+
+
+def _field(name: str) -> pl.Expr:
+    return pl.element().struct.field(name)
+
+
+def _runs() -> pl.Expr:
+    value, weight = _field("value"), _field("weight")
+    return pl.struct(
+        value,
+        weight,
+        weight.cum_sum().alias("cum"),
+        value.ne(value.shift(1)).fill_null(True).alias("run_start"),
+        value.ne(value.shift(-1)).fill_null(True).alias("run_end"),
+    )
+
+
+def _positions() -> pl.Expr:
+    weight, cum = _field("weight"), _field("cum")
+    run_start, run_end = _field("run_start"), _field("run_end")
+    before = pl.when(run_start).then(cum - weight).forward_fill()
+    after = pl.when(run_end).then(cum).backward_fill()
+    index = pl.int_range(weight.len(), dtype=pl.UInt32)
+    first = pl.when(run_start).then(index).forward_fill()
+    last = pl.when(run_end).then(index).backward_fill()
+    mixed = (
+        pl.when(run_start).then(weight).forward_fill()
+        != pl.when(run_end).then(weight).backward_fill()
+    )
+    tie_mean = (after - before) / (last - first + 1)
+    mass = (
+        pl.when(mixed)
+        .then(before + (index - first + 0.5) * tie_mean)
+        .otherwise(cum - weight / 2)
+    )
+    return pl.struct(_field("value"), (mass / weight.sum()).alias("position"))
+
+
+def _interpolate(q: float) -> pl.Expr:
+    value, position = _field("value"), _field("position")
+    next_value, next_position = value.shift(-1), position.shift(-1)
+    between = (
+        pl.when((position <= q) & (next_position > q))
+        .then(
+            value + (q - position) / (next_position - position) * (next_value - value)
+        )
+        .otherwise(None)
+        .sum()
+    )
+    return (
+        pl.when(value.len() == 0)
+        .then(None)
+        .when(q <= position.first())
+        .then(value.first())
+        .when(q >= position.last())
+        .then(value.last())
+        .otherwise(between)
+    )
 
 
 #: Every scenario weighing the same: a sampled simulation, or no simulation.

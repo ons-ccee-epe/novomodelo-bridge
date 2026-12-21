@@ -122,7 +122,7 @@ _CONSOLE_SUMMARY_DECOMP = (
 )
 
 _REPORT_DECOMP_SHA256 = (
-    "11aa1dbfa409da87287876a201f3e5ba5091675c892517d809b79676d230ea33"
+    "bef7bcbebc7736337c51035129525f6d530274d3a0639bfff07a862734f11af8"
 )
 _REPORT_TITLE_NEWAVE = "Novomodelo vs NEWAVE Results Comparison"
 _REPORT_TITLE_DECOMP = "Novomodelo vs DECOMP Results Comparison"
@@ -255,7 +255,7 @@ _VARIABLE_LABEL_PREFIX = [
     ("productivity_mw_per_m3s", "Productivity (MW per m³/s)"),
     ("spillage_m3s", "Spillage (m³/s)"),
     ("outflow_m3s", "Outflow (m³/s)"),
-    ("inflow_m3s", "Incremental inflow (m³/s)"),
+    ("incremental_inflow_m3s", "Incremental inflow (m³/s)"),
     ("total_inflow_m3s", "Total inflow (m³/s)"),
     ("evaporation_m3s", "Evaporation (m³/s)"),
     ("withdrawal_m3s", "Water withdrawal (m³/s)"),

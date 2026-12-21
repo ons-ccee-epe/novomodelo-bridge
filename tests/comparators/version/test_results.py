@@ -797,7 +797,7 @@ class TestRenderInputsOfUnavailableSections:
             "generation_mw",
             "turbined_m3s",
             "spillage_m3s",
-            "inflow_m3s",
+            "incremental_inflow_m3s",
             "water_value_per_hm3",
             "evaporation_m3s",
             "outflow_m3s",

@@ -35,6 +35,8 @@ dependencies = [
     "inewave>=1.18.0",
     "pyarrow>=26.0.0",
     "pandas>=3.1.0",
+    # The inflow-indicator calculation imports it directly.
+    "numpy>=2.0",
     "plotly>=7.1.0",
     "polars>=2.1.0",
     "rich>=15.0.0",

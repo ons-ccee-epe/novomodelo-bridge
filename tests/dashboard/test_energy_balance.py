@@ -455,6 +455,27 @@ def test_chart_gen_mix_hero_lp_load_is_dashed() -> None:
     assert load_traces[0].line.dash == "dash"
 
 
+def test_chart_gen_mix_hero_without_hydros_spans_the_stages_of_the_thermals() -> None:
+    data = _make_mock_data()
+    data.hydros_lf = pl.LazyFrame()
+
+    traces = {t.name: t for t in _chart_gen_mix_hero(data).data}
+
+    assert list(traces["Thermal"].x) == list(data.stage_dates.values())
+    assert min(traces["Thermal"].y) > 0
+    assert list(traces["Hydro"].y) == [0, 0, 0]
+
+
+def test_chart_gen_mix_hero_without_generation_still_draws_the_load() -> None:
+    data = _make_mock_data()
+    data.hydros_lf = data.thermals_lf = data.ncs_lf = pl.LazyFrame()
+
+    traces = {t.name: t for t in _chart_gen_mix_hero(data).data}
+
+    assert list(traces["LP Load"].x) == list(data.stage_dates.values())
+    assert min(traces["LP Load"].y) > 0
+
+
 # ---------------------------------------------------------------------------
 # test__chart_gen_by_bus
 # ---------------------------------------------------------------------------
@@ -519,6 +540,18 @@ def test_bus_generation_series_counts_a_split_plant_at_each_bus() -> None:
 
     assert _bus_stage_map(series.hydro, 0) == {0: 300.0, 1: 300.0, 2: 300.0}
     assert _bus_stage_map(series.hydro, 1) == {0: 100.0, 1: 100.0, 2: 100.0}
+
+
+def test_bus_generation_series_is_empty_for_a_source_the_case_lacks() -> None:
+    data = _make_mock_data(thermal_meta={}, ncs_bus_map={})
+    data.thermals_lf = data.ncs_lf = pl.LazyFrame()
+
+    series = _bus_generation_series(data, [0, 1])
+
+    assert series.stages == [0, 1, 2]
+    assert set(_bus_stage_map(series.hydro, 0)) == {0, 1, 2}
+    assert _bus_stage_map(series.thermal, 0) == {}
+    assert _bus_stage_map(series.ncs, 0) == {}
 
 
 def test_chart_gen_by_bus_first_row_shows_legend() -> None:

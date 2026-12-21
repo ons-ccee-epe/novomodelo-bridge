@@ -63,7 +63,6 @@ class TestBuildVerdict:
         assert doc["command"] == "convert newave"
         assert doc["status"] == "ok"
         assert doc["summary"] == {"hydros": 1}
-        # Empty diagnostics (the default empty tuple) serializes to ``[]``.
         assert doc["diagnostics"] == []
 
     def test_build_verdict_serializes_diagnostics(self) -> None:
@@ -72,7 +71,6 @@ class TestBuildVerdict:
         doc = build_verdict("convert newave", "error", {}, [diag])
 
         assert doc["diagnostics"] == [diag.to_dict()]
-        # The builder copies the passed mapping and injects no keys.
         assert doc["summary"] == {}
 
     def test_build_verdict_copies_summary(self) -> None:
@@ -83,7 +81,6 @@ class TestBuildVerdict:
         assert isinstance(returned_summary, dict)
         returned_summary["hydros"] = 999
 
-        # Mutating the returned summary must not touch the caller's mapping.
         assert summary["hydros"] == 1
 
 
@@ -123,11 +120,14 @@ class TestSummaryHelpers:
         assert wrapped[0]["passed"] is True
 
     def test_dashboard_summary_shape(self) -> None:
-        result = dashboard_summary("dashboard.html", 12.5)
+        result = dashboard_summary(
+            "dashboard.html", 12.5, "dashboard_inflow_indicators.parquet"
+        )
 
-        assert list(result.keys()) == ["output", "size_kb"]
+        assert list(result.keys()) == ["output", "size_kb", "inflow_indicators"]
         assert result["output"] == "dashboard.html"
         assert result["size_kb"] == 12.5
+        assert result["inflow_indicators"] == "dashboard_inflow_indicators.parquet"
         assert isinstance(result["output"], str)
         assert isinstance(result["size_kb"], float)
 

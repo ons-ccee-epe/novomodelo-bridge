@@ -7,6 +7,7 @@ the expectation, the population std and the midpoint-rule quantile.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 
@@ -41,6 +42,17 @@ def _census(probabilities: list[float]) -> ScenarioWeights:
 
 def _stat(frame: pl.DataFrame, weights: ScenarioWeights, expr: pl.Expr) -> float | None:
     return weights.attach(frame).select(expr).item()
+
+
+def _quantiles_over_row_orders(
+    values: Sequence[float | None], probabilities: list[float], q: float
+) -> set[float | None]:
+    results: set[float | None] = set()
+    for order in itertools.permutations(range(len(values))):
+        weights = _census([probabilities[i] for i in order])
+        frame = _frame([values[i] for i in order])
+        results.add(_stat(frame, weights, weights.quantile("value", q)))
+    return results
 
 
 class TestUniform:
@@ -191,6 +203,45 @@ class TestWeightedQuantile:
             _frame([100.0, 200.0]), weights, weights.quantile("value", q)
         ) == pytest.approx(expected)
 
+    @pytest.mark.parametrize(
+        ("q", "expected"), [(0.2, 1.90625), (0.25, 3.3125), (0.5, 8.0)]
+    )
+    def test_tied_values_give_one_result_in_every_row_order(
+        self, q: float, expected: float
+    ) -> None:
+        results = _quantiles_over_row_orders(
+            [8.0, 8.0, 8.0, 0.5], [0.1, 0.4, 0.2, 0.3], q
+        )
+
+        assert len(results) == 1
+        assert results.pop() == pytest.approx(expected)
+
+    def test_a_tie_at_the_lowest_value_spreads_its_mass_evenly(self) -> None:
+        results = _quantiles_over_row_orders(
+            [0.0, 0.0, 5.0, 7.0], [0.1, 0.5, 0.25, 0.15], 0.5
+        )
+
+        assert len(results) == 1
+        assert results.pop() == pytest.approx(10 / 11)
+
+    def test_a_null_inside_a_tie_group_drops_with_its_probability(self) -> None:
+        results = _quantiles_over_row_orders(
+            [8.0, 8.0, None, 0.5, 8.0], [0.1, 0.4, 0.2, 0.15, 0.15], 0.2
+        )
+
+        assert len(results) == 1
+        assert results.pop() == pytest.approx(175 / 44)
+
+    @pytest.mark.parametrize(("q", "expected"), [(0.25, 4.25), (0.5, 8.0)])
+    def test_equal_probabilities_at_a_tie_keep_todays_result(
+        self, q: float, expected: float
+    ) -> None:
+        weights = _census([0.25] * 4)
+
+        assert _stat(
+            _frame([0.5, 8.0, 8.0, 8.0]), weights, weights.quantile("value", q)
+        ) == pytest.approx(expected)
+
     def test_does_not_depend_on_row_order(self) -> None:
         weights = _census([0.75, 0.25])
 
@@ -241,3 +292,18 @@ class TestWeightedQuantile:
         )
 
         assert result["value"].to_list() == pytest.approx([175.0, 20.0])
+
+        tied = _census([0.1, 0.4, 0.2, 0.3, 0.6, 0.3, 0.1])
+        tied_frame = _frame(
+            [8.0, 8.0, 8.0, 0.5, 8.0, 8.0, 0.5], groups=[0, 0, 0, 0, 1, 1, 1]
+        )
+
+        tied_result = (
+            tied.attach(tied_frame.lazy())
+            .group_by("group")
+            .agg(tied.quantile("value", 0.25))
+            .sort("group")
+            .collect(engine="streaming")
+        )
+
+        assert tied_result["value"].to_list() == pytest.approx([3.3125, 131 / 22])

@@ -1,50 +1,64 @@
-"""v2 Stochastic Model tab — inflow comparison, correlation, noise, and AR sections.
+"""v2 Stochastic Model tab — inflow, correlation, indicator, noise and AR sections.
 
-Displays six collapsible sections:
-  A. System-Wide Inflow — hero chart of historical vs synthetic mean+std band.
+Displays collapsible sections:
+  A. System-Wide Inflow — hero chart of the season mean ± std of the history,
+     the simulation and the fitted model.
   B. Inflow by Bus — 2x2 faceted subplots for the first 4 non-fictitious buses.
   C. Per-Hydro Explorer — dropdown selector showing one hydro at a time.
-  D. Spatial Correlation — fitted vs empirical correlation heatmaps.
+  D. Spatial Correlation — per-pair correlation heatmaps of the history, the
+     simulation and, unless its residuals are three-parameter lognormal, the
+     fitted model, by season.
+  Inflow Indicators — every statistic of the table except the per-pair plant
+     correlation, by entity, with the history, the simulation and the fitted
+     model side by side.
   E. Noise Diagnostics — noise histogram and stage-grouped box plot.
   F. AR Model Summary — AR order distribution and reduction reasons.
 
-Only rendered when stochastic output is available (data.stochastic_available).
+Sections A to D and Inflow Indicators read ``data.inflow_quality.table`` and
+compute no statistic of their own. Sections E and F read the stochastic output
+and appear only when it is available (data.stochastic_available); the tab itself
+shows with that output or with any value in the table.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import itertools
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.subplots as ps
 import polars as pl
 
+from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.dashboard.chart_helpers import make_chart_card
 from novomodelo_bridge.dashboard.data import hydro_bus_label
+from novomodelo_bridge.dashboard.inflow_findings import ENTITY_LEVEL_LABELS
+from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
+    INDICATORS,
+    INFLOW_INDICATORS_SCHEMA,
+)
 from novomodelo_bridge.ui.html.document import (
+    NOTE_STYLE,
     chart_grid,
     collapsible_section,
     escape_attr,
     escape_text,
+    explorer_table_pane,
     json_for_script,
-    plant_explorer_table,
     wrap_chart,
 )
 from novomodelo_bridge.ui.html.js import PLANT_EXPLORER_JS
 from novomodelo_bridge.ui.html.plotly import (
     LEGEND_DEFAULTS,
     MARGIN_DEFAULTS,
-    apply_stage_date_axis,
     stage_axis_ticks,
-    stage_date_xaxis,
-    stage_x_dates,
-    stage_x_labels,
 )
 from novomodelo_bridge.ui.theme import COLORS, hex_to_rgba
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from novomodelo_bridge.dashboard.data import DashboardData
 
 # ---------------------------------------------------------------------------
@@ -58,9 +72,70 @@ REQUIRED_JS: list[str] = [PLANT_EXPLORER_JS]
 
 _HIST_COLOR: str = COLORS["hydro"]  # #4A90B8 — historical traces
 _SYNTH_COLOR: str = COLORS["thermal"]  # #F5A623 — synthetic traces
+_MODEL_COLOR: str = COLORS["load"]
 
-_NO_HIST = "<p>No historical inflow data.</p>"
-_NO_DATA = "<p>No data.</p>"
+# Side -> (trace label, line colour, ±1σ band fill or None for dotted limits).
+# The key order is the trace order.
+_SIDES: dict[str, tuple[str, str, str | None]] = {
+    "historical": ("Historical", _HIST_COLOR, hex_to_rgba(_HIST_COLOR, 0.18)),
+    "synthetic": ("Synthetic", _SYNTH_COLOR, hex_to_rgba(_SYNTH_COLOR, 0.18)),
+    "model": ("Fitted model", _MODEL_COLOR, None),
+}
+
+_NO_INFLOW_STATS = "<p>No inflow statistics for this case.</p>"
+_NO_SPATIAL_CORRELATION = "<p>No spatial correlation for this case.</p>"
+_NO_SEASON_DATA = "No data for this season."
+_NO_INDICATORS = "<p>No inflow indicators for this case.</p>"
+
+# Side -> id of its spatial-correlation map. The key order is the map order.
+_CORRELATION_MAP_IDS: dict[str, str] = {
+    "historical": "stoch-corr-hist",
+    "synthetic": "stoch-corr-synth",
+    "model": "stoch-corr-model",
+}
+# The fitted model has no closed-form correlation under this residual
+# distribution (``model_side_rows``), so its map is left out.
+_NO_MODEL_CORRELATION_RESIDUAL = "lognormal_3p"
+
+# The columns of a statistic that stay the same across the three sides.
+_STATISTIC_KEY: list[str] = [
+    name
+    for name in INFLOW_INDICATORS_SCHEMA.names()
+    if name
+    not in (
+        "side",
+        "origin",
+        "value",
+        "sample_size",
+        "null_reason",
+        "burn_in_occurrences",
+    )
+]
+
+# One sentence for every null_reason of the indicator table.
+_NULL_REASON_TEXT: dict[str, str] = {
+    "zero_variance": "The sample has zero variance, so the statistic is undefined.",
+    "insufficient_sample": "The sample is too small to compute the statistic.",
+    "no_closed_form": "The fitted model has no closed form for this statistic.",
+    "no_closed_form_lognormal": (
+        "The statistic has no closed form under the three-parameter lognormal residual."
+    ),
+    "noise_variance_inflated": (
+        "The fitted noise variance is above 1, so the statistic is undefined."
+    ),
+    "nonperiodic_inputs": (
+        "The fitted values differ within a season, so the model is not periodic."
+    ),
+    "model_not_stationary": "The fitted model is not stationary.",
+    "no_history": "The case has no inflow history.",
+    "unsupported_cycle": "The inflow history is read only for a monthly season cycle.",
+    "no_stochastic_export": "The solved case has no exported stochastic model.",
+    "burn_in_exceeds_horizon": (
+        "The burn-in of this simulated series leaves less than one cycle of the "
+        "simulation to compare."
+    ),
+    "input_unreadable": "An input file could not be read, so the statistic is left out.",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -68,186 +143,181 @@ _NO_DATA = "<p>No data.</p>"
 # ---------------------------------------------------------------------------
 
 
-def _with_month(history: pd.DataFrame) -> pd.DataFrame:
-    """Copy of *history* (one row per hydro and monthly ``start_date`` /
-    ``end_date`` window) with each window's calendar ``month``."""
-    df = history.copy()
-    df["start_date"] = pd.to_datetime(df["start_date"])
-    df["month"] = df["start_date"].dt.month
-    return df
+def _moments_by_entity(
+    table: pl.DataFrame, entity_type: str
+) -> dict[int | None, pl.DataFrame]:
+    """Season mean and std of each *entity_type* entity in an indicator table.
 
-
-def _compute_historical_stats(data: DashboardData) -> pd.DataFrame:
-    """Compute per-hydro per-stage mean and std from inflow_history.
-
-    Historical inflow records predate the study horizon, so they cannot be
-    mapped by absolute date.  Instead, each stage's calendar month is used
-    to select matching historical records (e.g. stage 0 = March → all
-    historical March values across all years).  This produces the seasonal
-    mean and std that can be compared against the fitted synthetic stats.
-
-    Args:
-        data: Full DashboardData instance.
-
-    Returns:
-        DataFrame with columns ``hydro_id``, ``stage_id``, ``mean_m3s``,
-        ``std_m3s``.  Returns an empty DataFrame with those columns when
-        ``inflow_history`` is empty or ``stages_data`` has no stages.
+    Keyed by ``entity_id`` (``None`` for the SIN). Each frame is ordered by
+    ``season_id`` and holds ``season_id``, ``season_label`` and the ``mean_*`` and
+    ``std_*`` columns of every side in :data:`_SIDES`; a statistic the table
+    leaves blank stays null.
     """
-    empty = pd.DataFrame(columns=["hydro_id", "stage_id", "mean_m3s", "std_m3s"])
-
-    hist = data.inflow_history
-    if hist.empty:
-        return empty
-
-    stages = data.stages_data.get("stages", [])
-    if not stages:
-        return empty
-
-    # Build month -> list of stage_ids mapping
-    month_to_stages: dict[int, list[int]] = {}
-    for s in stages:
-        sd = s.get("start_date")
-        if sd is None:
-            continue
-        month = pd.to_datetime(sd).month
-        month_to_stages.setdefault(month, []).append(s["id"])
-
-    if not month_to_stages:
-        return empty
-
-    df = _with_month(hist)
-
-    # Compute historical mean/std per hydro per calendar month
-    grp = df.groupby(["hydro_id", "month"])["value_m3s"]
-    monthly = grp.mean().rename("mean_m3s").to_frame()
-    monthly["std_m3s"] = grp.std()
-    monthly = monthly.reset_index()
-
-    # Expand each monthly stat to all stages that share that month
-    rows: list[dict] = []
-    for _, r in monthly.iterrows():
-        for sid in month_to_stages.get(int(r["month"]), []):
-            rows.append(
-                {
-                    "hydro_id": r["hydro_id"],
-                    "stage_id": sid,
-                    "mean_m3s": r["mean_m3s"],
-                    "std_m3s": r["std_m3s"],
-                }
-            )
-
-    if not rows:
-        return empty
-
-    result = pd.DataFrame(rows)
-    return result[["hydro_id", "stage_id", "mean_m3s", "std_m3s"]]
-
-
-def _compute_synthetic_stats(data: DashboardData) -> pd.DataFrame:
-    """Compute per-hydro per-stage mean and std from simulation inflows.
-
-    Uses ``incremental_inflow_m3s`` from the simulation hydro output, which
-    contains the actual PAR-generated inflow realizations.  Mean and std are
-    taken across scenarios, under their probabilities, for each
-    ``(hydro_id, stage_id)`` pair.
-
-    Returns:
-        DataFrame with columns ``hydro_id``, ``stage_id``, ``mean_m3s``,
-        ``std_m3s``.  Returns an empty DataFrame when the LazyFrame has
-        no data or the column is absent.
-    """
-    empty = pd.DataFrame(columns=["hydro_id", "stage_id", "mean_m3s", "std_m3s"])
-    if not data.simulation_available:
-        return empty
-    weights = data.scenario_weights
-    try:
-        result = (
-            weights.attach(data.hydros_lf)
-            .group_by(["hydro_id", "stage_id"])
-            .agg(
-                [
-                    weights.mean("incremental_inflow_m3s").alias("mean_m3s"),
-                    weights.std("incremental_inflow_m3s").alias("std_m3s"),
-                ]
-            )
-            .sort(["hydro_id", "stage_id"])
-            .collect(engine="streaming")
-            .to_pandas()
+    columns = [f"{name}_{side}" for side in _SIDES for name in ("mean", "std")]
+    wide = (
+        table.filter(
+            pl.col("indicator").is_in(["mean", "std"]),
+            pl.col("entity_type") == entity_type,
         )
-    except (ValueError, KeyError, pl.exceptions.PolarsError):
-        return empty
-    if result.empty:
-        return empty
-    return result[["hydro_id", "stage_id", "mean_m3s", "std_m3s"]]
+        .with_columns(pl.format("{}_{}", "indicator", "side").alias("series"))
+        .pivot(
+            on="series",
+            index=["entity_id", "season_id", "season_label"],
+            values="value",
+            aggregate_function="first",
+            on_columns=columns,
+        )
+        .sort("season_id")
+    )
+    frames = wide.partition_by(
+        "entity_id", as_dict=True, include_key=False, maintain_order=True
+    )
+    return {key[0]: frame for key, frame in frames.items()}
 
 
-def _aggregate_by_bus(
-    stats_df: pd.DataFrame,
-    hydro_bus_map: dict[int, int],
-) -> dict[int, pd.DataFrame]:
-    """Aggregate per-hydro stats into per-bus stats.
+def _has_means(frames: Iterable[pl.DataFrame]) -> bool:
+    """Whether any season of any frame has a mean on some side."""
+    return any(
+        frame.select(pl.any_horizontal(pl.col("^mean_.*$").is_not_null()).any()).item()
+        for frame in frames
+    )
 
-    For each bus: mean_m3s is the sum of all hydro means; std_m3s is the
-    root-sum-of-squares of all hydro stds (treating NaN as 0).
+
+def _entity_key(entity_type: str, entity_id: int | None) -> str:
+    """Key of an entity in the indicator payload; the SIN has no id."""
+    return "system" if entity_type == "system" else f"{entity_type}-{entity_id}"
+
+
+def _synthetic_burn_ins(table: pl.DataFrame) -> pl.DataFrame:
+    """The burn-in of each entity whose own synthetic rows carry one.
+
+    One row per entity in first-seen order, with ``entity_type``, ``entity_id``,
+    ``burn_in_occurrences`` (its raw burn-in) and ``blank`` (whether the table
+    leaves its synthetic rows blank for the burn-in). Pair rows are left out: a
+    pair is blank when either of its entities is, so its row would mark the other
+    entity blank.
+    """
+    return (
+        table.filter(
+            pl.col("side") == "synthetic",
+            pl.col("peer_entity_id").is_null(),
+            pl.col("burn_in_occurrences").is_not_null(),
+        )
+        .group_by("entity_type", "entity_id", maintain_order=True)
+        .agg(
+            pl.col("burn_in_occurrences").max(),
+            (pl.col("null_reason") == "burn_in_exceeds_horizon").any().alias("blank"),
+        )
+    )
+
+
+def _compared_start_texts(statistics: pl.DataFrame, horizon: object) -> dict[str, str]:
+    """The line above the table of each entity that has a burn-in, by entity key.
+
+    It gives the occurrence where the comparison starts, or says the entity is
+    left blank. Empty when *horizon* is not an int.
+    """
+    if not isinstance(horizon, int):
+        return {}
+    return {
+        _entity_key(entity_type, entity_id): (
+            "Simulated series left blank: its burn-in of "
+            f"{counted(burn_in, 'occurrence')} leaves less than one cycle of the "
+            f"{horizon} simulated."
+            if blank
+            else f"Simulated series compared from occurrence {burn_in} "
+            f"({horizon - burn_in} of {horizon})."
+        )
+        for entity_type, entity_id, burn_in, blank in _synthetic_burn_ins(
+            statistics
+        ).iter_rows()
+    }
+
+
+def _significant(value: float | None) -> float | None:
+    """*value* to 6 significant digits; ``None`` stays ``None``."""
+    return None if value is None else float(f"{value:.6g}")
+
+
+def _minus(left: float | None, right: float | None) -> float | None:
+    """``left - right``, ``None`` when either term is ``None``."""
+    return None if left is None or right is None else left - right
+
+
+def _indicator_payload(statistics: pl.DataFrame, horizon: object) -> dict[str, Any]:
+    """The rows of the indicator table as the compact payload of the table section.
+
+    Each statistic is one row of its entity: the indicator, season, lag, peer
+    name, unit, the history, simulation and fitted-model values, the three
+    differences (model − history, simulation − model, simulation − history) and
+    the null reason of each side. The indicator, season, unit and reason
+    entries are positions in the lists of the payload; a season or reason that
+    does not apply is ``None``. The differences are taken before the values are
+    rounded, and are ``None`` when either term is. ``starts`` maps an entity to
+    the line above its table (:func:`_compared_start_texts`).
 
     Args:
-        stats_df: DataFrame with columns ``hydro_id``, ``stage_id``,
-            ``mean_m3s``, ``std_m3s``.
-        hydro_bus_map: Mapping ``hydro_id -> bus_id``.
-
-    Returns:
-        Dict mapping ``bus_id`` to a DataFrame with columns ``stage_id``,
-        ``mean_m3s``, ``std_m3s``.  Returns empty dict when *stats_df* is empty
-        or *hydro_bus_map* is empty.
+        statistics: The indicator table without its ``spatial_correlation`` rows.
+        horizon: The simulated occurrences of the case, as the header gives them.
     """
-    if stats_df.empty or not hydro_bus_map:
-        return {}
-
-    df = stats_df.copy()
-    df["bus_id"] = df["hydro_id"].map(hydro_bus_map)
-    df = df.dropna(subset=["bus_id"])
-    if df.empty:
-        return {}
-    df["bus_id"] = df["bus_id"].astype(int)
-    df["std_sq"] = df["std_m3s"].fillna(0.0) ** 2
-
-    bus_ids = sorted(df["bus_id"].unique())
-    result: dict[int, pd.DataFrame] = {}
-    for bus_id in bus_ids:
-        sub = df[df["bus_id"] == bus_id]
-        grp = sub.groupby("stage_id")
-        mean_ser = grp["mean_m3s"].sum().rename("mean_m3s")
-        std_ser = grp["std_sq"].apply(np.nansum).apply(np.sqrt).rename("std_m3s")
-        bus_df = mean_ser.to_frame().join(std_ser).reset_index()
-        result[bus_id] = bus_df[["stage_id", "mean_m3s", "std_m3s"]]
-    return result
-
-
-def _aggregate_system(stats_df: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate per-hydro stats to a single system-wide series.
-
-    Sum of means and root-sum-of-squares of stds per stage.
-
-    Args:
-        stats_df: DataFrame with columns ``hydro_id``, ``stage_id``,
-            ``mean_m3s``, ``std_m3s``.
-
-    Returns:
-        DataFrame with columns ``stage_id``, ``mean_m3s``, ``std_m3s``.
-        Returns an empty DataFrame with those columns when *stats_df* is empty.
-    """
-    empty = pd.DataFrame(columns=["stage_id", "mean_m3s", "std_m3s"])
-    if stats_df.empty:
-        return empty
-
-    df = stats_df.copy()
-    df["std_sq"] = df["std_m3s"].fillna(0.0) ** 2
-    grp = df.groupby("stage_id")
-    mean_ser = grp["mean_m3s"].sum().rename("mean_m3s")
-    std_ser = grp["std_sq"].apply(np.nansum).apply(np.sqrt)
-    result = mean_ser.to_frame().assign(std_m3s=std_ser).reset_index()
-    return result[["stage_id", "mean_m3s", "std_m3s"]]
+    sides = list(_SIDES)
+    rank = {name: position for position, name in enumerate(INDICATORS)}
+    wide = (
+        statistics.pivot(
+            on="side",
+            index=_STATISTIC_KEY,
+            values=["value", "null_reason"],
+            aggregate_function="first",
+            on_columns=sides,
+        )
+        .with_columns(pl.col("indicator").replace_strict(rank).alias("rank"))
+        .sort("rank", "peer_entity_id", "season_id", "lag", nulls_last=False)
+    )
+    season_labels = dict(
+        wide.select("season_id", "season_label")
+        .drop_nulls()
+        .unique()
+        .sort("season_id")
+        .iter_rows()
+    )
+    season_at = {season_id: at for at, season_id in enumerate(season_labels)}
+    indicators: dict[str, int] = {}
+    units: dict[str, int] = {}
+    reasons: dict[str, int] = {}
+    entities: dict[str, list[list[Any]]] = {}
+    for row in wide.iter_rows(named=True):
+        history, simulation, model = (row[f"value_{side}"] for side in sides)
+        entities.setdefault(
+            _entity_key(row["entity_type"], row["entity_id"]), []
+        ).append(
+            [
+                indicators.setdefault(row["indicator"], len(indicators)),
+                season_at.get(row["season_id"]),
+                row["lag"],
+                row["peer_entity_name"],
+                units.setdefault(row["unit"], len(units)),
+                _significant(history),
+                _significant(simulation),
+                _significant(model),
+                _significant(_minus(model, history)),
+                _significant(_minus(simulation, model)),
+                _significant(_minus(simulation, history)),
+                *(
+                    None
+                    if (reason := row[f"null_reason_{side}"]) is None
+                    else reasons.setdefault(reason, len(reasons))
+                    for side in sides
+                ),
+            ]
+        )
+    return {
+        "indicators": list(indicators),
+        "seasons": list(season_labels.values()),
+        "reasons": list(reasons),
+        "units": list(units),
+        "entities": entities,
+        "starts": _compared_start_texts(statistics, horizon),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -255,89 +325,70 @@ def _aggregate_system(stats_df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
-def _add_mean_std_band(
+def _add_side(
     fig: go.Figure,
-    stage_ids: list[int],
-    mean_vals: list[float],
-    std_vals: list[float],
-    x_labels: list[str],
-    name: str,
-    color: str,
+    moments: pl.DataFrame,
+    side: str,
     row: int | None = None,
     col: int | None = None,
 ) -> None:
-    """Add mean line + mean±std shaded band traces to *fig*.
+    """Add the ±1σ limits and the mean line of *side* to *fig*, in that order.
 
-    Three traces are added:
-    1. Lower bound ``mean - std`` (invisible, reference for fill).
-    2. Upper bound ``mean + std`` filled to the lower bound.
-    3. Mean as a solid line (plotted last so it sits on top of the band).
+    A side whose means are all null adds nothing. A null std leaves a gap in
+    the limits, never a zero.
 
     Args:
         fig: Figure to mutate.
-        stage_ids: Ordered stage IDs.
-        mean_vals: Mean values aligned with *stage_ids*.
-        std_vals: Std values aligned with *stage_ids*.
-        x_labels: Human-readable labels aligned with *stage_ids*.
-        name: Legend group name.
-        color: Hex colour string.
+        moments: One frame of :func:`_moments_by_entity`.
+        side: A key of :data:`_SIDES`.
         row: Subplot row (1-based), or ``None`` for non-subplot figures.
         col: Subplot column (1-based), or ``None`` for non-subplot figures.
     """
-    subplot_kw: dict = {}
-    if row is not None:
-        subplot_kw["row"] = row
-    if col is not None:
-        subplot_kw["col"] = col
+    mean = moments[f"mean_{side}"]
+    if mean.null_count() == mean.len():
+        return
+    std = moments[f"std_{side}"]
+    label, color, band_fill = _SIDES[side]
+    x = moments["season_label"].to_list()
+    limits = {
+        "x": x,
+        "mode": "lines",
+        "legendgroup": label,
+        "showlegend": False,
+        "hoverinfo": "skip",
+    }
+    if band_fill is None:
+        lower = upper = {"line": {"color": color, "width": 1, "dash": "dot"}}
+        mean_line = {"color": color, "width": 2, "dash": "dash"}
+    else:
+        lower = {"line": {"width": 0}}
+        upper = {"line": {"width": 0}, "fill": "tonexty", "fillcolor": band_fill}
+        mean_line = {"color": color, "width": 2}
 
-    lower = [m - s for m, s in zip(mean_vals, std_vals)]
-    upper = [m + s for m, s in zip(mean_vals, std_vals)]
-    fill_color = hex_to_rgba(color, 0.18)
-
-    # Lower bound (invisible anchor for fill="tonexty")
     fig.add_trace(
-        go.Scatter(
-            x=x_labels,
-            y=lower,
-            name=f"{name} −σ",
-            legendgroup=name,
-            showlegend=False,
-            mode="lines",
-            line={"width": 0},
-            hoverinfo="skip",
-        ),
-        **subplot_kw,
+        go.Scatter(y=(mean - std).to_list(), name=f"{label} −1σ", **limits, **lower),
+        row=row,
+        col=col,
     )
-    # Upper bound with fill back to lower
     fig.add_trace(
-        go.Scatter(
-            x=x_labels,
-            y=upper,
-            name=f"{name} ±σ band",
-            legendgroup=name,
-            showlegend=False,
-            mode="lines",
-            line={"width": 0},
-            fill="tonexty",
-            fillcolor=fill_color,
-            hoverinfo="skip",
-        ),
-        **subplot_kw,
+        go.Scatter(y=(mean + std).to_list(), name=f"{label} +1σ", **limits, **upper),
+        row=row,
+        col=col,
     )
-    # Mean solid line
     fig.add_trace(
         go.Scatter(
-            x=x_labels,
-            y=mean_vals,
-            name=name,
-            legendgroup=name,
+            x=x,
+            y=mean.to_list(),
+            name=f"{label} mean",
+            legendgroup=label,
             mode="lines",
-            line={"color": color, "width": 2},
+            line=mean_line,
             hovertemplate=(
-                f"{name}<br>Stage: %{{x}}<br>Mean: %{{y:,.0f}} m³/s<extra></extra>"
+                f"{label} mean<br>Season: %{{x}}<br>Mean: %{{y:,.0f}} m³/s<extra></extra>"
             ),
         ),
-        **subplot_kw,
+        row=row,
+        col=col,
     )
 
 
@@ -346,138 +397,72 @@ def _add_mean_std_band(
 # ---------------------------------------------------------------------------
 
 
-def _chart_system_inflow(
-    hist_system: pd.DataFrame,
-    synth_system: pd.DataFrame,
-    stage_labels: dict[int, str],
-    stage_dates: dict[int, str],
-) -> go.Figure:
-    """Build the system-wide historical vs synthetic inflow figure.
+def _chart_system_inflow(moments: pl.DataFrame) -> go.Figure:
+    """Build the system-wide inflow figure: the three sides by season.
 
     Args:
-        hist_system: DataFrame with columns ``stage_id``, ``mean_m3s``,
-            ``std_m3s`` (historical aggregated across all hydros).
-        synth_system: DataFrame with columns ``stage_id``, ``mean_m3s``,
-            ``std_m3s`` (synthetic from inflow_stats_stoch).
-        stage_labels: Mapping ``stage_id -> label string``.
+        moments: The SIN frame of :func:`_moments_by_entity`, in ``season_id`` order.
 
     Returns:
         A :class:`plotly.graph_objects.Figure`.
     """
     fig = go.Figure()
-
-    if not hist_system.empty:
-        h = hist_system.sort_values("stage_id")
-        x_dates = stage_x_dates(h["stage_id"].tolist(), stage_dates)
-        _add_mean_std_band(
-            fig,
-            h["stage_id"].tolist(),
-            h["mean_m3s"].tolist(),
-            h["std_m3s"].fillna(0.0).tolist(),
-            x_dates,
-            "Historical",
-            _HIST_COLOR,
-        )
-
-    if not synth_system.empty:
-        s = synth_system.sort_values("stage_id")
-        x_dates = stage_x_dates(s["stage_id"].tolist(), stage_dates)
-        _add_mean_std_band(
-            fig,
-            s["stage_id"].tolist(),
-            s["mean_m3s"].tolist(),
-            s["std_m3s"].fillna(0.0).tolist(),
-            x_dates,
-            "Synthetic",
-            _SYNTH_COLOR,
-        )
-
+    for side in _SIDES:
+        _add_side(fig, moments, side)
     fig.update_layout(
-        xaxis_title="Stage",
         yaxis_title="Total Inflow (m³/s)",
         legend=LEGEND_DEFAULTS,
         margin=MARGIN_DEFAULTS,
         template="plotly_white",
     )
-    _all = sorted(stage_dates)
-    apply_stage_date_axis(
-        fig,
-        stage_x_dates(_all, stage_dates),
-        stage_x_labels(_all, stage_labels),
+    fig.update_xaxes(
+        type="category",
+        categoryorder="array",
+        categoryarray=moments["season_label"].to_list(),
+        title_text="Season",
     )
     return fig
 
 
 def _chart_bus_facet(
-    hist_by_bus: dict[int, pd.DataFrame],
-    synth_by_bus: dict[int, pd.DataFrame],
-    bus_names: dict[int, str],
-    stage_labels: dict[int, str],
-    stage_dates: dict[int, str],
+    moments: dict[int | None, pl.DataFrame],
+    bus_names: dict[int | None, str],
     bus_ids: list[int],
 ) -> go.Figure:
     """Build a 2x2 faceted subplot for up to 4 buses.
 
     Args:
-        hist_by_bus: Dict ``bus_id -> DataFrame(stage_id, mean_m3s, std_m3s)``.
-        synth_by_bus: Dict ``bus_id -> DataFrame(stage_id, mean_m3s, std_m3s)``.
-        bus_names: Dict ``bus_id -> name string``.
-        stage_labels: Mapping ``stage_id -> label string``.
-        bus_ids: Ordered list of bus IDs to display (up to 4 used).
+        moments: Bus frames of :func:`_moments_by_entity`.
+        bus_names: Bus ``entity_id`` to the panel title.
+        bus_ids: Ordered bus IDs to display (up to 4 used).
 
     Returns:
         A :class:`plotly.graph_objects.Figure` with 4 subplots arranged 2x2.
     """
     selected = bus_ids[:4]
-    subplot_titles = [bus_names.get(bid, str(bid)) for bid in selected]
-    # Pad to 4 for make_subplots
-    while len(subplot_titles) < 4:
-        subplot_titles.append("")
-
+    titles = [bus_names[bus_id] for bus_id in selected]
     fig = ps.make_subplots(
         rows=2,
         cols=2,
-        subplot_titles=subplot_titles,
+        subplot_titles=titles + [""] * (4 - len(titles)),
         shared_xaxes=False,
         vertical_spacing=0.22,
         horizontal_spacing=0.1,
     )
 
-    positions = [(1, 1), (1, 2), (2, 1), (2, 2)]
-    for idx, bus_id in enumerate(selected):
-        row, col = positions[idx]
-        h = hist_by_bus.get(bus_id, pd.DataFrame())
-        s = synth_by_bus.get(bus_id, pd.DataFrame())
-
-        if not h.empty:
-            h = h.sort_values("stage_id")
-            x_dates = stage_x_dates(h["stage_id"].tolist(), stage_dates)
-            _add_mean_std_band(
-                fig,
-                h["stage_id"].tolist(),
-                h["mean_m3s"].tolist(),
-                h["std_m3s"].fillna(0.0).tolist(),
-                x_dates,
-                "Historical",
-                _HIST_COLOR,
-                row=row,
-                col=col,
-            )
-
-        if not s.empty:
-            s = s.sort_values("stage_id")
-            x_dates = stage_x_dates(s["stage_id"].tolist(), stage_dates)
-            _add_mean_std_band(
-                fig,
-                s["stage_id"].tolist(),
-                s["mean_m3s"].tolist(),
-                s["std_m3s"].fillna(0.0).tolist(),
-                x_dates,
-                "Synthetic",
-                _SYNTH_COLOR,
-                row=row,
-                col=col,
-            )
+    for (row, col), bus_id in zip(((1, 1), (1, 2), (2, 1), (2, 2)), selected):
+        frame = moments[bus_id]
+        for side in _SIDES:
+            _add_side(fig, frame, side, row=row, col=col)
+        fig.update_xaxes(
+            type="category",
+            categoryorder="array",
+            categoryarray=frame["season_label"].to_list(),
+            title_text="Season",
+            automargin=True,
+            row=row,
+            col=col,
+        )
 
     # Suppress legend for all traces except the first occurrence of each group
     seen: set[str] = set()
@@ -491,107 +476,10 @@ def _chart_bus_facet(
 
     fig.update_layout(
         legend=LEGEND_DEFAULTS,
-        margin=dict(l=50, r=20, t=60, b=10),
+        margin=dict(l=50, r=20, t=60, b=50),
         template="plotly_white",
     )
-    _all = sorted(stage_dates)
-    apply_stage_date_axis(
-        fig,
-        stage_x_dates(_all, stage_dates),
-        stage_x_labels(_all, stage_labels),
-    )
     return fig
-
-
-# ---------------------------------------------------------------------------
-# Per-hydro stats extraction from aggregated data
-# ---------------------------------------------------------------------------
-
-
-def _per_hydro_stats(
-    stats_df: pd.DataFrame,
-    hydro_ids: list[int],
-) -> dict[int, pd.DataFrame]:
-    """Split an aggregated stats DataFrame into per-hydro DataFrames.
-
-    Args:
-        stats_df: DataFrame with columns ``hydro_id``, ``stage_id``,
-            ``mean_m3s``, ``std_m3s``.
-        hydro_ids: List of hydro IDs to include.
-
-    Returns:
-        Dict ``hydro_id -> DataFrame(stage_id, mean_m3s, std_m3s)``.
-    """
-    if stats_df.empty:
-        return {}
-    result: dict[int, pd.DataFrame] = {}
-    for hid in hydro_ids:
-        sub = stats_df[stats_df["hydro_id"] == hid][["stage_id", "mean_m3s", "std_m3s"]]
-        if not sub.empty:
-            result[hid] = sub.reset_index(drop=True)
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Correlation and noise helpers
-# ---------------------------------------------------------------------------
-
-_MONTH_NAMES: list[str] = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-]
-
-_REDUCTION_COLORS: list[str] = [
-    "#4A90B8",
-    "#F5A623",
-    "#DC4C4C",
-    "#4A8B6F",
-    "#B87333",
-    "#8B5E3C",
-    "#607D8B",
-    "#8B9298",
-]
-
-
-def _extract_fitted_correlation(
-    corr_dict: dict,
-) -> tuple[list[int], np.ndarray] | None:
-    """Extract hydro_ids and correlation matrix from a correlation dict.
-
-    Navigates ``corr_dict["profiles"]["default"]["correlation_groups"][0]``
-    and returns the entity IDs and matrix.
-
-    Args:
-        corr_dict: The loaded ``correlation.json`` dict.
-
-    Returns:
-        A tuple ``(hydro_ids, matrix)`` where ``hydro_ids`` is a list of
-        integer IDs and ``matrix`` is a 2-D :class:`numpy.ndarray`, or
-        ``None`` if any required key is missing or the matrix is empty.
-    """
-    try:
-        group = corr_dict["profiles"]["default"]["correlation_groups"][0]
-        entities: list[dict] = group["entities"]
-        matrix_raw: list[list[float]] = group["matrix"]
-    except (KeyError, IndexError, TypeError):
-        return None
-
-    if not entities or not matrix_raw:
-        return None
-
-    hydro_ids = [int(e["id"]) for e in entities]
-    matrix = np.array(matrix_raw, dtype=np.float64)
-    return hydro_ids, matrix
 
 
 def _chart_noise_boxplot_by_stage(
@@ -657,7 +545,6 @@ def _chart_noise_boxplot_by_stage(
             ),
         )
     )
-    # Zero reference line
     fig.add_hline(
         y=0,
         line_dash="dash",
@@ -751,28 +638,20 @@ def _chart_ar_order_distribution(
 
 
 def _render_system_inflow_hero(data: DashboardData) -> str:
-    """Render the system-wide historical vs synthetic inflow hero chart."""
-    if data.inflow_history.empty:
+    """Render the system-wide inflow hero chart from the indicator table."""
+    moments = _moments_by_entity(data.inflow_quality.table, "system")
+    if not _has_means(moments.values()):
         return collapsible_section(
             "System-Wide Inflow",
-            _NO_HIST,
+            _NO_INFLOW_STATS,
             section_id="v2-stoch-section-a",
         )
 
-    hist_stats = _compute_historical_stats(data)
-    hist_system = _aggregate_system(hist_stats)
-
-    # Synthetic system-level aggregation from simulation inflows
-    synth_stats = _compute_synthetic_stats(data)
-    synth_system = _aggregate_system(synth_stats)
-
-    fig = _chart_system_inflow(
-        hist_system, synth_system, data.stage_labels, data.stage_dates
-    )
     content = make_chart_card(
-        fig, "System-Wide Inflow (Historical vs Synthetic)", "v2-stoch-system-inflow"
+        _chart_system_inflow(moments[None]),
+        "System-Wide Inflow (Historical, Synthetic and Fitted Model)",
+        "v2-stoch-system-inflow",
     )
-
     return collapsible_section(
         "System-Wide Inflow",
         content,
@@ -781,61 +660,31 @@ def _render_system_inflow_hero(data: DashboardData) -> str:
 
 
 def _render_inflow_by_bus(data: DashboardData) -> str:
-    """Render the inflow-by-bus 2x2 faceted subplot section."""
-    if data.inflow_history.empty:
+    """Render the inflow-by-bus 2x2 faceted subplot section from the indicator table."""
+    table = data.inflow_quality.table
+    moments = _moments_by_entity(table, "bus")
+    if not _has_means(moments.values()):
         return collapsible_section(
             "Inflow by Bus",
-            _NO_HIST,
+            _NO_INFLOW_STATS,
             section_id="v2-stoch-section-b",
         )
 
-    if not data.hydro_bus_map:
-        return collapsible_section(
-            "Inflow by Bus",
-            "<p>No bus mapping available.</p>",
-            section_id="v2-stoch-section-b",
-        )
-
-    hist_stats = _compute_historical_stats(data)
-    hist_by_bus = _aggregate_by_bus(hist_stats, data.hydro_bus_map)
-
-    if not hist_by_bus:
-        return collapsible_section(
-            "Inflow by Bus",
-            "<p>No bus mapping available.</p>",
-            section_id="v2-stoch-section-b",
-        )
-
-    synth_stats = _compute_synthetic_stats(data)
-    synth_by_bus = _aggregate_by_bus(synth_stats, data.hydro_bus_map)
-
-    # Use non_fictitious_bus_ids intersected with buses that have hydros
-    hydro_bus_ids = set(data.hydro_bus_map.values())
-    non_fict = [bid for bid in data.non_fictitious_bus_ids if bid in hydro_bus_ids]
-    # Fallback: all buses with hydros (sorted) if non_fictitious_bus_ids is empty
-    if not non_fict:
-        non_fict = sorted(hydro_bus_ids)
-
-    bus_ids_to_show = non_fict[:4]
-    if not bus_ids_to_show:
-        return collapsible_section(
-            "Inflow by Bus",
-            "<p>No bus mapping available.</p>",
-            section_id="v2-stoch-section-b",
-        )
-
-    fig = _chart_bus_facet(
-        hist_by_bus,
-        synth_by_bus,
-        data.bus_names,
-        data.stage_labels,
-        data.stage_dates,
-        bus_ids_to_show,
+    bus_ids = [b for b in data.non_fictitious_bus_ids if b in moments] or sorted(
+        b for b in moments if b is not None
+    )
+    bus_names = dict(
+        table.filter(pl.col("entity_type") == "bus")
+        .select("entity_id", "entity_name")
+        .unique()
+        .iter_rows()
     )
     content = make_chart_card(
-        fig, "Inflow by Bus (Historical vs Synthetic)", "v2-stoch-bus-facet", height=600
+        _chart_bus_facet(moments, bus_names, bus_ids),
+        "Inflow by Bus (Historical, Synthetic and Fitted Model)",
+        "v2-stoch-bus-facet",
+        height=600,
     )
-
     return collapsible_section(
         "Inflow by Bus",
         content,
@@ -845,72 +694,39 @@ def _render_inflow_by_bus(data: DashboardData) -> str:
 
 def _render_per_hydro_inflow_explorer(data: DashboardData) -> str:
     """Render the per-hydro inflow explorer with plant explorer table."""
-    if not data.hydro_meta:
+    table = data.inflow_quality.table
+    moments = _moments_by_entity(table, "hydro")
+    if not _has_means(moments.values()):
         return collapsible_section(
             "Per-Hydro Inflow Explorer",
-            "<p>No hydro data.</p>",
+            _NO_INFLOW_STATS,
             section_id="v2-stoch-section-c",
         )
 
-    if data.inflow_history.empty:
-        return collapsible_section(
-            "Per-Hydro Inflow Explorer",
-            _NO_HIST,
-            section_id="v2-stoch-section-c",
-        )
+    names = dict(
+        table.filter(pl.col("entity_type") == "hydro")
+        .select("entity_id", "entity_name")
+        .unique()
+        .iter_rows()
+    )
+    hydro_ids = sorted(h for h in moments if h is not None)
+    hydro_json = {
+        str(hid): {
+            "name": names[hid],
+            "seasons": moments[hid]["season_label"].to_list(),
+            **moments[hid].drop("season_id", "season_label").to_dict(as_series=False),
+        }
+        for hid in hydro_ids
+    }
+    sides_json = [
+        {"key": side, "label": f"{label} mean", "color": color, "fill": fill}
+        for side, (label, color, fill) in _SIDES.items()
+    ]
 
-    hist_stats = _compute_historical_stats(data)
-    hydro_ids = sorted(data.hydro_meta.keys())
-    hist_per_hydro = _per_hydro_stats(hist_stats, hydro_ids)
-
-    synth_stats = _compute_synthetic_stats(data)
-    synth_per_hydro = _per_hydro_stats(synth_stats, hydro_ids)
-
-    # Serialize per-hydro data for JS-driven rendering
-    hydro_json: dict[str, dict] = {}
-    for hid in hydro_ids:
-        meta = data.hydro_meta[hid]
-        entry: dict = {"name": meta.get("name", str(hid))}
-
-        h = hist_per_hydro.get(hid, pd.DataFrame())
-        if not h.empty:
-            h = h.sort_values("stage_id")
-            entry["hist_stages"] = h["stage_id"].tolist()
-            entry["hist_dates"] = stage_x_dates(
-                h["stage_id"].tolist(), data.stage_dates
-            )
-            entry["xaxis"] = stage_date_xaxis(
-                entry["hist_dates"],
-                stage_x_labels(h["stage_id"].tolist(), data.stage_labels),
-            )
-            entry["hist_mean"] = h["mean_m3s"].tolist()
-            entry["hist_std"] = h["std_m3s"].fillna(0.0).tolist()
-
-        s = synth_per_hydro.get(hid, pd.DataFrame())
-        if not s.empty:
-            s = s.sort_values("stage_id")
-            entry["synth_stages"] = s["stage_id"].tolist()
-            entry["synth_dates"] = stage_x_dates(
-                s["stage_id"].tolist(), data.stage_dates
-            )
-            entry.setdefault(
-                "xaxis",
-                stage_date_xaxis(
-                    entry["synth_dates"],
-                    stage_x_labels(s["stage_id"].tolist(), data.stage_labels),
-                ),
-            )
-            entry["synth_mean"] = s["mean_m3s"].tolist()
-            entry["synth_std"] = s["std_m3s"].fillna(0.0).tolist()
-
-        hydro_json[str(hid)] = entry
-
-    # Build table rows
     table_rows: list[str] = []
     for hid in hydro_ids:
-        meta = data.hydro_meta[hid]
-        name = meta.get("name", str(hid))
-        bus_name = hydro_bus_label(meta, data.bus_names)
+        name = names[hid]
+        bus_name = hydro_bus_label(data.hydro_meta.get(hid, {}), data.bus_names)
         table_rows.append(
             f'<tr data-name="{escape_attr(name.lower())}" data-index="{hid}">'
             f"<td>{escape_text(name)}</td>"
@@ -918,21 +734,14 @@ def _render_per_hydro_inflow_explorer(data: DashboardData) -> str:
             f"</tr>"
         )
 
-    columns: list[tuple[str, str]] = [
-        ("Name", "string"),
-        ("Bus", "string"),
-    ]
-    table_pane = (
-        '<div class="explorer-table-pane"'
-        ' style="width:300px;min-width:200px;flex-shrink:0;'
-        'overflow-y:auto;max-height:500px;">'
-        + plant_explorer_table(
-            "stoch-hydro-tbody",
-            "stoch-hydro-search",
-            columns,
-            "".join(table_rows),
-        )
-        + "</div>"
+    columns = [("Name", "string"), ("Bus", "string")]
+    table_pane = explorer_table_pane(
+        "stoch-hydro",
+        columns,
+        "".join(table_rows),
+        width=300,
+        min_width=200,
+        max_height=500,
     )
 
     chart_div = wrap_chart('<div id="stoch-hydro-chart" style="width:100%;"></div>')
@@ -946,50 +755,41 @@ def _render_per_hydro_inflow_explorer(data: DashboardData) -> str:
         '<div class="explorer-container">' + table_pane + detail_pane + "</div>"
     )
 
-    # JS: data + render function + init call
-    hist_color = _HIST_COLOR
-    synth_color = _SYNTH_COLOR
     js = f"""
 <script>
 window._stochHydroData = {json_for_script(hydro_json)};
 function _renderStochHydro(containerId, entry) {{
     var chartDiv = document.getElementById('stoch-hydro-chart');
     if (!chartDiv) return;
-    var chartHeight = 500;
+    var sides = {json_for_script(sides_json)};
+    var offset = function(m, s, sign) {{
+        return m === null || s === null ? null : m + sign * s;
+    }};
     var traces = [];
-    if (entry.hist_mean) {{
-        var hUpper = entry.hist_mean.map(function(m,i){{ return m + entry.hist_std[i]; }});
-        var hLower = entry.hist_mean.map(function(m,i){{ return m - entry.hist_std[i]; }});
-        traces.push({{x:entry.hist_dates, y:hUpper, mode:'lines',
-            line:{{width:0}}, showlegend:false, hoverinfo:'skip',
-            legendgroup:'hist'}});
-        traces.push({{x:entry.hist_dates, y:hLower, mode:'lines',
-            line:{{width:0}}, fill:'tonexty',
-            fillcolor:'rgba(74,144,184,0.15)', showlegend:false,
-            hoverinfo:'skip', legendgroup:'hist'}});
-        traces.push({{x:entry.hist_dates, y:entry.hist_mean, mode:'lines',
-            name:'Historical', line:{{color:'{hist_color}',width:2}},
-            legendgroup:'hist'}});
-    }}
-    if (entry.synth_mean) {{
-        var sUpper = entry.synth_mean.map(function(m,i){{ return m + entry.synth_std[i]; }});
-        var sLower = entry.synth_mean.map(function(m,i){{ return m - entry.synth_std[i]; }});
-        traces.push({{x:entry.synth_dates, y:sUpper, mode:'lines',
-            line:{{width:0}}, showlegend:false, hoverinfo:'skip',
-            legendgroup:'synth'}});
-        traces.push({{x:entry.synth_dates, y:sLower, mode:'lines',
-            line:{{width:0}}, fill:'tonexty',
-            fillcolor:'rgba(245,158,11,0.15)', showlegend:false,
-            hoverinfo:'skip', legendgroup:'synth'}});
-        traces.push({{x:entry.synth_dates, y:entry.synth_mean, mode:'lines',
-            name:'Synthetic', line:{{color:'{synth_color}',width:2}},
-            legendgroup:'synth'}});
-    }}
+    sides.forEach(function(side) {{
+        var mean = entry['mean_' + side.key];
+        var std = entry['std_' + side.key];
+        if (mean.every(function(m) {{ return m === null; }})) return;
+        var limits = {{x:entry.seasons, mode:'lines', showlegend:false,
+            hoverinfo:'skip', legendgroup:side.key,
+            line: side.fill ? {{width:0}}
+                            : {{color:side.color, width:1, dash:'dot'}}}};
+        traces.push(Object.assign({{y:mean.map(function(m,i){{
+            return offset(m, std[i], -1); }})}}, limits));
+        traces.push(Object.assign({{y:mean.map(function(m,i){{
+            return offset(m, std[i], 1); }})}}, limits,
+            side.fill ? {{fill:'tonexty', fillcolor:side.fill}} : {{}}));
+        traces.push({{x:entry.seasons, y:mean, mode:'lines', name:side.label,
+            line:{{color:side.color, width:2,
+                   dash: side.fill ? 'solid' : 'dash'}},
+            legendgroup:side.key}});
+    }});
     var layout = {{
-        height: chartHeight,
+        height: 500,
         title: {{text: 'Inflow — ' + entry.name, font:{{size:13}},
                  x:0.02, xanchor:'left'}},
-        xaxis: Object.assign({{title:'Stage'}}, entry.xaxis),
+        xaxis: {{title:'Season', type:'category', categoryorder:'array',
+                categoryarray:entry.seasons, automargin:true}},
         yaxis: {{title:'Inflow (m³/s)'}},
         legend: {json_for_script(LEGEND_DEFAULTS)},
         hovermode: 'x unified',
@@ -1018,19 +818,6 @@ document.addEventListener('DOMContentLoaded', function() {{
     )
 
 
-def _reorder_matrix(
-    mat: np.ndarray,
-    idx: list[int],
-) -> list[list[float]]:
-    """Reorder a matrix by the given index permutation.
-
-    Correlations are rounded to 4 decimals: the heatmap hover shows ``.3f``
-    and the colour scale resolves far less, so full float64 reprs (~18
-    chars each) are pure payload bloat — rounding cuts this block ~3x.
-    """
-    return np.round(mat[np.ix_(idx, idx)], 4).tolist()
-
-
 def _bus_boundaries(
     sorted_ids: list[int],
     bus_map: dict[int, int],
@@ -1048,7 +835,6 @@ def _bus_boundaries(
                 bus_boundaries.append({"pos": i, "label": bus_name, "start": bus_start})
             bus_start = i
             prev_bus = bid
-    # Last bus
     if prev_bus is not None:
         bus_name = bus_names.get(prev_bus, str(prev_bus))
         bus_boundaries.append(
@@ -1057,73 +843,63 @@ def _bus_boundaries(
     return bus_boundaries
 
 
-def _synthetic_correlation_by_season(
-    correlation: dict,
-    reorder: list[int],
-    default_mat: np.ndarray,
-) -> dict[str, list[list[float]]]:
-    """Fitted matrices per month from the ``season_NN`` profiles of ``correlation.json``.
+def _correlation_sides(header: Mapping[str, object]) -> list[str]:
+    """The sides drawn as a correlation map, in map order."""
+    without_model = (
+        header.get("residual_distribution") == _NO_MODEL_CORRELATION_RESIDUAL
+    )
+    return [
+        side for side in _CORRELATION_MAP_IDS if not (without_model and side == "model")
+    ]
 
-    Falls back to the default profile, keyed ``"All"``, when no seasonal
-    profile is usable.
+
+def _correlation_maps(
+    pairs: pl.DataFrame, plants: list[int], seasons: list[str], sides: list[str]
+) -> dict[str, dict[str, list[float | None] | str]]:
+    """The map of each side and season: the upper triangle or the reason for none.
+
+    A triangle lists the pairs ``i < j`` of *plants* row by row, rounded to 4
+    decimals; an undefined correlation stays ``None``, never 0. A side with no
+    value in a season is the text of its first null reason.
+
+    Args:
+        pairs: The ``spatial_correlation`` rows of the indicator table.
+        plants: Plant ids in map order.
+        seasons: Season labels.
+        sides: The sides of :func:`_correlation_sides`.
     """
-    synthetic_by_season: dict[str, list[list[float]]] = {}
-    profiles = correlation.get("profiles", {})
-    for month_idx in range(12):
-        profile_key = f"season_{month_idx:02d}"
-        profile = profiles.get(profile_key)
-        if profile is None:
-            continue
-        try:
-            mat = np.array(profile["correlation_groups"][0]["matrix"], dtype=np.float64)
-            synthetic_by_season[_MONTH_NAMES[month_idx]] = _reorder_matrix(mat, reorder)
-        except (KeyError, IndexError, TypeError):
-            continue
-
-    if not synthetic_by_season:
-        synthetic_by_season["All"] = _reorder_matrix(default_mat, reorder)
-    return synthetic_by_season
-
-
-def _historical_correlation_by_season(
-    inflow_history: pd.DataFrame,
-    sorted_ids: list[int],
-) -> dict[str, list[list[float]]]:
-    """Empirical inflow correlation per calendar month, rows/columns in ``sorted_ids``."""
-    historical_by_season: dict[str, list[list[float]]] = {}
-    if inflow_history.empty or len(sorted_ids) < 2:
-        return historical_by_season
-
-    df = _with_month(inflow_history[inflow_history["hydro_id"].isin(sorted_ids)])
-    for month_idx in range(12):
-        month_num = month_idx + 1
-        sub = df[df["month"] == month_num]
-        if sub.empty:
-            continue
-        pivot = sub.pivot_table(
-            index="start_date",
-            columns="hydro_id",
-            values="value_m3s",
-            aggfunc="mean",
-        )
-        pivot = pivot.reindex(columns=sorted_ids)
-        if pivot.shape[0] < 2:
-            continue
-        corr_m = pivot.corr(min_periods=10)
-        corr_arr = corr_m.reindex(index=sorted_ids, columns=sorted_ids).values.copy()
-        np.fill_diagonal(corr_arr, 1.0)
-        # Round to 4 decimals to match the synthetic matrices (see
-        # ``_reorder_matrix``) — keeps the heatmap's .3f hover exact while
-        # avoiding full float64 reprs in the embedded payload.
-        historical_by_season[_MONTH_NAMES[month_idx]] = np.round(
-            np.nan_to_num(corr_arr, nan=0.0), 4
-        ).tolist()
-    return historical_by_season
+    slot = {
+        frozenset(pair): position
+        for position, pair in enumerate(itertools.combinations(plants, 2))
+    }
+    groups = pairs.partition_by("side", "season_label", as_dict=True)
+    maps: dict[str, dict[str, list[float | None] | str]] = {}
+    for side in sides:
+        maps[side] = {}
+        for season in seasons:
+            group = groups.get((side, season))
+            triangle: list[float | None] = [None] * len(slot)
+            reasons: list[str] = []
+            if group is not None:
+                reasons = group["null_reason"].drop_nulls().to_list()
+                for first, second, value in group.select(
+                    "entity_id", "peer_entity_id", pl.col("value").round(4)
+                ).iter_rows():
+                    triangle[slot[frozenset((first, second))]] = value
+            if any(value is not None for value in triangle):
+                maps[side][season] = triangle
+            else:
+                maps[side][season] = (
+                    _NULL_REASON_TEXT[reasons[0]] if reasons else _NO_SEASON_DATA
+                )
+    return maps
 
 
 def _correlation_season_selector(seasons: list[str]) -> str:
-    """Season dropdown (``stoch-corr-season``) that drives both heatmaps."""
-    options_html = "".join(f'<option value="{s}">{s}</option>' for s in seasons)
+    """Season dropdown (``stoch-corr-season``) that drives every map."""
+    options_html = "".join(
+        f'<option value="{escape_attr(s)}">{escape_text(s)}</option>' for s in seasons
+    )
     dropdown = (
         '<select id="stoch-corr-season" style="'
         "padding:4px 8px;border-radius:4px;border:1px solid #ccc;"
@@ -1136,12 +912,18 @@ def _correlation_season_selector(seasons: list[str]) -> str:
     )
 
 
-def _spatial_correlation_script(corr_data: dict) -> str:
-    """Script drawing both heatmaps from ``corr_data`` and redrawing on season change."""
+def _spatial_correlation_script(corr_data: dict, sides: list[str]) -> str:
+    """Script drawing the map of each of *sides* from ``corr_data`` and redrawing
+    on season change."""
+    maps = [
+        {"key": side, "id": _CORRELATION_MAP_IDS[side], "label": _SIDES[side][0]}
+        for side in sides
+    ]
     return f"""
 <script>
 (function() {{
     var _cd = {json_for_script(corr_data)};
+    var _sides = {json_for_script(maps)};
     // Build bus separator shapes and annotations
     var _shapes = [], _annotations = [];
     _cd.busBoundaries.forEach(function(b) {{
@@ -1165,22 +947,41 @@ def _spatial_correlation_script(corr_data: dict) -> str:
             xref:'x', yref:'y'
         }});
     }});
-    // Numeric tick positions (no labels — hover provides names)
-    var _tickvals = [];
-    for (var i = 0; i < _cd.n; i += 10) _tickvals.push(i);
-    function _makeHeatmap(divId, matrix, title) {{
-        var el = document.getElementById(divId);
-        if (!matrix) {{
-            el.innerHTML = '<p style="padding:1rem;">No data for this season.</p>';
+    // Square matrix of a triangle: diagonal 1, a null pair stays a gap
+    function _square(triangle) {{
+        var z = [], k = 0, i, j;
+        for (i = 0; i < _cd.n; i++) {{
+            z.push(new Array(_cd.n).fill(null));
+            z[i][i] = 1;
+        }}
+        for (i = 0; i < _cd.n; i++) {{
+            for (j = i + 1; j < _cd.n; j++) {{
+                z[i][j] = z[j][i] = triangle[k++];
+            }}
+        }}
+        return z;
+    }}
+    function _makeHeatmap(side, season, withScale) {{
+        var el = document.getElementById(side.id);
+        var panel = _cd.maps[side.key][season];
+        var title = side.label + ' — ' + season;
+        Plotly.purge(el);
+        // purge keeps a reason note drawn for an earlier season beside the new map
+        el.replaceChildren();
+        if (typeof panel === 'string') {{
+            var note = document.createElement('p');
+            note.style.padding = '1rem';
+            note.textContent = title + ': ' + panel;
+            el.appendChild(note);
             return;
         }}
         var trace = {{
-            z: matrix, type:'heatmap', colorscale:'RdBu',
-            zmid:0, zmin:-1, zmax:1,
+            z: _square(panel), type:'heatmap', colorscale:'RdBu',
+            zmid:0, zmin:-1, zmax:1, hoverongaps:false,
             x: _cd.labels, y: _cd.labels,
             hovertemplate: '%{{y}} vs %{{x}}: %{{z:.3f}}<extra></extra>',
             colorbar:{{title:'Corr',len:0.8}},
-            showscale: (divId === 'stoch-corr-synth')
+            showscale: withScale
         }};
         var layout = {{
             title:{{text:title, font:{{size:13}}, x:0.02, xanchor:'left'}},
@@ -1192,12 +993,17 @@ def _spatial_correlation_script(corr_data: dict) -> str:
             template:'plotly_white',
             height: Math.max(500, _cd.n * 4 + 80)
         }};
-        Plotly.newPlot(divId, [trace], layout, {{responsive:true}});
+        Plotly.newPlot(side.id, [trace], layout, {{responsive:true}});
     }}
     function _updateCorr() {{
         var s = document.getElementById('stoch-corr-season').value;
-        _makeHeatmap('stoch-corr-hist', _cd.historical[s], 'Historical — '+s);
-        _makeHeatmap('stoch-corr-synth', _cd.synthetic[s], 'Synthetic — '+s);
+        var drawn = _sides.filter(function(side) {{
+            return typeof _cd.maps[side.key][s] !== 'string';
+        }});
+        var scaleSide = drawn.length ? drawn[drawn.length - 1].key : null;
+        _sides.forEach(function(side) {{
+            _makeHeatmap(side, s, side.key === scaleSide);
+        }});
     }}
     document.addEventListener('DOMContentLoaded', function() {{
         var sel = document.getElementById('stoch-corr-season');
@@ -1209,85 +1015,229 @@ def _spatial_correlation_script(corr_data: dict) -> str:
 
 
 def _render_spatial_correlation(data: DashboardData) -> str:
-    """Render the spatial-correlation section: historical vs synthetic.
+    """Render the spatial-correlation section from the indicator table.
 
-    Side-by-side heatmaps with a season dropdown.  Historical correlation is
-    computed per calendar month from ``inflow_history``.  Synthetic correlation
-    comes from the seasonal profiles in ``correlation.json``.
+    One map per side of :func:`_correlation_sides` with a season dropdown;
+    plants are grouped by bus.
     """
-    if not data.correlation:
+    pairs = data.inflow_quality.table.filter(
+        pl.col("indicator") == "spatial_correlation"
+    )
+    if pairs.is_empty():
         return collapsible_section(
             "Spatial Correlation",
-            "<p>No correlation data available.</p>",
+            _NO_SPATIAL_CORRELATION,
             section_id="v2-stoch-section-d",
         )
 
-    # Extract entity IDs from the default profile
-    extracted = _extract_fitted_correlation(data.correlation)
-    if extracted is None:
-        return collapsible_section(
-            "Spatial Correlation",
-            "<p>No correlation matrix in data.</p>",
-            section_id="v2-stoch-section-d",
-        )
-
-    hydro_ids_orig, default_mat = extracted
-
-    # Sort hydros by bus for block structure visibility
+    names = dict(pairs.select("entity_id", "entity_name").iter_rows()) | dict(
+        pairs.select("peer_entity_id", "peer_entity_name").iter_rows()
+    )
     bus_map = data.hydro_bus_map
-    sorted_ids = sorted(hydro_ids_orig, key=lambda h: (bus_map.get(h, 999), h))
-    n = len(sorted_ids)
-
-    # Build reorder index: original position -> sorted position
-    orig_index = {h: i for i, h in enumerate(hydro_ids_orig)}
-    reorder = [orig_index[h] for h in sorted_ids]
-
-    # Hover labels (name) — no tick labels on axes
-    hover_labels = [
-        data.hydro_meta[h]["name"] if h in data.hydro_meta else str(h)
-        for h in sorted_ids
-    ]
-
-    bus_boundaries = _bus_boundaries(sorted_ids, bus_map, data.bus_names)
-    synthetic_by_season = _synthetic_correlation_by_season(
-        data.correlation, reorder, default_mat
+    plants = sorted(names, key=lambda h: (h not in bus_map, bus_map.get(h, 0), h))
+    seasons = (
+        pairs.select("season_id", "season_label")
+        .unique()
+        .sort("season_id")["season_label"]
+        .to_list()
     )
-    historical_by_season = _historical_correlation_by_season(
-        data.inflow_history, sorted_ids
-    )
-
-    # Determine available seasons
-    available = [
-        m
-        for m in _MONTH_NAMES
-        if m in synthetic_by_season and m in historical_by_season
-    ]
-    if not available:
-        available = list(synthetic_by_season.keys())
-
-    # Serialize data for JS
+    sides = _correlation_sides(data.inflow_quality.header)
     corr_data = {
-        "labels": hover_labels,
-        "seasons": available,
-        "synthetic": synthetic_by_season,
-        "historical": historical_by_season,
-        "busBoundaries": bus_boundaries,
-        "n": n,
+        "labels": [names[h] for h in plants],
+        "maps": _correlation_maps(pairs, plants, seasons, sides),
+        "busBoundaries": _bus_boundaries(plants, bus_map, data.bus_names),
+        "n": len(plants),
     }
-
-    hist_card = wrap_chart('<div id="stoch-corr-hist" style="width:100%;"></div>')
-    synth_card = wrap_chart('<div id="stoch-corr-synth" style="width:100%;"></div>')
-    charts = chart_grid([hist_card, synth_card])
-
+    cards = chart_grid(
+        [
+            wrap_chart(
+                f'<div id="{_CORRELATION_MAP_IDS[side]}" style="width:100%;"></div>'
+            )
+            for side in sides
+        ]
+    )
     content = (
-        _correlation_season_selector(available)
-        + charts
-        + _spatial_correlation_script(corr_data)
+        _correlation_season_selector(seasons)
+        + cards
+        + _spatial_correlation_script(corr_data, sides)
+    )
+    title = (
+        "Spatial Correlation — Historical, Synthetic and Fitted Model"
+        if "model" in sides
+        else "Spatial Correlation — Historical and Synthetic"
+    )
+    return collapsible_section(title, content, section_id="v2-stoch-section-d")
+
+
+def _indicator_table_script(payload: dict[str, Any]) -> str:
+    """Script that draws the statistics of the selected entity from the payload."""
+    reason_texts = [_NULL_REASON_TEXT[reason] for reason in payload["reasons"]]
+    columns = [
+        "Indicator",
+        "Season",
+        "Lag",
+        "Unit",
+        "Historical",
+        "Synthetic",
+        "Model",
+        "Model − historical (fit)",
+        "Synthetic − model (sample)",
+        "Synthetic − historical",
+    ]
+    return f"""
+<script>
+window._stochIndicatorData = {json_for_script(payload)};
+window._stochIndicatorRows = {{}};
+Object.keys(window._stochIndicatorData.entities).forEach(function(key) {{
+    window._stochIndicatorRows[key] = {{
+        rows: window._stochIndicatorData.entities[key],
+        start: window._stochIndicatorData.starts[key] || null
+    }};
+}});
+(function() {{
+    var _columns = {json_for_script(columns)};
+    var _reasonText = {json_for_script(reason_texts)};
+    var _noteStyle = {json_for_script(NOTE_STYLE)};
+    function _cell(row, text, title) {{
+        var cell = row.insertCell();
+        cell.textContent = text;
+        if (title) {{ cell.title = title; }}
+    }}
+    function _value(row, value, reason) {{
+        if (value === null) {{
+            _cell(row, '—', reason === null ? '' : _reasonText[reason]);
+        }} else {{
+            _cell(row, String(value), '');
+        }}
+    }}
+    function _renderStochIndicators(containerId, entry) {{
+        var target = document.getElementById('stoch-ind-table');
+        if (!target) return;
+        var d = window._stochIndicatorData;
+        var table = document.createElement('table');
+        table.className = 'explorer-table';
+        var head = table.createTHead().insertRow();
+        _columns.forEach(function(name) {{
+            head.appendChild(document.createElement('th')).textContent = name;
+        }});
+        var body = table.createTBody();
+        entry.rows.forEach(function(r) {{
+            var tr = body.insertRow();
+            var name = d.indicators[r[0]];
+            _cell(tr, name === 'bus_correlation' ? 'Correlation with ' + r[3] : name, '');
+            _cell(tr, r[1] === null ? '' : d.seasons[r[1]], '');
+            _cell(tr, r[2] === null ? '' : String(r[2]), '');
+            _cell(tr, d.units[r[4]], '');
+            _value(tr, r[5], r[11]);
+            _value(tr, r[6], r[12]);
+            _value(tr, r[7], r[13]);
+            _value(tr, r[8], null);
+            _value(tr, r[9], null);
+            _value(tr, r[10], null);
+        }});
+        if (entry.start) {{
+            var line = document.createElement('p');
+            line.style.cssText = _noteStyle;
+            line.textContent = entry.start;
+            target.replaceChildren(line, table);
+        }} else {{
+            target.replaceChildren(table);
+        }}
+    }}
+    document.addEventListener('DOMContentLoaded', function() {{
+        initPlantExplorer({{
+            tableId: 'stoch-ind-tbody',
+            searchInputId: 'stoch-ind-search',
+            detailContainerId: 'stoch-ind-detail',
+            dataVar: '_stochIndicatorRows',
+            renderDetail: _renderStochIndicators
+        }});
+    }});
+}})();
+</script>
+"""
+
+
+def _render_indicator_table(data: DashboardData) -> str:
+    """Render the indicator table: a list of entities and the statistics of one."""
+    statistics = data.inflow_quality.table.filter(
+        pl.col("indicator") != "spatial_correlation"
+    )
+    payload = _indicator_payload(
+        statistics, data.inflow_quality.header.get("horizon_occurrences")
+    )
+    if not payload["entities"]:
+        return collapsible_section(
+            "Inflow Indicators",
+            _NO_INDICATORS,
+            section_id="v2-stoch-section-indicators",
+        )
+
+    type_order = list(ENTITY_LEVEL_LABELS)
+    entities = sorted(
+        statistics.select("entity_type", "entity_id", "entity_name")
+        .unique()
+        .iter_rows(),
+        key=lambda entity: (type_order.index(entity[0]), entity[1] or 0),
+    )
+    table_rows: list[str] = []
+    for entity_type, entity_id, name in entities:
+        bus_label = (
+            hydro_bus_label(data.hydro_meta.get(entity_id, {}), data.bus_names)
+            if entity_type == "hydro"
+            else ""
+        )
+        table_rows.append(
+            f'<tr data-name="{escape_attr(name.lower())}"'
+            f' data-index="{_entity_key(entity_type, entity_id)}">'
+            f"<td>{escape_text(name)}</td>"
+            f"<td>{ENTITY_LEVEL_LABELS[entity_type]}</td>"
+            f"<td>{escape_text(bus_label)}</td>"
+            f"</tr>"
+        )
+    table_pane = explorer_table_pane(
+        "stoch-ind",
+        [("Name", "string"), ("Type", "string"), ("Bus", "string")],
+        "".join(table_rows),
+        width=360,
+        min_width=200,
+        max_height=500,
+    )
+
+    legend = ""
+    if payload["reasons"]:
+        items = "".join(
+            f"<li>{escape_text(_NULL_REASON_TEXT[reason])}</li>"
+            for reason in payload["reasons"]
+        )
+        legend = (
+            f'<p style="{NOTE_STYLE};margin-top:12px">'
+            "A dash marks a statistic left blank; hover it for the reason."
+            f"</p><ul>{items}</ul>"
+        )
+    detail_pane = (
+        '<div class="explorer-detail-pane" style="flex:1;min-width:0;"'
+        ' id="stoch-ind-detail">'
+        '<div id="stoch-ind-table" style="overflow-x:auto;"></div>' + legend + "</div>"
+    )
+
+    note = (
+        f'<p style="{NOTE_STYLE}">The full table, with the correlation of every '
+        "pair of plants, is in the file named like this page with "
+        "<code>_inflow_indicators.parquet</code> in place of <code>.html</code>.</p>"
+    )
+    content = (
+        note
+        + '<div class="explorer-container">'
+        + table_pane
+        + detail_pane
+        + "</div>"
+        + _indicator_table_script(payload)
     )
     return collapsible_section(
-        "Spatial Correlation — Historical vs Synthetic",
+        "Inflow Indicators",
         content,
-        section_id="v2-stoch-section-d",
+        section_id="v2-stoch-section-indicators",
     )
 
 
@@ -1347,8 +1297,11 @@ def _render_ar_model_summary(data: DashboardData) -> str:
 
 
 def can_render(data: DashboardData) -> bool:
-    """Return True when stochastic model output is available."""
-    return data.stochastic_available
+    """Return True when stochastic model output is available or the inflow
+    indicator table holds a value."""
+    return data.stochastic_available or bool(
+        data.inflow_quality.table["value"].is_not_null().any()
+    )
 
 
 def render(data: DashboardData) -> str:
@@ -1358,7 +1311,8 @@ def render(data: DashboardData) -> str:
         _render_inflow_by_bus(data),
         _render_per_hydro_inflow_explorer(data),
         _render_spatial_correlation(data),
-        _render_noise_diagnostics(data),
-        _render_ar_model_summary(data),
+        _render_indicator_table(data),
     ]
+    if data.stochastic_available:
+        sections += [_render_noise_diagnostics(data), _render_ar_model_summary(data)]
     return "".join(sections)

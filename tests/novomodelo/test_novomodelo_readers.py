@@ -34,7 +34,9 @@ from novomodelo_bridge.core.errors import (
 )
 from novomodelo_bridge.core.pandas_utils import as_float, as_int
 from novomodelo_bridge.novomodelo.constraint_expr import BLOCK_HOURS_SCHEMA
+from novomodelo_bridge.novomodelo.inflow_scenarios import read_seeded_inflow_lags
 from novomodelo_bridge.novomodelo.readers import (
+    FittedInflowInputs,
     NovomodeloReadError,
     StageCount,
     _load_entity_bus_map,
@@ -52,6 +54,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_convergence_bounds,
     read_novomodelo_coupling_auxiliary_count,
     read_novomodelo_default_exchange_cost,
+    read_novomodelo_fitted_inflow_inputs,
     read_novomodelo_fpha_fit_config,
     read_novomodelo_generic_constraints,
     read_novomodelo_gnl_delivered_cost,
@@ -890,6 +893,42 @@ def test_scan_simulation_entity_leaves_out_coupling_auxiliary_rows(
     assert costs is not None
     assert hydros.collect()["hydro_id"].to_list() == [0]
     assert costs.collect().height == 1
+
+
+@pytest.mark.parametrize(
+    "subdirectories",
+    [(), ("scenario_id=0000",)],
+    ids=["empty-directory", "empty-partition-directory"],
+)
+def test_scan_simulation_entity_reads_a_directory_without_parquet_as_absent(
+    tmp_path: Path, subdirectories: tuple[str, ...]
+) -> None:
+    output = tmp_path / "output"
+    entity_dir = output / "simulation" / "inflow_lags"
+    entity_dir.mkdir(parents=True)
+    for name in subdirectories:
+        (entity_dir / name).mkdir()
+
+    assert scan_simulation_entity(output, "inflow_lags") is None
+
+
+def test_scan_simulation_entity_raises_for_a_malformed_parquet(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    write_corrupt_sim_parquet(output, "hydros")
+
+    with pytest.raises(NovomodeloReadError, match=r"Failed to scan parquets"):
+        scan_simulation_entity(output, "hydros")
+
+
+def test_read_seeded_inflow_lags_reads_an_empty_directory_as_none(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    (output / "simulation" / "inflow_lags").mkdir(parents=True)
+
+    assert read_seeded_inflow_lags(output) is None
 
 
 class TestReadNovomodeloOutputHydroIds:
@@ -4559,3 +4598,414 @@ def test_block_hours_of_a_stages_json_holding_an_array_are_empty(
 
     assert result.columns == list(BLOCK_HOURS_SCHEMA)
     assert result.is_empty()
+
+
+_FITTED_INFLOW_KEYS = {"hydro_id": pl.Int32, "stage_id": pl.Int32, "lag": pl.Int32}
+
+_FITTED_INFLOW_COLUMNS = {
+    "inflow_seasonal_stats.parquet": ["hydro_id", "stage_id", "mean_m3s", "std_m3s"],
+    "inflow_ar_coefficients.parquet": ["hydro_id", "stage_id", "lag", "coefficient"],
+    "inflow_annual_component.parquet": [
+        "hydro_id",
+        "stage_id",
+        "annual_coefficient",
+        "annual_std_m3s",
+    ],
+}
+
+_FITTED_INFLOW_PROFILES: dict[str, object] = {
+    "default": {
+        "correlation_groups": [
+            {
+                "name": "all",
+                "entities": [{"type": "inflow", "id": 0}, {"type": "inflow", "id": 1}],
+                "matrix": [[1.0, 0.4], [0.4, 1.0]],
+            }
+        ]
+    }
+}
+
+
+def _write_fitted_inflow_parquet(
+    stochastic_dir: Path, name: str, rows: int, **extra: list[object]
+) -> None:
+    columns = _FITTED_INFLOW_COLUMNS[name]
+    pl.DataFrame(
+        {
+            column: [
+                i if column in _FITTED_INFLOW_KEYS else i + 0.5 for i in range(rows)
+            ]
+            for column in columns
+        }
+        | extra,
+        schema_overrides={
+            column: dtype
+            for column, dtype in _FITTED_INFLOW_KEYS.items()
+            if column in columns
+        },
+    ).write_parquet(stochastic_dir / name)
+
+
+def _write_fitted_inflow_case(
+    output_dir: Path, *, annual_rows: int = 2, correlation: object | None = None
+) -> Path:
+    stochastic_dir = output_dir / "stochastic"
+    stochastic_dir.mkdir(parents=True)
+    _write_fitted_inflow_parquet(
+        stochastic_dir, "inflow_seasonal_stats.parquet", 2, selected_order=[1.0, 2.0]
+    )
+    _write_fitted_inflow_parquet(stochastic_dir, "inflow_ar_coefficients.parquet", 3)
+    _write_fitted_inflow_parquet(
+        stochastic_dir, "inflow_annual_component.parquet", annual_rows
+    )
+    document = (
+        {
+            "method": "cholesky",
+            "profiles": _FITTED_INFLOW_PROFILES,
+            "schedule": [{"stage_id": 0, "profile_name": "default"}],
+        }
+        if correlation is None
+        else correlation
+    )
+    (stochastic_dir / "correlation.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+    return stochastic_dir
+
+
+def _fitted_inflow_group(**overrides: object) -> dict[str, object]:
+    group: dict[str, object] = {
+        "entities": [{"type": "inflow", "id": 0}, {"type": "inflow", "id": 1}],
+        "matrix": [[1.0, 0.4], [0.4, 1.0]],
+    }
+    return {"profiles": {"default": {"correlation_groups": [group | overrides]}}}
+
+
+class TestReadNovomodeloFittedInflowInputs:
+    """Each ``output/stochastic/`` inflow file is read on its own; what is
+    unusable comes back as data in ``problems``, never as a diagnostic."""
+
+    def test_fitted_inflow_reads_the_four_files_with_their_columns(
+        self, tmp_path: Path
+    ) -> None:
+        _write_fitted_inflow_case(tmp_path)
+
+        with dx.collect() as found:
+            result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert isinstance(result, FittedInflowInputs)
+        assert result.seasonal_stats is not None
+        assert result.ar_coefficients is not None
+        assert result.annual_component is not None
+        assert (
+            result.seasonal_stats.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_seasonal_stats.parquet"]
+        )
+        assert (
+            result.ar_coefficients.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_ar_coefficients.parquet"]
+        )
+        assert (
+            result.annual_component.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_annual_component.parquet"]
+        )
+        assert result.annual_component.height == 2
+        assert result.correlation is not None
+        assert result.correlation["profiles"] == _FITTED_INFLOW_PROFILES
+        assert result.problems == ()
+        assert found == []
+
+    def test_fitted_inflow_keys_are_int64_whatever_the_file_wrote(
+        self, tmp_path: Path
+    ) -> None:
+        _write_fitted_inflow_case(tmp_path)
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.seasonal_stats is not None
+        assert result.ar_coefficients is not None
+        assert result.annual_component is not None
+        assert result.seasonal_stats.schema["hydro_id"] == pl.Int64
+        assert result.seasonal_stats.schema["stage_id"] == pl.Int64
+        assert result.ar_coefficients.schema["lag"] == pl.Int64
+        assert result.annual_component.schema["hydro_id"] == pl.Int64
+
+    def test_fitted_inflow_without_a_stochastic_directory_is_none(
+        self, tmp_path: Path
+    ) -> None:
+        with dx.collect() as found:
+            result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is None
+        assert found == []
+
+    def test_fitted_inflow_absent_files_are_none_without_a_problem(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        (stochastic_dir / "inflow_annual_component.parquet").unlink()
+        (stochastic_dir / "correlation.json").unlink()
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.seasonal_stats is not None
+        assert result.annual_component is None
+        assert result.correlation is None
+        assert result.problems == ()
+
+    def test_fitted_inflow_annual_component_without_rows_is_an_empty_frame(
+        self, tmp_path: Path
+    ) -> None:
+        _write_fitted_inflow_case(tmp_path, annual_rows=0)
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.annual_component is not None
+        assert result.annual_component.height == 0
+        assert (
+            result.annual_component.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_annual_component.parquet"]
+        )
+        assert result.problems == ()
+
+    def test_fitted_inflow_unusable_files_are_none_with_a_reason_each(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(
+            tmp_path, correlation=_fitted_inflow_group(matrix=[[1.0] * 3] * 3)
+        )
+        stats = pl.read_parquet(stochastic_dir / "inflow_seasonal_stats.parquet")
+        stats.drop("std_m3s").write_parquet(
+            stochastic_dir / "inflow_seasonal_stats.parquet"
+        )
+        (stochastic_dir / "inflow_ar_coefficients.parquet").write_bytes(b"not parquet")
+
+        with dx.collect() as found:
+            result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.seasonal_stats is None
+        assert result.ar_coefficients is None
+        assert result.correlation is None
+        assert result.annual_component is not None
+        assert [name for name, _ in result.problems] == [
+            "inflow_seasonal_stats.parquet",
+            "inflow_ar_coefficients.parquet",
+            "correlation.json",
+        ]
+        reasons = [reason for _, reason in result.problems]
+        assert reasons[0] == "no std_m3s column"
+        assert reasons[1].startswith("ComputeError")
+        assert reasons[2] == (
+            "group 0 of profile default has a 3x3 matrix for 2 entities"
+        )
+        assert found == []
+
+    def test_fitted_inflow_reports_the_first_missing_column_in_file_order(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        pl.DataFrame({"hydro_id": [0], "stage_id": [0]}).write_parquet(
+            stochastic_dir / "inflow_ar_coefficients.parquet"
+        )
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.ar_coefficients is None
+        assert result.problems == (("inflow_ar_coefficients.parquet", "no lag column"),)
+
+    def test_fitted_inflow_a_parquet_that_is_a_directory_is_a_problem(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        (stochastic_dir / "inflow_annual_component.parquet").unlink()
+        (stochastic_dir / "inflow_annual_component.parquet").mkdir()
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.annual_component is None
+        assert [name for name, _ in result.problems] == [
+            "inflow_annual_component.parquet"
+        ]
+
+    @pytest.mark.parametrize(
+        ("document", "reason"),
+        [
+            pytest.param("{not json", "JSONDecodeError", id="not-json"),
+            pytest.param([], "no JSON object", id="not-an-object"),
+            pytest.param({}, "no correlation profiles", id="no-profiles"),
+            pytest.param(
+                {"profiles": []}, "no correlation profiles", id="profiles-list"
+            ),
+            pytest.param(
+                {"profiles": {"default": {}}},
+                "profile default has no list of correlation groups",
+                id="profile-without-groups",
+            ),
+            pytest.param(
+                {"profiles": {"default": {"correlation_groups": [3]}}},
+                "group 0 of profile default is not an object",
+                id="group-not-an-object",
+            ),
+            pytest.param(
+                _fitted_inflow_group(entities=[{"type": "inflow", "id": "0"}]),
+                "group 0 of profile default has no entities with a type and an integer id",
+                id="entity-id-not-an-integer",
+            ),
+            pytest.param(
+                _fitted_inflow_group(entities=[{"id": 0}, {"id": 1}]),
+                "group 0 of profile default has no entities with a type and an integer id",
+                id="entity-without-type",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[1.0, 0.4]),
+                "group 0 of profile default has no matrix of rows",
+                id="matrix-not-rows",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, 0.4], [0.4]]),
+                "group 0 of profile default has a matrix with rows of different lengths",
+                id="ragged-matrix",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, 0.4]]),
+                "group 0 of profile default has a 1x2 matrix for 2 entities",
+                id="matrix-not-square",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[]),
+                "group 0 of profile default has a 0x0 matrix for 2 entities",
+                id="empty-matrix",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[], []]),
+                "group 0 of profile default has a 2x0 matrix for 2 entities",
+                id="matrix-of-empty-rows",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, True], [0.4, 1.0]]),
+                "group 0 of profile default has a matrix value that is not a number",
+                id="matrix-value-is-a-boolean",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, None], [0.4, 1.0]]),
+                "group 0 of profile default has a matrix value that is not a number",
+                id="matrix-value-is-null",
+            ),
+            pytest.param(
+                {
+                    "profiles": {
+                        "default": {"correlation_groups": []},
+                        "season_01": {"correlation_groups": [{"matrix": []}]},
+                    }
+                },
+                "group 0 of profile season_01 has no entities with a type and an integer id",
+                id="second-profile-is-checked",
+            ),
+            pytest.param(
+                {"profiles": {}, "schedule": {}},
+                "no schedule list",
+                id="schedule-not-a-list",
+            ),
+            pytest.param(
+                {**_fitted_inflow_group(), "schedule": [3]},
+                "schedule entry 0 has no integer stage_id and string profile_name",
+                id="schedule-entry-not-an-object",
+            ),
+            pytest.param(
+                {**_fitted_inflow_group(), "schedule": [{"stage_id": 0}]},
+                "schedule entry 0 has no integer stage_id and string profile_name",
+                id="schedule-entry-without-a-profile-name",
+            ),
+            pytest.param(
+                {
+                    **_fitted_inflow_group(),
+                    "schedule": [
+                        {"stage_id": 0, "profile_name": "default"},
+                        {"stage_id": "1", "profile_name": "default"},
+                    ],
+                },
+                "schedule entry 1 has no integer stage_id and string profile_name",
+                id="schedule-entry-stage-id-not-an-integer",
+            ),
+            pytest.param(
+                {
+                    "profiles": {
+                        "a": {"correlation_groups": []},
+                        "b": {"correlation_groups": []},
+                    }
+                },
+                "2 correlation profiles and none is named default",
+                id="several-profiles-none-default",
+            ),
+            pytest.param(
+                {"profiles": {}},
+                "0 correlation profiles and none is named default",
+                id="no-profile",
+            ),
+        ],
+    )
+    def test_fitted_inflow_correlation_without_the_expected_shape_is_a_problem(
+        self, tmp_path: Path, document: object, reason: str
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        text = document if isinstance(document, str) else json.dumps(document)
+        (stochastic_dir / "correlation.json").write_text(text, encoding="utf-8")
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.correlation is None
+        assert [name for name, _ in result.problems] == ["correlation.json"]
+        assert result.problems[0][1].startswith(reason)
+
+    @pytest.mark.parametrize(
+        "document",
+        [
+            pytest.param(
+                {"profiles": {"default": {"correlation_groups": []}}}, id="no-schedule"
+            ),
+            pytest.param(
+                {"profiles": {"default": {"correlation_groups": []}}, "schedule": []},
+                id="profile-without-groups-listed",
+            ),
+            pytest.param(
+                {"profiles": {"only": {"correlation_groups": []}}},
+                id="one-profile-not-named-default",
+            ),
+            pytest.param(
+                {
+                    "profiles": {
+                        "default": {"correlation_groups": []},
+                        "dry": {"correlation_groups": []},
+                    },
+                    "schedule": [{"stage_id": 3, "profile_name": "dry"}],
+                },
+                id="default-among-several-with-a-schedule",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[], entities=[]), id="empty-group"
+            ),
+            pytest.param(
+                _fitted_inflow_group(name="all", extra="kept"), id="extra-fields"
+            ),
+        ],
+    )
+    def test_fitted_inflow_correlation_the_tab_reads_is_not_a_problem(
+        self, tmp_path: Path, document: object
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        (stochastic_dir / "correlation.json").write_text(
+            json.dumps(document), encoding="utf-8"
+        )
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.correlation == document
+        assert result.problems == ()

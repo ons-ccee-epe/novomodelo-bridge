@@ -45,18 +45,22 @@ def _run_dashboard(args: DashboardArgs) -> None:
                 quiet=args.quiet,
                 no_color=args.no_color,
             ):
-                build_dashboard(case_dir, output_path)
+                artifacts = build_dashboard(case_dir, output_path)
         # Broad by design, as in `convert` and `export`: a failure no typed
         # error covers, such as a corrupt parquet file, must still reach the
         # user as one rendered diagnostic or `--json` envelope, exit 1.
         except Exception as exc:
             _fail("dashboard", args, exc, 1, found_before=dash_diags)
     dash_diags = dx.finalize_diagnostics(dash_diags)
-    size_kb = output_path.stat().st_size / 1024
+    size_kb = artifacts.html.stat().st_size / 1024
     if not args.json_output:
         if not args.quiet:
             print_status(
                 f"Dashboard written to {output_path} ({size_kb:.0f} KB)",
+                console=args.out_console(),
+            )
+            print_status(
+                f"Inflow indicators written to {artifacts.inflow_indicators}",
                 console=args.out_console(),
             )
         render_diagnostics(
@@ -77,7 +81,9 @@ def _run_dashboard(args: DashboardArgs) -> None:
             build_verdict(
                 "dashboard",
                 "ok",
-                dashboard_summary(str(output_path), size_kb),
+                dashboard_summary(
+                    str(output_path), size_kb, str(artifacts.inflow_indicators)
+                ),
                 dash_diags,
             )
         )

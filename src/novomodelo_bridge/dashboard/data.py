@@ -27,8 +27,13 @@ from novomodelo_bridge.core.diagnostics import (
     report_file_unreadable_diagnostic,
 )
 from novomodelo_bridge.core.errors import NovomodeloOutputError
+from novomodelo_bridge.dashboard.inflow_quality import (
+    InflowQualityData,
+    load_inflow_quality,
+)
 from novomodelo_bridge.novomodelo.case_io import resolve_hydro_productivities
 from novomodelo_bridge.novomodelo.constraint_expr import (
+    LHS_ENTITIES,
     ResolvedGenericConstraints,
     fixed_bounds,
 )
@@ -46,10 +51,12 @@ from novomodelo_bridge.novomodelo.plant_bounds import (
 from novomodelo_bridge.novomodelo.readers import (
     SPLIT_PLANT_COLUMNS,
     SPLIT_PLANT_SUMMARY,
+    FittedInflowInputs,
     hydro_home_bus,
     inflow_non_negativity_method,
     read_novomodelo_buses,
     read_novomodelo_coupling_auxiliary_count,
+    read_novomodelo_fitted_inflow_inputs,
     read_novomodelo_hydro_withdrawal,
     read_novomodelo_hydros,
     read_novomodelo_line_bounds,
@@ -63,8 +70,8 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_stage_storage_floors,
     read_novomodelo_thermals,
     read_novomodelo_training_metadata,
+    scan_simulation_entity,
     split_plant_row,
-    without_coupling_auxiliaries,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
 
@@ -75,19 +82,35 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def scan_entity(case_dir: Path, entity: str) -> pl.LazyFrame:
-    """Return a LazyFrame scanning all hive-partitioned parquet files for entity.
+#: Scenario ids from the first bound up to, but not including, the second; None
+#: leaves that side open.
+type ScenarioRange = tuple[int | None, int | None]
 
-    Returns an empty LazyFrame when the entity directory is missing or
-    contains no parquet files, so callers can consume simulation-less cases
-    without triggering polars' "expanded paths were empty" error. Rows of
-    coupling auxiliary plants are left out, as the compare readers do.
+
+def scan_entity(
+    case_dir: Path, entity: str, *, scenarios: ScenarioRange = (None, None)
+) -> pl.LazyFrame:
+    """Return :func:`~novomodelo_bridge.novomodelo.readers.scan_simulation_entity`
+    of *entity*, or its rows of *scenarios* alone; an entity with no partition
+    scans as an empty frame.
     """
-    sim_dir = case_dir / "output" / "simulation" / entity
-    if not sim_dir.exists() or not any(sim_dir.rglob("*.parquet")):
+    lf = scan_simulation_entity(case_dir / "output", entity)
+    if lf is None:
         return pl.LazyFrame()
-    lf = pl.scan_parquet(str(sim_dir / "**" / "*.parquet"), hive_partitioning=True)
-    return without_coupling_auxiliaries(lf)
+    # On the scan itself: a filter on a frame derived from it opens every
+    # partition once a group_by or a window drops scenario_id from its keys.
+    start, stop = scenarios
+    if start is not None:
+        lf = lf.filter(pl.col("scenario_id") >= start)
+    if stop is not None:
+        lf = lf.filter(pl.col("scenario_id") < stop)
+    return lf
+
+
+def has_output(lf: pl.LazyFrame) -> bool:
+    """Whether *lf* scans any partition: :func:`scan_entity` gives an entity type
+    the case lacks a frame with no columns, which a ``group_by`` cannot resolve."""
+    return bool(lf.collect_schema().names())
 
 
 _ENTITY_READERS: dict[str, Callable[[Path], list[dict]]] = {
@@ -453,8 +476,10 @@ def _stage_avg_mw(
     (scenario, stage), divides by total stage hours, then takes the
     expectation across scenarios with *weights*.
 
-    Returns ``{stage_id: avg_mw}``.
+    Returns ``{stage_id: avg_mw}``, empty when *lf* has no output.
     """
+    if not has_output(lf):
+        return {}
     hours_df = pl.DataFrame(
         {"stage_id": list(stage_hours.keys()), "_hours": list(stage_hours.values())}
     )
@@ -740,7 +765,6 @@ class SimulationData:
     exchanges_lf: pl.LazyFrame
     pumping_stations_lf: pl.LazyFrame
     hydro_bus_generation_lf: pl.LazyFrame
-    inflow_lags_lf: pl.LazyFrame
     costs: pd.DataFrame
     gc_violations: pd.DataFrame
     scenario_weights: ScenarioWeights
@@ -748,7 +772,12 @@ class SimulationData:
 
 def load_simulation_data(case_dir: Path) -> SimulationData:
     """Scan the hive-partitioned simulation outputs (LazyFrames) and collect the
-    small cost/violation frames consumed eagerly by chart functions."""
+    small cost/violation frames consumed eagerly by chart functions.
+
+    An entity with no partition scans as an empty frame. An unreadable partition
+    raises :class:`~novomodelo_bridge.novomodelo.readers.NovomodeloReadError`.
+    """
+    output_dir = case_dir / "output"
     hydros_lf = scan_entity(case_dir, "hydros")
     thermals_lf = scan_entity(case_dir, "thermals")
     ncs_lf = scan_entity(case_dir, "non_controllables")
@@ -756,8 +785,6 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
     exchanges_lf = scan_entity(case_dir, "exchanges")
     pumping_stations_lf = scan_entity(case_dir, "pumping_stations")
     hydro_bus_generation_lf = scan_entity(case_dir, "hydro_bus_generation")
-
-    inflow_lags_lf = scan_entity(case_dir, "inflow_lags")
 
     # Collected eagerly: stage-level only, and the chart_cost_* functions and
     # build_constraints_summary_table consume pandas.
@@ -776,110 +803,120 @@ def load_simulation_data(case_dir: Path) -> SimulationData:
         exchanges_lf=exchanges_lf,
         pumping_stations_lf=pumping_stations_lf,
         hydro_bus_generation_lf=hydro_bus_generation_lf,
-        inflow_lags_lf=inflow_lags_lf,
         costs=costs,
         gc_violations=gc_violations,
-        scenario_weights=read_novomodelo_scenario_weights(case_dir / "output"),
+        scenario_weights=read_novomodelo_scenario_weights(output_dir),
     )
 
 
 _FLOW_KEYS = ["scenario_id", "stage_id", "block_id"]
-
-
-def _with_total_inflow(
-    case_dir: Path, hydros_lf: pl.LazyFrame, temporal: TemporalContext
-) -> pl.LazyFrame:
-    """*hydros_lf* with ``total_inflow_m3s``, each plant's total inflow per
-    scenario and stage (see :func:`plant_total_inflow`), on every block row of
-    the stage.
-
-    *hydros_lf* as it is, with no new column, when the run's inflow
-    non-negativity method is unknown, the case holds no plant, or the rows lack
-    the columns to join on. A plant below a travel time reads null when a stage
-    has no start or end date, with a ``report-file-unreadable`` warning.
-    ``boundary_conditions.json`` is read only when some plant is below a travel
-    time.
-    """
-    if temporal.inflow_method is None:
-        return hydros_lf
-    plants = read_novomodelo_hydros(case_dir / "output")
-    schema = hydros_lf.collect_schema()
-    if not plants or not {*_FLOW_KEYS, "hydro_id"} <= set(schema.names()):
-        return hydros_lf
-
-    plant_ids = {plant["id"] for plant in plants}
-    stages = None
-    past_defluences = None
-    if any(
-        plant.get("downstream_id") in plant_ids and has_travel_time(plant)
-        for plant in plants
-    ):
-        stages = [stage for stage in temporal.stages_data["stages"] if stage["id"] >= 0]
-        try:
-            for stage in stages:
-                date.fromisoformat(stage["start_date"])
-                date.fromisoformat(stage["end_date"])
-        except (KeyError, TypeError, ValueError):
-            emit(
-                report_file_unreadable_diagnostic(
-                    "stages.json",
-                    case_dir / "stages.json",
-                    "the Plant Explorer shows no total inflow for a plant below a "
-                    "travel time.",
-                    "a stage without a start or end date",
-                ),
-                logger=logger,
-            )
-            stages = None
-        past_defluences = read_novomodelo_past_defluences(
-            case_dir / "output", absence_is_finding=True
-        )
-
-    keys = ["scenario_id", "stage_id", "hydro_id"]
-    totals = plant_total_inflow(
-        hydros_lf,
-        temporal.bh_df.rename({"_bh": "hours"}),
-        plants,
-        inflow_method=temporal.inflow_method,
-        stages=stages,
-        past_defluences=past_defluences,
-    ).with_columns(pl.col(key).cast(schema[key]) for key in keys)
-    return hydros_lf.join(totals, on=keys, how="left")
-
-
 _WITHDRAWAL_SLACKS = (
     "water_withdrawal_violation_pos_m3s",
     "water_withdrawal_violation_neg_m3s",
 )
 
 
-def _with_realized_withdrawal(case_dir: Path, hydros_lf: pl.LazyFrame) -> pl.LazyFrame:
-    """*hydros_lf* with ``withdrawal_m3s``, each plant's realized water withdrawal
-    in m³/s: its effective target plus the positive and minus the negative
-    water-balance slack (see :func:`with_realized_slack_flows`).
+@dataclasses.dataclass(frozen=True)
+class HydroFlowInputs:
+    """What the derived hydro columns take from the case files, read once so
+    that :func:`with_derived_hydro_flows` reads none."""
 
-    The effective target at a stage is the plant's own ``hydro_bounds.parquet``
-    target, 0 while it is pre-filling, plus the targets of the pre-filling plants
-    that pass their flows to it (see :func:`prefilling_targets`). The slacks fold
-    on a frame of the row keys and the withdrawal only, so ``evaporation_m3s``
-    stays the scheduled one.
+    stations: list[dict]
+    plants: list[dict]
+    # None when the rows get no total inflow.
+    inflow_method: str | None
+    # Columns: ["stage_id", "block_id", "hours"]
+    block_hours: pl.DataFrame
+    # None when no plant is below a travel time, or a stage has no date.
+    stages: list[dict] | None
+    past_defluences: dict[int, list[dict[str, object]]] | None
+    # Columns: ["stage_id", "hydro_id", "withdrawal_m3s"]; None when the rows
+    # get no realized withdrawal.
+    withdrawal_targets: pl.DataFrame | None
 
-    *hydros_lf* as it is, with no new column, when it lacks either withdrawal
-    slack.
+
+def load_hydro_flow_inputs(
+    case_dir: Path, hydros_lf: pl.LazyFrame, temporal: TemporalContext
+) -> HydroFlowInputs:
+    """Read the case files the derived columns of *hydros_lf* need, and report
+    each one that cannot be used.
+
+    The pumping stations file is read on every load, so an unusable one is
+    reported even when the run wrote no pumping rows. ``boundary_conditions.json``
+    is read only when some plant is below a travel time.
     """
-    schema = hydros_lf.collect_schema()
-    keys = [*_FLOW_KEYS, "hydro_id"]
-    if not {*keys, *_WITHDRAWAL_SLACKS} <= set(schema.names()):
-        return hydros_lf
     output_dir = case_dir / "output"
-    targets = read_novomodelo_hydro_withdrawal(output_dir).select(
+    stations = read_novomodelo_pumping_stations(output_dir)
+    plants = read_novomodelo_hydros(output_dir)
+    schema = hydros_lf.collect_schema()
+    inflow_method = temporal.inflow_method
+    if not plants or not {*_FLOW_KEYS, "hydro_id"} <= set(schema.names()):
+        inflow_method = None
+
+    plant_ids = {plant["id"] for plant in plants}
+    stages = None
+    past_defluences = None
+    if inflow_method is not None and any(
+        plant.get("downstream_id") in plant_ids and has_travel_time(plant)
+        for plant in plants
+    ):
+        stages = _dated_study_stages(case_dir, temporal.stages_data)
+        past_defluences = read_novomodelo_past_defluences(
+            output_dir, absence_is_finding=True
+        )
+    return HydroFlowInputs(
+        stations=stations,
+        plants=plants,
+        inflow_method=inflow_method,
+        block_hours=temporal.bh_df.rename({"_bh": "hours"}),
+        stages=stages,
+        past_defluences=past_defluences,
+        withdrawal_targets=_effective_withdrawal_targets(case_dir, plants, schema),
+    )
+
+
+def _dated_study_stages(case_dir: Path, stages_data: dict) -> list[dict] | None:
+    """The study stages, or None with a ``report-file-unreadable`` warning when
+    one has no start or end date."""
+    stages = [stage for stage in stages_data["stages"] if stage["id"] >= 0]
+    try:
+        for stage in stages:
+            date.fromisoformat(stage["start_date"])
+            date.fromisoformat(stage["end_date"])
+    except (KeyError, TypeError, ValueError):
+        emit(
+            report_file_unreadable_diagnostic(
+                "stages.json",
+                case_dir / "stages.json",
+                "the Plant Explorer shows no total inflow for a plant below a "
+                "travel time.",
+                "a stage without a start or end date",
+            ),
+            logger=logger,
+        )
+        return None
+    return stages
+
+
+def _effective_withdrawal_targets(
+    case_dir: Path, plants: list[dict], hydros_schema: pl.Schema
+) -> pl.DataFrame | None:
+    """Each plant's effective withdrawal target per stage in m³/s, keyed with the
+    dtypes of *hydros_schema*, or None when that schema lacks either withdrawal
+    slack.
+
+    It is the plant's own ``hydro_bounds.parquet`` target, 0 while it is
+    pre-filling, plus the targets of the pre-filling plants that pass their flows
+    to it (see :func:`prefilling_targets`).
+    """
+    if not {*_FLOW_KEYS, "hydro_id", *_WITHDRAWAL_SLACKS} <= set(hydros_schema.names()):
+        return None
+    targets = read_novomodelo_hydro_withdrawal(case_dir / "output").select(
         pl.col("stage_id").cast(pl.Int32),
         pl.col("entity_id").cast(pl.Int32).alias("hydro_id"),
         "withdrawal_m3s",
     )
-    routes = prefilling_targets(
-        read_novomodelo_hydros(output_dir), targets["stage_id"].unique().to_list()
-    )
+    routes = prefilling_targets(plants, targets["stage_id"].unique().to_list())
     own = targets.join(
         routes.select("stage_id", "hydro_id"), on=["stage_id", "hydro_id"], how="anti"
     )
@@ -888,37 +925,93 @@ def _with_realized_withdrawal(case_dir: Path, hydros_lf: pl.LazyFrame) -> pl.Laz
         .join(targets, on=["stage_id", "hydro_id"])
         .select("stage_id", pl.col("target_id").alias("hydro_id"), "withdrawal_m3s")
     )
-    effective = (
+    return (
         pl.concat([own, routed])
         .group_by("stage_id", "hydro_id")
         .agg(pl.col("withdrawal_m3s").sum())
-        .cast({"stage_id": schema["stage_id"], "hydro_id": schema["hydro_id"]})
+        .cast(
+            {
+                "stage_id": hydros_schema["stage_id"],
+                "hydro_id": hydros_schema["hydro_id"],
+            }
+        )
     )
+
+
+def _with_total_inflow(
+    hydros_lf: pl.LazyFrame, inputs: HydroFlowInputs
+) -> pl.LazyFrame:
+    """*hydros_lf* with ``total_inflow_m3s``, each plant's total inflow per
+    scenario and stage (see :func:`plant_total_inflow`), on every block row of
+    the stage.
+
+    *hydros_lf* as it is, with no new column, when the run's inflow
+    non-negativity method is unknown, the case holds no plant, or the rows lack
+    the columns to join on. A plant below a travel time reads null when a stage
+    has no start or end date.
+    """
+    if inputs.inflow_method is None:
+        return hydros_lf
+    schema = hydros_lf.collect_schema()
+    keys = ["scenario_id", "stage_id", "hydro_id"]
+    totals = plant_total_inflow(
+        hydros_lf,
+        inputs.block_hours,
+        inputs.plants,
+        inflow_method=inputs.inflow_method,
+        stages=inputs.stages,
+        past_defluences=inputs.past_defluences,
+    ).with_columns(pl.col(key).cast(schema[key]) for key in keys)
+    return hydros_lf.join(totals, on=keys, how="left")
+
+
+def _with_realized_withdrawal(
+    hydros_lf: pl.LazyFrame, targets: pl.DataFrame | None
+) -> pl.LazyFrame:
+    """*hydros_lf* with ``withdrawal_m3s``, each plant's realized water withdrawal
+    in m³/s: its effective target of *targets* plus the positive and minus the
+    negative water-balance slack (see :func:`with_realized_slack_flows`).
+
+    The slacks fold on a frame of the row keys and the withdrawal only, so
+    ``evaporation_m3s`` stays the scheduled one. *hydros_lf* as it is, with no
+    new column, without *targets*.
+    """
+    if targets is None:
+        return hydros_lf
+    keys = [*_FLOW_KEYS, "hydro_id"]
     realized = with_realized_slack_flows(
         hydros_lf.select(*keys, *_WITHDRAWAL_SLACKS).join(
-            effective.lazy(), on=["stage_id", "hydro_id"], how="left"
+            targets.lazy(), on=["stage_id", "hydro_id"], how="left"
         )
     ).select(*keys, "withdrawal_m3s")
     return hydros_lf.join(realized, on=keys, how="left")
 
 
+def with_derived_hydro_flows(
+    hydros_lf: pl.LazyFrame, pumping_lf: pl.LazyFrame, inputs: HydroFlowInputs
+) -> pl.LazyFrame:
+    """*hydros_lf* with each derived hydro column: the pumped flows, the total
+    inflow and the realized withdrawal.
+
+    Reads no case file and reports nothing, so it can run once per range of
+    scenarios. Every derived column is computed within its scenario: one that
+    aggregated across scenarios would change with the range.
+    """
+    pumped_lf = with_pumped_flows(hydros_lf, pumping_lf, inputs.stations)
+    return _with_realized_withdrawal(
+        _with_total_inflow(pumped_lf, inputs), inputs.withdrawal_targets
+    )
+
+
 def _attach_hydro_flows(
-    case_dir: Path, simulation: SimulationData, temporal: TemporalContext
+    simulation: SimulationData, inputs: HydroFlowInputs
 ) -> SimulationData:
     """*simulation* with each derived hydro column attached to ``hydros_lf``
-    here, once, so every tab reads the same rows.
-
-    The pumping stations file is read on every load, so an unusable one is
-    reported even when the run wrote no pumping rows.
-    """
-    stations = read_novomodelo_pumping_stations(case_dir / "output")
-    pumped_lf = with_pumped_flows(
-        simulation.hydros_lf, simulation.pumping_stations_lf, stations
-    )
+    here, once, so every tab reads the same rows."""
     return dataclasses.replace(
         simulation,
-        hydros_lf=_with_realized_withdrawal(
-            case_dir, _with_total_inflow(case_dir, pumped_lf, temporal)
+        hydros_lf=with_derived_hydro_flows(
+            simulation.hydros_lf, simulation.pumping_stations_lf, inputs
         ),
     )
 
@@ -930,7 +1023,6 @@ class ScenarioInputs:
     load_stats: pd.DataFrame
     load_factors_list: list[dict]
     ncs_stats: pd.DataFrame
-    inflow_history: pd.DataFrame
     line_bounds: pd.DataFrame
     line_block_bounds: pd.DataFrame
     plant_bounds: PlantBounds
@@ -982,11 +1074,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         else pd.DataFrame()
     )
 
-    ih_path = case_dir / "scenarios" / "inflow_history.parquet"
-    inflow_history = (
-        pq.read_table(ih_path).to_pandas() if ih_path.exists() else pd.DataFrame()
-    )
-
     line_bounds = read_novomodelo_line_bounds(case_dir / "output").to_pandas()
     # ``block_id`` is non-null only on the absolute-MW per-block override rows
     # (the exchange factor lives there now), never on the stage-level base row.
@@ -1004,7 +1091,6 @@ def load_scenario_inputs(case_dir: Path) -> ScenarioInputs:
         load_stats=load_stats,
         load_factors_list=load_factors_list,
         ncs_stats=ncs_stats,
-        inflow_history=inflow_history,
         line_bounds=line_bounds,
         line_block_bounds=line_block_bounds,
         plant_bounds=read_novomodelo_plant_bounds(case_dir / "output"),
@@ -1123,12 +1209,22 @@ def load_solver_performance(case_dir: Path, conv: pd.DataFrame) -> SolverPerform
 class StochasticData:
     """Stochastic model fitting outputs (empty/absent for training-less cases)."""
 
-    available: bool
-    inflow_stats_stoch: pd.DataFrame
-    ar_coefficients: pd.DataFrame
     noise_openings: pd.DataFrame
     fitting_report: dict
-    correlation: dict
+    fitted_inflow: FittedInflowInputs | None
+
+    @property
+    def available(self) -> bool:
+        return self.fitted_inflow is not None
+
+
+#: What the Stochastic Model tab leaves out without each fitted-inflow file.
+_FITTED_INFLOW_CONTENT = {
+    "inflow_seasonal_stats.parquet": "the fitted inflow statistics",
+    "inflow_ar_coefficients.parquet": "the fitted autoregressive coefficients",
+    "inflow_annual_component.parquet": "the fitted annual inflow component",
+    "correlation.json": "the inflow correlation",
+}
 
 
 def _stochastic_effect(content: str) -> str:
@@ -1171,34 +1267,29 @@ def _fitting_report_problem(data: dict) -> str | None:
     return None
 
 
-def _correlation_problem(data: dict) -> str | None:
-    if not isinstance(data.get("profiles", {}), dict):
-        return "no correlation profiles"
-    return None
-
-
 def load_stochastic_data(case_dir: Path) -> StochasticData:
     """Load output/stochastic/* (inflow fit, AR coefficients, correlation).
 
     Every file below is optional: a directory that exists but is missing one
-    of them (e.g. a fit with no AR-coefficient file) degrades that one field
+    of them (e.g. a fit with no noise-openings file) degrades that one field
     to an empty DataFrame/dict with a ``report-file-missing`` note instead of
-    raising.
+    raising; an absent ``inflow_annual_component.parquet`` gets no note, as an
+    earlier novomodelo release does not write it. A file that is present but
+    unusable degrades the same way with a ``report-file-unreadable`` warning.
     """
     stochastic_dir = case_dir / "output" / "stochastic"
-    available = stochastic_dir.exists()
-    inflow_stats_stoch = pd.DataFrame()
-    ar_coefficients = pd.DataFrame()
+    fitted_inflow = read_novomodelo_fitted_inflow_inputs(case_dir / "output")
     noise_openings = pd.DataFrame()
     fitting_report: dict = {}
-    correlation: dict = {}
-    if available:
-        path = stochastic_dir / "inflow_seasonal_stats.parquet"
-        if _stochastic_file_present(path, "the fitted inflow statistics"):
-            inflow_stats_stoch = pq.read_table(path).to_pandas()
-        path = stochastic_dir / "inflow_ar_coefficients.parquet"
-        if _stochastic_file_present(path, "the fitted autoregressive coefficients"):
-            ar_coefficients = pq.read_table(path).to_pandas()
+    if fitted_inflow is not None:
+        for name in (
+            "inflow_seasonal_stats.parquet",
+            "inflow_ar_coefficients.parquet",
+            "correlation.json",
+        ):
+            _stochastic_file_present(
+                stochastic_dir / name, _FITTED_INFLOW_CONTENT[name]
+            )
         path = stochastic_dir / "noise_openings.parquet"
         if _stochastic_file_present(path, "the noise openings"):
             noise_openings = pq.read_table(path).to_pandas()
@@ -1207,81 +1298,29 @@ def load_stochastic_data(case_dir: Path) -> StochasticData:
             fitting_report = _read_stochastic_json(
                 path, "the fitting report", _fitting_report_problem
             )
-        path = stochastic_dir / "correlation.json"
-        if _stochastic_file_present(path, "the inflow correlation"):
-            correlation = _read_stochastic_json(
-                path, "the inflow correlation", _correlation_problem
+        for name, reason in fitted_inflow.problems:
+            emit(
+                report_file_unreadable_diagnostic(
+                    f"output/stochastic/{name}",
+                    stochastic_dir / name,
+                    _stochastic_effect(_FITTED_INFLOW_CONTENT[name]),
+                    reason,
+                ),
+                logger=logger,
             )
     return StochasticData(
-        available=available,
-        inflow_stats_stoch=inflow_stats_stoch,
-        ar_coefficients=ar_coefficients,
         noise_openings=noise_openings,
         fitting_report=fitting_report,
-        correlation=correlation,
+        fitted_inflow=fitted_inflow,
     )
-
-
-#: Every exception type an ``output/policy`` checkpoint read can fail with,
-#: mirroring ``decomp.fcf.capability``'s CBVF round-trip probe: novomodelo absent
-#: or missing the ``results`` binding, a malformed reloaded pool/dict, or any
-#: ``novomodelo.errors.NovomodeloError`` leaf (each subclasses one of ``ValueError``/
-#: ``OSError``/``RuntimeError``). Never a bare ``except``.
-_POLICY_READ_FAILURE_TYPES: tuple[type[Exception], ...] = (
-    ModuleNotFoundError,
-    AttributeError,
-    KeyError,
-    TypeError,
-    ValueError,
-    OSError,
-    RuntimeError,
-)
-
-
-def _load_policy_metadata(case_dir: Path) -> dict:
-    """Load ``output/policy``'s terminal ``state_dimension`` via novomodelo.
-
-    Returns ``{}`` immediately when ``case_dir/output/policy`` does not
-    exist, without importing novomodelo. Otherwise imports novomodelo lazily (kept out
-    of module scope so this module stays importable in a novomodelo-free
-    environment), reads the checkpoint via ``novomodelo.results.load_policy``,
-    and selects the terminal pool (max ``stage_id``). Degrades to ``{}``
-    with one ``report-file-unreadable`` warning on any failure in
-    :data:`_POLICY_READ_FAILURE_TYPES` — a training-only case with no (or an
-    unreadable) policy output must still render.
-    """
-    if not (case_dir / "output" / "policy").exists():
-        return {}
-    try:
-        import novomodelo
-
-        policy = novomodelo.results.load_policy(
-            case_dir / "output", policy_subdir="policy"
-        )
-        terminal = max(policy["stage_cuts"], key=lambda stage: stage["stage_id"])
-        return {"state_dimension": int(terminal["state_dimension"])}
-    except _POLICY_READ_FAILURE_TYPES as exc:
-        emit(
-            report_file_unreadable_diagnostic(
-                "output/policy",
-                case_dir / "output" / "policy",
-                "the dashboard leaves out the policy's state dimension.",
-                exc,
-            ),
-            logger=logger,
-        )
-        return {}
 
 
 @dataclasses.dataclass
 class OutputMetadata:
-    """Per-``output/`` subdirectory metadata: ``training``/``simulation`` from
-    each ``metadata.json``, ``policy`` from the self-describing ``manifest.bin``
-    checkpoint (see :func:`load_output_metadata`)."""
+    """Per-``output/`` subdirectory metadata, each from its ``metadata.json``."""
 
     training: dict
     simulation: dict
-    policy: dict
 
 
 def _simulation_metadata_problem(data: dict) -> str | None:
@@ -1294,13 +1333,7 @@ def _simulation_metadata_problem(data: dict) -> str | None:
 
 
 def load_output_metadata(case_dir: Path) -> OutputMetadata:
-    """Load output/{training,simulation,policy} metadata (empty if absent).
-
-    ``training``/``simulation`` still read the sibling ``metadata.json``
-    file; ``policy`` reads the self-describing ``manifest.bin`` checkpoint
-    instead (see :func:`_load_policy_metadata`) — that subdirectory carries
-    no ``metadata.json`` of its own.
-    """
+    """Load output/{training,simulation} metadata (empty if absent)."""
     simulation = _read_report_json(
         case_dir / "output" / "simulation" / "metadata.json",
         "output/simulation/metadata.json",
@@ -1311,7 +1344,6 @@ def load_output_metadata(case_dir: Path) -> OutputMetadata:
     return OutputMetadata(
         training=read_novomodelo_training_metadata(case_dir / "output"),
         simulation=simulation,
-        policy=_load_policy_metadata(case_dir),
     )
 
 
@@ -1370,12 +1402,12 @@ def _phase_note(training_available: bool, simulation_available: bool) -> str:
 class DashboardData:
     """All data sources required to render the Novomodelo dashboard.
 
-    Holds the eight ``load_*``-produced sub-structs verbatim (``temporal``,
+    Holds the ``load_*``-produced sub-structs verbatim (``temporal``,
     ``entities``, ``simulation``, ``scenario``, ``performance``,
-    ``stochastic``, ``metadata``, ``gc``) plus the handful of values derived
-    at load time that belong to none of them. Each flat ``data.<field>`` name a
-    tab module reads is a read-only ``@property`` forwarding to its sub-struct.
-    Populated via ``DashboardData.load(case_dir)``.
+    ``stochastic``, ``metadata``, ``gc``, ``inflow_quality``) plus the handful
+    of values derived at load time that belong to none of them. Each flat
+    ``data.<field>`` name a tab module reads is a read-only ``@property``
+    forwarding to its sub-struct. Populated via ``DashboardData.load(case_dir)``.
     """
 
     case_dir: Path
@@ -1397,11 +1429,13 @@ class DashboardData:
     temporal: TemporalContext
     entities: EntityMetadata
     simulation: SimulationData
+    hydro_flow_inputs: HydroFlowInputs
     scenario: ScenarioInputs
     performance: SolverPerformance
     stochastic: StochasticData
     metadata: OutputMetadata
     gc: GenericConstraintData
+    inflow_quality: InflowQualityData
 
     @classmethod
     def load(cls, case_dir: Path) -> DashboardData:
@@ -1423,14 +1457,24 @@ class DashboardData:
 
         temporal = load_temporal_context(case_dir)
         entities = load_entity_metadata(case_dir, temporal.stages_data)
-        simulation = _attach_hydro_flows(
-            case_dir, load_simulation_data(case_dir), temporal
+        simulation = load_simulation_data(case_dir)
+        hydro_flow_inputs = load_hydro_flow_inputs(
+            case_dir, simulation.hydros_lf, temporal
         )
+        simulation = _attach_hydro_flows(simulation, hydro_flow_inputs)
         scenario = load_scenario_inputs(case_dir)
         performance = load_solver_performance(case_dir, conv)
         stochastic = load_stochastic_data(case_dir)
         metadata = load_output_metadata(case_dir)
         gc = load_generic_constraints(case_dir)
+        inflow_quality = load_inflow_quality(
+            case_dir,
+            temporal,
+            entities,
+            stochastic,
+            metadata,
+            simulation.scenario_weights,
+        )
 
         case_name = case_dir.resolve().name
         training_available = not conv.empty
@@ -1473,11 +1517,13 @@ class DashboardData:
             temporal=temporal,
             entities=entities,
             simulation=simulation,
+            hydro_flow_inputs=hydro_flow_inputs,
             scenario=scenario,
             performance=performance,
             stochastic=stochastic,
             metadata=metadata,
             gc=gc,
+            inflow_quality=inflow_quality,
         )
 
     # ---------------------------------------------------------------------------
@@ -1509,21 +1555,22 @@ class DashboardData:
     def hydro_bus_generation_lf(self) -> pl.LazyFrame:
         return self.simulation.hydro_bus_generation_lf
 
-    @property
-    def lhs_frames(self) -> dict[str, pl.LazyFrame]:
-        """The simulation scans generic-constraint LHS terms read from."""
-        sim = self.simulation
+    def lhs_frames(self, scenarios: ScenarioRange) -> dict[str, pl.LazyFrame]:
+        """The simulation scans generic-constraint LHS terms read from, over
+        *scenarios*. No term reads a derived hydro column, so the scans are plain."""
         return {
-            "hydros": sim.hydros_lf,
-            "thermals": sim.thermals_lf,
-            "exchanges": sim.exchanges_lf,
-            "pumping_stations": sim.pumping_stations_lf,
-            "hydro_bus_generation": sim.hydro_bus_generation_lf,
+            entity: scan_entity(self.case_dir, entity, scenarios=scenarios)
+            for entity in LHS_ENTITIES
         }
 
     @property
     def costs(self) -> pd.DataFrame:
         return self.simulation.costs
+
+    @property
+    def scenario_ids(self) -> list[int]:
+        """The simulated scenarios, from the cost rows; empty when the run wrote none."""
+        return [] if self.costs.empty else self.costs["scenario_id"].unique().tolist()
 
     @property
     def scenario_weights(self) -> ScenarioWeights:
@@ -1626,32 +1673,12 @@ class DashboardData:
         return self.stochastic.available
 
     @property
-    def inflow_stats_stoch(self) -> pd.DataFrame:
-        return self.stochastic.inflow_stats_stoch
-
-    @property
-    def ar_coefficients(self) -> pd.DataFrame:
-        return self.stochastic.ar_coefficients
-
-    @property
     def noise_openings(self) -> pd.DataFrame:
         return self.stochastic.noise_openings
 
     @property
     def fitting_report(self) -> dict:
         return self.stochastic.fitting_report
-
-    @property
-    def inflow_history(self) -> pd.DataFrame:
-        return self.scenario.inflow_history
-
-    @property
-    def correlation(self) -> dict:
-        return self.stochastic.correlation
-
-    @property
-    def inflow_lags_lf(self) -> pl.LazyFrame:
-        return self.simulation.inflow_lags_lf
 
     @property
     def training_metadata(self) -> dict:
@@ -1667,10 +1694,6 @@ class DashboardData:
         run skipped training. Both carry ``software_version``, ``started_at``
         and ``duration_seconds``."""
         return self.metadata.training or self.metadata.simulation
-
-    @property
-    def policy_metadata(self) -> dict:
-        return self.metadata.policy
 
     @property
     def config(self) -> dict:
