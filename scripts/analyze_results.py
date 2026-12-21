@@ -415,7 +415,7 @@ def report_hydro_detail(case_dir: Path, hydro_id: int) -> None:
     avg = stage_values.collect().to_pandas().groupby("stage_id").mean(numeric_only=True)
 
     print(
-        f"  {'Stage':>6s} {'Storage':>10s} {'Inflow':>10s} {'Turbined':>10s} "
+        f"  {'Stage':>6s} {'Storage':>10s} {'IncrInflow':>10s} {'Turbined':>10s} "
         f"{'Spillage':>10s} {'GenMW':>10s} {'InfSlack':>10s} {'WaterVal':>10s}"
     )
     for sid in avg.index[:30]:

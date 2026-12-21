@@ -63,6 +63,10 @@ links are cobre-bridge's.
   `dashboard` and `export dessem` refuse a run output left from an earlier
   conversion of the case** (`case-deck-mismatch`; `dashboard` and `export
   dessem` exit 1). Run novomodelo on the case again.
+- **BREAKING: `compare newave` and `compare novomodelo` name the incremental
+  inflow `incremental_inflow_m3s`** in their files and in `--json`; it was
+  `inflow_m3s`. Update scripts that filter on it. They and `dashboard` keep
+  showing the incremental inflow for runs of novomodelo 0.24.0.
 - **`compare` and `dashboard` read runs of novomodelo 0.24.0 and of earlier
   releases,** and show the total inflow novomodelo writes from 0.24.0 on. In
   chronological stages they show the hours-weighted mean water value and the
@@ -108,6 +112,10 @@ links are cobre-bridge's.
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for
   the fitted model under lognormal residuals. Rerun `dashboard`.
+- **`dashboard` Overview and Energy Balance tabs showed an error in place of
+  their charts on a case without non-controllable sources**, thermals or
+  hydros. They now show the generation of the sources the case has. Rerun
+  `dashboard`.
 
 ## [0.23.2] - 2026-12-09
 

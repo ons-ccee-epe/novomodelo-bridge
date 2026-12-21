@@ -975,6 +975,35 @@ class TestCompareHydrosProductivity:
         assert prod == []  # turbined == 0 on both sides → no productivity row
 
 
+def test_qincruh_is_compared_with_the_incremental_not_the_total_inflow() -> None:
+    from novomodelo_bridge.comparators.newave.results import _compare_hydros
+
+    nw_hydro = pl.DataFrame(
+        {"newave_code": [1], "stage": [9], "variable": ["QINCRUH"], "value": [10.0]}
+    )
+    novomodelo_hydro = pl.DataFrame(
+        {
+            "entity_id": [0],
+            "stage_id": [0],
+            "inflow_m3s": [40.0],
+            "incremental_inflow_m3s": [10.0],
+        }
+    )
+
+    [row] = _compare_hydros(
+        nw_hydro,
+        novomodelo_hydro,
+        {1: "TEST"},
+        {0: {"name": "TEST", "min_storage_hm3": 0.0}},
+    )
+
+    assert (row.variable, row.newave_value, row.novomodelo_value) == (
+        "incremental_inflow_m3s",
+        10.0,
+        10.0,
+    )
+
+
 class TestOverviewCostCharts:
     """Overview thermal-cost (CTERM) and other-costs (COPER − CTERM) charts."""
 

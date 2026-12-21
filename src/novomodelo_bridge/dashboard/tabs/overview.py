@@ -21,7 +21,12 @@ from novomodelo_bridge.dashboard.chart_helpers import (
     compute_cost_summary,
     make_chart_card,
 )
-from novomodelo_bridge.dashboard.data import ScenarioRange, _stage_avg_mw, scan_entity
+from novomodelo_bridge.dashboard.data import (
+    ScenarioRange,
+    _stage_avg_mw,
+    has_output,
+    scan_entity,
+)
 from novomodelo_bridge.dashboard.scenario_batches import reduce_in_scenario_batches
 from novomodelo_bridge.dashboard.tabs import energy_balance, training
 from novomodelo_bridge.novomodelo.readers import novomodelo_software_version
@@ -178,7 +183,7 @@ def _compute_gen_gwh(lf: pl.LazyFrame, weights: ScenarioWeights) -> float:
             return 0.0
         value = result["generation_mwh"][0]
         return float(value) / 1e3 if value is not None else 0.0
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, pl.exceptions.ColumnNotFoundError):
         return 0.0
 
 
@@ -472,14 +477,16 @@ _GENERATION_ENTITIES = {
 
 def _generation_by_stage(data: DashboardData) -> dict[str, pl.LazyFrame]:
     """The ``generation_mwh`` of each source per scenario and stage, summed over
-    its plants and blocks in batches of scenarios."""
+    its plants and blocks in batches of scenarios; a source without output keeps
+    its frame with no columns."""
 
     def of_source(entity: str) -> pl.LazyFrame:
         def summed(scenarios: ScenarioRange) -> pl.LazyFrame:
-            return (
-                scan_entity(data.case_dir, entity, scenarios=scenarios)
-                .group_by("scenario_id", "stage_id")
-                .agg(pl.col("generation_mwh").sum())
+            rows = scan_entity(data.case_dir, entity, scenarios=scenarios)
+            if not has_output(rows):
+                return rows
+            return rows.group_by("scenario_id", "stage_id").agg(
+                pl.col("generation_mwh").sum()
             )
 
         return reduce_in_scenario_batches(

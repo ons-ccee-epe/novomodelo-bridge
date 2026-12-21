@@ -37,6 +37,7 @@ from novomodelo_bridge.dashboard.data import (
     _compute_lp_load,
     _stage_avg_mw,
     entity_name,
+    has_output,
 )
 from novomodelo_bridge.dashboard.scenario_batches import reduce_in_scenario_batches
 from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
@@ -63,6 +64,8 @@ from novomodelo_bridge.ui.html.plotly import (
 from novomodelo_bridge.ui.theme import BUS_COLORS, COLORS, GENERATION_COLORS
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from novomodelo_bridge.dashboard.data import DashboardData, ScenarioRange
 
 # ---------------------------------------------------------------------------
@@ -278,7 +281,7 @@ def _chart_gen_mix_hero(data: DashboardData) -> go.Figure:
         bus_filter=data.non_fictitious_bus_ids,
     )
 
-    stages = sorted(h_gen.keys())
+    stages = sorted({*h_gen, *t_gen, *n_gen}) or sorted(data.stage_hours)
     xlabels = stage_x_labels(stages, data.stage_labels)
     xdates = stage_x_dates(stages, data.stage_dates)
 
@@ -356,7 +359,12 @@ def _bus_stage_avg_mw(
     hours_df: pl.DataFrame,
     weights: ScenarioWeights,
 ) -> pl.DataFrame:
-    """Per-bus stage-average MW of *mwh_col* over *lf*, whose rows carry ``bus_id``."""
+    """Per-bus stage-average MW of *mwh_col* over *lf*, whose rows carry
+    ``bus_id``; no row when *lf* has no output."""
+    if not has_output(lf):
+        return pl.DataFrame(
+            schema={"stage_id": pl.Int32, "bus_id": pl.Int32, "_avg_mw": pl.Float64}
+        )
     return (
         lf.group_by(["scenario_id", "stage_id", "bus_id"])
         .agg(pl.col(mwh_col).sum())
@@ -368,6 +376,18 @@ def _bus_stage_avg_mw(
         .sort("stage_id")
         .collect(engine="streaming")
     )
+
+
+def _with_plant_bus(
+    lf: pl.LazyFrame, plant_key: str, bus_by_plant: Mapping[int, int]
+) -> pl.LazyFrame:
+    """*lf* with the ``bus_id`` of each row's plant, or as it is without output."""
+    if not has_output(lf):
+        return lf
+    buses = pl.LazyFrame(
+        {plant_key: list(bus_by_plant.keys()), "bus_id": list(bus_by_plant.values())}
+    )
+    return lf.join(buses, on=plant_key)
 
 
 def _bus_net_import_mw(
@@ -418,19 +438,7 @@ def _bus_generation_series(
     not from ``data.hydro_bus_map``: a plant split across buses, such as
     Itaipu, generates at each of them, and the map holds one bus per plant.
     """
-    tbus_map = {k: v["bus_id"] for k, v in data.thermal_meta.items()}
-    tbus_df = pl.DataFrame(
-        {
-            "thermal_id": list(tbus_map.keys()),
-            "bus_id": list(tbus_map.values()),
-        }
-    )
-    nbus_df = pl.DataFrame(
-        {
-            "non_controllable_id": list(data.ncs_bus_map.keys()),
-            "bus_id": list(data.ncs_bus_map.values()),
-        }
-    )
+    thermal_bus_map = {k: v["bus_id"] for k, v in data.thermal_meta.items()}
     hours_df = pl.DataFrame(
         {
             "stage_id": list(data.stage_hours.keys()),
@@ -444,13 +452,13 @@ def _bus_generation_series(
         data.scenario_weights,
     )
     t_by_bus = _bus_stage_avg_mw(
-        data.thermals_lf.join(tbus_df.lazy(), on="thermal_id"),
+        _with_plant_bus(data.thermals_lf, "thermal_id", thermal_bus_map),
         "generation_mwh",
         hours_df,
         data.scenario_weights,
     )
     n_by_bus = _bus_stage_avg_mw(
-        data.ncs_lf.join(nbus_df.lazy(), on="non_controllable_id"),
+        _with_plant_bus(data.ncs_lf, "non_controllable_id", data.ncs_bus_map),
         "generation_mwh",
         hours_df,
         data.scenario_weights,

@@ -699,6 +699,13 @@ def test_the_incremental_inflow_chart_is_named_for_what_it_plots() -> None:
     assert "Incremental Inflow" in html
 
 
+def test_the_incremental_inflow_chart_plots_the_incremental_column() -> None:
+    plants = _embedded(_flow_explorer_html(**_FLOW_COLUMNS), "HP")
+
+    assert plants["0"]["inflow_p50"] == [50.0] * 3
+    assert plants["1"]["inflow_p50"] == [51.0] * 3
+
+
 def test_hydro_explorer_clears_a_skipped_optional_chart() -> None:
     html = _flow_explorer_html(**_FLOW_COLUMNS)
 
