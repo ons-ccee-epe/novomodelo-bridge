@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -651,25 +652,28 @@ def _emit_gnl_submarket_repeated(
     )
 
 
-# Phase labels for progress reporting (order matches run_export steps)
-EXPORT_PHASE_LABELS: tuple[str, ...] = (
-    "Reading inputs",
-    "Reading policy checkpoint",
-    "Selecting pools",
-    "Validating premises",
-    "Reading simulation results",
-    "Emitting ECO CSVs",
-    "Building mappings",
-    "Assembling mapcut header",
-    "Writing mapcut",
-    "Assembling cut inputs",
-    "Writing cortdeco",
-    "Cross-checking pair",
-    "Writing infofcf.dat",
-    "Writing ptoper.dat",
-    "Writing content CSVs",
-    "Writing manifest",
-)
+class ExportPhase(StrEnum):
+    """The phases of an export run in order, each valued as the label progress shows."""
+
+    READING_INPUTS = "Reading inputs"
+    READING_POLICY = "Reading policy checkpoint"
+    SELECTING_POOLS = "Selecting pools"
+    VALIDATING_PREMISES = "Validating premises"
+    READING_SIMULATION = "Reading simulation results"
+    EMITTING_ECO_CSVS = "Emitting ECO CSVs"
+    BUILDING_MAPPINGS = "Building mappings"
+    ASSEMBLING_MAPCUT_HEADER = "Assembling mapcut header"
+    WRITING_MAPCUT = "Writing mapcut"
+    ASSEMBLING_CUT_INPUTS = "Assembling cut inputs"
+    WRITING_CORTDECO = "Writing cortdeco"
+    CROSS_CHECKING_PAIR = "Cross-checking pair"
+    WRITING_INFOFCF = "Writing infofcf.dat"
+    WRITING_PTOPER = "Writing ptoper.dat"
+    WRITING_CONTENT_CSVS = "Writing content CSVs"
+    WRITING_MANIFEST = "Writing manifest"
+
+
+EXPORT_PHASE_LABELS: tuple[str, ...] = tuple(phase.value for phase in ExportPhase)
 
 
 @dataclass(frozen=True)
@@ -893,11 +897,11 @@ class _ExportProgress:
     ptoper_rejected: bool = False
 
     @contextmanager
-    def step(self, step_name: str, phase: int) -> Generator[None, None, None]:
-        """Enter *step_name*, report ``EXPORT_PHASE_LABELS[phase]``, log timing."""
+    def step(self, step_name: str, phase: ExportPhase) -> Generator[None, None, None]:
+        """Enter *step_name*, report *phase*'s label, log timing."""
         self.current_step = step_name
         if self.on_phase is not None:
-            self.on_phase(EXPORT_PHASE_LABELS[phase])
+            self.on_phase(phase.value)
         with _log_step(step_name):
             yield
 
@@ -1007,7 +1011,7 @@ def _plan_export(
     progress: _ExportProgress,
 ) -> _ExportPlan:
     """Read the case and its policy, check the premises, and lay out the pair."""
-    with progress.step("read settings-derived inputs", 0):
+    with progress.step("read settings-derived inputs", ExportPhase.READING_INPUTS):
         inputs = read_case_inputs(case_dir)
         case_ids = pair_by_name(
             source.names,
@@ -1020,11 +1024,11 @@ def _plan_export(
             inputs, source.with_case_ids(case_ids)
         )
 
-    with progress.step("read the policy checkpoint", 1):
+    with progress.step("read the policy checkpoint", ExportPhase.READING_POLICY):
         checkpoint = read_policy(case_dir)
         manifest = checkpoint.manifest
 
-    with progress.step("select the trunk pools", 2):
+    with progress.step("select the trunk pools", ExportPhase.SELECTING_POOLS):
         pool_ids = sorted(nodes_by_pool(manifest))
         pools = select_pools(
             checkpoint, pool_ids, include_terminal=settings.include_terminal_pool
@@ -1039,7 +1043,7 @@ def _plan_export(
         _emit_cut_pool_mismatch(trunk_pool_ids, len(pool_ids) - 1)
         terminal_pool_id = pool_ids[-1]
 
-    with progress.step("validate premises", 3):
+    with progress.step("validate premises", ExportPhase.VALIDATING_PREMISES):
         travel_time = travel_time_plants(
             inputs.hydros, source.hydros, source.travel_time_codes, inputs.stages
         )
@@ -1077,7 +1081,7 @@ def _plan_export(
             else ()
         )
 
-    with progress.step("assemble infofcf.dat", 4):
+    with progress.step("assemble infofcf.dat", ExportPhase.READING_SIMULATION):
         infofcf = _build_infofcf(
             case_dir,
             inputs,
@@ -1090,7 +1094,7 @@ def _plan_export(
             gnl_patamar_hours,
         )
 
-    with progress.step("emit ECO CSVs", 5):
+    with progress.step("emit ECO CSVs", ExportPhase.EMITTING_ECO_CSVS):
         if settings.emit_audit_csv:
             emit_eco_csvs(
                 pools,
@@ -1101,7 +1105,7 @@ def _plan_export(
                 settings.include_terminal_pool,
             )
 
-    with progress.step("build mapping quantities", 6):
+    with progress.step("build mapping quantities", ExportPhase.BUILDING_MAPPINGS):
         storage_ids = storage_plant_ids(pools[trunk_pool_ids[0]].slots)
         # A coupling auxiliary plant's storage is held at zero, so leaving its
         # axis out changes no cut's value.
@@ -1141,7 +1145,7 @@ def _plan_export(
             n_patamares=n_patamares,
         )
 
-    with progress.step("assemble mapcut header", 7):
+    with progress.step("assemble mapcut header", ExportPhase.ASSEMBLING_MAPCUT_HEADER):
         signalled_costs = gnl_signalled_costs(
             inputs.stages,
             gnl_thermals,
@@ -1199,7 +1203,7 @@ def _write_validated_pair(
     plan: _ExportPlan, paths: OutputPaths, progress: _ExportProgress
 ) -> tuple[MapcutContents, CortdecoContents]:
     """Write mapcut and cortdeco, then cross-check the pair as read back."""
-    with progress.step("write mapcut", 8):
+    with progress.step("write mapcut", ExportPhase.WRITING_MAPCUT):
         # Deleted before the pair is marked published, so that a failed deletion
         # does not rename the earlier pair to .rejected in `run_export`.
         progress.stale_infofcf_removed = _remove_stale(paths.infofcf)
@@ -1207,7 +1211,7 @@ def _write_validated_pair(
         progress.unvalidated_pair_published = True
         write_mapcut(plan.header, paths.mapcut)
 
-    with progress.step("assemble cut inputs", 9):
+    with progress.step("assemble cut inputs", ExportPhase.ASSEMBLING_CUT_INPUTS):
         cuts = _assemble_cuts(
             plan.pools,
             plan.trunk_pool_ids,
@@ -1220,7 +1224,7 @@ def _write_validated_pair(
             plan.gnl_deliveries,
         )
 
-    with progress.step("write cortdeco", 10):
+    with progress.step("write cortdeco", ExportPhase.WRITING_CORTDECO):
         write_cortdeco(
             cuts,
             paths.cortdeco,
@@ -1228,7 +1232,7 @@ def _write_validated_pair(
             offsets=plan.offsets,
         )
 
-    with progress.step("cross-check the pair", 11):
+    with progress.step("cross-check the pair", ExportPhase.CROSS_CHECKING_PAIR):
         contents = cross_check_pair(paths.mapcut, paths.cortdeco)
         progress.unvalidated_pair_published = False
     return contents
@@ -1530,7 +1534,7 @@ def run_export(
         emit(_mapcut_zero_fields_diagnostic(paths.mapcut.name), logger=_LOG)
         _emit_gnl_reports(plan, source.gnl_thermals, mapcut_contents, cortdeco_contents)
 
-        with progress.step("write infofcf.dat", 12):
+        with progress.step("write infofcf.dat", ExportPhase.WRITING_INFOFCF):
             infofcf = plan.infofcf
             if infofcf.content is None or infofcf.data is None:
                 _emit_infofcf_unwritten(
@@ -1547,7 +1551,7 @@ def run_export(
                     raise
                 _emit_gnl_generation_varies(infofcf.gnl_variation)
 
-        with progress.step("write ptoper.dat", 13):
+        with progress.step("write ptoper.dat", ExportPhase.WRITING_PTOPER):
             ptoper = plan.infofcf.ptoper
             if ptoper is not None:
                 try:
@@ -1559,11 +1563,11 @@ def run_export(
             elif plan.infofcf.data is not None and progress.stale_ptoper_removed:
                 _emit_ptoper_removed(paths)
 
-        with progress.step("write content CSVs", 14):
+        with progress.step("write content CSVs", ExportPhase.WRITING_CONTENT_CSVS):
             if settings.emit_audit_csv:
                 _write_content_csvs(plan, mapcut_contents, cortdeco_contents, paths)
 
-        with progress.step("write export manifest", 15):
+        with progress.step("write export manifest", ExportPhase.WRITING_MANIFEST):
             _write_success_manifest(
                 case_dir,
                 source,
