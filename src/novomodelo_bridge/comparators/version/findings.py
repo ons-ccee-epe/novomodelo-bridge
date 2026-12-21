@@ -73,11 +73,6 @@ _UPPER_BOUND_SUMMARIES: Mapping[str, str] = {
         "data, so it has no final bounds. The comparison judges neither the final "
         "lower bound nor the gap."
     ),
-    "kind-missing": (
-        "The baseline output or the candidate output was written before novomodelo "
-        "0.14 and does not record how its upper bound was computed, so the two "
-        f"upper bounds cannot be told to measure the same thing. {_LOWER_BOUND_ONLY}"
-    ),
     "kind-differs": (
         "The baseline output and the candidate output computed their upper bounds "
         "in different ways: one run estimated its upper bound by simulation and "
@@ -268,8 +263,6 @@ def unavailable_sections(rows: Sequence[Unavailable]) -> Diagnostic | None:
 def _kind_note(output: str, side: FinalBounds | None) -> str:
     if side is None:
         return f"{output}: no training convergence data."
-    if side.kind is None:
-        return f"{output}: the kind of its upper bound is not recorded."
     return f"{output}: upper bound kind {side.kind}."
 
 

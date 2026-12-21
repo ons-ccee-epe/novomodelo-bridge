@@ -9,31 +9,43 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import plotly.graph_objects as go
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 import novomodelo_bridge.dashboard.tabs.energy_balance as energy_balance_mod
+from novomodelo_bridge.dashboard.data import DashboardData
 from novomodelo_bridge.dashboard.tabs.energy_balance import (
+    _aggregate_hydro_column,
+    _aggregate_hydro_column_by_bus,
     _block_weighted_avg_rate,
     _build_metrics_row,
     _bus_generation_series,
     _bus_stage_map,
+    _bus_storage_pct_fig,
+    _bus_useful_volumes,
     _chart_gen_by_bus,
     _chart_gen_mix_hero,
     _compute_total_gwh,
+    _hydro_stage_values,
     _render_deficit_excess,
     _render_hydro_flows,
     _render_ncs_curtailment,
     _render_reservoir_storage,
     _stage_mean_hydro_flows,
+    _system_storage_pct_fig,
     can_render,
     render,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
+from tests.dashboard.conftest import BatchedScans, write_scenario_case
+from tests.novomodelo_output_builders import to_stage_row_layout
 
 # ---------------------------------------------------------------------------
 # Helpers / data factories
@@ -1151,3 +1163,171 @@ def test_render_contains_ncs_curtailment_section() -> None:
     data = _make_mock_data_full()
     html = _render_lightweight(data)
     assert "NCS stub" in html
+
+
+# ---------------------------------------------------------------------------
+# One case in the two row layouts of simulation/hydros
+# ---------------------------------------------------------------------------
+
+
+def _layouts(
+    chronological: bool, columns: Callable[[int, int, int], dict[str, float]]
+) -> dict[str, pl.LazyFrame]:
+    """The same plants 1 and 2, three stages and two blocks, as 0.23 and as 0.24.0
+    write them; *columns* gives the values of (hydro, stage, block)."""
+    old = [
+        {
+            "scenario_id": scenario,
+            "stage_id": stage,
+            "hydro_id": hydro,
+            "block_id": block,
+            **columns(hydro, stage, block),
+        }
+        for scenario in range(2)
+        for stage in range(3)
+        for hydro in (1, 2)
+        for block in range(2)
+    ]
+    new = to_stage_row_layout(old, "chronological" if chronological else "parallel")
+    return {
+        "old": pl.DataFrame(old).lazy(),
+        "new": pl.DataFrame(new, infer_schema_length=None).lazy(),
+    }
+
+
+@pytest.mark.parametrize("chronological", [False, True])
+def test_the_storage_percentages_are_equal_in_both_layouts(chronological: bool) -> None:
+    layouts = _layouts(
+        chronological,
+        lambda hydro, stage, block: {
+            "storage_final_hm3": 40.0 * hydro
+            + 5.0 * stage
+            + (10.0 * block if chronological else 0.0)
+        },
+    )
+    traces = {}
+    for name, hydros_lf in layouts.items():
+        data = _make_mock_data_full(
+            hydro_bus_map={1: 0, 2: 0},
+            hydro_meta={
+                1: {"vol_max": 100.0, "vol_min": 20.0},
+                2: {"vol_max": 200.0, "vol_min": 40.0},
+            },
+        )
+        data.hydros_lf = hydros_lf
+        useful, vol_min = _bus_useful_volumes(data)
+        figures = (
+            _system_storage_pct_fig(data),
+            _bus_storage_pct_fig(data, [0], useful, vol_min),
+        )
+        traces[name] = [
+            (trace.name, tuple(trace.x), tuple(trace.y))
+            for figure in figures
+            for trace in figure.data
+        ]
+
+    assert traces["new"] == traces["old"]
+    assert traces["old"]
+    assert all(len(y) == 3 and None not in y for _, _, y in traces["old"])
+
+
+@pytest.mark.parametrize("chronological", [False, True])
+def test_the_hydro_stage_means_are_equal_in_both_layouts(chronological: bool) -> None:
+    def columns(hydro: int, stage: int, block: int) -> dict[str, float]:
+        drift = 0.5 * block if chronological else 0.0
+        return {
+            "evaporation_m3s": 2.0 * hydro + stage + drift,
+            "evaporation_violation_pos_m3s": 0.1 * hydro + drift,
+            "turbined_slack_m3s": hydro * (block + 1.0),
+        }
+
+    names = list(columns(1, 0, 0))
+    means = {}
+    for by_bus in (False, True):
+        for layout, hydros_lf in _layouts(chronological, columns).items():
+            data = _make_mock_data(hydro_bus_map={1: 0, 2: 1})
+            data.hydros_lf = hydros_lf
+            data.bh_df = pl.DataFrame(
+                {
+                    "stage_id": [0, 0, 1, 1, 2, 2],
+                    "block_id": [0, 1] * 3,
+                    "_bh": [100.0, 300.0] * 3,
+                }
+            )
+            frame = _stage_mean_hydro_flows(data, names, by_bus=by_bus)
+            means[(by_bus, layout)] = frame.sort(frame.columns[: 3 if by_bus else 2])
+
+    for by_bus in (False, True):
+        old, new = means[(by_bus, "old")], means[(by_bus, "new")]
+        assert new.columns == old.columns
+        for column in names:
+            assert new[column].to_list() == pytest.approx(
+                old[column].to_list(), rel=1e-9
+            )
+        assert all(value != 0 for value in old["evaporation_m3s"].to_list())
+
+
+@pytest.mark.parametrize("layout", ["old", "new"])
+def test_a_stage_without_hours_is_a_gap_in_the_sums_of_both_layouts(
+    layout: str,
+) -> None:
+    hydros_lf = _layouts(
+        False, lambda hydro, stage, block: {"turbined_slack_m3s": hydro * (block + 1.0)}
+    )[layout]
+    data = _make_mock_data(hydro_bus_map={1: 0, 2: 1})
+    data.hydros_lf = hydros_lf
+    data.bh_df = pl.DataFrame(
+        {"stage_id": [0, 0], "block_id": [0, 1], "_bh": [100.0, 300.0]}
+    )
+    stage = _hydro_stage_values(data, ["turbined_slack_m3s"], weighted=True)
+
+    frames = [
+        _stage_mean_hydro_flows(data, ["turbined_slack_m3s"], by_bus=False),
+        _stage_mean_hydro_flows(data, ["turbined_slack_m3s"], by_bus=True),
+        _aggregate_hydro_column(stage, "turbined_slack_m3s"),
+        _aggregate_hydro_column_by_bus(data, stage, "turbined_slack_m3s"),
+    ]
+
+    for frame in frames:
+        by_stage = frame.group_by("stage_id").agg(pl.col("turbined_slack_m3s").max())
+        values = dict(
+            zip(by_stage["stage_id"], by_stage["turbined_slack_m3s"], strict=True)
+        )
+        assert values[0] is not None
+        assert values[1] is None
+        assert values[2] is None
+
+
+def test_the_hydro_stage_values_are_reduced_one_batch_of_scenarios_at_a_time(
+    tmp_path: Path, batched_scans: BatchedScans, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = DashboardData.load(write_scenario_case(tmp_path, weighted=False))
+    columns = ["storage_final_hm3", "turbined_m3s"]
+    hours = data.bh_df.rename({"_bh": "hours"})
+    reduced: list[list[int]] = []
+    stage_level_rows = energy_balance_mod.stage_level_rows
+
+    def reduce_batch(
+        rows: pl.LazyFrame,
+        entity: str,
+        columns: list[str],
+        block_hours: pl.DataFrame | None,
+    ) -> pl.LazyFrame:
+        scenarios = rows.select("scenario_id").unique().collect()["scenario_id"]
+        reduced.append(sorted(scenarios))
+        return stage_level_rows(rows, entity, columns, block_hours)
+
+    monkeypatch.setattr(energy_balance_mod, "stage_level_rows", reduce_batch)
+
+    batched = _hydro_stage_values(data, columns, weighted=True).collect()
+
+    assert reduced == [
+        [s for s in range(7) if (lo is None or s >= lo) and (hi is None or s < hi)]
+        for lo, hi in batched_scans.ranges
+    ]
+    assert_frame_equal(
+        batched,
+        stage_level_rows(data.hydros_lf, "hydro_id", columns, hours).collect(),
+        rel_tol=1e-9,
+        abs_tol=1e-9,
+    )

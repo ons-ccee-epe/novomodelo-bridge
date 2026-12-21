@@ -106,7 +106,7 @@ class TestReduceInScenarioBatches:
             abs_tol=1e-9,
         )
 
-    def test_a_batch_that_sums_its_blocks_in_reverse_gives_other_weighted_bands(
+    def test_a_batch_that_sums_its_blocks_in_reverse_gives_the_same_weighted_bands(
         self,
     ) -> None:
         case = tied_scenarios()
@@ -119,13 +119,14 @@ class TestReduceInScenarioBatches:
         )
 
         whole = _scenario_means(case)
-        with pytest.raises(AssertionError):
-            assert_frame_equal(
-                _bands(case, reordered, uniform=False),
-                _bands(case, whole, uniform=False),
-                rel_tol=1e-9,
-                abs_tol=1e-9,
-            )
+        keys = ["scenario_id", "stage_id", "hydro_id"]
+        assert not reordered.collect().sort(keys).equals(whole.collect().sort(keys))
+        assert_frame_equal(
+            _bands(case, reordered, uniform=False),
+            _bands(case, whole, uniform=False),
+            rel_tol=1e-9,
+            abs_tol=1e-9,
+        )
 
     @pytest.mark.parametrize(
         ("row_budget", "expected"),

@@ -110,9 +110,9 @@ class TestFinalBounds:
         assert result.iteration == 1
 
     def test_a_null_upper_bound_is_kept_as_none(self) -> None:
-        result = final_bounds(_final(10.0, None, None))
+        result = final_bounds(_final(10.0, None))
 
-        assert result == FinalBounds(1, 10.0, None, None)
+        assert result == FinalBounds(1, 10.0, None, "statistical")
 
     def test_a_non_finite_upper_bound_is_kept_as_read(self) -> None:
         result = final_bounds(_final(10.0, math.nan))
@@ -134,11 +134,10 @@ class TestFinalBounds:
 
 
 class TestUbComparabilityConstant:
-    def test_the_seven_reasons_in_their_pinned_order(self) -> None:
+    def test_the_six_reasons_in_their_pinned_order(self) -> None:
         assert UB_COMPARABILITY == (
             "comparable",
             "bounds-missing",
-            "kind-missing",
             "kind-differs",
             "risk-averse",
             "risk-unknown",
@@ -160,19 +159,12 @@ class TestClassifyUpperBound:
 
         assert _compare(baseline, candidate).comparability == "bounds-missing"
 
-    def test_an_all_null_frame_is_bounds_missing_never_kind_missing(self) -> None:
+    def test_an_all_null_frame_is_bounds_missing(self) -> None:
         all_null = _frame([None], [None], None)
 
         result = _compare(all_null, _final(1000.0, 1005.0))
 
         assert result.comparability == "bounds-missing"
-
-    def test_a_null_kind_on_either_side_is_kind_missing(self) -> None:
-        with_kind = _final(1000.0, 1005.0)
-        without_kind = _final(1000.0, 1005.0, None)
-
-        assert _compare(without_kind, with_kind).comparability == "kind-missing"
-        assert _compare(with_kind, without_kind).comparability == "kind-missing"
 
     def test_a_null_upper_bound_std_is_no_reason(self) -> None:
         exact = _final(1000.0, 1000.0, "exact")
@@ -287,18 +279,6 @@ class TestClassifyUpperBound:
         assert _compare(bad, good).comparability == "bound-nonpositive"
         assert _compare(good, bad).comparability == "bound-nonpositive"
 
-    def test_bounds_missing_precedes_kind_missing(self) -> None:
-        result = _compare(_EMPTY, _final(1000.0, 1005.0, None))
-
-        assert result.comparability == "bounds-missing"
-
-    def test_kind_missing_precedes_kind_differs_and_risk(self) -> None:
-        result = _compare(
-            _final(1000.0, 1005.0, None), _final(1000.0, 1008.0), {0: 0.35}, None
-        )
-
-        assert result.comparability == "kind-missing"
-
     def test_kind_differs_precedes_risk_averse(self) -> None:
         result = _compare(
             _final(1000.0, 1005.0, "statistical"),
@@ -358,14 +338,6 @@ class TestRiskMeasuresDiffer:
         assert risk_measures_differ({1: weight}, {1: 0.35}) is False
         assert risk_measures_differ({1: 0.35}, {1: weight}) is False
         assert risk_measures_differ({}, {1: weight}) is False
-
-    def test_it_is_true_under_kind_missing_when_the_weights_differ(self) -> None:
-        result = _compare(
-            _final(1000.0, 1005.0, None), _final(1000.0, 1008.0), {}, {1: 0.35}
-        )
-
-        assert result.comparability == "kind-missing"
-        assert result.risk_measures_differ is True
 
     def test_it_is_true_under_kind_differs_when_the_weights_differ(self) -> None:
         result = _compare(
@@ -497,13 +469,6 @@ class TestRowsUnderEachReason:
     @pytest.mark.parametrize(
         ("baseline", "candidate", "baseline_risk", "candidate_risk", "reason"),
         [
-            (
-                _final(1000.0, 1005.0, None),
-                _final(1000.0, 1008.0),
-                {},
-                {},
-                "kind-missing",
-            ),
             (
                 _final(1000.0, 1005.0, "statistical"),
                 _final(1000.0, 1008.0, "exact"),

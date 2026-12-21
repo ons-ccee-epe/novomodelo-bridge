@@ -66,7 +66,18 @@ links are cobre-bridge's.
 - **BREAKING: `compare newave` and `compare novomodelo` name the incremental
   inflow `incremental_inflow_m3s`** in their files and in `--json`; it was
   `inflow_m3s`. Update scripts that filter on it. They and `dashboard` keep
-  showing the incremental inflow for runs of the next novomodelo release.
+  showing the incremental inflow for runs of novomodelo 0.24.0.
+- **`dashboard`, `compare decomp` and `compare novomodelo` take the percentile
+  bands of a case with scenario probabilities as novomodelo does in
+  `output/simulation/statistics/`.** The bands change, and no longer differ
+  between two runs of the case. Rerun the command.
+- **`compare` and `dashboard` read runs of novomodelo 0.24.0 and of earlier
+  releases,** and show the total inflow novomodelo writes from 0.24.0 on. In
+  chronological stages they show the hours-weighted mean water value and the
+  storage at the end of the stage.
+- **The system inflow charts of `compare` and of the stochastic tab of
+  `dashboard` are now labelled "Total Incremental Inflow",** the quantity they
+  already added up.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
@@ -87,6 +98,10 @@ links are cobre-bridge's.
 - **`dashboard` no longer reads `output/policy` or shows Policy states in the
   Overview tab**: reading the policy's cuts got it killed for lack of memory on
   a case with a large `output/policy`.
+- **`compare novomodelo` no longer reports `kind-missing` as the upper-bound
+  comparability** in `report.html` and `comparison.json`. An output whose
+  `output/training/convergence.parquet` does not record how its upper bound was
+  computed is now reported unreadable, and its final bounds count as missing.
 
 ### Fixed
 
@@ -98,9 +113,6 @@ links are cobre-bridge's.
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
   only from its first machine's entry; reconvert and rerun novomodelo.
-- **`dashboard`, `compare decomp` and `compare novomodelo` give the same
-  percentile bands on every run of a case with scenario probabilities**: they
-  could differ between two runs of the same case. Rerun the command.
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for

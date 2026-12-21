@@ -112,7 +112,6 @@ _MANIFEST_KEYS = [
 _COMPARABILITY = (
     "comparable",
     "bounds-missing",
-    "kind-missing",
     "kind-differs",
     "risk-averse",
     "risk-unknown",

@@ -35,6 +35,10 @@ from novomodelo_bridge.comparators.charts.costs import (
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
 from novomodelo_bridge.comparators.export import write_artifacts
 from novomodelo_bridge.comparators.manifest import ComparisonManifest
+from novomodelo_bridge.comparators.newave.results import (
+    _compare_hydros,
+    _novomodelo_hydro,
+)
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
 from novomodelo_bridge.comparators.verdict import build_compare_verdict
 from novomodelo_bridge.core.agreement import ENTITY_GROUPS, VARIABLE_LABELS
@@ -45,6 +49,11 @@ from tests.dashboard.test_chart_helpers import (
     _report_fixture_results,
 )
 from tests.golden_utils import _strip_chart_id
+from tests.novomodelo_output_builders import (
+    to_stage_row_layout,
+    write_sim_entity_partition,
+    write_stages_json,
+)
 
 _NW_DIR = Path("/fake/nw")
 _NOVOMODELO_DIR = Path("/fake/novomodelo")
@@ -345,6 +354,66 @@ def test_report_html_decomp_label_sha256() -> None:
     digest = hashlib.sha256(_strip_chart_id(html).encode("utf-8")).hexdigest()
 
     assert digest == _REPORT_DECOMP_SHA256
+
+
+def test_incremental_inflow_is_compared_with_qincruh() -> None:
+    nw_hydro = pl.DataFrame(
+        {
+            "newave_code": [1],
+            "stage": [1],
+            "variable": ["QINCRUH"],
+            "value": [600.0],
+        }
+    )
+    novomodelo_hydro = pl.DataFrame(
+        {
+            "entity_id": [0],
+            "stage_id": [0],
+            "total_inflow_m3s": [5100.0],
+            "incremental_inflow_m3s": [600.0],
+        }
+    )
+
+    results = _compare_hydros(
+        nw_hydro,
+        novomodelo_hydro,
+        {1: "TEST"},
+        {0: {"name": "TEST", "min_storage_hm3": 0.0}},
+    )
+
+    assert [(r.variable, r.novomodelo_value) for r in results] == [
+        ("incremental_inflow_m3s", 600.0)
+    ]
+
+
+def test_the_newave_hydro_frame_has_one_total_inflow_column(tmp_path: Path) -> None:
+    write_stages_json(tmp_path, {0: [(0, 100.0)]})
+    out = tmp_path / "output"
+    write_sim_entity_partition(
+        out,
+        "hydros",
+        0,
+        to_stage_row_layout(
+            [
+                {
+                    "scenario_id": 0,
+                    "stage_id": 0,
+                    "block_id": 0,
+                    "hydro_id": hydro,
+                    "outflow_m3s": 30.0,
+                    "incremental_inflow_m3s": 5.0,
+                    "total_inflow_m3s": 7.0,
+                }
+                for hydro in (0, 1)
+            ],
+            "parallel",
+        ),
+    )
+
+    frame = _novomodelo_hydro(out)
+
+    assert frame.columns.count("total_inflow_m3s") == 1
+    assert not [c for c in frame.columns if c.endswith("_right")]
 
 
 def test_report_title_element_for_both_labels() -> None:

@@ -43,6 +43,7 @@ from novomodelo_bridge.novomodelo.hydro_derived import (
     prefilling_targets,
     with_pumped_flows,
     with_realized_slack_flows,
+    written_total_inflow,
 )
 from novomodelo_bridge.novomodelo.plant_bounds import (
     PlantBounds,
@@ -72,6 +73,7 @@ from novomodelo_bridge.novomodelo.readers import (
     scan_simulation_entity,
     split_plant_row,
 )
+from novomodelo_bridge.novomodelo.row_layout import has_stage_rows
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
 
 logger = logging.getLogger(__name__)
@@ -657,7 +659,10 @@ def load_temporal_context(case_dir: Path) -> TemporalContext:
     if pg_rate is not None:
         discount_rate = float(pg_rate)
     if config_problem is not None:
-        effect = "the Plant Explorer shows no total inflow."
+        effect = (
+            "the Plant Explorer shows no total inflow for a run older than "
+            "Novomodelo 0.24.0."
+        )
         if pg_rate is None:
             effect = f"the Overview shows a 0.0% discount rate, and {effect}"
         emit(
@@ -823,6 +828,9 @@ class HydroFlowInputs:
     # Columns: ["stage_id", "hydro_id", "withdrawal_m3s"]; None when the rows
     # get no realized withdrawal.
     withdrawal_targets: pl.DataFrame | None
+    # True when the rows have ``total_inflow_m3s``, the total inflow novomodelo
+    # wrote; the fields above that derive the total are then unused.
+    written_inflow: bool = False
 
 
 def load_hydro_flow_inputs(
@@ -840,7 +848,10 @@ def load_hydro_flow_inputs(
     plants = read_novomodelo_hydros(output_dir)
     schema = hydros_lf.collect_schema()
     inflow_method = temporal.inflow_method
-    if not plants or not {*_FLOW_KEYS, "hydro_id"} <= set(schema.names()):
+    names = set(schema.names())
+    has_flow_keys = {*_FLOW_KEYS, "hydro_id"} <= names
+    written_inflow = has_flow_keys and "total_inflow_m3s" in names
+    if written_inflow or not plants or not has_flow_keys:
         inflow_method = None
 
     plant_ids = {plant["id"] for plant in plants}
@@ -862,6 +873,7 @@ def load_hydro_flow_inputs(
         stages=stages,
         past_defluences=past_defluences,
         withdrawal_targets=_effective_withdrawal_targets(case_dir, plants, schema),
+        written_inflow=written_inflow,
     )
 
 
@@ -932,26 +944,32 @@ def _with_total_inflow(
     hydros_lf: pl.LazyFrame, inputs: HydroFlowInputs
 ) -> pl.LazyFrame:
     """*hydros_lf* with ``total_inflow_m3s``, each plant's total inflow per
-    scenario and stage (see :func:`plant_total_inflow`), on every block row of
-    the stage.
+    scenario and stage, on every row of the stage.
 
-    *hydros_lf* as it is, with no new column, when the run's inflow
-    non-negativity method is unknown, the case holds no plant, or the rows lack
-    the columns to join on. A plant below a travel time reads null when a stage
-    has no start or end date.
+    A run with ``total_inflow_m3s`` takes the total novomodelo wrote
+    (see :func:`written_total_inflow`); an older run's is derived (see
+    :func:`plant_total_inflow`). *hydros_lf* as it is, with no new column, when
+    that run's inflow non-negativity method is unknown, the case holds no plant,
+    or the rows lack the columns to join on. A plant below a travel time reads
+    null when a stage has no start or end date.
     """
-    if inputs.inflow_method is None:
-        return hydros_lf
     schema = hydros_lf.collect_schema()
     keys = ["scenario_id", "stage_id", "hydro_id"]
-    totals = plant_total_inflow(
-        hydros_lf,
-        inputs.block_hours,
-        inputs.plants,
-        inflow_method=inputs.inflow_method,
-        stages=inputs.stages,
-        past_defluences=inputs.past_defluences,
-    ).with_columns(pl.col(key).cast(schema[key]) for key in keys)
+    if inputs.written_inflow:
+        totals = written_total_inflow(hydros_lf, inputs.block_hours)
+        hydros_lf = hydros_lf.drop("total_inflow_m3s")
+    elif inputs.inflow_method is None:
+        return hydros_lf
+    else:
+        totals = plant_total_inflow(
+            hydros_lf,
+            inputs.block_hours,
+            inputs.plants,
+            inflow_method=inputs.inflow_method,
+            stages=inputs.stages,
+            past_defluences=inputs.past_defluences,
+        )
+    totals = totals.with_columns(pl.col(key).cast(schema[key]) for key in keys)
     return hydros_lf.join(totals, on=keys, how="left")
 
 
@@ -963,8 +981,9 @@ def _with_realized_withdrawal(
     negative water-balance slack (see :func:`with_realized_slack_flows`).
 
     The slacks fold on a frame of the row keys and the withdrawal only, so
-    ``evaporation_m3s`` stays the scheduled one. *hydros_lf* as it is, with no
-    new column, without *targets*.
+    ``evaporation_m3s`` stays the scheduled one. A file with the stage row holds
+    the slacks on that row, so the withdrawal is null on its block rows.
+    *hydros_lf* as it is, with no new column, without *targets*.
     """
     if targets is None:
         return hydros_lf
@@ -974,7 +993,11 @@ def _with_realized_withdrawal(
             targets.lazy(), on=["stage_id", "hydro_id"], how="left"
         )
     ).select(*keys, "withdrawal_m3s")
-    return hydros_lf.join(realized, on=keys, how="left")
+    if has_stage_rows(hydros_lf):
+        realized = realized.with_columns(
+            pl.when(pl.col("block_id").is_null()).then(pl.col("withdrawal_m3s"))
+        )
+    return hydros_lf.join(realized, on=keys, how="left", nulls_equal=True)
 
 
 def with_derived_hydro_flows(
