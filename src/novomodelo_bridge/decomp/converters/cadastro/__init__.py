@@ -104,6 +104,9 @@ from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
     StageVolume as StageVolume,
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    declared_storage_range as declared_storage_range,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
     monthly_reference_volumes as monthly_reference_volumes,
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (

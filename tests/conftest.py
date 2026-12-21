@@ -739,8 +739,9 @@ def write_dated_cotvol_findings_copy(dst: Path) -> Path:
       from 2244.02 to 2260.00 hm³, a level whose cota lies about 0.045 m above
       the ``COTVOL`` level on stages 0-1;
     - a ``COTVOL`` added for ITUTINGA (2), 885.00 m from ``MAR 3 2026`` and
-      886.00 m from ``ABR 1 2026``, and one for ESTREITO (8), 122.00 m from
-      ``MAR 1 2026``. Both plants have ``hidr.dat`` minimum volume equal to
+      886.00 m from ``ABR 1 2026``, and one for ESTREITO (8), 620.00 m from
+      ``MAR 1 2026``, above its tailrace so that ``novomodelo.io.validate``
+      accepts the copy. Both plants have ``hidr.dat`` minimum volume equal to
       maximum, so the conversion does not follow these levels: ITUTINGA's
       differ from its first stage's on stages 2-3, ESTREITO's is the same on
       every stage.
@@ -774,7 +775,7 @@ def write_dated_cotvol_findings_copy(dst: Path) -> Path:
         for code, month, level in (
             (2, "MAR  3 2026", 885.0),
             (2, "ABR  1 2026", 886.0),
-            (8, "MAR  1 2026", 122.0),
+            (8, "MAR  1 2026", 620.0),
         )
         for ordem in range(1, 6)
     ]

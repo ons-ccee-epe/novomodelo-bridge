@@ -3,7 +3,8 @@
 Covers the three scalar mnemonics (``PROESP``/``PERHID``/``JUSMED``, flowing
 through the existing scalar-override machinery), the ``COTVOL`` polynomial
 (the fifth, multi-row-per-plant shape, via ``_read_polynomial_overrides``),
-the plants a dated ``COTVOL`` selects under the cadastro range precondition,
+the plants whose ``AC`` sets their level (a ``COTVOL``, or ``VOLMIN`` equal
+to ``VOLMAX``) under the cadastro range precondition,
 and the resulting per-stage, full-range equivalent productivity
 (``_equivalent_productivity_mw_per_m3s``) both ``convert_energy_
 productivity`` and ``convert_hydro_group_availability`` consume. Tier-1
@@ -340,7 +341,7 @@ def test_cotvol_out_of_horizon_reported_not_dropped() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The plants a dated AC COTVOL selects, and the range precondition.
+# The plants whose AC sets their level, and the range precondition.
 # ---------------------------------------------------------------------------
 
 
@@ -362,10 +363,10 @@ def _cotvol_rows(code: int, mes: str | float, ano: float) -> pd.DataFrame:
 
 
 def test_dated_cotvol_with_reference_volume_in_range_is_selected() -> None:
-    """``MAR`` precedes the July horizon, so it resolves to stage 0 exactly
-    like a blank ``mes``, yet it is dated; ``volume_referencia`` at
-    ``volume_maximo`` is inside the range. A reservoir is selected too: the
-    selection reads the ``AC``, not ``tipo_regulacao``."""
+    """``MAR`` precedes the July horizon, so it resolves to stage 0;
+    ``volume_referencia`` at ``volume_maximo`` is inside the range. A
+    reservoir is selected too: the selection reads the ``AC``, not
+    ``tipo_regulacao``."""
     hidr = _hidr_frame(
         {1: _plant_row(vmin=100.0, vmax=200.0, tipo_regulacao="M", vref=200.0)}
     )
@@ -389,7 +390,7 @@ def test_reference_volume_within_float_noise_of_the_range_is_inside(
     assert effective.stage_level_codes == frozenset({1})
 
 
-def test_undated_cotvol_selects_nothing_but_still_overrides_the_polynomial() -> None:
+def test_undated_cotvol_selects_the_plant() -> None:
     hidr = _hidr_frame(
         {
             135: _plant_row(
@@ -401,12 +402,12 @@ def test_undated_cotvol_selects_nothing_but_still_overrides_the_polynomial() -> 
 
     effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
 
-    assert 135 not in effective.stage_level_codes
-    assert 135 not in effective.stage_level_excluded
+    assert effective.stage_level_codes == frozenset({135})
+    assert effective.stage_level_excluded == {}
     assert effective.cota_polynomial(135, 0) == (90.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def test_runofriver_volmin_equal_to_volmax_without_cotvol_selects_nothing() -> None:
+def test_runofriver_volmin_equal_to_volmax_without_cotvol_selects_the_plant() -> None:
     hidr = _hidr_frame(
         {1: _plant_row(vmin=100.0, vmax=200.0, tipo_regulacao="D", vref=150.0)}
     )
@@ -427,6 +428,66 @@ def test_runofriver_volmin_equal_to_volmax_without_cotvol_selects_nothing() -> N
 
     assert effective.value(1, "volume_minimo", 2) == 150.0
     assert effective.value(1, "volume_maximo", 2) == 150.0
+    assert effective.stage_level_codes == frozenset({1})
+    assert effective.stage_level_excluded == {}
+
+
+def _volume_rows(rows: list[tuple[int, float, str]]) -> pd.DataFrame:
+    """An ``AC VOLMIN`` or ``AC VOLMAX`` frame of ``(code, volume hm³, mes)``
+    rows, every one in 2026."""
+    return pd.DataFrame(
+        [
+            {
+                "codigo_usina": code,
+                "volume": volume,
+                "mes": mes,
+                "semana": float("nan"),
+                "ano": 2026.0,
+            }
+            for code, volume, mes in rows
+        ]
+    )
+
+
+def test_only_a_single_level_or_a_cotvol_selects_a_plant() -> None:
+    """Plant 1 carries ``AC VOLMIN`` alone, at its ``volume_maximo``; plant 2
+    an operating range, ``VOLMIN = 100`` below ``VOLMAX = 1200``; plant 3
+    ``VOLMIN = VOLMAX`` from the August stage 2 only."""
+    hidr = _hidr_frame(
+        {code: _plant_row(vmin=100.0, vmax=1500.0, vref=1000.0) for code in (1, 2, 3)}
+    )
+    dadger = _FakeDadger(
+        {
+            ACVOLMIN: _volume_rows(
+                [(1, 1500.0, ""), (2, 100.0, ""), (3, 800.0, "AGO")]
+            ),
+            ACVOLMAX: _volume_rows([(2, 1200.0, ""), (3, 800.0, "AGO")]),
+        }
+    )
+
+    effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert effective.value(1, "volume_minimo", 0) == effective.value(
+        1, "volume_maximo", 0
+    )
+    assert [effective.value(3, "volume_minimo", s) for s in range(3)] == [
+        100.0,
+        100.0,
+        800.0,
+    ]
+    assert effective.stage_level_codes == frozenset({3})
+    assert effective.stage_level_excluded == {}
+
+
+def test_cotvol_swapping_in_a_non_constant_polynomial_selects_nothing() -> None:
+    hidr = _hidr_frame({1: _plant_row(vmin=100.0, vmax=200.0, vref=200.0)})
+    rows = _cotvol_rows(1, "AGO", 2026.0)
+    rows.loc[rows["ordem"] == 2, "coeficiente"] = 0.1
+    dadger = _FakeDadger({ACCOTVOL: rows})
+
+    effective, _ = build_effective_cadastro(dadger, hidr, _calendar())
+
+    assert effective.cota_polynomial(1, 2) == (90.0, 0.1, 0.0, 0.0, 0.0)
     assert effective.stage_level_codes == frozenset()
     assert effective.stage_level_excluded == {}
 
@@ -442,6 +503,7 @@ def test_cotvol_dated_past_the_horizon_selects_nothing_and_stays_reported() -> N
     assert OutOfHorizon(1, "cota_volume", 10, 2026) in report.out_of_horizon
 
 
+@pytest.mark.parametrize("tipo_regulacao", ["D", "M"])
 @pytest.mark.parametrize(
     ("vmin", "vmax", "vref", "cause"),
     [
@@ -451,10 +513,10 @@ def test_cotvol_dated_past_the_horizon_selects_nothing_and_stays_reported() -> N
     ],
 )
 def test_dated_cotvol_failing_the_range_precondition_is_excluded_with_its_cause(
-    vmin: float, vmax: float, vref: float, cause: str
+    vmin: float, vmax: float, vref: float, cause: str, tipo_regulacao: str
 ) -> None:
     hidr = _hidr_frame(
-        {1: _plant_row(vmin=vmin, vmax=vmax, tipo_regulacao="D", vref=vref)}
+        {1: _plant_row(vmin=vmin, vmax=vmax, tipo_regulacao=tipo_regulacao, vref=vref)}
     )
     dadger = _FakeDadger({ACCOTVOL: _cotvol_rows(1, "AGO", 2026.0)})
 
@@ -464,17 +526,18 @@ def test_dated_cotvol_failing_the_range_precondition_is_excluded_with_its_cause(
     assert 1 not in effective.stage_level_codes
 
 
-def test_mini_deck_selects_its_dated_cotvol_plants(
+def test_the_mini_deck_selects_every_plant_whose_ac_sets_its_level(
     decomp_mini_case: DecompCase,
 ) -> None:
     """The deck's dated ``AC COTVOL`` plants (JIRAU, STO ANTONIO, BELO MONTE,
-    PIMENTAL) all hold ``volume_referencia`` in range; the locked reservoirs
-    135 and 311 carry an undated ``COTVOL`` and stay out."""
+    PIMENTAL) and the reservoirs 135 and 311, held by an undated ``COTVOL``
+    and ``VOLMIN = VOLMAX``, all hold ``volume_referencia`` in range; 34,
+    with ``AC VOLMIN`` alone, stays out."""
     effective, _ = build_effective_cadastro(
         decomp_mini_case.dadger, decomp_mini_case.hidr, decomp_mini_case.calendar
     )
 
-    assert effective.stage_level_codes == frozenset({285, 287, 288, 314})
+    assert effective.stage_level_codes == frozenset({135, 285, 287, 288, 311, 314})
     assert effective.stage_level_excluded == {}
 
 

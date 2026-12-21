@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
-from novomodelo_bridge.core.tolerances import relative_tolerance
+from novomodelo_bridge.core.tolerances import floats_differ, relative_tolerance
 from novomodelo_bridge.decomp.converters.cadastro.overrides import (
     AcRegisters,
     DiversionChannel,
@@ -34,11 +34,6 @@ from novomodelo_bridge.decomp.converters.cadastro.overrides import (
     _read_machine_set_overrides,
     _read_polynomial_overrides,
     _read_scalar_overrides,
-    ac_frame,
-)
-from novomodelo_bridge.decomp.converters.cadastro.stage_resolution import (
-    _parse_month,
-    resolve_effective_stage,
 )
 
 #: The ``hidr.dat`` evaporation coefficient column of each calendar month,
@@ -70,13 +65,14 @@ class EffectiveCadastro:
     *stage_varying* has no override and falls through to *base* for every
     stage.
 
-    ``stage_level_codes`` is the one selection of the plants whose ``AC
-    COTVOL`` is treated stage by stage, whatever their ``tipo_regulacao``: an
-    in-horizon ``COTVOL`` with a non-blank date, and a base range with
-    ``volume_minimo < volume_maximo`` that holds ``volume_referencia``.
-    ``stage_level_excluded`` maps each plant with such a ``COTVOL`` whose base
-    range fails that precondition to the cause; it keeps the base treatment
-    and the caller reports it. The two key sets are disjoint.
+    ``stage_level_codes`` is the one selection of the plants treated stage by
+    stage, whatever their ``tipo_regulacao``: a plant whose ``AC`` sets its
+    level at some stage, a ``COTVOL`` (:func:`_ac_cotvol_cota`) or ``VOLMIN``
+    equal to ``VOLMAX`` (:func:`_ac_level_hm3`), and whose base range has
+    ``volume_minimo < volume_maximo`` and holds ``volume_referencia``.
+    ``stage_level_excluded`` maps each plant whose ``AC`` sets its level but
+    whose base range fails that precondition to the cause; it keeps the base
+    treatment and the caller reports it. The two key sets are disjoint.
     """
 
     base: pd.DataFrame
@@ -115,10 +111,6 @@ class EffectiveCadastro:
         if key in self.stage_varying:
             return list(self.stage_varying[key])
         return [float(self.base.loc[code, param])] * self.n_stages
-
-    def is_stage_varying(self, code: int, param: str) -> bool:
-        """Whether *param* for plant *code* carries at least one override."""
-        return (code, param) in self.stage_varying
 
     def plant_names(self) -> dict[int, str]:
         """Every plant's ``nome_usina`` by plant code, without padding."""
@@ -304,14 +296,16 @@ def storage_envelope(effective: EffectiveCadastro, code: int) -> tuple[float, fl
     the single-point collapse ``(vol_ref, vol_ref)`` at every stage, so its
     envelope collapses to that same point; every ``M``/``S`` plant is
     unchanged. This is the envelope the entity ``reservoir`` block
-    declares as its default storage bounds;
+    declares as its default storage bounds
+    (:func:`~novomodelo_bridge.decomp.converters.cadastro.stage_volume.declared_storage_range`);
     :func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds` emits a
     per-stage override wherever a stage's effective bounds differ from it.
-    A plant in :attr:`EffectiveCadastro.stage_level_codes` (dated ``AC
-    COTVOL``) is the exception: its ``reservoir`` block declares the base
-    ``(volume_minimo, volume_maximo)`` range instead, and that emitter holds
-    its storage at ``volume_referencia`` with a ``storage-lock`` contribution
-    at every stage.
+    A plant in :attr:`EffectiveCadastro.stage_level_codes` declares it
+    widened out to its stage volumes when a reservoir, and its base
+    ``(volume_minimo, volume_maximo)`` range widened likewise when
+    run-of-river; that emitter holds a run-of-river one at
+    ``volume_referencia`` with a ``storage-lock`` contribution at every stage,
+    and a reservoir at each stage's effective range.
     """
     ranges = [
         effective_storage_range(effective, code, stage_index)
@@ -667,32 +661,68 @@ def _evaporation_series(
     return series
 
 
+def _ac_cotvol_cota(
+    base_polynomial: Sequence[float], polynomial: Sequence[float]
+) -> float | None:
+    """The forebay cota (m) an ``AC COTVOL`` in force sets at a stage whose
+    effective volume→cota polynomial is *polynomial*: its constant, when it is
+    a constant other than *base_polynomial*. ``None`` otherwise: an ``AC
+    COTVOL`` that swaps in another non-constant polynomial sets no level."""
+    if tuple(polynomial) == tuple(base_polynomial) or any(
+        c != 0.0 for c in polynomial[1:]
+    ):
+        return None
+    return polynomial[0]
+
+
+def _ac_level_hm3(
+    volume_minimo: Sequence[float] | None,
+    volume_maximo: Sequence[float] | None,
+    stage: int,
+) -> float | None:
+    """The ``AC VOLMIN = VOLMAX`` level (hm³) in force at *stage*, from a
+    plant's per-stage ``volume_minimo`` and ``volume_maximo`` series, each
+    ``None`` when the plant carries no ``AC`` for it: both registers must be
+    declared and agree at *stage*. ``VOLMIN`` below ``VOLMAX`` is an operating
+    range, not a level."""
+    if volume_minimo is None or volume_maximo is None:
+        return None
+    level = volume_minimo[stage]
+    return None if floats_differ(volume_maximo[stage], level) else level
+
+
 def _stage_level_selection(
-    dadger: AcRegisters, calendar: Sequence[OperativeStage], base: pd.DataFrame
+    base: pd.DataFrame,
+    stage_varying: Mapping[tuple[int, str], tuple[float, ...]],
+    cota_polynomials: Mapping[int, tuple[tuple[float, ...], ...]],
+    n_stages: int,
 ) -> tuple[frozenset[int], dict[int, str]]:
     """The :class:`EffectiveCadastro` ``stage_level_codes`` and
-    ``stage_level_excluded`` of *dadger*'s ``AC COTVOL`` rows.
+    ``stage_level_excluded`` of the plants whose ``AC`` sets their level at
+    some stage, read off the :class:`EffectiveCadastro` *stage_varying* and
+    *cota_polynomials* maps.
 
-    A date is read off each row's own ``mes``, never off
-    :attr:`EffectiveCadastro.cota_polynomials`, where a blank ``mes`` and a
-    first-month date both land on stage 0. The range is *base*'s, not the
-    ``AC VOLMIN``/``VOLMAX``-effective one, and ``volume_referencia`` is valid
-    as :func:`effective_storage_range` reads it.
+    The range is *base*'s, not the ``AC VOLMIN``/``VOLMAX``-effective one, and
+    ``volume_referencia`` is valid as :func:`effective_storage_range` reads it.
     """
-    table = ac_frame(dadger, ACCOTVOL)
-    if not isinstance(table, pd.DataFrame) or table.empty:
-        return frozenset(), {}
-    dated = {
-        int(row["codigo_usina"])
-        for _, row in table.iterrows()
-        if _parse_month(row["mes"]) is not None
-        and resolve_effective_stage(row["mes"], row["semana"], row["ano"], calendar)
-        is not None
-    }
+    candidates: set[int] = set()
+    for code, polynomials in cota_polynomials.items():
+        base_polynomial = tuple(
+            float(base.loc[code, f"a{i}_volume_cota"]) for i in range(5)
+        )
+        if any(_ac_cotvol_cota(base_polynomial, p) is not None for p in polynomials):
+            candidates.add(code)
+    for code, param in stage_varying:
+        volume_maximo = stage_varying.get((code, "volume_maximo"))
+        if param == "volume_minimo" and any(
+            _ac_level_hm3(stage_varying[(code, param)], volume_maximo, stage)
+            is not None
+            for stage in range(n_stages)
+        ):
+            candidates.add(code)
     selected: set[int] = set()
     excluded: dict[int, str] = {}
-    for code in sorted(dated):
-        _require_cadastro_row(base, code)
+    for code in sorted(candidates):
         row = base.loc[code]
         vmin = float(row["volume_minimo"])
         vmax = float(row["volume_maximo"])
@@ -755,10 +785,10 @@ def build_effective_cadastro(
     the base ``a{0..4}_volume_cota`` columns and densified the same way as
     every other per-stage series, one full 5-coefficient polynomial per
     stage rather than one scalar. ``stage_level_codes``/``stage_level_excluded``
-    split the plants with a dated ``AC COTVOL`` by the base range
-    precondition, from the same ``AC COTVOL`` rows: the per-stage selection
-    and its exclusions, which the caller diagnoses (see
-    :class:`EffectiveCadastro`).
+    split the plants whose ``AC`` sets their level, a ``COTVOL`` or ``VOLMIN``
+    equal to ``VOLMAX``, read off ``cota_polynomials`` and *stage_varying*, by
+    the base range precondition: the per-stage selection and its exclusions,
+    which the caller diagnoses (see :class:`EffectiveCadastro`).
 
     Also builds ``downstream_links``/``inflow_gauges`` from
     :func:`_read_keyed_overrides`: sparse by plant
@@ -790,14 +820,23 @@ def build_effective_cadastro(
         machine-set override.
     """
     overrides = _read_ac_overrides(dadger, calendar)
-    stage_level_codes, stage_level_excluded = _stage_level_selection(
-        dadger, calendar, hidr
-    )
     n_stages = len(calendar)
+    stage_varying = _scalar_series(hidr, overrides.scalar, n_stages)
+    cota_polynomials = _plant_series(
+        hidr,
+        overrides.cota,
+        lambda code: tuple(
+            float(hidr.loc[code, f"a{i}_volume_cota"]) for i in range(5)
+        ),
+        n_stages,
+    )
+    stage_level_codes, stage_level_excluded = _stage_level_selection(
+        hidr, stage_varying, cota_polynomials, n_stages
+    )
     effective = EffectiveCadastro(
         base=hidr,
         n_stages=n_stages,
-        stage_varying=_scalar_series(hidr, overrides.scalar, n_stages),
+        stage_varying=stage_varying,
         diversions=_diversion_series(hidr, overrides.diversion, n_stages),
         machine_conjunto_counts=_plant_series(
             hidr,
@@ -806,14 +845,7 @@ def build_effective_cadastro(
             n_stages,
         ),
         machine_sets=_machine_set_series(hidr, overrides, n_stages),
-        cota_polynomials=_plant_series(
-            hidr,
-            overrides.cota,
-            lambda code: tuple(
-                float(hidr.loc[code, f"a{i}_volume_cota"]) for i in range(5)
-            ),
-            n_stages,
-        ),
+        cota_polynomials=cota_polynomials,
         stage_level_codes=stage_level_codes,
         stage_level_excluded=stage_level_excluded,
         downstream_links=_plant_series(

@@ -1,4 +1,4 @@
-"""Tests for the findings on the converted plants with a dated ``AC COTVOL``.
+"""Tests for the findings on the converted plants whose ``AC`` sets their level.
 
 Pins ``stage_level_findings`` on the DECOMP mini deck's ``EffectiveCadastro``,
 as read, where it lists only the levels the plants are held at, and edited
@@ -38,9 +38,11 @@ if TYPE_CHECKING:
 
 _ITUTINGA = 2
 _ESTREITO = 8
+_PORTO_ESTRELA = 135
 _JIRAU = 285
 _SANTO_ANTONIO = 287
 _BELO_MONTE = 288
+_CACU = 311
 _PIMENTAL = 314
 _LEVEL_CONFERENCE = "decomp-ac-cotvol-level-conference"
 _NOT_FOLLOWED = "decomp-ac-cotvol-not-followed"
@@ -181,13 +183,15 @@ def test_the_unedited_mini_deck_lists_each_level_its_plants_are_held_at(
 
     assert finding.code == _HELD_LEVELS
     assert finding.severity is dx.Severity.INFO
-    assert finding.title == "Plants held at their dated AC COTVOL level (6)"
+    assert finding.title == "Plants held at their dated AC COTVOL level (8)"
     assert finding.table is not None
     assert [list(row) for row in finding.table.rows] == [
+        [_PORTO_ESTRELA, "P. ESTRELA", 256.72, 95.37, "0-3"],
         [_JIRAU, "JIRAU", 90.0, 2738.974, "0-3"],
         [_SANTO_ANTONIO, "STO ANTONIO", 71.3, 2282.8, "0-3"],
         [_BELO_MONTE, "BELO MONTE", 96.91, 2244.02, "0-1"],
         [_BELO_MONTE, "BELO MONTE", 96.89, 2236.88, "2-3"],
+        [_CACU, "CACU", 476.18, 214.08, "0-3"],
         [_PIMENTAL, "PIMENTAL", 96.91, 2244.02, "0-1"],
         [_PIMENTAL, "PIMENTAL", 96.89, 2236.88, "2-3"],
     ]

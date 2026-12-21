@@ -1107,17 +1107,17 @@ def _fpha_stage_models(
     anchored at its initial volume, or the outage model on a stage whose
     plant turbine limit is zero.
 
-    A plant in ``stage_level_codes`` (dated ``AC COTVOL``) is fit at each
-    stage's :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
+    A plant in ``stage_level_codes`` (its ``AC`` sets its level: a ``COTVOL``,
+    or ``VOLMIN`` equal to ``VOLMAX``) is fit at each stage's
+    :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
     volume instead, a one-point window, and every one of its stage models,
     the outage model included, carries that volume as its ``reference_volume``;
     a stage without one keeps the models of a plant outside it.
 
     Raises:
-        FieldParseError: a dated-``AC COTVOL`` plant's ``hidr.dat`` polynomial
-            does not sustain its stage volumes.
-        ValueError: a dated-``AC COTVOL`` plant's stage volumes cannot be
-            resolved.
+        FieldParseError: such a plant's ``hidr.dat`` polynomial does not
+            sustain its stage volumes.
+        ValueError: such a plant's stage volumes cannot be resolved.
     """
     stage_models: dict[int, list[dict]] = {}
     if not fpha_codes:
@@ -1179,9 +1179,10 @@ def _fpha_stage_models(
 def _stage_level_constant_models(
     artifacts: DecompCaseArtifacts, fpha_codes: set[int]
 ) -> dict[int, list[dict]]:
-    """Each converted plant in ``stage_level_codes`` (dated ``AC COTVOL``) outside
-    *fpha_codes*: a ``constant_productivity`` model per stage whose
-    ``reference_volume`` is the stage's
+    """Each converted plant in ``stage_level_codes`` (its ``AC`` sets its level:
+    a ``COTVOL``, or ``VOLMIN`` equal to ``VOLMAX``) outside *fpha_codes*: a
+    ``constant_productivity`` model per stage whose ``reference_volume`` is
+    the stage's
     :func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`
     volume, absent on a stage without one. Without it novomodelo reads the
     plant's level, and the backwater it sets on its upstream neighbour, at a

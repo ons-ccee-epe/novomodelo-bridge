@@ -10,9 +10,9 @@ weekly storage the plant does not have. :func:`~novomodelo_bridge.decomp.
 cadastro.effective_storage_range` collapses that band to a single point
 (``volume_referencia``) for a ``D`` plant only; every storage consumer now
 routes through it, while productivity keeps reading the full range. A plant
-with a dated ``AC COTVOL`` (``stage_level_codes``) is the exception: its entity
-block declares the cadastro range, and a ``storage-lock`` bound holds its
-storage at the reference volume.
+in ``stage_level_codes`` is the exception: its entity block declares the
+cadastro range widened out to its stage volumes, and a ``storage-lock`` bound
+holds its storage at the reference volume.
 
 Tier-1 only: synthetic ``_StubDadger`` doubles and a synthetic
 ``EffectiveCadastro``/calendar, no real deck.
@@ -20,9 +20,11 @@ Tier-1 only: synthetic ``_StubDadger`` doubles and a synthetic
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
@@ -42,6 +44,9 @@ from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
 from tests.conftest import make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 def _plant_row(
@@ -78,6 +83,7 @@ def _plant_row(
         "a2_volume_cota": 0.0,
         "a3_volume_cota": 0.0,
         "a4_volume_cota": 0.0,
+        **{f"a{i}_cota_area": 0.0 for i in range(5)},
         "canal_fuga_medio": cf,
         "produtibilidade_especifica": rho_esp,
         "tipo_perda": 0,
@@ -340,14 +346,18 @@ def test_collapse_diagnostic_counts_d_plants(caplog: pytest.LogCaptureFixture) -
 
 
 # ---------------------------------------------------------------------------
-# A plant with a dated AC COTVOL declares its cadastro range.
+# A run-of-river plant in stage_level_codes declares its cadastro range
+# widened out to its stage volumes.
 # ---------------------------------------------------------------------------
 
 
 def _convert_with_stage_level(
-    hidr: pd.DataFrame, stage_level_codes: frozenset[int]
+    hidr: pd.DataFrame,
+    stage_level_codes: frozenset[int],
+    cota_polynomials: Mapping[int, tuple[tuple[float, ...], ...]] | None = None,
 ) -> dict[str, dict]:
-    """``convert_hydros`` over every plant of *hidr*, entries by name."""
+    """``convert_hydros`` over every plant of *hidr* at two stages, with the
+    effective *cota_polynomials* (none: the base ones), entries by name."""
     codes = tuple(int(code) for code in hidr.index)
     id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=codes)
     case = make_decomp_case(
@@ -359,7 +369,10 @@ def _convert_with_stage_level(
     doc = convert_hydros(
         case,
         id_map,
-        effective=_effective(hidr, n_stages=2, stage_level_codes=stage_level_codes),
+        effective=dataclasses.replace(
+            _effective(hidr, n_stages=2, stage_level_codes=stage_level_codes),
+            cota_polynomials=cota_polynomials or {},
+        ),
         turbine_limits=flat_turbine_limits(id_map, 2),
     )
     return {entry["name"]: entry for entry in doc["hydros"]}
@@ -374,6 +387,20 @@ def test_stage_level_d_plant_declares_its_cadastro_range() -> None:
 
     assert reservoir["min_storage_hm3"] == pytest.approx(100.0, abs=0.1)
     assert reservoir["max_storage_hm3"] == pytest.approx(500.0, abs=0.1)
+
+
+def test_a_runofriver_plant_declares_its_range_out_to_its_stage_volumes() -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=400.0, vmax=600.0, vol_ref=500.0, a0=300.0, a1=0.02)}
+    )
+    cotvol_307_m = (307.0, 0.0, 0.0, 0.0, 0.0)
+
+    reservoir = _convert_with_stage_level(
+        hidr, frozenset({1}), {1: (cotvol_307_m, cotvol_307_m)}
+    )["PLANT"]["reservoir"]
+
+    assert reservoir["min_storage_hm3"] == pytest.approx(350.0)
+    assert reservoir["max_storage_hm3"] == 600.0
 
 
 def test_collapse_log_leaves_out_the_stage_level_plant(

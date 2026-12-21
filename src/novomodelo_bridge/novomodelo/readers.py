@@ -1698,11 +1698,13 @@ def pinned_storage_floors(
 
     That is what the DECOMP track's ``storage-lock``
     (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
-    writes for a plant with a dated ``AC COTVOL``: the entity declares the
-    cadastro range, which only bounds the FPHA fitting window, while the lock
-    holds storage at ``volume_referencia``, so the entity minimum as floor
-    would count useful storage the source model does not. A plant left out
-    keeps its entity minimum.
+    writes for a run-of-river plant whose ``AC`` sets its level, a ``COTVOL``
+    or ``VOLMIN`` equal to ``VOLMAX``: the entity declares the cadastro range
+    widened out to its stage volumes, which only bounds the FPHA fitting
+    window, while the lock holds storage at
+    ``volume_referencia``, so the entity minimum as floor would count useful
+    storage the source model does not. A plant left out keeps its entity
+    minimum.
     """
     storage_columns = ["min_storage_hm3", "max_storage_hm3"]
     if not stage_ids or not set(storage_columns) <= set(storage_bounds.columns):

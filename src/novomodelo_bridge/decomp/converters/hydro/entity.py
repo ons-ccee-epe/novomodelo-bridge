@@ -52,10 +52,10 @@ from novomodelo_bridge.core.productivity import (
 from novomodelo_bridge.decomp import plants
 from novomodelo_bridge.decomp.converters.cadastro import (
     EVAPORATION_MONTH_COLUMNS,
+    declared_storage_range,
     effective_storage_range,
     monthly_reference_volumes,
     plant_stage_volumes,
-    storage_envelope,
 )
 from novomodelo_bridge.decomp.converters.hydro.bounds import (
     _ITAIPU_CODE,
@@ -675,14 +675,15 @@ def _fpha_fields(code: int, effective: EffectiveCadastro) -> dict:
 
 
 class _PlantEntry(NamedTuple):
-    """A plant's ``hydros.json`` entry, whether ``storage_envelope``
+    """A plant's ``hydros.json`` entry, whether :func:`declared_storage_range`
     collapsed its run-of-river registry band to the reference volume, and the
     rows it adds to :func:`convert_hydros`'s capped-FPHA-efficiency,
     invalid-cascade-link and held-storage reports.
 
-    A plant in ``stage_level_codes`` (dated ``AC COTVOL``) is never collapsed:
-    its entry declares the base cadastro range and the ``storage-lock`` bound
-    contribution holds its storage at the reference volume."""
+    A plant in ``stage_level_codes`` is never collapsed: a run-of-river one
+    declares its base cadastro range widened out to its stage volumes, and a
+    ``storage-lock`` bound contribution holds that run-of-river plant's storage
+    at the reference volume."""
 
     entry: dict
     runofriver_collapsed: bool
@@ -704,17 +705,8 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
         effective, code, context.converted_codes, 0
     )
     stage_level = code in effective.stage_level_codes
-    if stage_level:
-        min_storage_hm3 = float(effective.base.loc[code, "volume_minimo"])
-        max_storage_hm3 = float(effective.base.loc[code, "volume_maximo"])
-        if not min_storage_hm3 <= max_storage_hm3:
-            raise ValueError(
-                f"plant {code} ({name}): the cadastro volume_minimo "
-                f"({min_storage_hm3} hm³) exceeds volume_maximo "
-                f"({max_storage_hm3} hm³)"
-            )
-    else:
-        min_storage_hm3, max_storage_hm3 = storage_envelope(effective, code)
+    declared_range = declared_storage_range(effective, code)
+    min_storage_hm3, max_storage_hm3 = declared_range
     held_storage: HeldStorage | None = None
     if dormant:
         deck_minimum_hm3 = min_storage_hm3
@@ -788,12 +780,13 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
             reference = None if references is None else references.get(code)
             if stage_level:
                 # TRACKED NOVOMODELO-GAP (C58): novomodelo reads one evaporation
-                # reference volume per calendar month, so a plant with a dated
-                # AC COTVOL evaporates at the hours-weighted mean of the volumes
+                # reference volume per calendar month, so a plant whose AC sets
+                # its level evaporates at the hours-weighted mean of the volumes
                 # of the stages that start in the month; a note of
                 # decomp-ac-cotvol-held-levels says so.
                 if reference is None:
                     reference = float(effective.base.loc[code, "volume_referencia"])
+                reference = min(max(reference, declared_range[0]), declared_range[1])
                 monthly = monthly_reference_volumes(
                     plant_stage_volumes(effective, code),
                     context.calendar,
@@ -955,12 +948,15 @@ def convert_hydros(
     horizon end when the plant enters past the case. ``None`` converts no plant as
     filling.
 
-    A plant in ``stage_level_codes`` (dated ``AC COTVOL``) with evaporation reads,
-    in each month a stage starts in, its :func:`monthly_reference_volumes`
-    evaporation reference volume, rounded at *float_digits* (the case writer's
-    ``float_digits``) so a parquet row written from the same volume matches the
-    ``hydros.json`` value; in every other month it reads the ``EV`` reference
-    volume, or ``volume_referencia`` without an ``EV`` linear model.
+    A plant in ``stage_level_codes`` (its ``AC`` sets its level: a ``COTVOL``,
+    or ``VOLMIN`` equal to ``VOLMAX``) with evaporation reads, in each month
+    :func:`monthly_reference_volumes` gives, that month's evaporation reference
+    volume, rounded at *float_digits* (the case writer's ``float_digits``) so a
+    parquet row written from the same volume matches the ``hydros.json``
+    value; in every other month it reads the ``EV`` reference volume, or
+    ``volume_referencia`` without an ``EV`` linear model, limited to the range
+    its ``reservoir`` block declares (:func:`declared_storage_range`), outside
+    which novomodelo refuses a monthly volume.
 
     ``max_generation_mw`` is the installed (un-derated, ``TEIF``/``IP``-free)
     max-over-stages envelope of the AC-adjusted rated unit-power sum,
@@ -993,17 +989,17 @@ def convert_hydros(
     Elo delivers directly and the ``carga_ande`` load nets in
     (:func:`~novomodelo_bridge.decomp.pipeline._convert_scenarios`). This
     relocation is unconditional whenever Itaipu is operated. The entity
-    ``reservoir`` block is the plant's
-    outer per-stage storage envelope (:func:`storage_envelope`), so
-    per-stage bound overrides
+    ``reservoir`` block is :func:`declared_storage_range`: the plant's outer
+    per-stage storage envelope (:func:`storage_envelope`), so per-stage bound
+    overrides
     (:func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
-    always sit inside it. A plant in ``stage_level_codes`` (dated ``AC
-    COTVOL``) declares its base cadastro range ``(volume_minimo,
-    volume_maximo)`` instead, the range novomodelo clamps its FPHA fitting
-    window to, while the per-stage ``storage-lock`` contribution of that same
-    emitter holds its storage at ``volume_referencia``. Per-family ``AC``
-    coverage is reported by ``check decomp``
-    (:mod:`novomodelo_bridge.decomp.preflight`), not logged here.
+    always sit inside it. A plant in ``stage_level_codes`` declares that
+    envelope, or its base cadastro range ``(volume_minimo, volume_maximo)``
+    when run-of-river, widened out to its stage volumes: the range novomodelo
+    clamps its FPHA fitting window to. That same emitter holds a run-of-river
+    one at ``volume_referencia`` (``storage-lock``) and a reservoir at each
+    stage's effective range. Per-family ``AC`` coverage is reported by ``check
+    decomp`` (:mod:`novomodelo_bridge.decomp.preflight`), not logged here.
     """
     _refuse_unsupported_dormant_plants(case, id_map, effective)
     context = _hydro_context(
@@ -1070,7 +1066,7 @@ def convert_hydros(
         # TRACKED NOVOMODELO-GAP (C43): novomodelo has no evaporation computed
         # outside the LP at each stage's initial storage, so the listed plants
         # keep the linear model at novomodelo's default reference volume. A
-        # plant with a dated AC COTVOL is left out: it is linearized at its
+        # plant whose AC sets its level is left out: it is linearized at its
         # monthly level.
         emit(_evaporation_outside_lp_diagnostic(outside_lp_rows), logger=_LOG)
 

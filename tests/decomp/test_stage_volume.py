@@ -1,10 +1,10 @@
 """Tests for each stage's volume and forebay cota by the ``AC COTVOL`` and
 ``AC VOLMIN = VOLMAX`` registers in force at the stage.
 
-Pins ``resolve_stage_volume`` and ``plant_stage_volumes`` on hand-built
-polynomials, linear where every expected volume is closed-form, and
-``monthly_reference_volumes`` on hand-built calendars. Tier-1: no deck, no
-``novomodelo``.
+Pins ``resolve_stage_volume``, ``plant_stage_volumes`` and
+``declared_storage_range`` on hand-built polynomials, linear where every
+expected volume is closed-form, and ``monthly_reference_volumes`` on hand-built
+calendars. Tier-1: no deck, no ``novomodelo``.
 """
 
 from __future__ import annotations
@@ -26,9 +26,11 @@ from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     StageVolume,
+    declared_storage_range,
     monthly_reference_volumes,
     plant_stage_volumes,
     resolve_stage_volume,
+    storage_envelope,
 )
 from novomodelo_bridge.decomp.temporal import OperativeStage
 from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, round_floats
@@ -61,9 +63,11 @@ def _effective(
     stage_varying: Mapping[tuple[int, str], tuple[float, ...]] | None = None,
     reference_hm3: float | None = None,
     tipo_regulacao: str = "D",
+    stage_level: bool = False,
 ) -> EffectiveCadastro:
     """One plant, run-of-river by default, its reference volume
-    *reference_hm3* or mid-range, one effective cota polynomial per stage."""
+    *reference_hm3* or mid-range, one effective cota polynomial per stage, in
+    ``stage_level_codes`` iff *stage_level*."""
     row: dict[str, object] = {
         "nome_usina": "PLANT",
         "tipo_regulacao": tipo_regulacao,
@@ -83,6 +87,7 @@ def _effective(
         n_stages=len(cota_polynomials),
         stage_varying=dict(stage_varying or {}),
         cota_polynomials={_CODE: tuple(cota_polynomials)},
+        stage_level_codes=frozenset({_CODE}) if stage_level else frozenset(),
     )
 
 
@@ -769,6 +774,113 @@ def test_two_stage_points_at_one_volume_name_the_plant_and_the_stage(
         plant_stage_volumes(effective, _CODE)
 
 
+def test_a_runofriver_plant_declares_its_range_out_to_its_stage_volumes() -> None:
+    effective = _effective(
+        [_constant(307.0)], vc=_STEEP_VC, vmin=_VMIN, vmax=_VMAX, stage_level=True
+    )
+
+    assert declared_storage_range(effective, _CODE) == pytest.approx((350.0, 600.0))
+
+
+def test_a_runofriver_plant_declares_its_range_up_to_a_stage_volume_above_it() -> None:
+    effective = _effective(
+        [_constant(313.0)], vc=_STEEP_VC, vmin=_VMIN, vmax=_VMAX, stage_level=True
+    )
+
+    assert declared_storage_range(effective, _CODE) == pytest.approx((400.0, 650.0))
+
+
+@pytest.mark.parametrize(
+    ("levels_hm3", "declared"),
+    [((650.0, 650.0), (650.0, 650.0)), ((450.0, 520.0), (450.0, 520.0))],
+    ids=["constant", "changing"],
+)
+def test_a_reservoir_held_at_one_level_declares_that_level(
+    levels_hm3: tuple[float, float], declared: tuple[float, float]
+) -> None:
+    effective = _effective(
+        [_STEEP_VC, _STEEP_VC],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying={
+            (_CODE, "volume_minimo"): levels_hm3,
+            (_CODE, "volume_maximo"): levels_hm3,
+        },
+        tipo_regulacao="M",
+        stage_level=True,
+    )
+
+    assert declared_storage_range(effective, _CODE) == declared
+
+
+def test_a_reservoir_with_only_a_cotvol_keeps_its_operating_range_widened() -> None:
+    effective = _effective(
+        [_constant(307.0)],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        tipo_regulacao="M",
+        stage_level=True,
+    )
+
+    assert declared_storage_range(effective, _CODE) == pytest.approx((350.0, 600.0))
+
+
+def test_a_reservoir_stage_without_a_rule_keeps_its_operating_range() -> None:
+    effective = _effective(
+        [_STEEP_VC, _STEEP_VC],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        stage_varying={
+            (_CODE, "volume_minimo"): (420.0, 650.0),
+            (_CODE, "volume_maximo"): (580.0, 650.0),
+        },
+        tipo_regulacao="M",
+        stage_level=True,
+    )
+
+    assert plant_stage_volumes(effective, _CODE)[0] is None
+    assert declared_storage_range(effective, _CODE) == (420.0, 650.0)
+
+
+@pytest.mark.parametrize("tipo_regulacao", ["D", "M"])
+def test_a_plant_outside_the_selection_declares_its_storage_envelope(
+    tipo_regulacao: str,
+) -> None:
+    effective = _effective(
+        [_constant(307.0)],
+        vc=_STEEP_VC,
+        vmin=_VMIN,
+        vmax=_VMAX,
+        tipo_regulacao=tipo_regulacao,
+    )
+
+    assert declared_storage_range(effective, _CODE) == storage_envelope(
+        effective, _CODE
+    )
+    assert declared_storage_range(effective, _CODE) == (
+        (500.0, 500.0) if tipo_regulacao == "D" else (_VMIN, _VMAX)
+    )
+
+
+@pytest.mark.parametrize("tipo_regulacao", ["D", "M"])
+def test_a_selected_plant_with_its_cadastro_minimum_above_the_maximum_is_named(
+    tipo_regulacao: str,
+) -> None:
+    effective = _effective(
+        [_constant(90.0)],
+        vmin=1200.0,
+        vmax=100.0,
+        tipo_regulacao=tipo_regulacao,
+        stage_level=True,
+    )
+
+    with pytest.raises(ValueError, match=rf"^plant {_CODE} \(PLANT\): .*volume_minimo"):
+        declared_storage_range(effective, _CODE)
+
+
 def _stage_volume(volume_hm3: float) -> StageVolume:
     return StageVolume(
         rule="reference",
@@ -847,6 +959,22 @@ def test_a_stage_without_a_rule_takes_no_hours_from_its_month() -> None:
         float_digits=None,
     )
     assert monthly == {3: 200.0}
+
+
+@pytest.mark.parametrize("digits", [None, 17, DEFAULT_FLOAT_DIGITS])
+@pytest.mark.parametrize("volume_hm3", [95.37, 214.08, 2244.02, 2236.88])
+def test_a_month_whose_stages_share_one_volume_reads_that_volume_exactly(
+    volume_hm3: float, digits: int | None
+) -> None:
+    """Three 168 h March stages at 95.37 hm³, the mini deck's P. ESTRELA level,
+    average to 95.36999999999999 in floats, below the 95.37 hm³ minimum its
+    ``hydros.json`` entry declares."""
+    monthly = monthly_reference_volumes(
+        [_stage_volume(volume_hm3)] * 3,
+        _stages(date(2026, 3, 14), 168.0, 168.0, 168.0),
+        float_digits=digits,
+    )
+    assert monthly == {3: volume_hm3}
 
 
 @pytest.mark.parametrize("digits", [4, DEFAULT_FLOAT_DIGITS])

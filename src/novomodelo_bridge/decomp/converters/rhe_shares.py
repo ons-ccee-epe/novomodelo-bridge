@@ -23,6 +23,12 @@ The ``EZ`` limit caps a volume, ``min(V, EZ·Vu)``, which an affine constraint
 cannot carry: each share counts the whole volume and only its maximum stored
 energy is capped. :func:`ez_cap_unmodeled_stages` names the stages where that
 differs from the source model.
+
+A reservoir whose ``AC`` registers hold its level at a volume that changes
+between stages declares in ``hydros.json`` a range wide enough for every such
+volume, while the source model counts no useful volume at a held stage. Its
+shares weight that range by a ``per_stage`` factor that is 0 at the held stages
+and 1 elsewhere, so they store no energy at the held stages.
 """
 
 from __future__ import annotations
@@ -45,8 +51,13 @@ from novomodelo_bridge.core.stored_energy import (
     rho_acum_mwh_name,
     rho_eq_mwh_name,
 )
+from novomodelo_bridge.core.tolerances import floats_differ
 from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
-from novomodelo_bridge.decomp.converters.cadastro import is_reservoir, storage_envelope
+from novomodelo_bridge.decomp.converters.cadastro import (
+    declared_storage_range,
+    is_reservoir,
+    plant_stage_volumes,
+)
 from novomodelo_bridge.decomp.converters.hydro import (
     _downstream_in,
     _stored_energy_productivity_mw_per_m3s,
@@ -367,6 +378,47 @@ def _chain_share(
     )
 
 
+def _locked_stage_factors(
+    effective: EffectiveCadastro, code: int, n_stages: int
+) -> tuple[float, ...] | None:
+    """Per stage, 0 where an ``AC VOLMIN = VOLMAX`` holds reservoir *code*'s
+    level and 1 elsewhere; ``None`` when no stage holds it or when its declared
+    range is one volume, whose useful range is already 0.
+    """
+    if code not in effective.stage_level_codes or not is_reservoir(effective, code):
+        return None
+    stage_volumes = plant_stage_volumes(effective, code)
+    locked = [
+        s is not None and s.rule in ("cotvol-level", "level") for s in stage_volumes
+    ]
+    if not any(locked):
+        return None
+    if not floats_differ(*declared_storage_range(effective, code)):
+        return None
+    return tuple(0.0 if locked[stage] else 1.0 for stage in range(n_stages))
+
+
+def _free_coefficient(
+    coefficient: _Coefficient,
+    name: str,
+    free_name: str,
+    factors: tuple[float, ...],
+) -> _Coefficient:
+    """*coefficient* times the ``per_stage`` *factors*, declared as *free_name*."""
+    body = (
+        f"@{coefficient.name} * @{free_name}"
+        if coefficient.body is None
+        else f"({coefficient.body}) * @{free_name}"
+    )
+    return _Coefficient(
+        name,
+        body,
+        tuple(v * f for v, f in zip(coefficient.values, factors, strict=True)),
+        {**coefficient.constants, free_name: factors},
+        coefficient.equivalent_ids,
+    )
+
+
 def build_rhe_shares(
     effective: EffectiveCadastro,
     id_map: DecompIdMap,
@@ -385,6 +437,16 @@ def build_rhe_shares(
     *ez_fractions* maps a plant code to its ``EZ`` fraction
     (:func:`read_ez_fractions`); an ``EZ`` of 0 cuts the chain and gives the
     REE below no share.
+
+    A reservoir whose ``AC`` registers hold its level at a volume that changes
+    between stages takes chain shares, in its own REE and the REE below its
+    cut, whose coefficient is 0 at the held stages.
+
+    Raises:
+        FieldParseError: as
+            :func:`~novomodelo_bridge.decomp.converters.cadastro.declared_storage_range`.
+        ValueError: as :func:`energy_chain_next`, or as
+            :func:`~novomodelo_bridge.decomp.converters.cadastro.declared_storage_range`.
     """
     cascade = _EnergyCascade(effective, id_map, hydro_to_ree, ez_fractions)
     operated = set(id_map.operated_hydro_codes)
@@ -406,12 +468,30 @@ def build_rhe_shares(
 
     by_ree: dict[int, list[RheShare]] = defaultdict(list)
     couplings: list[RheCoupling] = []
+    zeroed: list[int] = []
     for code in reservoirs:
         hydro_id = id_map.hydro_id(code)
-        min_storage, max_storage = storage_envelope(effective, code)
+        min_storage, max_storage = declared_storage_range(effective, code)
         useful = max_storage - min_storage
         coefficient = own[code]
+        below = downstream.get(code)
         ree_code = hydro_to_ree[code]
+        factors = _locked_stage_factors(effective, code, len(coefficient.values))
+        if factors is not None:
+            # TRACKED NOVOMODELO-GAP (C57): novomodelo's hydro entity has no
+            # per-stage storage range, so the useful range of a reservoir held
+            # at a level that changes between stages is zeroed at the held
+            # stages through the coefficient, never through the computed
+            # rho_acum/earm_max parameters, which read the entity's range.
+            zeroed.append(code)
+            free_name = f"storage_free_h{hydro_id}"
+            coefficient = _free_coefficient(
+                coefficient, f"rho_free_mwh_h{hydro_id}", free_name, factors
+            )
+            if below is not None:
+                below = _free_coefficient(
+                    below, f"rho_free_ez_mwh_h{hydro_id}", free_name, factors
+                )
         if coefficient.water_route and hydro_id not in paired_ids:
             by_ree[ree_code].append(
                 RheShare(cascade_share(hydro_id), coefficient.values, useful)
@@ -427,11 +507,11 @@ def build_rhe_shares(
         if chain.crossing is None:
             continue
         downstream_ree = hydro_to_ree[chain.crossing]
-        if code in downstream:
+        if below is not None:
             by_ree[downstream_ree].append(
                 _chain_share(
                     hydro_id,
-                    downstream[code],
+                    below,
                     f"earm_max_ez_mwh_h{hydro_id}",
                     useful,
                     ez_fractions[code],
@@ -446,6 +526,12 @@ def build_rhe_shares(
                 downstream_ree_code=downstream_ree,
                 downstream_code=chain.crossing,
             )
+        )
+    if zeroed:
+        _LOG.info(
+            "RHE stored-energy shares of plants %s count no useful volume at "
+            "the stages where AC VOLMIN = VOLMAX holds their level",
+            ", ".join(str(code) for code in zeroed),
         )
     if cascade.loop_rows:
         emit(_energy_chain_loop_diagnostic(cascade.loop_rows), logger=_LOG)

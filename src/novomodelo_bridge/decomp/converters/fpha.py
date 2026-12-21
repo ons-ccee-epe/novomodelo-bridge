@@ -16,15 +16,17 @@ constant-productivity path.
 **Fitting window.** Each stage is fit over the source model's volume window
 (:class:`VolumeWindowRule`): a band around the plant's ``UH`` initial volume,
 set by the ``FP`` records, clamped to the stage's storage range, and a single
-volume for a run-of-river plant. A plant with a dated ``AC COTVOL`` is fit at
-the single volume of each stage's ``COTVOL`` cota instead
+volume for a run-of-river plant. A plant whose ``AC`` sets its level, a
+``COTVOL`` or ``VOLMIN`` equal to ``VOLMAX``, is fit instead at the single
+volume of each stage that has one
 (:func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`),
 as the source model's planes for it carry no volume term.
-:func:`convert_hydro_geometry` samples the whole storage envelope, or the base
-cadastro range of a plant with a dated ``AC COTVOL``, which holds every stage's
-window, since novomodelo clamps the window to the geometry table. Below the
-window novomodelo's planes are negative at zero turbined flow and force a
-minimum flow, as the source model's do.
+:func:`convert_hydro_geometry` samples the whole storage envelope, or, for such
+a plant, the base cadastro range prolonged out to its stage points, which holds
+every stage's window, since novomodelo clamps the window to the geometry
+table. Below the window novomodelo's planes are
+negative at zero turbined flow and force a minimum flow, as the source model's
+do.
 """
 
 from __future__ import annotations
@@ -501,9 +503,11 @@ def _plant_vha_curve(
         stage_volumes, calendar, float_digits=float_digits
     )
     # TRACKED NOVOMODELO-GAP (C57): novomodelo's hydro_geometry.parquet has no
-    # stage axis, so a plant with a dated AC COTVOL gets one hidr.dat curve
-    # with each stage's volume as a point, its storage held at the reference
-    # volume; the decomp-ac-cotvol-held-levels note lists these plants.
+    # stage axis, so a plant whose AC registers set its level gets one hidr.dat
+    # curve with each stage's point, prolonged past the physical range where a
+    # point lies outside it, and hydros.json declares the widened range so the
+    # fitting window reaches the point; the decomp-ac-cotvol-held-levels note
+    # lists these plants.
     return sample_vha_curve(
         vc_base,
         ca_coeffs,
@@ -532,15 +536,21 @@ def convert_hydro_geometry(
     Mirrors :func:`novomodelo_bridge.newave.converters.hydro.generate_hydro_geometry`:
     each plant's curve is :func:`sample_vha_curve` over
     :data:`VHA_CURVE_POINTS` uniform volumes, with the base ``a*_cota_area``
-    height→area polynomial. A plant in ``stage_level_codes`` (dated ``AC
-    COTVOL``) reads the base volume→cota polynomial over the base
-    ``(volume_minimo, volume_maximo)`` range, with a breakpoint at each
-    :func:`plant_stage_volumes` volume, where novomodelo then reads the stage's
-    ``COTVOL`` cota, and an area plateau at each
-    :func:`monthly_reference_volumes` volume of *calendar*, where novomodelo's
-    evaporation then reads a zero area slope. Every other plant reads the
+    height→area polynomial. A plant outside ``stage_level_codes`` reads the
     effective stage-0 (post-``AC COTVOL``) volume→cota polynomial over its
     :func:`storage_envelope`.
+
+    A plant in ``stage_level_codes``, whose ``AC`` registers set its level,
+    reads the base volume→cota polynomial over the base ``(volume_minimo,
+    volume_maximo)`` range, never over the range ``hydros.json`` declares for
+    it, which is a single volume for a reservoir held at one level. Each
+    :func:`plant_stage_volumes` point is an exact row at the stage's volume and
+    forebay cota, where novomodelo then reads that cota; past an end of the
+    range the polynomial is sampled at the same step out to the farthest point
+    on that side. Each :func:`monthly_reference_volumes` volume of *calendar*
+    starts an area plateau, where novomodelo's evaporation then reads a zero
+    area slope; a stage point on the plateau keeps its row, at the plateau's
+    area.
 
     *float_digits* must be the case writer's: the plateau holds only at the
     very float ``hydros.json`` holds after the writer rounds it, and novomodelo
@@ -549,14 +559,16 @@ def convert_hydro_geometry(
     Emitted for every converted plant with a non-degenerate cota polynomial (so
     any plant is a valid backwater reference for its upstream FPHA neighbour);
     a run-of-river plant (``vmin == vmax``) contributes a single point;
-    heights/areas are clamped to ``>= 0``. The curve also covers the storage
-    range the *hydros* entries of ``hydros.json`` declare, with flat end rows.
+    heights/areas are clamped to ``>= 0``. The first and last rows cover the
+    storage range the *hydros* entries of ``hydros.json`` declare: an end the
+    curve stops short of gains a flat row (:func:`cover_storage_range`), and
+    no row is removed, so every stage point stays a row.
 
     Raises:
-        FieldParseError: a dated-``AC COTVOL`` plant's ``hidr.dat`` polynomial
-            does not sustain its stage volumes.
-        ValueError: a dated-``AC COTVOL`` plant's stage volumes cannot be
-            resolved, or *calendar* does not hold one entry per stage.
+        FieldParseError: the ``hidr.dat`` polynomials of a plant in
+            ``stage_level_codes`` do not sustain its stage points.
+        ValueError: such a plant's stage volumes cannot be resolved, or
+            *calendar* does not hold one entry per stage.
     """
     hydro_ids: list[int] = []
     volumes: list[float] = []

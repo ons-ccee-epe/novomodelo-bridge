@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -19,6 +20,7 @@ from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.hydro_geometry import (
     AREA_PLATEAU_HM3,
     VHA_CURVE_POINTS,
+    order_breaks,
     sample_vha_curve,
 )
 from novomodelo_bridge.core.productivity import evaluate_cota
@@ -684,14 +686,21 @@ _COTAS = (306.0, 310.0, 310.0, 313.4, 313.402)
 
 
 def _dated_effective(
-    cotas: Sequence[float | None] = _COTAS, tipo_regulacao: str = "D"
+    cotas: Sequence[float | None] = _COTAS,
+    tipo_regulacao: str = "D",
+    *,
+    vc: tuple[float, ...] = _DATED_VC,
+    vmin: float = _DATED_VMIN,
+    vmax: float = _DATED_VMAX,
+    levels: Sequence[float] = (),
 ) -> EffectiveCadastro:
     """Plant 1, run-of-river by default, its dated ``AC COTVOL`` holding each
-    stage at one cota (m), none on a ``None`` stage."""
+    stage at one cota (m), none on a ``None`` stage, and its ``AC VOLMIN =
+    VOLMAX`` holding each stage at one of *levels* (hm³), if given."""
     row = _plant_row(
-        vmin=_DATED_VMIN,
-        vmax=_DATED_VMAX,
-        volume_cota=_DATED_VC,
+        vmin=vmin,
+        vmax=vmax,
+        volume_cota=vc,
         cota_area=_DATED_CA,
         tipo_regulacao=tipo_regulacao,
     )
@@ -701,31 +710,40 @@ def _dated_effective(
     return EffectiveCadastro(
         base=base,
         n_stages=len(cotas),
-        stage_varying={},
+        stage_varying=(
+            {(1, "volume_minimo"): tuple(levels), (1, "volume_maximo"): tuple(levels)}
+            if levels
+            else {}
+        ),
         cota_polynomials={
-            1: tuple(_DATED_VC if c is None else (c, 0.0, 0.0, 0.0, 0.0) for c in cotas)
+            1: tuple(vc if c is None else (c, 0.0, 0.0, 0.0, 0.0) for c in cotas)
         },
         stage_level_codes=frozenset({1}),
     )
 
 
 def _dated_curve(
-    eff: EffectiveCadastro, float_digits: int | None = DEFAULT_FLOAT_DIGITS
+    eff: EffectiveCadastro,
+    float_digits: int | None = DEFAULT_FLOAT_DIGITS,
+    *,
+    declared: tuple[float, float] = (_DATED_VMIN, _DATED_VMAX),
+    calendar: Sequence[OperativeStage] = _CALENDAR,
 ) -> tuple[list[float], list[float], list[float]]:
-    """Plant 1's written ``(volumes, heights, areas)``, its ``hydros.json``
-    entry declaring the base cadastro range."""
+    """Plant 1's written ``(volumes, heights, areas)`` over *calendar*, its
+    ``hydros.json`` entry declaring the ``(min, max)`` storage *declared*
+    (hm³), the base cadastro range by default."""
     id_map = _id_map((1,))
     hydros = [
         {
             "id": id_map.hydro_id(1),
             "reservoir": {
-                "min_storage_hm3": _DATED_VMIN,
-                "max_storage_hm3": _DATED_VMAX,
+                "min_storage_hm3": declared[0],
+                "max_storage_hm3": declared[1],
             },
         }
     ]
     df = convert_hydro_geometry(
-        eff, id_map, hydros=hydros, calendar=_CALENDAR, float_digits=float_digits
+        eff, id_map, hydros=hydros, calendar=calendar, float_digits=float_digits
     ).to_pandas()
     return (
         df["volume_hm3"].tolist(),
@@ -887,8 +905,8 @@ def test_a_dated_cotvol_plant_without_its_calendar_is_refused() -> None:
 def _previous_curve(
     vc: Sequence[float], ca: Sequence[float], vmin: float, vmax: float
 ) -> tuple[list[float], list[float], list[float]]:
-    """The uniform VHA_CURVE_POINTS-point curve a plant outside the dated
-    ``AC COTVOL`` selection is written with."""
+    """The uniform VHA_CURVE_POINTS-point curve a plant outside
+    ``stage_level_codes`` is written with."""
     if vmax <= vmin:
         grid = [vmin]
     else:
@@ -902,13 +920,18 @@ def _previous_curve(
     ("tipo_regulacao", "cota_polynomials", "excluded"),
     [
         ("M", None, {}),
-        ("M", ((305.0, 0.0, 0.0, 0.0, 0.0),), {}),
-        ("D", ((305.0, 0.0, 0.0, 0.0, 0.0),), {}),
+        ("M", ((305.0, 0.001, 0.0, 0.0, 0.0),), {}),
+        ("D", ((305.0, 0.001, 0.0, 0.0, 0.0),), {}),
         ("M", ((305.0, 0.0, 0.0, 0.0, 0.0),), {2: "missing reference volume"}),
     ],
-    ids=["no-cotvol", "undated-cotvol", "undated-cotvol-run-of-river", "excluded"],
+    ids=[
+        "no-cotvol",
+        "non-constant-cotvol",
+        "non-constant-cotvol-run-of-river",
+        "excluded",
+    ],
 )
-def test_a_plant_outside_the_dated_cotvol_selection_keeps_its_previous_curve(
+def test_a_plant_outside_the_stage_level_selection_keeps_its_previous_curve(
     tipo_regulacao: str,
     cota_polynomials: tuple[tuple[float, ...], ...] | None,
     excluded: dict[int, str],
@@ -947,6 +970,142 @@ def test_a_plant_outside_the_dated_cotvol_selection_keeps_its_previous_curve(
         plant["height_m"].tolist(),
         plant["area_km2"].tolist(),
     ) == _previous_curve(vc, _DATED_CA, vmin, vmax)
+
+
+# ---------------------------------------------------------------------------
+# hydro geometry prolonged past the physical range out to the stage points
+# ---------------------------------------------------------------------------
+
+# 308 m at 400 hm³ and 312 m at 600 hm³, prolonged as 300 + 0.02·V m: 307 m at
+# 350 hm³ and 313 m at 650 hm³.
+_STEEP_VC = (300.0, 0.02, 0.0, 0.0, 0.0)
+_STEEP_VMIN, _STEEP_VMAX = 400.0, 600.0
+_MARCH = _CALENDAR[:3]
+#: Float noise in hm³ and m: the bisected ``COTVOL`` volume, and the monthly
+#: volume the case writer rounds.
+_ROUNDING = 1e-9
+
+
+def _steep_effective(
+    cotas: Sequence[float | None],
+    tipo_regulacao: str = "D",
+    levels: Sequence[float] = (),
+) -> EffectiveCadastro:
+    """:func:`_dated_effective` on ``_STEEP_VC`` over [400, 600] hm³."""
+    return _dated_effective(
+        cotas,
+        tipo_regulacao,
+        vc=_STEEP_VC,
+        vmin=_STEEP_VMIN,
+        vmax=_STEEP_VMAX,
+        levels=levels,
+    )
+
+
+def test_a_curve_extended_below_the_range_starts_at_the_stage_point() -> None:
+    volumes, heights, areas = _dated_curve(
+        _steep_effective((307.0,) * len(_MARCH)),
+        declared=(350.0, _STEEP_VMAX),
+        calendar=_MARCH,
+    )
+    extended = [
+        i
+        for i, volume in enumerate(volumes)
+        if 350.0 + AREA_PLATEAU_HM3 < volume < _STEEP_VMIN
+    ]
+
+    assert (volumes[0], heights[0]) == pytest.approx((350.0, 307.0), abs=_ROUNDING)
+    assert volumes[-1] == _STEEP_VMAX
+    assert extended
+    assert [heights[i] for i in extended] == pytest.approx(
+        [evaluate_cota(_STEEP_VC, volumes[i]) for i in extended], abs=_ROUNDING
+    )
+    assert order_breaks(volumes, heights, areas) == []
+
+
+def test_a_curve_extended_above_the_range_reaches_the_stage_point() -> None:
+    eff = _steep_effective((313.0,) * len(_MARCH))
+    volumes, heights, areas = _dated_curve(
+        eff, declared=(_STEEP_VMIN, 650.0), calendar=_MARCH
+    )
+    stage = plant_stage_volumes(eff, 1)[0]
+    extended = [
+        i
+        for i, volume in enumerate(volumes)
+        if _STEEP_VMAX < volume < 650.0 - _ROUNDING
+    ]
+
+    assert stage is not None
+    assert stage.fitting_volume_hm3 == pytest.approx(650.0, abs=_ROUNDING)
+    assert (stage.fitting_volume_hm3, 313.0) in zip(volumes, heights, strict=True)
+    assert volumes[0] == _STEEP_VMIN
+    assert volumes[-1] >= 650.0
+    assert extended
+    assert [heights[i] for i in extended] == pytest.approx(
+        [evaluate_cota(_STEEP_VC, volumes[i]) for i in extended], abs=_ROUNDING
+    )
+    assert order_breaks(volumes, heights, areas) == []
+
+
+def test_a_reservoir_held_above_the_range_keeps_the_cadastro_curve_under_its_point() -> (
+    None
+):
+    eff = _steep_effective((313.0,) * len(_MARCH), "M", levels=(650.0,) * len(_MARCH))
+    volumes, heights, areas = _dated_curve(
+        eff, declared=(650.0, 650.0), calendar=_MARCH
+    )
+
+    assert (650.0, 313.0) in zip(volumes, heights, strict=True)
+    assert volumes[0] == _STEEP_VMIN
+    assert len(volumes) > VHA_CURVE_POINTS
+    assert any(_STEEP_VMAX < volume < 650.0 for volume in volumes)
+    assert order_breaks(volumes, heights, areas) == []
+
+
+def test_an_extended_stage_point_keeps_its_row_on_the_monthly_plateau() -> None:
+    eff = _steep_effective((307.0,) * len(_MARCH))
+    volumes, heights, areas = _dated_curve(
+        eff, declared=(350.0, _STEEP_VMAX), calendar=_MARCH
+    )
+    stage = plant_stage_volumes(eff, 1)[0]
+    plateau = {
+        volume: area
+        for volume, area in zip(volumes, areas, strict=True)
+        if 350.0 - _ROUNDING <= volume <= 350.0 + AREA_PLATEAU_HM3 + _ROUNDING
+    }
+
+    assert stage is not None
+    assert min(plateau) == pytest.approx(350.0, abs=_ROUNDING)
+    assert max(plateau) == pytest.approx(350.0 + AREA_PLATEAU_HM3, abs=_ROUNDING)
+    assert len(set(plateau.values())) == 1
+    assert stage.fitting_volume_hm3 in plateau
+    assert (stage.fitting_volume_hm3, 307.0) in zip(volumes, heights, strict=True)
+    assert np.interp(350.0, volumes, heights) == pytest.approx(307.0, abs=_ROUNDING)
+
+
+def test_a_reservoir_level_that_changes_gets_a_row_and_a_plateau_per_month() -> None:
+    # March held at 350 hm³, April at 650 hm³.
+    eff = _steep_effective(
+        (None,) * len(_CALENDAR), "M", levels=(350.0,) * 3 + (650.0,) * 2
+    )
+    volumes, heights, areas = _dated_curve(eff, declared=(350.0, 650.0))
+    stages = plant_stage_volumes(eff, 1)
+    points = {(s.fitting_volume_hm3, s.forebay_cota_m) for s in stages if s is not None}
+    monthly = monthly_reference_volumes(
+        stages, _CALENDAR, float_digits=DEFAULT_FLOAT_DIGITS
+    )
+
+    assert {volume for volume, _ in points} == {350.0, 650.0}
+    assert points <= set(zip(volumes, heights, strict=True))
+    assert sorted(monthly.values()) == [350.0, 650.0]
+    for reference in monthly.values():
+        start = volumes.index(reference)
+        end = volumes.index(reference + AREA_PLATEAU_HM3)
+        assert len(set(areas[start : end + 1])) == 1
+        assert _mirrored_area_slope(volumes, areas, reference) == 0.0
+    assert volumes[0] == 350.0
+    assert volumes[-1] >= 650.0
+    assert order_breaks(volumes, heights, areas) == []
 
 
 # ---------------------------------------------------------------------------

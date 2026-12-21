@@ -6,7 +6,9 @@ The ``AC VOLMIN = VOLMAX`` level in force at a stage sets its volume and the
 other from the base cadastro polynomial, prolonged past the physical storage
 range. Findings are :class:`StageVolume` fields, never emitted: the caller that
 sees every plant emits them. :func:`monthly_reference_volumes` folds the stage
-volumes into the plant's monthly evaporation reference volumes.
+volumes into the plant's monthly evaporation reference volumes, and
+:func:`declared_storage_range` widens the plant's declared storage range out to
+them.
 """
 
 from __future__ import annotations
@@ -28,10 +30,13 @@ from novomodelo_bridge.core.hydro_geometry import (
     sample_vha_curve,
 )
 from novomodelo_bridge.core.productivity import evaluate_cota
-from novomodelo_bridge.core.tolerances import floats_differ, relative_tolerance
+from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
+    _ac_cotvol_cota,
+    _ac_level_hm3,
     effective_storage_range,
     is_reservoir,
+    storage_envelope,
 )
 from novomodelo_bridge.novomodelo.case_writer import round_floats
 
@@ -333,14 +338,8 @@ def plant_stage_volumes(
 ) -> tuple[StageVolume | None, ...]:
     """Plant *code*'s :class:`StageVolume` at each stage, on its base cadastro
     volume→cota polynomial over its base storage range; ``None`` at a stage of
-    a reservoir (:func:`is_reservoir`) with neither register in force.
-
-    An ``AC COTVOL`` is in force at a stage whose effective polynomial is a
-    constant other than the base polynomial, that constant being its cota: one
-    that swaps in another non-constant polynomial sets no level. An ``AC
-    VOLMIN = VOLMAX`` level is in force where the plant carries both registers
-    and they agree at the stage; ``VOLMIN`` below ``VOLMAX`` is an operating
-    range, not a level.
+    a reservoir (:func:`is_reservoir`) with neither register in force, as
+    :func:`_ac_cotvol_cota` and :func:`_ac_level_hm3` read them.
 
     Each ``"cotvol-level"`` stage, in stage order, offers its ``AC`` point to
     the :func:`sample_vha_curve` table (base ``a*_cota_area`` areas) of the
@@ -375,26 +374,14 @@ def plant_stage_volumes(
             f"volume_maximo ({vmax} hm³)"
         )
     base_poly = tuple(float(base[f"a{i}_volume_cota"]) for i in range(5))
-    ac_declares_level = all(
-        effective.is_stage_varying(code, param)
-        for param in ("volume_minimo", "volume_maximo")
-    )
+    volume_minimo = effective.stage_varying.get((code, "volume_minimo"))
+    volume_maximo = effective.stage_varying.get((code, "volume_maximo"))
 
     stage_volumes: list[StageVolume | None] = []
     for stage in range(effective.n_stages):
         polynomial = effective.cota_polynomial(code, stage)
-        cotvol_cota = (
-            polynomial[0]
-            if polynomial != base_poly and all(c == 0.0 for c in polynomial[1:])
-            else None
-        )
-        volmin = effective.value(code, "volume_minimo", stage)
-        level = (
-            volmin
-            if ac_declares_level
-            and not floats_differ(effective.value(code, "volume_maximo", stage), volmin)
-            else None
-        )
+        cotvol_cota = _ac_cotvol_cota(base_poly, polynomial)
+        level = _ac_level_hm3(volume_minimo, volume_maximo, stage)
         with _stage_resolution_errors(effective, code, stage, polynomial[0]):
             if level is not None:
                 _check_level_in_reach(effective, code, stage, level, vmin, vmax)
@@ -477,7 +464,10 @@ def monthly_reference_volumes(
     the ``reference_volume_hm3`` of the stages that start in the month,
     weighted by stage hours, since novomodelo reads a stage's evaporation from
     the month of its start date. A ``None`` stage counts in neither, so a
-    month no other stage starts in is absent.
+    month no other stage starts in is absent. The mean is held within those
+    stages' volumes: in floats the mean of equal volumes can fall an ulp
+    outside them, and past the range ``hydros.json`` declares novomodelo
+    refuses the volume.
 
     Each volume is rounded once, by :func:`round_floats` at *float_digits* as
     the case writer rounds JSON floats (``None``: unrounded), so the
@@ -495,19 +485,64 @@ def monthly_reference_volumes(
         )
     hours: dict[int, float] = {}
     weighted: dict[int, float] = {}
+    spans: dict[int, tuple[float, float]] = {}
     for volume, stage in zip(stage_volumes, calendar, strict=True):
         if volume is None:
             continue
         month = stage.start_date.month
+        reference = volume.reference_volume_hm3
         hours[month] = hours.get(month, 0.0) + stage.total_hours
-        weighted[month] = (
-            weighted.get(month, 0.0) + stage.total_hours * volume.reference_volume_hm3
-        )
+        weighted[month] = weighted.get(month, 0.0) + stage.total_hours * reference
+        low, high = spans.get(month, (reference, reference))
+        spans[month] = (min(low, reference), max(high, reference))
     monthly: dict[int, float] = {}
     for month, total_hours in hours.items():
         if total_hours == 0.0:
             raise ValueError(f"the stages starting in month {month} last zero hours")
-        monthly[month] = weighted[month] / total_hours
+        low, high = spans[month]
+        monthly[month] = min(max(weighted[month] / total_hours, low), high)
     if float_digits is None:
         return monthly
     return cast("dict[int, float]", round_floats(monthly, float_digits))
+
+
+def declared_storage_range(
+    effective: EffectiveCadastro, code: int
+) -> tuple[float, float]:
+    """The ``(min, max)`` storage range (hm³) plant *code*'s ``hydros.json``
+    ``reservoir`` block declares.
+
+    A plant outside :attr:`EffectiveCadastro.stage_level_codes` declares its
+    :func:`storage_envelope`. A selected plant declares, widened out to every
+    :func:`plant_stage_volumes` volume, its base ``(volume_minimo,
+    volume_maximo)`` range when run-of-river, or its :func:`storage_envelope`
+    when a reservoir (:func:`is_reservoir`): not the base range, whose
+    useful volume the source model does not count while the reservoir is held
+    at a level.
+
+    Raises:
+        FieldParseError: as :func:`plant_stage_volumes`.
+        ValueError: the base ``volume_minimo`` of a selected plant exceeds
+            ``volume_maximo``, or as :func:`plant_stage_volumes`.
+    """
+    if code not in effective.stage_level_codes:
+        return storage_envelope(effective, code)
+    base = effective.base.loc[code]
+    vmin = float(base["volume_minimo"])
+    vmax = float(base["volume_maximo"])
+    if not vmin <= vmax:
+        raise ValueError(
+            f"plant {code} ({effective.plant_names()[code]}): the cadastro "
+            f"volume_minimo ({vmin} hm³) exceeds volume_maximo ({vmax} hm³)"
+        )
+    low, high = (
+        storage_envelope(effective, code)
+        if is_reservoir(effective, code)
+        else (vmin, vmax)
+    )
+    volumes = [
+        s.fitting_volume_hm3
+        for s in plant_stage_volumes(effective, code)
+        if s is not None
+    ]
+    return (min((low, *volumes)), max((high, *volumes)))

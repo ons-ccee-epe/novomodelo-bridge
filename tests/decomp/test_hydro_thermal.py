@@ -819,6 +819,7 @@ def _dated_cotvol_case(ev: object | None) -> tuple[DecompCase, EffectiveCadastro
     for i in range(5):
         hidr[f"a{i}_cota_area"] = 0.0
     hidr["volume_referencia"] = _DATED_REFERENCE_HM3
+    hidr["tipo_regulacao"] = "M"
     uh = _evaporating_uh(25.0)
     uh["evaporacao"] = [1, 1, 0, 0]
     effective = EffectiveCadastro(
@@ -918,6 +919,126 @@ class TestDatedCotvolEvaporationReference:
         (finding,) = [d for d in collected if d.code == "decomp-evaporation-outside-lp"]
         assert finding.table is not None
         assert finding.table.rows == [[2, "MID_RES"]]
+
+
+_MARCH, _APRIL = 3, 4
+_HELD_REFERENCE_HM3 = 600.0
+
+
+def _held_level_hydro(
+    tipo_regulacao: str,
+    volume_minimo: tuple[float, ...],
+    volume_maximo: tuple[float, ...],
+    ev: object | None = None,
+) -> dict:
+    """The ``hydros.json`` entry of plant 1, evaporating and in
+    ``stage_level_codes``, over three weeks starting in March and a month
+    starting in April: physical range [400, 600] hm³, ``volume_referencia``
+    600 hm³, and its ``AC VOLMIN``/``VOLMAX`` at each stage."""
+    hidr = pd.DataFrame({1: _plant_row("HELD", 1, 0, 400.0, 600.0, cota=300.0)}).T
+    hidr.index.name = "codigo_usina"
+    hidr["a1_volume_cota"] = 0.02
+    for column in _EVAPORATION_COLUMNS:
+        hidr[column] = 10.0
+    for i in range(5):
+        hidr[f"a{i}_cota_area"] = 0.0
+    hidr["volume_referencia"] = _HELD_REFERENCE_HM3
+    hidr["tipo_regulacao"] = tipo_regulacao
+    uh = _temporal_uh_frame(25.0)
+    uh["evaporacao"] = 1
+    calendar = build_operative_calendar(date(2026, 3, 14), [[168.0]] * 3 + [[648.0]])
+    effective = EffectiveCadastro(
+        base=hidr,
+        n_stages=len(calendar),
+        stage_varying={
+            (1, "volume_minimo"): volume_minimo,
+            (1, "volume_maximo"): volume_maximo,
+        },
+        stage_level_codes=frozenset({1}),
+    )
+    case = make_decomp_case(
+        Path("unused"),
+        dadger=_StubDadger(uh=uh, ev=ev),
+        hidr=hidr,
+        calendar=calendar,
+    )
+    doc = convert_hydros(
+        case,
+        _TEMPORAL_ID_MAP,
+        effective=effective,
+        turbine_limits=flat_turbine_limits(_TEMPORAL_ID_MAP, len(calendar)),
+    )
+    (entry,) = doc["hydros"]
+    return entry
+
+
+def _volumes_outside_the_reservoir(entry: dict) -> list[float]:
+    reservoir = entry["reservoir"]
+    return [
+        v
+        for v in entry["evaporation"]["reference_volumes_hm3"]
+        if not reservoir["min_storage_hm3"] <= v <= reservoir["max_storage_hm3"]
+    ]
+
+
+class TestHeldLevelEvaporationReference:
+    """A plant in ``stage_level_codes`` reads, in a month no stage with a level
+    starts in, its reference volume limited to the range its ``reservoir``
+    block declares."""
+
+    def test_a_reservoir_held_above_its_range_reads_every_month_inside_its_declared_range(
+        self,
+    ) -> None:
+        levels = (650.0,) * 4
+
+        entry = _held_level_hydro("M", levels, levels)
+
+        assert entry["evaporation"]["reference_volumes_hm3"] == [650.0] * 12
+        assert _volumes_outside_the_reservoir(entry) == []
+
+    def test_a_month_without_a_stage_reads_the_reference_volume(self) -> None:
+        levels = (350.0,) * 4
+
+        entry = _held_level_hydro("D", levels, levels)
+
+        volumes = entry["evaporation"]["reference_volumes_hm3"]
+        assert volumes[_MARCH - 1] == 350.0
+        assert volumes[0] == _HELD_REFERENCE_HM3
+        assert _volumes_outside_the_reservoir(entry) == []
+
+    def test_a_month_without_a_stage_reads_the_ev_reference_volume(self) -> None:
+        levels = (350.0,) * 4
+
+        entry = _held_level_hydro(
+            "D", levels, levels, SimpleNamespace(modelo=1, volume_referencia="INI")
+        )
+
+        volumes = entry["evaporation"]["reference_volumes_hm3"]
+        stage_months = (_MARCH, _APRIL)
+        others = [v for month, v in enumerate(volumes, 1) if month not in stage_months]
+        assert [volumes[m - 1] for m in stage_months] == [350.0, 350.0]
+        # A run-of-river plant's INI reference is its volume_referencia.
+        assert others == [_HELD_REFERENCE_HM3] * 10
+        assert _volumes_outside_the_reservoir(entry) == []
+
+    def test_a_month_whose_stages_hold_no_level_reads_the_limited_reference(
+        self,
+    ) -> None:
+        entry = _held_level_hydro(
+            "M", (350.0, 350.0, 350.0, 420.0), (350.0, 350.0, 350.0, 580.0)
+        )
+
+        volumes = entry["evaporation"]["reference_volumes_hm3"]
+        assert entry["reservoir"] == {
+            "min_storage_hm3": 350.0,
+            "max_storage_hm3": 580.0,
+        }
+        assert volumes[_MARCH - 1] == 350.0
+        assert volumes[_APRIL - 1] == 580.0
+        assert [v for month, v in enumerate(volumes, 1) if month != _MARCH] == [
+            580.0
+        ] * 11
+        assert _volumes_outside_the_reservoir(entry) == []
 
 
 class TestNwPlants:
