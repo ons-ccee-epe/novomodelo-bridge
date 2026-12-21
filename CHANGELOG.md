@@ -52,10 +52,12 @@ links are cobre-bridge's.
 
 #### DECOMP
 
-- **BREAKING: `system/hydros.json` gives a run-of-river plant whose `AC` sets
-  its level a storage range out to each stage's volume**: take useful volume
-  from the storage `constraints/hydro_bounds.parquet` holds at the reference
-  volume. novomodelo's stored energy counts that storage; DECOMP's does not.
+- **BREAKING: `system/hydros.json` gives a plant whose `AC` sets its level a
+  storage range out to each stage's volume, below or above the `hidr.dat`
+  range**: a reservoir held by `AC VOLMIN = VOLMAX` takes the range of its
+  levels. Take a run-of-river plant's useful volume from the reference volume
+  `constraints/hydro_bounds.parquet` holds it at. novomodelo's stored energy
+  counts the storage above the declared minimum; DECOMP's does not.
 - **BREAKING: `convert decomp` stops with `source-field-parse` when the
   `hidr.dat` volume-cota polynomial, prolonged past its range, does not reach
   an `AC` level.** Fix the `AC` or `hidr.dat` record; `check decomp` reports it.

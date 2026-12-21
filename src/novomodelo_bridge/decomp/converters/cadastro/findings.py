@@ -488,10 +488,10 @@ def cotvol_held_levels_diagnostic(
             "the mean of the volumes of the stages that start in that month "
             "weighted by their hours, where DECOMP reads each stage's own level.",
             "The stored energy novomodelo reports for a run-of-river plant "
-            "counts its storage above the hidr.dat minimum volume, which DECOMP "
-            "does not count; for a reservoir whose AC VOLMIN = VOLMAX level "
-            "changes between stages, it counts the storage between the lowest "
-            "and the highest level.",
+            "counts its storage above the minimum of the range system/hydros.json "
+            "declares, which DECOMP does not count; for a reservoir whose AC "
+            "VOLMIN = VOLMAX level changes between stages, it counts the "
+            "storage between the lowest and the highest level.",
         ],
     )
 
