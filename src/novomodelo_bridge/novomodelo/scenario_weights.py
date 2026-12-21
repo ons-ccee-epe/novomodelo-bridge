@@ -99,30 +99,22 @@ class ScenarioWeights:
         """The *q* quantile of *column*.
 
         Uniform, the linearly interpolated sample quantile. With
-        probabilities, the rows of one value share that value's probability
-        mass equally, each tied row taking its tie group's mean probability,
-        so the result depends only on the (value, probability) pairs. Each
-        row sits at the midpoint of its mass on the cumulative scale and the
-        quantile interpolates linearly between neighbouring rows, clamped to
-        the extreme values.
+        probabilities, the weighted inverted CDF novomodelo takes for an
+        enumerated simulation (``estimators.rs::census_quantiles``): the
+        smallest value whose cumulative probability reaches *q*, and at *q* 0
+        and 1 the smallest and largest values that have a probability.
         """
         if self.uniform:
             return pl.col(column).quantile(q, interpolation="linear")
         present = pl.col(column).filter(pl.col(column).is_not_null())
         weight = _valid_weight(column)
-        # The probability key fixes the summation order of the cumulative sum
-        # across row orders, so equal values still tie to one result.
-        keys = [present, weight]
         rows = pl.struct(present.alias("value"), weight.alias("weight"))
-        # Inside group_by().agg() polars evaluates a sub-expression once per
-        # reference, so each step reads the materialized rows of the one before
-        # through list.eval instead of the sorted rows again.
+        # Sorted by probability within a value too, so the cumulative sum adds in
+        # one order whatever the row order and a tie reaches a level at one result.
         return (
-            rows.sort_by(keys)
+            rows.sort_by([present, weight])
             .implode()
-            .list.eval(_runs())
-            .list.eval(_positions())
-            .list.eval(_interpolate(q))
+            .list.eval(_inverted_cdf(q))
             .list.first()
             .alias(column)
         )
@@ -137,58 +129,21 @@ def _field(name: str) -> pl.Expr:
     return pl.element().struct.field(name)
 
 
-def _runs() -> pl.Expr:
+#: How far below *q* times the total a cumulative probability still reaches *q*,
+#: as novomodelo's ``estimators.rs::CENSUS_LEVEL_TOLERANCE``: a sum one rounding
+#: short of the level, as 0.58 + 0.22 is of 0.8, would take the next value.
+_LEVEL_TOLERANCE = 1e-12
+
+
+def _inverted_cdf(q: float) -> pl.Expr:
     value, weight = _field("value"), _field("weight")
-    return pl.struct(
-        value,
-        weight,
-        weight.cum_sum().alias("cum"),
-        value.ne(value.shift(1)).fill_null(True).alias("run_start"),
-        value.ne(value.shift(-1)).fill_null(True).alias("run_end"),
-    )
-
-
-def _positions() -> pl.Expr:
-    weight, cum = _field("weight"), _field("cum")
-    run_start, run_end = _field("run_start"), _field("run_end")
-    before = pl.when(run_start).then(cum - weight).forward_fill()
-    after = pl.when(run_end).then(cum).backward_fill()
-    index = pl.int_range(weight.len(), dtype=pl.UInt32)
-    first = pl.when(run_start).then(index).forward_fill()
-    last = pl.when(run_end).then(index).backward_fill()
-    mixed = (
-        pl.when(run_start).then(weight).forward_fill()
-        != pl.when(run_end).then(weight).backward_fill()
-    )
-    tie_mean = (after - before) / (last - first + 1)
-    mass = (
-        pl.when(mixed)
-        .then(before + (index - first + 0.5) * tie_mean)
-        .otherwise(cum - weight / 2)
-    )
-    return pl.struct(_field("value"), (mass / weight.sum()).alias("position"))
-
-
-def _interpolate(q: float) -> pl.Expr:
-    value, position = _field("value"), _field("position")
-    next_value, next_position = value.shift(-1), position.shift(-1)
-    between = (
-        pl.when((position <= q) & (next_position > q))
-        .then(
-            value + (q - position) / (next_position - position) * (next_value - value)
-        )
-        .otherwise(None)
-        .sum()
-    )
-    return (
-        pl.when(value.len() == 0)
-        .then(None)
-        .when(q <= position.first())
-        .then(value.first())
-        .when(q >= position.last())
-        .then(value.last())
-        .otherwise(between)
-    )
+    if q <= 0.0:
+        return value.filter(weight > 0).first()
+    if q >= 1.0:
+        return value.filter(weight > 0).last()
+    total = weight.sum()
+    reached = weight.cum_sum() >= (q - _LEVEL_TOLERANCE) * total
+    return pl.when(total > 0).then(value.filter(reached).first()).otherwise(None)
 
 
 #: Every scenario weighing the same: a sampled simulation, or no simulation.

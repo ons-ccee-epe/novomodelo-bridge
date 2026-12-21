@@ -67,6 +67,10 @@ links are cobre-bridge's.
   inflow `incremental_inflow_m3s`** in their files and in `--json`; it was
   `inflow_m3s`. Update scripts that filter on it. They and `dashboard` keep
   showing the incremental inflow for runs of novomodelo 0.24.0.
+- **`dashboard`, `compare decomp` and `compare novomodelo` take the percentile
+  bands of a case with scenario probabilities as novomodelo does in
+  `output/simulation/statistics/`.** The bands change, and no longer differ
+  between two runs of the case. Rerun the command.
 - **`compare` and `dashboard` read runs of novomodelo 0.24.0 and of earlier
   releases,** and show the total inflow novomodelo writes from 0.24.0 on. In
   chronological stages they show the hours-weighted mean water value and the
@@ -105,9 +109,6 @@ links are cobre-bridge's.
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
   only from its first machine's entry; reconvert and rerun novomodelo.
-- **`dashboard`, `compare decomp` and `compare novomodelo` give the same
-  percentile bands on every run of a case with scenario probabilities**: they
-  could differ between two runs of the same case. Rerun the command.
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for
