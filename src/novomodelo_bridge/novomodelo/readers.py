@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
+from novomodelo_bridge.core.case_identity import EntityNames, match_output_hydros
 from novomodelo_bridge.core.coupling_auxiliary import (
     COUPLING_AUXILIARY_ID_OFFSET,
     is_coupling_auxiliary,
@@ -91,7 +92,7 @@ from novomodelo_bridge.novomodelo.hydro_derived import with_pumped_flows
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
 _LOG = logging.getLogger(__name__)
 
@@ -631,6 +632,68 @@ def without_coupling_auxiliaries(lf: pl.LazyFrame) -> pl.LazyFrame:
     if "hydro_id" not in lf.collect_schema():
         return lf
     return lf.filter(pl.col("hydro_id") < COUPLING_AUXILIARY_ID_OFFSET)
+
+
+def read_novomodelo_output_hydro_ids(novomodelo_output_dir: Path) -> frozenset[int]:
+    """The hydro ids of the run's ``simulation/hydros/`` partition, coupling
+    auxiliary plants left out; empty for a run that wrote no hydro results,
+    such as one stopped before its first scenario, whose directory novomodelo
+    creates empty (as ``probe_simulation_entity`` treats it).
+
+    Reads the ``hydro_id`` column alone.
+
+    Raises:
+        NovomodeloReadError: the partition is present but cannot be read.
+    """
+    sim_dir = novomodelo_output_dir / "simulation" / "hydros"
+    if next(sim_dir.rglob("*.parquet"), None) is None:
+        return frozenset()
+    lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
+    if lf is None or "hydro_id" not in lf.collect_schema():
+        return frozenset()
+    try:
+        ids = lf.select("hydro_id").unique().collect(engine="streaming")
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        raise NovomodeloReadError(f"Failed to read parquets in {sim_dir}") from exc
+    return frozenset(int(hydro_id) for hydro_id in ids["hydro_id"])
+
+
+def refuse_stale_run_output(
+    novomodelo_output_dir: Path,
+    case_hydro_ids: Iterable[int] | None = None,
+    *,
+    deck_hydro_ids: Callable[[], Iterable[int]] | None = None,
+    output: str = "the run output",
+) -> None:
+    """Refuse a run output that holds a hydro id its case does not hold.
+
+    *case_hydro_ids* defaults to the plants of the case's ``system/hydros.json``
+    (:func:`read_novomodelo_hydros`). A case without a plant has no ids to hold
+    the run to, so the check passes, unless *deck_hydro_ids* is given: it then
+    gives the ids that stand in for the case's, and is called only when the run
+    output holds a hydro. *output* names the run output in the message, as in
+    :func:`~novomodelo_bridge.core.case_identity.match_output_hydros`.
+
+    Raises:
+        StaleRunOutputError: the run output holds a hydro id the case lacks.
+        NovomodeloReadError: the run's hydro results are present but cannot be
+            read.
+    """
+    if case_hydro_ids is None:
+        case_hydro_ids = [
+            hydro["id"] for hydro in read_novomodelo_hydros(novomodelo_output_dir)
+        ]
+    case_ids = frozenset(case_hydro_ids)
+    if case_ids:
+        match_output_hydros(
+            case_ids,
+            read_novomodelo_output_hydro_ids(novomodelo_output_dir),
+            output=output,
+        )
+    elif deck_hydro_ids is not None:
+        output_ids = read_novomodelo_output_hydro_ids(novomodelo_output_dir)
+        if output_ids:
+            match_output_hydros(deck_hydro_ids(), output_ids, output=output)
 
 
 # The seven physical columns novomodelo's writer puts in each
@@ -3223,6 +3286,30 @@ def read_novomodelo_hydros(novomodelo_output_dir: Path) -> list[dict]:
     """``system/hydros.json``'s hydro plants: the one way any report reads the
     file, so a missing or unreadable file is one finding with one effect."""
     return _read_hydros_json(novomodelo_output_dir)[1]
+
+
+def read_novomodelo_case_names(novomodelo_output_dir: Path) -> EntityNames | None:
+    """The names ``system/`` gives the case's hydro plants, thermal plants and
+    buses, by id.
+
+    ``None`` when ``hydros.json`` holds no plant, a run output without its
+    case: ``thermals.json`` and ``buses.json`` are then left unread, so their
+    absence is not noted.
+    """
+    hydros = read_novomodelo_hydros(novomodelo_output_dir)
+    if not hydros:
+        return None
+    return EntityNames(
+        hydros={hydro["id"]: str(hydro.get("name", "")) for hydro in hydros},
+        thermals={
+            thermal["id"]: str(thermal.get("name", ""))
+            for thermal in read_novomodelo_thermals(novomodelo_output_dir)
+        },
+        buses={
+            bus["id"]: str(bus.get("name", ""))
+            for bus in read_novomodelo_buses(novomodelo_output_dir)
+        },
+    )
 
 
 def read_novomodelo_coupling_auxiliary_count(novomodelo_output_dir: Path) -> int:

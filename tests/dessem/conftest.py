@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from novomodelo_bridge.core.case_identity import EntityNames
 from novomodelo_bridge.decomp.case_identity import SourceHydro
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BlockInfo,
@@ -106,7 +107,7 @@ def synthetic_slots() -> tuple[EntitySlotRecord, ...]:
     return (
         EntitySlotRecord(
             entity_type=0,
-            entity_id=1,
+            entity_id=101,
             subindex=0,
             was_active=True,
             reference_date=sentinel,
@@ -115,7 +116,7 @@ def synthetic_slots() -> tuple[EntitySlotRecord, ...]:
         ),
         EntitySlotRecord(
             entity_type=0,
-            entity_id=2,
+            entity_id=102,
             subindex=0,
             was_active=True,
             reference_date=sentinel,
@@ -124,7 +125,7 @@ def synthetic_slots() -> tuple[EntitySlotRecord, ...]:
         ),
         EntitySlotRecord(
             entity_type=0,
-            entity_id=3,
+            entity_id=103,
             subindex=0,
             was_active=True,
             reference_date=sentinel,
@@ -217,23 +218,23 @@ def synthetic_inputs() -> CaseInputs:
     )
     hydros = (
         HydroInfo(
-            id=1,
+            id=101,
             name="UHE_A",
             downstream_id=None,
             min_storage_hm3=0.0,
             max_storage_hm3=100.0,
         ),
         HydroInfo(
-            id=2,
+            id=102,
             name="UHE_B",
-            downstream_id=1,
+            downstream_id=101,
             min_storage_hm3=0.0,
             max_storage_hm3=200.0,
         ),
         HydroInfo(
-            id=3,
+            id=103,
             name="UHE_C",
-            downstream_id=1,
+            downstream_id=101,
             min_storage_hm3=0.0,
             max_storage_hm3=150.0,
         ),
@@ -242,25 +243,25 @@ def synthetic_inputs() -> CaseInputs:
         ThermalInfo(
             id=100,
             name="GNL_A",
-            bus_id=0,
+            bus_id=1,
             lead_time_hours=1512.0,
             cost_per_mwh=200.0,
         ),
         ThermalInfo(
             id=101,
             name="CONV_A",
-            bus_id=1,
+            bus_id=2,
             lead_time_hours=None,
             cost_per_mwh=150.0,
         ),
     )
     buses = (
-        BusInfo(id=0, name="SE"),
-        BusInfo(id=1, name="S"),
-        BusInfo(id=2, name="NE"),
-        BusInfo(id=3, name="N"),
-        BusInfo(id=4, name="FC"),
-        BusInfo(id=5, name="IV"),
+        BusInfo(id=1, name="SE"),
+        BusInfo(id=2, name="S"),
+        BusInfo(id=3, name="NE"),
+        BusInfo(id=4, name="N"),
+        BusInfo(id=11, name="FC"),
+        BusInfo(id=6, name="IV"),
     )
     return CaseInputs(
         stages=stages,
@@ -289,16 +290,21 @@ def synthetic_offsets() -> CutBlockOffsets:
 
 @pytest.fixture
 def synthetic_source(tmp_path: Path) -> SourceDeck:
-    """The deck `synthetic_case_dir` was converted from; codes differ from ids."""
+    """The deck `synthetic_case_dir` was converted from; a hydro id is its plant
+    code and a bus id its subsystem code."""
     return SourceDeck(
         directory=tmp_path / "deck",
         revision="rv0",
         hydros={
-            1: SourceHydro(code=101, name="UHE_A"),
-            2: SourceHydro(code=102, name="UHE_B"),
-            3: SourceHydro(code=103, name="UHE_C"),
+            101: SourceHydro(code=101, name="UHE_A"),
+            102: SourceHydro(code=102, name="UHE_B"),
+            103: SourceHydro(code=103, name="UHE_C"),
         },
         gnl_thermals=(SourceGnlThermal(code=86, name="GNL_A", lag_months=3),),
+        names=EntityNames(
+            hydros={101: "UHE_A", 102: "UHE_B", 103: "UHE_C"},
+            buses={1: "SE", 2: "S", 3: "NE", 4: "N", 6: "IV", 11: "FC"},
+        ),
     )
 
 
@@ -386,6 +392,49 @@ def synthetic_case_dir(tmp_path: Path, synthetic_inputs: CaseInputs) -> Path:
     return case_dir
 
 
+#: The load-block hours of February 2026, the month after `synthetic_case_dir`'s
+#: study, in `medium_term_dir`.
+MEDIUM_TERM_FEBRUARY_HOURS = (98.0, 252.0, 322.0)
+
+
+def write_medium_term_case(medium_term_dir: Path) -> Path:
+    """Write a medium-term case holding only stages.json, monthly from January 2026."""
+    medium_term_dir.mkdir(exist_ok=True)
+    months = (
+        ("2026-01-01", "2026-02-01", (100.0, 280.0, 364.0)),
+        ("2026-02-01", "2026-03-01", MEDIUM_TERM_FEBRUARY_HOURS),
+        ("2026-03-01", "2026-04-01", (100.0, 280.0, 364.0)),
+    )
+    stages_data = {
+        "policy_graph": {"annual_discount_rate": 0.12},
+        "stages": [
+            {
+                "id": stage_id,
+                "start_date": start,
+                "end_date": end,
+                "blocks": [
+                    {"id": block_id, "name": name, "hours": block_hours}
+                    for block_id, (name, block_hours) in enumerate(
+                        zip(("leve", "media", "pesada"), hours, strict=True)
+                    )
+                ],
+                "state_variables": {"storage": True, "inflow_lags": True},
+            }
+            for stage_id, (start, end, hours) in enumerate(months)
+        ],
+    }
+    (medium_term_dir / "stages.json").write_text(
+        json.dumps(stages_data, indent=2), encoding="utf-8"
+    )
+    return medium_term_dir
+
+
+@pytest.fixture
+def medium_term_dir(tmp_path: Path) -> Path:
+    """A medium-term case whose stages.json covers the month after the synthetic study."""
+    return write_medium_term_case(tmp_path / "medium_term_case")
+
+
 @pytest.fixture
 def gnl_case_dir(synthetic_case_dir: Path) -> Path:
     """`synthetic_case_dir` with a second GNL thermal, GNL_B, and stage 1's blocks at 27, 68 and 73 h."""
@@ -403,7 +452,7 @@ def gnl_case_dir(synthetic_case_dir: Path) -> Path:
         {
             "id": 102,
             "name": "GNL_B",
-            "bus_id": 2,
+            "bus_id": 3,
             "cost_per_mwh": 300.0,
             "anticipated_config": {"lead_time_hours": 1512.0},
         }

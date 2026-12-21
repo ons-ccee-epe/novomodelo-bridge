@@ -623,14 +623,14 @@ def test_convert_tailrace_curves_none_when_no_polinjus() -> None:
 def test_convert_tailrace_curves_maps_families_to_hydro_ids() -> None:
     families = pd.DataFrame(
         {
-            "codigo_usina": [1],
+            "codigo_usina": [7],
             "indice_familia": [1],
             "nivel_montante_referencia": [50.0],
         }
     )
     segments = pd.DataFrame(
         {
-            "codigo_usina": [1],
+            "codigo_usina": [7],
             "indice_familia": [1],
             "indice_polinomio": [1],
             "limite_inferior_vazao_jusante": [0.0],
@@ -643,9 +643,9 @@ def test_convert_tailrace_curves_maps_families_to_hydro_ids() -> None:
         }
     )
     case = make_decomp_case(Path("unused"), polinjus=_FakePolinjus(families, segments))
-    table = convert_tailrace_curves(case, _id_map((1,)))
+    table = convert_tailrace_curves(case, _id_map((7,)))
     assert table is not None
     df = table.to_pandas()
-    assert df.iloc[0]["hydro_id"] == 0  # code 1 -> dense id 0
+    assert df.iloc[0]["hydro_id"] == 7  # the plant code is the hydro id
     assert df.iloc[0]["outflow_max_m3s"] == 500.0
     assert df.iloc[0]["coefficient_0"] == 10.0

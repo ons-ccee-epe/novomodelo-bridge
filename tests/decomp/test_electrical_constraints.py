@@ -36,48 +36,36 @@ def _contract(contract_id: int, kind: str, numero: int) -> Contract:
 
 
 def test_code_map_lists_every_entity_of_each_table() -> None:
-    code_map = build_code_map(_id_map(), {}, {11: 3}, [])
+    code_map = build_code_map(_id_map(), frozenset(), {11: 3}, [])
 
     assert code_map == {
-        "hydros": {66: 0, 285: 1},
-        "thermals": {7: 0},
+        "hydros": {66: 66, 285: 285},
+        "thermals": {7: 7},
         "ncs_pee": {11: 3},
-        "submarkets": {1: 0, 2: 1, 6: 2},
+        "submarkets": {1: 1, 2: 2, 6: 6},
         "contracts": {},
     }
 
 
 def test_code_map_lists_gnl_plants_among_the_thermals() -> None:
-    code_map = build_code_map(_id_map(), {86: 5, 3: 4}, {}, [])
+    code_map = build_code_map(_id_map(), frozenset({86, 3}), {}, [])
 
-    assert code_map["thermals"] == {3: 4, 7: 0, 86: 5}
-
-
-def test_code_map_rejects_a_gnl_code_that_is_also_a_ct_code() -> None:
-    with pytest.raises(ValueError, match=r"\[7\]"):
-        build_code_map(_id_map(), {7: 5}, {}, [])
+    assert code_map["thermals"] == {3: 3, 7: 7, 86: 86}
 
 
-def test_code_map_maps_code_6_to_the_transhipment_bus() -> None:
+def test_code_map_maps_the_transhipment_bus_code_to_itself() -> None:
     id_map = _id_map()
 
-    code_map = build_code_map(id_map, {}, {}, [])
+    code_map = build_code_map(id_map, frozenset(), {}, [])
 
-    assert code_map["submarkets"][6] == id_map.transhipment_bus_id
-
-
-def test_a_declared_subsystem_6_keeps_its_code() -> None:
-    id_map = DecompIdMap(bus_codes=(1, 6), bus_names=("SE", "X"))
-
-    code_map = build_code_map(id_map, {}, {}, [])
-
-    assert code_map["submarkets"] == {1: 0, 6: 1}
+    assert id_map.transhipment_bus_id == 6
+    assert code_map["submarkets"][6] == 6
 
 
 def test_code_map_maps_each_contract_number_to_its_id() -> None:
     contracts = [_contract(0, "import", 4), _contract(1, "export", 5)]
 
-    code_map = build_code_map(_id_map(), {}, {}, contracts)
+    code_map = build_code_map(_id_map(), frozenset(), {}, contracts)
 
     assert code_map["contracts"] == {4: 0, 5: 1}
 
@@ -86,7 +74,7 @@ _UNIT_GROUP_BUSES = {66: (2, 0), 285: (1,)}
 
 
 def test_code_map_has_no_machine_sets_table() -> None:
-    assert "machine_sets" not in build_code_map(_id_map(), {}, {}, [])
+    assert "machine_sets" not in build_code_map(_id_map(), frozenset(), {}, [])
 
 
 def test_machine_set_table_gives_each_set_the_bus_of_its_unit_group() -> None:

@@ -20,7 +20,11 @@ import pytest
 from numpy.typing import NDArray
 
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.core.errors import CaseIdentityError
+from novomodelo_bridge.core.errors import (
+    CaseIdentityError,
+    StaleRunOutputError,
+    diagnostic_from_exception,
+)
 from novomodelo_bridge.decomp.case_identity import SourceHydro
 from novomodelo_bridge.dessem.exporters.fcf.core.cortdeco_writer import (
     node_and_iteration,
@@ -75,7 +79,12 @@ from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
     run_export,
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
-from tests.dessem.conftest import weekly_windows, write_commitments
+from tests.dessem.conftest import (
+    MEDIUM_TERM_FEBRUARY_HOURS,
+    weekly_windows,
+    write_commitments,
+    write_medium_term_case,
+)
 from tests.novomodelo_output_builders import (
     write_corrupt_sim_parquet,
     write_sim_entity_partition,
@@ -150,9 +159,9 @@ def _make_manifest(n_stages: int = 3, n_pools: int = 4) -> PolicyManifest:
 def _make_slots(
     n_hydros: int, entity_ids: tuple[int, ...] | None = None
 ) -> tuple[EntitySlotRecord, ...]:
-    """Storage slots only (no GNL), for hydro ids 1..n unless *entity_ids* says."""
+    """Storage slots only (no GNL), for hydro ids 101..100+n unless *entity_ids* says."""
     sentinel = -2147483648
-    ids = entity_ids if entity_ids is not None else tuple(range(1, n_hydros + 1))
+    ids = entity_ids if entity_ids is not None else tuple(range(101, 101 + n_hydros))
     return tuple(
         EntitySlotRecord(
             entity_type=0,
@@ -194,6 +203,7 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         """Test that export produces expected files."""
         output_dir = tmp_path / "dessem_fcf"
@@ -212,6 +222,7 @@ class TestPipelineIntegration:
             )
 
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -229,6 +240,7 @@ class TestPipelineIntegration:
         synthetic_source: SourceDeck,
         mock_manifest: PolicyManifest,
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         slots = _make_slots(3)
@@ -241,6 +253,7 @@ class TestPipelineIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(mock_manifest, pools)
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -261,6 +274,7 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         # The synthetic cascade sends UHE_B and UHE_C into UHE_A, the first plant.
         output_dir = tmp_path / "dessem_fcf"
@@ -270,6 +284,7 @@ class TestPipelineIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(mock_manifest, mock_pools)
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -288,9 +303,10 @@ class TestPipelineIntegration:
         synthetic_source: SourceDeck,
         mock_manifest: PolicyManifest,
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         # novomodelo orders plants by start date before id, so slots can run 3, 1, 2.
-        slots = _make_slots(3, entity_ids=(3, 1, 2))
+        slots = _make_slots(3, entity_ids=(103, 101, 102))
         pools = {i: _make_pool(i, i, i, slots, n_pieces=5) for i in range(3)}
         output_dir = tmp_path / "dessem_fcf"
 
@@ -299,6 +315,7 @@ class TestPipelineIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(mock_manifest, pools)
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -316,19 +333,19 @@ class TestPipelineIntegration:
         [
             pytest.param(
                 {
-                    1: SourceHydro(code=101, name="UHE_A"),
-                    2: SourceHydro(code=102, name="UHE_B"),
+                    101: SourceHydro(code=101, name="UHE_A"),
+                    102: SourceHydro(code=102, name="UHE_B"),
                 },
-                "the deck converts 2 hydro plants but the case holds 3",
+                "the deck converts 2 hydro plants and the case holds 3",
                 id="plant-set",
             ),
             pytest.param(
                 {
-                    1: SourceHydro(code=101, name="UHE_A"),
-                    2: SourceHydro(code=102, name="UHE_X"),
-                    3: SourceHydro(code=103, name="UHE_C"),
+                    101: SourceHydro(code=101, name="UHE_A"),
+                    102: SourceHydro(code=102, name="UHE_X"),
+                    103: SourceHydro(code=103, name="UHE_C"),
                 },
-                "1 hydro plant names differ",
+                r"names only the deck holds: \['UHE_X'\]",
                 id="plant-name",
             ),
         ],
@@ -342,9 +359,17 @@ class TestPipelineIntegration:
         tmp_path: Path,
         hydros: dict[int, SourceHydro],
         match: str,
+        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
-        wrong_deck = replace(synthetic_source, hydros=hydros)
+        wrong_deck = replace(
+            synthetic_source,
+            hydros=hydros,
+            names=replace(
+                synthetic_source.names,
+                hydros={hydro_id: hydro.name for hydro_id, hydro in hydros.items()},
+            ),
+        )
 
         with patch(
             "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
@@ -352,6 +377,7 @@ class TestPipelineIntegration:
             read.return_value = PolicyCheckpoint(mock_manifest, mock_pools)
             with pytest.raises(CaseIdentityError, match=match):
                 run_export(
+                    medium_term_dir=medium_term_dir,
                     case_dir=synthetic_case_dir,
                     source=wrong_deck,
                     output_dir=output_dir,
@@ -371,6 +397,7 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         """Test that export manifest contains required metadata."""
         output_dir = tmp_path / "dessem_fcf"
@@ -389,6 +416,7 @@ class TestPipelineIntegration:
             )
 
             run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -414,6 +442,7 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         """Test that ECO CSVs are created when emit_audit_csv is True."""
         output_dir = tmp_path / "dessem_fcf"
@@ -433,6 +462,7 @@ class TestPipelineIntegration:
             )
 
             run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -452,6 +482,7 @@ class TestPipelineIntegration:
         mock_manifest: PolicyManifest,
         mock_pools: dict[int, StageCutPool],
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         """Test that content CSVs are created when emit_audit_csv is True."""
         output_dir = tmp_path / "dessem_fcf"
@@ -471,6 +502,7 @@ class TestPipelineIntegration:
             )
 
             run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -486,7 +518,7 @@ class TestPipelineIntegration:
 def _bucket(start: int, end: int) -> EntitySlotRecord:
     return EntitySlotRecord(
         entity_type=3,
-        entity_id=1,
+        entity_id=101,
         subindex=0,
         was_active=True,
         reference_date=UNDATED,
@@ -543,6 +575,9 @@ def _export_travel_time(
     ):
         read.return_value = PolicyCheckpoint(_make_manifest(), pools)
         result = run_export(
+            medium_term_dir=write_medium_term_case(
+                output_dir.parent / "medium_term_case"
+            ),
             case_dir=case_dir,
             source=replace(source, travel_time_codes=(102,)),
             output_dir=output_dir,
@@ -681,8 +716,13 @@ class TestTravelTimeExport:
 
 
 _DELIVERY_MISSING = "dessem-fcf-gnl-delivery-missing"
-_NO_SLOT = "no slot in the policy"
-_SHORT_LEAD = "lead time shorter than the delivery stage"
+_NO_SLOT = "no slot decided in the first stage"
+_SHORT_LEAD = "lead time shorter than the first stage"
+_FIRST_STAGE = "2026-01-01 to 2026-01-08"
+# The first stage starts on 2026-01-01, so a lead of 1512 h (63 days) commits
+# there the delivery of the week from 2026-03-05.
+_DECIDED_DELIVERY = (20260305, 20260312)
+_COMMANDED_DELIVERY = (20260108, 20260115)
 
 
 def _rewrite_gnl_lead(case_dir: Path, lead_time_hours: float | None) -> None:
@@ -713,7 +753,7 @@ def _keep_first_stage(case_dir: Path) -> None:
 
 
 class TestGnlDeliverySelection:
-    """Each GNL plant's slot for the second stage's delivery, found before any write."""
+    """Each GNL plant's slot for the delivery decided in the first stage, found before any write."""
 
     @staticmethod
     def _pools(*slots: EntitySlotRecord) -> dict[int, StageCutPool]:
@@ -738,6 +778,9 @@ class TestGnlDeliverySelection:
         ):
             read.return_value = PolicyCheckpoint(manifest or _make_manifest(), pools)
             result = run_export(
+                medium_term_dir=write_medium_term_case(
+                    output_dir.parent / "medium_term_case"
+                ),
                 case_dir=case_dir,
                 source=source,
                 output_dir=output_dir,
@@ -760,17 +803,17 @@ class TestGnlDeliverySelection:
         (missing,) = self._missing(diagnostics)
         assert missing.severity == dx.Severity.WARNING
         assert missing.table is not None
-        assert missing.table.rows == [[86, "GNL_A", "2026-01-08", 1512.0, _NO_SLOT]]
+        assert missing.table.rows == [[86, "GNL_A", _FIRST_STAGE, 1512.0, _NO_SLOT]]
         assert len(missing.notes) == 1
 
     @pytest.mark.parametrize(
         ("lead_time_hours", "cause"),
         [
-            pytest.param(24.0, _SHORT_LEAD, id="shorter-than-the-stage"),
-            pytest.param(168.0, _NO_SLOT, id="equal-to-the-stage"),
+            pytest.param(24.0, _SHORT_LEAD, id="shorter-than-the-first-stage"),
+            pytest.param(168.0, _NO_SLOT, id="equal-to-the-first-stage"),
         ],
     )
-    def test_lead_time_against_the_delivery_stage_decides_the_cause(
+    def test_lead_time_against_the_first_stage_decides_the_cause(
         self,
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
@@ -789,7 +832,7 @@ class TestGnlDeliverySelection:
         assert missing.severity == dx.Severity.WARNING
         assert missing.table is not None
         assert missing.table.rows == [
-            [86, "GNL_A", "2026-01-08", lead_time_hours, cause]
+            [86, "GNL_A", _FIRST_STAGE, lead_time_hours, cause]
         ]
         assert len(missing.notes) == 1
 
@@ -814,8 +857,8 @@ class TestGnlDeliverySelection:
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         pools = self._pools(
-            _anticipated(100, 0, 20260108, 20260115),
-            _anticipated(102, 0, 20260108, 20260115),
+            _anticipated(100, 0, *_DECIDED_DELIVERY),
+            _anticipated(102, 0, *_DECIDED_DELIVERY),
         )
 
         result, diagnostics = self._export(gnl_case_dir, gnl_source, tmp_path, pools)
@@ -828,18 +871,19 @@ class TestGnlDeliverySelection:
         [
             pytest.param(
                 (
-                    _anticipated(100, 0, 20260108, 20260116),
-                    _anticipated(102, 0, 20260108, 20260115),
+                    _anticipated(100, 0, *_DECIDED_DELIVERY),
+                    _anticipated(100, 1, *_DECIDED_DELIVERY),
+                    _anticipated(102, 0, *_DECIDED_DELIVERY),
                 ),
-                id="hours-differ-from-the-blocks",
+                id="two-slots-for-one-delivery",
             ),
             pytest.param(
                 (
-                    _anticipated(100, 0, 20260108, 20260115),
-                    _anticipated(100, 1, 20260108, 20260115),
-                    _anticipated(102, 0, 20260108, 20260115),
+                    _anticipated(100, 0, 20260305, 20260308),
+                    _anticipated(100, 1, 20260308, 20260312),
+                    _anticipated(102, 0, *_DECIDED_DELIVERY),
                 ),
-                id="two-slots-for-one-delivery",
+                id="one-delivery-split-over-two-slots",
             ),
         ],
     )
@@ -864,7 +908,29 @@ class TestGnlDeliverySelection:
         assert not (tmp_path / "mapcut.rv0").exists()
         assert not (tmp_path / "cortdeco.rv0").exists()
 
-    def test_single_stage_case_with_gnl_fails_the_export(
+    def test_a_slot_later_than_the_decided_one_stops_the_export_before_any_write(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        pools = self._pools(
+            _anticipated(100, 0, *_DECIDED_DELIVERY),
+            _anticipated(100, 1, 20260312, 20260319),
+            _anticipated(102, 0, *_DECIDED_DELIVERY),
+        )
+
+        with pytest.raises(
+            ValueError, match=r"thermal 100 \(GNL_A\).*later than the slot decided"
+        ):
+            self._export(gnl_case_dir, gnl_source, tmp_path, pools)
+
+        manifest = json.loads(
+            (tmp_path / "export_manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "validate premises"
+        assert not (tmp_path / "mapcut.rv0").exists()
+        assert not (tmp_path / "cortdeco.rv0").exists()
+
+    def test_single_stage_case_with_gnl_exports(
         self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _keep_first_stage(synthetic_case_dir)
@@ -877,8 +943,8 @@ class TestGnlDeliverySelection:
             _make_manifest(n_stages=1, n_pools=2),
         )
 
-        assert result == 1
-        assert "dessem-fcf-export-failed" in [d.code for d in diagnostics]
+        assert result == 0
+        assert "dessem-fcf-export-failed" not in [d.code for d in diagnostics]
 
     def test_single_stage_case_without_gnl_still_exports(
         self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
@@ -900,13 +966,13 @@ class TestGnlDeliverySelection:
 
 _MAPPER_LOGGER = "novomodelo_bridge.dessem.exporters.fcf.core.mapper"
 
-# Positions 3-6 on weekly stages: thermal 100's delivery from 2026-01-08 is
-# position 3 and thermal 102's is position 6; positions 4 and 5 are decoys.
+# Positions 3-6: thermal 100's slot decided in the first stage is position 3 and
+# thermal 102's is position 6; positions 4 and 5 are deliveries already commanded.
 _GNL_SLOTS = _make_slots(3) + (
-    _anticipated(100, 0, 20260108, 20260115),
-    _anticipated(100, 1, 20260115, 20260122),
-    _anticipated(102, 0, 20260115, 20260122),
-    _anticipated(102, 2, 20260108, 20260115),
+    _anticipated(100, 0, *_DECIDED_DELIVERY),
+    _anticipated(100, 1, *_COMMANDED_DELIVERY),
+    _anticipated(102, 0, *_COMMANDED_DELIVERY),
+    _anticipated(102, 2, *_DECIDED_DELIVERY),
 )
 
 
@@ -942,7 +1008,7 @@ def _gnl_pool(
 
 
 class TestGnlExport:
-    """Only node 0's cuts carry GNL, in R$/MWh, at the second stage's delivery."""
+    """Only node 0's cuts carry GNL, in R$/MWh, at the delivery decided in the first stage."""
 
     @pytest.fixture
     def exported(
@@ -951,6 +1017,7 @@ class TestGnlExport:
         gnl_source: SourceDeck,
         tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
+        medium_term_dir: Path,
     ) -> tuple[CortdecoContents, list[str]]:
         pools = {
             pool_id: _gnl_pool(
@@ -967,6 +1034,7 @@ class TestGnlExport:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), pools)
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=gnl_case_dir,
                 source=gnl_source,
                 output_dir=output_dir,
@@ -1004,6 +1072,21 @@ class TestGnlExport:
             expected[9:12] = 150 + piece
             assert cut.pi_gnl.tolist() == expected.tolist()
 
+    def test_each_plant_is_divided_by_the_hours_of_its_own_slot(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        scenario = _GnlScenario(slots=_LONGER_GNL_B_SLOTS, gnl_b_lead_time_hours=1344.0)
+
+        result, diagnostics = _export_gnl(gnl_case_dir, gnl_source, tmp_path, scenario)
+
+        assert result == 0
+        (exported,) = _with_code(diagnostics, _EXPORTED)
+        assert exported.table is not None
+        assert exported.table.rows == [
+            _GNL_A_ROW,
+            [87, "GNL_B", 3, "2026-02-19 to 2026-03-05", 336.0, 75.0, 77.0],
+        ]
+
     def test_later_nodes_and_the_extra_record_carry_zeros(
         self, exported: tuple[CortdecoContents, list[str]]
     ) -> None:
@@ -1039,12 +1122,12 @@ class TestGnlExport:
 
 
 _EXPORTED = "dessem-fcf-gnl-coefficients-exported"
-_ZERO = "dessem-fcf-gnl-coefficient-zero"
+_RETIRED_ZERO = "dessem-fcf-gnl-coefficient-zero"
 _REPEATED = "dessem-fcf-gnl-submarket-repeated"
 _ZEROED = "dessem-fcf-gnl-coefficients-zeroed"
 _COMMITTED = "dessem-fcf-gnl-committed-cost-exported"
-_GNL_A_ROW = [86, "GNL_A", 1, "2026-01-08 to 2026-01-15", 168.0, 200.0, 204.0]
-_GNL_B_ROW = [87, "GNL_B", 3, "2026-01-08 to 2026-01-15", 168.0, 150.0, 154.0]
+_GNL_A_ROW = [86, "GNL_A", 1, "2026-03-05 to 2026-03-12", 168.0, 200.0, 204.0]
+_GNL_B_ROW = [87, "GNL_B", 3, "2026-03-05 to 2026-03-12", 168.0, 150.0, 154.0]
 _REPOSITORY_TOKENS = (
     "docs/",
     "plans/",
@@ -1063,6 +1146,10 @@ _UNDATED_GNL_B_SLOTS = _GNL_SLOTS[:5] + tuple(
     for slot in _GNL_SLOTS[5:]
 )
 
+# With a lead of 1344 h, thermal 102's delivery decided in the first stage is the
+# fortnight ending on 2026-03-05, twice the length of the stage.
+_LONGER_GNL_B_SLOTS = _GNL_SLOTS[:6] + (_anticipated(102, 2, 20260219, 20260305),)
+
 
 @dataclass(frozen=True)
 class _GnlScenario:
@@ -1070,7 +1157,7 @@ class _GnlScenario:
 
     slots: tuple[EntitySlotRecord, ...] = _GNL_SLOTS
     zero_gnl_b_in_first_cut: bool = False
-    gnl_b_bus: int = 2
+    gnl_b_bus: int = 3
     gnl_b_lead_time_hours: float = 1512.0
 
 
@@ -1092,6 +1179,7 @@ def _run_export_on_policy(
     *,
     emit_audit_csv: bool = False,
     on_phase: Callable[[str], None] | None = None,
+    medium_term_dir: Path | None = None,
 ) -> tuple[int, list[dx.Diagnostic]]:
     with (
         patch("novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy") as read,
@@ -1099,6 +1187,8 @@ def _run_export_on_policy(
     ):
         read.return_value = PolicyCheckpoint(manifest, pools)
         result = run_export(
+            medium_term_dir=medium_term_dir
+            or write_medium_term_case(output_dir.parent / "medium_term_case"),
             case_dir=case_dir,
             source=source,
             output_dir=output_dir,
@@ -1109,7 +1199,11 @@ def _run_export_on_policy(
 
 
 def _export_gnl(
-    case_dir: Path, source: SourceDeck, output_dir: Path, scenario: _GnlScenario
+    case_dir: Path,
+    source: SourceDeck,
+    output_dir: Path,
+    scenario: _GnlScenario,
+    medium_term_dir: Path | None = None,
 ) -> tuple[int, list[dx.Diagnostic]]:
     _edit_gnl_b(
         case_dir,
@@ -1125,11 +1219,214 @@ def _export_gnl(
     pools = {
         pool_id: _gnl_pool(pool_id, scenario.slots, vectors) for pool_id in range(3)
     }
-    return _run_export_on_policy(case_dir, source, output_dir, pools, _make_manifest())
+    return _run_export_on_policy(
+        case_dir,
+        source,
+        output_dir,
+        pools,
+        _make_manifest(),
+        medium_term_dir=medium_term_dir,
+    )
 
 
 def _with_code(diagnostics: list[dx.Diagnostic], code: str) -> list[dx.Diagnostic]:
     return [d for d in diagnostics if d.code == code]
+
+
+#: The ids a case converted before ids took the deck's codes gives the
+#: entities of `gnl_case_dir`: hydros and buses by position in ascending code
+#: order, the transhipment bus last, and the GNL plants after the other thermals.
+_POSITION_HYDRO_IDS = {101: 0, 102: 1, 103: 2}
+_POSITION_THERMAL_IDS = {101: 0, 100: 1, 102: 2}
+_POSITION_BUS_IDS = {1: 0, 2: 1, 3: 2, 4: 3, 11: 4, 6: 5}
+
+
+def _renumber_by_position(case_dir: Path) -> None:
+    def rewrite(relative: str, edit: Any) -> None:
+        path = case_dir / relative
+        document = json.loads(path.read_text(encoding="utf-8"))
+        edit(document)
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    def hydros(document: dict[str, Any]) -> None:
+        for hydro in document["hydros"]:
+            hydro["id"] = _POSITION_HYDRO_IDS[hydro["id"]]
+            if hydro["downstream_id"] is not None:
+                hydro["downstream_id"] = _POSITION_HYDRO_IDS[hydro["downstream_id"]]
+
+    def thermals(document: dict[str, Any]) -> None:
+        for thermal in document["thermals"]:
+            thermal["id"] = _POSITION_THERMAL_IDS[thermal["id"]]
+            thermal["bus_id"] = _POSITION_BUS_IDS[thermal["bus_id"]]
+
+    def buses(document: dict[str, Any]) -> None:
+        for bus in document["buses"]:
+            bus["id"] = _POSITION_BUS_IDS[bus["id"]]
+
+    def commitments(document: dict[str, Any]) -> None:
+        for window in document["past_anticipated_commitments"]:
+            window["thermal_id"] = _POSITION_THERMAL_IDS[window["thermal_id"]]
+
+    rewrite("system/hydros.json", hydros)
+    rewrite("system/thermals.json", thermals)
+    rewrite("system/buses.json", buses)
+    rewrite("initial_conditions.json", commitments)
+
+
+def _slots_by_position(
+    slots: tuple[EntitySlotRecord, ...],
+) -> tuple[EntitySlotRecord, ...]:
+    return tuple(
+        replace(
+            slot,
+            entity_id=(
+                _POSITION_THERMAL_IDS
+                if slot.entity_type == ENTITY_TYPE_ANTICIPATED_THERMAL
+                else _POSITION_HYDRO_IDS
+            )[slot.entity_id],
+        )
+        for slot in slots
+    )
+
+
+def _written_files(output_dir: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(output_dir).as_posix(): path.read_bytes()
+        for path in sorted(output_dir.rglob("*"))
+        if path.is_file() and path.name != "export_manifest.json"
+    }
+
+
+def _without_header(content: bytes) -> bytes:
+    return content.split(b"\n", 1)[1]
+
+
+class TestStalePolicy:
+    """A policy written before the case was converted again is refused as a
+    stale run output, with the remedy of running novomodelo again."""
+
+    def test_a_policy_of_other_hydros_is_refused_before_any_write(
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        medium_term_dir: Path,
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        stale = _make_slots(3, entity_ids=(0, 1, 2))
+        pools = {i: _make_pool(i, i, i, stale, n_pieces=5) for i in range(3)}
+
+        with (
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+            ) as read,
+            pytest.raises(StaleRunOutputError) as raised,
+        ):
+            read.return_value = PolicyCheckpoint(_make_manifest(), pools)
+            run_export(
+                medium_term_dir=medium_term_dir,
+                case_dir=synthetic_case_dir,
+                source=synthetic_source,
+                output_dir=output_dir,
+                settings=ExportSettings(),
+            )
+
+        assert "earlier conversion of the case" in str(raised.value)
+        assert "only in the policy: [0, 1, 2]" in str(raised.value)
+        diagnostic = diagnostic_from_exception(raised.value, context="Export")
+        assert diagnostic.code == "case-deck-mismatch"
+        assert diagnostic.remediation == (
+            "Run novomodelo on the case again, then run this command again."
+        )
+        assert not (output_dir / "mapcut.rv0").exists()
+        assert not (output_dir / "cortdeco.rv0").exists()
+
+
+class TestCaseNumberedByPosition:
+    """A case converted before ids took the deck's codes exports the same
+    files as the case numbered by code: the export pairs the deck and the case
+    by name."""
+
+    @staticmethod
+    def _export(
+        case_dir: Path, source: SourceDeck, output_dir: Path, *, by_position: bool
+    ) -> tuple[int, list[dx.Diagnostic]]:
+        slots = _slots_by_position(_GNL_SLOTS) if by_position else _GNL_SLOTS
+        pools = {
+            pool_id: _gnl_pool(pool_id, slots, [_gnl_coefficients(k) for k in range(5)])
+            for pool_id in range(3)
+        }
+        return _run_export_on_policy(
+            case_dir, source, output_dir, pools, _make_manifest(), emit_audit_csv=True
+        )
+
+    @pytest.fixture
+    def exports(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]:
+        by_code_dir = tmp_path / "by_code"
+        by_position_dir = tmp_path / "by_position"
+        code_result, code_diagnostics = self._export(
+            gnl_case_dir, gnl_source, by_code_dir, by_position=False
+        )
+        _renumber_by_position(gnl_case_dir)
+        position_result, position_diagnostics = self._export(
+            gnl_case_dir, gnl_source, by_position_dir, by_position=True
+        )
+        assert (code_result, position_result) == (0, 0)
+        return by_code_dir, by_position_dir, code_diagnostics, position_diagnostics
+
+    def test_the_dessem_files_are_byte_for_byte_the_same(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        by_code_dir, by_position_dir, _, _ = exports
+
+        by_code = _written_files(by_code_dir)
+        by_position = _written_files(by_position_dir)
+
+        assert by_position.keys() == by_code.keys()
+        dessem_files = [name for name in by_code if not name.startswith("eco/")]
+        assert {"mapcut.rv0", "cortdeco.rv0"} <= set(dessem_files)
+        for name in dessem_files:
+            assert by_position[name] == by_code[name], name
+
+    def test_the_raw_cut_audit_differs_only_in_the_case_ids_of_its_header(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        by_code_dir, by_position_dir, _, _ = exports
+
+        by_code = _written_files(by_code_dir)
+        by_position = _written_files(by_position_dir)
+
+        audits = [name for name in by_code if name.startswith("eco/")]
+        assert audits
+        for name in audits:
+            assert _without_header(by_position[name]) == _without_header(by_code[name])
+        header = by_position[audits[0]].split(b"\n", 1)[0].decode()
+        assert "storage_h0,storage_h1,storage_h2" in header
+
+    def test_the_mapcut_carries_the_deck_codes(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        _, by_position_dir, _, _ = exports
+
+        mapcut = read_mapcut(by_position_dir / "mapcut.rv0")
+
+        assert mapcut.codigos_uhes == (101, 102, 103)
+        assert mapcut.codigos_uhes_jusante == (0, 1, 1)
+
+    def test_the_gnl_rows_name_the_deck_codes_and_submarkets(
+        self, exports: tuple[Path, Path, list[dx.Diagnostic], list[dx.Diagnostic]]
+    ) -> None:
+        _, _, code_diagnostics, position_diagnostics = exports
+
+        (exported,) = _with_code(position_diagnostics, _EXPORTED)
+
+        assert exported.table is not None
+        assert exported.table.rows == [_GNL_A_ROW, _GNL_B_ROW]
+        assert [(d.code, d.summary) for d in position_diagnostics] == [
+            (d.code, d.summary) for d in code_diagnostics
+        ]
 
 
 class TestGnlDiagnostics:
@@ -1163,7 +1460,9 @@ class TestGnlDiagnostics:
             if note.startswith("50 ") and "intercept" in note
         ]
         assert len(drop_notes) == 1
-        assert {d.code for d in diagnostics}.isdisjoint({_ZERO, _REPEATED, _ZEROED})
+        assert {d.code for d in diagnostics}.isdisjoint(
+            {_RETIRED_ZERO, _REPEATED, _ZEROED}
+        )
 
     def test_no_drop_note_when_nothing_is_dropped(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
@@ -1194,7 +1493,7 @@ class TestGnlDiagnostics:
         assert exported.table.rows == [_GNL_A_ROW, _GNL_B_ROW]
         assert not any("not written" in note for note in exported.notes)
 
-    def test_a_zero_in_one_first_node_cut_is_counted_per_plant(
+    def test_an_exact_zero_in_a_first_node_cut_is_written_unchanged_without_a_warning(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         result, diagnostics = _export_gnl(
@@ -1205,45 +1504,16 @@ class TestGnlDiagnostics:
         )
 
         assert result == 0
-        (zero,) = _with_code(diagnostics, _ZERO)
-        assert zero.severity == dx.Severity.WARNING
-        assert zero.table is not None
-        assert zero.table.columns == ["Code", "Name", "Zero cuts", "Cuts"]
-        assert zero.table.rows == [[87, "GNL_B", 1, 5]]
+        assert _with_code(diagnostics, _RETIRED_ZERO) == []
         (exported,) = _with_code(diagnostics, _EXPORTED)
         assert exported.table is not None
         assert exported.table.rows[1][5:] == [0.0, 154.0]
-
-    def test_the_extra_record_is_not_counted_with_one_cut_building_node(
-        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
-    ) -> None:
-        stages_path = gnl_case_dir / "stages.json"
-        stages = json.loads(stages_path.read_text(encoding="utf-8"))
-        stages["stages"] = stages["stages"][:2]
-        stages_path.write_text(json.dumps(stages), encoding="utf-8")
-        vectors = [_gnl_coefficients(k) for k in range(5)]
-        last_cut = vectors[4].copy()
-        last_cut[6] = 0.0
-        pools = {0: _gnl_pool(0, _GNL_SLOTS, [*vectors[:4], last_cut])}
-
-        result, diagnostics = _run_export_on_policy(
-            gnl_case_dir,
-            gnl_source,
-            tmp_path,
-            pools,
-            _make_manifest(n_stages=2, n_pools=2),
-        )
-
-        assert result == 0
-        (zero,) = _with_code(diagnostics, _ZERO)
-        assert zero.table is not None
-        assert zero.table.rows == [[87, "GNL_B", 1, 5]]
 
     def test_plants_sharing_a_submarket_are_listed_once(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         result, diagnostics = _export_gnl(
-            gnl_case_dir, gnl_source, tmp_path, _GnlScenario(gnl_b_bus=0)
+            gnl_case_dir, gnl_source, tmp_path, _GnlScenario(gnl_b_bus=1)
         )
 
         assert result == 0
@@ -1257,10 +1527,10 @@ class TestGnlDiagnostics:
         ("lead_time_hours", "missing_row"),
         [
             pytest.param(
-                1512.0, [87, "GNL_B", "2026-01-08", 1512.0, _NO_SLOT], id="no-slot"
+                1512.0, [87, "GNL_B", _FIRST_STAGE, 1512.0, _NO_SLOT], id="no-slot"
             ),
             pytest.param(
-                24.0, [87, "GNL_B", "2026-01-08", 24.0, _SHORT_LEAD], id="short-lead"
+                24.0, [87, "GNL_B", _FIRST_STAGE, 24.0, _SHORT_LEAD], id="short-lead"
             ),
         ],
     )
@@ -1288,14 +1558,12 @@ class TestGnlDiagnostics:
         (missing,) = _with_code(diagnostics, _DELIVERY_MISSING)
         assert missing.table is not None
         assert missing.table.rows == [missing_row]
-        assert _with_code(diagnostics, _ZERO) == []
 
     @pytest.mark.parametrize(
         ("scenario", "code"),
         [
             pytest.param(_GnlScenario(), _EXPORTED, id="exported"),
-            pytest.param(_GnlScenario(zero_gnl_b_in_first_cut=True), _ZERO, id="zero"),
-            pytest.param(_GnlScenario(gnl_b_bus=0), _REPEATED, id="repeated"),
+            pytest.param(_GnlScenario(gnl_b_bus=1), _REPEATED, id="repeated"),
             pytest.param(
                 _GnlScenario(slots=_UNDATED_GNL_B_SLOTS),
                 _DELIVERY_MISSING,
@@ -1326,8 +1594,13 @@ class TestGnlDiagnostics:
             assert [t for t in _REPOSITORY_TOKENS if t in text] == []
 
 
+_FEBRUARY_PATAMAR_MAJOR = tuple(
+    hours for hours in MEDIUM_TERM_FEBRUARY_HOURS for _ in ("GNL_A", "GNL_B")
+)
+
+
 class TestGnlMapcutHours:
-    """Reg 9 carries the delivery stage's block hours, not the first stage's."""
+    """Reg 9 carries the medium-term case's hours of the month after the study, whatever slot a GNL coefficient prices."""
 
     @pytest.fixture
     def exported_pair(
@@ -1338,12 +1611,48 @@ class TestGnlMapcutHours:
         assert result == 0
         return output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
 
-    def test_reg9_trailing_block_is_the_delivery_stages_hours_patamar_major(
+    def test_reg9_trailing_block_is_the_month_after_the_study_patamar_major(
         self, exported_pair: tuple[Path, Path]
     ) -> None:
         mapcut, _ = cross_check_pair(*exported_pair)
 
-        assert mapcut.gnl_trailing_block == (27.0, 27.0, 68.0, 68.0, 73.0, 73.0)
+        assert mapcut.gnl_trailing_block == _FEBRUARY_PATAMAR_MAJOR
+
+    def test_a_medium_term_case_without_that_month_stops_the_export_before_any_write(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        medium_term_dir = write_medium_term_case(tmp_path / "other_medium_term")
+        stages_path = medium_term_dir / "stages.json"
+        stages = json.loads(stages_path.read_text(encoding="utf-8"))
+        stages["stages"] = [
+            s for s in stages["stages"] if s["start_date"] != "2026-02-01"
+        ]
+        stages_path.write_text(json.dumps(stages), encoding="utf-8")
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario(), medium_term_dir
+        )
+
+        assert result == 1
+        [failure] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert "from 2026-02-01 to 2026-03-01" in failure.summary
+        assert failure.notes == ["Failed step: build mapping quantities"]
+        assert not (output_dir / "mapcut.rv0").exists()
+
+    def test_reg9_trailing_block_does_not_follow_a_slot_longer_than_the_stage(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        scenario = _GnlScenario(slots=_LONGER_GNL_B_SLOTS, gnl_b_lead_time_hours=1344.0)
+        result, _ = _export_gnl(gnl_case_dir, gnl_source, output_dir, scenario)
+        assert result == 0
+
+        mapcut, _ = cross_check_pair(
+            output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
+        )
+
+        assert mapcut.gnl_trailing_block == _FEBRUARY_PATAMAR_MAJOR
 
     def test_cross_check_refuses_a_reg9_patamar_count_that_disagrees_with_reg6(
         self, exported_pair: tuple[Path, Path]
@@ -1534,7 +1843,11 @@ class TestCrossCheckIntegration:
         assert mapcut.with_suffix(".rv0.rejected").exists()
 
     def test_cross_check_refuses_later_node_gnl(
-        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         with patch(
@@ -1542,6 +1855,7 @@ class TestCrossCheckIntegration:
         ) as read:
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -1574,6 +1888,7 @@ class TestFailureManifest:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         """Test that failure manifest is written on PolicyFormatError."""
         from novomodelo_bridge.dessem.exporters.fcf.core.reader import PolicyFormatError
@@ -1592,6 +1907,7 @@ class TestFailureManifest:
             )
 
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -1611,6 +1927,7 @@ class TestFailureManifest:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         """Test that failure manifest is written on MappingError."""
         from novomodelo_bridge.dessem.exporters.fcf.core.mapper import MappingError
@@ -1639,6 +1956,7 @@ class TestFailureManifest:
             )
 
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -1657,6 +1975,7 @@ class TestFailureManifest:
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
         tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         """A missing initial_conditions.json is a handled export failure."""
         (synthetic_case_dir / "initial_conditions.json").unlink()
@@ -1670,6 +1989,7 @@ class TestFailureManifest:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=output_dir,
@@ -1814,7 +2134,11 @@ class TestExportFindings:
         assert (output_dir / "mapcut.rv0.rejected").exists()
 
     def test_an_unwritable_failure_manifest_is_reported(
-        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        medium_term_dir: Path,
     ) -> None:
         from novomodelo_bridge.dessem.exporters.fcf.core.reader import PolicyFormatError
 
@@ -1830,6 +2154,7 @@ class TestExportFindings:
             dx.collect() as diagnostics,
         ):
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=synthetic_source,
                 output_dir=tmp_path / "dessem_fcf",
@@ -1853,23 +2178,23 @@ def _write_initial_storage(case_dir: Path, storage_hm3: dict[int, float]) -> Non
 
 
 def _add_nw_hydro(
-    case_dir: Path, *, entry_stage_id: int | None = 3, uhe_b_downstream: int = 1
+    case_dir: Path, *, entry_stage_id: int | None = 3, uhe_b_downstream: int = 101
 ) -> None:
-    """Add hydro 4, UHE_NW, which drains into hydro 1 and holds 50 hm3."""
+    """Add hydro 104, UHE_NW, which drains into hydro 101 and holds 50 hm3."""
     path = case_dir / "system" / "hydros.json"
     hydros = json.loads(path.read_text(encoding="utf-8"))
     hydros["hydros"][1]["downstream_id"] = uhe_b_downstream
     hydros["hydros"].append(
         {
-            "id": 4,
+            "id": 104,
             "name": "UHE_NW",
-            "downstream_id": 1,
+            "downstream_id": 101,
             "entry_stage_id": entry_stage_id,
             "reservoir": {"min_storage_hm3": 0.0, "max_storage_hm3": 80.0},
         }
     )
     path.write_text(json.dumps(hydros), encoding="utf-8")
-    _write_initial_storage(case_dir, {4: 50.0})
+    _write_initial_storage(case_dir, {104: 50.0})
 
 
 def _nw_source(
@@ -1877,7 +2202,8 @@ def _nw_source(
 ) -> SourceDeck:
     return replace(
         source,
-        hydros={**source.hydros, 4: SourceHydro(code=104, name="UHE_NW")},
+        hydros={**source.hydros, 104: SourceHydro(code=104, name="UHE_NW")},
+        names=replace(source.names, hydros={**source.names.hydros, 104: "UHE_NW"}),
         dormant_codes=dormant_codes,
     )
 
@@ -1951,7 +2277,7 @@ class TestNeverActiveHydroExport:
         for entry, stage in zip(hydros["hydros"], (None, 1, 2), strict=True):
             entry["entry_stage_id"] = stage
         path.write_text(json.dumps(hydros), encoding="utf-8")
-        _write_initial_storage(synthetic_case_dir, {1: 10.0, 2: 20.0, 3: 30.0})
+        _write_initial_storage(synthetic_case_dir, {101: 10.0, 102: 20.0, 103: 30.0})
         declared = _export_pair(
             synthetic_case_dir, synthetic_source, pools, tmp_path / "declared"
         )
@@ -1968,20 +2294,25 @@ class TestNeverActiveHydroExport:
         ),
         [
             pytest.param(
-                (), 3, 1, False, "hydro 4 (UHE_NW, plant 104)", id="outside-the-nw-set"
+                (),
+                3,
+                101,
+                False,
+                "hydro 104 (UHE_NW, plant 104)",
+                id="outside-the-nw-set",
             ),
             pytest.param(
-                (104,), None, 1, False, "hydro 4 (UHE_NW, plant 104)", id="nw-kept"
+                (104,), None, 101, False, "hydro 104 (UHE_NW, plant 104)", id="nw-kept"
             ),
             pytest.param(
-                (104,), 3, 4, False, "hydro 2 (UHE_B, plant 102)", id="drained-into"
+                (104,), 3, 104, False, "hydro 102 (UHE_B, plant 102)", id="drained-into"
             ),
             pytest.param(
                 (104,),
                 3,
-                1,
+                101,
                 True,
-                "pool 0 prices a transit bucket of hydro 4",
+                "pool 0 prices a transit bucket of hydro 104",
                 id="priced-transit-bucket",
             ),
         ],
@@ -1996,6 +2327,7 @@ class TestNeverActiveHydroExport:
         uhe_b_downstream: int,
         priced_bucket: bool,
         named: str,
+        medium_term_dir: Path,
     ) -> None:
         _add_nw_hydro(
             synthetic_case_dir,
@@ -2003,7 +2335,7 @@ class TestNeverActiveHydroExport:
             uhe_b_downstream=uhe_b_downstream,
         )
         bucket = (_bucket(20260108, 20260115),) if priced_bucket else ()
-        slots = _make_slots(4) + tuple(replace(b, entity_id=4) for b in bucket)
+        slots = _make_slots(4) + tuple(replace(b, entity_id=104) for b in bucket)
         pools = {i: _make_pool(i, i, i, slots, n_pieces=5) for i in range(3)}
         output_dir = tmp_path / "dessem_fcf"
 
@@ -2015,6 +2347,7 @@ class TestNeverActiveHydroExport:
         ):
             read.return_value = PolicyCheckpoint(_make_manifest(), pools)
             result = run_export(
+                medium_term_dir=medium_term_dir,
                 case_dir=synthetic_case_dir,
                 source=_nw_source(synthetic_source, dormant_codes),
                 output_dir=output_dir,
@@ -2038,12 +2371,12 @@ def _set_min_storage(case_dir: Path, min_storage_hm3: dict[int, float]) -> None:
 
 # UHE_A keeps a reservoir above 20 hm3; UHE_C runs of the river, its minimum
 # equal to its 150 hm3 maximum.
-_MIN_STORAGE_HM3 = {1: 20.0, 3: 150.0}
+_MIN_STORAGE_HM3 = {101: 20.0, 103: 150.0}
 
 
 def _priced_pools() -> dict[int, StageCutPool]:
     """Storage of UHE_C, UHE_A and UHE_B in that slot order, GNL and in-transit water."""
-    return _travel_time_pools(*_GNL_SLOTS[3:], storage_ids=(3, 1, 2))
+    return _travel_time_pools(*_GNL_SLOTS[3:], storage_ids=(103, 101, 102))
 
 
 def _written_node_and_piece(
@@ -2150,7 +2483,7 @@ class TestUsefulVolumeRhs:
         self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _add_nw_hydro(synthetic_case_dir)
-        _set_min_storage(synthetic_case_dir, {**_MIN_STORAGE_HM3, 4: 5.0})
+        _set_min_storage(synthetic_case_dir, {**_MIN_STORAGE_HM3, 104: 5.0})
         pools = {i: _make_pool(i, i, i, _make_slots(4), n_pieces=5) for i in range(3)}
 
         cortdeco = _export_cortdeco(
@@ -2186,8 +2519,8 @@ class TestUsefulVolumeRhs:
 
 # UHE_A's dated minimum volume drops from the third stage, as an AC VOLMIN
 # record does; UHE_B's drops too. UHE_C, run of the river, has no series.
-_STAGE_MIN_STORAGE_HM3 = {1: (100.0, 100.0, 40.0), 2: (6.0, 6.0, 5.0)}
-_ENVELOPE_MIN_STORAGE_HM3 = {1: 40.0, 2: 5.0, 3: 150.0}
+_STAGE_MIN_STORAGE_HM3 = {101: (100.0, 100.0, 40.0), 102: (6.0, 6.0, 5.0)}
+_ENVELOPE_MIN_STORAGE_HM3 = {101: 40.0, 102: 5.0, 103: 150.0}
 
 
 class TestStageMinimumRhs:
@@ -2221,8 +2554,8 @@ class TestStageMinimumRhs:
                 piece,
                 {
                     0: 150.0,
-                    1: _STAGE_MIN_STORAGE_HM3[1][stage],
-                    2: _STAGE_MIN_STORAGE_HM3[2][stage],
+                    1: _STAGE_MIN_STORAGE_HM3[101][stage],
+                    2: _STAGE_MIN_STORAGE_HM3[102][stage],
                 },
             )
 
@@ -2230,7 +2563,7 @@ class TestStageMinimumRhs:
         self, case_dir: Path, source: SourceDeck, tmp_path: Path
     ) -> None:
         pools = _priced_pools()
-        _set_min_storage(case_dir, {3: 120.0})
+        _set_min_storage(case_dir, {103: 120.0})
 
         cortdeco = _export_cortdeco(case_dir, source, pools, tmp_path / "out")
 
@@ -2240,15 +2573,15 @@ class TestStageMinimumRhs:
                 piece,
                 {
                     0: 120.0,
-                    1: _STAGE_MIN_STORAGE_HM3[1][stage],
-                    2: _STAGE_MIN_STORAGE_HM3[2][stage],
+                    1: _STAGE_MIN_STORAGE_HM3[101][stage],
+                    2: _STAGE_MIN_STORAGE_HM3[102][stage],
                 },
             )
 
     def test_a_deck_with_another_number_of_stages_fails_the_export(
         self, case_dir: Path, source: SourceDeck, tmp_path: Path
     ) -> None:
-        shorter = replace(source, reservoir_min_storage_hm3={1: (100.0, 40.0)})
+        shorter = replace(source, reservoir_min_storage_hm3={101: (100.0, 40.0)})
 
         result, diagnostics = _run_export_on_policy(
             case_dir, shorter, tmp_path / "out", _priced_pools(), _make_manifest()
@@ -2272,7 +2605,7 @@ class TestStageMinimumRhs:
             i: _make_pool(i, i, stage if i == 2 else i, _make_slots(3), n_pieces=5)
             for i in range(3)
         }
-        source = replace(synthetic_source, reservoir_min_storage_hm3={1: (1.0,) * 3})
+        source = replace(synthetic_source, reservoir_min_storage_hm3={101: (1.0,) * 3})
 
         result, diagnostics = _run_export_on_policy(
             synthetic_case_dir, source, tmp_path / "out", pools, _make_manifest()

@@ -131,9 +131,6 @@ _READ_KINDS = {
     NameKind.SMALL_PLANT: "data",
 }
 
-#: DECOMP submarket code of the transhipment bus (Ivaiporã) in LIBs formulas.
-TRANSHIPMENT_SUBMARKET_CODE = 6
-
 _SOURCE = "the LIBS electrical file"
 
 #: The diagnostic code of the terms of each cause that leaves only the term out.
@@ -250,7 +247,7 @@ def build_generic_outputs(
 
 def build_code_map(
     id_map: DecompIdMap,
-    gnl_thermal_ids: Mapping[int, int],
+    gnl_codes: frozenset[int],
     ncs_id_by_pee_code: Mapping[int, int],
     contracts: Sequence[Contract],
 ) -> CodeMap:
@@ -258,22 +255,15 @@ def build_code_map(
     converted case.
 
     Each table lists every entity of its type; the translator fails on a cited
-    code its table lacks. ``thermals`` holds the ``CT`` plants and the ``dadgnl`` GNL plants
-    (``gnl_thermal_ids``, code -> created thermal id). ``submarkets`` holds the
-    declared subsystem codes plus the transhipment bus under
-    :data:`TRANSHIPMENT_SUBMARKET_CODE`, unless a declared subsystem already
-    uses it.
-
-    Raises:
-        ValueError: a GNL plant code is also a ``CT`` code.
+    code its table lacks. ``thermals`` holds the ``CT`` plants and the ``dadgnl``
+    GNL plants (``gnl_codes``, each its own id). ``submarkets`` holds the declared
+    subsystem codes plus the transhipment bus, whose id is the submarket code the
+    formulas give it.
     """
-    shared = sorted(set(gnl_thermal_ids) & set(id_map.thermal_codes))
-    if shared:
-        raise ValueError(f"the GNL plant codes {shared} are also CT thermal codes")
     thermals = {code: id_map.thermal_id(code) for code in id_map.thermal_codes}
-    thermals.update(gnl_thermal_ids)
+    thermals.update({code: code for code in gnl_codes})
     submarkets = {code: id_map.bus_id(code) for code in id_map.bus_codes}
-    submarkets.setdefault(TRANSHIPMENT_SUBMARKET_CODE, id_map.transhipment_bus_id)
+    submarkets[id_map.transhipment_bus_id] = id_map.transhipment_bus_id
     return {
         "hydros": {code: id_map.hydro_id(code) for code in id_map.hydro_codes},
         "thermals": dict(sorted(thermals.items())),
@@ -321,7 +311,7 @@ def data_term_aliases(
         aliases[ANDE_DATA_TERM] = _cells(ande[1].items())
     series_of: dict[str, tuple[int, str]] = {}
     for (code, name), per_stage in pq.items():
-        alias = f"peq_{name}_{id_map.bus_names[id_map.bus_id(code)]}"
+        alias = f"peq_{name}_{id_map.bus_name(id_map.bus_id(code))}"
         if alias in series_of:
             raise ValueError(
                 f"alias {alias!r} is produced by PQ series {series_of[alias]} "
@@ -478,7 +468,7 @@ def translation_inputs(
     *,
     contracts: Sequence[Contract],
     unit_group_buses: Mapping[int, Sequence[int]],
-    gnl_thermal_ids: Mapping[int, int],
+    gnl_codes: frozenset[int],
     line_map: Mapping[tuple[int, int], int],
     reserved: frozenset[str],
     taken: frozenset[int],
@@ -489,11 +479,11 @@ def translation_inputs(
     :func:`machine_set_table` and the data terms of :func:`data_term_aliases`.
 
     Raises:
-        ValueError: as :func:`build_code_map`, :func:`data_term_aliases` and
+        ValueError: as :func:`data_term_aliases` and
             :func:`~novomodelo_bridge.decomp.converters.ncs.pq_block_generation`.
     """
     code_map = build_code_map(
-        id_map, gnl_thermal_ids, build_pee_ncs_id_map(case, id_map), contracts
+        id_map, gnl_codes, build_pee_ncs_id_map(case, id_map), contracts
     )
     machine_sets = machine_set_table(unit_group_buses)
     ande = ande_load(case)

@@ -37,7 +37,7 @@ class _FakeCase:
 
 
 def _id_map(hydro_codes: list[int]) -> NewaveIdMap:
-    """ID map mapping ``hydro_codes`` to dense 0-based ids in list order."""
+    """ID map registering ``hydro_codes``, each its own id."""
     return NewaveIdMap(
         subsystem_ids=[1],
         hydro_codes=hydro_codes,
@@ -126,7 +126,7 @@ def test_schema_matches_novomodelo_contract() -> None:
     }
 
 
-def test_remaps_codes_joins_downstream_level_and_sorts() -> None:
+def test_keys_rows_by_plant_code_joins_downstream_level_and_sorts() -> None:
     # Two plants, families with distinct downstream reference levels; segments
     # supplied scrambled.
     families = pd.DataFrame(
@@ -162,8 +162,8 @@ def test_remaps_codes_joins_downstream_level_and_sorts() -> None:
     assert table is not None
     out = table.to_pydict()
 
-    # hydro_id 10->0, 20->1; sorted by (hydro_id, family_id, segment_id).
-    assert out["hydro_id"] == [0, 0, 1, 1]
+    # hydro_id is the plant code; sorted by (hydro_id, family_id, segment_id).
+    assert out["hydro_id"] == [10, 10, 20, 20]
     assert out["family_id"] == [1, 1, 1, 2]
     assert out["segment_id"] == [1, 2, 1, 1]
     assert out["downstream_reference_level_m"] == [500.0, 500.0, 700.0, 705.0]
@@ -195,7 +195,7 @@ def test_skips_codes_absent_from_id_map() -> None:
 
     table = convert_tailrace_curves(case, _id_map([10]))
     assert table is not None
-    assert table.to_pydict()["hydro_id"] == [0]
+    assert table.to_pydict()["hydro_id"] == [10]
 
 
 def test_returns_none_when_all_codes_unmapped() -> None:

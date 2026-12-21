@@ -1,13 +1,23 @@
-"""The source deck a case was converted from: its revision, hydro and GNL plants."""
+"""The source deck a case was converted from: its revision, hydro and GNL
+plants and its buses."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from novomodelo_bridge.decomp.case_identity import SourceHydro, deck_hydros
+from novomodelo_bridge.core.case_identity import EntityNames
+from novomodelo_bridge.decomp.case_identity import (
+    SourceHydro,
+    deck_entity_names,
+    deck_hydros,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import SourceGnlThermal
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.core.case_identity import CaseIds
 
 
 @dataclass(frozen=True)
@@ -20,7 +30,8 @@ class SourceDeck:
     *dormant_codes* ascend and are the codes of the `UH` records marked `NW`.
     *reservoir_min_storage_hm3* holds each reservoir plant's minimum storage in
     force at each stage, in hm³, keyed by novomodelo hydro id; a run-of-river
-    plant is absent.
+    plant is absent. *names* holds the deck's converted hydros, `CT` thermals
+    and buses under their deck codes, as `deck_entity_names` gives them.
     *bus_codes* and *bus_names* are the subsystem codes and names of the deck's
     `SB` records (names without surrounding spaces), in the order `convert
     decomp` numbers the case's buses: bus *i* of the case is the *i*-th entry.
@@ -31,6 +42,7 @@ class SourceDeck:
     revision: str
     hydros: Mapping[int, SourceHydro]
     gnl_thermals: tuple[SourceGnlThermal, ...]
+    names: EntityNames
     travel_time_codes: tuple[int, ...] = ()
     dormant_codes: tuple[int, ...] = ()
     bus_codes: tuple[int, ...] = ()
@@ -38,6 +50,23 @@ class SourceDeck:
     reservoir_min_storage_hm3: Mapping[int, tuple[float, ...]] = field(
         default_factory=dict
     )
+
+    def with_case_ids(self, case_ids: CaseIds) -> SourceDeck:
+        """The deck with its hydros keyed by the ids *case_ids* gives them.
+
+        The names stay keyed by deck code, the keys the pairing reads.
+        """
+        return replace(
+            self,
+            hydros={
+                case_ids.hydro(hydro_id): hydro
+                for hydro_id, hydro in self.hydros.items()
+            },
+            reservoir_min_storage_hm3={
+                case_ids.hydro(hydro_id): storage
+                for hydro_id, storage in self.reservoir_min_storage_hm3.items()
+            },
+        )
 
 
 def read_source_deck(directory: Path) -> SourceDeck:
@@ -93,4 +122,5 @@ def read_source_deck(directory: Path) -> SourceDeck:
             for hydro_id, plant in hydros.items()
             if is_reservoir(effective, plant.code)
         },
+        names=deck_entity_names(case),
     )

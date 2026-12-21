@@ -493,6 +493,13 @@ def anticipated_thermals(inputs: CaseInputs) -> tuple[ThermalInfo, ...]:
     )
 
 
+def read_medium_term_stages(medium_term_dir: Path) -> tuple[StageInfo, ...]:
+    """Read the stages of the medium-term case, whose stages.json is the only file read."""
+    stages, _ = _read_stages(medium_term_dir.resolve() / _STAGES_FILE)
+    _LOG.info("read medium-term stages %s: stages=%d", medium_term_dir, len(stages))
+    return stages
+
+
 def read_case_inputs(case_dir: Path) -> CaseInputs:
     """Read stages.json, the case's boundary file and the system/ inputs the conversion needs."""
     case_dir = case_dir.resolve()

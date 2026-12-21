@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import (
     BridgeError,
@@ -10,11 +12,17 @@ from novomodelo_bridge.core.errors import (
     FieldParseError,
     NovomodeloOutputError,
     NovomodeloPartitionMissingError,
+    RepeatedEntityNameError,
     SourceFileError,
+    StaleRunOutputError,
     StudyMonthsError,
     UnsupportedSourceError,
     diagnostic_from_exception,
 )
+
+#: References a pip-installed user cannot resolve: doc paths, worktrees,
+#: planning codes and private symbols.
+_REPO_INTERNAL_LEAKS = ("docs/", "plans/", "~/git", "feat/", "ticket-", "epic-", "_")
 
 
 class TestExceptionHierarchy:
@@ -125,6 +133,23 @@ class TestDiagnosticFromException:
         assert diag.code == "case-deck-mismatch"
         assert diag.remediation
 
+    def test_stale_run_output_error_shares_the_code_with_its_own_remediation(
+        self,
+    ) -> None:
+        exc = StaleRunOutputError(
+            "the run output holds 1 hydro id the case does not hold: [0]"
+        )
+        diag = diagnostic_from_exception(exc, context="Comparison")
+        parent = diagnostic_from_exception(
+            CaseIdentityError("the plant sets differ"), context="Comparison"
+        )
+        assert isinstance(exc, CaseIdentityError)
+        assert diag.code == parent.code == "case-deck-mismatch"
+        assert diag.remediation == (
+            "Run novomodelo on the case again, then run this command again."
+        )
+        assert diag.remediation != parent.remediation
+
     def test_study_months_error_has_its_own_code(self) -> None:
         exc = StudyMonthsError("--study-months 54 is above the deck's 53 study months")
         diag = diagnostic_from_exception(exc, context="Conversion")
@@ -144,6 +169,23 @@ class TestDiagnosticFromException:
         assert diag.code == "novomodelo-partition-missing"
         assert diag.category == "Comparison failure"
         assert "file: /out/simulation/hydro_bus_generation" in diag.notes
+
+
+@pytest.mark.parametrize(
+    "error", [CaseIdentityError, StaleRunOutputError, RepeatedEntityNameError]
+)
+def test_remediation_has_no_repo_internal_references(
+    error: type[CaseIdentityError],
+) -> None:
+    """The remediation reaches pip-installed users, who have no repo checkout."""
+    remediation = diagnostic_from_exception(
+        error("a mismatch"), context="Comparison"
+    ).remediation
+    assert remediation is not None
+    for leak in _REPO_INTERNAL_LEAKS:
+        assert leak not in remediation, (
+            f"remediation leaks repo-internal reference {leak!r}: {remediation!r}"
+        )
 
 
 def test_no_source_string_carries_the_remediation_arrow() -> None:

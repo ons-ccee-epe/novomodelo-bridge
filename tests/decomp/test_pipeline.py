@@ -32,7 +32,11 @@ from novomodelo_bridge.core.errors import (
     UnsupportedSourceError,
     diagnostic_from_exception,
 )
-from novomodelo_bridge.decomp.bounds_accumulator import BoundContribution, resolve
+from novomodelo_bridge.decomp.bounds_accumulator import (
+    BoundContribution,
+    ResolvedRow,
+    resolve,
+)
 from novomodelo_bridge.decomp.constraint_registers import (
     ConstraintCensus,
     ConstraintRecord,
@@ -63,6 +67,7 @@ from novomodelo_bridge.decomp.pipeline import (
     DecompCaseArtifacts,
     DiversionChannels,
     _base_diversion_channels,
+    _bound_entity,
     _cadastro_overrides_diagnostic,
     _close_diversion,
     _convert_config_and_stages,
@@ -180,13 +185,13 @@ class TestScenarioEmitters:
         ).to_pandas()
         # 4 tree nodes × 2 hydros.
         assert len(table) == 8
-        trunk = table[(table["stage_id"] == 0) & (table["hydro_id"] == 1)]
+        trunk = table[(table["stage_id"] == 0) & (table["hydro_id"] == 2)]
         # DECOMP's inflow file is already incremental per gauge column, so
         # plant 2's value passes through directly (no upstream subtraction).
         assert trunk["value_m3s"].iloc[0] == pytest.approx(150.0)
         fan = table[(table["stage_id"] == 2) & (table["scenario_id"] == 1)]
-        assert fan[fan["hydro_id"] == 0]["value_m3s"].iloc[0] == pytest.approx(120.0)
-        assert fan[fan["hydro_id"] == 1]["value_m3s"].iloc[0] == pytest.approx(180.0)
+        assert fan[fan["hydro_id"] == 1]["value_m3s"].iloc[0] == pytest.approx(120.0)
+        assert fan[fan["hydro_id"] == 2]["value_m3s"].iloc[0] == pytest.approx(180.0)
 
     def test_negative_incremental_inflows_are_kept_and_reported(self) -> None:
         hidr = _hidr_frame().assign(nome_usina=["ALFA", "BETA"])
@@ -201,7 +206,7 @@ class TestScenarioEmitters:
                 effective=_effective_no_override(hidr),
             ).to_pandas()
 
-        beta = table[table["hydro_id"] == 1].sort_values(["stage_id", "scenario_id"])
+        beta = table[table["hydro_id"] == 2].sort_values(["stage_id", "scenario_id"])
         assert beta["value_m3s"].tolist() == [-2.0, 160.0, -4.0, -1.0]
         [diagnostic] = [
             d for d in collected if d.code == "decomp-negative-incremental-inflows"
@@ -366,17 +371,17 @@ class TestScenarioEmitters:
         # 1 terminal (2 scenarios) = (3+1)*2 hydros + 2 scenarios * 2 hydros = 12
         assert len(table) == 12
 
-        # Weekly stage 0, scenario 0, hydro 1 → 150.0
-        weekly = table[(table["stage_id"] == 0) & (table["hydro_id"] == 1)]
+        # Weekly stage 0, scenario 0, hydro 2 → 150.0
+        weekly = table[(table["stage_id"] == 0) & (table["hydro_id"] == 2)]
         assert weekly["value_m3s"].iloc[0] == pytest.approx(150.0)
 
-        # Monthly trunk stage 3, scenario 0, hydro 0 → 80.0
+        # Monthly trunk stage 3, scenario 0, hydro 1 → 80.0
         trunk = table[(table["stage_id"] == 3) & (table["scenario_id"] == 0)]
-        assert trunk[trunk["hydro_id"] == 0]["value_m3s"].iloc[0] == pytest.approx(80.0)
+        assert trunk[trunk["hydro_id"] == 1]["value_m3s"].iloc[0] == pytest.approx(80.0)
 
-        # Terminal fan stage 4, scenario 1, hydro 1 → 145.0
+        # Terminal fan stage 4, scenario 1, hydro 2 → 145.0
         fan = table[(table["stage_id"] == 4) & (table["scenario_id"] == 1)]
-        assert fan[fan["hydro_id"] == 1]["value_m3s"].iloc[0] == pytest.approx(145.0)
+        assert fan[fan["hydro_id"] == 2]["value_m3s"].iloc[0] == pytest.approx(145.0)
 
     def test_monthly_trunk_scenario_against_its_probabilities_raises(self) -> None:
         hours = (
@@ -699,7 +704,7 @@ class TestConstraintCensusConflictDiagnostic:
                 dadger,
                 self._effective(),
                 self._ID_MAP,
-                {},
+                frozenset(),
                 {},
                 gnl_submarkets={},
                 ct_submarkets={},
@@ -741,7 +746,7 @@ class TestConstraintCensusConflictDiagnostic:
                 cast("Dadger", dadger),
                 self._effective(),
                 self._ID_MAP,
-                {},
+                frozenset(),
                 {86: [(100.0, 200.0, 300.0)]},
                 gnl_submarkets={86: 1},
                 ct_submarkets={},
@@ -1399,6 +1404,17 @@ class _CadastroDadger:
         return self._ac_frames.get(modificacao) if modificacao else None
 
 
+def _thermal_entry(code: int, name: str) -> dict:
+    return {"id": code, "name": name, "operational_start_date": "2026-07-18"}
+
+
+def _gnl_entry(code: int, name: str, *, lead_time_hours: float) -> dict:
+    return {
+        **_thermal_entry(code, name),
+        "anticipated_config": {"lead_time_hours": lead_time_hours},
+    }
+
+
 def _run_cadastro_pipeline(
     tmp_path: Path,
     ac_volmax_frame: pd.DataFrame | None,
@@ -1451,8 +1467,7 @@ def _run_cadastro_pipeline(
     scope — the ``test_anticipated`` module owns it);
     ``anticipated_conv.convert_gnl`` is patched to return *gnl_emission*
     verbatim; and ``thermal_conv.convert_thermals`` is swapped from the empty
-    default to a single CT thermal (id ``0``) so ``first_thermal_id`` (``max(id)
-    + 1``) resolves to ``1`` instead of raising on an empty sequence.
+    default to a single CT thermal (id ``0``), or to *gnl_ct_thermals*.
     *convert_gnl_mock_out*, mirroring *diagnostics_out*'s out-param shape, lets
     a caller recover the ``convert_gnl`` mock (and thus its call args) after
     the patched run — populated only alongside *gnl_emission*.
@@ -1527,7 +1542,7 @@ def _run_cadastro_pipeline(
     baseline_hydro_bounds = [
         BoundContribution(
             family="hydro",
-            entity_id=0,
+            entity_id=1,
             stage_id=0,
             block_id=None,
             axis="outflow",
@@ -1597,7 +1612,7 @@ def _run_cadastro_pipeline(
         "novomodelo_bridge.decomp.pipeline.constraint_registers.read_constraints": (
             ConstraintCensus(by_family={}, to_bounds=to_bounds, to_generic=to_generic)
         ),
-        "novomodelo_bridge.decomp.pipeline.network_conv.pumping_station_id_map": {},
+        "novomodelo_bridge.decomp.pipeline.network_conv.pumping_station_codes": frozenset(),
         "novomodelo_bridge.decomp.pipeline.thermal_conv.ct_submarkets": {},
         # The mock deck has no RHA accessors and no real files
         # (DecompCase.from_directory is patched wholesale above), so the
@@ -1636,7 +1651,9 @@ def _run_cadastro_pipeline(
             gnl_emission
         )
         patches["novomodelo_bridge.decomp.pipeline.thermal_conv.convert_thermals"] = {
-            "thermals": [{"id": 0}] if gnl_ct_thermals is None else gnl_ct_thermals
+            "thermals": [_thermal_entry(0, "CT 0")]
+            if gnl_ct_thermals is None
+            else gnl_ct_thermals
         }
     with ExitStack() as stack:
         entered: dict[str, MagicMock] = {}
@@ -1666,8 +1683,8 @@ def _run_cadastro_pipeline(
 # ``thermal_bounds`` row.
 _POPULATED_GNL_EMISSION = GnlEmission(
     thermals=[
-        {"id": 1, "name": "GNL A", "anticipated_config": {"lead_time_hours": 168.0}},
-        {"id": 2, "name": "GNL B", "anticipated_config": {"lead_time_hours": 336.0}},
+        _gnl_entry(1, "GNL A", lead_time_hours=168.0),
+        _gnl_entry(2, "GNL B", lead_time_hours=336.0),
     ],
     past_anticipated_commitments=[
         {
@@ -1695,12 +1712,47 @@ _POPULATED_GNL_EMISSION = GnlEmission(
             }
         ],
     },
-    thermal_id_by_code={86: 1, 224: 2},
+    thermal_codes=frozenset({1, 2}),
+)
+
+# What ``convert_gnl`` returns for two ``TG`` plants coded 31 and 32.
+_GNL_EMISSION_AFTER_CT_30 = GnlEmission(
+    thermals=[
+        _gnl_entry(31, "GNL A", lead_time_hours=168.0),
+        _gnl_entry(32, "GNL B", lead_time_hours=336.0),
+    ],
+    past_anticipated_commitments=[
+        {
+            "thermal_id": 31,
+            "start_date": "2026-07-18",
+            "end_date": "2026-07-25",
+            "value_mw": 50.0,
+        },
+        {
+            "thermal_id": 32,
+            "start_date": "2026-07-18",
+            "end_date": "2026-07-25",
+            "value_mw": 30.0,
+        },
+    ],
+    post_study_stages={
+        "thermal_stages": [{"start_date": "2026-09-01", "duration_hours": 720.0}],
+        "thermal_bounds": [
+            {
+                "thermal_id": 31,
+                "post_study_stage_index": 0,
+                "cost_per_mwh": 120.0,
+                "min_mw": 0.0,
+                "max_mw": 50.0,
+            }
+        ],
+    },
+    thermal_codes=frozenset({31, 32}),
 )
 
 _EMPTY_THERMAL_BOUNDS_GNL_EMISSION = GnlEmission(
     thermals=[
-        {"id": 1, "name": "GNL A", "anticipated_config": {"lead_time_hours": 168.0}},
+        _gnl_entry(1, "GNL A", lead_time_hours=168.0),
     ],
     past_anticipated_commitments=[
         {
@@ -1714,7 +1766,7 @@ _EMPTY_THERMAL_BOUNDS_GNL_EMISSION = GnlEmission(
         "thermal_stages": [{"start_date": "2026-09-01", "duration_hours": 720.0}],
         "thermal_bounds": [],
     },
-    thermal_id_by_code={86: 1},
+    thermal_codes=frozenset({1}),
 )
 
 
@@ -1725,25 +1777,33 @@ class TestGnlWiring:
     ``GnlEmission`` it returns — thermals, past commitments and the GS-driven
     post-study calendar — to disk."""
 
-    def test_convert_gnl_called_with_first_thermal_id_bus_id_of_and_calendar(
-        self, tmp_path: Path
-    ) -> None:
-        """``first_thermal_id`` resolves to 1 past the single mocked CT
-        thermal (id 0); ``bus_id_of`` is the run's own ``id_map.bus_id``;
+    def test_gnl_conversion_receives_the_ct_codes(self, tmp_path: Path) -> None:
+        """``ct_codes`` are the run's ``CT`` codes, and ``thermals.json`` lists
+        the ``CT`` and GNL thermals together in ascending id; ``bus_id_of`` is the run's own ``id_map.bus_id``;
         ``calendar`` is the operative calendar ``stages.json`` is written from."""
         convert_gnl_mock_out: list[MagicMock] = []
         dst = _run_cadastro_pipeline(
             tmp_path,
             ac_volmax_frame=None,
-            gnl_emission=_POPULATED_GNL_EMISSION,
+            gnl_emission=_GNL_EMISSION_AFTER_CT_30,
             convert_gnl_mock_out=convert_gnl_mock_out,
+            gnl_ct_thermals=[_thermal_entry(30, "CT 30"), _thermal_entry(7, "CT 7")],
         )
 
         [convert_gnl_mock] = convert_gnl_mock_out
         convert_gnl_mock.assert_called_once()
         call_kwargs = convert_gnl_mock.call_args.kwargs
-        assert call_kwargs["first_thermal_id"] == 1
+        assert call_kwargs["ct_codes"] == _CADASTRO_ID_MAP.thermal_codes
         assert call_kwargs["bus_id_of"] == _CADASTRO_ID_MAP.bus_id
+        thermals = json.loads(
+            (dst / "system" / "thermals.json").read_text(encoding="utf-8")
+        )["thermals"]
+        assert [(t["id"], t["name"]) for t in thermals] == [
+            (7, "CT 7"),
+            (30, "CT 30"),
+            (31, "GNL A"),
+            (32, "GNL B"),
+        ]
         written_stages = json.loads((dst / "stages.json").read_text(encoding="utf-8"))[
             "stages"
         ]
@@ -1795,6 +1855,24 @@ class TestGnlWiring:
         ]
         assert not (dst / "initial_conditions.json").exists()
         assert not (dst / "post_study_stages.json").exists()
+
+    def test_gnl_thermal_takes_its_registered_start_date(self, tmp_path: Path) -> None:
+        dst = _run_cadastro_pipeline(
+            tmp_path,
+            ac_volmax_frame=None,
+            gnl_emission=GnlEmission(
+                thermals=[_gnl_entry(86, "ST.CRUZ NOVA", lead_time_hours=168.0)],
+                past_anticipated_commitments=[],
+                post_study_stages=None,
+                thermal_codes=frozenset({86}),
+            ),
+        )
+
+        thermals = json.loads(
+            (dst / "system" / "thermals.json").read_text(encoding="utf-8")
+        )["thermals"]
+        start_dates = {t["name"]: t["operational_start_date"] for t in thermals}
+        assert start_dates["ST.CRUZ NOVA"] == "1967-07-01"
 
     def test_empty_thermal_bounds_still_writes_post_study_thermal_stages(
         self, tmp_path: Path
@@ -2011,7 +2089,7 @@ class TestOptionalLinesAndThermals:
         assert not any(n.endswith("system/lines.json") for n in names)
         assert not any(n.endswith("system/thermals.json") for n in names)
 
-    def test_gnl_only_deck_numbers_gnl_thermals_from_zero(self, tmp_path: Path) -> None:
+    def test_gnl_only_deck_passes_the_id_map_ct_codes(self, tmp_path: Path) -> None:
         convert_gnl_mock_out: list[MagicMock] = []
         dst = _run_cadastro_pipeline(
             tmp_path,
@@ -2022,7 +2100,10 @@ class TestOptionalLinesAndThermals:
         )
 
         [convert_gnl_mock] = convert_gnl_mock_out
-        assert convert_gnl_mock.call_args.kwargs["first_thermal_id"] == 0
+        assert (
+            convert_gnl_mock.call_args.kwargs["ct_codes"]
+            == _CADASTRO_ID_MAP.thermal_codes
+        )
         thermals = json.loads(
             (dst / "system" / "thermals.json").read_text(encoding="utf-8")
         )
@@ -2052,16 +2133,16 @@ class TestCadastroPipelineWiring:
             (dst / "system" / "hydros.json").read_text(encoding="utf-8")
         )["hydros"]
         reservoirs = {h["id"]: h["reservoir"] for h in hydros}
-        assert reservoirs[0] == {"min_storage_hm3": 20.0, "max_storage_hm3": 100.0}
-        assert reservoirs[1] == {"min_storage_hm3": 10.0, "max_storage_hm3": 50.0}
+        assert reservoirs[1] == {"min_storage_hm3": 20.0, "max_storage_hm3": 100.0}
+        assert reservoirs[2] == {"min_storage_hm3": 10.0, "max_storage_hm3": 50.0}
 
         hydros_boundary = json.loads(
             (dst / "boundary_conditions.json").read_text(encoding="utf-8")
         )["hydros"]
         values = {row["hydro_id"]: row["storage_hm3"] for row in hydros_boundary}
         # 50% of the base [20, 100] / [10, 50] ranges.
-        assert values[0] == pytest.approx(60.0)
-        assert values[1] == pytest.approx(30.0)
+        assert values[1] == pytest.approx(60.0)
+        assert values[2] == pytest.approx(30.0)
 
     def test_plant_turbine_limit_lands_in_hydro_bounds(self, tmp_path: Path) -> None:
         """A plant-wide turbined-flow limit is that plant's ``max_turbined_m3s``
@@ -2081,7 +2162,7 @@ class TestCadastroPipelineWiring:
             for row in table.to_pylist()
             if row["max_turbined_m3s"] is not None
         ]
-        assert rows == [(0, 0, 100.0), (0, 1, 80.0), (0, 2, 100.0)]
+        assert rows == [(1, 0, 100.0), (1, 1, 80.0), (1, 2, 100.0)]
 
     def test_boundary_conditions_json_stamps_schema_as_first_key(
         self, tmp_path: Path
@@ -2139,7 +2220,7 @@ class TestCadastroPipelineWiring:
             (dst / "system" / "hydros.json").read_text(encoding="utf-8")
         )["hydros"]
         reservoirs = {h["id"]: h["reservoir"] for h in hydros}
-        assert reservoirs[0]["max_storage_hm3"] == pytest.approx(250.0)
+        assert reservoirs[1]["max_storage_hm3"] == pytest.approx(250.0)
 
     def test_temporal_override_emits_exactly_one_summary_diagnostic(
         self, tmp_path: Path
@@ -2470,10 +2551,10 @@ class TestGenericConstraintWiring:
         }
         referenced = set(re.findall(r"@(\w+)", rhe[0]["expression"]))
         assert referenced == {
-            "rho_acum_mwh_h0",
             "rho_acum_mwh_h1",
-            "earm_max_mwh_h0",
+            "rho_acum_mwh_h2",
             "earm_max_mwh_h1",
+            "earm_max_mwh_h2",
             "pct_rhe904",
         }
         assert {
@@ -2481,19 +2562,19 @@ class TestGenericConstraintWiring:
             for name in referenced
             if name != "pct_rhe904"
         } == {
-            "rho_acum_mwh_h0": "integrated_accumulated_productivity_mwh_per_hm3",
             "rho_acum_mwh_h1": "integrated_accumulated_productivity_mwh_per_hm3",
-            "earm_max_mwh_h0": "max_stored_energy_mwh",
+            "rho_acum_mwh_h2": "integrated_accumulated_productivity_mwh_per_hm3",
             "earm_max_mwh_h1": "max_stored_energy_mwh",
+            "earm_max_mwh_h2": "max_stored_energy_mwh",
         }
         assert params["pct_rhe904"]["kind"] == "per_stage"
         assert [v for _, v in params["pct_rhe904"]["values"]] == pytest.approx(
             [_RHE_LIMITE_PCT / 100.0] * 3
         )
 
-        # Fixture plants (codes 1, 2 -> hids 0, 1) share no coupled cascade.
+        # Fixture plants (codes 1, 2 -> hids 1, 2) share no coupled cascade.
         assert rhe[0]["expression"].endswith(
-            " >= @pct_rhe904 * (@earm_max_mwh_h0 + @earm_max_mwh_h1)"
+            " >= @pct_rhe904 * (@earm_max_mwh_h1 + @earm_max_mwh_h2)"
         )
 
         bounds = pq.read_table(
@@ -2849,6 +2930,22 @@ class TestSpecialConstraintSurfaces:
         assert [d.code for d in collected].count("decomp-rha-family-unconverted") == 1
 
 
+def test_a_refused_pumping_bound_names_the_station_by_its_ue_code() -> None:
+    row = ResolvedRow(
+        family="pumping",
+        entity_id=30,
+        stage_id=0,
+        block_id=None,
+        axis="flow",
+        lower=1.0,
+        upper=2.0,
+    )
+
+    assert _bound_entity(row, DecompIdMap(bus_codes=(), bus_names=()), {}, None) == (
+        "pumping station 30"
+    )
+
+
 class TestDiversionChannels:
     """``_diversion_channels`` gives every hydro whose resolved diversion can be
     positive the channel to its source-model diversion target, so novomodelo credits
@@ -2856,7 +2953,7 @@ class TestDiversionChannels:
 
     @staticmethod
     def _id_map() -> DecompIdMap:
-        # hydro_id(code) == hydro_codes.index(code): 118 -> 0, 119 -> 1.
+        # A hydro takes its deck code as id: 118 -> 118, 119 -> 119.
         return DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(118, 119))
 
     @staticmethod
@@ -2889,63 +2986,63 @@ class TestDiversionChannels:
 
     def test_floored_hydro_with_limit_gets_the_limit(self) -> None:
         channel = DiversionChannel(downstream=119, limit=100.0)
-        result = self._resolve([(0, 6.0, 6.0)], {118: (channel, channel)})
+        result = self._resolve([(118, 6.0, 6.0)], {118: (channel, channel)})
         assert result == DiversionChannels(
-            {0: {"downstream_id": 1, "max_flow_m3s": 100.0}}, []
+            {118: {"downstream_id": 119, "max_flow_m3s": 100.0}}, []
         )
 
     def test_ceiling_only_hydro_gets_a_channel(self) -> None:
         channel = DiversionChannel(downstream=119, limit=100.0)
-        result = self._resolve([(0, 0.0, 25.0)], {118: (channel, channel)})
-        assert result.channels == {0: {"downstream_id": 1, "max_flow_m3s": 100.0}}
+        result = self._resolve([(118, 0.0, 25.0)], {118: (channel, channel)})
+        assert result.channels == {118: {"downstream_id": 119, "max_flow_m3s": 100.0}}
         assert result.dropped == []
 
     def test_target_without_limit_gets_an_unlimited_channel(self) -> None:
         channel = DiversionChannel(downstream=119, limit=None)
         result = self._resolve(
-            [(0, 0.0, 25.0), (0, 0.0, 34.0), (0, None, None)],
+            [(118, 0.0, 25.0), (118, 0.0, 34.0), (118, None, None)],
             {118: (channel, channel)},
         )
-        assert result.channels == {0: {"downstream_id": 1, "max_flow_m3s": None}}
+        assert result.channels == {118: {"downstream_id": 119, "max_flow_m3s": None}}
 
     def test_floor_with_target_without_limit_resolves(self) -> None:
         channel = DiversionChannel(downstream=119, limit=None)
-        result = self._resolve([(0, 6.0, None)], {118: (channel, channel)})
+        result = self._resolve([(118, 6.0, None)], {118: (channel, channel)})
         assert result == DiversionChannels(
-            {0: {"downstream_id": 1, "max_flow_m3s": None}}, []
+            {118: {"downstream_id": 119, "max_flow_m3s": None}}, []
         )
 
     def test_no_limit_value_gets_an_unlimited_channel(self) -> None:
         channel = DiversionChannel(downstream=119, limit=9_999_999.0)
-        result = self._resolve([(0, 6.0, 6.0)], {118: (channel, channel)})
-        assert result.channels == {0: {"downstream_id": 1, "max_flow_m3s": None}}
+        result = self._resolve([(118, 6.0, 6.0)], {118: (channel, channel)})
+        assert result.channels == {118: {"downstream_id": 119, "max_flow_m3s": None}}
 
     def test_zero_limit_closes_a_ceiling(self) -> None:
         channel = DiversionChannel(downstream=119, limit=0.0)
-        result = self._resolve([(0, 0.0, 25.0)], {118: (channel, channel)})
-        assert result == DiversionChannels({}, [0])
+        result = self._resolve([(118, 0.0, 25.0)], {118: (channel, channel)})
+        assert result == DiversionChannels({}, [118])
 
     def test_floored_hydro_without_target_gets_no_channel_and_is_kept(self) -> None:
-        result = self._resolve([(0, 6.0, 6.0)], {})
+        result = self._resolve([(118, 6.0, 6.0)], {})
         assert result == DiversionChannels({}, [])
 
     def test_floor_with_target_outside_the_case_gets_no_channel(self) -> None:
         channel = DiversionChannel(downstream=999, limit=100.0)
-        result = self._resolve([(0, 6.0, 6.0)], {118: (channel, channel)})
+        result = self._resolve([(118, 6.0, 6.0)], {118: (channel, channel)})
         assert result == DiversionChannels({}, [])
 
     def test_ceiling_with_target_outside_the_case_is_dropped(self) -> None:
         channel = DiversionChannel(downstream=999, limit=None)
-        result = self._resolve([(0, 0.0, 25.0)], {118: (channel, channel)})
-        assert result == DiversionChannels({}, [0])
+        result = self._resolve([(118, 0.0, 25.0)], {118: (channel, channel)})
+        assert result == DiversionChannels({}, [118])
 
     def test_closed_diversion_gets_no_channel(self) -> None:
         channel = DiversionChannel(downstream=119, limit=100.0)
-        result = self._resolve([(0, 0.0, 0.0)], {118: (channel, channel)})
+        result = self._resolve([(118, 0.0, 0.0)], {118: (channel, channel)})
         assert result == DiversionChannels({}, [])
 
     def test_absent_diversion_columns_return_empty(self) -> None:
-        table = pa.table({"hydro_id": pa.array([0], type=pa.int32())})
+        table = pa.table({"hydro_id": pa.array([118], type=pa.int32())})
         result = _diversion_channels(table, self._id_map(), self._effective({}))
         assert result == DiversionChannels({}, [])
 
@@ -2974,13 +3071,13 @@ class TestDiversionChannelDroppedDiagnostic:
         channel = DiversionChannel(downstream=999, limit=None)
         table = pa.table(
             {
-                "hydro_id": pa.array([0, 0], type=pa.int32()),
+                "hydro_id": pa.array([180, 180], type=pa.int32()),
                 "max_diversion_m3s": pa.array([25.0, 20.0], type=pa.float64()),
             }
         )
         return _diversion_channel_dropped_diagnostic(
             table,
-            [0],
+            [180],
             DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(180,)),
             EffectiveCadastro(
                 base=pd.DataFrame(),
@@ -2988,7 +3085,7 @@ class TestDiversionChannelDroppedDiagnostic:
                 stage_varying={},
                 diversions={180: (channel,)},
             ),
-            {"hydros": [{"id": 0, "name": "TOCOS"}]},
+            {"hydros": [{"id": 180, "name": "TOCOS"}]},
         )
 
     def test_table_names_plant_target_and_ceiling(self) -> None:
@@ -3010,7 +3107,7 @@ class TestBaseDiversionChannels:
 
     @staticmethod
     def _id_map() -> DecompIdMap:
-        # 173 (MOXOTO source) -> 0, 175 (P.AFONSO 4 receiver) -> 1.
+        # 173 (MOXOTO source) and 175 (P.AFONSO 4 receiver) are their own ids.
         return DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(173, 175))
 
     @staticmethod
@@ -3030,17 +3127,17 @@ class TestBaseDiversionChannels:
     def test_base_channel_has_no_limit(self) -> None:
         channel = DiversionChannel(downstream=175, limit=None)
         channels = self._channels({173: (channel, channel)}, set())
-        assert channels == {0: {"downstream_id": 1, "max_flow_m3s": None}}
+        assert channels == {173: {"downstream_id": 175, "max_flow_m3s": None}}
 
     def test_ac_limit_channel_uses_the_explicit_limit(self) -> None:
         channel = DiversionChannel(downstream=175, limit=500.0)
         channels = self._channels({173: (channel, channel)}, set())
-        assert channels == {0: {"downstream_id": 1, "max_flow_m3s": 500.0}}
+        assert channels == {173: {"downstream_id": 175, "max_flow_m3s": 500.0}}
 
     def test_no_limit_value_has_no_limit(self) -> None:
         channel = DiversionChannel(downstream=175, limit=10_000_000.0)
         channels = self._channels({173: (channel, channel)}, set())
-        assert channels == {0: {"downstream_id": 1, "max_flow_m3s": None}}
+        assert channels == {173: {"downstream_id": 175, "max_flow_m3s": None}}
 
     def test_zero_limit_is_skipped(self) -> None:
         channel = DiversionChannel(downstream=175, limit=0.0)
@@ -3048,7 +3145,7 @@ class TestBaseDiversionChannels:
 
     def test_already_bounded_source_is_skipped(self) -> None:
         channel = DiversionChannel(downstream=175, limit=None)
-        assert self._channels({173: (channel, channel)}, {0}) == {}
+        assert self._channels({173: (channel, channel)}, {173}) == {}
 
     def test_unmapped_downstream_is_skipped(self) -> None:
         channel = DiversionChannel(downstream=999, limit=None)
@@ -3061,9 +3158,9 @@ class TestBaseDiversionChannels:
         effective = self._effective(diversions)
         base = _base_diversion_channels(effective, self._id_map(), set())
         hydros = {
-            "hydros": [{"id": 0, "name": "MOXOTO"}, {"id": 1, "name": "P.AFONSO 4"}]
+            "hydros": [{"id": 173, "name": "MOXOTO"}, {"id": 175, "name": "P.AFONSO 4"}]
         }
-        bounds = pa.table({"hydro_id": pa.array([0, 1], type=pa.int32())})
+        bounds = pa.table({"hydro_id": pa.array([173, 175], type=pa.int32())})
         with collect() as collected:
             _couple_diversion_channels(bounds, hydros, base, self._id_map(), effective)
         return hydros, collected
@@ -3072,7 +3169,7 @@ class TestBaseDiversionChannels:
         channel = DiversionChannel(downstream=175, limit=None)
         hydros, collected = self._couple({173: (channel, channel)})
         assert hydros["hydros"][0]["diversion"] == {
-            "downstream_id": 1,
+            "downstream_id": 175,
             "max_flow_m3s": None,
         }
         [diagnostic] = collected
@@ -3494,128 +3591,3 @@ class TestMiniDeckFphaProductionModels:
             for plant in self._stage_ranges(tmp_path / "out").values()
             for r in plant
         )
-
-
-def _fc_line(tipo: str, caminho: str) -> str:
-    """One fixed-width ``FC`` register line: identifier at columns 0:4,
-    ``tipo`` mnemonic at 4:10, ``caminho`` from column 14 -- matching
-    ``idecomp.decomp.modelos.dadger.FC``'s own layout (confirmed against
-    ``example/decomp-mar-26-rv2/dadger.rv2``'s real ``FC  NEWV21
-    cortesh.dat`` line)."""
-    return f"FC  {tipo:<6}    {caminho}"
-
-
-class TestDiscoverDecompFilesBoundaryFcf:
-    """``discover_decomp_files`` resolves the deck's optional
-    boundary-FCF cut files (``cortesh``/``cortes``), gated on their presence
-    -- the discovery prerequisite for the boundary-FCF importer, which
-    ``convert decomp`` now runs by default (``--no-fcf`` opts out). Mirrors
-    ``TestDiscoverDecompFilesLibsElectrical``'s synthetic-deck-dir fixture
-    pattern (in the ``test_libs_electrical_pipeline`` module)."""
-
-    @staticmethod
-    def _minimal_deck(deck_dir: Path, *, dadger_text: str = "") -> None:
-        (deck_dir / "caso.dat").write_text("rv0", encoding="latin-1")
-        (deck_dir / "rv0").write_text(
-            "dadger.rv0\nvazoes.rv0\nhidr.dat\n", encoding="latin-1"
-        )
-        (deck_dir / "dadger.rv0").write_text(dadger_text, encoding="latin-1")
-        (deck_dir / "vazoes.rv0").write_text("", encoding="latin-1")
-        (deck_dir / "hidr.dat").write_text("", encoding="latin-1")
-
-    def test_cortesh_and_cortes_resolved_when_present(self, tmp_path: Path) -> None:
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(tmp_path)
-        (tmp_path / "cortesh.dat").write_text("", encoding="latin-1")
-        (tmp_path / "cortes-004.dat").write_text("", encoding="latin-1")
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortesh == tmp_path / "cortesh.dat"
-        assert files.cortes == tmp_path / "cortes-004.dat"
-
-    def test_cortesh_and_cortes_none_when_absent(self, tmp_path: Path) -> None:
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(tmp_path)
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortesh is None
-        assert files.cortes is None
-
-    def test_cortes_prefers_single_stage_export_over_consolidated_archive(
-        self, tmp_path: Path
-    ) -> None:
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(tmp_path)
-        (tmp_path / "cortesh.dat").write_text("", encoding="latin-1")
-        (tmp_path / "cortes.dat").write_text("", encoding="latin-1")
-        (tmp_path / "cortes-004.dat").write_text("", encoding="latin-1")
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortes == tmp_path / "cortes-004.dat"
-
-    def test_cortesh_resolved_via_fc_record_outside_deck_dir(
-        self, tmp_path: Path
-    ) -> None:
-        """The ``FC`` record's own ``caminho`` may be a relative path
-        pointing outside the deck directory (e.g. a shared upstream run
-        directory); the glob idiom alone could never find it there."""
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        deck_dir = tmp_path / "deck"
-        deck_dir.mkdir()
-        shared_dir = tmp_path / "shared"
-        shared_dir.mkdir()
-        target = shared_dir / "cortesh.dat"
-        target.write_text("", encoding="latin-1")
-
-        self._minimal_deck(
-            deck_dir,
-            dadger_text=_fc_line("NEWV21", "../shared/cortesh.dat") + "\n",
-        )
-
-        files = discover_decomp_files(deck_dir)
-
-        assert files.cortesh == target
-
-    def test_fc_record_naming_missing_file_falls_back_to_glob(
-        self, tmp_path: Path
-    ) -> None:
-        """A malformed/stale ``FC`` record (naming a file that does not
-        exist) must never raise -- discovery falls through to the deck-local
-        glob idiom instead."""
-        from novomodelo_bridge.decomp.files import discover_decomp_files
-
-        self._minimal_deck(
-            tmp_path,
-            dadger_text=_fc_line("NEWV21", "does-not-exist.dat") + "\n",
-        )
-        target = tmp_path / "cortesh.dat"
-        target.write_text("", encoding="latin-1")
-
-        files = discover_decomp_files(tmp_path)
-
-        assert files.cortesh == target
-
-    def test_decomp_files_boundary_fcf_fields_default_to_none(self) -> None:
-        """``cortesh`` and ``cortes`` default to ``None``: a ``DecompFiles``
-        built without them is a deck with no boundary FCF."""
-        from novomodelo_bridge.decomp.files import DecompFiles
-
-        files = DecompFiles(
-            revision="rv0",
-            dadger=Path("dadger.rv0"),
-            vazoes=Path("vazoes.rv0"),
-            hidr=Path("hidr.dat"),
-            dadgnl=None,
-            renovaveis=None,
-            polinjus=None,
-        )
-
-        assert files.cortesh is None
-        assert files.cortes is None

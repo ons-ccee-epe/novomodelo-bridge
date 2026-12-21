@@ -14,6 +14,7 @@ import pandas as pd
 from idecomp.decomp import Dadger
 
 from novomodelo_bridge.core.diagnostics import collect
+from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.travel_time import (
     TravelTime,
     _defluence_windows,
@@ -322,14 +323,14 @@ def test_pipeline_stamps_travel_time_on_vi_plants(
 
 
 def test_pipeline_seeds_past_defluences_covering_the_transit_span(
-    decomp_mini_deck: Path, tmp_path: Path
+    decomp_mini_deck: Path, decomp_mini_case: DecompCase, tmp_path: Path
 ) -> None:
     """``past_defluences`` seeds the in-transit water for each VI arc plant,
     keyed by the releasing (upstream) plant's novomodelo id, tiling the 360 h span
     contiguously back from the study start with no future-dated window."""
     hydros, boundary = _convert_mini(decomp_mini_deck, tmp_path)
     by_name = {h["name"].strip(): h for h in hydros["hydros"]}
-    study_start = hydros["hydros"][0]["operational_start_date"]
+    study_start = decomp_mini_case.start_date.isoformat()
 
     windows = {
         h["hydro_id"]: h["past_defluences"]

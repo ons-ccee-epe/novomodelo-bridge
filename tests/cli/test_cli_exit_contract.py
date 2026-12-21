@@ -20,6 +20,7 @@ from typer.core import TyperGroup
 from typer.testing import CliRunner
 
 from novomodelo_bridge.cli import app
+from tests.conftest import write_hydro_coded_1004_copy
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -254,6 +255,62 @@ class TestTwinTrackParity:
         assert "no readable code" in check_error["summary"]
         assert check_error["summary"] == convert_error["summary"]
 
+    def test_check_and_convert_newave_refuse_a_hydro_coded_1000_or_above_alike(
+        self, tmp_path: Path
+    ) -> None:
+        deck = write_hydro_coded_1004_copy(tmp_path / "deck")
+
+        check = _run(["check", "newave", str(deck), "--json"])
+        convert = _run(
+            ["convert", "newave", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        check_document = _envelope(check)
+        assert (check_document["command"], check_document["status"]) == (
+            "check newave",
+            "will-not-convert",
+        )
+        assert convert.exit_code == 1
+        convert_document = _envelope(convert)
+        assert convert_document["status"] == "error"
+        [check_error] = _errors(check_document)
+        [convert_error] = _errors(convert_document)
+        assert check_error["code"] == convert_error["code"] == "source-unsupported"
+        assert "[1004]" in check_error["summary"]
+        assert check_error["summary"] == convert_error["summary"]
+
+    def test_check_and_convert_decomp_refuse_a_subsystem_coded_6_alike(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        text = dadger.read_text(encoding="latin-1")
+        record = "SB  11   FC"
+        assert text.count(record) == 1
+        dadger.write_text(text.replace(record, "SB   6   FC"), encoding="latin-1")
+
+        check = _run(["check", "decomp", str(deck), "--json"])
+        convert = _run(
+            ["convert", "decomp", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        check_document = _envelope(check)
+        assert (check_document["command"], check_document["status"]) == (
+            "check decomp",
+            "will-not-convert",
+        )
+        assert convert.exit_code == 1
+        convert_document = _envelope(convert)
+        assert convert_document["status"] == "error"
+        [check_error] = _errors(check_document)
+        [convert_error] = _errors(convert_document)
+        assert check_error["code"] == convert_error["code"] == "source-unsupported"
+        assert "subsystem 6" in check_error["summary"]
+        assert check_error["summary"] == convert_error["summary"]
+
     def test_check_and_convert_decomp_refuse_a_non_increasing_deficit_cost_alike(
         self, decomp_mini_deck: Path, tmp_path: Path
     ) -> None:
@@ -327,20 +384,40 @@ class TestOtherFamilies:
         document = _envelope(result)
         assert (document["command"], document["status"]) == ("dashboard", "error")
 
+    def test_export_dessem_missing_medium_term_case_exits_one(
+        self, missing: Path, empty: Path
+    ) -> None:
+        result = _run(
+            ["export", "dessem", str(missing), str(empty), str(empty), "--json"]
+        )
+
+        assert result.exit_code == 1
+        document = _envelope(result)
+        assert (document["command"], document["status"]) == ("export dessem", "error")
+
     def test_export_dessem_missing_deck_exits_one(
         self, missing: Path, empty: Path
     ) -> None:
-        result = _run(["export", "dessem", str(missing), str(empty), "--json"])
+        result = _run(
+            ["export", "dessem", str(empty), str(missing), str(empty), "--json"]
+        )
 
         assert result.exit_code == 1
         document = _envelope(result)
         assert (document["command"], document["status"]) == ("export dessem", "error")
 
     def test_export_dessem_missing_case_exits_one(
-        self, decomp_mini_deck: Path, missing: Path
+        self, decomp_mini_deck: Path, missing: Path, empty: Path
     ) -> None:
         result = _run(
-            ["export", "dessem", str(decomp_mini_deck), str(missing), "--json"]
+            [
+                "export",
+                "dessem",
+                str(empty),
+                str(decomp_mini_deck),
+                str(missing),
+                "--json",
+            ]
         )
 
         assert result.exit_code == 1

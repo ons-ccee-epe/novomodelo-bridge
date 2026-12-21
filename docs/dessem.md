@@ -10,13 +10,29 @@ the current limitations.
 ## Quick start
 
 ```bash
-novomodelo-bridge export dessem /path/to/decomp-deck /path/to/case
+novomodelo-bridge export dessem /path/to/medium-term-case /path/to/decomp-deck /path/to/case
 ```
+
+The three arguments follow the chain of models: the medium-term case, the
+DECOMP deck, and the solved short-term case converted from that deck.
 
 The output appears in `<case>/dessem_fcf/` unless `--output` names another
 directory.
 
 ## Input
+
+`MEDIUM_TERM_DIR` is a medium-term Novomodelo case, such as one converted from
+the NEWAVE deck of the same month with `convert newave`. The export reads only
+its `stages.json`, so a directory holding that file alone is enough; the case
+does not need to be solved. From it the export takes the load-block hours of
+the month after the study, which `mapcut` register 9 carries (premise P12).
+That month is the first calendar month starting on or after the day the
+short-term case's last stage ends: August for a June DECOMP deck, whose
+monthly stage ends on 1 August. The export takes the stage of
+`MEDIUM_TERM_DIR/stages.json` that runs from that month's first day to the
+next month's, and is refused, when the case has GNL plants, if there is no
+such stage, if there is more than one, or if its number of load blocks
+differs from the short-term case's.
 
 `DECOMP_DIR` is the DECOMP deck the case was converted from with
 `convert decomp`. The export reads from it:
@@ -34,22 +50,37 @@ directory.
   time in `mapcut`;
 - its `SB` records, whose codes number the submarkets in `infofcf.dat`.
 
-The deck must hold exactly the case's hydro plants, under the names the
-case gives them. Otherwise the export fails with a message naming the first
-difference. It fails too when the deck holds another number of stages than
-the case. Novomodelo hydro id `i` is the `i`-th smallest of those plant codes,
-the numbering `convert decomp` uses. Premise P16 describes the `NW` plants,
-which the export leaves out of the cuts. Likewise the deck's GNL plants, in
-ascending code order, must match the case's anticipated thermals in id order
-and by name, and each must have an `NL` record.
+The export pairs each hydro plant and subsystem of the deck with the entity
+of the same name in the case, the `IV` node with the case's bus named `IV`.
+Names are compared with the blanks around them removed and the letter case
+ignored. So a case converted by an earlier version, whose ids are positions
+and not the deck's codes, exports the same files as one converted by this
+version: `mapcut` and `cortdeco` carry the deck's plant and subsystem codes
+either way. The raw-cut audit under `eco/` keeps the case's own ids, as the
+policy checkpoint holds them.
+
+The deck must hold exactly the case's hydro plants, under the names the case
+gives them. Otherwise the export fails with a message listing the names only
+one of them holds. It fails too when the case lacks a subsystem of the deck,
+when the deck or the case gives one name to two hydro plants or two
+subsystems, when the case has no bus named `IV`, and
+when the deck holds another number of stages than the case. Premise P16
+describes the `NW` plants, which the export leaves out of the cuts. Likewise
+the deck's GNL plants, in ascending code order, must match the case's
+anticipated thermals in id order and by name, as a case lists them in
+ascending code order whichever way it was converted, and each must have an
+`NL` record.
 
 `CASE_DIR` is a Novomodelo case that novomodelo has solved, so `CASE_DIR/output/policy/`
 holds its policy checkpoint. The checkpoint is read through `novomodelo-python`, so
 it must have been written by the novomodelo release this bridge pairs with; an
 older checkpoint is refused with an error naming its format version, and so is
-one that holds no cut past its warm-start cuts, from a run that trained none. The
-export also reads the case's `stages.json`, `boundary_conditions.json` (or the
-deprecated `initial_conditions.json`; a case holding both is refused),
+one that holds no cut past its warm-start cuts, from a run that trained none.
+A checkpoint whose storage hydros are not the case's, as one written before
+the case was converted again, is refused with `case-deck-mismatch`; run
+novomodelo on the case again. The export also reads the case's `stages.json`,
+`boundary_conditions.json` (or the deprecated `initial_conditions.json`; a
+case holding both is refused),
 `system/hydros.json`, `system/thermals.json`, and `system/buses.json`.
 When `CASE_DIR/output/simulation/` exists, the export reads the simulation
 output there to write `infofcf.dat` and `ptoper.dat`; see
@@ -62,17 +93,21 @@ Each cut then also values the water those plants released that has not yet
 reached the plant downstream, per stage of release, from the cut's
 transit-bucket coefficients (premise P3).
 
-Each GNL plant's cuts price its commitment for the delivery of the case's
-second stage (premise P14). The export finds that delivery in the policy
-checkpoint by its start date, divides the plant's coefficient by the sum of
-that stage's load-block hours in `stages.json`, changes its sign, and writes
-the result in R$/MWh, the same on every load block. Only the cuts of the
-first cut-building node carry it, and `mapcut` register 9 carries the same
-load-block hours for every GNL plant. A plant for which the policy holds no
-coefficient for that delivery, or a coefficient of exactly zero, is written
-as 0.0 with a warning. The export is refused when a plant has two delivery
-slots for that stage, when a slot's dates disagree with the stage's
-load-block hours, when a case with GNL plants has a single stage, or when
+Each GNL plant's cuts price the delivery the plant commits in the case's
+first stage (premise P14). That delivery is the policy slot whose end, less
+the plant's lead time, falls in the first stage, a boundary going to the
+earlier stage, as novomodelo names the stage that decides a delivery. The
+export finds the slot by its delivery dates, never by its position in the
+policy's ring of slots. It divides the plant's coefficient by the hours of
+that slot's own interval, changes its sign, and writes the result in R$/MWh,
+the same on every load block. Only the cuts of the first cut-building node
+carry it. `mapcut` register 9 carries, for every GNL plant, the load-block
+hours of the month after the study from `MEDIUM_TERM_DIR`, which are not the
+divisor. A plant for
+which the policy holds no slot for that delivery is written as 0.0 with a
+warning, and a coefficient of exactly zero is written unchanged. The export
+is refused when a plant has more than one slot decided in the first stage,
+when a plant has a slot delivering later than the one decided there, or when
 the first cut-building node is not at the case's first stage.
 
 `mapcut` register 10 carries, for each study stage, the cost of the GNL
@@ -218,13 +253,13 @@ GNL plant, which gets no `ptoper.dat`, the note is the
 
 | Artifact | Description |
 |----------|-------------|
-| `mapcut.<rev>` | DECOMP cut-header binary: iteration and cut counts, hydro plant codes in Novomodelo's plant order, each plant's downstream plant (as its 1-based position in that list, as DECOMP writes it), the node tree, discount factors, the per-node cut-chain heads, and, per travel-time plant, the share of each stage's release that arrives in each later stage. Per GNL plant it also holds the submarket, the lag in months and the load-block hours of the delivery the GNL coefficients price. Each stage's register 10 holds the discount factor and the cost of the GNL generation committed before the study, in 10³ R$. |
+| `mapcut.<rev>` | DECOMP cut-header binary: iteration and cut counts, hydro plant codes in Novomodelo's plant order, each plant's downstream plant (as its 1-based position in that list, as DECOMP writes it), the node tree, discount factors, the per-node cut-chain heads, and, per travel-time plant, the share of each stage's release that arrives in each later stage. Per GNL plant it also holds the submarket, the lag in months and the load-block hours of the month after the study, from the medium-term case. Each stage's register 10 holds the discount factor and the cost of the GNL generation committed before the study, in 10³ R$. |
 | `cortdeco.<rev>` | DECOMP cut binary: one record per cut with its right-hand side in useful volume (premise P17), storage coefficients, coefficients of the water released and still in transit, and GNL coefficients. |
 | `infofcf.dat` | Text file in DESSEM's fixed-column format, written when the case holds a complete simulation output: the `MAPFCF` travel-time, GNL submarket and load-block hours records, each GNL plant's generation in the last study stage per load block (`FCFFIX USIT GTERF`), and each submarket's mean spot price per stage (`BENFUT`). Its name carries no revision suffix. |
 | `ptoper.dat` | Text file in DESSEM's fixed-column format, written with `infofcf.dat` when the case has GNL plants: one `PTOPER USIT GERA` record per GNL plant, fixing its first-stage generation in MW from the first study day to the end of the study. Its name carries no revision suffix. |
 | `eco/*.csv` | With `--audit-csv`: one CSV per pool with every cut as read from the checkpoint, already converted to R$, its intercept still in total volume. |
 | `content/*.csv` | With `--audit-csv`: the values actually written to `mapcut` and `cortdeco`, read back from the binaries, so each `cortdeco` right-hand side is in useful volume. `mapcut` register 9's GNL hours take one row per GNL plant and load block. |
-| `export_manifest.json` | Provenance: tool and library versions, the case and deck paths, settings, the full text of every premise applied, output paths (those of `infofcf.dat` and `ptoper.dat` only when written), and status. |
+| `export_manifest.json` | Provenance: tool and library versions, the medium-term case, case and deck paths, settings, the full text of every premise applied, output paths (those of `infofcf.dat` and `ptoper.dat` only when written), and status. |
 
 A successful export writes `export_manifest.json` with `"status": "ok"`. A
 failed one writes it with `"status": "failed"` and a `"failed_step"` field,
@@ -256,15 +291,15 @@ and every export copies it into `export_manifest.json`. In brief:
 | P3 | Travel-time plants follow the deck's `VI` records; each release's in-transit water is valued from the transit buckets it arrives in. A bucket with no arrival window (water that would arrive after the study ends) takes no weight; a coefficient found on one is dropped with a warning. |
 | P4 | GNL coefficients change sign (Novomodelo negative, DECOMP positive). |
 | P5 | A delivery's GNL value is written unchanged on every load block, never split by block hours. |
-| P6 | `mapcut`'s GNL submarket is `bus_id + 1`; the `IV` transhipment bus is excluded. `infofcf.dat` uses the deck's `SB` codes instead (P18). |
+| P6 | Submarket is the `SB` subsystem code of the deck bus paired with the case bus by name; the `IV` transhipment bus is excluded. |
 | P7 | Only trunk pools are converted; the terminal pool is excluded. |
 | P8 | Inflow-lag coefficients are dropped; a policy that has any gets a `dessem-fcf-inflow-lag-coefficients-dropped` warning counting them per pool. |
 | P9 | Discount factors are `(1+r)^(-days/365.25)` from the stage dates. |
 | P10 | Every populated cut past the warm-start slots is written; `is_active` is recorded, not used as a filter. |
 | P11 | `mapcut` register 10 holds the committed GNL cost from the case's commitment windows, load-block hours and plant costs, in 10³ R$ and not discounted; its other four cost parcels are written as zeros. |
-| P12 | `mapcut` register 9's trailing GNL hours block holds the delivery stage's load-block hours from `stages.json`. |
+| P12 | `mapcut` register 9's trailing GNL hours block holds the load-block hours of the month after the study, from the medium-term case's `stages.json`. |
 | P13 | `cortdeco` holds one extra record duplicating the last cut. |
-| P14 | The first cut-building node's cuts carry each GNL plant's coefficient for the delivery of the case's second stage, divided by that stage's hours; the other GNL coefficients are dropped and counted in the `dessem-fcf-gnl-coefficients-exported` note. |
+| P14 | The first cut-building node's cuts carry each GNL plant's coefficient for the delivery the plant commits in the case's first stage, divided by the hours of that delivery's own slot; the other GNL coefficients are dropped and counted in the `dessem-fcf-gnl-coefficients-exported` note. |
 | P15 | GNL lag months are read from the deck's `NL` records; a GNL plant with no `NL` record is refused. |
 | P16 | A hydro that never enters the case's horizon is left out of `mapcut` and `cortdeco`, and each cut's intercept takes its storage coefficient times its initial storage. The export is refused unless these hydros are exactly the deck's `NW` plants, and when another plant drains into one, a cut prices a transit bucket of one, or `boundary_conditions.json` (or the deprecated `initial_conditions.json`) gives one no storage. |
 | P17 | Each cut's right-hand side is written in useful volume: its intercept takes, for every plant written to the pair, the plant's storage coefficient times its minimum storage, run-of-river plants included. A reservoir's minimum is the one in force at the end of the stage the cut's pool belongs to, from the deck's `hidr.dat` and dated `AC VOLMIN` records; a run-of-river plant's is its `reservoir.min_storage_hm3` in `system/hydros.json`. The coefficients are unchanged, and the hydros P16 leaves out take no such term. The export is refused when the deck holds another number of stages than the case. |
@@ -288,9 +323,9 @@ and every export copies it into `export_manifest.json`. In brief:
 
 1. **GNL coefficients for one delivery only (P14).** Only the first
    cut-building node's cuts carry GNL coefficients, and only for the
-   delivery of the case's second stage. The policy's other GNL coefficients
-   are not folded into the cut intercept, so the cuts price those
-   commitments as zero. The export notes give their count, and the log,
+   delivery the plant commits in the case's first stage. The policy's other
+   GNL coefficients are not folded into the cut intercept, so the cuts price
+   those commitments as zero. The export notes give their count, and the log,
    which `-v` shows and `--log-file` records, their count per pool.
 2. **One GNL value per delivery (P5).** Novomodelo prices one value per GNL
    delivery, so the file holds the same value on every load block, where
@@ -314,10 +349,13 @@ and every export copies it into `export_manifest.json`. In brief:
    then differs from DECOMP's on those stages. How DESSEM uses this field is
    not documented, so matching DECOMP's value does not show an effect on
    dispatch.
-5. **The GNL hours basis is not confirmed (P12).** `mapcut` register 9
-   carries the load-block hours of the delivery stage, where a `mapcut`
-   written by DECOMP carries those of an average month. How DESSEM combines
-   these hours with the GNL coefficients is not documented.
+5. **The GNL hours are the calendar month's (P12).** `mapcut` register 9
+   carries the load-block hours of the month after the study as the
+   medium-term case gives them, which sum to that month's calendar hours,
+   where a `mapcut` written by DECOMP splits an average month of 730.5 h in
+   the same load-block shares. The coefficient is divided by the hours of its
+   own delivery's slot. How DESSEM combines these hours with the GNL
+   coefficients is not documented.
 6. **Terminal pool excluded (P7).** DESSEM supplies its own terminal value.
 7. **Run-of-river plants keep one minimum volume (P17).** A run-of-river
    plant's useful volume is measured from its `reservoir.min_storage_hm3` in

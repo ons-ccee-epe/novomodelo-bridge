@@ -284,14 +284,16 @@ def test_id_map_built_from_cached_readers(tmp_path: Path) -> None:
     conft = MagicMock()
     conft.usinas = pd.DataFrame({"codigo_usina": [7, 8]})
     sistema = MagicMock()
-    sistema.custo_deficit = pd.DataFrame({"codigo_submercado": [1, 2]})
+    sistema.custo_deficit = pd.DataFrame(
+        {"codigo_submercado": [1, 2], "patamar_deficit": [1, 1]}
+    )
     ree = MagicMock()
     ree.rees = None
 
     case = make_case(tmp_path, confhd=confhd, conft=conft, sistema=sistema, ree=ree)
     id_map = case.id_map
     assert id_map.all_hydro_codes == [10, 20]
-    assert id_map.hydro_id(20) == 1
+    assert id_map.hydro_id(20) == 20
     assert id_map.all_thermal_codes == [7, 8]
     assert id_map.all_bus_ids == [1, 2]
     assert case.id_map is id_map  # cached

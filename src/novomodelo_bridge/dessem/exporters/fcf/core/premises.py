@@ -58,7 +58,7 @@ P5 = (
     "never split by block hours"
 )
 
-P6 = "P6: submarket = bus_id + 1; bus 5 (IV) excluded; n_submercados = 5"
+P6 = "P6: submarket = bus id; bus 6 (IV) excluded; n_submercados = 5"
 
 P7 = (
     "P7: only trunk pools converted; terminal pool (last pool_id, the "
@@ -99,10 +99,15 @@ P11 = (
 )
 
 P12 = (
-    "P12: mapcut reg 9's trailing float64 block holds the delivery stage's "
-    "block hours from stages.json, patamar-major with GNL entries inner: "
+    "P12: mapcut reg 9's trailing float64 block holds the load-block hours of "
+    "the month after the study, patamar-major with GNL entries inner: "
     "ngnl*npat values, each patamar's hours once per GNL plant, then record "
-    "padding. The delivery stage is the one whose delivery P14 prices."
+    "padding. That month is the first calendar month starting on or after the "
+    "day the case's last stage ends, and its hours come from the stage of the "
+    "medium-term case's stages.json that runs that whole month, the only file "
+    "of the medium-term case read. The export is refused, when the case has "
+    "GNL plants, if the medium-term case holds no single stage running that "
+    "month, or if that stage's load-block count differs from the case's"
 )
 
 P13 = (
@@ -119,18 +124,23 @@ P13 = (
 P14 = (
     "P14: for each GNL plant in mapcut reg 9 order, the first cut-building "
     "node's cuts carry the coefficient the first cut-building pool prices on "
-    "the delivery that starts with the case's second stage, found by its "
-    "delivery interval, divided by that stage's block-hours sum, at the first "
-    "position of the pi_gnl block's middle axis; every other position and "
-    "every later node's cut is 0.0. The first cut-building pool's other priced "
-    "deliveries and every GNL coefficient of the later cut-building pools are "
-    "dropped without being folded into the cut intercept, with a counted audit "
-    "report per pool, never a silent truncation, so the exported coefficient "
-    "is not the whole of the policy's GNL value. A plant with no such delivery "
-    "is written as 0.0 with a warning, and an exact zero is written unchanged "
-    "with a warning. The export is refused when a plant has two slots on that "
-    "delivery, when a single-stage case has GNL plants, or when a slot's hours "
-    "disagree with the stage's"
+    "the delivery the plant commits in the case's first stage, divided by that "
+    "delivery's own hours (the hours of its slot's interval, not the stage's or "
+    "the month's), at the first position of the pi_gnl block's middle axis; "
+    "every other position and every later node's cut is 0.0. That delivery is "
+    "the one whose end, less the plant's lead time, falls in the first stage, "
+    "a boundary going to the earlier stage, which is how novomodelo names the "
+    "stage that decides a delivery; its slot is found by its delivery interval, "
+    "never by its ring index, and must be the plant's latest-starting slot in "
+    "the pool. The first cut-building pool's other priced deliveries, already "
+    "commanded before the study, and every GNL coefficient of the later "
+    "cut-building pools are dropped without being folded into the cut "
+    "intercept, with a counted audit report per pool, never a silent "
+    "truncation, so the exported coefficient is not the whole of the policy's "
+    "GNL value. A plant with no such slot is written as 0.0 with a warning, "
+    "and an exact zero is written unchanged, with no warning. The export is "
+    "refused when a plant has more than one slot decided in the first stage, "
+    "or when a plant has a slot delivering later than the one decided there"
 )
 
 P15 = (

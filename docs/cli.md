@@ -159,8 +159,9 @@ Compare a DECOMP run&#x27;s published operation against Novomodelo&#x27;s simula
 
 Informational: divergences never change the exit code. Exits 1 if the source
 case is not found or is refused, or holds no dec_oper_*.csv table (the DECOMP
-run did not finish), and 2 if the case was converted from another deck or the
-Novomodelo output cannot be read.
+run did not finish), and 2 if the case was converted from another deck, the
+Novomodelo output was written from an earlier conversion of the case, or the
+output cannot be read.
 
 The Overview tab&#x27;s cost breakdown is at present value on both sides:
 each stage&#x27;s DECOMP parcels are discounted by that stage&#x27;s ratio of
@@ -198,8 +199,9 @@ Compare NEWAVE published results against Novomodelo simulation output.
 
 Informational: divergences never change the exit code. Exits 1 if the source
 case is not found or is refused, or holds no MEDIAS-*.CSV table (the NEWAVE
-run, or nwlistop on it, did not finish), and 2 if the Novomodelo output cannot
-be read.
+run, or nwlistop on it, did not finish), and 2 if the case was converted from
+another deck, the Novomodelo output was written from an earlier conversion of
+the case, or the output cannot be read.
 
 **Usage**:
 
@@ -233,7 +235,8 @@ runs may come from different novomodelo versions or from the same one.
 
 Informational: divergences never change the exit code. Exits 1 if an output
 directory is not found or lacks its hydro or bus list, and 2 if a directory
-is not a Novomodelo output or one of its files cannot be read.
+is not a Novomodelo output, one of its files cannot be read, or it was
+written from an earlier conversion of its case.
 
 **Usage**:
 
@@ -353,7 +356,13 @@ $ novomodelo-bridge export [OPTIONS] COMMAND [ARGS]...
 Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco, infofcf.dat and ptoper.dat files.
 
 Reads a Novomodelo policy checkpoint from a solved case directory and writes
-DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
+DECOMP-format mapcut and cortdeco binary files that DESSEM can consume. The
+arguments follow the chain of models: the medium-term case, the DECOMP deck,
+then the solved short-term case.
+
+MEDIUM_TERM_DIR is the medium-term Novomodelo case, such as one converted
+from NEWAVE. Only its stages.json is read, so a directory holding that file
+alone is enough.
 
 DECOMP_DIR is the deck the case was converted from. Its caso.dat names the
 revision, which sets the output file extension (mapcut.rv0, cortdeco.rv0,
@@ -362,11 +371,12 @@ dadgnl NL records give each GNL plant&#x27;s lag in months, and the order of
 its VI records numbers the plants with a water travel time.
 
 The cuts of the first cut-building node carry each GNL plant&#x27;s coefficient
-for the delivery of the case&#x27;s second stage, in R$/MWh and the same on
-every load block, and mapcut register 9 carries that stage&#x27;s load-block
-hours. The policy&#x27;s other GNL coefficients are left out and counted in the
-export notes. A plant with no coefficient for that delivery, or a
-coefficient of exactly zero, gets 0.0 and a warning. Each stage&#x27;s mapcut
+for the delivery the plant commits in the case&#x27;s first stage, in R$/MWh
+and the same on every load block. mapcut register 9 carries the load-block
+hours of the month after the study, from the stage of MEDIUM_TERM_DIR&#x27;s
+stages.json that runs that whole month. The policy&#x27;s other GNL
+coefficients are left out and counted in the export notes. A plant with
+no coefficient for that delivery gets 0.0 and a warning. Each stage&#x27;s mapcut
 register 10 also carries the cost of the GNL generation committed before
 the study, from the case&#x27;s boundary_conditions.json (or the deprecated
 initial_conditions.json), in 10³ R$. Every export warns that mapcut&#x27;s
@@ -387,11 +397,12 @@ into a directory that holds any of these files.
 **Usage**:
 
 ```console
-$ novomodelo-bridge export dessem [OPTIONS] {decomp_dir} {case_dir}
+$ novomodelo-bridge export dessem [OPTIONS] {medium_term_dir} {decomp_dir} {case_dir}
 ```
 
 **Arguments**:
 
+* `medium_term_dir <path>`: Path to the medium-term Novomodelo case; only its stages.json is read.  [required]
 * `decomp_dir <path>`: Path to the DECOMP deck directory the case was converted from.  [required]
 * `case_dir <path>`: Path to the solved Novomodelo case directory.  [required]
 

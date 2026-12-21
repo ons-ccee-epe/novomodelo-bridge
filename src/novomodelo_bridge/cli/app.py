@@ -417,8 +417,9 @@ def _compare_decomp(
 
     Informational: divergences never change the exit code. Exits 1 if the source
     case is not found or is refused, or holds no dec_oper_*.csv table (the DECOMP
-    run did not finish), and 2 if the case was converted from another deck or the
-    Novomodelo output cannot be read.
+    run did not finish), and 2 if the case was converted from another deck, the
+    Novomodelo output was written from an earlier conversion of the case, or the
+    output cannot be read.
 
     The Overview tab's cost breakdown is at present value on both sides:
     each stage's DECOMP parcels are discounted by that stage's ratio of
@@ -469,8 +470,9 @@ def _compare_newave(
 
     Informational: divergences never change the exit code. Exits 1 if the source
     case is not found or is refused, or holds no MEDIAS-*.CSV table (the NEWAVE
-    run, or nwlistop on it, did not finish), and 2 if the Novomodelo output cannot
-    be read.
+    run, or nwlistop on it, did not finish), and 2 if the case was converted from
+    another deck, the Novomodelo output was written from an earlier conversion of
+    the case, or the output cannot be read.
     """
     _configure_logging(verbose, log_file)
     _run_newave_comparison(
@@ -537,7 +539,8 @@ def _compare_novomodelo(
 
     Informational: divergences never change the exit code. Exits 1 if an output
     directory is not found or lacks its hydro or bus list, and 2 if a directory
-    is not a Novomodelo output or one of its files cannot be read.
+    is not a Novomodelo output, one of its files cannot be read, or it was
+    written from an earlier conversion of its case.
     """
     _configure_logging(verbose, log_file)
     _run_novomodelo_comparison(

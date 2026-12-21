@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from novomodelo_bridge.core.case_identity import (
+    EntityNames,
+    match_policy_hydros,
+    pair_by_name,
+)
 from novomodelo_bridge.core.coupling_auxiliary import is_coupling_auxiliary
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
@@ -21,7 +26,6 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
     exception_reason,
 )
-from novomodelo_bridge.decomp.case_identity import match_case_hydros
 from novomodelo_bridge.dessem.exporters.fcf.content.audit_binary_mirror import (
     content_csv_path,
     write_cortdeco_content_csv,
@@ -58,6 +62,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     ThermalInfo,
     anticipated_thermals,
     read_case_inputs,
+    read_medium_term_stages,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     COST_FIELDS,
@@ -92,6 +97,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     gnl_drop_audit,
     gnl_lag_months,
     inflow_lag_drop_audit,
+    month_after_study_block_hours,
     never_active_hydro_ids,
     plant_codes,
     refuse_priced_dropped_buckets,
@@ -303,18 +309,18 @@ def _mapcut_zero_fields_diagnostic(mapcut_name: str) -> Diagnostic:
     )
 
 
-_GNL_MISSING_SHORT_LEAD = "lead time shorter than the delivery stage"
-_GNL_MISSING_NO_SLOT = "no slot in the policy"
+_GNL_MISSING_SHORT_LEAD = "lead time shorter than the first stage"
+_GNL_MISSING_NO_SLOT = "no slot decided in the first stage"
 _GNL_MISSING_NOTES = {
     _GNL_MISSING_SHORT_LEAD: (
-        "A plant whose lead time is shorter than the delivery stage carries no "
-        "commitment for that delivery in the policy, so 0.0 is its exact "
-        "coefficient."
+        "A plant whose lead time is shorter than the first stage delivers what "
+        "it commits there inside that stage, so the policy holds no slot for it "
+        "and 0.0 is its exact coefficient."
     ),
     _GNL_MISSING_NO_SLOT: (
-        "The policy should hold a slot for the plant's delivery and does not; "
-        "0.0 is written, so the cuts do not price that plant's commitment. "
-        "Check that the policy was produced from this case."
+        "The policy should hold a slot for the delivery the plant commits in the "
+        "first stage and does not; 0.0 is written, so the cuts do not price that "
+        "plant's commitment. Check that the policy was produced from this case."
     ),
 }
 
@@ -325,23 +331,33 @@ def _emit_gnl_delivery_missing(
     deliveries: GnlDeliveries,
 ) -> None:
     """Report the GNL plants whose cuts carry 0.0 for want of a delivery slot."""
-    stage = deliveries.stage
-    if stage is None or None not in deliveries.positions:
+    stage = deliveries.first_stage
+    if stage is None or None not in deliveries.slots:
         return
     rows: list[list[object]] = []
     causes: set[str] = set()
-    for thermal, plant, position in zip(
-        gnl_thermals, source_plants, deliveries.positions, strict=True
+    for thermal, plant, slot in zip(
+        gnl_thermals, source_plants, deliveries.slots, strict=True
     ):
-        if position is not None:
+        if slot is not None:
             continue
         lead = thermal.lead_time_hours
         assert lead is not None  # anticipated_thermals keeps only thermals with a lead
         cause = (
-            _GNL_MISSING_SHORT_LEAD if lead < deliveries.hours else _GNL_MISSING_NO_SLOT
+            _GNL_MISSING_SHORT_LEAD
+            if lead < deliveries.first_stage_hours
+            else _GNL_MISSING_NO_SLOT
         )
         causes.add(cause)
-        rows.append([plant.code, thermal.name, stage.start_date, lead, cause])
+        rows.append(
+            [
+                plant.code,
+                thermal.name,
+                f"{stage.start_date} to {stage.end_date}",
+                lead,
+                cause,
+            ]
+        )
     emit(
         Diagnostic(
             code="dessem-fcf-gnl-delivery-missing",
@@ -349,14 +365,14 @@ def _emit_gnl_delivery_missing(
             category="FCF export",
             title=f"GNL delivery missing from the policy ({len(rows)})",
             summary=(
-                "The listed GNL plants have no coefficient for the delivery of "
-                "the case's second stage, so their cuts carry 0.0 for GNL."
+                "The listed GNL plants have no coefficient for the delivery they "
+                "commit in the case's first stage, so their cuts carry 0.0 for GNL."
             ),
             table=DiagnosticTable(
                 columns=[
                     "Code",
                     "Name",
-                    "Delivery start",
+                    "First stage",
                     "Lead time (h)",
                     "Cause",
                 ],
@@ -389,8 +405,8 @@ def _first_node_gnl_values(
         and node_and_iteration(cut.record_index, n_nodes)[0] == 0
     ]
     values: dict[int, tuple[float, ...]] = {}
-    for entry, position in enumerate(deliveries.positions):
-        if position is None:
+    for entry, slot in enumerate(deliveries.slots):
+        if slot is None:
             continue
         index = (
             cortdeco_gnl_offset(offsets, entry, GNL_EXPORT_MIDDLE_OFFSET, 0)
@@ -411,29 +427,30 @@ def _emit_gnl_coefficients_exported(
     dropped: int,
 ) -> None:
     """Report the GNL coefficients the file holds and those it leaves out."""
-    stage = deliveries.stage
     values = _first_node_gnl_values(cortdeco, n_nodes, offsets, deliveries)
-    if stage is None or not values:
-        return
-    rows: list[list[object]] = [
-        [
-            plant.code,
-            thermal.name,
-            submarket,
-            f"{stage.start_date} to {stage.end_date}",
-            deliveries.hours,
-            min(values[entry]),
-            max(values[entry]),
-        ]
-        for entry, (thermal, plant, submarket) in enumerate(
-            zip(gnl_thermals, source_plants, submarket_codes, strict=True)
+    rows: list[list[object]] = []
+    for entry, (thermal, plant, submarket, slot) in enumerate(
+        zip(gnl_thermals, source_plants, submarket_codes, deliveries.slots, strict=True)
+    ):
+        if slot is None:
+            continue
+        rows.append(
+            [
+                plant.code,
+                thermal.name,
+                submarket,
+                f"{slot.start} to {slot.end}",
+                slot.hours,
+                min(values[entry]),
+                max(values[entry]),
+            ]
         )
-        if entry in values
-    ]
+    if not rows:
+        return
     notes = [
         "Only the first cut-building node's cuts carry GNL coefficients.",
-        "The policy holds one coefficient per delivery; the file writes it, "
-        "unchanged, on every load block of the delivery.",
+        "The policy holds one coefficient per delivery; the file divides it by "
+        "the delivery's own hours and writes the same value on every load block.",
     ]
     if dropped:
         notes.append(
@@ -450,8 +467,8 @@ def _emit_gnl_coefficients_exported(
             title=f"GNL coefficients exported ({len(rows)})",
             summary=(
                 "The cuts of the first cut-building node carry GNL coefficients "
-                "for the listed plants, at the delivery of the case's second "
-                "stage."
+                "for the listed plants, at the delivery each commits in the "
+                "case's first stage."
             ),
             table=DiagnosticTable(
                 columns=[
@@ -467,48 +484,6 @@ def _emit_gnl_coefficients_exported(
                 justify=["right", "left", "right", "left", "right", "right", "right"],
             ),
             notes=notes,
-        ),
-        logger=_LOG,
-    )
-
-
-def _emit_gnl_coefficient_zero(
-    cortdeco: CortdecoContents,
-    n_nodes: int,
-    offsets: CutBlockOffsets,
-    deliveries: GnlDeliveries,
-    gnl_thermals: Sequence[ThermalInfo],
-    source_plants: Sequence[SourceGnlThermal],
-) -> None:
-    """Report the plants with a delivery whose first-node cuts hold an exact 0.0."""
-    values = _first_node_gnl_values(cortdeco, n_nodes, offsets, deliveries)
-    rows: list[list[object]] = [
-        [plant.code, thermal.name, zeros, len(values[entry])]
-        for entry, (thermal, plant) in enumerate(
-            zip(gnl_thermals, source_plants, strict=True)
-        )
-        if entry in values and (zeros := values[entry].count(0.0))
-    ]
-    if not rows:
-        return
-    emit(
-        Diagnostic(
-            code="dessem-fcf-gnl-coefficient-zero",
-            severity=Severity.WARNING,
-            category="FCF export",
-            title=f"GNL coefficient zero in some cuts ({len(rows)})",
-            summary=(
-                "The listed GNL plants have cuts whose GNL coefficient is "
-                "exactly 0.0 although the policy holds their delivery. The "
-                "export writes the policy's value unchanged, so DESSEM prices "
-                "that commitment at zero where DECOMP's own cuts may not."
-            ),
-            table=DiagnosticTable(
-                columns=["Code", "Name", "Zero cuts", "Cuts"],
-                rows=rows,
-                justify=["right", "left", "right", "right"],
-            ),
-            notes=["A commitment at the plant's capacity is a known cause."],
         ),
         logger=_LOG,
     )
@@ -675,6 +650,7 @@ def _log_step(step_name: str) -> Generator[None, None, None]:
 
 
 def _write_failure_manifest(
+    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     settings: ExportSettings,
@@ -684,6 +660,7 @@ def _write_failure_manifest(
     """Write a failure manifest, suppressing errors."""
     try:
         manifest = build_export_manifest(
+            medium_term_case_path=medium_term_dir,
             case_path=case_dir,
             source_path=source.directory,
             revision=source.revision,
@@ -803,7 +780,7 @@ def _assemble_cuts(
         for piece in pool.pieces:
             if piece.slot_index < pool.warm_start_count:
                 continue
-            # Only the first cut-building node prices the second-stage delivery.
+            # Only the first cut-building node prices the first-stage delivery.
             pi_gnl = (
                 gnl_block(gnl_deliveries, piece.coefficients, offsets)
                 if pool_id == trunk_pool_ids[0]
@@ -870,6 +847,7 @@ class _ExportPlan:
 
 
 def _plan_export(
+    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     output_dir: Path,
@@ -879,9 +857,15 @@ def _plan_export(
     """Read the case and its policy, check the premises, and lay out the pair."""
     with progress.step("read settings-derived inputs", 0):
         inputs = read_case_inputs(case_dir)
-        match_case_hydros(
-            {hydro.id: hydro.name for hydro in inputs.hydros}, source.hydros
+        medium_term_stages = read_medium_term_stages(medium_term_dir)
+        case_ids = pair_by_name(
+            source.names,
+            EntityNames(
+                hydros={hydro.id: hydro.name for hydro in inputs.hydros},
+                buses={bus.id: bus.name for bus in inputs.buses},
+            ),
         )
+        source = source.with_case_ids(case_ids)
         dropped = never_active_hydro_ids(inputs.hydros, len(inputs.stages))
         check_never_active_hydros(
             inputs.hydros, source.hydros, source.dormant_codes, dropped
@@ -990,6 +974,7 @@ def _plan_export(
             filter(is_coupling_auxiliary, storage_ids)
         )
         plant_ids = tuple(h for h in storage_ids if h not in omitted_storage)
+        match_policy_hydros(plant_ids, source.hydros.keys())
         hydro_codes = plant_codes(plant_ids, source.hydros)
         folded_storage_hm3: dict[int, Mapping[int, float]] = {}
         for pool_id in trunk_pool_ids:
@@ -1007,11 +992,20 @@ def _plan_export(
             folded_storage_hm3[pool_id] = {**never_active_storage_hm3, **written_hm3}
 
         # P6: GNL submarket codes
-        gnl_submarket_codes = tuple(submarket_for_bus(t.bus_id) for t in gnl_thermals)
+        gnl_submarket_codes = tuple(
+            submarket_for_bus(t.bus_id, case_ids) for t in gnl_thermals
+        )
         _emit_gnl_submarket_repeated(gnl_submarket_codes, source.gnl_thermals)
 
         # Uniform blocks for P3/NCOEF
         n_patamares = assert_uniform_blocks(tuple(len(s.blocks) for s in inputs.stages))
+        gnl_patamar_hours = (
+            month_after_study_block_hours(
+                inputs.stages, medium_term_stages, n_patamares
+            )
+            if gnl_thermals
+            else ()
+        )
 
         offsets = cortdeco_block_offsets(
             n_uhes=len(hydro_codes),
@@ -1033,7 +1027,7 @@ def _plan_export(
             gnl_thermals,
             gnl_submarket_codes,
             gnl_lags,
-            gnl_deliveries.block_hours,
+            gnl_patamar_hours,
             tuple(cost.value for cost in committed_costs),
             n_patamares,
             travel_time,
@@ -1121,14 +1115,6 @@ def _emit_gnl_reports(
         source_plants,
         plan.header.codigos_submercados_gnl,
         plan.gnl_dropped,
-    )
-    _emit_gnl_coefficient_zero(
-        cortdeco_contents,
-        n_nodes,
-        plan.offsets,
-        plan.gnl_deliveries,
-        plan.gnl_thermals,
-        source_plants,
     )
     _emit_gnl_committed_cost(mapcut_contents, plan.committed_costs, source_plants)
 
@@ -1325,6 +1311,7 @@ def _write_content_csvs(
 
 
 def _write_success_manifest(
+    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     settings: ExportSettings,
@@ -1346,6 +1333,7 @@ def _write_success_manifest(
         outputs["mapcut_content"] = paths.mapcut_content
         outputs["cortdeco_content"] = paths.cortdeco_content
     manifest = build_export_manifest(
+        medium_term_case_path=medium_term_dir,
         case_path=case_dir,
         source_path=source.directory,
         revision=source.revision,
@@ -1356,6 +1344,7 @@ def _write_success_manifest(
 
 
 def run_export(
+    medium_term_dir: Path,
     case_dir: Path,
     source: SourceDeck,
     output_dir: Path,
@@ -1369,19 +1358,25 @@ def run_export(
     phase label (see EXPORT_PHASE_LABELS). Used by the CLI to drive a progress bar.
 
     *source* is the deck the case was converted from; it supplies the output
-    revision and the plant codes.
+    revision and the plant codes. *medium_term_dir* is the medium-term case whose
+    `stages.json` gives `mapcut` register 9 the load-block hours of the month
+    after the study (premise P12); no other file of it is read.
 
     Returns exit code: 0 success, non-zero failure.
 
     Raises:
         CaseIdentityError: *case_dir* was not converted from *source*'s deck.
+        StaleRunOutputError: the policy was written from an earlier
+            conversion of *case_dir*.
     """
     paths = _resolve_output_paths(output_dir, source.revision, settings)
     progress = _ExportProgress(on_phase)
 
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
-        plan = _plan_export(case_dir, source, output_dir, settings, progress)
+        plan = _plan_export(
+            medium_term_dir, case_dir, source, output_dir, settings, progress
+        )
         mapcut_contents, cortdeco_contents = _write_validated_pair(
             plan, paths, progress
         )
@@ -1420,6 +1415,7 @@ def run_export(
 
         with progress.step("write export manifest", 15):
             _write_success_manifest(
+                medium_term_dir,
                 case_dir,
                 source,
                 settings,
@@ -1465,7 +1461,7 @@ def run_export(
             logger=_LOG,
         )
         _write_failure_manifest(
-            case_dir, source, settings, paths, progress.current_step
+            medium_term_dir, case_dir, source, settings, paths, progress.current_step
         )
         return 1
 
@@ -1474,6 +1470,6 @@ def run_export(
         if progress.unvalidated_pair_published:
             reject_pair(paths.mapcut, paths.cortdeco)
         _write_failure_manifest(
-            case_dir, source, settings, paths, progress.current_step
+            medium_term_dir, case_dir, source, settings, paths, progress.current_step
         )
         raise

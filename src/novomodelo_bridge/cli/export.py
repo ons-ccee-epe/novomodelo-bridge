@@ -38,6 +38,7 @@ export_app = typer.Typer(
 class ExportDessemArgs(CommonArgs):
     """Options for ``export dessem``."""
 
+    medium_term_dir: Path
     decomp_dir: Path
     case_dir: Path
     output: Path | None
@@ -92,8 +93,41 @@ def _existing_outputs(output_dir: Path, revision: str) -> list[str]:
     return [name for name in names if (output_dir / name).exists()]
 
 
+def _require_input_directories(command: str, args: ExportDessemArgs) -> None:
+    """Fail the command, exit 1, on the first of its input directories that is missing."""
+    checks: list[tuple[Path, Exception]] = [
+        (
+            args.medium_term_dir,
+            SourceFileError(
+                f"medium-term case directory '{args.medium_term_dir}' does not exist"
+            ),
+        ),
+        (
+            args.decomp_dir,
+            SourceFileError(
+                f"DECOMP deck directory '{args.decomp_dir}' does not exist"
+            ),
+        ),
+        (
+            args.case_dir,
+            NovomodeloOutputError(f"case directory '{args.case_dir}' does not exist"),
+        ),
+    ]
+    for directory, error in checks:
+        if not directory.is_dir():
+            _fail(command, args, error, 1)
+
+
 @export_app.command("dessem")
 def _export_dessem(
+    medium_term_dir: Annotated[
+        Path,
+        typer.Argument(
+            help=(
+                "Path to the medium-term Novomodelo case; only its stages.json is read."
+            )
+        ),
+    ],
     decomp_dir: Annotated[
         Path,
         typer.Argument(
@@ -138,7 +172,13 @@ def _export_dessem(
     """Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco, infofcf.dat and ptoper.dat files.
 
     Reads a Novomodelo policy checkpoint from a solved case directory and writes
-    DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
+    DECOMP-format mapcut and cortdeco binary files that DESSEM can consume. The
+    arguments follow the chain of models: the medium-term case, the DECOMP deck,
+    then the solved short-term case.
+
+    MEDIUM_TERM_DIR is the medium-term Novomodelo case, such as one converted
+    from NEWAVE. Only its stages.json is read, so a directory holding that file
+    alone is enough.
 
     DECOMP_DIR is the deck the case was converted from. Its caso.dat names the
     revision, which sets the output file extension (mapcut.rv0, cortdeco.rv0,
@@ -147,11 +187,12 @@ def _export_dessem(
     its VI records numbers the plants with a water travel time.
 
     The cuts of the first cut-building node carry each GNL plant's coefficient
-    for the delivery of the case's second stage, in R$/MWh and the same on
-    every load block, and mapcut register 9 carries that stage's load-block
-    hours. The policy's other GNL coefficients are left out and counted in the
-    export notes. A plant with no coefficient for that delivery, or a
-    coefficient of exactly zero, gets 0.0 and a warning. Each stage's mapcut
+    for the delivery the plant commits in the case's first stage, in R$/MWh
+    and the same on every load block. mapcut register 9 carries the load-block
+    hours of the month after the study, from the stage of MEDIUM_TERM_DIR's
+    stages.json that runs that whole month. The policy's other GNL
+    coefficients are left out and counted in the export notes. A plant with
+    no coefficient for that delivery gets 0.0 and a warning. Each stage's mapcut
     register 10 also carries the cost of the GNL generation committed before
     the study, from the case's boundary_conditions.json (or the deprecated
     initial_conditions.json), in 10³ R$. Every export warns that mapcut's
@@ -172,6 +213,7 @@ def _export_dessem(
     _configure_logging(verbose, log_file)
 
     args = ExportDessemArgs(
+        medium_term_dir=medium_term_dir,
         decomp_dir=decomp_dir,
         case_dir=case_dir,
         output=output,
@@ -185,20 +227,7 @@ def _export_dessem(
     )
 
     command = "export dessem"
-    if not decomp_dir.is_dir():
-        _fail(
-            command,
-            args,
-            SourceFileError(f"DECOMP deck directory '{decomp_dir}' does not exist"),
-            1,
-        )
-    if not case_dir.is_dir():
-        _fail(
-            command,
-            args,
-            NovomodeloOutputError(f"case directory '{case_dir}' does not exist"),
-            1,
-        )
+    _require_input_directories(command, args)
 
     # Broad by design, as around `run_export` below: the deck reader surfaces
     # idecomp's own parse errors, which must still reach the user as one
@@ -253,6 +282,7 @@ def _export_dessem(
                 no_color=no_color,
             ) as step:
                 exit_code = run_export(
+                    medium_term_dir=medium_term_dir,
                     case_dir=case_dir,
                     source=source,
                     output_dir=output_dir,

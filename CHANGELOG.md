@@ -23,6 +23,52 @@ links are cobre-bridge's.
 
 ### Changed
 
+#### Both tracks
+
+- **BREAKING: `convert newave` and `convert decomp` give each hydro, thermal,
+  bus and pumping station its deck code as id** (`confhd.dat`, `conft.dat`,
+  `sistema.dat`, `estacao-bombeamento.csv`; `UH`, `CT`, `TG`, `SB`, `UE`);
+  `IV` is bus 6. Reconvert, rerun novomodelo, adapt scripts.
+- **BREAKING: `convert newave` and `convert decomp` refuse a deck that
+  declares one of those codes twice** (`source-field-parse`, naming the file,
+  record and codes), or a `TG` code that `CT` also declares. Renumber or
+  remove the repeated record; `check` reports the refusal.
+- **BREAKING: `convert newave` and `convert decomp` refuse a deck with a
+  hydro plant coded 1000 or above**, and `convert decomp` one that declares
+  subsystem 6 in `SB`. Neither is converted yet; `check` reports both.
+- **`convert newave` and `convert decomp` give each plant its real start date**
+  in `system/hydros.json` and `system/thermals.json`. The dates reorder the
+  plants and the inflow draws, so results change; reconvert. A note lists the
+  plants the bridge has no date for, which keep a date taken from the deck.
+- **`convert decomp` and `convert newave` write a zero NCS block factor as
+  `0.0`** in `scenarios/non_controllable_factors.json`, so a source idle in a
+  block (solar in the light block) keeps its real zero there; it was written as
+  a tiny positive factor before. Reconvert such decks. The converted case needs
+  a novomodelo release that accepts a zero factor.
+
+#### Compare and dashboard
+
+- **BREAKING: `compare newave`, `compare decomp` and `export dessem` refuse a
+  case that is not the deck's** (`case-deck-mismatch`): its hydro plant names
+  differ, or it lacks a thermal plant or subsystem of the deck. Run them
+  against the deck the case was converted from.
+- **BREAKING: `compare newave`, `compare decomp` and `export dessem` refuse a
+  deck or case that gives one name to two plants or subsystems**
+  (`case-deck-mismatch`). Give each its own name in the deck and reconvert.
+- **BREAKING: `compare newave`, `compare decomp`, `compare novomodelo`,
+  `dashboard` and `export dessem` refuse a run output left from an earlier
+  conversion of the case** (`case-deck-mismatch`; `dashboard` and `export
+  dessem` exit 1). Run novomodelo on the case again.
+- **`compare newave`, `compare decomp` and `export dessem` pair the deck and
+  the case by name,** so they read a case converted before or after ids took
+  the deck's codes, with its own run output, and report the same results.
+
+#### DESSEM export
+
+- **BREAKING: `export dessem` takes a medium-term case as its first argument**
+  (`MEDIUM_TERM_DIR DECOMP_DIR CASE_DIR`): `mapcut` register 9 holds the
+  load-block hours of the month after the study from its `stages.json`, the
+  only file read. Update scripts; results change.
 - **BREAKING: `export dessem` needs `--force` for an output directory holding
   `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
   exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
@@ -30,6 +76,30 @@ links are cobre-bridge's.
 - **`export dessem` refuses a case with simulation output whose buses do not
   match the deck's `SB` records**; export from the deck the case was converted
   from.
+- **`export dessem` exports a single-stage case with GNL plants**, which it
+  refused before.
+
+### Removed
+
+- **`export dessem` no longer warns of a GNL coefficient of exactly zero**
+  (`dessem-fcf-gnl-coefficient-zero`). The zero is normal in the first
+  iterations and is written unchanged. A script that filters on the code can
+  drop it.
+
+### Fixed
+
+- **`export dessem` priced a delivery already commanded before the study** in
+  each GNL plant's cuts, so a plant got 0.0 or a value 5% under DECOMP's. It
+  now prices the delivery decided in the first stage, so results change;
+  re-export. It refuses a policy with two such deliveries, or a later one.
+- **`convert decomp` and `check decomp` warn when the `FC` records of
+  `dadger.rvN` name missing cut files**: the case was converted without a
+  boundary cost-to-go under a note that the deck has none. `check decomp` now
+  exits 1 on such decks (`boundary-fcf-cut-files-missing`).
+- **`convert newave` computes the productivities that price the `penalid.dat`
+  penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
+  plants at their reference volume, and a plant entering through `exph.dat`
+  only from its first machine's entry; reconvert and rerun novomodelo.
 
 ## [0.23.2] - 2026-12-09
 

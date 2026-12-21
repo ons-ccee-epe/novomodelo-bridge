@@ -9,9 +9,9 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.core.case_identity import EntityNames, pair_by_name
 from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
 from novomodelo_bridge.decomp.case import DecompCase
-from novomodelo_bridge.decomp.case_identity import match_case_hydros
 from novomodelo_bridge.decomp.converters.anticipated import (
     GnlCommitmentModel,
     GnlThermal,
@@ -19,7 +19,7 @@ from novomodelo_bridge.decomp.converters.anticipated import (
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import read_case_inputs
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import SourceGnlThermal
 from novomodelo_bridge.dessem.exporters.fcf.core.travel_time import travel_time_plants
-from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck, read_source_deck
+from novomodelo_bridge.dessem.exporters.fcf.source import read_source_deck
 from tests.decomp.test_anticipated import _GlReg, _StubDadgnl, _tg_row
 
 
@@ -32,29 +32,13 @@ def test_revision_comes_from_caso_dat(decomp_mini_deck: Path) -> None:
     )
 
 
-def test_bus_codes_follow_the_sb_records(decomp_mini_deck: Path) -> None:
-    assert read_source_deck(decomp_mini_deck).bus_codes == (1, 2, 3, 4, 11)
-
-
-def test_bus_names_are_stripped(decomp_mini_deck: Path) -> None:
-    assert read_source_deck(decomp_mini_deck).bus_names == ("SE", "S", "NE", "N", "FC")
-
-
-def test_bus_fields_default_to_empty(tmp_path: Path) -> None:
-    deck = SourceDeck(directory=tmp_path, revision="rv0", hydros={}, gnl_thermals=())
-
-    assert deck.bus_codes == ()
-    assert deck.bus_names == ()
-
-
-def test_hydros_are_keyed_by_dense_id_in_ascending_code_order(
+def test_hydros_are_keyed_by_plant_code_in_ascending_code_order(
     decomp_mini_deck: Path,
 ) -> None:
     deck = read_source_deck(decomp_mini_deck)
 
-    assert list(deck.hydros) == list(range(len(deck.hydros)))
-    codes = [plant.code for plant in deck.hydros.values()]
-    assert codes == sorted(codes)
+    assert all(hydro_id == plant.code for hydro_id, plant in deck.hydros.items())
+    assert list(deck.hydros) == sorted(deck.hydros)
 
 
 def test_deck_matches_the_case_convert_writes_from_it(
@@ -65,10 +49,20 @@ def test_deck_matches_the_case_convert_writes_from_it(
     case_dir = tmp_path / "case"
     convert_decomp_case(decomp_mini_deck, case_dir, force=True)
 
-    match_case_hydros(
-        {hydro.id: hydro.name for hydro in read_case_inputs(case_dir).hydros},
-        read_source_deck(decomp_mini_deck).hydros,
+    inputs = read_case_inputs(case_dir)
+    deck = read_source_deck(decomp_mini_deck)
+
+    ids = pair_by_name(
+        deck.names,
+        EntityNames(
+            hydros={hydro.id: hydro.name for hydro in inputs.hydros},
+            buses={bus.id: bus.name for bus in inputs.buses},
+        ),
     )
+
+    assert all(deck_id == case_id for deck_id, case_id in ids.hydros.items())
+    assert all(deck_id == case_id for deck_id, case_id in ids.buses.items())
+    assert ids.buses.keys() == {bus.id for bus in inputs.buses}
 
 
 def test_travel_time_plants_of_the_converted_case_follow_the_vi_records(
@@ -144,8 +138,8 @@ def test_reservoir_minimum_volumes_follow_the_dated_ac_volmin_records(
 
     deck = read_source_deck(deck_dir)
 
-    assert deck.hydros[0].code == 1
-    assert deck.reservoir_min_storage_hm3[0] == (120.0, 120.0, 100.0, 100.0)
+    assert deck.hydros[1].code == 1
+    assert deck.reservoir_min_storage_hm3[1] == (120.0, 120.0, 100.0, 100.0)
 
 
 def test_only_reservoirs_carry_minimum_volumes_of_every_stage(
