@@ -55,6 +55,36 @@ def test_write_parquet_uses_zstd_and_round_trips(tmp_path: Path) -> None:
     assert parquet_file.read().equals(table)
 
 
+@pytest.mark.parametrize("value", [math.nan, math.inf])
+def test_write_json_refuses_a_non_finite_number_and_writes_no_file(
+    tmp_path: Path, value: float
+) -> None:
+    writer = CaseWriter(tmp_path)
+
+    with pytest.raises(ValueError, match=r"^boundary_conditions\.json: "):
+        writer.write_json("boundary_conditions.json", {"hydros": [{"x": value}]})
+
+    assert not (tmp_path / "boundary_conditions.json").exists()
+
+
+def test_write_json_refusal_names_the_field(tmp_path: Path) -> None:
+    writer = CaseWriter(tmp_path)
+
+    with pytest.raises(ValueError, match=r"dict item 'x'.*dict item 'hydros'"):
+        writer.write_json("boundary_conditions.json", {"hydros": [{"x": math.nan}]})
+
+
+def test_dry_run_refuses_a_non_finite_number_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    writer = CaseWriter(tmp_path, dry_run=True)
+
+    with pytest.raises(ValueError, match=r"^boundary_conditions\.json: "):
+        writer.write_json("boundary_conditions.json", {"hydros": [{"x": math.nan}]})
+
+    assert not any(tmp_path.iterdir())
+
+
 def test_write_json_creates_parent_directory(tmp_path: Path) -> None:
     CaseWriter(tmp_path).write_json("system/hydros.json", {})
 

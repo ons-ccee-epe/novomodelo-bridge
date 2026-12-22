@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+from inewave.config import MESES_ABREV
 from inewave.newave import Dger, Vazoes
 
 from novomodelo_bridge.core.diagnostics import (
@@ -293,6 +294,41 @@ def _report_artificial_gauge(
         )
 
 
+def _refuse_unreadable_months(
+    case: NewaveCase,
+    cascade: _InflowCascade,
+    id_map: NewaveIdMap,
+    natural_by_posto: Mapping[int, np.ndarray],
+) -> None:
+    """Refuse a month without a value at a posto the converted plants use."""
+    used: set[int] = set()
+    for code in id_map.all_hydro_codes:
+        posto = cascade.posto_of.get(code)
+        if posto is None or is_artificial_gauge(posto) or posto not in natural_by_posto:
+            continue
+        used.add(posto)
+        used.update(cascade.posto_of[up] for up in cascade.upstream_of.get(code, ()))
+    unreadable: list[str] = []
+    for posto in sorted(used & natural_by_posto.keys()):
+        if is_artificial_gauge(posto):
+            continue
+        months = [
+            abbrev
+            for abbrev, value in zip(MESES_ABREV, natural_by_posto[posto])
+            if not np.isfinite(value)
+        ]
+        if months:
+            unreadable.append(f"posto {posto} ({', '.join(months)})")
+    if unreadable:
+        raise FieldParseError(
+            "vazpast.dat has months whose inflow is blank or cannot be read, and "
+            f"the converted plants need them: {', '.join(unreadable)}. Write each "
+            "value under its month's column in the file header.",
+            path=str(case.files.vazpast),
+            field="vazpast.dat",
+        )
+
+
 def _vazpast_incremental(
     case: NewaveCase,
     id_map: NewaveIdMap,
@@ -302,6 +338,11 @@ def _vazpast_incremental(
     Returns ``{novomodelo_hydro_id: {calendar_month: value_m3s}}`` after the
     posto -> plant mapping and the natural -> incremental subtraction.
     Empty when the file is absent, unreadable, or carries no tendency data.
+
+    Raises
+    ------
+    FieldParseError
+        If a month the converted plants need has no readable value.
     """
     if case.files.vazpast is None:
         logger.debug("vazpast.dat not found; no recent inflow lags.")
@@ -341,6 +382,7 @@ def _vazpast_incremental(
         present[as_int(posto)] = set(values)
 
     cascade = _case_cascade(case)
+    _refuse_unreadable_months(case, cascade, id_map, natural)
     posto_by_hydro = {
         id_map.hydro_id(code): cascade.posto_of[code]
         for code in id_map.all_hydro_codes

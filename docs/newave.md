@@ -273,7 +273,9 @@ the same output.
   converts.
 - **Stochastic data.** Historical inflows (`vazoes.dat`, `vazpast.dat`), load
   (`sistema.dat`, `c_adic.dat`), and block factors (`patamar.dat`) are written
-  under `scenarios/`, stage-varying tables as Parquet.
+  under `scenarios/`, stage-varying tables as Parquet. The conversion stops when
+  `vazpast.dat` has a blank or unreadable month at a posto the converted plants
+  use, and names the posto and the month.
 - **Inflow model fit years.** Novomodelo fits the inflow model on the years
   `confhd.dat` gives the plants (INIC.HIST to FIM HIST). It fits every plant
   on one window, so the converter refuses a deck whose converted plants give

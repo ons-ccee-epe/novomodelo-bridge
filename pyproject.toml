@@ -32,7 +32,8 @@ dependencies = [
     # 1.17.2: curva.dat REE lines padded with trailing spaces read as REEs.
     # 1.18.0: micropenalidades.dat (Micropenalidades) and the dger.dat line SAZ.
     # GTMIN E GTMAX (Dger.sazonaliza_gtmin_gtmax).
-    "inewave>=1.18.0",
+    # 1.18.2: vazpast.dat values shifted one column to the right read whole.
+    "inewave>=1.18.2",
     "pyarrow>=26.0.0",
     "pandas>=3.1.0",
     # The inflow-indicator calculation imports it directly.
