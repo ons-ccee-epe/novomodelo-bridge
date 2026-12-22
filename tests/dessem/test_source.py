@@ -6,21 +6,21 @@ import shutil
 from pathlib import Path
 from unittest.mock import patch
 
-import pandas as pd
 import pytest
 
 from novomodelo_bridge.core.case_identity import EntityNames, pair_by_name
-from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
-from novomodelo_bridge.decomp.case import DecompCase
-from novomodelo_bridge.decomp.converters.anticipated import (
-    GnlCommitmentModel,
-    GnlThermal,
+from novomodelo_bridge.core.errors import (
+    CorteshMissingError,
+    FieldParseError,
+    SourceFileError,
 )
+from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import read_case_inputs
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import SourceGnlThermal
 from novomodelo_bridge.dessem.exporters.fcf.core.travel_time import travel_time_plants
 from novomodelo_bridge.dessem.exporters.fcf.source import read_source_deck
 from tests.decomp.test_anticipated import _GlReg, _StubDadgnl, _tg_row
+from tests.dessem.conftest import declaring_gnl_plants
 
 
 def test_revision_comes_from_caso_dat(decomp_mini_deck: Path) -> None:
@@ -181,23 +181,23 @@ def test_deck_without_gnl_dispatch_has_no_gnl_plants(decomp_mini_deck: Path) -> 
     assert read_source_deck(decomp_mini_deck).gnl_thermals == ()
 
 
+#: The August 2026 patamar shares of the June 2026 deck's cortesh.dat.
+_CORTESH_FRACTIONS = {(2026, 8): (0.0847, 0.3763, 0.539)}
+
+_PATAMAR_FRACTIONS_AT = "novomodelo_bridge.decomp.fcf.cortes.patamar_fractions_at"
+
+
+def _deck_with_cortesh(decomp_mini_deck: Path, tmp_path: Path, content: bytes) -> Path:
+    deck_dir = tmp_path / "deck"
+    shutil.copytree(decomp_mini_deck, deck_dir)
+    (deck_dir / "cortesh.dat").write_bytes(content)
+    return deck_dir
+
+
 def test_gnl_plants_carry_their_nl_lag_in_code_order(decomp_mini_deck: Path) -> None:
-    model = GnlCommitmentModel(
-        thermals=(
-            GnlThermal(code=86, name="SANTA CRUZ", submarket_code=1),
-            GnlThermal(code=224, name="PSERGIPE I", submarket_code=3),
-        ),
-        commitments={},
-        weeks_per_month={},
-        nl_lag_months={86: 2},
-        tg=pd.DataFrame(),
-    )
     with (
-        patch.object(DecompCase, "dadgnl", new=object()),
-        patch(
-            "novomodelo_bridge.decomp.converters.anticipated.read_gnl_model",
-            return_value=model,
-        ),
+        declaring_gnl_plants(),
+        patch(_PATAMAR_FRACTIONS_AT, return_value=_CORTESH_FRACTIONS),
     ):
         deck = read_source_deck(decomp_mini_deck)
 
@@ -205,6 +205,58 @@ def test_gnl_plants_carry_their_nl_lag_in_code_order(decomp_mini_deck: Path) -> 
         SourceGnlThermal(code=86, name="SANTA CRUZ", lag_months=2),
         SourceGnlThermal(code=224, name="PSERGIPE I", lag_months=None),
     )
+
+
+def test_a_gnl_deck_carries_the_patamar_shares_of_the_cortesh_its_fc_record_names(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    deck_dir = _deck_with_cortesh(decomp_mini_deck, tmp_path, b"")
+
+    with (
+        declaring_gnl_plants(),
+        patch(_PATAMAR_FRACTIONS_AT, return_value=_CORTESH_FRACTIONS) as read,
+    ):
+        deck = read_source_deck(deck_dir)
+
+    assert deck.patamar_fractions == _CORTESH_FRACTIONS
+    read.assert_called_once_with((deck_dir / "cortesh.dat").resolve())
+
+
+def test_a_gnl_deck_without_cortesh_is_refused(decomp_mini_deck: Path) -> None:
+    with (
+        declaring_gnl_plants(),
+        pytest.raises(
+            CorteshMissingError, match="has GNL plants but no cortesh.dat"
+        ) as refused,
+    ):
+        read_source_deck(decomp_mini_deck)
+
+    assert refused.value.field == "FC NEWV21"
+    assert isinstance(refused.value, SourceFileError)
+    assert "Put cortesh.dat" not in str(refused.value)
+
+
+def test_an_unreadable_cortesh_of_a_gnl_deck_is_a_field_parse_error(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    deck_dir = _deck_with_cortesh(decomp_mini_deck, tmp_path, b"not a cut header")
+
+    with (
+        declaring_gnl_plants(),
+        pytest.raises(FieldParseError, match="cortesh.dat cannot be read"),
+    ):
+        read_source_deck(deck_dir)
+
+
+def test_a_deck_without_gnl_plants_never_reads_its_cortesh(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    deck_dir = _deck_with_cortesh(decomp_mini_deck, tmp_path, b"not a cut header")
+
+    deck = read_source_deck(deck_dir)
+
+    assert deck.gnl_thermals == ()
+    assert deck.patamar_fractions == {}
 
 
 def test_gl_record_on_an_undeclared_plant_is_a_field_parse_error(

@@ -642,6 +642,27 @@ class TestConvertStagesPreStudy:
         ids = [s["id"] for s in pre]
         assert ids == list(range(-12, 0))
 
+    def test_pre_study_stages_are_the_calendar_months_before_the_study(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(
+            mes_inicio=3, ano_inicio=2020, num_anos=5, num_anos_pre=1
+        )
+        patamar = _make_patamar_mock_single()
+        case = make_case(tmp_path, dger=dger, patamar=patamar)
+
+        from novomodelo_bridge.newave.converters.temporal import convert_stages
+
+        pre = convert_stages(case, _make_id_map_hydros([]))["pre_study_stages"]
+        assert [
+            (s["start_date"], s["end_date"], s["season_id"])
+            for s in (pre[0], pre[9], pre[-1])
+        ] == [
+            ("2019-03-01", "2019-04-01", 2),
+            ("2019-12-01", "2020-01-01", 11),
+            ("2020-02-01", "2020-03-01", 1),
+        ]
+
     def test_no_pre_study_key_when_zero(self, tmp_path) -> None:
         dger = _make_dger_mock(num_anos_pre=0)
         patamar = _make_patamar_mock_single()
@@ -700,7 +721,7 @@ class TestConvertConfig:
             result = convert_config(case)
 
         assert result["modeling"]["inflow_residual"] == {"distribution": "lognormal_3p"}
-        assert "par-residual-lognormal-unavailable" not in {d.code for d in found}
+        assert found == []
 
     def test_deterministic_deck_omits_the_inflow_residual_without_a_finding(
         self, tmp_path
@@ -723,9 +744,9 @@ class TestConvertConfig:
             result = convert_config(case)
 
         assert "inflow_residual" not in result["modeling"]
-        assert "par-residual-lognormal-unavailable" not in {d.code for d in found}
+        assert found == []
 
-    def test_training_then_historical_final_simulation_keeps_the_normal_noise_and_warns(
+    def test_training_then_historical_final_simulation_selects_the_lognormal_inflow_residual(
         self, tmp_path
     ) -> None:
         dger = _make_dger_mock(
@@ -745,9 +766,11 @@ class TestConvertConfig:
         with dx.collect() as found:
             result = convert_config(case)
 
-        assert "inflow_residual" not in result["modeling"]
-        warnings = [d for d in found if d.code == "par-residual-lognormal-unavailable"]
-        assert [d.severity for d in warnings] == [Severity.WARNING]
+        assert result["modeling"]["inflow_residual"] == {"distribution": "lognormal_3p"}
+        assert result["simulation"]["scenario_source"]["inflow"] == {
+            "scheme": "historical"
+        }
+        assert found == []
 
     def test_simulation_only_run_on_the_history_omits_the_residual_without_a_finding(
         self, tmp_path
@@ -770,7 +793,7 @@ class TestConvertConfig:
             result = convert_config(case)
 
         assert "inflow_residual" not in result["modeling"]
-        assert "par-residual-lognormal-unavailable" not in {d.code for d in found}
+        assert found == []
 
     def test_iteration_limit(self, tmp_path) -> None:
         dger = _make_dger_mock(num_max_iteracoes=200)
@@ -1394,10 +1417,7 @@ class TestConvertConfig:
             result = convert_config(case)
         src = result["simulation"]["scenario_source"]
         assert src["historical_years"] == {"from": 1932, "to": 1932}
-        assert [d.code for d in found] == [
-            "shist-range-collapsed",
-            "par-residual-lognormal-unavailable",
-        ]
+        assert [d.code for d in found] == ["shist-range-collapsed"]
 
     def test_shist_empty_start_year_list_simulates_the_year_before_the_study(
         self, tmp_path
@@ -1418,10 +1438,7 @@ class TestConvertConfig:
             result = convert_config(case)
         src = result["simulation"]["scenario_source"]
         assert src["historical_years"] == [2025]
-        assert [d.code for d in found] == [
-            "shist-start-years-empty",
-            "par-residual-lognormal-unavailable",
-        ]
+        assert [d.code for d in found] == ["shist-start-years-empty"]
 
     def test_shist_absent_falls_back_to_dger_history_range(self, tmp_path) -> None:
         """When shist.dat is not in NewaveFiles, the historical years default to

@@ -8,6 +8,7 @@ from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import (
     BridgeError,
     CaseIdentityError,
+    CorteshMissingError,
     EmissionCheckError,
     FieldParseError,
     NovomodeloOutputError,
@@ -150,6 +151,23 @@ class TestDiagnosticFromException:
         )
         assert diag.remediation != parent.remediation
 
+    def test_missing_cortesh_keeps_the_missing_source_code_with_its_own_remediation(
+        self,
+    ) -> None:
+        exc = CorteshMissingError(
+            "The DECOMP deck has GNL plants but no cortesh.dat.",
+            path="/deck",
+            field="FC NEWV21",
+        )
+        diag = diagnostic_from_exception(exc, context="Export")
+        parent = diagnostic_from_exception(SourceFileError("x"), context="Export")
+        assert isinstance(exc, SourceFileError)
+        assert diag.code == parent.code == "source-file-missing"
+        assert diag.notes == ["file: /deck", "field: FC NEWV21"]
+        assert diag.remediation is not None
+        assert "NEWAVE cuts" in diag.remediation
+        assert diag.remediation != parent.remediation
+
     def test_study_months_error_has_its_own_code(self) -> None:
         exc = StudyMonthsError("--study-months 54 is above the deck's 53 study months")
         diag = diagnostic_from_exception(exc, context="Conversion")
@@ -172,10 +190,16 @@ class TestDiagnosticFromException:
 
 
 @pytest.mark.parametrize(
-    "error", [CaseIdentityError, StaleRunOutputError, RepeatedEntityNameError]
+    "error",
+    [
+        CaseIdentityError,
+        StaleRunOutputError,
+        RepeatedEntityNameError,
+        CorteshMissingError,
+    ],
 )
 def test_remediation_has_no_repo_internal_references(
-    error: type[CaseIdentityError],
+    error: type[BridgeError],
 ) -> None:
     """The remediation reaches pip-installed users, who have no repo checkout."""
     remediation = diagnostic_from_exception(

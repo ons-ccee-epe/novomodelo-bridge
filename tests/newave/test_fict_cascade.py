@@ -345,3 +345,31 @@ class TestReeCouplingTwin:
         assert (res[1].counterpart_fict, res[1].counterpart_downstream) == (3, 5)
         assert not res[5].truncated
         assert res[5].counterpart_fict is None
+
+    def test_filling_pair_links_like_an_in_service_pair(
+        self, empty_cadastro: pd.DataFrame
+    ) -> None:
+        confhd = self._confhd()
+        confhd.loc[confhd["codigo_usina"].isin([2, 4]), "usina_existente"] = "NE"
+
+        res = resolve_cascade(
+            confhd, empty_cadastro, fictitious={3, 4}, filling_codes={2, 4}
+        )
+
+        assert set(res) == {1, 2, 5}
+        assert res[2].truncated
+        assert res[2].downstream_code == 5
+        assert res[1].downstream_code == 2
+
+    def test_plant_above_a_filling_fictitious_plant_links_past_it(
+        self, empty_cadastro: pd.DataFrame
+    ) -> None:
+        confhd = self._confhd()
+        confhd.loc[confhd["codigo_usina"] == 4, "usina_existente"] = "NE"
+        confhd.loc[confhd["codigo_usina"] == 1, "codigo_usina_jusante"] = 4
+
+        res = resolve_cascade(
+            confhd, empty_cadastro, fictitious={3, 4}, filling_codes={4}
+        )
+
+        assert res[1].downstream_code == 5

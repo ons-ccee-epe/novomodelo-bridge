@@ -274,6 +274,31 @@ def test_idle_hydros_are_the_confhd_plants_left_out(tmp_path: Path) -> None:
     assert case.idle_hydro_codes == frozenset({2, 3, 5})
 
 
+def test_filling_twin_of_a_filling_plant_is_idle(tmp_path: Path) -> None:
+    confhd = _confhd(
+        [
+            {"codigo_usina": 1, "nome_usina": "R", "posto": 1, "usina_existente": "NE"},
+            {"codigo_usina": 2, "nome_usina": "F", "posto": 1, "usina_existente": "NE"},
+        ]
+    )
+    hidr = MagicMock()
+    hidr.cadastro = pd.DataFrame(
+        {"produtibilidade_especifica": [0.01, 0.0]}, index=[1, 2]
+    )
+    exph = MagicMock()
+    exph.expansoes = pd.DataFrame(
+        {
+            "codigo_usina": [1, 2],
+            "data_inicio_enchimento": pd.to_datetime(["2036-03-01"] * 2),
+        }
+    )
+    case = make_case(tmp_path, confhd=confhd, hidr=hidr, exph=exph)
+
+    assert case.fictitious_codes == frozenset({2})
+    assert case.active_hydro_codes == [1]
+    assert case.idle_hydro_codes == frozenset({2})
+
+
 def test_id_map_built_from_cached_readers(tmp_path: Path) -> None:
     confhd = _confhd(
         [

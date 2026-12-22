@@ -82,7 +82,7 @@ adds one rule for running the case; see the
 | `compare newave NEWAVE_DIR NOVOMODELO_OUTPUT_DIR`   | Compare NEWAVE's published results (`MEDIAS-*.CSV`, `pmo.dat`) against a Novomodelo simulation output directory.         |
 | `compare decomp DECOMP_DIR NOVOMODELO_OUTPUT_DIR`   | Compare a DECOMP run's operation tables (`dec_oper_*.csv`) against a Novomodelo simulation output directory.             |
 | `compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` | Compare two Novomodelo simulation output directories with each other: two novomodelo versions, or two runs of one. |
-| `export dessem DECOMP_DIR CASE_DIR`            | Export a Novomodelo case's FCF to DESSEM-compatible `mapcut`/`cortdeco` format.                                          |
+| `export dessem DECOMP_DIR CASE_DIR` | Export a Novomodelo case's FCF to DESSEM-compatible `mapcut`/`cortdeco` files, and `infofcf.dat` and `ptoper.dat` from its simulation output. |
 | `dashboard CASE_DIR`                           | Build an interactive HTML dashboard from a solved Novomodelo case (reads `CASE_DIR/output/`).                            |
 
 Every command accepts `--json`, `-v`/`-vv`, `--log-file PATH`, `--no-color`,

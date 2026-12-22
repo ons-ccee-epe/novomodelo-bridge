@@ -65,9 +65,18 @@ _DERIVED: dict[str, dict[str, tuple[Token, ...]]] = {
         "fictitious_codes": (
             ("confhd", None),
             ("hidr", None),
+            ("exph", None),
             ("estacao_bombeamento", None),
             ("dger", None),
         ),
+        "displaced_fictitious": (
+            ("confhd", None),
+            ("hidr", None),
+            ("exph", None),
+            ("estacao_bombeamento", None),
+            ("dger", None),
+        ),
+        "exph_expansions": (("exph", None),),
     },
     "decomp": {
         "id_map": (("dadger", "SB"), ("dadger", "CT"), ("dadger", "UH")),

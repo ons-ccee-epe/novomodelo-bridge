@@ -150,7 +150,7 @@ def _operating_since(case: NewaveCase) -> dict[int, int]:
     counted although the case holds no such plant, because the source model's
     mean includes them.
     """
-    exph_df = case.exph.expansoes if case.exph is not None else None
+    exph_df = case.exph_expansions
     since: dict[int, int] = {}
     entering: list[int] = []
     for _, row in case.active_hydros.iterrows():

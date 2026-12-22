@@ -24,6 +24,10 @@ links are cobre-bridge's.
   warm-up**, so a recent PMO now shows the simulated scenarios; the Stochastic
   Model tab gives where each comparison starts. A note says when the scenario
   scheme does not draw from the fitted model. Rerun `dashboard`.
+- **`export dessem` writes `infofcf.dat` and `ptoper.dat`** from the case's
+  simulation output, fixing each GNL plant's generation beyond and inside
+  DESSEM's horizon, and warns where it varies. Without a complete simulation
+  it writes `mapcut` and `cortdeco` alone; run novomodelo's simulation first.
 
 ### Changed
 
@@ -49,6 +53,13 @@ links are cobre-bridge's.
   block (solar in the light block) keeps its real zero there; it was written as
   a tiny positive factor before. Reconvert such decks. The converted case needs
   a novomodelo release that accepts a zero factor.
+
+#### NEWAVE
+
+- **`convert newave` writes the lognormal inflow noise for a deck that trains
+  and then simulates the historical series**; it kept the normal noise and
+  warned (`par-residual-lognormal-unavailable`, now removed). Needs novomodelo
+  0.24.0. Reconvert such cases; results change.
 
 #### DECOMP
 
@@ -125,6 +136,19 @@ links are cobre-bridge's.
 
 #### DESSEM export
 
+- **BREAKING: `export dessem` refuses a deck with GNL plants and no
+  `cortesh.dat`**: its shares split the month after the study, 730.5 h as in
+  DECOMP, in `mapcut` register 9. ONS's DECOMP zip lacks the file: copy it
+  from the NEWAVE run whose cuts `FC NEWV21` names. Results change; re-export.
+- **BREAKING: `export dessem` needs `--force` for an output directory holding
+  `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
+  exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
+  to a new one.
+- **`export dessem` writes in `mapcut` register 10 the cost of the GNL
+  generation the study signals**, from `infofcf.dat`'s `GTERF`, in the first
+  and last stages. Results change; re-export.
+- **`export dessem` exports a single-stage case with GNL plants**, which it
+  refused before.
 - **`export dessem` writes in `export_manifest.json` a P17 that cites the
   storage `constraints/hydro_bounds.parquet` holds for a run-of-river plant
   at the pool stage.** The cuts it writes do not change.
@@ -138,17 +162,33 @@ links are cobre-bridge's.
   comparability** in `report.html` and `comparison.json`. An output whose
   `output/training/convergence.parquet` does not record how its upper bound was
   computed is now reported unreadable, and its final bounds count as missing.
+- **`export dessem` no longer warns of a GNL coefficient of exactly zero**
+  (`dessem-fcf-gnl-coefficient-zero`). The zero is normal in the first
+  iterations and is written unchanged. A script that filters on the code can
+  drop it.
 
 ### Fixed
 
+- **`export dessem` priced a delivery already commanded before the study** in
+  each GNL plant's cuts, so a plant got 0.0 or a value 5% under DECOMP's. It
+  now prices the delivery decided in the first stage, so results change;
+  re-export. It refuses a policy with two such deliveries, or a later one.
 - **`convert decomp` and `check decomp` warn when the `FC` records of
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now
   exits 1 on such decks (`boundary-fcf-cut-files-missing`).
+- **`convert decomp` stopped with `unexpected-error` on a `cortesh.dat` that
+  is not a NEWAVE cut header**, and `check decomp` gave a bare buffer-size
+  message. Both now name the file in a `source-field-parse` error.
 - **`convert newave` computes the productivities that price the `penalid.dat`
-  penalties as NEWAVE's `pmo.dat` does**: D and S plants at their reference
-  volume, and an `exph.dat` plant from the end of its filling, or from its first
-  machine when it has none; reconvert and rerun novomodelo.
+  penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
+  plants at their reference volume, and an `exph.dat` plant from the end of its
+  filling, or from its first machine when it has none; reconvert and rerun
+  novomodelo.
+- **`convert newave` no longer converts the fictitious twin of a future plant in
+  `exph.dat`**, which duplicated its inflow, and links the real plant to the
+  twin's cascade, not to the sea. Results change; reconvert. A new warning
+  (`check newave` exits 1) lists twins whose real plant has only machines.
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for
@@ -157,6 +197,14 @@ links are cobre-bridge's.
   their charts on a case without non-controllable sources**, thermals or
   hydros. They now show the generation of the sources the case has. Rerun
   `dashboard`.
+- **`convert newave` refuses a `vazpast.dat` with a blank or unreadable month at
+  a posto the converted plants use** (`source-field-parse`), naming the posto
+  and the month. It wrote a `boundary_conditions.json` novomodelo could not
+  parse. Correct the listed months in the deck.
+- **`convert newave` reads the `vazpast.dat` values shifted one column to the
+  right**, which left the next month without an inflow. The bridge now requires
+  inewave 1.18.2 or newer; installing it into an existing environment upgrades
+  it. Reconvert such decks.
 
 ## [0.23.2] - 2026-12-09
 

@@ -16,11 +16,15 @@ from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     read_policy,
     select_pools,
 )
-from novomodelo_bridge.dessem.exporters.fcf.pipeline import EXPORT_PHASE_LABELS
+from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
+    EXPORT_PHASE_LABELS,
+    protected_output_paths,
+)
 
 __all__ = [
     # Pipeline
     "EXPORT_PHASE_LABELS",
+    "protected_output_paths",
     # Premises
     "PREMISES",
     "P3",
