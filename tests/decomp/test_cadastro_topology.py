@@ -43,7 +43,7 @@ from novomodelo_bridge.decomp.scenarios import (
 )
 from novomodelo_bridge.decomp.temporal import build_operative_calendar
 from tests.conftest import make_decomp_case
-from tests.decomp.conftest import flat_turbine_limits
+from tests.decomp.conftest import flat_turbine_limits, stage_level_inputs
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -313,10 +313,18 @@ def test_no_topology_override_is_identical() -> None:
 
     limits = flat_turbine_limits(id_map, len(calendar))
     hydros_effective = convert_hydros(
-        case, id_map, effective=effective, turbine_limits=limits
+        case,
+        id_map,
+        effective=effective,
+        turbine_limits=limits,
+        **stage_level_inputs(effective, id_map, case.calendar),
     )["hydros"]
     hydros_base = convert_hydros(
-        case, id_map, effective=base_effective, turbine_limits=limits
+        case,
+        id_map,
+        effective=base_effective,
+        turbine_limits=limits,
+        **stage_level_inputs(base_effective, id_map, case.calendar),
     )["hydros"]
     assert [h["downstream_id"] for h in hydros_effective] == [
         h["downstream_id"] for h in hydros_base
@@ -559,6 +567,7 @@ def _hydro_findings(
             effective=effective,
             turbine_limits=flat_turbine_limits(id_map, len(_calendar())),
             fpha_codes=fpha_codes,
+            **stage_level_inputs(effective, id_map, case.calendar),
         )
     return {diagnostic.code: diagnostic for diagnostic in found}
 

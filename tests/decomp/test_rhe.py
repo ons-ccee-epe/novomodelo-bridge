@@ -27,7 +27,10 @@ from novomodelo_bridge.decomp.constraint_registers import (
     HeMeta,
     StageBounds,
 )
-from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+from novomodelo_bridge.decomp.converters.cadastro import (
+    EffectiveCadastro,
+    stage_level_volumes,
+)
 from novomodelo_bridge.decomp.converters.constraints import emit_rhe_generics
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
@@ -177,6 +180,7 @@ def test_emit_rhe_generics_absolute_limit_becomes_mwh_bound() -> None:
         hydro_to_ree={5: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -225,6 +229,7 @@ def test_emit_rhe_generics_percentage_rhs_is_the_maximum_useful_energy() -> None
         hydro_to_ree={5: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -273,6 +278,7 @@ def test_emit_rhe_generics_two_reservoir_cascade() -> None:
         hydro_to_ree={5: 1, 6: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -312,6 +318,7 @@ def test_emit_rhe_generics_run_of_river_excluded() -> None:
         hydro_to_ree={5: 1, 7: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -339,6 +346,7 @@ def test_emit_rhe_generics_weekly_regulating_reservoir_participates() -> None:
         hydro_to_ree={5: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -377,6 +385,7 @@ def test_emit_rhe_generics_no_storage_plants_skips_and_warns() -> None:
             hydro_to_ree={7: 1},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     assert result is None
@@ -410,6 +419,7 @@ def test_emit_rhe_generics_unmapped_ree_skips_and_warns() -> None:
             hydro_to_ree={},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     assert result is None
@@ -442,6 +452,7 @@ def test_emit_rhe_generics_lists_every_constraint_without_storage_once() -> None
             hydro_to_ree={},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     [diag] = collected
@@ -478,6 +489,7 @@ def test_emit_rhe_generics_one_constraint_spans_weekly_and_monthly_stages() -> N
         hydro_to_ree={5: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -513,6 +525,7 @@ def test_emit_rhe_generics_percentage_fraction_is_zero_off_the_record_stages() -
         hydro_to_ree={5: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -560,6 +573,7 @@ def test_emit_rhe_generics_negative_cm_sign_subtracts() -> None:
         hydro_to_ree={5: 1, 6: 2},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -624,6 +638,7 @@ def test_emit_rhe_generics_without_a_positive_penalty_is_priced_at_big_m_whateve
             hydro_to_ree={5: 1},
             ez_fractions={},
             big_m=big_m,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     assert result is not None
@@ -672,6 +687,7 @@ def test_emit_rhe_generics_positive_penalty_is_kept_whatever_the_violation_flag(
             hydro_to_ree={5: 1},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     assert result is not None
@@ -706,6 +722,7 @@ def test_emit_rhe_generics_record_without_he_meta_is_priced_at_big_m_silently() 
             hydro_to_ree={5: 1},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     assert result is not None
@@ -737,6 +754,7 @@ def test_emit_rhe_generics_unknown_tipo_limite_treated_as_absolute_and_warns() -
             hydro_to_ree={5: 1},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     assert result is not None
@@ -763,6 +781,7 @@ def test_emit_rhe_generics_empty_census_returns_none() -> None:
             hydro_to_ree={},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     assert result is None
@@ -818,6 +837,7 @@ def _emit_coupled(
         hydro_to_ree=hydro_to_ree,
         ez_fractions=_COUPLED_EZ if ez_fractions is None else ez_fractions,
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
     assert result is not None
     by_name = {c["name"]: c for c in result.constraints}
@@ -950,6 +970,7 @@ def test_emit_rhe_generics_energy_link_through_a_plant_outside_the_configuration
         hydro_to_ree={1: 1, 5: 1},
         ez_fractions={},
         big_m=_BIG_M,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert result is not None
@@ -996,6 +1017,7 @@ def test_emit_rhe_generics_energy_chain_that_loops_back_is_reported_once() -> No
             hydro_to_ree={1: 1, 5: 1},
             ez_fractions={},
             big_m=_BIG_M,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
     [loop] = [d for d in collected if d.code == "decomp-energy-chain-loop"]

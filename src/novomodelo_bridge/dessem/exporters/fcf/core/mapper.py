@@ -788,13 +788,19 @@ def written_min_storage_hm3(
     reservoir_min_storage_hm3: Mapping[int, Sequence[float]],
     stage: int,
     n_stages: int,
+    *,
+    stage_floors_hm3: Mapping[int, Mapping[int, float]],
 ) -> dict[int, float]:
     """Each written plant's minimum storage at the end of *stage*, in hm³.
 
     A cut pool prices the storage at the end of its stage, so a reservoir takes
     the minimum in force at that stage from *reservoir_min_storage_hm3*, its
-    per-stage minima keyed by hydro id; any other plant keeps its
-    `reservoir.min_storage_hm3`.
+    per-stage minima keyed by hydro id; any other plant takes its floor at
+    *stage* in *stage_floors_hm3*, keyed by hydro id and stage id, the storage
+    locked on that stage when `constraints/hydro_bounds.parquet` locks the
+    plant at one value on each stage of the study, a value that may change
+    between stages (`read_novomodelo_stage_storage_floors`), and otherwise
+    keeps its `reservoir.min_storage_hm3`.
 
     Raises:
         MappingError: *stage* is not one of the case's *n_stages*, or the deck
@@ -816,7 +822,7 @@ def written_min_storage_hm3(
         hydro.id: (
             reservoir_min_storage_hm3[hydro.id][stage]
             if hydro.id in reservoir_min_storage_hm3
-            else hydro.min_storage_hm3
+            else stage_floors_hm3.get(hydro.id, {}).get(stage, hydro.min_storage_hm3)
         )
         for hydro in hydros
         if hydro.id in plant_ids

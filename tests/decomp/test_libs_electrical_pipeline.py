@@ -85,6 +85,8 @@ def _plant_row(
         "desvio": 0,
         "volume_minimo": vmin,
         "volume_maximo": vmax,
+        "volume_vertedouro": 0.0,
+        "volume_desvio": 0.0,
         "tipo_regulacao": "M",
         "volume_referencia": vmin + 0.5 * (vmax - vmin),
         "numero_conjuntos_maquinas": 1,
@@ -243,6 +245,9 @@ class _MockDadger:
         return None
 
     def fp(self, df: bool = False) -> pd.DataFrame | None:
+        return None
+
+    def rt(self, df: bool = False) -> pd.DataFrame | None:
         return None
 
     def ac(

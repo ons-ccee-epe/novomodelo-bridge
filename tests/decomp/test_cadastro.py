@@ -85,18 +85,6 @@ def test_effective_cadastro_value_not_stage_varying_falls_through_to_base(
     assert cadastro.value(1, "volume_minimo", 2) == 20.0
 
 
-def test_effective_cadastro_is_stage_varying_true_for_overridden_param(
-    cadastro: EffectiveCadastro,
-) -> None:
-    assert cadastro.is_stage_varying(1, "volume_maximo") is True
-
-
-def test_effective_cadastro_is_stage_varying_false_for_untouched_param(
-    cadastro: EffectiveCadastro,
-) -> None:
-    assert cadastro.is_stage_varying(1, "volume_minimo") is False
-
-
 def test_effective_cadastro_series_stage_varying_returns_stored_tuple(
     cadastro: EffectiveCadastro,
 ) -> None:

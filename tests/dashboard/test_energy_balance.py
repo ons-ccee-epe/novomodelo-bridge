@@ -29,7 +29,6 @@ from novomodelo_bridge.dashboard.tabs.energy_balance import (
     _bus_generation_series,
     _bus_stage_map,
     _bus_storage_pct_fig,
-    _bus_useful_volumes,
     _chart_gen_by_bus,
     _chart_gen_mix_hero,
     _compute_total_gwh,
@@ -1080,6 +1079,52 @@ def test_render_reservoir_storage_empty_hydros_lf_does_not_raise() -> None:
     assert "collapsible-section" in html
 
 
+def _two_plants_with_a_stage_floor() -> MagicMock:
+    """Plants 0 and 1 at bus 0 range 20-100 hm³, plant 0 locked at 60 hm³ in
+    stage 1; each stores 60 hm³ at stages 0 and 1 in every scenario."""
+    data = _make_mock_data_full(
+        non_fictitious_bus_ids=[0],
+        hydro_bus_map={0: 0, 1: 0},
+        hydro_meta={
+            0: {"vol_max": 100.0, "vol_min": 20.0, "vol_min_by_stage": {1: 60.0}},
+            1: {"vol_max": 100.0, "vol_min": 20.0},
+        },
+    )
+    data.hydros_lf = pl.DataFrame(
+        [
+            {
+                "scenario_id": scenario_id,
+                "stage_id": stage_id,
+                "hydro_id": hydro_id,
+                "block_id": 0,
+                "storage_final_hm3": 60.0,
+            }
+            for scenario_id in range(2)
+            for stage_id in range(2)
+            for hydro_id in (0, 1)
+        ]
+    ).lazy()
+    return data
+
+
+def test_system_storage_pct_uses_each_stage_floor() -> None:
+    fig = _system_storage_pct_fig(_two_plants_with_a_stage_floor())
+
+    p50 = next(t for t in fig.data if t.name == "P50")
+    assert list(p50.y) == pytest.approx(
+        [(120 - 40) / 160 * 100, (120 - 80) / 120 * 100]
+    )
+
+
+def test_bus_storage_pct_uses_each_stage_floor() -> None:
+    fig = _bus_storage_pct_fig(_two_plants_with_a_stage_floor(), [0])
+
+    p50 = next(t for t in fig.data if t.name == "Bus 0 P50")
+    assert list(p50.y) == pytest.approx(
+        [(120 - 40) / 160 * 100, (120 - 80) / 120 * 100]
+    )
+
+
 # ---------------------------------------------------------------------------
 # test__render_ncs_curtailment (Section F)
 # ---------------------------------------------------------------------------
@@ -1215,11 +1260,7 @@ def test_the_storage_percentages_are_equal_in_both_layouts(chronological: bool) 
             },
         )
         data.hydros_lf = hydros_lf
-        useful, vol_min = _bus_useful_volumes(data)
-        figures = (
-            _system_storage_pct_fig(data),
-            _bus_storage_pct_fig(data, [0], useful, vol_min),
-        )
+        figures = (_system_storage_pct_fig(data), _bus_storage_pct_fig(data, [0]))
         traces[name] = [
             (trace.name, tuple(trace.x), tuple(trace.y))
             for figure in figures

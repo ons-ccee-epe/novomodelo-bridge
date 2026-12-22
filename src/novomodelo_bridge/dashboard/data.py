@@ -68,6 +68,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_pumping_stations,
     read_novomodelo_resolved_generic_constraints,
     read_novomodelo_scenario_weights,
+    read_novomodelo_stage_storage_floors,
     read_novomodelo_thermals,
     read_novomodelo_training_metadata,
     scan_simulation_entity,
@@ -409,11 +410,19 @@ def load_hydro_metadata(
     ``bus_id`` is the plant's *bus_map* entry, absent when it has none.
     *bus_map* defaults to :func:`load_hydro_bus_map`.
 
+    ``vol_min`` is the plant's entity minimum storage (hm³) and
+    ``vol_min_by_stage`` the storage (hm³) locked on each stage when
+    ``constraints/hydro_bounds.parquet`` locks the plant at one value on each
+    stage of the study, a value that may change between stages
+    (:func:`read_novomodelo_stage_storage_floors`), else ``{}``; a stage left
+    out measures from ``vol_min``.
+
     Productivity comes from :func:`resolve_hydro_productivities`.
     """
     hydros = read_novomodelo_hydros(case_dir / "output")
     if not hydros:
         return {}
+    floors = read_novomodelo_stage_storage_floors(case_dir / "output")
     if bus_map is None:
         bus_map = load_hydro_bus_map(case_dir)
     # Share the single canonical productivity cascade with the comparator so
@@ -431,6 +440,7 @@ def load_hydro_metadata(
             "bus_ids": _unit_group_bus_ids(h) or [],
             "vol_max": res["max_storage_hm3"],
             "vol_min": res["min_storage_hm3"],
+            "vol_min_by_stage": floors.get(h["id"], {}),
             "max_gen_mw": gen["max_generation_mw"],
             "max_gen_physical": prod * max_turbined,
             "max_turbined": max_turbined,
