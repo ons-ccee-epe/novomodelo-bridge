@@ -1731,14 +1731,12 @@ def _novomodelo_hydro(
     metadata = novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir)
     names = {i: str(m.get("name", "")) for i, m in metadata.items()}
 
-    if means.is_empty() or "storage_final_hm3" not in means.columns:
+    if means.is_empty() or "storage_final_hm3" not in means.columns or not metadata:
         return means, names
 
     stage_floors = novomodelo_readers.read_novomodelo_stage_storage_floors(
         novomodelo_output_dir
     )
-    if not metadata:
-        return means, names
     return (
         _storage_floors(means, metadata, stage_floors).with_columns(
             (pl.col("storage_final_hm3") - pl.col("min_storage_hm3")).alias(
