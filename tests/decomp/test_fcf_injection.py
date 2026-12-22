@@ -50,7 +50,7 @@ def _mock_deck_and_cut_seams(
     ``DecompCase`` the importer reads instead of re-discovering/re-parsing
     the deck.
 
-    Stubs ``Cortesh``/``read_cortes`` to minimal stand-ins (their return
+    Stubs ``load_cortesh``/``read_cortes`` to minimal stand-ins (their return
     values are opaque placeholders — only ``read_cortes`` needs a shape any
     downstream code inspects), so ``read_cortes`` returns ``fake_cuts``
     verbatim, and stubs the ``sys.modules['novomodelo']`` entry so
@@ -69,8 +69,7 @@ def _mock_deck_and_cut_seams(
         sys.modules, "novomodelo", SimpleNamespace(__version__="0.13.0")
     )
     monkeypatch.setattr(
-        "novomodelo_bridge.decomp.fcf.importer.Cortesh",
-        SimpleNamespace(read=lambda _path: object()),
+        "novomodelo_bridge.decomp.fcf.importer.load_cortesh", lambda _path: object()
     )
     monkeypatch.setattr(
         "novomodelo_bridge.decomp.fcf.importer.read_cortes",
