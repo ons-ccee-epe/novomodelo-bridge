@@ -792,9 +792,6 @@ def _simulation_section(case: NewaveCase, dger: Dger, mode: _RunMode) -> dict:
 def _inflow_residual(mode: _RunMode) -> dict | None:
     """Build ``config.json``'s ``modeling.inflow_residual``, or ``None`` to keep
     novomodelo's normal default.
-
-    A deck that draws no inflow noise keeps the default: a deterministic one,
-    or a simulation-only run on the historical series.
     """
     draws_no_noise = mode.deterministic or (
         mode.historical_simulation and not mode.training_enabled

@@ -54,8 +54,8 @@ links are cobre-bridge's.
 
 - **`convert newave` writes the lognormal inflow noise for a deck that trains
   and then simulates the historical series**; it kept the normal noise and
-  warned (`par-residual-lognormal-unavailable`, now removed). Needs the
-  novomodelo release that accepts it. Reconvert such cases; results change.
+  warned (`par-residual-lognormal-unavailable`, now removed). Needs novomodelo
+  0.24.0. Reconvert such cases; results change.
 
 #### Compare and dashboard
 
