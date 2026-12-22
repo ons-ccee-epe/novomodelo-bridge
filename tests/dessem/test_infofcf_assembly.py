@@ -941,7 +941,7 @@ class TestBuildInfofcf:
         assert isinstance(outcome, InfofcfUnwritten)
         (problem,) = outcome.gaps.problems
         assert problem.startswith("output/simulation could not be read: ")
-        assert "output/simulation/buses" in problem
+        assert str(Path("output", "simulation", "buses")) in problem
 
     def test_incomplete_simulation_lists_the_missing_values(
         self, tmp_path: Path
@@ -1026,7 +1026,7 @@ class TestBuildInfofcf:
 
         assert isinstance(outcome, InfofcfUnwritten)
         (problem,) = outcome.gaps.problems
-        assert "output/simulation/anticipated_lanes" in problem
+        assert str(Path("output", "simulation", "anticipated_lanes")) in problem
 
     def test_plant_without_a_delivery_gets_zero_and_needs_no_lane(
         self, tmp_path: Path
