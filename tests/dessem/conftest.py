@@ -296,17 +296,17 @@ def synthetic_offsets() -> CutBlockOffsets:
     )
 
 
-#: The load-block hours of February 2026, the month after `synthetic_case_dir`'s
-#: study: its 672 calendar hours split by `PATAMAR_FRACTIONS`.
-FEBRUARY_BLOCK_HOURS = (98.0, 252.0, 322.0)
-
-#: The patamar duration shares of the deck's cortesh.dat from January to March
-#: 2026, each month's block hours over its calendar hours.
+#: The patamar duration shares the deck's cortesh.dat gives from January to
+#: March 2026.
 PATAMAR_FRACTIONS = {
     (2026, 1): (100.0 / 744.0, 280.0 / 744.0, 364.0 / 744.0),
-    (2026, 2): tuple(hours / 672.0 for hours in FEBRUARY_BLOCK_HOURS),
+    (2026, 2): (98.0 / 672.0, 252.0 / 672.0, 322.0 / 672.0),
     (2026, 3): (100.0 / 744.0, 280.0 / 744.0, 364.0 / 744.0),
 }
+
+#: The load-block hours of February 2026, the month after `synthetic_case_dir`'s
+#: study: DECOMP's mean month of 730.5 h split by `PATAMAR_FRACTIONS`.
+FEBRUARY_BLOCK_HOURS = (106.53125, 273.9375, 350.03125)
 
 
 @pytest.fixture

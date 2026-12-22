@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
-from novomodelo_bridge.core.calendar_months import first_of_next_month, month_hours
+from novomodelo_bridge.core.calendar_months import first_of_next_month
 from novomodelo_bridge.core.case_identity import CaseIds, name_key
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.errors import StaleRunOutputError
@@ -32,6 +32,7 @@ from novomodelo_bridge.core.transhipment_bus import (
     TRANSHIPMENT_BUS_ID,
     TRANSHIPMENT_BUS_NAME,
 )
+from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
 from novomodelo_bridge.decomp.case_identity import SourceHydro
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     GNL_EXPORT_MIDDLE_OFFSET,
@@ -555,8 +556,8 @@ def month_after_study_block_hours(
 ) -> tuple[float, ...]:
     """The load-block hours of the month after the study.
 
-    The short-term case holds no load blocks past its study, so they are the
-    month's calendar hours split by the deck's `cortesh.dat` shares.
+    The short-term case holds no load blocks past its study, so they are
+    DECOMP's mean month split by the deck's `cortesh.dat` shares.
 
     Raises:
         MappingError: *patamar_fractions* holds no shares for that month, or
@@ -609,11 +610,11 @@ def month_block_hours(
 ) -> tuple[float, ...]:
     """The load-block hours of the calendar month starting on *month_start*.
 
-    Each is the month's calendar hours times its patamar's share in
-    *patamar_fractions*, keyed by calendar `(year, month)`, the product
-    `convert newave` writes a monthly stage's block hours as. *month_label*
-    names that month and *purpose* is the sentence saying what its hours feed,
-    for the refusal.
+    Each is its patamar's share in *patamar_fractions*, keyed by calendar
+    `(year, month)`, of DECOMP's mean month (`MEAN_MONTH_HOURS`), never of the
+    month's calendar hours: the `mapcut` DECOMP writes and the `infofcf.dat`
+    DECODESS writes split that mean month. *month_label* names that month and
+    *purpose* is the sentence saying what its hours feed, for the refusal.
 
     Raises:
         MappingError: *patamar_fractions* holds no shares for that month, or
@@ -643,8 +644,7 @@ def month_block_hours(
             "one that comes with the NEWAVE cuts the deck's FC NEWV21 record "
             "names. Get the cortesh.dat that comes with those cuts."
         )
-    hours = month_hours(month_start.year, month_start.month)
-    return tuple(share * hours for share in shares)
+    return tuple(share * MEAN_MONTH_HOURS for share in shares)
 
 
 def gnl_block(

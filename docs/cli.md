@@ -373,7 +373,7 @@ months after the study.
 The cuts of the first cut-building node carry each GNL plant&#x27;s coefficient
 for the delivery the plant commits in the case&#x27;s first stage, in R$/MWh
 and the same on every load block. mapcut register 9 carries the load-block
-hours of the month after the study: its calendar hours, split by the
+hours of the month after the study: DECOMP&#x27;s 730.5 h month, split by the
 patamar durations of cortesh.dat. The policy&#x27;s other GNL coefficients are
 left out and counted in the export notes. A plant with no coefficient for
 that delivery gets 0.0 and a warning. Each stage&#x27;s mapcut

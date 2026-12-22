@@ -1578,6 +1578,9 @@ _FEBRUARY_PATAMAR_MAJOR = tuple(
     hours for hours in FEBRUARY_BLOCK_HOURS for _ in ("GNL_A", "GNL_B")
 )
 
+#: infofcf.dat writes `DURPAT` hours at 2 decimals.
+_FEBRUARY_DURPAT_HOURS = tuple(round(hours, 2) for hours in FEBRUARY_BLOCK_HOURS)
+
 
 class TestGnlMapcutHours:
     """Reg 9 carries the cortesh.dat hours of the month after the study, whatever slot a GNL coefficient prices."""
@@ -1696,7 +1699,7 @@ class TestGnlSignalledCostExport:
         assert result == 0
         records = read_mapcut(output_dir / "mapcut.rv0").cost_records
         # The study ends on 2026-01-22: February holds no delivery, March is priced whole.
-        march = (100.5 * 200.0 + 102.5 * 300.0) * 744.0 / 1000
+        march = (100.5 * 200.0 + 102.5 * 300.0) * 730.5 / 1000
         march *= 1.12 ** (-14 / 365.25)
         assert [record[4] for record in records] == pytest.approx(
             [0.0, 0.0, march], rel=1e-12
@@ -1714,8 +1717,8 @@ class TestGnlSignalledCostExport:
             "10³ R$",
         ]
         assert [row[:3] for row in signalled.table.rows] == [
-            [0, "2026-02", 672.0],
-            [2, "2026-03", 744.0],
+            [0, "2026-02", 730.5],
+            [2, "2026-03", 730.5],
         ]
         assert (
             signalled.table.rows[0][3]
@@ -3021,7 +3024,9 @@ class TestInfofcfWritten:
         assert (output_dir / "cortdeco.rv0").exists()
         content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
         assert content.sisgnl == (Sisgnl(1, 3, 3),)
-        assert [record.hours for record in content.durpat] == list(FEBRUARY_BLOCK_HOURS)
+        assert (
+            tuple(record.hours for record in content.durpat) == _FEBRUARY_DURPAT_HOURS
+        )
         assert [record.mw for record in content.gterf] == [0.0, 0.0, 0.0]
         assert len(content.benfut) == 15
         manifest = _exported_manifest(output_dir)
@@ -3220,7 +3225,7 @@ class TestInfofcfWritten:
         )
         assert mapcut.gnl_trailing_block[::2] == FEBRUARY_BLOCK_HOURS
         assert tuple(d.hours for d in content.durpat) == (
-            FEBRUARY_BLOCK_HOURS * len(content.sisgnl)
+            _FEBRUARY_DURPAT_HOURS * len(content.sisgnl)
         )
         assert _with_code(diagnostics, _GNL_VARIES) == []
 

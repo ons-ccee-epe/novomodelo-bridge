@@ -82,11 +82,10 @@ class TestPremises:
         assert "exact zero is written unchanged" in P14
         assert "unchanged with a warning" not in P14
 
-    def test_p12_splits_the_calendar_hours_of_the_month_after_the_study_by_cortesh(
-        self,
-    ) -> None:
+    def test_p12_splits_decomps_mean_month_after_the_study_by_cortesh(self) -> None:
         assert "month after the study" in P12
-        assert "calendar hours, its days times 24" in P12
+        assert "DECOMP's mean month of 730.5 h" in P12
+        assert "calendar hours" not in P12
         assert "duration share for that month in the deck's cortesh.dat" in P12
         assert "delivery stage" not in P12
 

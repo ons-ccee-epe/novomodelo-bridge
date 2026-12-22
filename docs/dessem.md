@@ -40,19 +40,19 @@ directory.
 `mapcut` register 9 carries the load-block hours of the month after the study
 (premise P12). That month is the first calendar month starting on or after
 the day the case's last stage ends: August for a June DECOMP deck, whose
-monthly stage ends on 1 August. Each load block's hours are the month's
-calendar hours, its days times 24, times that load block's duration share for
-the month in `cortesh.dat`: the hours `convert newave` writes for a monthly
-stage. When the case has more than one stage, the export takes the hours
-of the month after that one the same way, September for a June deck, which
-price the GNL generation the last stage signals (premise P25). A deck with
-GNL plants is refused when it holds no `cortesh.dat`, when the file cannot
-be read as a NEWAVE cut header, when it gives no shares for one of those
-months, or when it gives another number of shares than the case's load
-blocks. A deck without GNL plants is exported without reading `cortesh.dat`.
-ONS's DECOMP zip does not include the file: it comes with the NEWAVE cuts
-the deck's `FC NEWV21` record names. Copy it from the NEWAVE run those cuts
-belong to into the folder the record points to, relative to the deck folder.
+monthly stage ends on 1 August. Each load block's hours are DECOMP's mean
+month of 730.5 h times that load block's duration share for the month in
+`cortesh.dat`, as in the `mapcut` DECOMP writes. When the case has more than
+one stage, the export takes the hours of the month after that one the same
+way, September for a June deck, which price the GNL generation the last stage
+signals (premise P25). A deck with GNL plants is refused when it holds no
+`cortesh.dat`, when the file cannot be read as a NEWAVE cut header, when it
+gives no shares for one of those months, or when it gives another number of
+shares than the case's load blocks. A deck without GNL plants is exported
+without reading `cortesh.dat`. ONS's DECOMP zip does not include the file: it
+comes with the NEWAVE cuts the deck's `FC NEWV21` record names. Copy it from
+the NEWAVE run those cuts belong to into the folder the record points to,
+relative to the deck folder.
 
 The export pairs each hydro plant and subsystem of the deck with the entity
 of the same name in the case, the `IV` node with the case's bus named `IV`.
@@ -337,7 +337,7 @@ and every export copies it into `export_manifest.json`. In brief:
 | P9 | Discount factors are `(1+r)^(-days/365.25)` from the stage dates. |
 | P10 | Every populated cut past the warm-start slots is written; `is_active` is recorded, not used as a filter. |
 | P11 | `mapcut` register 10 holds the committed GNL cost from the case's commitment windows, load-block hours and plant costs, in 10³ R$ and not discounted, and the signalled GNL cost of P25; its other three cost parcels are written as zeros. |
-| P12 | `mapcut` register 9's trailing GNL hours block holds the load-block hours of the month after the study: its calendar hours split by the deck's `cortesh.dat` duration shares. |
+| P12 | `mapcut` register 9's trailing GNL hours block holds the load-block hours of the month after the study: DECOMP's mean month of 730.5 h split by the deck's `cortesh.dat` duration shares for that month. |
 | P13 | `cortdeco` holds one extra record duplicating the last cut. |
 | P14 | The first cut-building node's cuts carry each GNL plant's coefficient for the delivery the plant commits in the case's first stage, divided by the hours of that delivery's own slot; the other GNL coefficients are dropped and counted in the `dessem-fcf-gnl-coefficients-exported` note. |
 | P15 | GNL lag months are read from the deck's `NL` records; a GNL plant with no `NL` record is refused. |
@@ -391,13 +391,10 @@ and every export copies it into `export_manifest.json`. In brief:
    then differs from DECOMP's on those stages. How DESSEM uses this field is
    not documented, so matching DECOMP's value does not show an effect on
    dispatch.
-5. **The GNL hours are the calendar month's (P12, P19).** `mapcut` register 9
-   and `infofcf.dat`'s `DURPAT` carry the load-block hours of the month after
-   the study as `cortesh.dat`'s shares split its calendar hours, where the
-   `mapcut` DECOMP writes and the `infofcf.dat` DECODESS writes split an
-   average month of 730.5 h in the same load-block shares. The coefficient is
-   divided by the hours of its own delivery's slot. How DESSEM combines these
-   hours with the GNL coefficients is not documented.
+5. **How DESSEM combines the GNL hours with the coefficients is not
+   documented (P12, P14, P19).** The coefficient is divided by the hours of
+   its own delivery's slot, where `mapcut` register 9 and `infofcf.dat`'s
+   `DURPAT` carry the load-block hours of the month after the study.
 6. **Terminal pool excluded (P7).** DESSEM supplies its own terminal value.
 7. **Run-of-river plants keep one minimum volume (P17).** A run-of-river
    plant's useful volume is measured from its `reservoir.min_storage_hm3` in
@@ -427,10 +424,8 @@ and every export copies it into `export_manifest.json`. In brief:
 12. **The signalled GNL cost takes one decision for a month (P25).** DECOMP
     prices the generation each stage signals from its own decisions; the
     export takes the first stage's `GTERF` decision for the whole month,
-    and the last stage reuses it for the month after. Its hours are the
-    calendar month's, where DECOMP's `mapcut` uses an average month of
-    730.5 h, so the value differs from DECOMP's by the ratio of the two. The
-    share of decided deliveries and the discounting reproduce the `mapcut`
+    and the last stage reuses it for the month after. Its hours, the share
+    of decided deliveries and the discounting reproduce the `mapcut`
     of one June DECOMP deck, which [real-deck checks](real-deck-checks.md)
     records; how DESSEM uses this field is not documented.
 

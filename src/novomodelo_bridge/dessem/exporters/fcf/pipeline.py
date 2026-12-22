@@ -612,8 +612,8 @@ def _emit_gnl_signalled_cost(
                 "own discount factor.",
                 "Each value is the sum, over the GNL plants, of the MW times the "
                 "share times the month's hours times the plant's unit cost in "
-                "the case, in 10³ R$. The month's hours are its calendar hours, "
-                "split by the patamar durations of the deck's cortesh.dat.",
+                "the case, in 10³ R$. The month's hours are DECOMP's mean month of "
+                "730.5 h, split by the patamar durations of the deck's cortesh.dat.",
             ],
         ),
         logger=_LOG,

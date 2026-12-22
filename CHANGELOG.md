@@ -97,22 +97,12 @@ links are cobre-bridge's.
   history and simulated inflow statistics and says what is missing. Rerun
   `dashboard`.
 
-### Removed
-
-- **`dashboard` no longer reads `output/policy` or shows Policy states in the
-  Overview tab**: reading the policy's cuts got it killed for lack of memory on
-  a case with a large `output/policy`.
-- **`compare novomodelo` no longer reports `kind-missing` as the upper-bound
-  comparability** in `report.html` and `comparison.json`. An output whose
-  `output/training/convergence.parquet` does not record how its upper bound was
-  computed is now reported unreadable, and its final bounds count as missing.
-
 #### DESSEM export
 
 - **BREAKING: `export dessem` refuses a deck with GNL plants and no
-  `cortesh.dat`**: `mapcut` register 9 holds the calendar hours of the month
-  after the study, split by its shares. ONS's DECOMP zip lacks the file: copy
-  it from the NEWAVE run whose cuts `FC NEWV21` names; results change.
+  `cortesh.dat`**: its shares split the month after the study, 730.5 h as in
+  DECOMP, in `mapcut` register 9. ONS's DECOMP zip lacks the file: copy it
+  from the NEWAVE run whose cuts `FC NEWV21` names. Results change; re-export.
 - **BREAKING: `export dessem` needs `--force` for an output directory holding
   `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
   exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
@@ -125,6 +115,13 @@ links are cobre-bridge's.
 
 ### Removed
 
+- **`dashboard` no longer reads `output/policy` or shows Policy states in the
+  Overview tab**: reading the policy's cuts got it killed for lack of memory on
+  a case with a large `output/policy`.
+- **`compare novomodelo` no longer reports `kind-missing` as the upper-bound
+  comparability** in `report.html` and `comparison.json`. An output whose
+  `output/training/convergence.parquet` does not record how its upper bound was
+  computed is now reported unreadable, and its final bounds count as missing.
 - **`export dessem` no longer warns of a GNL coefficient of exactly zero**
   (`dessem-fcf-gnl-coefficient-zero`). The zero is normal in the first
   iterations and is written unchanged. A script that filters on the code can

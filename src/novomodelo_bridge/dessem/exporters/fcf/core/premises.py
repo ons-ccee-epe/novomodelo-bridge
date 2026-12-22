@@ -103,14 +103,13 @@ P12 = (
     "the month after the study, patamar-major with GNL entries inner: "
     "ngnl*npat values, each patamar's hours once per GNL plant, then record "
     "padding. That month is the first calendar month starting on or after the "
-    "day the case's last stage ends. Each patamar's hours are the month's "
-    "calendar hours, its days times 24, times the patamar's duration share for "
-    "that month in the deck's cortesh.dat, the header of the NEWAVE cuts the "
-    "dadger FC NEWV21 record names: the product convert newave writes a "
-    "monthly stage's block hours as. cortesh.dat is read only when the deck "
-    "has GNL plants, and then the export is refused if the deck holds none, "
-    "if it gives no shares for that month, or if their count differs from the "
-    "case's load blocks"
+    "day the case's last stage ends. Each patamar's hours are DECOMP's mean "
+    "month of 730.5 h times the patamar's duration share for that month in the "
+    "deck's cortesh.dat, the header of the NEWAVE cuts the dadger FC NEWV21 "
+    "record names, as in the mapcut DECOMP writes. cortesh.dat is read only "
+    "when the deck has GNL plants, and then the export is refused if the deck "
+    "holds none, if it gives no shares for that month, or if their count "
+    "differs from the case's load blocks"
 )
 
 P13 = (

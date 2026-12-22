@@ -903,15 +903,15 @@ _JUNE_DECK_FRACTIONS = {
 
 
 class TestMonthAfterStudyBlockHours:
-    """Register 9 splits the calendar hours of the month after the study by cortesh.dat."""
+    """Register 9 splits DECOMP's mean month after the study by cortesh.dat."""
 
-    def test_hours_are_the_calendar_hours_split_by_the_month_shares(self) -> None:
+    def test_hours_are_the_mean_month_split_by_the_month_shares(self) -> None:
         hours = month_after_study_block_hours(
             _decomp_like_stages(), _JUNE_DECK_FRACTIONS, 3
         )
 
-        assert hours == tuple(share * 744.0 for share in _JUNE_DECK_FRACTIONS[2026, 8])
-        assert hours == pytest.approx((63.0168, 279.9672, 401.016), abs=1e-12)
+        assert hours == tuple(share * 730.5 for share in _JUNE_DECK_FRACTIONS[2026, 8])
+        assert hours == pytest.approx((61.87335, 274.88715, 393.7395), abs=1e-12)
 
     def test_a_study_ending_in_december_takes_january_of_the_next_year(self) -> None:
         stages = [_stage(0, "2026-11-28", "2027-01-01", (100.0, 300.0, 412.0))]
@@ -919,22 +919,22 @@ class TestMonthAfterStudyBlockHours:
 
         hours = month_after_study_block_hours(stages, fractions, 3)
 
-        assert hours == (186.0, 186.0, 372.0)
+        assert hours == (182.625, 182.625, 365.25)
 
     def test_a_study_ending_inside_a_month_takes_the_next_whole_month(self) -> None:
         fractions = {(2026, 9): (0.5, 0.25, 0.25), (2026, 10): (0.25, 0.25, 0.5)}
 
         hours = month_after_study_block_hours(_weekly_stages(), fractions, 3)
 
-        assert hours == (186.0, 186.0, 372.0)
+        assert hours == (182.625, 182.625, 365.25)
 
-    def test_a_leap_february_has_29_days(self) -> None:
+    def test_a_leap_february_takes_the_mean_month_too(self) -> None:
         stages = [_stage(0, "2028-01-29", "2028-02-01", (12.0, 24.0, 36.0))]
         fractions = {(2028, 2): (0.25, 0.25, 0.5)}
 
         hours = month_after_study_block_hours(stages, fractions, 3)
 
-        assert hours == (174.0, 174.0, 348.0)
+        assert hours == (182.625, 182.625, 365.25)
 
     def test_cortesh_without_that_month_is_refused(self) -> None:
         fractions = {
@@ -979,13 +979,13 @@ class TestMonthAfterStudyBlockHours:
 class TestSecondMonthAfterStudyBlockHours:
     """The last stage signals the month after the month register 9 carries."""
 
-    def test_hours_are_that_months_calendar_hours_split_by_its_shares(self) -> None:
+    def test_hours_are_the_mean_month_split_by_that_months_shares(self) -> None:
         hours = second_month_after_study_block_hours(
             _decomp_like_stages(), _JUNE_DECK_FRACTIONS, 3
         )
 
-        assert hours == tuple(share * 720.0 for share in _JUNE_DECK_FRACTIONS[2026, 9])
-        assert hours == pytest.approx((126.0, 293.976, 300.024), abs=1e-12)
+        assert hours == tuple(share * 730.5 for share in _JUNE_DECK_FRACTIONS[2026, 9])
+        assert hours == pytest.approx((127.8375, 298.26315, 304.39935), abs=1e-12)
 
     def test_cortesh_without_that_month_is_refused(self) -> None:
         fractions = {
