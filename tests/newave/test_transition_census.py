@@ -538,6 +538,28 @@ def test_a_filling_of_no_months_lists_a_new_plant(tmp_path: Path) -> None:
     assert ["260", "ESTRELA", "New plant", "2030-03"] in _rows(found)
 
 
+def test_a_filling_fictitious_plant_is_not_listed(tmp_path: Path) -> None:
+    exph = SimpleNamespace(
+        expansoes=pd.DataFrame(
+            {
+                "codigo_usina": [1, 2],
+                "data_inicio_enchimento": [datetime(2030, 3, 1)] * 2,
+                "duracao_enchimento": [4, 4],
+                "data_entrada_operacao": [pd.NaT, pd.NaT],
+                "conjunto_maquina_entrada": [None, None],
+            }
+        )
+    )
+    case = _case(tmp_path, {"exph": exph})
+    assert case.confhd.usinas is not None
+    case.confhd.usinas["usina_existente"] = "NE"
+    case.__dict__["fictitious_codes"] = frozenset({2})
+
+    [dormant] = _dormant(transition_diagnostics(case))
+
+    assert [row[0] for row in _rows(dormant)] == ["1"]
+
+
 def test_a_machine_dated_before_the_transition_does_not_set_the_month(
     tmp_path: Path,
 ) -> None:

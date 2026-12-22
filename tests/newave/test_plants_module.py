@@ -7,13 +7,15 @@ gauge (``posto``) with a generating plant. No name-prefix involved.
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from novomodelo_bridge.newave.plants import (
     active_hydro_codes,
     active_hydros,
-    existing_hydros,
+    displaced_fictitious,
     fictitious_codes,
     filling_hydro_codes,
+    lp_candidates,
     unit_only_ne_codes,
 )
 
@@ -22,9 +24,15 @@ def _confhd(rows: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _structural(confhd_df: pd.DataFrame, cadastro: pd.DataFrame) -> frozenset[int]:
+def _structural(
+    confhd_df: pd.DataFrame,
+    cadastro: pd.DataFrame,
+    exph_df: pd.DataFrame | None = None,
+) -> frozenset[int]:
     """The structural fictitious set, with no pumping station in the case."""
-    return fictitious_codes(confhd_df, cadastro, pumping_related_codes=frozenset())
+    return fictitious_codes(
+        confhd_df, cadastro, pumping_related_codes=frozenset(), exph_df=exph_df
+    )
 
 
 def _cadastro(rho: dict[int, float]) -> pd.DataFrame:
@@ -74,8 +82,8 @@ _CASE = _confhd(
 _CAD = _cadastro({10: 0.01, 3: 0.0, 7: 0.01, 42: 0.0})
 
 
-def test_existing_hydros_keeps_all_ex_including_fictitious() -> None:
-    existing = existing_hydros(_CASE)
+def test_lp_candidates_keeps_all_ex_including_fictitious() -> None:
+    existing = lp_candidates(_CASE, frozenset())
     assert sorted(existing["codigo_usina"]) == [3, 7, 10, 42]  # NE (99) dropped
 
 
@@ -322,15 +330,15 @@ _EE_CASE = _confhd(
 _EE_CAD = _cadastro({10: 0.01, 5: 0.01, 7: 0.01})
 
 
-def test_existing_hydros_includes_ee() -> None:
-    assert sorted(existing_hydros(_EE_CASE)["codigo_usina"]) == [5, 7, 10]
+def test_lp_candidates_includes_ee() -> None:
+    assert sorted(lp_candidates(_EE_CASE, frozenset())["codigo_usina"]) == [5, 7, 10]
 
 
-def test_existing_hydros_tolerates_padded_status() -> None:
+def test_lp_candidates_tolerates_padded_status() -> None:
     padded = _confhd(
         [{"codigo_usina": 1, "nome_usina": "A", "posto": 1, "usina_existente": " EE "}]
     )
-    assert list(existing_hydros(padded)["codigo_usina"]) == [1]
+    assert list(lp_candidates(padded, frozenset())["codigo_usina"]) == [1]
 
 
 def test_active_hydros_admits_ee_at_declaration_position_without_exph() -> None:
@@ -378,7 +386,9 @@ def test_pumping_related_codes_excluded_from_fictitious() -> None:
     assert 319 in fict_without
 
     # With pumping exclusion: 319 is preserved
-    fict_with = fictitious_codes(confhd, cad, pumping_related_codes=frozenset({319}))
+    fict_with = fictitious_codes(
+        confhd, cad, pumping_related_codes=frozenset({319}), exph_df=None
+    )
     assert 319 not in fict_with
 
 
@@ -407,7 +417,9 @@ def test_pumping_exemption_propagates_to_active_hydros() -> None:
     assert 319 not in codes_without
 
     # With exemption via fictitious parameter: 319 is kept
-    fict = fictitious_codes(confhd, cad, pumping_related_codes=frozenset({319}))
+    fict = fictitious_codes(
+        confhd, cad, pumping_related_codes=frozenset({319}), exph_df=None
+    )
     codes_with = active_hydro_codes(confhd, fictitious=fict)
     assert 319 in codes_with
 
@@ -492,7 +504,9 @@ def test_vigario_scenario_pumping_exemption_prevents_cascade_cycle() -> None:
 
     # With pumping exemption: 182 is NOT fictitious
     pumping_related = frozenset({182})  # VIGARIO is a pumping destination
-    fict_with = fictitious_codes(confhd, cad, pumping_related_codes=pumping_related)
+    fict_with = fictitious_codes(
+        confhd, cad, pumping_related_codes=pumping_related, exph_df=None
+    )
     assert 182 not in fict_with, "182 should NOT be fictitious with pumping exemption"
 
     # All three plants should appear in active hydros
@@ -526,3 +540,93 @@ def test_vigario_scenario_pumping_exemption_prevents_cascade_cycle() -> None:
     assert 131 in acc
     assert 133 in acc
     assert 182 in acc
+
+
+# --- Fictitious plants among the NE filling plants ---------------
+
+
+def _ne_pair(real_fills: bool) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """confhd, cadastro and exph of an NE plant (493) and its NE twin (494) on
+    posto 493, above the EX plant 169. The real plant always has a unit row."""
+    confhd = _confhd(
+        [
+            {"codigo_usina": c, "nome_usina": n, "posto": p, "usina_existente": s}
+            for c, n, p, s in (
+                (493, "FORMOSO", 493, "NE"),
+                (494, "FIC FORMOSO", 493, "NE"),
+                (169, "SOBRADINHO", 169, "EX"),
+            )
+        ]
+    )
+    rows = [
+        {"codigo_usina": 494, "data_inicio_enchimento": "2036-03-01"},
+        {"codigo_usina": 493, "data_inicio_enchimento": None},
+    ]
+    if real_fills:
+        rows.append({"codigo_usina": 493, "data_inicio_enchimento": "2036-03-01"})
+    return confhd, _cadastro({493: 0.009, 494: 0.0, 169: 0.009}), _exph(rows)
+
+
+@pytest.mark.parametrize(
+    ("real_fills", "active", "displaced"),
+    [
+        pytest.param(True, [493, 169], {}, id="real-fills"),
+        pytest.param(False, [169], {494: 493}, id="real-has-units-only"),
+    ],
+)
+def test_filling_twin_is_fictitious_and_displaced_only_beside_a_unit_only_plant(
+    real_fills: bool, active: list[int], displaced: dict[int, int]
+) -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills)
+    fictitious = _structural(confhd, cadastro, exph)
+
+    assert fictitious == {494}
+    assert active_hydro_codes(confhd, fictitious=fictitious, exph_df=exph) == active
+    assert (
+        displaced_fictitious(confhd, cadastro, fictitious=fictitious, exph_df=exph)
+        == displaced
+    )
+
+
+def test_displaced_twin_is_the_generating_unit_only_plant_on_the_posto() -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills=False)
+    idle = {"codigo_usina": 495, "nome_usina": "IDLE", "posto": 493}
+    confhd = pd.concat(
+        [confhd, _confhd([{**idle, "usina_existente": "NE"}])], ignore_index=True
+    )
+    exph = pd.concat(
+        [exph, _exph([{"codigo_usina": 495, "data_inicio_enchimento": None}])]
+    )
+    cadastro = _cadastro({493: 0.009, 494: 0.0, 169: 0.009, 495: 0.0})
+    fictitious = _structural(confhd, cadastro, exph)
+
+    assert fictitious == {494}
+    assert displaced_fictitious(
+        confhd, cadastro, fictitious=fictitious, exph_df=exph
+    ) == {494: 493}
+
+
+def test_filling_zero_rho_plant_with_no_twin_in_exph_is_kept() -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills=False)
+    exph = exph[exph["codigo_usina"] == 494]
+
+    assert _structural(confhd, cadastro, exph) == frozenset()
+
+
+def test_in_service_zero_rho_plant_beside_a_unit_only_plant_is_kept() -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills=False)
+    confhd.loc[confhd["codigo_usina"] == 494, "usina_existente"] = "EX"
+
+    assert _structural(confhd, cadastro, exph) == frozenset()
+
+
+def test_unit_only_zero_rho_plant_beside_an_in_service_generator_is_kept() -> None:
+    confhd = _confhd(
+        [
+            {"codigo_usina": c, "nome_usina": n, "posto": 169, "usina_existente": s}
+            for c, n, s in ((169, "SOBRADINHO", "EX"), (493, "FORMOSO", "NE"))
+        ]
+    )
+    exph = _exph([{"codigo_usina": 493, "data_inicio_enchimento": None}])
+
+    assert _structural(confhd, _cadastro({169: 0.009, 493: 0.0}), exph) == frozenset()
