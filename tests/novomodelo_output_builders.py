@@ -228,7 +228,6 @@ def write_infofcf_simulation(
     spot_price: Callable[[int, int, int, int], float],
     generation: Callable[[int, int, int, int], float],
     probabilities: Sequence[float] | None = None,
-    status: str = "complete",
     lanes: Sequence[tuple[int, date, date]] = (),
     decision: Callable[[int, int], float] = lambda _scenario, _thermal: 0.0,
 ) -> Path:
@@ -302,7 +301,7 @@ def write_infofcf_simulation(
             )
     _write_json(
         output / "simulation" / "metadata.json",
-        {"status": status, "scenarios": {"failed": 0}},
+        {"status": "complete", "scenarios": {"failed": 0}},
     )
     pq.write_table(
         pa.table(

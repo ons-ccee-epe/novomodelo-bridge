@@ -185,6 +185,7 @@ _EXPECTED_MISSING: dict[str, list[MissingValues]] = {
     "block": [_bus(bus, stage, 1) for bus, stage in product((1, 2), (0, 1))]
     + [_gnl(0, 1)],
     "plant": [_gnl(0, 0), _gnl(0, 1)],
+    "first_stage": [_gnl(0, 0), _gnl(0, 1)],
     "null": [_bus(1, 0, 1)],
     "nan": [_gnl(0, 0)],
     "lane": [_MISSING_LANE],
@@ -208,12 +209,6 @@ class TestCheckSimulation:
         assert not gaps.complete
         assert gaps.problems == ()
         assert gaps.missing == tuple(_EXPECTED_MISSING[defect])
-
-    def test_gnl_generation_missing_at_the_first_stage_is_a_gap(self) -> None:
-        gaps = check_simulation(_RUN, *_frames("first_stage"), _GRID)
-
-        assert gaps.problems == ()
-        assert gaps.missing == (_gnl(0, 0), _gnl(0, 1))
 
     def test_gnl_generation_after_the_first_stage_is_not_checked(self) -> None:
         bus_prices, generation, lanes = _frames()

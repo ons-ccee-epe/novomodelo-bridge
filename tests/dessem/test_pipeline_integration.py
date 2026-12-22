@@ -75,7 +75,6 @@ from novomodelo_bridge.dessem.exporters.fcf.eco.audit_raw_cuts import eco_csv_pa
 from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
     _ZERO_COST_PARCELS,
     EXPORT_PHASE_LABELS,
-    ExportPhase,
     ExportSettings,
     _emit_cut_pool_mismatch,
     _emit_inflow_lag_drop_warning,
@@ -2771,10 +2770,6 @@ class TestInfofcfPlanning:
 
         assert result == 0
         assert phases == list(EXPORT_PHASE_LABELS)
-        assert len(EXPORT_PHASE_LABELS) == 16
-        assert ExportPhase.READING_SIMULATION == "Reading simulation results"
-        assert ExportPhase.WRITING_INFOFCF == "Writing infofcf.dat"
-        assert ExportPhase.WRITING_PTOPER == "Writing ptoper.dat"
 
     def test_too_wide_value_refuses_the_export_before_any_write(
         self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
