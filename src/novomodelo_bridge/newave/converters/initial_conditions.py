@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 
-import pandas as pd
-
 from novomodelo_bridge.core.anticipated import commitment_clamped_diagnostic
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
@@ -22,27 +20,16 @@ from novomodelo_bridge.newave.converters.hydro import (
     read_cadastro,
 )
 from novomodelo_bridge.newave.converters.thermal import thermal_generation_bounds
-from novomodelo_bridge.newave.filling import filling_schedule, filling_seed_hm3
+from novomodelo_bridge.newave.filling import (
+    exph_filling_row,
+    exph_filling_window,
+    filling_seed_hm3,
+)
 from novomodelo_bridge.newave.horizon import study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from novomodelo_bridge.newave.plants import filling_hydro_codes
 
 _LOG = logging.getLogger(__name__)
-
-
-def _filling_row(exph_df: pd.DataFrame, code: int) -> pd.Series:
-    """Return the first ``exph`` schedule row for *code* (the filling-start row).
-
-    Mirrors the selector the hydro converter's filling phase uses: the filling
-    schedule lives on the first ``exph`` row per plant, identified by a non-null
-    ``data_inicio_enchimento`` (unit rows carry ``NaT`` there). Callers
-    must only invoke this for a ``code`` already admitted by
-    :func:`novomodelo_bridge.newave.plants.filling_hydro_codes`, which guarantees the
-    predicate selects at least one row (so ``.iloc[0]`` never raises).
-    """
-    return exph_df.loc[
-        (exph_df["codigo_usina"] == code) & exph_df["data_inicio_enchimento"].notna()
-    ].iloc[0]
 
 
 def _delivery_window(start_year: int, start_month: int, k: int) -> tuple[str, str]:
@@ -128,16 +115,10 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
         # an exph row to admit it.
         if newave_code in filling:
             assert exph_df is not None
-            filling_row = _filling_row(exph_df, newave_code)
-            start = filling_row["data_inicio_enchimento"]
+            filling_row = exph_filling_row(exph_df, newave_code)
+            assert filling_row is not None
             horizon = case.horizon
-            start_stage, _ = filling_schedule(
-                start.year,
-                start.month,
-                int(filling_row["duracao_enchimento"]),
-                horizon.start_year,
-                horizon.start_month,
-            )
+            start_stage, _ = exph_filling_window(filling_row, horizon)
             morto = float(filling_row["volume_morto"])
             seed = filling_seed_hm3(morto, vol_min)
             if seed.used_pct != morto:

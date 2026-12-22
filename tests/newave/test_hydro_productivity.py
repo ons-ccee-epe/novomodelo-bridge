@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, TypedDict, Unpack, cast
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -244,6 +244,12 @@ def _make_cmont_rec(month: int, year: int, nivel: float) -> MagicMock:
     r.data_inicio = datetime.datetime(year, month, 1)
     r.nivel = nivel
     return r
+
+
+class _EnteringInputs(TypedDict, total=False):
+    existing_plant: bool
+    filling: tuple[str, int] | None
+    machine: bool
 
 
 class TestProductivitySinMeans:
@@ -498,7 +504,6 @@ class TestProductivitySinMeans:
                 "codigo_usina": [2, 2],
                 "data_inicio_enchimento": [start, pd.NaT],
                 "duracao_enchimento": [months, float("nan")],
-                "volume_morto": [0.0 if filling is not None else float("nan")] * 2,
                 "data_entrada_operacao": [
                     pd.NaT,
                     pd.Timestamp(2024, 11, 1) if machine else pd.NaT,
@@ -519,7 +524,7 @@ class TestProductivitySinMeans:
         )
 
     def _entering_plant_case(
-        self, tmp_path: Path, cadastro: pd.DataFrame, **inputs: Any
+        self, tmp_path: Path, cadastro: pd.DataFrame, **inputs: Unpack[_EnteringInputs]
     ):
         confhd, exph, horizon = self._entering_plant_case_inputs(**inputs)
         hidr_obj = MagicMock()
@@ -531,9 +536,10 @@ class TestProductivitySinMeans:
         case = make_case(
             tmp_path, hidr=hidr_obj, confhd=confhd_obj, exph=exph_obj, horizon=horizon
         )
-        overrides = patch(
-            "novomodelo_bridge.newave.converters.hydro.productivity._apply_permanent_overrides",
-            new=lambda cadastro, case: cadastro,
+        overrides = patch.multiple(
+            "novomodelo_bridge.newave.converters.hydro.productivity",
+            _apply_permanent_overrides=lambda cadastro, case: cadastro,
+            _extract_temporal_overrides=MagicMock(return_value={}),
         )
         return case, overrides
 
@@ -541,7 +547,6 @@ class TestProductivitySinMeans:
         ("inputs", "entry"),
         [
             pytest.param({}, 1, id="filling-ends-before-first-machine"),
-            pytest.param({"filling": ("2024-08", 2)}, 1, id="filling-from-pre-study"),
             pytest.param({"filling": ("2024-05", 2)}, 0, id="filled-before-the-study"),
             pytest.param({"machine": False}, 1, id="filling-without-machine"),
             pytest.param({"filling": None}, 2, id="no-filling-joins-at-first-machine"),
@@ -551,7 +556,7 @@ class TestProductivitySinMeans:
         ],
     )
     def test_prodt_sin_means_count_an_ne_plant_from_its_entry(
-        self, tmp_path: Path, inputs: dict[str, Any], entry: int
+        self, tmp_path: Path, inputs: _EnteringInputs, entry: int
     ) -> None:
         """An NE plant joins the SIN mean, numerator and denominator, at the
         stage after its filling ends, or at its first machine when it has no
@@ -564,13 +569,7 @@ class TestProductivitySinMeans:
 
         cadastro = self._cadastro({1: {}, 2: {"produtibilidade_especifica": 0.004}})
         case, overrides = self._entering_plant_case(tmp_path, cadastro, **inputs)
-        with (
-            overrides,
-            patch(
-                "novomodelo_bridge.newave.converters.hydro.productivity._extract_temporal_overrides",
-                return_value={},
-            ),
-        ):
+        with overrides:
             per_stage = compute_per_stage_prodt_sin_mean(case)
             overall = compute_prodt_sin_mean(case)
 
@@ -591,13 +590,7 @@ class TestProductivitySinMeans:
         case, overrides = self._entering_plant_case(
             tmp_path, cadastro, existing_plant=False
         )
-        with (
-            overrides,
-            patch(
-                "novomodelo_bridge.newave.converters.hydro.productivity._extract_temporal_overrides",
-                return_value={},
-            ),
-        ):
+        with overrides:
             per_stage = compute_per_stage_prodt_sin_mean(case)
 
         b2 = equivalent_productivity(cadastro.loc[2])

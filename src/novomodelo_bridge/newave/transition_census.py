@@ -23,7 +23,11 @@ from novomodelo_bridge.newave.converters.hydro.overrides import (
     TEMPORAL_OVERRIDE_TYPES,
     modif_plant_blocks,
 )
-from novomodelo_bridge.newave.filling import exph_machine_stages, filling_schedule
+from novomodelo_bridge.newave.filling import (
+    exph_filling_row,
+    exph_filling_window,
+    exph_machine_stages,
+)
 from novomodelo_bridge.newave.horizon import POST_STUDY_YEAR, StudyHorizon
 from novomodelo_bridge.newave.plants import filling_hydro_codes
 
@@ -374,17 +378,9 @@ def _hydro_rows(
     names = _names(hydro, "codigo_usina", "nome_usina")
     rows: list[_Dormant] = []
     for code in sorted(filling_hydro_codes(hydro, exph) - case.fictitious_codes):
-        filling = exph.loc[
-            (exph["codigo_usina"] == code) & exph["data_inicio_enchimento"].notna()
-        ].iloc[0]
-        start = filling["data_inicio_enchimento"]
-        start_stage, entry_stage = filling_schedule(
-            start.year,
-            start.month,
-            int(filling["duracao_enchimento"]),
-            horizon.start_year,
-            horizon.start_month,
-        )
+        filling = exph_filling_row(exph, code)
+        assert filling is not None
+        start_stage, entry_stage = exph_filling_window(filling, horizon)
         if not horizon.left_out(entry_stage):
             continue
         if start_stage == entry_stage:

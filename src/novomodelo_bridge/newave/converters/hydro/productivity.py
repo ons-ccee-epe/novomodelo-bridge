@@ -143,7 +143,8 @@ def _parse_fpha_plane_reduction(case: NewaveCase) -> dict | None:
 
 
 def _operating_since(case: NewaveCase) -> dict[int, int]:
-    """``{code: first operating stage}`` of the hydros the SIN mean counts.
+    """``{code: first operating stage}`` of the hydros the SIN mean counts, in confhd
+    order.
 
     In-service plants operate from stage 0, an ``NE`` plant from its
     :func:`exph_first_operation_stage`. The :func:`unit_only_ne_codes` plants are
@@ -151,21 +152,20 @@ def _operating_since(case: NewaveCase) -> dict[int, int]:
     mean includes them.
     """
     exph_df = case.exph_expansions
+    counted = set(case.active_hydro_codes) | unit_only_ne_codes(
+        case.hydro_plants, exph_df
+    )
     since: dict[int, int] = {}
-    entering: list[int] = []
-    for _, row in case.active_hydros.iterrows():
+    for _, row in case.hydro_plants.iterrows():
         code = int(row["codigo_usina"])
+        if code not in counted:
+            continue
         if str(row["usina_existente"]).strip() in IN_SERVICE_STATUSES:
             since[code] = 0
-        else:
-            entering.append(code)
-    if exph_df is None:
-        return since
-    entering += sorted(unit_only_ne_codes(case.hydro_plants, exph_df))
-    for code in entering:
-        first = exph_first_operation_stage(exph_df, code, case.horizon)
-        if first is not None:
-            since[code] = max(first, 0)
+        elif exph_df is not None:
+            first = exph_first_operation_stage(exph_df, code, case.horizon)
+            if first is not None:
+                since[code] = max(first, 0)
     return since
 
 

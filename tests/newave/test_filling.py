@@ -233,12 +233,12 @@ def test_exph_first_operation_stage_skips_machines_after_the_transition() -> Non
     assert exph_first_operation_stage(_exph_machines(), 10, _exph_horizon(12)) is None
 
 
-def _exph_filling_then_machine() -> pd.DataFrame:
-    # Filling over stages 10-11 (Nov-Dec 2024), machine at stage 24 (Jan 2026).
+def _exph_filling_then_machine(filling_start: str) -> pd.DataFrame:
+    # Two months of filling from *filling_start*, machine at stage 24 (Jan 2026).
     return pd.DataFrame(
         {
             "codigo_usina": [10, 10],
-            "data_inicio_enchimento": [pd.Timestamp(2024, 11, 1), pd.NaT],
+            "data_inicio_enchimento": [pd.Timestamp(filling_start), pd.NaT],
             "duracao_enchimento": [2.0, float("nan")],
             "data_entrada_operacao": [pd.NaT, pd.Timestamp(2026, 1, 1)],
             "conjunto_maquina_entrada": [float("nan"), 1.0],
@@ -247,19 +247,20 @@ def _exph_filling_then_machine() -> pd.DataFrame:
 
 
 @pytest.mark.parametrize(
-    ("study_months", "expected"),
+    ("filling_start", "study_months", "expected"),
     [
-        pytest.param(None, 12, id="full-horizon"),
-        pytest.param(24, 12, id="machine-past-the-cutoff"),
-        pytest.param(12, None, id="filling-ends-at-the-cutoff"),
+        pytest.param("2024-11", None, 12, id="full-horizon"),
+        pytest.param("2024-11", 24, 12, id="machine-past-the-cutoff"),
+        pytest.param("2024-11", 12, None, id="filling-ends-at-the-cutoff"),
+        pytest.param("2023-12", None, 1, id="filling-from-before-the-study"),
     ],
 )
 def test_exph_first_operation_stage_follows_the_filling_when_there_is_one(
-    study_months: int | None, expected: int | None
+    filling_start: str, study_months: int | None, expected: int | None
 ) -> None:
     assert (
         exph_first_operation_stage(
-            _exph_filling_then_machine(), 10, _exph_horizon(study_months)
+            _exph_filling_then_machine(filling_start), 10, _exph_horizon(study_months)
         )
         == expected
     )
