@@ -54,6 +54,13 @@ links are cobre-bridge's.
   a tiny positive factor before. Reconvert such decks. The converted case needs
   a novomodelo release that accepts a zero factor.
 
+#### NEWAVE
+
+- **`convert newave` writes the lognormal inflow noise for a deck that trains
+  and then simulates the historical series**; it kept the normal noise and
+  warned (`par-residual-lognormal-unavailable`, now removed). Needs novomodelo
+  0.24.0. Reconvert such cases; results change.
+
 #### DECOMP
 
 - **BREAKING: `system/hydros.json` gives a plant whose `AC` sets its level a

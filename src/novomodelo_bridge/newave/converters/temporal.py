@@ -760,35 +760,11 @@ def _simulation_section(case: NewaveCase, dger: Dger, mode: _RunMode) -> dict:
 def _inflow_residual(mode: _RunMode) -> dict | None:
     """Build ``config.json``'s ``modeling.inflow_residual``, or ``None`` to keep
     novomodelo's normal default.
-
-    A deck that draws no inflow noise keeps the default silently: a
-    deterministic one, or a simulation-only run on the historical series. A
-    training run followed by a final simulation on the historical series keeps
-    it with a warning.
     """
-    if mode.deterministic:
-        return None
-    # TRACKED NOVOMODELO-GAP (C45): novomodelo refuses lognormal_3p with a
-    # historical simulation inflow scheme.
-    if mode.historical_simulation:
-        if not mode.training_enabled:
-            return None
-        emit(
-            Diagnostic(
-                code="par-residual-lognormal-unavailable",
-                severity=Severity.WARNING,
-                category="Inflow scenarios",
-                title="Normal inflow noise kept: final simulation on the historical series",
-                summary=(
-                    "dger.dat trains the policy and then selects a final "
-                    "simulation on the historical series. Novomodelo does not "
-                    "combine it with the three-parameter lognormal inflow noise "
-                    "NEWAVE draws in training, so config.json keeps the normal "
-                    "noise and the results differ from NEWAVE's."
-                ),
-            ),
-            logger=logger,
-        )
+    draws_no_noise = mode.deterministic or (
+        mode.historical_simulation and not mode.training_enabled
+    )
+    if draws_no_noise:
         return None
     return {"distribution": INFLOW_RESIDUAL_DISTRIBUTION}
 
