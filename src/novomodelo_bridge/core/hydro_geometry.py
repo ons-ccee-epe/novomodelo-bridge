@@ -20,6 +20,14 @@ AREA_PLATEAU_HM3: float = 0.2
 EXTENSION_SEARCH_RANGES: int = 10
 
 
+def extension_reach(vmin: float, vmax: float) -> tuple[float, float]:
+    """The ``(floor, ceiling)`` volumes in hm³ out to which a polynomial is
+    prolonged past ``[vmin, vmax]``: :data:`EXTENSION_SEARCH_RANGES` range
+    widths each way, never below volume 0."""
+    reach = EXTENSION_SEARCH_RANGES * (vmax - vmin)
+    return max(vmin - reach, 0.0), vmax + reach
+
+
 class CotaUnreachableError(ValueError):
     """The cota polynomial, prolonged past the *side* end of its physical range,
     never reaches the cota sought; *stopped_at_hm3* is the last volume examined."""
@@ -234,17 +242,21 @@ def _bracket_past_end(
     prolonged polynomial crosses *cota_m*, as ``(lower, upper)`` volumes."""
     below = side == "below"
     start, sign = (vmin, -1.0) if below else (vmax, 1.0)
+    floor, ceiling = extension_reach(vmin, vmax)
+    boundary = floor if below else ceiling
     step = (vmax - vmin) / (VHA_CURVE_POINTS - 1)
     volume, cota = start, evaluate_cota(vc_coeffs, start)
-    for k in range(1, EXTENSION_SEARCH_RANGES * (VHA_CURVE_POINTS - 1) + 1):
-        next_volume = max(start - k * step, 0.0) if below else start + k * step
+    k = 0
+    while volume != boundary:
+        k += 1
+        next_volume = (
+            max(start - k * step, floor) if below else min(start + k * step, ceiling)
+        )
         next_cota = evaluate_cota(vc_coeffs, next_volume)
         if sign * (next_cota - cota) <= 0.0:
             raise CotaUnreachableError(side, cota_m, next_volume)
         if sign * (next_cota - cota_m) >= 0.0:
             return min(volume, next_volume), max(volume, next_volume)
-        if below and next_volume == 0.0:
-            raise CotaUnreachableError(side, cota_m, next_volume)
         volume, cota = next_volume, next_cota
     raise CotaUnreachableError(side, cota_m, volume)
 
