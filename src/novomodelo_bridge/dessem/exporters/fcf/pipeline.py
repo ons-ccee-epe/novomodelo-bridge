@@ -28,6 +28,7 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
     exception_reason,
 )
+from novomodelo_bridge.core.errors import NovomodeloOutputError
 from novomodelo_bridge.dessem.exporters.fcf.content.audit_binary_mirror import (
     content_csv_path,
     write_cortdeco_content_csv,
@@ -139,6 +140,7 @@ from novomodelo_bridge.dessem.exporters.fcf.manifest import (
     build_export_manifest,
     write_export_manifest,
 )
+from novomodelo_bridge.novomodelo.readers import read_novomodelo_stage_storage_floors
 
 if TYPE_CHECKING:
     from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
@@ -1161,6 +1163,7 @@ def _plan_export(
         plant_ids = tuple(h for h in storage_ids if h not in omitted_storage)
         match_policy_hydros(plant_ids, source.hydros.keys())
         hydro_codes = plant_codes(plant_ids, source.hydros)
+        stage_floors_hm3 = read_novomodelo_stage_storage_floors(case_dir / "output")
         folded_storage_hm3: dict[int, Mapping[int, float]] = {}
         for pool_id in trunk_pool_ids:
             written_hm3 = written_min_storage_hm3(
@@ -1169,6 +1172,7 @@ def _plan_export(
                 source.reservoir_min_storage_hm3,
                 pools[pool_id].graph_stage_id,
                 len(inputs.stages),
+                stage_floors_hm3=stage_floors_hm3,
             )
             if both := never_active_storage_hm3.keys() & written_hm3.keys():
                 raise ValueError(
@@ -1624,6 +1628,7 @@ def run_export(
         LayoutError,
         MappingError,
         PolicyFormatError,
+        NovomodeloOutputError,
         OSError,
     ) as exc:
         pair_rejected = (

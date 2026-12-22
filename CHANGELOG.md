@@ -54,6 +54,32 @@ links are cobre-bridge's.
   a tiny positive factor before. Reconvert such decks. The converted case needs
   a novomodelo release that accepts a zero factor.
 
+#### DECOMP
+
+- **BREAKING: `system/hydros.json` gives a plant whose `AC` sets its level a
+  storage range out to each stage's volume, below or above the `hidr.dat`
+  range**: a reservoir held by `AC VOLMIN = VOLMAX` takes the range of its
+  levels. Take a run-of-river plant's useful volume from the reference volume
+  `constraints/hydro_bounds.parquet` holds it at. novomodelo's stored energy
+  counts the storage above the declared minimum; DECOMP's does not.
+- **BREAKING: `convert decomp` stops with `source-field-parse` when the
+  `hidr.dat` volume-cota polynomial, prolonged past its range, does not reach
+  an `AC` level.** Fix the `AC` or `hidr.dat` record; `check decomp` reports it.
+- **`convert decomp` follows each stage's level set by `AC COTVOL` or by
+  `AC VOLMIN` equal to `AC VOLMAX`, dated or not, past the `hidr.dat` range
+  too**: the FPHA reads that level, as DECOMP does, and evaporation one level a
+  month. A note lists the plants. Results change; reconvert.
+- **`convert decomp` warns about an `AC` level point left out of the curve, an
+  `AC VOLMIN`/`VOLMAX` level apart from the `AC COTVOL` level and a level the
+  conversion does not follow.** Check those `AC` registers against `hidr.dat`.
+
+#### Check
+
+- **BREAKING: `check decomp` exits 1 on `decomp-ac-level-out-of-order`,
+  `decomp-ac-cotvol-level-conference` or `decomp-ac-cotvol-not-followed`.** It
+  exits 2 when an `AC` level stops the conversion. A script that reads the exit
+  code must expect both.
+
 #### Compare and dashboard
 
 - **BREAKING: `compare newave`, `compare decomp` and `export dessem` refuse a
@@ -85,6 +111,10 @@ links are cobre-bridge's.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
+- **`compare decomp` and `dashboard` measure the useful volume of a plant
+  whose storage the case holds on every stage from each stage's held value.**
+  Results change for a reservoir whose `AC` holds it on every stage at a level
+  that changes over the horizon.
 - **`dashboard` warns and goes on when an inflow file cannot be read**: an
   unreadable `scenarios/inflow_history.parquet` used to stop it with an error.
   So did `output/simulation/inflow_lags/`, `inflow_seasonal_stats.parquet` and
@@ -112,6 +142,9 @@ links are cobre-bridge's.
   and last stages. Results change; re-export.
 - **`export dessem` exports a single-stage case with GNL plants**, which it
   refused before.
+- **`export dessem` writes in `export_manifest.json` a P17 that cites the
+  storage `constraints/hydro_bounds.parquet` holds for a run-of-river plant
+  at the pool stage.** The cuts it writes do not change.
 
 ### Removed
 

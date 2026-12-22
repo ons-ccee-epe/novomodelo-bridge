@@ -36,7 +36,7 @@ from novomodelo_bridge.decomp.converters.tailrace_flow import (
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.pipeline import convert_decomp_case
 from tests.conftest import _FakeDadger, make_decomp_case
-from tests.decomp.conftest import flat_turbine_limits
+from tests.decomp.conftest import flat_turbine_limits, stage_level_inputs
 
 _LOGGER = "novomodelo_bridge.decomp.converters.tailrace_flow"
 _VERTJU = "influencia_vertimento_canal_fuga"
@@ -843,6 +843,7 @@ def _hydros_by_id(
     effective: EffectiveCadastro,
     **flows: Any,
 ) -> dict[int, dict]:
+    inputs = stage_level_inputs(effective, case.id_map, case.calendar)
     doc = convert_hydros(
         case,
         case.id_map,
@@ -851,6 +852,8 @@ def _hydros_by_id(
             case.id_map, len(case.calendar), group_counts={66: 2}
         ),
         fpha_codes={147, 146},
+        stage_volumes=inputs["stage_volumes"],
+        evaporation_volumes=inputs["evaporation_volumes"],
         **flows,
     )
     return {hydro["id"]: hydro for hydro in doc["hydros"]}

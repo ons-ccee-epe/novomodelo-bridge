@@ -19,6 +19,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -331,6 +332,30 @@ def write_minimal_hydros_json(case_dir: Path, hydros: list[dict[str, object]]) -
     """Write a minimal ``system/hydros.json`` (physics fields only, no bus)."""
     path = case_dir / "system" / "hydros.json"
     _write_json(path, {"hydros": hydros})
+    return path
+
+
+def write_storage_bounds(
+    case_dir: Path,
+    rows: list[tuple[int, int, int | None, float, float]],
+) -> Path:
+    """Write ``constraints/hydro_bounds.parquet`` with *rows*
+    ``(hydro_id, stage_id, block_id, min_storage_hm3, max_storage_hm3)`` and
+    return its path; ``block_id`` is null on a stage-level storage row.
+    """
+    path = case_dir / "constraints" / "hydro_bounds.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        rows,
+        schema={
+            "hydro_id": pl.Int32,
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "min_storage_hm3": pl.Float64,
+            "max_storage_hm3": pl.Float64,
+        },
+        orient="row",
+    ).write_parquet(path)
     return path
 
 

@@ -92,6 +92,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_stage_count,
     read_novomodelo_stage_line_bounds,
     read_novomodelo_stage_risk_aversion,
+    read_novomodelo_stage_storage_floors,
     read_novomodelo_thermal_block_generation,
     read_novomodelo_thermal_means,
     read_novomodelo_thermal_metadata,
@@ -100,6 +101,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_training_metadata,
     scan_simulation_entity,
     split_plant_row,
+    stage_storage_floors,
 )
 from tests.conftest import finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
@@ -111,6 +113,7 @@ from tests.novomodelo_output_builders import (
     write_minimal_hydros_json,
     write_sim_entity_partition,
     write_stages_json,
+    write_storage_bounds,
 )
 
 # ---------------------------------------------------------------------------
@@ -324,6 +327,224 @@ class TestMissingColumnsWarn:
         result = read_novomodelo_hydro_withdrawal(tmp_path / "output")
 
         assert result.rows() == [(1, 0, 0.5), (1, 1, 0.7)]
+
+
+# ---------------------------------------------------------------------------
+# Useful-storage floor of the plants whose storage the case pins.
+# ---------------------------------------------------------------------------
+
+_STORAGE_BOUNDS_SCHEMA: dict[str, type[pl.DataType]] = {
+    "entity_id": pl.Int64,
+    "stage_id": pl.Int64,
+    "min_storage_hm3": pl.Float64,
+    "max_storage_hm3": pl.Float64,
+}
+
+#: Plant 1 pinned at 300 hm³ in stages 0 and 1, plus a per-block row of stage 0,
+#: which carries no storage.
+_PINNED_BEFORE_STAGE_2 = [
+    (1, 0, 300.0, 300.0),
+    (1, 1, 300.0, 300.0),
+    (1, 0, None, None),
+]
+
+
+def _storage_bounds(*rows: tuple[int, int, float | None, float | None]) -> pl.DataFrame:
+    return pl.DataFrame(list(rows), schema=_STORAGE_BOUNDS_SCHEMA, orient="row")
+
+
+def _write_locked_storage_case(case_dir: Path) -> Path:
+    """A case whose plant 1 (100-500 hm³) and plant 2 (150-150 hm³) are pinned
+    at 300 and 150 hm³ in stages 0-2; returns the bounds parquet."""
+    write_minimal_hydros_json(
+        case_dir,
+        [
+            hydro_with_group(
+                1, 0, reservoir={"min_storage_hm3": 100.0, "max_storage_hm3": 500.0}
+            ),
+            hydro_with_group(
+                2, 0, reservoir={"min_storage_hm3": 150.0, "max_storage_hm3": 150.0}
+            ),
+        ],
+    )
+    write_stages_json(case_dir, {stage: [(0, 1.0)] for stage in range(3)})
+    return write_storage_bounds(
+        case_dir,
+        [
+            (hydro, stage, None, volume, volume)
+            for hydro, volume in ((1, 300.0), (2, 150.0))
+            for stage in range(3)
+        ],
+    )
+
+
+class TestStageStorageFloors:
+    def test_a_partially_locked_plant_has_no_floor(self) -> None:
+        bounds = _storage_bounds((1, 0, 250.0, 250.0), (1, 1, 300.0, 300.0))
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {}
+
+    def test_a_plant_locked_on_every_stage_at_changing_levels_has_each_floor(
+        self,
+    ) -> None:
+        bounds = _storage_bounds(
+            (1, 0, 250.0, 250.0), (1, 1, 300.0, 300.0), (1, 2, 300.0, 300.0)
+        )
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {
+            1: {0: 250.0, 1: 300.0, 2: 300.0}
+        }
+
+    @pytest.mark.parametrize(
+        ("storage_range", "stage_2_rows", "expected"),
+        [
+            pytest.param(
+                (100.0, 500.0), [(1, 2, 300.0, 310.0)], {}, id="unlocked-stage"
+            ),
+            pytest.param(
+                (300.0, 300.0), [(1, 2, 300.0, 300.0)], {}, id="degenerate-range"
+            ),
+            pytest.param((100.0, 500.0), [(1, 2, 300.0, None)], {}, id="one-sided"),
+            pytest.param(
+                (100.0, 500.0),
+                [(1, 2, 300.0, 300.0), (1, 3, 290.0, 290.0)],
+                {1: {0: 300.0, 1: 300.0, 2: 300.0}},
+                id="stage-outside-the-study",
+            ),
+            pytest.param((100.0, 500.0), [(1, 2, None, None)], {}, id="per-block-row"),
+        ],
+    )
+    def test_a_plant_needs_a_locked_row_on_every_stage(
+        self,
+        storage_range: tuple[float, float],
+        stage_2_rows: list[tuple[int, int, float | None, float | None]],
+        expected: dict[int, dict[int, float]],
+    ) -> None:
+        bounds = _storage_bounds(*_PINNED_BEFORE_STAGE_2, *stage_2_rows)
+
+        assert stage_storage_floors({1: storage_range}, bounds, {0, 1, 2}) == expected
+
+    def test_float_noise_does_not_unlock_a_stage(self) -> None:
+        noisy = 300.0 * (1 + 1e-12)
+        bounds = _storage_bounds(*_PINNED_BEFORE_STAGE_2, (1, 2, noisy, 300.0))
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {
+            1: {0: 300.0, 1: 300.0, 2: noisy}
+        }
+
+    @pytest.mark.parametrize(
+        ("dropped_column", "stage_ids"),
+        [
+            pytest.param(None, set(), id="no-stages"),
+            pytest.param("max_storage_hm3", {0, 1}, id="no-storage-ceiling-column"),
+            pytest.param("min_storage_hm3", {0, 1}, id="no-storage-floor-column"),
+        ],
+    )
+    def test_without_stages_or_both_storage_columns_no_plant_has_a_floor(
+        self, dropped_column: str | None, stage_ids: set[int]
+    ) -> None:
+        bounds = _storage_bounds(*_PINNED_BEFORE_STAGE_2)
+        if dropped_column is not None:
+            bounds = bounds.drop(dropped_column)
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, stage_ids) == {}
+
+    def test_the_case_reader_finds_every_locked_stage_of_the_wide_range_plant(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+
+        assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {
+            1: {0: 300.0, 1: 300.0, 2: 300.0}
+        }
+
+    def test_the_case_reader_ignores_negative_bool_and_non_object_stages(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        write_storage_bounds(
+            tmp_path, [(1, stage, None, 300.0, 300.0) for stage in range(-1, 3)]
+        )
+        (tmp_path / "stages.json").write_text(
+            json.dumps(
+                {"stages": [{"id": 0}, {"id": 2}, {"id": -1}, {"id": True}, "stage"]}
+            ),
+            encoding="utf-8",
+        )
+
+        assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {
+            1: {0: 300.0, 2: 300.0}
+        }
+
+    @pytest.mark.parametrize(
+        "stages",
+        [
+            pytest.param(None, id="null"),
+            pytest.param(3, id="number"),
+            pytest.param({"0": {"id": 0}}, id="object"),
+        ],
+    )
+    def test_a_stages_json_whose_stages_is_not_a_list_has_no_floor_and_no_finding(
+        self, tmp_path: Path, stages: object
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / "stages.json").write_text(
+            json.dumps({"stages": stages}), encoding="utf-8"
+        )
+
+        with dx.collect() as found:
+            assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {}
+
+        assert found == []
+
+    def test_a_stages_json_whose_stages_is_not_a_list_yields_to_the_next_one(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / "stages.json").write_text(
+            json.dumps({"stages": None}), encoding="utf-8"
+        )
+        (tmp_path / "output").mkdir()
+        write_stages_json(
+            tmp_path / "output", {stage: [(0, 1.0)] for stage in range(3)}
+        )
+
+        assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {
+            1: {0: 300.0, 1: 300.0, 2: 300.0}
+        }
+
+    @pytest.mark.parametrize(
+        "missing", ["constraints/hydro_bounds.parquet", "stages.json"]
+    )
+    def test_a_case_without_storage_bounds_or_stages_has_no_floor_and_no_finding(
+        self, tmp_path: Path, missing: str
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / missing).unlink()
+
+        with dx.collect() as found:
+            assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {}
+
+        assert found == []
+
+    def test_a_case_without_hydros_json_has_no_floor_and_notes_the_file(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / "system" / "hydros.json").unlink()
+
+        with dx.collect() as found:
+            assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {}
+
+        assert [(d.code, d.title) for d in found] == [
+            ("report-file-missing", "system/hydros.json not found")
+        ]
+
+    def test_corrupt_storage_bounds_raise(self, tmp_path: Path) -> None:
+        write_corrupt_parquet(_write_locked_storage_case(tmp_path))
+
+        with pytest.raises(NovomodeloReadError, match="hydro_bounds.parquet"):
+            read_novomodelo_stage_storage_floors(tmp_path / "output")
 
 
 # ---------------------------------------------------------------------------

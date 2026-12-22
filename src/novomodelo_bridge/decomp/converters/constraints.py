@@ -110,7 +110,10 @@ if TYPE_CHECKING:
         ConstraintRecord,
         ConstraintTerm,
     )
-    from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        EffectiveCadastro,
+        StageVolumes,
+    )
     from novomodelo_bridge.decomp.converters.contracts import Contract
     from novomodelo_bridge.decomp.converters.rhe_shares import RheCoupling
     from novomodelo_bridge.decomp.id_map import DecompIdMap
@@ -1173,6 +1176,7 @@ def emit_rhe_generics(
     *,
     census: ConstraintCensus,
     effective: EffectiveCadastro,
+    stage_volumes: StageVolumes,
     hydro_to_ree: Mapping[int, int],
     ez_fractions: Mapping[int, float],
     big_m: float,
@@ -1217,7 +1221,9 @@ def emit_rhe_generics(
     """
     calendar = case.calendar
 
-    rhe_shares = build_rhe_shares(effective, id_map, hydro_to_ree, ez_fractions)
+    rhe_shares = build_rhe_shares(
+        effective, id_map, hydro_to_ree, ez_fractions, stage_volumes
+    )
 
     allocator = allocator or ConstraintIdAllocator()
     builder = GenericConstraintBuilder(allocator)
@@ -1449,6 +1455,7 @@ def emit_special_generics(
     census: ConstraintCensus,
     contracts: Sequence[Contract],
     effective: EffectiveCadastro,
+    stage_volumes: StageVolumes,
     ande_bus_load: tuple[int, Mapping[int, Sequence[float]]] | None,
 ) -> SpecialGenerics:
     """Emit the generic constraints of *census* over *shared*'s allocator, then
@@ -1478,6 +1485,7 @@ def emit_special_generics(
         id_map,
         census=census,
         effective=effective,
+        stage_volumes=stage_volumes,
         hydro_to_ree=shared.hydro_to_ree,
         ez_fractions=read_ez_fractions(case.dadger),
         big_m=shared.big_m,

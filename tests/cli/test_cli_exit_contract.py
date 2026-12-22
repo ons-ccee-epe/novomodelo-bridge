@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import shutil
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 import typer.main
@@ -20,7 +21,10 @@ from typer.core import TyperGroup
 from typer.testing import CliRunner
 
 from novomodelo_bridge.cli import app
-from tests.conftest import write_hydro_coded_1004_copy
+from tests.conftest import (
+    write_hydro_coded_1004_copy,
+    write_stage_level_findings_copy,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -374,6 +378,125 @@ class TestTwinTrackParity:
             )
 
         assert outcome("newave") == outcome("decomp")
+
+
+_AC_LEVEL_SEVERITIES = {
+    "decomp-ac-level-out-of-order": "warning",
+    "decomp-ac-cotvol-not-followed": "warning",
+    "decomp-ac-cotvol-fixed-level": "info",
+    "decomp-ac-cotvol-held-levels": "info",
+    "decomp-ac-curve-extended": "info",
+}
+
+
+class TestCheckDecompDeckFindings:
+    """The deck-only findings ``convert decomp`` reports set the ``check decomp``
+    exit code and ``--json`` status."""
+
+    def test_check_decomp_reports_each_ac_level_finding_at_its_severity(
+        self, tmp_path: Path
+    ) -> None:
+        deck = write_stage_level_findings_copy(tmp_path / "deck")
+
+        result = _run(["check", "decomp", str(deck), "--json"])
+
+        assert result.exit_code == 1
+        document = _envelope(result)
+        assert document["status"] == "warnings"
+        severities = {d["code"]: d["severity"] for d in document["diagnostics"]}
+        assert _AC_LEVEL_SEVERITIES.items() <= severities.items()
+        assert "decomp-ac-cotvol-outside-curve" not in severities
+
+    def test_check_decomp_notes_the_extended_curve_without_a_warning(
+        self, decomp_mini_deck: Path
+    ) -> None:
+        result = _run(["check", "decomp", str(decomp_mini_deck), "--json"])
+
+        document = _envelope(result)
+        severities = {d["code"]: d["severity"] for d in document["diagnostics"]}
+        assert severities["decomp-ac-curve-extended"] == "info"
+        assert [
+            code
+            for code, severity in severities.items()
+            if code.startswith("decomp-ac-") and severity == "warning"
+        ] == []
+
+    def test_check_decomp_warns_on_an_ac_level_apart_from_cotvol(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        text = dadger.read_bytes().decode("latin-1")
+        for register in ("VOLMIN", "VOLMAX"):
+            record = f"AC  135  {register}         95.37"
+            assert text.count(record) == 1
+            text = text.replace(record, record.replace("95.37", "95.00"))
+        dadger.write_bytes(text.encode("latin-1"))
+
+        result = _run(["check", "decomp", str(deck), "--json"])
+
+        assert result.exit_code == 1
+        document = _envelope(result)
+        severities = {d["code"]: d["severity"] for d in document["diagnostics"]}
+        assert severities["decomp-ac-cotvol-level-conference"] == "warning"
+
+    def test_check_and_convert_decomp_refuse_an_ac_level_past_the_prolonged_polynomial_alike(
+        self, decomp_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = tmp_path / "deck"
+        shutil.copytree(decomp_mini_deck, deck)
+        dadger = deck / "dadger.rv2"
+        lines = dadger.read_bytes().decode("latin-1").splitlines(keepends=True)
+        [anchor] = [
+            i
+            for i, line in enumerate(lines)
+            if line.startswith("AC  285  COTVOL        5")
+            and line.rstrip().endswith("ABR  1 2026")
+        ]
+        eol = "\r\n" if lines[anchor].endswith("\r\n") else "\n"
+        lines[anchor + 1 : anchor + 1] = [
+            f"AC  285  {register}{20000.0:>14.2f}{'':40}MAR  2 2026{eol}"
+            for register in ("VOLMIN", "VOLMAX")
+        ]
+        dadger.write_bytes("".join(lines).encode("latin-1"))
+
+        check = _run(["check", "decomp", str(deck), "--json"])
+        convert = _run(
+            ["convert", "decomp", str(deck), str(tmp_path / "out"), "--json"]
+        )
+
+        assert check.exit_code == 2
+        check_document = _envelope(check)
+        assert check_document["status"] == "will-not-convert"
+        assert convert.exit_code == 1
+        convert_document = _envelope(convert)
+        assert convert_document["status"] == "error"
+        [check_error] = _errors(check_document)
+        [convert_error] = _errors(convert_document)
+        assert check_error["code"] == convert_error["code"] == "source-field-parse"
+        assert check_error["summary"].startswith(
+            "hidr.dat: the volume-cota polynomial of plant 285 (JIRAU) is "
+            "prolonged above its maximum volume"
+        )
+        assert check_error["summary"] == convert_error["summary"]
+
+    def test_check_decomp_exits_two_when_a_stage_volume_cannot_be_resolved(
+        self, decomp_mini_deck: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "novomodelo_bridge.decomp.converters.cadastro.stage_volume.plant_stage_volumes",
+            MagicMock(side_effect=ValueError("plant 285, stage 3: boom")),
+        )
+
+        result = _run(["check", "decomp", str(decomp_mini_deck), "--json"])
+
+        assert result.exit_code == 2
+        document = _envelope(result)
+        assert document["status"] == "will-not-convert"
+        assert [error["summary"] for error in _errors(document)] == [
+            "plant 285, stage 3: boom"
+        ]
 
 
 class TestOtherFamilies:

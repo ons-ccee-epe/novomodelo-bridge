@@ -257,26 +257,70 @@ class TestWrittenMinStorage:
         reservoirs = {1: (100.0, 100.0, 40.0)}
 
         for stage, expected in enumerate((100.0, 100.0, 40.0)):
-            assert written_min_storage_hm3(hydros, (1, 2), reservoirs, stage, 3) == {
-                1: expected,
-                2: 150.0,
-            }
+            assert written_min_storage_hm3(
+                hydros, (1, 2), reservoirs, stage, 3, stage_floors_hm3={}
+            ) == {1: expected, 2: 150.0}
+
+    def test_a_plant_outside_the_deck_reservoirs_takes_its_pinned_floor(
+        self,
+    ) -> None:
+        hydros = [_hydro(1, None), replace(_hydro(2, None), min_storage_hm3=50.0)]
+        reservoirs = {1: (100.0, 100.0, 40.0)}
+
+        for stage, expected in enumerate((100.0, 100.0, 40.0)):
+            assert written_min_storage_hm3(
+                hydros,
+                (1, 2),
+                reservoirs,
+                stage,
+                3,
+                stage_floors_hm3={2: {s: 150.0 for s in range(3)}},
+            ) == {1: expected, 2: 150.0}
+
+    def test_a_run_of_river_plant_takes_its_floor_at_the_pool_stage(self) -> None:
+        hydros = [replace(_hydro(2, None), min_storage_hm3=100.0)]
+        floors = {2: {0: 150.0, 2: 160.0}}
+
+        for stage, expected in enumerate((150.0, 100.0, 160.0)):
+            assert written_min_storage_hm3(
+                hydros, (2,), {}, stage, 3, stage_floors_hm3=floors
+            ) == {2: expected}
+
+    def test_a_reservoir_keeps_its_deck_minimum_over_a_pinned_floor(self) -> None:
+        hydros = [_hydro(1, None), replace(_hydro(2, None), min_storage_hm3=50.0)]
+        reservoirs = {1: (100.0, 100.0, 40.0)}
+
+        for stage, expected in enumerate((100.0, 100.0, 40.0)):
+            assert written_min_storage_hm3(
+                hydros,
+                (1, 2),
+                reservoirs,
+                stage,
+                3,
+                stage_floors_hm3={1: {s: 7.0 for s in range(3)}},
+            ) == {1: expected, 2: 50.0}
 
     def test_only_the_written_plants_are_returned(self) -> None:
         hydros = [_hydro(1, None), _hydro(2, None), _hydro(3, None)]
 
-        assert written_min_storage_hm3(hydros, (3, 1), {}, 0, 3).keys() == {1, 3}
+        assert written_min_storage_hm3(
+            hydros, (3, 1), {}, 0, 3, stage_floors_hm3={}
+        ).keys() == {1, 3}
 
     @pytest.mark.parametrize("stage", [-1, 3])
     def test_a_stage_outside_the_case_raises(self, stage: int) -> None:
         with pytest.raises(MappingError, match=rf"stage {stage}, which is not one of"):
-            written_min_storage_hm3([_hydro(1, None)], (1,), {1: (1.0,) * 3}, stage, 3)
+            written_min_storage_hm3(
+                [_hydro(1, None)], (1,), {1: (1.0,) * 3}, stage, 3, stage_floors_hm3={}
+            )
 
     def test_a_deck_with_another_number_of_stages_raises(self) -> None:
         with pytest.raises(
             MappingError, match=r"holds 2 stages but the case holds 3 stages"
         ):
-            written_min_storage_hm3([_hydro(1, None)], (1,), {1: (1.0, 2.0)}, 0, 3)
+            written_min_storage_hm3(
+                [_hydro(1, None)], (1,), {1: (1.0, 2.0)}, 0, 3, stage_floors_hm3={}
+            )
 
 
 class TestNeverActiveHydros:

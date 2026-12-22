@@ -17,7 +17,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import polars as pl
 import pyarrow as pa
@@ -93,7 +93,11 @@ from novomodelo_bridge.decomp.files import (
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 from novomodelo_bridge.novomodelo.boundary_conditions import plant_keyed_boundary
-from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
+from novomodelo_bridge.novomodelo.case_writer import (
+    DEFAULT_FLOAT_DIGITS,
+    CaseWriter,
+    round_floats,
+)
 from novomodelo_bridge.novomodelo.scalar_parameters import append_scalar_parameters
 
 _LOG = logging.getLogger(__name__)
@@ -149,6 +153,9 @@ class DecompCaseArtifacts:
     calendar: list[temporal_conv.OperativeStage]
     vazoes: Vazoes
     effective: cadastro_conv.EffectiveCadastro
+    #: :func:`~novomodelo_bridge.decomp.converters.cadastro.stage_level_volumes`,
+    #: resolved once here for every consumer.
+    stage_volumes: cadastro_conv.StageVolumes
     fan_probabilities: list[float]
     tx: float
     coupling_auxiliaries: tuple[CouplingAuxiliary, ...] = ()
@@ -169,6 +176,8 @@ class DecompCaseArtifacts:
     fpha_codes: set[int] | None = None
     turbine_limits: hydro_conv.TurbineLimits | None = None
     filling: filling_conv.DeckFilling | None = None
+    #: `{code: {calendar month: hm³}}`, from `_evaporation_volumes`.
+    evaporation_volumes: dict[int, dict[int, float]] | None = None
     #: `(bus_id, {stage_index: [MW per block]})` of the `RI` ANDE load.
     ande_bus_load: tuple[int, dict[int, list[float]]] | None = None
     # Populated by `_resolve_bounds`.
@@ -945,6 +954,11 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
     varies_diagnostic = cadastro_conv.topology_varies_diagnostic(effective)
     if varies_diagnostic is not None:
         dx.emit(varies_diagnostic, logger=_LOG)
+    stage_volumes = cadastro_conv.stage_level_volumes(effective, id_map.hydro_codes)
+    for finding in cadastro_conv.stage_level_findings(
+        effective, id_map.hydro_codes, stage_volumes
+    ):
+        dx.emit(finding, logger=_LOG)
     fan_probabilities = scenarios_conv.terminal_fan_probabilities(vazoes, calendar)
 
     tx_register = dadger.tx
@@ -961,6 +975,7 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
         calendar=calendar,
         vazoes=vazoes,
         effective=effective,
+        stage_volumes=stage_volumes,
         fan_probabilities=fan_probabilities,
         tx=tx,
         coupling_auxiliaries=_plan_coupling_auxiliaries(
@@ -1095,7 +1110,15 @@ def _fpha_stage_models(
 ) -> dict[int, list[dict]]:
     """Each FPHA-eligible plant's per-stage production model: the FPHA fit
     anchored at its initial volume, or the outage model on a stage whose
-    plant turbine limit is zero."""
+    plant turbine limit is zero.
+
+    A plant of
+    :attr:`~novomodelo_bridge.decomp.converters.cadastro.EffectiveCadastro.stage_level_codes`
+    is fit at each stage's volume of :attr:`DecompCaseArtifacts.stage_volumes`
+    instead, a one-point window, and every one of its stage models, the outage
+    model included, carries that volume as its ``reference_volume``; a stage
+    without one keeps the models of a plant outside it.
+    """
     stage_models: dict[int, list[dict]] = {}
     if not fpha_codes:
         return stage_models
@@ -1104,11 +1127,26 @@ def _fpha_stage_models(
     if case.mlt is None:
         dx.emit(fpha_conv.mlt_absent_diagnostic(len(fpha_codes)), logger=_LOG)
     fpha_windows = fpha_conv.volume_window_rule(artifacts.dadger, artifacts.calendar)
+    n_stages = len(artifacts.calendar)
     for code in fpha_codes:
+        stage_volumes = artifacts.stage_volumes.get(code, (None,) * n_stages)
         vmin, _ = cadastro_conv.effective_storage_range(effective, code, 0)
-        reference_volume = {"volume_hm3": initial_volumes.get(code, vmin)}
-        stage_models[code] = [
+        initial_reference = {"volume_hm3": initial_volumes.get(code, vmin)}
+        pinned = [
+            None if volume is None else volume.volume_hm3 for volume in stage_volumes
+        ]
+        references = [
+            initial_reference if volume is None else {"volume_hm3": volume.volume_hm3}
+            for volume in stage_volumes
+        ]
+        outages = [
             hydro_conv.outage_stage_model()
+            if volume is None
+            else {**hydro_conv.outage_stage_model(), "reference_volume": reference}
+            for volume, reference in zip(stage_volumes, references, strict=True)
+        ]
+        stage_models[code] = [
+            outages[stage.index]
             if turbine_limits.plant_limit(code, stage.index) <= 0.0
             else {
                 "model": "fpha",
@@ -1119,8 +1157,9 @@ def _fpha_stage_models(
                     stage.index,
                     fpha_windows,
                     turbined_fit_max_m3s=turbine_limits.fit_maxima[code][stage.index],
+                    pinned_volume_hm3=pinned[stage.index],
                 ),
-                "reference_volume": reference_volume,
+                "reference_volume": references[stage.index],
             }
             for stage in artifacts.calendar
         ]
@@ -1128,6 +1167,49 @@ def _fpha_stage_models(
     if outside_tailrace is not None:
         dx.emit(outside_tailrace, logger=_LOG)
     return stage_models
+
+
+def _stage_level_constant_models(
+    artifacts: DecompCaseArtifacts, fpha_codes: set[int]
+) -> dict[int, list[dict]]:
+    """Each plant of :attr:`DecompCaseArtifacts.stage_volumes` outside
+    *fpha_codes*: a ``constant_productivity`` model per stage whose
+    ``reference_volume`` is the stage's volume, absent on a stage without one.
+    Without it novomodelo reads the plant's level, and the backwater it sets on
+    its upstream neighbour, at a default point of the wide base cadastro range
+    ``hydros.json`` declares for it.
+    """
+    return {
+        code: [
+            {"model": "constant_productivity"}
+            if volume is None
+            else {
+                "model": "constant_productivity",
+                "reference_volume": {"volume_hm3": volume.volume_hm3},
+            }
+            for volume in artifacts.stage_volumes[code]
+        ]
+        for code in artifacts.id_map.hydro_codes
+        if code in artifacts.stage_volumes and code not in fpha_codes
+    }
+
+
+def _evaporation_volumes(
+    artifacts: DecompCaseArtifacts, float_digits: int | None
+) -> dict[int, dict[int, float]]:
+    """Each plant of :attr:`DecompCaseArtifacts.stage_volumes`'s
+    :func:`~novomodelo_bridge.decomp.converters.cadastro.monthly_reference_volumes`,
+    rounded once at the case writer's *float_digits*: ``hydros.json`` and the
+    ``hydro_geometry.parquet`` plateau rows must hold the same float, since
+    novomodelo reads the area slope 1 ulp below a plateau off the real curve.
+    """
+    monthly = {
+        code: cadastro_conv.monthly_reference_volumes(volumes, artifacts.calendar)
+        for code, volumes in artifacts.stage_volumes.items()
+    }
+    if float_digits is None:
+        return monthly
+    return cast("dict[int, dict[int, float]]", round_floats(monthly, float_digits))
 
 
 def _convert_thermals_with_gnl(
@@ -1203,6 +1285,8 @@ def _write_hydro_production_files(
     id_map = artifacts.id_map
     hydros_dict = artifacts.hydros_dict
     assert hydros_dict is not None
+    evaporation_volumes = artifacts.evaporation_volumes
+    assert evaporation_volumes is not None
     auxiliaries = artifacts.coupling_auxiliaries
     production_models = hydro_conv.convert_production_models(id_map, stage_models)
     production_models["production_models"].extend(
@@ -1217,7 +1301,11 @@ def _write_hydro_production_files(
     writer.write_parquet(
         "system/hydro_geometry.parquet",
         fpha_conv.convert_hydro_geometry(
-            artifacts.effective, id_map, hydros=hydros_dict["hydros"]
+            artifacts.effective,
+            id_map,
+            hydros=hydros_dict["hydros"],
+            stage_volumes=artifacts.stage_volumes,
+            evaporation_volumes=evaporation_volumes,
         ),
     )
     tailrace_table = fpha_conv.convert_tailrace_curves(case, id_map)
@@ -1238,6 +1326,8 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
 
     filling = filling_conv.read_filling(case, effective)
     artifacts.filling = filling
+    evaporation_volumes = _evaporation_volumes(artifacts, writer.float_digits)
+    artifacts.evaporation_volumes = evaporation_volumes
     filling_conv.filling_shortfall(
         filling,
         [stage.total_hours for stage in artifacts.calendar],
@@ -1246,9 +1336,9 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     )
     _convert_config_and_stages(artifacts, writer)
 
-    # Both the FPHA reference volume and the constant-productivity ρ_eq are
-    # anchored at the initial volume, not the full-range mean — see
-    # hydro._equivalent_productivity_mw_per_m3s.
+    # The FPHA reference volume outside stage_level_codes and the
+    # constant-productivity ρ_eq are anchored at the initial volume, not the
+    # full-range mean — see hydro._equivalent_productivity_mw_per_m3s.
     initial_volumes = hydro_conv.converted_initial_volumes(case, effective=effective)
     turbine_limits = hydro_conv.compute_turbine_limits(
         effective,
@@ -1270,9 +1360,10 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
     artifacts.turbine_limits = turbine_limits
     fpha_codes = fpha_conv.fpha_eligible_codes(effective, id_map)
     artifacts.fpha_codes = fpha_codes
-    stage_models = _fpha_stage_models(
-        artifacts, fpha_codes, initial_volumes, turbine_limits
-    )
+    stage_models = {
+        **_fpha_stage_models(artifacts, fpha_codes, initial_volumes, turbine_limits),
+        **_stage_level_constant_models(artifacts, fpha_codes),
+    }
     fpha_stage_codes = {
         code
         for code, models in stage_models.items()
@@ -1349,6 +1440,8 @@ def _convert_core_entities(artifacts: DecompCaseArtifacts, writer: CaseWriter) -
             effective=effective,
         ),
         filling=filling,
+        stage_volumes=artifacts.stage_volumes,
+        evaporation_volumes=evaporation_volumes,
     )
     apply_start_dates("hydro", artifacts.hydros_dict["hydros"], logger=_LOG)
     # hydros.json is written after the bound tables are resolved (below): its
@@ -1990,7 +2083,9 @@ def _resolve_bounds(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> None:
     )
     contribs = [
         *default_floors,
-        *bounds_conv.convert_storage_bounds(case, id_map, effective=effective),
+        *bounds_conv.convert_storage_bounds(
+            case, id_map, effective=effective, stage_volumes=artifacts.stage_volumes
+        ),
         *bounds_conv.convert_volume_espera_bounds(case, id_map, effective=effective),
         *bounds_conv.convert_filling_bottom_outflows(artifacts.filling, id_map),
         *hydro_conv.plant_turbine_limit_contributions(turbine_limits, id_map),
@@ -2528,6 +2623,7 @@ def _emit_and_write(
         census=census,
         contracts=contracts,
         effective=artifacts.effective,
+        stage_volumes=artifacts.stage_volumes,
         ande_bus_load=artifacts.ande_bus_load,
     )
     electrical = None
