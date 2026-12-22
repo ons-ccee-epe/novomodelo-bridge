@@ -33,7 +33,6 @@ from novomodelo_bridge.comparators.version.rows import result_row
 UB_COMPARABILITY: tuple[str, ...] = (
     "comparable",
     "bounds-missing",
-    "kind-missing",
     "kind-differs",
     "risk-averse",
     "risk-unknown",
@@ -65,13 +64,13 @@ class FinalBounds:
         lower: The lower bound, R$; finite.
         upper: The upper bound, R$; ``None`` when null, otherwise as read, so NaN
             and infinity stay visible to :func:`classify_upper_bound`.
-        kind: The upper-bound kind as read; ``None`` when the output does not say.
+        kind: The upper-bound kind as read.
     """
 
     iteration: int
     lower: float
     upper: float | None
-    kind: str | None
+    kind: str
 
 
 @dataclass(frozen=True)
@@ -177,21 +176,18 @@ def classify_upper_bound(
 ) -> str:
     """The first member of :data:`UB_COMPARABILITY` that applies, in this order.
 
-    ``bounds-missing``: either side has no final bounds. ``kind-missing``: either
-    kind is null. ``kind-differs``. ``risk-averse``: a known risk map of either
-    side holds a weight above 0. ``risk-unknown``: either risk map is ``None`` or
-    holds a weight outside [0, 1]. ``bound-nonpositive``: a lower bound at or below
-    0, or an upper bound null, non-finite or at or below 0, or a ratio or gap that
-    is not finite, on either side. Else ``comparable``, so a comparable pair always
-    has its ratio row.
+    ``bounds-missing``: either side has no final bounds. ``kind-differs``.
+    ``risk-averse``: a known risk map of either side holds a weight above 0.
+    ``risk-unknown``: either risk map is ``None`` or holds a weight outside [0, 1].
+    ``bound-nonpositive``: a lower bound at or below 0, or an upper bound null,
+    non-finite or at or below 0, or a ratio or gap that is not finite, on either
+    side. Else ``comparable``, so a comparable pair always has its ratio row.
 
     ``risk-averse`` precedes ``risk-unknown``: a known positive weight on one side
     is a fact whatever the other side's measure is. An empty map is risk-neutral.
     """
     if baseline is None or candidate is None:
         return "bounds-missing"
-    if baseline.kind is None or candidate.kind is None:
-        return "kind-missing"
     if baseline.kind != candidate.kind:
         return "kind-differs"
     risks = (_known_risk(baseline_risk), _known_risk(candidate_risk))

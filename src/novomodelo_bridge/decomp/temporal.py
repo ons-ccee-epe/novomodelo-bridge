@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import pandas as pd
 
+from novomodelo_bridge.core.calendar_months import first_of_next_month
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import as_float, as_frame, as_int
@@ -193,7 +194,7 @@ def build_operative_calendar(
         # months. A weekly stage is a full 168 h and only valid in the prefix,
         # before any monthly stage. No month is 168 h long, so a week that
         # ends on the 1st (25/07 to 01/08) is still a week.
-        is_month = end == _first_of_next_month(cursor) and total > _WEEK_HOURS
+        is_month = end == first_of_next_month(cursor) and total > _WEEK_HOURS
         is_week = total == _WEEK_HOURS and not seen_monthly and not is_month
         if index == 0:
             _check_study_start(start_date, is_week=is_week, is_month=is_month)
@@ -259,11 +260,6 @@ def _check_study_start(start_date: date, *, is_week: bool, is_month: bool) -> No
             "a study without operative weeks starts on the first of a month; "
             f"start date {start_date}"
         )
-
-
-def _first_of_next_month(day: date) -> date:
-    """The first day of the calendar month after *day*'s month."""
-    return date(day.year + (day.month == 12), day.month % 12 + 1, 1)
 
 
 class _StudyDate(Protocol):
@@ -386,9 +382,9 @@ def _cortesh_cvar(cortesh_path: Path | None) -> tuple[float | None, float | None
     """
     if cortesh_path is None:
         return None, None
-    from inewave.newave import Cortesh
+    from novomodelo_bridge.decomp.fcf.cortes import load_cortesh
 
-    cortesh = Cortesh.read(str(cortesh_path))
+    cortesh = load_cortesh(cortesh_path)
     if cortesh.usa_cvar != 1:
         return None, None
     return _first_active(cortesh.alfa_cvar), _first_active(cortesh.lambda_cvar)
@@ -412,6 +408,10 @@ def resolve_cvar(dadger: Dadger, cortesh_path: Path | None) -> CVaRConfig | None
     resolves. CVaR of a deterministic (single-opening) stage collapses to
     expectation, so applying it from ``AR``'s starting period across the
     deterministic trunk is a no-op there and only binds the stochastic fan.
+
+    Raises:
+        FieldParseError: case 3 reads a ``cortesh.dat`` that is not a NEWAVE
+            cut header.
     """
     from idecomp.decomp.modelos.dadger import AR
 

@@ -1,0 +1,5 @@
+&   PONTO DE OPERCAO
+&TOPER TPELEM ID  TP.VAR DI HI M DF HF M  VALORVAR 
+&TOPER xxxxxx xxx xxxxxx xx xx x xx xx x xxxxxxxxxx
+PTOPER USIT    86 GERA    6  0 0 F             500.                                                 
+PTOPER USIT   224 GERA    6  0 0 F               0.

@@ -8,7 +8,7 @@ import logging
 import re
 import shutil
 from contextlib import ExitStack
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -51,8 +51,15 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     OutOfHorizon,
     ac_overrides_deferred_diagnostic,
+    monthly_reference_volumes,
+    plant_stage_volumes,
+    stage_level_volumes,
 )
-from novomodelo_bridge.decomp.converters.hydro import TurbineLimits
+from novomodelo_bridge.decomp.converters.fpha import fpha_config, volume_window_rule
+from novomodelo_bridge.decomp.converters.hydro import (
+    TurbineLimits,
+    convert_production_models,
+)
 from novomodelo_bridge.decomp.converters.network import (
     _LINE_BOUNDS_SCHEMA,
     DecompDeficitCurves,
@@ -74,11 +81,14 @@ from novomodelo_bridge.decomp.pipeline import (
     _couple_diversion_channels,
     _diversion_channel_dropped_diagnostic,
     _diversion_channels,
+    _evaporation_volumes,
+    _fpha_stage_models,
     _keep_soft_conflicts,
     _KeptConflict,
     _PenaltyOverrideArtifacts,
     _read_constraint_census,
     _released_runofriver_codes,
+    _stage_level_constant_models,
 )
 from novomodelo_bridge.decomp.scenarios import (
     convert_external_inflows,
@@ -88,9 +98,13 @@ from novomodelo_bridge.decomp.scenarios import (
     inflow_history_absent_diagnostic,
     terminal_fan_probabilities,
 )
-from novomodelo_bridge.decomp.temporal import build_operative_calendar
+from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
-from novomodelo_bridge.novomodelo.case_writer import CaseWriter
+from novomodelo_bridge.novomodelo.case_writer import (
+    DEFAULT_FLOAT_DIGITS,
+    CaseWriter,
+    round_floats,
+)
 from tests.conftest import _FakeDadger, make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
 from tests.decomp.test_constraint_registers import (
@@ -102,7 +116,7 @@ from tests.decomp.test_constraint_registers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from idecomp.decomp import Dadger, Vazoes
 
@@ -560,6 +574,7 @@ class TestDecompCaseArtifacts:
             calendar=[],
             vazoes=cast("Vazoes", object()),
             effective=cast("EffectiveCadastro", object()),
+            stage_volumes={},
             fan_probabilities=[1.0],
             tx=0.1,
         )
@@ -606,6 +621,7 @@ class TestCVaRRiskMeasureDiagnostic:
             calendar=_calendar(),
             vazoes=cast("Vazoes", object()),
             effective=cast("EffectiveCadastro", object()),
+            stage_volumes={},
             fan_probabilities=[1.0],
             tx=0.1,
         )
@@ -1252,6 +1268,8 @@ def _cadastro_plant_row(
         "desvio": 0,
         "volume_minimo": vmin,
         "volume_maximo": vmax,
+        "volume_vertedouro": 0.0,
+        "volume_desvio": 0.0,
         # emit_rhe_generics computes a per-stage integrated ρ_acum
         # for every operated plant (not only ones an HE record references), so
         # this synthetic fixture needs a regulation type ("M" -- a reservoir --
@@ -1389,6 +1407,9 @@ class _CadastroDadger:
         return None
 
     def fp(self, df: bool = False) -> pd.DataFrame | None:
+        return None
+
+    def rt(self, df: bool = False) -> pd.DataFrame | None:
         return None
 
     def ac(
@@ -3591,3 +3612,435 @@ class TestMiniDeckFphaProductionModels:
             for plant in self._stage_ranges(tmp_path / "out").values()
             for r in plant
         )
+
+
+#: 80 m at 0 hm³, rising 1 m per 100 hm³: cota ``c`` lies at ``100 * (c - 80)`` hm³.
+_LINEAR_VOLUME_COTA = (80.0, 0.01, 0.0, 0.0, 0.0)
+_DATED_FPHA, _UNDATED_FPHA, _DATED_CONSTANT = 1, 2, 3
+_DATED_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(1, 2, 3))
+#: One ``COTVOL`` cota (m) per stage, inside the 81-92 m of the 100-1200 hm³ range,
+#: and the volume (hm³) each lies at.
+_STAGE_COTAS = (85.0, 85.0, 86.5, 87.0, 84.0)
+_STAGE_VOLUMES = (500.0, 500.0, 650.0, 700.0, 400.0)
+_INITIAL_VOLUME_HM3 = 600.0
+
+
+def _stage_level_row(code: int) -> dict:
+    row: dict = {
+        "nome_usina": f"PLANT_{code}",
+        "tipo_regulacao": "M",
+        "volume_minimo": 100.0,
+        "volume_maximo": 1200.0,
+        "volume_referencia": 650.0,
+        "posto": 0,
+        "influencia_vertimento_canal_fuga": 1,
+    }
+    for i, coefficient in enumerate(_LINEAR_VOLUME_COTA):
+        row[f"a{i}_volume_cota"] = coefficient
+        row[f"a{i}_cota_area"] = 0.0
+    return row
+
+
+def _stage_level_effective(
+    stage_cotas: Sequence[float | None] = _STAGE_COTAS,
+    stage_varying: Mapping[tuple[int, str], tuple[float, ...]] | None = None,
+) -> EffectiveCadastro:
+    """Plants 1 and 3 with a dated ``COTVOL`` cota per stage, none on a
+    ``None`` stage, plant 2 without."""
+    base = pd.DataFrame(
+        {code: _stage_level_row(code) for code in _DATED_ID_MAP.hydro_codes}
+    ).T
+    base.index.name = "codigo_usina"
+    polynomials = tuple(
+        _LINEAR_VOLUME_COTA if cota is None else (cota, 0.0, 0.0, 0.0, 0.0)
+        for cota in stage_cotas
+    )
+    return EffectiveCadastro(
+        base=base,
+        n_stages=len(stage_cotas),
+        stage_varying=dict(stage_varying or {}),
+        cota_polynomials={_DATED_FPHA: polynomials, _DATED_CONSTANT: polynomials},
+        stage_level_codes=frozenset({_DATED_FPHA, _DATED_CONSTANT}),
+    )
+
+
+def _stage_level_artifacts(
+    tmp_path: Path, effective: EffectiveCadastro
+) -> DecompCaseArtifacts:
+    """Weekly stages, every plant's ``UH`` initial volume at 50 %, no ``FP``
+    record and no ``mlt.dat``."""
+    start = date(2026, 3, 7)
+    calendar = [
+        OperativeStage(
+            index=i,
+            start_date=start + timedelta(days=7 * i),
+            end_date=start + timedelta(days=7 * (i + 1)),
+            season_id=2,
+            block_hours=(168.0,),
+        )
+        for i in range(effective.n_stages)
+    ]
+    uh = pd.DataFrame(
+        [
+            {"codigo_usina": code, "volume_inicial": 50.0}
+            for code in _DATED_ID_MAP.hydro_codes
+        ]
+    )
+    return DecompCaseArtifacts(
+        case=make_decomp_case(tmp_path, calendar=calendar, mlt=None),
+        id_map=_DATED_ID_MAP,
+        dadger=cast("Dadger", SimpleNamespace(fp=lambda df: None, uh=lambda df: uh)),
+        calendar=calendar,
+        vazoes=cast("Vazoes", object()),
+        effective=effective,
+        stage_volumes=stage_level_volumes(effective, _DATED_ID_MAP.hydro_codes),
+        fan_probabilities=[1.0],
+        tx=0.1,
+    )
+
+
+#: The first four ``_STAGE_COTAS``, the ``COTVOL`` in force from stage 2 only.
+_COTVOL_FROM_STAGE_2 = (None, None, *_STAGE_COTAS[2:4])
+
+#: An ``AC VOLMIN = VOLMAX`` level (hm³) per stage, and the ``COTVOL`` cota
+#: (m) the linear cadastro polynomial reads at each.
+_CHANGING_LEVELS = (450.0, 520.0)
+_CHANGING_LEVEL_COTAS = (84.5, 85.2)
+
+
+def _changing_level_effective() -> EffectiveCadastro:
+    """Plants 1 and 3 held at a level that changes between the two stages."""
+    return _stage_level_effective(
+        _CHANGING_LEVEL_COTAS,
+        stage_varying={
+            (code, param): _CHANGING_LEVELS
+            for code in (_DATED_FPHA, _DATED_CONSTANT)
+            for param in ("volume_minimo", "volume_maximo")
+        },
+    )
+
+
+class TestDatedCotvolStageModels:
+    """A plant in the per-stage level selection is fit at each stage's volume
+    and every one of its stage models references that volume; a plant outside
+    it keeps its band around the initial volume."""
+
+    _FPHA_CODES = frozenset({_DATED_FPHA, _UNDATED_FPHA})
+
+    @classmethod
+    def _stage_models(
+        cls, artifacts: DecompCaseArtifacts, turbine_limits: TurbineLimits | None = None
+    ) -> dict[int, list[dict]]:
+        with collect():
+            return _fpha_stage_models(
+                artifacts,
+                set(cls._FPHA_CODES),
+                dict.fromkeys(_DATED_ID_MAP.hydro_codes, _INITIAL_VOLUME_HM3),
+                turbine_limits
+                or flat_turbine_limits(_DATED_ID_MAP, artifacts.effective.n_stages),
+            )
+
+    def test_each_stage_is_fit_at_its_own_cotvol_volume(self, tmp_path: Path) -> None:
+        effective = _stage_level_effective()
+        models = self._stage_models(_stage_level_artifacts(tmp_path, effective))
+        volumes = [
+            volume.volume_hm3
+            for volume in plant_stage_volumes(effective, _DATED_FPHA)
+            if volume is not None
+        ]
+        assert volumes == pytest.approx(_STAGE_VOLUMES, abs=1e-6)
+        assert len(set(volumes)) > 1
+        for model, volume in zip(models[_DATED_FPHA], volumes, strict=True):
+            window = model["fpha_config"]["fitting_window"]
+            assert window["volume_min_hm3"] == pytest.approx(volume, abs=1e-9)
+            assert window["volume_max_hm3"] == pytest.approx(volume, abs=1e-9)
+
+    def test_each_stage_references_its_own_cotvol_volume(self, tmp_path: Path) -> None:
+        effective = _stage_level_effective()
+        models = self._stage_models(_stage_level_artifacts(tmp_path, effective))
+        for model, volume in zip(
+            models[_DATED_FPHA],
+            plant_stage_volumes(effective, _DATED_FPHA),
+            strict=True,
+        ):
+            assert volume is not None
+            assert model["reference_volume"]["volume_hm3"] == pytest.approx(
+                volume.volume_hm3, abs=1e-9
+            )
+
+    def test_a_cotvol_below_the_minimum_volume_cota_is_fit_on_the_prolonged_polynomial(
+        self, tmp_path: Path
+    ) -> None:
+        effective = _stage_level_effective((80.5, *_STAGE_COTAS[1:]))
+        first = self._stage_models(_stage_level_artifacts(tmp_path, effective))[
+            _DATED_FPHA
+        ][0]
+        stage = plant_stage_volumes(effective, _DATED_FPHA)[0]
+        assert stage is not None
+        assert stage.extended_side == "below"
+        assert first["fpha_config"]["fitting_window"] == {
+            "volume_min_hm3": pytest.approx(50.0, abs=1e-6),
+            "volume_max_hm3": pytest.approx(50.0, abs=1e-6),
+        }
+
+    def test_a_level_that_changes_over_the_horizon_pins_each_stage_model(
+        self, tmp_path: Path
+    ) -> None:
+        effective = _changing_level_effective()
+        models = self._stage_models(_stage_level_artifacts(tmp_path, effective))
+        for model, level in zip(models[_DATED_FPHA], _CHANGING_LEVELS, strict=True):
+            assert model["fpha_config"]["fitting_window"] == {
+                "volume_min_hm3": level,
+                "volume_max_hm3": level,
+            }
+            assert model["reference_volume"] == {"volume_hm3": level}
+
+    def test_a_level_that_changes_over_the_horizon_references_each_stage_volume(
+        self, tmp_path: Path
+    ) -> None:
+        effective = _changing_level_effective()
+        artifacts = _stage_level_artifacts(tmp_path, effective)
+        outage_last = TurbineLimits(
+            {(code, 0): (100.0, 0.0) for code in _DATED_ID_MAP.hydro_codes},
+            fit_maxima=dict.fromkeys(_DATED_ID_MAP.hydro_codes, (100.0, 100.0)),
+        )
+        outage = self._stage_models(artifacts, outage_last)[_DATED_FPHA][1]
+        constant = _stage_level_constant_models(artifacts, set(self._FPHA_CODES))
+        assert outage == {
+            "model": "constant_productivity",
+            "productivity_mw_per_m3s": 0.0,
+            "reference_volume": {"volume_hm3": _CHANGING_LEVELS[1]},
+        }
+        assert constant[_DATED_CONSTANT] == [
+            {
+                "model": "constant_productivity",
+                "reference_volume": {"volume_hm3": level},
+            }
+            for level in _CHANGING_LEVELS
+        ]
+
+    def test_a_plant_without_a_dated_cotvol_keeps_its_band_and_initial_volume(
+        self, tmp_path: Path
+    ) -> None:
+        artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+        models = self._stage_models(artifacts)[_UNDATED_FPHA]
+        windows = volume_window_rule(artifacts.dadger, artifacts.calendar)
+        assert models == [
+            {
+                "model": "fpha",
+                "fpha_config": fpha_config(
+                    artifacts.effective,
+                    None,
+                    _UNDATED_FPHA,
+                    stage.index,
+                    windows,
+                    turbined_fit_max_m3s=100.0,
+                ),
+                "reference_volume": {"volume_hm3": _INITIAL_VOLUME_HM3},
+            }
+            for stage in artifacts.calendar
+        ]
+        band = models[0]["fpha_config"]["fitting_window"]
+        assert band["volume_min_hm3"] < band["volume_max_hm3"]
+
+    def test_an_outage_stage_keeps_the_cotvol_reference_volume(
+        self, tmp_path: Path
+    ) -> None:
+        effective = _stage_level_effective()
+        n_stages = effective.n_stages
+        outage_first = TurbineLimits(
+            {
+                (code, 0): (0.0, *(100.0,) * (n_stages - 1))
+                for code in _DATED_ID_MAP.hydro_codes
+            },
+            fit_maxima=dict.fromkeys(_DATED_ID_MAP.hydro_codes, (100.0,) * n_stages),
+        )
+        models = self._stage_models(
+            _stage_level_artifacts(tmp_path, effective), outage_first
+        )
+        stage = plant_stage_volumes(effective, _DATED_FPHA)[0]
+        assert stage is not None
+        assert models[_DATED_FPHA][0] == {
+            "model": "constant_productivity",
+            "productivity_mw_per_m3s": 0.0,
+            "reference_volume": {
+                "volume_hm3": pytest.approx(stage.volume_hm3, abs=1e-9)
+            },
+        }
+        assert models[_UNDATED_FPHA][0] == {
+            "model": "constant_productivity",
+            "productivity_mw_per_m3s": 0.0,
+        }
+
+    def test_a_dated_cotvol_plant_outside_fpha_references_each_stage_volume(
+        self, tmp_path: Path
+    ) -> None:
+        artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+        document = convert_production_models(
+            _DATED_ID_MAP,
+            {
+                **self._stage_models(artifacts),
+                **_stage_level_constant_models(artifacts, set(self._FPHA_CODES)),
+            },
+        )
+        (model,) = [
+            m
+            for m in document["production_models"]
+            if m["hydro_id"] == _DATED_ID_MAP.hydro_id(_DATED_CONSTANT)
+        ]
+        volumes = [
+            volume.volume_hm3
+            for volume in plant_stage_volumes(artifacts.effective, _DATED_CONSTANT)
+            if volume is not None
+        ]
+        assert volumes == pytest.approx(_STAGE_VOLUMES, abs=1e-6)
+        assert model["stage_ranges"] == [
+            {
+                "start_stage_id": start,
+                "end_stage_id": end,
+                "model": "constant_productivity",
+                "reference_volume": {"volume_hm3": volumes[start]},
+            }
+            for start, end in ((0, 1), (2, 2), (3, 3), (4, None))
+        ]
+
+    def test_a_stage_without_a_rule_keeps_the_common_fpha_model(
+        self, tmp_path: Path
+    ) -> None:
+        artifacts = _stage_level_artifacts(
+            tmp_path, _stage_level_effective(_COTVOL_FROM_STAGE_2)
+        )
+        models = self._stage_models(artifacts)[_DATED_FPHA]
+        windows = volume_window_rule(artifacts.dadger, artifacts.calendar)
+        assert models[:2] == [
+            {
+                "model": "fpha",
+                "fpha_config": fpha_config(
+                    artifacts.effective,
+                    None,
+                    _DATED_FPHA,
+                    stage.index,
+                    windows,
+                    turbined_fit_max_m3s=100.0,
+                ),
+                "reference_volume": {"volume_hm3": _INITIAL_VOLUME_HM3},
+            }
+            for stage in artifacts.calendar[:2]
+        ]
+        band = models[0]["fpha_config"]["fitting_window"]
+        assert band["volume_min_hm3"] < band["volume_max_hm3"]
+        for model, volume in zip(models[2:], _STAGE_VOLUMES[2:4], strict=True):
+            assert model["fpha_config"]["fitting_window"] == {
+                "volume_min_hm3": pytest.approx(volume, abs=1e-6),
+                "volume_max_hm3": pytest.approx(volume, abs=1e-6),
+            }
+            assert model["reference_volume"] == {
+                "volume_hm3": pytest.approx(volume, abs=1e-6)
+            }
+
+    def test_an_outage_stage_without_a_rule_has_no_reference_volume(
+        self, tmp_path: Path
+    ) -> None:
+        effective = _stage_level_effective(_COTVOL_FROM_STAGE_2)
+        outage_first_and_third = TurbineLimits(
+            {(code, 0): (0.0, 100.0, 0.0, 100.0) for code in _DATED_ID_MAP.hydro_codes},
+            fit_maxima=dict.fromkeys(_DATED_ID_MAP.hydro_codes, (100.0,) * 4),
+        )
+        models = self._stage_models(
+            _stage_level_artifacts(tmp_path, effective), outage_first_and_third
+        )[_DATED_FPHA]
+        assert models[0] == {
+            "model": "constant_productivity",
+            "productivity_mw_per_m3s": 0.0,
+        }
+        assert models[2] == {
+            "model": "constant_productivity",
+            "productivity_mw_per_m3s": 0.0,
+            "reference_volume": {
+                "volume_hm3": pytest.approx(_STAGE_VOLUMES[2], abs=1e-6)
+            },
+        }
+
+    def test_a_stage_without_a_rule_gets_a_bare_constant_model(
+        self, tmp_path: Path
+    ) -> None:
+        artifacts = _stage_level_artifacts(
+            tmp_path, _stage_level_effective(_COTVOL_FROM_STAGE_2)
+        )
+        document = convert_production_models(
+            _DATED_ID_MAP,
+            {
+                **self._stage_models(artifacts),
+                **_stage_level_constant_models(artifacts, set(self._FPHA_CODES)),
+            },
+        )
+        (model,) = [
+            m
+            for m in document["production_models"]
+            if m["hydro_id"] == _DATED_ID_MAP.hydro_id(_DATED_CONSTANT)
+        ]
+        assert model["stage_ranges"] == [
+            {
+                "start_stage_id": 0,
+                "end_stage_id": 1,
+                "model": "constant_productivity",
+            },
+            *(
+                {
+                    "start_stage_id": stage,
+                    "end_stage_id": end,
+                    "model": "constant_productivity",
+                    "reference_volume": {
+                        "volume_hm3": pytest.approx(_STAGE_VOLUMES[stage], abs=1e-6)
+                    },
+                }
+                for stage, end in ((2, 2), (3, None))
+            ),
+        ]
+
+    def test_only_dated_cotvol_plants_outside_fpha_take_constant_models(
+        self, tmp_path: Path
+    ) -> None:
+        artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+        assert _stage_level_constant_models(
+            artifacts, set(self._FPHA_CODES)
+        ).keys() == {_DATED_CONSTANT}
+        assert (
+            _stage_level_constant_models(artifacts, set(_DATED_ID_MAP.hydro_codes))
+            == {}
+        )
+
+
+def _unrounded_evaporation_volumes(
+    artifacts: DecompCaseArtifacts,
+) -> dict[int, dict[int, float]]:
+    return {
+        code: monthly_reference_volumes(volumes, artifacts.calendar)
+        for code, volumes in artifacts.stage_volumes.items()
+    }
+
+
+@pytest.mark.parametrize("digits", [4, DEFAULT_FLOAT_DIGITS])
+def test_the_evaporation_volumes_are_rounded_as_the_case_json_is(
+    tmp_path: Path, digits: int
+) -> None:
+    """The rounded volume is what the JSON writer writes back unchanged, so
+    ``hydros.json`` and the geometry plateau rows hold one float."""
+    artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+    unrounded = _unrounded_evaporation_volumes(artifacts)
+
+    volumes = _evaporation_volumes(artifacts, digits)
+
+    assert volumes.keys() == {_DATED_FPHA, _DATED_CONSTANT}
+    assert volumes == round_floats(unrounded, digits)
+    assert round_floats(volumes, digits) == volumes
+
+
+def test_without_float_digits_the_evaporation_volumes_are_unrounded(
+    tmp_path: Path,
+) -> None:
+    artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+
+    assert _evaporation_volumes(artifacts, None) == _unrounded_evaporation_volumes(
+        artifacts
+    )

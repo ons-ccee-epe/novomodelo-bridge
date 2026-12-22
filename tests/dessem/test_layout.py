@@ -23,10 +23,13 @@ from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     cortdeco_ncoef,
     cortdeco_record_count,
     cut_head_indices,
+    format_fixed,
+    format_int,
     gnl_positions,
     mapcut_record_count,
     sync_directory,
     travel_time_lag_starts,
+    write_verified,
 )
 
 
@@ -429,3 +432,119 @@ class TestAssertGnlSupport:
 
         with pytest.raises(LayoutError, match=message):
             assert_gnl_support(path, 5, GNL_OFFSETS, 2)
+
+
+class TestFormatFixed:
+    """Test the 2-decimal column text."""
+
+    @pytest.mark.parametrize("value", [-0.0, -0.004, -0.0049999])
+    def test_negative_zero_is_written_as_zero(self, value: float) -> None:
+        assert format_fixed(value) == "0.00"
+
+    @pytest.mark.parametrize("value", [-0.005, -0.01])
+    def test_negative_value_keeps_its_sign(self, value: float) -> None:
+        assert format_fixed(value) == "-0.01"
+
+    def test_value_is_rounded_once_and_unpadded(self) -> None:
+        assert format_fixed(205.88) == "205.88"
+
+    def test_value_at_width_limit_is_written(self) -> None:
+        assert format_fixed(9999999.99, width=10) == "9999999.99"
+
+    @pytest.mark.parametrize(
+        "value", [10000000.0, -1000000.0, float("nan"), float("inf"), float("-inf")]
+    )
+    def test_too_wide_value_raises(self, value: float) -> None:
+        with pytest.raises(LayoutError) as excinfo:
+            format_fixed(value, width=10)
+        message = str(excinfo.value)
+        assert repr(value) in message
+        assert "width 10" in message
+
+    def test_label_appears_in_message(self) -> None:
+        with pytest.raises(LayoutError, match=r"^BENFUT value: "):
+            format_fixed(10000000.0, label="BENFUT value")
+
+    def test_message_has_no_label_when_none_given(self) -> None:
+        with pytest.raises(LayoutError, match=r"^10000000\.0 "):
+            format_fixed(10000000.0)
+
+
+class TestFormatInt:
+    """Test the integer column text."""
+
+    def test_width_and_sign(self) -> None:
+        assert format_int(999, width=3) == "999"
+        with pytest.raises(LayoutError, match="1000"):
+            format_int(1000, width=3)
+        with pytest.raises(LayoutError, match="-1"):
+            format_int(-1, width=3)
+
+    def test_label_appears_in_message(self) -> None:
+        with pytest.raises(LayoutError, match=r"^patamar: 1000 "):
+            format_int(1000, label="patamar")
+
+
+class TestWriteVerified:
+    """The atomic write that reads the file back and lets the caller judge it."""
+
+    def test_write_verified_publishes_a_file_that_verifies(
+        self, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "out.dat"
+
+        write_verified(target, b"payload", lambda read_back: None)
+
+        assert target.read_bytes() == b"payload"
+        assert not (tmp_path / "out.dat.partial").exists()
+
+    def test_write_verified_keeps_a_failing_file_as_rejected_and_raises(
+        self, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "out.dat"
+        cause = LayoutError("the cause")
+
+        with pytest.raises(
+            LayoutError, match=r"boom; kept as out.dat.rejected"
+        ) as raised:
+            write_verified(target, b"payload", lambda read_back: ("boom", cause))
+
+        assert raised.value.__cause__ is cause
+        assert not target.exists()
+        assert (tmp_path / "out.dat.rejected").read_bytes() == b"payload"
+        assert not (tmp_path / "out.dat.partial").exists()
+
+    def test_write_verified_replaces_an_earlier_rejected_file(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "out.dat.rejected").write_bytes(b"older")
+
+        with pytest.raises(LayoutError):
+            write_verified(
+                tmp_path / "out.dat", b"newer", lambda read_back: ("boom", None)
+            )
+
+        assert (tmp_path / "out.dat.rejected").read_bytes() == b"newer"
+
+    def test_write_verified_hands_the_bytes_read_back_to_the_check(
+        self, tmp_path: Path
+    ) -> None:
+        seen: list[bytes] = []
+
+        def verify(read_back: bytes) -> None:
+            seen.append(read_back)
+
+        write_verified(tmp_path / "out.dat", b"payload", verify)
+
+        assert seen == [b"payload"]
+
+    def test_write_verified_leaves_no_partial_after_an_oserror(
+        self, tmp_path: Path
+    ) -> None:
+        def fail(read_back: bytes) -> None:
+            raise OSError("disk went away")
+
+        with pytest.raises(OSError, match="disk went away"):
+            write_verified(tmp_path / "out.dat", b"payload", fail)
+
+        assert sorted(path.name for path in tmp_path.iterdir()) == []

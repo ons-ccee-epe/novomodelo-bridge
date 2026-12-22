@@ -56,6 +56,7 @@ from novomodelo_bridge.comparators.operating_points import (
     tie_share,
     window_gh_max,
 )
+from novomodelo_bridge.core.calendar_months import month_hours
 from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, emit
 from novomodelo_bridge.core.pandas_utils import (
     as_frame_or_empty,
@@ -74,7 +75,6 @@ from novomodelo_bridge.newave.converters.hydro.reference_volumes import (
     initial_storage_hm3,
 )
 from novomodelo_bridge.newave.converters.temporal import block_fractions
-from novomodelo_bridge.newave.filling import month_hours
 from novomodelo_bridge.newave.horizon import stage_dates_for
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 

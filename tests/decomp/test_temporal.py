@@ -456,6 +456,18 @@ class TestCVaRRiskMeasure:
             cvar = resolve_cvar(self._dadger_with_ar(ar), Path("cortesh.dat"))
         assert cvar == CVaRConfig(from_stage_index=0, alpha=0.15, lambda_=0.4)
 
+    def test_blank_ar_with_a_foreign_cortesh_names_the_file(
+        self, tmp_path: Path
+    ) -> None:
+        cortesh = tmp_path / "cortesh.dat"
+        cortesh.write_bytes(b"not a NEWAVE cut header\n")
+        ar = SimpleNamespace(estagio=1, lamb=None, alfa=None)
+
+        with pytest.raises(FieldParseError) as refused:
+            resolve_cvar(self._dadger_with_ar(ar), cortesh)
+
+        assert refused.value.path == str(cortesh)
+
     def test_blank_ar_without_cortesh_is_expectation(self) -> None:
         ar = SimpleNamespace(estagio=1, lamb=None, alfa=None)
         assert resolve_cvar(self._dadger_with_ar(ar), None) is None

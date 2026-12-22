@@ -76,6 +76,26 @@ def _lhs(resolved, **frames: pl.LazyFrame):
     return evaluate_lhs(resolved, {"hydros": _HYDROS, **frames}, _HOURS)
 
 
+def _storage_lhs(tmp_path: Path, term: str, stage_row: bool) -> pd.DataFrame:
+    """A chronological stage with storages 50, 40 and 30 at the ends of its blocks."""
+    rows = [(0, 50.0), (1, 40.0), (2, 30.0)]
+    if stage_row:
+        rows = [(None, 30.0), *rows]
+    hydros = pl.LazyFrame(
+        {
+            "scenario_id": [0] * len(rows),
+            "stage_id": [0] * len(rows),
+            "block_id": [block for block, _ in rows],
+            "hydro_id": [0] * len(rows),
+            "storage_final_hm3": [storage for _, storage in rows],
+        },
+        schema_overrides={"block_id": pl.Int32},
+    )
+    echo = _echo(tmp_path, [(0, "RE_1", 0, None, term, 1.0, None, 10.0)])
+    resolved = resolve_generic_constraints([{"id": 0, "name": "RE_1"}], echo, {})
+    return evaluate_lhs(resolved, {"hydros": hydros}, _HOURS)
+
+
 class TestResolveGenericConstraints:
     def test_one_constraint_carries_each_stage_coefficient_and_bound(
         self, tmp_path: Path
@@ -304,6 +324,22 @@ class TestEvaluateLhs:
             [1, 0, 2.5 * 380.0],
         ]
         assert set(lhs["constraint_id"]) == {0}
+
+    def test_a_storage_term_reads_the_end_of_the_stage(self, tmp_path: Path) -> None:
+        for stage_row in (False, True):
+            lhs = _storage_lhs(tmp_path, "hydro_storage(id=0)", stage_row)
+
+            assert lhs["lhs_value"].tolist() == [30.0]
+
+    @pytest.mark.parametrize(("block", "expected"), [(0, 50.0), (1, 40.0)])
+    def test_a_block_pinned_storage_term_reads_its_own_block(
+        self, tmp_path: Path, block: int, expected: float
+    ) -> None:
+        for stage_row in (False, True):
+            term = f"hydro_storage_final(id=0, block={block})"
+            lhs = _storage_lhs(tmp_path, term, stage_row)
+
+            assert lhs["lhs_value"].tolist() == [expected]
 
     def test_per_block_terms_broadcast_storage(self, tmp_path: Path) -> None:
         echo = _echo(

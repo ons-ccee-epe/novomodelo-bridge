@@ -206,7 +206,6 @@ one that applies is the one reported, in `upper_bound_comparable` and in the
 |-------|---------|
 | `comparable` | Both outputs have final bounds and record the same kind of upper bound, no run is risk-averse or has an unreadable risk measure, and every final bound is positive and finite. The ratio row is judged. |
 | `bounds-missing` | An output has no training convergence data, so it has no final bounds. Neither final-bound row is judged. |
-| `kind-missing` | An output was written before novomodelo 0.14 and does not record how its upper bound was computed, so the two upper bounds cannot be told to measure the same thing. |
 | `kind-differs` | One run estimated its upper bound by simulation and the other computed it exactly. |
 | `risk-averse` | An output comes from a risk-averse run, so the simulated mean cost it reports as its upper bound does not bound the objective of that run. |
 | `risk-unknown` | The risk measure of an output could not be read, so the comparison cannot tell whether the simulated mean cost it reports as its upper bound bounds the objective of that run. |

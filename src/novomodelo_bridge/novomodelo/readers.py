@@ -74,8 +74,9 @@ from novomodelo_bridge.core.errors import (
     NovomodeloPartitionMissingError,
     SourceFileError,
 )
+from novomodelo_bridge.core.hydro_geometry import declared_storage_ranges
 from novomodelo_bridge.core.pandas_utils import as_int
-from novomodelo_bridge.core.tolerances import BIG_M
+from novomodelo_bridge.core.tolerances import BIG_M, floats_differ
 from novomodelo_bridge.novomodelo.case_io import (
     case_dir_for,
     resolve_hydro_productivities,
@@ -91,10 +92,14 @@ from novomodelo_bridge.novomodelo.cost_categories import (
     NOVOMODELO_COST_COMPONENT_COLUMNS,
 )
 from novomodelo_bridge.novomodelo.hydro_derived import with_pumped_flows
+from novomodelo_bridge.novomodelo.row_layout import (
+    stage_level_rows,
+    with_stage_values,
+)
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator
 
 _LOG = logging.getLogger(__name__)
 
@@ -504,6 +509,81 @@ def read_novomodelo_scenario_weights(novomodelo_output_dir: Path) -> ScenarioWei
     return ScenarioWeights.from_probabilities(
         summary["scenario_id"].to_list(), summary["probability"].to_list()
     )
+
+
+@dataclass(frozen=True)
+class SimulationRun:
+    """What ``output/simulation/`` says about the simulation that wrote it.
+
+    ``status`` and ``failed_scenarios`` come from ``metadata.json``, and
+    ``scenario_ids``, ascending, from ``scenario_summary.parquet``. Without
+    its file each holds ``None``, ``0`` and ``None``. Whether the run is
+    complete is the caller's judgment.
+    """
+
+    status: str | None
+    failed_scenarios: int
+    scenario_ids: tuple[int, ...] | None
+
+
+def _read_simulation_metadata(path: Path) -> tuple[str, int]:
+    try:
+        with path.open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise NovomodeloReadError(f"Failed to read {path}") from exc
+    status = data.get("status") if isinstance(data, dict) else None
+    scenarios = data.get("scenarios") if isinstance(data, dict) else None
+    failed = scenarios.get("failed") if isinstance(scenarios, dict) else None
+    if (
+        not isinstance(status, str)
+        or not isinstance(failed, int)
+        or isinstance(failed, bool)
+    ):
+        raise NovomodeloReadError(
+            f'{path}: expected a text "status" and an integer "scenarios.failed"'
+        )
+    return status, failed
+
+
+def _read_simulation_scenario_ids(path: Path) -> tuple[int, ...]:
+    try:
+        ids = pl.read_parquet(path, columns=["scenario_id"])["scenario_id"].cast(
+            pl.Int64
+        )
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        raise NovomodeloReadError(f"Failed to read {path}") from exc
+    if ids.null_count():
+        raise NovomodeloReadError(
+            f"{path}: {ids.null_count()} of {ids.len()} scenarios have no scenario_id"
+        )
+    return tuple(sorted(ids.to_list()))
+
+
+def read_novomodelo_simulation_run(novomodelo_output_dir: Path) -> SimulationRun | None:
+    """The :class:`SimulationRun` of ``output/simulation/``; ``None`` when that
+    directory is absent.
+
+    Emits no diagnostic: a file the directory lacks is the caller's finding.
+
+    Raises:
+        NovomodeloReadError: A present ``metadata.json`` is not a JSON object
+            with a text ``status`` and an integer ``scenarios.failed``, or a
+            present ``scenario_summary.parquet`` has no readable
+            ``scenario_id`` column.
+    """
+    simulation_dir = novomodelo_output_dir / "simulation"
+    if not simulation_dir.is_dir():
+        return None
+    status, failed = None, 0
+    metadata_path = simulation_dir / "metadata.json"
+    if metadata_path.exists():
+        status, failed = _read_simulation_metadata(metadata_path)
+    scenario_ids = None
+    summary_path = simulation_dir / "scenario_summary.parquet"
+    if summary_path.exists():
+        scenario_ids = _read_simulation_scenario_ids(summary_path)
+    return SimulationRun(status, failed, scenario_ids)
 
 
 def read_novomodelo_block_hours(novomodelo_output_dir: Path) -> pl.DataFrame:
@@ -976,8 +1056,9 @@ def _attach_pumped_flows(
     novomodelo_output_dir: Path, hydros: pl.LazyFrame
 ) -> pl.LazyFrame:
     """*hydros* with the pumped flows of the case's stations, as the dashboard
-    attaches them (:func:`with_pumped_flows`); *hydros* as it is for a run
-    without the ``pumping_stations`` partition or without a station.
+    attaches them (:func:`with_pumped_flows`), null on a stage row, which holds
+    no block value; *hydros* as it is for a run without the
+    ``pumping_stations`` partition or without a station.
 
     The stations file is read even without the partition, so an unusable one is
     reported either way.
@@ -996,7 +1077,7 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     block-hours-weighted scenario means for flow variables (generation,
     turbined, spillage, evaporation, outflow, diverted flows, minimum slacks,
     pumped flows) and plain scenario means for stage-level variables (storage,
-    inflow, water value, energy, equivalent productivity).
+    incremental inflow, water value, energy, equivalent productivity).
 
     Returns DataFrame with columns: ``entity_id``, ``stage_id``,
     ``storage_final_hm3``, ``generation_mw``, ``turbined_m3s``,
@@ -1012,6 +1093,14 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     ``outflow_slack_below_m3s``, ``pumped_out_m3s``, ``pumped_in_m3s`` and
     ``equivalent_productivity_mw_per_m3s``. A column the run lacks is null; the
     pumped flows are null for a case without stations.
+
+    The total inflow is not a column of the means: see
+    :func:`read_novomodelo_hydro_total_flows`.
+
+    The water value of a stage is the value of its stage row when it has one,
+    otherwise the mean over its blocks weighted by their hours, which is the
+    single value of a parallel stage of a file older than 0.24.0 and the mean of
+    the block values of a chronological stage in every file.
     """
     empty = pl.DataFrame(
         schema={
@@ -1138,6 +1227,15 @@ _HYDRO_BLOCK_COLUMNS = pl.Schema(
     }
 )
 
+_HYDRO_STAGE_VALUES = [
+    "incremental_inflow_m3s",
+    "inflow_nonnegativity_slack_m3s",
+    "storage_initial_hm3",
+    "storage_final_hm3",
+    "water_value_per_hm3",
+    "accumulated_productivity_mw_per_m3s",
+]
+
 
 def read_novomodelo_hydro_block_operation(novomodelo_output_dir: Path) -> pl.DataFrame:
     """Novomodelo's simulated hydro operation per (scenario, stage, block, hydro).
@@ -1155,7 +1253,10 @@ def read_novomodelo_hydro_block_operation(novomodelo_output_dir: Path) -> pl.Dat
     try:
         frame = (
             lf.select(columns)
-            .join(block_hours.lazy(), on=["stage_id", "block_id"])
+            .pipe(with_stage_values, "hydro_id", _HYDRO_STAGE_VALUES)
+            .join(
+                block_hours.lazy(), on=["stage_id", "block_id"], maintain_order="left"
+            )
             .collect()
         )
     except Exception as exc:
@@ -1340,12 +1441,109 @@ def read_novomodelo_bus_block_prices(novomodelo_output_dir: Path) -> pl.DataFram
     if lf is None:
         return pl.DataFrame(schema=schema)
     try:
-        frame = lf.select(list(schema)).collect()
+        return lf.select(list(schema)).collect().cast(schema)
     except Exception as exc:
         raise NovomodeloReadError(
             f"Failed to read the bus simulation rows in {novomodelo_output_dir}"
         ) from exc
-    return frame.cast(schema)
+
+
+def read_novomodelo_thermal_block_generation(
+    novomodelo_output_dir: Path,
+) -> pl.DataFrame:
+    """Novomodelo's MW per (scenario, stage, block, anticipated thermal); empty when absent."""
+    schema = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "block_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "generation_mw": pl.Float64,
+        }
+    )
+    lf = scan_simulation_entity(novomodelo_output_dir, "thermals")
+    if lf is None:
+        return pl.DataFrame(schema=schema)
+    sim_dir = novomodelo_output_dir / "simulation" / "thermals"
+    present = lf.collect_schema().names()
+    missing = [c for c in (*schema, "is_anticipated") if c not in present]
+    if missing:
+        raise NovomodeloReadError(
+            f"The thermal simulation rows in {sim_dir} lack {', '.join(missing)}"
+        )
+    try:
+        return (
+            lf.filter(pl.col("is_anticipated") & pl.col("block_id").is_not_null())
+            .select(list(schema))
+            .collect()
+            .cast(schema)
+        )
+    except Exception as exc:
+        raise NovomodeloReadError(
+            f"Failed to read the thermal simulation rows in {sim_dir}"
+        ) from exc
+
+
+def read_novomodelo_anticipated_lanes(novomodelo_output_dir: Path) -> pl.DataFrame:
+    """Novomodelo's anticipated-thermal decisions for deliveries after the study,
+    in MW per (scenario, deciding stage, thermal, delivery); empty when absent.
+
+    The delivery end date is exclusive.
+    """
+    schema = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "delivery_start_date": pl.Date,
+            "delivery_end_date": pl.Date,
+            "deposited_decision_mw": pl.Float64,
+        }
+    )
+    lf = scan_simulation_entity(novomodelo_output_dir, "anticipated_lanes")
+    if lf is None:
+        return pl.DataFrame(schema=schema)
+    sim_dir = novomodelo_output_dir / "simulation" / "anticipated_lanes"
+    missing = [c for c in schema if c not in lf.collect_schema().names()]
+    if missing:
+        raise NovomodeloReadError(
+            f"The anticipated lane rows in {sim_dir} lack {', '.join(missing)}"
+        )
+    try:
+        return lf.select(list(schema)).collect().cast(schema)
+    except Exception as exc:
+        raise NovomodeloReadError(
+            f"Failed to read the anticipated lane rows in {sim_dir}"
+        ) from exc
+
+
+def _written_total_inflow(
+    novomodelo_output_dir: Path, hydros_lf: pl.LazyFrame
+) -> pl.DataFrame:
+    try:
+        return (
+            _scenario_stage_means(
+                hydros_lf,
+                "hydro_id",
+                ["total_inflow_m3s"],
+                [],
+                _load_block_hours(novomodelo_output_dir),
+                read_novomodelo_scenario_weights(novomodelo_output_dir),
+            )
+            .select(
+                pl.col("entity_id").cast(pl.Int64),
+                pl.col("stage_id").cast(pl.Int64),
+                pl.col("total_inflow_m3s").cast(pl.Float64),
+            )
+            .drop_nulls("total_inflow_m3s")
+            .sort("entity_id", "stage_id")
+            .collect(engine="streaming")
+        )
+    except Exception as exc:
+        raise NovomodeloReadError(
+            "Failed to aggregate hydro simulation data: "
+            f"{novomodelo_output_dir / 'simulation' / 'hydros'}"
+        ) from exc
 
 
 def read_novomodelo_hydro_total_flows(
@@ -1355,14 +1553,18 @@ def read_novomodelo_hydro_total_flows(
     """Compute per-(entity_id, stage_id) the source-model-equivalent total inflow.
 
     ``QAFLUH`` in the source model is the *total* inflow arriving at a hydro
-    plant: the local incremental inflow plus the outflow (turbined +
-    spilled) of every immediate upstream plant. Novomodelo emits the
-    components separately; this helper sums them via the
-    ``downstream_id`` topology from ``system/hydros.json``.
+    plant. It has two sources, chosen by the columns of ``simulation/hydros``.
+
+    A file with a ``total_inflow_m3s`` column (novomodelo 0.24.0 and later)
+    writes the total as the LP sums it, and the result is that column's mean
+    over the blocks weighted by their hours, then over the scenarios. Any other
+    file is older than 0.24.0: the result is the local incremental inflow plus
+    the outflow (turbined + spilled) of every immediate upstream plant, summed
+    via the ``downstream_id`` topology of ``system/hydros.json``. That sum has
+    no term for diversions, travel time, truncation slack or pre-filling plants.
 
     The total *outflow* is already in the Novomodelo simulation parquet
-    (``outflow_m3s``) and is exposed by :func:`read_novomodelo_hydro_means`,
-    so this function only computes the inflow side.
+    (``outflow_m3s``) and is exposed by :func:`read_novomodelo_hydro_means`.
 
     Parameters
     ----------
@@ -1371,7 +1573,8 @@ def read_novomodelo_hydro_total_flows(
     novomodelo_hydro_means:
         Output of :func:`read_novomodelo_hydro_means` containing
         ``entity_id``, ``stage_id``, ``incremental_inflow_m3s`` and
-        ``outflow_m3s`` columns.
+        ``outflow_m3s``, which the derived total of an older file needs. A file
+        with ``total_inflow_m3s`` is read from the simulation output itself.
 
     Returns
     -------
@@ -1390,6 +1593,9 @@ def read_novomodelo_hydro_total_flows(
     )
     if novomodelo_hydro_means.is_empty():
         return empty
+    hydros_lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
+    if hydros_lf is not None and "total_inflow_m3s" in hydros_lf.collect_schema():
+        return _written_total_inflow(novomodelo_output_dir, hydros_lf)
     required = {"entity_id", "stage_id", "incremental_inflow_m3s", "outflow_m3s"}
     if not required.issubset(novomodelo_hydro_means.columns):
         emit(
@@ -1527,7 +1733,10 @@ def read_novomodelo_spillage_energy(novomodelo_output_dir: Path) -> pl.DataFrame
 
     try:
         per_stage = (
-            lf.with_columns(
+            lf.pipe(
+                with_stage_values, "hydro_id", ["equivalent_productivity_mw_per_m3s"]
+            )
+            .with_columns(
                 (
                     pl.col("spillage_m3s")
                     * pl.col("equivalent_productivity_mw_per_m3s")
@@ -1909,7 +2118,7 @@ def read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir: Path) -> pl.Da
         df = pl.read_parquet(bounds_path)
     except Exception as exc:
         raise NovomodeloReadError(
-            f"Failed to read hydro_bounds.parquet for dashboard bounds: {bounds_path}"
+            f"Failed to read hydro_bounds.parquet: {bounds_path}"
         ) from exc
     available = [c for c in bound_cols if c in df.columns]
     if not available:
@@ -1920,6 +2129,88 @@ def read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir: Path) -> pl.Da
     ]
     select_exprs.extend(pl.col(c).cast(pl.Float64) for c in available)
     return df.select(select_exprs).sort("entity_id", "stage_id")
+
+
+def stage_storage_floors(
+    storage_ranges: Mapping[int, tuple[float, float]],
+    storage_bounds: pl.DataFrame,
+    stage_ids: Collection[int],
+) -> dict[int, dict[int, float]]:
+    """The useful-storage floor (hm³) of each stage of every plant whose
+    storage the case pins on every stage of the study, as
+    ``{hydro_id: {stage_id: floor}}``.
+
+    A plant qualifies when its entity range in *storage_ranges*
+    (``{hydro_id: (min_storage_hm3, max_storage_hm3)}``) is not degenerate and
+    each stage of *stage_ids* has a row in *storage_bounds* (a
+    :func:`read_novomodelo_hydro_per_stage_bounds` frame) with both storage
+    sides set and equal within :func:`floats_differ`. Each stage's floor is
+    the minimum of its own row, so the pinned volume may change between
+    stages. The per-block rows, which carry no storage, and the rows of stages
+    outside *stage_ids* count for nothing. A plant left out measures from its
+    entity minimum on every stage.
+
+    A plant pinned on only part of the study is left out: an ``HV`` whose
+    bounds are equal on some stages pins the storage there, yet DECOMP
+    measures that plant's useful storage from its minimum.
+
+    The criterion reads only the case, so it holds for any track. On the
+    DECOMP track it picks up the plants whose ``AC`` holds their storage on
+    every stage
+    (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`),
+    where the entity minimum as floor would count useful storage the source
+    model does not. A plant the ``AC`` holds on only part of the study
+    measures from its entity minimum, as in the ``HE``/``RHE`` stored-energy
+    shares of :mod:`~novomodelo_bridge.decomp.converters.rhe_shares`.
+    """
+    storage_columns = ["min_storage_hm3", "max_storage_hm3"]
+    if not stage_ids or not set(storage_columns) <= set(storage_bounds.columns):
+        return {}
+    wide_range_ids = [
+        hydro_id
+        for hydro_id, (lo, hi) in storage_ranges.items()
+        if lo < hi and floats_differ(hi, lo)
+    ]
+    storage_rows = storage_bounds.filter(
+        pl.col("entity_id").is_in(wide_range_ids),
+        pl.col("stage_id").is_in(list(stage_ids)),
+        pl.all_horizontal(pl.col(storage_columns).is_not_null()),
+    ).select("entity_id", "stage_id", *storage_columns)
+    pinned: dict[int, dict[int, float]] = {}
+    for hydro_id, stage_id, floor, ceiling in storage_rows.iter_rows():
+        if not floats_differ(floor, ceiling):
+            pinned.setdefault(hydro_id, {})[stage_id] = floor
+    study = set(stage_ids)
+    return {
+        hydro_id: floors
+        for hydro_id, floors in pinned.items()
+        if floors.keys() == study
+    }
+
+
+def read_novomodelo_stage_storage_floors(
+    novomodelo_output_dir: Path,
+) -> dict[int, dict[int, float]]:
+    """:func:`stage_storage_floors` of the case, from
+    :func:`read_novomodelo_hydros`, :func:`read_novomodelo_hydro_per_stage_bounds`
+    and the non-negative stage ids of the first readable ``stages.json``.
+
+    A ``stages.json`` whose ``"stages"`` is not a list counts as unreadable.
+    Without a readable one no plant has a floor, and nothing is noted; an
+    unreadable ``hydro_bounds.parquet`` raises ``NovomodeloReadError``.
+    """
+    stages = next(
+        (s for s in _parsed_stages(novomodelo_output_dir) if isinstance(s, list)), []
+    )
+    return stage_storage_floors(
+        declared_storage_ranges(read_novomodelo_hydros(novomodelo_output_dir)),
+        read_novomodelo_hydro_per_stage_bounds(novomodelo_output_dir),
+        {
+            s["id"]
+            for s in stages
+            if isinstance(s, dict) and type(s.get("id")) is int and s["id"] >= 0
+        },
+    )
 
 
 #: The columns the converter's ``constraints/line_bounds.parquet`` carries
@@ -2240,45 +2531,23 @@ def _weighted_scenario_values(
     *,
     summed_cols: Sequence[str] = (),
 ) -> pl.LazyFrame:
-    """Compute per-scenario weighted-mean values (one row per scenario+entity+stage).
+    """Compute per-scenario values (one row per scenario+entity+stage).
 
     Returns LazyFrame with columns: scenario_id, entity_id, stage_id, and
     one column per variable in *flow_cols* + *stage_cols* + *summed_cols*.
 
-    *summed_cols* hold per-block totals (R$, MWh): the stage value is their sum
-    over the stage's blocks, with or without block hours, never the
-    hours-weighted mean that *flow_cols* take, which would understate it by the
-    stage's hours.
+    *flow_cols* and *stage_cols* resolve as :func:`stage_level_rows` does, which
+    reads a file with and one without stage rows alike. *summed_cols* hold
+    per-block totals (R$, MWh): the stage value is their sum over the rows of the
+    stage, with or without block hours, never the hours-weighted mean that
+    *flow_cols* take, which would understate it by the stage's hours.
     """
-    if block_hours is not None and flow_cols:
-        bh = block_hours.lazy()
-        w_aggs = [
-            (pl.col(c) * pl.col("hours")).sum().alias(f"_{c}_w") for c in flow_cols
-        ]
-        h_sum = pl.col("hours").sum().alias("_h")
-        s_aggs = [pl.col(c).first().alias(c) for c in stage_cols]
-        t_aggs = [pl.col(c).sum() for c in summed_cols]
-
-        per_sc = (
-            lf.join(bh, on=["stage_id", "block_id"])
-            .group_by(["scenario_id", id_col, "stage_id"])
-            .agg(w_aggs + [h_sum] + s_aggs + t_aggs)
-        )
-        for c in flow_cols:
-            per_sc = per_sc.with_columns((pl.col(f"_{c}_w") / pl.col("_h")).alias(c))
-        return per_sc.drop([f"_{c}_w" for c in flow_cols] + ["_h"]).rename(
-            {id_col: "entity_id"}
-        )
-
-    first_block = pl.col("block_id") == 0
-    return (
-        lf.group_by(["scenario_id", id_col, "stage_id"])
-        .agg(
-            [pl.col(c).filter(first_block).mean() for c in flow_cols + stage_cols]
-            + [pl.col(c).sum() for c in summed_cols]
-        )
-        .rename({id_col: "entity_id"})
-    )
+    keys = ["scenario_id", id_col, "stage_id"]
+    values = stage_level_rows(lf, id_col, [*flow_cols, *stage_cols], block_hours)
+    if summed_cols:
+        totals = lf.group_by(keys).agg([pl.col(c).sum() for c in summed_cols])
+        values = values.join(totals, on=keys)
+    return values.rename({id_col: "entity_id"})
 
 
 def _compute_percentiles(
@@ -2310,6 +2579,10 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
 
     Returns DataFrame with columns: entity_id, stage_id, and for each
     hydro variable: ``{var}_p10``, ``{var}_p50``, ``{var}_p90``.
+
+    The water value of a stage follows the rule of
+    :func:`read_novomodelo_hydro_means`: its stage row's value, otherwise the mean
+    over its blocks weighted by their hours.
     """
     lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
     if lf is None:
@@ -3005,13 +3278,11 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
     ``upper_bound_std`` (Float64) and ``upper_bound_kind`` (Utf8), sorted by
     ``iteration``. Bounds are in R$; ``upper_bound_std`` is the sample standard
     deviation of a statistical upper bound and null under an exact one;
-    ``upper_bound_kind`` is constant within one run and null for outputs written
-    before novomodelo 0.14.
+    ``upper_bound_kind`` is constant within one run.
 
-    The upper bound is read from ``upper_bound`` or, when that is absent, the legacy
-    ``upper_bound_mean``. Columns are matched by exact name, so a file without them
-    is reported, not guessed at. Empty frame when the file is absent or lacks
-    ``iteration``, ``lower_bound`` or an upper bound.
+    Columns are matched by exact name, so a file without them is reported, not
+    guessed at. Empty frame when the file is absent or lacks ``iteration``,
+    ``lower_bound``, ``upper_bound`` or ``upper_bound_kind``.
     """
     schema = pl.Schema(
         {
@@ -3043,11 +3314,7 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
             f"Failed to read convergence.parquet: {conv_path}"
         ) from exc
 
-    upper = next(
-        (c for c in ("upper_bound", "upper_bound_mean") if c in df.columns),
-        "upper_bound",
-    )
-    required = ("iteration", "lower_bound", upper)
+    required = ("iteration", "lower_bound", "upper_bound", "upper_bound_kind")
     if not set(required) <= set(df.columns):
         emit(
             report_file_unreadable_diagnostic(
@@ -3060,14 +3327,13 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
         )
         return empty
 
-    optional = [
-        pl.col(c) if c in df.columns else pl.lit(None).alias(c)
-        for c in ("upper_bound_std", "upper_bound_kind")
-    ]
+    std = (
+        pl.col("upper_bound_std")
+        if "upper_bound_std" in df.columns
+        else pl.lit(None).alias("upper_bound_std")
+    )
     return (
-        df.select(
-            "iteration", "lower_bound", pl.col(upper).alias("upper_bound"), *optional
-        )
+        df.select("iteration", "lower_bound", "upper_bound", std, "upper_bound_kind")
         .cast(schema)
         .sort("iteration")
     )

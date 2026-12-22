@@ -806,6 +806,12 @@ class TestRenderWithoutInflowStatistics:
 # ---------------------------------------------------------------------------
 
 
+def test_the_system_inflow_axis_names_the_incremental_inflow() -> None:
+    fig = _chart_system_inflow(_moments_by_entity(_full_table(), "system")[None])
+
+    assert fig.layout.yaxis.title.text == "Total Incremental Inflow (m³/s)"
+
+
 def test_the_tab_opens_with_the_system_wide_inflow_section() -> None:
     html = render(_make_data(table=_full_table()))
 

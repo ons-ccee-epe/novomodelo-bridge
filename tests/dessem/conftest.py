@@ -7,16 +7,24 @@ All fixtures are generated programmatically - no external data dependencies.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from novomodelo_bridge.core.case_identity import EntityNames
+from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.case_identity import SourceHydro
+from novomodelo_bridge.decomp.converters.anticipated import (
+    GnlCommitmentModel,
+    GnlThermal,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BlockInfo,
     BusInfo,
@@ -39,6 +47,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     StageCutPool,
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
+from tests.novomodelo_output_builders import write_infofcf_simulation
 
 
 def weekly_windows(
@@ -287,6 +296,19 @@ def synthetic_offsets() -> CutBlockOffsets:
     )
 
 
+#: The patamar duration shares the deck's cortesh.dat gives from January to
+#: March 2026.
+PATAMAR_FRACTIONS = {
+    (2026, 1): (100.0 / 744.0, 280.0 / 744.0, 364.0 / 744.0),
+    (2026, 2): (98.0 / 672.0, 252.0 / 672.0, 322.0 / 672.0),
+    (2026, 3): (100.0 / 744.0, 280.0 / 744.0, 364.0 / 744.0),
+}
+
+#: The load-block hours of February 2026, the month after `synthetic_case_dir`'s
+#: study: DECOMP's mean month of 730.5 h split by `PATAMAR_FRACTIONS`.
+FEBRUARY_BLOCK_HOURS = (106.53125, 273.9375, 350.03125)
+
+
 @pytest.fixture
 def synthetic_source(tmp_path: Path) -> SourceDeck:
     """The deck `synthetic_case_dir` was converted from; a hydro id is its plant
@@ -304,6 +326,7 @@ def synthetic_source(tmp_path: Path) -> SourceDeck:
             hydros={101: "UHE_A", 102: "UHE_B", 103: "UHE_C"},
             buses={1: "SE", 2: "S", 3: "NE", 4: "N", 6: "IV", 11: "FC"},
         ),
+        patamar_fractions=PATAMAR_FRACTIONS,
     )
 
 
@@ -431,6 +454,28 @@ def gnl_source(synthetic_source: SourceDeck) -> SourceDeck:
 
 
 @pytest.fixture
+def simulated_case_dir(synthetic_case_dir: Path, synthetic_inputs: CaseInputs) -> Path:
+    """`synthetic_case_dir` with a simulation of two equiprobable scenarios.
+
+    Every bus holds a spot price and GNL thermal 100 a generation that depend on
+    the load block only.
+    """
+    write_infofcf_simulation(
+        synthetic_case_dir,
+        scenarios=(0, 1),
+        stage_blocks={
+            s.id: [(b.id, b.hours) for b in s.blocks] for s in synthetic_inputs.stages
+        },
+        bus_ids=[bus.id for bus in synthetic_inputs.buses],
+        gnl_thermal_ids=[100],
+        spot_price=lambda _scenario, _stage, block, _bus: 100.0 + 10.0 * block,
+        generation=lambda _scenario, _stage, block, _thermal: 50.0 + 5.0 * block,
+        probabilities=(0.5, 0.5),
+    )
+    return synthetic_case_dir
+
+
+@pytest.fixture
 def travel_time_case_dir(synthetic_case_dir: Path) -> Path:
     """`synthetic_case_dir` with UHE_B 240 h above UHE_A."""
     hydros_path = synthetic_case_dir / "system" / "hydros.json"
@@ -438,3 +483,26 @@ def travel_time_case_dir(synthetic_case_dir: Path) -> Path:
     hydros["hydros"][1]["travel_time_hours"] = 240.0
     hydros_path.write_text(json.dumps(hydros), encoding="utf-8")
     return synthetic_case_dir
+
+
+@contextmanager
+def declaring_gnl_plants() -> Generator[None]:
+    """Any DECOMP deck read as declaring GNL plants 86 (lag 2) and 224 in `dadgnl`."""
+    model = GnlCommitmentModel(
+        thermals=(
+            GnlThermal(code=86, name="SANTA CRUZ", submarket_code=1),
+            GnlThermal(code=224, name="PSERGIPE I", submarket_code=3),
+        ),
+        commitments={},
+        weeks_per_month={},
+        nl_lag_months={86: 2},
+        tg=pd.DataFrame(),
+    )
+    with (
+        patch.object(DecompCase, "dadgnl", new=object()),
+        patch(
+            "novomodelo_bridge.decomp.converters.anticipated.read_gnl_model",
+            return_value=model,
+        ),
+    ):
+        yield

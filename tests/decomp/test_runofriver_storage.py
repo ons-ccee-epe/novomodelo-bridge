@@ -9,7 +9,10 @@ volume_maximo)`` band straight through for a ``D`` plant, emitting phantom
 weekly storage the plant does not have. :func:`~novomodelo_bridge.decomp.
 cadastro.effective_storage_range` collapses that band to a single point
 (``volume_referencia``) for a ``D`` plant only; every storage consumer now
-routes through it, while productivity keeps reading the full range.
+routes through it, while productivity keeps reading the full range. A plant
+in ``stage_level_codes`` is the exception: its entity block declares the
+cadastro range widened out to its stage volumes, and a ``storage-lock`` bound
+holds its storage at the reference volume.
 
 Tier-1 only: synthetic ``_StubDadger`` doubles and a synthetic
 ``EffectiveCadastro``/calendar, no real deck.
@@ -17,9 +20,11 @@ Tier-1 only: synthetic ``_StubDadger`` doubles and a synthetic
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
@@ -28,6 +33,7 @@ from novomodelo_bridge.decomp.converters.bounds import convert_storage_bounds
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     effective_storage_range,
+    stage_level_volumes,
     storage_envelope,
 )
 from novomodelo_bridge.decomp.converters.hydro import (
@@ -38,7 +44,10 @@ from novomodelo_bridge.decomp.converters.hydro import (
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
 from tests.conftest import make_decomp_case
-from tests.decomp.conftest import flat_turbine_limits
+from tests.decomp.conftest import flat_turbine_limits, stage_level_inputs
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 def _plant_row(
@@ -75,6 +84,7 @@ def _plant_row(
         "a2_volume_cota": 0.0,
         "a3_volume_cota": 0.0,
         "a4_volume_cota": 0.0,
+        **{f"a{i}_cota_area": 0.0 for i in range(5)},
         "canal_fuga_medio": cf,
         "produtibilidade_especifica": rho_esp,
         "tipo_perda": 0,
@@ -88,9 +98,18 @@ def _hidr_frame(rows: dict[int, dict]) -> pd.DataFrame:
     return df
 
 
-def _effective(hidr: pd.DataFrame, n_stages: int = 1) -> EffectiveCadastro:
+def _effective(
+    hidr: pd.DataFrame,
+    n_stages: int = 1,
+    stage_level_codes: frozenset[int] = frozenset(),
+) -> EffectiveCadastro:
     """No-override view of *hidr*: every accessor falls through to the base."""
-    return EffectiveCadastro(base=hidr, n_stages=n_stages, stage_varying={})
+    return EffectiveCadastro(
+        base=hidr,
+        n_stages=n_stages,
+        stage_varying={},
+        stage_level_codes=stage_level_codes,
+    )
 
 
 def _calendar(n_stages: int) -> list[OperativeStage]:
@@ -181,13 +200,19 @@ def test_d_plant_storage_collapses_to_vol_ref() -> None:
         _ID_MAP_SINGLE,
         effective=effective,
         turbine_limits=flat_turbine_limits(_ID_MAP_SINGLE, 2),
+        **stage_level_inputs(effective, _ID_MAP_SINGLE, case.calendar),
     )
     assert doc["hydros"][0]["reservoir"] == {
         "min_storage_hm3": 300.0,
         "max_storage_hm3": 300.0,
     }
 
-    contributions = convert_storage_bounds(case, _ID_MAP_SINGLE, effective=effective)
+    contributions = convert_storage_bounds(
+        case,
+        _ID_MAP_SINGLE,
+        effective=effective,
+        stage_volumes=stage_level_volumes(effective, _ID_MAP_SINGLE.hydro_codes),
+    )
     assert contributions == []
 
 
@@ -319,12 +344,107 @@ def test_collapse_diagnostic_counts_d_plants(caplog: pytest.LogCaptureFixture) -
             id_map,
             effective=effective,
             turbine_limits=flat_turbine_limits(id_map, 1),
+            **stage_level_inputs(effective, id_map, case.calendar),
         )
 
     assert (
         "storage range collapsed to their reference volume (volume_referencia): 2"
         in (caplog.text)
     )
+
+
+# ---------------------------------------------------------------------------
+# A run-of-river plant in stage_level_codes declares its cadastro range
+# widened out to its stage volumes.
+# ---------------------------------------------------------------------------
+
+
+def _convert_with_stage_level(
+    hidr: pd.DataFrame,
+    stage_level_codes: frozenset[int],
+    cota_polynomials: Mapping[int, tuple[tuple[float, ...], ...]] | None = None,
+) -> dict[str, dict]:
+    """``convert_hydros`` over every plant of *hidr* at two stages, with the
+    effective *cota_polynomials* (none: the base ones), entries by name."""
+    codes = tuple(int(code) for code in hidr.index)
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=codes)
+    case = make_decomp_case(
+        Path("unused"),
+        dadger=_StubDadger(_uh_frame(list(codes))),
+        hidr=hidr,
+        calendar=_calendar(2),
+    )
+    effective = dataclasses.replace(
+        _effective(hidr, n_stages=2, stage_level_codes=stage_level_codes),
+        cota_polynomials=cota_polynomials or {},
+    )
+    doc = convert_hydros(
+        case,
+        id_map,
+        effective=effective,
+        turbine_limits=flat_turbine_limits(id_map, 2),
+        **stage_level_inputs(effective, id_map, case.calendar),
+    )
+    return {entry["name"]: entry for entry in doc["hydros"]}
+
+
+def test_stage_level_d_plant_declares_its_cadastro_range() -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=100.0, vmax=500.0, vol_ref=300.0, tipo_regulacao="D")}
+    )
+
+    reservoir = _convert_with_stage_level(hidr, frozenset({1}))["PLANT"]["reservoir"]
+
+    assert reservoir["min_storage_hm3"] == pytest.approx(100.0, abs=0.1)
+    assert reservoir["max_storage_hm3"] == pytest.approx(500.0, abs=0.1)
+
+
+def test_a_runofriver_plant_declares_its_range_out_to_its_stage_volumes() -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=400.0, vmax=600.0, vol_ref=500.0, a0=300.0, a1=0.02)}
+    )
+    cotvol_307_m = (307.0, 0.0, 0.0, 0.0, 0.0)
+
+    reservoir = _convert_with_stage_level(
+        hidr, frozenset({1}), {1: (cotvol_307_m, cotvol_307_m)}
+    )["PLANT"]["reservoir"]
+
+    assert reservoir["min_storage_hm3"] == pytest.approx(350.0)
+    assert reservoir["max_storage_hm3"] == 600.0
+
+
+def test_collapse_log_leaves_out_the_stage_level_plant(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    hidr = _hidr_frame(
+        {
+            1: _plant_row(name="STAGE_LEVEL", vmin=100.0, vmax=500.0, vol_ref=300.0),
+            2: _plant_row(name="PLAIN", vmin=50.0, vmax=250.0, vol_ref=150.0),
+        }
+    )
+
+    with caplog.at_level(
+        logging.INFO, logger="novomodelo_bridge.decomp.converters.hydro.entity"
+    ):
+        entries = _convert_with_stage_level(hidr, frozenset({1}))
+
+    assert entries["PLAIN"]["reservoir"] == {
+        "min_storage_hm3": 150.0,
+        "max_storage_hm3": 150.0,
+    }
+    assert (
+        "storage range collapsed to their reference volume (volume_referencia): 1"
+        in caplog.text
+    )
+
+
+def test_stage_level_plant_with_an_inverted_cadastro_range_is_refused() -> None:
+    hidr = _hidr_frame(
+        {1: _plant_row(vmin=500.0, vmax=100.0, vol_ref=300.0, tipo_regulacao="D")}
+    )
+
+    with pytest.raises(ValueError, match=r"plant 1: .*volume_minimo"):
+        _convert_with_stage_level(hidr, frozenset({1}))
 
 
 # ---------------------------------------------------------------------------

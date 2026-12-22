@@ -642,6 +642,27 @@ class TestConvertStagesPreStudy:
         ids = [s["id"] for s in pre]
         assert ids == list(range(-12, 0))
 
+    def test_pre_study_stages_are_the_calendar_months_before_the_study(
+        self, tmp_path
+    ) -> None:
+        dger = _make_dger_mock(
+            mes_inicio=3, ano_inicio=2020, num_anos=5, num_anos_pre=1
+        )
+        patamar = _make_patamar_mock_single()
+        case = make_case(tmp_path, dger=dger, patamar=patamar)
+
+        from novomodelo_bridge.newave.converters.temporal import convert_stages
+
+        pre = convert_stages(case, _make_id_map_hydros([]))["pre_study_stages"]
+        assert [
+            (s["start_date"], s["end_date"], s["season_id"])
+            for s in (pre[0], pre[9], pre[-1])
+        ] == [
+            ("2019-03-01", "2019-04-01", 2),
+            ("2019-12-01", "2020-01-01", 11),
+            ("2020-02-01", "2020-03-01", 1),
+        ]
+
     def test_no_pre_study_key_when_zero(self, tmp_path) -> None:
         dger = _make_dger_mock(num_anos_pre=0)
         patamar = _make_patamar_mock_single()

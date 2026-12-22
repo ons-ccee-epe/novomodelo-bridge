@@ -260,6 +260,7 @@ _BOUND_SOURCE_LABELS: Mapping[str, str] = {
     "CT": "CT",
     "DF": "DF",
     "storage-envelope": "AC VOLMIN/VOLMAX",
+    "storage-lock": "reference volume (hidr.dat)",
     "turbine_limit": "turbined-flow limit",
     "split_plant_availability": "available power",
     "group_bounds": "available power or RI",

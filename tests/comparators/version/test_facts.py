@@ -236,18 +236,6 @@ class TestBounds:
         assert facts.baseline_upper_bound_kind is None
         assert facts.candidate_upper_bound_kind == "statistical"
 
-    def test_a_final_bound_whose_output_names_no_kind_stores_a_null_kind(self) -> None:
-        bounds = dataclasses.replace(
-            _comparable(),
-            baseline=FinalBounds(10, 1000.0, 1005.0, None),
-            comparability="kind-missing",
-        )
-
-        facts = _facts(bounds)
-
-        assert facts.baseline_upper_bound_kind is None
-        assert facts.candidate_upper_bound_kind == "statistical"
-
     @pytest.mark.parametrize("comparability", UB_COMPARABILITY)
     def test_each_comparability_value_is_stored_unchanged(
         self, comparability: str

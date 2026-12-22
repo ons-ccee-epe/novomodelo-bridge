@@ -601,7 +601,10 @@ inputs follow DECOMP:
   increase, within the stage's storage limits. Both are 20 % of useful volume
   on a weekly stage and 50 % on a monthly one unless `FP` records set them,
   in % of useful volume or in hm³, from their stage on. A run-of-river plant
-  is fitted at its reference volume. The turbined-flow window and point
+  is fitted at its reference volume, and a plant whose `AC` registers set its
+  level at the volume of each stage's level
+  ([Plants whose `AC` registers set their level](#plants-whose-ac-registers-set-their-level)).
+  The turbined-flow window and point
   counts of `FP` are not converted; the conversion warns when a record sets
   them away from DECOMP's defaults.
 - The turbined-flow range of the fit runs up to the stage's turbined limit
@@ -645,7 +648,10 @@ Evaporation takes the monthly coefficients of `hidr.dat` with the deck's
 selects: the initial storage for `INI`, the middle of the useful volume for
 `MED`. A deck without the `EV` linear model warns with
 `decomp-evaporation-outside-lp`, since Novomodelo has no evaporation computed
-outside the LP. Novomodelo applies to each stage the coefficient of the
+outside the LP. A plant whose `AC` registers set its level is linearized at
+its volume of each month instead and stays out of that warning
+([Plants whose `AC` registers set their level](#plants-whose-ac-registers-set-their-level)).
+Novomodelo applies to each stage the coefficient of the
 calendar month the stage starts in, over that month's hours, where DECOMP
 applies the coefficient of the stage's operative month over a 730.5-hour
 month. The conversion leaves this convention difference in place, and
@@ -669,6 +675,202 @@ A deck value the conversion does not convert stops `convert decomp` with a
 what to change. Its message says the value "is not converted yet" when the
 conversion, not Novomodelo, is what is missing. `check decomp` fails with the
 same error on the ones it can find without converting the deck.
+
+### Plants whose `AC` registers set their level
+
+An `AC COTVOL` record whose volume-cota polynomial is a constant, with only
+its constant term nonzero, gives the level DECOMP reads for a plant, and an
+`AC VOLMIN` equal to `AC VOLMAX` fixes the plant's volume. The conversion
+follows the level stage by stage on every plant with either record in force on
+some stage of the study, dated or not, whose `hidr.dat` minimum volume is below
+its maximum and whose `hidr.dat` reference volume lies within that range,
+whatever its regulation type.
+
+On each stage, the records in force give the plant's level and volume:
+
+- **`AC COTVOL` and `AC VOLMIN` equal to `AC VOLMAX`:** the point at the
+  `AC VOLMIN` volume and the `AC COTVOL` cota.
+- **`AC COTVOL` alone:** the volume where the `hidr.dat` volume-cota
+  polynomial reaches the `AC COTVOL` cota, prolonged past the `hidr.dat`
+  storage range where it has to be. A cota within 0.01 m past an end of the
+  range counts as that end.
+- **`AC VOLMIN` equal to `AC VOLMAX` alone, at a volume X:** the point at X
+  and the cota the `hidr.dat` polynomial gives at X, on a run-of-river plant
+  too.
+- **Neither:** a run-of-river plant reads its `hidr.dat` reference volume; a
+  reservoir keeps the general rules on that stage.
+
+A point at the `AC VOLMIN` volume and the `AC COTVOL` cota that would break the
+ascending order of the cota or of the area of the volume-cota curve the case
+writes is left out of the curve, and that stage takes the volume of the
+`AC COTVOL`-alone rule.
+
+Past the `hidr.dat` storage range, below its minimum or above its maximum, the
+conversion prolongs the `hidr.dat` volume-cota polynomial, up to ten widths of
+that range past each end and never below 0 hm³, and reads the level on the
+prolonged polynomial as DECOMP reads it. A cota the prolonged polynomial does
+not reach, an `AC VOLMIN` volume past the prolonged stretch, or a cota or area
+that stops increasing before the farthest stage volume is an input error:
+`convert decomp` stops with a `source-field-parse` error that names
+`hidr.dat`, and `check decomp` reports the same error and exits 2.
+
+The case writes each such plant as follows:
+
+- `system/hydro_geometry.parquet` keeps the plant's `hidr.dat` volume-cota
+  curve with each stage's point as an exact row, prolonged where a point lies
+  past the `hidr.dat` range. Around each monthly evaporation volume the area
+  does not vary with volume, so the linearized evaporation of the month is
+  the one at the area of that volume.
+- `system/hydros.json` declares, for a run-of-river plant, its `hidr.dat`
+  storage range, without the `AC VOLMIN`/`VOLMAX` overrides and without the
+  run-of-river collapse to one volume, widened to reach every stage volume.
+  For a reservoir it declares the range of the general rules, the envelope of
+  its `AC VOLMIN`/`VOLMAX` records, widened to reach every stage volume. A
+  reservoir held at one volume X on every stage declares `[X, X]`, no useful
+  volume, as in DECOMP; one held on every stage at an X that changes declares
+  `[min X, max X]`. Either range widens to reach the volume of a stage whose
+  point is left out of the curve.
+- `constraints/hydro_bounds.parquet` holds a run-of-river plant's storage at
+  its `hidr.dat` reference volume on every stage, as DECOMP does, and a
+  reservoir's storage at X on each stage where `AC VOLMIN` equal to
+  `AC VOLMAX` sets it, with a row only where that differs from the declared
+  range. On a reservoir's stage with only `AC COTVOL`, the storage stays free
+  within the stage's operating range.
+- `system/hydro_production_models.json` fits the FPHA of each stage with a
+  stage volume over a one-point window at that volume. Every model of such a
+  stage, the FPHA, the zero constant productivity of a stage without turbined
+  flow or a constant productivity, takes the stage volume as its
+  `reference_volume`.
+- Evaporation reads, for each calendar month, the mean of the volumes of the
+  stages that start in that month, weighted by their hours and kept between
+  the lowest and the highest of them. A month where no stage sets a volume
+  reads the volume the `EV` record selects, or the `hidr.dat` reference volume
+  without one, limited to the range `system/hydros.json` declares.
+- The stored-energy shares of the `HE` constraints measure a reservoir's
+  useful volume over the range `system/hydros.json` declares, so a reservoir
+  held at one volume X on every stage stores no energy in them, as in DECOMP.
+
+`convert decomp` and `check decomp` list each plant's levels in the
+`decomp-ac-cotvol-held-levels` note, with the volume of each level, the
+storage each run of stages holds (the `Storage held at` column, `not held` on a
+reservoir's stage with only `AC COTVOL`) and the stages each level covers. The
+[DECOMP data map](decomp-data-map.md) gives the origin of each converted
+field.
+
+Both commands raise these findings on the plants, in this order. A WARNING
+makes `check decomp` exit 1; an INFO note leaves its exit unchanged.
+
+| Diagnostic | Severity | What it reports | `check decomp` |
+| --- | --- | --- | --- |
+| `decomp-ac-level-out-of-order` | WARNING | The stages whose `AC VOLMIN`/`VOLMAX` point would break the ascending order of the curve the case writes, and the volume each takes instead. Checking `AC VOLMIN`, `VOLMAX` and `COTVOL` against the `hidr.dat` volume-cota curve removes it. | exits 1 |
+| `decomp-ac-cotvol-level-conference` | WARNING | The stages where the `hidr.dat` cota at the `AC VOLMIN` volume differs from the `AC COTVOL` level by more than 0.01 m, with the largest gap. Setting `AC VOLMIN` and `VOLMAX` to the volume at the `AC COTVOL` level, or `AC COTVOL` to the `hidr.dat` cota at the `AC VOLMIN` volume, removes it. | exits 1 |
+| `decomp-ac-cotvol-not-followed` | WARNING | The plants the conversion leaves on the general rules whose level changes between stages, with the cause and the stages that differ. Correcting the plant's `hidr.dat` volumes or its `AC` registers removes it. | exits 1 |
+| `decomp-ac-cotvol-fixed-level` | INFO | The plants the conversion leaves on the general rules whose level is the same on every stage, with the cause. | no change |
+| `decomp-ac-cotvol-held-levels` | INFO | Each plant's level, the volume the case reads it at, the storage held and the stages, one row per run of stages. | no change |
+| `decomp-ac-level-without-cotvol` | INFO | The stages with `AC VOLMIN` equal to `AC VOLMAX` and no `AC COTVOL`, with the level the `hidr.dat` polynomial gives there. | no change |
+| `decomp-ac-curve-extended` | INFO | The stages whose level lies past the `hidr.dat` storage range, with the side, the level, the volume and the range end. | no change |
+| `source-field-parse` | error | A cota or volume the prolonged `hidr.dat` polynomial cannot read, naming `hidr.dat`. | exits 2; `convert decomp` stops |
+
+The case differs from DECOMP on these plants as follows. Each item names the
+diagnostic that reports it and, where something does, what removes it.
+
+- **Level transitions are not checked.** Where the `AC` registers hold a
+  reservoir at a level that changes between stages, the case holds the storage
+  at each level and does not check that the reservoir can move from one level
+  to the next, so nothing ensures the held sequence is feasible. A note of
+  `decomp-ac-cotvol-held-levels` says so. The difference stays as long
+  as the storage is held.
+- **Evaporation reads one area per month.** A plant that evaporates reads one
+  evaporation area per calendar month, at the mean of the volumes of the
+  stages that start in that month, where DECOMP reads each stage's own level;
+  the evaporation area does not vary between the weeks of a month. A note of
+  `decomp-ac-cotvol-held-levels` on evaporation says so. A month whose stages
+  of a reservoir set no volume reads the volume the `EV` record selects, or
+  the reference volume, limited to the declared range. The difference goes away
+  when Novomodelo reads an evaporation model per stage.
+- **Stored energy.** The stored energy Novomodelo reports for a run-of-river
+  plant, and with it the "Stored Energy" panels of `dashboard`, counts its
+  storage above the minimum of the range `system/hydros.json` declares, which
+  DECOMP does not count. For a reservoir whose `AC VOLMIN` equal to
+  `AC VOLMAX` changes between stages, the maximum stored energy Novomodelo
+  computes counts the range between the lowest and the highest level, and the
+  stored energy Novomodelo reports and the `HE` constraints count, on each held
+  stage, the storage above the minimum of its declared range; this part has
+  not been checked against DECOMP, because no known deck has such a plant. A
+  note of `decomp-ac-cotvol-held-levels` on stored energy names both parts.
+  Useful volume does not carry the difference for a plant held on every
+  stage: `compare decomp`, `dashboard` and `export dessem` measure it from the
+  storage each stage holds (for the export,
+  [premise P17](dessem.md#premises)); a plant held on only part of the horizon
+  is measured from its declared minimum, as the next item says.
+- **A reservoir held on only part of the horizon.** Where the `AC` registers
+  hold a reservoir's storage on some stages and not on others, `compare decomp`
+  and `dashboard` measure its useful volume from the minimum of its declared
+  range on every stage, as the `HE` constraints and the stored energy
+  Novomodelo reports do, so all of them count the storage above that minimum
+  on the held stages. This has not been checked against DECOMP, because no
+  known deck has such a plant. The note `decomp-ac-cotvol-held-levels` lists
+  the stages that hold its storage.
+- **A stage with only `AC VOLMIN` equal to `AC VOLMAX`.** The case reads the
+  level the `hidr.dat` polynomial gives at that volume. DECOMP may change the
+  level only through an `AC COTVOL` and keep the `hidr.dat` level without
+  one; where it does, the cota the FPHA reads differs from DECOMP's. No deck
+  has confirmed this difference, so it has not been checked against DECOMP.
+  The note `decomp-ac-level-without-cotvol` lists those stages.
+- **`AC VOLMIN`/`VOLMAX` apart from `AC COTVOL`.** When a plant declares
+  `AC VOLMIN` equal to `AC VOLMAX` at a volume whose `hidr.dat` cota differs
+  from the `AC COTVOL` level by more than 0.01 m, the case writes the point at
+  the `AC VOLMIN` volume and the `AC COTVOL` cota and fits the FPHA there, so
+  near that volume the curve leaves the `hidr.dat` polynomial and the cota the
+  case reads between levels can differ from DECOMP's. The warning
+  `decomp-ac-cotvol-level-conference` lists the plant and stages, and
+  `check decomp` exits 1. Setting `AC VOLMIN` and `VOLMAX` to the volume at the
+  `AC COTVOL` level, or `AC COTVOL` to the `hidr.dat` cota at the `AC VOLMIN`
+  volume, removes the warning. A stage whose point is left out of the curve is
+  not listed here.
+- **A point out of order.** On a stage whose point at the `AC VOLMIN` volume
+  and the `AC COTVOL` cota would break the ascending order of the curve, the
+  case fits the FPHA at the volume where the `hidr.dat` polynomial reaches the
+  `AC COTVOL` level, not at the `AC VOLMIN` volume DECOMP uses. The warning
+  `decomp-ac-level-out-of-order` lists the plant and stages, and `check decomp`
+  exits 1. Checking `AC VOLMIN`, `VOLMAX` and `COTVOL` against the `hidr.dat`
+  volume-cota curve removes the warning.
+- **Plants the conversion does not follow stage by stage.** A plant with an
+  `AC COTVOL` or an `AC VOLMIN` equal to `AC VOLMAX` whose `hidr.dat` range
+  fails the condition above keeps the general rules. The cause is one of
+  "hidr.dat minimum volume not below its maximum", "no hidr.dat reference
+  volume" and "hidr.dat reference volume outside its storage range". When the
+  plant's level changes between stages, the warning
+  `decomp-ac-cotvol-not-followed` lists it with its cause: the case writes one
+  volume-cota curve, from the first stage's level, so on the listed stages the
+  cota its FPHA reads differs from DECOMP's, and `check decomp` exits 1. When
+  the level is the same on every stage, the note `decomp-ac-cotvol-fixed-level`
+  lists it: the case reads that level on every stage, as DECOMP does. A
+  reservoir left out for one of the two causes on its reference volume whose
+  `AC VOLMIN` equal to `AC VOLMAX` changes between stages keeps the general
+  rules in the `HE` constraints too, which count the range between its lowest
+  and highest volume. A reservoir whose `hidr.dat` minimum volume is not below
+  its maximum has no stored-energy share in them. Correcting the
+  plant's `hidr.dat` volumes or its `AC` registers removes either finding.
+
+### Spillway and diversion sills
+
+DECOMP blocks a plant's spillage below the spillway sill volume of
+`hidr.dat`, and its diversion below the diversion channel's sill volume; an
+`AC VSVERT` or `AC VMDESV` record changes either volume from the month it
+names on. The case models neither sill and lets the plants spill or divert at
+any storage. DECOMP applies the sill outside the LP: it tests the storage
+between Benders iterations and changes the spillage or diversion limit of the
+next one (DECOMP reference manual, section 7.3; DECOMP user manual, section
+3.4.8.4). The exact rule is a disjunction that needs integer variables, which
+the convex subproblems of Novomodelo do not represent.
+
+DECOMP's `RT` register removes that test, with `RT CRISTA` for the spillway
+sill and `RT DESVIO` for the diversion sill. The conversion does not convert
+`RT`, and leaving the sill out is not the same as a deck with `RT`: on a deck
+without `RT`, a plant whose storage is below a sill, which DECOMP keeps from
+spilling or diverting, can do so in the case, so its results can differ from
+DECOMP's.
 
 ## The boundary cost-to-go function
 
@@ -852,7 +1054,12 @@ unbounded. The Novomodelo-only panels of `compare`'s plant detail appear only
 for the runs that wrote their column.
 
 Hydro storage is compared on useful volume, as DECOMP prints it: Novomodelo's
-means and P10–P90 bands leave out each plant's minimum storage. Outflow is
+means and P10–P90 bands leave out, for a plant whose storage the case holds at
+one value on every stage, each stage's held value, and for any other plant,
+one held on only part of the horizon included, its minimum storage; the
+`dashboard`'s storage percentages do the same
+([Plants whose `AC` registers set their level](#plants-whose-ac-registers-set-their-level)).
+Outflow is
 turbined plus spilled flow on both sides. DECOMP's defluent flow in
 `dec_oper_usih` also counts the diverted flow, which leaves the river above the
 plant and which Novomodelo reports apart.
@@ -905,9 +1112,9 @@ submarket sums of the plant flows. The `dashboard`'s generation by bus counts
 each bus's own share, and the 60 Hz output reaches the submarket's bus as an
 import over the transshipment line.
 
-The `dashboard`'s Plant Explorer plots each plant's total inflow, which
-Novomodelo does not write, so the dashboard derives it from the run's flows:
-the incremental inflow, with its non-negativity correction under a truncating
+The `dashboard`'s Plant Explorer plots each plant's total inflow as Novomodelo
+writes it from 0.24.0 on. For an older run the dashboard derives it from the
+run's flows: the incremental inflow, with its non-negativity correction under a truncating
 inflow method, the turbined and spilled flow of the plants directly upstream,
 delayed by their `VI` travel time, and the diverted flow the plant receives.
 In the first stages the delayed releases
