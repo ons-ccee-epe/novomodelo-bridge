@@ -1424,21 +1424,29 @@ summary = "Uma entrada por usina hidráulica convertida (registro `UH` com `volu
   path = "hydros[].reservoir.min_storage_hm3"
   from = [
     { file = "hidr", item = "volume_minimo" },
+    { file = "hidr", item = "volume_maximo" },
     { file = "dadger", register = "AC", item = "VOLMIN" },
+    { file = "dadger", register = "AC", item = "VOLMAX" },
     { file = "hidr", item = "tipo_regulacao" },
     { file = "hidr", item = "volume_referencia" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
   ]
-  how = "Menor valor, ao longo dos estágios, do `volume_minimo` efetivo (`AC VOLMIN` em vigor a partir do estágio resolvido pelo trio mês/semana/ano). Usina a fio d'água (`tipo_regulacao` = D) colapsa para `volume_referencia` (ou `volume_minimo` quando ausente ou não positivo). Usina marcada `NW`: esse menor valor desce a 0, o volume com que ela começa (ver `hydros[].storage_hm3` em `boundary_conditions.json`), porque o Novomodelo recusa um volume inicial abaixo do mínimo; o máximo, a data de entrada e o resto da entrada não mudam, e o aviso informativo `hydro-dormant-storage-held` lista a usina quando o mínimo do cadastro é maior que 0."
+  how = "Menor valor, ao longo dos estágios, do `volume_minimo` efetivo (`AC VOLMIN` em vigor a partir do estágio resolvido pelo trio mês/semana/ano). Usina a fio d'água (`tipo_regulacao` = D) colapsa para `volume_referencia` (ou `volume_minimo` quando ausente ou não positivo). Usina cujo `AC` fixa o nível: a que tem, em algum estágio do horizonte, com ou sem data, um `AC COTVOL` em vigor cujo polinômio é uma constante (só o coeficiente 1 não nulo: a cota do nível) ou `AC VOLMIN` e `AC VOLMAX` em vigor com o mesmo volume (o volume do nível), e cuja faixa do `hidr.dat` tem `volume_minimo` menor que `volume_maximo` e contém o `volume_referencia`, positivo, qualquer que seja o `tipo_regulacao`; a usina cuja faixa falha essa condição segue as regras gerais. A faixa declarada dessa usina contém o volume de cada estágio (ver `fitting_window.volume_min_hm3` em `system/hydro_production_models.json`), que pode ficar fora da faixa do `hidr.dat` e em que a FPHA é ajustada (o Novomodelo limita a janela de ajuste à faixa declarada). Usina a fio d'água: o menor entre o `volume_minimo` do `hidr.dat`, sem `AC VOLMIN` e sem o colapso a fio d'água, e os volumes dos estágios; o armazenamento da usina operada fica travado no `volume_referencia` em todos os estágios por `constraints/hydro_bounds.parquet`. Usina reservatório (`M` ou `S`): o menor entre o valor das regras gerais e os volumes dos estágios; o armazenamento fica, em cada estágio, na faixa efetiva do estágio, que é o volume do nível onde `AC VOLMIN` é igual a `AC VOLMAX` (ver `min_storage_hm3` em `constraints/hydro_bounds.parquet`). Quando o volume de todo estágio é o volume do nível, a usina reservatório declara um ponto só se esse volume não muda no horizonte, com volume útil zero, como no DECOMP; se ele muda, a faixa vai do menor ao maior volume do nível, para conter todos os estágios, sem conferência contra o DECOMP. Usina marcada `NW`: esse menor valor desce a 0, o volume com que ela começa (ver `hydros[].storage_hm3` em `boundary_conditions.json`), porque o Novomodelo recusa um volume inicial abaixo do mínimo; o máximo, a data de entrada e o resto da entrada não mudam, e o aviso informativo `hydro-dormant-storage-held` lista a usina quando o mínimo do cadastro é maior que 0."
 
   [[output.field]]
   path = "hydros[].reservoir.max_storage_hm3"
   from = [
     { file = "hidr", item = "volume_maximo" },
+    { file = "hidr", item = "volume_minimo" },
+    { file = "dadger", register = "AC", item = "VOLMIN" },
     { file = "dadger", register = "AC", item = "VOLMAX" },
     { file = "hidr", item = "tipo_regulacao" },
     { file = "hidr", item = "volume_referencia" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
   ]
-  how = "Maior valor, ao longo dos estágios, do `volume_maximo` efetivo (`AC VOLMAX` em vigor a partir do estágio resolvido). Usina a fio d'água (`tipo_regulacao` = D) colapsa para `volume_referencia`, igual ao mínimo; estágios com faixa mais estreita que o envelope vão para `constraints/hydro_bounds.parquet`."
+  how = "Maior valor, ao longo dos estágios, do `volume_maximo` efetivo (`AC VOLMAX` em vigor a partir do estágio resolvido). Usina a fio d'água (`tipo_regulacao` = D) colapsa para `volume_referencia`, igual ao mínimo; estágios com faixa mais estreita que o envelope vão para `constraints/hydro_bounds.parquet`. Usina cujo `AC` fixa o nível (ver `min_storage_hm3`): o maior entre os volumes dos estágios e o `volume_maximo` do `hidr.dat`, sem `AC VOLMAX` e sem o colapso a fio d'água, na usina a fio d'água, ou o valor das regras gerais na usina reservatório."
 
   [[output.field]]
   path = "hydros[].outflow.min_outflow_m3s"
@@ -1784,7 +1792,7 @@ summary = "Uma entrada por usina hidráulica convertida (registro `UH` com `volu
 
   [[output.field]]
   path = "hydros[].evaporation.reference_volumes_hm3[]"
-  when = "somente quando a usina tem evaporação e o `dadger` traz o registro `EV` com o modelo linear (campo 2 = 1)"
+  when = "somente quando a usina tem evaporação e o `dadger` traz o registro `EV` com o modelo linear (campo 2 = 1), ou a usina tem evaporação e o seu `AC` fixa o nível (ver `reservoir.min_storage_hm3`)"
   from = [
     { file = "dadger", register = "EV", item = "modelo" },
     { file = "dadger", register = "EV", item = "volume_referencia" },
@@ -1792,8 +1800,15 @@ summary = "Uma entrada por usina hidráulica convertida (registro `UH` com `volu
     { file = "dadger", register = "UH", item = "volume_morto_inicial" },
     { file = "hidr", item = "volume_minimo" },
     { file = "hidr", item = "volume_maximo" },
+    { file = "dadger", register = "AC", item = "VOLMIN" },
+    { file = "dadger", register = "AC", item = "VOLMAX" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
+    { file = "hidr", item = "volume_referencia" },
+    { file = "dadger", register = "DT", item = "dia, mes, ano" },
+    { file = "dadger", register = "DP", item = "duracao" },
   ]
-  how = "Doze valores iguais (hm³), um por mês civil: com `INI`, o volume inicial da usina (o de `hydros[].storage_hm3` em `boundary_conditions.json`; numa usina marcada `NW`, que começa vazia, o volume que o `UH` resolve; numa usina com `volume_morto_inicial`, esse volume limitado à faixa do estágio 0, que o `UH` põe no lugar do `volume_inicial`, mesmo na usina que ainda enche e começa abaixo do mínimo); com `MED`, o meio do volume útil efetivo no estágio 0. O DECOMP lineariza a evaporação de todos os estágios nesse volume. Sem registro `EV`, ou com o modelo 0, o DECOMP calcula a evaporação fora do PL a partir do volume inicial de cada estágio; o Novomodelo não tem esse modelo, o campo fica ausente (linearização no meio da faixa de armazenamento) e a conversão avisa com `decomp-evaporation-outside-lp`. Outro modelo, ou o modelo 1 sem `INI` nem `MED`, interrompe a conversão."
+  how = "Doze valores (hm³), um por mês civil. Numa usina cujo `AC` não fixa o nível, iguais: com `INI`, o volume inicial da usina (o de `hydros[].storage_hm3` em `boundary_conditions.json`; numa usina marcada `NW`, que começa vazia, o volume que o `UH` resolve; numa usina com `volume_morto_inicial`, esse volume limitado à faixa do estágio 0, que o `UH` põe no lugar do `volume_inicial`, mesmo na usina que ainda enche e começa abaixo do mínimo); com `MED`, o meio do volume útil efetivo no estágio 0. O DECOMP lineariza a evaporação de todos os estágios nesse volume. Usina cujo `AC` fixa o nível (ver `reservoir.min_storage_hm3`): em cada mês em que começa algum estágio com volume do estágio (ver `fitting_window.volume_min_hm3` em `system/hydro_production_models.json`), a média dos volumes desses estágios ponderada pelas horas de cada um, sem sair do intervalo entre o menor e o maior deles, pois o Novomodelo lê a evaporação de um estágio no mês em que ele começa; nos demais meses, inclusive aqueles em que só começam estágios sem volume do estágio de uma usina reservatório, o volume do `EV` acima ou, sem o modelo linear, o `volume_referencia` do `hidr.dat`, limitado à faixa que `reservoir` declara. Essas médias são derivadas pelo bridge, não dado do deck, e arredondadas uma vez nos dígitos de `--json-float-digits`, de modo que o número escrito aqui cai num patamar de área de `system/hydro_geometry.parquet` (ver `volume_hm3` e `area_km2`): ali a área não varia com o volume, e a evaporação linearizada do mês fica a da área nesse volume, também na usina a fio d'água, cujo armazenamento fica travado no `volume_referencia`. Fora das usinas cujo `AC` fixa o nível: sem registro `EV`, ou com o modelo 0, o DECOMP calcula a evaporação fora do PL a partir do volume inicial de cada estágio; o Novomodelo não tem esse modelo, o campo fica ausente (linearização no meio da faixa de armazenamento) e a conversão avisa com `decomp-evaporation-outside-lp`, que não lista as usinas cujo `AC` fixa o nível. Outro modelo, ou o modelo 1 sem `INI` nem `MED`, interrompe a conversão."
 
   [[output.field]]
   path = "hydros[].travel_time_hours"
@@ -1844,7 +1859,7 @@ reads = [
   { file = "polinjus" },
   { file = "vazoes" },
 ]
-summary = "Uma entrada por usina convertida. As usinas elegíveis, sempre operadas, recebem a FPHA computada pelo Novomodelo, ancorada no volume inicial, ajustada na janela de volume e na faixa de turbinamento do DECOMP e com a faixa de vertimento do ajuste tirada do `mlt.dat`; nos estágios em que o engolimento máximo da usina é nulo, recebem produtibilidade constante nula, como o DECOMP, que não monta a FPHA nesses estágios. As demais usinas, incluindo as marcadas `NW` e as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), recebem produtibilidade constante em um único intervalo que cobre todo o horizonte."
+summary = "Uma entrada por usina convertida. As usinas elegíveis, sempre operadas, recebem a FPHA computada pelo Novomodelo, ancorada no volume inicial, ajustada na janela de volume e na faixa de turbinamento do DECOMP e com a faixa de vertimento do ajuste tirada do `mlt.dat`; nos estágios em que o engolimento máximo da usina é nulo, recebem produtibilidade constante nula, como o DECOMP, que não monta a FPHA nesses estágios. Uma usina cujo `AC` fixa o nível (ver `hydros[].reservoir.min_storage_hm3` de `system/hydros.json`) leva, em cada estágio com volume do estágio (ver `fitting_window.volume_min_hm3`), esse volume como volume de referência de todo modelo do estágio e, se elegível, ajusta a FPHA só nesse volume; fora da FPHA, recebe produtibilidade constante com esse volume de referência, num intervalo por trecho de estágios de mesmo volume. Num estágio sem volume do estágio, que só uma usina reservatório tem, ela recebe o modelo de uma usina fora dessa seleção. As demais usinas, incluindo as marcadas `NW` e as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), recebem produtibilidade constante em um único intervalo que cobre todo o horizonte."
 
   [[output.field]]
   path = "production_models[].hydro_id"
@@ -1863,15 +1878,21 @@ summary = "Uma entrada por usina convertida. As usinas elegíveis, sempre operad
   from = [
     { file = "dadger", register = "MP" },
     { file = "dadger", register = "FD" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "dadger", register = "AC", item = "VOLMIN" },
+    { file = "dadger", register = "AC", item = "VOLMAX" },
   ]
   status = "derived"
-  how = "Primeiro estágio (0-based) do intervalo. Um intervalo por trecho de estágios consecutivos com o mesmo modelo: uma usina sem estágio de engolimento nulo tem um único intervalo, que começa em 0."
+  how = "Primeiro estágio (0-based) do intervalo. Um intervalo por trecho de estágios consecutivos com a mesma entrada (modelo, `fpha_config` e `reference_volume`); o primeiro começa em 0. Um estágio de engolimento nulo, uma mudança de `fpha_config` ou, numa usina cujo `AC` fixa o nível (ver `hydros[].reservoir.min_storage_hm3` de `system/hydros.json`), uma mudança do volume do estágio, ou a passagem a um estágio sem ele, abre um intervalo novo."
 
   [[output.field]]
   path = "production_models[].stage_ranges[].end_stage_id"
   from = [
     { file = "dadger", register = "MP" },
     { file = "dadger", register = "FD" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "dadger", register = "AC", item = "VOLMIN" },
+    { file = "dadger", register = "AC", item = "VOLMAX" },
   ]
   status = "derived"
   how = "Último estágio (0-based, inclusivo) do intervalo; nulo no último intervalo, que fica aberto até o fim do horizonte."
@@ -1915,9 +1936,11 @@ summary = "Uma entrada por usina convertida. As usinas elegíveis, sempre operad
     { file = "dadger", register = "AC", item = "VOLMAX" },
     { file = "hidr", item = "tipo_regulacao" },
     { file = "hidr", item = "volume_referencia" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
   ]
   status = "derived"
-  how = "Limite inferior da janela de volume do DECOMP no estágio, em hm³: o volume inicial de `UH`, tomado como percentual do volume útil do estágio (faixa efetiva pós `AC VOLMIN`/`VOLMAX`), menos a redução, sem ficar abaixo do `volume_minimo` do estágio. A redução vem do `FP` da própria usina, senão do `FP` 999, senão do padrão do DECOMP: 20 % do volume útil num estágio semanal e 50 % num mensal. Cada registro `FP` vale a partir do seu estágio, em % do volume útil ou em hm³ (campo 8), e um campo em branco mantém o valor em vigor. Fio d'água (`D`) colapsa para `volume_referencia`."
+  how = "Limite inferior da janela de volume do DECOMP no estágio, em hm³: o volume inicial de `UH`, tomado como percentual do volume útil do estágio (faixa efetiva pós `AC VOLMIN`/`VOLMAX`), menos a redução, sem ficar abaixo do `volume_minimo` do estágio. A redução vem do `FP` da própria usina, senão do `FP` 999, senão do padrão do DECOMP: 20 % do volume útil num estágio semanal e 50 % num mensal. Cada registro `FP` vale a partir do seu estágio, em % do volume útil ou em hm³ (campo 8), e um campo em branco mantém o valor em vigor. Fio d'água (`D`) colapsa para `volume_referencia`. Usina cujo `AC` fixa o nível (ver `hydros[].reservoir.min_storage_hm3` de `system/hydros.json`): num estágio com volume do estágio, esse volume, também em `volume_max_hm3`, de modo que o Novomodelo ajusta os hiperplanos num único volume, sem termo de volume, como os do DECOMP para essa usina; num estágio sem ele, a janela acima. O volume do estágio é derivado pelo bridge, não dado do deck, dos registros `AC` em vigor no estágio e do polinômio cota-volume do `hidr.dat` (`a0_volume_cota..a4_volume_cota`, sem `AC COTVOL`), prolongado além da faixa do `hidr.dat` (`volume_minimo` a `volume_maximo`) quando o volume cai fora dela. Com `AC COTVOL` e `AC VOLMIN` igual a `AC VOLMAX`: o volume do `AC`, ponto da curva com a cota do `COTVOL`. Só com `AC COTVOL`: o volume em que o polinômio atinge a cota do `COTVOL`; uma cota a até 0,01 m fora da cota de uma ponta da faixa conta como a dessa ponta, e o volume fica nela. Só com `AC VOLMIN` igual a `AC VOLMAX`: o volume do `AC`, também numa usina a fio d'água, com a cota do polinômio nesse volume. Sem nenhum dos dois: o `volume_referencia` numa usina a fio d'água e nenhum volume numa usina reservatório (`M` ou `S`), cujo estágio fica com o tratamento de uma usina fora dessa seleção. O ponto (volume do `AC`, cota do `COTVOL`) é recusado, e o estágio fica com o volume da regra só com `AC COTVOL`, quando quebra a ordem crescente de cota ou de área da curva de `system/hydro_geometry.parquet`, quando outro ponto de estágio tem o mesmo volume com outra cota ou quando, a mais de 0,01 m da cota do polinômio no volume do `AC`, tira da curva um volume amostrado a mais de 0,1 hm³ dele. O polinômio é prolongado até dez larguras da faixa do `hidr.dat` além de cada ponta, sem descer abaixo do volume 0; a conversão para com `source-field-parse`, nomeando `hidr.dat`, quando o polinômio prolongado não atinge a cota do `COTVOL` nesse trecho, quando o volume do `AC` fica além dele ou quando a cota ou a área (polinômio cota-área do `hidr.dat`) deixa de crescer entre uma ponta da faixa e o volume de estágio mais distante além dela. `UH` e `FP` não são fonte desse volume."
 
   [[output.field]]
   path = "production_models[].stage_ranges[].fpha_config.fitting_window.volume_max_hm3"
@@ -1933,9 +1956,11 @@ summary = "Uma entrada por usina convertida. As usinas elegíveis, sempre operad
     { file = "dadger", register = "AC", item = "VOLMAX" },
     { file = "hidr", item = "tipo_regulacao" },
     { file = "hidr", item = "volume_referencia" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
   ]
   status = "derived"
-  how = "Limite superior da janela de volume do DECOMP no estágio, em hm³: o mesmo volume inicial de `volume_min_hm3` mais o acréscimo, sem passar do `volume_maximo` do estágio. O acréscimo se resolve como a redução, pelo campo 11 do `FP`; fio d'água (`D`) colapsa para `volume_referencia`."
+  how = "Limite superior da janela de volume do DECOMP no estágio, em hm³: o mesmo volume inicial de `volume_min_hm3` mais o acréscimo, sem passar do `volume_maximo` do estágio. O acréscimo se resolve como a redução, pelo campo 11 do `FP`; fio d'água (`D`) colapsa para `volume_referencia`. Usina cujo `AC` fixa o nível (ver `volume_min_hm3`): o mesmo volume do estágio de `volume_min_hm3`, derivado pelo bridge e não dado do deck, com a mesma origem descrita ali; num estágio sem ele, a janela acima."
 
   [[output.field]]
   path = "production_models[].stage_ranges[].fpha_config.spillage_fit_max_m3s"
@@ -2000,7 +2025,7 @@ summary = "Uma entrada por usina convertida. As usinas elegíveis, sempre operad
 
   [[output.field]]
   path = "production_models[].stage_ranges[].reference_volume.volume_hm3"
-  when = "somente para usinas com modelo `fpha`"
+  when = "somente para usinas com modelo `fpha` e, nos intervalos com volume do estágio, para usinas cujo `AC` fixa o nível"
   from = [
     { file = "dadger", register = "UH", item = "volume_inicial" },
     { file = "dadger", register = "UH", item = "volume_morto_inicial" },
@@ -2010,8 +2035,10 @@ summary = "Uma entrada por usina convertida. As usinas elegíveis, sempre operad
     { file = "dadger", register = "AC", item = "VOLMAX" },
     { file = "hidr", item = "tipo_regulacao" },
     { file = "hidr", item = "volume_referencia" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
   ]
-  how = "Volume inicial em hm³: V_min + `volume_inicial`/100 × (V_max − V_min) na faixa efetiva do estágio inicial; fio d'água colapsa para `volume_referencia`. É o mesmo valor de `hydros[].storage_hm3` em `boundary_conditions.json`, o ponto em que o DECOMP ancora a FPHA; numa usina marcada `NW`, que começa vazia, é o volume que o `UH` resolve, e não o 0. Numa usina com `volume_morto_inicial`, é esse volume limitado à faixa do estágio 0, e não o `volume_inicial`, que o DECOMP ignora; na usina que ainda enche o volume morto e começa abaixo do mínimo, é portanto o mínimo da faixa, e não o volume de `hydros[].storage_hm3`."
+  how = "Volume inicial em hm³: V_min + `volume_inicial`/100 × (V_max − V_min) na faixa efetiva do estágio inicial; fio d'água colapsa para `volume_referencia`. É o mesmo valor de `hydros[].storage_hm3` em `boundary_conditions.json`, o ponto em que o DECOMP ancora a FPHA; numa usina marcada `NW`, que começa vazia, é o volume que o `UH` resolve, e não o 0. Numa usina com `volume_morto_inicial`, é esse volume limitado à faixa do estágio 0, e não o `volume_inicial`, que o DECOMP ignora; na usina que ainda enche o volume morto e começa abaixo do mínimo, é portanto o mínimo da faixa, e não o volume de `hydros[].storage_hm3`. Usina cujo `AC` fixa o nível (ver `hydros[].reservoir.min_storage_hm3` de `system/hydros.json`): em cada intervalo com volume do estágio, inclusive os de engolimento nulo e os de produtibilidade constante de uma usina fora da FPHA, esse volume (ver `fitting_window.volume_min_hm3`), derivado pelo bridge e não dado do deck, com a mesma origem descrita ali. Sem ele, o Novomodelo leria o nível da usina, e o remanso que ela impõe à usina de montante, num ponto padrão da faixa que `system/hydros.json` declara para ela. Num intervalo sem volume do estágio, o valor de uma usina fora dessa seleção: o volume inicial acima num intervalo `fpha` e nenhum num de produtibilidade constante."
 
 [[output]]
 path = "system/hydro_geometry.parquet"
@@ -2027,7 +2054,7 @@ reads = [
   { file = "dadger", register = "AC" },
   { file = "hidr" },
 ]
-summary = "Curva volume → cota → área amostrada em 100 pontos por usina convertida com polinômio cota-volume não nulo (também para as de produtibilidade constante, que servem de referência de remanso); usina a fio d'água contribui um único ponto. Quando a faixa que `hydros.json` escreve para a usina vai além da malha (a usina `NW`, cujo mínimo desce a 0, `hydro-dormant-storage-held`), a curva ganha um ponto em cada extremo não coberto, com a cota e a área do ponto amostrado vizinho, de modo que a geometria cobre a faixa de armazenamento da usina e nenhuma cota lida dentro da malha muda."
+summary = "Curva volume → cota → área amostrada em 100 pontos por usina convertida com polinômio cota-volume não nulo (também para as de produtibilidade constante, que servem de referência de remanso); usina a fio d'água contribui um único ponto. Uma usina cujo `AC` fixa o nível (ver `hydros[].reservoir.min_storage_hm3` de `system/hydros.json`), a fio d'água ou não, tem a curva do polinômio do `hidr.dat` sobre a faixa do cadastro, prolongada pelo mesmo polinômio além de cada ponta até o volume de estágio mais distante desse lado, com o volume de cada estágio como ponto da curva e um patamar de área em cada volume de referência mensal da evaporação. Quando a faixa que `hydros.json` escreve para a usina vai além da malha (a usina `NW`, cujo mínimo desce a 0, `hydro-dormant-storage-held`), a curva ganha um ponto em cada extremo não coberto, com a cota e a área do ponto amostrado vizinho, de modo que a geometria cobre a faixa de armazenamento da usina e nenhuma cota lida dentro da malha muda."
 
   [[output.field]]
   path = "hydro_id"
@@ -2044,22 +2071,33 @@ summary = "Curva volume → cota → área amostrada em 100 pontos por usina con
     { file = "dadger", register = "AC", item = "VOLMAX" },
     { file = "hidr", item = "tipo_regulacao" },
     { file = "hidr", item = "volume_referencia" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
+    { file = "dadger", register = "DT", item = "dia, mes, ano" },
+    { file = "dadger", register = "DP", item = "duracao" },
   ]
   status = "derived"
-  how = "Malha uniforme de 100 volumes sobre a envoltória de armazenamento (menor `volume_minimo` e maior `volume_maximo` efetivos entre os estágios), a mesma faixa da janela de ajuste da FPHA; faixa degenerada (fio d'água) produz um único ponto. Quando a faixa que `hydros.json` escreve para a usina vai além da malha (a usina `NW`, cujo mínimo desce a 0, `hydro-dormant-storage-held`), a curva ganha um ponto em cada extremo não coberto, com a cota e a área do ponto amostrado vizinho, de modo que a geometria cobre a faixa de armazenamento da usina e nenhuma cota lida dentro da malha muda."
+  how = "Malha uniforme de 100 volumes sobre a envoltória de armazenamento (menor `volume_minimo` e maior `volume_maximo` efetivos entre os estágios), a mesma faixa da janela de ajuste da FPHA; faixa degenerada (fio d'água) produz um único ponto. Usina cujo `AC` fixa o nível (ver `hydros[].reservoir.min_storage_hm3` de `system/hydros.json`): a malha cobre a faixa do `hidr.dat`, de `volume_minimo` a `volume_maximo`, sem `AC VOLMIN`/`VOLMAX` nem o colapso a fio d'água, e segue com o mesmo passo além de cada ponta até o volume de estágio mais distante desse lado, sem descer abaixo de 0. O volume de cada estágio (ver `fitting_window.volume_min_hm3` de `system/hydro_production_models.json`) é um ponto da curva, que nada remove: saem da malha os volumes amostrados a menos de 0,1 hm³ dele e os que ficariam fora de ordem de cota com ele (abaixo dele com cota maior, ou acima com cota menor). Cada volume de referência mensal, a média ponderada pelas horas dos volumes dos estágios que começam no mês (numa usina com evaporação, o número que `hydros[].evaporation.reference_volumes_hm3[]` escreve para esse mês), abre um patamar: esse volume V_r e V_r + 0,2 hm³, com a mesma área (ver `area_km2`), e os pontos da malha a menos de 0,1 hm³ do patamar saem; um ponto de estágio fica. Um V_r dentro de um patamar anterior não abre outro; no último ponto dele, estende-o em mais 0,2 hm³. O último ponto de um patamar pode passar do último ponto da malha. Quando a faixa que `hydros.json` escreve para a usina vai além da malha (a usina `NW`, cujo mínimo desce a 0, `hydro-dormant-storage-held`), a curva ganha um ponto em cada extremo não coberto, com a cota e a área do ponto amostrado vizinho, de modo que a geometria cobre a faixa de armazenamento da usina e nenhuma cota lida dentro da malha muda."
 
   [[output.field]]
   path = "height_m"
   from = [
     { file = "hidr", item = "a0_volume_cota..a4_volume_cota" },
     { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "dadger", register = "AC", item = "VOLMIN" },
+    { file = "dadger", register = "AC", item = "VOLMAX" },
   ]
-  how = "Cota de montante do polinômio cota-volume efetivo (pós `AC COTVOL`, ordem 1..5 do registro mapeada em a0..a4) avaliado em cada volume da malha, truncada em 0."
+  how = "Cota de montante do polinômio cota-volume efetivo do estágio inicial (pós `AC COTVOL`, ordem 1..5 do registro mapeada em a0..a4) avaliado em cada volume da malha, truncada em 0. Usina cujo `AC` fixa o nível (ver `volume_hm3`): o polinômio do `hidr.dat`, sem `AC COTVOL`, avaliado em cada volume amostrado, também além da faixa do cadastro; no volume de cada estágio, a cota do estágio, que é a do `AC COTVOL` em vigor no estágio ou, sem ele, a do polinômio nesse volume (ver `fitting_window.volume_min_hm3` de `system/hydro_production_models.json`); num ponto de patamar que não é de estágio, a interpolação linear entre os pontos vizinhos e, além do último ponto, o maior entre o polinômio e a cota do último."
 
   [[output.field]]
   path = "area_km2"
-  from = [ { file = "hidr", item = "a0_cota_area..a4_cota_area" } ]
-  how = "Área do reservatório pelo polinômio cota-área do `hidr.dat` avaliado na cota de cada ponto, truncada em 0. `AC COTARE` não é consumido."
+  from = [
+    { file = "hidr", item = "a0_cota_area..a4_cota_area" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
+    { file = "dadger", register = "AC", item = "VOLMIN" },
+    { file = "dadger", register = "AC", item = "VOLMAX" },
+  ]
+  how = "Área do reservatório pelo polinômio cota-área do `hidr.dat` avaliado na cota de cada ponto, truncada em 0. `AC COTARE` não é consumido. Num patamar de usina cujo `AC` fixa o nível (ver `volume_hm3`), todos os pontos levam a área da cota no volume V_r que o abre, também um ponto de estágio dentro do patamar ou a menos de 0,1 hm³ dele: a área não varia entre V_r e o último ponto do patamar, e o Novomodelo lê ali inclinação nula da área (ver `hydros[].evaporation.reference_volumes_hm3[]` de `system/hydros.json`)."
 
 [[output]]
 path = "system/hydro_energy_productivity.parquet"
@@ -2221,7 +2259,7 @@ summary = "Famílias de curvas de nível de jusante por usina (uma linha por seg
 [[output]]
 path = "constraints/hydro_bounds.parquet"
 kind = "parquet"
-when = "somente quando ao menos uma contribuição de limite é produzida (RQ/UH, VE, TI, taxa de enchimento VM, defluência mínima de enchimento DF, faixa de armazenamento por estágio, restrição RE/RHQ/RHV de termo único, canal de desvio de base, ou limite de turbinamento e potência disponível de Itaipu)"
+when = "somente quando ao menos uma contribuição de limite é produzida (RQ/UH, VE, TI, taxa de enchimento VM, defluência mínima de enchimento DF, faixa de armazenamento por estágio, trava do armazenamento de usina a fio d'água cujo `AC` fixa o nível, restrição RE/RHQ/RHV de termo único, canal de desvio de base, ou limite de turbinamento e potência disponível de Itaipu)"
 module = "src/novomodelo_bridge/decomp/converters/bounds.py"
 reads = [
   { file = "dadger", register = "UH" },
@@ -2254,7 +2292,7 @@ reads = [
   { file = "dadgnl", register = "GL" },
   { file = "dadgnl", register = "TG" },
 ]
-summary = "Sobrescritas por (usina, estágio, patamar) dos limites declarados em `system/hydros.json`. Toda contribuição (defluência mínima RQ/UH, faixa de armazenamento por estágio, volume de espera VE, irrigação TI, taxa de enchimento VM, restrições RE/RHQ/RHV de termo único e coeficiente ±1, canal de desvio de base, limite de turbinamento de Itaipu) é interseccionada por eixo (máximo dos pisos, mínimo dos tetos) e cada célula vira uma única linha; um estágio com contribuição por patamar é materializado em uma linha por patamar, sem linha-base. `FT`/`FI` entram só para decidir se uma `RE` tem termo único. Um piso acima do teto: em turbinamento, geração e defluência, ambos ficam como no deck, com o aviso `decomp-bound-floor-above-ceiling` (o DECOMP viola o que for mais barato e o Novomodelo cobra a violação), ou o piso é reduzido ao teto sem diagnóstico dentro da precisão escrita do deck; em armazenamento, cujo piso o Novomodelo impõe como limite do volume da usina, o piso é reduzido ao teto sem diagnóstico dentro dessa precisão e, além dela, a conversão para com `source-field-parse`, nomeando os registros; em vertimento e desvio, que o Novomodelo impõe dos dois lados, a conversão para com `source-field-parse`, nomeando os registros. Um piso mantido assim que também passa do máximo declarado da usina leva só esse aviso, sem `hydro-bounds-floor-above-declared-capacity`."
+summary = "Sobrescritas por (usina, estágio, patamar) dos limites declarados em `system/hydros.json`. Toda contribuição (defluência mínima RQ/UH, faixa de armazenamento por estágio, trava do armazenamento no `volume_referencia`, volume de espera VE, irrigação TI, taxa de enchimento VM, restrições RE/RHQ/RHV de termo único e coeficiente ±1, canal de desvio de base, limite de turbinamento de Itaipu) é interseccionada por eixo (máximo dos pisos, mínimo dos tetos) e cada célula vira uma única linha; um estágio com contribuição por patamar é materializado em uma linha por patamar, sem linha-base. `FT`/`FI` entram só para decidir se uma `RE` tem termo único. Um piso acima do teto: em turbinamento, geração e defluência, ambos ficam como no deck, com o aviso `decomp-bound-floor-above-ceiling` (o DECOMP viola o que for mais barato e o Novomodelo cobra a violação), ou o piso é reduzido ao teto sem diagnóstico dentro da precisão escrita do deck; em armazenamento, cujo piso o Novomodelo impõe como limite do volume da usina, o piso é reduzido ao teto sem diagnóstico dentro dessa precisão e, além dela, a conversão para com `source-field-parse`, nomeando os registros; em vertimento e desvio, que o Novomodelo impõe dos dois lados, a conversão para com `source-field-parse`, nomeando os registros. Um piso mantido assim que também passa do máximo declarado da usina leva só esse aviso, sem `hydro-bounds-floor-above-declared-capacity`."
 
   [[output.field]]
   path = "hydro_id"
@@ -2389,8 +2427,9 @@ summary = "Sobrescritas por (usina, estágio, patamar) dos limites declarados em
     { file = "dadger", register = "CV", item = "codigo_usina" },
     { file = "dadger", register = "CV", item = "tipo" },
     { file = "dadger", register = "CV", item = "coeficiente" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
   ]
-  how = "Piso de armazenamento por estágio, sem patamar: o `volume_minimo` efetivo do estágio quando a faixa efetiva difere do envelope declarado em `system/hydros.json` (um `AC VOLMIN`/`VOLMAX` temporal), e/ou o `limite_inferior` do `LV` de uma RHV de termo único sobre `VARM`, que é relativo ao volume útil e é somado ao piso efetivo do estágio para virar hm³ absoluto. Abaixo do `reservoir.min_storage_hm3` declarado da usina, é elevado a ele, com a nota `hydro-bounds-storage-floor-below-minimum`: o volume não fica abaixo desse mínimo, então a elevação não restringe. O Novomodelo impõe o piso como limite do volume da usina, sem cobrar violação; acima do `reservoir.max_storage_hm3` declarado, ou do teto do estágio, além da precisão escrita do deck (1e-6 relativo), a conversão para com `source-field-parse`, nomeando os registros, e dentro dela o piso é reduzido ao limite sem diagnóstico."
+  how = "Piso de armazenamento por estágio, sem patamar: o `volume_minimo` efetivo do estágio quando a faixa efetiva difere da faixa declarada em `system/hydros.json` (um `AC VOLMIN`/`VOLMAX` temporal, ou a faixa de uma usina reservatório cujo `AC` fixa o nível, estendida aos volumes dos estágios: ver `hydros[].reservoir.min_storage_hm3` de `system/hydros.json`), que num estágio com `AC VOLMIN` igual a `AC VOLMAX` é o volume do nível, igual ao teto, ou, numa usina a fio d'água operada cujo `AC` fixa o nível, no lugar desse piso e em todos os estágios, o `volume_referencia` do `hidr.dat`, igual ao teto (`max_storage_hm3`): uma trava que mantém o armazenamento fixo, como no DECOMP, dentro da faixa declarada para a usina; e/ou o `limite_inferior` do `LV` de uma RHV de termo único sobre `VARM`, que é relativo ao volume útil e é somado ao piso efetivo do estágio para virar hm³ absoluto. Abaixo do `reservoir.min_storage_hm3` declarado da usina, é elevado a ele, com a nota `hydro-bounds-storage-floor-below-minimum`: o volume não fica abaixo desse mínimo, então a elevação não restringe. O Novomodelo impõe o piso como limite do volume da usina, sem cobrar violação; acima do `reservoir.max_storage_hm3` declarado, ou do teto do estágio, além da precisão escrita do deck (1e-6 relativo), a conversão para com `source-field-parse`, nomeando os registros, e dentro dela o piso é reduzido ao limite sem diagnóstico."
 
   [[output.field]]
   path = "max_storage_hm3"
@@ -2408,8 +2447,9 @@ summary = "Sobrescritas por (usina, estágio, patamar) dos limites declarados em
     { file = "dadger", register = "CV", item = "codigo_usina" },
     { file = "dadger", register = "CV", item = "tipo" },
     { file = "dadger", register = "CV", item = "coeficiente" },
+    { file = "dadger", register = "AC", item = "COTVOL" },
   ]
-  how = "Teto de armazenamento por estágio: o `volume_maximo` efetivo do estágio quando difere do envelope; o volume de espera `VE` (percentual do volume útil por estágio, `volume_k` → estágio k−1; um estágio em branco, ou além do registro, lê 0 %, pois o manual não dá padrão, e o teto fica no mínimo do envelope) convertido em hm³ absoluto e emitido só quando fica abaixo do envelope; e o `limite_superior` do `LV` de uma RHV de termo único sobre `VARM`, somado ao piso efetivo do estágio. O menor teto prevalece; acima do `reservoir.max_storage_hm3` declarado da usina, é reduzido ao declarado (a usina não armazena além do reservatório), com o diagnóstico `hydro-bounds-clamped-to-declared-capacity` quando a diferença passa da precisão escrita do deck (1e-6 relativo ao declarado)."
+  how = "Teto de armazenamento por estágio: o `volume_maximo` efetivo do estágio quando a faixa efetiva difere da faixa declarada (ver `min_storage_hm3`) ou, numa usina a fio d'água operada cujo `AC` fixa o nível, no lugar desse teto e em todos os estágios, o `volume_referencia` do `hidr.dat`, igual ao piso (ver a trava em `min_storage_hm3`); o volume de espera `VE` (percentual do volume útil por estágio, `volume_k` → estágio k−1; um estágio em branco, ou além do registro, lê 0 %, pois o manual não dá padrão, e o teto fica no mínimo do envelope) convertido em hm³ absoluto e emitido só quando fica abaixo do envelope; e o `limite_superior` do `LV` de uma RHV de termo único sobre `VARM`, somado ao piso efetivo do estágio. O menor teto prevalece; acima do `reservoir.max_storage_hm3` declarado da usina, é reduzido ao declarado (a usina não armazena além do reservatório), com o diagnóstico `hydro-bounds-clamped-to-declared-capacity` quando a diferença passa da precisão escrita do deck (1e-6 relativo ao declarado)."
 
   [[output.field]]
   path = "min_diversion_m3s"
@@ -3573,7 +3613,7 @@ note = "Arquivo principal de registros do DECOMP. Os registros abaixo são os qu
   [[source.item]]
   register = "RT"
   status = "unread"
-  note = "Retirada das restrições de soleira de vertedouro e de canal de desvio. Não lido; converter exige suprimir o limite correspondente em `hydro_bounds.parquet`."
+  note = "Retirada das restrições de soleira de vertedouro e de canal de desvio. Não há limite a suprimir no caso, porque a soleira não é modelada."
 
   [[source.item]]
   register = "TS"

@@ -11,14 +11,12 @@ the machine entries through :func:`exph_unit_rows`.
 
 All functions are pure (no logging, no I/O) so they can be reused and tested in
 isolation. The module deliberately depends on nothing under
-``novomodelo_bridge.newave.converters`` — the calendar-hours basis is re-implemented locally
-in :func:`month_hours` rather than imported, so a foundation module never pulls a
+``novomodelo_bridge.newave.converters``, so a foundation module never pulls a
 converter into its import graph.
 """
 
 from __future__ import annotations
 
-import calendar
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -27,22 +25,10 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
 
+from novomodelo_bridge.core.calendar_months import month_hours
+
 if TYPE_CHECKING:
     from novomodelo_bridge.newave.horizon import StudyHorizon
-
-
-def month_hours(year: int, month: int) -> float:
-    """Total number of hours in the given calendar month.
-
-    Uses the same calendar-hours basis as
-    ``novomodelo_bridge.newave.converters.temporal._month_hours`` (the basis of record):
-    ``calendar.monthrange(year, month)[1] * 24``. Re-implemented here to keep
-    this foundation module free of any converter dependency.
-
-    A *month* outside 1-12 propagates ``calendar.monthrange``'s ``ValueError``.
-    """
-    days_in_month = calendar.monthrange(year, month)[1]
-    return float(days_in_month * 24)
 
 
 def zeta(year: int, month: int) -> float:

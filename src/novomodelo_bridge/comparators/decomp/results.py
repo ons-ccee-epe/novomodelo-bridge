@@ -18,8 +18,8 @@ Three conventions keep either side from being silently privileged:
   (:func:`_probability_weighted_stage_cost`). novomodelo's side is the
   expectation under the same tree probabilities, so the sides stay comparable.
 - **Storage is compared as useful volume.** The source model reports useful
-  volume; Novomodelo's ``storage_final_hm3`` is absolute, so the registry's
-  ``min_storage_hm3`` is subtracted before comparing.
+  volume; Novomodelo's ``storage_final_hm3`` is absolute, so each plant's
+  :func:`_storage_floors` is subtracted before comparing.
 
 Entities the id map cannot resolve are counted and reported, never dropped in
 silence.
@@ -1647,10 +1647,22 @@ def _operated_hydro_ids(id_map: DecompIdMap) -> dict[int, int]:
     return {code: id_map.hydro_id(code) for code in id_map.operated_hydro_codes}
 
 
-def _storage_floors(metadata: Mapping[int, dict]) -> pl.DataFrame:
-    """Each hydro's ``min_storage_hm3``, the volume DECOMP's useful storage
-    leaves out."""
-    return pl.DataFrame(
+def _storage_floors(
+    frame: pl.DataFrame,
+    metadata: Mapping[int, dict],
+    stage_floors_hm3: Mapping[int, Mapping[int, float]],
+) -> pl.DataFrame:
+    """*frame* with the storage floor (hm³) of each ``(entity_id, stage_id)``
+    row as ``min_storage_hm3``, the volume DECOMP's useful storage leaves out.
+
+    For a plant that ``constraints/hydro_bounds.parquet`` locks at one value on
+    each stage of the study, a value that may change between stages, the floor
+    is the storage locked on the row's stage (*stage_floors_hm3*,
+    :func:`~novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors`),
+    as DECOMP measures useful volume from the locked level; for any other
+    plant it is the entity's ``min_storage_hm3``, else 0.
+    """
+    entity_floors = pl.DataFrame(
         {
             "entity_id": list(metadata.keys()),
             "min_storage_hm3": [
@@ -1658,6 +1670,29 @@ def _storage_floors(metadata: Mapping[int, dict]) -> pl.DataFrame:
             ],
         },
         schema={"entity_id": pl.Int64, "min_storage_hm3": pl.Float64},
+    )
+    locked_floors = pl.DataFrame(
+        [
+            (entity_id, stage_id, floor)
+            for entity_id, stages in stage_floors_hm3.items()
+            for stage_id, floor in stages.items()
+        ],
+        schema={
+            "entity_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "locked_floor_hm3": pl.Float64,
+        },
+        orient="row",
+    )
+    return (
+        frame.join(entity_floors, on="entity_id", how="left")
+        .join(locked_floors, on=["entity_id", "stage_id"], how="left")
+        .with_columns(
+            pl.coalesce("locked_floor_hm3", "min_storage_hm3", pl.lit(0.0)).alias(
+                "min_storage_hm3"
+            )
+        )
+        .drop("locked_floor_hm3")
     )
 
 
@@ -1672,13 +1707,16 @@ def _novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFrame:
     ]
     if not columns:
         return bands
-    floors = _storage_floors(
-        novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir)
-    )
     return (
-        bands.join(floors, on="entity_id", how="left")
+        _storage_floors(
+            bands,
+            novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir),
+            novomodelo_readers.read_novomodelo_stage_storage_floors(
+                novomodelo_output_dir
+            ),
+        )
         .with_columns(
-            (pl.col(column) - pl.col("min_storage_hm3").fill_null(0.0)).alias(column)
+            (pl.col(column) - pl.col("min_storage_hm3")).alias(column)
             for column in columns
         )
         .drop("min_storage_hm3")
@@ -1693,17 +1731,17 @@ def _novomodelo_hydro(
     metadata = novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir)
     names = {i: str(m.get("name", "")) for i, m in metadata.items()}
 
-    if means.is_empty():
+    if means.is_empty() or "storage_final_hm3" not in means.columns or not metadata:
         return means, names
 
-    floors = _storage_floors(metadata)
-    if "storage_final_hm3" not in means.columns or floors.is_empty():
-        return means, names
+    stage_floors = novomodelo_readers.read_novomodelo_stage_storage_floors(
+        novomodelo_output_dir
+    )
     return (
-        means.join(floors, on="entity_id", how="left").with_columns(
-            (
-                pl.col("storage_final_hm3") - pl.col("min_storage_hm3").fill_null(0.0)
-            ).alias("useful_storage_hm3")
+        _storage_floors(means, metadata, stage_floors).with_columns(
+            (pl.col("storage_final_hm3") - pl.col("min_storage_hm3")).alias(
+                "useful_storage_hm3"
+            )
         ),
         names,
     )

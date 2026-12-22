@@ -238,12 +238,34 @@ def read_patamar_fractions(
     return fractions
 
 
+def load_cortesh(path: Path) -> Cortesh:
+    """Read ``cortesh.dat`` with inewave.
+
+    Raises:
+        FieldParseError: the file is not a NEWAVE cut header.
+    """
+    # inewave raises a bare ValueError on a short file and cfinterface an
+    # EncodingWarning on a long one it cannot decode.
+    try:
+        return Cortesh.read(str(path))
+    except (ValueError, EncodingWarning) as exc:
+        reason = str(exc).rstrip(".")
+        raise FieldParseError(
+            f"cortesh.dat cannot be read as a NEWAVE cut header: {reason}.",
+            path=str(path),
+        ) from exc
+
+
 def patamar_fractions_at(
     path: Path | None,
 ) -> dict[tuple[int, int], tuple[float, ...]] | None:
     """:func:`read_patamar_fractions` of the ``cortesh.dat`` at *path*;
-    ``None`` without one."""
-    return None if path is None else read_patamar_fractions(Cortesh.read(str(path)))
+    ``None`` without one.
+
+    Raises:
+        FieldParseError: the file is not a NEWAVE cut header.
+    """
+    return None if path is None else read_patamar_fractions(load_cortesh(path))
 
 
 def read_cortesh(path: Path) -> CortesHeader:
@@ -259,13 +281,14 @@ def read_cortesh(path: Path) -> CortesHeader:
     fictitious (accounting-only) plants from the returned
     ``n_plants``/``plant_codes``.
 
-    Raises ``ValueError`` if the deck's own ``estagio_individualizado_inicial``
+    Raises ``FieldParseError`` if the file is not a NEWAVE cut header, and
+    ``ValueError`` if the deck's own ``estagio_individualizado_inicial``
     stage is not itself within the declared individualized band (not
     expected from a valid deck; defensive), or if the retained
     non-fictitious ``indice_usina`` values are not unique and within
     ``1..numero_maximo_uhes``.
     """
-    cortesh = Cortesh.read(str(path))
+    cortesh = load_cortesh(path)
     return _build_header(
         cortesh, boundary_stage=cortesh.estagio_individualizado_inicial
     )

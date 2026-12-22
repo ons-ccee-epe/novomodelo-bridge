@@ -23,6 +23,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     StageCutPool,
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
+from tests.dessem.conftest import declaring_gnl_plants
 
 runner = CliRunner()
 
@@ -128,7 +129,8 @@ class TestExportDessemCli:
         """Test dessem command help."""
         result = runner.invoke(app, ["export", "dessem", "--help"])
         assert result.exit_code == 0
-        assert "DECOMP_DIR" in result.stdout
+        usage = result.stdout.index("DECOMP_DIR")
+        assert usage < result.stdout.index("CASE_DIR", usage)
         assert "--revision" not in result.stdout
         assert "--hydro-codes" not in result.stdout
         assert "--output" in result.stdout
@@ -311,6 +313,86 @@ class TestExportDessemCli:
 
         assert result.exit_code == 0
 
+    def test_folder_with_only_infofcf_needs_force(
+        self,
+        synthetic_case_dir: Path,
+        deck_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "output"
+        output_dir.mkdir()
+        earlier = output_dir / "infofcf.dat"
+        earlier.write_bytes(b"earlier")
+
+        refused = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
+
+        assert refused.exit_code == 1
+        [diagnostic] = json.loads(refused.stdout)["diagnostics"]
+        assert diagnostic["code"] == "output-exists"
+        assert diagnostic["summary"] == f"'{output_dir}' already holds infofcf.dat."
+        assert "--force" in diagnostic["remediation"]
+        assert earlier.read_bytes() == b"earlier"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+        ) as read:
+            read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
+            forced = runner.invoke(
+                app,
+                [
+                    "export",
+                    "dessem",
+                    str(deck_dir),
+                    str(synthetic_case_dir),
+                    "--output",
+                    str(output_dir),
+                    "--force",
+                ],
+            )
+
+        assert forced.exit_code == 0
+        assert not earlier.exists()
+
+    def test_folder_with_only_ptoper_needs_force(
+        self,
+        synthetic_case_dir: Path,
+        deck_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "output"
+        output_dir.mkdir()
+        earlier = output_dir / "ptoper.dat"
+        earlier.write_bytes(b"earlier")
+
+        refused = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
+
+        assert refused.exit_code == 1
+        [diagnostic] = json.loads(refused.stdout)["diagnostics"]
+        assert diagnostic["code"] == "output-exists"
+        assert diagnostic["summary"] == f"'{output_dir}' already holds ptoper.dat."
+        assert "--force" in diagnostic["remediation"]
+        assert earlier.read_bytes() == b"earlier"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+        ) as read:
+            read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
+            forced = runner.invoke(
+                app,
+                [
+                    "export",
+                    "dessem",
+                    str(deck_dir),
+                    str(synthetic_case_dir),
+                    "--output",
+                    str(output_dir),
+                    "--force",
+                ],
+            )
+
+        assert forced.exit_code == 0
+        assert not earlier.exists()
+
     def test_default_output_dir(
         self,
         synthetic_case_dir: Path,
@@ -467,6 +549,87 @@ class TestExportDessemCli:
         assert [d["code"] for d in errors] == ["dessem-fcf-export-failed"]
         assert errors[0]["summary"] == "no checkpoint here"
 
+    def test_json_without_simulation_is_ok_with_a_warning(
+        self,
+        synthetic_case_dir: Path,
+        deck_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        output_dir = tmp_path / "output"
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+        ) as read:
+            read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
+            result = self._invoke_json(deck_dir, synthetic_case_dir, output_dir)
+
+        assert result.exit_code == 0
+        verdict = json.loads(result.stdout)
+        assert verdict["status"] == "ok"
+        assert verdict["summary"] == {"output_dir": str(output_dir), "revision": "rv0"}
+        [unwritten] = [
+            d
+            for d in verdict["diagnostics"]
+            if d["code"] == "dessem-fcf-infofcf-unwritten"
+        ]
+        assert unwritten["severity"] == "warning"
+        assert not (output_dir / "infofcf.dat").exists()
+
+    def test_json_infofcf_failure_emits_one_error_verdict(
+        self,
+        simulated_case_dir: Path,
+        deck_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        with (
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+            ) as read,
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_infofcf",
+                side_effect=OSError("no space left on device"),
+            ),
+        ):
+            read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
+            result = self._invoke_json(
+                deck_dir, simulated_case_dir, tmp_path / "output"
+            )
+
+        assert result.exit_code == 1
+        verdict = json.loads(result.stdout)
+        assert verdict["status"] == "error"
+        errors = [d for d in verdict["diagnostics"] if d["severity"] == "error"]
+        assert [d["code"] for d in errors] == ["dessem-fcf-export-failed"]
+        assert errors[0]["summary"] == "no space left on device"
+        assert errors[0]["notes"] == ["Failed step: write infofcf.dat"]
+
+    def test_json_ptoper_failure_emits_one_error_verdict(
+        self,
+        simulated_case_dir: Path,
+        deck_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        with (
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy"
+            ) as read,
+            patch(
+                "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_ptoper",
+                side_effect=OSError("no space left on device"),
+            ),
+        ):
+            read.return_value = PolicyCheckpoint(_make_manifest(), _make_pools_dict())
+            result = self._invoke_json(
+                deck_dir, simulated_case_dir, tmp_path / "output"
+            )
+
+        assert result.exit_code == 1
+        verdict = json.loads(result.stdout)
+        assert verdict["status"] == "error"
+        errors = [d for d in verdict["diagnostics"] if d["severity"] == "error"]
+        assert [d["code"] for d in errors] == ["dessem-fcf-export-failed"]
+        assert errors[0]["summary"] == "no space left on device"
+        assert errors[0]["notes"] == ["Failed step: write ptoper.dat"]
+
     def test_json_input_read_failure_emits_export_failed(
         self,
         synthetic_case_dir: Path,
@@ -505,6 +668,28 @@ class TestExportDessemCli:
         [error] = verdict["diagnostics"]
         assert error["code"] == "source-field-parse"
         assert error["summary"].startswith("hidr.dat holds no hydro plant records")
+
+    def test_json_gnl_deck_without_cortesh_is_a_missing_source(
+        self, decomp_mini_deck: Path, synthetic_case_dir: Path, tmp_path: Path
+    ) -> None:
+        with declaring_gnl_plants():
+            result = self._invoke_json(
+                decomp_mini_deck, synthetic_case_dir, tmp_path / "output"
+            )
+
+        assert result.exit_code == 1
+        verdict = json.loads(result.stdout)
+        [error] = verdict["diagnostics"]
+        assert error["code"] == "source-file-missing"
+        assert "GNL plants but no cortesh.dat" in error["summary"]
+        assert "field: FC NEWV21" in error["notes"]
+        assert error["remediation"] == (
+            "Copy the cortesh.dat of the NEWAVE run whose cuts the deck uses to "
+            "where the FC NEWV21 record of the dadger points, relative to the "
+            "deck folder, then run this command again. The file comes with the "
+            "NEWAVE cuts, and ONS's DECOMP zip does not include it."
+        )
+        assert not (tmp_path / "output").exists()
 
     def test_json_output_path_that_is_a_file_emits_export_failed(
         self, synthetic_case_dir: Path, deck_dir: Path, tmp_path: Path

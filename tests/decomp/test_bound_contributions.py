@@ -55,7 +55,10 @@ from novomodelo_bridge.decomp.converters.bounds import (
     convert_hydro_bounds,
     convert_storage_bounds,
 )
-from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+from novomodelo_bridge.decomp.converters.cadastro import (
+    EffectiveCadastro,
+    stage_level_volumes,
+)
 from novomodelo_bridge.decomp.converters.network import (
     convert_pumping_stations,
     pumping_station_codes,
@@ -190,7 +193,10 @@ class TestContributionNativeReturnTypes:
         )
 
         contributions = convert_storage_bounds(
-            _case(_StubDadger(), calendar), id_map, effective=effective
+            _case(_StubDadger(), calendar),
+            id_map,
+            effective=effective,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
         )
 
         assert isinstance(contributions, list)
@@ -1029,7 +1035,10 @@ class TestByteIdenticalRegression:
                 _case(_rq_dadger([50.0]), calendar), id_map, effective=effective
             ),
             *convert_storage_bounds(
-                _case(_StubDadger(), calendar), id_map, effective=effective
+                _case(_StubDadger(), calendar),
+                id_map,
+                effective=effective,
+                stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
             ),
         ]
         thermal_bounds = convert_thermal_bounds(

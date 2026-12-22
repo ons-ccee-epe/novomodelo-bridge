@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
+import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -217,6 +218,106 @@ def write_stages_json(
     return path
 
 
+def write_infofcf_simulation(
+    case_dir: Path,
+    *,
+    scenarios: Sequence[int],
+    stage_blocks: dict[int, list[tuple[int, float]]],
+    bus_ids: Sequence[int],
+    gnl_thermal_ids: Sequence[int],
+    spot_price: Callable[[int, int, int, int], float],
+    generation: Callable[[int, int, int, int], float],
+    probabilities: Sequence[float] | None = None,
+    lanes: Sequence[tuple[int, date, date]] = (),
+    decision: Callable[[int, int], float] = lambda _scenario, _thermal: 0.0,
+) -> Path:
+    """Write a simulation with a price per bus and a generation per GNL thermal
+    for every scenario, stage and block, and return the case's ``output/``.
+
+    *stage_blocks* is as in :func:`write_stages_json` and matches the case's
+    ``stages.json``, which the caller writes. *spot_price* and
+    *generation* take ``(scenario, stage, block, entity)``. *probabilities*
+    follow *scenarios*, and are null when omitted. Each ``(thermal, start,
+    end)`` of *lanes* gets, in every scenario, an anticipated lane decided in
+    the first stage for that delivery, of ``decision(scenario, thermal)`` MW.
+    """
+    output = case_dir / "output"
+    grid = [
+        (stage_id, block_id)
+        for stage_id, blocks in stage_blocks.items()
+        for block_id, _ in blocks
+    ]
+    for scenario in scenarios:
+        write_sim_entity_partition(
+            output,
+            "buses",
+            scenario,
+            [
+                {
+                    "stage_id": stage_id,
+                    "block_id": block_id,
+                    "bus_id": bus_id,
+                    "spot_price": spot_price(scenario, stage_id, block_id, bus_id),
+                }
+                for stage_id, block_id in grid
+                for bus_id in bus_ids
+            ],
+        )
+        write_sim_entity_partition(
+            output,
+            "thermals",
+            scenario,
+            [
+                {
+                    "stage_id": stage_id,
+                    "block_id": block_id,
+                    "thermal_id": thermal_id,
+                    "generation_mw": generation(
+                        scenario, stage_id, block_id, thermal_id
+                    ),
+                    "is_anticipated": True,
+                }
+                for stage_id, block_id in grid
+                for thermal_id in gnl_thermal_ids
+            ],
+        )
+        if lanes:
+            write_sim_entity_partition(
+                output,
+                "anticipated_lanes",
+                scenario,
+                [
+                    {
+                        "stage_id": min(stage_blocks),
+                        "node_id": 0,
+                        "thermal_id": thermal_id,
+                        "deposited_decision_mw": decision(scenario, thermal_id),
+                        "carried_committed_mw": decision(scenario, thermal_id),
+                        "delivery_start_date": start,
+                        "delivery_end_date": end,
+                    }
+                    for thermal_id, start, end in lanes
+                ],
+            )
+    _write_json(
+        output / "simulation" / "metadata.json",
+        {"status": "complete", "scenarios": {"failed": 0}},
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "scenario_id": pa.array(scenarios, type=pa.int32()),
+                "probability": pa.array(
+                    [None] * len(scenarios) if probabilities is None else probabilities,
+                    type=pa.float64(),
+                ),
+            }
+        ),
+        output / "simulation" / "scenario_summary.parquet",
+    )
+    return output
+
+
 def write_entity_bus_json(
     case_dir: Path, entity: str, entries: list[dict[str, int]]
 ) -> Path:
@@ -230,6 +331,30 @@ def write_minimal_hydros_json(case_dir: Path, hydros: list[dict[str, object]]) -
     """Write a minimal ``system/hydros.json`` (physics fields only, no bus)."""
     path = case_dir / "system" / "hydros.json"
     _write_json(path, {"hydros": hydros})
+    return path
+
+
+def write_storage_bounds(
+    case_dir: Path,
+    rows: list[tuple[int, int, int | None, float, float]],
+) -> Path:
+    """Write ``constraints/hydro_bounds.parquet`` with *rows*
+    ``(hydro_id, stage_id, block_id, min_storage_hm3, max_storage_hm3)`` and
+    return its path; ``block_id`` is null on a stage-level storage row.
+    """
+    path = case_dir / "constraints" / "hydro_bounds.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        rows,
+        schema={
+            "hydro_id": pl.Int32,
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "min_storage_hm3": pl.Float64,
+            "max_storage_hm3": pl.Float64,
+        },
+        orient="row",
+    ).write_parquet(path)
     return path
 
 

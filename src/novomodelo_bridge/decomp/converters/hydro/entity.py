@@ -52,8 +52,8 @@ from novomodelo_bridge.core.productivity import (
 from novomodelo_bridge.decomp import plants
 from novomodelo_bridge.decomp.converters.cadastro import (
     EVAPORATION_MONTH_COLUMNS,
+    declared_storage_range,
     effective_storage_range,
-    storage_envelope,
 )
 from novomodelo_bridge.decomp.converters.hydro.bounds import (
     _ITAIPU_CODE,
@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.cadastro import (
         EffectiveCadastro,
+        StageVolumes,
     )
     from novomodelo_bridge.decomp.converters.hydro.turbine_limit import TurbineLimits
     from novomodelo_bridge.decomp.converters.tailrace_flow import TailraceFlowEntry
@@ -413,6 +414,8 @@ class _HydroContext:
     op_date: str
     evaporation_codes: set[int]
     stage_months: tuple[int, ...]
+    stage_volumes: StageVolumes
+    evaporation_volumes: Mapping[int, Mapping[int, float]]
     evaporation_references: dict[int, float] | None
     travel_time_hours: dict[int, float] | None
     fpha_codes: set[int] | None
@@ -431,6 +434,8 @@ def _hydro_context(
     fpha_codes: set[int] | None,
     tailrace_flows: Mapping[int, TailraceFlowEntry] | None,
     filling: DeckFilling | None,
+    stage_volumes: StageVolumes,
+    evaporation_volumes: Mapping[int, Mapping[int, float]],
 ) -> _HydroContext:
     """Read the operated plants' ``UH`` minimum outflows and spill ceilings,
     and every converted plant's evaporation flag (and, for Itaipu, the
@@ -479,6 +484,8 @@ def _hydro_context(
         op_date=case.start_date.isoformat(),
         evaporation_codes=evaporation_codes,
         stage_months=tuple(stage.start_date.month for stage in case.calendar),
+        stage_volumes=stage_volumes,
+        evaporation_volumes=evaporation_volumes,
         evaporation_references=evaporation_references,
         travel_time_hours=travel_time_hours,
         fpha_codes=fpha_codes,
@@ -666,10 +673,14 @@ def _fpha_fields(code: int, effective: EffectiveCadastro) -> dict:
 
 
 class _PlantEntry(NamedTuple):
-    """A plant's ``hydros.json`` entry, whether ``storage_envelope``
+    """A plant's ``hydros.json`` entry, whether :func:`declared_storage_range`
     collapsed its run-of-river registry band to the reference volume, and the
     rows it adds to :func:`convert_hydros`'s capped-FPHA-efficiency,
-    invalid-cascade-link and held-storage reports."""
+    invalid-cascade-link and held-storage reports.
+
+    A plant of :attr:`EffectiveCadastro.stage_level_codes` is never collapsed:
+    :func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`
+    holds its storage."""
 
     entry: dict
     runofriver_collapsed: bool
@@ -690,7 +701,9 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
     downstream, invalid_link = _cascade_walk(
         effective, code, context.converted_codes, 0
     )
-    min_storage_hm3, max_storage_hm3 = storage_envelope(effective, code)
+    stage_level = code in effective.stage_level_codes
+    declared_range = declared_storage_range(effective, code, context.stage_volumes)
+    min_storage_hm3, max_storage_hm3 = declared_range
     held_storage: HeldStorage | None = None
     if dormant:
         deck_minimum_hm3 = min_storage_hm3
@@ -699,9 +712,11 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
             held_storage = HeldStorage(
                 code, name, plants.NW_STORAGE_HM3, deck_minimum_hm3
             )
-    runofriver_collapsed = str(hreg.get("tipo_regulacao", "")).strip() == "D" and float(
-        hreg["volume_minimo"]
-    ) != float(hreg["volume_maximo"])
+    runofriver_collapsed = (
+        not stage_level
+        and str(hreg.get("tipo_regulacao", "")).strip() == "D"
+        and float(hreg["volume_minimo"]) != float(hreg["volume_maximo"])
+    )
     unit_groups, max_turbined, max_generation = _unit_groups(
         code, hreg, name, context, id_map
     )
@@ -759,8 +774,22 @@ def _hydro_entry(code: int, context: _HydroContext, id_map: DecompIdMap) -> _Pla
         if evaporation_mm is not None:
             evaporation: dict = {"coefficients_mm": evaporation_mm}
             references = context.evaporation_references
-            if references is not None and code in references:
-                evaporation["reference_volumes_hm3"] = [references[code]] * 12
+            reference = None if references is None else references.get(code)
+            if stage_level:
+                # TRACKED NOVOMODELO-GAP (C58): novomodelo reads one evaporation
+                # reference volume per calendar month, so a plant whose AC sets
+                # its level evaporates at the hours-weighted mean of the volumes
+                # of the stages that start in the month; a note of
+                # decomp-ac-cotvol-held-levels says so.
+                if reference is None:
+                    reference = float(effective.base.loc[code, "volume_referencia"])
+                reference = min(max(reference, declared_range[0]), declared_range[1])
+                monthly = context.evaporation_volumes[code]
+                evaporation["reference_volumes_hm3"] = [
+                    monthly.get(month, reference) for month in range(1, 13)
+                ]
+            elif reference is not None:
+                evaporation["reference_volumes_hm3"] = [reference] * 12
             entry["evaporation"] = evaporation
     if code in context.max_spillage_by_code:
         entry["spillage"] = {
@@ -866,6 +895,8 @@ def convert_hydros(
     fpha_codes: set[int] | None = None,
     tailrace_flows: Mapping[int, TailraceFlowEntry] | None = None,
     filling: DeckFilling | None = None,
+    stage_volumes: StageVolumes,
+    evaporation_volumes: Mapping[int, Mapping[int, float]],
 ) -> dict:
     """Build ``hydros.json`` for the converted plants: the operated ones and
     the plants marked ``NW``, which enter after the horizon.
@@ -911,6 +942,18 @@ def convert_hydros(
     horizon end when the plant enters past the case. ``None`` converts no plant as
     filling.
 
+    *stage_volumes* are
+    :func:`~novomodelo_bridge.decomp.converters.cadastro.stage_level_volumes`,
+    and *evaporation_volumes* their plants' ``{calendar month: hm³}``
+    evaporation reference volumes, the floats
+    :func:`~novomodelo_bridge.decomp.converters.fpha.convert_hydro_geometry`
+    writes as plateau rows. A plant of :attr:`EffectiveCadastro.stage_level_codes`
+    with evaporation reads its volume in each month that has one; in every
+    other month it reads the ``EV`` reference volume, or
+    ``volume_referencia`` without an ``EV`` linear model, limited to the range
+    its ``reservoir`` block declares (:func:`declared_storage_range`), outside
+    which novomodelo refuses a monthly volume.
+
     ``max_generation_mw`` is the installed (un-derated, ``TEIF``/``IP``-free)
     max-over-stages envelope of the AC-adjusted rated unit-power sum,
     sourced per stage from *effective*'s machine-set view
@@ -942,12 +985,14 @@ def convert_hydros(
     Elo delivers directly and the ``carga_ande`` load nets in
     (:func:`~novomodelo_bridge.decomp.pipeline._convert_scenarios`). This
     relocation is unconditional whenever Itaipu is operated. The entity
-    ``reservoir`` block is the plant's
-    outer per-stage storage envelope (:func:`storage_envelope`), so
-    per-stage bound overrides
+    ``reservoir`` block is :func:`declared_storage_range`, so per-stage bound
+    overrides
     (:func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
-    always sit inside it. Per-family ``AC`` coverage is reported by
-    ``check decomp`` (:mod:`novomodelo_bridge.decomp.preflight`), not logged here.
+    always sit inside it, and for a plant of
+    :attr:`EffectiveCadastro.stage_level_codes` it reaches every stage volume,
+    since novomodelo clamps the FPHA fitting window to it. Per-family ``AC``
+    coverage is reported by ``check decomp``
+    (:mod:`novomodelo_bridge.decomp.preflight`), not logged here.
     """
     _refuse_unsupported_dormant_plants(case, id_map, effective)
     context = _hydro_context(
@@ -959,6 +1004,8 @@ def convert_hydros(
         fpha_codes=fpha_codes,
         tailrace_flows=tailrace_flows,
         filling=filling,
+        stage_volumes=stage_volumes,
+        evaporation_volumes=evaporation_volumes,
     )
     hydros: list[dict] = []
     n_runofriver_collapsed = 0
@@ -972,7 +1019,11 @@ def convert_hydros(
         plant = _hydro_entry(code, context, id_map)
         hydros.append(plant.entry)
         evaporation_varies_rows.extend(plant.evaporation_varies_rows)
-        if "evaporation" in plant.entry and context.evaporation_references is None:
+        if (
+            "evaporation" in plant.entry
+            and context.evaporation_references is None
+            and code not in effective.stage_level_codes
+        ):
             outside_lp_rows.append([code, plant.entry["name"]])
         if plant.runofriver_collapsed:
             n_runofriver_collapsed += 1
@@ -1007,8 +1058,10 @@ def convert_hydros(
         emit(_evaporation_varies_diagnostic(evaporation_varies_rows), logger=_LOG)
     if outside_lp_rows:
         # TRACKED NOVOMODELO-GAP (C43): novomodelo has no evaporation computed
-        # outside the LP at each stage's initial storage, so these plants keep
-        # the linear model at novomodelo's default reference volume.
+        # outside the LP at each stage's initial storage, so the listed plants
+        # keep the linear model at novomodelo's default reference volume. A
+        # plant whose AC sets its level is left out: it is linearized at its
+        # monthly level.
         emit(_evaporation_outside_lp_diagnostic(outside_lp_rows), logger=_LOG)
 
     return {

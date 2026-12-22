@@ -716,6 +716,10 @@ def _render_deficit_excess(data: DashboardData) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _vol_min_at(meta: dict, stage: int) -> float:
+    return float(meta.get("vol_min_by_stage", {}).get(stage, meta.get("vol_min", 0)))
+
+
 def _hydro_stage_values(
     data: DashboardData, columns: list[str], *, weighted: bool = False
 ) -> pl.LazyFrame:
@@ -752,11 +756,8 @@ def _sum_or_null(column: str) -> pl.Expr:
 
 
 def _system_storage_pct_fig(data: DashboardData) -> go.Figure:
-    """System storage as % of total useful volume: p10/p50/p90 lines per stage."""
-    total_vol_max = sum(float(m.get("vol_max", 0)) for m in data.hydro_meta.values())
-    total_vol_min = sum(float(m.get("vol_min", 0)) for m in data.hydro_meta.values())
-    total_useful = total_vol_max - total_vol_min
-
+    """System storage as % of each stage's total useful volume: p10/p50/p90
+    lines per stage."""
     try:
         sys_stor = (
             _hydro_stage_values(data, ["storage_final_hm3"])
@@ -768,13 +769,21 @@ def _system_storage_pct_fig(data: DashboardData) -> go.Figure:
     except (pl.exceptions.ColumnNotFoundError, KeyError):
         sys_stor = pl.DataFrame()
 
+    stage_ids = [] if sys_stor.is_empty() else sys_stor["stage_id"].unique().to_list()
+    total_vol_max = sum(float(m.get("vol_max", 0)) for m in data.hydro_meta.values())
+    floor = {
+        s: sum(_vol_min_at(m, s) for m in data.hydro_meta.values()) for s in stage_ids
+    }
+    useful = {s: total_vol_max - f for s, f in floor.items()}
+
     sys_fig = go.Figure()
-    if not sys_stor.is_empty() and total_useful > 0:
+    if any(u > 0 for u in useful.values()):
         df_sys = sys_stor.to_pandas()
-        # Convert to % of useful volume
+        stage_floor = df_sys["stage_id"].map(floor)
+        stage_useful = df_sys["stage_id"].map(useful)
         df_sys["_pct"] = (
-            (df_sys["storage_final_hm3"] - total_vol_min) / total_useful * 100.0
-        )
+            (df_sys["storage_final_hm3"] - stage_floor) / stage_useful * 100.0
+        ).where(stage_useful > 0, 0.0)
         pct = compute_percentiles(
             df_sys, ["stage_id"], "_pct", weights=data.scenario_weights
         )
@@ -824,29 +833,25 @@ def _system_storage_pct_fig(data: DashboardData) -> go.Figure:
 
 
 def _bus_useful_volumes(
-    data: DashboardData,
-) -> tuple[dict[int, float], dict[int, float]]:
-    """Per-bus ``(useful volume, vol_min)`` totals in hm³ over the bus's hydros."""
-    bus_useful_vol: dict[int, float] = {}
-    bus_vol_min: dict[int, float] = {}
+    data: DashboardData, stage_ids: list[int]
+) -> tuple[dict[int, dict[int, float]], dict[int, dict[int, float]]]:
+    """Per-bus ``(useful volume, floor)`` totals in hm³ over the bus's hydros at
+    each of *stage_ids*, as ``{bus_id: {stage_id: hm³}}``."""
+    bus_useful_vol: dict[int, dict[int, float]] = {}
+    bus_vol_min: dict[int, dict[int, float]] = {}
     for hid, bus_id in data.hydro_bus_map.items():
-        if bus_id not in bus_useful_vol:
-            bus_useful_vol[bus_id] = 0.0
-            bus_vol_min[bus_id] = 0.0
         meta = data.hydro_meta.get(hid, {})
         vol_max = float(meta.get("vol_max", 0))
-        vol_min = float(meta.get("vol_min", 0))
-        bus_useful_vol[bus_id] += vol_max - vol_min
-        bus_vol_min[bus_id] += vol_min
+        useful = bus_useful_vol.setdefault(bus_id, {})
+        floor = bus_vol_min.setdefault(bus_id, {})
+        for stage in stage_ids:
+            vol_min = _vol_min_at(meta, stage)
+            useful[stage] = useful.get(stage, 0.0) + vol_max - vol_min
+            floor[stage] = floor.get(stage, 0.0) + vol_min
     return bus_useful_vol, bus_vol_min
 
 
-def _bus_storage_pct_fig(
-    data: DashboardData,
-    active_bus_ids: list[int],
-    bus_useful_vol: dict[int, float],
-    bus_vol_min: dict[int, float],
-) -> go.Figure:
+def _bus_storage_pct_fig(data: DashboardData, active_bus_ids: list[int]) -> go.Figure:
     """Per-bus storage as % of useful volume, one subplot per bus, or a no-data figure."""
     try:
         hbus_df = pl.DataFrame(
@@ -886,18 +891,18 @@ def _bus_storage_pct_fig(
         all_stages = sorted(bus_stor["stage_id"].unique().to_list())
         xlabels = stage_x_labels(all_stages, data.stage_labels)
         xdates = stage_x_dates(all_stages, data.stage_dates)
+        bus_useful_vol, bus_vol_min = _bus_useful_volumes(data, all_stages)
 
         for idx, bus_id in enumerate(active_bus_ids):
             row = idx // n_cols_bus + 1
             col = idx % n_cols_bus + 1
             sub = bus_stor.filter(pl.col("bus_id") == bus_id).to_pandas()
-            useful_vol = bus_useful_vol.get(bus_id, 0.0)
-            vmin = bus_vol_min.get(bus_id, 0.0)
+            useful_vol = sub["stage_id"].map(bus_useful_vol.get(bus_id, {}))
+            vmin = sub["stage_id"].map(bus_vol_min.get(bus_id, {}))
             sub = sub.copy()
-            if useful_vol > 0.0:
-                sub["_pct"] = (sub["storage_final_hm3"] - vmin) / useful_vol * 100.0
-            else:
-                sub["_pct"] = 0.0
+            sub["_pct"] = (
+                (sub["storage_final_hm3"] - vmin) / useful_vol * 100.0
+            ).where(useful_vol > 0.0, 0.0)
 
             pct = compute_percentiles(
                 sub, ["stage_id"], "_pct", weights=data.scenario_weights
@@ -926,13 +931,12 @@ def _bus_storage_pct_fig(
 def _render_reservoir_storage(data: DashboardData) -> str:
     """Build system aggregate storage trajectory and per-bus storage % charts.
 
-    Left chart: sum of ``storage_final_hm3`` across all hydros per stage,
-    with mean+p50+p10-p90 band and horizontal reference lines for total
-    system ``vol_min`` / ``vol_max`` from ``data.hydro_meta``.
+    Left chart: sum of ``storage_final_hm3`` across all hydros per stage, as
+    p10/p50/p90 percentages of the system useful volume at that stage.
 
     Right chart: per-bus storage as percentage of useful volume
-    (``vol_max - vol_min`` for hydros in that bus), one subplot per
-    non-fictitious bus that has hydros.
+    (``vol_max`` less the stage floor, over the hydros in that bus), one
+    subplot per non-fictitious bus that has hydros.
 
     Args:
         data: Full :class:`~novomodelo_bridge.dashboard.data.DashboardData` instance.
@@ -944,9 +948,9 @@ def _render_reservoir_storage(data: DashboardData) -> str:
     bus_ids = sorted(data.non_fictitious_bus_ids)
     sys_fig = _system_storage_pct_fig(data)
 
-    bus_useful_vol, bus_vol_min = _bus_useful_volumes(data)
-    active_bus_ids = [b for b in bus_ids if b in bus_useful_vol]
-    bus_fig = _bus_storage_pct_fig(data, active_bus_ids, bus_useful_vol, bus_vol_min)
+    hydro_bus_ids = set(data.hydro_bus_map.values())
+    active_bus_ids = [b for b in bus_ids if b in hydro_bus_ids]
+    bus_fig = _bus_storage_pct_fig(data, active_bus_ids)
     n_buses = len(active_bus_ids)
 
     sys_card = make_chart_card(

@@ -51,6 +51,8 @@ from tests.novomodelo_output_builders import (
     corrupt_file,
     write_corrupt_parquet,
     write_monthly_stage_seasons,
+    write_stages_json,
+    write_storage_bounds,
 )
 
 # ---------------------------------------------------------------------------
@@ -449,6 +451,48 @@ def test_load_hydro_metadata_extracts_fields(tmp_path: Path) -> None:
     assert result[0]["max_gen_mw"] == pytest.approx(11000.0)
     assert result[0]["max_turbined"] == pytest.approx(150000.0)
     assert result[0]["productivity"] == pytest.approx(0.08)
+
+
+def _write_wide_range_plant_case(case_dir: Path) -> None:
+    """Plant 0 declares 100-5000 hm³ over stages 0-2."""
+    _write_json(
+        case_dir / "system" / "hydros.json",
+        {
+            "hydros": [
+                hydro_with_group(
+                    0,
+                    1,
+                    reservoir={"min_storage_hm3": 100.0, "max_storage_hm3": 5000.0},
+                )
+            ]
+        },
+    )
+    write_stages_json(case_dir, {stage: [(0, 1.0)] for stage in range(3)})
+
+
+def test_load_hydro_metadata_takes_each_locked_stage_storage_as_its_floor(
+    tmp_path: Path,
+) -> None:
+    _write_wide_range_plant_case(tmp_path)
+    write_storage_bounds(
+        tmp_path, [(0, stage, None, 5000.0, 5000.0) for stage in range(3)]
+    )
+
+    result = load_hydro_metadata(tmp_path)
+
+    assert result[0]["vol_min"] == 100.0
+    assert result[0]["vol_min_by_stage"] == {0: 5000.0, 1: 5000.0, 2: 5000.0}
+
+
+def test_load_hydro_metadata_without_storage_bounds_keeps_the_entity_minimum(
+    tmp_path: Path,
+) -> None:
+    _write_wide_range_plant_case(tmp_path)
+
+    result = load_hydro_metadata(tmp_path)
+
+    assert result[0]["vol_min"] == 100.0
+    assert result[0]["vol_min_by_stage"] == {}
 
 
 def test_load_hydro_metadata_missing_file_returns_empty(tmp_path: Path) -> None:

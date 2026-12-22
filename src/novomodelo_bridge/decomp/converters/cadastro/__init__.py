@@ -1,7 +1,8 @@
 """AC-override ingestion, the per-stage-effective cadastro view, and its findings.
 
 Thin facade — defines nothing itself; re-exports the public API from
-:mod:`.stage_resolution`, :mod:`.overrides`, :mod:`.effective`, :mod:`.findings`.
+:mod:`.stage_resolution`, :mod:`.overrides`, :mod:`.effective`, :mod:`.findings`,
+:mod:`.stage_volume`.
 """
 
 from __future__ import annotations
@@ -14,6 +15,12 @@ from novomodelo_bridge.decomp.converters.cadastro.effective import (
 )
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
     EffectiveCadastro as EffectiveCadastro,
+)
+from novomodelo_bridge.decomp.converters.cadastro.effective import (
+    StageLevelExclusion as StageLevelExclusion,
+)
+from novomodelo_bridge.decomp.converters.cadastro.effective import (
+    base_polynomial as base_polynomial,
 )
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
     build_effective_cadastro as build_effective_cadastro,
@@ -44,6 +51,9 @@ from novomodelo_bridge.decomp.converters.cadastro.findings import (
 )
 from novomodelo_bridge.decomp.converters.cadastro.findings import (
     ac_registers_present as ac_registers_present,
+)
+from novomodelo_bridge.decomp.converters.cadastro.findings import (
+    stage_level_findings as stage_level_findings,
 )
 from novomodelo_bridge.decomp.converters.cadastro.findings import (
     topology_varies_diagnostic as topology_varies_diagnostic,
@@ -86,4 +96,28 @@ from novomodelo_bridge.decomp.converters.cadastro.overrides import (
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_resolution import (
     resolve_effective_stage as resolve_effective_stage,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    COTA_TOLERANCE_M as COTA_TOLERANCE_M,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    StageVolume as StageVolume,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    StageVolumes as StageVolumes,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    declared_storage_range as declared_storage_range,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    monthly_reference_volumes as monthly_reference_volumes,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    plant_stage_volumes as plant_stage_volumes,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    resolve_stage_volume as resolve_stage_volume,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    stage_level_volumes as stage_level_volumes,
 )

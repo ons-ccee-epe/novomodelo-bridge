@@ -23,6 +23,10 @@ The ``EZ`` limit caps a volume, ``min(V, EZ·Vu)``, which an affine constraint
 cannot carry: each share counts the whole volume and only its maximum stored
 energy is capped. :func:`ez_cap_unmodeled_stages` names the stages where that
 differs from the source model.
+
+A share's useful volume and maximum stored energy follow the one storage range
+``hydros.json`` declares, so a reservoir held at one volume X on every stage,
+declared as ``[X, X]``, stores no energy.
 """
 
 from __future__ import annotations
@@ -46,7 +50,10 @@ from novomodelo_bridge.core.stored_energy import (
     rho_eq_mwh_name,
 )
 from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
-from novomodelo_bridge.decomp.converters.cadastro import is_reservoir, storage_envelope
+from novomodelo_bridge.decomp.converters.cadastro import (
+    declared_storage_range,
+    is_reservoir,
+)
 from novomodelo_bridge.decomp.converters.hydro import (
     _downstream_in,
     _stored_energy_productivity_mw_per_m3s,
@@ -59,7 +66,10 @@ from novomodelo_bridge.novomodelo.scalar_parameters import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        EffectiveCadastro,
+        StageVolumes,
+    )
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
 _LOG = logging.getLogger(__name__)
@@ -372,6 +382,7 @@ def build_rhe_shares(
     id_map: DecompIdMap,
     hydro_to_ree: Mapping[int, int],
     ez_fractions: Mapping[int, float],
+    stage_volumes: StageVolumes,
 ) -> RheShares:
     """Every REE's RHE shares over its operated stored-energy reservoirs.
 
@@ -385,6 +396,9 @@ def build_rhe_shares(
     *ez_fractions* maps a plant code to its ``EZ`` fraction
     (:func:`read_ez_fractions`); an ``EZ`` of 0 cuts the chain and gives the
     REE below no share.
+
+    Raises:
+        ValueError: as :func:`energy_chain_next`.
     """
     cascade = _EnergyCascade(effective, id_map, hydro_to_ree, ez_fractions)
     operated = set(id_map.operated_hydro_codes)
@@ -408,7 +422,9 @@ def build_rhe_shares(
     couplings: list[RheCoupling] = []
     for code in reservoirs:
         hydro_id = id_map.hydro_id(code)
-        min_storage, max_storage = storage_envelope(effective, code)
+        min_storage, max_storage = declared_storage_range(
+            effective, code, stage_volumes
+        )
         useful = max_storage - min_storage
         coefficient = own[code]
         ree_code = hydro_to_ree[code]

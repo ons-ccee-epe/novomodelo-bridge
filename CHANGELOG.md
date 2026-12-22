@@ -24,6 +24,10 @@ links are cobre-bridge's.
   warm-up**, so a recent PMO now shows the simulated scenarios; the Stochastic
   Model tab gives where each comparison starts. A note says when the scenario
   scheme does not draw from the fitted model. Rerun `dashboard`.
+- **`export dessem` writes `infofcf.dat` and `ptoper.dat`** from the case's
+  simulation output, fixing each GNL plant's generation beyond and inside
+  DESSEM's horizon, and warns where it varies. Without a complete simulation
+  it writes `mapcut` and `cortdeco` alone; run novomodelo's simulation first.
 
 ### Changed
 
@@ -49,6 +53,39 @@ links are cobre-bridge's.
   block (solar in the light block) keeps its real zero there; it was written as
   a tiny positive factor before. Reconvert such decks. The converted case needs
   a novomodelo release that accepts a zero factor.
+
+#### NEWAVE
+
+- **`convert newave` writes the lognormal inflow noise for a deck that trains
+  and then simulates the historical series**; it kept the normal noise and
+  warned (`par-residual-lognormal-unavailable`, now removed). Needs novomodelo
+  0.24.0. Reconvert such cases; results change.
+
+#### DECOMP
+
+- **BREAKING: `system/hydros.json` gives a plant whose `AC` sets its level a
+  storage range out to each stage's volume, below or above the `hidr.dat`
+  range**: a reservoir held by `AC VOLMIN = VOLMAX` takes the range of its
+  levels. Take a run-of-river plant's useful volume from the reference volume
+  `constraints/hydro_bounds.parquet` holds it at. novomodelo's stored energy
+  counts the storage above the declared minimum; DECOMP's does not.
+- **BREAKING: `convert decomp` stops with `source-field-parse` when the
+  `hidr.dat` volume-cota polynomial, prolonged past its range, does not reach
+  an `AC` level.** Fix the `AC` or `hidr.dat` record; `check decomp` reports it.
+- **`convert decomp` follows each stage's level set by `AC COTVOL` or by
+  `AC VOLMIN` equal to `AC VOLMAX`, dated or not, past the `hidr.dat` range
+  too**: the FPHA reads that level, as DECOMP does, and evaporation one level a
+  month. A note lists the plants. Results change; reconvert.
+- **`convert decomp` warns about an `AC` level point left out of the curve, an
+  `AC VOLMIN`/`VOLMAX` level apart from the `AC COTVOL` level and a level the
+  conversion does not follow.** Check those `AC` registers against `hidr.dat`.
+
+#### Check
+
+- **BREAKING: `check decomp` exits 1 on `decomp-ac-level-out-of-order`,
+  `decomp-ac-cotvol-level-conference` or `decomp-ac-cotvol-not-followed`.** It
+  exits 2 when an `AC` level stops the conversion. A script that reads the exit
+  code must expect both.
 
 #### Compare and dashboard
 
@@ -81,6 +118,10 @@ links are cobre-bridge's.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
+- **`compare decomp` and `dashboard` measure the useful volume of a plant
+  whose storage the case holds on every stage from each stage's held value.**
+  Results change for a reservoir whose `AC` holds it on every stage at a level
+  that changes over the horizon.
 - **`dashboard` warns and goes on when an inflow file cannot be read**: an
   unreadable `scenarios/inflow_history.parquet` used to stop it with an error.
   So did `output/simulation/inflow_lags/`, `inflow_seasonal_stats.parquet` and
@@ -93,6 +134,25 @@ links are cobre-bridge's.
   history and simulated inflow statistics and says what is missing. Rerun
   `dashboard`.
 
+#### DESSEM export
+
+- **BREAKING: `export dessem` refuses a deck with GNL plants and no
+  `cortesh.dat`**: its shares split the month after the study, 730.5 h as in
+  DECOMP, in `mapcut` register 9. ONS's DECOMP zip lacks the file: copy it
+  from the NEWAVE run whose cuts `FC NEWV21` names. Results change; re-export.
+- **BREAKING: `export dessem` needs `--force` for an output directory holding
+  `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
+  exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
+  to a new one.
+- **`export dessem` writes in `mapcut` register 10 the cost of the GNL
+  generation the study signals**, from `infofcf.dat`'s `GTERF`, in the first
+  and last stages. Results change; re-export.
+- **`export dessem` exports a single-stage case with GNL plants**, which it
+  refused before.
+- **`export dessem` writes in `export_manifest.json` a P17 that cites the
+  storage `constraints/hydro_bounds.parquet` holds for a run-of-river plant
+  at the pool stage.** The cuts it writes do not change.
+
 ### Removed
 
 - **`dashboard` no longer reads `output/policy` or shows Policy states in the
@@ -102,13 +162,24 @@ links are cobre-bridge's.
   comparability** in `report.html` and `comparison.json`. An output whose
   `output/training/convergence.parquet` does not record how its upper bound was
   computed is now reported unreadable, and its final bounds count as missing.
+- **`export dessem` no longer warns of a GNL coefficient of exactly zero**
+  (`dessem-fcf-gnl-coefficient-zero`). The zero is normal in the first
+  iterations and is written unchanged. A script that filters on the code can
+  drop it.
 
 ### Fixed
 
+- **`export dessem` priced a delivery already commanded before the study** in
+  each GNL plant's cuts, so a plant got 0.0 or a value 5% under DECOMP's. It
+  now prices the delivery decided in the first stage, so results change;
+  re-export. It refuses a policy with two such deliveries, or a later one.
 - **`convert decomp` and `check decomp` warn when the `FC` records of
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now
   exits 1 on such decks (`boundary-fcf-cut-files-missing`).
+- **`convert decomp` stopped with `unexpected-error` on a `cortesh.dat` that
+  is not a NEWAVE cut header**, and `check decomp` gave a bare buffer-size
+  message. Both now name the file in a `source-field-parse` error.
 - **`convert newave` computes the productivities that price the `penalid.dat`
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`

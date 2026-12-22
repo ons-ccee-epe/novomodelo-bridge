@@ -44,6 +44,11 @@ class SourceFileError(BridgeError, FileNotFoundError):
         self.field = field
 
 
+class CorteshMissingError(SourceFileError):
+    """A DECOMP deck with GNL plants that holds no ``cortesh.dat``, the header
+    of the NEWAVE cuts its ``FC NEWV21`` record names."""
+
+
 class FieldParseError(BridgeError):
     """A field in a source-model file could not be parsed."""
 
@@ -163,6 +168,13 @@ _TYPE_MAP: dict[type[BaseException], tuple[str, str | None]] = {
     SourceFileError: (
         "source-file-missing",
         "Check the named file or directory exists.",
+    ),
+    CorteshMissingError: (
+        "source-file-missing",
+        "Copy the cortesh.dat of the NEWAVE run whose cuts the deck uses to where "
+        "the FC NEWV21 record of the dadger points, relative to the deck folder, "
+        "then run this command again. The file comes with the NEWAVE cuts, and "
+        "ONS's DECOMP zip does not include it.",
     ),
     FieldParseError: (
         "source-field-parse",

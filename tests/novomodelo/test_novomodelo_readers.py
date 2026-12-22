@@ -40,13 +40,16 @@ from novomodelo_bridge.novomodelo.inflow_scenarios import read_seeded_inflow_lag
 from novomodelo_bridge.novomodelo.readers import (
     FittedInflowInputs,
     NovomodeloReadError,
+    SimulationRun,
     StageCount,
     _load_entity_bus_map,
     hydro_home_bus,
     inflow_non_negativity_method,
     novomodelo_software_version,
+    read_novomodelo_anticipated_lanes,
     read_novomodelo_block_hours,
     read_novomodelo_bus_aggregates,
+    read_novomodelo_bus_block_prices,
     read_novomodelo_bus_means,
     read_novomodelo_bus_metadata,
     read_novomodelo_bus_net_import,
@@ -84,10 +87,13 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_required_entities,
     read_novomodelo_required_generic_constraints,
     read_novomodelo_scenario_weights,
+    read_novomodelo_simulation_run,
     read_novomodelo_spillage_energy,
     read_novomodelo_stage_count,
     read_novomodelo_stage_line_bounds,
     read_novomodelo_stage_risk_aversion,
+    read_novomodelo_stage_storage_floors,
+    read_novomodelo_thermal_block_generation,
     read_novomodelo_thermal_means,
     read_novomodelo_thermal_metadata,
     read_novomodelo_thermal_percentiles,
@@ -95,6 +101,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_training_metadata,
     scan_simulation_entity,
     split_plant_row,
+    stage_storage_floors,
 )
 from tests.conftest import finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
@@ -106,6 +113,7 @@ from tests.novomodelo_output_builders import (
     write_minimal_hydros_json,
     write_sim_entity_partition,
     write_stages_json,
+    write_storage_bounds,
 )
 
 # ---------------------------------------------------------------------------
@@ -319,6 +327,224 @@ class TestMissingColumnsWarn:
         result = read_novomodelo_hydro_withdrawal(tmp_path / "output")
 
         assert result.rows() == [(1, 0, 0.5), (1, 1, 0.7)]
+
+
+# ---------------------------------------------------------------------------
+# Useful-storage floor of the plants whose storage the case pins.
+# ---------------------------------------------------------------------------
+
+_STORAGE_BOUNDS_SCHEMA: dict[str, type[pl.DataType]] = {
+    "entity_id": pl.Int64,
+    "stage_id": pl.Int64,
+    "min_storage_hm3": pl.Float64,
+    "max_storage_hm3": pl.Float64,
+}
+
+#: Plant 1 pinned at 300 hm³ in stages 0 and 1, plus a per-block row of stage 0,
+#: which carries no storage.
+_PINNED_BEFORE_STAGE_2 = [
+    (1, 0, 300.0, 300.0),
+    (1, 1, 300.0, 300.0),
+    (1, 0, None, None),
+]
+
+
+def _storage_bounds(*rows: tuple[int, int, float | None, float | None]) -> pl.DataFrame:
+    return pl.DataFrame(list(rows), schema=_STORAGE_BOUNDS_SCHEMA, orient="row")
+
+
+def _write_locked_storage_case(case_dir: Path) -> Path:
+    """A case whose plant 1 (100-500 hm³) and plant 2 (150-150 hm³) are pinned
+    at 300 and 150 hm³ in stages 0-2; returns the bounds parquet."""
+    write_minimal_hydros_json(
+        case_dir,
+        [
+            hydro_with_group(
+                1, 0, reservoir={"min_storage_hm3": 100.0, "max_storage_hm3": 500.0}
+            ),
+            hydro_with_group(
+                2, 0, reservoir={"min_storage_hm3": 150.0, "max_storage_hm3": 150.0}
+            ),
+        ],
+    )
+    write_stages_json(case_dir, {stage: [(0, 1.0)] for stage in range(3)})
+    return write_storage_bounds(
+        case_dir,
+        [
+            (hydro, stage, None, volume, volume)
+            for hydro, volume in ((1, 300.0), (2, 150.0))
+            for stage in range(3)
+        ],
+    )
+
+
+class TestStageStorageFloors:
+    def test_a_partially_locked_plant_has_no_floor(self) -> None:
+        bounds = _storage_bounds((1, 0, 250.0, 250.0), (1, 1, 300.0, 300.0))
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {}
+
+    def test_a_plant_locked_on_every_stage_at_changing_levels_has_each_floor(
+        self,
+    ) -> None:
+        bounds = _storage_bounds(
+            (1, 0, 250.0, 250.0), (1, 1, 300.0, 300.0), (1, 2, 300.0, 300.0)
+        )
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {
+            1: {0: 250.0, 1: 300.0, 2: 300.0}
+        }
+
+    @pytest.mark.parametrize(
+        ("storage_range", "stage_2_rows", "expected"),
+        [
+            pytest.param(
+                (100.0, 500.0), [(1, 2, 300.0, 310.0)], {}, id="unlocked-stage"
+            ),
+            pytest.param(
+                (300.0, 300.0), [(1, 2, 300.0, 300.0)], {}, id="degenerate-range"
+            ),
+            pytest.param((100.0, 500.0), [(1, 2, 300.0, None)], {}, id="one-sided"),
+            pytest.param(
+                (100.0, 500.0),
+                [(1, 2, 300.0, 300.0), (1, 3, 290.0, 290.0)],
+                {1: {0: 300.0, 1: 300.0, 2: 300.0}},
+                id="stage-outside-the-study",
+            ),
+            pytest.param((100.0, 500.0), [(1, 2, None, None)], {}, id="per-block-row"),
+        ],
+    )
+    def test_a_plant_needs_a_locked_row_on_every_stage(
+        self,
+        storage_range: tuple[float, float],
+        stage_2_rows: list[tuple[int, int, float | None, float | None]],
+        expected: dict[int, dict[int, float]],
+    ) -> None:
+        bounds = _storage_bounds(*_PINNED_BEFORE_STAGE_2, *stage_2_rows)
+
+        assert stage_storage_floors({1: storage_range}, bounds, {0, 1, 2}) == expected
+
+    def test_float_noise_does_not_unlock_a_stage(self) -> None:
+        noisy = 300.0 * (1 + 1e-12)
+        bounds = _storage_bounds(*_PINNED_BEFORE_STAGE_2, (1, 2, noisy, 300.0))
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, {0, 1, 2}) == {
+            1: {0: 300.0, 1: 300.0, 2: noisy}
+        }
+
+    @pytest.mark.parametrize(
+        ("dropped_column", "stage_ids"),
+        [
+            pytest.param(None, set(), id="no-stages"),
+            pytest.param("max_storage_hm3", {0, 1}, id="no-storage-ceiling-column"),
+            pytest.param("min_storage_hm3", {0, 1}, id="no-storage-floor-column"),
+        ],
+    )
+    def test_without_stages_or_both_storage_columns_no_plant_has_a_floor(
+        self, dropped_column: str | None, stage_ids: set[int]
+    ) -> None:
+        bounds = _storage_bounds(*_PINNED_BEFORE_STAGE_2)
+        if dropped_column is not None:
+            bounds = bounds.drop(dropped_column)
+
+        assert stage_storage_floors({1: (100.0, 500.0)}, bounds, stage_ids) == {}
+
+    def test_the_case_reader_finds_every_locked_stage_of_the_wide_range_plant(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+
+        assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {
+            1: {0: 300.0, 1: 300.0, 2: 300.0}
+        }
+
+    def test_the_case_reader_ignores_negative_bool_and_non_object_stages(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        write_storage_bounds(
+            tmp_path, [(1, stage, None, 300.0, 300.0) for stage in range(-1, 3)]
+        )
+        (tmp_path / "stages.json").write_text(
+            json.dumps(
+                {"stages": [{"id": 0}, {"id": 2}, {"id": -1}, {"id": True}, "stage"]}
+            ),
+            encoding="utf-8",
+        )
+
+        assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {
+            1: {0: 300.0, 2: 300.0}
+        }
+
+    @pytest.mark.parametrize(
+        "stages",
+        [
+            pytest.param(None, id="null"),
+            pytest.param(3, id="number"),
+            pytest.param({"0": {"id": 0}}, id="object"),
+        ],
+    )
+    def test_a_stages_json_whose_stages_is_not_a_list_has_no_floor_and_no_finding(
+        self, tmp_path: Path, stages: object
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / "stages.json").write_text(
+            json.dumps({"stages": stages}), encoding="utf-8"
+        )
+
+        with dx.collect() as found:
+            assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {}
+
+        assert found == []
+
+    def test_a_stages_json_whose_stages_is_not_a_list_yields_to_the_next_one(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / "stages.json").write_text(
+            json.dumps({"stages": None}), encoding="utf-8"
+        )
+        (tmp_path / "output").mkdir()
+        write_stages_json(
+            tmp_path / "output", {stage: [(0, 1.0)] for stage in range(3)}
+        )
+
+        assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {
+            1: {0: 300.0, 1: 300.0, 2: 300.0}
+        }
+
+    @pytest.mark.parametrize(
+        "missing", ["constraints/hydro_bounds.parquet", "stages.json"]
+    )
+    def test_a_case_without_storage_bounds_or_stages_has_no_floor_and_no_finding(
+        self, tmp_path: Path, missing: str
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / missing).unlink()
+
+        with dx.collect() as found:
+            assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {}
+
+        assert found == []
+
+    def test_a_case_without_hydros_json_has_no_floor_and_notes_the_file(
+        self, tmp_path: Path
+    ) -> None:
+        _write_locked_storage_case(tmp_path)
+        (tmp_path / "system" / "hydros.json").unlink()
+
+        with dx.collect() as found:
+            assert read_novomodelo_stage_storage_floors(tmp_path / "output") == {}
+
+        assert [(d.code, d.title) for d in found] == [
+            ("report-file-missing", "system/hydros.json not found")
+        ]
+
+    def test_corrupt_storage_bounds_raise(self, tmp_path: Path) -> None:
+        write_corrupt_parquet(_write_locked_storage_case(tmp_path))
+
+        with pytest.raises(NovomodeloReadError, match="hydro_bounds.parquet"):
+            read_novomodelo_stage_storage_floors(tmp_path / "output")
 
 
 # ---------------------------------------------------------------------------
@@ -2775,6 +3001,126 @@ class TestReadNovomodeloScenarioWeights:
             read_novomodelo_scenario_weights(out)
 
 
+class TestSimulationRun:
+    @staticmethod
+    def _write_metadata(output_dir: Path, content: object) -> Path:
+        path = output_dir / "simulation" / "metadata.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            content if isinstance(content, str) else json.dumps(content),
+            encoding="utf-8",
+        )
+        return path
+
+    @staticmethod
+    def _write_summary(output_dir: Path, ids: list[int | None]) -> Path:
+        path = output_dir / "simulation" / "scenario_summary.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(
+            pa.table(
+                {
+                    "scenario_id": pa.array(ids, type=pa.int32()),
+                    "probability": pa.array([None] * len(ids), type=pa.float64()),
+                }
+            ),
+            path,
+        )
+        return path
+
+    def test_complete_run(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        self._write_metadata(
+            out,
+            {
+                "status": "complete",
+                "scenarios": {"total": 3, "completed": 3, "failed": 0},
+            },
+        )
+        self._write_summary(out, [2, 0, 1])
+
+        with dx.collect() as collected:
+            run = read_novomodelo_simulation_run(out)
+
+        assert run == SimulationRun("complete", 0, (0, 1, 2))
+        assert collected == []
+
+    def test_failed_scenarios_are_read(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        self._write_metadata(out, {"status": "complete", "scenarios": {"failed": 2}})
+
+        assert read_novomodelo_simulation_run(out) == SimulationRun("complete", 2, None)
+
+    def test_absent_files_and_directory(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        with dx.collect() as collected:
+            assert read_novomodelo_simulation_run(out) is None
+            (out / "simulation").mkdir()
+            assert read_novomodelo_simulation_run(out) == SimulationRun(None, 0, None)
+        assert collected == []
+
+    def test_unreadable_metadata_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = self._write_metadata(out, "not json")
+
+        with pytest.raises(NovomodeloReadError, match="metadata.json") as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            ["complete"],
+            {"scenarios": {"failed": 0}},
+            {"status": 3, "scenarios": {"failed": 0}},
+            {"status": "complete"},
+            {"status": "complete", "scenarios": {}},
+            {"status": "complete", "scenarios": {"failed": "2"}},
+            {"status": "complete", "scenarios": {"failed": 1.5}},
+            {"status": "complete", "scenarios": {"failed": True}},
+        ],
+    )
+    def test_malformed_metadata_raises(self, tmp_path: Path, content: object) -> None:
+        out = tmp_path / "output"
+        path = self._write_metadata(out, content)
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    def test_unreadable_summary_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = write_corrupt_parquet(out / "simulation" / "scenario_summary.parquet")
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    def test_summary_without_scenario_ids_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = out / "simulation" / "scenario_summary.parquet"
+        path.parent.mkdir(parents=True)
+        pq.write_table(pa.table({"probability": [0.5, 0.5]}), path)
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    def test_summary_with_a_null_scenario_id_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = self._write_summary(out, [0, None])
+
+        with pytest.raises(NovomodeloReadError, match="1 of 2") as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+
 class TestMeansReadersUseTheScenarioProbabilities:
     """A means reader returns novomodelo's expectation, not the sample mean."""
 
@@ -4419,6 +4765,220 @@ def test_block_hours_of_a_stages_json_holding_an_array_are_empty(
 
     assert result.columns == list(BLOCK_HOURS_SCHEMA)
     assert result.is_empty()
+
+
+class TestBusBlockPrices:
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(
+            out,
+            "buses",
+            0,
+            [{"stage_id": 0, "block_id": 0, "bus_id": 1, "spot_price": "n/a"}],
+        )
+
+        with pytest.raises(NovomodeloReadError, match="bus simulation rows"):
+            read_novomodelo_bus_block_prices(out)
+
+
+class TestThermalBlockGeneration:
+    SCHEMA = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "block_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "generation_mw": pl.Float64,
+        }
+    )
+
+    @staticmethod
+    def _row(
+        block_id: int | None,
+        thermal_id: int,
+        generation_mw: float | str | None,
+        anticipated: bool,
+    ) -> dict[str, object]:
+        return {
+            "stage_id": 4,
+            "block_id": block_id,
+            "thermal_id": thermal_id,
+            "generation_mw": generation_mw,
+            "is_anticipated": anticipated,
+        }
+
+    def test_returns_anticipated_rows_per_block(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "thermals",
+                scenario,
+                [
+                    self._row(0, 7, 100.0 + scenario, True),
+                    self._row(1, 7, None if scenario else 50.0, True),
+                    self._row(0, 8, 999.0, False),
+                ],
+            )
+
+        frame = read_novomodelo_thermal_block_generation(out)
+
+        assert frame.schema == self.SCHEMA
+        assert frame.sort("scenario_id", "block_id").rows() == [
+            (0, 4, 0, 7, 100.0),
+            (0, 4, 1, 7, 50.0),
+            (1, 4, 0, 7, 101.0),
+            (1, 4, 1, 7, None),
+        ]
+
+    def test_a_stage_row_of_an_anticipated_thermal_is_not_a_block_row(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "thermals",
+                scenario,
+                [
+                    self._row(0, 7, 100.0 + scenario, True),
+                    self._row(1, 7, 50.0, True),
+                    self._row(None, 7, None, True),
+                    self._row(0, 8, 999.0, False),
+                ],
+            )
+
+        frame = read_novomodelo_thermal_block_generation(out)
+
+        assert frame.schema == self.SCHEMA
+        assert frame.sort("scenario_id", "block_id").rows() == [
+            (0, 4, 0, 7, 100.0),
+            (0, 4, 1, 7, 50.0),
+            (1, 4, 0, 7, 101.0),
+            (1, 4, 1, 7, 50.0),
+        ]
+
+    def test_absent_entity_is_empty(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        frame = read_novomodelo_thermal_block_generation(out)
+
+        assert frame.is_empty()
+        assert frame.schema == self.SCHEMA
+
+    def test_missing_column_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        row = self._row(0, 7, 100.0, True)
+        del row["is_anticipated"]
+        write_sim_entity_partition(out, "thermals", 0, [row])
+
+        with pytest.raises(NovomodeloReadError, match="is_anticipated") as raised:
+            read_novomodelo_thermal_block_generation(out)
+
+        assert str(out / "simulation" / "thermals") in str(raised.value)
+
+    def test_corrupt_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_corrupt_sim_parquet(out, "thermals")
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_thermal_block_generation(out)
+
+        assert str(out / "simulation" / "thermals") in str(raised.value)
+
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(out, "thermals", 0, [self._row(0, 7, "n/a", True)])
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_thermal_block_generation(out)
+
+        assert str(out / "simulation" / "thermals") in str(raised.value)
+
+
+class TestAnticipatedLanes:
+    SCHEMA = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "delivery_start_date": pl.Date,
+            "delivery_end_date": pl.Date,
+            "deposited_decision_mw": pl.Float64,
+        }
+    )
+
+    @staticmethod
+    def _row(thermal_id: int, decision_mw: float | str | None) -> dict[str, object]:
+        return {
+            "stage_id": 0,
+            "node_id": 0,
+            "thermal_id": thermal_id,
+            "deposited_decision_mw": decision_mw,
+            "carried_committed_mw": decision_mw,
+            "delivery_start_date": date(2026, 8, 8),
+            "delivery_end_date": date(2026, 8, 15),
+        }
+
+    def test_returns_each_decision_with_its_delivery(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "anticipated_lanes",
+                scenario,
+                [self._row(95, 350.0 + scenario), self._row(96, None)],
+            )
+
+        frame = read_novomodelo_anticipated_lanes(out)
+
+        assert frame.schema == self.SCHEMA
+        week = (date(2026, 8, 8), date(2026, 8, 15))
+        assert frame.sort("scenario_id", "thermal_id").rows() == [
+            (0, 0, 95, *week, 350.0),
+            (0, 0, 96, *week, None),
+            (1, 0, 95, *week, 351.0),
+            (1, 0, 96, *week, None),
+        ]
+
+    def test_absent_entity_is_empty(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        frame = read_novomodelo_anticipated_lanes(out)
+
+        assert frame.is_empty()
+        assert frame.schema == self.SCHEMA
+
+    def test_missing_column_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        row = self._row(95, 350.0)
+        del row["deposited_decision_mw"]
+        write_sim_entity_partition(out, "anticipated_lanes", 0, [row])
+
+        with pytest.raises(
+            NovomodeloReadError, match="deposited_decision_mw"
+        ) as raised:
+            read_novomodelo_anticipated_lanes(out)
+
+        assert str(out / "simulation" / "anticipated_lanes") in str(raised.value)
+
+    def test_corrupt_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_corrupt_sim_parquet(out, "anticipated_lanes")
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_anticipated_lanes(out)
+
+        assert str(out / "simulation" / "anticipated_lanes") in str(raised.value)
+
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(out, "anticipated_lanes", 0, [self._row(95, "n/a")])
+
+        with pytest.raises(NovomodeloReadError, match="anticipated lane rows"):
+            read_novomodelo_anticipated_lanes(out)
 
 
 _FITTED_INFLOW_KEYS = {"hydro_id": pl.Int32, "stage_id": pl.Int32, "lag": pl.Int32}

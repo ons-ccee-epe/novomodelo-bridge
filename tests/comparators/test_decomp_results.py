@@ -28,10 +28,12 @@ from novomodelo_bridge.comparators.decomp.results import (
     _energy_balance_frames,
     _hydro_side,
     _map_entities,
+    _novomodelo_hydro,
     _novomodelo_hydro_percentiles,
     _result_comparisons,
     _scenario_mean,
     _stage_rows,
+    _storage_floors,
     _thermal_side,
     _weighted_group_mean,
     build_decomp_dataset,
@@ -458,7 +460,8 @@ class TestBuildDecompDataset:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """The novomodelo-side value must be ``useful_storage_hm3`` (already
-        ``storage_final_hm3 - min_storage_hm3`` upstream in ``_novomodelo_hydro``),
+        ``storage_final_hm3`` minus the ``_storage_floors`` floor, upstream in
+        ``_novomodelo_hydro``),
         not the raw absolute ``storage_final_hm3``."""
         _patch_aligned_frames(monkeypatch, _aligned_fixture())
 
@@ -908,6 +911,119 @@ class TestHydroDefinitions:
             "storage_final_hm3_p90": 150.0,
             "turbined_m3s_p50": 7.0,
         }
+
+
+class TestLockedStorageFloor:
+    """A plant that ``constraints/hydro_bounds.parquet`` locks at one value on
+    each stage of the study, a value that may change between stages, measures
+    useful volume from the value locked on each stage, as
+    ``read_novomodelo_stage_storage_floors`` gives it; a stage it gives no
+    floor measures from the plant's ``min_storage_hm3``."""
+
+    def test_locked_floor_replaces_the_entity_minimum_on_its_stage_only(
+        self,
+    ) -> None:
+        frame = pl.DataFrame({"entity_id": [0, 0, 1, 2], "stage_id": [0, 1, 0, 0]})
+
+        floors = _storage_floors(
+            frame,
+            {0: {"min_storage_hm3": 100.0}, 1: {"min_storage_hm3": 20.0}},
+            {0: {0: 300.0}},
+        )
+
+        assert floors.sort("entity_id", "stage_id").rows() == [
+            (0, 0, 300.0),
+            (0, 1, 100.0),
+            (1, 0, 20.0),
+            (2, 0, 0.0),
+        ]
+
+    def test_storage_bands_start_at_the_locked_volume_of_each_stage(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        bands = pl.DataFrame(
+            {
+                "entity_id": [0, 0],
+                "stage_id": [0, 1],
+                "storage_final_hm3_p10": [150.0, 150.0],
+                "storage_final_hm3_p50": [200.0, 200.0],
+                "storage_final_hm3_p90": [250.0, 250.0],
+            }
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_percentiles",
+            lambda _dir: bands,
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_metadata",
+            lambda _dir: {0: {"min_storage_hm3": 100.0}},
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors",
+            lambda _dir: {0: {0: 200.0}},
+        )
+
+        assert _novomodelo_hydro_percentiles(tmp_path).sort("stage_id").rows() == [
+            (0, 0, -50.0, 0.0, 50.0),
+            (0, 1, 50.0, 100.0, 150.0),
+        ]
+
+    def test_useful_storage_is_zero_only_on_the_locked_stage(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        means = pl.DataFrame(
+            {
+                "entity_id": [0, 0],
+                "stage_id": [0, 1],
+                "storage_final_hm3": [200.0, 200.0],
+            }
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_means",
+            lambda _dir: means,
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_metadata",
+            lambda _dir: {0: {"min_storage_hm3": 100.0}},
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors",
+            lambda _dir: {0: {0: 200.0}},
+        )
+
+        hydro, _names = _novomodelo_hydro(tmp_path)
+
+        assert hydro.sort("stage_id")["useful_storage_hm3"].to_list() == [0.0, 100.0]
+
+    def test_useful_storage_is_zero_at_the_locked_volume(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        means = pl.DataFrame(
+            {
+                "entity_id": [0, 1],
+                "stage_id": [0, 0],
+                "storage_final_hm3": [200.0, 200.0],
+            }
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_means",
+            lambda _dir: means,
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_hydro_metadata",
+            lambda _dir: {
+                0: {"min_storage_hm3": 100.0},
+                1: {"min_storage_hm3": 100.0},
+            },
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.novomodelo.readers.read_novomodelo_stage_storage_floors",
+            lambda _dir: {0: {0: 200.0}},
+        )
+
+        hydro, _names = _novomodelo_hydro(tmp_path)
+
+        assert hydro.sort("entity_id")["useful_storage_hm3"].to_list() == [0.0, 100.0]
 
 
 _OPERATION_SIDES = [

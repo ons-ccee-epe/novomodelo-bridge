@@ -201,8 +201,7 @@ def _stub_import_seams(
         sys.modules, "novomodelo", SimpleNamespace(__version__="0.13.0")
     )
     monkeypatch.setattr(
-        "novomodelo_bridge.decomp.fcf.importer.Cortesh",
-        SimpleNamespace(read=lambda _path: object()),
+        "novomodelo_bridge.decomp.fcf.importer.load_cortesh", lambda _path: object()
     )
     monkeypatch.setattr(
         "novomodelo_bridge.decomp.fcf.importer.read_cortes",
