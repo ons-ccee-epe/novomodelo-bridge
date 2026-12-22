@@ -111,7 +111,7 @@ VARIABLE_LABELS: dict[str, str] = {
     "productivity_mw_per_m3s": "Productivity (MW per m³/s)",
     "spillage_m3s": "Spillage (m³/s)",
     "outflow_m3s": "Outflow (m³/s)",
-    "inflow_m3s": "Incremental inflow (m³/s)",
+    "incremental_inflow_m3s": "Incremental inflow (m³/s)",
     "total_inflow_m3s": "Total inflow (m³/s)",
     "evaporation_m3s": "Evaporation (m³/s)",
     "withdrawal_m3s": "Water withdrawal (m³/s)",

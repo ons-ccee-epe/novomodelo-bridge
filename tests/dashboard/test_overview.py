@@ -6,17 +6,21 @@ render() path including the empty-costs degradation branch.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
 
 import pandas as pd
 import plotly.graph_objects as go
 import polars as pl
+import pytest
 
 import novomodelo_bridge.dashboard.tabs.overview as overview_mod
+from novomodelo_bridge.dashboard.data import _stage_avg_mw
 from novomodelo_bridge.dashboard.tabs.overview import (
     _chart_training_mini,
     _compute_gen_gwh,
     _format_duration,
+    _generation_by_stage,
     _render_cost_breakdown,
     _render_quick_look_charts,
     _run_identity_strip,
@@ -25,6 +29,10 @@ from novomodelo_bridge.dashboard.tabs.overview import (
     render,
 )
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.dashboard.data import DashboardData
+    from tests.dashboard.conftest import BatchedScans
 
 # ---------------------------------------------------------------------------
 # Helpers / data factories
@@ -75,6 +83,17 @@ def _make_mock_lf(gwh_value: float = 5000.0) -> pl.LazyFrame:
     ).lazy()
 
 
+@pytest.fixture
+def simulated_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scans of :func:`_make_mock_data`: one scenario and stage of each source."""
+    mwh = {"hydros": 12_000.0, "thermals": 8_000.0, "non_controllables": 3_000.0}
+    monkeypatch.setattr(
+        overview_mod,
+        "scan_entity",
+        lambda _case_dir, entity, *, scenarios: _make_mock_lf(mwh[entity]),
+    )
+
+
 def _make_training_metadata(
     training_manifest: dict | None,
     metadata: dict | None,
@@ -104,14 +123,6 @@ def _make_training_metadata(
     return result
 
 
-def _make_policy_metadata(training_manifest: dict | None) -> dict:
-    """Build a policy_metadata dict from ``training_manifest``."""
-    result: dict = {}
-    if training_manifest and "policy_states" in training_manifest:
-        result["state_dimension"] = training_manifest["policy_states"]
-    return result
-
-
 def _make_mock_data(
     *,
     costs: pd.DataFrame | None = None,
@@ -137,15 +148,13 @@ def _make_mock_data(
     data.discount_rate = discount_rate
     data.training_metadata = _make_training_metadata(training_manifest, metadata)
     data.run_metadata = data.training_metadata
-    data.policy_metadata = _make_policy_metadata(training_manifest)
     data.conv = conv if conv is not None else _make_conv_df()
     data.costs = costs if costs is not None else _make_costs_df()
     data.stage_labels = {0: "Jan 2024", 1: "Feb 2024", 2: "Mar 2024"}
     data.stage_dates = {0: "2024-01-01", 1: "2024-02-01", 2: "2024-03-01"}
     data.stage_hours = {0: 744.0, 1: 672.0, 2: 744.0}
-    data.hydros_lf = _make_mock_lf(12_000.0)
-    data.thermals_lf = _make_mock_lf(8_000.0)
-    data.ncs_lf = _make_mock_lf(3_000.0)
+    data.scenario_ids = [0]
+    data.bh_df = pl.DataFrame({"stage_id": [0], "block_id": [0], "_bh": [744.0]})
     data.hydro_meta = hydro_meta if hydro_meta is not None else {0: {}, 1: {}, 2: {}}
     data.thermal_meta = thermal_meta if thermal_meta is not None else {0: {}, 1: {}}
     data.non_fictitious_bus_ids = (
@@ -372,32 +381,6 @@ def test_run_status_strip_lower_bound_and_cuts() -> None:
     assert "702" in html
 
 
-def test_run_status_strip_policy_states_shown() -> None:
-    """_run_status_strip must include policy_states from training_manifest."""
-    conv = _make_conv_df(5)
-    data = _make_mock_data(
-        training_manifest={
-            "termination_reason": "gap_tolerance",
-            "policy_states": 12345,
-        },
-        conv=conv,
-    )
-    html = _run_status_strip(data)
-    assert "Policy states:" in html
-    assert "12345" in html
-
-
-def test_run_status_strip_policy_states_na_when_missing() -> None:
-    """_run_status_strip must show 'N/A' for policy_states when key is absent."""
-    conv = _make_conv_df(5)
-    data = _make_mock_data(
-        training_manifest={"termination_reason": "converged"},
-        conv=conv,
-    )
-    html = _run_status_strip(data)
-    assert "Policy states:</strong> N/A" in html
-
-
 def test_run_status_strip_no_cuts_fields_when_conv_empty() -> None:
     """_run_status_strip must omit lower bound / cuts fields when conv is empty."""
     data = _make_mock_data(
@@ -474,16 +457,11 @@ def test_chart_training_mini_returns_none_for_missing_columns() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("simulated_generation")
 def test_render_with_full_data_contains_required_substrings() -> None:
     """render() on a fully-populated mock must contain all required substrings."""
     data = _make_mock_data()
-    # Patch _stage_avg_mw so it doesn't try to execute the LazyFrame
-    stage_mw = {0: 100.0, 1: 110.0, 2: 105.0}
-    with patch(
-        "novomodelo_bridge.dashboard.tabs.overview._stage_avg_mw",
-        return_value=stage_mw,
-    ):
-        html = render(data)
+    html = render(data)
 
     assert "Expected Cost" in html
     assert "Hydro" in html
@@ -493,29 +471,23 @@ def test_render_with_full_data_contains_required_substrings() -> None:
     assert "Training Convergence" in html
 
 
+@pytest.mark.usefixtures("simulated_generation")
 def test_render_termination_reason_appears_in_output() -> None:
     """render() must surface the termination_reason from training_manifest."""
     data = _make_mock_data(
         training_manifest={"termination_reason": "gap_tolerance"},
     )
-    with patch(
-        "novomodelo_bridge.dashboard.tabs.overview._stage_avg_mw",
-        return_value={0: 100.0},
-    ):
-        html = render(data)
+    html = render(data)
 
     assert "gap_tolerance" in html
 
 
+@pytest.mark.usefixtures("simulated_generation")
 def test_render_expected_cost_card_is_the_mean_npv() -> None:
     """The Expected Cost card adds the cost components only: 6000 thermal and
     300 deficit per scenario, without the row keys or ``immediate_cost``."""
     data = _make_mock_data()
-    with patch(
-        "novomodelo_bridge.dashboard.tabs.overview._stage_avg_mw",
-        return_value={0: 100.0},
-    ):
-        html = render(data)
+    html = render(data)
 
     assert (
         '<div class="metric-value">R$ 6,300</div>'
@@ -540,15 +512,12 @@ def test_render_cost_breakdown_is_by_category() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("simulated_generation")
 def test_render_with_empty_costs_does_not_raise_and_contains_placeholder() -> None:
     """render() with empty costs must not raise and must include placeholder text."""
     data = _make_mock_data(costs=pd.DataFrame())
 
-    with patch(
-        "novomodelo_bridge.dashboard.tabs.overview._stage_avg_mw",
-        return_value={0: 100.0},
-    ):
-        html = render(data)
+    html = render(data)
 
     assert "No cost data" in html
 
@@ -579,42 +548,62 @@ def test_run_status_strip_names_a_simulation_only_run() -> None:
     assert "No training metadata available" not in html
 
 
+@pytest.mark.usefixtures("simulated_generation")
 def test_quick_look_omits_training_chart_without_training() -> None:
     data = _make_simulation_only_data()
 
-    with patch(
-        "novomodelo_bridge.dashboard.tabs.overview._stage_avg_mw",
-        return_value={0: 100.0},
-    ):
-        html = _render_quick_look_charts(data)
+    html = _render_quick_look_charts(data, _generation_by_stage(data))
 
     assert "No convergence data" not in html
     assert "tab-training" not in html
     assert "v2-gen-mix-chart" in html
 
 
+@pytest.mark.usefixtures("simulated_generation")
 def test_quick_look_links_find_nav_buttons_by_tab_id() -> None:
     data = _make_mock_data()
 
-    with patch(
-        "novomodelo_bridge.dashboard.tabs.overview._stage_avg_mw",
-        return_value={0: 100.0},
-    ):
-        html = _render_quick_look_charts(data)
+    html = _render_quick_look_charts(data, _generation_by_stage(data))
 
     assert "nav button[onclick*=tab-training]" in html
     assert "nav button[onclick*=tab-energy-balance]" in html
     assert "nth-child" not in html
 
 
+@pytest.mark.usefixtures("simulated_generation")
 def test_render_with_empty_conv_shows_no_convergence_placeholder() -> None:
     """render() with empty conv must emit the no-convergence placeholder."""
     data = _make_mock_data(conv=pd.DataFrame())
 
-    with patch(
-        "novomodelo_bridge.dashboard.tabs.overview._stage_avg_mw",
-        return_value={0: 100.0},
-    ):
-        html = render(data)
+    html = render(data)
 
     assert "No convergence data" in html
+
+
+def test_the_generation_does_not_change_with_the_batch_size(
+    scenario_data: DashboardData, batched_scans: BatchedScans
+) -> None:
+    scanned = batched_scans.record(overview_mod)
+
+    batched = _generation_by_stage(scenario_data)
+
+    assert scanned == dict.fromkeys(
+        ("hydros", "thermals", "non_controllables"), batched_scans.ranges
+    )
+    weights = scenario_data.scenario_weights
+    whole = {
+        "hydro": scenario_data.hydros_lf,
+        "thermal": scenario_data.thermals_lf,
+        "ncs": scenario_data.ncs_lf,
+    }
+    for source, rows in whole.items():
+        assert _compute_gen_gwh(batched[source], weights) == pytest.approx(
+            _compute_gen_gwh(rows, weights), rel=1e-9, abs=1e-9
+        )
+        assert _stage_avg_mw(
+            batched[source], "generation_mwh", scenario_data.stage_hours, weights
+        ) == pytest.approx(
+            _stage_avg_mw(rows, "generation_mwh", scenario_data.stage_hours, weights),
+            rel=1e-9,
+            abs=1e-9,
+        )

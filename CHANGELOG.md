@@ -16,6 +16,14 @@ links are cobre-bridge's.
 
 ### Added
 
+- **`dashboard` writes `<name>_inflow_indicators.parquet` beside
+  `<name>.html`**: inflow statistics of the history, scenarios and fitted model
+  by plant, bus, SIN and season. The Stochastic Model tab shows them. Notes list
+  the statistics left blank and why. `--json` gives its path. Rerun `dashboard`.
+- **`dashboard` compares each plant, bus and the SIN from the end of its own
+  warm-up**, so a recent PMO now shows the simulated scenarios; the Stochastic
+  Model tab gives where each comparison starts. A note says when the scenario
+  scheme does not draw from the fitted model. Rerun `dashboard`.
 - **`export dessem` writes `infofcf.dat` and `ptoper.dat`** from the case's
   simulation output, fixing each GNL plant's generation beyond and inside
   DESSEM's horizon, and warns where it varies. Without a complete simulation
@@ -59,9 +67,45 @@ links are cobre-bridge's.
   `dashboard` and `export dessem` refuse a run output left from an earlier
   conversion of the case** (`case-deck-mismatch`; `dashboard` and `export
   dessem` exit 1). Run novomodelo on the case again.
+- **BREAKING: `compare newave` and `compare novomodelo` name the incremental
+  inflow `incremental_inflow_m3s`** in their files and in `--json`; it was
+  `inflow_m3s`. Update scripts that filter on it. They and `dashboard` keep
+  showing the incremental inflow for runs of novomodelo 0.24.0.
+- **`dashboard`, `compare decomp` and `compare novomodelo` take the percentile
+  bands of a case with scenario probabilities as novomodelo does in
+  `output/simulation/statistics/`.** The bands change, and no longer differ
+  between two runs of the case. Rerun the command.
+- **`compare` and `dashboard` read runs of novomodelo 0.24.0 and of earlier
+  releases,** and show the total inflow novomodelo writes from 0.24.0 on. In
+  chronological stages they show the hours-weighted mean water value and the
+  storage at the end of the stage.
+- **The system inflow charts of `compare` and of the stochastic tab of
+  `dashboard` are now labelled "Total Incremental Inflow",** the quantity they
+  already added up.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
+- **`dashboard` warns and goes on when an inflow file cannot be read**: an
+  unreadable `scenarios/inflow_history.parquet` used to stop it with an error.
+  So did `output/simulation/inflow_lags/`, `inflow_seasonal_stats.parquet` and
+  `inflow_ar_coefficients.parquet` in `output/stochastic/`.
+- **`dashboard` stops with `novomodelo-output-unreadable` on an unreadable
+  result in `output/simulation/` other than `inflow_lags/`**: it used to stop
+  with `unexpected-error`. The error names the directory. It still exits 1.
+- **`dashboard` shows the Stochastic Model tab without
+  `output/stochastic/`**: the tab used to be left out. It now shows the
+  history and simulated inflow statistics and says what is missing. Rerun
+  `dashboard`.
+
+### Removed
+
+- **`dashboard` no longer reads `output/policy` or shows Policy states in the
+  Overview tab**: reading the policy's cuts got it killed for lack of memory on
+  a case with a large `output/policy`.
+- **`compare novomodelo` no longer reports `kind-missing` as the upper-bound
+  comparability** in `report.html` and `comparison.json`. An output whose
+  `output/training/convergence.parquet` does not record how its upper bound was
+  computed is now reported unreadable, and its final bounds count as missing.
 
 #### DESSEM export
 
@@ -100,6 +144,14 @@ links are cobre-bridge's.
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
   only from its first machine's entry; reconvert and rerun novomodelo.
+- **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
+  for the SIN, and a Synthetic correlation map of the fitted model, not the
+  scenarios**. Both follow the case's seasons, with a map per side, none for
+  the fitted model under lognormal residuals. Rerun `dashboard`.
+- **`dashboard` Overview and Energy Balance tabs showed an error in place of
+  their charts on a case without non-controllable sources**, thermals or
+  hydros. They now show the generation of the sources the case has. Rerun
+  `dashboard`.
 
 ## [0.23.2] - 2026-12-09
 

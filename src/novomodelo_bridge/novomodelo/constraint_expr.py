@@ -35,10 +35,11 @@ import pandas as pd
 import polars as pl
 
 from novomodelo_bridge.core.units import HM3_PER_M3S_HOUR
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows, with_stage_values
 
 _LOG = logging.getLogger(__name__)
 
-#: Stage-level storage terms: evaluated on the block-0 simulation row.
+#: Storage terms: the end of the stage, or of the block a term names.
 STORAGE_KINDS = frozenset(
     {"hydro_storage", "hydro_storage_final", "hydro_useful_volume_final"}
 )
@@ -278,9 +279,9 @@ def evaluate_lhs(
 
     *frames* maps a simulation output directory (see :data:`LHS_ENTITIES`) to
     its scan; *block_hours* (:data:`BLOCK_HOURS_SCHEMA`) turns a stage-volume
-    term's per-block m³/s into hm³. Storage terms take the stage-final
-    ``storage_final_hm3`` of the block-0 row (less ``min_storage_hm3`` for a
-    useful-volume term); per-block terms take their block's column (see
+    term's per-block m³/s into hm³. Storage terms take ``storage_final_hm3`` at
+    the end of the stage, or of the block the term names (less ``min_storage_hm3``
+    for a useful-volume term); per-block terms take their block's column (see
     :data:`_BLOCK_SOURCES`), a bus-cell term its cell's. An echo row with only
     stage-level terms yields one row per (scenario, stage) with
     ``block_id = 0``; any other one row per (scenario, stage, block).
@@ -391,16 +392,28 @@ def _storage_contributions(
     if terms.is_empty():
         return pl.DataFrame(schema=_CONTRIBUTION_SCHEMA)
     ids = terms["entity_id"].unique().to_list()
-    storage = (
-        hydros_lf.filter((pl.col("block_id") == 0) & pl.col("hydro_id").is_in(ids))
-        .select(
-            pl.col("scenario_id"),
-            pl.col("stage_id").cast(pl.Int32),
-            pl.col("hydro_id").cast(pl.Int32).alias("entity_id"),
-            pl.col("storage_final_hm3"),
-        )
-        .collect(engine="streaming")
+    rows = hydros_lf.filter(pl.col("hydro_id").is_in(ids)).select(
+        pl.col("scenario_id"),
+        pl.col("stage_id").cast(pl.Int32),
+        pl.col("block_id").cast(pl.Int32),
+        pl.col("hydro_id").cast(pl.Int32),
+        pl.col("storage_final_hm3"),
     )
+    pinned = pl.col("term_block_id").is_not_null()
+    keys = ["stage_id", "entity_id"]
+    at_stage_end = terms.filter(~pinned).join(
+        stage_level_rows(rows, "hydro_id", ["storage_final_hm3"])
+        .rename({"hydro_id": "entity_id"})
+        .collect(engine="streaming"),
+        on=keys,
+    )
+    at_block_end = terms.filter(pinned).join(
+        with_stage_values(rows, "hydro_id", ["storage_final_hm3"])
+        .rename({"hydro_id": "entity_id", "block_id": "term_block_id"})
+        .collect(engine="streaming"),
+        on=[*keys, "term_block_id"],
+    )
+    stored = pl.concat([at_stage_end, at_block_end], how="vertical")
     vmin = pl.DataFrame(
         {
             "entity_id": list(resolved.min_storage),
@@ -410,8 +423,7 @@ def _storage_contributions(
     )
     useful = pl.col("variable_kind").is_in(list(USEFUL_VOLUME_KINDS))
     return (
-        terms.join(storage, on=["stage_id", "entity_id"], how="inner")
-        .join(vmin, on="entity_id", how="left")
+        stored.join(vmin, on="entity_id", how="left")
         .with_columns(
             (
                 pl.col("coefficient")

@@ -15,6 +15,7 @@ import logging
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import Literal, cast
 from unittest.mock import MagicMock, patch
 
 import polars as pl
@@ -22,6 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import typer
+from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.cli.args import CompareArgs
 from novomodelo_bridge.core import diagnostics as dx
@@ -34,7 +36,9 @@ from novomodelo_bridge.core.errors import (
 )
 from novomodelo_bridge.core.pandas_utils import as_float, as_int
 from novomodelo_bridge.novomodelo.constraint_expr import BLOCK_HOURS_SCHEMA
+from novomodelo_bridge.novomodelo.inflow_scenarios import read_seeded_inflow_lags
 from novomodelo_bridge.novomodelo.readers import (
+    FittedInflowInputs,
     NovomodeloReadError,
     SimulationRun,
     StageCount,
@@ -55,6 +59,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_convergence_bounds,
     read_novomodelo_coupling_auxiliary_count,
     read_novomodelo_default_exchange_cost,
+    read_novomodelo_fitted_inflow_inputs,
     read_novomodelo_fpha_fit_config,
     read_novomodelo_generic_constraints,
     read_novomodelo_gnl_delivered_cost,
@@ -98,6 +103,7 @@ from novomodelo_bridge.novomodelo.readers import (
 )
 from tests.conftest import finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
+    to_stage_row_layout,
     write_corrupt_parquet,
     write_corrupt_sim_parquet,
     write_entity_bus_json,
@@ -676,6 +682,42 @@ def test_scan_simulation_entity_leaves_out_coupling_auxiliary_rows(
     assert costs.collect().height == 1
 
 
+@pytest.mark.parametrize(
+    "subdirectories",
+    [(), ("scenario_id=0000",)],
+    ids=["empty-directory", "empty-partition-directory"],
+)
+def test_scan_simulation_entity_reads_a_directory_without_parquet_as_absent(
+    tmp_path: Path, subdirectories: tuple[str, ...]
+) -> None:
+    output = tmp_path / "output"
+    entity_dir = output / "simulation" / "inflow_lags"
+    entity_dir.mkdir(parents=True)
+    for name in subdirectories:
+        (entity_dir / name).mkdir()
+
+    assert scan_simulation_entity(output, "inflow_lags") is None
+
+
+def test_scan_simulation_entity_raises_for_a_malformed_parquet(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    write_corrupt_sim_parquet(output, "hydros")
+
+    with pytest.raises(NovomodeloReadError, match=r"Failed to scan parquets"):
+        scan_simulation_entity(output, "hydros")
+
+
+def test_read_seeded_inflow_lags_reads_an_empty_directory_as_none(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    (output / "simulation" / "inflow_lags").mkdir(parents=True)
+
+    assert read_seeded_inflow_lags(output) is None
+
+
 class TestReadNovomodeloOutputHydroIds:
     def test_ids_of_every_scenario_without_coupling_auxiliaries(
         self, tmp_path: Path
@@ -810,6 +852,70 @@ class TestReadNovomodeloHydros:
         result = read_novomodelo_hydro_total_flows(tmp_path / "output", _HYDRO_MEANS)
 
         assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [10.0, 34.0]
+
+    @staticmethod
+    def _total_inflow_run(
+        tmp_path: Path, total_column: str | None, *, stage_rows: bool
+    ) -> Path:
+        write_stages_json(tmp_path, {0: [(0, 100.0), (1, 300.0)]})
+        write_minimal_hydros_json(
+            tmp_path, [{"id": 0, "downstream_id": 1}, {"id": 1, "downstream_id": None}]
+        )
+        rows = [
+            {
+                "scenario_id": 0,
+                "stage_id": 0,
+                "block_id": block,
+                "hydro_id": hydro,
+                "outflow_m3s": outflow,
+                "incremental_inflow_m3s": incremental,
+                **({total_column: total} if total_column else {}),
+            }
+            for hydro, outflow, incremental, totals in (
+                (0, 30.0, 5.0, (5.0, 5.0)),
+                (1, 50.0, 10.0, (40.0, 48.0)),
+            )
+            for block, total in enumerate(totals)
+        ]
+        out = tmp_path / "output"
+        write_sim_entity_partition(
+            out,
+            "hydros",
+            0,
+            to_stage_row_layout(rows, "parallel") if stage_rows else rows,
+        )
+        return out
+
+    def test_the_total_inflow_of_a_0_24_run_is_its_total_inflow_column(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._total_inflow_run(tmp_path, "total_inflow_m3s", stage_rows=True)
+
+        result = read_novomodelo_hydro_total_flows(
+            out, read_novomodelo_hydro_means(out)
+        )
+
+        assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [5.0, 46.0]
+
+    def test_a_run_older_than_0_24_derives_the_total_inflow(
+        self, tmp_path: Path
+    ) -> None:
+        out = self._total_inflow_run(tmp_path, "inflow_m3s", stage_rows=False)
+
+        result = read_novomodelo_hydro_total_flows(
+            out, read_novomodelo_hydro_means(out)
+        )
+
+        assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [5.0, 40.0]
+
+    def test_inflow_m3s_is_never_read_as_the_total_inflow(self, tmp_path: Path) -> None:
+        out = self._total_inflow_run(tmp_path, "inflow_m3s", stage_rows=True)
+
+        result = read_novomodelo_hydro_total_flows(
+            out, read_novomodelo_hydro_means(out)
+        )
+
+        assert result.sort("entity_id")["total_inflow_m3s"].to_list() == [5.0, 40.0]
 
 
 class TestHydroBusLabels:
@@ -3487,33 +3593,6 @@ class TestReadNovomodeloConvergenceBounds:
         assert result["upper_bound_std"].to_list() == [9.0, 7.0]
         assert result["upper_bound_kind"].to_list() == ["statistical", "statistical"]
 
-    def test_the_schema_before_0_14_reads_the_legacy_upper_bound(
-        self, tmp_path: Path
-    ) -> None:
-        frame = pl.DataFrame(
-            {
-                "iteration": [1, 2],
-                "lower_bound": [100.0, 200.0],
-                "upper_bound_mean": [150.0, 260.0],
-            }
-        )
-
-        result = read_novomodelo_convergence_bounds(self._write(tmp_path, frame))
-
-        assert result.columns == self.COLUMNS
-        assert result["upper_bound"].to_list() == [150.0, 260.0]
-        assert result["upper_bound_kind"].to_list() == [None, None]
-        assert result.schema["upper_bound_kind"] == pl.Utf8
-        assert result["upper_bound_std"].to_list() == [None, None]
-        assert result.schema["upper_bound_std"] == pl.Float64
-
-    def test_upper_bound_wins_over_the_legacy_column(self, tmp_path: Path) -> None:
-        frame = self._current().with_columns(upper_bound_mean=pl.Series([999.0, 999.0]))
-
-        result = read_novomodelo_convergence_bounds(self._write(tmp_path, frame))
-
-        assert result["upper_bound"].to_list() == [150.0, 260.0]
-
     def test_without_a_training_directory_the_empty_frame_is_silent(
         self, tmp_path: Path
     ) -> None:
@@ -3551,6 +3630,8 @@ class TestReadNovomodeloConvergenceBounds:
             ("iteration", None, "no iteration column"),
             ("upper_bound", None, "no upper_bound column"),
             ("upper_bound", "zsup", "no upper_bound column"),
+            ("upper_bound", "upper_bound_mean", "no upper_bound column"),
+            ("upper_bound_kind", None, "no upper_bound_kind column"),
         ],
     )
     def test_a_file_lacking_a_required_column_is_reported(
@@ -4677,3 +4758,704 @@ class TestAnticipatedLanes:
 
         with pytest.raises(NovomodeloReadError, match="anticipated lane rows"):
             read_novomodelo_anticipated_lanes(out)
+
+
+_FITTED_INFLOW_KEYS = {"hydro_id": pl.Int32, "stage_id": pl.Int32, "lag": pl.Int32}
+
+_FITTED_INFLOW_COLUMNS = {
+    "inflow_seasonal_stats.parquet": ["hydro_id", "stage_id", "mean_m3s", "std_m3s"],
+    "inflow_ar_coefficients.parquet": ["hydro_id", "stage_id", "lag", "coefficient"],
+    "inflow_annual_component.parquet": [
+        "hydro_id",
+        "stage_id",
+        "annual_coefficient",
+        "annual_std_m3s",
+    ],
+}
+
+_FITTED_INFLOW_PROFILES: dict[str, object] = {
+    "default": {
+        "correlation_groups": [
+            {
+                "name": "all",
+                "entities": [{"type": "inflow", "id": 0}, {"type": "inflow", "id": 1}],
+                "matrix": [[1.0, 0.4], [0.4, 1.0]],
+            }
+        ]
+    }
+}
+
+
+def _write_fitted_inflow_parquet(
+    stochastic_dir: Path, name: str, rows: int, **extra: list[object]
+) -> None:
+    columns = _FITTED_INFLOW_COLUMNS[name]
+    pl.DataFrame(
+        {
+            column: [
+                i if column in _FITTED_INFLOW_KEYS else i + 0.5 for i in range(rows)
+            ]
+            for column in columns
+        }
+        | extra,
+        schema_overrides={
+            column: dtype
+            for column, dtype in _FITTED_INFLOW_KEYS.items()
+            if column in columns
+        },
+    ).write_parquet(stochastic_dir / name)
+
+
+def _write_fitted_inflow_case(
+    output_dir: Path, *, annual_rows: int = 2, correlation: object | None = None
+) -> Path:
+    stochastic_dir = output_dir / "stochastic"
+    stochastic_dir.mkdir(parents=True)
+    _write_fitted_inflow_parquet(
+        stochastic_dir, "inflow_seasonal_stats.parquet", 2, selected_order=[1.0, 2.0]
+    )
+    _write_fitted_inflow_parquet(stochastic_dir, "inflow_ar_coefficients.parquet", 3)
+    _write_fitted_inflow_parquet(
+        stochastic_dir, "inflow_annual_component.parquet", annual_rows
+    )
+    document = (
+        {
+            "method": "cholesky",
+            "profiles": _FITTED_INFLOW_PROFILES,
+            "schedule": [{"stage_id": 0, "profile_name": "default"}],
+        }
+        if correlation is None
+        else correlation
+    )
+    (stochastic_dir / "correlation.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+    return stochastic_dir
+
+
+def _fitted_inflow_group(**overrides: object) -> dict[str, object]:
+    group: dict[str, object] = {
+        "entities": [{"type": "inflow", "id": 0}, {"type": "inflow", "id": 1}],
+        "matrix": [[1.0, 0.4], [0.4, 1.0]],
+    }
+    return {"profiles": {"default": {"correlation_groups": [group | overrides]}}}
+
+
+class TestReadNovomodeloFittedInflowInputs:
+    """Each ``output/stochastic/`` inflow file is read on its own; what is
+    unusable comes back as data in ``problems``, never as a diagnostic."""
+
+    def test_fitted_inflow_reads_the_four_files_with_their_columns(
+        self, tmp_path: Path
+    ) -> None:
+        _write_fitted_inflow_case(tmp_path)
+
+        with dx.collect() as found:
+            result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert isinstance(result, FittedInflowInputs)
+        assert result.seasonal_stats is not None
+        assert result.ar_coefficients is not None
+        assert result.annual_component is not None
+        assert (
+            result.seasonal_stats.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_seasonal_stats.parquet"]
+        )
+        assert (
+            result.ar_coefficients.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_ar_coefficients.parquet"]
+        )
+        assert (
+            result.annual_component.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_annual_component.parquet"]
+        )
+        assert result.annual_component.height == 2
+        assert result.correlation is not None
+        assert result.correlation["profiles"] == _FITTED_INFLOW_PROFILES
+        assert result.problems == ()
+        assert found == []
+
+    def test_fitted_inflow_keys_are_int64_whatever_the_file_wrote(
+        self, tmp_path: Path
+    ) -> None:
+        _write_fitted_inflow_case(tmp_path)
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.seasonal_stats is not None
+        assert result.ar_coefficients is not None
+        assert result.annual_component is not None
+        assert result.seasonal_stats.schema["hydro_id"] == pl.Int64
+        assert result.seasonal_stats.schema["stage_id"] == pl.Int64
+        assert result.ar_coefficients.schema["lag"] == pl.Int64
+        assert result.annual_component.schema["hydro_id"] == pl.Int64
+
+    def test_fitted_inflow_without_a_stochastic_directory_is_none(
+        self, tmp_path: Path
+    ) -> None:
+        with dx.collect() as found:
+            result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is None
+        assert found == []
+
+    def test_fitted_inflow_absent_files_are_none_without_a_problem(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        (stochastic_dir / "inflow_annual_component.parquet").unlink()
+        (stochastic_dir / "correlation.json").unlink()
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.seasonal_stats is not None
+        assert result.annual_component is None
+        assert result.correlation is None
+        assert result.problems == ()
+
+    def test_fitted_inflow_annual_component_without_rows_is_an_empty_frame(
+        self, tmp_path: Path
+    ) -> None:
+        _write_fitted_inflow_case(tmp_path, annual_rows=0)
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.annual_component is not None
+        assert result.annual_component.height == 0
+        assert (
+            result.annual_component.columns
+            == _FITTED_INFLOW_COLUMNS["inflow_annual_component.parquet"]
+        )
+        assert result.problems == ()
+
+    def test_fitted_inflow_unusable_files_are_none_with_a_reason_each(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(
+            tmp_path, correlation=_fitted_inflow_group(matrix=[[1.0] * 3] * 3)
+        )
+        stats = pl.read_parquet(stochastic_dir / "inflow_seasonal_stats.parquet")
+        stats.drop("std_m3s").write_parquet(
+            stochastic_dir / "inflow_seasonal_stats.parquet"
+        )
+        (stochastic_dir / "inflow_ar_coefficients.parquet").write_bytes(b"not parquet")
+
+        with dx.collect() as found:
+            result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.seasonal_stats is None
+        assert result.ar_coefficients is None
+        assert result.correlation is None
+        assert result.annual_component is not None
+        assert [name for name, _ in result.problems] == [
+            "inflow_seasonal_stats.parquet",
+            "inflow_ar_coefficients.parquet",
+            "correlation.json",
+        ]
+        reasons = [reason for _, reason in result.problems]
+        assert reasons[0] == "no std_m3s column"
+        assert reasons[1].startswith("ComputeError")
+        assert reasons[2] == (
+            "group 0 of profile default has a 3x3 matrix for 2 entities"
+        )
+        assert found == []
+
+    def test_fitted_inflow_reports_the_first_missing_column_in_file_order(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        pl.DataFrame({"hydro_id": [0], "stage_id": [0]}).write_parquet(
+            stochastic_dir / "inflow_ar_coefficients.parquet"
+        )
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.ar_coefficients is None
+        assert result.problems == (("inflow_ar_coefficients.parquet", "no lag column"),)
+
+    def test_fitted_inflow_a_parquet_that_is_a_directory_is_a_problem(
+        self, tmp_path: Path
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        (stochastic_dir / "inflow_annual_component.parquet").unlink()
+        (stochastic_dir / "inflow_annual_component.parquet").mkdir()
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.annual_component is None
+        assert [name for name, _ in result.problems] == [
+            "inflow_annual_component.parquet"
+        ]
+
+    @pytest.mark.parametrize(
+        ("document", "reason"),
+        [
+            pytest.param("{not json", "JSONDecodeError", id="not-json"),
+            pytest.param([], "no JSON object", id="not-an-object"),
+            pytest.param({}, "no correlation profiles", id="no-profiles"),
+            pytest.param(
+                {"profiles": []}, "no correlation profiles", id="profiles-list"
+            ),
+            pytest.param(
+                {"profiles": {"default": {}}},
+                "profile default has no list of correlation groups",
+                id="profile-without-groups",
+            ),
+            pytest.param(
+                {"profiles": {"default": {"correlation_groups": [3]}}},
+                "group 0 of profile default is not an object",
+                id="group-not-an-object",
+            ),
+            pytest.param(
+                _fitted_inflow_group(entities=[{"type": "inflow", "id": "0"}]),
+                "group 0 of profile default has no entities with a type and an integer id",
+                id="entity-id-not-an-integer",
+            ),
+            pytest.param(
+                _fitted_inflow_group(entities=[{"id": 0}, {"id": 1}]),
+                "group 0 of profile default has no entities with a type and an integer id",
+                id="entity-without-type",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[1.0, 0.4]),
+                "group 0 of profile default has no matrix of rows",
+                id="matrix-not-rows",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, 0.4], [0.4]]),
+                "group 0 of profile default has a matrix with rows of different lengths",
+                id="ragged-matrix",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, 0.4]]),
+                "group 0 of profile default has a 1x2 matrix for 2 entities",
+                id="matrix-not-square",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[]),
+                "group 0 of profile default has a 0x0 matrix for 2 entities",
+                id="empty-matrix",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[], []]),
+                "group 0 of profile default has a 2x0 matrix for 2 entities",
+                id="matrix-of-empty-rows",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, True], [0.4, 1.0]]),
+                "group 0 of profile default has a matrix value that is not a number",
+                id="matrix-value-is-a-boolean",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[[1.0, None], [0.4, 1.0]]),
+                "group 0 of profile default has a matrix value that is not a number",
+                id="matrix-value-is-null",
+            ),
+            pytest.param(
+                {
+                    "profiles": {
+                        "default": {"correlation_groups": []},
+                        "season_01": {"correlation_groups": [{"matrix": []}]},
+                    }
+                },
+                "group 0 of profile season_01 has no entities with a type and an integer id",
+                id="second-profile-is-checked",
+            ),
+            pytest.param(
+                {"profiles": {}, "schedule": {}},
+                "no schedule list",
+                id="schedule-not-a-list",
+            ),
+            pytest.param(
+                {**_fitted_inflow_group(), "schedule": [3]},
+                "schedule entry 0 has no integer stage_id and string profile_name",
+                id="schedule-entry-not-an-object",
+            ),
+            pytest.param(
+                {**_fitted_inflow_group(), "schedule": [{"stage_id": 0}]},
+                "schedule entry 0 has no integer stage_id and string profile_name",
+                id="schedule-entry-without-a-profile-name",
+            ),
+            pytest.param(
+                {
+                    **_fitted_inflow_group(),
+                    "schedule": [
+                        {"stage_id": 0, "profile_name": "default"},
+                        {"stage_id": "1", "profile_name": "default"},
+                    ],
+                },
+                "schedule entry 1 has no integer stage_id and string profile_name",
+                id="schedule-entry-stage-id-not-an-integer",
+            ),
+            pytest.param(
+                {
+                    "profiles": {
+                        "a": {"correlation_groups": []},
+                        "b": {"correlation_groups": []},
+                    }
+                },
+                "2 correlation profiles and none is named default",
+                id="several-profiles-none-default",
+            ),
+            pytest.param(
+                {"profiles": {}},
+                "0 correlation profiles and none is named default",
+                id="no-profile",
+            ),
+        ],
+    )
+    def test_fitted_inflow_correlation_without_the_expected_shape_is_a_problem(
+        self, tmp_path: Path, document: object, reason: str
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        text = document if isinstance(document, str) else json.dumps(document)
+        (stochastic_dir / "correlation.json").write_text(text, encoding="utf-8")
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.correlation is None
+        assert [name for name, _ in result.problems] == ["correlation.json"]
+        assert result.problems[0][1].startswith(reason)
+
+    @pytest.mark.parametrize(
+        "document",
+        [
+            pytest.param(
+                {"profiles": {"default": {"correlation_groups": []}}}, id="no-schedule"
+            ),
+            pytest.param(
+                {"profiles": {"default": {"correlation_groups": []}}, "schedule": []},
+                id="profile-without-groups-listed",
+            ),
+            pytest.param(
+                {"profiles": {"only": {"correlation_groups": []}}},
+                id="one-profile-not-named-default",
+            ),
+            pytest.param(
+                {
+                    "profiles": {
+                        "default": {"correlation_groups": []},
+                        "dry": {"correlation_groups": []},
+                    },
+                    "schedule": [{"stage_id": 3, "profile_name": "dry"}],
+                },
+                id="default-among-several-with-a-schedule",
+            ),
+            pytest.param(
+                _fitted_inflow_group(matrix=[], entities=[]), id="empty-group"
+            ),
+            pytest.param(
+                _fitted_inflow_group(name="all", extra="kept"), id="extra-fields"
+            ),
+        ],
+    )
+    def test_fitted_inflow_correlation_the_tab_reads_is_not_a_problem(
+        self, tmp_path: Path, document: object
+    ) -> None:
+        stochastic_dir = _write_fitted_inflow_case(tmp_path)
+        (stochastic_dir / "correlation.json").write_text(
+            json.dumps(document), encoding="utf-8"
+        )
+
+        result = read_novomodelo_fitted_inflow_inputs(tmp_path)
+
+        assert result is not None
+        assert result.correlation == document
+        assert result.problems == ()
+
+
+class TestStageRowLayout:
+    """The means and percentiles of a run read the same from the rows of 0.23,
+    which hold every value on every block row, and from the same rows with the
+    stage row of 0.24.0 ahead of the block rows, on blocks of 100 h and 300 h."""
+
+    _HOURS = (100.0, 300.0)
+    _LAYOUTS = ("0.23", "0.24")
+    _HYDRO_COLUMNS = (
+        "generation_mw",
+        "turbined_m3s",
+        "evaporation_m3s",
+        "evaporation_violation_pos_m3s",
+        "inflow_nonnegativity_slack_m3s",
+        "water_withdrawal_violation_pos_m3s",
+        "storage_final_hm3",
+        "stored_energy_initial_mwh",
+        "stored_energy_final_mwh",
+        "incremental_inflow_m3s",
+        "incremental_inflow_energy_mw",
+        "water_value_per_hm3",
+        "equivalent_productivity_mw_per_m3s",
+    )
+
+    @classmethod
+    def _hydro_rows(cls, scenario: int, chronological: bool) -> list[dict[str, object]]:
+        scale = 1.0 + scenario
+        return [
+            {
+                "stage_id": 0,
+                "block_id": block,
+                "hydro_id": hydro,
+                "generation_mw": scale * (50.0 + 10.0 * hydro + 20.0 * block),
+                "turbined_m3s": scale * (30.0 + hydro + 5.0 * block),
+                "evaporation_m3s": scale
+                * (2.0 + hydro + (block if chronological else 0)),
+                "evaporation_violation_pos_m3s": scale * 0.5,
+                "inflow_nonnegativity_slack_m3s": scale * 0.25,
+                "water_withdrawal_violation_pos_m3s": scale * 0.75,
+                "storage_initial_hm3": scale * (100.0 + 10.0 * block * chronological),
+                "storage_final_hm3": scale
+                * (110.0 + 10.0 * block * chronological - 10.0 * (not chronological)),
+                "stored_energy_initial_mwh": scale * 1000.0,
+                "stored_energy_final_mwh": scale * 1100.0,
+                "incremental_inflow_m3s": scale * 40.0,
+                "incremental_inflow_energy_mw": scale * 60.0,
+                "water_value_per_hm3": scale
+                * (10.0 + hydro + (10.0 * block if chronological else 0)),
+                "equivalent_productivity_mw_per_m3s": 0.8,
+            }
+            for hydro in (0, 1)
+            for block in (0, 1)
+        ]
+
+    @classmethod
+    def _write_run(
+        cls,
+        tmp_path: Path,
+        layout: str,
+        entity: str,
+        rows: Callable[[int], list[dict[str, object]]],
+        block_mode: Literal["parallel", "chronological"],
+    ) -> Path:
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        write_stages_json(
+            tmp_path, {0: [(block, h) for block, h in enumerate(cls._HOURS)]}
+        )
+        out = tmp_path / "output"
+        _write_scenario_summary(out, [None, None])
+        for scenario in (0, 1):
+            scenario_rows = rows(scenario)
+            if layout == "0.24":
+                scenario_rows = to_stage_row_layout(
+                    scenario_rows,
+                    block_mode,
+                    f"{entity[:-1]}_id",
+                )
+            write_sim_entity_partition(out, entity, scenario, scenario_rows)
+        return out
+
+    @classmethod
+    def _hydro_run(cls, tmp_path: Path, layout: str, chronological: bool) -> Path:
+        return cls._write_run(
+            tmp_path / layout,
+            layout,
+            "hydros",
+            lambda scenario: cls._hydro_rows(scenario, chronological),
+            "chronological" if chronological else "parallel",
+        )
+
+    @pytest.mark.parametrize("chronological", [False, True])
+    def test_the_hydro_means_are_equal_in_both_layouts(
+        self, tmp_path: Path, chronological: bool
+    ) -> None:
+        old, new = (
+            read_novomodelo_hydro_means(
+                self._hydro_run(tmp_path, layout, chronological)
+            )
+            for layout in self._LAYOUTS
+        )
+
+        assert_frame_equal(old, new, check_exact=False, rel_tol=1e-9)
+        for column in self._HYDRO_COLUMNS:
+            assert new[column].null_count() < new.height, column
+
+    @pytest.mark.parametrize("chronological", [False, True])
+    def test_the_hydro_percentiles_are_equal_in_both_layouts(
+        self, tmp_path: Path, chronological: bool
+    ) -> None:
+        old, new = (
+            read_novomodelo_hydro_percentiles(
+                self._hydro_run(tmp_path, layout, chronological)
+            )
+            for layout in self._LAYOUTS
+        )
+
+        assert_frame_equal(old, new, check_exact=False, rel_tol=1e-9)
+        for column in self._HYDRO_COLUMNS:
+            assert new[f"{column}_p50"].null_count() < new.height, column
+
+    @pytest.mark.parametrize("layout", _LAYOUTS)
+    def test_the_chronological_water_value_is_the_hours_weighted_mean(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        out = self._write_run(
+            tmp_path,
+            layout,
+            "hydros",
+            lambda _: [
+                {"stage_id": 0, "block_id": b, "hydro_id": 0, "water_value_per_hm3": v}
+                for b, v in enumerate((10.0, 20.0))
+            ],
+            "chronological",
+        )
+
+        means = read_novomodelo_hydro_means(out)
+
+        assert means["water_value_per_hm3"].to_list() == pytest.approx([17.5])
+
+    def test_an_anticipated_thermal_keeps_its_generation_mean(
+        self, tmp_path: Path
+    ) -> None:
+        def rows(scenario: int) -> list[dict[str, object]]:
+            return [
+                {
+                    "stage_id": 0,
+                    "block_id": block,
+                    "thermal_id": 0,
+                    "generation_mw": (1.0 + scenario) * (50.0 + 100.0 * block),
+                    "generation_cost": (1.0 + scenario) * (10.0 + 20.0 * block),
+                }
+                for block in (0, 1)
+            ]
+
+        old, new = (
+            (
+                read_novomodelo_thermal_means(out),
+                read_novomodelo_thermal_percentiles(out),
+            )
+            for out in (
+                self._write_run(tmp_path / layout, layout, "thermals", rows, "parallel")
+                for layout in self._LAYOUTS
+            )
+        )
+
+        assert old[0]["generation_mw"].to_list() == pytest.approx([187.5])
+        assert old[0]["generation_cost"].to_list() == pytest.approx([60.0])
+        assert_frame_equal(old[0], new[0], check_exact=False, rel_tol=1e-9)
+        assert_frame_equal(old[1], new[1], check_exact=False, rel_tol=1e-9)
+
+    @classmethod
+    def _block_operation_rows(
+        cls, scenario: int, chronological: bool
+    ) -> list[dict[str, object]]:
+        rows = cls._hydro_rows(scenario, chronological)
+        hydros = [cast("int", row["hydro_id"]) for row in rows]
+        blocks = [cast("int", row["block_id"]) for row in rows]
+        return [
+            {
+                **row,
+                "spillage_m3s": 7.0 + hydro + 3.0 * block,
+                "outflow_m3s": 40.0 + hydro + 3.0 * block,
+                "accumulated_productivity_mw_per_m3s": 0.5 + 0.1 * hydro,
+            }
+            for row, hydro, block in zip(rows, hydros, blocks, strict=True)
+        ]
+
+    @pytest.mark.parametrize("chronological", [False, True])
+    def test_the_block_operation_is_equal_in_both_layouts(
+        self, tmp_path: Path, chronological: bool
+    ) -> None:
+        old, new = (
+            read_novomodelo_hydro_block_operation(
+                self._write_run(
+                    tmp_path / layout,
+                    layout,
+                    "hydros",
+                    lambda scenario: self._block_operation_rows(
+                        scenario, chronological
+                    ),
+                    "chronological" if chronological else "parallel",
+                )
+            )
+            for layout in self._LAYOUTS
+        )
+
+        keys = ["scenario_id", "stage_id", "hydro_id", "block_id"]
+        assert_frame_equal(
+            old.sort(keys), new.sort(keys), check_exact=False, rel_tol=1e-9
+        )
+        assert new.height == 2 * 2 * 2
+        assert new.null_count().row(0) == (0,) * new.width
+
+    def test_the_pumped_flows_are_equal_in_both_layouts(self, tmp_path: Path) -> None:
+        def run(layout: str) -> Path:
+            case = tmp_path / layout
+            out = self._hydro_run(tmp_path, layout, chronological=False)
+            self._write_run(
+                case,
+                layout,
+                "pumping_stations",
+                lambda scenario: [
+                    {
+                        "stage_id": 0,
+                        "block_id": block,
+                        "pumping_station_id": 0,
+                        "pumped_flow_m3s": (1.0 + scenario) * (10.0 + 20.0 * block),
+                    }
+                    for block in (0, 1)
+                ],
+                "parallel",
+            )
+            (case / "system").mkdir()
+            (case / "system" / "pumping_stations.json").write_text(
+                json.dumps(
+                    {
+                        "pumping_stations": [
+                            {"id": 0, "source_hydro_id": 0, "destination_hydro_id": 1}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return out
+
+        old, new = (run(layout) for layout in self._LAYOUTS)
+
+        old_means, new_means = (read_novomodelo_hydro_means(out) for out in (old, new))
+        old_pct, new_pct = (
+            read_novomodelo_hydro_percentiles(out) for out in (old, new)
+        )
+        assert_frame_equal(old_means, new_means, check_exact=False, rel_tol=1e-9)
+        assert_frame_equal(old_pct, new_pct, check_exact=False, rel_tol=1e-9)
+        source, destination = (
+            new_means.filter(pl.col("entity_id") == hydro).to_dicts()[0]
+            for hydro in (0, 1)
+        )
+        assert source["pumped_out_m3s"] == pytest.approx(37.5)
+        assert destination["pumped_in_m3s"] == pytest.approx(37.5)
+        assert source["pumped_in_m3s"] == pytest.approx(0.0)
+
+    @pytest.mark.parametrize("layout", _LAYOUTS)
+    def test_the_spillage_energy_is_equal_in_both_layouts(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        out = self._write_run(
+            tmp_path,
+            layout,
+            "hydros",
+            lambda _: [
+                {
+                    "stage_id": 0,
+                    "block_id": block,
+                    "hydro_id": 0,
+                    "spillage_m3s": spill,
+                    "equivalent_productivity_mw_per_m3s": 0.8,
+                }
+                for block, spill in enumerate((100.0, 0.0))
+            ],
+            "parallel",
+        )
+        write_minimal_hydros_json(
+            out.parent, [{"id": 0, "reservoir": {"max_storage_hm3": 100.0}}]
+        )
+
+        energy = read_novomodelo_spillage_energy(out)
+
+        assert energy["total_mw"].to_list() == pytest.approx([20.0])
+        assert energy["reservoir_mw"].to_list() == pytest.approx([20.0])

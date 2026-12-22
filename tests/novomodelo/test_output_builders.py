@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.novomodelo.readers import (
@@ -22,6 +25,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_fpha_planes,
     read_novomodelo_hydro_block_operation,
     read_novomodelo_hydro_means,
+    read_novomodelo_hydro_percentiles,
     read_novomodelo_hydros,
     read_novomodelo_line_means,
     read_novomodelo_lines,
@@ -40,6 +44,7 @@ from tests.novomodelo_output_builders import (
     corrupt_file,
     drop_column,
     drop_partition,
+    to_stage_row_layout,
 )
 
 
@@ -136,25 +141,12 @@ def test_scale_multiplies_the_bounds(tmp_path: Path) -> None:
     )
 
 
-def test_current_schema_columns(tmp_path: Path) -> None:
+def test_the_convergence_file_has_the_upper_bound_columns(tmp_path: Path) -> None:
     output = build_solved_case(tmp_path / "case")
 
     columns = pl.read_parquet(output / "training" / "convergence.parquet").columns
 
     assert {"upper_bound", "upper_bound_std", "upper_bound_kind"} <= set(columns)
-    assert "upper_bound_mean" not in columns
-
-
-def test_pre_0_14_schema_columns(tmp_path: Path) -> None:
-    output = build_solved_case(
-        tmp_path / "case", SolvedCaseSpec(convergence_schema="pre_0_14")
-    )
-
-    columns = pl.read_parquet(output / "training" / "convergence.parquet").columns
-
-    assert {"upper_bound_mean", "upper_bound_std"} <= set(columns)
-    assert "upper_bound" not in columns
-    assert "upper_bound_kind" not in columns
 
 
 def test_exact_upper_bound_has_a_null_standard_deviation(tmp_path: Path) -> None:
@@ -278,15 +270,11 @@ def test_line_with_an_unknown_bus_raises_naming_the_line(tmp_path: Path) -> None
         build_solved_case(tmp_path / "case", spec)
 
 
-@pytest.mark.parametrize(
-    "override",
-    [{"convergence_schema": "pre_0_15"}, {"version_key": "novomodelo_version"}],
-)
-def test_unknown_choice_raises_naming_the_field(
-    tmp_path: Path, override: dict[str, Any]
-) -> None:
-    with pytest.raises(ValueError, match=next(iter(override))):
-        build_solved_case(tmp_path / "case", SolvedCaseSpec(**override))
+def test_an_unknown_version_key_raises_naming_the_field(tmp_path: Path) -> None:
+    spec = SolvedCaseSpec(version_key="novomodelo_version")
+
+    with pytest.raises(ValueError, match="version_key"):
+        build_solved_case(tmp_path / "case", spec)
 
 
 _MEANS_READERS: list[Callable[[Path], pl.DataFrame]] = [
@@ -424,6 +412,36 @@ def test_scale_multiplies_every_simulated_flow_price_and_cost(
     assert base.height >= 1
     assert (base[column] > 0).all()
     assert doubled[column].to_list() == pytest.approx([2 * v for v in base[column]])
+
+
+def _to_stage_row_layout(output: Path, entity: str, id_column: str) -> None:
+    for path in sorted((output / "simulation" / entity).rglob("*.parquet")):
+        rows = to_stage_row_layout(
+            pq.read_table(path).to_pylist(), "parallel", id_column
+        )
+        pq.write_table(pa.Table.from_pylist(rows), path)
+
+
+@pytest.mark.parametrize(
+    ("reader", "entity", "id_column"),
+    [
+        (read_novomodelo_hydro_means, "hydros", "hydro_id"),
+        (read_novomodelo_hydro_percentiles, "hydros", "hydro_id"),
+        (read_novomodelo_thermal_means, "thermals", "thermal_id"),
+    ],
+)
+def test_a_default_build_reads_back_the_same_from_the_stage_row_layout(
+    tmp_path: Path,
+    reader: Callable[[Path], pl.DataFrame],
+    entity: str,
+    id_column: str,
+) -> None:
+    output = build_solved_case(tmp_path / "case")
+    old = reader(output)
+
+    _to_stage_row_layout(output, entity, id_column)
+
+    assert_frame_equal(reader(output), old, check_exact=False, rel_tol=1e-9)
 
 
 def test_scale_does_not_change_which_rows_exist(tmp_path: Path) -> None:

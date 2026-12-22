@@ -2,14 +2,17 @@
 
 Uniform weights must reproduce polars' own mean, sample std and linear
 quantile exactly, so a sampled run reads as it always did; probabilities give
-the expectation, the population std and the midpoint-rule quantile.
+the expectation, the population std and the weighted inverted-CDF quantile,
+the estimators novomodelo uses for an enumerated simulation.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -41,6 +44,17 @@ def _census(probabilities: list[float]) -> ScenarioWeights:
 
 def _stat(frame: pl.DataFrame, weights: ScenarioWeights, expr: pl.Expr) -> float | None:
     return weights.attach(frame).select(expr).item()
+
+
+def _quantiles_over_row_orders(
+    values: Sequence[float | None], probabilities: list[float], q: float
+) -> set[float | None]:
+    results: set[float | None] = set()
+    for order in itertools.permutations(range(len(values))):
+        weights = _census([probabilities[i] for i in order])
+        frame = _frame([values[i] for i in order])
+        results.add(_stat(frame, weights, weights.quantile("value", q)))
+    return results
 
 
 class TestUniform:
@@ -171,18 +185,15 @@ class TestWeightedStd:
 
 
 class TestWeightedQuantile:
+    """Probabilities give the weighted inverted CDF of novomodelo's
+    ``simulation/statistics/``: the smallest value whose cumulative
+    probability reaches *q*."""
+
     @pytest.mark.parametrize(
         ("q", "expected"),
-        [
-            # Midpoints of the cumulative mass: 100 at 0.125, 200 at 0.625.
-            (0.1, 100.0),
-            (0.125, 100.0),
-            (0.5, 100.0 + (0.5 - 0.125) / 0.5 * 100.0),
-            (0.625, 200.0),
-            (0.9, 200.0),
-        ],
+        [(0.1, 100.0), (0.25, 100.0), (0.26, 200.0), (0.5, 200.0), (0.9, 200.0)],
     )
-    def test_interpolates_between_probability_midpoints(
+    def test_is_the_smallest_value_whose_cumulative_probability_reaches_q(
         self, q: float, expected: float
     ) -> None:
         weights = _census([0.25, 0.75])
@@ -191,35 +202,70 @@ class TestWeightedQuantile:
             _frame([100.0, 200.0]), weights, weights.quantile("value", q)
         ) == pytest.approx(expected)
 
-    def test_does_not_depend_on_row_order(self) -> None:
-        weights = _census([0.75, 0.25])
+    @pytest.mark.parametrize("seed", range(5))
+    def test_matches_numpys_weighted_inverted_cdf(self, seed: int) -> None:
+        rng = np.random.default_rng(seed)
+        values = rng.normal(size=12).round(1).tolist()
+        raw = rng.integers(1, 9, size=12)
+        probabilities = (raw / raw.sum()).tolist()
+        weights = _census(probabilities)
+        frame = _frame(values)
 
-        assert _stat(
-            _frame([200.0, 100.0]), weights, weights.quantile("value", 0.5)
-        ) == pytest.approx(175.0)
+        for q in (0.05, 0.1, 0.33, 0.5, 0.77, 0.9, 0.95):
+            expected = np.quantile(
+                values, q, weights=probabilities, method="inverted_cdf"
+            )
+            assert _stat(frame, weights, weights.quantile("value", q)) == expected
 
-    def test_equal_probabilities_put_the_median_on_the_middle_value(self) -> None:
-        weights = _census([1 / 3] * 3)
+    def test_a_level_reached_within_rounding_takes_the_lower_value(self) -> None:
+        weights = _census([0.58, 0.22, 0.20])
 
-        assert _stat(
-            _frame([3.0, 1.0, 2.0]), weights, weights.quantile("value", 0.5)
-        ) == pytest.approx(2.0)
+        assert (
+            _stat(_frame([1.0, 2.0, 3.0]), weights, weights.quantile("value", 0.8))
+            == 2.0
+        )
+
+    @pytest.mark.parametrize(("q", "expected"), [(0.0, 1.0), (1.0, 2.0)])
+    def test_the_extremes_are_the_extreme_values_with_probability(
+        self, q: float, expected: float
+    ) -> None:
+        weights = _census([0.0, 0.5, 0.5, 0.0])
+
+        assert (
+            _stat(_frame([0.0, 1.0, 2.0, 3.0]), weights, weights.quantile("value", q))
+            == expected
+        )
+
+    @pytest.mark.parametrize(("q", "expected"), [(0.2, 0.5), (0.3, 0.5), (0.5, 8.0)])
+    def test_tied_values_give_one_result_in_every_row_order(
+        self, q: float, expected: float
+    ) -> None:
+        results = _quantiles_over_row_orders(
+            [8.0, 8.0, 8.0, 0.5], [0.1, 0.4, 0.2, 0.3], q
+        )
+
+        assert results == {expected}
+
+    def test_equal_probabilities_are_not_the_uniform_quantile(self) -> None:
+        weights = _census([0.25] * 4)
+        frame = _frame([0.5, 8.0, 8.0, 8.0])
+
+        assert _stat(frame, weights, weights.quantile("value", 0.25)) == 0.5
+        assert _stat(frame, UNIFORM, UNIFORM.quantile("value", 0.25)) == 6.125
 
     def test_a_null_value_drops_with_its_probability(self) -> None:
         weights = _census([0.25, 0.5, 0.25])
 
-        # The two remaining values weigh the same: midpoints 0.25 and 0.75.
-        assert _stat(
-            _frame([100.0, None, 200.0]), weights, weights.quantile("value", 0.5)
-        ) == pytest.approx(150.0)
+        assert (
+            _stat(_frame([100.0, None, 200.0]), weights, weights.quantile("value", 0.5))
+            == 100.0
+        )
 
-    @pytest.mark.parametrize("q", [0.1, 0.5, 0.9])
+    @pytest.mark.parametrize("q", [0.0, 0.1, 0.5, 0.9, 1.0])
     def test_a_single_value_is_every_quantile(self, q: float) -> None:
         weights = _census([1.0])
 
-        assert _stat(
-            _frame([42.0]), weights, weights.quantile("value", q)
-        ) == pytest.approx(42.0)
+        assert _stat(_frame([42.0]), weights, weights.quantile("value", q)) == 42.0
 
     def test_an_all_null_group_has_no_quantile(self) -> None:
         weights = _census([0.5, 0.5])
@@ -228,9 +274,18 @@ class TestWeightedQuantile:
             _stat(_frame([None, None]), weights, weights.quantile("value", 0.5)) is None
         )
 
+    @pytest.mark.parametrize("q", [0.0, 0.5, 1.0])
+    def test_a_group_without_probability_has_no_quantile(self, q: float) -> None:
+        weights = _census([0.0, 0.0])
+
+        assert _stat(_frame([1.0, 2.0]), weights, weights.quantile("value", q)) is None
+
     def test_is_taken_per_group_in_a_streaming_lazy_query(self) -> None:
-        weights = _census([0.25, 0.75, 0.5, 0.5])
-        frame = _frame([100.0, 200.0, 10.0, 30.0], groups=[0, 0, 1, 1])
+        weights = _census([0.25, 0.75, 0.5, 0.5, 0.1, 0.4, 0.2, 0.3])
+        frame = _frame(
+            [100.0, 200.0, 10.0, 30.0, 8.0, 8.0, 8.0, 0.5],
+            groups=[0, 0, 1, 1, 2, 2, 2, 2],
+        )
 
         result = (
             weights.attach(frame.lazy())
@@ -240,4 +295,4 @@ class TestWeightedQuantile:
             .collect(engine="streaming")
         )
 
-        assert result["value"].to_list() == pytest.approx([175.0, 20.0])
+        assert result["value"].to_list() == [200.0, 10.0, 8.0]

@@ -905,9 +905,9 @@ submarket sums of the plant flows. The `dashboard`'s generation by bus counts
 each bus's own share, and the 60 Hz output reaches the submarket's bus as an
 import over the transshipment line.
 
-The `dashboard`'s Plant Explorer plots each plant's total inflow, which
-Novomodelo does not write, so the dashboard derives it from the run's flows:
-the incremental inflow, with its non-negativity correction under a truncating
+The `dashboard`'s Plant Explorer plots each plant's total inflow as Novomodelo
+writes it from 0.24.0 on. For an older run the dashboard derives it from the
+run's flows: the incremental inflow, with its non-negativity correction under a truncating
 inflow method, the turbined and spilled flow of the plants directly upstream,
 delayed by their `VI` travel time, and the diverted flow the plant receives.
 In the first stages the delayed releases
@@ -923,6 +923,15 @@ inflow, which a sum would count once at every plant the water passes. The
 Constraints tab plots a constraint's violation, its P50 and P90 over the
 scenarios in the constraint's own unit, on a second axis, and shades each stage
 by the share of scenarios that violate it.
+
+A converted DECOMP case has no inflow history: `vazoes.rvN` supplies the
+`recent_inflows` of `boundary_conditions.json`, not
+`scenarios/inflow_history.parquet`. `convert decomp` also leaves
+`exports.stochastic` off. The `dashboard`'s Stochastic Model tab therefore has
+no historical and no model side to draw, and the inflow indicators file the
+`dashboard` writes beside the page gives the reason on those rows, as the
+`null_reason` values `no_history` and `no_stochastic_export`. The synthetic
+side, read from the run's simulated inflows, is still computed.
 
 The overview's cost breakdown is at present value on both sides. DECOMP's
 cost report prints each stage's parcels at their nominal value and the stage

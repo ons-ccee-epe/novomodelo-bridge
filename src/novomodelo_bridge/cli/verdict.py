@@ -52,8 +52,6 @@ if TYPE_CHECKING:
     from novomodelo_bridge.core.conversion import ConversionReport
     from novomodelo_bridge.core.diagnostics import Diagnostic
 
-# Bump only on a breaking change: a key rename/removal or a meaning change.
-# Adding a NEW optional key under ``summary`` is backward-compatible — do NOT bump.
 SCHEMA_VERSION: int = 2
 
 _Code = SupportsInt | str
@@ -189,8 +187,7 @@ def _coerce_unmapped_code(
     Most levels list scalar entity codes (coerced to ``int``); the network
     (``line``) level lists ``[submarket_de, submarket_para]`` corridor **pairs**
     — lists, not scalar codes — so those are coerced element-wise and kept as
-    lists of ``int`` rather than forced through ``int(...)`` (which raised
-    ``TypeError`` on the pair).
+    lists of ``int`` rather than forced through ``int(...)``.
     """
     if isinstance(code, list | tuple):
         return [int(c) for c in code]
@@ -262,14 +259,22 @@ def version_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
     return summary
 
 
-def dashboard_summary(output: str, size_kb: float) -> dict[str, object]:
-    """The ``dashboard`` command's ``summary`` block — the written artifact.
+def dashboard_summary(
+    output: str, size_kb: float, inflow_indicators: str
+) -> dict[str, object]:
+    """The ``dashboard`` command's ``summary`` block — the written artifacts.
 
-    ``output`` is the artifact path as a string (the caller passes
-    ``str(path)``); ``size_kb`` is its size in kibibytes as a float. Returns
-    ``{"output", "size_kb"}``.
+    ``output`` and ``inflow_indicators`` are the HTML and indicators-file paths
+    as strings (the caller passes ``str(path)``); ``size_kb`` is the HTML size
+    in kibibytes as a float. Returns ``{"output", "size_kb",
+    "inflow_indicators"}``; every successful run writes both files, so all
+    three keys are always present.
     """
-    return {"output": output, "size_kb": size_kb}
+    return {
+        "output": output,
+        "size_kb": size_kb,
+        "inflow_indicators": inflow_indicators,
+    }
 
 
 def _convert_verdict_summary(report: ConversionReport | None) -> dict[str, object]:

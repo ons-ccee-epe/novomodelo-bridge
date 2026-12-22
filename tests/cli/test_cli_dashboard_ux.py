@@ -2,7 +2,7 @@
 
 Pins the typed ``DashboardArgs`` path: the no-simulation-output early exit
 routes through ``_fail`` (a ``--json`` error envelope instead of empty stdout),
-the two human status lines are suppressed under ``--quiet`` while
+the human status lines are suppressed under ``--quiet`` while
 the dashboard file is still written, and ``--no-color`` reaches every
 console ``_run_dashboard`` builds. Imports no novomodelo; the dashboard build
 itself is stubbed so no real case data is required.
@@ -11,6 +11,7 @@ itself is stubbed so no real case data is required.
 from __future__ import annotations
 
 import inspect
+import io
 import json
 import logging
 import sys
@@ -23,9 +24,11 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner, Result
 
+from novomodelo_bridge import cli
 from novomodelo_bridge.cli import app
 from novomodelo_bridge.cli.args import DashboardArgs
 from novomodelo_bridge.cli.dashboard import _run_dashboard
+from novomodelo_bridge.dashboard import DashboardArtifacts
 from tests.cli.conftest import _run_cli_subprocess
 
 _LOG = logging.getLogger(__name__)
@@ -33,6 +36,24 @@ _LOG = logging.getLogger(__name__)
 
 def _invoke(argv: list[str]) -> Result:
     return CliRunner().invoke(app, argv)
+
+
+def _invoke_main(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[int, str, str]:
+    monkeypatch.setattr(sys, "argv", ["novomodelo-bridge", *argv])
+
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    exit_code = 0
+
+    with patch("sys.stdout", stdout_buf), patch("sys.stderr", stderr_buf):
+        try:
+            cli.main()
+        except SystemExit as exc:
+            exit_code = int(exc.code) if exc.code is not None else 0
+
+    return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
 
 
 def _make_case_dir(tmp_path: Path) -> Path:
@@ -49,8 +70,14 @@ def _stub_build_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
     so the patch target is the defining module, not ``novomodelo_bridge.cli.dashboard``.
     """
 
-    def _fake_build(_case_dir: Path, output_path: Path) -> None:
+    def _fake_build(_case_dir: Path, output_path: Path) -> DashboardArtifacts:
         output_path.write_text("x", encoding="utf-8")
+        return DashboardArtifacts(
+            html=output_path,
+            inflow_indicators=output_path.with_name(
+                f"{output_path.stem}_inflow_indicators.parquet"
+            ),
+        )
 
     monkeypatch.setattr("novomodelo_bridge.dashboard.build_dashboard", _fake_build)
 
@@ -149,7 +176,22 @@ class TestDashboardQuiet:
         assert result.exit_code == 0
         assert "Building dashboard from" not in result.stdout
         assert "Dashboard written to" not in result.stdout
+        assert "Inflow indicators written to" not in result.stdout
         assert output_path.read_text(encoding="utf-8") == "x"
+
+
+class TestDashboardStatusLines:
+    def test_default_run_reports_the_indicators_file_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
+        indicators = case_dir / "dashboard_inflow_indicators.parquet"
+
+        result = _invoke(["dashboard", str(case_dir)])
+
+        assert result.exit_code == 0
+        assert f"Inflow indicators written to {indicators}" in result.stdout
 
 
 class TestDashboardNoColor:
@@ -177,11 +219,10 @@ class TestDashboardNoColor:
         assert result.exit_code == 0
         assert "Building dashboard from" in result.stdout
         assert "Dashboard written to" in result.stdout
+        assert "Inflow indicators written to" in result.stdout
         assert "\x1b[" not in result.stdout
         assert "\x1b[" not in result.stderr
-        # Hermetic guard: both status-line consoles were actually built with
-        # no_color=True, not merely non-TTY-quiet (see _spy_print_status).
-        assert len(captured) == 2
+        assert len(captured) == 3
         assert all(console.no_color is True for console in captured)
 
 
@@ -195,60 +236,17 @@ class TestDashboardOpen:
     its ``novomodelo_bridge.cli.dashboard`` import site so no actual browser is launched.
     """
 
-    def _invoke_main(
-        self,
-        argv: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> tuple[int, str, str]:
-        import io
-
-        from novomodelo_bridge import cli
-
-        monkeypatch.setattr(sys, "argv", ["novomodelo-bridge", *argv])
-
-        stdout_buf = io.StringIO()
-        stderr_buf = io.StringIO()
-        exit_code = 0
-
-        with patch("sys.stdout", stdout_buf), patch("sys.stderr", stderr_buf):
-            try:
-                cli.main()
-            except SystemExit as exc:
-                exit_code = int(exc.code) if exc.code is not None else 0
-
-        return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
-
-    @staticmethod
-    def _make_case_dir(tmp_path: Path) -> Path:
-        """Create a case dir whose ``output/simulation`` path exists."""
-        case_dir = tmp_path / "case"
-        (case_dir / "output" / "simulation").mkdir(parents=True)
-        return case_dir
-
-    @staticmethod
-    def _stub_build_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
-        """Stub ``build_dashboard`` to write a tiny file at the output path.
-
-        The real build is skipped; a 1-byte file keeps the ``stat()`` size line
-        in ``_run_dashboard`` from raising.
-        """
-
-        def _fake_build(_case_dir: Path, output_path: Path) -> None:
-            output_path.write_text("x", encoding="utf-8")
-
-        monkeypatch.setattr("novomodelo_bridge.dashboard.build_dashboard", _fake_build)
-
     def test_dashboard_open_calls_webbrowser_with_file_uri(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
         expected_uri = (case_dir / "dashboard.html").resolve().as_uri()
 
         with patch(
             "novomodelo_bridge.cli.dashboard.webbrowser.open", return_value=True
         ) as mock_open:
-            exit_code, _stdout, _stderr = self._invoke_main(
+            exit_code, _stdout, _stderr = _invoke_main(
                 ["dashboard", str(case_dir), "--open"], monkeypatch
             )
 
@@ -258,11 +256,11 @@ class TestDashboardOpen:
     def test_dashboard_without_open_does_not_call_webbrowser(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
 
         with patch("novomodelo_bridge.cli.dashboard.webbrowser.open") as mock_open:
-            exit_code, _stdout, _stderr = self._invoke_main(
+            exit_code, _stdout, _stderr = _invoke_main(
                 ["dashboard", str(case_dir)], monkeypatch
             )
 
@@ -272,14 +270,14 @@ class TestDashboardOpen:
     def test_dashboard_open_swallows_webbrowser_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
 
         with patch(
             "novomodelo_bridge.cli.dashboard.webbrowser.open",
             side_effect=webbrowser.Error("no browser"),
         ):
-            exit_code, _stdout, stderr = self._invoke_main(
+            exit_code, _stdout, stderr = _invoke_main(
                 ["dashboard", str(case_dir), "--open"], monkeypatch
             )
 
@@ -289,13 +287,13 @@ class TestDashboardOpen:
     def test_dashboard_open_swallows_false_return(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
 
         with patch(
             "novomodelo_bridge.cli.dashboard.webbrowser.open", return_value=False
         ):
-            exit_code, _stdout, stderr = self._invoke_main(
+            exit_code, _stdout, stderr = _invoke_main(
                 ["dashboard", str(case_dir), "--open"], monkeypatch
             )
 
@@ -306,60 +304,20 @@ class TestDashboardOpen:
 class TestDashboardJson:
     """``dashboard --json`` emits the unified verdict envelope.
 
-    Reuses ``TestDashboardOpen``'s in-process driver and build stub: the real
-    dashboard build is replaced by a stub that writes a tiny file at the output
-    path (so ``output_path.stat()`` succeeds), the CLI runs via ``cli.main`` with
-    ``sys.stdout``/``sys.stderr`` captured, and the stdout is parsed as JSON. The
-    file is STILL built under ``--json``; only the two Rich status lines are
+    The real dashboard build is replaced by a stub that writes a tiny file at the
+    output path (so ``output_path.stat()`` succeeds), the CLI runs via ``cli.main``
+    with ``sys.stdout``/``sys.stderr`` captured, and the stdout is parsed as JSON.
+    The file is STILL built under ``--json``; only the Rich status lines are
     suppressed.
     """
-
-    def _invoke_main(
-        self,
-        argv: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> tuple[int, str, str]:
-        import io
-
-        from novomodelo_bridge import cli
-
-        monkeypatch.setattr(sys, "argv", ["novomodelo-bridge", *argv])
-
-        stdout_buf = io.StringIO()
-        stderr_buf = io.StringIO()
-        exit_code = 0
-
-        with patch("sys.stdout", stdout_buf), patch("sys.stderr", stderr_buf):
-            try:
-                cli.main()
-            except SystemExit as exc:
-                exit_code = int(exc.code) if exc.code is not None else 0
-
-        return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
-
-    @staticmethod
-    def _make_case_dir(tmp_path: Path) -> Path:
-        """Create a case dir whose ``output/simulation`` path exists."""
-        case_dir = tmp_path / "case"
-        (case_dir / "output" / "simulation").mkdir(parents=True)
-        return case_dir
-
-    @staticmethod
-    def _stub_build_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
-        """Stub ``build_dashboard`` to write a tiny file at the output path."""
-
-        def _fake_build(_case_dir: Path, output_path: Path) -> None:
-            output_path.write_text("x", encoding="utf-8")
-
-        monkeypatch.setattr("novomodelo_bridge.dashboard.build_dashboard", _fake_build)
 
     def test_dashboard_json_success_shape_and_exit_0(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
 
-        exit_code, stdout, _stderr = self._invoke_main(
+        exit_code, stdout, _stderr = _invoke_main(
             ["dashboard", str(case_dir), "--json"], monkeypatch
         )
 
@@ -376,35 +334,37 @@ class TestDashboardJson:
         assert document["status"] == "ok"
         assert document["summary"]["output"].endswith("dashboard.html")
         assert isinstance(document["summary"]["size_kb"], (int, float))
+        assert document["summary"]["inflow_indicators"].endswith(
+            "dashboard_inflow_indicators.parquet"
+        )
+        assert document["schema_version"] == 2
         assert document["diagnostics"] == []
 
     def test_dashboard_json_suppresses_status_lines(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
 
-        exit_code, stdout, _stderr = self._invoke_main(
+        exit_code, stdout, _stderr = _invoke_main(
             ["dashboard", str(case_dir), "--json"], monkeypatch
         )
 
         assert exit_code == 0
         assert "Building dashboard from" not in stdout
         assert "Dashboard written to" not in stdout
+        assert "Inflow indicators written to" not in stdout
         # stdout parses as exactly one JSON object.
         assert json.loads(stdout)["command"] == "dashboard"
 
     def test_dashboard_json_no_simulation_exits_1_emits_error_envelope(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A case dir WITHOUT output/simulation fires the exit-1 guard FIRST, so no
-        # build happens; the guard now routes through ``_fail``, so stdout carries
-        # one error envelope instead of staying empty.
         case_dir = tmp_path / "case"
         case_dir.mkdir()
-        self._stub_build_dashboard(monkeypatch)
+        _stub_build_dashboard(monkeypatch)
 
-        exit_code, stdout, _stderr = self._invoke_main(
+        exit_code, stdout, _stderr = _invoke_main(
             ["dashboard", str(case_dir), "--json"], monkeypatch
         )
 
@@ -417,13 +377,13 @@ class TestDashboardJson:
     def test_dashboard_json_open_advisory_stays_on_stderr(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
 
         with patch(
             "novomodelo_bridge.cli.dashboard.webbrowser.open", return_value=False
         ):
-            exit_code, stdout, stderr = self._invoke_main(
+            exit_code, stdout, stderr = _invoke_main(
                 ["dashboard", str(case_dir), "--json", "--open"], monkeypatch
             )
 
@@ -437,17 +397,20 @@ class TestDashboardJson:
     def test_dashboard_json_custom_output_path_in_summary(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        case_dir = self._make_case_dir(tmp_path)
-        self._stub_build_dashboard(monkeypatch)
+        case_dir = _make_case_dir(tmp_path)
+        _stub_build_dashboard(monkeypatch)
         out_path = tmp_path / "OUT.html"
 
-        exit_code, stdout, _stderr = self._invoke_main(
+        exit_code, stdout, _stderr = _invoke_main(
             ["dashboard", str(case_dir), "-o", str(out_path), "--json"], monkeypatch
         )
 
         assert exit_code == 0
         document = json.loads(stdout)
         assert document["summary"]["output"] == str(out_path)
+        assert document["summary"]["inflow_indicators"] == str(
+            tmp_path / "OUT_inflow_indicators.parquet"
+        )
 
 
 class TestDashboardReadFailure:
@@ -482,6 +445,7 @@ class TestDashboardReadFailure:
             ("report-file-unreadable", "warning"),
             ("novomodelo-output-unreadable", "error"),
         ]
+        assert "inflow_indicators" not in document["summary"]
 
     def test_an_unreadable_stages_json_is_one_error_envelope(
         self, tmp_path: Path
@@ -504,7 +468,7 @@ class TestDashboardReadFailure:
         case_dir = _make_case_dir(tmp_path)
         stages = {"stages": [{"id": 0, "blocks": [{"id": 0, "hours": 730.0}]}]}
         (case_dir / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
-        corrupt = case_dir / "scenarios" / "inflow_history.parquet"
+        corrupt = case_dir / "scenarios" / "non_controllable_stats.parquet"
         corrupt.parent.mkdir()
         corrupt.write_bytes(b"not a parquet file")
 

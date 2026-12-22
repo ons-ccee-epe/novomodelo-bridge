@@ -99,35 +99,23 @@ class ScenarioWeights:
         """The *q* quantile of *column*.
 
         Uniform, the linearly interpolated sample quantile. With
-        probabilities, each value sits at the midpoint of its probability
-        mass on the cumulative scale and the quantile interpolates linearly
-        between neighbouring values, clamped to the extreme values.
+        probabilities, the weighted inverted CDF novomodelo takes for an
+        enumerated simulation (``estimators.rs::census_quantiles``): the
+        smallest value whose cumulative probability reaches *q*, and at *q* 0
+        and 1 the smallest and largest values that have a probability.
         """
         if self.uniform:
             return pl.col(column).quantile(q, interpolation="linear")
-        valid = pl.col(column).is_not_null()
-        present = pl.col(column).filter(valid)
-        values = present.sort()
-        weights = _valid_weight(column).sort_by(present)
-        position = (weights.cum_sum() - weights / 2) / weights.sum()
-        next_value, next_position = values.shift(-1), position.shift(-1)
-        between = (
-            pl.when((position <= q) & (next_position > q))
-            .then(
-                values
-                + (q - position) / (next_position - position) * (next_value - values)
-            )
-            .otherwise(None)
-            .sum()
-        )
+        present = pl.col(column).filter(pl.col(column).is_not_null())
+        weight = _valid_weight(column)
+        rows = pl.struct(present.alias("value"), weight.alias("weight"))
+        # Sorted by probability within a value too, so the cumulative sum adds in
+        # one order whatever the row order and a tie reaches a level at one result.
         return (
-            pl.when(values.len() == 0)
-            .then(None)
-            .when(q <= position.first())
-            .then(values.first())
-            .when(q >= position.last())
-            .then(values.last())
-            .otherwise(between)
+            rows.sort_by([present, weight])
+            .implode()
+            .list.eval(_inverted_cdf(q))
+            .list.first()
             .alias(column)
         )
 
@@ -135,6 +123,27 @@ class ScenarioWeights:
 def _valid_weight(column: str) -> pl.Expr:
     """The probabilities of the rows where *column* has a value."""
     return pl.col(WEIGHT).filter(pl.col(column).is_not_null())
+
+
+def _field(name: str) -> pl.Expr:
+    return pl.element().struct.field(name)
+
+
+#: How far below *q* times the total a cumulative probability still reaches *q*,
+#: as novomodelo's ``estimators.rs::CENSUS_LEVEL_TOLERANCE``: a sum one rounding
+#: short of the level, as 0.58 + 0.22 is of 0.8, would take the next value.
+_LEVEL_TOLERANCE = 1e-12
+
+
+def _inverted_cdf(q: float) -> pl.Expr:
+    value, weight = _field("value"), _field("weight")
+    if q <= 0.0:
+        return value.filter(weight > 0).first()
+    if q >= 1.0:
+        return value.filter(weight > 0).last()
+    total = weight.sum()
+    reached = weight.cum_sum() >= (q - _LEVEL_TOLERANCE) * total
+    return pl.when(total > 0).then(value.filter(reached).first()).otherwise(None)
 
 
 #: Every scenario weighing the same: a sampled simulation, or no simulation.

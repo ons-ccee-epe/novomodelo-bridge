@@ -57,6 +57,10 @@ from tests.novomodelo_output_builders import (
     build_solved_case,
     corrupt_file,
     drop_column,
+    to_stage_row_layout,
+    write_minimal_hydros_json,
+    write_sim_entity_partition,
+    write_stages_json,
 )
 
 _STAGES = (0, 1)
@@ -66,7 +70,7 @@ _HYDRO_VARIABLES = (
     "generation_mw",
     "turbined_m3s",
     "spillage_m3s",
-    "inflow_m3s",
+    "incremental_inflow_m3s",
     "water_value_per_hm3",
     "evaporation_m3s",
     "outflow_m3s",
@@ -495,6 +499,20 @@ class TestSolvedCases:
         assert ("hydro", "generation_mw") in _variables_of(run.rows)
         assert run.diagnostics == []
 
+    def test_an_inflow_column_holding_the_total_in_one_run_is_no_difference(
+        self, tmp_path: Path
+    ) -> None:
+        baseline, candidate = _pair(tmp_path, _FULL, _FULL)
+        for path in (baseline / "simulation" / "hydros").rglob("*.parquet"):
+            pl.read_parquet(path, hive_partitioning=False).with_columns(
+                inflow_m3s=pl.col("incremental_inflow_m3s")
+            ).write_parquet(path)
+
+        run = _run(baseline, candidate)
+
+        assert ("hydro", "incremental_inflow_m3s") in _variables_of(run.rows)
+        assert {row.abs_diff for row in run.rows} == {0.0}
+
     def test_a_withdrawal_no_target_supplies_is_zero_and_builds_rows(
         self, tmp_path: Path
     ) -> None:
@@ -558,6 +576,39 @@ class TestReadOperationFrames:
 
         assert [d.code for d in sink] == ["report-file-unreadable"]
         assert sink[0].summary.startswith("Candidate output: ")
+
+    def test_the_total_inflow_of_a_new_layout_run_is_the_written_one(
+        self, tmp_path: Path
+    ) -> None:
+        write_stages_json(tmp_path, {0: [(0, 100.0), (1, 300.0)]})
+        write_minimal_hydros_json(
+            tmp_path, [{"id": 0, "downstream_id": 1}, {"id": 1, "downstream_id": None}]
+        )
+        rows = [
+            {
+                "scenario_id": 0,
+                "stage_id": 0,
+                "block_id": block,
+                "hydro_id": hydro,
+                "outflow_m3s": outflow,
+                "incremental_inflow_m3s": incremental,
+                "total_inflow_m3s": inflow,
+            }
+            for hydro, outflow, incremental, inflows in (
+                (0, 30.0, 5.0, (5.0, 5.0)),
+                (1, 50.0, 10.0, (40.0, 48.0)),
+            )
+            for block, inflow in enumerate(inflows)
+        ]
+        output = tmp_path / "output"
+        write_sim_entity_partition(
+            output, "hydros", 0, to_stage_row_layout(rows, "parallel")
+        )
+        side = replace(_side("candidate"), output_dir=output)
+
+        frame = read_operation_frames(side, {"hydro": ("total_inflow_m3s",)})["hydro"]
+
+        assert frame.sort("entity_id")["total_inflow_m3s"].to_list() == [5.0, 46.0]
 
     def test_a_present_file_a_reader_cannot_read_raises(self, tmp_path: Path) -> None:
         side, output = self._read(tmp_path)

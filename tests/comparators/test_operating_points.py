@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.comparators.fpha import dense_grid, novomodelo_plane_arrays
 from novomodelo_bridge.comparators.operating_points import (
@@ -33,6 +34,11 @@ from novomodelo_bridge.comparators.operating_points import (
 )
 from novomodelo_bridge.core.tailrace import TailraceFamily, TailraceSegment
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
+from tests.novomodelo_output_builders import (
+    to_stage_row_layout,
+    write_sim_entity_partition,
+    write_stages_json,
+)
 
 _LINEAR_TAILRACE = (
     TailraceFamily(
@@ -201,6 +207,64 @@ class TestNovomodeloIncremental:
                 novomodelo_readers, name, lambda _dir, value=value: value
             )
         return novomodelo_points(tmp_path, {1: 10})
+
+    def test_points_are_equal_in_both_layouts(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        rows = [
+            {
+                "scenario_id": 0,
+                "stage_id": 0,
+                "block_id": block,
+                "hydro_id": 1,
+                "turbined_m3s": 100.0,
+                "spillage_m3s": 0.0,
+                "outflow_m3s": 100.0,
+                "incremental_inflow_m3s": 30.0,
+                "inflow_nonnegativity_slack_m3s": 0.0,
+                "storage_initial_hm3": 60.0,
+                "storage_final_hm3": 50.0,
+                "generation_mw": 80.0,
+                "water_value_per_hm3": 1.0,
+                "accumulated_productivity_mw_per_m3s": 0.9,
+            }
+            for block in (0, 1)
+        ]
+        patches = {
+            "read_novomodelo_inflow_non_negativity_method": None,
+            "read_novomodelo_bus_block_prices": pl.DataFrame(
+                schema={
+                    "scenario_id": pl.Int64,
+                    "stage_id": pl.Int64,
+                    "block_id": pl.Int64,
+                    "bus_id": pl.Int64,
+                    "spot_price": pl.Float64,
+                }
+            ),
+            "read_novomodelo_hydro_bus_labels": {1: frozenset({0})},
+        }
+        for name, value in patches.items():
+            monkeypatch.setattr(
+                novomodelo_readers, name, lambda _dir, value=value: value
+            )
+        found = []
+        for layout in ("0.23", "0.24"):
+            case = tmp_path / layout
+            case.mkdir()
+            write_stages_json(case, {0: [(0, 100.0), (1, 300.0)]})
+            write_sim_entity_partition(
+                case / "output",
+                "hydros",
+                0,
+                to_stage_row_layout(rows, "parallel") if layout == "0.24" else rows,
+            )
+            found.append(novomodelo_points(case / "output", {1: 10}))
+
+        old, new = found
+        assert_frame_equal(old, new, check_exact=False, rel_tol=1e-9)
+        assert new.height == 2
+        assert new["v_hm3"].to_list() == pytest.approx([55.0, 55.0])
+        assert new["incremental_m3s"].to_list() == pytest.approx([30.0, 30.0])
 
     @pytest.mark.parametrize(
         ("method", "expected"),

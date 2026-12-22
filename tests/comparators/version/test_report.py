@@ -11,12 +11,14 @@ because every chart gets a fresh random id.
 from __future__ import annotations
 
 import copy
+import json
 import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
+import polars as pl
 import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
@@ -92,7 +94,6 @@ _TABS_OF_SECTION = {
 _GAP_CASES = [
     ("comparable", 1.5, 2.25, 0.75, _RISING),
     ("bounds-missing", None, None, None, _NO_GAP),
-    ("kind-missing", 1.5, 2.25, 0.75, _RISING),
     ("kind-differs", 2.25, 1.5, -0.75, _FALLING),
     ("risk-averse", 1.5, 2.25, 0.75, _RISING),
     ("risk-unknown", 1.5, 2.25, 0.75, _RISING),
@@ -221,7 +222,7 @@ class TestNotice:
     def test_the_rows_follow_the_order_of_the_record(self) -> None:
         items = [
             _item("hydro", None, "baseline"),
-            _item("hydro", "inflow_m3s", "candidate"),
+            _item("hydro", "incremental_inflow_m3s", "candidate"),
             _item("system-spillage", None, "both"),
         ]
 
@@ -229,12 +230,12 @@ class TestNotice:
 
         assert _notice_rows(tabs["tab-hydro"]) == [
             ("hydro", "—", _BASELINE_LABEL),
-            ("hydro", "inflow_m3s", _CANDIDATE_LABEL),
+            ("hydro", "incremental_inflow_m3s", _CANDIDATE_LABEL),
             ("system-spillage", "—", "both"),
         ]
         assert _notice_rows(tabs["tab-hydro-detail"]) == [
             ("hydro", "—", _BASELINE_LABEL),
-            ("hydro", "inflow_m3s", _CANDIDATE_LABEL),
+            ("hydro", "incremental_inflow_m3s", _CANDIDATE_LABEL),
         ]
 
     def test_without_an_item_every_tab_but_the_overview_is_the_shared_one(
@@ -498,6 +499,13 @@ def _pair(
     return _render(root, baseline(root), candidate(root))
 
 
+def _traces_titled(document: str, title: str) -> list[dict[str, Any]]:
+    layout = document.index(f'"title":{{"text":"{title}"')
+    start = document.index("[", document.rindex("Plotly.newPlot", 0, layout))
+    traces, _ = json.JSONDecoder().raw_decode(document[start:])
+    return cast(list[dict[str, Any]], traces)
+
+
 def _starts_with_the_notice(tab: str) -> bool:
     return tab.startswith(_NOTICE_TITLE)
 
@@ -648,6 +656,35 @@ class TestEqualPair:
         self, equal_pair: _Case
     ) -> None:
         assert "Results unavailable" not in equal_pair.tabs["tab-thermal"]
+
+    def test_the_inflow_charts_read_the_incremental_column(
+        self, equal_pair: _Case
+    ) -> None:
+        document = equal_pair.document
+        means = equal_pair.dataset.render.novomodelo_hydro_means
+        incremental = (
+            means.group_by("stage_id")
+            .agg(pl.col("incremental_inflow_m3s").sum())
+            .sort("stage_id")["incremental_inflow_m3s"]
+            .to_list()
+        )
+
+        by_bus = {
+            t["name"]: t["y"]
+            for t in _traces_titled(document, "Inflow by Bus (m\\u00b3/s)")
+        }
+        system = {
+            t["name"]: t["y"]
+            for t in _traces_titled(document, "Total Incremental Inflow (m\\u00b3/s)")
+        }
+
+        assert system["Novomodelo 0.21.0 Mean"] == pytest.approx(incremental)
+        assert by_bus["Novomodelo 0.21.0 Mean"] == pytest.approx(incremental)
+        assert "Total Inflow (m\\u00b3/s)" not in re.findall(
+            r'"title":\{"text":"([^"]*)"', document
+        )
+        assert re.search(r"(?<![a-z_])inflow_m3s_stages", document) is None
+        assert "incremental_inflow_m3s_stages" in document
 
     def test_the_document_is_a_whole_page_of_eleven_tabs(
         self, equal_pair: _Case

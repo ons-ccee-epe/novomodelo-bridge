@@ -1,10 +1,11 @@
 """Synthetic Novomodelo output writers for tests.
 
 Each helper writes a small, hand-built slice of a Novomodelo case (simulation
-partitions, ``stages.json``, ``system/`` entity lists, corrupt parquet files)
-under a caller-supplied directory. :func:`build_solved_case` writes a whole
-case-level slice from one :class:`SolvedCaseSpec`, and :func:`drop_partition`,
-:func:`drop_column` and :func:`corrupt_file` damage the output it built.
+partitions, ``stages.json``, ``system/`` entity lists, the inflow history, the
+fitted inflow files, corrupt parquet files) under a caller-supplied directory.
+:func:`build_solved_case` writes a whole case-level slice from one
+:class:`SolvedCaseSpec`, and :func:`drop_partition`, :func:`drop_column` and
+:func:`corrupt_file` damage the output it built.
 Nothing here reads ``example/``.
 """
 
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -21,6 +22,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from novomodelo_bridge.core.season_calendar import monthly_season_definitions
 from novomodelo_bridge.novomodelo.cost_categories import (
     NOVOMODELO_COST_COMPONENT_COLUMNS,
 )
@@ -33,10 +35,9 @@ def write_corrupt_sim_parquet(output_dir: Path, entity: str) -> Path:
     """Create ``output/simulation/<entity>/scenario_id=0000/data.parquet``
     containing non-parquet garbage and return its path.
     """
-    p = output_dir / "simulation" / entity / "scenario_id=0000" / "data.parquet"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(GARBAGE_BYTES)
-    return p
+    return write_corrupt_parquet(
+        output_dir / "simulation" / entity / "scenario_id=0000" / "data.parquet"
+    )
 
 
 def write_hydro_bus_generation_partition(
@@ -84,7 +85,7 @@ def write_sim_entity_partition(
     output_dir: Path,
     entity: str,
     scenario_id: int,
-    rows: list[dict[str, object]],
+    rows: Sequence[Mapping[str, object]],
 ) -> Path:
     """Write a synthetic hive-partitioned ``simulation/<entity>`` parquet.
 
@@ -96,10 +97,87 @@ def write_sim_entity_partition(
     """
     part_dir = output_dir / "simulation" / entity / f"scenario_id={scenario_id:04d}"
     part_dir.mkdir(parents=True, exist_ok=True)
-    table = pa.Table.from_pylist(rows)
+    table = pa.Table.from_pylist(list(rows))
     path = part_dir / "data.parquet"
     pq.write_table(table, path)
     return path
+
+
+_STAGE_ONLY_COLUMNS = frozenset(
+    {
+        "incremental_inflow_m3s",
+        "equivalent_productivity_mw_per_m3s",
+        "accumulated_productivity_mw_per_m3s",
+        "incremental_inflow_energy_mw",
+        "storage_binding_code",
+        "operative_state_code",
+        "storage_violation_below_hm3",
+        "filling_target_violation_hm3",
+        "inflow_nonnegativity_slack_m3s",
+        "water_withdrawal_violation_pos_m3s",
+        "water_withdrawal_violation_neg_m3s",
+    }
+)
+_INITIAL_COLUMNS = frozenset(
+    {"storage_initial_hm3", "stored_energy_initial_mwh", "stored_energy_initial_mw"}
+)
+_FINAL_COLUMNS = frozenset(
+    {"storage_final_hm3", "stored_energy_final_mwh", "stored_energy_final_mw"}
+)
+_MODE_DEPENDENT_COLUMNS = frozenset(
+    {
+        "water_value_per_hm3",
+        "evaporation_m3s",
+        "evaporation_violation_pos_m3s",
+        "evaporation_violation_neg_m3s",
+    }
+)
+
+
+def to_stage_row_layout(
+    rows: Sequence[Mapping[str, object]],
+    block_mode: Literal["parallel", "chronological"],
+    entity: str = "hydro_id",
+) -> list[dict[str, object]]:
+    """The rows of a simulation entity file as 0.24.0 writes them, from the rows
+    0.23 wrote, which hold every value on every block row.
+
+    Each (``scenario_id``, ``stage_id``, *entity*) gets a stage row with a null
+    ``block_id`` ahead of its block rows. Stage-level values move to the stage row
+    and are null on the block rows. The storages and stored energies are on the
+    stage row, the first block's initial one and the last block's final one, and
+    stay on the block rows of a chronological stage. Water value and evaporation
+    are on the stage row of a parallel stage and on the block rows of a
+    chronological one. Every other column stays on the block rows.
+    """
+    groups: dict[tuple[object, ...], list[Mapping[str, object]]] = {}
+    for row in rows:
+        key = tuple(row.get(k) for k in ("scenario_id", "stage_id", entity))
+        groups.setdefault(key, []).append(row)
+    chronological = block_mode == "chronological"
+    identity = {"scenario_id", "stage_id", "node_id", entity}
+    from_first_block = identity | _STAGE_ONLY_COLUMNS | _INITIAL_COLUMNS
+    left_on_blocks = _STAGE_ONLY_COLUMNS
+    if not chronological:
+        from_first_block |= _MODE_DEPENDENT_COLUMNS
+        left_on_blocks |= _INITIAL_COLUMNS | _FINAL_COLUMNS | _MODE_DEPENDENT_COLUMNS
+    laid_out: list[dict[str, object]] = []
+    for blocks in groups.values():
+        first, last = blocks[0], blocks[-1]
+        stage_row: dict[str, object] = {}
+        for column in first:
+            if column in _FINAL_COLUMNS:
+                stage_row[column] = last[column]
+            elif column in from_first_block:
+                stage_row[column] = first[column]
+            else:
+                stage_row[column] = None
+        laid_out.append(stage_row)
+        laid_out.extend(
+            {c: None if c in left_on_blocks else v for c, v in block.items()}
+            for block in blocks
+        )
+    return laid_out
 
 
 def _month_start(start_month: str, offset: int) -> str:
@@ -275,9 +353,8 @@ class SolvedCaseSpec:
     case check or pair with a deck by code needs. Every hydro sits on
     the first bus and every thermal on the last. From two hydros on, one
     pumping station moves water from the first hydro to the second. *lines*
-    holds ``(line name, source bus name, target bus name)``. ``"pre_0_14"`` selects
-    the convergence columns of novomodelo before 0.14. *scale* multiplies the
-    convergence bounds and their standard deviation, and every simulated
+    holds ``(line name, source bus name, target bus name)``. *scale* multiplies
+    the convergence bounds and their standard deviation, and every simulated
     flow, price and cost. A simulated value depends on the entity's position,
     never its id. *scenarios* is the number of simulated scenarios, all of
     equal weight. *fpha_planes* writes two production hyperplanes per hydro
@@ -286,7 +363,12 @@ class SolvedCaseSpec:
     and stage, and *non_controllables* one source per name on the first bus
     with its simulated generation; both are off by default. *start_month*
     (``"YYYY-MM"``) gives each stage a ``start_date``, one month apart from that
-    month on.
+    month on. *seeded_lags_z0* maps a hydro id to the standardised initial inflow
+    state of the plant: the raw lags of the first stage are written as
+    ``mean + z0 * std`` of the season of each lag, from the seasons
+    :func:`write_monthly_stage_seasons` gives and the model
+    :func:`write_fitted_inflow` writes; ``None`` writes no
+    ``simulation/inflow_lags``.
     """
 
     hydros: tuple[str, ...] = ("FURNAS", "ITAIPU")
@@ -302,7 +384,6 @@ class SolvedCaseSpec:
     scenarios: int = 2
     scale: float = 1.0
     fpha_planes: bool = True
-    convergence_schema: Literal["current", "pre_0_14"] = "current"
     upper_bound_kind: str = "statistical"
     software_version: str | None = "0.21.0"
     version_key: str = "software_version"
@@ -310,10 +391,10 @@ class SolvedCaseSpec:
     load_stats: bool = False
     non_controllables: tuple[str, ...] = ()
     start_month: str | None = None
+    seeded_lags_z0: Mapping[int, float] | None = None
 
 
 _VERSION_KEYS = ("software_version", "cobre_version")
-_CONVERGENCE_SCHEMAS = ("current", "pre_0_14")
 _BLOCK_HOURS = 744.0
 
 
@@ -324,9 +405,9 @@ def build_solved_case(case_dir: Path, spec: SolvedCaseSpec = SolvedCaseSpec()) -
     station of :class:`SolvedCaseSpec` and its simulated pumped flow.
 
     Raises :class:`ValueError` before writing when *spec* names a line bus
-    outside ``spec.buses`` or a ``convergence_schema`` or ``version_key`` this
-    builder does not know. An entity list that is empty leaves its simulation
-    partition out, as novomodelo does.
+    outside ``spec.buses`` or a ``version_key`` this builder does not know. An
+    entity list that is empty leaves its simulation partition out, as novomodelo
+    does.
     """
     _check_spec(spec)
     output = case_dir / "output"
@@ -342,11 +423,6 @@ def build_solved_case(case_dir: Path, spec: SolvedCaseSpec = SolvedCaseSpec()) -
 
 
 def _check_spec(spec: SolvedCaseSpec) -> None:
-    if spec.convergence_schema not in _CONVERGENCE_SCHEMAS:
-        raise ValueError(
-            f"convergence_schema must be one of {_CONVERGENCE_SCHEMAS}, "
-            f"got {spec.convergence_schema!r}"
-        )
     if spec.version_key not in _VERSION_KEYS:
         raise ValueError(
             f"version_key must be one of {_VERSION_KEYS}, got {spec.version_key!r}"
@@ -495,19 +571,13 @@ def _convergence_table(spec: SolvedCaseSpec) -> pa.Table:
     lower = [spec.scale * 1.0e9 * (1 - 0.5**k) for k in iterations]
     upper = [spec.scale * 1.0e9 * (1 + 0.5**k) for k in iterations]
     std = None if spec.upper_bound_kind == "exact" else spec.scale * 1.0e7
-    current = spec.convergence_schema == "current"
     columns: dict[str, pa.Array] = {
         "iteration": pa.array(iterations, type=pa.int32()),
         "lower_bound": pa.array(lower, type=pa.float64()),
-        ("upper_bound" if current else "upper_bound_mean"): pa.array(
-            upper, type=pa.float64()
-        ),
+        "upper_bound": pa.array(upper, type=pa.float64()),
         "upper_bound_std": pa.array([std] * n, type=pa.float64()),
+        "upper_bound_kind": pa.array([spec.upper_bound_kind] * n, type=pa.string()),
     }
-    if current:
-        columns["upper_bound_kind"] = pa.array(
-            [spec.upper_bound_kind] * n, type=pa.string()
-        )
     columns["gap_percent"] = pa.array(
         [100 * (hi - lo) / lo for lo, hi in zip(lower, upper, strict=True)],
         type=pa.float64(),
@@ -528,7 +598,7 @@ _HYDRO_BASES: dict[str, float] = {
     "spillage_m3s": 50.0,
     "evaporation_m3s": 5.0,
     "outflow_m3s": 5050.0,
-    "inflow_m3s": 5100.0,
+    "total_inflow_m3s": 5100.0,
     "incremental_inflow_m3s": 600.0,
     "storage_initial_hm3": 2000.0,
     "storage_final_hm3": 2100.0,
@@ -673,6 +743,10 @@ def _write_simulation(output: Path, spec: SolvedCaseSpec) -> None:
             write_hydro_bus_generation_partition(
                 output, scenario, _hydro_bus_generation_rows(spec, hydros)
             )
+        if spec.seeded_lags_z0 is not None:
+            write_sim_entity_partition(
+                output, "inflow_lags", scenario, _seeded_lag_rows(spec.seeded_lags_z0)
+            )
         partitions = {
             "hydros": hydros,
             "thermals": _rows(
@@ -710,6 +784,185 @@ def _write_simulation(output: Path, spec: SolvedCaseSpec) -> None:
         ),
         output / "simulation" / "scenario_summary.parquet",
     )
+
+
+_CYCLE = 12
+_FIRST_SEASON = 0
+_SEEDED_LAGS = 12
+_FITTED_CORRELATION = 0.3
+
+
+def _inflow_mean(hydro_id: int, season: int) -> float:
+    return 100.0 * (1 + hydro_id) + 10.0 * season
+
+
+def _inflow_std(hydro_id: int, season: int) -> float:
+    return 0.2 * _inflow_mean(hydro_id, season)
+
+
+def _seeded_lag_rows(z0: Mapping[int, float]) -> list[dict[str, object]]:
+    def raw(hydro_id: int, lag: int) -> float:
+        season = (_FIRST_SEASON - 1 - lag) % _CYCLE
+        return _inflow_mean(hydro_id, season) + z0[hydro_id] * _inflow_std(
+            hydro_id, season
+        )
+
+    return [
+        {
+            "stage_id": 0,
+            "node_id": 0,
+            "hydro_id": hydro_id,
+            "lag_index": lag,
+            "inflow_m3s": raw(hydro_id, lag),
+        }
+        for hydro_id in z0
+        for lag in range(_SEEDED_LAGS)
+    ]
+
+
+def write_monthly_stage_seasons(case_dir: Path, stages_per_season: int = 1) -> Path:
+    """Add the monthly ``season_definitions`` to ``stages.json`` and a
+    ``season_id`` to each stage: the first stage is January, season 0, and the
+    seasons cycle from there, each lasting *stages_per_season* consecutive stages.
+    Returns the file's path."""
+    path = case_dir / "stages.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for position, stage in enumerate(document["stages"]):
+        stage["season_id"] = (_FIRST_SEASON + position // stages_per_season) % _CYCLE
+    document["season_definitions"] = monthly_season_definitions()
+    _write_json(path, document)
+    return path
+
+
+def write_inflow_history(
+    case_dir: Path,
+    hydro_ids: Sequence[int],
+    *,
+    first_year: int = 1991,
+    years: int = 30,
+    partial_months: Mapping[int, tuple[int, int]] | None = None,
+) -> Path:
+    """Write ``scenarios/inflow_history.parquet``: one window per plant and
+    calendar month, for *years* whole years from January of *first_year*.
+
+    A value is the plant's season mean of :func:`write_fitted_inflow` plus a
+    deviation of at most one std that varies with the year. *partial_months*
+    maps a plant to the ``(year, month)`` whose window stops on the 15th, so the
+    plant covers that month in part. Returns the file's path.
+    """
+    rows = []
+    for hydro_id in hydro_ids:
+        for year in range(first_year, first_year + years):
+            deviation = ((year * 7 + hydro_id * 3) % 11 - 5) / 5.0
+            for month in range(1, 13):
+                season = month - 1
+                is_partial = (partial_months or {}).get(hydro_id) == (year, month)
+                rows.append(
+                    (
+                        hydro_id,
+                        date(year, month, 1),
+                        date(year, month, 15)
+                        if is_partial
+                        else date(year + month // 12, month % 12 + 1, 1),
+                        _inflow_mean(hydro_id, season)
+                        + deviation * _inflow_std(hydro_id, season),
+                    )
+                )
+    path = case_dir / "scenarios" / "inflow_history.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.table(
+            {
+                "hydro_id": pa.array([r[0] for r in rows], type=pa.int32()),
+                "start_date": pa.array([r[1] for r in rows], type=pa.date32()),
+                "end_date": pa.array([r[2] for r in rows], type=pa.date32()),
+                "value_m3s": pa.array([r[3] for r in rows], type=pa.float64()),
+            }
+        ),
+        path,
+    )
+    return path
+
+
+def write_fitted_inflow(
+    output_dir: Path,
+    hydro_ids: Sequence[int],
+    stages: int,
+    psi: float = 0.5,
+    stages_per_season: int = 1,
+) -> Path:
+    """Write the fitted inflow model of *hydro_ids* over *stages* stages to
+    ``stochastic/`` below *output_dir*, the seasons of
+    :func:`write_monthly_stage_seasons` for the same *stages_per_season*, and
+    return that directory.
+
+    Every plant is PAR(1) with the standardised coefficient *psi* in each
+    season, has the season mean and std of the inflow history and shares one
+    correlation group with the others, so no season varies between its stages.
+    """
+    keys = [(hydro_id, stage) for hydro_id in hydro_ids for stage in range(stages)]
+    seasons = [
+        (_FIRST_SEASON + stage // stages_per_season) % _CYCLE for _, stage in keys
+    ]
+    hydro_column = pa.array([hydro_id for hydro_id, _ in keys], type=pa.int32())
+    stage_column = pa.array([stage for _, stage in keys], type=pa.int32())
+    stochastic = output_dir / "stochastic"
+    stochastic.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.table(
+            {
+                "hydro_id": hydro_column,
+                "stage_id": stage_column,
+                "mean_m3s": pa.array(
+                    [_inflow_mean(h, s) for (h, _), s in zip(keys, seasons)],
+                    type=pa.float64(),
+                ),
+                "std_m3s": pa.array(
+                    [_inflow_std(h, s) for (h, _), s in zip(keys, seasons)],
+                    type=pa.float64(),
+                ),
+            }
+        ),
+        stochastic / "inflow_seasonal_stats.parquet",
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "hydro_id": hydro_column,
+                "stage_id": stage_column,
+                "lag": pa.array([1] * len(keys), type=pa.int32()),
+                "coefficient": pa.array([psi] * len(keys), type=pa.float64()),
+            }
+        ),
+        stochastic / "inflow_ar_coefficients.parquet",
+    )
+    _write_json(
+        stochastic / "correlation.json",
+        {
+            "method": "spectral",
+            "profiles": {
+                "default": {
+                    "correlation_groups": [
+                        {
+                            "entities": [
+                                {"type": "inflow", "id": hydro_id}
+                                for hydro_id in hydro_ids
+                            ],
+                            "matrix": [
+                                [
+                                    1.0 if i == j else _FITTED_CORRELATION
+                                    for j in range(len(hydro_ids))
+                                ]
+                                for i in range(len(hydro_ids))
+                            ],
+                        }
+                    ]
+                }
+            },
+            "schedule": [],
+        },
+    )
+    return stochastic
 
 
 def _write_fpha(hydro_models_dir: Path, spec: SolvedCaseSpec) -> None:

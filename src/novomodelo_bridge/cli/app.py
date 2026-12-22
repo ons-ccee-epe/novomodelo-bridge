@@ -50,7 +50,6 @@ from novomodelo_bridge.ui.console import print_status
 # Typer application
 # ---------------------------------------------------------------------------
 
-# Shared flags reused across the leaf commands.
 _VerboseOpt = Annotated[
     int,
     typer.Option(
@@ -624,7 +623,10 @@ def _dashboard(
         typer.Option(
             "--output",
             "-o",
-            help="Output HTML file path (default: <case_dir>/dashboard.html).",
+            help=(
+                "Output HTML file path (default: <case_dir>/dashboard.html); "
+                "the inflow indicators file takes its name and folder."
+            ),
         ),
     ] = None,
     open_browser: Annotated[
@@ -643,7 +645,11 @@ def _dashboard(
     no_color: _NoColorOpt = False,
     quiet: _QuietOpt = False,
 ) -> None:
-    """Generate an interactive HTML dashboard from Novomodelo simulation results."""
+    """Generate an interactive HTML dashboard from Novomodelo simulation results.
+
+    Also writes the inflow statistics as <stem>_inflow_indicators.parquet beside
+    the HTML file.
+    """
     _configure_logging(verbose, log_file)
     _run_dashboard(
         DashboardArgs(

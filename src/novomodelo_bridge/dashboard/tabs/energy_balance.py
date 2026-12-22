@@ -37,7 +37,10 @@ from novomodelo_bridge.dashboard.data import (
     _compute_lp_load,
     _stage_avg_mw,
     entity_name,
+    has_output,
 )
+from novomodelo_bridge.dashboard.scenario_batches import reduce_in_scenario_batches
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
 from novomodelo_bridge.novomodelo.scenario_weights import ScenarioWeights
 from novomodelo_bridge.ui.html.document import (
     chart_grid,
@@ -61,7 +64,9 @@ from novomodelo_bridge.ui.html.plotly import (
 from novomodelo_bridge.ui.theme import BUS_COLORS, COLORS, GENERATION_COLORS
 
 if TYPE_CHECKING:
-    from novomodelo_bridge.dashboard.data import DashboardData
+    from collections.abc import Mapping
+
+    from novomodelo_bridge.dashboard.data import DashboardData, ScenarioRange
 
 # ---------------------------------------------------------------------------
 # Module constants
@@ -276,7 +281,7 @@ def _chart_gen_mix_hero(data: DashboardData) -> go.Figure:
         bus_filter=data.non_fictitious_bus_ids,
     )
 
-    stages = sorted(h_gen.keys())
+    stages = sorted({*h_gen, *t_gen, *n_gen}) or sorted(data.stage_hours)
     xlabels = stage_x_labels(stages, data.stage_labels)
     xdates = stage_x_dates(stages, data.stage_dates)
 
@@ -354,7 +359,12 @@ def _bus_stage_avg_mw(
     hours_df: pl.DataFrame,
     weights: ScenarioWeights,
 ) -> pl.DataFrame:
-    """Per-bus stage-average MW of *mwh_col* over *lf*, whose rows carry ``bus_id``."""
+    """Per-bus stage-average MW of *mwh_col* over *lf*, whose rows carry
+    ``bus_id``; no row when *lf* has no output."""
+    if not has_output(lf):
+        return pl.DataFrame(
+            schema={"stage_id": pl.Int32, "bus_id": pl.Int32, "_avg_mw": pl.Float64}
+        )
     return (
         lf.group_by(["scenario_id", "stage_id", "bus_id"])
         .agg(pl.col(mwh_col).sum())
@@ -366,6 +376,18 @@ def _bus_stage_avg_mw(
         .sort("stage_id")
         .collect(engine="streaming")
     )
+
+
+def _with_plant_bus(
+    lf: pl.LazyFrame, plant_key: str, bus_by_plant: Mapping[int, int]
+) -> pl.LazyFrame:
+    """*lf* with the ``bus_id`` of each row's plant, or as it is without output."""
+    if not has_output(lf):
+        return lf
+    buses = pl.LazyFrame(
+        {plant_key: list(bus_by_plant.keys()), "bus_id": list(bus_by_plant.values())}
+    )
+    return lf.join(buses, on=plant_key)
 
 
 def _bus_net_import_mw(
@@ -416,19 +438,7 @@ def _bus_generation_series(
     not from ``data.hydro_bus_map``: a plant split across buses, such as
     Itaipu, generates at each of them, and the map holds one bus per plant.
     """
-    tbus_map = {k: v["bus_id"] for k, v in data.thermal_meta.items()}
-    tbus_df = pl.DataFrame(
-        {
-            "thermal_id": list(tbus_map.keys()),
-            "bus_id": list(tbus_map.values()),
-        }
-    )
-    nbus_df = pl.DataFrame(
-        {
-            "non_controllable_id": list(data.ncs_bus_map.keys()),
-            "bus_id": list(data.ncs_bus_map.values()),
-        }
-    )
+    thermal_bus_map = {k: v["bus_id"] for k, v in data.thermal_meta.items()}
     hours_df = pl.DataFrame(
         {
             "stage_id": list(data.stage_hours.keys()),
@@ -442,13 +452,13 @@ def _bus_generation_series(
         data.scenario_weights,
     )
     t_by_bus = _bus_stage_avg_mw(
-        data.thermals_lf.join(tbus_df.lazy(), on="thermal_id"),
+        _with_plant_bus(data.thermals_lf, "thermal_id", thermal_bus_map),
         "generation_mwh",
         hours_df,
         data.scenario_weights,
     )
     n_by_bus = _bus_stage_avg_mw(
-        data.ncs_lf.join(nbus_df.lazy(), on="non_controllable_id"),
+        _with_plant_bus(data.ncs_lf, "non_controllable_id", data.ncs_bus_map),
         "generation_mwh",
         hours_df,
         data.scenario_weights,
@@ -706,6 +716,41 @@ def _render_deficit_excess(data: DashboardData) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _hydro_stage_values(
+    data: DashboardData, columns: list[str], *, weighted: bool = False
+) -> pl.LazyFrame:
+    """One row per (scenario, stage, plant) with each of *columns* at stage level,
+    from the stage row or the blocks of either layout of ``simulation/hydros``.
+
+    With *weighted*, a column that only the blocks hold is their mean weighted by
+    the hours of ``data.bh_df``.
+
+    The rows are reduced one batch of scenarios at a time, so a column the hydros
+    frame lacks raises :class:`polars.exceptions.ColumnNotFoundError` here, not
+    when the result is collected.
+    """
+    block_hours = data.bh_df.rename({"_bh": "hours"}) if weighted else None
+
+    def values_of(scenarios: ScenarioRange) -> pl.LazyFrame:
+        start, stop = scenarios
+        hydros_lf = data.hydros_lf
+        if start is not None:
+            hydros_lf = hydros_lf.filter(pl.col("scenario_id") >= start)
+        if stop is not None:
+            hydros_lf = hydros_lf.filter(pl.col("scenario_id") < stop)
+        return stage_level_rows(hydros_lf, "hydro_id", columns, block_hours)
+
+    return reduce_in_scenario_batches(
+        values_of,
+        data.scenario_ids,
+        rows_per_scenario=data.bh_df.height * len(data.hydro_meta),
+    )
+
+
+def _sum_or_null(column: str) -> pl.Expr:
+    return pl.when(pl.col(column).is_not_null().any()).then(pl.col(column).sum())
+
+
 def _system_storage_pct_fig(data: DashboardData) -> go.Figure:
     """System storage as % of total useful volume: p10/p50/p90 lines per stage."""
     total_vol_max = sum(float(m.get("vol_max", 0)) for m in data.hydro_meta.values())
@@ -714,9 +759,9 @@ def _system_storage_pct_fig(data: DashboardData) -> go.Figure:
 
     try:
         sys_stor = (
-            data.hydros_lf.filter(pl.col("block_id") == 0)
+            _hydro_stage_values(data, ["storage_final_hm3"])
             .group_by(["scenario_id", "stage_id"])
-            .agg(pl.col("storage_final_hm3").sum())
+            .agg(_sum_or_null("storage_final_hm3"))
             .sort("stage_id")
             .collect(engine="streaming")
         )
@@ -811,11 +856,11 @@ def _bus_storage_pct_fig(
             }
         )
         bus_stor = (
-            data.hydros_lf.filter(pl.col("block_id") == 0)
+            _hydro_stage_values(data, ["storage_final_hm3"])
             .join(hbus_df.lazy(), on="hydro_id")
             .filter(pl.col("bus_id").is_in(active_bus_ids))
             .group_by(["scenario_id", "stage_id", "bus_id"])
-            .agg(pl.col("storage_final_hm3").sum())
+            .agg(_sum_or_null("storage_final_hm3"))
             .sort("stage_id")
             .collect(engine="streaming")
         )
@@ -932,58 +977,35 @@ def _render_reservoir_storage(data: DashboardData) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _aggregate_hydro_column(
-    data: DashboardData,
-    column: str,
-    *,
-    block_filter: int | None = 0,
-) -> pl.DataFrame:
-    """Sum *column* across hydros per (scenario_id, stage_id).
-
-    When *block_filter* is given (default 0), filters the LazyFrame to that
-    block — appropriate for stage-level columns like ``stored_energy_*_mwh``.
-    Returns an empty DataFrame when the hydros frame lacks *column*.
+def _aggregate_hydro_column(stage: pl.LazyFrame, column: str) -> pl.DataFrame:
+    """Sum *column* of the stage-level plant rows *stage* (see
+    :func:`_hydro_stage_values`) per (scenario_id, stage_id).
     """
-    try:
-        lf = data.hydros_lf
-        if block_filter is not None:
-            lf = lf.filter(pl.col("block_id") == block_filter)
-        return (
-            lf.group_by(["scenario_id", "stage_id"])
-            .agg(pl.col(column).sum())
-            .sort("stage_id")
-            .collect(engine="streaming")
-        )
-    except (pl.exceptions.ColumnNotFoundError, KeyError):
-        return pl.DataFrame()
+    return (
+        stage.group_by(["scenario_id", "stage_id"])
+        .agg(_sum_or_null(column))
+        .sort("stage_id")
+        .collect(engine="streaming")
+    )
 
 
 def _aggregate_hydro_column_by_bus(
-    data: DashboardData,
-    column: str,
-    *,
-    block_filter: int | None = 0,
+    data: DashboardData, stage: pl.LazyFrame, column: str
 ) -> pl.DataFrame:
     """Sum *column* across hydros per (scenario_id, stage_id, bus_id)."""
-    try:
-        hbus_df = pl.DataFrame(
-            {
-                "hydro_id": list(data.hydro_bus_map.keys()),
-                "bus_id": list(data.hydro_bus_map.values()),
-            }
-        )
-        lf = data.hydros_lf
-        if block_filter is not None:
-            lf = lf.filter(pl.col("block_id") == block_filter)
-        return (
-            lf.join(hbus_df.lazy(), on="hydro_id")
-            .group_by(["scenario_id", "stage_id", "bus_id"])
-            .agg(pl.col(column).sum())
-            .sort("stage_id")
-            .collect(engine="streaming")
-        )
-    except (pl.exceptions.ColumnNotFoundError, KeyError):
-        return pl.DataFrame()
+    hbus_df = pl.DataFrame(
+        {
+            "hydro_id": list(data.hydro_bus_map.keys()),
+            "bus_id": list(data.hydro_bus_map.values()),
+        }
+    )
+    return (
+        stage.join(hbus_df.lazy(), on="hydro_id")
+        .group_by(["scenario_id", "stage_id", "bus_id"])
+        .agg(_sum_or_null(column))
+        .sort("stage_id")
+        .collect(engine="streaming")
+    )
 
 
 def _energy_quantiles_fig(
@@ -1056,14 +1078,18 @@ def _render_stored_energy(data: DashboardData) -> str:
     """Stored energy (EARM) section.
 
     Uses novomodelo HEAD's ``stored_energy_final_mwh`` column (per (stage, block,
-    hydro)). For each (scenario, stage) sums across all hydros at block_id=0,
+    hydro)). For each (scenario, stage) sums across all hydros of the stage row,
     converts MWh→GWh, and renders a p10/p50/p90 band. Optionally a per-bus
     breakdown chart alongside.
 
     Degrades gracefully when the column is absent in the simulation output.
     """
-    sys_df = _aggregate_hydro_column(data, "stored_energy_final_mwh")
-    by_bus_df = _aggregate_hydro_column_by_bus(data, "stored_energy_final_mwh")
+    try:
+        stage = _hydro_stage_values(data, ["stored_energy_final_mwh"])
+    except pl.exceptions.ColumnNotFoundError:
+        return ""
+    sys_df = _aggregate_hydro_column(stage, "stored_energy_final_mwh")
+    by_bus_df = _aggregate_hydro_column_by_bus(data, stage, "stored_energy_final_mwh")
 
     if sys_df.is_empty():
         # Column absent — don't render the section at all to avoid an empty card.
@@ -1158,10 +1184,14 @@ def _render_inflow_energy(data: DashboardData) -> str:
     """Natural inflow energy (ENA) section.
 
     Uses ``incremental_inflow_energy_mw`` (a power, MW). System aggregate sums
-    across hydros per (scenario, stage) at block_id=0 and shows the
+    across hydros per (scenario, stage) and shows the
     p10/p50/p90 band. Returns an empty string when the column is absent.
     """
-    sys_df = _aggregate_hydro_column(data, "incremental_inflow_energy_mw")
+    try:
+        stage = _hydro_stage_values(data, ["incremental_inflow_energy_mw"])
+    except pl.exceptions.ColumnNotFoundError:
+        return ""
+    sys_df = _aggregate_hydro_column(stage, "incremental_inflow_energy_mw")
     if sys_df.is_empty():
         return ""
 
@@ -1213,15 +1243,16 @@ _HYDRO_FLOWS: tuple[tuple[str, str, str], ...] = (
 def _stage_mean_hydro_flows(
     data: DashboardData, columns: list[str], *, by_bus: bool
 ) -> pl.DataFrame:
-    """Block-hours-weighted stage mean of the plant sum of each m³/s column.
+    """Stage mean of the plant sum of each m³/s column.
 
-    Per (scenario, stage, block) the plants are summed, then the blocks are
-    weighed by hours (Σ(rate·hours)/Σ(hours)), never summed. With *by_bus* a
-    plant counts at its home bus, ``data.hydro_bus_map``, and one without a home
-    bus drops out; without it every plant counts.
+    Each plant's stage value is its stage row's, or the mean of its blocks
+    weighed by hours (Σ(rate·hours)/Σ(hours)), never summed (see
+    :func:`_hydro_stage_values`). With *by_bus* a plant counts at its home bus,
+    ``data.hydro_bus_map``, and one without a home bus drops out; without it
+    every plant counts.
     """
     keys = ["scenario_id", "stage_id"]
-    lf = data.hydros_lf
+    lf = _hydro_stage_values(data, columns, weighted=True)
     if by_bus:
         keys.append("bus_id")
         home_bus = pl.DataFrame(
@@ -1233,16 +1264,8 @@ def _stage_mean_hydro_flows(
         )
         lf = lf.join(home_bus.lazy(), on="hydro_id")
     return (
-        lf.group_by([*keys, "block_id"])
-        .agg(pl.col(columns).sum())
-        .join(data.bh_df.lazy(), on=["stage_id", "block_id"])
-        .group_by(keys)
-        .agg(
-            [
-                ((pl.col(c) * pl.col("_bh")).sum() / pl.col("_bh").sum()).alias(c)
-                for c in columns
-            ]
-        )
+        lf.group_by(keys)
+        .agg([_sum_or_null(column) for column in columns])
         .collect(engine="streaming")
     )
 

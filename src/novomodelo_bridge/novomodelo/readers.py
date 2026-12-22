@@ -34,7 +34,9 @@ lists has one loader, built on :func:`_read_entity_list` under a public
 ``read_novomodelo_<file>`` name, that every degrading reader goes through.
 The thermal and non-controllable-source bus maps of
 :func:`read_novomodelo_bus_aggregates`, and every other present-but-corrupt
-parquet or JSON, raise.
+parquet or JSON, raise. :func:`read_novomodelo_fitted_inflow_inputs` instead
+hands each present-but-unusable ``output/stochastic/`` file back as data and
+emits nothing, so its caller reports it once.
 """
 
 from __future__ import annotations
@@ -89,6 +91,10 @@ from novomodelo_bridge.novomodelo.cost_categories import (
     NOVOMODELO_COST_COMPONENT_COLUMNS,
 )
 from novomodelo_bridge.novomodelo.hydro_derived import with_pumped_flows
+from novomodelo_bridge.novomodelo.row_layout import (
+    stage_level_rows,
+    with_stage_values,
+)
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 if TYPE_CHECKING:
@@ -138,9 +144,9 @@ def _stages_files(novomodelo_output_dir: Path) -> list[Path]:
     return [p for p in candidates if p.exists()]
 
 
-def _parsed_stages(novomodelo_output_dir: Path) -> Iterator[list[dict]]:
-    """Each readable ``stages.json`` ``"stages"`` list, the case directory's
-    before the output directory's."""
+def _stages_documents(novomodelo_output_dir: Path) -> Iterator[dict]:
+    """Each readable ``stages.json`` JSON object, the case directory's before
+    the output directory's."""
     for p in _stages_files(novomodelo_output_dir):
         try:
             with p.open(encoding="utf-8") as f:
@@ -148,7 +154,14 @@ def _parsed_stages(novomodelo_output_dir: Path) -> Iterator[list[dict]]:
         except (OSError, ValueError):
             continue
         if isinstance(parsed, dict):
-            yield parsed.get("stages", [])
+            yield parsed
+
+
+def _parsed_stages(novomodelo_output_dir: Path) -> Iterator[list[dict]]:
+    """Each readable ``stages.json`` ``"stages"`` list, the case directory's
+    before the output directory's."""
+    for document in _stages_documents(novomodelo_output_dir):
+        yield document.get("stages", [])
 
 
 def _load_block_hours(novomodelo_output_dir: Path) -> pl.DataFrame | None:
@@ -175,16 +188,253 @@ def _load_block_hours(novomodelo_output_dir: Path) -> pl.DataFrame | None:
     return None
 
 
-def _stage_seasons(novomodelo_output_dir: Path) -> dict[int, list[int]]:
-    """``{season_id: [stage_id, ...]}`` from ``stages.json``."""
-    for stages in _parsed_stages(novomodelo_output_dir):
-        seasons: dict[int, list[int]] = {}
-        for stage in stages:
-            if stage.get("season_id") is not None:
-                seasons.setdefault(int(stage["season_id"]), []).append(int(stage["id"]))
-        if seasons:
-            return seasons
-    return {}
+@dataclass(frozen=True)
+class StageSeasons:
+    """The season of each study stage of ``stages.json`` and the season cycle.
+
+    Season and stage ids are 0-based. ``cycle_type`` is ``None`` exactly when
+    ``stages.json`` declares no ``season_definitions``; ``labels`` then names
+    each season seen by its id. ``month_start`` is the 1-based calendar month,
+    for the seasons that declare one. ``stage_hours`` sums each stage's block
+    hours, and leaves out a stage without blocks.
+    """
+
+    cycle_type: str | None
+    labels: dict[int, str]
+    month_start: dict[int, int]
+    stage_season: dict[int, int]
+    stage_hours: dict[int, float]
+
+    @property
+    def cycle_length(self) -> int:
+        """The seasons the cycle declares, else one past the highest season seen."""
+        if self.cycle_type is not None:
+            return len(self.labels)
+        return max(self.stage_season.values()) + 1
+
+    def stages_by_season(self) -> dict[int, list[int]]:
+        """``{season_id: [stage_id, ...]}``, the stages in ``stages.json`` order."""
+        by_season: dict[int, list[int]] = {}
+        for stage_id, season_id in self.stage_season.items():
+            by_season.setdefault(season_id, []).append(stage_id)
+        return by_season
+
+
+def read_novomodelo_stage_seasons(novomodelo_output_dir: Path) -> StageSeasons | None:
+    """The :class:`StageSeasons` of the first readable ``stages.json`` with a
+    stage that has a ``season_id``, the case directory's before the output
+    directory's.
+
+    ``None`` means no such file. Test ``is None``, never truthiness.
+    """
+    for document in _stages_documents(novomodelo_output_dir):
+        stages = document.get("stages", [])
+        stage_season = {
+            int(stage["id"]): int(stage["season_id"])
+            for stage in stages
+            if stage.get("season_id") is not None
+        }
+        if not stage_season:
+            continue
+        definitions = document.get("season_definitions")
+        if isinstance(definitions, dict):
+            cycle_type = definitions.get("cycle_type")
+            declared = definitions.get("seasons", [])
+            labels = {
+                int(season["id"]): season.get("label", str(season["id"]))
+                for season in declared
+            }
+            month_start = {
+                int(season["id"]): int(season["month_start"])
+                for season in declared
+                if season.get("month_start") is not None
+            }
+        else:
+            cycle_type = None
+            labels = {
+                season_id: str(season_id)
+                for season_id in sorted(set(stage_season.values()))
+            }
+            month_start = {}
+        return StageSeasons(
+            cycle_type=cycle_type,
+            labels=labels,
+            month_start=month_start,
+            stage_season=stage_season,
+            stage_hours={
+                int(stage["id"]): float(
+                    sum(block["hours"] for block in stage["blocks"])
+                )
+                for stage in stages
+                if stage.get("blocks")
+            },
+        )
+    return None
+
+
+_SEASONAL_STATS_FILE = "inflow_seasonal_stats.parquet"
+_AR_COEFFICIENTS_FILE = "inflow_ar_coefficients.parquet"
+_ANNUAL_COMPONENT_FILE = "inflow_annual_component.parquet"
+_CORRELATION_FILE = "correlation.json"
+_INFLOW_KEY_COLUMNS = ("hydro_id", "stage_id", "lag")
+
+
+@dataclass(frozen=True)
+class FittedInflowInputs:
+    """The fitted inflow model novomodelo writes to ``output/stochastic/``.
+
+    A field is ``None`` when its file is absent, or present but unusable;
+    ``problems`` holds one ``(file name, reason)`` per unusable file, and the
+    caller that sees them emits the diagnostic. ``annual_component`` is an
+    empty frame, not ``None``, for a model without an annual component.
+    ``stage_id`` is 0-based; the keys are ``Int64``.
+    """
+
+    seasonal_stats: pl.DataFrame | None
+    ar_coefficients: pl.DataFrame | None
+    annual_component: pl.DataFrame | None
+    correlation: dict | None
+    problems: tuple[tuple[str, str], ...]
+
+
+def _read_inflow_parquet(
+    path: Path, columns: tuple[str, ...]
+) -> tuple[pl.DataFrame | None, str | None]:
+    """*columns* of *path*, and why the file cannot give them; both ``None``
+    when it is absent."""
+    if not path.exists():
+        return None, None
+    try:
+        present = pl.read_parquet_schema(path)
+        missing = [column for column in columns if column not in present]
+        if missing:
+            return None, f"no {missing[0]} column"
+        frame = pl.read_parquet(path, columns=list(columns)).cast(
+            {key: pl.Int64 for key in _INFLOW_KEY_COLUMNS if key in columns}
+        )
+    except (pl.exceptions.PolarsError, OSError) as exc:
+        return None, exception_reason(exc)
+    return frame, None
+
+
+def _correlation_group_problem(profile: str, index: int, group: object) -> str | None:
+    where = f"group {index} of profile {profile}"
+    if not isinstance(group, dict):
+        return f"{where} is not an object"
+    entities, matrix = group.get("entities"), group.get("matrix")
+    if not isinstance(entities, list) or not all(
+        isinstance(entity, dict) and "type" in entity and type(entity.get("id")) is int
+        for entity in entities
+    ):
+        return f"{where} has no entities with a type and an integer id"
+    if not isinstance(matrix, list) or not all(isinstance(row, list) for row in matrix):
+        return f"{where} has no matrix of rows"
+    if len({len(row) for row in matrix}) > 1:
+        return f"{where} has a matrix with rows of different lengths"
+    columns = len(matrix[0]) if matrix else 0
+    if len(matrix) != len(entities) or columns != len(entities):
+        return (
+            f"{where} has a {len(matrix)}x{columns} matrix for {len(entities)} entities"
+        )
+    if not all(
+        isinstance(value, int | float) and not isinstance(value, bool)
+        for row in matrix
+        for value in row
+    ):
+        return f"{where} has a matrix value that is not a number"
+    return None
+
+
+def correlation_file_problem(data: object) -> str | None:
+    """Why *data*, a parsed ``correlation.json``, cannot be used: what it lacks,
+    or ``None`` when it has the shape :func:`fitted_inflow_model` reads."""
+    if not isinstance(data, dict):
+        return "no JSON object"
+    profiles = data.get("profiles")
+    if not isinstance(profiles, dict):
+        return "no correlation profiles"
+    for name, profile in profiles.items():
+        groups = (
+            profile.get("correlation_groups") if isinstance(profile, dict) else None
+        )
+        if not isinstance(groups, list):
+            return f"profile {name} has no list of correlation groups"
+        for index, group in enumerate(groups):
+            if problem := _correlation_group_problem(name, index, group):
+                return problem
+    schedule = data.get("schedule", [])
+    if not isinstance(schedule, list):
+        return "no schedule list"
+    for index, entry in enumerate(schedule):
+        if not (
+            isinstance(entry, dict)
+            and type(entry.get("stage_id")) is int
+            and isinstance(entry.get("profile_name"), str)
+        ):
+            return f"schedule entry {index} has no integer stage_id and string profile_name"
+    if "default" not in profiles and len(profiles) != 1:
+        return f"{len(profiles)} correlation profiles and none is named default"
+    return None
+
+
+def _read_correlation_json(path: Path) -> tuple[dict | None, str | None]:
+    """*path*'s correlation document, and why the file cannot give one; both
+    ``None`` when it is absent."""
+    if not path.exists():
+        return None, None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, exception_reason(exc)
+    problem = correlation_file_problem(data)
+    return (None, problem) if problem else (data, None)
+
+
+def read_novomodelo_fitted_inflow_inputs(
+    novomodelo_output_dir: Path,
+) -> FittedInflowInputs | None:
+    """The :class:`FittedInflowInputs` of ``output/stochastic/``, each file
+    read on its own.
+
+    ``None`` means no ``output/stochastic/`` directory. Test ``is None``,
+    never truthiness. Emits no diagnostic.
+    """
+    stochastic_dir = novomodelo_output_dir / "stochastic"
+    if not stochastic_dir.exists():
+        return None
+    seasonal_stats, stats_reason = _read_inflow_parquet(
+        stochastic_dir / _SEASONAL_STATS_FILE,
+        ("hydro_id", "stage_id", "mean_m3s", "std_m3s"),
+    )
+    ar_coefficients, ar_reason = _read_inflow_parquet(
+        stochastic_dir / _AR_COEFFICIENTS_FILE,
+        ("hydro_id", "stage_id", "lag", "coefficient"),
+    )
+    annual_component, annual_reason = _read_inflow_parquet(
+        stochastic_dir / _ANNUAL_COMPONENT_FILE,
+        (
+            "hydro_id",
+            "stage_id",
+            "annual_coefficient",
+            "annual_std_m3s",
+        ),
+    )
+    correlation, correlation_reason = _read_correlation_json(
+        stochastic_dir / _CORRELATION_FILE
+    )
+    reasons = (
+        (_SEASONAL_STATS_FILE, stats_reason),
+        (_AR_COEFFICIENTS_FILE, ar_reason),
+        (_ANNUAL_COMPONENT_FILE, annual_reason),
+        (_CORRELATION_FILE, correlation_reason),
+    )
+    return FittedInflowInputs(
+        seasonal_stats=seasonal_stats,
+        ar_coefficients=ar_coefficients,
+        annual_component=annual_component,
+        correlation=correlation,
+        problems=tuple((name, reason) for name, reason in reasons if reason),
+    )
 
 
 def _scenario_stage_means(
@@ -592,10 +842,10 @@ def scan_simulation_entity(
 ) -> pl.LazyFrame | None:
     """Scan hive-partitioned simulation parquets for *entity*.
 
-    Returns a LazyFrame or None if the directory does not exist, which is
-    no finding: novomodelo writes no partition for an entity type the case
-    lacks, and no simulation directory for a run without that phase. Rows of
-    coupling auxiliary plants are left out
+    Returns a LazyFrame or None if the directory does not exist or holds no
+    parquet file, which is no finding: novomodelo writes no partition for an
+    entity type the case lacks, and no simulation directory for a run without
+    that phase. Rows of coupling auxiliary plants are left out
     (:func:`without_coupling_auxiliaries`).
 
     Parameters
@@ -607,7 +857,7 @@ def scan_simulation_entity(
         ``"buses"``).
     """
     sim_dir = novomodelo_output_dir / "simulation" / entity
-    if not sim_dir.is_dir():
+    if not sim_dir.is_dir() or not any(sim_dir.rglob("*.parquet")):
         _LOG.debug("simulation directory not found: %s", sim_dir)
         return None
 
@@ -805,8 +1055,9 @@ def _attach_pumped_flows(
     novomodelo_output_dir: Path, hydros: pl.LazyFrame
 ) -> pl.LazyFrame:
     """*hydros* with the pumped flows of the case's stations, as the dashboard
-    attaches them (:func:`with_pumped_flows`); *hydros* as it is for a run
-    without the ``pumping_stations`` partition or without a station.
+    attaches them (:func:`with_pumped_flows`), null on a stage row, which holds
+    no block value; *hydros* as it is for a run without the
+    ``pumping_stations`` partition or without a station.
 
     The stations file is read even without the partition, so an unusable one is
     reported either way.
@@ -825,11 +1076,11 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     block-hours-weighted scenario means for flow variables (generation,
     turbined, spillage, evaporation, outflow, diverted flows, minimum slacks,
     pumped flows) and plain scenario means for stage-level variables (storage,
-    inflow, water value, energy, equivalent productivity).
+    incremental inflow, water value, energy, equivalent productivity).
 
     Returns DataFrame with columns: ``entity_id``, ``stage_id``,
     ``storage_final_hm3``, ``generation_mw``, ``turbined_m3s``,
-    ``spillage_m3s``, ``inflow_m3s``, ``water_value_per_hm3``,
+    ``spillage_m3s``, ``water_value_per_hm3``,
     ``stored_energy_initial_mwh``, ``stored_energy_final_mwh``,
     ``incremental_inflow_energy_mw``, ``evaporation_m3s``,
     ``outflow_m3s``, ``incremental_inflow_m3s``,
@@ -841,6 +1092,14 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     ``outflow_slack_below_m3s``, ``pumped_out_m3s``, ``pumped_in_m3s`` and
     ``equivalent_productivity_mw_per_m3s``. A column the run lacks is null; the
     pumped flows are null for a case without stations.
+
+    The total inflow is not a column of the means: see
+    :func:`read_novomodelo_hydro_total_flows`.
+
+    The water value of a stage is the value of its stage row when it has one,
+    otherwise the mean over its blocks weighted by their hours, which is the
+    single value of a parallel stage of a file older than 0.24.0 and the mean of
+    the block values of a chronological stage in every file.
     """
     empty = pl.DataFrame(
         schema={
@@ -850,7 +1109,6 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
             "generation_mw": pl.Float64,
             "turbined_m3s": pl.Float64,
             "spillage_m3s": pl.Float64,
-            "inflow_m3s": pl.Float64,
             "water_value_per_hm3": pl.Float64,
             "stored_energy_initial_mwh": pl.Float64,
             "stored_energy_final_mwh": pl.Float64,
@@ -898,7 +1156,6 @@ def read_novomodelo_hydro_means(novomodelo_output_dir: Path) -> pl.DataFrame:
     ]
     stage_cols = [
         "storage_final_hm3",
-        "inflow_m3s",
         "incremental_inflow_m3s",
         "water_value_per_hm3",
         "stored_energy_initial_mwh",
@@ -969,6 +1226,15 @@ _HYDRO_BLOCK_COLUMNS = pl.Schema(
     }
 )
 
+_HYDRO_STAGE_VALUES = [
+    "incremental_inflow_m3s",
+    "inflow_nonnegativity_slack_m3s",
+    "storage_initial_hm3",
+    "storage_final_hm3",
+    "water_value_per_hm3",
+    "accumulated_productivity_mw_per_m3s",
+]
+
 
 def read_novomodelo_hydro_block_operation(novomodelo_output_dir: Path) -> pl.DataFrame:
     """Novomodelo's simulated hydro operation per (scenario, stage, block, hydro).
@@ -986,7 +1252,10 @@ def read_novomodelo_hydro_block_operation(novomodelo_output_dir: Path) -> pl.Dat
     try:
         frame = (
             lf.select(columns)
-            .join(block_hours.lazy(), on=["stage_id", "block_id"])
+            .pipe(with_stage_values, "hydro_id", _HYDRO_STAGE_VALUES)
+            .join(
+                block_hours.lazy(), on=["stage_id", "block_id"], maintain_order="left"
+            )
             .collect()
         )
     except Exception as exc:
@@ -1247,6 +1516,35 @@ def read_novomodelo_anticipated_lanes(novomodelo_output_dir: Path) -> pl.DataFra
         ) from exc
 
 
+def _written_total_inflow(
+    novomodelo_output_dir: Path, hydros_lf: pl.LazyFrame
+) -> pl.DataFrame:
+    try:
+        return (
+            _scenario_stage_means(
+                hydros_lf,
+                "hydro_id",
+                ["total_inflow_m3s"],
+                [],
+                _load_block_hours(novomodelo_output_dir),
+                read_novomodelo_scenario_weights(novomodelo_output_dir),
+            )
+            .select(
+                pl.col("entity_id").cast(pl.Int64),
+                pl.col("stage_id").cast(pl.Int64),
+                pl.col("total_inflow_m3s").cast(pl.Float64),
+            )
+            .drop_nulls("total_inflow_m3s")
+            .sort("entity_id", "stage_id")
+            .collect(engine="streaming")
+        )
+    except Exception as exc:
+        raise NovomodeloReadError(
+            "Failed to aggregate hydro simulation data: "
+            f"{novomodelo_output_dir / 'simulation' / 'hydros'}"
+        ) from exc
+
+
 def read_novomodelo_hydro_total_flows(
     novomodelo_output_dir: Path,
     novomodelo_hydro_means: pl.DataFrame,
@@ -1254,14 +1552,18 @@ def read_novomodelo_hydro_total_flows(
     """Compute per-(entity_id, stage_id) the source-model-equivalent total inflow.
 
     ``QAFLUH`` in the source model is the *total* inflow arriving at a hydro
-    plant: the local incremental inflow plus the outflow (turbined +
-    spilled) of every immediate upstream plant. Novomodelo emits the
-    components separately; this helper sums them via the
-    ``downstream_id`` topology from ``system/hydros.json``.
+    plant. It has two sources, chosen by the columns of ``simulation/hydros``.
+
+    A file with a ``total_inflow_m3s`` column (novomodelo 0.24.0 and later)
+    writes the total as the LP sums it, and the result is that column's mean
+    over the blocks weighted by their hours, then over the scenarios. Any other
+    file is older than 0.24.0: the result is the local incremental inflow plus
+    the outflow (turbined + spilled) of every immediate upstream plant, summed
+    via the ``downstream_id`` topology of ``system/hydros.json``. That sum has
+    no term for diversions, travel time, truncation slack or pre-filling plants.
 
     The total *outflow* is already in the Novomodelo simulation parquet
-    (``outflow_m3s``) and is exposed by :func:`read_novomodelo_hydro_means`,
-    so this function only computes the inflow side.
+    (``outflow_m3s``) and is exposed by :func:`read_novomodelo_hydro_means`.
 
     Parameters
     ----------
@@ -1270,7 +1572,8 @@ def read_novomodelo_hydro_total_flows(
     novomodelo_hydro_means:
         Output of :func:`read_novomodelo_hydro_means` containing
         ``entity_id``, ``stage_id``, ``incremental_inflow_m3s`` and
-        ``outflow_m3s`` columns.
+        ``outflow_m3s``, which the derived total of an older file needs. A file
+        with ``total_inflow_m3s`` is read from the simulation output itself.
 
     Returns
     -------
@@ -1289,6 +1592,9 @@ def read_novomodelo_hydro_total_flows(
     )
     if novomodelo_hydro_means.is_empty():
         return empty
+    hydros_lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
+    if hydros_lf is not None and "total_inflow_m3s" in hydros_lf.collect_schema():
+        return _written_total_inflow(novomodelo_output_dir, hydros_lf)
     required = {"entity_id", "stage_id", "incremental_inflow_m3s", "outflow_m3s"}
     if not required.issubset(novomodelo_hydro_means.columns):
         emit(
@@ -1426,7 +1732,10 @@ def read_novomodelo_spillage_energy(novomodelo_output_dir: Path) -> pl.DataFrame
 
     try:
         per_stage = (
-            lf.with_columns(
+            lf.pipe(
+                with_stage_values, "hydro_id", ["equivalent_productivity_mw_per_m3s"]
+            )
+            .with_columns(
                 (
                     pl.col("spillage_m3s")
                     * pl.col("equivalent_productivity_mw_per_m3s")
@@ -2139,45 +2448,23 @@ def _weighted_scenario_values(
     *,
     summed_cols: Sequence[str] = (),
 ) -> pl.LazyFrame:
-    """Compute per-scenario weighted-mean values (one row per scenario+entity+stage).
+    """Compute per-scenario values (one row per scenario+entity+stage).
 
     Returns LazyFrame with columns: scenario_id, entity_id, stage_id, and
     one column per variable in *flow_cols* + *stage_cols* + *summed_cols*.
 
-    *summed_cols* hold per-block totals (R$, MWh): the stage value is their sum
-    over the stage's blocks, with or without block hours, never the
-    hours-weighted mean that *flow_cols* take, which would understate it by the
-    stage's hours.
+    *flow_cols* and *stage_cols* resolve as :func:`stage_level_rows` does, which
+    reads a file with and one without stage rows alike. *summed_cols* hold
+    per-block totals (R$, MWh): the stage value is their sum over the rows of the
+    stage, with or without block hours, never the hours-weighted mean that
+    *flow_cols* take, which would understate it by the stage's hours.
     """
-    if block_hours is not None and flow_cols:
-        bh = block_hours.lazy()
-        w_aggs = [
-            (pl.col(c) * pl.col("hours")).sum().alias(f"_{c}_w") for c in flow_cols
-        ]
-        h_sum = pl.col("hours").sum().alias("_h")
-        s_aggs = [pl.col(c).first().alias(c) for c in stage_cols]
-        t_aggs = [pl.col(c).sum() for c in summed_cols]
-
-        per_sc = (
-            lf.join(bh, on=["stage_id", "block_id"])
-            .group_by(["scenario_id", id_col, "stage_id"])
-            .agg(w_aggs + [h_sum] + s_aggs + t_aggs)
-        )
-        for c in flow_cols:
-            per_sc = per_sc.with_columns((pl.col(f"_{c}_w") / pl.col("_h")).alias(c))
-        return per_sc.drop([f"_{c}_w" for c in flow_cols] + ["_h"]).rename(
-            {id_col: "entity_id"}
-        )
-
-    first_block = pl.col("block_id") == 0
-    return (
-        lf.group_by(["scenario_id", id_col, "stage_id"])
-        .agg(
-            [pl.col(c).filter(first_block).mean() for c in flow_cols + stage_cols]
-            + [pl.col(c).sum() for c in summed_cols]
-        )
-        .rename({id_col: "entity_id"})
-    )
+    keys = ["scenario_id", id_col, "stage_id"]
+    values = stage_level_rows(lf, id_col, [*flow_cols, *stage_cols], block_hours)
+    if summed_cols:
+        totals = lf.group_by(keys).agg([pl.col(c).sum() for c in summed_cols])
+        values = values.join(totals, on=keys)
+    return values.rename({id_col: "entity_id"})
 
 
 def _compute_percentiles(
@@ -2209,6 +2496,10 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
 
     Returns DataFrame with columns: entity_id, stage_id, and for each
     hydro variable: ``{var}_p10``, ``{var}_p50``, ``{var}_p90``.
+
+    The water value of a stage follows the rule of
+    :func:`read_novomodelo_hydro_means`: its stage row's value, otherwise the mean
+    over its blocks weighted by their hours.
     """
     lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
     if lf is None:
@@ -2240,7 +2531,6 @@ def read_novomodelo_hydro_percentiles(novomodelo_output_dir: Path) -> pl.DataFra
     ]
     stage_cols = [
         "storage_final_hm3",
-        "inflow_m3s",
         "incremental_inflow_m3s",
         "water_value_per_hm3",
         "stored_energy_initial_mwh",
@@ -2905,13 +3195,11 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
     ``upper_bound_std`` (Float64) and ``upper_bound_kind`` (Utf8), sorted by
     ``iteration``. Bounds are in R$; ``upper_bound_std`` is the sample standard
     deviation of a statistical upper bound and null under an exact one;
-    ``upper_bound_kind`` is constant within one run and null for outputs written
-    before novomodelo 0.14.
+    ``upper_bound_kind`` is constant within one run.
 
-    The upper bound is read from ``upper_bound`` or, when that is absent, the legacy
-    ``upper_bound_mean``. Columns are matched by exact name, so a file without them
-    is reported, not guessed at. Empty frame when the file is absent or lacks
-    ``iteration``, ``lower_bound`` or an upper bound.
+    Columns are matched by exact name, so a file without them is reported, not
+    guessed at. Empty frame when the file is absent or lacks ``iteration``,
+    ``lower_bound``, ``upper_bound`` or ``upper_bound_kind``.
     """
     schema = pl.Schema(
         {
@@ -2943,11 +3231,7 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
             f"Failed to read convergence.parquet: {conv_path}"
         ) from exc
 
-    upper = next(
-        (c for c in ("upper_bound", "upper_bound_mean") if c in df.columns),
-        "upper_bound",
-    )
-    required = ("iteration", "lower_bound", upper)
+    required = ("iteration", "lower_bound", "upper_bound", "upper_bound_kind")
     if not set(required) <= set(df.columns):
         emit(
             report_file_unreadable_diagnostic(
@@ -2960,14 +3244,13 @@ def read_novomodelo_convergence_bounds(novomodelo_output_dir: Path) -> pl.DataFr
         )
         return empty
 
-    optional = [
-        pl.col(c) if c in df.columns else pl.lit(None).alias(c)
-        for c in ("upper_bound_std", "upper_bound_kind")
-    ]
+    std = (
+        pl.col("upper_bound_std")
+        if "upper_bound_std" in df.columns
+        else pl.lit(None).alias("upper_bound_std")
+    )
     return (
-        df.select(
-            "iteration", "lower_bound", pl.col(upper).alias("upper_bound"), *optional
-        )
+        df.select("iteration", "lower_bound", "upper_bound", std, "upper_bound_kind")
         .cast(schema)
         .sort("iteration")
     )
@@ -3649,7 +3932,8 @@ def read_novomodelo_fpha_fit_config(novomodelo_output_dir: Path) -> pl.DataFrame
     except (OSError, json.JSONDecodeError) as exc:
         raise NovomodeloReadError(f"Failed to read {path}") from exc
     last_stage = as_int(block_hours["stage_id"].max())
-    season_stages = _stage_seasons(novomodelo_output_dir)
+    seasons = read_novomodelo_stage_seasons(novomodelo_output_dir)
+    season_stages = seasons.stages_by_season() if seasons is not None else {}
     rows: list[dict[str, object]] = []
     for model in models:
         for entry, stage_ids in _model_entries(model, last_stage, season_stages):

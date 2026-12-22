@@ -1,111 +1,170 @@
 """Tests for the v2 Stochastic Model tab module.
 
 Covers:
-- _compute_historical_stats: stage assignment from dates
-- _aggregate_by_bus: mean sum and root-sum-square std
-- _aggregate_system: total system aggregation
-- _extract_fitted_correlation: navigation of correlation dict
+- _moments_by_entity: season mean and std of the indicator table by entity
+- the inflow sections: traces, spread, gaps and absent sides read from the table
+- the spatial-correlation section: triangles, gaps, reasons and plant order from the table
+- the indicator-table section: entity list, compact payload, differences, reasons and size
 - _chart_ar_order_distribution: bar chart trace count and y-sum
 - _chart_noise_boxplot_by_stage: 12-stage limit
-- can_render: returns data.stochastic_available
+- can_render: true with the stochastic export or with any value in the indicator table
 - render: section titles present, fallbacks on empty data
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import polars as pl
 import pytest
 
+from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.dashboard.data import DashboardData
+from novomodelo_bridge.dashboard.inflow_quality import InflowQualityData
+from novomodelo_bridge.dashboard.tabs import get_renderable_tabs
 from novomodelo_bridge.dashboard.tabs.stochastic import (
-    _aggregate_by_bus,
-    _aggregate_system,
+    _NULL_REASON_TEXT,
     _chart_ar_order_distribution,
+    _chart_bus_facet,
     _chart_noise_boxplot_by_stage,
-    _compute_historical_stats,
-    _extract_fitted_correlation,
-    _render_per_hydro_inflow_explorer,
+    _chart_system_inflow,
+    _moments_by_entity,
     can_render,
     render,
 )
-from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM
+from novomodelo_bridge.novomodelo.inflow_indicators_schema import (
+    INFLOW_INDICATORS_SCHEMA,
+    NULL_REASONS,
+    ORIGINS_BY_SIDE,
+    kernel_unit,
+)
 from novomodelo_bridge.ui.html.css import dashboard_css
+from novomodelo_bridge.ui.theme import COLORS
+from tests.novomodelo_output_builders import (
+    SolvedCaseSpec,
+    build_solved_case,
+    write_fitted_inflow,
+    write_inflow_history,
+    write_monthly_stage_seasons,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures / factories
 # ---------------------------------------------------------------------------
 
+SEASONS = ("January", "February", "March")
+SIDE_LABELS = {
+    "historical": "Historical",
+    "synthetic": "Synthetic",
+    "model": "Fitted model",
+}
+NOTE = "No inflow statistics for this case."
+HYDROS = (1, 2, 3)
+STAGES = 36
+Row = tuple[Any, ...]
 
-def _make_stages_data(
-    stage_defs: list[tuple[int, str]],
-) -> dict:
-    """Build a stages_data dict from (stage_id, start_date_str) pairs."""
-    stages = [
-        {
-            "id": sid,
-            "start_date": start,
-            "blocks": [{"id": 0, "hours": 720.0}],
-        }
-        for sid, start in stage_defs
+
+def _stat(
+    indicator: str,
+    side: str,
+    entity_type: str,
+    entity_id: int | None,
+    name: str,
+    season_id: int,
+    value: float | None,
+) -> Row:
+    """One indicator-table row in schema order; a null value carries a reason."""
+    return (
+        indicator,
+        side,
+        ORIGINS_BY_SIDE[side][0],
+        entity_type,
+        entity_id,
+        name,
+        None,
+        None,
+        season_id,
+        SEASONS[season_id],
+        None,
+        value,
+        None,
+        "m3/s",
+        None if value is not None else "no_history",
+        None,
+    )
+
+
+def _series(
+    entity_type: str,
+    entity_id: int | None,
+    name: str,
+    side: str,
+    means: list[float | None],
+    stds: list[float | None],
+) -> list[Row]:
+    """The mean and std rows of one entity on one side, one pair per season."""
+    return [
+        _stat(indicator, side, entity_type, entity_id, name, season, value)
+        for season, (mean, std) in enumerate(zip(means, stds, strict=True))
+        for indicator, value in (("mean", mean), ("std", std))
     ]
-    return {"stages": stages}
 
 
-def _make_inflow_history(
-    rows: list[tuple[int, str, float]],
-) -> pd.DataFrame:
-    """Build a windowed inflow_history DataFrame (the converted case's
-    ``scenarios/inflow_history.parquet`` shape) from (hydro_id, month_start,
-    value_m3s) rows, one calendar-month window per row."""
-    hydro_ids, starts, values = zip(*rows) if rows else ([], [], [])
-    start = pd.to_datetime(list(starts))
-    return pd.DataFrame(
-        {
-            "hydro_id": list(hydro_ids),
-            "start_date": start.date,
-            "end_date": (start + pd.offsets.MonthBegin(1)).date,
-            "value_m3s": list(values),
-        }
+def _all_sides(
+    entity_type: str, entity_id: int | None, name: str, scale: float = 1.0
+) -> list[Row]:
+    """Rows of all three sides of one entity, every season filled."""
+    means: list[float | None] = [100.0 * scale, 110.0 * scale, 120.0 * scale]
+    stds: list[float | None] = [10.0 * scale, 11.0 * scale, 12.0 * scale]
+    return [
+        row
+        for side in SIDE_LABELS
+        for row in _series(entity_type, entity_id, name, side, means, stds)
+    ]
+
+
+def _indicator_table(*rows: Row) -> pl.DataFrame:
+    return pl.DataFrame(rows, schema=INFLOW_INDICATORS_SCHEMA, orient="row")
+
+
+def _full_table() -> pl.DataFrame:
+    return _indicator_table(
+        *_all_sides("system", None, "system", 3.0),
+        *_all_sides("bus", 10, "Bus SE", 2.0),
+        *_all_sides("bus", 20, "Bus S"),
+        *_all_sides("hydro", 0, "Hydro A"),
+        *_all_sides("hydro", 1, "Hydro B", 2.0),
     )
 
 
 def _make_data(
     *,
-    inflow_history: pd.DataFrame | None = None,
-    inflow_stats_stoch: pd.DataFrame | None = None,
-    stages_data: dict | None = None,
+    table: pl.DataFrame | None = None,
+    header: dict[str, Any] | None = None,
     hydro_bus_map: dict[int, int] | None = None,
     hydro_meta: dict[int, dict] | None = None,
     bus_names: dict[int, str] | None = None,
     non_fictitious_bus_ids: list[int] | None = None,
     stage_labels: dict[int, str] | None = None,
-    stage_dates: dict[int, str] | None = None,
     stochastic_available: bool = True,
     noise_openings: pd.DataFrame | None = None,
     fitting_report: dict | None = None,
-    correlation: dict | None = None,
 ) -> Any:
     """Build a minimal DashboardData-like mock for v2_stochastic tests."""
     data = MagicMock()
-    data.scenario_weights = UNIFORM
     data.stochastic_available = stochastic_available
-    data.inflow_history = (
-        inflow_history
-        if inflow_history is not None
-        else pd.DataFrame(columns=["hydro_id", "start_date", "end_date", "value_m3s"])
+    data.inflow_quality = InflowQualityData(
+        table if table is not None else pl.DataFrame(schema=INFLOW_INDICATORS_SCHEMA),
+        header if header is not None else {},
     )
-    data.inflow_stats_stoch = (
-        inflow_stats_stoch
-        if inflow_stats_stoch is not None
-        else pd.DataFrame(columns=["hydro_id", "stage_id", "mean_m3s", "std_m3s"])
-    )
-    data.stages_data = stages_data if stages_data is not None else {"stages": []}
     data.hydro_bus_map = hydro_bus_map if hydro_bus_map is not None else {}
     data.hydro_meta = hydro_meta if hydro_meta is not None else {}
     data.bus_names = bus_names if bus_names is not None else {}
@@ -113,7 +172,6 @@ def _make_data(
         non_fictitious_bus_ids if non_fictitious_bus_ids is not None else []
     )
     data.stage_labels = stage_labels if stage_labels is not None else {}
-    data.stage_dates = stage_dates if stage_dates is not None else {}
     data.noise_openings = (
         noise_openings
         if noise_openings is not None
@@ -122,373 +180,403 @@ def _make_data(
         )
     )
     data.fitting_report = fitting_report if fitting_report is not None else {}
-    data.correlation = correlation if correlation is not None else {}
     return data
 
 
+def _solved_case(case_dir: Path, *, fitted: bool = True) -> DashboardData:
+    """Load a solved case of three plants, 36 stages and 20 scenarios, with a
+    monthly cycle, a 30-year history and a fitted PAR(1) model; *fitted* False
+    leaves out the history and the fitted model."""
+    build_solved_case(
+        case_dir,
+        SolvedCaseSpec(
+            hydros=("FURNAS", "ITAIPU", "TUCURUI"),
+            id_offset=HYDROS[0],
+            stages=STAGES,
+            scenarios=20,
+        ),
+    )
+    write_monthly_stage_seasons(case_dir)
+    if fitted:
+        write_inflow_history(case_dir, HYDROS)
+        write_fitted_inflow(case_dir / "output", HYDROS, STAGES)
+    with dx.collect():
+        return DashboardData.load(case_dir)
+
+
+def _stats(
+    table: pl.DataFrame, indicator: str, side: str, entity_type: str, entity_id: Any
+) -> list[Any]:
+    """The values of one statistic of one entity in the table, by season."""
+    rows = table.filter(
+        pl.col("indicator") == indicator,
+        pl.col("side") == side,
+        pl.col("entity_type") == entity_type,
+        pl.col("entity_id").eq_missing(entity_id),
+    )
+    return rows.sort("season_id")["value"].to_list()
+
+
+def _season_labels(table: pl.DataFrame) -> list[str]:
+    """The season labels of the table in season order."""
+    means = table.filter(pl.col("indicator") == "mean").sort("season_id")
+    return means["season_label"].unique(maintain_order=True).to_list()
+
+
+def _by_name(fig: go.Figure) -> dict[str, Any]:
+    return {trace.name: trace for trace in fig.data}
+
+
+def _explorer_payload(html: str) -> dict[str, dict[str, Any]]:
+    match = re.search(r"window\._stochHydroData = (\{.*?\});\n", html)
+    assert match is not None
+    return json.loads(match.group(1))
+
+
+def _pair(
+    side: str,
+    first: int,
+    second: int,
+    season_id: int,
+    value: float | None,
+    reason: str = "zero_variance",
+) -> Row:
+    """One spatial_correlation row in schema order; a null value carries *reason*."""
+    return (
+        "spatial_correlation",
+        side,
+        ORIGINS_BY_SIDE[side][0],
+        "hydro",
+        first,
+        f"Plant {first}",
+        second,
+        f"Plant {second}",
+        season_id,
+        SEASONS[season_id],
+        None,
+        value,
+        None,
+        "1",
+        None if value is not None else reason,
+        None,
+    )
+
+
+def _pair_value(
+    table: pl.DataFrame, side: str, season_id: int, first: int, second: int
+) -> float | None:
+    """The value of one plant pair on one side and season of the table."""
+    return table.filter(
+        pl.col("indicator") == "spatial_correlation",
+        pl.col("side") == side,
+        pl.col("season_id") == season_id,
+        pl.col("entity_id") == first,
+        pl.col("peer_entity_id") == second,
+    )["value"].item()
+
+
+def _correlation_payload(html: str) -> dict[str, Any]:
+    match = re.search(r"var _cd = (\{.*?\});\n", html)
+    assert match is not None
+    return json.loads(match.group(1))
+
+
 # ---------------------------------------------------------------------------
-# _compute_historical_stats
+# _moments_by_entity
 # ---------------------------------------------------------------------------
 
 
-class TestComputeHistoricalStats:
-    """Unit tests for _compute_historical_stats."""
+class TestMomentsByEntity:
+    """Unit tests for _moments_by_entity."""
 
-    def test_assigns_dates_to_correct_stages(self) -> None:
-        """Dates in Jan 2024 -> stage 0, dates in Feb 2024 -> stage 1."""
-        stages_data = _make_stages_data([(0, "2024-01-01"), (1, "2024-02-01")])
-        inflow_history = _make_inflow_history(
-            [
-                (0, "2024-01-10", 100.0),
-                (0, "2024-01-20", 200.0),
-                (0, "2024-02-05", 300.0),
-                (0, "2024-02-15", 400.0),
+    def test_keys_are_the_entities_of_the_level_with_the_system_under_none(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *_all_sides("hydro", 1, "A"),
+            *_all_sides("hydro", 2, "B"),
+            *_all_sides("bus", 7, "North"),
+            *_all_sides("system", None, "system"),
+        )
+
+        assert set(_moments_by_entity(table, "hydro")) == {1, 2}
+        assert set(_moments_by_entity(table, "bus")) == {7}
+        assert set(_moments_by_entity(table, "system")) == {None}
+
+    def test_frame_has_the_season_columns_in_season_order(self) -> None:
+        rows = _all_sides("bus", 7, "North")
+
+        frame = _moments_by_entity(_indicator_table(*reversed(rows)), "bus")[7]
+
+        assert frame.columns == [
+            "season_id",
+            "season_label",
+            "mean_historical",
+            "std_historical",
+            "mean_synthetic",
+            "std_synthetic",
+            "mean_model",
+            "std_model",
+        ]
+        assert frame["season_id"].to_list() == [0, 1, 2]
+        assert frame["season_label"].to_list() == list(SEASONS)
+        assert frame["mean_synthetic"].to_list() == [100.0, 110.0, 120.0]
+        assert frame["std_model"].to_list() == [10.0, 11.0, 12.0]
+
+    def test_blank_statistic_stays_null(self) -> None:
+        table = _indicator_table(
+            *_series("bus", 7, "North", "synthetic", [1.0, None, 3.0], [0.1, 0.2, None])
+        )
+
+        frame = _moments_by_entity(table, "bus")[7]
+
+        assert frame["mean_synthetic"].to_list() == [1.0, None, 3.0]
+        assert frame["std_synthetic"].to_list() == [0.1, 0.2, None]
+
+    def test_side_without_rows_is_a_null_column(self) -> None:
+        table = _indicator_table(
+            *_series("bus", 7, "North", "synthetic", [1.0, 2.0, 3.0], [0.1] * 3)
+        )
+
+        frame = _moments_by_entity(table, "bus")[7]
+
+        assert frame["mean_historical"].to_list() == [None] * 3
+        assert frame["std_model"].to_list() == [None] * 3
+
+    def test_other_indicators_do_not_enter_the_frame(self) -> None:
+        table = _indicator_table(
+            *_all_sides("bus", 7, "North"),
+            _stat("skewness", "synthetic", "bus", 7, "North", 0, 0.5),
+        )
+
+        frame = _moments_by_entity(table, "bus")[7]
+
+        assert frame.height == len(SEASONS)
+        assert "skewness_synthetic" not in frame.columns
+
+    def test_table_without_rows_gives_no_entity(self) -> None:
+        empty = pl.DataFrame(schema=INFLOW_INDICATORS_SCHEMA)
+
+        assert _moments_by_entity(empty, "system") == {}
+
+
+# ---------------------------------------------------------------------------
+# Inflow charts read from the indicator table
+# ---------------------------------------------------------------------------
+
+
+class TestInflowChartsOfASolvedCase:
+    """The charts plot the numbers of the kernel table of a loaded case."""
+
+    def test_system_inflow_traces_equal_the_table_by_season(
+        self, tmp_path: Path
+    ) -> None:
+        table = _solved_case(tmp_path).inflow_quality.table
+
+        fig = _chart_system_inflow(_moments_by_entity(table, "system")[None])
+
+        traces = _by_name(fig)
+        labels = _season_labels(table)
+        assert [t.name for t in fig.data if t.name.endswith(" mean")] == [
+            "Historical mean",
+            "Synthetic mean",
+            "Fitted model mean",
+        ]
+        for side, label in SIDE_LABELS.items():
+            mean = _stats(table, "mean", side, "system", None)
+            std = _stats(table, "std", side, "system", None)
+            assert None not in mean
+            assert list(traces[f"{label} mean"].y) == pytest.approx(mean, abs=1e-9)
+            assert list(traces[f"{label} +1σ"].y) == pytest.approx(
+                [m + s for m, s in zip(mean, std, strict=True)], abs=1e-9
+            )
+            assert list(traces[f"{label} mean"].x) == labels
+        assert fig.layout.xaxis.type == "category"
+        assert list(fig.layout.xaxis.categoryarray) == labels
+        assert fig.layout.xaxis.title.text == "Season"
+
+    def test_explorer_payload_equals_the_table_of_each_plant(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path)
+        table = data.inflow_quality.table
+
+        payload = _explorer_payload(render(data))
+
+        assert sorted(payload) == [str(hydro_id) for hydro_id in HYDROS]
+        for hydro_id in HYDROS:
+            entry = payload[str(hydro_id)]
+            assert list(entry) == [
+                "name",
+                "seasons",
+                "mean_historical",
+                "std_historical",
+                "mean_synthetic",
+                "std_synthetic",
+                "mean_model",
+                "std_model",
             ]
-        )
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
-        )
+            for side in SIDE_LABELS:
+                for indicator in ("mean", "std"):
+                    assert entry[f"{indicator}_{side}"] == pytest.approx(
+                        _stats(table, indicator, side, "hydro", hydro_id), abs=1e-9
+                    )
+            assert entry["seasons"] == _season_labels(table)
+            assert (
+                entry["name"]
+                == table.filter(
+                    pl.col("entity_type") == "hydro", pl.col("entity_id") == hydro_id
+                )["entity_name"][0]
+            )
 
-        result = _compute_historical_stats(data)
+    def test_bus_facet_synthetic_mean_equals_the_table_of_each_bus(
+        self, tmp_path: Path
+    ) -> None:
+        table = _solved_case(tmp_path).inflow_quality.table
+        moments = _moments_by_entity(table, "bus")
+        names = {bus_id: f"bus {bus_id}" for bus_id in moments}
+        bus_ids = sorted(b for b in moments if b is not None)
 
-        assert set(result["stage_id"].tolist()) == {0, 1}
-        row_s0 = result[result["stage_id"] == 0].iloc[0]
-        row_s1 = result[result["stage_id"] == 1].iloc[0]
-        assert row_s0["mean_m3s"] == pytest.approx(150.0)  # mean(100, 200)
-        assert row_s1["mean_m3s"] == pytest.approx(350.0)  # mean(300, 400)
+        fig = _chart_bus_facet(moments, names, bus_ids)
 
-    def test_std_computed_correctly(self) -> None:
-        """Std of two values matches expected formula."""
-        stages_data = _make_stages_data([(0, "2024-01-01")])
-        inflow_history = _make_inflow_history(
-            [
-                (0, "2024-01-05", 100.0),
-                (0, "2024-01-15", 300.0),
-            ]
-        )
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
-        )
+        for panel, bus_id in enumerate(bus_ids):
+            axis = "x" if panel == 0 else f"x{panel + 1}"
+            traces = [t for t in fig.data if t.xaxis == axis]
+            mean = next(t for t in traces if t.name == "Synthetic mean")
+            assert list(mean.y) == pytest.approx(
+                _stats(table, "mean", "synthetic", "bus", bus_id), abs=1e-9
+            )
 
-        result = _compute_historical_stats(data)
 
-        # Sample std of [100, 300] = sqrt(((100-200)^2 + (300-200)^2) / 1) = 141.42...
-        assert result.iloc[0]["std_m3s"] == pytest.approx(
-            pd.Series([100.0, 300.0]).std(), rel=1e-6
-        )
+class TestInflowChartStyle:
+    """Trace order, names, styling and presence of the three sides."""
 
-    def test_multiple_hydros(self) -> None:
-        """Each hydro is aggregated independently per stage."""
-        stages_data = _make_stages_data([(0, "2024-01-01"), (1, "2024-02-01")])
-        inflow_history = _make_inflow_history(
-            [
-                (0, "2024-01-10", 100.0),
-                (1, "2024-01-10", 500.0),
-                (0, "2024-02-10", 200.0),
-                (1, "2024-02-10", 600.0),
-            ]
-        )
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
-        )
+    @pytest.fixture
+    def fig(self) -> go.Figure:
+        return _chart_system_inflow(_moments_by_entity(_full_table(), "system")[None])
 
-        result = _compute_historical_stats(data)
+    def test_system_inflow_draws_historical_synthetic_and_model_in_order(
+        self, fig: go.Figure
+    ) -> None:
+        assert [t.name for t in fig.data] == [
+            "Historical −1σ",
+            "Historical +1σ",
+            "Historical mean",
+            "Synthetic −1σ",
+            "Synthetic +1σ",
+            "Synthetic mean",
+            "Fitted model −1σ",
+            "Fitted model +1σ",
+            "Fitted model mean",
+        ]
 
-        hydros = sorted(result["hydro_id"].unique().tolist())
-        assert hydros == [0, 1]
+    def test_system_inflow_band_traces_stay_out_of_the_legend(
+        self, fig: go.Figure
+    ) -> None:
+        for trace in fig.data:
+            assert (trace.showlegend is False) == ("σ" in trace.name)
 
-        h0_s0 = result[(result["hydro_id"] == 0) & (result["stage_id"] == 0)]
-        assert h0_s0.iloc[0]["mean_m3s"] == pytest.approx(100.0)
+    def test_system_inflow_fills_the_history_and_synthetic_bands_only(
+        self, fig: go.Figure
+    ) -> None:
+        traces = _by_name(fig)
 
-        h1_s1 = result[(result["hydro_id"] == 1) & (result["stage_id"] == 1)]
-        assert h1_s1.iloc[0]["mean_m3s"] == pytest.approx(600.0)
+        assert traces["Historical +1σ"].fill == "tonexty"
+        assert traces["Synthetic +1σ"].fill == "tonexty"
+        for name in ("Fitted model −1σ", "Fitted model +1σ"):
+            assert traces[name].fill is None
+            assert traces[name].line.dash == "dot"
+            assert traces[name].line.color == COLORS["load"]
 
-    def test_empty_inflow_history_returns_empty_dataframe(self) -> None:
-        """Empty history yields empty result with correct columns."""
-        stages_data = _make_stages_data([(0, "2024-01-01")])
-        data = _make_data(stages_data=stages_data)
+    def test_system_inflow_model_mean_is_a_dashed_line(self, fig: go.Figure) -> None:
+        traces = _by_name(fig)
 
-        result = _compute_historical_stats(data)
+        assert traces["Fitted model mean"].line.dash == "dash"
+        assert traces["Fitted model mean"].line.color == COLORS["load"]
+        assert traces["Synthetic mean"].line.dash is None
 
-        assert result.empty
-        assert list(result.columns) == ["hydro_id", "stage_id", "mean_m3s", "std_m3s"]
+    @pytest.mark.parametrize("absent", list(SIDE_LABELS))
+    def test_absent_side_adds_no_trace_and_the_others_stay(self, absent: str) -> None:
+        rows = [
+            row
+            for side in SIDE_LABELS
+            for row in _series(
+                "system",
+                None,
+                "system",
+                side,
+                [None] * 3 if side == absent else [100.0] * 3,
+                [None] * 3 if side == absent else [10.0] * 3,
+            )
+        ]
 
-    def test_empty_stages_data_returns_empty_dataframe(self) -> None:
-        """No stages means no assignment, returns empty result."""
-        inflow_history = _make_inflow_history([(0, "2024-01-10", 100.0)])
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data={"stages": []},
-        )
-
-        result = _compute_historical_stats(data)
-
-        assert result.empty
-
-    def test_output_columns_are_correct(self) -> None:
-        """Result always has exactly the four expected columns."""
-        stages_data = _make_stages_data([(0, "2024-01-01")])
-        inflow_history = _make_inflow_history([(0, "2024-01-10", 100.0)])
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
-        )
-
-        result = _compute_historical_stats(data)
-
-        assert list(result.columns) == ["hydro_id", "stage_id", "mean_m3s", "std_m3s"]
-
-    def test_unsorted_stages_are_handled_correctly(self) -> None:
-        """Stages given in reverse order are still assigned correctly."""
-        # stages_data with id order reversed
-        stages_data = {
-            "stages": [
-                {
-                    "id": 1,
-                    "start_date": "2024-02-01",
-                    "blocks": [{"id": 0, "hours": 672}],
-                },
-                {
-                    "id": 0,
-                    "start_date": "2024-01-01",
-                    "blocks": [{"id": 0, "hours": 744}],
-                },
-            ]
-        }
-        inflow_history = _make_inflow_history(
-            [
-                (0, "2024-01-15", 100.0),
-                (0, "2024-02-15", 200.0),
-            ]
-        )
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
+        fig = _chart_system_inflow(
+            _moments_by_entity(_indicator_table(*rows), "system")[None]
         )
 
-        result = _compute_historical_stats(data)
+        assert not [t for t in fig.data if t.name.startswith(SIDE_LABELS[absent])]
+        for side, label in SIDE_LABELS.items():
+            assert (f"{label} mean" in _by_name(fig)) == (side != absent)
 
-        assert set(result["stage_id"].tolist()) == {0, 1}
-        s0 = result[result["stage_id"] == 0].iloc[0]["mean_m3s"]
-        s1 = result[result["stage_id"] == 1].iloc[0]["mean_m3s"]
-        assert s0 == pytest.approx(100.0)
-        assert s1 == pytest.approx(200.0)
-
-
-# ---------------------------------------------------------------------------
-# _aggregate_by_bus
-# ---------------------------------------------------------------------------
-
-
-class TestAggregateByBus:
-    """Unit tests for _aggregate_by_bus."""
-
-    def test_mean_is_sum_per_bus(self) -> None:
-        """Mean for a bus is the sum of all constituent hydro means."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1, 2, 3],
-                "stage_id": [0, 0, 0, 0],
-                "mean_m3s": [100.0, 200.0, 300.0, 400.0],
-                "std_m3s": [10.0, 20.0, 30.0, 40.0],
-            }
-        )
-        hydro_bus_map = {0: 10, 1: 10, 2: 20, 3: 20}
-
-        result = _aggregate_by_bus(stats_df, hydro_bus_map)
-
-        assert 10 in result
-        assert 20 in result
-        assert result[10].iloc[0]["mean_m3s"] == pytest.approx(300.0)  # 100+200
-        assert result[20].iloc[0]["mean_m3s"] == pytest.approx(700.0)  # 300+400
-
-    def test_std_is_root_sum_of_squares(self) -> None:
-        """Std for a bus is sqrt(sum of squared stds of its hydros)."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1],
-                "stage_id": [0, 0],
-                "mean_m3s": [100.0, 200.0],
-                "std_m3s": [3.0, 4.0],  # RSS = sqrt(9 + 16) = 5
-            }
-        )
-        hydro_bus_map = {0: 10, 1: 10}
-
-        result = _aggregate_by_bus(stats_df, hydro_bus_map)
-
-        assert result[10].iloc[0]["std_m3s"] == pytest.approx(5.0)
-
-    def test_nan_std_treated_as_zero(self) -> None:
-        """NaN std values do not propagate to the aggregated result."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1],
-                "stage_id": [0, 0],
-                "mean_m3s": [100.0, 200.0],
-                "std_m3s": [float("nan"), 4.0],
-            }
-        )
-        hydro_bus_map = {0: 10, 1: 10}
-
-        result = _aggregate_by_bus(stats_df, hydro_bus_map)
-
-        assert result[10].iloc[0]["std_m3s"] == pytest.approx(4.0)
-
-    def test_multiple_stages(self) -> None:
-        """Aggregation handles multiple stages independently."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1, 0, 1],
-                "stage_id": [0, 0, 1, 1],
-                "mean_m3s": [100.0, 200.0, 150.0, 250.0],
-                "std_m3s": [10.0, 20.0, 15.0, 25.0],
-            }
-        )
-        hydro_bus_map = {0: 10, 1: 10}
-
-        result = _aggregate_by_bus(stats_df, hydro_bus_map)
-
-        assert len(result[10]) == 2
-        s0 = result[10][result[10]["stage_id"] == 0].iloc[0]
-        s1 = result[10][result[10]["stage_id"] == 1].iloc[0]
-        assert s0["mean_m3s"] == pytest.approx(300.0)
-        assert s1["mean_m3s"] == pytest.approx(400.0)
-
-    def test_empty_stats_returns_empty_dict(self) -> None:
-        """Empty input yields empty dict."""
-        stats_df = pd.DataFrame(columns=["hydro_id", "stage_id", "mean_m3s", "std_m3s"])
-        result = _aggregate_by_bus(stats_df, {0: 10})
-
-        assert result == {}
-
-    def test_empty_hydro_bus_map_returns_empty_dict(self) -> None:
-        """No bus mapping yields empty dict."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0],
-                "stage_id": [0],
-                "mean_m3s": [100.0],
-                "std_m3s": [10.0],
-            }
-        )
-        result = _aggregate_by_bus(stats_df, {})
-
-        assert result == {}
-
-    def test_output_columns_correct(self) -> None:
-        """Each bus DataFrame has stage_id, mean_m3s, std_m3s columns."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0],
-                "stage_id": [0],
-                "mean_m3s": [100.0],
-                "std_m3s": [10.0],
-            }
-        )
-        result = _aggregate_by_bus(stats_df, {0: 10})
-
-        assert list(result[10].columns) == ["stage_id", "mean_m3s", "std_m3s"]
-
-
-# ---------------------------------------------------------------------------
-# _aggregate_system
-# ---------------------------------------------------------------------------
-
-
-class TestAggregateSystem:
-    """Unit tests for _aggregate_system."""
-
-    def test_mean_is_sum_across_hydros(self) -> None:
-        """System mean per stage is the sum of all hydro means."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1, 2],
-                "stage_id": [0, 0, 0],
-                "mean_m3s": [100.0, 200.0, 300.0],
-                "std_m3s": [10.0, 20.0, 30.0],
-            }
+    def test_bus_facet_shows_each_bus_name_and_legend_once(self) -> None:
+        table = _indicator_table(
+            *_all_sides("bus", 10, "Bus SE"), *_all_sides("bus", 20, "Bus S")
         )
 
-        result = _aggregate_system(stats_df)
-
-        assert len(result) == 1
-        assert result.iloc[0]["mean_m3s"] == pytest.approx(600.0)
-
-    def test_std_is_root_sum_of_squares(self) -> None:
-        """System std is RSS of all hydro stds."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1],
-                "stage_id": [0, 0],
-                "mean_m3s": [100.0, 200.0],
-                "std_m3s": [3.0, 4.0],  # RSS = 5
-            }
+        fig = _chart_bus_facet(
+            _moments_by_entity(table, "bus"), {10: "Bus SE", 20: "Bus S"}, [10, 20]
         )
 
-        result = _aggregate_system(stats_df)
+        assert [a.text for a in fig.layout.annotations] == ["Bus SE", "Bus S"]
+        shown = [t.name for t in fig.data if t.showlegend is not False]
+        assert shown == ["Historical mean", "Synthetic mean", "Fitted model mean"]
 
-        assert result.iloc[0]["std_m3s"] == pytest.approx(5.0)
 
-    def test_multiple_stages(self) -> None:
-        """Each stage is aggregated independently."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1, 0, 1],
-                "stage_id": [0, 0, 1, 1],
-                "mean_m3s": [100.0, 200.0, 150.0, 250.0],
-                "std_m3s": [0.0, 0.0, 0.0, 0.0],
-            }
+class TestInflowSpread:
+    """The spread plotted is the std of the table, aggregated or not."""
+
+    @staticmethod
+    def _table() -> pl.DataFrame:
+        return _indicator_table(
+            *_series("bus", 0, "North", "synthetic", [100.0] * 3, [30.0, 31.0, 32.0]),
+            *_series("hydro", 1, "A", "synthetic", [40.0] * 3, [10.0] * 3),
+            *_series("hydro", 2, "B", "synthetic", [60.0] * 3, [20.0] * 3),
         )
 
-        result = _aggregate_system(stats_df)
+    def test_bus_spread_is_the_table_std_not_the_root_sum_of_squares_of_the_plants(
+        self,
+    ) -> None:
+        moments = _moments_by_entity(self._table(), "bus")
 
-        assert len(result) == 2
-        s0 = result[result["stage_id"] == 0].iloc[0]
-        s1 = result[result["stage_id"] == 1].iloc[0]
-        assert s0["mean_m3s"] == pytest.approx(300.0)
-        assert s1["mean_m3s"] == pytest.approx(400.0)
+        fig = _chart_bus_facet(moments, {0: "North"}, [0])
 
-    def test_nan_std_treated_as_zero(self) -> None:
-        """NaN stds contribute 0 to the RSS."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0, 1],
-                "stage_id": [0, 0],
-                "mean_m3s": [100.0, 200.0],
-                "std_m3s": [float("nan"), 5.0],
-            }
+        upper = _by_name(fig)["Synthetic +1σ"]
+        assert upper.y[0] == pytest.approx(100.0 + 30.0)
+        assert upper.y[0] != pytest.approx(100.0 + (10.0**2 + 20.0**2) ** 0.5)
+
+    def test_system_inflow_spread_is_the_table_std_of_the_summed_series(self) -> None:
+        table = _indicator_table(
+            *_series("system", None, "system", "synthetic", [100.0] * 3, [30.0] * 3),
+            *_series("hydro", 1, "A", "synthetic", [40.0] * 3, [10.0] * 3),
+            *_series("hydro", 2, "B", "synthetic", [60.0] * 3, [20.0] * 3),
         )
 
-        result = _aggregate_system(stats_df)
+        fig = _chart_system_inflow(_moments_by_entity(table, "system")[None])
 
-        assert result.iloc[0]["std_m3s"] == pytest.approx(5.0)
+        lower = _by_name(fig)["Synthetic −1σ"]
+        assert list(lower.y) == pytest.approx([70.0] * 3)
 
-    def test_empty_returns_empty_dataframe_with_correct_columns(self) -> None:
-        """Empty input returns empty DataFrame with expected columns."""
-        stats_df = pd.DataFrame(columns=["hydro_id", "stage_id", "mean_m3s", "std_m3s"])
-
-        result = _aggregate_system(stats_df)
-
-        assert result.empty
-        assert list(result.columns) == ["stage_id", "mean_m3s", "std_m3s"]
-
-    def test_output_columns_correct(self) -> None:
-        """Result has stage_id, mean_m3s, std_m3s columns."""
-        stats_df = pd.DataFrame(
-            {
-                "hydro_id": [0],
-                "stage_id": [0],
-                "mean_m3s": [100.0],
-                "std_m3s": [10.0],
-            }
+    def test_bus_facet_gap_in_the_band_where_the_std_is_null(self) -> None:
+        table = _indicator_table(
+            *_series("bus", 0, "North", "synthetic", [100.0] * 3, [30.0, None, 32.0])
         )
 
-        result = _aggregate_system(stats_df)
+        fig = _chart_bus_facet(_moments_by_entity(table, "bus"), {0: "North"}, [0])
 
-        assert list(result.columns) == ["stage_id", "mean_m3s", "std_m3s"]
+        traces = _by_name(fig)
+        assert list(traces["Synthetic +1σ"].y) == [130.0, None, 132.0]
+        assert list(traces["Synthetic −1σ"].y) == [70.0, None, 68.0]
+        assert list(traces["Synthetic mean"].y) == [100.0] * 3
 
 
 # ---------------------------------------------------------------------------
@@ -497,15 +585,33 @@ class TestAggregateSystem:
 
 
 class TestCanRender:
-    """Unit tests for can_render."""
+    """The tab shows with a stochastic export or with any inflow statistic."""
 
-    def test_returns_false_when_stochastic_unavailable(self) -> None:
-        data = _make_data(stochastic_available=False)
-        assert can_render(data) is False
+    def test_can_render_is_false_without_an_export_and_without_statistics(
+        self,
+    ) -> None:
+        assert can_render(_make_data(stochastic_available=False)) is False
 
-    def test_returns_true_when_stochastic_available(self) -> None:
-        data = _make_data(stochastic_available=True)
-        assert can_render(data) is True
+    def test_can_render_is_false_without_an_export_when_every_value_is_blank(
+        self,
+    ) -> None:
+        blank: list[float | None] = [None] * 3
+        table = _indicator_table(
+            *_series("system", None, "system", "model", blank, blank)
+        )
+
+        assert can_render(_make_data(table=table, stochastic_available=False)) is False
+
+    def test_can_render_is_true_with_an_export_and_without_statistics(self) -> None:
+        assert can_render(_make_data(stochastic_available=True)) is True
+
+    def test_can_render_is_true_without_an_export_when_one_value_is_set(self) -> None:
+        blank: list[float | None] = [None] * 3
+        table = _indicator_table(
+            *_series("system", None, "system", "synthetic", [None, 5.0, None], blank)
+        )
+
+        assert can_render(_make_data(table=table, stochastic_available=False)) is True
 
 
 # ---------------------------------------------------------------------------
@@ -518,24 +624,6 @@ class TestRenderSectionTitles:
 
     def _make_full_data(self) -> Any:
         """Build a data mock with all non-empty fields for a full render."""
-        stages_data = _make_stages_data([(0, "2024-01-01"), (1, "2024-02-01")])
-        inflow_history = _make_inflow_history(
-            [
-                (0, "2024-01-10", 100.0),
-                (0, "2024-01-20", 200.0),
-                (1, "2024-01-10", 300.0),
-                (0, "2024-02-10", 150.0),
-                (1, "2024-02-10", 350.0),
-            ]
-        )
-        inflow_stats_stoch = pd.DataFrame(
-            {
-                "hydro_id": [0, 0, 1, 1],
-                "stage_id": [0, 1, 0, 1],
-                "mean_m3s": [120.0, 160.0, 320.0, 360.0],
-                "std_m3s": [12.0, 16.0, 32.0, 36.0],
-            }
-        )
         noise_openings = pd.DataFrame(
             {
                 "stage_id": [0] * 50 + [1] * 50,
@@ -558,30 +646,8 @@ class TestRenderSectionTitles:
                 },
             }
         }
-        corr_matrix = [[1.0, 0.5, 0.3], [0.5, 1.0, 0.4], [0.3, 0.4, 1.0]]
-        correlation = {
-            "method": "cholesky",
-            "profiles": {
-                "default": {
-                    "correlation_groups": [
-                        {
-                            "name": "group1",
-                            "entities": [
-                                {"type": "inflow", "id": 0},
-                                {"type": "inflow", "id": 1},
-                                {"type": "inflow", "id": 2},
-                            ],
-                            "matrix": corr_matrix,
-                        }
-                    ]
-                }
-            },
-            "schedule": [],
-        }
         return _make_data(
-            inflow_history=inflow_history,
-            inflow_stats_stoch=inflow_stats_stoch,
-            stages_data=stages_data,
+            table=_full_table(),
             hydro_bus_map={0: 10, 1: 20},
             hydro_meta={
                 0: {"name": "Hydro A", "bus_id": 10},
@@ -591,21 +657,19 @@ class TestRenderSectionTitles:
             bus_names={10: "Bus SE", 20: "Bus S"},
             non_fictitious_bus_ids=[10, 20],
             stage_labels={0: "Jan 2024", 1: "Feb 2024"},
-            stage_dates={0: "2024-01-01", 1: "2024-02-01"},
             stochastic_available=True,
             noise_openings=noise_openings,
             fitting_report=fitting_report,
-            correlation=correlation,
         )
 
-    def test_render_contains_all_six_section_divs(self) -> None:
-        """render() output contains all six collapsible section divs."""
+    def test_render_contains_all_seven_section_divs(self) -> None:
+        """render() output contains the seven sections."""
         data = self._make_full_data()
 
         html = render(data)
 
         # Each collapsible section wraps content in div class="collapsible-section"
-        assert html.count('class="collapsible-section"') == 6
+        assert html.count('class="collapsible-section"') == 7
 
     def test_render_contains_system_wide_inflow_title(self) -> None:
         data = self._make_full_data()
@@ -651,194 +715,1152 @@ class TestRenderSectionTitles:
         assert ".explorer-container" in media_block
         assert "flex-direction: column" in media_block
 
+    def test_explorer_season_axis_reserves_room_for_its_labels(self) -> None:
+        html = render(self._make_full_data())
 
-# ---------------------------------------------------------------------------
-# render — empty inflow_history fallbacks
-# ---------------------------------------------------------------------------
+        xaxis = html.split("xaxis: {title:'Season'", 1)[1].split("}", 1)[0]
+        assert "automargin:true" in xaxis
 
-
-class TestRenderEmptyHistoryFallbacks:
-    """Tests for render() fallback behavior when inflow_history is empty."""
-
-    def test_all_three_sections_contain_no_historical_inflow_data(self) -> None:
-        """All three sections show fallback text when inflow_history is empty."""
-        data = _make_data(
-            stages_data=_make_stages_data([(0, "2024-01-01")]),
-            hydro_bus_map={0: 10},
-            hydro_meta={0: {"name": "H0", "bus_id": 10}},
-            non_fictitious_bus_ids=[10],
+    def test_bus_facet_draws_the_first_four_buses_of_the_listed_order(self) -> None:
+        table = _indicator_table(
+            *(
+                row
+                for bus in range(1, 6)
+                for row in _all_sides("bus", bus, f"Bus {bus}")
+            )
         )
+        data = _make_data(table=table, non_fictitious_bus_ids=[5, 4, 3, 2, 1])
+
+        facet = (
+            render(data)
+            .split('id="v2-stoch-section-b"')[1]
+            .split('id="v2-stoch-section-c"')[0]
+        )
+
+        for drawn in ("Bus 5", "Bus 4", "Bus 3", "Bus 2"):
+            assert drawn in facet
+        assert "Bus 1" not in facet
+
+    def test_bus_facet_falls_back_to_the_buses_of_the_table(self) -> None:
+        table = _indicator_table(*_all_sides("bus", 7, "North Bus"))
+        data = _make_data(table=table, non_fictitious_bus_ids=[99])
 
         html = render(data)
 
-        assert html.count("No historical inflow data") == 3
+        assert "v2-stoch-bus-facet" in html
+        assert "North Bus" in html
 
-    def test_no_plotly_chart_divs_when_history_empty(self) -> None:
-        """No Plotly chart divs in output when inflow_history is empty."""
-        data = _make_data(
-            stages_data=_make_stages_data([(0, "2024-01-01")]),
-            hydro_bus_map={0: 10},
-            hydro_meta={0: {"name": "H0", "bus_id": 10}},
-            non_fictitious_bus_ids=[10],
-        )
 
-        html = render(data)
+# ---------------------------------------------------------------------------
+# render — no inflow statistics
+# ---------------------------------------------------------------------------
 
-        # Plotly divs contain class="plotly-graph-div"
+
+class TestRenderWithoutInflowStatistics:
+    """render() shows the note, not a chart, for a level with no mean."""
+
+    def test_all_three_sections_show_the_note_when_the_table_is_empty(self) -> None:
+        html = render(_make_data())
+
+        assert html.count(NOTE) == 3
+
+    def test_no_plotly_chart_divs_when_the_table_is_empty(self) -> None:
+        html = render(_make_data())
+
         assert "plotly-graph-div" not in html
 
-
-# ---------------------------------------------------------------------------
-# render — empty hydro_meta fallback (Section C)
-# ---------------------------------------------------------------------------
-
-
-class TestRenderEmptyHydroMeta:
-    """Tests for Section C fallback when hydro_meta is empty."""
-
-    def test_section_c_shows_no_hydro_data_when_hydro_meta_empty(self) -> None:
-        stages_data = _make_stages_data([(0, "2024-01-01")])
-        inflow_history = _make_inflow_history([(0, "2024-01-10", 100.0)])
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
-            hydro_meta={},
-            hydro_bus_map={0: 10},
-            non_fictitious_bus_ids=[10],
+    def test_a_table_with_every_mean_blank_shows_the_note(self) -> None:
+        blank = [None] * 3
+        table = _indicator_table(
+            *(
+                row
+                for level in (
+                    ("system", None, "system"),
+                    ("bus", 1, "B"),
+                    ("hydro", 1, "H"),
+                )
+                for side in SIDE_LABELS
+                for row in _series(*level, side, blank, [1.0] * 3)
+            )
         )
+
+        html = render(_make_data(table=table))
+
+        assert html.count(NOTE) == 3
+        assert "plotly-graph-div" not in html
+
+    def test_only_the_level_without_a_mean_shows_the_note(self) -> None:
+        table = _indicator_table(
+            *_all_sides("system", None, "system"), *_all_sides("hydro", 1, "H")
+        )
+
+        html = render(_make_data(table=table))
+
+        assert html.count(NOTE) == 1
+        assert "v2-stoch-system-inflow" in html
+        assert "stoch-hydro-tbody" in html
+
+
+# ---------------------------------------------------------------------------
+# render — section order
+# ---------------------------------------------------------------------------
+
+
+def test_the_system_inflow_axis_names_the_incremental_inflow() -> None:
+    fig = _chart_system_inflow(_moments_by_entity(_full_table(), "system")[None])
+
+    assert fig.layout.yaxis.title.text == "Total Incremental Inflow (m³/s)"
+
+
+def test_the_tab_opens_with_the_system_wide_inflow_section() -> None:
+    html = render(_make_data(table=_full_table()))
+
+    assert html.startswith('<div class="collapsible-section" id="v2-stoch-section-a">')
+
+
+# ---------------------------------------------------------------------------
+# render — a case without output/stochastic/
+# ---------------------------------------------------------------------------
+
+NO_EXPORT_REASON = f"<li>{_NULL_REASON_TEXT['no_stochastic_export']}</li>"
+
+
+class TestTabOfASolvedCaseWithoutAStochasticExport:
+    """The tab shows the inflow statistics and says what the case lacks."""
+
+    def test_tab_without_a_stochastic_export_leaves_out_the_noise_and_ar_sections(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path, fitted=False)
+        assert data.stochastic_available is False
+
+        tabs = {tab_id: html for tab_id, _label, html in get_renderable_tabs(data)}
+
+        html = tabs["tab-stochastic"]
+        assert "v2-stoch-section-a" in html
+        assert "v2-stoch-section-e" not in html
+        assert "v2-stoch-section-f" not in html
+
+    def test_tab_without_a_stochastic_export_gives_the_reason_of_the_blank_sides(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path, fitted=False)
 
         html = render(data)
 
-        assert "No hydro data" in html
+        assert f"<li>{_NULL_REASON_TEXT['no_history']}</li>" in html
+        assert NO_EXPORT_REASON in html
+
+    def test_tab_without_a_stochastic_export_charts_the_simulation(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path, fitted=False)
+
+        table = data.inflow_quality.table
+
+        entry = _explorer_payload(render(data))[str(HYDROS[0])]
+
+        synthetic = _stats(table, "mean", "synthetic", "hydro", HYDROS[0])
+        assert all(value is not None for value in synthetic)
+        assert entry["mean_synthetic"] == pytest.approx(synthetic, abs=1e-9)
+        assert entry["mean_historical"] == [None] * len(synthetic)
+        assert entry["mean_model"] == [None] * len(synthetic)
 
 
-# ---------------------------------------------------------------------------
-# render — empty hydro_bus_map fallback (Section B)
-# ---------------------------------------------------------------------------
+class TestTabOfASolvedCaseWithAStochasticExport:
+    """A case with output/stochastic/ keeps every section and blanks no side for
+    the missing export."""
 
-
-class TestRenderEmptyBusMap:
-    """Tests for Section B fallback when hydro_bus_map is empty."""
-
-    def test_section_b_shows_no_bus_mapping_when_bus_map_empty(self) -> None:
-        stages_data = _make_stages_data([(0, "2024-01-01")])
-        inflow_history = _make_inflow_history([(0, "2024-01-10", 100.0)])
-        data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
-            hydro_bus_map={},
-            hydro_meta={0: {"name": "H0", "bus_id": 10}},
-            non_fictitious_bus_ids=[],
-        )
+    def test_tab_with_a_stochastic_export_has_the_noise_and_ar_sections(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path)
+        assert data.stochastic_available is True
 
         html = render(data)
 
-        assert "No bus mapping available" in html
+        assert "v2-stoch-section-e" in html
+        assert "v2-stoch-section-f" in html
+
+    def test_tab_with_a_stochastic_export_gives_no_missing_export_reason(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path)
+
+        assert NO_EXPORT_REASON not in render(data)
 
 
 # ---------------------------------------------------------------------------
-# render — synthetic-only (empty inflow_stats_stoch)
+# render — plants and buses come from the table
 # ---------------------------------------------------------------------------
 
 
-class TestRenderNoSyntheticData:
-    """render() works when inflow_stats_stoch is empty (historical-only chart)."""
+class TestRenderEntitiesOfTheTable:
+    """The plants and buses listed are those of the indicator table."""
 
-    def test_renders_without_error_when_synth_empty(self) -> None:
-        stages_data = _make_stages_data([(0, "2024-01-01"), (1, "2024-02-01")])
-        inflow_history = _make_inflow_history(
-            [
-                (0, "2024-01-10", 100.0),
-                (0, "2024-02-10", 200.0),
-            ]
-        )
+    def test_explorer_lists_the_plants_of_the_table_without_hydro_meta(self) -> None:
+        data = _make_data(table=_full_table(), hydro_meta={})
+
+        html = render(data)
+
+        assert 'data-name="hydro a" data-index="0"' in html
+        assert 'data-name="hydro b" data-index="1"' in html
+        assert sorted(_explorer_payload(html)) == ["0", "1"]
+
+    def test_explorer_names_the_bus_of_each_plant_from_hydro_meta(self) -> None:
         data = _make_data(
-            inflow_history=inflow_history,
-            inflow_stats_stoch=pd.DataFrame(
-                columns=["hydro_id", "stage_id", "mean_m3s", "std_m3s"]
-            ),
-            stages_data=stages_data,
-            hydro_bus_map={0: 10},
+            table=_full_table(),
             hydro_meta={0: {"name": "Hydro A", "bus_id": 10}},
             bus_names={10: "Bus SE"},
-            non_fictitious_bus_ids=[10],
-            stage_labels={0: "Jan 2024", 1: "Feb 2024"},
-            stage_dates={0: "2024-01-01", 1: "2024-02-01"},
+        )
+
+        html = render(data)
+
+        assert "<td>Hydro A</td><td>Bus SE</td>" in html
+        assert "<td>Hydro B</td><td></td>" in html
+
+    def test_bus_facet_needs_no_hydro_bus_map(self) -> None:
+        data = _make_data(
+            table=_full_table(), hydro_bus_map={}, non_fictitious_bus_ids=[10]
+        )
+
+        html = render(data)
+
+        assert "v2-stoch-bus-facet" in html
+        assert NOTE not in html
+
+
+# ---------------------------------------------------------------------------
+# render — a side of the table is blank
+# ---------------------------------------------------------------------------
+
+
+class TestRenderBlankSide:
+    """render() draws the sides the table has when another is blank."""
+
+    @staticmethod
+    def _table_without_synthetic() -> pl.DataFrame:
+        blank: list[float | None] = [None] * 3
+        rows: list[Row] = []
+        for entity in (
+            ("system", None, "system"),
+            ("bus", 10, "Bus SE"),
+            ("hydro", 0, "H"),
+        ):
+            rows += _series(*entity, "historical", [1.0, 2.0, 3.0], [0.1] * 3)
+            rows += _series(*entity, "synthetic", blank, blank)
+            rows += _series(*entity, "model", [1.5, 2.5, 3.5], [0.1] * 3)
+        return _indicator_table(*rows)
+
+    def test_renders_the_remaining_sides_when_the_synthetic_side_is_blank(self) -> None:
+        data = _make_data(
+            table=self._table_without_synthetic(), non_fictitious_bus_ids=[10]
         )
 
         html = render(data)
 
         assert "System-Wide Inflow" in html
         assert "plotly-graph-div" in html
+        assert NOTE not in html
+
+    def test_explorer_payload_of_the_blank_side_is_null(self) -> None:
+        data = _make_data(table=self._table_without_synthetic())
+
+        entry = _explorer_payload(render(data))["0"]
+
+        assert entry["mean_synthetic"] == [None] * 3
+        assert entry["std_synthetic"] == [None] * 3
+        assert entry["mean_historical"] == [1.0, 2.0, 3.0]
+
+    def test_explorer_payload_keeps_the_seasons_of_a_plant_without_history(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *_all_sides("hydro", 1, "H1"),
+            *_series("hydro", 2, "H2", "synthetic", [50.0, 60.0, 70.0], [5.0] * 3),
+        )
+
+        payload = _explorer_payload(render(_make_data(table=table)))
+
+        assert payload["2"]["seasons"] == list(SEASONS)
+        assert payload["2"]["mean_historical"] == [None] * 3
+        assert payload["2"]["mean_synthetic"] == [50.0, 60.0, 70.0]
 
 
 # ---------------------------------------------------------------------------
-# _extract_fitted_correlation
+# render — spatial correlation
 # ---------------------------------------------------------------------------
 
+PAIRS = ((1, 2), (1, 3), (2, 3))
+MAP_IDS = ("stoch-corr-hist", "stoch-corr-synth", "stoch-corr-model")
 
-def _make_corr_dict(
-    hydro_ids: list[int],
-    matrix: list[list[float]],
-) -> dict:
-    """Build a minimal correlation dict with one group."""
-    entities = [{"type": "inflow", "id": hid} for hid in hydro_ids]
-    return {
-        "method": "cholesky",
-        "profiles": {
-            "default": {
-                "correlation_groups": [
-                    {
-                        "name": "group1",
-                        "entities": entities,
-                        "matrix": matrix,
-                    }
+
+def _correlation_section(html: str) -> str:
+    """The spatial-correlation section of *html*, up to the section after it."""
+    return html.split('id="v2-stoch-section-d"')[1].split(
+        'id="v2-stoch-section-indicators"'
+    )[0]
+
+
+def _gapped_table() -> pl.DataFrame:
+    """Plants 1 to 3 in January and February: the historical pair (1, 3) is
+    undefined in January and the model is blank in both seasons."""
+    rows: list[Row] = []
+    for season in (0, 1):
+        for first, second in PAIRS:
+            undefined = (season, first, second) == (0, 1, 3)
+            rows += [
+                _pair("historical", first, second, season, None if undefined else 0.5),
+                _pair("synthetic", first, second, season, 0.3),
+                _pair("model", first, second, season, None, "no_closed_form_lognormal"),
+            ]
+    return _indicator_table(*rows)
+
+
+class TestSpatialCorrelation:
+    """The correlation maps draw the spatial_correlation rows of the table."""
+
+    def test_spatial_correlation_triangles_equal_the_table_of_a_solved_case(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path)
+        table = data.inflow_quality.table
+        labels = _season_labels(table)
+
+        html = render(data)
+
+        payload = _correlation_payload(html)
+        names = dict(
+            table.filter(pl.col("entity_type") == "hydro")
+            .select("entity_id", "entity_name")
+            .iter_rows()
+        )
+        assert payload["labels"] == [names[hydro_id] for hydro_id in HYDROS]
+        for side in SIDE_LABELS:
+            assert list(payload["maps"][side]) == labels
+            for season_id, label in enumerate(labels):
+                expected = [
+                    _pair_value(table, side, season_id, first, second)
+                    for first, second in PAIRS
                 ]
-            }
-        },
-        "schedule": [],
-    }
+                assert None not in expected
+                assert payload["maps"][side][label] == pytest.approx(expected, abs=1e-4)
+        assert re.findall(r'<option value="([^"]*)">', html) == labels
+        positions = [html.index(map_id) for map_id in MAP_IDS]
+        assert positions == sorted(positions)
+
+    def test_spatial_correlation_payload_is_no_larger_than_two_square_matrices(
+        self, tmp_path: Path
+    ) -> None:
+        payload = _correlation_payload(render(_solved_case(tmp_path)))
+
+        numbers = sum(
+            len(triangle)
+            for maps in payload["maps"].values()
+            for triangle in maps.values()
+        )
+        seasons = len(payload["maps"]["historical"])
+        assert numbers <= 2 * payload["n"] ** 2 * seasons
+
+    def test_spatial_correlation_gap_of_an_undefined_pair_stays_null(self) -> None:
+        payload = _correlation_payload(render(_make_data(table=_gapped_table())))
+
+        assert payload["maps"]["historical"] == {
+            "January": [0.5, None, 0.5],
+            "February": [0.5, 0.5, 0.5],
+        }
+
+    def test_spatial_correlation_gap_of_a_blank_side_shows_its_reason(self) -> None:
+        payload = _correlation_payload(render(_make_data(table=_gapped_table())))
+
+        reason = _NULL_REASON_TEXT["no_closed_form_lognormal"]
+        assert payload["maps"]["model"] == {"January": reason, "February": reason}
+        assert payload["maps"]["synthetic"] == {
+            "January": [0.3, 0.3, 0.3],
+            "February": [0.3, 0.3, 0.3],
+        }
+
+    def test_spatial_correlation_side_without_rows_has_no_data_for_the_season(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *(_pair("synthetic", first, second, 0, 0.3) for first, second in PAIRS)
+        )
+
+        payload = _correlation_payload(render(_make_data(table=table)))
+
+        assert payload["maps"]["historical"] == {"January": "No data for this season."}
+        assert payload["maps"]["synthetic"] == {"January": [0.3, 0.3, 0.3]}
+
+    def test_null_reason_text_covers_every_null_reason(self) -> None:
+        assert set(_NULL_REASON_TEXT) == set(NULL_REASONS)
+        assert all(text.endswith(".") for text in _NULL_REASON_TEXT.values())
+
+    def test_spatial_correlation_plants_follow_the_bus_order_with_unplaced_last(
+        self,
+    ) -> None:
+        pairs = [(a, b) for a in range(1, 5) for b in range(a + 1, 5)]
+        table = _indicator_table(
+            *(_pair("synthetic", a, b, 0, a / 10 + b / 100) for a, b in pairs)
+        )
+        data = _make_data(
+            table=table,
+            hydro_bus_map={1: 20, 2: 10, 3: 20},
+            bus_names={10: "Bus A", 20: "Bus B"},
+        )
+
+        payload = _correlation_payload(render(data))
+
+        assert payload["labels"] == ["Plant 2", "Plant 1", "Plant 3", "Plant 4"]
+        assert payload["maps"]["synthetic"]["January"] == [
+            0.12,  # (2, 1)
+            0.23,  # (2, 3)
+            0.24,  # (2, 4)
+            0.13,  # (1, 3)
+            0.14,  # (1, 4)
+            0.34,  # (3, 4)
+        ]
+        assert [b["label"] for b in payload["busBoundaries"][:2]] == ["Bus A", "Bus B"]
+        assert [b["pos"] for b in payload["busBoundaries"][:2]] == [1, 3]
+
+    def test_spatial_correlation_season_selector_escapes_the_season_labels(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *(_pair("synthetic", first, second, 0, 0.3) for first, second in PAIRS)
+        ).with_columns(pl.lit("Q<1>").alias("season_label"))
+
+        html = render(_make_data(table=table))
+
+        assert '<option value="Q&lt;1&gt;">Q&lt;1&gt;</option>' in html
+        assert (
+            "Q<1>"
+            not in html.split('id="stoch-corr-season"', 1)[1].split("</select>")[0]
+        )
+
+    def test_a_table_without_pairs_shows_the_note_and_no_map(self) -> None:
+        html = render(_make_data(table=_full_table()))
+
+        assert "No spatial correlation for this case." in html
+        assert not any(map_id in html for map_id in MAP_IDS)
+
+    def test_spatial_correlation_draw_clears_the_panel_before_a_note_or_a_map(
+        self,
+    ) -> None:
+        html = render(_make_data(table=_gapped_table()))
+
+        script = html.split("function _makeHeatmap", 1)[1].split(
+            "function _updateCorr"
+        )[0]
+        assert re.search(
+            r"Plotly\.purge\(el\);\s*(?://[^\n]*\n\s*)?el\.replaceChildren\(\);", script
+        )
+        assert script.index("el.replaceChildren()") < script.index(
+            "el.appendChild(note)"
+        )
+        assert script.index("el.replaceChildren()") < script.index("Plotly.newPlot")
+
+    def test_spatial_correlation_scale_goes_to_the_last_drawn_map(self) -> None:
+        html = render(_make_data(table=_gapped_table()))
+
+        script = html.split("function _updateCorr", 1)[1].split("</script>")[0]
+        assert "typeof _cd.maps[side.key][s] !== 'string'" in script
+        assert "drawn[drawn.length - 1].key" in script
+        assert "_makeHeatmap(side, s, side.key === scaleSide)" in script
+        assert "showscale: withScale" in html
+
+    def test_spatial_correlation_of_lognormal_residuals_has_no_model_map(
+        self,
+    ) -> None:
+        data = _make_data(
+            table=_gapped_table(), header={"residual_distribution": "lognormal_3p"}
+        )
+
+        html = render(data)
+
+        section = _correlation_section(html)
+        assert list(_correlation_payload(html)["maps"]) == ["historical", "synthetic"]
+        assert re.findall(r'<div id="(stoch-corr-[a-z]+)"', section) == list(
+            MAP_IDS[:2]
+        )
+        assert "stoch-corr-model" not in html
+        assert "Spatial Correlation — Historical and Synthetic" in section
+        assert "Fitted Model" not in section
+        sides = re.search(r"var _sides = (\[.*?\]);\n", section)
+        assert sides is not None
+        assert [side["key"] for side in json.loads(sides.group(1))] == [
+            "historical",
+            "synthetic",
+        ]
+
+    @pytest.mark.parametrize(
+        "header",
+        [{"residual_distribution": "normal"}, {"residual_distribution": None}, {}],
+        ids=["normal", "null", "absent"],
+    )
+    def test_spatial_correlation_of_other_residuals_keeps_the_model_map(
+        self, header: dict[str, Any]
+    ) -> None:
+        html = render(_make_data(table=_gapped_table(), header=header))
+
+        section = _correlation_section(html)
+        assert list(_correlation_payload(html)["maps"]) == list(SIDE_LABELS)
+        assert re.findall(r'<div id="(stoch-corr-[a-z]+)"', section) == list(MAP_IDS)
+        assert "Spatial Correlation — Historical, Synthetic and Fitted Model" in section
 
 
-class TestExtractFittedCorrelation:
-    """Unit tests for _extract_fitted_correlation."""
+# ---------------------------------------------------------------------------
+# Inflow Indicators section
+# ---------------------------------------------------------------------------
 
-    def test_returns_correct_hydro_ids_and_matrix_shape(self) -> None:
-        """3 entities with 3x3 matrix returns (hydro_ids, 3x3 array)."""
-        matrix = [[1.0, 0.5, 0.3], [0.5, 1.0, 0.4], [0.3, 0.4, 1.0]]
-        corr = _make_corr_dict([10, 20, 30], matrix)
+INDICATOR_SECTION = "v2-stoch-section-indicators"
+NO_INDICATORS = "No inflow indicators for this case."
 
-        result = _extract_fitted_correlation(corr)
 
-        assert result is not None
-        hydro_ids, arr = result
-        assert hydro_ids == [10, 20, 30]
-        assert arr.shape == (3, 3)
-        assert arr[0, 1] == pytest.approx(0.5)
+def _indicator_text(html: str) -> str:
+    match = re.search(r"window\._stochIndicatorData = (\{.*?\});\n", html)
+    assert match is not None
+    return match.group(1)
 
-    def test_empty_dict_returns_none(self) -> None:
-        """Empty dict returns None."""
-        assert _extract_fitted_correlation({}) is None
 
-    def test_missing_profiles_key_returns_none(self) -> None:
-        """Dict without 'profiles' returns None."""
-        assert _extract_fitted_correlation({"method": "cholesky"}) is None
+def _indicator_data(html: str) -> dict[str, Any]:
+    return json.loads(_indicator_text(html))
 
-    def test_empty_entities_returns_none(self) -> None:
-        """Group with empty entities list returns None."""
-        corr = _make_corr_dict([], [])
-        assert _extract_fitted_correlation(corr) is None
 
-    def test_entity_ids_are_integers(self) -> None:
-        """Returned hydro_ids are Python ints, not floats or strings."""
-        matrix = [[1.0, 0.8], [0.8, 1.0]]
-        corr = _make_corr_dict([5, 7], matrix)
+def _six_digits(value: float) -> float:
+    return float(f"{value:.6g}")
 
-        result = _extract_fitted_correlation(corr)
 
-        assert result is not None
-        hydro_ids, _ = result
-        assert all(isinstance(hid, int) for hid in hydro_ids)
+def _statistic(
+    indicator: str,
+    side: str,
+    value: float | None,
+    *,
+    entity: tuple[str, int | None, str] = ("hydro", 1, "Plant 1"),
+    peer: tuple[int, str] | None = None,
+    season_id: int | None = 0,
+    season_label: str | None = None,
+    lag: int | None = None,
+    reason: str = "zero_variance",
+) -> Row:
+    """One indicator-table row in schema order; a null value carries *reason*."""
+    entity_type, entity_id, name = entity
+    return (
+        indicator,
+        side,
+        ORIGINS_BY_SIDE[side][0],
+        entity_type,
+        entity_id,
+        name,
+        None if peer is None else peer[0],
+        None if peer is None else peer[1],
+        season_id,
+        season_label
+        if season_label is not None or season_id is None
+        else SEASONS[season_id],
+        lag,
+        value,
+        None,
+        kernel_unit(indicator),
+        None if value is not None else reason,
+        None,
+    )
+
+
+def _three_sides(indicator: str, *values: float | None, **key: Any) -> list[Row]:
+    return [
+        _statistic(indicator, side, value, **key)
+        for side, value in zip(SIDE_LABELS, values, strict=True)
+    ]
+
+
+def _rows_of(payload: dict[str, Any], key: str, indicator: str) -> list[list[Any]]:
+    at = payload["indicators"].index(indicator)
+    return [row for row in payload["entities"][key] if row[0] == at]
+
+
+class TestIndicatorTableOfASolvedCase:
+    """The section carries the numbers of the kernel table of a loaded case."""
+
+    def test_indicator_table_payload_equals_the_table_for_a_plant_statistic(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path)
+        table = data.inflow_quality.table
+
+        payload = _indicator_data(render(data))
+
+        (row,) = (r for r in _rows_of(payload, "hydro-1", "std") if r[1] == 0)
+        historical, synthetic, model = (
+            _stats(table, "std", side, "hydro", 1)[0] for side in SIDE_LABELS
+        )
+        assert payload["seasons"][0] == _season_labels(table)[0]
+        assert row[5:8] == [_six_digits(v) for v in (historical, synthetic, model)]
+        assert row[8:11] == [
+            _six_digits(model - historical),
+            _six_digits(synthetic - model),
+            _six_digits(synthetic - historical),
+        ]
+        assert row[11:] == [None, None, None]
+
+    def test_indicator_table_payload_has_the_system_every_bus_and_every_plant(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path)
+        table = data.inflow_quality.table
+        buses = table.filter(pl.col("entity_type") == "bus")["entity_id"].unique()
+
+        payload = _indicator_data(render(data))
+
+        assert set(payload["entities"]) == {
+            "system",
+            *(f"bus-{bus_id}" for bus_id in buses),
+            *(f"hydro-{hydro_id}" for hydro_id in HYDROS),
+        }
+
+    def test_indicator_table_payload_has_every_statistic_but_the_plant_pairs(
+        self, tmp_path: Path
+    ) -> None:
+        data = _solved_case(tmp_path)
+        table = data.inflow_quality.table
+
+        payload = _indicator_data(render(data))
+
+        statistics = (
+            table.filter(pl.col("indicator") != "spatial_correlation")
+            .drop(
+                "side",
+                "origin",
+                "value",
+                "sample_size",
+                "null_reason",
+                "burn_in_occurrences",
+            )
+            .unique()
+        )
+        assert (
+            sum(len(rows) for rows in payload["entities"].values()) == statistics.height
+        )
+        assert "spatial_correlation" not in payload["indicators"]
+
+
+class TestIndicatorTableBurnInColumn:
+    """The burn-in column differs between sides and is not part of a statistic."""
+
+    def test_the_burn_in_column_does_not_split_the_explorer_rows(self) -> None:
+        table = _full_table().with_columns(
+            pl.when(pl.col("side") == "synthetic")
+            .then(pl.lit(0, dtype=pl.Int32))
+            .alias("burn_in_occurrences")
+        )
+        assert table["burn_in_occurrences"].null_count() < table.height
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        for rows in payload["entities"].values():
+            assert len(rows) == 2 * len(SEASONS)
+            assert all(None not in row[5:8] for row in rows)
+
+
+ENTITY_BURN_INS = dict.fromkeys(
+    ("system", "bus-10", "bus-20", "hydro-0", "hydro-1"), 36
+)
+
+
+def _with_burn_in(
+    table: pl.DataFrame,
+    burn_ins: dict[str, int],
+    blank: frozenset[str] = frozenset(),
+) -> pl.DataFrame:
+    """*table* with the raw burn-in of each entity on its own synthetic rows.
+
+    Entities are keyed as in the explorer payload (``"system"``, ``"bus-10"``,
+    ``"hydro-0"``); each in *blank* also has its synthetic rows left blank.
+    """
+    entity = (
+        pl.when(pl.col("entity_type") == "system")
+        .then(pl.lit("system"))
+        .otherwise(pl.format("{}-{}", "entity_type", "entity_id"))
+    )
+    own_synthetic = (pl.col("side") == "synthetic") & pl.col("peer_entity_id").is_null()
+    blanked = own_synthetic & entity.is_in(list(blank))
+    return table.with_columns(
+        pl.when(own_synthetic)
+        .then(entity.replace_strict(burn_ins, default=None, return_dtype=pl.Int32))
+        .alias("burn_in_occurrences"),
+        pl.when(blanked).then(None).otherwise(pl.col("value")).alias("value"),
+        pl.when(blanked)
+        .then(pl.lit("burn_in_exceeds_horizon"))
+        .otherwise(pl.col("null_reason"))
+        .alias("null_reason"),
+    )
+
+
+class TestIndicatorCompareStart:
+    """The line above the table of an entity gives where its comparison starts."""
+
+    @staticmethod
+    def _starts(table: pl.DataFrame, header: dict[str, Any]) -> dict[str, str]:
+        return _indicator_data(render(_make_data(table=table, header=header)))["starts"]
+
+    @staticmethod
+    def _with_a_bus_pair(table: pl.DataFrame, burn_in: int) -> pl.DataFrame:
+        """*table* plus the synthetic correlation of bus 10 with bus 20, carrying
+        *burn_in* as a pair does."""
+        pair = _indicator_table(
+            _statistic(
+                "bus_correlation",
+                "synthetic",
+                0.5,
+                entity=("bus", 10, "Bus SE"),
+                peer=(20, "Bus S"),
+            )
+        ).with_columns(pl.lit(burn_in, dtype=pl.Int32).alias("burn_in_occurrences"))
+        return pl.concat([table, pair])
+
+    def test_compared_start_line_gives_the_burn_in_and_the_compared_occurrences(
+        self,
+    ) -> None:
+        table = _with_burn_in(
+            _full_table(),
+            {"hydro-0": 24, "hydro-1": 108},
+            blank=frozenset({"hydro-1"}),
+        )
+
+        starts = self._starts(table, {"horizon_occurrences": 109})
+
+        assert set(starts) == {"hydro-0", "hydro-1"}
+        assert (
+            starts["hydro-0"] == "Simulated series compared from occurrence 24 "
+            "(85 of 109)."
+        )
+
+    @pytest.mark.parametrize(
+        ("burn_in", "burn_in_text"),
+        [(108, "108 occurrences"), (1, "1 occurrence")],
+    )
+    def test_compared_start_line_of_a_blank_entity_says_it_is_left_blank(
+        self, burn_in: int, burn_in_text: str
+    ) -> None:
+        table = _with_burn_in(
+            _full_table(),
+            {"hydro-0": 24, "hydro-1": burn_in},
+            blank=frozenset({"hydro-1"}),
+        )
+
+        starts = self._starts(table, {"horizon_occurrences": 109})
+
+        assert starts["hydro-1"] == (
+            f"Simulated series left blank: its burn-in of {burn_in_text} leaves "
+            "less than one cycle of the 109 simulated."
+        )
+
+    def test_compared_start_line_takes_the_entity_rows_not_its_bus_pairs(self) -> None:
+        table = self._with_a_bus_pair(
+            _with_burn_in(_full_table(), {"bus-10": 12, "bus-20": 48}), 48
+        )
+
+        starts = self._starts(table, {"horizon_occurrences": 109})
+
+        assert (
+            starts["bus-10"] == "Simulated series compared from occurrence 12 "
+            "(97 of 109)."
+        )
+        assert (
+            starts["bus-20"] == "Simulated series compared from occurrence 48 "
+            "(61 of 109)."
+        )
+
+    @pytest.mark.parametrize(
+        ("table", "header"),
+        [
+            (_full_table(), {"horizon_occurrences": 36}),
+            (_with_burn_in(_full_table(), ENTITY_BURN_INS), {}),
+            (
+                _with_burn_in(_full_table(), ENTITY_BURN_INS),
+                {"horizon_occurrences": None},
+            ),
+            (
+                _with_burn_in(_full_table(), ENTITY_BURN_INS),
+                {"horizon_occurrences": "36"},
+            ),
+        ],
+        ids=["null-column", "no-horizon", "null-horizon", "text-horizon"],
+    )
+    def test_compared_start_line_is_absent_without_a_burn_in_or_a_horizon(
+        self, table: pl.DataFrame, header: dict[str, Any]
+    ) -> None:
+        assert self._starts(table, header) == {}
+
+    def test_compared_start_line_of_a_global_burn_in_is_the_same_for_every_entity(
+        self,
+    ) -> None:
+        table = _with_burn_in(_full_table(), dict.fromkeys(ENTITY_BURN_INS, 24))
+        header = {"burn_in_scope": "global", "horizon_occurrences": 36}
+
+        starts = self._starts(table, header)
+
+        assert starts == dict.fromkeys(
+            ENTITY_BURN_INS, "Simulated series compared from occurrence 24 (12 of 36)."
+        )
+
+    def test_compared_start_line_of_a_global_burn_in_that_drops_the_source_is_left_blank(
+        self,
+    ) -> None:
+        table = _with_burn_in(
+            _full_table(),
+            dict.fromkeys(ENTITY_BURN_INS, 36),
+            blank=frozenset(ENTITY_BURN_INS),
+        )
+        header = {"burn_in_scope": "global", "horizon_occurrences": 36}
+
+        starts = self._starts(table, header)
+
+        assert starts == dict.fromkeys(
+            ENTITY_BURN_INS,
+            "Simulated series left blank: its burn-in of 36 occurrences leaves "
+            "less than one cycle of the 36 simulated.",
+        )
+
+    def test_compared_start_line_of_a_solved_case(self, tmp_path: Path) -> None:
+        starts = _indicator_data(render(_solved_case(tmp_path)))["starts"]
+
+        assert set(starts) == {"system", "bus-1", "hydro-1", "hydro-2", "hydro-3"}
+        assert set(starts.values()) == {
+            "Simulated series compared from occurrence 12 (24 of 36)."
+        }
+
+    def test_compared_start_line_is_drawn_above_the_entity_table(self) -> None:
+        html = render(_make_data(table=_full_table()))
+
+        assert "starts[key] || null" in html
+        assert "line.textContent = entry.start;" in html
+        assert "target.replaceChildren(line, table);" in html
+
+
+class TestIndicatorTableEntities:
+    """The list of entities: order, type and bus."""
+
+    @staticmethod
+    def _shuffled_table() -> pl.DataFrame:
+        return _indicator_table(
+            *_all_sides("hydro", 1, "Hydro B"),
+            *_all_sides("bus", 20, "Bus S"),
+            *_all_sides("system", None, "system"),
+            *_all_sides("hydro", 0, "Hydro A"),
+            *_all_sides("bus", 10, "Bus SE"),
+        )
+
+    def test_indicator_list_has_the_system_then_buses_then_plants_by_id(self) -> None:
+        html = render(_make_data(table=self._shuffled_table()))
+
+        listed = re.findall(r'data-index="(system|bus-\d+|hydro-\d+)"', html)
+
+        assert listed == ["system", "bus-10", "bus-20", "hydro-0", "hydro-1"]
+
+    def test_indicator_list_names_the_type_and_the_bus_of_each_entity(self) -> None:
+        data = _make_data(
+            table=self._shuffled_table(),
+            hydro_meta={0: {"name": "Hydro A", "bus_id": 10}},
+            bus_names={10: "Bus SE"},
+        )
+
+        html = render(data)
+
+        assert (
+            '<tr data-name="system" data-index="system">'
+            "<td>system</td><td>SIN</td><td></td></tr>"
+        ) in html
+        assert (
+            '<tr data-name="bus se" data-index="bus-10">'
+            "<td>Bus SE</td><td>Bus</td><td></td></tr>"
+        ) in html
+        assert (
+            '<tr data-name="hydro a" data-index="hydro-0">'
+            "<td>Hydro A</td><td>Plant</td><td>Bus SE</td></tr>"
+        ) in html
+        assert (
+            '<tr data-name="hydro b" data-index="hydro-1">'
+            "<td>Hydro B</td><td>Plant</td><td></td></tr>"
+        ) in html
+
+    def test_indicator_explorer_ids_differ_from_the_per_plant_explorer(self) -> None:
+        html = render(_make_data(table=self._shuffled_table()))
+
+        for element in ("tbody", "search", "detail"):
+            assert html.count(f'id="stoch-ind-{element}"') == 1
+        assert html.count('id="stoch-hydro-tbody"') == 1
+        assert "tableId: 'stoch-ind-tbody'" in html
+        assert "searchInputId: 'stoch-ind-search'" in html
+        assert "detailContainerId: 'stoch-ind-detail'" in html
+
+    def test_indicator_section_follows_the_correlation_map_and_cites_the_file(
+        self,
+    ) -> None:
+        html = render(_make_data(table=self._shuffled_table()))
+
+        assert (
+            html.index("v2-stoch-section-d")
+            < html.index(INDICATOR_SECTION)
+            < html.index("v2-stoch-section-e")
+        )
+        assert "Inflow Indicators" in html
+        assert (
+            "The full table, with the correlation of every pair of plants, is in "
+            "the file named like this page with "
+            "<code>_inflow_indicators.parquet</code> in place of "
+            "<code>.html</code>."
+        ) in html
+
+
+class TestIndicatorPayloadOfHandMadeTables:
+    """The payload built from hand-made rows."""
+
+    def test_indicator_payload_leaves_out_the_plant_pairs(self) -> None:
+        table = _indicator_table(
+            *_three_sides("mean", 1.0, 2.0, 3.0),
+            _pair("historical", 1, 2, 0, 0.5),
+            _pair("synthetic", 1, 2, 0, 0.4),
+            _pair("model", 1, 2, 0, 0.3),
+        )
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        assert payload["indicators"] == ["mean"]
+        assert sum(len(rows) for rows in payload["entities"].values()) == 1
+
+    def test_indicator_payload_names_the_peer_of_a_bus_correlation(self) -> None:
+        table = _indicator_table(
+            *_three_sides(
+                "bus_correlation",
+                0.5,
+                0.4,
+                0.3,
+                entity=("bus", 10, "Bus SE"),
+                peer=(20, "Bus S"),
+            ),
+            *_three_sides(
+                "bus_correlation",
+                0.2,
+                0.1,
+                0.0,
+                entity=("bus", 10, "Bus SE"),
+                peer=(30, "Bus N"),
+            ),
+        )
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        rows = _rows_of(payload, "bus-10", "bus_correlation")
+        assert [row[3] for row in rows] == ["Bus S", "Bus N"]
+        assert [row[5] for row in rows] == [0.5, 0.2]
+
+    def test_indicator_payload_has_no_season_or_lag_for_a_dry_spell_statistic(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *_three_sides("dry_spell_frequency", 2.0, 1.5, 1.0, season_id=None),
+        )
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        (row,) = _rows_of(payload, "hydro-1", "dry_spell_frequency")
+        assert row[1] is None
+        assert row[2] is None
+        assert payload["units"][row[4]] == "1/cycle"
+        assert payload["seasons"] == []
+
+    def test_indicator_payload_keeps_each_lag_and_each_season_apart(self) -> None:
+        table = _indicator_table(
+            *(
+                row
+                for season_id in (0, 1)
+                for lag in (1, 2)
+                for row in _three_sides(
+                    "autocorrelation",
+                    0.1 * lag,
+                    0.2 * lag,
+                    0.3 * lag,
+                    season_id=season_id,
+                    lag=lag,
+                )
+            )
+        )
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        rows = _rows_of(payload, "hydro-1", "autocorrelation")
+        assert [(row[1], row[2]) for row in rows] == [(0, 1), (0, 2), (1, 1), (1, 2)]
+        assert [row[7] for row in rows] == [0.3, 0.6, 0.3, 0.6]
+
+    def test_indicator_payload_subtracts_before_it_rounds(self) -> None:
+        table = _indicator_table(*_three_sides("mean", 1.0000004, 1.0000016, 1.0000010))
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        (row,) = _rows_of(payload, "hydro-1", "mean")
+        assert row[5:8] == [1.0, 1.0, 1.0]
+        assert row[8:11] == [6e-07, 6e-07, 1.2e-06]
+
+    def test_indicator_payload_orders_the_statistics_by_indicator_and_season(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *_three_sides("std", 1.0, 1.0, 1.0, season_id=1),
+            *_three_sides("mean", 1.0, 1.0, 1.0, season_id=1),
+            *_three_sides("std", 1.0, 1.0, 1.0, season_id=0),
+        )
+
+        payload = _indicator_data(render(_make_data(table=table)))
+
+        rows = payload["entities"]["hydro-1"]
+        assert [payload["indicators"][row[0]] for row in rows] == ["mean", "std", "std"]
+        assert [row[1] for row in rows] == [1, 0, 1]
+        assert payload["seasons"] == list(SEASONS[:2])
+
+    def test_indicator_reason_points_at_the_null_reason_and_blanks_the_differences(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *_three_sides("skewness", 0.5, 0.4, None, reason="no_closed_form_lognormal")
+        )
+
+        html = render(_make_data(table=table))
+
+        payload = _indicator_data(html)
+        (row,) = _rows_of(payload, "hydro-1", "skewness")
+        assert payload["reasons"] == ["no_closed_form_lognormal"]
+        assert row[11:] == [None, None, 0]
+        assert row[5:8] == [0.5, 0.4, None]
+        assert row[8] is None
+        assert row[9] is None
+        assert row[10] == _six_digits(0.4 - 0.5)
+        assert "NaN" not in _indicator_text(html)
+
+    def test_indicator_reason_legend_lists_the_text_of_each_reason_that_occurs(
+        self,
+    ) -> None:
+        table = _indicator_table(
+            *_three_sides(
+                "skewness", None, 0.4, None, reason="no_closed_form_lognormal"
+            ),
+            *_three_sides("std", 1.0, 2.0, None, reason="model_not_stationary"),
+        )
+
+        html = render(_make_data(table=table))
+
+        for reason in ("no_closed_form_lognormal", "model_not_stationary"):
+            assert f"<li>{_NULL_REASON_TEXT[reason]}</li>" in html
+        assert f"<li>{_NULL_REASON_TEXT['no_history']}</li>" not in html
+
+    def test_the_burn_in_reason_says_less_than_one_cycle_is_left(self) -> None:
+        row = _stat("mean", "synthetic", "hydro", 0, "Hydro A", 0, None)
+        table = _indicator_table((*row[:14], "burn_in_exceeds_horizon", None))
+
+        html = render(_make_data(table=table))
+
+        assert (
+            "<li>The burn-in of this simulated series leaves less than one cycle "
+            "of the simulation to compare.</li>"
+        ) in html
+
+    def test_indicator_reason_legend_is_absent_when_no_statistic_is_blank(self) -> None:
+        table = _indicator_table(*_three_sides("mean", 1.0, 2.0, 3.0))
+
+        html = render(_make_data(table=table))
+
+        assert "hover it for the reason" not in html
+
+    def test_no_indicators_note_replaces_the_section_for_an_empty_table(self) -> None:
+        html = render(_make_data())
+
+        assert NO_INDICATORS in html
+        assert "_stochIndicatorData" not in html
+        assert "stoch-ind-tbody" not in html
+
+    def test_no_indicators_note_replaces_the_section_when_only_plant_pairs_remain(
+        self,
+    ) -> None:
+        table = _indicator_table(_pair("historical", 1, 2, 0, 0.5))
+
+        html = render(_make_data(table=table))
+
+        assert NO_INDICATORS in html
+        assert "_stochIndicatorData" not in html
+
+
+class TestIndicatorPayloadSize:
+    """The payload of a case of the size of the operational one stays small."""
+
+    PLANTS = 160
+    BUSES = 4
+    SEASONS = 12
+    MAX_LAG = 6
+
+    def _table(self) -> pl.DataFrame:
+        rng = np.random.default_rng(7)
+        seasons = range(self.SEASONS)
+        per_season = {
+            "mean": (None,),
+            "std": (None,),
+            "skewness": (None,),
+            "negative_fraction": (None,),
+            "autocorrelation": tuple(range(1, self.MAX_LAG + 1)),
+        }
+        dry_spells = (
+            "dry_spell_frequency",
+            "dry_spell_duration_mean",
+            "dry_spell_deficit_mean",
+            "dry_spell_intensity_mean",
+            "dry_spell_censored_fraction",
+        )
+        entities = [("system", None, "SIN")]
+        entities += [("bus", bus, f"Bus {bus}") for bus in range(self.BUSES)]
+        entities += [("hydro", plant, f"Plant {plant}") for plant in range(self.PLANTS)]
+        rows: list[Row] = []
+        for entity in entities:
+            for indicator, lags in per_season.items():
+                for season, lag in itertools.product(seasons, lags):
+                    rows += _three_sides(
+                        indicator,
+                        *rng.normal(0.0, 1000.0, 3).tolist(),
+                        entity=entity,
+                        season_id=season,
+                        season_label=f"Season {season}",
+                        lag=lag,
+                    )
+            for indicator in dry_spells:
+                rows += _three_sides(
+                    indicator,
+                    *rng.normal(0.0, 1000.0, 3).tolist(),
+                    entity=entity,
+                    season_id=None,
+                )
+        for first, second in itertools.combinations(range(self.BUSES), 2):
+            for season in seasons:
+                rows += _three_sides(
+                    "bus_correlation",
+                    *rng.uniform(-1.0, 1.0, 3).tolist(),
+                    entity=("bus", first, f"Bus {first}"),
+                    peer=(second, f"Bus {second}"),
+                    season_id=season,
+                    season_label=f"Season {season}",
+                )
+        return _indicator_table(*rows)
+
+    def test_indicator_payload_size_for_160_plants_is_at_most_3_million_characters(
+        self,
+    ) -> None:
+        html = render(_make_data(table=self._table()))
+
+        text = _indicator_text(html)
+
+        assert len(text) <= 3_000_000
+        payload = json.loads(text)
+        assert len(payload["entities"]) == 1 + self.BUSES + self.PLANTS
+        assert len(payload["entities"]["hydro-0"]) == (
+            4 * self.SEASONS + self.MAX_LAG * self.SEASONS + 5
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1050,12 +2072,8 @@ class TestChartNoiseBoxplotByStage:
 class TestRenderSectionsDEF:
     """Integration tests verifying sections D, E, F render correctly."""
 
-    def test_all_six_sections_present_on_full_data(self) -> None:
-        """Full data produces HTML with exactly 6 collapsible sections."""
-        stages_data = _make_stages_data([(0, "2024-01-01"), (1, "2024-02-01")])
-        inflow_history = _make_inflow_history(
-            [(0, "2024-01-10", 100.0), (0, "2024-02-10", 200.0)]
-        )
+    def test_all_sections_present_on_full_data(self) -> None:
+        """Full data produces the seven sections."""
         rng = np.random.default_rng(0)
         noise_openings = pd.DataFrame(
             {
@@ -1074,28 +2092,8 @@ class TestRenderSectionsDEF:
                 },
             }
         }
-        corr_matrix = [[1.0, 0.6], [0.6, 1.0]]
-        correlation = {
-            "method": "cholesky",
-            "profiles": {
-                "default": {
-                    "correlation_groups": [
-                        {
-                            "name": "g",
-                            "entities": [
-                                {"type": "inflow", "id": 0},
-                                {"type": "inflow", "id": 1},
-                            ],
-                            "matrix": corr_matrix,
-                        }
-                    ]
-                }
-            },
-            "schedule": [],
-        }
         data = _make_data(
-            inflow_history=inflow_history,
-            stages_data=stages_data,
+            table=_full_table(),
             hydro_bus_map={0: 10, 1: 10},
             hydro_meta={
                 0: {"name": "HA", "bus_id": 10},
@@ -1104,18 +2102,17 @@ class TestRenderSectionsDEF:
             bus_names={10: "BusSE"},
             non_fictitious_bus_ids=[10],
             stage_labels={0: "Jan 2024", 1: "Feb 2024"},
-            stage_dates={0: "2024-01-01", 1: "2024-02-01"},
             noise_openings=noise_openings,
             fitting_report=fitting_report,
-            correlation=correlation,
         )
 
         html = render(data)
 
-        assert html.count('class="collapsible-section"') == 6
+        assert html.count('class="collapsible-section"') == 7
 
-    def test_section_d_empty_correlation_shows_fallback(self) -> None:
-        """Empty correlation dict shows fallback in D; sections E and F still render."""
+    def test_section_d_without_pairs_shows_fallback(self) -> None:
+        """A table with no spatial correlation shows the fallback in D; sections E
+        and F still render."""
         rng = np.random.default_rng(1)
         noise_openings = pd.DataFrame(
             {
@@ -1135,14 +2132,15 @@ class TestRenderSectionsDEF:
             }
         }
         data = _make_data(
-            correlation={},
+            table=_full_table(),
             noise_openings=noise_openings,
             fitting_report=fitting_report,
         )
 
         html = render(data)
 
-        assert "No correlation data available" in html
+        assert "No spatial correlation for this case." in html
+        assert "stoch-corr-hist" not in html
         assert "Noise Diagnostics" in html
         assert "AR Order Distribution" in html
 
@@ -1177,33 +2175,3 @@ class TestRenderSectionsDEF:
 
         assert "No AR model was fitted for this case" in html
         assert "v2-stoch-ar-order" not in html
-
-
-def test_inflow_explorer_axis_falls_back_to_the_synthetic_stages() -> None:
-    """A hydro without history takes its axis from its synthetic stages."""
-    data = _make_data(
-        inflow_history=_make_inflow_history(
-            [(1, "2023-01-01", 100.0), (1, "2023-02-01", 120.0)]
-        ),
-        stages_data=_make_stages_data([(0, "2024-01-01"), (1, "2024-02-01")]),
-        hydro_meta={1: {"name": "H1"}, 2: {"name": "H2"}},
-        stage_labels={0: "Jan 2024", 1: "Feb 2024"},
-        stage_dates={0: "2024-01-01", 1: "2024-02-01"},
-    )
-    data.simulation_available = True
-    data.hydros_lf = pl.LazyFrame(
-        {
-            "hydro_id": [2, 2, 2, 2],
-            "stage_id": [0, 0, 1, 1],
-            "incremental_inflow_m3s": [50.0, 54.0, 60.0, 66.0],
-        }
-    )
-
-    html = _render_per_hydro_inflow_explorer(data)
-
-    match = re.search(r"window\._stochHydroData = (\{.*?\});\n", html)
-    assert match is not None
-    entry = json.loads(match.group(1))["2"]
-    assert "hist_dates" not in entry
-    assert entry["xaxis"]["tickvals"] == entry["synth_dates"]
-    assert entry["xaxis"]["ticktext"] == ["Jan 2024", "Feb 2024"]

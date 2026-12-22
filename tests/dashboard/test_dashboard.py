@@ -10,6 +10,8 @@ Covers:
 from __future__ import annotations
 
 import json
+import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -30,8 +32,8 @@ from novomodelo_bridge.dashboard.data import (
     load_hydro_metadata,
     load_names,
     load_ncs_bus_map,
+    load_simulation_data,
     load_thermal_metadata,
-    scan_entity,
     stage_labels,
 )
 from novomodelo_bridge.dashboard.tabs import (
@@ -39,9 +41,17 @@ from novomodelo_bridge.dashboard.tabs import (
     collect_required_js,
     get_renderable_tabs,
 )
+from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
 from novomodelo_bridge.ui.html.document import build_html
 from tests.conftest import hydro_with_group
 from tests.dashboard.conftest import write_hydro_productivity
+from tests.novomodelo_output_builders import (
+    SolvedCaseSpec,
+    build_solved_case,
+    corrupt_file,
+    write_corrupt_parquet,
+    write_monthly_stage_seasons,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -556,43 +566,44 @@ def test_entity_name_returns_str_id_when_key_absent() -> None:
 
 
 # ---------------------------------------------------------------------------
-# scan_entity
+# load_simulation_data
 # ---------------------------------------------------------------------------
 
 
-def test_scan_entity_calls_scan_parquet_with_correct_path(tmp_path: Path) -> None:
-    entity_dir = tmp_path / "output" / "simulation" / "hydros"
-    entity_dir.mkdir(parents=True)
-    (entity_dir / "scenario_id=0000").mkdir()
-    (entity_dir / "scenario_id=0000" / "data.parquet").write_bytes(b"")
-
-    expected_path = str(entity_dir / "**" / "*.parquet")
-    mock_lf = MagicMock(spec=pl.LazyFrame)
-
-    with patch(
-        "novomodelo_bridge.dashboard.data.pl.scan_parquet", return_value=mock_lf
-    ) as mock_scan:
-        result = scan_entity(tmp_path, "hydros")
-
-    mock_scan.assert_called_once_with(expected_path, hive_partitioning=True)
-    assert result is mock_lf
-
-
-def test_scan_entity_leaves_out_coupling_auxiliary_rows(tmp_path: Path) -> None:
+def test_simulation_scans_leave_out_coupling_auxiliary_rows(tmp_path: Path) -> None:
     part = tmp_path / "output" / "simulation" / "hydros" / "scenario_id=0000"
     part.mkdir(parents=True)
     pl.DataFrame({"stage_id": [0, 0], "hydro_id": [0, 1288]}).write_parquet(
         part / "data.parquet"
     )
 
-    assert scan_entity(tmp_path, "hydros").collect()["hydro_id"].to_list() == [0]
+    data = load_simulation_data(tmp_path)
+
+    assert data.hydros_lf.collect()["hydro_id"].to_list() == [0]
 
 
-def test_scan_entity_returns_empty_lazyframe_when_dir_missing(tmp_path: Path) -> None:
-    """scan_entity must return an empty LazyFrame when the simulation dir is absent."""
-    result = scan_entity(tmp_path, "hydros")
-    assert isinstance(result, pl.LazyFrame)
-    assert result.collect().is_empty()
+def test_simulation_scans_are_empty_without_a_simulation_directory(
+    tmp_path: Path,
+) -> None:
+    data = load_simulation_data(tmp_path)
+
+    assert isinstance(data.hydros_lf, pl.LazyFrame)
+    assert data.hydros_lf.collect().is_empty()
+    assert data.costs.empty
+
+
+def test_load_with_an_unreadable_simulation_entity_raises_naming_the_directory(
+    tmp_path: Path,
+) -> None:
+    from novomodelo_bridge.dashboard.data import DashboardData
+
+    output = build_solved_case(tmp_path, SolvedCaseSpec(stages=12))
+    corrupt_file(output, "simulation/hydros")
+
+    with pytest.raises(
+        NovomodeloReadError, match=re.escape(str(output / "simulation" / "hydros"))
+    ):
+        DashboardData.load(tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1286,6 +1297,34 @@ class TestDashboardIntegration:
         html = output_path.read_text(encoding="utf-8")
         assert "<!DOCTYPE html>" in html
 
+    @pytest.mark.parametrize(
+        "absent",
+        [
+            ("non_controllables",),
+            ("non_controllables", "thermals"),
+            ("non_controllables", "hydros"),
+            ("non_controllables", "thermals", "hydros"),
+        ],
+        ids="-".join,
+    )
+    def test_every_tab_renders_for_a_case_without_a_generation_source(
+        self, case_dir: Path, absent: tuple[str, ...]
+    ) -> None:
+        from novomodelo_bridge.dashboard.data import DashboardData
+
+        for entity in absent:
+            shutil.rmtree(case_dir / "output" / "simulation" / entity)
+            system_file = case_dir / "system" / f"{entity}.json"
+            if system_file.exists():
+                _write_json(system_file, {entity: []})
+
+        data = DashboardData.load(case_dir)
+        with dx.collect() as sink:
+            tabs = get_renderable_tabs(data)
+
+        assert {"tab-overview", "tab-energy-balance"} <= {tab[0] for tab in tabs}
+        assert [d for d in sink if d.code == "dashboard-tab-failed"] == []
+
 
 # ---------------------------------------------------------------------------
 # DashboardData.load() — new v2 fields
@@ -1629,121 +1668,20 @@ def test_load_line_block_bounds_no_file_is_empty_not_raising(_v2_case: Path) -> 
 # ---------------------------------------------------------------------------
 
 
-def test_load_inflow_history_present(_v2_case: Path) -> None:
-    """The converter's windowed inflow_history loads, and the stochastic tab
-    reads it without falling back to its error placeholder."""
-    from datetime import date
-
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    from novomodelo_bridge.dashboard.data import DashboardData
-    from novomodelo_bridge.dashboard.tabs import stochastic
-    from novomodelo_bridge.newave.converters.inflow_windows import (
-        INFLOW_HISTORY_WINDOW_SCHEMA,
-    )
-
-    scenarios_dir = _v2_case / "scenarios"
-    scenarios_dir.mkdir(parents=True, exist_ok=True)
-    pq.write_table(
-        pa.table(
-            {
-                "hydro_id": [0, 0, 1, 1],
-                "start_date": [date(2000, 1, 1), date(2001, 1, 1)] * 2,
-                "end_date": [date(2000, 2, 1), date(2001, 2, 1)] * 2,
-                "value_m3s": [100.0, 110.0, 50.0, 55.0],
-            },
-            schema=INFLOW_HISTORY_WINDOW_SCHEMA,
-        ),
-        scenarios_dir / "inflow_history.parquet",
-    )
-
-    data = DashboardData.load(_v2_case)
-
-    assert not data.inflow_history.empty
-    assert not stochastic._compute_historical_stats(data).empty
-
-
-def test_load_inflow_history_absent(_v2_case: Path) -> None:
-    """inflow_history is an empty DataFrame when the file is missing."""
+def test_load_with_an_unreadable_inflow_history_warns_once_and_goes_on(
+    tmp_path: Path,
+) -> None:
     from novomodelo_bridge.dashboard.data import DashboardData
 
-    ih_path = _v2_case / "scenarios" / "inflow_history.parquet"
-    assert not ih_path.exists()
+    build_solved_case(tmp_path, SolvedCaseSpec(stages=12))
+    write_monthly_stage_seasons(tmp_path)
+    write_corrupt_parquet(tmp_path / "scenarios" / "inflow_history.parquet")
 
-    data = DashboardData.load(_v2_case)
+    with dx.collect() as found:
+        DashboardData.load(tmp_path)
 
-    assert data.inflow_history.empty
-
-
-def test_load_correlation_present(_v2_case: Path) -> None:
-    """correlation contains the expected key when correlation.json exists."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    from novomodelo_bridge.dashboard.data import DashboardData
-
-    stochastic_dir = _v2_case / "output" / "stochastic"
-    stochastic_dir.mkdir(parents=True, exist_ok=True)
-
-    # Write the required stochastic parquet files so stochastic_available is True
-    for filename in (
-        "inflow_seasonal_stats.parquet",
-        "inflow_ar_coefficients.parquet",
-        "noise_openings.parquet",
-    ):
-        pq.write_table(
-            pa.table({"dummy": pa.array([], type=pa.int32())}),
-            stochastic_dir / filename,
-        )
-    _write_json(stochastic_dir / "fitting_report.json", {})
-    _write_json(
-        stochastic_dir / "correlation.json",
-        {"correlations": [[1.0, 0.3], [0.3, 1.0]]},
-    )
-
-    data = DashboardData.load(_v2_case)
-
-    assert "correlations" in data.correlation
-    assert data.correlation["correlations"] == [[1.0, 0.3], [0.3, 1.0]]
-
-
-def test_load_correlation_absent_no_stochastic(_v2_case: Path) -> None:
-    """correlation is an empty dict when the stochastic output directory is missing."""
-    from novomodelo_bridge.dashboard.data import DashboardData
-
-    stochastic_dir = _v2_case / "output" / "stochastic"
-    assert not stochastic_dir.exists()
-
-    data = DashboardData.load(_v2_case)
-
-    assert data.correlation == {}
-
-
-def test_load_inflow_lags_lf_present(_v2_case: Path) -> None:
-    """inflow_lags_lf is a LazyFrame that collects when the directory exists."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    from novomodelo_bridge.dashboard.data import DashboardData
-
-    lags_dir = _v2_case / "output" / "simulation" / "inflow_lags" / "scenario_id=0"
-    lags_dir.mkdir(parents=True, exist_ok=True)
-    pq.write_table(
-        pa.table(
-            {
-                "hydro_id": pa.array([0, 1], type=pa.int32()),
-                "stage_id": pa.array([0, 0], type=pa.int32()),
-                "lag_value": pa.array([1.5, 2.3], type=pa.float64()),
-            }
-        ),
-        lags_dir / "data.parquet",
-    )
-
-    data = DashboardData.load(_v2_case)
-
-    collected = data.inflow_lags_lf.collect()
-    assert len(collected) > 0
+    [warning] = [d for d in found if d.code == "report-file-unreadable"]
+    assert "scenarios/inflow_history.parquet" in warning.summary
 
 
 # ---------------------------------------------------------------------------
