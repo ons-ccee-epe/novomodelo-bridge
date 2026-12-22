@@ -460,8 +460,6 @@ def simulated_case_dir(synthetic_case_dir: Path, synthetic_inputs: CaseInputs) -
     Every bus holds a spot price and GNL thermal 100 a generation that depend on
     the load block only.
     """
-    stages_path = synthetic_case_dir / "stages.json"
-    stages_json = stages_path.read_text(encoding="utf-8")
     write_infofcf_simulation(
         synthetic_case_dir,
         scenarios=(0, 1),
@@ -474,8 +472,6 @@ def simulated_case_dir(synthetic_case_dir: Path, synthetic_inputs: CaseInputs) -
         generation=lambda _scenario, _stage, block, _thermal: 50.0 + 5.0 * block,
         probabilities=(0.5, 0.5),
     )
-    # The builder writes its own minimal stages.json over the case's.
-    stages_path.write_text(stages_json, encoding="utf-8")
     return synthetic_case_dir
 
 

@@ -234,14 +234,13 @@ def write_infofcf_simulation(
     """Write a simulation with a price per bus and a generation per GNL thermal
     for every scenario, stage and block, and return the case's ``output/``.
 
-    *stage_blocks* is as in :func:`write_stages_json`. *spot_price* and
+    *stage_blocks* is as in :func:`write_stages_json` and matches the case's
+    ``stages.json``, which the caller writes. *spot_price* and
     *generation* take ``(scenario, stage, block, entity)``. *probabilities*
     follow *scenarios*, and are null when omitted. Each ``(thermal, start,
     end)`` of *lanes* gets, in every scenario, an anticipated lane decided in
     the first stage for that delivery, of ``decision(scenario, thermal)`` MW.
     """
-    case_dir.mkdir(parents=True, exist_ok=True)
-    write_stages_json(case_dir, stage_blocks)
     output = case_dir / "output"
     grid = [
         (stage_id, block_id)

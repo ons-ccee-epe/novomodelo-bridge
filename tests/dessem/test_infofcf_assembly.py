@@ -59,6 +59,7 @@ from tests.novomodelo_output_builders import (
     write_corrupt_sim_parquet,
     write_infofcf_simulation,
     write_sim_entity_partition,
+    write_stages_json,
 )
 
 _BUSES = "output/simulation/buses"
@@ -833,10 +834,13 @@ def _simulation(
     decision: Callable[[int, int], float] = _flat_decision,
     plants: Sequence[GnlPlant] = _BUILD_PLANTS,
 ) -> Path:
+    stage_blocks = {s.id: [(b.id, b.hours) for b in s.blocks] for s in _BUILD_STAGES}
+    case_dir.mkdir(parents=True, exist_ok=True)
+    write_stages_json(case_dir, stage_blocks)
     return write_infofcf_simulation(
         case_dir,
         scenarios=scenarios,
-        stage_blocks={s.id: [(b.id, b.hours) for b in s.blocks] for s in _BUILD_STAGES},
+        stage_blocks=stage_blocks,
         bus_ids=[bus.id for bus in _CASE_BUSES],
         gnl_thermal_ids=[plant.thermal_id for plant in plants],
         spot_price=_block_price,

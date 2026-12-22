@@ -3047,8 +3047,6 @@ class TestInfofcfWritten:
         for thermal in thermals["thermals"]:
             thermal["bus_id"] = position[thermal["bus_id"]]
         thermals_path.write_text(json.dumps(thermals), encoding="utf-8")
-        stages_path = synthetic_case_dir / "stages.json"
-        stages_json = stages_path.read_text(encoding="utf-8")
         write_infofcf_simulation(
             synthetic_case_dir,
             scenarios=(0,),
@@ -3062,7 +3060,6 @@ class TestInfofcfWritten:
             generation=lambda _scenario, _stage, _block, _thermal: 50.0,
             probabilities=(1.0,),
         )
-        stages_path.write_text(stages_json, encoding="utf-8")
         output_dir = tmp_path / "dessem_fcf"
 
         result, _ = _run_export_on_policy(
@@ -3318,8 +3315,6 @@ def _simulate_gnl_case(
 ) -> None:
     """Give `gnl_case_dir` a simulation of two equiprobable scenarios whose
     first stage decides *decision* MW for each plant of *lanes_of*."""
-    stages_path = case_dir / "stages.json"
-    stages_json = stages_path.read_text(encoding="utf-8")
     write_infofcf_simulation(
         case_dir,
         scenarios=(0, 1),
@@ -3332,8 +3327,6 @@ def _simulate_gnl_case(
         lanes=[(thermal, *_GNL_DELIVERY) for thermal in lanes_of],
         decision=decision,
     )
-    # The builder writes its own minimal stages.json over the case's.
-    stages_path.write_text(stages_json, encoding="utf-8")
 
 
 _PTOPER_VARIES = "dessem-fcf-ptoper-generation-varies"
