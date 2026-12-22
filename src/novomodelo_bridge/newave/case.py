@@ -410,6 +410,7 @@ class NewaveCase:
             self.hydro_plants,
             self.hidr.cadastro,
             pumping_related_codes=self.pumping_related_codes,
+            exph_df=self.exph.expansoes if self.exph is not None else None,
         )
 
     @property

@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
 
 from novomodelo_bridge.core.productivity import compute_productivity
-from novomodelo_bridge.newave.plants import IN_SERVICE_STATUSES
+from novomodelo_bridge.newave.plants import lp_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -105,11 +105,17 @@ class _CascadeTopology:
         fictitious: AbstractSet[int],
         filling_codes: set[int],
     ) -> _CascadeTopology:
-        # Classify every row. ``NE``/``NC`` ("não existirá"/"não considerada")
-        # plants are out-of-LP topological pass-throughs; fictitious plants are
-        # out-of-LP accounting nodes that DO contribute ρ_eq (zero in practice).
-        # A plant that is neither is a real LP node — including a ρ=0 reservoir
-        # orphaned by a reduction, which is (correctly) not in ``fictitious``.
+        # Fictitious plants are out-of-LP accounting nodes that DO contribute ρ_eq
+        # (zero in practice). They are tested before the candidates: a filling
+        # fictitious plant read as real would end the walk at a plant the case
+        # does not hold. The other candidates are real LP nodes — including a ρ=0
+        # reservoir orphaned by a reduction, which is (correctly) not in
+        # ``fictitious`` — and the remaining ``NE``/``NC`` plants are out-of-LP
+        # topological pass-throughs.
+        candidates = {
+            int(code)
+            for code in lp_candidates(confhd_df, filling_codes)["codigo_usina"]
+        }
         row_by_code: dict[int, pd.Series] = {}
         real_codes: set[int] = set()
         absent_codes: set[int] = set()
@@ -117,27 +123,17 @@ class _CascadeTopology:
         has_posto = "posto" in confhd_df.columns
         for _, row in confhd_df.iterrows():
             code = int(row["codigo_usina"])
-            status = str(row["usina_existente"]).strip()
             row_by_code[code] = row
-            if code in filling_codes:
-                # ``NE``-with-filling plants are admitted as real novomodelo nodes: the
-                # walker must stop at them and upstream plants resolve to them.
-                # They are neither absent (topological pass-through) nor fictitious.
-                real_codes.add(code)
-                continue
-            if status not in IN_SERVICE_STATUSES:
-                absent_codes.add(code)
-                continue
             if code in fictitious:
                 if has_posto and not pd.isna(row["posto"]):
                     fict_by_posto.setdefault(int(row["posto"]), code)
-            else:
+            elif code in candidates:
                 real_codes.add(code)
+            else:
+                absent_codes.add(code)
 
         fict_rho_eq: dict[int, float] = {}
         for code in fictitious:
-            if code in absent_codes:
-                continue
             fict_rho_eq[code] = (
                 float(compute_productivity(cadastro.loc[code]))
                 if code in cadastro.index
@@ -308,8 +304,8 @@ def resolve_cascade(
         Required parameter to ensure callers propagate the correct set.
     filling_codes:
         Pre-computed set of ``NE``-with-filling plant codes (the single source
-        of truth is :attr:`plants.filling_hydro_codes`).  Such plants are
-        admitted as real novomodelo nodes: the walker stops at them and upstream
+        of truth is :attr:`plants.filling_hydro_codes`).  Those not in
+        *fictitious* are real novomodelo nodes: the walker stops at them and upstream
         plants resolve their ``downstream_code`` to them.  Defaults to ``None``
         (treated as the empty set), which preserves byte-identical output for
         cases with no filling plant.

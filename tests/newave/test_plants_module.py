@@ -11,9 +11,10 @@ import pandas as pd
 from novomodelo_bridge.newave.plants import (
     active_hydro_codes,
     active_hydros,
-    existing_hydros,
+    displaced_fictitious,
     fictitious_codes,
     filling_hydro_codes,
+    lp_candidates,
     unit_only_ne_codes,
 )
 
@@ -74,8 +75,8 @@ _CASE = _confhd(
 _CAD = _cadastro({10: 0.01, 3: 0.0, 7: 0.01, 42: 0.0})
 
 
-def test_existing_hydros_keeps_all_ex_including_fictitious() -> None:
-    existing = existing_hydros(_CASE)
+def test_lp_candidates_keeps_all_ex_including_fictitious() -> None:
+    existing = lp_candidates(_CASE)
     assert sorted(existing["codigo_usina"]) == [3, 7, 10, 42]  # NE (99) dropped
 
 
@@ -322,15 +323,15 @@ _EE_CASE = _confhd(
 _EE_CAD = _cadastro({10: 0.01, 5: 0.01, 7: 0.01})
 
 
-def test_existing_hydros_includes_ee() -> None:
-    assert sorted(existing_hydros(_EE_CASE)["codigo_usina"]) == [5, 7, 10]
+def test_lp_candidates_includes_ee() -> None:
+    assert sorted(lp_candidates(_EE_CASE)["codigo_usina"]) == [5, 7, 10]
 
 
-def test_existing_hydros_tolerates_padded_status() -> None:
+def test_lp_candidates_tolerates_padded_status() -> None:
     padded = _confhd(
         [{"codigo_usina": 1, "nome_usina": "A", "posto": 1, "usina_existente": " EE "}]
     )
-    assert list(existing_hydros(padded)["codigo_usina"]) == [1]
+    assert list(lp_candidates(padded)["codigo_usina"]) == [1]
 
 
 def test_active_hydros_admits_ee_at_declaration_position_without_exph() -> None:
@@ -526,3 +527,70 @@ def test_vigario_scenario_pumping_exemption_prevents_cascade_cycle() -> None:
     assert 131 in acc
     assert 133 in acc
     assert 182 in acc
+
+
+# --- Fictitious plants among the NE filling plants ---------------
+
+
+def _ne_pair(real_fills: bool) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """confhd, cadastro and exph of an NE plant (493) and its NE twin (494) on
+    posto 493, above the EX plant 169. The real plant always has a unit row."""
+    confhd = _confhd(
+        [
+            {"codigo_usina": c, "nome_usina": n, "posto": p, "usina_existente": s}
+            for c, n, p, s in (
+                (493, "FORMOSO", 493, "NE"),
+                (494, "FIC FORMOSO", 493, "NE"),
+                (169, "SOBRADINHO", 169, "EX"),
+            )
+        ]
+    )
+    rows = [
+        {"codigo_usina": 494, "data_inicio_enchimento": "2036-03-01"},
+        {"codigo_usina": 493, "data_inicio_enchimento": None},
+    ]
+    if real_fills:
+        rows.append({"codigo_usina": 493, "data_inicio_enchimento": "2036-03-01"})
+    return confhd, _cadastro({493: 0.009, 494: 0.0, 169: 0.009}), _exph(rows)
+
+
+def _classified(
+    confhd: pd.DataFrame, cadastro: pd.DataFrame, exph: pd.DataFrame
+) -> frozenset[int]:
+    return fictitious_codes(
+        confhd, cadastro, pumping_related_codes=frozenset(), exph_df=exph
+    )
+
+
+def test_filling_twin_of_a_filling_plant_is_fictitious_and_not_admitted() -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills=True)
+    fictitious = _classified(confhd, cadastro, exph)
+
+    assert fictitious == {494}
+    assert active_hydro_codes(confhd, fictitious=fictitious, exph_df=exph) == [493, 169]
+    assert not displaced_fictitious(confhd, fictitious=fictitious, exph_df=exph)
+
+
+def test_filling_twin_of_a_unit_only_plant_is_fictitious_and_displaced() -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills=False)
+    fictitious = _classified(confhd, cadastro, exph)
+
+    assert fictitious == {494}
+    assert active_hydro_codes(confhd, fictitious=fictitious, exph_df=exph) == [169]
+    assert displaced_fictitious(confhd, fictitious=fictitious, exph_df=exph) == {
+        494: 493
+    }
+
+
+def test_filling_zero_rho_plant_with_no_twin_in_exph_is_kept() -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills=False)
+    exph = exph[exph["codigo_usina"] == 494]
+
+    assert _classified(confhd, cadastro, exph) == frozenset()
+
+
+def test_in_service_zero_rho_plant_beside_a_unit_only_plant_is_kept() -> None:
+    confhd, cadastro, exph = _ne_pair(real_fills=False)
+    confhd.loc[confhd["codigo_usina"] == 494, "usina_existente"] = "EX"
+
+    assert _classified(confhd, cadastro, exph) == frozenset()

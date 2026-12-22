@@ -23,9 +23,10 @@ from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import is_na
 from novomodelo_bridge.core.repeated_codes import refuse_found_repeated_codes
 from novomodelo_bridge.newave.case import hydro_plant_table, thermal_plant_table
-from novomodelo_bridge.newave.plants import active_hydro_codes
+from novomodelo_bridge.newave.plants import active_hydro_codes, displaced_fictitious
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from collections.abc import Set as AbstractSet
 
     import pandas as pd
@@ -166,6 +167,38 @@ def deficit_block_codes(deficit_df: pd.DataFrame) -> list[int]:
     return codes
 
 
+def _twin_not_converted_diagnostic(
+    confhd_df: pd.DataFrame, displaced: Mapping[int, int]
+) -> Diagnostic:
+    """*displaced* maps each fictitious plant to its real twin."""
+    name_of = {
+        int(row["codigo_usina"]): str(row["nome_usina"]).strip()
+        for _, row in confhd_df.iterrows()
+    }
+    return Diagnostic(
+        code="fictitious-plant-twin-not-converted",
+        severity=Severity.WARNING,
+        category="Entity exclusion",
+        title=f"Future plants left out with their fictitious twins ({len(displaced)})",
+        summary=(
+            "exph.dat gives the listed fictitious plants a filling, but gives the "
+            "real plants on the same posto only machines, which is not converted "
+            "yet. The case leaves out both, and the inflow of their posto goes to "
+            "the next plant downstream, so the generation and the storage NEWAVE "
+            "gives the real plants are missing from the results."
+        ),
+        table=DiagnosticTable(
+            columns=["Code", "Name", "Real plant code", "Real plant name"],
+            rows=[
+                [code, name_of[code], twin, name_of[twin]]
+                for code, twin in displaced.items()
+            ],
+            justify=["right", "left", "right", "left"],
+        ),
+        remediation=("Give each listed real plant its own filling record in exph.dat."),
+    )
+
+
 def build_id_map_from_readers(
     confhd: Confhd,
     conft: Conft,
@@ -216,11 +249,11 @@ def build_id_map_from_readers(
             ),
             logger=_LOG,
         )
-    hydro_codes = active_hydro_codes(
-        confhd_df,
-        fictitious=fictitious,
-        exph_df=exph.expansoes if exph else None,
-    )
+    exph_df = exph.expansoes if exph else None
+    displaced = displaced_fictitious(confhd_df, fictitious=fictitious, exph_df=exph_df)
+    if displaced:
+        emit(_twin_not_converted_diagnostic(confhd_df, displaced), logger=_LOG)
+    hydro_codes = active_hydro_codes(confhd_df, fictitious=fictitious, exph_df=exph_df)
     refuse_auxiliary_range_codes(hydro_codes, path="confhd.dat", field="codigo_usina")
 
     # Thermal codes from conft.

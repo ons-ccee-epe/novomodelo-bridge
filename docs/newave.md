@@ -129,7 +129,11 @@ the same output.
   NEWAVE's fictitious accounting plants are also removed. They are identified structurally, as a zero-productivity plant
   sharing its inflow gauge with a generating plant, rather than by the `FICT.`
   name prefix, so a cascade reduced to a subset of plants still classifies
-  correctly. Cascade links that ran through a removed plant are rewired to the
+  correctly. The rule covers future plants that fill their dead volume too, so
+  the fictitious twin of such a plant stays out of the case. When `exph.dat`
+  gives the twin a filling but the real plant only machines, both stay out, the
+  inflow of their gauge goes to the next plant downstream, and a warning lists
+  the pair. Cascade links that ran through a removed plant are rewired to the
   next real plant downstream, preserving the water-balance topology.
 - **Plants under expansion.** An `EE` plant operates from the first stage at
   the machine configuration `modif.dat` declares for the study start, and

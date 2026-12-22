@@ -197,16 +197,12 @@ def _inflow_cascade(
     filling plant receives inflow, so it is a node and is not stepped past.
     A node whose ``posto`` is NaN is left out.
     """
-    row_by_code: dict[int, pd.Series] = {}
-    posto_of: dict[int, int] = {}
-    for _, row in confhd_df.iterrows():
-        code = int(row["codigo_usina"])
-        row_by_code[code] = row
-        status = str(row["usina_existente"]).strip()
-        if status in plants.IN_SERVICE_STATUSES or code in filling_codes:
-            if pd.isna(row["posto"]):
-                continue
-            posto_of[code] = int(row["posto"])
+    row_by_code = {int(row["codigo_usina"]): row for _, row in confhd_df.iterrows()}
+    posto_of = {
+        int(row["codigo_usina"]): int(row["posto"])
+        for _, row in plants.lp_candidates(confhd_df, filling_codes).iterrows()
+        if not pd.isna(row["posto"])
+    }
 
     def _downstream_code(code: int) -> int:
         raw = row_by_code[code].get("codigo_usina_jusante")
@@ -233,12 +229,19 @@ def _inflow_cascade(
 
 
 def _case_cascade(case: NewaveCase) -> _InflowCascade:
-    """The inflow cascade of *case*, with its admitted filling plants."""
-    filling = plants.filling_hydro_codes(
-        case.hydro_plants,
-        case.exph.expansoes if case.exph is not None else None,
-    )
-    return _inflow_cascade(case.hydro_plants, filling_codes=filling)
+    """The inflow cascade of *case*, with its filling plants.
+
+    A filling fictitious plant is a node, as an in-service one is, unless it is
+    displaced (:func:`plants.displaced_fictitious`).
+    """
+    confhd_df = case.hydro_plants
+    exph_df = case.exph.expansoes if case.exph is not None else None
+    filling = plants.filling_hydro_codes(confhd_df, exph_df)
+    if filling:
+        filling -= plants.displaced_fictitious(
+            confhd_df, fictitious=case.fictitious_codes, exph_df=exph_df
+        ).keys()
+    return _inflow_cascade(confhd_df, filling_codes=filling)
 
 
 def _incremental_by_hydro(

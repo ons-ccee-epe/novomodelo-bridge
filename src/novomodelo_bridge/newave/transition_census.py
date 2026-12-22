@@ -374,6 +374,8 @@ def _hydro_rows(
     names = _names(hydro, "codigo_usina", "nome_usina")
     rows: list[_Dormant] = []
     for code in sorted(filling_hydro_codes(hydro, exph)):
+        if code in case.fictitious_codes:
+            continue
         filling = exph.loc[
             (exph["codigo_usina"] == code) & exph["data_inicio_enchimento"].notna()
         ].iloc[0]
