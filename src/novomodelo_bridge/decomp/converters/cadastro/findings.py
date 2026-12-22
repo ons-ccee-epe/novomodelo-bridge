@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 from itertools import groupby
-from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Literal
 
 from idecomp.decomp.modelos import dadger as _dadger_models
 
@@ -14,7 +14,6 @@ from novomodelo_bridge.core.diagnostics import (
     Severity,
     format_stage_ranges,
 )
-from novomodelo_bridge.core.pandas_utils import as_frame
 from novomodelo_bridge.core.tolerances import floats_differ
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
     _ac_level_hm3,
@@ -675,123 +674,3 @@ def stage_level_findings(
         curve_extended_diagnostic(effective, stage_volumes),
     )
     return [finding for finding in findings if finding is not None]
-
-
-class RtRegisters(Protocol):
-    def rt(self, *, df: bool) -> object: ...
-
-
-def retired_sills(dadger: RtRegisters) -> frozenset[str]:
-    """The sill mnemonics the deck's ``RT`` registers remove, upper-cased.
-
-    ``RT`` names no plant: a ``CRISTA`` or ``DESVIO`` removes that sill on
-    every plant of the deck.
-    """
-    rt = as_frame(dadger.rt(df=True))
-    if rt is None or "restricao" not in rt.columns:
-        return frozenset()
-    return frozenset(str(mnemonic).strip().upper() for mnemonic in rt["restricao"])
-
-
-class _Sill(NamedTuple):
-    """A storage sill DECOMP tests outside the LP."""
-
-    label: str
-    threshold_column: str
-    rt_mnemonic: str
-    needs_channel: bool
-
-
-_SILLS: tuple[_Sill, ...] = (
-    _Sill("spillway", "volume_vertedouro", "CRISTA", needs_channel=False),
-    _Sill("diversion", "volume_desvio", "DESVIO", needs_channel=True),
-)
-
-
-def sill_exposure_diagnostic(
-    effective: EffectiveCadastro,
-    initial_volumes: Mapping[int, float],
-    *,
-    operated_codes: Collection[int],
-    retired: Collection[str],
-) -> Diagnostic | None:
-    """The ``decomp-spill-sill-not-modeled`` WARNING, or ``None`` when no
-    operated plant whose storage can move on a stage starts below a sill in
-    force there.
-
-    Args:
-        initial_volumes: ``{code: initial storage}`` in hm³.
-        retired: the :func:`retired_sills` of the deck.
-    """
-    names = effective.plant_names()
-    sills = [sill for sill in _SILLS if sill.rt_mnemonic not in retired]
-    groups: dict[tuple[int, str, float], list[int]] = {}
-    for code in sorted(set(operated_codes) & initial_volumes.keys()):
-        initial = initial_volumes[code]
-        for stage in range(effective.n_stages):
-            lo, hi = effective_storage_range(effective, code, stage)
-            if not (lo < hi and floats_differ(hi, lo)):
-                continue
-            for sill in sills:
-                if sill.needs_channel and effective.diversion(code, stage) is None:
-                    continue
-                threshold = effective.value(code, sill.threshold_column, stage)
-                if (
-                    0 < threshold
-                    and initial < threshold
-                    and floats_differ(initial, threshold)
-                ):
-                    key = (code, sill.label, round(threshold, 2))
-                    groups.setdefault(key, []).append(stage)
-    if not groups:
-        return None
-    rows: list[list[object]] = [
-        [
-            code,
-            names[code],
-            label,
-            threshold,
-            round(initial_volumes[code], 2),
-            format_stage_ranges(stages),
-        ]
-        for (code, label, threshold), stages in groups.items()
-    ]
-    return Diagnostic(
-        code="decomp-spill-sill-not-modeled",
-        severity=Severity.WARNING,
-        category=_CATEGORY,
-        title=f"Initial storage below a spillway or diversion sill ({len(rows)})",
-        summary=(
-            "On the listed stages the listed plants start below the storage at "
-            "which hidr.dat, or an AC VSVERT or VMDESV register, opens their "
-            "spillway or diversion channel. DECOMP blocks spillage or diversion "
-            "below that sill; the case does not model the sill and lets the "
-            "plants spill or divert at any storage, so their results on these "
-            "stages can differ from DECOMP's."
-        ),
-        table=DiagnosticTable(
-            columns=[
-                "Code",
-                "Name",
-                "Sill",
-                "Sill volume (hm³)",
-                "Initial storage (hm³)",
-                "Stages",
-            ],
-            rows=rows,
-            justify=["right", "left", "left", "right", "right", "left"],
-            caption="Stage ids are 0-based.",
-        ),
-        notes=[
-            "A plant whose storage the case holds at one value, such as a "
-            "run-of-river plant at its reference volume, is not listed.",
-            "DECOMP tests the storage before turbining and spilling on each "
-            "stage, so the sill may not act on every listed stage.",
-            *(
-                f"The deck's RT {sill.rt_mnemonic} register removes the "
-                f"{sill.label} sill, so no {sill.label} row is listed."
-                for sill in _SILLS
-                if sill.rt_mnemonic in retired
-            ),
-        ],
-    )

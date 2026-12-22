@@ -872,18 +872,6 @@ without `RT`, a plant whose storage is below a sill, which DECOMP keeps from
 spilling or diverting, can do so in the case, so its results can differ from
 DECOMP's.
 
-`convert decomp` and `check decomp` warn with `decomp-spill-sill-not-modeled`
-about the operated plants whose initial storage lies below a sill in force on a
-stage where the case lets their storage vary. The warning approximates DECOMP's
-test with the initial storage against each stage's sill volume, from `hidr.dat`
-or from `AC VSVERT`/`VMDESV`, and lists the diversion sill only on stages where
-the plant has a diversion channel. A plant the case holds at one value, such as
-a run-of-river plant at its reference volume, is not listed. DECOMP tests the
-storage before turbining and spilling on each stage, so the sill may not act on
-every listed stage. An `RT CRISTA` or `RT DESVIO` register removes the rows of
-the retired sill for every plant of the deck, and a note of the warning says
-so. `check decomp` reports the warning and exits 1.
-
 ## The boundary cost-to-go function
 
 A DECOMP deck ends at a horizon where a longer-term cost-to-go function takes

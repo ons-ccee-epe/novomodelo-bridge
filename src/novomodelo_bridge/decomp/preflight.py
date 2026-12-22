@@ -55,8 +55,6 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     ac_overrides_deferred_diagnostic,
     ac_register_table,
     ac_registers_present,
-    retired_sills,
-    sill_exposure_diagnostic,
     stage_level_findings,
     topology_varies_diagnostic,
     unregulated_runofriver_codes,
@@ -894,32 +892,21 @@ def _canal_plant_floor_check(
     return [], [] if finding is None else [finding]
 
 
-def _stage_level_and_sill_checks(
-    case: DecompCase,
-    dadger: Dadger,
-    id_map: DecompIdMap,
-    effective: EffectiveCadastro,
+def _stage_level_checks(
+    id_map: DecompIdMap, effective: EffectiveCadastro
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
-    """The findings on the plants whose ``AC`` registers set their level, and
-    the sill-exposure finding, ``convert decomp`` reports, from the same
-    builders: a stage volume that cannot be resolved fails the check with the
-    text the conversion stops with. No item otherwise."""
-    from novomodelo_bridge.decomp.converters import hydro
-
+    """The findings on the plants whose ``AC`` registers set their level that
+    ``convert decomp`` reports, from the same builder: a stage volume that
+    cannot be resolved fails the check with the text the conversion stops
+    with. No item otherwise."""
     try:
         findings = stage_level_findings(effective, id_map.hydro_codes)
-        sill = sill_exposure_diagnostic(
-            effective,
-            hydro.converted_initial_volumes(case, effective=effective),
-            operated_codes=id_map.operated_hydro_codes,
-            retired=retired_sills(dadger),
-        )
     except (FieldParseError, ValueError) as exc:
         failed = CheckItem(
             label="AC level stage volumes resolvable", passed=False, detail=str(exc)
         )
         return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
-    return [], findings if sill is None else [*findings, sill]
+    return [], findings
 
 
 def _cadastro_and_constraint_checks(
@@ -966,9 +953,7 @@ def _cadastro_and_constraint_checks(
         cov_checks, cov_diags = _ac_coverage(dadger, effective, cadastro_report)
         checks.extend(cov_checks)
         diagnostics.extend(cov_diags)
-        cota_checks, cota_diags = _stage_level_and_sill_checks(
-            case, dadger, id_map, effective
-        )
+        cota_checks, cota_diags = _stage_level_checks(id_map, effective)
         checks.extend(cota_checks)
         diagnostics.extend(cota_diags)
 

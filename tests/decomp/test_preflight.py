@@ -628,7 +628,6 @@ _STAGE_LEVEL_CODES = (
     "decomp-ac-cotvol-fixed-level",
     "decomp-ac-cotvol-held-levels",
     "decomp-ac-curve-extended",
-    "decomp-spill-sill-not-modeled",
 )
 _STAGE_VOLUMES_LABEL = "AC level stage volumes resolvable"
 _STAGE_VOLUMES_RESOLVER = (
@@ -1943,7 +1942,7 @@ class TestLibsElectricalTranslation:
         # The mini deck's FC records name cut files it does not carry.
         assert {
             d.code for d in result.diagnostics if d.severity is Severity.WARNING
-        } == {_CANAL_CODE, _MISSING_CUT_FILES_CODE, "decomp-spill-sill-not-modeled"}
+        } == {_CANAL_CODE, _MISSING_CUT_FILES_CODE}
         assert all(check.passed for check in result.checks)
 
     def test_the_warnings_convert_raises_are_raised(

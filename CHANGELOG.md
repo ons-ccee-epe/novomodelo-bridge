@@ -68,16 +68,13 @@ links are cobre-bridge's.
 - **`convert decomp` warns about an `AC` level point left out of the curve, an
   `AC VOLMIN`/`VOLMAX` level apart from the `AC COTVOL` level and a level the
   conversion does not follow.** Check those `AC` registers against `hidr.dat`.
-- **`convert decomp` warns when a plant starts below a spillway or diversion
-  sill** (`hidr.dat`, `AC VSVERT`, `AC VMDESV`) that the case does not model.
-  An `RT` register that removes the sill drops it from the warning.
 
 #### Check
 
 - **BREAKING: `check decomp` exits 1 on `decomp-ac-level-out-of-order`,
-  `decomp-ac-cotvol-level-conference`, `decomp-ac-cotvol-not-followed` or
-  `decomp-spill-sill-not-modeled`.** It exits 2 when an `AC` level stops the
-  conversion. A script that reads the exit code must expect both.
+  `decomp-ac-cotvol-level-conference` or `decomp-ac-cotvol-not-followed`.** It
+  exits 2 when an `AC` level stops the conversion. A script that reads the exit
+  code must expect both.
 
 #### Compare and dashboard
 

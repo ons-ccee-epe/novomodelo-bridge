@@ -947,14 +947,6 @@ def _discover(src: Path, *, boundary_fcf: bool) -> DecompCaseArtifacts:
         dx.emit(varies_diagnostic, logger=_LOG)
     for finding in cadastro_conv.stage_level_findings(effective, id_map.hydro_codes):
         dx.emit(finding, logger=_LOG)
-    sill_exposure = cadastro_conv.sill_exposure_diagnostic(
-        effective,
-        hydro_conv.converted_initial_volumes(case, effective=effective),
-        operated_codes=id_map.operated_hydro_codes,
-        retired=cadastro_conv.retired_sills(dadger),
-    )
-    if sill_exposure is not None:
-        dx.emit(sill_exposure, logger=_LOG)
     fan_probabilities = scenarios_conv.terminal_fan_probabilities(vazoes, calendar)
 
     tx_register = dadger.tx

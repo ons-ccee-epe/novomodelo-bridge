@@ -47,12 +47,6 @@ from novomodelo_bridge.decomp.converters.cadastro.findings import (
     ac_registers_present as ac_registers_present,
 )
 from novomodelo_bridge.decomp.converters.cadastro.findings import (
-    retired_sills as retired_sills,
-)
-from novomodelo_bridge.decomp.converters.cadastro.findings import (
-    sill_exposure_diagnostic as sill_exposure_diagnostic,
-)
-from novomodelo_bridge.decomp.converters.cadastro.findings import (
     stage_level_findings as stage_level_findings,
 )
 from novomodelo_bridge.decomp.converters.cadastro.findings import (
