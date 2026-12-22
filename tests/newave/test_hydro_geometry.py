@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
+from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.newave.id_map import NewaveIdMap
+from tests.conftest import requires_novomodelo_python
 from tests.newave.conftest import assert_no_repo_internal_leaks
+from tests.novomodelo_engine_cases import PLANTS, EngineCaseSpec, write_engine_case
 
 
 def _make_geometry_cadastro() -> pd.DataFrame:
@@ -431,6 +437,62 @@ class TestGeometryAreaNeverFalls:
         assert (low, high) == (109.09, 290.91)
         assert change == pytest.approx(100.0, abs=0.01)
         assert_no_repo_internal_leaks(collected)
+
+    @requires_novomodelo_python
+    def test_novomodelo_accepts_the_held_area_and_refuses_the_fall(
+        self, tmp_path: Path
+    ) -> None:
+        import novomodelo.io  # tier-2: guarded import inside the body, never module scope
+
+        from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry
+
+        # h = 300 + 0.01 v over the declared 0 to 2000 hm³, A(h) = 10 + (h - 305)^2:
+        # the area falls from 35 km² at 0 hm³ to 10 km² at 500 hm³ and is back
+        # at 35 km² at 1000 hm³.
+        coefficients = {
+            "a0_volume_cota": 300.0,
+            "a1_volume_cota": 0.01,
+            "a0_cota_area": 93035.0,
+            "a1_cota_area": -610.0,
+            "a2_cota_area": 1.0,
+        }
+        cadastro = pd.DataFrame(
+            {
+                "volume_minimo": [0.0],
+                "volume_maximo": [2000.0],
+                **{
+                    f"a{i}_{curve}": [coefficients.get(f"a{i}_{curve}", 0.0)]
+                    for curve in ("volume_cota", "cota_area")
+                    for i in range(5)
+                },
+            },
+            index=pd.Index([1], name="codigo_usina"),
+        )
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1], thermal_codes=[])
+        with dx.collect():
+            held = generate_hydro_geometry(cadastro, id_map)
+        heights = held["height_m"].to_pylist()
+        ca_coeffs = [coefficients.get(f"a{i}_cota_area", 0.0) for i in range(5)]
+        fallen = held.set_column(
+            held.schema.get_field_index("area_km2"),
+            "area_km2",
+            pa.array([max(evaluate_cota(ca_coeffs, h), 0.0) for h in heights]),
+        )
+        case_dir = tmp_path / "case"
+        write_engine_case(case_dir, EngineCaseSpec())
+
+        def errors_with(geometry: pa.Table) -> list[dict[str, str]]:
+            rows = geometry.num_rows
+            pq.write_table(
+                geometry.set_column(
+                    0, "hydro_id", pa.array([PLANTS[0]] * rows, type=pa.int32())
+                ),
+                case_dir / "system" / "hydro_geometry.parquet",
+            )
+            return novomodelo.io.validate(str(case_dir))["errors"]
+
+        assert "area_km2 values are not non-decreasing" in str(errors_with(fallen))
+        assert errors_with(held) == []
 
     def test_a_fall_within_float_noise_is_left_alone(self) -> None:
         from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry

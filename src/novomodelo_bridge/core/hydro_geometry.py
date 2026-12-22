@@ -55,7 +55,8 @@ def sample_vha_curve(
 ) -> tuple[list[float], list[float], list[float]]:
     """One plant's VHA curve as parallel ``(volumes, heights, areas)`` lists in
     hm³, m and km², strictly increasing in volume. The curve is built, never
-    checked: :func:`order_breaks` finds the rows whose height or area falls.
+    checked: :func:`order_breaks` finds the rows whose height falls, and
+    :func:`hold_area_dips` raises an area that falls.
 
     The cota rows are the polynomial at *n_points* uniform volumes over
     ``[vmin, vmax]`` (the single volume *vmin* when ``vmax <= vmin``), at the
@@ -171,26 +172,22 @@ def sample_vha_curve(
     )
 
 
-def order_breaks(
-    volumes: Sequence[float], heights: Sequence[float], areas: Sequence[float]
-) -> list[int]:
+def order_breaks(volumes: Sequence[float], heights: Sequence[float]) -> list[int]:
     """The rows ``i >= 1`` of a VHA curve whose volume does not rise above row
-    ``i - 1``'s, or whose height or area falls below it.
+    ``i - 1``'s, or whose height falls below it.
 
     Raises:
-        ValueError: the three sequences differ in length.
+        ValueError: the two sequences differ in length.
     """
-    if not len(volumes) == len(heights) == len(areas):
+    if len(volumes) != len(heights):
         raise ValueError(
-            f"volumes, heights and areas have {len(volumes)}, {len(heights)} and "
-            f"{len(areas)} rows: a VHA curve needs one height and one area per volume"
+            f"volumes and heights have {len(volumes)} and {len(heights)} rows: "
+            "a VHA curve needs one height per volume"
         )
     return [
         i
         for i in range(1, len(volumes))
-        if volumes[i] <= volumes[i - 1]
-        or heights[i] < heights[i - 1]
-        or areas[i] < areas[i - 1]
+        if volumes[i] <= volumes[i - 1] or heights[i] < heights[i - 1]
     ]
 
 

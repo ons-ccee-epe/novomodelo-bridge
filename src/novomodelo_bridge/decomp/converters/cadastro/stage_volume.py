@@ -218,7 +218,7 @@ def _ac_point_refused(
     volume, cota = stage_volume.volume_hm3, stage_volume.forebay_cota_m
     if any(v == volume and c != cota for v, c in accepted):
         return True
-    volumes, heights, areas = sample_vha_curve(
+    volumes, heights, _ = sample_vha_curve(
         vc_coeffs,
         ca_coeffs,
         vmin,
@@ -227,7 +227,7 @@ def _ac_point_refused(
         stage_points=[*accepted, (volume, cota)],
     )
     row = volumes.index(volume)
-    if {row, row + 1} & set(order_breaks(volumes, heights, areas)):
+    if {row, row + 1} & set(order_breaks(volumes, heights)):
         return True
     delta = stage_volume.conference_delta_m
     if delta is not None and abs(delta) <= COTA_TOLERANCE_M:
@@ -279,10 +279,12 @@ def _check_extended_stretches(
     vmin: float,
     vmax: float,
 ) -> None:
-    """Refuse a base polynomial whose cota or area stops rising between an end
-    of ``[vmin, vmax]`` and the farthest stage volume past it, read on the
-    polynomials alone: :func:`sample_vha_curve` drops every sample out of cota
-    order with a stage point, so a table holding the points hides the fall."""
+    """Refuse a base polynomial whose cota stops rising between an end of
+    ``[vmin, vmax]`` and the farthest stage volume past it, read on the
+    polynomial alone: :func:`sample_vha_curve` drops every sample out of cota
+    order with a stage point, so a table holding the points hides the fall. A
+    cota-area polynomial that falls there is not refused: the geometry holds the
+    area flat."""
     for side, side_words in _SIDE_WORDS.items():
         past = {
             stage: s
@@ -293,23 +295,18 @@ def _check_extended_stretches(
             continue
         below = side == "below"
         farthest = (min if below else max)(s.volume_hm3 for s in past.values())
-        volumes, heights, areas = sample_vha_curve(
+        volumes, heights, _ = sample_vha_curve(
             vc_coeffs,
             ca_coeffs,
             farthest if below else vmax,
             vmin if below else farthest,
             VHA_CURVE_POINTS,
         )
-        breaks = order_breaks(volumes, heights, areas)
+        breaks = order_breaks(volumes, heights)
         if not breaks:
             continue
         row = breaks[-1] if below else breaks[0]
         stops_at = volumes[row - 1]
-        field = (
-            "volume-cota polynomial"
-            if heights[row] < heights[row - 1]
-            else "cota-area polynomial"
-        )
         beyond = [
             stage
             for stage, s in past.items()
@@ -322,14 +319,14 @@ def _check_extended_stretches(
             if rules & register_rules
         )
         raise FieldParseError(
-            f"hidr.dat: the {field} of plant {code} "
+            f"hidr.dat: the volume-cota polynomial of plant {code} "
             f"({effective.plant_names()[code]}) stops rising at "
             f"{round(stops_at, 3)} hm³, {side_words} volume; the "
             f"{registers or 'reference'} level of "
             f"stage{'s' if len(beyond) > 1 else ''} {format_stage_ranges(beyond)} "
             "lies beyond it.",
             path="hidr.dat",
-            field=field,
+            field="volume-cota polynomial",
         )
 
 
@@ -342,9 +339,8 @@ def plant_stage_volumes(
     :func:`_ac_cotvol_cota` and :func:`_ac_level_hm3` read them.
 
     Each ``"cotvol-level"`` stage, in stage order, offers its ``AC`` point to
-    the :func:`sample_vha_curve` table (base ``a*_cota_area`` areas) of the
-    points kept so far: every other stage's, then each earlier
-    ``"cotvol-level"`` stage's.
+    the :func:`sample_vha_curve` table of the points kept so far: every other
+    stage's, then each earlier ``"cotvol-level"`` stage's.
     The point is refused when a kept point shares its volume at another cota,
     when :func:`order_breaks` flags its row or the next, or, if it lies more
     than :data:`COTA_TOLERANCE_M` off the polynomial, when it drops a sample
@@ -352,15 +348,16 @@ def plant_stage_volumes(
     tolerance may drop one, since the ``COTVOL`` cota has two decimals.
 
     Past each end of the range, out to the farthest stage volume there, the
-    base volume→cota and cota→area polynomials must keep rising; inside the
-    range they are not examined.
+    base volume→cota polynomial must keep rising; inside the range it is not
+    examined. The cota→area polynomial may fall: the written geometry holds the
+    area flat (:func:`~novomodelo_bridge.core.hydro_geometry.hold_area_dips`).
 
     Raises:
         FieldParseError: the base polynomial, prolonged past the storage range,
             never reaches the cota of a ``"cotvol"`` stage or of a refused
             ``AC`` point; an ``AC VOLMIN = VOLMAX`` level lies below volume 0
             or more than :data:`EXTENSION_SEARCH_RANGES` range widths past the
-            range; or the cota or the area stops rising past the range.
+            range; or the cota stops rising past the range.
         ValueError: the base ``volume_minimo`` exceeds ``volume_maximo``, a
             stage's ``COTVOL`` cota or ``AC VOLMIN = VOLMAX`` level is not
             finite, or two kept stage points share a volume at different cotas.

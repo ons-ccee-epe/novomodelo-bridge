@@ -175,7 +175,7 @@ def _assert_reads_back(
         assert read_m == pytest.approx(stage.forebay_cota_m, abs=_ROUNDING_M)
         if stage.cotvol_cota_m is not None:
             assert read_m == pytest.approx(stage.cotvol_cota_m, abs=COTA_TOLERANCE_M)
-    assert order_breaks(volumes, heights, areas) == []
+    assert order_breaks(volumes, heights) == []
     for p in monthly.values():
         row = volumes.index(p)
         assert areas[row + 1] == pytest.approx(areas[row], abs=_ROUNDING_KM2)

@@ -231,7 +231,7 @@ def test_a_sample_out_of_order_with_a_stage_point_is_dropped() -> None:
     assert evaluate_cota(_LINEAR_VC, sample) < 310.03
     assert sample not in volumes
     assert (500.0, 310.03) in zip(volumes, heights, strict=True)
-    assert order_breaks(*curve) == []
+    assert order_breaks(volumes, heights) == []
 
 
 def test_areas_follow_the_heights_except_at_plateau_twins() -> None:
@@ -363,7 +363,8 @@ def test_a_stage_point_beside_a_plateau_takes_its_area(offset_hm3: float) -> Non
 
     assert heights[volumes.index(stage_volume)] == stage_cota
     assert areas[volumes.index(stage_volume)] == areas[volumes.index(p)]
-    assert order_breaks(volumes, heights, areas) == []
+    assert order_breaks(volumes, heights) == []
+    assert all(a <= b for a, b in zip(areas, areas[1:], strict=False))
     assert _mirrored_area_slope(volumes, areas, p) == 0.0
 
 
@@ -404,7 +405,8 @@ def test_a_plateau_rounded_above_its_stage_volume_keeps_the_areas_in_order(
         plateau_volumes=[p],
     )
 
-    assert order_breaks(volumes, heights, areas) == []
+    assert order_breaks(volumes, heights) == []
+    assert all(a <= b for a, b in zip(areas, areas[1:], strict=False))
 
 
 def test_plateaus_closer_than_the_plateau_width_share_one() -> None:
@@ -459,16 +461,16 @@ def test_every_requested_plateau_has_zero_slope() -> None:
 
 
 def test_order_breaks_lists_each_row_below_its_predecessor() -> None:
-    assert order_breaks([1, 2, 3, 4], [10, 9, 11, 11], [5, 5, 4, 6]) == [1, 2]
+    assert order_breaks([1, 2, 3, 4], [10, 9, 11, 10]) == [1, 3]
 
 
 def test_order_breaks_lists_a_row_that_repeats_its_predecessor_volume() -> None:
-    assert order_breaks([1.0, 2.0, 2.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]) == [2]
+    assert order_breaks([1.0, 2.0, 2.0], [1.0, 1.0, 1.0]) == [2]
 
 
 def test_order_breaks_refuses_sequences_of_different_lengths() -> None:
-    with pytest.raises(ValueError, match="1, 2 and 2 rows"):
-        order_breaks([1.0], [1.0, 2.0], [1.0, 2.0])
+    with pytest.raises(ValueError, match="1 and 2 rows"):
+        order_breaks([1.0], [1.0, 2.0])
 
 
 def test_a_cota_inside_the_range_inverts_on_the_polynomial() -> None:

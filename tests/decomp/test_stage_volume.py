@@ -531,12 +531,10 @@ def test_an_incoherent_ac_point_repeated_across_stages_is_kept() -> None:
     assert [stage.forebay_cota_m for stage in stages] == [310.012, 310.012]
 
 
-def test_a_coherent_ac_point_where_the_area_falls_falls_back_to_the_polynomial() -> (
-    None
-):
+def test_a_coherent_ac_point_where_the_area_falls_is_kept() -> None:
     (stage,) = _ac_points([309.004], [450.0], ca=_DIPPING_CA)
-    assert stage.ac_point_out_of_order is True
-    assert stage.volume_hm3 == pytest.approx(450.2, abs=1e-6)
+    assert stage.ac_point_out_of_order is False
+    assert stage.volume_hm3 == 450.0
     assert stage.forebay_cota_m == 309.004
     assert stage.conference_delta_m == pytest.approx(-0.004)
 
@@ -634,25 +632,18 @@ def test_an_ac_point_past_where_the_polynomial_stops_rising_is_refused() -> None
 
 
 @pytest.mark.parametrize(
-    ("cotvol_m", "side"),
-    [(307.0, "below its minimum"), (313.0, "above its maximum")],
-    ids=["below", "above"],
+    ("cotvol_m", "side"), [(307.0, "below"), (313.0, "above")], ids=["below", "above"]
 )
-def test_an_area_that_falls_on_the_extended_stretch_is_refused(
+def test_an_area_that_falls_on_the_extended_stretch_is_not_refused(
     cotvol_m: float, side: str
 ) -> None:
     effective = _effective(
         [_constant(cotvol_m)], vc=_STEEP_VC, ca=_FALLING_CA, vmin=_VMIN, vmax=_VMAX
     )
-    with pytest.raises(FieldParseError) as caught:
-        plant_stage_volumes(effective, _CODE)
-    assert (caught.value.path, caught.value.field) == (
-        "hidr.dat",
-        "cota-area polynomial",
-    )
-    message = str(caught.value)
-    assert message.startswith(f"hidr.dat: the cota-area polynomial of plant {_CODE} ")
-    assert f"{side} volume; the AC COTVOL level of stage 0 lies beyond it." in message
+    (stage,) = _resolved(effective)
+    assert stage.rule == "cotvol"
+    assert stage.volume_hm3 == pytest.approx(350.0 if side == "below" else 650.0)
+    assert stage.extended_side == side
 
 
 def test_an_order_break_inside_the_range_is_not_examined() -> None:

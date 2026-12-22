@@ -176,7 +176,10 @@ links are cobre-bridge's.
 - **`convert newave` and `convert decomp` hold a reservoir's area flat where
   the `hidr.dat` polynomial makes it fall as the volume rises**. novomodelo
   refused those cases. The `hydro-geometry-area-flattened` warning lists the
-  plants and the largest area change. Reconvert such decks.
+  plants and the largest area change. A DECOMP plant whose `AC` level or `AC`
+  point lies past the `hidr.dat` range is held the same way: the fall does not
+  stop the conversion, and the `AC` point stays in the curve. Reconvert such
+  decks.
 - **`convert decomp` and `check decomp` warn when the `FC` records of
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now

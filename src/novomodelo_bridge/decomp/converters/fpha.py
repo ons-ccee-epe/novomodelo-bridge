@@ -485,9 +485,10 @@ def _plant_vha_curve(
     stage_volumes: StageVolumes,
     evaporation_volumes: Mapping[int, Mapping[int, float]],
 ) -> tuple[list[float], list[float], list[float]] | None:
-    """Plant *code*'s sampled ``(volumes, heights, areas)`` VHA curve as
-    :func:`convert_hydro_geometry` writes it, ``None`` when its volume→cota
-    polynomial is degenerate."""
+    """Plant *code*'s sampled ``(volumes, heights, areas)`` VHA curve before
+    :func:`convert_hydro_geometry` holds its areas (:func:`hold_area_dips`) and
+    covers the declared storage range (:func:`cover_storage_range`), ``None``
+    when its volume→cota polynomial is degenerate."""
     base = effective.base.loc[code]
     ca_coeffs = base_polynomial(effective.base, code, "cota_area")
     if code not in effective.stage_level_codes:

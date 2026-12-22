@@ -536,7 +536,9 @@ def test_decomp_mini_deck_geometry_rises_through_each_ac_level_stage_point(
         rows = geometry[geometry["hydro_id"] == decomp_mini_case.id_map.hydro_id(code)]
         volumes = rows["volume_hm3"].tolist()
         heights = rows["height_m"].tolist()
-        assert order_breaks(volumes, heights, rows["area_km2"].tolist()) == [], code
+        areas = rows["area_km2"].tolist()
+        assert order_breaks(volumes, heights) == [], code
+        assert all(a <= b for a, b in zip(areas, areas[1:], strict=False)), code
         written = set(zip(volumes, heights, strict=True))
         for stage in plant_stage_volumes(effective, code):
             assert stage is not None, code
@@ -1032,7 +1034,7 @@ def test_a_reservoir_held_above_its_range_validates_and_fits(
     geometry = pq.read_table(dst / "system" / "hydro_geometry.parquet").to_pandas()
     curve = geometry[geometry["hydro_id"] == hydro_id]
     volumes, heights = curve["volume_hm3"].tolist(), curve["height_m"].tolist()
-    assert order_breaks(volumes, heights, curve["area_km2"].tolist()) == []
+    assert order_breaks(volumes, heights) == []
     assert volumes[0] == float(hidr["volume_minimo"])
     assert volumes[-1] > 95.37 > float(hidr["volume_maximo"])
     assert np.interp(float(hidr["volume_maximo"]), volumes, heights) < (

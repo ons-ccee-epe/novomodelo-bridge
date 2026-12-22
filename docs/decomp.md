@@ -701,18 +701,21 @@ On each stage, the records in force give the plant's level and volume:
   reservoir keeps the general rules on that stage.
 
 A point at the `AC VOLMIN` volume and the `AC COTVOL` cota that would break the
-ascending order of the cota or of the area of the volume-cota curve the case
-writes is left out of the curve, and that stage takes the volume of the
-`AC COTVOL`-alone rule.
+ascending order of the volume-cota curve the case writes is left out of the
+curve, and that stage takes the volume of the `AC COTVOL`-alone rule. A point
+where only the area falls does not break it: the case keeps the point and holds
+the area flat.
 
 Past the `hidr.dat` storage range, below its minimum or above its maximum, the
 conversion prolongs the `hidr.dat` volume-cota polynomial, up to ten widths of
 that range past each end and never below 0 hm³, and reads the level on the
 prolonged polynomial as DECOMP reads it. A cota the prolonged polynomial does
-not reach, an `AC VOLMIN` volume past the prolonged stretch, or a cota or area
-that stops increasing before the farthest stage volume is an input error:
+not reach, an `AC VOLMIN` volume past the prolonged stretch, or a cota that
+stops increasing before the farthest stage volume is an input error:
 `convert decomp` stops with a `source-field-parse` error that names
-`hidr.dat`, and `check decomp` reports the same error and exits 2.
+`hidr.dat`, and `check decomp` reports the same error and exits 2. A
+`hidr.dat` cota-area polynomial whose area falls over that stretch is not an
+error: the case holds the area flat there.
 
 The case writes each such plant as follows:
 
@@ -720,7 +723,10 @@ The case writes each such plant as follows:
   curve with each stage's point as an exact row, prolonged where a point lies
   past the `hidr.dat` range. Around each monthly evaporation volume the area
   does not vary with volume, so the linearized evaporation of the month is
-  the one at the area of that volume.
+  the one at the area of that volume. Where the `hidr.dat` cota-area polynomial
+  gives a smaller area at a larger volume, past the range or at a stage's
+  point, the area keeps the largest value reached at a smaller volume, and the
+  warning `hydro-geometry-area-flattened` lists the plant.
 - `system/hydros.json` declares, for a run-of-river plant, its `hidr.dat`
   storage range, without the `AC VOLMIN`/`VOLMAX` overrides and without the
   run-of-river collapse to one volume, widened to reach every stage volume.
@@ -762,7 +768,7 @@ makes `check decomp` exit 1; an INFO note leaves its exit unchanged.
 
 | Diagnostic | Severity | What it reports | `check decomp` |
 | --- | --- | --- | --- |
-| `decomp-ac-level-out-of-order` | WARNING | The stages whose `AC VOLMIN`/`VOLMAX` point would break the ascending order of the curve the case writes, and the volume each takes instead. Checking `AC VOLMIN`, `VOLMAX` and `COTVOL` against the `hidr.dat` volume-cota curve removes it. | exits 1 |
+| `decomp-ac-level-out-of-order` | WARNING | The stages whose `AC VOLMIN`/`VOLMAX` point would break the ascending order of the volume-cota curve the case writes, and the volume each takes instead. Checking `AC VOLMIN`, `VOLMAX` and `COTVOL` against the `hidr.dat` volume-cota curve removes it. | exits 1 |
 | `decomp-ac-cotvol-level-conference` | WARNING | The stages where the `hidr.dat` cota at the `AC VOLMIN` volume differs from the `AC COTVOL` level by more than 0.01 m, with the largest gap. Setting `AC VOLMIN` and `VOLMAX` to the volume at the `AC COTVOL` level, or `AC COTVOL` to the `hidr.dat` cota at the `AC VOLMIN` volume, removes it. | exits 1 |
 | `decomp-ac-cotvol-not-followed` | WARNING | The plants the conversion leaves on the general rules whose level changes between stages, with the cause and the stages that differ. Correcting the plant's `hidr.dat` volumes or its `AC` registers removes it. | exits 1 |
 | `decomp-ac-cotvol-fixed-level` | INFO | The plants the conversion leaves on the general rules whose level is the same on every stage, with the cause. | no change |
@@ -829,12 +835,13 @@ diagnostic that reports it and, where something does, what removes it.
   volume, removes the warning. A stage whose point is left out of the curve is
   not listed here.
 - **A point out of order.** On a stage whose point at the `AC VOLMIN` volume
-  and the `AC COTVOL` cota would break the ascending order of the curve, the
-  case fits the FPHA at the volume where the `hidr.dat` polynomial reaches the
-  `AC COTVOL` level, not at the `AC VOLMIN` volume DECOMP uses. The warning
-  `decomp-ac-level-out-of-order` lists the plant and stages, and `check decomp`
-  exits 1. Checking `AC VOLMIN`, `VOLMAX` and `COTVOL` against the `hidr.dat`
-  volume-cota curve removes the warning.
+  and the `AC COTVOL` cota would break the ascending order of the volume-cota
+  curve, the case fits the FPHA at the volume where the `hidr.dat` polynomial
+  reaches the `AC COTVOL` level, not at the `AC VOLMIN` volume DECOMP uses.
+  The warning `decomp-ac-level-out-of-order` lists the plant and stages, and
+  `check decomp` exits 1. Checking `AC VOLMIN`, `VOLMAX` and `COTVOL` against
+  the `hidr.dat` volume-cota curve removes the warning. A point where only the
+  area falls is not out of order: the case keeps it and holds the area flat.
 - **Plants the conversion does not follow stage by stage.** A plant with an
   `AC COTVOL` or an `AC VOLMIN` equal to `AC VOLMAX` whose `hidr.dat` range
   fails the condition above keeps the general rules. The cause is one of
