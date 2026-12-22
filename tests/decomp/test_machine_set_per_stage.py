@@ -27,7 +27,7 @@ from novomodelo_bridge.decomp.converters.hydro import (
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
 from tests.conftest import make_decomp_case
-from tests.decomp.conftest import flat_tailrace_turbine_limits
+from tests.decomp.conftest import flat_tailrace_turbine_limits, stage_level_inputs
 
 _HYDRO_CODE = 7
 _ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(_HYDRO_CODE,))
@@ -171,6 +171,7 @@ def test_constant_machine_set_matches_base_rated_sum() -> None:
         turbine_limits=flat_tailrace_turbine_limits(
             case, _ID_MAP, effective, tailrace_m=20.0
         ),
+        **stage_level_inputs(effective, _ID_MAP, case.calendar),
     )
     gen = doc["hydros"][0]["generation"]
     assert gen["max_turbined_m3s"] == pytest.approx(100.0 / 0.72)
@@ -201,6 +202,7 @@ def test_mid_horizon_nummaq_drop_entity_declares_pre_drop_envelope() -> None:
         turbine_limits=flat_tailrace_turbine_limits(
             case, _ID_MAP, effective, tailrace_m=20.0
         ),
+        **stage_level_inputs(effective, _ID_MAP, case.calendar),
     )
     gen = doc["hydros"][0]["generation"]
     assert gen["max_turbined_m3s"] == pytest.approx(100.0 / 0.72)

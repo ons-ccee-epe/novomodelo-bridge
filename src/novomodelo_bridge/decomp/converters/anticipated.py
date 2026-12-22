@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol, runtime_checkable
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.anticipated import commitment_clamped_diagnostic
+from novomodelo_bridge.core.calendar_months import first_of_next_month
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import (
     as_frame,
@@ -1203,8 +1204,7 @@ def _record_bound(
 def _month_end_duration_hours(start: date) -> float:
     """Hours from ``start`` to the end of its civil month, the next month's
     first day exclusive (``2026-06-06`` -> ``2026-07-01``, 600 h)."""
-    _, last_day = _calendar.monthrange(start.year, start.month)
-    return hours_between(start, start.replace(day=last_day) + timedelta(days=1))
+    return hours_between(start, first_of_next_month(start))
 
 
 def _days_to_saturday(day: date) -> int:

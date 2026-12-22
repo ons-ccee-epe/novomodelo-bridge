@@ -62,7 +62,9 @@ from novomodelo_bridge.decomp.bounds_accumulator import (
     bound_source_label,
 )
 from novomodelo_bridge.decomp.converters.cadastro import (
+    declared_storage_range,
     effective_storage_range,
+    is_reservoir,
     storage_envelope,
 )
 
@@ -70,7 +72,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from novomodelo_bridge.decomp.case import DecompCase
-    from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        EffectiveCadastro,
+        StageVolumes,
+    )
     from novomodelo_bridge.decomp.filling import DeckFilling
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
@@ -228,28 +233,43 @@ def convert_storage_bounds(
     id_map: DecompIdMap,
     *,
     effective: EffectiveCadastro,
+    stage_volumes: StageVolumes,
 ) -> list[BoundContribution]:
-    """Sparse per-stage storage contributions wherever a stage tightens the envelope.
+    """Per-stage storage contributions: declared-range overrides and storage locks.
 
-    For each operated hydro *code*, the outer envelope is ``storage_envelope(effective,
-    code)`` — the widest floor/ceiling the plant's per-stage volumes ever
-    reach, and the default the entity ``reservoir`` block
-    declares. A stage whose effective range (:func:`~novomodelo_bridge.decomp.
-    cadastro.effective_storage_range`) differs from that envelope (past float
-    noise) contributes a stage-level (``block_id = None``) override; a stage
-    equal to the envelope contributes nothing and simply inherits it. A plant
-    with no temporal ``VOLMIN``/``VOLMAX`` override never differs from its own
-    envelope, so it contributes nothing at all — and neither does a
-    run-of-river (``D``) plant, whose per-stage range is already the same
-    single-point collapse as its envelope. Storage is a
-    stage-level axis (``block_eligible=False``), so no ``block_id`` is ever
-    emitted here.
+    A stage of an operated hydro *code* whose effective range
+    (:func:`~novomodelo_bridge.decomp.converters.cadastro.effective_storage_range`)
+    differs (past float noise) from the range the entity ``reservoir`` block
+    declares
+    (:func:`~novomodelo_bridge.decomp.converters.cadastro.declared_storage_range`)
+    contributes a stage-level (``block_id = None``) override; a stage equal to
+    it contributes nothing and simply inherits it. Outside
+    ``effective.stage_level_codes`` that range is the plant's
+    :func:`~novomodelo_bridge.decomp.converters.cadastro.storage_envelope`, so a
+    plant with no temporal ``VOLMIN``/``VOLMAX`` override contributes nothing
+    at all — and neither does such a run-of-river (``D``) plant, whose
+    per-stage range is already the same single-point collapse as its envelope.
+    A reservoir in ``stage_level_codes`` is held the same way at each stage's
+    effective range: ``(X, X)`` where ``AC VOLMIN = VOLMAX`` sets the level X,
+    its operating range at any other stage. Storage is a stage-level axis
+    (``block_eligible=False``), so no ``block_id`` is ever emitted here.
+
+    A run-of-river plant in ``stage_level_codes`` contributes its collapse
+    at ``volume_referencia`` at every stage as a ``storage-lock``: its
+    declared range is the base cadastro range widened out to its
+    *stage_volumes*, so the lock holds its storage while the wide declared
+    range only bounds the FPHA fitting window.
     """
     calendar = case.calendar
     contributions: list[BoundContribution] = []
     for code in id_map.operated_hydro_codes:
-        env_min, env_max = storage_envelope(effective, code)
         hydro_id = id_map.hydro_id(code)
+        contributor = (
+            "storage-lock"
+            if code in effective.stage_level_codes and not is_reservoir(effective, code)
+            else "storage-envelope"
+        )
+        env_min, env_max = declared_storage_range(effective, code, stage_volumes)
         for stage_index in range(len(calendar)):
             vmin, vmax = effective_storage_range(effective, code, stage_index)
             if not (floats_differ(vmin, env_min) or floats_differ(vmax, env_max)):
@@ -263,7 +283,7 @@ def convert_storage_bounds(
                     axis="storage",
                     lower=vmin,
                     upper=vmax,
-                    contributor="storage-envelope",
+                    contributor=contributor,
                 )
             )
 

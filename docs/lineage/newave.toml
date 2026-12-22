@@ -70,8 +70,8 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
     { file = "shist", item = "varredura" },
     { file = "shist", item = "anos_inicio_simulacoes" },
   ]
-  when = "somente quando o deck não é determinístico e a simulação final não é histórica"
-  how = "`lognormal_3p`, a lognormal de três parâmetros de onde o NEWAVE sorteia o ruído de afluência. Fica ausente, e vale o `normal` do Novomodelo, quando nada é sorteado (modo determinístico, ou `tipo_execucao` = 0 com simulação final histórica) e quando o treinamento é seguido de simulação final histórica (`tipo_simulacao_final` = 2), que o Novomodelo recusa combinar com `lognormal_3p`; só neste último caso a conversão emite um aviso."
+  when = "somente quando o deck sorteia ruído de afluência"
+  how = "`lognormal_3p`, a lognormal de três parâmetros de onde o NEWAVE sorteia o ruído de afluência, também quando o treinamento é seguido de simulação final histórica (`tipo_simulacao_final` = 2). Fica ausente, e vale o `normal` do Novomodelo, quando nada é sorteado: modo determinístico, ou `tipo_execucao` = 0 com simulação final histórica."
 
   [[output.field]]
   path = "simulation.enabled"

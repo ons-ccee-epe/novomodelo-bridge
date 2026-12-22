@@ -284,12 +284,11 @@ the same output.
 - **Inflow noise.** NEWAVE draws the noise of its synthetic inflow series
   from a three-parameter lognormal distribution, and the converted
   `config.json` selects it where Novomodelo's default is the normal
-  distribution. A deck that trains and then simulates the historical series
-  (`tipo_simulacao_final` 2) keeps the normal noise, because Novomodelo
-  refuses the lognormal with a historical simulation: `convert newave` warns
-  that the results differ. A deterministic deck, or a simulation-only run on
-  the historical series, draws no noise and keeps the default without a
-  warning. `novomodelo validate` warns about each plant whose seasonal mean
+  distribution, also for a deck that trains and then simulates the historical
+  series (`tipo_simulacao_final` 2): Novomodelo trains on the lognormal noise
+  and simulates the inflows of the history. A deterministic deck, or a
+  simulation-only run on the historical series, draws no noise and keeps the
+  default. `novomodelo validate` warns about each plant whose seasonal mean
   inflow is zero or negative, which falls back to the normal noise.
 - **Historical final simulation.** A deck whose final simulation runs on the
   historical series (`tipo_simulacao_final` 2) simulates each start year of

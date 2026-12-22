@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
+from typing import TypedDict
 
 import pandas as pd
 
@@ -12,7 +13,10 @@ from novomodelo_bridge.core.tailrace import TailraceFamily, TailraceSegment
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
+    StageVolumes,
     effective_storage_range,
+    monthly_reference_volumes,
+    stage_level_volumes,
 )
 from novomodelo_bridge.decomp.converters.hydro import (
     TurbineLimits,
@@ -21,6 +25,31 @@ from novomodelo_bridge.decomp.converters.hydro import (
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
+
+
+class StageLevelInputs(TypedDict):
+    """The ``convert_hydros`` and ``convert_hydro_geometry`` keywords that
+    carry the resolved volumes of the plants whose ``AC`` sets their level."""
+
+    stage_volumes: StageVolumes
+    evaporation_volumes: dict[int, dict[int, float]]
+
+
+def stage_level_inputs(
+    effective: EffectiveCadastro,
+    id_map: DecompIdMap,
+    calendar: Sequence[OperativeStage],
+) -> StageLevelInputs:
+    """*effective*'s stage volumes and their monthly evaporation reference
+    volumes over *calendar*, before the case writer's rounding."""
+    stage_volumes = stage_level_volumes(effective, id_map.hydro_codes)
+    return {
+        "stage_volumes": stage_volumes,
+        "evaporation_volumes": {
+            code: monthly_reference_volumes(volumes, calendar)
+            for code, volumes in stage_volumes.items()
+        },
+    }
 
 
 def flat_turbine_limits(

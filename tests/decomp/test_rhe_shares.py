@@ -1,8 +1,8 @@
 """Tier-1 tests for the RHE stored-energy share helpers.
 
-A synthetic ``EZ`` frame double, hand-built shares and a synthetic cadastro
-for the energy chain; the share builder itself is exercised through the
-emitter in ``test_rhe.py``.
+A synthetic ``EZ`` frame double, hand-built shares, and synthetic cadastros
+for the energy chain and the share builder; the emitter that writes the
+shares is exercised in ``test_rhe.py``.
 """
 
 from __future__ import annotations
@@ -11,13 +11,19 @@ import pandas as pd
 import pytest
 
 from novomodelo_bridge.core.stored_energy import cascade_share
-from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+from novomodelo_bridge.decomp.converters.cadastro import (
+    EffectiveCadastro,
+    stage_level_volumes,
+)
 from novomodelo_bridge.decomp.converters.rhe_shares import (
     RheShare,
+    build_rhe_shares,
     energy_chain_next,
     ez_cap_unmodeled_stages,
+    is_stored_energy_reservoir,
     read_ez_fractions,
 )
+from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.decomp.test_rhe import _hidr_frame, _hydro_row
 
 
@@ -112,3 +118,151 @@ def test_energy_chain_next_link_to_the_sink_ends_the_chain() -> None:
 def test_energy_chain_next_rejects_a_link_outside_hidr() -> None:
     with pytest.raises(ValueError, match="plant 1's AC JUSENA names plant 77"):
         energy_chain_next(_chain_cadastro({1: (77,)}), 1, {1, 5})
+
+
+def test_stage_level_run_of_river_plant_has_no_share_of_its_ree() -> None:
+    """A ``D`` plant whose ``AC`` sets its level declares its whole cadastro
+    range in ``hydros.json``, yet stores no energy in the REE it shares with a
+    reservoir."""
+    effective = EffectiveCadastro(
+        base=_hidr_frame(
+            {
+                5: _hydro_row(tipo_regulacao="M"),
+                7: {
+                    **_hydro_row(
+                        tipo_regulacao="D", volume_minimo=100.0, volume_maximo=900.0
+                    ),
+                    **{f"a{i}_cota_area": float(i == 0) for i in range(5)},
+                },
+            }
+        ),
+        n_stages=1,
+        stage_varying={},
+        stage_level_codes=frozenset({7}),
+    )
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(5, 7))
+
+    shares = build_rhe_shares(
+        effective,
+        id_map,
+        {5: 1, 7: 1},
+        {},
+        stage_level_volumes(effective, id_map.hydro_codes),
+    )
+
+    assert not is_stored_energy_reservoir(effective, 7)
+    assert [s.share.hydro_id for s in shares.by_ree[1]] == [id_map.hydro_id(5)]
+    assert shares.couplings == []
+
+
+def _held_cadastro(
+    volume_minimo: tuple[float, ...],
+    volume_maximo: tuple[float, ...],
+    others: dict[int, dict[str, object]] | None = None,
+) -> EffectiveCadastro:
+    """Plant 7, a reservoir over 400-600 hm³ selected for its ``AC`` levels,
+    with its ``AC VOLMIN``/``VOLMAX`` per stage."""
+    held = {
+        **_hydro_row(
+            tipo_regulacao="M",
+            volume_minimo=400.0,
+            volume_maximo=600.0,
+        ),
+        **{f"a{i}_cota_area": 0.0 for i in range(5)},
+    }
+    return EffectiveCadastro(
+        base=_hidr_frame({7: held, **(others or {})}),
+        n_stages=len(volume_minimo),
+        stage_varying={
+            (7, "volume_minimo"): volume_minimo,
+            (7, "volume_maximo"): volume_maximo,
+        },
+        stage_level_codes=frozenset({7}),
+    )
+
+
+def test_a_reservoir_held_at_one_level_adds_no_useful_storage_to_its_ree() -> None:
+    effective = _held_cadastro(
+        (650.0, 650.0), (650.0, 650.0), others={5: _hydro_row(tipo_regulacao="M")}
+    )
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(5, 7))
+
+    shares = build_rhe_shares(
+        effective,
+        id_map,
+        {5: 1, 7: 1},
+        {},
+        stage_level_volumes(effective, id_map.hydro_codes),
+    )
+
+    useful = {s.share.hydro_id: s.useful_hm3 for s in shares.by_ree[1]}
+    assert useful == {id_map.hydro_id(5): 1000.0, id_map.hydro_id(7): 0.0}
+
+
+def test_a_reservoir_held_at_one_level_keeps_its_cascade_share() -> None:
+    effective = _held_cadastro((650.0, 650.0), (650.0, 650.0))
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(7,))
+    hydro_id = id_map.hydro_id(7)
+
+    [share] = build_rhe_shares(
+        effective,
+        id_map,
+        {7: 1},
+        {},
+        stage_level_volumes(effective, id_map.hydro_codes),
+    ).by_ree[1]
+
+    assert share.share == cascade_share(hydro_id)
+
+
+def test_a_reservoir_held_at_changing_levels_counts_its_declared_range() -> None:
+    effective = _held_cadastro((450.0, 520.0), (450.0, 520.0))
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(7,))
+    hydro_id = id_map.hydro_id(7)
+
+    [share] = build_rhe_shares(
+        effective,
+        id_map,
+        {7: 1},
+        {},
+        stage_level_volumes(effective, id_map.hydro_codes),
+    ).by_ree[1]
+
+    assert share.share == cascade_share(hydro_id)
+    assert share.useful_hm3 == 70.0
+    assert not [
+        name
+        for name in {*share.share.parameters, *share.constants}
+        if name.startswith(("storage_free_", "rho_free_"))
+    ]
+
+
+def test_a_reservoir_share_counts_its_range_widened_out_to_its_stage_volumes() -> None:
+    """The ``COTVOL`` of 307 m lies at 350 hm³ on ``300 + 0.02·V``, below the
+    400-600 hm³ operating range."""
+    row = {
+        **_hydro_row(
+            tipo_regulacao="M", a0=300.0, volume_minimo=400.0, volume_maximo=600.0
+        ),
+        "a1_volume_cota": 0.02,
+        **{f"a{i}_cota_area": 0.0 for i in range(5)},
+    }
+    effective = EffectiveCadastro(
+        base=_hidr_frame({7: row}),
+        n_stages=1,
+        stage_varying={},
+        cota_polynomials={7: ((307.0, 0.0, 0.0, 0.0, 0.0),)},
+        stage_level_codes=frozenset({7}),
+    )
+    id_map = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(7,))
+
+    shares = build_rhe_shares(
+        effective,
+        id_map,
+        {7: 1},
+        {},
+        stage_level_volumes(effective, id_map.hydro_codes),
+    )
+
+    assert [s.useful_hm3 for s in shares.by_ree[1]] == [pytest.approx(250.0)]
+    assert shares.by_ree[1][0].share == cascade_share(id_map.hydro_id(7))

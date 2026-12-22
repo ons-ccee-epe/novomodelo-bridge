@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date
 
+from novomodelo_bridge.core.calendar_months import first_of_next_month
+
 
 def month_window(year: int, month: int) -> tuple[date, date]:
     """Return the ``[start, end)`` calendar window of ``year``-``month``."""
     start = date(year, month, 1)
-    end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
-    return start, end
+    return start, first_of_next_month(start)
 
 
 def previous_months(year: int, month: int, count: int) -> list[tuple[int, int]]:

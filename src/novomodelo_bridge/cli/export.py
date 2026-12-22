@@ -20,7 +20,10 @@ from novomodelo_bridge.core.errors import (
     OutputExistsError,
     SourceFileError,
 )
-from novomodelo_bridge.dessem.exporters.fcf import EXPORT_PHASE_LABELS
+from novomodelo_bridge.dessem.exporters.fcf import (
+    EXPORT_PHASE_LABELS,
+    protected_output_paths,
+)
 from novomodelo_bridge.dessem.exporters.fcf.pipeline import ExportSettings, run_export
 from novomodelo_bridge.dessem.exporters.fcf.source import read_source_deck
 from novomodelo_bridge.ui.console import (
@@ -82,8 +85,11 @@ _JsonOpt = Annotated[
 
 def _existing_outputs(output_dir: Path, revision: str) -> list[str]:
     """The names of the files an export of *revision* writes that already exist."""
-    names = (f"mapcut.{revision}", f"cortdeco.{revision}", "export_manifest.json")
-    return [name for name in names if (output_dir / name).exists()]
+    return [
+        path.name
+        for path in protected_output_paths(output_dir, revision)
+        if path.exists()
+    ]
 
 
 @export_app.command("dessem")
@@ -129,7 +135,7 @@ def _export_dessem(
     no_color: _NoColorOpt = False,
     quiet: _QuietOpt = False,
 ) -> None:
-    """Export Novomodelo FCF to DESSEM-compatible mapcut/cortdeco format.
+    """Export Novomodelo FCF to DESSEM-compatible mapcut, cortdeco, infofcf.dat and ptoper.dat files.
 
     Reads a Novomodelo policy checkpoint from a solved case directory and writes
     DECOMP-format mapcut and cortdeco binary files that DESSEM can consume.
@@ -138,18 +144,37 @@ def _export_dessem(
     revision, which sets the output file extension (mapcut.rv0, cortdeco.rv0,
     etc.), its hidr.dat codes label the hydro plants in the cut files, its
     dadgnl NL records give each GNL plant's lag in months, and the order of
-    its VI records numbers the plants with a water travel time.
+    its VI records numbers the plants with a water travel time. A deck with
+    GNL plants must also hold cortesh.dat, the header of the NEWAVE cuts its
+    FC NEWV21 record names, whose patamar durations split the hours of the
+    months after the study.
 
     The cuts of the first cut-building node carry each GNL plant's coefficient
-    for the delivery of the case's second stage, in R$/MWh and the same on
-    every load block, and mapcut register 9 carries that stage's load-block
-    hours. The policy's other GNL coefficients are left out and counted in the
-    export notes. A plant with no coefficient for that delivery, or a
-    coefficient of exactly zero, gets 0.0 and a warning. Each stage's mapcut
+    for the delivery the plant commits in the case's first stage, in R$/MWh
+    and the same on every load block. mapcut register 9 carries the load-block
+    hours of the month after the study: DECOMP's 730.5 h month, split by the
+    patamar durations of cortesh.dat. The policy's other GNL coefficients are
+    left out and counted in the export notes. A plant with no coefficient for
+    that delivery gets 0.0 and a warning. Each stage's mapcut
     register 10 also carries the cost of the GNL generation committed before
     the study, from the case's boundary_conditions.json (or the deprecated
     initial_conditions.json), in 10³ R$. Every export warns that mapcut's
-    physical records and register 10's other cost parcels are written as zeros.
+    physical records and register 10's remaining cost parcels are zeros.
+
+    When the case holds its simulation output, the export also writes
+    infofcf.dat: the GNL generation the first study stage decides for the
+    delivery the cuts price (FCFFIX GTERF), the load-block hours of register 9
+    (DURPAT) and each submarket's mean spot price per stage (BENFUT), with
+    submarkets numbered by the deck's SB records. It writes ptoper.dat too: the
+    GNL generation of the first study stage, PTOPER, which fixes the GNL plants
+    over the DESSEM horizon, from the day that stage starts to the end of the
+    study. The export assumes the DESSEM study starts on that day and reads no
+    DESSEM deck. Register 10 then prices the GTERF generation for the month
+    after the study and, in the last stage, the month after that one. A case
+    without simulation output, or with an incomplete one, gets the pair and a
+    warning instead, and an earlier infofcf.dat or ptoper.dat in the output
+    directory is deleted. --force is needed to write into a directory that
+    holds any of these files.
     """
     _configure_logging(verbose, log_file)
 
