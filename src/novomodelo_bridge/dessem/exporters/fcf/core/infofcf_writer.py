@@ -1,9 +1,9 @@
 """Text serializer for DESSEM's `infofcf.dat`, the fixed-column file beside the FCF.
 
-`format_fixed` and `format_int` are the file's only rounding and width check:
-writing, read-back verification and every comparison against the written
-numbers go through them, and a value that does not fit its column raises
-instead of losing digits.
+`layout.format_fixed` and `layout.format_int` are the file's only rounding and
+width check: writing, read-back verification and every comparison against the
+written numbers go through them, and a value that does not fit its column
+raises instead of losing digits.
 
 The rendered file reproduces the one DECODESS writes byte for byte: CRLF line
 ends, `& ` (with a space) as the empty comment line, FCFFIX records padded with
@@ -13,7 +13,6 @@ spaces to column 144, and a final `&` with no space and no line break.
 from __future__ import annotations
 
 import io
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -27,46 +26,12 @@ from cfinterface.files.registerfile import RegisterFile
 
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     LayoutError,
+    format_fixed,
+    format_int,
+    read_back_verifier,
+    read_registers,
     write_verified,
 )
-
-
-def _prefix(label: str | None) -> str:
-    return f"{label}: " if label else ""
-
-
-def format_fixed(value: float, width: int = 10, label: str | None = None) -> str:
-    """Return *value* with 2 decimals, `-0.00` written as `0.00`, unpadded.
-
-    Raises:
-        LayoutError: *value* is not finite, or its text is wider than *width*.
-    """
-    if not math.isfinite(value):
-        raise LayoutError(
-            f"{_prefix(label)}{value!r} is not finite and cannot fill width {width}"
-        )
-    text = format(value, ".2f")
-    if text == "-0.00":
-        text = "0.00"
-    if len(text) > width:
-        raise LayoutError(
-            f"{_prefix(label)}{value!r} written as {text!r} exceeds width {width}"
-        )
-    return text
-
-
-def format_int(value: int, width: int = 3, label: str | None = None) -> str:
-    """Return *value* as decimal text, unpadded.
-
-    Raises:
-        LayoutError: *value* is negative, or its text is wider than *width*.
-    """
-    text = str(value)
-    if value < 0:
-        raise LayoutError(f"{_prefix(label)}{value!r} is negative (width {width})")
-    if len(text) > width:
-        raise LayoutError(f"{_prefix(label)}{value!r} exceeds width {width}")
-    return text
 
 
 class Tviag(NamedTuple):
@@ -377,15 +342,7 @@ def read_infofcf(data: bytes) -> InfofcfContent:
             literal differs from the GTERF variable and its justification, or a
             value is not finite or does not fit its column at 2 decimals.
     """
-    try:
-        text = data.decode("ascii")
-    except UnicodeDecodeError as error:
-        raise LayoutError(f"infofcf.dat is not ASCII: {error}") from error
-    try:
-        registers = list(_InfofcfFile.read(text).data)
-    # cfinterface documents no exception types, and callers handle only LayoutError.
-    except Exception as error:
-        raise LayoutError(f"infofcf.dat could not be read: {error}") from error
+    registers = read_registers(data, "infofcf.dat", _InfofcfFile)
 
     tviag: list[Tviag] = []
     sisgnl: list[Sisgnl] = []
@@ -486,22 +443,6 @@ def content_mismatch(
     return tuple(descriptions)
 
 
-def _verification_failure(
-    read_back: bytes, data: bytes, content: InfofcfContent
-) -> tuple[str, LayoutError | None] | None:
-    try:
-        found = read_infofcf(read_back)
-    except LayoutError as error:
-        return f"infofcf.dat read back could not be parsed: {error}", error
-    mismatches = content_mismatch(content, found)
-    if mismatches:
-        more = f" (and {len(mismatches) - 1} more)" if len(mismatches) > 1 else ""
-        return mismatches[0] + more, None
-    if read_back != data:
-        return "the bytes read back differ from the bytes written", None
-    return None
-
-
 def write_infofcf(data: bytes, content: InfofcfContent, path: Path) -> None:
     """Write *data* to *path* atomically, after reading it back and checking it
     against *data* and *content*.
@@ -515,5 +456,9 @@ def write_infofcf(data: bytes, content: InfofcfContent, path: Path) -> None:
         OSError: writing, reading back or renaming failed; no file is left.
     """
     write_verified(
-        path, data, lambda read_back: _verification_failure(read_back, data, content)
+        path,
+        data,
+        read_back_verifier(
+            "infofcf.dat", read_infofcf, content_mismatch, data, content
+        ),
     )

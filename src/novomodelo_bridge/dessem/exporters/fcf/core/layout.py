@@ -14,6 +14,7 @@ Record map for mapcut.rv0:
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -22,6 +23,8 @@ from pathlib import Path
 from typing import Protocol
 
 import numpy as np
+from cfinterface.components.register import Register
+from cfinterface.files.registerfile import RegisterFile
 
 RECORD_SIZE = 48020
 TAMANHO_CORTE = 26976
@@ -46,6 +49,44 @@ _STAGE_RECORD_COUNT = 1
 
 class LayoutError(Exception):
     """Raised when a DECOMP binary violates its layout invariant."""
+
+
+def _prefix(label: str | None) -> str:
+    return f"{label}: " if label else ""
+
+
+def format_fixed(value: float, width: int = 10, label: str | None = None) -> str:
+    """Return *value* with 2 decimals, `-0.00` written as `0.00`, unpadded.
+
+    Raises:
+        LayoutError: *value* is not finite, or its text is wider than *width*.
+    """
+    if not math.isfinite(value):
+        raise LayoutError(
+            f"{_prefix(label)}{value!r} is not finite and cannot fill width {width}"
+        )
+    text = format(value, ".2f")
+    if text == "-0.00":
+        text = "0.00"
+    if len(text) > width:
+        raise LayoutError(
+            f"{_prefix(label)}{value!r} written as {text!r} exceeds width {width}"
+        )
+    return text
+
+
+def format_int(value: int, width: int = 3, label: str | None = None) -> str:
+    """Return *value* as decimal text, unpadded.
+
+    Raises:
+        LayoutError: *value* is negative, or its text is wider than *width*.
+    """
+    text = str(value)
+    if value < 0:
+        raise LayoutError(f"{_prefix(label)}{value!r} is negative (width {width})")
+    if len(text) > width:
+        raise LayoutError(f"{_prefix(label)}{value!r} exceeds width {width}")
+    return text
 
 
 class MapcutDimensions(Protocol):
@@ -417,6 +458,56 @@ def write_verified(
         raise
     description, cause = failure
     raise LayoutError(f"{description}; kept as {path.name}.rejected") from cause
+
+
+def read_back_verifier[Expected, Found](
+    name: str,
+    parse: Callable[[bytes], Found],
+    mismatch: Callable[[Expected, Found], Sequence[str]],
+    data: bytes,
+    expected: Expected,
+) -> Callable[[bytes], tuple[str, LayoutError | None] | None]:
+    """The *verify* of :func:`write_verified` for the text file *name*.
+
+    It rejects the read-back when *parse* raises :class:`LayoutError`, when
+    *mismatch* describes a difference between *expected* and what *parse*
+    found (the first one is reported, with the count of the others), or when
+    the bytes differ from *data*.
+    """
+
+    def verify(read_back: bytes) -> tuple[str, LayoutError | None] | None:
+        try:
+            found = parse(read_back)
+        except LayoutError as error:
+            return f"{name} read back could not be parsed: {error}", error
+        mismatches = mismatch(expected, found)
+        if mismatches:
+            more = f" (and {len(mismatches) - 1} more)" if len(mismatches) > 1 else ""
+            return mismatches[0] + more, None
+        if read_back != data:
+            return "the bytes read back differ from the bytes written", None
+        return None
+
+    return verify
+
+
+def read_registers(
+    data: bytes, name: str, register_file: type[RegisterFile]
+) -> list[Register]:
+    """The registers of the ASCII text file *name* in *data*, read by *register_file*.
+
+    Raises:
+        LayoutError: *data* is not ASCII, or cfinterface cannot read it.
+    """
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise LayoutError(f"{name} is not ASCII: {error}") from error
+    try:
+        return list(register_file.read(text).data)
+    # cfinterface documents no exception types, and callers handle only LayoutError.
+    except Exception as error:
+        raise LayoutError(f"{name} could not be read: {error}") from error
 
 
 def assert_gnl_support(

@@ -14,8 +14,6 @@ import pytest
 from novomodelo_bridge.core.diagnostics import collect
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     ExpectedGrid,
-    GnlDelivery,
-    GnlPlant,
     GnlValue,
     GnlVariation,
     InfofcfOutcome,
@@ -44,6 +42,12 @@ from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BlockInfo,
     BusInfo,
     StageInfo,
+    ThermalInfo,
+)
+from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
+    GnlDelivery,
+    GnlPlant,
+    GnlSlot,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
     Ptoper,
@@ -443,7 +447,7 @@ class TestGnlValues:
         values = gnl_block_values(_two_scenarios(10.0, 20.0), weights, 1)
 
         assert values == {(_GNL, 0): GnlValue(17.5, 10.0, 20.0)}
-        assert values[(_GNL, 0)].varies
+        assert values[(_GNL, 0)].varies("GNL generation")
 
     def test_uniform_weights_take_the_plain_mean(self) -> None:
         values = gnl_block_values(_two_scenarios(10.0, 20.0), UNIFORM, 1)
@@ -465,7 +469,7 @@ class TestGnlValues:
     ) -> None:
         values = gnl_block_values(_two_scenarios(first, second), UNIFORM, 1)
 
-        assert values[(_GNL, 0)].varies is varies
+        assert values[(_GNL, 0)].varies("GNL generation") is varies
 
     def test_only_the_last_stage_counts(self) -> None:
         generation = _generation(
@@ -492,7 +496,7 @@ class TestGnlDeliveryValues:
         values = gnl_delivery_values(lanes, weights, 0, ((_GNL, _WEEK),))
 
         assert values == {_GNL: GnlValue(375.0, 300.0, 400.0)}
-        assert values[_GNL].varies
+        assert values[_GNL].varies("GNL generation")
 
     def test_only_the_delivery_decided_in_that_stage_counts(self) -> None:
         later = GnlDelivery(date(2026, 8, 15), date(2026, 8, 22))
@@ -507,7 +511,7 @@ class TestGnlDeliveryValues:
         values = gnl_delivery_values(lanes, UNIFORM, 0, ((_GNL, _WEEK),))
 
         assert values == {_GNL: GnlValue(350.0, 350.0, 350.0)}
-        assert not values[_GNL].varies
+        assert not values[_GNL].varies("GNL generation")
 
     def test_no_delivery_gives_no_value(self) -> None:
         assert gnl_delivery_values(_lanes(_lane(0, 350.0)), UNIFORM, 0, ()) == {}
@@ -550,7 +554,15 @@ def _plant(
     thermal_id: int | None = None,
     delivery: GnlDelivery | None = _WEEK,
 ) -> GnlPlant:
-    return GnlPlant(code, f"G{code}", thermal_id or code, bus_id, lag, delivery)
+    thermal = ThermalInfo(thermal_id or code, f"G{code}", bus_id, 168.0, 100.0)
+    return GnlPlant(
+        code=code,
+        name=thermal.name,
+        lag=lag,
+        thermal=thermal,
+        submarket=_SUBMARKET_CODES[bus_id],
+        slot=None if delivery is None else GnlSlot(0, delivery),
+    )
 
 
 def _gnl_values(*thermal_ids: int) -> dict[int, GnlValue]:
@@ -751,7 +763,7 @@ class TestPtoperGeneration:
         )
 
         assert [r.mw for r in records] == [70.0]
-        assert variation == (PtoperVariation(86, "G86", 70.0, 30.0, 90.0),)
+        assert variation == (PtoperVariation(86, "G86", GnlValue(70.0, 30.0, 90.0)),)
 
     def test_scenarios_are_weighted_by_their_probability(self) -> None:
         weights = ScenarioWeights.from_probabilities([0, 1], [0.25, 0.75])
@@ -763,7 +775,7 @@ class TestPtoperGeneration:
         )
 
         assert [r.mw for r in records] == [55.0]
-        assert variation == (PtoperVariation(86, "G86", 55.0, 40.0, 60.0),)
+        assert variation == (PtoperVariation(86, "G86", GnlValue(55.0, 40.0, 60.0)),)
 
     def test_variation_is_judged_at_two_decimals(self) -> None:
         values = {(_GNL, 0): GnlValue(50.002, 50.0, 50.004)}
@@ -842,14 +854,14 @@ def _simulation(
         scenarios=scenarios,
         stage_blocks=stage_blocks,
         bus_ids=[bus.id for bus in _CASE_BUSES],
-        gnl_thermal_ids=[plant.thermal_id for plant in plants],
+        gnl_thermal_ids=[plant.thermal.id for plant in plants],
         spot_price=_block_price,
         generation=generation,
         probabilities=probabilities,
         lanes=[
-            (plant.thermal_id, *plant.delivery)
+            (plant.thermal.id, *plant.slot.delivery)
             for plant in plants
-            if plant.delivery is not None
+            if plant.slot is not None
         ],
         decision=decision,
     )
@@ -985,7 +997,7 @@ class TestBuildInfofcf:
 
         assert isinstance(outcome, InfofcfWritten)
         assert outcome.gnl_variation == (
-            GnlVariation(86, "G86", _WEEK, 15.0, 10.0, 20.0),
+            GnlVariation(86, "G86", _WEEK, GnlValue(15.0, 10.0, 20.0)),
         )
         assert {g.mw for g in read_infofcf(outcome.data).gterf} == {15.0}
 
@@ -1101,7 +1113,7 @@ class TestBuildInfofcf:
         assert isinstance(outcome, InfofcfWritten)
         assert outcome.ptoper is not None
         assert outcome.ptoper.variation == (
-            PtoperVariation(86, "G86", 15.0, 10.0, 20.0),
+            PtoperVariation(86, "G86", GnlValue(15.0, 10.0, 20.0)),
         )
         assert [r.mw for r in outcome.ptoper.records] == [15.0]
         assert outcome.gnl_variation == ()

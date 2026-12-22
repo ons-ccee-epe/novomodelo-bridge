@@ -13,7 +13,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from fractions import Fraction
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -381,11 +381,9 @@ def gnl_lag_months(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class GnlSlot:
-    """A GNL thermal's priced slot: its position in the pool and its delivery interval."""
+class GnlDelivery(NamedTuple):
+    """A delivery interval of a GNL plant; *end* is exclusive."""
 
-    position: int
     start: date
     end: date
 
@@ -393,6 +391,14 @@ class GnlSlot:
     def hours(self) -> float:
         """The interval's hours, the divisor of the plant's GNL coefficient."""
         return hours_between(self.start, self.end)
+
+
+@dataclass(frozen=True)
+class GnlSlot:
+    """A GNL thermal's priced slot: its position in the pool and its delivery interval."""
+
+    position: int
+    delivery: GnlDelivery
 
 
 @dataclass(frozen=True)
@@ -415,6 +421,23 @@ class GnlDeliveries:
         return hours_between(
             parse_start_date(self.first_stage), parse_end_date(self.first_stage)
         )
+
+
+@dataclass(frozen=True)
+class GnlPlant:
+    """A GNL plant of the deck paired with its anticipated thermal in the case."""
+
+    code: int
+    """The deck's TG code."""
+    name: str
+    lag: int
+    """The deck's NL lag, in months."""
+    thermal: ThermalInfo
+    submarket: int
+    """The deck's SB code of the thermal's bus (premise P6)."""
+    slot: GnlSlot | None
+    """The slot of the delivery the first stage decides, whose coefficient the
+    cuts carry; `None` when the policy holds no slot for it."""
 
 
 def _decided_in_first_stage(
@@ -496,7 +519,7 @@ def _first_stage_slot(
             f"which delivers from {start}. The policy does not match the case's "
             f"lead time of {lead:g} h."
         )
-    return GnlSlot(position=position, start=start, end=end)
+    return GnlSlot(position=position, delivery=GnlDelivery(start, end))
 
 
 def select_gnl_deliveries(
@@ -676,12 +699,13 @@ def gnl_block(
                 f"GNL entry {entry} points at coefficient {slot.position} but the "
                 f"coefficient vector has {len(coefficients)} elements"
             )
-        if slot.hours <= 0.0:
+        hours = slot.delivery.hours
+        if hours <= 0.0:
             raise MappingError(
-                f"GNL entry {entry} is priced on a delivery of {slot.hours:g} "
+                f"GNL entry {entry} is priced on a delivery of {hours:g} "
                 "hours, which cannot convert R$/MW to R$/MWh"
             )
-        value = coefficients[slot.position] / slot.hours
+        value = coefficients[slot.position] / hours
         # TRACKED NOVOMODELO-GAP (C24): novomodelo prices one value per delivery, not per load block.
         for patamar in range(offsets.n_patamares):
             index = cortdeco_gnl_offset(
@@ -998,7 +1022,7 @@ def written_min_storage_hm3(
 @dataclass(frozen=True)
 class GnlCommittedCost:
     """One stage's committed GNL cost; `value` is in 10^3 R$, and `committed_mw`
-    follows the GNL thermals' order, `None` where no window covers the stage.
+    follows the GNL plants' order, `None` where no window covers the stage.
     """
 
     stage: StageInfo
@@ -1054,7 +1078,7 @@ def _refuse_window_set(
 
 def gnl_committed_costs(
     stages: Sequence[StageInfo],
-    gnl_thermals: Sequence[ThermalInfo],
+    gnl_plants: Sequence[GnlPlant],
     windows: Sequence[CommitmentWindow],
 ) -> tuple[GnlCommittedCost, ...]:
     """The cost of the GNL generation committed before the study, per stage.
@@ -1068,6 +1092,7 @@ def gnl_committed_costs(
     """
     if not stages:
         return ()
+    gnl_thermals = [plant.thermal for plant in gnl_plants]
     by_thermal: dict[int, list[CommitmentWindow]] = {}
     for window in windows:
         by_thermal.setdefault(window.thermal_id, []).append(window)
@@ -1135,14 +1160,14 @@ def gnl_committed_costs(
 
 @dataclass(frozen=True)
 class GnlSignal:
-    """What the study decides for one GNL thermal past its horizon.
+    """What the study decides for one GNL plant past its horizon.
 
     `mw` is the generation the first stage decides for the delivery P14
     prices, the value of infofcf.dat's GTERF; `decided_starts` are the start
     days of every delivery the study's stages decide.
     """
 
-    thermal_id: int
+    plant: GnlPlant
     mw: float
     decided_starts: frozenset[date]
 
@@ -1152,8 +1177,8 @@ class GnlSignalledCost:
     """One stage's signalled GNL cost; `value` is in 10^3 R$, discounted.
 
     `month_start` is the first day of the month whose generation the stage
-    signals, `None` for a stage that signals none. `shares` follows the GNL
-    thermals' order: the part of that month's deliveries priced.
+    signals, `None` for a stage that signals none. `shares` follows the signals'
+    order: the part of that month's deliveries priced.
     """
 
     stage: StageInfo
@@ -1177,7 +1202,7 @@ def _decided_share(
     committed = sum(
         1
         for window in windows
-        if window.thermal_id == signal.thermal_id
+        if window.thermal_id == signal.plant.thermal.id
         and _in_month(window.start_date, month_start)
     )
     total = decided + committed
@@ -1190,13 +1215,12 @@ def _signalled_cost(
     block_hours: Sequence[float],
     shares: tuple[Fraction, ...],
     discount: float,
-    gnl_thermals: Sequence[ThermalInfo],
     signals: Sequence[GnlSignal],
 ) -> GnlSignalledCost:
     hours = math.fsum(block_hours)
     cost = math.fsum(
-        signal.mw * hours * thermal.cost_per_mwh * float(share)
-        for thermal, signal, share in zip(gnl_thermals, signals, shares, strict=True)
+        signal.mw * hours * signal.plant.thermal.cost_per_mwh * float(share)
+        for signal, share in zip(signals, shares, strict=True)
     )
     return GnlSignalledCost(
         stage=stage,
@@ -1210,7 +1234,6 @@ def _signalled_cost(
 
 def gnl_signalled_costs(
     stages: Sequence[StageInfo],
-    gnl_thermals: Sequence[ThermalInfo],
     signals: Sequence[GnlSignal] | None,
     windows: Sequence[CommitmentWindow],
     month_patamar_hours: Sequence[float],
@@ -1223,25 +1246,17 @@ def gnl_signalled_costs(
     that month's deliveries the study decides, discounted from the study's
     start to that month's first day. The last stage, when it is not the first,
     signals the next month whole, at its own stage discount factor. Both price
-    each thermal's *signals* MW over the month's load-block hours at the
-    thermal's cost_per_mwh; the other stages signal nothing. *signals* follows
-    *gnl_thermals* and is `None` when the simulation gives no decision: every
-    stage then gets 0.0. *month_patamar_hours* and *next_month_patamar_hours*
-    are the load-block hours of those two months.
-
-    Raises:
-        ValueError: *signals* does not follow *gnl_thermals*.
+    each plant's *signals* MW over the month's load-block hours at the
+    thermal's cost_per_mwh; the other stages signal nothing. *signals* is `None`
+    when the simulation gives no decision, and empty when the case has no GNL
+    plant: every stage then gets 0.0. *month_patamar_hours* and
+    *next_month_patamar_hours* are the load-block hours of those two months.
     """
     factors = discount_factors(stages, annual_rate)
-    if signals is None or not gnl_thermals:
+    if not signals:
         return tuple(
             GnlSignalledCost(stage, None, 0.0, (), factor, 0.0)
             for stage, factor in zip(stages, factors, strict=True)
-        )
-    if [signal.thermal_id for signal in signals] != [t.id for t in gnl_thermals]:
-        raise ValueError(
-            f"the GNL signals name thermals {[s.thermal_id for s in signals]}, "
-            f"not the GNL thermals {[t.id for t in gnl_thermals]} in their order"
         )
     month_start = month_after_study(stages)
     elapsed_days = (month_start - parse_start_date(stages[0])).days
@@ -1252,7 +1267,6 @@ def gnl_signalled_costs(
             month_patamar_hours,
             tuple(_decided_share(signal, windows, month_start) for signal in signals),
             _discount_factor(elapsed_days, annual_rate),
-            gnl_thermals,
             signals,
         )
     ]
@@ -1268,7 +1282,6 @@ def gnl_signalled_costs(
                 next_month_patamar_hours,
                 tuple(Fraction(1) for _ in signals),
                 factors[-1],
-                gnl_thermals,
                 signals,
             )
         )

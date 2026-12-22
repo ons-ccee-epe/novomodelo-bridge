@@ -24,9 +24,11 @@ from cfinterface.components.literalfield import LiteralField
 from cfinterface.components.register import Register
 from cfinterface.files.registerfile import RegisterFile
 
-from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import format_fixed
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     LayoutError,
+    format_fixed,
+    read_back_verifier,
+    read_registers,
     write_verified,
 )
 
@@ -123,15 +125,7 @@ def read_ptoper(data: bytes) -> tuple[Ptoper, ...]:
             not a `USIT` `GERA` record fixed from hour 0 to the end of the
             study, or a value does not fit its column at 2 decimals.
     """
-    try:
-        text = data.decode("ascii")
-    except UnicodeDecodeError as error:
-        raise LayoutError(f"ptoper.dat is not ASCII: {error}") from error
-    try:
-        registers = list(_PtoperFile.read(text).data)
-    # cfinterface documents no exception types, and callers handle only LayoutError.
-    except Exception as error:
-        raise LayoutError(f"ptoper.dat could not be read: {error}") from error
+    registers = read_registers(data, "ptoper.dat", _PtoperFile)
 
     records: list[Ptoper] = []
     # cfinterface puts an empty root register before the first line, so the
@@ -185,22 +179,6 @@ def ptoper_mismatch(
     return tuple(descriptions)
 
 
-def _verification_failure(
-    read_back: bytes, data: bytes, records: Sequence[Ptoper]
-) -> tuple[str, LayoutError | None] | None:
-    try:
-        found = read_ptoper(read_back)
-    except LayoutError as error:
-        return f"ptoper.dat read back could not be parsed: {error}", error
-    mismatches = ptoper_mismatch(records, found)
-    if mismatches:
-        more = f" (and {len(mismatches) - 1} more)" if len(mismatches) > 1 else ""
-        return mismatches[0] + more, None
-    if read_back != data:
-        return "the bytes read back differ from the bytes written", None
-    return None
-
-
 def write_ptoper(data: bytes, records: Sequence[Ptoper], path: Path) -> None:
     """Write *data* to *path* atomically, after reading it back and checking it
     against *data* and *records*.
@@ -214,5 +192,7 @@ def write_ptoper(data: bytes, records: Sequence[Ptoper], path: Path) -> None:
         OSError: writing, reading back or renaming failed; no file is left.
     """
     write_verified(
-        path, data, lambda read_back: _verification_failure(read_back, data, records)
+        path,
+        data,
+        read_back_verifier("ptoper.dat", read_ptoper, ptoper_mismatch, data, records),
     )

@@ -27,14 +27,18 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
     InfofcfContent,
     Sisgnl,
     Tviag,
-    format_fixed,
     render_infofcf,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     BusInfo,
     StageInfo,
 )
-from novomodelo_bridge.dessem.exporters.fcf.core.mapper import GnlSignal
+from novomodelo_bridge.dessem.exporters.fcf.core.layout import format_fixed
+from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
+    GnlDelivery,
+    GnlPlant,
+    GnlSignal,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
     Ptoper,
     render_ptoper,
@@ -102,13 +106,6 @@ class SimulationGaps:
         return not self.problems and not self.missing
 
 
-class GnlDelivery(NamedTuple):
-    """A delivery interval of a GNL plant; *end* is exclusive."""
-
-    start: date
-    end: date
-
-
 class GnlValue(NamedTuple):
     """One GNL plant's generation over the scenarios, in MW."""
 
@@ -117,31 +114,16 @@ class GnlValue(NamedTuple):
     minimum: float
     maximum: float
 
-    @property
-    def varies(self) -> bool:
+    def varies(self, label: str) -> bool:
         """Whether the scenarios differ at the 2 decimals the file writes.
 
         Raises:
-            LayoutError: the minimum or the maximum is too wide for the file.
+            LayoutError: the minimum or the maximum is too wide for the file;
+                the message starts with *label* and the bound's name.
         """
-        return format_fixed(
-            self.minimum, label="GNL generation minimum"
-        ) != format_fixed(self.maximum, label="GNL generation maximum")
-
-
-class GnlPlant(NamedTuple):
-    """A GNL plant of the deck paired with its anticipated thermal in the case."""
-
-    code: int
-    """The deck's TG code."""
-    name: str
-    thermal_id: int
-    bus_id: int
-    lag: int
-    """The deck's NL lag, in months."""
-    delivery: GnlDelivery | None
-    """The delivery the first stage decides, whose coefficient the cuts carry;
-    ``None`` when the policy holds no slot for it."""
+        return format_fixed(self.minimum, label=f"{label} minimum") != format_fixed(
+            self.maximum, label=f"{label} maximum"
+        )
 
 
 @dataclass(frozen=True)
@@ -382,7 +364,7 @@ def assemble_infofcf(
     Raises:
         ValueError: *gnl_values* or *bus_spot_prices* lacks a key.
     """
-    pairs = dict.fromkeys((submarket_codes[p.bus_id], p.lag) for p in gnl_plants)
+    pairs = dict.fromkeys((p.submarket, p.lag) for p in gnl_plants)
     sisgnl = tuple(Sisgnl(sb, lag, len(gnl_block_hours)) for sb, lag in pairs)
     durpat = tuple(
         Durpat(s.lag, position, hours)
@@ -419,9 +401,9 @@ def assemble_infofcf(
 
 
 def _decided_mw(plant: GnlPlant, gnl_values: Mapping[int, GnlValue]) -> float:
-    if plant.delivery is None:
+    if plant.slot is None:
         return 0.0
-    return _lookup(gnl_values, plant.thermal_id, "gnl_values").mean
+    return _lookup(gnl_values, plant.thermal.id, "gnl_values").mean
 
 
 def _lookup[K: Hashable, V](values: Mapping[K, V], key: K, name: str) -> V:
@@ -455,20 +437,18 @@ def ptoper_generation(
     for plant in gnl_plants:
         values = [
             _lookup(
-                first_stage_values, (plant.thermal_id, block.id), "first_stage_values"
+                first_stage_values, (plant.thermal.id, block.id), "first_stage_values"
             )
             for block in first_stage.blocks
         ]
         mean = math.fsum(v.mean * h for v, h in zip(values, hours, strict=True))
         mean /= math.fsum(hours)
-        minimum = min(v.minimum for v in values)
-        maximum = max(v.maximum for v in values)
+        generation = GnlValue(
+            mean, min(v.minimum for v in values), max(v.maximum for v in values)
+        )
         records.append(Ptoper(plant.code, start_day, mean))
-        label = f"GNL plant {plant.code} first-stage generation"
-        if format_fixed(minimum, label=label) != format_fixed(maximum, label=label):
-            variation.append(
-                PtoperVariation(plant.code, plant.name, mean, minimum, maximum)
-            )
+        if generation.varies(f"GNL plant {plant.code} first-stage generation"):
+            variation.append(PtoperVariation(plant.code, plant.name, generation))
     return tuple(records), tuple(variation)
 
 
@@ -478,9 +458,7 @@ class GnlVariation(NamedTuple):
     code: int
     name: str
     delivery: GnlDelivery
-    mean: float
-    minimum: float
-    maximum: float
+    value: GnlValue
 
 
 class PtoperVariation(NamedTuple):
@@ -489,9 +467,7 @@ class PtoperVariation(NamedTuple):
 
     code: int
     name: str
-    mean: float
-    minimum: float
-    maximum: float
+    value: GnlValue
 
 
 @dataclass(frozen=True)
@@ -557,14 +533,14 @@ def build_infofcf(
         LayoutError: a value does not fit its column in the file.
     """
     deliveries = tuple(
-        (plant.thermal_id, plant.delivery)
+        (plant.thermal.id, plant.slot.delivery)
         for plant in gnl_plants
-        if plant.delivery is not None
+        if plant.slot is not None
     )
     grid = ExpectedGrid(
         stage_blocks=tuple((s.id, tuple(b.id for b in s.blocks)) for s in stages),
         bus_ids=tuple(bus.id for bus in buses),
-        gnl_thermal_ids=tuple(plant.thermal_id for plant in gnl_plants),
+        gnl_thermal_ids=tuple(plant.thermal.id for plant in gnl_plants),
         gnl_deliveries=deliveries,
     )
     try:
@@ -587,9 +563,9 @@ def build_infofcf(
         )
 
     decided = [
-        (plant, plant.delivery, gnl_values[plant.thermal_id])
+        (plant, plant.slot.delivery, gnl_values[plant.thermal.id])
         for plant in gnl_plants
-        if plant.delivery is not None
+        if plant.slot is not None
     ]
     ptoper_records, ptoper_variation = ptoper_generation(
         stages[0], gnl_plants, first_stage_values
@@ -634,25 +610,18 @@ def build_infofcf(
         content,
         render_infofcf(content),
         tuple(
-            GnlVariation(
-                plant.code,
-                plant.name,
-                delivery,
-                value.mean,
-                value.minimum,
-                value.maximum,
-            )
+            GnlVariation(plant.code, plant.name, delivery, value)
             for plant, delivery, value in decided
-            if value.varies
+            if value.varies("GNL generation")
         ),
         PtoperRecords(ptoper_records, render_ptoper(ptoper_records), ptoper_variation)
         if ptoper_records
         else None,
         tuple(
             GnlSignal(
-                plant.thermal_id,
+                plant,
                 _decided_mw(plant, gnl_values),
-                _delivery_starts(lanes, plant.thermal_id),
+                _delivery_starts(lanes, plant.thermal.id),
             )
             for plant in gnl_plants
         ),

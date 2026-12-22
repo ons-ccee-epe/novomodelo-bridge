@@ -39,6 +39,8 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     EXCLUDED_BUS_ID,
     SUBMARKET_COUNT,
     GnlDeliveries,
+    GnlDelivery,
+    GnlPlant,
     GnlSignal,
     GnlSlot,
     MappingError,
@@ -455,6 +457,13 @@ def _gnl(
     )
 
 
+def _plants(*thermals: ThermalInfo) -> list[GnlPlant]:
+    return [
+        GnlPlant(code=t.id, name=t.name, lag=2, thermal=t, submarket=1, slot=None)
+        for t in thermals
+    ]
+
+
 class TestGnlLagMonths:
     """Premise P15: each GNL plant's lag months come from the deck's NL record."""
 
@@ -574,7 +583,7 @@ def _ring_pool() -> StageCutPool:
 
 
 def _slot_of(position: int, start: date, end: date) -> GnlSlot:
-    return GnlSlot(position=position, start=start, end=end)
+    return GnlSlot(position=position, delivery=GnlDelivery(start, end))
 
 
 def _week_slot(position: int) -> GnlSlot:
@@ -596,7 +605,7 @@ class TestSelectGnlDeliveries:
 
         assert deliveries.slots == (_week_slot(5),)
         assert deliveries.slots[0] is not None
-        assert deliveries.slots[0].hours == 168.0
+        assert deliveries.slots[0].delivery.hours == 168.0
 
     def test_selection_ignores_ring_order(self) -> None:
         pool = _pool(
@@ -680,7 +689,10 @@ class TestSelectGnlDeliveries:
             _week_slot(3),
             _slot_of(4, date(2026, 10, 3), date(2026, 10, 17)),
         )
-        assert [slot.hours for slot in deliveries.slots if slot] == [168.0, 336.0]
+        assert [slot.delivery.hours for slot in deliveries.slots if slot] == [
+            168.0,
+            336.0,
+        ]
 
     def test_slots_follow_the_thermal_order_and_mark_the_missing_one(self) -> None:
         pool = _pool(
@@ -1203,7 +1215,7 @@ class TestGnlCommittedCosts:
             _window(102, "2026-08-29", "2026-09-05", 0.0),
         ]
 
-        costs = gnl_committed_costs(stages, thermals, windows)
+        costs = gnl_committed_costs(stages, _plants(*thermals), windows)
 
         assert [c.value for c in costs] == [588.0, 1008.0, 0.0]
         assert [c.committed_mw for c in costs] == [
@@ -1224,7 +1236,7 @@ class TestGnlCommittedCosts:
         windows = [_window(100, "2026-08-15", "2026-08-29", 10.0)]
 
         costs = gnl_committed_costs(
-            _weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows
+            _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
         )
 
         assert [c.value for c in costs] == [336.0, 336.0, 0.0]
@@ -1234,7 +1246,7 @@ class TestGnlCommittedCosts:
         windows = [_window(100, "2026-08-01", "2026-08-22", 10.0)]
 
         costs = gnl_committed_costs(
-            _weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows
+            _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
         )
 
         assert [c.value for c in costs] == [336.0, 0.0, 0.0]
@@ -1243,7 +1255,7 @@ class TestGnlCommittedCosts:
         windows = [_window(100, "2026-08-01", "2026-08-15", 10.0)]
 
         costs = gnl_committed_costs(
-            _weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows
+            _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
         )
 
         assert [c.value for c in costs] == [0.0, 0.0, 0.0]
@@ -1258,7 +1270,7 @@ class TestGnlCommittedCosts:
         ]
 
         costs = gnl_committed_costs(
-            _weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows
+            _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
         )
 
         assert [c.value for c in costs] == [336.0, 336.0, 0.0]
@@ -1272,7 +1284,7 @@ class TestGnlCommittedCosts:
         ]
         windows = [_window(100, "2026-08-15", "2026-08-22", 10.0)]
 
-        costs = gnl_committed_costs(stages, [_gnl(100, "GNL_A", 200.0)], windows)
+        costs = gnl_committed_costs(stages, _plants(_gnl(100, "GNL_A", 200.0)), windows)
 
         assert [c.value for c in costs] == [336.0, 0.0]
         assert costs[1].committed_mw == (None,)
@@ -1303,7 +1315,7 @@ class TestGnlCommittedCosts:
             )
         ]
 
-        costs = gnl_committed_costs(stages, thermals, windows)
+        costs = gnl_committed_costs(stages, _plants(*thermals), windows)
 
         expected = (10662.792, 10662.792, 1713.663, 3808.14)
         for cost, value in zip(costs, expected, strict=True):
@@ -1317,7 +1329,9 @@ class TestGnlCommittedCosts:
             match=r"GNL thermal 100 \(GNL_A\) has a commitment window from "
             r"2026-08-18 to 2026-08-22 that covers stage 0 .* only in part",
         ):
-            gnl_committed_costs(_weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows)
+            gnl_committed_costs(
+                _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
+            )
 
     def test_two_half_windows_tiling_a_stage_raise_at_the_first(self) -> None:
         windows = [
@@ -1328,7 +1342,9 @@ class TestGnlCommittedCosts:
         with pytest.raises(
             MappingError, match=r"from 2026-08-15 to 2026-08-18 that covers stage 0"
         ):
-            gnl_committed_costs(_weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows)
+            gnl_committed_costs(
+                _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
+            )
 
     def test_block_hours_that_differ_from_the_calendar_span_raise(self) -> None:
         stages = [_stage(0, "2026-08-15", "2026-08-22", (24.0, 72.0, 70.0))]
@@ -1337,7 +1353,7 @@ class TestGnlCommittedCosts:
         with pytest.raises(
             MappingError, match=r"stage 0 .* sum to 166 h against 168 h"
         ):
-            gnl_committed_costs(stages, [_gnl(100, "GNL_A", 200.0)], windows)
+            gnl_committed_costs(stages, _plants(_gnl(100, "GNL_A", 200.0)), windows)
 
     def test_a_non_iso_end_date_raises(self) -> None:
         stage = _stage(0, "2026-08-01", "2026-13-01", (744.0,))
@@ -1348,7 +1364,7 @@ class TestGnlCommittedCosts:
             parse_end_date(stage)
 
     def test_no_stage_gives_no_cost(self) -> None:
-        assert gnl_committed_costs([], [_gnl(100, "GNL_A", 200.0)], []) == ()
+        assert gnl_committed_costs([], _plants(_gnl(100, "GNL_A", 200.0)), []) == ()
 
     @pytest.mark.parametrize(
         ("gnl_thermals", "gnl_windows"),
@@ -1370,7 +1386,7 @@ class TestGnlCommittedCosts:
             match=r"from 2026-08-15 to 2026-08-22 names thermal 101, "
             r"which is not a GNL thermal",
         ):
-            gnl_committed_costs(_weekly_stages(), gnl_thermals, windows)
+            gnl_committed_costs(_weekly_stages(), _plants(*gnl_thermals), windows)
 
     @pytest.mark.parametrize(
         ("windows", "missing"),
@@ -1392,7 +1408,7 @@ class TestGnlCommittedCosts:
             r"boundary_conditions\.json, or `past_anticipated_commitments` of the "
             r"deprecated initial_conditions\.json\)",
         ):
-            gnl_committed_costs(_weekly_stages(), thermals, windows)
+            gnl_committed_costs(_weekly_stages(), _plants(*thermals), windows)
 
     @pytest.mark.parametrize(
         ("extra", "message"),
@@ -1415,7 +1431,9 @@ class TestGnlCommittedCosts:
         windows = [*_weekly_windows(100, 10.0, 0.0, 0.0), _window(100, *extra, 50.0)]
 
         with pytest.raises(MappingError, match=message):
-            gnl_committed_costs(_weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows)
+            gnl_committed_costs(
+                _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
+            )
 
     @pytest.mark.parametrize(
         "extra",
@@ -1428,7 +1446,7 @@ class TestGnlCommittedCosts:
         windows = [*_weekly_windows(100, 10.0, 0.0, 0.0), _window(100, *extra, 50.0)]
 
         costs = gnl_committed_costs(
-            _weekly_stages(), [_gnl(100, "GNL_A", 200.0)], windows
+            _weekly_stages(), _plants(_gnl(100, "GNL_A", 200.0)), windows
         )
 
         assert [c.value for c in costs] == [336.0, 0.0, 0.0]
@@ -1459,15 +1477,16 @@ _AUGUST_DELIVERIES = frozenset(date(2026, 8, day) for day in (8, 15, 22, 29)) | 
 }
 
 
+def _june_plants() -> list[GnlPlant]:
+    return _plants(_gnl(100, "GNL_A", 168.79), _gnl(102, "GNL_B", 496.34))
+
+
 def _june_signals(mw_a: float = 350.0, mw_b: float = 0.0) -> list[GnlSignal]:
+    plant_a, plant_b = _june_plants()
     return [
-        GnlSignal(100, mw_a, _AUGUST_DELIVERIES),
-        GnlSignal(102, mw_b, _AUGUST_DELIVERIES),
+        GnlSignal(plant_a, mw_a, _AUGUST_DELIVERIES),
+        GnlSignal(plant_b, mw_b, _AUGUST_DELIVERIES),
     ]
-
-
-def _june_thermals() -> list[ThermalInfo]:
-    return [_gnl(100, "GNL_A", 168.79), _gnl(102, "GNL_B", 496.34)]
 
 
 def _june_windows() -> list[CommitmentWindow]:
@@ -1485,7 +1504,6 @@ class TestGnlSignalledCosts:
     ) -> None:
         costs = gnl_signalled_costs(
             _june_like_stages(),
-            _june_thermals(),
             _june_signals(),
             _june_windows(),
             _AUGUST_HOURS,
@@ -1512,7 +1530,6 @@ class TestGnlSignalledCosts:
     ) -> None:
         costs = gnl_signalled_costs(
             _june_like_stages(),
-            _june_thermals(),
             _june_signals(),
             _june_windows(),
             _AUGUST_HOURS,
@@ -1526,7 +1543,6 @@ class TestGnlSignalledCosts:
     def test_a_month_without_a_committed_delivery_is_priced_whole(self) -> None:
         costs = gnl_signalled_costs(
             _june_like_stages(),
-            _june_thermals(),
             _june_signals(),
             [],
             _AUGUST_HOURS,
@@ -1538,11 +1554,14 @@ class TestGnlSignalledCosts:
         assert costs[0].value == pytest.approx(350.0 * 744.0 * 168.79 / 1000)
 
     def test_a_month_without_any_delivery_is_priced_at_zero(self) -> None:
-        signals = [GnlSignal(100, 350.0, frozenset()), GnlSignal(102, 0.0, frozenset())]
+        plant_a, plant_b = _june_plants()
+        signals = [
+            GnlSignal(plant_a, 350.0, frozenset()),
+            GnlSignal(plant_b, 0.0, frozenset()),
+        ]
 
         costs = gnl_signalled_costs(
             _june_like_stages(),
-            _june_thermals(),
             signals,
             [],
             _AUGUST_HOURS,
@@ -1556,7 +1575,6 @@ class TestGnlSignalledCosts:
     def test_the_first_stage_is_discounted_to_the_months_first_day(self) -> None:
         costs = gnl_signalled_costs(
             _june_like_stages(),
-            _june_thermals(),
             _june_signals(),
             _june_windows(),
             _AUGUST_HOURS,
@@ -1570,7 +1588,6 @@ class TestGnlSignalledCosts:
     def test_each_plant_is_priced_at_its_own_cost(self) -> None:
         costs = gnl_signalled_costs(
             _june_like_stages(),
-            _june_thermals(),
             _june_signals(mw_a=0.0, mw_b=100.0),
             [],
             _AUGUST_HOURS,
@@ -1585,7 +1602,6 @@ class TestGnlSignalledCosts:
 
         costs = gnl_signalled_costs(
             stages,
-            _june_thermals(),
             _june_signals(),
             _june_windows(),
             _AUGUST_HOURS,
@@ -1598,16 +1614,15 @@ class TestGnlSignalledCosts:
         )
 
     @pytest.mark.parametrize(
-        "thermals",
-        [pytest.param(_june_thermals(), id="with-gnl"), pytest.param([], id="no-gnl")],
+        "signals",
+        [pytest.param(None, id="no-decision"), pytest.param([], id="no-gnl")],
     )
     def test_no_signal_gives_zero_on_every_stage(
-        self, thermals: list[ThermalInfo]
+        self, signals: list[GnlSignal] | None
     ) -> None:
         costs = gnl_signalled_costs(
             _june_like_stages(),
-            thermals,
-            None if thermals else [],
+            signals,
             _june_windows(),
             _AUGUST_HOURS,
             _SEPTEMBER_HOURS,
@@ -1616,15 +1631,3 @@ class TestGnlSignalledCosts:
 
         assert [c.value for c in costs] == [0.0] * 5
         assert {c.month_start for c in costs} == {None}
-
-    def test_signals_out_of_the_thermals_order_raise(self) -> None:
-        with pytest.raises(ValueError, match=r"name thermals \[102, 100\]"):
-            gnl_signalled_costs(
-                _june_like_stages(),
-                _june_thermals(),
-                list(reversed(_june_signals())),
-                [],
-                _AUGUST_HOURS,
-                _SEPTEMBER_HOURS,
-                0.12,
-            )

@@ -23,6 +23,8 @@ from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     cortdeco_ncoef,
     cortdeco_record_count,
     cut_head_indices,
+    format_fixed,
+    format_int,
     gnl_positions,
     mapcut_record_count,
     sync_directory,
@@ -430,6 +432,57 @@ class TestAssertGnlSupport:
 
         with pytest.raises(LayoutError, match=message):
             assert_gnl_support(path, 5, GNL_OFFSETS, 2)
+
+
+class TestFormatFixed:
+    """Test the 2-decimal column text."""
+
+    @pytest.mark.parametrize("value", [-0.0, -0.004, -0.0049999])
+    def test_negative_zero_is_written_as_zero(self, value: float) -> None:
+        assert format_fixed(value) == "0.00"
+
+    @pytest.mark.parametrize("value", [-0.005, -0.01])
+    def test_negative_value_keeps_its_sign(self, value: float) -> None:
+        assert format_fixed(value) == "-0.01"
+
+    def test_value_is_rounded_once_and_unpadded(self) -> None:
+        assert format_fixed(205.88) == "205.88"
+
+    def test_value_at_width_limit_is_written(self) -> None:
+        assert format_fixed(9999999.99, width=10) == "9999999.99"
+
+    @pytest.mark.parametrize(
+        "value", [10000000.0, -1000000.0, float("nan"), float("inf"), float("-inf")]
+    )
+    def test_too_wide_value_raises(self, value: float) -> None:
+        with pytest.raises(LayoutError) as excinfo:
+            format_fixed(value, width=10)
+        message = str(excinfo.value)
+        assert repr(value) in message
+        assert "width 10" in message
+
+    def test_label_appears_in_message(self) -> None:
+        with pytest.raises(LayoutError, match=r"^BENFUT value: "):
+            format_fixed(10000000.0, label="BENFUT value")
+
+    def test_message_has_no_label_when_none_given(self) -> None:
+        with pytest.raises(LayoutError, match=r"^10000000\.0 "):
+            format_fixed(10000000.0)
+
+
+class TestFormatInt:
+    """Test the integer column text."""
+
+    def test_width_and_sign(self) -> None:
+        assert format_int(999, width=3) == "999"
+        with pytest.raises(LayoutError, match="1000"):
+            format_int(1000, width=3)
+        with pytest.raises(LayoutError, match="-1"):
+            format_int(-1, width=3)
+
+    def test_label_appears_in_message(self) -> None:
+        with pytest.raises(LayoutError, match=r"^patamar: 1000 "):
+            format_int(1000, label="patamar")
 
 
 class TestWriteVerified:

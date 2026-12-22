@@ -47,8 +47,6 @@ from novomodelo_bridge.dessem.exporters.fcf.core.cross_check import (
     reject_pair,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
-    GnlDelivery,
-    GnlPlant,
     GnlVariation,
     InfofcfOutcome,
     InfofcfUnwritten,
@@ -58,15 +56,11 @@ from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_assembly import (
     SimulationGaps,
     build_infofcf,
 )
-from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
-    format_fixed,
-    write_infofcf,
-)
+from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import write_infofcf
 from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import (
     CaseInputs,
     InputReadError,
     StageInfo,
-    ThermalInfo,
     anticipated_thermals,
     read_case_inputs,
 )
@@ -81,6 +75,7 @@ from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     cortdeco_block_offsets,
     cortdeco_gnl_offset,
     cut_head_indices,
+    format_fixed,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.mapcut_writer import (
     MapcutHeader,
@@ -89,11 +84,11 @@ from novomodelo_bridge.dessem.exporters.fcf.core.mapcut_writer import (
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     GnlCommittedCost,
     GnlDeliveries,
+    GnlPlant,
     GnlSignal,
     GnlSignalledCost,
     InflowLagAudit,
     MappingError,
-    SourceGnlThermal,
     check_never_active_hydros,
     cut_building_pools,
     discount_factors,
@@ -336,22 +331,18 @@ _GNL_MISSING_NOTES = {
 
 
 def _emit_gnl_delivery_missing(
-    gnl_thermals: Sequence[ThermalInfo],
-    source_plants: Sequence[SourceGnlThermal],
-    deliveries: GnlDeliveries,
+    gnl_plants: Sequence[GnlPlant], deliveries: GnlDeliveries
 ) -> None:
     """Report the GNL plants whose cuts carry 0.0 for want of a delivery slot."""
     stage = deliveries.first_stage
-    if stage is None or None not in deliveries.slots:
+    if stage is None or all(plant.slot is not None for plant in gnl_plants):
         return
     rows: list[list[object]] = []
     causes: set[str] = set()
-    for thermal, plant, slot in zip(
-        gnl_thermals, source_plants, deliveries.slots, strict=True
-    ):
-        if slot is not None:
+    for plant in gnl_plants:
+        if plant.slot is not None:
             continue
-        lead = thermal.lead_time_hours
+        lead = plant.thermal.lead_time_hours
         assert lead is not None  # anticipated_thermals keeps only thermals with a lead
         cause = (
             _GNL_MISSING_SHORT_LEAD
@@ -362,7 +353,7 @@ def _emit_gnl_delivery_missing(
         rows.append(
             [
                 plant.code,
-                thermal.name,
+                plant.thermal.name,
                 f"{stage.start_date} to {stage.end_date}",
                 lead,
                 cause,
@@ -402,7 +393,7 @@ def _first_node_gnl_values(
     cortdeco: CortdecoContents,
     n_nodes: int,
     offsets: CutBlockOffsets,
-    deliveries: GnlDeliveries,
+    gnl_plants: Sequence[GnlPlant],
 ) -> dict[int, tuple[float, ...]]:
     """Each delivered GNL entry's R$/MWh values over the first node's written cuts.
 
@@ -416,8 +407,8 @@ def _first_node_gnl_values(
         and node_and_iteration(cut.record_index, n_nodes)[0] == 0
     ]
     values: dict[int, tuple[float, ...]] = {}
-    for entry, slot in enumerate(deliveries.slots):
-        if slot is None:
+    for entry, plant in enumerate(gnl_plants):
+        if plant.slot is None:
             continue
         index = (
             cortdeco_gnl_offset(offsets, entry, GNL_EXPORT_MIDDLE_OFFSET, 0)
@@ -431,27 +422,23 @@ def _emit_gnl_coefficients_exported(
     cortdeco: CortdecoContents,
     n_nodes: int,
     offsets: CutBlockOffsets,
-    deliveries: GnlDeliveries,
-    gnl_thermals: Sequence[ThermalInfo],
-    source_plants: Sequence[SourceGnlThermal],
-    submarket_codes: Sequence[int],
+    gnl_plants: Sequence[GnlPlant],
     dropped: int,
 ) -> None:
     """Report the GNL coefficients the file holds and those it leaves out."""
-    values = _first_node_gnl_values(cortdeco, n_nodes, offsets, deliveries)
+    values = _first_node_gnl_values(cortdeco, n_nodes, offsets, gnl_plants)
     rows: list[list[object]] = []
-    for entry, (thermal, plant, submarket, slot) in enumerate(
-        zip(gnl_thermals, source_plants, submarket_codes, deliveries.slots, strict=True)
-    ):
-        if slot is None:
+    for entry, plant in enumerate(gnl_plants):
+        if plant.slot is None:
             continue
+        delivery = plant.slot.delivery
         rows.append(
             [
                 plant.code,
-                thermal.name,
-                submarket,
-                f"{slot.start} to {slot.end}",
-                slot.hours,
+                plant.thermal.name,
+                plant.submarket,
+                f"{delivery.start} to {delivery.end}",
+                delivery.hours,
                 min(values[entry]),
                 max(values[entry]),
             ]
@@ -503,17 +490,17 @@ def _emit_gnl_coefficients_exported(
 def _emit_gnl_committed_cost(
     mapcut: MapcutContents,
     costs: Sequence[GnlCommittedCost],
-    source_plants: Sequence[SourceGnlThermal],
+    gnl_plants: Sequence[GnlPlant],
 ) -> None:
     """Report each stage's committed GNL cost as read back from `mapcut` register 10."""
-    if not source_plants:
+    if not gnl_plants:
         return
     value_field = COST_FIELDS.index("geracao_termica_minima_gerada_gnl")
     rows: list[list[object]] = []
     for index, cost in enumerate(costs):
         entries = [
             f"{plant.code} {plant.name}: " + ("-" if mw is None else f"{mw:g} MW")
-            for plant, mw in zip(source_plants, cost.committed_mw, strict=True)
+            for plant, mw in zip(gnl_plants, cost.committed_mw, strict=True)
         ]
         rows.append(
             [
@@ -554,10 +541,9 @@ def _emit_gnl_signalled_cost(
     mapcut: MapcutContents,
     costs: Sequence[GnlSignalledCost],
     signals: Sequence[GnlSignal] | None,
-    source_plants: Sequence[SourceGnlThermal],
 ) -> None:
     """Report each signalling stage's GNL cost as read back from `mapcut` register 10."""
-    if not source_plants or not signals:
+    if not signals:
         return
     value_field = COST_FIELDS.index("geracao_termica_minima_sinalizada_gnl")
     rows: list[list[object]] = []
@@ -565,10 +551,8 @@ def _emit_gnl_signalled_cost(
         if cost.month_start is None:
             continue
         entries = [
-            f"{plant.code} {plant.name}: {signal.mw:g} MW x {share}"
-            for plant, signal, share in zip(
-                source_plants, signals, cost.shares, strict=True
-            )
+            f"{signal.plant.code} {signal.plant.name}: {signal.mw:g} MW x {share}"
+            for signal, share in zip(signals, cost.shares, strict=True)
         ]
         rows.append(
             [
@@ -622,13 +606,11 @@ def _emit_gnl_signalled_cost(
     )
 
 
-def _emit_gnl_submarket_repeated(
-    submarket_codes: Sequence[int], source_plants: Sequence[SourceGnlThermal]
-) -> None:
+def _emit_gnl_submarket_repeated(gnl_plants: Sequence[GnlPlant]) -> None:
     """Report GNL plants that share a submarket code."""
     plants_by_submarket: dict[int, list[int]] = {}
-    for submarket, plant in zip(submarket_codes, source_plants, strict=True):
-        plants_by_submarket.setdefault(submarket, []).append(plant.code)
+    for plant in gnl_plants:
+        plants_by_submarket.setdefault(plant.submarket, []).append(plant.code)
     rows: list[list[object]] = [
         [submarket, ", ".join(str(code) for code in codes)]
         for submarket, codes in sorted(plants_by_submarket.items())
@@ -818,9 +800,7 @@ def _assemble_mapcut_header(
     inputs: CaseInputs,
     plant_ids: tuple[int, ...],
     hydro_codes: tuple[int, ...],
-    gnl_thermals: tuple,
-    gnl_submarket_codes: tuple[int, ...],
-    gnl_lags: tuple[int, ...],
+    gnl_plants: tuple[GnlPlant, ...],
     gnl_patamar_hours: tuple[float, ...],
     gnl_committed_cost: tuple[float, ...],
     gnl_signalled_cost: tuple[float, ...],
@@ -837,7 +817,7 @@ def _assemble_mapcut_header(
     numero_cenarios = len(manifest.nodes)
     n_estagios = manifest.num_stages
 
-    patamares_gnl = tuple(n_patamares for _ in gnl_thermals)
+    patamares_gnl = tuple(n_patamares for _ in gnl_plants)
 
     factors = discount_factors(inputs.stages, inputs.annual_discount_rate)
 
@@ -865,8 +845,8 @@ def _assemble_mapcut_header(
         indice_primeiro_no_estagio=first_node_per_stage(manifest),
         patamares_por_estagio=tuple(len(s.blocks) for s in inputs.stages),
         registro_ultimo_corte_no=heads,
-        codigos_submercados_gnl=gnl_submarket_codes,
-        lag_meses_gnl=gnl_lags,
+        codigos_submercados_gnl=tuple(plant.submarket for plant in gnl_plants),
+        lag_meses_gnl=tuple(plant.lag for plant in gnl_plants),
         patamares_gnl=patamares_gnl,
         gnl_patamar_hours=gnl_patamar_hours,
         taxa_desconto=factors,
@@ -959,7 +939,7 @@ class _ExportPlan:
     n_patamares: int
     offsets: CutBlockOffsets
     header: MapcutHeader
-    gnl_thermals: tuple[ThermalInfo, ...]
+    gnl_plants: tuple[GnlPlant, ...]
     gnl_deliveries: GnlDeliveries
     gnl_dropped: int
     committed_costs: tuple[GnlCommittedCost, ...]
@@ -970,12 +950,9 @@ class _ExportPlan:
 def _build_infofcf(
     case_dir: Path,
     inputs: CaseInputs,
-    source: SourceDeck,
     case_ids: CaseIds,
     travel_time: tuple[TravelTimePlant, ...],
-    gnl_thermals: Sequence[ThermalInfo],
-    gnl_lags: Sequence[int],
-    gnl_deliveries: GnlDeliveries,
+    gnl_plants: tuple[GnlPlant, ...],
     gnl_patamar_hours: Sequence[float],
 ) -> InfofcfOutcome:
     submarket_buses = select_submarket_buses(inputs.buses)
@@ -984,23 +961,7 @@ def _build_infofcf(
         stages=inputs.stages,
         buses=submarket_buses,
         travel_time_codes=tuple(plant.code for plant in travel_time),
-        gnl_plants=tuple(
-            GnlPlant(
-                code=plant.code,
-                name=plant.name,
-                thermal_id=thermal.id,
-                bus_id=thermal.bus_id,
-                lag=lag,
-                delivery=None if slot is None else GnlDelivery(slot.start, slot.end),
-            )
-            for thermal, plant, lag, slot in zip(
-                gnl_thermals,
-                source.gnl_thermals,
-                gnl_lags,
-                gnl_deliveries.slots,
-                strict=True,
-            )
-        ),
+        gnl_plants=gnl_plants,
         gnl_block_hours=gnl_patamar_hours,
         submarket_codes={
             bus.id: submarket_for_bus(bus.id, case_ids) for bus in submarket_buses
@@ -1108,38 +1069,47 @@ def _plan_export(
         gnl_deliveries = select_gnl_deliveries(
             pools[trunk_pool_ids[0]], gnl_thermals, inputs.stages
         )
-        _emit_gnl_delivery_missing(gnl_thermals, source.gnl_thermals, gnl_deliveries)
+        gnl_plants = tuple(
+            GnlPlant(
+                code=plant.code,
+                name=plant.name,
+                lag=lag,
+                thermal=thermal,
+                submarket=submarket_for_bus(thermal.bus_id, case_ids),
+                slot=slot,
+            )
+            for thermal, plant, lag, slot in zip(
+                gnl_thermals,
+                source.gnl_thermals,
+                gnl_lags,
+                gnl_deliveries.slots,
+                strict=True,
+            )
+        )
+        _emit_gnl_delivery_missing(gnl_plants, gnl_deliveries)
         gnl_drop = gnl_drop_audit(pools, trunk_pool_ids, gnl_deliveries)
         committed_costs = gnl_committed_costs(
-            inputs.stages, gnl_thermals, inputs.past_anticipated_commitments
+            inputs.stages, gnl_plants, inputs.past_anticipated_commitments
         )
         n_patamares = assert_uniform_blocks(tuple(len(s.blocks) for s in inputs.stages))
         gnl_patamar_hours = (
             month_after_study_block_hours(
                 inputs.stages, source.patamar_fractions, n_patamares
             )
-            if gnl_thermals
+            if gnl_plants
             else ()
         )
         gnl_next_month_hours = (
             second_month_after_study_block_hours(
                 inputs.stages, source.patamar_fractions, n_patamares
             )
-            if gnl_thermals and len(inputs.stages) > 1
+            if gnl_plants and len(inputs.stages) > 1
             else ()
         )
 
     with progress.step(ExportPhase.READING_SIMULATION):
         infofcf = _build_infofcf(
-            case_dir,
-            inputs,
-            source,
-            case_ids,
-            travel_time,
-            gnl_thermals,
-            gnl_lags,
-            gnl_deliveries,
-            gnl_patamar_hours,
+            case_dir, inputs, case_ids, travel_time, gnl_plants, gnl_patamar_hours
         )
 
     with progress.step(ExportPhase.EMITTING_ECO_CSVS):
@@ -1180,17 +1150,13 @@ def _plan_export(
                 )
             folded_storage_hm3[pool_id] = {**never_active_storage_hm3, **written_hm3}
 
-        # P6: GNL submarket codes
-        gnl_submarket_codes = tuple(
-            submarket_for_bus(t.bus_id, case_ids) for t in gnl_thermals
-        )
-        _emit_gnl_submarket_repeated(gnl_submarket_codes, source.gnl_thermals)
+        _emit_gnl_submarket_repeated(gnl_plants)
 
         offsets = cortdeco_block_offsets(
             n_uhes=len(hydro_codes),
             n_utv=len(travel_time),
             max_lag=max_lag(travel_time),
-            n_sbm_gnl=len(gnl_submarket_codes),
+            n_sbm_gnl=len(gnl_plants),
             n_estagios=manifest.num_stages,
             n_patamares=n_patamares,
         )
@@ -1198,7 +1164,6 @@ def _plan_export(
     with progress.step(ExportPhase.ASSEMBLING_MAPCUT_HEADER):
         signalled_costs = gnl_signalled_costs(
             inputs.stages,
-            gnl_thermals,
             _gnl_signals(infofcf),
             inputs.past_anticipated_commitments,
             gnl_patamar_hours,
@@ -1212,9 +1177,7 @@ def _plan_export(
             inputs,
             plant_ids,
             hydro_codes,
-            gnl_thermals,
-            gnl_submarket_codes,
-            gnl_lags,
+            gnl_plants,
             gnl_patamar_hours,
             tuple(cost.value for cost in committed_costs),
             tuple(cost.value for cost in signalled_costs),
@@ -1233,7 +1196,7 @@ def _plan_export(
         n_patamares=n_patamares,
         offsets=offsets,
         header=header,
-        gnl_thermals=gnl_thermals,
+        gnl_plants=gnl_plants,
         gnl_deliveries=gnl_deliveries,
         gnl_dropped=gnl_drop.total,
         committed_costs=committed_costs,
@@ -1291,7 +1254,6 @@ def _write_validated_pair(
 
 def _emit_gnl_reports(
     plan: _ExportPlan,
-    source_plants: Sequence[SourceGnlThermal],
     mapcut_contents: MapcutContents,
     cortdeco_contents: CortdecoContents,
 ) -> None:
@@ -1301,15 +1263,12 @@ def _emit_gnl_reports(
         cortdeco_contents,
         n_nodes,
         plan.offsets,
-        plan.gnl_deliveries,
-        plan.gnl_thermals,
-        source_plants,
-        plan.header.codigos_submercados_gnl,
+        plan.gnl_plants,
         plan.gnl_dropped,
     )
-    _emit_gnl_committed_cost(mapcut_contents, plan.committed_costs, source_plants)
+    _emit_gnl_committed_cost(mapcut_contents, plan.committed_costs, plan.gnl_plants)
     _emit_gnl_signalled_cost(
-        mapcut_contents, plan.signalled_costs, _gnl_signals(plan.infofcf), source_plants
+        mapcut_contents, plan.signalled_costs, _gnl_signals(plan.infofcf)
     )
 
 
@@ -1424,9 +1383,9 @@ def _emit_gnl_generation_varies(variation: Sequence[GnlVariation]) -> None:
                         plant.code,
                         plant.name,
                         f"{plant.delivery.start} to {plant.delivery.end}",
-                        format_fixed(plant.mean),
-                        format_fixed(plant.minimum),
-                        format_fixed(plant.maximum),
+                        format_fixed(plant.value.mean),
+                        format_fixed(plant.value.minimum),
+                        format_fixed(plant.value.maximum),
                     ]
                     for plant in variation
                 ],
@@ -1478,9 +1437,9 @@ def _emit_ptoper_generation_varies(variation: Sequence[PtoperVariation]) -> None
                     [
                         plant.code,
                         plant.name,
-                        format_fixed(plant.mean),
-                        format_fixed(plant.minimum),
-                        format_fixed(plant.maximum),
+                        format_fixed(plant.value.mean),
+                        format_fixed(plant.value.minimum),
+                        format_fixed(plant.value.maximum),
                     ]
                     for plant in variation
                 ],
@@ -1574,7 +1533,7 @@ def run_export(
             plan, paths, progress
         )
         emit(_mapcut_zero_fields_diagnostic(paths.mapcut.name), logger=_LOG)
-        _emit_gnl_reports(plan, source.gnl_thermals, mapcut_contents, cortdeco_contents)
+        _emit_gnl_reports(plan, mapcut_contents, cortdeco_contents)
 
         with progress.step(ExportPhase.WRITING_INFOFCF):
             match plan.infofcf:
@@ -1583,7 +1542,7 @@ def run_export(
                         gaps,
                         paths,
                         _stale_removed_notes(progress),
-                        has_gnl=bool(plan.gnl_thermals),
+                        has_gnl=bool(plan.gnl_plants),
                     )
                 case InfofcfWritten() as written:
                     try:
