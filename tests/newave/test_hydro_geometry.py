@@ -396,6 +396,57 @@ class TestGeometryCoversTheDeclaredStorageRange:
         )
 
 
+class TestGeometryAreaNeverFalls:
+    """novomodelo refuses an area that falls as the volume rises."""
+
+    def test_an_area_dip_is_held_flat_and_reported(self) -> None:
+        from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry
+
+        # A(h) = 10 + (h - 320)^2 over h = 310 + 0.1 (v - 100): the area falls
+        # from 110 km² to 10 km² and is back at 110 km² at 300 hm³.
+        cadastro = _make_geometry_cadastro()
+        cadastro["nome_usina"] = ["PLANT ONE", "PLANT TWO"]
+        cadastro.loc[1, ["a0_cota_area", "a1_cota_area", "a2_cota_area"]] = [
+            102410.0,
+            -640.0,
+            1.0,
+        ]
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1, 2], thermal_codes=[])
+
+        with dx.collect() as collected:
+            df = generate_hydro_geometry(cadastro, id_map).to_pandas()
+
+        curve = df[df["hydro_id"] == id_map.hydro_id(1)]
+        dip = curve["volume_hm3"] < 300.0
+        assert curve.loc[dip, "area_km2"].tolist() == pytest.approx([110.0] * 22)
+        assert curve.loc[~dip, "area_km2"].tolist() == pytest.approx(
+            (10.0 + (curve.loc[~dip, "height_m"] - 320.0) ** 2).tolist()
+        )
+        [diagnostic] = collected
+        assert diagnostic.code == "hydro-geometry-area-flattened"
+        assert diagnostic.severity is Severity.WARNING
+        assert diagnostic.table is not None
+        [[code, name, low, high, change]] = diagnostic.table.rows
+        assert (code, name) == (1, "PLANT ONE")
+        assert (low, high) == (109.09, 290.91)
+        assert change == pytest.approx(100.0, abs=0.01)
+        assert_no_repo_internal_leaks(collected)
+
+    def test_a_fall_within_float_noise_is_left_alone(self) -> None:
+        from novomodelo_bridge.newave.converters.hydro import generate_hydro_geometry
+
+        cadastro = _make_geometry_cadastro()
+        cadastro.loc[1, ["a0_cota_area", "a1_cota_area"]] = [150.0, -1e-9]
+        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[1], thermal_codes=[])
+
+        with dx.collect() as collected:
+            areas = generate_hydro_geometry(cadastro, id_map)["area_km2"].to_pylist()
+
+        assert areas == sorted(areas, reverse=True)
+        assert areas[-1] < areas[0]
+        assert collected == []
+
+
 class TestOperatingStorageRange:
     """The storage range the geometry samples, the FPHA window reads and the
     reservoir bounds start from."""

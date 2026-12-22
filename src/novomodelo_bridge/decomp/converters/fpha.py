@@ -48,8 +48,11 @@ from novomodelo_bridge.core.diagnostics import (
 )
 from novomodelo_bridge.core.hydro_geometry import (
     VHA_CURVE_POINTS,
+    AreaDip,
+    area_dips_diagnostic,
     cover_storage_range,
     declared_storage_ranges,
+    hold_area_dips,
     sample_vha_curve,
 )
 from novomodelo_bridge.core.hydro_units import fpha_zero_capacity_diagnostic
@@ -556,7 +559,8 @@ def convert_hydro_geometry(
     Emitted for every converted plant with a non-degenerate cota polynomial (so
     any plant is a valid backwater reference for its upstream FPHA neighbour);
     a run-of-river plant (``vmin == vmax``) contributes a single point;
-    heights/areas are clamped to ``>= 0``. The first and last rows cover the
+    heights/areas are clamped to ``>= 0``, and an area that falls as the volume
+    rises is held flat (:func:`hold_area_dips`). The first and last rows cover the
     storage range the *hydros* entries of ``hydros.json`` declare: an end the
     curve stops short of gains a flat row (:func:`cover_storage_range`), and
     no row is removed, so every stage point stays a row.
@@ -565,6 +569,7 @@ def convert_hydro_geometry(
     volumes: list[float] = []
     heights: list[float] = []
     areas: list[float] = []
+    area_dips: list[tuple[int, str, AreaDip]] = []
     declared = declared_storage_ranges(hydros)
 
     for code in id_map.hydro_codes:
@@ -574,6 +579,10 @@ def convert_hydro_geometry(
         if curve is None:
             continue
         grid, plant_heights, plant_areas = curve
+        plant_areas, dip = hold_area_dips(grid, plant_areas)
+        if dip is not None:
+            name = str(effective.base.loc[code, "nome_usina"]).strip()
+            area_dips.append((code, name, dip))
         hydro_id = id_map.hydro_id(code)
         if hydro_id in declared:
             grid, plant_heights, plant_areas = cover_storage_range(
@@ -583,6 +592,9 @@ def convert_hydro_geometry(
         volumes.extend(grid)
         heights.extend(plant_heights)
         areas.extend(plant_areas)
+
+    if area_dips:
+        emit(area_dips_diagnostic(area_dips), logger=_LOG)
 
     return pa.table(
         {

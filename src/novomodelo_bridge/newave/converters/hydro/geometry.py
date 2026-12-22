@@ -24,8 +24,11 @@ from novomodelo_bridge.core.diagnostics import (
     emit,
 )
 from novomodelo_bridge.core.hydro_geometry import (
+    AreaDip,
+    area_dips_diagnostic,
     cover_storage_range,
     declared_storage_ranges,
+    hold_area_dips,
 )
 from novomodelo_bridge.core.hydro_units import (
     fpha_zero_capacity_diagnostic,
@@ -331,7 +334,8 @@ def generate_hydro_geometry(
     ``[volume_minimo, volume_maximo]`` for it too.  Plants
     whose volume_cota polynomial coefficients are all zero are skipped and
     reported via a diagnostic.  Negative height or area values produced by the
-    polynomials are clamped to 0.0.
+    polynomials are clamped to 0.0, and an area that falls as the volume rises
+    is held flat (:func:`~novomodelo_bridge.core.hydro_geometry.hold_area_dips`).
 
     The curve also covers the storage range ``hydros.json`` declares for the plant,
     with flat end rows.
@@ -367,6 +371,7 @@ def generate_hydro_geometry(
     # after the loop so both skip causes survive finalize_diagnostics' de-dup.
     geometry_skips: list[tuple[int, str, str]] = []
     extended: list[list[object]] = []
+    area_dips: list[tuple[int, str, AreaDip]] = []
     declared = declared_storage_ranges(hydros)
 
     for newave_code in id_map.all_hydro_codes:
@@ -417,6 +422,11 @@ def generate_hydro_geometry(
             height_arr.tolist(),
             area_arr.tolist(),
         )
+        plant_areas, dip = hold_area_dips(plant_volumes, plant_areas)
+        if dip is not None:
+            area_dips.append(
+                (newave_code, str(hreg.get("nome_usina", "")).strip(), dip)
+            )
         if novomodelo_id in declared:
             plant_volumes, plant_heights, plant_areas = cover_storage_range(
                 plant_volumes, plant_heights, plant_areas, declared[novomodelo_id]
@@ -428,6 +438,8 @@ def generate_hydro_geometry(
 
     _report_geometry_skips(geometry_skips)
     _report_geometry_extensions(extended)
+    if area_dips:
+        emit(area_dips_diagnostic(area_dips), logger=_LOG)
 
     return pa.table(
         {

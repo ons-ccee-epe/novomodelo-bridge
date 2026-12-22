@@ -653,6 +653,26 @@ def test_convert_hydro_geometry_covers_a_declared_minimum_below_the_envelope() -
     assert df["area_km2"].tolist() == pytest.approx([3.5, 3.5])
 
 
+def test_convert_hydro_geometry_holds_an_area_dip_flat_and_reports_it() -> None:
+    # A(h) = 10 + (h - 230)^2 over h = 220 + 0.2 (V - 100): back at 110 km² at
+    # 200 hm³.
+    eff = _effective({1: _plant_row(cota_area=(52910.0, -460.0, 1.0, 0.0, 0.0))})
+    with dx.collect() as collected:
+        df = convert_hydro_geometry(
+            eff, _id_map((1,)), stage_volumes={}, evaporation_volumes={}
+        ).to_pandas()
+
+    dip = df["volume_hm3"] < 200.0
+    assert df.loc[dip, "area_km2"].tolist() == pytest.approx([110.0] * dip.sum())
+    assert df.loc[~dip, "area_km2"].tolist() == pytest.approx(
+        (10.0 + (df.loc[~dip, "height_m"] - 230.0) ** 2).tolist()
+    )
+    [diagnostic] = collected
+    assert diagnostic.code == "hydro-geometry-area-flattened"
+    assert diagnostic.table is not None
+    assert [row[:2] for row in diagnostic.table.rows] == [[1, "PLANT"]]
+
+
 def test_convert_hydro_geometry_skips_degenerate_cota() -> None:
     eff = _effective({1: _plant_row(volume_cota=(0.0, 0.0, 0.0, 0.0, 0.0))})
     assert (

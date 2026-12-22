@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from itertools import count, takewhile
-from typing import Any, Literal
+from itertools import accumulate, count, pairwise, takewhile
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
+from novomodelo_bridge.core.diagnostics import Diagnostic, DiagnosticTable, Severity
 from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.core.tolerances import relative_tolerance
 
@@ -191,6 +192,76 @@ def order_breaks(
         or heights[i] < heights[i - 1]
         or areas[i] < areas[i - 1]
     ]
+
+
+class AreaDip(NamedTuple):
+    """The rows of a VHA curve whose area :func:`hold_area_dips` raised: their
+    first and last volume in hm³ and the largest raise in km²."""
+
+    first_volume_hm3: float
+    last_volume_hm3: float
+    max_raise_km2: float
+
+
+def hold_area_dips(
+    volumes: Sequence[float], areas: Sequence[float]
+) -> tuple[list[float], AreaDip | None]:
+    """*areas* with each one below an earlier area raised to it, and the
+    :class:`AreaDip` raised. A curve whose area never falls past novomodelo's
+    relative tolerance is returned unchanged, with ``None``."""
+    if not any(
+        area < previous - relative_tolerance(previous)
+        for previous, area in pairwise(areas)
+    ):
+        return list(areas), None
+    # TRACKED NOVOMODELO-GAP (C59): novomodelo refuses a geometry whose area
+    # falls as the volume rises, which a cota-area polynomial can do near an
+    # end of its range; the hydro-geometry-area-flattened warning lists the plants.
+    held = list(accumulate(areas, max))
+    raised = [i for i, area in enumerate(areas) if held[i] > area]
+    return held, AreaDip(
+        volumes[raised[0]],
+        volumes[raised[-1]],
+        max(held[i] - areas[i] for i in raised),
+    )
+
+
+def area_dips_diagnostic(dips: Sequence[tuple[int, str, AreaDip]]) -> Diagnostic:
+    """WARNING listing the ``(code, name, dip)`` plants of :func:`hold_area_dips`."""
+    return Diagnostic(
+        code="hydro-geometry-area-flattened",
+        severity=Severity.WARNING,
+        category="Hydro geometry",
+        title=f"Reservoir area held flat where it falls ({len(dips)})",
+        summary=(
+            "The level-to-area polynomial of the listed plants gives a smaller "
+            "area at a larger volume over part of the storage range. Novomodelo "
+            "does not accept that, so system/hydro_geometry.parquet holds the "
+            "area at the largest value below that volume, and the plants' "
+            "evaporation there is computed on a larger area than in the source "
+            "model."
+        ),
+        table=DiagnosticTable(
+            columns=[
+                "Code",
+                "Name",
+                "Raised from (hm³)",
+                "Raised to (hm³)",
+                "Max area change (km²)",
+            ],
+            rows=[
+                [
+                    code,
+                    name,
+                    round(dip.first_volume_hm3, 2),
+                    round(dip.last_volume_hm3, 2),
+                    float(f"{dip.max_raise_km2:.3g}"),
+                ]
+                for code, name, dip in dips
+            ],
+            justify=["right", "left", "right", "right", "right"],
+        ),
+    )
 
 
 def invert_cota_polynomial(
