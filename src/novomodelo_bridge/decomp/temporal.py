@@ -382,9 +382,9 @@ def _cortesh_cvar(cortesh_path: Path | None) -> tuple[float | None, float | None
     """
     if cortesh_path is None:
         return None, None
-    from inewave.newave import Cortesh
+    from novomodelo_bridge.decomp.fcf.cortes import load_cortesh
 
-    cortesh = Cortesh.read(str(cortesh_path))
+    cortesh = load_cortesh(cortesh_path)
     if cortesh.usa_cvar != 1:
         return None, None
     return _first_active(cortesh.alfa_cvar), _first_active(cortesh.lambda_cvar)
@@ -408,6 +408,10 @@ def resolve_cvar(dadger: Dadger, cortesh_path: Path | None) -> CVaRConfig | None
     resolves. CVaR of a deterministic (single-opening) stage collapses to
     expectation, so applying it from ``AR``'s starting period across the
     deterministic trunk is a no-op there and only binds the stochastic fan.
+
+    Raises:
+        FieldParseError: case 3 reads a ``cortesh.dat`` that is not a NEWAVE
+            cut header.
     """
     from idecomp.decomp.modelos.dadger import AR
 

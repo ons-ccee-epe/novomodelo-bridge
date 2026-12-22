@@ -140,6 +140,9 @@ links are cobre-bridge's.
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now
   exits 1 on such decks (`boundary-fcf-cut-files-missing`).
+- **`convert decomp` stopped with `unexpected-error` on a `cortesh.dat` that
+  is not a NEWAVE cut header**, and `check decomp` gave a bare buffer-size
+  message. Both now name the file in a `source-field-parse` error.
 - **`convert newave` computes the productivities that price the `penalid.dat`
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`

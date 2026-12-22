@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.core.case_identity import EntityNames
-from novomodelo_bridge.core.errors import CorteshMissingError, FieldParseError
+from novomodelo_bridge.core.errors import CorteshMissingError
 from novomodelo_bridge.decomp.case_identity import (
     SourceHydro,
     deck_entity_names,
@@ -144,14 +144,7 @@ def _patamar_fractions(
     """
     from novomodelo_bridge.decomp.fcf.cortes import patamar_fractions_at
 
-    # inewave's Cortesh reader raises a bare ValueError on a short or foreign file.
-    try:
-        fractions = patamar_fractions_at(cortesh)
-    except ValueError as exc:
-        raise FieldParseError(
-            f"cortesh.dat cannot be read as a NEWAVE cut header: {exc}.",
-            path=str(cortesh),
-        ) from exc
+    fractions = patamar_fractions_at(cortesh)
     if fractions is None:
         raise CorteshMissingError(
             "The DECOMP deck has GNL plants but no cortesh.dat, the header of "
