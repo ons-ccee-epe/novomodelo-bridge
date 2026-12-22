@@ -708,7 +708,7 @@ summary = "Condições de contorno por usina: o armazenamento inicial de cada us
     { file = "confhd", item = "usinas · codigo_usina_jusante" },
   ]
   when = "somente quando `vazpast.dat` está presente com dados de tendência"
-  how = "Vazão natural do posto convertida em incremental subtraindo, mês a mês, a vazão natural dos postos das usinas imediatamente a montante da usina na cascata de `codigo_usina_jusante`, cada posto uma vez. Usina no posto artificial (300) recebe 0 nos 12 meses, e um posto artificial a montante não é subtraído."
+  how = "Vazão natural do posto convertida em incremental subtraindo, mês a mês, a vazão natural dos postos das usinas imediatamente a montante da usina na cascata de `codigo_usina_jusante`, cada posto uma vez. Usina no posto artificial (300) recebe 0 nos 12 meses, e um posto artificial a montante não é subtraído. Um mês em branco ou ilegível em um posto usado interrompe a conversão."
 
   [[output.field]]
   path = "thermals"

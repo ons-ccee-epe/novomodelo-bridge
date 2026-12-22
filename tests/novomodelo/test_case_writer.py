@@ -55,6 +55,19 @@ def test_write_parquet_uses_zstd_and_round_trips(tmp_path: Path) -> None:
     assert parquet_file.read().equals(table)
 
 
+@pytest.mark.parametrize("value", [math.nan, math.inf])
+@pytest.mark.parametrize("digits", [None, 15])
+def test_write_json_refuses_a_non_finite_number_and_writes_no_file(
+    tmp_path: Path, value: float, digits: int | None
+) -> None:
+    writer = CaseWriter(tmp_path, float_digits=digits)
+
+    with pytest.raises(ValueError, match=r"^boundary_conditions\.json: "):
+        writer.write_json("boundary_conditions.json", {"hydros": [{"x": value}]})
+
+    assert not (tmp_path / "boundary_conditions.json").exists()
+
+
 def test_write_json_creates_parent_directory(tmp_path: Path) -> None:
     CaseWriter(tmp_path).write_json("system/hydros.json", {})
 

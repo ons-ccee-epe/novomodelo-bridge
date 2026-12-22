@@ -121,6 +121,10 @@ links are cobre-bridge's.
   their charts on a case without non-controllable sources**, thermals or
   hydros. They now show the generation of the sources the case has. Rerun
   `dashboard`.
+- **`convert newave` refuses a `vazpast.dat` with a blank or unreadable month at
+  a posto the converted plants use** (`source-field-parse`), naming the posto
+  and the month. It wrote a `boundary_conditions.json` novomodelo could not
+  parse. Correct the listed months in the deck.
 
 ## [0.23.2] - 2026-12-09
 

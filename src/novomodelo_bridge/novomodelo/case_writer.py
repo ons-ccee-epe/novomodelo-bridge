@@ -57,6 +57,14 @@ class CaseWriter:
         self.would_write: list[Path] = []
 
     def write_json(self, relpath: str, data: Mapping[str, object]) -> None:
+        """Write *data* to ``relpath``.
+
+        Raises
+        ------
+        ValueError
+            If *data* holds a NaN or an infinity, which JSON cannot represent.
+            No file is written.
+        """
         path = self.dst / relpath
         self.would_write.append(path)
         if self.dry_run:
@@ -65,10 +73,12 @@ class CaseWriter:
         payload = (
             data if self.float_digits is None else round_floats(data, self.float_digits)
         )
+        try:
+            text = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+        except ValueError as exc:
+            raise ValueError(f"{relpath}: {exc}") from exc
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
+        path.write_text(text + "\n", encoding="utf-8")
 
     def write_parquet(self, relpath: str, table: pa.Table) -> None:
         path = self.dst / relpath

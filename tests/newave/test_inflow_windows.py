@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import struct
 from datetime import date
 from pathlib import Path
@@ -332,6 +333,37 @@ class TestConvertRecentObservationWindows:
             assert len(hydro_windows) == 11
             assert all(w["start_date"] != "2023-12-01" for w in hydro_windows)
             assert all(w["value_m3s"] != 0.0 for w in hydro_windows)
+
+    def test_an_unreadable_month_stops_the_conversion(self, tmp_path: Path) -> None:
+        vazpast = _make_vazpast_mock(postos=[1, 2])
+        tend = vazpast.tendencia
+        tend.loc[(tend["codigo_posto"] == 2) & tend["mes"].isin([8, 9]), "valor"] = (
+            np.nan
+        )
+        case = _tendency_case(tmp_path, vazpast=vazpast)
+
+        with pytest.raises(FieldParseError, match=r"posto 2 \(AGO, SET\)") as err:
+            convert_recent_observation_windows(case, _ID_MAP)
+
+        assert err.value.path == str(case.files.vazpast)
+        assert "posto 1 " not in str(err.value)
+
+    @pytest.mark.parametrize("posto", [77, 300], ids=["no plant", "artificial gauge"])
+    def test_an_unreadable_month_of_an_unused_posto_is_ignored(
+        self, tmp_path: Path, posto: int
+    ) -> None:
+        vazpast = _make_vazpast_mock(postos=[1, 2, posto])
+        tend = vazpast.tendencia
+        tend.loc[tend["codigo_posto"] == posto, "valor"] = np.nan
+        case = _tendency_case(
+            tmp_path, confhd=_make_confhd_mock({1: 1, 2: 2, 300: 3}), vazpast=vazpast
+        )
+        id_map = NewaveIdMap(subsystem_ids=[], hydro_codes=[1, 2, 3], thermal_codes=[])
+
+        windows = convert_recent_observation_windows(case, id_map)
+
+        assert len(windows) == 36
+        assert all(math.isfinite(w["value_m3s"]) for w in windows)
 
     def test_cascade_subtracts_upstream_tendency(self, tmp_path: Path) -> None:
         # Plant 1 (posto 1) flows into plant 2 (posto 2): plant 2's windows
