@@ -86,7 +86,7 @@ def write_sim_entity_partition(
     output_dir: Path,
     entity: str,
     scenario_id: int,
-    rows: list[dict[str, object]],
+    rows: Sequence[Mapping[str, object]],
 ) -> Path:
     """Write a synthetic hive-partitioned ``simulation/<entity>`` parquet.
 
@@ -98,10 +98,87 @@ def write_sim_entity_partition(
     """
     part_dir = output_dir / "simulation" / entity / f"scenario_id={scenario_id:04d}"
     part_dir.mkdir(parents=True, exist_ok=True)
-    table = pa.Table.from_pylist(rows)
+    table = pa.Table.from_pylist(list(rows))
     path = part_dir / "data.parquet"
     pq.write_table(table, path)
     return path
+
+
+_STAGE_ONLY_COLUMNS = frozenset(
+    {
+        "incremental_inflow_m3s",
+        "equivalent_productivity_mw_per_m3s",
+        "accumulated_productivity_mw_per_m3s",
+        "incremental_inflow_energy_mw",
+        "storage_binding_code",
+        "operative_state_code",
+        "storage_violation_below_hm3",
+        "filling_target_violation_hm3",
+        "inflow_nonnegativity_slack_m3s",
+        "water_withdrawal_violation_pos_m3s",
+        "water_withdrawal_violation_neg_m3s",
+    }
+)
+_INITIAL_COLUMNS = frozenset(
+    {"storage_initial_hm3", "stored_energy_initial_mwh", "stored_energy_initial_mw"}
+)
+_FINAL_COLUMNS = frozenset(
+    {"storage_final_hm3", "stored_energy_final_mwh", "stored_energy_final_mw"}
+)
+_MODE_DEPENDENT_COLUMNS = frozenset(
+    {
+        "water_value_per_hm3",
+        "evaporation_m3s",
+        "evaporation_violation_pos_m3s",
+        "evaporation_violation_neg_m3s",
+    }
+)
+
+
+def to_stage_row_layout(
+    rows: Sequence[Mapping[str, object]],
+    block_mode: Literal["parallel", "chronological"],
+    entity: str = "hydro_id",
+) -> list[dict[str, object]]:
+    """The rows of a simulation entity file as 0.24.0 writes them, from the rows
+    0.23 wrote, which hold every value on every block row.
+
+    Each (``scenario_id``, ``stage_id``, *entity*) gets a stage row with a null
+    ``block_id`` ahead of its block rows. Stage-level values move to the stage row
+    and are null on the block rows. The storages and stored energies are on the
+    stage row, the first block's initial one and the last block's final one, and
+    stay on the block rows of a chronological stage. Water value and evaporation
+    are on the stage row of a parallel stage and on the block rows of a
+    chronological one. Every other column stays on the block rows.
+    """
+    groups: dict[tuple[object, ...], list[Mapping[str, object]]] = {}
+    for row in rows:
+        key = tuple(row.get(k) for k in ("scenario_id", "stage_id", entity))
+        groups.setdefault(key, []).append(row)
+    chronological = block_mode == "chronological"
+    identity = {"scenario_id", "stage_id", "node_id", entity}
+    from_first_block = identity | _STAGE_ONLY_COLUMNS | _INITIAL_COLUMNS
+    left_on_blocks = _STAGE_ONLY_COLUMNS
+    if not chronological:
+        from_first_block |= _MODE_DEPENDENT_COLUMNS
+        left_on_blocks |= _INITIAL_COLUMNS | _FINAL_COLUMNS | _MODE_DEPENDENT_COLUMNS
+    laid_out: list[dict[str, object]] = []
+    for blocks in groups.values():
+        first, last = blocks[0], blocks[-1]
+        stage_row: dict[str, object] = {}
+        for column in first:
+            if column in _FINAL_COLUMNS:
+                stage_row[column] = last[column]
+            elif column in from_first_block:
+                stage_row[column] = first[column]
+            else:
+                stage_row[column] = None
+        laid_out.append(stage_row)
+        laid_out.extend(
+            {c: None if c in left_on_blocks else v for c, v in block.items()}
+            for block in blocks
+        )
+    return laid_out
 
 
 def _month_start(start_month: str, offset: int) -> str:
@@ -199,9 +276,8 @@ class SolvedCaseSpec:
     case check or pair with a deck by code needs. Every hydro sits on
     the first bus and every thermal on the last. From two hydros on, one
     pumping station moves water from the first hydro to the second. *lines*
-    holds ``(line name, source bus name, target bus name)``. ``"pre_0_14"`` selects
-    the convergence columns of novomodelo before 0.14. *scale* multiplies the
-    convergence bounds and their standard deviation, and every simulated
+    holds ``(line name, source bus name, target bus name)``. *scale* multiplies
+    the convergence bounds and their standard deviation, and every simulated
     flow, price and cost. A simulated value depends on the entity's position,
     never its id. *scenarios* is the number of simulated scenarios, all of
     equal weight. *fpha_planes* writes two production hyperplanes per hydro
@@ -231,7 +307,6 @@ class SolvedCaseSpec:
     scenarios: int = 2
     scale: float = 1.0
     fpha_planes: bool = True
-    convergence_schema: Literal["current", "pre_0_14"] = "current"
     upper_bound_kind: str = "statistical"
     software_version: str | None = "0.21.0"
     version_key: str = "software_version"
@@ -243,7 +318,6 @@ class SolvedCaseSpec:
 
 
 _VERSION_KEYS = ("software_version", "cobre_version")
-_CONVERGENCE_SCHEMAS = ("current", "pre_0_14")
 _BLOCK_HOURS = 744.0
 
 
@@ -254,9 +328,9 @@ def build_solved_case(case_dir: Path, spec: SolvedCaseSpec = SolvedCaseSpec()) -
     station of :class:`SolvedCaseSpec` and its simulated pumped flow.
 
     Raises :class:`ValueError` before writing when *spec* names a line bus
-    outside ``spec.buses`` or a ``convergence_schema`` or ``version_key`` this
-    builder does not know. An entity list that is empty leaves its simulation
-    partition out, as novomodelo does.
+    outside ``spec.buses`` or a ``version_key`` this builder does not know. An
+    entity list that is empty leaves its simulation partition out, as novomodelo
+    does.
     """
     _check_spec(spec)
     output = case_dir / "output"
@@ -272,11 +346,6 @@ def build_solved_case(case_dir: Path, spec: SolvedCaseSpec = SolvedCaseSpec()) -
 
 
 def _check_spec(spec: SolvedCaseSpec) -> None:
-    if spec.convergence_schema not in _CONVERGENCE_SCHEMAS:
-        raise ValueError(
-            f"convergence_schema must be one of {_CONVERGENCE_SCHEMAS}, "
-            f"got {spec.convergence_schema!r}"
-        )
     if spec.version_key not in _VERSION_KEYS:
         raise ValueError(
             f"version_key must be one of {_VERSION_KEYS}, got {spec.version_key!r}"
@@ -425,19 +494,13 @@ def _convergence_table(spec: SolvedCaseSpec) -> pa.Table:
     lower = [spec.scale * 1.0e9 * (1 - 0.5**k) for k in iterations]
     upper = [spec.scale * 1.0e9 * (1 + 0.5**k) for k in iterations]
     std = None if spec.upper_bound_kind == "exact" else spec.scale * 1.0e7
-    current = spec.convergence_schema == "current"
     columns: dict[str, pa.Array] = {
         "iteration": pa.array(iterations, type=pa.int32()),
         "lower_bound": pa.array(lower, type=pa.float64()),
-        ("upper_bound" if current else "upper_bound_mean"): pa.array(
-            upper, type=pa.float64()
-        ),
+        "upper_bound": pa.array(upper, type=pa.float64()),
         "upper_bound_std": pa.array([std] * n, type=pa.float64()),
+        "upper_bound_kind": pa.array([spec.upper_bound_kind] * n, type=pa.string()),
     }
-    if current:
-        columns["upper_bound_kind"] = pa.array(
-            [spec.upper_bound_kind] * n, type=pa.string()
-        )
     columns["gap_percent"] = pa.array(
         [100 * (hi - lo) / lo for lo, hi in zip(lower, upper, strict=True)],
         type=pa.float64(),
@@ -458,7 +521,7 @@ _HYDRO_BASES: dict[str, float] = {
     "spillage_m3s": 50.0,
     "evaporation_m3s": 5.0,
     "outflow_m3s": 5050.0,
-    "inflow_m3s": 5100.0,
+    "total_inflow_m3s": 5100.0,
     "incremental_inflow_m3s": 600.0,
     "storage_initial_hm3": 2000.0,
     "storage_final_hm3": 2100.0,

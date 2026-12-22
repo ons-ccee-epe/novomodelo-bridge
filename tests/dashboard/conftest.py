@@ -57,8 +57,7 @@ def tied_scenarios() -> TiedScenarios:
 
     0.1 + 0.2 + 0.3 is one bit above 0.3 + 0.2 + 0.1, so scenarios 0, 1, 2 and 5
     tie and scenarios 3 and 4 tie one bit below them. Summing the blocks of some
-    scenarios in another order moves them to the other tie group, and a weighted
-    quantile between that group and scenario 6 moves with them.
+    scenarios in another order moves them to the other tie group.
     """
     rising, falling = (0.1, 0.2, 0.3), (0.3, 0.2, 0.1)
     blocks = (rising, rising, rising, falling, falling, rising, (5.0, 5.0, 5.0))

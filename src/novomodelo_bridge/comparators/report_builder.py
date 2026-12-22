@@ -1247,7 +1247,7 @@ def _build_hydro_operation_tab(
         ("generation_mw", "Hydro Generation (MW)"),
         ("spillage_m3s", "Total Spillage (m³/s)"),
         ("turbined_m3s", "Total Turbined (m³/s)"),
-        ("incremental_inflow_m3s", "Total Inflow (m³/s)"),
+        ("incremental_inflow_m3s", "Total Incremental Inflow (m³/s)"),
         ("water_value_per_hm3", "Water Value (R$/hm³)"),
     ]:
         aggregate_charts.append(

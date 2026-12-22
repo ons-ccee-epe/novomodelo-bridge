@@ -42,11 +42,13 @@ from novomodelo_bridge.dashboard.data import (
 from novomodelo_bridge.novomodelo.constraint_expr import resolve_generic_constraints
 from novomodelo_bridge.novomodelo.hydro_derived import plant_total_inflow
 from novomodelo_bridge.novomodelo.readers import read_novomodelo_hydros
+from novomodelo_bridge.novomodelo.row_layout import stage_level_rows
 from tests.conftest import (
     generic_constraint_echo,
     hydro_with_group,
 )
 from tests.dashboard.conftest import write_hydro_productivity
+from tests.novomodelo_output_builders import to_stage_row_layout
 
 _SIMULATION_ENTITIES = (
     "buses",
@@ -916,6 +918,93 @@ class TestTotalInflow:
             if d.title.startswith(("stages.json", "boundary_conditions.json"))
         ] == []
 
+    def test_a_run_with_the_stage_row_shows_the_written_total_inflow(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_lagged_case(
+            tmp_path, last_end_date=False, past_outflows=False
+        )
+        stages = json.loads((case_dir / "stages.json").read_text(encoding="utf-8"))
+        for stage in stages["stages"]:
+            stage["blocks"] = [{"id": 0, "hours": 100.0}, {"id": 1, "hours": 300.0}]
+        _write_json(case_dir / "stages.json", stages)
+        (case_dir / "config.json").write_text(_NOT_JSON, encoding="utf-8")
+        rows = [
+            {
+                "stage_id": stage,
+                "block_id": block,
+                "hydro_id": hydro,
+                "total_inflow_m3s": flow,
+            }
+            for stage in (0, 1)
+            for hydro in (0, 1)
+            for block, flow in ((None, None), (0, 40.0), (1, 48.0))
+        ]
+        for scenario_id in (0, 1):
+            _write_partition(
+                case_dir,
+                "hydros",
+                scenario_id,
+                {
+                    "stage_id": pa.array([r["stage_id"] for r in rows], pa.int32()),
+                    "block_id": pa.array([r["block_id"] for r in rows], pa.int32()),
+                    "hydro_id": pa.array([r["hydro_id"] for r in rows], pa.int32()),
+                    "total_inflow_m3s": pa.array(
+                        [r["total_inflow_m3s"] for r in rows], pa.float64()
+                    ),
+                },
+            )
+
+        with dx.collect() as found:
+            data = DashboardData.load(case_dir)
+
+        totals = data.simulation.hydros_lf.select("total_inflow_m3s").collect()
+        assert totals["total_inflow_m3s"].to_list() == pytest.approx([46.0] * 24)
+        assert [
+            d.title
+            for d in found
+            if d.title.startswith(("stages.json", "boundary_conditions.json"))
+        ] == []
+
+    def test_a_run_with_stage_rows_and_inflow_m3s_derives_the_total_inflow(
+        self, tmp_path: Path
+    ) -> None:
+        case_dir = _write_lagged_case(tmp_path, past_outflows=False)
+        stages = json.loads((case_dir / "stages.json").read_text(encoding="utf-8"))
+        for stage in stages["stages"]:
+            stage["blocks"] = [{"id": 0, "hours": 100.0}, {"id": 1, "hours": 300.0}]
+        _write_json(case_dir / "stages.json", stages)
+        rows = [
+            {"stage_id": stage, "block_id": block, "hydro_id": hydro, "flow": flow}
+            for stage in (0, 1)
+            for hydro in (0, 1)
+            for block, flow in ((None, None), (0, 20.0), (1, 28.0))
+        ]
+        zeros = [0.0 if row["block_id"] is not None else None for row in rows]
+        for scenario_id in (0, 1):
+            _write_partition(
+                case_dir,
+                "hydros",
+                scenario_id,
+                {
+                    "stage_id": pa.array([r["stage_id"] for r in rows], pa.int32()),
+                    "block_id": pa.array([r["block_id"] for r in rows], pa.int32()),
+                    "hydro_id": pa.array([r["hydro_id"] for r in rows], pa.int32()),
+                    "inflow_m3s": pa.array([r["flow"] for r in rows], pa.float64()),
+                    "incremental_inflow_m3s": pa.array(
+                        [r["flow"] for r in rows], pa.float64()
+                    ),
+                    "inflow_nonnegativity_slack_m3s": pa.array(zeros, pa.float64()),
+                    "diverted_inflow_m3s": pa.array(zeros, pa.float64()),
+                    "outflow_m3s": pa.array(zeros, pa.float64()),
+                },
+            )
+
+        data = DashboardData.load(case_dir)
+
+        totals = _total_inflows(data.simulation.hydros_lf)
+        assert [totals[(0, stage, 0)] for stage in (0, 1)] == pytest.approx([26.0] * 2)
+
     def test_a_stage_without_an_end_date_leaves_the_plants_below_a_travel_time_null_and_warns(
         self, tmp_path: Path
     ) -> None:
@@ -1136,6 +1225,46 @@ class TestRealizedWithdrawal:
             .rows()
         )
         assert sorted(rows) == [(0, 0, 4.0), (0, 1, 5.0), (1, 0, 4.0), (1, 1, 5.0)]
+
+
+def test_the_realized_withdrawal_is_equal_in_both_layouts(tmp_path: Path) -> None:
+    case_dir = _write_withdrawal_case(tmp_path, {})
+    old = [
+        {
+            "scenario_id": 0,
+            "stage_id": 0,
+            "hydro_id": hydro,
+            "block_id": block,
+            "water_withdrawal_violation_pos_m3s": 0.0,
+            "water_withdrawal_violation_neg_m3s": 0.5 if hydro == 0 else 0.0,
+        }
+        for hydro in (0, 1)
+        for block in (0, 1)
+    ]
+    keys = {
+        key: pl.Int32 for key in ("scenario_id", "stage_id", "hydro_id", "block_id")
+    }
+    layouts = {
+        "old": pl.LazyFrame(old, schema_overrides=keys),
+        "new": pl.LazyFrame(
+            to_stage_row_layout(old, "parallel"),
+            schema_overrides=keys,
+            infer_schema_length=None,
+        ),
+    }
+
+    realized = {
+        name: _realized_withdrawal(case_dir, rows) for name, rows in layouts.items()
+    }
+
+    per_stage = {
+        name: stage_level_rows(rows, "hydro_id", ["withdrawal_m3s"]).collect()
+        for name, rows in realized.items()
+    }
+    assert per_stage["old"]["withdrawal_m3s"].to_list() == [1.5, 3.0]
+    assert per_stage["new"].equals(per_stage["old"])
+    on_blocks = realized["new"].filter(pl.col("block_id").is_not_null()).collect()
+    assert on_blocks["withdrawal_m3s"].null_count() == on_blocks.height
 
 
 class TestScenarioWeights:

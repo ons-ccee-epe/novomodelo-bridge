@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import MagicMock
 
 import polars as pl
@@ -20,6 +20,8 @@ from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.dashboard.tabs import plants
 from novomodelo_bridge.dashboard.tabs.plants import (
+    _FLOW_VARS,
+    _STAGE_VARS,
     TAB_ID,
     TAB_LABEL,
     TAB_ORDER,
@@ -35,12 +37,15 @@ from novomodelo_bridge.dashboard.tabs.plants import (
     can_render,
     render,
 )
+from novomodelo_bridge.novomodelo.hydro_derived import with_pumped_flows
 from novomodelo_bridge.novomodelo.plant_bounds import (
     HYDRO_BOUND_COLUMNS,
     THERMAL_BOUND_COLUMNS,
     PlantBounds,
 )
+from novomodelo_bridge.novomodelo.row_layout import ANY_BLOCK
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
+from tests.novomodelo_output_builders import to_stage_row_layout
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -92,7 +97,6 @@ def _make_hydros_lf(
                             "hydro_id": hydro_id,
                             "storage_initial_hm3": 100.0 + hydro_id,
                             "storage_final_hm3": 90.0 + hydro_id,
-                            "inflow_m3s": 70.0 + hydro_id,
                             "incremental_inflow_m3s": 50.0 + hydro_id,
                             "evaporation_m3s": 1.0,
                             "turbined_m3s": 30.0 + hydro_id,
@@ -1485,3 +1489,143 @@ def test_the_percentiles_do_not_change_with_the_batch_size(
         rel_tol=1e-9,
         abs_tol=1e-9,
     )
+
+
+_SEEN_BY_BLOCK_MODE = frozenset(
+    {
+        "water_value_per_hm3",
+        "evaporation_m3s",
+        "evaporation_violation_pos_m3s",
+        "evaporation_violation_neg_m3s",
+    }
+)
+_PUMPING_STATION = {"id": 0, "source_hydro_id": 1, "destination_hydro_id": 2}
+_PUMPED_BY_BLOCK = (40.0, 80.0)
+_BLOCK_HOURS = (100.0, 300.0)
+
+
+def _two_layouts(
+    block_mode: Literal["parallel", "chronological"],
+) -> list[pl.LazyFrame]:
+    """The rows of two plants, two scenarios and two stages of two blocks, as 0.23
+    wrote them and as 0.24.0 writes them, both through ``with_pumped_flows``."""
+    columns = [c for c in (*_FLOW_VARS, *_STAGE_VARS) if not c.startswith("pumped_")]
+    once_per_stage = frozenset(ANY_BLOCK) | (
+        _SEEN_BY_BLOCK_MODE if block_mode == "parallel" else frozenset()
+    )
+    rows: list[dict[str, Any]] = [
+        {
+            "scenario_id": scenario,
+            "stage_id": stage,
+            "block_id": block,
+            "hydro_id": hydro,
+        }
+        | {
+            column: 10.0 * (k + 1)
+            + 3.0 * hydro
+            + 5.0 * scenario
+            + stage
+            + (0.0 if column in once_per_stage else 7.0 * block)
+            for k, column in enumerate(columns)
+        }
+        for scenario in range(2)
+        for stage in range(2)
+        for hydro in (1, 2)
+        for block in range(2)
+    ]
+    keys = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "hydro_id": pl.Int32,
+        }
+    )
+    pumping = pl.LazyFrame(
+        {
+            "scenario_id": [s for s in range(2) for _ in range(4)],
+            "stage_id": [g for _ in range(2) for g in (0, 0, 1, 1)],
+            "block_id": [b for _ in range(2) for b in (0, 1, 0, 1)],
+            "pumping_station_id": [0] * 8,
+            "pumped_flow_m3s": [f for _ in range(4) for f in _PUMPED_BY_BLOCK],
+        },
+        schema={
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int32,
+            "block_id": pl.Int32,
+            "pumping_station_id": pl.Int32,
+            "pumped_flow_m3s": pl.Float64,
+        },
+    )
+    return [
+        with_pumped_flows(
+            pl.DataFrame(layout, infer_schema_length=None).cast(keys).lazy(),
+            pumping,
+            [_PUMPING_STATION],
+        )
+        for layout in (rows, to_stage_row_layout(rows, block_mode))
+    ]
+
+
+def _block_hours_frame() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "stage_id": [0, 0, 1, 1],
+            "block_id": [0, 1, 0, 1],
+            "_bh": [*_BLOCK_HOURS, *_BLOCK_HOURS],
+        },
+        schema={"stage_id": pl.Int32, "block_id": pl.Int32, "_bh": pl.Float64},
+    )
+
+
+def test_the_plant_percentiles_are_equal_in_both_layouts() -> None:
+    for block_mode in ("parallel", "chronological"):
+        old, new = (
+            _hydro_percentiles(rows, _block_hours_frame(), weights=UNIFORM)
+            for rows in _two_layouts(block_mode)
+        )
+
+        assert_frame_equal(new, old, rel_tol=1e-9, abs_tol=1e-9)
+        for column in new.columns:
+            assert new[column].null_count() < new.height, (block_mode, column)
+
+
+def test_the_pumped_series_are_equal_in_both_layouts() -> None:
+    for rows in _two_layouts("chronological"):
+        percentiles = _hydro_percentiles(
+            rows, _block_hours_frame(), weights=UNIFORM
+        ).sort("hydro_id", "stage_id")
+
+        for suffix in ("p10", "p50", "p90"):
+            assert percentiles["pumped_out_m3s_" + suffix].to_list() == [
+                70.0,
+                70.0,
+                0.0,
+                0.0,
+            ]
+            assert percentiles["pumped_in_m3s_" + suffix].to_list() == [
+                0.0,
+                0.0,
+                70.0,
+                70.0,
+            ]
+
+
+def test_the_inflow_series_is_the_incremental_column() -> None:
+    rows = (
+        _make_hydros_lf(n_scenarios=2, n_stages=3, n_blocks=1, hydro_ids=[0, 1])
+        .with_columns(
+            incremental_inflow_m3s=pl.lit(600.0),
+            total_inflow_m3s=pl.lit(5100.0),
+        )
+        .collect()
+        .to_dicts()
+    )
+    stage_row_lf = pl.DataFrame(
+        to_stage_row_layout(rows, "parallel"), infer_schema_length=None
+    ).lazy()
+
+    plant = _embedded(_normal_hydro_explorer_html(stage_row_lf), "HP")["0"]
+
+    assert plant["inflow_p50"] == [600.0] * 3
+    assert plant["qafl_p50"] == [5100.0] * 3
