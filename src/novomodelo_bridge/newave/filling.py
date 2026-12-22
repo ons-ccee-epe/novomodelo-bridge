@@ -244,11 +244,46 @@ def exph_unit_rows(
     )
 
 
+def exph_filling_row(exph_df: pd.DataFrame, code: int) -> pd.Series | None:
+    """The first row of plant *code* with a ``data_inicio_enchimento``, which holds its
+    dead-volume filling schedule (unit rows carry ``NaT`` there), or ``None``.
+
+    Every code of :func:`~novomodelo_bridge.newave.plants.filling_hydro_codes` has one.
+    """
+    rows = exph_df.loc[
+        (exph_df["codigo_usina"] == code) & exph_df["data_inicio_enchimento"].notna()
+    ]
+    return None if rows.empty else rows.iloc[0]
+
+
+def exph_filling_window(
+    filling_row: pd.Series, horizon: StudyHorizon
+) -> tuple[int, int]:
+    """:func:`filling_schedule` of an :func:`exph_filling_row` over *horizon*."""
+    start = filling_row["data_inicio_enchimento"]
+    return filling_schedule(
+        start.year,
+        start.month,
+        int(filling_row["duracao_enchimento"]),
+        horizon.start_year,
+        horizon.start_month,
+    )
+
+
 def exph_first_operation_stage(
     exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
 ) -> int | None:
-    """Stage at which plant *code*'s first :func:`exph_unit_rows` machine enters
-    operation, or ``None`` when no machine of it enters the case."""
+    """Stage from which the source model counts the ``NE`` plant *code* as operating:
+    the one after its dead-volume filling ends, whatever its machines' dates, or
+    its first :func:`exph_unit_rows` machine's entry when it has no filling row.
+
+    ``None`` when that is at or after the cutoff of a horizon that differs from the
+    deck's, or when a plant without filling has no machine entering the case.
+    """
+    filling = exph_filling_row(exph_df, code)
+    if filling is not None:
+        _, entry = exph_filling_window(filling, horizon)
+        return None if horizon.after_cutoff(entry) else entry
     return min(
         (stage for _, stage in exph_unit_rows(exph_df, code, horizon)), default=None
     )

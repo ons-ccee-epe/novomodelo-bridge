@@ -516,7 +516,7 @@ summary = "Penalidades globais: custo de déficit de `sistema.dat`, micropenalid
     { file = "hidr", item = "cadastro · canal_fuga_medio" },
     { file = "micropenalidades", item = "vertimento_periodos_individualizados" },
   ]
-  how = "A entrada VERTIMENTO EM PERIODOS INDIV. de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000300 (pEVERT, coluna NEWAVE individualizado). Vezes PROD_MEDIA_SIN, a média da produtibilidade equivalente volume mínimo→máximo (PRODT) sobre as usinas ativas, zeros incluídos. Resultado em R$/(m³/s·h)."
+  how = "A entrada VERTIMENTO EM PERIODOS INDIV. de `micropenalidades.dat` (R$/MWh); sem a entrada ou sem o arquivo, 0.000300 (pEVERT, coluna NEWAVE individualizado). Vezes PROD_MEDIA_SIN, a média da produtibilidade equivalente volume mínimo→máximo (PRODT) sobre as usinas em operação no primeiro estágio, zeros incluídos. A usina NE conta a partir do estágio seguinte ao fim do enchimento do volume morto (início mais duração em `exph.dat`) ou, sem enchimento, a partir da entrada da primeira máquina, mesmo não estando no caso convertido. Resultado em R$/(m³/s·h)."
 
   [[output.field]]
   path = "hydro.turbined_cost"
@@ -1379,7 +1379,7 @@ summary = "Sobrescreve, por estágio e patamar de carga, a profundidade de cada 
 [[output]]
 path = "constraints/penalty_overrides_hydro.parquet"
 kind = "parquet"
-when = "somente quando alguma usina ativa tem registro CFUGA ou CMONT em `modif.dat` que faça a PROD_MEDIA_SIN de algum estágio diferir da global; a tabela é esparsa e só carrega as colunas que diferem"
+when = "somente quando a PROD_MEDIA_SIN de algum estágio difere da global, por registro CFUGA ou CMONT em `modif.dat` ou por usina NE de `exph.dat` que entra na média depois do primeiro estágio; a tabela é esparsa e só carrega as colunas que diferem"
 module = "src/novomodelo_bridge/newave/converters/network.py"
 reads = [
   { file = "sistema" },
@@ -1418,7 +1418,7 @@ summary = "Recalcula o bloco `hydro` de `penalties.json` com a PROD_MEDIA_SIN de
     { file = "micropenalidades", item = "vertimento_periodos_individualizados" },
   ]
   when = "somente quando o valor do estágio difere de `penalties.json`"
-  how = "A mesma entrada de `micropenalidades.dat` (ou o 0.000300 padrão) × PROD_MEDIA_SIN do estágio (PRODT média com o canal de fuga/cota de montante de CFUGA/CMONT vigentes)."
+  how = "A mesma entrada de `micropenalidades.dat` (ou o 0.000300 padrão) × PROD_MEDIA_SIN do estágio (PRODT média das usinas em operação no estágio, com o canal de fuga/cota de montante de CFUGA/CMONT vigentes). A usina NE entra no fim do enchimento ou, sem enchimento, na primeira máquina."
 
   [[output.field]]
   path = "turbined_cost"
