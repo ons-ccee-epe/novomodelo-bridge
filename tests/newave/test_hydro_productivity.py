@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -24,7 +24,7 @@ from tests.newave.conftest import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Collection
 
     from inewave.newave import Dger
 
@@ -470,13 +470,17 @@ class TestProductivitySinMeans:
 
     @staticmethod
     def _entering_plant_case_inputs(
-        *, existing_plant: bool = True, machine: bool = True
+        *,
+        existing_plant: bool = True,
+        filling: tuple[str, int] | None = ("2024-09", 1),
+        machine: bool = True,
     ) -> tuple[pd.DataFrame, pd.DataFrame, object]:
-        """An EX plant (1) and an NE plant (2) that fills from Sep 2024 and whose
-        only machine enters in Nov 2024 — stage 2 of a Sep–Dec 2024 horizon.
+        """An EX plant (1) and an NE plant (2) over a Sep–Dec 2024 horizon.
 
-        ``existing_plant=False`` leaves the NE plant alone in confhd;
-        ``machine=False`` leaves it with its filling row only.
+        *filling* is the NE plant's (first month, months), by default over at
+        stage 1; its only machine enters in Nov 2024, stage 2. ``None`` leaves out
+        the filling dates, ``machine=False`` the machine's, and
+        ``existing_plant=False`` the EX plant.
         """
         confhd = pd.DataFrame(
             [
@@ -484,13 +488,21 @@ class TestProductivitySinMeans:
                 {"codigo_usina": 2, "nome_usina": "ENTERING", "usina_existente": "NE"},
             ]
         )
+        start, months = (
+            (pd.Timestamp(filling[0]), filling[1])
+            if filling is not None
+            else (pd.NaT, float("nan"))
+        )
         exph = pd.DataFrame(
             {
                 "codigo_usina": [2, 2],
-                "data_inicio_enchimento": [pd.Timestamp(2024, 9, 1), pd.NaT],
-                "duracao_enchimento": [2.0, float("nan")],
-                "volume_morto": [0.0, float("nan")],
-                "data_entrada_operacao": [pd.NaT, pd.Timestamp(2024, 11, 1)],
+                "data_inicio_enchimento": [start, pd.NaT],
+                "duracao_enchimento": [months, float("nan")],
+                "volume_morto": [0.0 if filling is not None else float("nan")] * 2,
+                "data_entrada_operacao": [
+                    pd.NaT,
+                    pd.Timestamp(2024, 11, 1) if machine else pd.NaT,
+                ],
                 "conjunto_maquina_entrada": [float("nan"), 1.0],
             }
         )
@@ -502,12 +514,12 @@ class TestProductivitySinMeans:
         )
         return (
             confhd if existing_plant else confhd.iloc[1:],
-            exph if machine else exph.iloc[:1],
+            exph,
             study_horizon(cast("Dger", dger)),
         )
 
     def _entering_plant_case(
-        self, tmp_path: Path, cadastro: pd.DataFrame, **inputs: bool
+        self, tmp_path: Path, cadastro: pd.DataFrame, **inputs: Any
     ):
         confhd, exph, horizon = self._entering_plant_case_inputs(**inputs)
         hidr_obj = MagicMock()
@@ -526,38 +538,28 @@ class TestProductivitySinMeans:
         return case, overrides
 
     @pytest.mark.parametrize(
-        ("inputs", "expected"),
+        ("inputs", "entry"),
         [
+            pytest.param({}, 1, id="filling-ends-before-first-machine"),
+            pytest.param({"filling": ("2024-08", 2)}, 1, id="filling-from-pre-study"),
+            pytest.param({"filling": ("2024-05", 2)}, 0, id="filled-before-the-study"),
+            pytest.param({"machine": False}, 1, id="filling-without-machine"),
+            pytest.param({"filling": None}, 2, id="no-filling-joins-at-first-machine"),
             pytest.param(
-                {},
-                lambda b1, b2: [b1, b1, (b1 + b2) / 2, (b1 + b2) / 2],
-                id="joins-at-first-machine",
-            ),
-            pytest.param(
-                {"existing_plant": False},
-                lambda b1, b2: [1.0, 1.0, b2, b2],
-                id="stage-without-operating-plant-is-one",
-            ),
-            pytest.param(
-                {"machine": False},
-                lambda b1, b2: [b1, b1, b1, b1],
-                id="plant-without-machine-stays-out",
+                {"filling": None, "machine": False}, 4, id="no-filling-nor-machine"
             ),
         ],
     )
-    def test_per_stage_prodt_counts_an_ne_plant_from_its_first_machine(
-        self,
-        tmp_path: Path,
-        inputs: dict[str, bool],
-        expected: Callable[[float, float], list[float]],
+    def test_prodt_sin_means_count_an_ne_plant_from_its_entry(
+        self, tmp_path: Path, inputs: dict[str, Any], entry: int
     ) -> None:
-        """An NE plant joins the SIN mean — numerator and denominator — at the
-        stage its first machine enters operation, not during its filling. A stage
-        with no operating plant has mean 1.0, and an NE plant with no machine in
-        the case never joins."""
+        """An NE plant joins the SIN mean, numerator and denominator, at the
+        stage after its filling ends, or at its first machine when it has no
+        filling. The global value is the first stage's mean."""
         from novomodelo_bridge.core.productivity import equivalent_productivity
         from novomodelo_bridge.newave.converters.hydro import (
             compute_per_stage_prodt_sin_mean,
+            compute_prodt_sin_mean,
         )
 
         cadastro = self._cadastro({1: {}, 2: {"produtibilidade_especifica": 0.004}})
@@ -570,32 +572,36 @@ class TestProductivitySinMeans:
             ),
         ):
             per_stage = compute_per_stage_prodt_sin_mean(case)
+            overall = compute_prodt_sin_mean(case)
 
         b1 = equivalent_productivity(cadastro.loc[1])
         b2 = equivalent_productivity(cadastro.loc[2])
-        assert per_stage == pytest.approx(expected(b1, b2))
+        assert per_stage == pytest.approx([b1] * entry + [(b1 + b2) / 2] * (4 - entry))
+        assert overall == pytest.approx(per_stage[0])
 
-    @pytest.mark.parametrize(
-        "inputs",
-        [
-            pytest.param({}, id="first-machine-later"),
-            pytest.param({"machine": False}, id="no-machine"),
-        ],
-    )
-    def test_prodt_sin_mean_leaves_out_an_ne_plant_not_yet_operating(
-        self, tmp_path: Path, inputs: dict[str, bool]
+    def test_per_stage_prodt_is_one_on_a_stage_without_an_operating_plant(
+        self, tmp_path: Path
     ) -> None:
-        """The global value is the first stage's mean: an NE plant whose first
-        machine enters later, or that has none in the case, is not in it."""
         from novomodelo_bridge.core.productivity import equivalent_productivity
-        from novomodelo_bridge.newave.converters.hydro import compute_prodt_sin_mean
+        from novomodelo_bridge.newave.converters.hydro import (
+            compute_per_stage_prodt_sin_mean,
+        )
 
-        cadastro = self._cadastro({1: {}, 2: {"produtibilidade_especifica": 0.004}})
-        case, overrides = self._entering_plant_case(tmp_path, cadastro, **inputs)
-        with overrides:
-            result = compute_prodt_sin_mean(case)
+        cadastro = self._cadastro({2: {"produtibilidade_especifica": 0.004}})
+        case, overrides = self._entering_plant_case(
+            tmp_path, cadastro, existing_plant=False
+        )
+        with (
+            overrides,
+            patch(
+                "novomodelo_bridge.newave.converters.hydro.productivity._extract_temporal_overrides",
+                return_value={},
+            ),
+        ):
+            per_stage = compute_per_stage_prodt_sin_mean(case)
 
-        assert result == pytest.approx(equivalent_productivity(cadastro.loc[1]))
+        b2 = equivalent_productivity(cadastro.loc[2])
+        assert per_stage == pytest.approx([1.0, b2, b2, b2])
 
     def test_max_prodtacum_sin_picks_cascade_max(self, tmp_path: Path) -> None:
         """Accumulated productivity peaks at the head of the longest cascade."""

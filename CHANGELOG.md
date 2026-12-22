@@ -146,9 +146,9 @@ links are cobre-bridge's.
   boundary cost-to-go under a note that the deck has none. `check decomp` now
   exits 1 on such decks (`boundary-fcf-cut-files-missing`).
 - **`convert newave` computes the productivities that price the `penalid.dat`
-  penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
-  plants at their reference volume, and a plant entering through `exph.dat`
-  only from its first machine's entry; reconvert and rerun novomodelo.
+  penalties as NEWAVE's `pmo.dat` does**: D and S plants at their reference
+  volume, and an `exph.dat` plant from the end of its filling, or from its first
+  machine when it has none; reconvert and rerun novomodelo.
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for

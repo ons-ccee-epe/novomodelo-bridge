@@ -261,8 +261,27 @@ def exph_unit_rows(
 def exph_first_operation_stage(
     exph_df: pd.DataFrame, code: int, horizon: StudyHorizon
 ) -> int | None:
-    """Stage at which plant *code*'s first :func:`exph_unit_rows` machine enters
-    operation, or ``None`` when no machine of it enters the case."""
+    """Stage from which the source model counts the ``NE`` plant *code* as operating:
+    the one after its dead-volume filling ends, whatever its machines' dates, or
+    its first :func:`exph_unit_rows` machine's entry when it has no filling row.
+
+    ``None`` when that is at or after the cutoff of a horizon that differs from the
+    deck's, or when a plant without filling has no machine entering the case.
+    """
+    filling = exph_df.loc[
+        (exph_df["codigo_usina"] == code) & exph_df["data_inicio_enchimento"].notna()
+    ]
+    if not filling.empty:
+        row = filling.iloc[0]
+        start = row["data_inicio_enchimento"]
+        _, entry = filling_schedule(
+            start.year,
+            start.month,
+            int(row["duracao_enchimento"]),
+            horizon.start_year,
+            horizon.start_month,
+        )
+        return None if horizon.after_cutoff(entry) else entry
     return min(
         (stage for _, stage in exph_unit_rows(exph_df, code, horizon)), default=None
     )

@@ -177,6 +177,7 @@ def _exph_machines() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "codigo_usina": [10, 10],
+            "data_inicio_enchimento": pd.NaT,
             "data_entrada_operacao": [
                 pd.Timestamp(2025, 3, 1),
                 pd.Timestamp(2026, 5, 1),
@@ -190,6 +191,7 @@ def _late_exph_machines() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "codigo_usina": [10, 10, 10, 10],
+            "data_inicio_enchimento": pd.NaT,
             "data_entrada_operacao": [
                 pd.Timestamp(2025, 3, 1),
                 pd.Timestamp(2026, 5, 1),
@@ -229,6 +231,38 @@ def test_exph_first_operation_stage_is_none_without_a_dated_machine() -> None:
 def test_exph_first_operation_stage_skips_machines_after_the_transition() -> None:
     # At 12 study stages both machines (stages 14 and 28) fall after the cutoff.
     assert exph_first_operation_stage(_exph_machines(), 10, _exph_horizon(12)) is None
+
+
+def _exph_filling_then_machine() -> pd.DataFrame:
+    # Filling over stages 10-11 (Nov-Dec 2024), machine at stage 24 (Jan 2026).
+    return pd.DataFrame(
+        {
+            "codigo_usina": [10, 10],
+            "data_inicio_enchimento": [pd.Timestamp(2024, 11, 1), pd.NaT],
+            "duracao_enchimento": [2.0, float("nan")],
+            "data_entrada_operacao": [pd.NaT, pd.Timestamp(2026, 1, 1)],
+            "conjunto_maquina_entrada": [float("nan"), 1.0],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("study_months", "expected"),
+    [
+        pytest.param(None, 12, id="full-horizon"),
+        pytest.param(24, 12, id="machine-past-the-cutoff"),
+        pytest.param(12, None, id="filling-ends-at-the-cutoff"),
+    ],
+)
+def test_exph_first_operation_stage_follows_the_filling_when_there_is_one(
+    study_months: int | None, expected: int | None
+) -> None:
+    assert (
+        exph_first_operation_stage(
+            _exph_filling_then_machine(), 10, _exph_horizon(study_months)
+        )
+        == expected
+    )
 
 
 def test_exph_unit_rows_keeps_every_machine_on_the_full_horizon() -> None:
