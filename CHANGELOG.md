@@ -125,6 +125,10 @@ links are cobre-bridge's.
   a posto the converted plants use** (`source-field-parse`), naming the posto
   and the month. It wrote a `boundary_conditions.json` novomodelo could not
   parse. Correct the listed months in the deck.
+- **`convert newave` reads the `vazpast.dat` values shifted one column to the
+  right**, which left the next month without an inflow. The bridge now requires
+  inewave 1.18.2 or newer; installing it into an existing environment upgrades
+  it. Reconvert such decks.
 
 ## [0.23.2] - 2026-12-09
 
