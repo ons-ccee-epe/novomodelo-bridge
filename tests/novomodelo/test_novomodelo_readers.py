@@ -3050,6 +3050,16 @@ class TestSimulationRun:
 
         assert read_novomodelo_simulation_run(out) == SimulationRun("complete", 2, None)
 
+    def test_metadata_without_a_failed_count_has_no_failed_scenario(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        self._write_metadata(
+            out, {"status": "complete", "scenarios": {"total": 2, "completed": 2}}
+        )
+
+        assert read_novomodelo_simulation_run(out) == SimulationRun("complete", 0, None)
+
     def test_absent_files_and_directory(self, tmp_path: Path) -> None:
         out = tmp_path / "output"
         out.mkdir()
@@ -3076,7 +3086,7 @@ class TestSimulationRun:
             {"scenarios": {"failed": 0}},
             {"status": 3, "scenarios": {"failed": 0}},
             {"status": "complete"},
-            {"status": "complete", "scenarios": {}},
+            {"status": "complete", "scenarios": [0]},
             {"status": "complete", "scenarios": {"failed": "2"}},
             {"status": "complete", "scenarios": {"failed": 1.5}},
             {"status": "complete", "scenarios": {"failed": True}},

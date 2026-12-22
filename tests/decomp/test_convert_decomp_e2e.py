@@ -326,14 +326,20 @@ def test_decomp_mini_tailrace_flow_runs_and_reaches_the_tailrace(
     parquets = sorted((out / "simulation" / "hydros").rglob("*.parquet"))
     rows = pa.concat_tables(
         [
-            pq.ParquetFile(path).read(columns=["hydro_id", "tailrace_flow_m3s"])
+            pq.ParquetFile(path).read(
+                columns=["hydro_id", "block_id", "tailrace_flow_m3s"]
+            )
             for path in parquets
         ]
     ).to_pylist()
 
     def flows(code: int) -> list[float | None]:
         hydro_id = decomp_mini_case.id_map.hydro_id(code)
-        return [r["tailrace_flow_m3s"] for r in rows if r["hydro_id"] == hydro_id]
+        return [
+            r["tailrace_flow_m3s"]
+            for r in rows
+            if r["hydro_id"] == hydro_id and r["block_id"] is not None
+        ]
 
     belo_monte, porto_estrela = flows(_BELO_MONTE), flows(_PORTO_ESTRELA)
     assert belo_monte

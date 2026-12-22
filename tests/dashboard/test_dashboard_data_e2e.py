@@ -32,6 +32,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_hydros,
     read_novomodelo_pumping_stations,
 )
+from novomodelo_bridge.novomodelo.row_layout import with_stage_values
 from tests.conftest import DECOMP_MINI_DECK, requires_novomodelo_python
 
 _DERIVED_COLUMNS = {
@@ -100,7 +101,11 @@ def test_the_solved_decomp_mini_deck_has_every_shape_the_balance_covers(
 def test_every_operating_plant_of_a_solved_decomp_mini_deck_closes_its_storage_balance(
     solved_case: _SolvedCase,
 ) -> None:
-    hydros = solved_case.data.simulation.hydros_lf
+    hydros = with_stage_values(
+        solved_case.data.simulation.hydros_lf,
+        "hydro_id",
+        [*_INFLOWS, *_OUTFLOWS, "storage_initial_hm3", "storage_final_hm3"],
+    )
     schema = hydros.collect_schema()
     hours = solved_case.data.temporal.bh_df.lazy().select(
         pl.col("stage_id").cast(schema["stage_id"]),
@@ -167,10 +172,13 @@ def test_the_synthetic_mean_inflow_of_each_plant_is_weighted_by_scenario_probabi
     probabilities = pl.read_parquet(simulation / "scenario_summary.parquet").select(
         "scenario_id", "probability"
     )
+    # The stage row (null block_id) of novomodelo 0.24.0 holds the inflow that
+    # every block row repeated before.
     reference = (
         pl.scan_parquet(simulation / "hydros", hive_partitioning=True)
-        .filter(pl.col("block_id") == 0)
-        .select("scenario_id", "stage_id", "hydro_id", "incremental_inflow_m3s")
+        .filter(pl.col("block_id").is_null() | (pl.col("block_id") == 0))
+        .group_by("scenario_id", "stage_id", "hydro_id")
+        .agg(pl.col("incremental_inflow_m3s").drop_nulls().first())
         .collect()
         .join(stage_hours, on="stage_id")
         .group_by("scenario_id", "hydro_id", "season_id")

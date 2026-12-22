@@ -519,6 +519,10 @@ class SimulationRun:
     ``scenario_ids``, ascending, from ``scenario_summary.parquet``. Without
     its file each holds ``None``, ``0`` and ``None``. Whether the run is
     complete is the caller's judgment.
+
+    A ``metadata.json`` without ``scenarios.failed`` gives 0 failed scenarios:
+    from novomodelo 0.24.0 a failed scenario fails the run, which then writes no
+    ``metadata.json``.
     """
 
     status: str | None
@@ -534,14 +538,15 @@ def _read_simulation_metadata(path: Path) -> tuple[str, int]:
         raise NovomodeloReadError(f"Failed to read {path}") from exc
     status = data.get("status") if isinstance(data, dict) else None
     scenarios = data.get("scenarios") if isinstance(data, dict) else None
-    failed = scenarios.get("failed") if isinstance(scenarios, dict) else None
+    failed = scenarios.get("failed", 0) if isinstance(scenarios, dict) else None
     if (
         not isinstance(status, str)
         or not isinstance(failed, int)
         or isinstance(failed, bool)
     ):
         raise NovomodeloReadError(
-            f'{path}: expected a text "status" and an integer "scenarios.failed"'
+            f'{path}: expected a text "status" and a "scenarios" object whose'
+            ' "failed", when present, is an integer'
         )
     return status, failed
 
@@ -568,9 +573,9 @@ def read_novomodelo_simulation_run(novomodelo_output_dir: Path) -> SimulationRun
 
     Raises:
         NovomodeloReadError: A present ``metadata.json`` is not a JSON object
-            with a text ``status`` and an integer ``scenarios.failed``, or a
-            present ``scenario_summary.parquet`` has no readable
-            ``scenario_id`` column.
+            with a text ``status`` and a ``scenarios`` object whose ``failed``,
+            when present, is an integer, or a present
+            ``scenario_summary.parquet`` has no readable ``scenario_id`` column.
     """
     simulation_dir = novomodelo_output_dir / "simulation"
     if not simulation_dir.is_dir():
