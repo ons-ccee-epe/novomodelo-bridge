@@ -189,8 +189,9 @@ links are cobre-bridge's.
   message. Both now name the file in a `source-field-parse` error.
 - **`convert newave` computes the productivities that price the `penalid.dat`
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
-  plants at their reference volume, and a plant entering through `exph.dat`
-  only from its first machine's entry; reconvert and rerun novomodelo.
+  plants at their reference volume, and an `exph.dat` plant from the end of its
+  filling, or from its first machine when it has none; reconvert and rerun
+  novomodelo.
 - **`convert newave` no longer converts the fictitious twin of a future plant in
   `exph.dat`**, which duplicated its inflow, and links the real plant to the
   twin's cascade, not to the sea. Results change; reconvert. A new warning

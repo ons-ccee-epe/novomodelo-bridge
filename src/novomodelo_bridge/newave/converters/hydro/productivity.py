@@ -65,7 +65,7 @@ from novomodelo_bridge.newave.converters.inflow_windows import natural_monthly_m
 from novomodelo_bridge.newave.filling import exph_first_operation_stage
 from novomodelo_bridge.newave.horizon import stage_dates_for, study_start
 from novomodelo_bridge.newave.id_map import NewaveIdMap
-from novomodelo_bridge.newave.plants import IN_SERVICE_STATUSES
+from novomodelo_bridge.newave.plants import IN_SERVICE_STATUSES, unit_only_ne_codes
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
 
 _LOG = logging.getLogger(__name__)
@@ -143,16 +143,23 @@ def _parse_fpha_plane_reduction(case: NewaveCase) -> dict | None:
 
 
 def _operating_since(case: NewaveCase) -> dict[int, int]:
-    """``{code: first operating stage}`` of the active hydros, in confhd order.
+    """``{code: first operating stage}`` of the hydros the SIN mean counts, in confhd
+    order.
 
-    In-service plants operate from stage 0; an ``NE`` plant from its first
-    machine's ``data_entrada_operacao`` (:func:`exph_first_operation_stage`), not
-    from its filling. An ``NE`` plant with no machine entering the case is left out.
+    In-service plants operate from stage 0, an ``NE`` plant from its
+    :func:`exph_first_operation_stage`. The :func:`unit_only_ne_codes` plants are
+    counted although the case holds no such plant, because the source model's
+    mean includes them.
     """
     exph_df = case.exph_expansions
+    counted = set(case.active_hydro_codes) | unit_only_ne_codes(
+        case.hydro_plants, exph_df
+    )
     since: dict[int, int] = {}
-    for _, row in case.active_hydros.iterrows():
+    for _, row in case.hydro_plants.iterrows():
         code = int(row["codigo_usina"])
+        if code not in counted:
+            continue
         if str(row["usina_existente"]).strip() in IN_SERVICE_STATUSES:
             since[code] = 0
         elif exph_df is not None:

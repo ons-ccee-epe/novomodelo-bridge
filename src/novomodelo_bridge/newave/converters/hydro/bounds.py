@@ -50,8 +50,9 @@ from novomodelo_bridge.newave.converters.hydro.overrides import (
 )
 from novomodelo_bridge.newave.filling import (
     exph_dropped_machines,
+    exph_filling_row,
+    exph_filling_window,
     exph_unit_rows,
-    filling_schedule,
     hreg_with_machines,
     online_machines,
 )
@@ -891,16 +892,9 @@ def _filling_plants(
             continue
         if code not in cadastro.index:
             continue
-        exph_rows = exph_df.loc[exph_df["codigo_usina"] == code]
-        fill_row = exph_rows.loc[exph_rows["data_inicio_enchimento"].notna()].iloc[0]
-        ts = fill_row["data_inicio_enchimento"]
-        start_sid, entry_sid = filling_schedule(
-            ts.year,
-            ts.month,
-            int(fill_row["duracao_enchimento"]),
-            horizon.start_year,
-            horizon.start_month,
-        )
+        fill_row = exph_filling_row(exph_df, code)
+        assert fill_row is not None
+        start_sid, entry_sid = exph_filling_window(fill_row, horizon)
         name = str(cadastro.loc[code].get("nome_usina", code)).strip()
         plants.append(_FillingPlant(code, name, hydro_id, start_sid, entry_sid))
     return plants

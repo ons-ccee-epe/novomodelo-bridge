@@ -70,10 +70,11 @@ from novomodelo_bridge.newave.converters.hydro.reference_volumes import (
 )
 from novomodelo_bridge.newave.filling import (
     ExpansionConfig,
+    exph_filling_row,
+    exph_filling_window,
     exph_unit_rows,
     filling_completion_date,
     filling_min_rate_m3s,
-    filling_schedule,
     filling_seed_hm3,
 )
 from novomodelo_bridge.newave.horizon import (
@@ -431,16 +432,12 @@ def _filling_phase(
     if newave_code not in context.filling_codes or exph_df is None:
         return _FillingPhase(None, None, context.existing_op_date, None, None, None)
     horizon = context.horizon
-    filling_row = exph_df.loc[
-        (exph_df["codigo_usina"] == newave_code)
-        & exph_df["data_inicio_enchimento"].notna()
-    ].iloc[0]
+    filling_row = exph_filling_row(exph_df, newave_code)
+    assert filling_row is not None
     ts = filling_row["data_inicio_enchimento"]
     duracao = int(filling_row["duracao_enchimento"])
     volume_morto = float(filling_row["volume_morto"])
-    start_sid, entry_sid = filling_schedule(
-        ts.year, ts.month, duracao, horizon.start_year, horizon.start_month
-    )
+    start_sid, entry_sid = exph_filling_window(filling_row, horizon)
     # Operational start = the month filling completes and the plant enters
     # service, computed from the raw exph schedule so it is truthful even
     # when completion falls outside the study horizon.
