@@ -70,8 +70,10 @@ def test_write_json_refuses_a_non_finite_number_and_writes_no_file(
 def test_write_json_refusal_names_the_field(tmp_path: Path) -> None:
     writer = CaseWriter(tmp_path)
 
-    with pytest.raises(ValueError, match=r"dict item 'x'.*dict item 'hydros'"):
-        writer.write_json("boundary_conditions.json", {"hydros": [{"x": math.nan}]})
+    with pytest.raises(ValueError, match=r": nan at hydros\[1\]\.x$"):
+        writer.write_json(
+            "boundary_conditions.json", {"hydros": [{"x": 1.0}, {"x": math.nan}]}
+        )
 
 
 def test_dry_run_refuses_a_non_finite_number_and_writes_nothing(
