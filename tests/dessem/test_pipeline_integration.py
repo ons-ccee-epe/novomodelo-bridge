@@ -6,13 +6,17 @@ import csv
 import json
 import logging
 import re
-from collections.abc import Sequence
+import shutil
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from numpy.typing import NDArray
 
@@ -33,15 +37,29 @@ from novomodelo_bridge.dessem.exporters.fcf.core.cross_check import (
     read_mapcut,
     reject_pair,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer import (
+    InfofcfContent,
+    Sisgnl,
+    read_infofcf,
+)
+from novomodelo_bridge.dessem.exporters.fcf.core.inputs_reader import CaseInputs
 from novomodelo_bridge.dessem.exporters.fcf.core.layout import (
     COST_FIELDS,
     RECORD_SIZE,
     TAMANHO_CORTE,
     LayoutError,
 )
+from novomodelo_bridge.dessem.exporters.fcf.core.mapcut_writer import (
+    MapcutHeader,
+    write_mapcut,
+)
 from novomodelo_bridge.dessem.exporters.fcf.core.mapper import (
     ENTITY_TYPE_ANTICIPATED_THERMAL,
     InflowLagAudit,
+)
+from novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer import (
+    Ptoper,
+    read_ptoper,
 )
 from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
     UNDATED,
@@ -56,14 +74,26 @@ from novomodelo_bridge.dessem.exporters.fcf.core.reader import (
 from novomodelo_bridge.dessem.exporters.fcf.eco.audit_raw_cuts import eco_csv_path
 from novomodelo_bridge.dessem.exporters.fcf.pipeline import (
     _ZERO_COST_PARCELS,
+    EXPORT_PHASE_LABELS,
     ExportSettings,
     _emit_cut_pool_mismatch,
     _emit_inflow_lag_drop_warning,
+    protected_output_paths,
     run_export,
 )
 from novomodelo_bridge.dessem.exporters.fcf.source import SourceDeck
-from tests.dessem.conftest import weekly_windows, write_commitments
-from tests.novomodelo_output_builders import write_storage_bounds
+from tests.dessem.conftest import (
+    FEBRUARY_BLOCK_HOURS,
+    PATAMAR_FRACTIONS,
+    weekly_windows,
+    write_commitments,
+)
+from tests.novomodelo_output_builders import (
+    write_corrupt_sim_parquet,
+    write_infofcf_simulation,
+    write_sim_entity_partition,
+    write_storage_bounds,
+)
 
 
 def _make_pool(
@@ -393,7 +423,7 @@ class TestPipelineIntegration:
         assert manifest["revision"] == "rv0"
         assert manifest["source_path"] == str(synthetic_source.directory.resolve())
         assert "premises" in manifest
-        assert len(manifest["premises"]) == 17
+        assert len(manifest["premises"]) == 25
         assert "outputs" in manifest
         assert "mapcut" in manifest["outputs"]
         assert "cortdeco" in manifest["outputs"]
@@ -672,8 +702,13 @@ class TestTravelTimeExport:
 
 
 _DELIVERY_MISSING = "dessem-fcf-gnl-delivery-missing"
-_NO_SLOT = "no slot in the policy"
-_SHORT_LEAD = "lead time shorter than the delivery stage"
+_NO_SLOT = "no slot decided in the first stage"
+_SHORT_LEAD = "lead time shorter than the first stage"
+_FIRST_STAGE = "2026-01-01 to 2026-01-08"
+# The first stage starts on 2026-01-01, so a lead of 1512 h (63 days) commits
+# there the delivery of the week from 2026-03-05.
+_DECIDED_DELIVERY = (20260305, 20260312)
+_COMMANDED_DELIVERY = (20260108, 20260115)
 
 
 def _rewrite_gnl_lead(case_dir: Path, lead_time_hours: float | None) -> None:
@@ -704,7 +739,7 @@ def _keep_first_stage(case_dir: Path) -> None:
 
 
 class TestGnlDeliverySelection:
-    """Each GNL plant's slot for the second stage's delivery, found before any write."""
+    """Each GNL plant's slot for the delivery decided in the first stage, found before any write."""
 
     @staticmethod
     def _pools(*slots: EntitySlotRecord) -> dict[int, StageCutPool]:
@@ -751,17 +786,17 @@ class TestGnlDeliverySelection:
         (missing,) = self._missing(diagnostics)
         assert missing.severity == dx.Severity.WARNING
         assert missing.table is not None
-        assert missing.table.rows == [[86, "GNL_A", "2026-01-08", 1512.0, _NO_SLOT]]
+        assert missing.table.rows == [[86, "GNL_A", _FIRST_STAGE, 1512.0, _NO_SLOT]]
         assert len(missing.notes) == 1
 
     @pytest.mark.parametrize(
         ("lead_time_hours", "cause"),
         [
-            pytest.param(24.0, _SHORT_LEAD, id="shorter-than-the-stage"),
-            pytest.param(168.0, _NO_SLOT, id="equal-to-the-stage"),
+            pytest.param(24.0, _SHORT_LEAD, id="shorter-than-the-first-stage"),
+            pytest.param(168.0, _NO_SLOT, id="equal-to-the-first-stage"),
         ],
     )
-    def test_lead_time_against_the_delivery_stage_decides_the_cause(
+    def test_lead_time_against_the_first_stage_decides_the_cause(
         self,
         synthetic_case_dir: Path,
         synthetic_source: SourceDeck,
@@ -780,7 +815,7 @@ class TestGnlDeliverySelection:
         assert missing.severity == dx.Severity.WARNING
         assert missing.table is not None
         assert missing.table.rows == [
-            [86, "GNL_A", "2026-01-08", lead_time_hours, cause]
+            [86, "GNL_A", _FIRST_STAGE, lead_time_hours, cause]
         ]
         assert len(missing.notes) == 1
 
@@ -805,8 +840,8 @@ class TestGnlDeliverySelection:
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         pools = self._pools(
-            _anticipated(100, 0, 20260108, 20260115),
-            _anticipated(102, 0, 20260108, 20260115),
+            _anticipated(100, 0, *_DECIDED_DELIVERY),
+            _anticipated(102, 0, *_DECIDED_DELIVERY),
         )
 
         result, diagnostics = self._export(gnl_case_dir, gnl_source, tmp_path, pools)
@@ -819,18 +854,19 @@ class TestGnlDeliverySelection:
         [
             pytest.param(
                 (
-                    _anticipated(100, 0, 20260108, 20260116),
-                    _anticipated(102, 0, 20260108, 20260115),
+                    _anticipated(100, 0, *_DECIDED_DELIVERY),
+                    _anticipated(100, 1, *_DECIDED_DELIVERY),
+                    _anticipated(102, 0, *_DECIDED_DELIVERY),
                 ),
-                id="hours-differ-from-the-blocks",
+                id="two-slots-for-one-delivery",
             ),
             pytest.param(
                 (
-                    _anticipated(100, 0, 20260108, 20260115),
-                    _anticipated(100, 1, 20260108, 20260115),
-                    _anticipated(102, 0, 20260108, 20260115),
+                    _anticipated(100, 0, 20260305, 20260308),
+                    _anticipated(100, 1, 20260308, 20260312),
+                    _anticipated(102, 0, *_DECIDED_DELIVERY),
                 ),
-                id="two-slots-for-one-delivery",
+                id="one-delivery-split-over-two-slots",
             ),
         ],
     )
@@ -855,7 +891,35 @@ class TestGnlDeliverySelection:
         assert not (tmp_path / "mapcut.rv0").exists()
         assert not (tmp_path / "cortdeco.rv0").exists()
 
-    def test_single_stage_case_with_gnl_fails_the_export(
+    def test_a_slot_later_than_the_decided_one_stops_the_export_before_any_write(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        pools = self._pools(
+            _anticipated(100, 0, *_DECIDED_DELIVERY),
+            _anticipated(100, 1, 20260312, 20260319),
+            _anticipated(102, 0, *_DECIDED_DELIVERY),
+        )
+
+        with pytest.raises(
+            StaleRunOutputError,
+            match=r"thermal 100 \(GNL_A\).*later than the slot decided",
+        ) as raised:
+            self._export(gnl_case_dir, gnl_source, tmp_path, pools)
+
+        diagnostic = diagnostic_from_exception(raised.value, context="Export")
+        assert diagnostic.code == "case-deck-mismatch"
+        assert diagnostic.remediation == (
+            "Run novomodelo on the case again, then run this command again."
+        )
+        manifest = json.loads(
+            (tmp_path / "export_manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "validate premises"
+        assert not (tmp_path / "mapcut.rv0").exists()
+        assert not (tmp_path / "cortdeco.rv0").exists()
+
+    def test_single_stage_case_with_gnl_exports(
         self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
     ) -> None:
         _keep_first_stage(synthetic_case_dir)
@@ -868,8 +932,8 @@ class TestGnlDeliverySelection:
             _make_manifest(n_stages=1, n_pools=2),
         )
 
-        assert result == 1
-        assert "dessem-fcf-export-failed" in [d.code for d in diagnostics]
+        assert result == 0
+        assert "dessem-fcf-export-failed" not in [d.code for d in diagnostics]
 
     def test_single_stage_case_without_gnl_still_exports(
         self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
@@ -891,13 +955,13 @@ class TestGnlDeliverySelection:
 
 _MAPPER_LOGGER = "novomodelo_bridge.dessem.exporters.fcf.core.mapper"
 
-# Positions 3-6 on weekly stages: thermal 100's delivery from 2026-01-08 is
-# position 3 and thermal 102's is position 6; positions 4 and 5 are decoys.
+# Positions 3-6: thermal 100's slot decided in the first stage is position 3 and
+# thermal 102's is position 6; positions 4 and 5 are deliveries already commanded.
 _GNL_SLOTS = _make_slots(3) + (
-    _anticipated(100, 0, 20260108, 20260115),
-    _anticipated(100, 1, 20260115, 20260122),
-    _anticipated(102, 0, 20260115, 20260122),
-    _anticipated(102, 2, 20260108, 20260115),
+    _anticipated(100, 0, *_DECIDED_DELIVERY),
+    _anticipated(100, 1, *_COMMANDED_DELIVERY),
+    _anticipated(102, 0, *_COMMANDED_DELIVERY),
+    _anticipated(102, 2, *_DECIDED_DELIVERY),
 )
 
 
@@ -933,7 +997,7 @@ def _gnl_pool(
 
 
 class TestGnlExport:
-    """Only node 0's cuts carry GNL, in R$/MWh, at the second stage's delivery."""
+    """Only node 0's cuts carry GNL, in R$/MWh, at the delivery decided in the first stage."""
 
     @pytest.fixture
     def exported(
@@ -995,6 +1059,21 @@ class TestGnlExport:
             expected[9:12] = 150 + piece
             assert cut.pi_gnl.tolist() == expected.tolist()
 
+    def test_each_plant_is_divided_by_the_hours_of_its_own_slot(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        scenario = _GnlScenario(slots=_LONGER_GNL_B_SLOTS, gnl_b_lead_time_hours=1344.0)
+
+        result, diagnostics = _export_gnl(gnl_case_dir, gnl_source, tmp_path, scenario)
+
+        assert result == 0
+        (exported,) = _with_code(diagnostics, _EXPORTED)
+        assert exported.table is not None
+        assert exported.table.rows == [
+            _GNL_A_ROW,
+            [87, "GNL_B", 3, "2026-02-19 to 2026-03-05", 336.0, 75.0, 77.0],
+        ]
+
     def test_later_nodes_and_the_extra_record_carry_zeros(
         self, exported: tuple[CortdecoContents, list[str]]
     ) -> None:
@@ -1030,12 +1109,12 @@ class TestGnlExport:
 
 
 _EXPORTED = "dessem-fcf-gnl-coefficients-exported"
-_ZERO = "dessem-fcf-gnl-coefficient-zero"
+_RETIRED_ZERO = "dessem-fcf-gnl-coefficient-zero"
 _REPEATED = "dessem-fcf-gnl-submarket-repeated"
 _ZEROED = "dessem-fcf-gnl-coefficients-zeroed"
 _COMMITTED = "dessem-fcf-gnl-committed-cost-exported"
-_GNL_A_ROW = [86, "GNL_A", 1, "2026-01-08 to 2026-01-15", 168.0, 200.0, 204.0]
-_GNL_B_ROW = [87, "GNL_B", 3, "2026-01-08 to 2026-01-15", 168.0, 150.0, 154.0]
+_GNL_A_ROW = [86, "GNL_A", 1, "2026-03-05 to 2026-03-12", 168.0, 200.0, 204.0]
+_GNL_B_ROW = [87, "GNL_B", 3, "2026-03-05 to 2026-03-12", 168.0, 150.0, 154.0]
 _REPOSITORY_TOKENS = (
     "docs/",
     "plans/",
@@ -1053,6 +1132,10 @@ _UNDATED_GNL_B_SLOTS = _GNL_SLOTS[:5] + tuple(
     replace(slot, interval_start=UNDATED, interval_end=UNDATED)
     for slot in _GNL_SLOTS[5:]
 )
+
+# With a lead of 1344 h, thermal 102's delivery decided in the first stage is the
+# fortnight ending on 2026-03-05, twice the length of the stage.
+_LONGER_GNL_B_SLOTS = _GNL_SLOTS[:6] + (_anticipated(102, 2, 20260219, 20260305),)
 
 
 @dataclass(frozen=True)
@@ -1082,6 +1165,7 @@ def _run_export_on_policy(
     manifest: PolicyManifest,
     *,
     emit_audit_csv: bool = False,
+    on_phase: Callable[[str], None] | None = None,
 ) -> tuple[int, list[dx.Diagnostic]]:
     with (
         patch("novomodelo_bridge.dessem.exporters.fcf.pipeline.read_policy") as read,
@@ -1093,12 +1177,16 @@ def _run_export_on_policy(
             source=source,
             output_dir=output_dir,
             settings=ExportSettings(emit_audit_csv=emit_audit_csv),
+            on_phase=on_phase,
         )
     return result, diagnostics
 
 
 def _export_gnl(
-    case_dir: Path, source: SourceDeck, output_dir: Path, scenario: _GnlScenario
+    case_dir: Path,
+    source: SourceDeck,
+    output_dir: Path,
+    scenario: _GnlScenario,
 ) -> tuple[int, list[dx.Diagnostic]]:
     _edit_gnl_b(
         case_dir,
@@ -1114,7 +1202,13 @@ def _export_gnl(
     pools = {
         pool_id: _gnl_pool(pool_id, scenario.slots, vectors) for pool_id in range(3)
     }
-    return _run_export_on_policy(case_dir, source, output_dir, pools, _make_manifest())
+    return _run_export_on_policy(
+        case_dir,
+        source,
+        output_dir,
+        pools,
+        _make_manifest(),
+    )
 
 
 def _with_code(diagnostics: list[dx.Diagnostic], code: str) -> list[dx.Diagnostic]:
@@ -1346,7 +1440,9 @@ class TestGnlDiagnostics:
             if note.startswith("50 ") and "intercept" in note
         ]
         assert len(drop_notes) == 1
-        assert {d.code for d in diagnostics}.isdisjoint({_ZERO, _REPEATED, _ZEROED})
+        assert {d.code for d in diagnostics}.isdisjoint(
+            {_RETIRED_ZERO, _REPEATED, _ZEROED}
+        )
 
     def test_no_drop_note_when_nothing_is_dropped(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
@@ -1377,7 +1473,7 @@ class TestGnlDiagnostics:
         assert exported.table.rows == [_GNL_A_ROW, _GNL_B_ROW]
         assert not any("not written" in note for note in exported.notes)
 
-    def test_a_zero_in_one_first_node_cut_is_counted_per_plant(
+    def test_an_exact_zero_in_a_first_node_cut_is_written_unchanged_without_a_warning(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
     ) -> None:
         result, diagnostics = _export_gnl(
@@ -1388,39 +1484,10 @@ class TestGnlDiagnostics:
         )
 
         assert result == 0
-        (zero,) = _with_code(diagnostics, _ZERO)
-        assert zero.severity == dx.Severity.WARNING
-        assert zero.table is not None
-        assert zero.table.columns == ["Code", "Name", "Zero cuts", "Cuts"]
-        assert zero.table.rows == [[87, "GNL_B", 1, 5]]
+        assert _with_code(diagnostics, _RETIRED_ZERO) == []
         (exported,) = _with_code(diagnostics, _EXPORTED)
         assert exported.table is not None
         assert exported.table.rows[1][5:] == [0.0, 154.0]
-
-    def test_the_extra_record_is_not_counted_with_one_cut_building_node(
-        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
-    ) -> None:
-        stages_path = gnl_case_dir / "stages.json"
-        stages = json.loads(stages_path.read_text(encoding="utf-8"))
-        stages["stages"] = stages["stages"][:2]
-        stages_path.write_text(json.dumps(stages), encoding="utf-8")
-        vectors = [_gnl_coefficients(k) for k in range(5)]
-        last_cut = vectors[4].copy()
-        last_cut[6] = 0.0
-        pools = {0: _gnl_pool(0, _GNL_SLOTS, [*vectors[:4], last_cut])}
-
-        result, diagnostics = _run_export_on_policy(
-            gnl_case_dir,
-            gnl_source,
-            tmp_path,
-            pools,
-            _make_manifest(n_stages=2, n_pools=2),
-        )
-
-        assert result == 0
-        (zero,) = _with_code(diagnostics, _ZERO)
-        assert zero.table is not None
-        assert zero.table.rows == [[87, "GNL_B", 1, 5]]
 
     def test_plants_sharing_a_submarket_are_listed_once(
         self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
@@ -1440,10 +1507,10 @@ class TestGnlDiagnostics:
         ("lead_time_hours", "missing_row"),
         [
             pytest.param(
-                1512.0, [87, "GNL_B", "2026-01-08", 1512.0, _NO_SLOT], id="no-slot"
+                1512.0, [87, "GNL_B", _FIRST_STAGE, 1512.0, _NO_SLOT], id="no-slot"
             ),
             pytest.param(
-                24.0, [87, "GNL_B", "2026-01-08", 24.0, _SHORT_LEAD], id="short-lead"
+                24.0, [87, "GNL_B", _FIRST_STAGE, 24.0, _SHORT_LEAD], id="short-lead"
             ),
         ],
     )
@@ -1471,13 +1538,11 @@ class TestGnlDiagnostics:
         (missing,) = _with_code(diagnostics, _DELIVERY_MISSING)
         assert missing.table is not None
         assert missing.table.rows == [missing_row]
-        assert _with_code(diagnostics, _ZERO) == []
 
     @pytest.mark.parametrize(
         ("scenario", "code"),
         [
             pytest.param(_GnlScenario(), _EXPORTED, id="exported"),
-            pytest.param(_GnlScenario(zero_gnl_b_in_first_cut=True), _ZERO, id="zero"),
             pytest.param(_GnlScenario(gnl_b_bus=1), _REPEATED, id="repeated"),
             pytest.param(
                 _GnlScenario(slots=_UNDATED_GNL_B_SLOTS),
@@ -1509,8 +1574,16 @@ class TestGnlDiagnostics:
             assert [t for t in _REPOSITORY_TOKENS if t in text] == []
 
 
+_FEBRUARY_PATAMAR_MAJOR = tuple(
+    hours for hours in FEBRUARY_BLOCK_HOURS for _ in ("GNL_A", "GNL_B")
+)
+
+#: infofcf.dat writes `DURPAT` hours at 2 decimals.
+_FEBRUARY_DURPAT_HOURS = tuple(round(hours, 2) for hours in FEBRUARY_BLOCK_HOURS)
+
+
 class TestGnlMapcutHours:
-    """Reg 9 carries the delivery stage's block hours, not the first stage's."""
+    """Reg 9 carries the cortesh.dat hours of the month after the study, whatever slot a GNL coefficient prices."""
 
     @pytest.fixture
     def exported_pair(
@@ -1521,12 +1594,50 @@ class TestGnlMapcutHours:
         assert result == 0
         return output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
 
-    def test_reg9_trailing_block_is_the_delivery_stages_hours_patamar_major(
+    def test_reg9_trailing_block_is_the_month_after_the_study_patamar_major(
         self, exported_pair: tuple[Path, Path]
     ) -> None:
         mapcut, _ = cross_check_pair(*exported_pair)
 
-        assert mapcut.gnl_trailing_block == (27.0, 27.0, 68.0, 68.0, 73.0, 73.0)
+        assert mapcut.gnl_trailing_block == _FEBRUARY_PATAMAR_MAJOR
+
+    def test_a_cortesh_without_that_month_stops_the_export_before_any_write(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        source = replace(
+            gnl_source,
+            patamar_fractions={
+                key: shares
+                for key, shares in PATAMAR_FRACTIONS.items()
+                if key != (2026, 2)
+            },
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, source, output_dir, _GnlScenario()
+        )
+
+        assert result == 1
+        [failure] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert "cortesh.dat gives no patamar durations for 2026-02" in failure.summary
+        assert "Get the cortesh.dat that comes with those cuts." in failure.summary
+        assert failure.notes == ["Failed step: validate premises"]
+        assert not (output_dir / "mapcut.rv0").exists()
+
+    def test_reg9_trailing_block_does_not_follow_a_slot_longer_than_the_stage(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        scenario = _GnlScenario(slots=_LONGER_GNL_B_SLOTS, gnl_b_lead_time_hours=1344.0)
+        result, _ = _export_gnl(gnl_case_dir, gnl_source, output_dir, scenario)
+        assert result == 0
+
+        mapcut, _ = cross_check_pair(
+            output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
+        )
+
+        assert mapcut.gnl_trailing_block == _FEBRUARY_PATAMAR_MAJOR
 
     def test_cross_check_refuses_a_reg9_patamar_count_that_disagrees_with_reg6(
         self, exported_pair: tuple[Path, Path]
@@ -1561,6 +1672,102 @@ class TestGnlCommittedCostExport:
         records = read_mapcut(output_dir / "mapcut.rv0").cost_records
         assert [record[5] for record in records] == [588.0, 1008.0, 0.0]
         assert all(record[1:5] == (0.0, 0.0, 0.0, 0.0) for record in records)
+
+
+_SIGNALLED = "dessem-fcf-gnl-signalled-cost-exported"
+
+
+class TestGnlSignalledCostExport:
+    """Reg 10's signalled GNL cost prices infofcf.dat's GTERF past the study."""
+
+    def test_the_last_stage_prices_gterf_over_the_second_month(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir, synthetic_inputs, lambda _scenario, thermal: thermal + 0.5
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        records = read_mapcut(output_dir / "mapcut.rv0").cost_records
+        # The study ends on 2026-01-22: February holds no delivery, March is priced whole.
+        march = (100.5 * 200.0 + 102.5 * 300.0) * 730.5 / 1000
+        march *= 1.12 ** (-14 / 365.25)
+        assert [record[4] for record in records] == pytest.approx(
+            [0.0, 0.0, march], rel=1e-12
+        )
+        [signalled] = _with_code(diagnostics, _SIGNALLED)
+        assert signalled.severity is dx.Severity.INFO
+        assert signalled.title == "GNL signalled cost exported (2)"
+        assert signalled.table is not None
+        assert signalled.table.columns == [
+            "Stage",
+            "Month",
+            "Hours",
+            "GNL plants",
+            "Discount factor",
+            "10³ R$",
+        ]
+        assert [row[:3] for row in signalled.table.rows] == [
+            [0, "2026-02", 730.5],
+            [2, "2026-03", 730.5],
+        ]
+        assert (
+            signalled.table.rows[0][3]
+            == "86 GNL_A: 100.5 MW x 0, 87 GNL_B: 102.5 MW x 0"
+        )
+        assert (
+            signalled.table.rows[1][3]
+            == "86 GNL_A: 100.5 MW x 1, 87 GNL_B: 102.5 MW x 1"
+        )
+        assert signalled.table.rows[1][5] == records[2][4]
+        wording = json.dumps(signalled.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+
+    def test_an_export_without_a_simulation_reports_no_signalled_cost(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        records = read_mapcut(output_dir / "mapcut.rv0").cost_records
+        assert [record[4] for record in records] == [0.0, 0.0, 0.0]
+        assert _with_code(diagnostics, _SIGNALLED) == []
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert _SIGNALLED_ZERO_NOTE in unwritten.notes
+
+    def test_a_cortesh_without_the_second_month_is_refused(
+        self, gnl_case_dir: Path, gnl_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        source = replace(
+            gnl_source,
+            patamar_fractions={
+                key: shares
+                for key, shares in PATAMAR_FRACTIONS.items()
+                if key != (2026, 3)
+            },
+        )
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, source, tmp_path / "dessem_fcf", _GnlScenario()
+        )
+
+        assert result != 0
+        assert "second month after the study" in json.dumps(
+            [d.to_dict() for d in diagnostics]
+        )
 
 
 class TestGnlCommittedCostDiagnostic:
@@ -1717,7 +1924,10 @@ class TestCrossCheckIntegration:
         assert mapcut.with_suffix(".rv0.rejected").exists()
 
     def test_cross_check_refuses_later_node_gnl(
-        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
     ) -> None:
         output_dir = tmp_path / "dessem_fcf"
         with patch(
@@ -1959,7 +2169,7 @@ class TestExportFindings:
         assert zeros.title == "mapcut.rv0 fields written as zeros"
         assert zeros.table is not None
         assert zeros.table.rows[0] == ["records 4-17", "physical hydro data", "P1"]
-        assert [row[2] for row in zeros.table.rows[1:]] == ["P11"] * 4
+        assert [row[2] for row in zeros.table.rows[1:]] == ["P11"] * 3
         assert {row[0] for row in zeros.table.rows[1:]} == {
             "reg 10, one record per stage"
         }
@@ -1968,6 +2178,7 @@ class TestExportFindings:
     def test_the_zero_cost_parcels_are_reg_10s_other_fields(self) -> None:
         assert set(_ZERO_COST_PARCELS) == set(COST_FIELDS) - {
             "taxa_desconto",
+            "geracao_termica_minima_sinalizada_gnl",
             "geracao_termica_minima_gerada_gnl",
         }
 
@@ -2017,7 +2228,10 @@ class TestExportFindings:
         assert (output_dir / "mapcut.rv0.rejected").exists()
 
     def test_an_unwritable_failure_manifest_is_reported(
-        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
     ) -> None:
         from novomodelo_bridge.dessem.exporters.fcf.core.reader import PolicyFormatError
 
@@ -2525,3 +2739,1134 @@ class TestStageMinimumRhs:
         assert result == 1
         [failed] = _with_code(list(diagnostics), "dessem-fcf-export-failed")
         assert f"stage {stage}" in failed.summary
+
+
+def _price_every_bus_at(case_dir: Path, spot_price: float) -> None:
+    buses = case_dir / "output" / "simulation" / "buses"
+    for path in buses.glob("scenario_id=*/data.parquet"):
+        table = pq.read_table(path)
+        column = table.schema.get_field_index("spot_price")
+        prices = pa.array([spot_price] * table.num_rows)
+        pq.write_table(table.set_column(column, "spot_price", prices), path)
+
+
+class TestInfofcfPlanning:
+    """The infofcf.dat is assembled before anything is written."""
+
+    def test_phases_are_reported_in_label_order(
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        phases: list[str] = []
+
+        result, _ = _run_export_on_policy(
+            synthetic_case_dir,
+            synthetic_source,
+            tmp_path / "dessem_fcf",
+            _make_pools_dict(),
+            _make_manifest(),
+            emit_audit_csv=True,
+            on_phase=phases.append,
+        )
+
+        assert result == 0
+        assert phases == list(EXPORT_PHASE_LABELS)
+
+    def test_too_wide_value_refuses_the_export_before_any_write(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _price_every_bus_at(simulated_case_dir, 1e8)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 1
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: assemble infofcf.dat"]
+        assert "BENFUT" in failed.summary
+        assert not (output_dir / "mapcut.rv0").exists()
+        assert not (output_dir / "cortdeco.rv0").exists()
+
+
+_INFOFCF_UNWRITTEN = "dessem-fcf-infofcf-unwritten"
+_SIGNALLED_ZERO_NOTE = (
+    "Reg 10 of mapcut holds 0.0 for the signalled GNL generation in every "
+    "stage, since the simulation's GNL decisions price it."
+)
+
+
+def _corrupt_bus_partition(case_dir: Path) -> None:
+    write_corrupt_sim_parquet(case_dir / "output", "buses")
+
+
+def _drop_first_bus_row(case_dir: Path) -> dict[str, Any]:
+    path = case_dir / "output" / "simulation" / "buses" / "scenario_id=0001"
+    path = path / "data.parquet"
+    table = pq.read_table(path)
+    pq.write_table(table.slice(1), path)
+    return table.slice(0, 1).to_pylist()[0]
+
+
+def _earlier_infofcf(output_dir: Path) -> Path:
+    output_dir.mkdir()
+    earlier = output_dir / "infofcf.dat"
+    earlier.write_bytes(b"earlier")
+    return earlier
+
+
+class TestInfofcfUnwritten:
+    """An export without a usable simulation writes the pair and no infofcf.dat."""
+
+    @pytest.mark.parametrize(
+        ("case_fixture", "damage", "problem"),
+        [
+            pytest.param(
+                "synthetic_case_dir",
+                None,
+                "the case has no output/simulation directory",
+                id="absent",
+            ),
+            pytest.param(
+                "simulated_case_dir",
+                _corrupt_bus_partition,
+                "output/simulation could not be read",
+                id="unreadable",
+            ),
+        ],
+    )
+    def test_missing_simulation_writes_the_pair_only(
+        self,
+        request: pytest.FixtureRequest,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        case_fixture: str,
+        damage: Callable[[Path], None] | None,
+        problem: str,
+    ) -> None:
+        case_dir: Path = request.getfixturevalue(case_fixture)
+        if damage is not None:
+            damage(case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            case_dir, synthetic_source, output_dir, _make_pools_dict(), _make_manifest()
+        )
+
+        assert result == 0
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.severity is dx.Severity.WARNING
+        assert unwritten.category == "FCF export"
+        assert unwritten.title == "infofcf.dat and ptoper.dat not written"
+        assert (
+            "mapcut.rv0 and cortdeco.rv0 without infofcf.dat and ptoper.dat"
+            in unwritten.summary
+        )
+        assert "FCFFIX GTERF, BENFUT or PTOPER" in unwritten.summary
+        [note, signalled_note] = unwritten.notes
+        assert note.startswith(problem)
+        assert signalled_note == _SIGNALLED_ZERO_NOTE
+        assert [
+            record[4] for record in read_mapcut(output_dir / "mapcut.rv0").cost_records
+        ] == [0.0] * 3
+        assert unwritten.table is None
+        assert unwritten.remediation is None
+        wording = json.dumps(unwritten.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+        assert "report" not in f"{unwritten.title} {unwritten.summary}"
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "ok"
+        assert "infofcf" not in manifest["outputs"]
+        assert "ptoper" not in manifest["outputs"]
+
+    def test_incomplete_simulation_writes_the_pair_only(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        removed = _drop_first_bus_row(simulated_case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert not (output_dir / "infofcf.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.title == "infofcf.dat and ptoper.dat not written (1)"
+        assert unwritten.notes == [_SIGNALLED_ZERO_NOTE]
+        assert unwritten.table is not None
+        assert unwritten.table.columns == [
+            "File",
+            "Entity ID",
+            "Stage",
+            "Block",
+            "Scenarios without a value",
+        ]
+        assert unwritten.table.rows == [
+            [
+                "output/simulation/buses",
+                removed["bus_id"],
+                removed["stage_id"],
+                removed["block_id"],
+                "1",
+            ]
+        ]
+        assert unwritten.table.caption == "Stage and block ids are 0-based."
+
+    def test_force_deletes_an_earlier_infofcf_before_the_pair(
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_infofcf(output_dir)
+        seen: list[bool] = []
+
+        def spy(header: MapcutHeader, path: Path) -> int:
+            seen.append(earlier.exists())
+            return write_mapcut(header, path)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_mapcut",
+            side_effect=spy,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                synthetic_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 0
+        assert seen == [False]
+        assert not earlier.exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.notes[-1] == (
+            "An earlier infofcf.dat in the output directory was deleted so that "
+            "it is not read with the new pair."
+        )
+
+    def test_rejected_pair_leaves_no_infofcf(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_infofcf(output_dir)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.cross_check_pair",
+            side_effect=LayoutError("read-back mismatch"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0.rejected").exists()
+        assert (output_dir / "cortdeco.rv0.rejected").exists()
+        assert not earlier.exists()
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes[-1] == (
+            "An earlier infofcf.dat in the output directory was deleted so that "
+            "it is not read with the new pair."
+        )
+
+    def test_failed_deletion_keeps_the_earlier_pair(
+        self,
+        synthetic_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_infofcf(output_dir)
+        (output_dir / "mapcut.rv0").write_bytes(b"earlier mapcut")
+        unlink = Path.unlink
+
+        def refuse_earlier(path: Path, missing_ok: bool = False) -> None:
+            if path == earlier:
+                raise PermissionError("denied")
+            unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", refuse_earlier)
+
+        result, diagnostics = _run_export_on_policy(
+            synthetic_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 1
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: write mapcut"]
+        assert (output_dir / "mapcut.rv0").read_bytes() == b"earlier mapcut"
+        assert not (output_dir / "mapcut.rv0.rejected").exists()
+        assert earlier.exists()
+
+
+_MAPCUT_ZEROS = "dessem-fcf-mapcut-fields-zero"
+_GNL_VARIES = "dessem-fcf-gnl-generation-varies"
+
+
+def _generate_gnl_at(case_dir: Path, megawatts: dict[int, float]) -> None:
+    """Set every GNL generation of each scenario to its value in *megawatts*."""
+    thermals = case_dir / "output" / "simulation" / "thermals"
+    for scenario, value in megawatts.items():
+        path = thermals / f"scenario_id={scenario:04d}" / "data.parquet"
+        table = pq.read_table(path)
+        column = table.schema.get_field_index("generation_mw")
+        generation = pa.array([value] * table.num_rows)
+        pq.write_table(table.set_column(column, "generation_mw", generation), path)
+
+
+def _read_back_with_changed_benfut(data: bytes) -> InfofcfContent:
+    content = read_infofcf(data)
+    first, *others = content.benfut
+    return replace(content, benfut=(first._replace(cmo=first.cmo + 1.0), *others))
+
+
+def _read_back_unparseable(data: bytes) -> InfofcfContent:
+    raise LayoutError("a record that does not read")
+
+
+def _exported_manifest(output_dir: Path) -> dict[str, Any]:
+    manifest: dict[str, Any] = json.loads(
+        (output_dir / "export_manifest.json").read_text(encoding="utf-8")
+    )
+    return manifest
+
+
+class TestInfofcfWritten:
+    """infofcf.dat is written after the pair is validated and its diagnostics are out."""
+
+    def test_complete_simulation_writes_infofcf(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
+        assert content.sisgnl == (Sisgnl(1, 3, 3),)
+        assert (
+            tuple(record.hours for record in content.durpat) == _FEBRUARY_DURPAT_HOURS
+        )
+        assert [record.mw for record in content.gterf] == [0.0, 0.0, 0.0]
+        assert len(content.benfut) == 15
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "ok"
+        assert manifest["outputs"]["infofcf"] == str(output_dir / "infofcf.dat")
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+
+    def test_a_case_numbered_by_position_carries_the_sb_codes_of_its_buses(
+        self,
+        synthetic_case_dir: Path,
+        synthetic_inputs: CaseInputs,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+    ) -> None:
+        position = {1: 0, 2: 1, 3: 2, 4: 3, 11: 4, 6: 5}
+        system_dir = synthetic_case_dir / "system"
+        buses = json.loads((system_dir / "buses.json").read_text(encoding="utf-8"))
+        for bus in buses["buses"]:
+            bus["id"] = position[bus["id"]]
+        (system_dir / "buses.json").write_text(json.dumps(buses), encoding="utf-8")
+        thermals_path = system_dir / "thermals.json"
+        thermals = json.loads(thermals_path.read_text(encoding="utf-8"))
+        for thermal in thermals["thermals"]:
+            thermal["bus_id"] = position[thermal["bus_id"]]
+        thermals_path.write_text(json.dumps(thermals), encoding="utf-8")
+        write_infofcf_simulation(
+            synthetic_case_dir,
+            scenarios=(0,),
+            stage_blocks={
+                s.id: [(b.id, b.hours) for b in s.blocks]
+                for s in synthetic_inputs.stages
+            },
+            bus_ids=sorted(position.values()),
+            gnl_thermal_ids=[100],
+            spot_price=lambda _scenario, _stage, _block, bus: 100.0 + bus,
+            generation=lambda _scenario, _stage, _block, _thermal: 50.0,
+            probabilities=(1.0,),
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, _ = _run_export_on_policy(
+            synthetic_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
+        assert content.sisgnl == (Sisgnl(1, 3, 3),)
+        assert {(b.submarket, b.cmo) for b in content.benfut if b.stage == 1} == {
+            (1, 100.0),
+            (2, 101.0),
+            (3, 102.0),
+            (4, 103.0),
+            (11, 104.0),
+        }
+
+    def test_pair_is_identical_with_and_without_simulation(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        with_simulation = tmp_path / "with_simulation"
+        without_simulation = tmp_path / "without_simulation"
+
+        result, _ = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            with_simulation,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+        assert result == 0
+        shutil.rmtree(simulated_case_dir / "output" / "simulation")
+        result, _ = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            without_simulation,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+        assert result == 0
+
+        assert (with_simulation / "infofcf.dat").exists()
+        assert (with_simulation / "ptoper.dat").exists()
+        assert not (without_simulation / "infofcf.dat").exists()
+        assert not (without_simulation / "ptoper.dat").exists()
+        for name in ("mapcut.rv0", "cortdeco.rv0"):
+            assert (with_simulation / name).read_bytes() == (
+                without_simulation / name
+            ).read_bytes()
+
+    @pytest.mark.parametrize(
+        "read_back",
+        [
+            pytest.param(_read_back_with_changed_benfut, id="changed_value"),
+            pytest.param(_read_back_unparseable, id="unparseable"),
+        ],
+    )
+    def test_read_back_mismatch_keeps_the_pair(
+        self,
+        simulated_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        read_back: Callable[[bytes], InfofcfContent],
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.core.infofcf_writer.read_infofcf",
+            side_effect=read_back,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert (output_dir / "infofcf.dat.rejected").exists()
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        assert sorted(p.name for p in output_dir.glob("*.rejected")) == [
+            "infofcf.dat.rejected"
+        ]
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "write infofcf.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.severity is dx.Severity.ERROR
+        assert failed.notes == [
+            "Failed step: write infofcf.dat",
+            "infofcf.dat is kept as infofcf.dat.rejected, so DESSEM cannot read "
+            "it by mistake.",
+        ]
+        assert len(_with_code(diagnostics, _MAPCUT_ZEROS)) == 1
+
+    def test_disk_error_keeps_the_pair(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_infofcf",
+            side_effect=OSError("no space left on device"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert list(output_dir.glob("infofcf.dat*")) == []
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "write infofcf.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: write infofcf.dat"]
+        assert "infofcf.dat.rejected" not in json.dumps(failed.to_dict())
+        assert len(_with_code(diagnostics, _MAPCUT_ZEROS)) == 1
+
+    def test_gterf_carries_the_decision_for_the_delivery_the_cuts_price(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir, synthetic_inputs, lambda _scenario, thermal: thermal + 0.5
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        content = read_infofcf((output_dir / "infofcf.dat").read_bytes())
+        assert [(g.plant_code, g.block, g.mw) for g in content.gterf] == [
+            (code, block, mw)
+            for code, mw in ((86, 100.5), (87, 102.5))
+            for block in (1, 2, 3)
+        ]
+        mapcut, _ = cross_check_pair(
+            output_dir / "mapcut.rv0", output_dir / "cortdeco.rv0"
+        )
+        assert mapcut.gnl_trailing_block[::2] == FEBRUARY_BLOCK_HOURS
+        assert tuple(d.hours for d in content.durpat) == (
+            _FEBRUARY_DURPAT_HOURS * len(content.sisgnl)
+        )
+        assert _with_code(diagnostics, _GNL_VARIES) == []
+
+    def test_a_missing_lane_leaves_infofcf_unwritten(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir, synthetic_inputs, lambda *_: 350.0, lanes_of=(100,)
+        )
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, output_dir, _GnlScenario()
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.table is not None
+        assert unwritten.table.rows == [
+            ["output/simulation/anticipated_lanes", 102, 0, "-", "0, 1"]
+        ]
+
+    def test_varying_decision_warns_with_min_and_max(
+        self,
+        gnl_case_dir: Path,
+        gnl_source: SourceDeck,
+        synthetic_inputs: CaseInputs,
+        tmp_path: Path,
+    ) -> None:
+        _simulate_gnl_case(
+            gnl_case_dir,
+            synthetic_inputs,
+            lambda scenario, thermal: 10.0 + 10.0 * scenario if thermal == 100 else 5.0,
+        )
+
+        result, diagnostics = _export_gnl(
+            gnl_case_dir, gnl_source, tmp_path / "varying", _GnlScenario()
+        )
+
+        assert result == 0
+        [varies] = _with_code(diagnostics, _GNL_VARIES)
+        assert varies.severity is dx.Severity.WARNING
+        assert varies.category == "FCF export"
+        assert varies.title == "GNL generation varies across scenarios (1)"
+        assert varies.remediation is None
+        assert varies.table is not None
+        assert varies.table.columns == [
+            "Code",
+            "Name",
+            "Delivery",
+            "Mean (MW)",
+            "Min (MW)",
+            "Max (MW)",
+        ]
+        assert varies.table.rows == [
+            [86, "GNL_A", "2026-03-05 to 2026-03-12", "15.00", "10.00", "20.00"]
+        ]
+        wording = json.dumps(varies.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+
+    def test_generation_varying_after_the_first_stage_does_not_warn(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 20.0})
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            tmp_path / "varying",
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert _with_code(diagnostics, _GNL_VARIES) == []
+
+
+#: The delivery `_GNL_SLOTS` prices for both GNL plants of `gnl_case_dir`.
+_GNL_DELIVERY = (date(2026, 3, 5), date(2026, 3, 12))
+
+
+def _simulate_gnl_case(
+    case_dir: Path,
+    inputs: CaseInputs,
+    decision: Callable[[int, int], float],
+    lanes_of: Sequence[int] = (100, 102),
+) -> None:
+    """Give `gnl_case_dir` a simulation of two equiprobable scenarios whose
+    first stage decides *decision* MW for each plant of *lanes_of*."""
+    write_infofcf_simulation(
+        case_dir,
+        scenarios=(0, 1),
+        stage_blocks={s.id: [(b.id, b.hours) for b in s.blocks] for s in inputs.stages},
+        bus_ids=[bus.id for bus in inputs.buses],
+        gnl_thermal_ids=[100, 102],
+        spot_price=lambda *_: 100.0,
+        generation=lambda *_: 50.0,
+        probabilities=(0.5, 0.5),
+        lanes=[(thermal, *_GNL_DELIVERY) for thermal in lanes_of],
+        decision=decision,
+    )
+
+
+_PTOPER_VARIES = "dessem-fcf-ptoper-generation-varies"
+_PTOPER_REMOVED = "dessem-fcf-ptoper-removed"
+_STALE_PTOPER_NOTE = (
+    "An earlier ptoper.dat in the output directory was deleted so that it is "
+    "not read with the new pair."
+)
+# The synthetic stage 0 starts on 2026-01-01 with blocks of 24, 72 and 72 h that
+# generate 50, 55 and 60 MW: (50 * 24 + 55 * 72 + 60 * 72) / 168.
+_STAGE_ZERO_MEAN_MW = 56.43
+
+
+def _earlier_ptoper(output_dir: Path) -> Path:
+    output_dir.mkdir()
+    earlier = output_dir / "ptoper.dat"
+    earlier.write_bytes(b"earlier")
+    return earlier
+
+
+def _read_back_with_other_value(data: bytes) -> tuple[Ptoper, ...]:
+    return (Ptoper(86, 1, 0.0),)
+
+
+def _read_back_unparseable_ptoper(data: bytes) -> tuple[Ptoper, ...]:
+    raise LayoutError("a record that does not read")
+
+
+def _drop_stage_zero_gnl_rows(case_dir: Path) -> None:
+    path = case_dir / "output" / "simulation" / "thermals" / "scenario_id=0001"
+    path = path / "data.parquet"
+    table = pq.read_table(path)
+    keep = [stage != 0 for stage in table["stage_id"].to_pylist()]
+    pq.write_table(table.filter(pa.array(keep)), path)
+
+
+class TestPtoperWritten:
+    """ptoper.dat is written beside infofcf.dat, or not at all."""
+
+    def test_complete_simulation_writes_ptoper(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        data = (output_dir / "ptoper.dat").read_bytes()
+        assert read_ptoper(data) == (Ptoper(86, 1, _STAGE_ZERO_MEAN_MW),)
+        assert data.endswith(b"F" + b" " * 12 + b"56.43")
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "ok"
+        assert manifest["outputs"]["ptoper"] == str(output_dir / "ptoper.dat")
+        assert (output_dir / "infofcf.dat").exists()
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+        assert list(output_dir.glob("ptoper.dat.*")) == []
+
+    def test_the_protected_outputs_are_the_files_an_export_writes_beside_its_csvs(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, _ = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+            emit_audit_csv=True,
+        )
+
+        assert result == 0
+        protected = protected_output_paths(output_dir, synthetic_source.revision)
+        assert [path.name for path in protected] == [
+            f"mapcut.{synthetic_source.revision}",
+            f"cortdeco.{synthetic_source.revision}",
+            "infofcf.dat",
+            "ptoper.dat",
+            "export_manifest.json",
+        ]
+        assert {path for path in output_dir.iterdir() if path.is_file()} == set(
+            protected
+        )
+
+    def test_blocks_that_generate_differently_warn_with_min_and_max(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            tmp_path / "dessem_fcf",
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        [varies] = _with_code(diagnostics, _PTOPER_VARIES)
+        assert varies.severity is dx.Severity.WARNING
+        assert varies.category == "FCF export"
+        assert varies.title == "GNL generation varies over the first study stage (1)"
+        assert "DESSEM sees one value" in varies.summary
+        assert varies.remediation is None
+        assert varies.table is not None
+        assert varies.table.columns == [
+            "Code",
+            "Name",
+            "Mean (MW)",
+            "Min (MW)",
+            "Max (MW)",
+        ]
+        assert varies.table.rows == [[86, "GNL_A", "56.43", "50.00", "60.00"]]
+        assert varies.table.caption is None
+        wording = json.dumps(varies.to_dict())
+        assert [token for token in _REPOSITORY_TOKENS if token in wording] == []
+
+    def test_equal_generation_writes_ptoper_without_a_warning(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _generate_gnl_at(simulated_case_dir, {0: 10.0, 1: 10.0})
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+        data = (output_dir / "ptoper.dat").read_bytes()
+        assert read_ptoper(data) == (Ptoper(86, 1, 10.0),)
+        assert data.endswith(b"F" + b" " * 14 + b"10.")
+
+    def test_unusable_simulation_leaves_both_files_unwritten(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _corrupt_bus_partition(simulated_case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.title == "infofcf.dat and ptoper.dat not written"
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+        assert "ptoper" not in _exported_manifest(output_dir)["outputs"]
+
+    def test_gnl_rows_missing_at_the_first_stage_leave_both_files_unwritten(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _drop_stage_zero_gnl_rows(simulated_case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.table is not None
+        assert unwritten.table.rows == [
+            ["output/simulation/thermals", 100, 0, block, "1"] for block in range(3)
+        ]
+
+    def test_negative_first_stage_mean_leaves_both_files_unwritten(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _generate_gnl_at(simulated_case_dir, {0: -5.0, 1: -5.0})
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            synthetic_source,
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert (
+            "GNL plant 86 (GNL_A) has a negative mean generation of -5.00 MW in "
+            "the first study stage"
+        ) in unwritten.notes
+
+    def test_force_deletes_an_earlier_ptoper_before_the_pair(
+        self, synthetic_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_ptoper(output_dir)
+        seen: list[bool] = []
+
+        def spy(header: MapcutHeader, path: Path) -> int:
+            seen.append(earlier.exists())
+            return write_mapcut(header, path)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_mapcut",
+            side_effect=spy,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                synthetic_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 0
+        assert seen == [False]
+        assert not earlier.exists()
+        [unwritten] = _with_code(diagnostics, _INFOFCF_UNWRITTEN)
+        assert unwritten.notes[-1] == _STALE_PTOPER_NOTE
+
+    def test_rejected_pair_leaves_no_ptoper(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_ptoper(output_dir)
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.cross_check_pair",
+            side_effect=LayoutError("read-back mismatch"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert not earlier.exists()
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes[-1] == _STALE_PTOPER_NOTE
+
+    @pytest.mark.parametrize(
+        "read_back",
+        [
+            pytest.param(_read_back_with_other_value, id="changed_value"),
+            pytest.param(_read_back_unparseable_ptoper, id="unparseable"),
+        ],
+    )
+    def test_failed_ptoper_read_back_keeps_the_pair_and_infofcf(
+        self,
+        simulated_case_dir: Path,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        read_back: Callable[[bytes], tuple[Ptoper, ...]],
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.core.ptoper_writer.read_ptoper",
+            side_effect=read_back,
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "mapcut.rv0").exists()
+        assert (output_dir / "cortdeco.rv0").exists()
+        assert (output_dir / "infofcf.dat").exists()
+        assert (output_dir / "ptoper.dat.rejected").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        assert sorted(p.name for p in output_dir.glob("*.rejected")) == [
+            "ptoper.dat.rejected"
+        ]
+        manifest = _exported_manifest(output_dir)
+        assert manifest["status"] == "failed"
+        assert manifest["failed_step"] == "write ptoper.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.severity is dx.Severity.ERROR
+        assert failed.notes == [
+            "Failed step: write ptoper.dat",
+            "ptoper.dat is kept as ptoper.dat.rejected, so DESSEM cannot read "
+            "it by mistake.",
+        ]
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+
+    def test_ptoper_oserror_leaves_no_ptoper_file(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        output_dir = tmp_path / "dessem_fcf"
+
+        with patch(
+            "novomodelo_bridge.dessem.exporters.fcf.pipeline.write_ptoper",
+            side_effect=OSError("no space left on device"),
+        ):
+            result, diagnostics = _run_export_on_policy(
+                simulated_case_dir,
+                synthetic_source,
+                output_dir,
+                _make_pools_dict(),
+                _make_manifest(),
+            )
+
+        assert result == 1
+        assert (output_dir / "infofcf.dat").exists()
+        assert list(output_dir.glob("ptoper.dat*")) == []
+        manifest = _exported_manifest(output_dir)
+        assert manifest["failed_step"] == "write ptoper.dat"
+        [failed] = _with_code(diagnostics, "dessem-fcf-export-failed")
+        assert failed.notes == ["Failed step: write ptoper.dat"]
+        assert "ptoper.dat.rejected" not in json.dumps(failed.to_dict())
+
+    def test_case_without_gnl_plants_writes_infofcf_and_no_ptoper(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _rewrite_gnl_lead(simulated_case_dir, None)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            replace(synthetic_source, gnl_thermals=()),
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert (output_dir / "infofcf.dat").exists()
+        assert not (output_dir / "ptoper.dat").exists()
+        manifest = _exported_manifest(output_dir)
+        assert "infofcf" in manifest["outputs"]
+        assert "ptoper" not in manifest["outputs"]
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+        assert _with_code(diagnostics, _PTOPER_VARIES) == []
+        assert _with_code(diagnostics, _PTOPER_REMOVED) == []
+
+    def test_case_without_gnl_plants_reports_the_earlier_ptoper_it_deleted(
+        self, simulated_case_dir: Path, synthetic_source: SourceDeck, tmp_path: Path
+    ) -> None:
+        _rewrite_gnl_lead(simulated_case_dir, None)
+        output_dir = tmp_path / "dessem_fcf"
+        earlier = _earlier_ptoper(output_dir)
+
+        result, diagnostics = _run_export_on_policy(
+            simulated_case_dir,
+            replace(synthetic_source, gnl_thermals=()),
+            output_dir,
+            _make_pools_dict(),
+            _make_manifest(),
+        )
+
+        assert result == 0
+        assert not earlier.exists()
+        assert (output_dir / "infofcf.dat").exists()
+        assert _with_code(diagnostics, _INFOFCF_UNWRITTEN) == []
+        [removed] = _with_code(diagnostics, _PTOPER_REMOVED)
+        assert removed.severity is dx.Severity.INFO
+        assert removed.title == "Earlier ptoper.dat deleted"
+        assert "--force" in removed.summary
+        assert "no GNL plant" in removed.summary
+
+
+def _delete_scenario_summary(case_dir: Path) -> None:
+    (case_dir / "output" / "simulation" / "scenario_summary.parquet").unlink()
+
+
+def _mark_simulation_failed(case_dir: Path) -> None:
+    metadata = case_dir / "output" / "simulation" / "metadata.json"
+    metadata.write_text(
+        json.dumps({"status": "failed", "scenarios": {"failed": 0}}), encoding="utf-8"
+    )
+
+
+def _rewrite_bus_rows(
+    case_dir: Path, rewrite: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    output = case_dir / "output"
+    for partition in sorted(
+        (output / "simulation" / "buses").glob("scenario_id=*/data.parquet")
+    ):
+        scenario = int(partition.parent.name.removeprefix("scenario_id="))
+        rows = pq.read_table(partition).to_pylist()
+        write_sim_entity_partition(
+            output, "buses", scenario, [rewrite(row) for row in rows]
+        )
+
+
+def _price_as_text(case_dir: Path) -> None:
+    _rewrite_bus_rows(case_dir, lambda row: {**row, "spot_price": "n/a"})
+
+
+def _drop_price_columns(case_dir: Path) -> None:
+    _rewrite_bus_rows(
+        case_dir,
+        lambda row: {
+            name: value for name, value in row.items() if name != "spot_price"
+        },
+    )
+
+
+class TestExportDiagnostics:
+    """No export emits a report diagnostic: the simulation is checked for completeness before the weights and means are read."""
+
+    @pytest.mark.parametrize(
+        ("case_fixture", "damage", "written"),
+        [
+            pytest.param("simulated_case_dir", None, True, id="complete"),
+            pytest.param("synthetic_case_dir", None, False, id="absent"),
+            pytest.param(
+                "simulated_case_dir", _corrupt_bus_partition, False, id="unreadable"
+            ),
+            pytest.param("simulated_case_dir", _price_as_text, False, id="wrong_type"),
+            pytest.param(
+                "simulated_case_dir",
+                _delete_scenario_summary,
+                False,
+                id="no_summary",
+            ),
+            pytest.param(
+                "simulated_case_dir",
+                _drop_price_columns,
+                False,
+                id="no_price_columns",
+            ),
+            pytest.param(
+                "simulated_case_dir", _drop_first_bus_row, False, id="missing_row"
+            ),
+            pytest.param(
+                "simulated_case_dir",
+                _mark_simulation_failed,
+                False,
+                id="failed_status",
+            ),
+        ],
+    )
+    def test_export_emits_no_report_diagnostic(
+        self,
+        request: pytest.FixtureRequest,
+        synthetic_source: SourceDeck,
+        tmp_path: Path,
+        case_fixture: str,
+        damage: Callable[[Path], object] | None,
+        written: bool,
+    ) -> None:
+        case_dir: Path = request.getfixturevalue(case_fixture)
+        if damage is not None:
+            damage(case_dir)
+        output_dir = tmp_path / "dessem_fcf"
+
+        result, diagnostics = _run_export_on_policy(
+            case_dir, synthetic_source, output_dir, _make_pools_dict(), _make_manifest()
+        )
+
+        assert result == 0
+        assert [
+            d.code
+            for d in diagnostics
+            if d.code == "scenario-probabilities-missing"
+            or d.code.startswith("report-")
+        ] == []
+        assert (output_dir / "infofcf.dat").exists() is written
+        assert (output_dir / "ptoper.dat").exists() is written
+        assert len(_with_code(diagnostics, _INFOFCF_UNWRITTEN)) == (0 if written else 1)

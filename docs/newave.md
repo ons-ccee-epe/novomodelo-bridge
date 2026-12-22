@@ -129,7 +129,11 @@ the same output.
   NEWAVE's fictitious accounting plants are also removed. They are identified structurally, as a zero-productivity plant
   sharing its inflow gauge with a generating plant, rather than by the `FICT.`
   name prefix, so a cascade reduced to a subset of plants still classifies
-  correctly. Cascade links that ran through a removed plant are rewired to the
+  correctly. The rule covers future plants that fill their dead volume too, so
+  the fictitious twin of such a plant stays out of the case. When `exph.dat`
+  gives the twin a filling but the real plant only machines, both stay out, the
+  inflow of their gauge goes to the next plant downstream, and a warning lists
+  the pair. Cascade links that ran through a removed plant are rewired to the
   next real plant downstream, preserving the water-balance topology.
 - **Plants under expansion.** An `EE` plant operates from the first stage at
   the machine configuration `modif.dat` declares for the study start, and
@@ -269,7 +273,9 @@ the same output.
   converts.
 - **Stochastic data.** Historical inflows (`vazoes.dat`, `vazpast.dat`), load
   (`sistema.dat`, `c_adic.dat`), and block factors (`patamar.dat`) are written
-  under `scenarios/`, stage-varying tables as Parquet.
+  under `scenarios/`, stage-varying tables as Parquet. The conversion stops when
+  `vazpast.dat` has a blank or unreadable month at a posto the converted plants
+  use, and names the posto and the month.
 - **Inflow model fit years.** Novomodelo fits the inflow model on the years
   `confhd.dat` gives the plants (INIC.HIST to FIM HIST). It fits every plant
   on one window, so the converter refuses a deck whose converted plants give
@@ -280,12 +286,11 @@ the same output.
 - **Inflow noise.** NEWAVE draws the noise of its synthetic inflow series
   from a three-parameter lognormal distribution, and the converted
   `config.json` selects it where Novomodelo's default is the normal
-  distribution. A deck that trains and then simulates the historical series
-  (`tipo_simulacao_final` 2) keeps the normal noise, because Novomodelo
-  refuses the lognormal with a historical simulation: `convert newave` warns
-  that the results differ. A deterministic deck, or a simulation-only run on
-  the historical series, draws no noise and keeps the default without a
-  warning. `novomodelo validate` warns about each plant whose seasonal mean
+  distribution, also for a deck that trains and then simulates the historical
+  series (`tipo_simulacao_final` 2): Novomodelo trains on the lognormal noise
+  and simulates the inflows of the history. A deterministic deck, or a
+  simulation-only run on the historical series, draws no noise and keeps the
+  default. `novomodelo validate` warns about each plant whose seasonal mean
   inflow is zero or negative, which falls back to the normal noise.
 - **Historical final simulation.** A deck whose final simulation runs on the
   historical series (`tipo_simulacao_final` 2) simulates each start year of

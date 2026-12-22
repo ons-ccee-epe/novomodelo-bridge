@@ -19,6 +19,7 @@ from novomodelo_bridge.comparators.newave.operating_points import (
     compare_operating_points,
 )
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.calendar_months import month_hours
 from novomodelo_bridge.core.pandas_utils import as_float
 from novomodelo_bridge.newave.case import NewaveCase
 from novomodelo_bridge.newave.converters.hydro import read_cadastro
@@ -26,7 +27,6 @@ from novomodelo_bridge.newave.converters.hydro.reference_volumes import (
     initial_storage_hm3,
 )
 from novomodelo_bridge.newave.converters.temporal import block_fractions
-from novomodelo_bridge.newave.filling import month_hours
 
 _DECK = Path(__file__).resolve().parents[1] / "decks" / "newave_mini"
 _MODULE = "novomodelo_bridge.comparators.newave.operating_points"

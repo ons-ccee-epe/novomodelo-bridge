@@ -118,7 +118,7 @@ def _expansion_configs(
     configuration); the uncorrected ``case.hidr.cadastro`` holds the final one,
     less the machines dated after the transition, which never enter.
     """
-    exph_df = case.exph.expansoes if case.exph is not None else None
+    exph_df = case.exph_expansions
     if exph_df is None or exph_df.empty:
         return {}
     registry = case.hidr.cadastro

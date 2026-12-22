@@ -70,8 +70,8 @@ summary = "Parâmetros de treinamento e simulação do Novomodelo derivados dos 
     { file = "shist", item = "varredura" },
     { file = "shist", item = "anos_inicio_simulacoes" },
   ]
-  when = "somente quando o deck não é determinístico e a simulação final não é histórica"
-  how = "`lognormal_3p`, a lognormal de três parâmetros de onde o NEWAVE sorteia o ruído de afluência. Fica ausente, e vale o `normal` do Novomodelo, quando nada é sorteado (modo determinístico, ou `tipo_execucao` = 0 com simulação final histórica) e quando o treinamento é seguido de simulação final histórica (`tipo_simulacao_final` = 2), que o Novomodelo recusa combinar com `lognormal_3p`; só neste último caso a conversão emite um aviso."
+  when = "somente quando o deck sorteia ruído de afluência"
+  how = "`lognormal_3p`, a lognormal de três parâmetros de onde o NEWAVE sorteia o ruído de afluência, também quando o treinamento é seguido de simulação final histórica (`tipo_simulacao_final` = 2). Fica ausente, e vale o `normal` do Novomodelo, quando nada é sorteado: modo determinístico, ou `tipo_execucao` = 0 com simulação final histórica."
 
   [[output.field]]
   path = "simulation.enabled"
@@ -708,7 +708,7 @@ summary = "Condições de contorno por usina: o armazenamento inicial de cada us
     { file = "confhd", item = "usinas · codigo_usina_jusante" },
   ]
   when = "somente quando `vazpast.dat` está presente com dados de tendência"
-  how = "Vazão natural do posto convertida em incremental subtraindo, mês a mês, a vazão natural dos postos das usinas imediatamente a montante da usina na cascata de `codigo_usina_jusante`, cada posto uma vez. Usina no posto artificial (300) recebe 0 nos 12 meses, e um posto artificial a montante não é subtraído."
+  how = "Vazão natural do posto convertida em incremental subtraindo, mês a mês, a vazão natural dos postos das usinas imediatamente a montante da usina na cascata de `codigo_usina_jusante`, cada posto uma vez. Usina no posto artificial (300) recebe 0 nos 12 meses, e um posto artificial a montante não é subtraído. Um mês em branco ou ilegível em um posto usado interrompe a conversão."
 
   [[output.field]]
   path = "thermals"
@@ -1560,7 +1560,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "estacao_bombeamento", item = "codigo_usina_destino" },
   ]
   status = "derived"
-  how = "O próprio `codigo_usina` de cada usina ativa: `usina_existente` em `EX`/`EE` menos as fictícias (produtibilidade específica zero compartilhando o `posto` de uma usina geradora), mais as usinas NE com registro de enchimento em `exph.dat`. Com o switch de bombeamento ligado, usinas de origem ou destino de uma estação de bombeamento nunca são fictícias. Uma usina ativa de código 1000 ou maior interrompe a conversão: o caso convertido reserva os ids a partir de 1000 às usinas auxiliares de acoplamento."
+  how = "O próprio `codigo_usina` de cada usina ativa: `usina_existente` em `EX`/`EE` e usinas NE com registro de enchimento em `exph.dat`, menos as fictícias (produtibilidade específica zero compartilhando o `posto` de uma usina geradora desse conjunto; para uma NE em enchimento, também o de uma geradora NE que só tem máquinas em `exph.dat`). Com o switch de bombeamento ligado, usinas de origem ou destino de uma estação de bombeamento nunca são fictícias. Uma usina ativa de código 1000 ou maior interrompe a conversão: o caso convertido reserva os ids a partir de 1000 às usinas auxiliares de acoplamento."
 
   [[output.field]]
   path = "hydros[].name"
@@ -1587,7 +1587,7 @@ summary = "Uma entrada por usina hidrelétrica ativa de `confhd.dat` (em operaç
     { file = "exph", item = "data_inicio_enchimento" },
   ]
   status = "derived"
-  how = "Id Novomodelo da próxima usina real a jusante. A cadeia `codigo_usina_jusante` é percorrida de forma transparente através de usinas fictícias e NE/NC; quando o jusante é 0 mas uma usina fictícia compartilha o `posto` da usina, ela é tomada como elo implícito da cascata. Nulo quando a cascata termina no mar."
+  how = "Id Novomodelo da próxima usina real a jusante. A cadeia `codigo_usina_jusante` é percorrida de forma transparente através de usinas fictícias e NE/NC; quando o jusante é 0 mas uma usina fictícia, em operação ou NE em enchimento, compartilha o `posto` da usina, ela é tomada como elo implícito da cascata. Nulo quando a cascata termina no mar."
 
   [[output.field]]
   path = "hydros[].reservoir.min_storage_hm3"
@@ -2588,6 +2588,7 @@ reads = [
   { file = "dger" },
   { file = "hidr" },
   { file = "exph" },
+  { file = "estacao_bombeamento" },
 ]
 summary = "Histórico de vazões incrementais mensais de `vazoes.dat`, uma linha por usina e mês-calendário, de janeiro do primeiro ano do histórico até o mês anterior ao início do estudo. A largura da matriz (320 ou 600 postos) não é declarada em nenhum lugar do deck e vem do tamanho do arquivo, descartada a largura cujo histórico, contado a partir de `ano_inicial_historico`, terminaria depois do ano de início do estudo; um tamanho que ainda sirva às duas larguras é lido como 320, com aviso."
 
@@ -2622,7 +2623,7 @@ summary = "Histórico de vazões incrementais mensais de `vazoes.dat`, uma linha
     { file = "dger", item = "ano_inicio_estudo" },
     { file = "dger", item = "mes_inicio_estudo" },
   ]
-  how = "Vazão incremental (m³/s): vazão natural do posto menos a soma das vazões naturais dos postos das usinas imediatamente a montante da usina na cascata de `confhd.dat`, cada posto uma vez (usinas NE/NC no caminho são atravessadas; usinas NE com enchimento em `exph.dat` contam como nó da cascata). Usina no posto artificial (300), sem posto fluviométrico, tem vazão natural nula: recebe série zero, sem subtração, e um posto artificial a montante não é subtraído. A série é truncada no mês anterior ao início do estudo."
+  how = "Vazão incremental (m³/s): vazão natural do posto menos a soma das vazões naturais dos postos das usinas imediatamente a montante da usina na cascata de `confhd.dat`, cada posto uma vez (usinas NE/NC no caminho são atravessadas; usinas NE com enchimento em `exph.dat` contam como nó da cascata, salvo a fictícia cuja usina real só tem máquinas em `exph.dat`). Usina no posto artificial (300), sem posto fluviométrico, tem vazão natural nula: recebe série zero, sem subtração, e um posto artificial a montante não é subtraído. A série é truncada no mês anterior ao início do estudo."
 
 # ---------------------------------------------------------------------------
 # scenarios/load_seasonal_stats.parquet
@@ -3352,12 +3353,12 @@ note = "O bridge lê cerca de trinta campos (horizonte, aberturas, forwards, ite
 
 [[source]]
 file = "confhd"
-note = "Entram no caso as usinas em operação e não fictícias — `usina_existente` igual a `EX` ou a `EE` (existente em expansão) —, mais as usinas `NE` com registro de enchimento de volume morto em `exph.dat`. A usina `EE` opera desde o primeiro estágio e sua capacidade cresce conforme as máquinas de `exph.dat` entram. O flag `usina_modificada` (MODIF) liga o bloco da usina em `modif.dat`: só com 1 o bridge o aplica; com 0, ignora o bloco inteiro e avisa com `modif-block-skipped-unmodified-plant`."
+note = "Entram no caso as usinas em operação e não fictícias — `usina_existente` igual a `EX` ou a `EE` (existente em expansão) —, mais as usinas `NE` não fictícias com registro de enchimento de volume morto em `exph.dat`. A usina `EE` opera desde o primeiro estágio e sua capacidade cresce conforme as máquinas de `exph.dat` entram. O flag `usina_modificada` (MODIF) liga o bloco da usina em `modif.dat`: só com 1 o bridge o aplica; com 0, ignora o bloco inteiro e avisa com `modif-block-skipped-unmodified-plant`."
 
   [[source.item]]
   item = "usinas fictícias (produtibilidade_especifica = 0 no mesmo posto de uma usina geradora)"
   status = "deferred"
-  note = "Excluídas do mapa de ids com o diagnóstico `fictitious-plants-excluded`. São nós contábeis de cascata energética; o bridge preserva a topologia religando `downstream_id` à próxima usina real e somando a produtibilidade da cadeia fictícia à usina de montante."
+  note = "Excluídas do mapa de ids com o diagnóstico `fictitious-plants-excluded`, inclusive as `NE` em enchimento. Se a usina real do par só tem máquinas em `exph.dat`, as duas ficam de fora, a vazão do posto segue para a próxima usina a jusante e o aviso `fictitious-plant-twin-not-converted` lista o par. São nós contábeis de cascata energética; o bridge preserva a topologia religando `downstream_id` à próxima usina real e somando a produtibilidade da cadeia fictícia à usina de montante."
 
   [[source.item]]
   item = "usinas NE sem registro de enchimento em exph.dat e usinas NC"

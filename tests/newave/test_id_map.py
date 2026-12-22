@@ -211,10 +211,10 @@ def _build_from_frames(
     sistema = MagicMock(custo_deficit=deficit_df)
     ree_file = MagicMock(rees=None)
     fictitious = fictitious_codes(
-        confhd_df, cadastro, pumping_related_codes=frozenset()
+        confhd_df, cadastro, pumping_related_codes=frozenset(), exph_df=None
     )
     return build_id_map_from_readers(
-        confhd, conft, sistema, ree_file, fictitious=fictitious
+        confhd, conft, sistema, ree_file, fictitious=fictitious, displaced={}
     )
 
 
@@ -266,6 +266,54 @@ class TestBuildIdMap:
             )
         id_map = _build_from_frames(pd.DataFrame(rows), _fict_cadastro(rho))
         assert len(id_map.all_hydro_codes) == n_real
+
+    @pytest.mark.parametrize("real_fills", [True, False])
+    def test_warns_only_when_a_filling_twin_stands_for_a_plant_left_out(
+        self, real_fills: bool
+    ) -> None:
+        from novomodelo_bridge.core.diagnostics import Severity, collect
+        from novomodelo_bridge.newave.id_map import build_id_map_from_readers
+        from novomodelo_bridge.newave.plants import displaced_fictitious
+
+        confhd_df = _make_confhd_df_with_fict().iloc[:2].copy()
+        confhd_df["usina_existente"] = "NE"
+        exph_df = pd.DataFrame(
+            {
+                "codigo_usina": [2, 1],
+                "data_inicio_enchimento": pd.to_datetime(
+                    ["2036-03-01", "2036-03-01" if real_fills else None]
+                ),
+            }
+        )
+
+        fictitious = frozenset({2})
+        displaced = displaced_fictitious(
+            confhd_df,
+            _fict_cadastro({1: 0.01, 2: 0.0}),
+            fictitious=fictitious,
+            exph_df=exph_df,
+        )
+
+        with collect() as found:
+            id_map = build_id_map_from_readers(
+                MagicMock(usinas=confhd_df),
+                MagicMock(usinas=pd.DataFrame({"codigo_usina": []})),
+                MagicMock(custo_deficit=None),
+                MagicMock(rees=None),
+                fictitious=fictitious,
+                displaced=displaced,
+                exph=MagicMock(expansoes=exph_df),
+            )
+
+        assert list(id_map.all_hydro_codes) == ([1] if real_fills else [])
+        warned = [d for d in found if d.code == "fictitious-plant-twin-not-converted"]
+        assert len(warned) == (0 if real_fills else 1)
+        for diagnostic in warned:
+            assert diagnostic.severity is Severity.WARNING
+            assert diagnostic.table is not None
+            assert [list(row) for row in diagnostic.table.rows] == [
+                [2, "FICT.SERRA M", 1, "USINA_A"]
+            ]
 
     def test_refuses_a_hydro_plant_coded_in_the_auxiliary_range(self) -> None:
         """A plant coded 1000 or above would read as an auxiliary coupling plant."""

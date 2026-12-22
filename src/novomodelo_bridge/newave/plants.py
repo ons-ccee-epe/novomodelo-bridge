@@ -2,8 +2,9 @@
 
 The source model's ``confhd.dat`` lists every hydro the study knows about, tagged by
 ``usina_existente`` (``EX`` and ``EE`` = in operation, ``NE``/``NC`` = not yet
-built) and including *fictitious* accounting plants. Only the in-service,
-non-fictitious plants become LP variables in Novomodelo.
+built) and including *fictitious* accounting plants. The *LP candidates*
+(:func:`lp_candidates`) are the in-service plants and the ``NE`` plants that
+fill their dead volume; the non-fictitious ones become LP variables in Novomodelo.
 
 A plant is identified as **fictitious structurally**, not by the ``FICT.`` name
 prefix: a fictitious accounting twin shares its inflow gauge (``posto``) with a
@@ -24,7 +25,7 @@ files. :func:`fictitious_codes` classifies; the case computes it once
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
 
@@ -38,7 +39,7 @@ _RHO_COL = "produtibilidade_especifica"
 #: ``usina_existente`` values that put a plant in the LP from stage 0. ``EE``
 #: ("existente em expansão") is already in operation and only gains machines
 #: later, so narrowing this to ``EX`` drops a real plant and silently rewires
-#: the cascade around it (:func:`existing_hydros`).
+#: the cascade around it (:func:`lp_candidates`).
 IN_SERVICE_STATUSES = ("EX", "EE")
 
 
@@ -49,9 +50,16 @@ def _is_in_service(confhd_df: pd.DataFrame) -> pd.Series:
     )
 
 
-def existing_hydros(confhd_df: pd.DataFrame) -> pd.DataFrame:
-    """Return the in-service rows (fictitious ones included)."""
-    return confhd_df[_is_in_service(confhd_df)]
+def lp_candidates(
+    confhd_df: pd.DataFrame, filling_codes: AbstractSet[int]
+) -> pd.DataFrame:
+    """Return the in-service and *filling_codes* rows, fictitious ones included,
+    in confhd declaration order.
+
+    *filling_codes* are the ``NE`` codes admitted beside the in-service rows.
+    """
+    filling = confhd_df["codigo_usina"].isin(filling_codes)
+    return confhd_df[_is_in_service(confhd_df) | filling]
 
 
 def fictitious_codes(
@@ -59,13 +67,18 @@ def fictitious_codes(
     cadastro: pd.DataFrame,
     *,
     pumping_related_codes: AbstractSet[int],
+    exph_df: pd.DataFrame | None,
 ) -> frozenset[int]:
-    """Return codes of existing plants that are fictitious accounting nodes.
+    """Return codes of the LP candidates that are fictitious accounting nodes.
 
-    Structural rule: a plant is fictitious iff it generates nothing
+    Structural rule: a candidate is fictitious iff it generates nothing
     (``produtibilidade_especifica == 0``) **and** shares its ``posto`` with
-    another existing plant that does generate (ρ > 0). The generating twin owns
+    another candidate that does generate (ρ > 0). The generating twin owns
     the inflow; the ρ=0 twin is the accounting node.
+
+    A filling plant is fictitious beside a generating :func:`unit_only_ne_codes`
+    plant too: the source model runs that twin, though the case leaves it out
+    (:func:`displaced_fictitious`).
 
     A ρ=0 plant whose posto carries no generator is **not** fictitious — it is a real
     regulation reservoir (the source model has these, e.g. GUARAPIRANGA/BILLINGS) or a
@@ -86,19 +99,52 @@ def fictitious_codes(
         or _RHO_COL not in cadastro.columns
     ):
         return frozenset()  # data needed for the structural test is unavailable
-    existing = existing_hydros(confhd_df)
-    rho: dict[int, float] = {}
-    posto: dict[int, int] = {}
-    for _, row in existing.iterrows():
-        code = int(row["codigo_usina"])
-        if code not in cadastro.index:
-            continue  # no geometry → can't classify; treat as real
-        rho[code] = float(cadastro.loc[code, _RHO_COL])
-        posto[code] = int(row["posto"])
-    generating_postos = {posto[c] for c, r in rho.items() if r > 0.0}
-    fict = {c for c, r in rho.items() if r == 0.0 and posto[c] in generating_postos}
+    filling, unit_only, rho, posto, twin_at = _structure(confhd_df, cadastro, exph_df)
+    generating = {c for c, r in rho.items() if r > 0.0}
+    candidate_postos = {posto[c] for c in generating - unit_only}
+    fict = {
+        c
+        for c, r in rho.items()
+        if r == 0.0
+        and c not in unit_only
+        and (posto[c] in candidate_postos or (c in filling and posto[c] in twin_at))
+    }
 
     return frozenset(fict - pumping_related_codes)
+
+
+class _Structure(NamedTuple):
+    """The data of the structural test.
+
+    *twin_at* maps a posto to its generating :func:`unit_only_ne_codes` plant,
+    the highest-coded when several share it.
+    """
+
+    filling: set[int]
+    unit_only: set[int]
+    rho: dict[int, float]
+    posto: dict[int, int]
+    twin_at: dict[int, int]
+
+
+def _structure(
+    confhd_df: pd.DataFrame, cadastro: pd.DataFrame, exph_df: pd.DataFrame | None
+) -> _Structure:
+    """Read the productivity and posto of the LP candidates once, so that
+    :func:`fictitious_codes` and :func:`displaced_fictitious` take the pairing
+    of a filling plant with its unit-only twin from one place."""
+    filling = filling_hydro_codes(confhd_df, exph_df)
+    unit_only = unit_only_ne_codes(confhd_df, exph_df)
+    rho: dict[int, float] = {}
+    posto: dict[int, int] = {}
+    for _, row in lp_candidates(confhd_df, filling | unit_only).iterrows():
+        code = int(row["codigo_usina"])
+        if code not in cadastro.index or pd.isna(row["posto"]):
+            continue  # no geometry or gauge → can't classify; treat as real
+        rho[code] = float(cadastro.loc[code, _RHO_COL])
+        posto[code] = int(row["posto"])
+    twin_at = {posto[c]: c for c in sorted(unit_only & rho.keys()) if rho[c] > 0.0}
+    return _Structure(filling, unit_only, rho, posto, twin_at)
 
 
 def filling_hydro_codes(
@@ -165,24 +211,14 @@ def active_hydros(
     fictitious: AbstractSet[int],
     exph_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Return the existing, non-fictitious hydro rows that enter the Novomodelo LP.
+    """Return the non-fictitious hydro rows that enter the Novomodelo LP.
 
-    The in-service rows (:data:`IN_SERVICE_STATUSES`) minus *fictitious* (the
-    case's :func:`fictitious_codes`), in confhd declaration order.
-
-    When *exph_df* (``Exph().expansoes`` or ``None``) is supplied, the ``NE`` plants
-    that carry a dead-volume filling row (:func:`filling_hydro_codes`) are also
-    admitted, each kept at its **confhd declaration position** (a single boolean mask
-    over *confhd_df*, never a concat/append, so the row order stays deterministic).
-    With ``exph_df is None`` the result is the in-service set alone — no ``NE``
-    plant is admitted.
+    The :func:`lp_candidates` minus *fictitious* (the case's
+    :func:`fictitious_codes`), in confhd declaration order. With
+    ``exph_df is None`` no ``NE`` plant is admitted.
     """
-    in_service = _is_in_service(confhd_df)
-    if fictitious:
-        in_service = in_service & ~confhd_df["codigo_usina"].isin(fictitious)
-    filling = filling_hydro_codes(confhd_df, exph_df)
-    keep = in_service | confhd_df["codigo_usina"].isin(filling)
-    return confhd_df[keep]
+    candidates = lp_candidates(confhd_df, filling_hydro_codes(confhd_df, exph_df))
+    return candidates[~candidates["codigo_usina"].isin(fictitious)]
 
 
 def active_hydro_codes(
@@ -194,3 +230,32 @@ def active_hydro_codes(
     """Return ``codigo_usina`` of the active hydros in declaration order."""
     active = active_hydros(confhd_df, fictitious=fictitious, exph_df=exph_df)
     return [int(code) for code in active["codigo_usina"]]
+
+
+def displaced_fictitious(
+    confhd_df: pd.DataFrame,
+    cadastro: pd.DataFrame,
+    *,
+    fictitious: AbstractSet[int],
+    exph_df: pd.DataFrame | None,
+) -> dict[int, int]:
+    """Map each filling *fictitious* plant whose posto no active plant carries to
+    the generating :func:`unit_only_ne_codes` plant that made it fictitious.
+
+    Such a plant is no inflow node: the case holds neither twin, so counting it
+    would take its posto's inflow from the plant below and give it to nobody.
+    """
+    if not fictitious:
+        return {}
+    structure = _structure(confhd_df, cadastro, exph_df)
+    displaced = structure.filling & fictitious
+    if not displaced:
+        return {}
+    active = active_hydros(confhd_df, fictitious=fictitious, exph_df=exph_df)
+    posto_of = confhd_df.set_index("codigo_usina")["posto"]
+    carried = set(active["posto"].dropna())
+    return {
+        code: structure.twin_at[posto_of[code]]
+        for code in sorted(displaced)
+        if posto_of[code] not in carried and posto_of[code] in structure.twin_at
+    }

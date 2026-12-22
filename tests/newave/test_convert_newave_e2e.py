@@ -89,6 +89,7 @@ def test_newave_mini_deck_with_a_historical_final_simulation_validates(
 
     config = json.loads((dst / "config.json").read_text(encoding="utf-8"))
     assert config["simulation"]["selection"] == {"method": "replay"}
+    assert config["modeling"]["inflow_residual"] == {"distribution": "lognormal_3p"}
     result = novomodelo.io.validate(str(dst))
     assert result["errors"] == []
     assert result["valid"] is True

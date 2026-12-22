@@ -23,6 +23,8 @@ from novomodelo_bridge.decomp.fcf.cortes import (
     CutFamilySummary,
     _build_header,
     cut_month,
+    load_cortesh,
+    patamar_fractions_at,
     read_cortes,
     read_cortesh,
     read_patamar_fractions,
@@ -41,7 +43,7 @@ from tests._fcf_fixtures import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from inewave.newave import Cortesh
 
@@ -651,3 +653,28 @@ def test_read_cortes_refuses_a_pointer_outside_the_file(tmp_path: Path) -> None:
             path, make_fake_cortesh(_ONE_PLANT, stage_heads={4: 2}), boundary_stage=4
         )
     assert raised.value.path == str(path)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"not a NEWAVE cut header\n", b"\xff" * 4096],
+    ids=["short", "undecodable"],
+)
+@pytest.mark.parametrize(
+    "reader",
+    [load_cortesh, patamar_fractions_at, read_cortesh],
+    ids=["load_cortesh", "patamar_fractions_at", "read_cortesh"],
+)
+def test_a_file_that_is_no_cut_header_is_refused_with_its_path(
+    tmp_path: Path, content: bytes, reader: Callable[[Path], object]
+) -> None:
+    path = tmp_path / "cortesh.dat"
+    path.write_bytes(content)
+
+    with pytest.raises(
+        FieldParseError, match=r"^cortesh\.dat cannot be read as a NEWAVE cut header: "
+    ) as refused:
+        reader(path)
+
+    assert refused.value.path == str(path)
+    assert not str(refused.value).endswith("..")

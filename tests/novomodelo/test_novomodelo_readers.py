@@ -40,13 +40,16 @@ from novomodelo_bridge.novomodelo.inflow_scenarios import read_seeded_inflow_lag
 from novomodelo_bridge.novomodelo.readers import (
     FittedInflowInputs,
     NovomodeloReadError,
+    SimulationRun,
     StageCount,
     _load_entity_bus_map,
     hydro_home_bus,
     inflow_non_negativity_method,
     novomodelo_software_version,
+    read_novomodelo_anticipated_lanes,
     read_novomodelo_block_hours,
     read_novomodelo_bus_aggregates,
+    read_novomodelo_bus_block_prices,
     read_novomodelo_bus_means,
     read_novomodelo_bus_metadata,
     read_novomodelo_bus_net_import,
@@ -84,11 +87,13 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_required_entities,
     read_novomodelo_required_generic_constraints,
     read_novomodelo_scenario_weights,
+    read_novomodelo_simulation_run,
     read_novomodelo_spillage_energy,
     read_novomodelo_stage_count,
     read_novomodelo_stage_line_bounds,
     read_novomodelo_stage_risk_aversion,
     read_novomodelo_stage_storage_floors,
+    read_novomodelo_thermal_block_generation,
     read_novomodelo_thermal_means,
     read_novomodelo_thermal_metadata,
     read_novomodelo_thermal_percentiles,
@@ -2996,6 +3001,126 @@ class TestReadNovomodeloScenarioWeights:
             read_novomodelo_scenario_weights(out)
 
 
+class TestSimulationRun:
+    @staticmethod
+    def _write_metadata(output_dir: Path, content: object) -> Path:
+        path = output_dir / "simulation" / "metadata.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            content if isinstance(content, str) else json.dumps(content),
+            encoding="utf-8",
+        )
+        return path
+
+    @staticmethod
+    def _write_summary(output_dir: Path, ids: list[int | None]) -> Path:
+        path = output_dir / "simulation" / "scenario_summary.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(
+            pa.table(
+                {
+                    "scenario_id": pa.array(ids, type=pa.int32()),
+                    "probability": pa.array([None] * len(ids), type=pa.float64()),
+                }
+            ),
+            path,
+        )
+        return path
+
+    def test_complete_run(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        self._write_metadata(
+            out,
+            {
+                "status": "complete",
+                "scenarios": {"total": 3, "completed": 3, "failed": 0},
+            },
+        )
+        self._write_summary(out, [2, 0, 1])
+
+        with dx.collect() as collected:
+            run = read_novomodelo_simulation_run(out)
+
+        assert run == SimulationRun("complete", 0, (0, 1, 2))
+        assert collected == []
+
+    def test_failed_scenarios_are_read(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        self._write_metadata(out, {"status": "complete", "scenarios": {"failed": 2}})
+
+        assert read_novomodelo_simulation_run(out) == SimulationRun("complete", 2, None)
+
+    def test_absent_files_and_directory(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        with dx.collect() as collected:
+            assert read_novomodelo_simulation_run(out) is None
+            (out / "simulation").mkdir()
+            assert read_novomodelo_simulation_run(out) == SimulationRun(None, 0, None)
+        assert collected == []
+
+    def test_unreadable_metadata_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = self._write_metadata(out, "not json")
+
+        with pytest.raises(NovomodeloReadError, match="metadata.json") as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            ["complete"],
+            {"scenarios": {"failed": 0}},
+            {"status": 3, "scenarios": {"failed": 0}},
+            {"status": "complete"},
+            {"status": "complete", "scenarios": {}},
+            {"status": "complete", "scenarios": {"failed": "2"}},
+            {"status": "complete", "scenarios": {"failed": 1.5}},
+            {"status": "complete", "scenarios": {"failed": True}},
+        ],
+    )
+    def test_malformed_metadata_raises(self, tmp_path: Path, content: object) -> None:
+        out = tmp_path / "output"
+        path = self._write_metadata(out, content)
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    def test_unreadable_summary_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = write_corrupt_parquet(out / "simulation" / "scenario_summary.parquet")
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    def test_summary_without_scenario_ids_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = out / "simulation" / "scenario_summary.parquet"
+        path.parent.mkdir(parents=True)
+        pq.write_table(pa.table({"probability": [0.5, 0.5]}), path)
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+    def test_summary_with_a_null_scenario_id_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        path = self._write_summary(out, [0, None])
+
+        with pytest.raises(NovomodeloReadError, match="1 of 2") as raised:
+            read_novomodelo_simulation_run(out)
+
+        assert str(path) in str(raised.value)
+
+
 class TestMeansReadersUseTheScenarioProbabilities:
     """A means reader returns novomodelo's expectation, not the sample mean."""
 
@@ -4640,6 +4765,220 @@ def test_block_hours_of_a_stages_json_holding_an_array_are_empty(
 
     assert result.columns == list(BLOCK_HOURS_SCHEMA)
     assert result.is_empty()
+
+
+class TestBusBlockPrices:
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(
+            out,
+            "buses",
+            0,
+            [{"stage_id": 0, "block_id": 0, "bus_id": 1, "spot_price": "n/a"}],
+        )
+
+        with pytest.raises(NovomodeloReadError, match="bus simulation rows"):
+            read_novomodelo_bus_block_prices(out)
+
+
+class TestThermalBlockGeneration:
+    SCHEMA = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "block_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "generation_mw": pl.Float64,
+        }
+    )
+
+    @staticmethod
+    def _row(
+        block_id: int | None,
+        thermal_id: int,
+        generation_mw: float | str | None,
+        anticipated: bool,
+    ) -> dict[str, object]:
+        return {
+            "stage_id": 4,
+            "block_id": block_id,
+            "thermal_id": thermal_id,
+            "generation_mw": generation_mw,
+            "is_anticipated": anticipated,
+        }
+
+    def test_returns_anticipated_rows_per_block(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "thermals",
+                scenario,
+                [
+                    self._row(0, 7, 100.0 + scenario, True),
+                    self._row(1, 7, None if scenario else 50.0, True),
+                    self._row(0, 8, 999.0, False),
+                ],
+            )
+
+        frame = read_novomodelo_thermal_block_generation(out)
+
+        assert frame.schema == self.SCHEMA
+        assert frame.sort("scenario_id", "block_id").rows() == [
+            (0, 4, 0, 7, 100.0),
+            (0, 4, 1, 7, 50.0),
+            (1, 4, 0, 7, 101.0),
+            (1, 4, 1, 7, None),
+        ]
+
+    def test_a_stage_row_of_an_anticipated_thermal_is_not_a_block_row(
+        self, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "thermals",
+                scenario,
+                [
+                    self._row(0, 7, 100.0 + scenario, True),
+                    self._row(1, 7, 50.0, True),
+                    self._row(None, 7, None, True),
+                    self._row(0, 8, 999.0, False),
+                ],
+            )
+
+        frame = read_novomodelo_thermal_block_generation(out)
+
+        assert frame.schema == self.SCHEMA
+        assert frame.sort("scenario_id", "block_id").rows() == [
+            (0, 4, 0, 7, 100.0),
+            (0, 4, 1, 7, 50.0),
+            (1, 4, 0, 7, 101.0),
+            (1, 4, 1, 7, 50.0),
+        ]
+
+    def test_absent_entity_is_empty(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        frame = read_novomodelo_thermal_block_generation(out)
+
+        assert frame.is_empty()
+        assert frame.schema == self.SCHEMA
+
+    def test_missing_column_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        row = self._row(0, 7, 100.0, True)
+        del row["is_anticipated"]
+        write_sim_entity_partition(out, "thermals", 0, [row])
+
+        with pytest.raises(NovomodeloReadError, match="is_anticipated") as raised:
+            read_novomodelo_thermal_block_generation(out)
+
+        assert str(out / "simulation" / "thermals") in str(raised.value)
+
+    def test_corrupt_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_corrupt_sim_parquet(out, "thermals")
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_thermal_block_generation(out)
+
+        assert str(out / "simulation" / "thermals") in str(raised.value)
+
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(out, "thermals", 0, [self._row(0, 7, "n/a", True)])
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_thermal_block_generation(out)
+
+        assert str(out / "simulation" / "thermals") in str(raised.value)
+
+
+class TestAnticipatedLanes:
+    SCHEMA = pl.Schema(
+        {
+            "scenario_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "thermal_id": pl.Int64,
+            "delivery_start_date": pl.Date,
+            "delivery_end_date": pl.Date,
+            "deposited_decision_mw": pl.Float64,
+        }
+    )
+
+    @staticmethod
+    def _row(thermal_id: int, decision_mw: float | str | None) -> dict[str, object]:
+        return {
+            "stage_id": 0,
+            "node_id": 0,
+            "thermal_id": thermal_id,
+            "deposited_decision_mw": decision_mw,
+            "carried_committed_mw": decision_mw,
+            "delivery_start_date": date(2026, 8, 8),
+            "delivery_end_date": date(2026, 8, 15),
+        }
+
+    def test_returns_each_decision_with_its_delivery(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        for scenario in (0, 1):
+            write_sim_entity_partition(
+                out,
+                "anticipated_lanes",
+                scenario,
+                [self._row(95, 350.0 + scenario), self._row(96, None)],
+            )
+
+        frame = read_novomodelo_anticipated_lanes(out)
+
+        assert frame.schema == self.SCHEMA
+        week = (date(2026, 8, 8), date(2026, 8, 15))
+        assert frame.sort("scenario_id", "thermal_id").rows() == [
+            (0, 0, 95, *week, 350.0),
+            (0, 0, 96, *week, None),
+            (1, 0, 95, *week, 351.0),
+            (1, 0, 96, *week, None),
+        ]
+
+    def test_absent_entity_is_empty(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        out.mkdir()
+
+        frame = read_novomodelo_anticipated_lanes(out)
+
+        assert frame.is_empty()
+        assert frame.schema == self.SCHEMA
+
+    def test_missing_column_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        row = self._row(95, 350.0)
+        del row["deposited_decision_mw"]
+        write_sim_entity_partition(out, "anticipated_lanes", 0, [row])
+
+        with pytest.raises(
+            NovomodeloReadError, match="deposited_decision_mw"
+        ) as raised:
+            read_novomodelo_anticipated_lanes(out)
+
+        assert str(out / "simulation" / "anticipated_lanes") in str(raised.value)
+
+    def test_corrupt_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_corrupt_sim_parquet(out, "anticipated_lanes")
+
+        with pytest.raises(NovomodeloReadError) as raised:
+            read_novomodelo_anticipated_lanes(out)
+
+        assert str(out / "simulation" / "anticipated_lanes") in str(raised.value)
+
+    def test_wrong_type_partition_raises(self, tmp_path: Path) -> None:
+        out = tmp_path / "output"
+        write_sim_entity_partition(out, "anticipated_lanes", 0, [self._row(95, "n/a")])
+
+        with pytest.raises(NovomodeloReadError, match="anticipated lane rows"):
+            read_novomodelo_anticipated_lanes(out)
 
 
 _FITTED_INFLOW_KEYS = {"hydro_id": pl.Int32, "stage_id": pl.Int32, "lag": pl.Int32}

@@ -99,7 +99,7 @@ def convert_initial_conditions(case: NewaveCase, id_map: NewaveIdMap) -> dict:
     # both arrays.  Computed once here from the same admission predicate
     # ``case.active_hydros`` uses; ``set()`` when there is no filling plant, so the
     # in-loop guard below never fires.
-    exph_df = case.exph.expansoes if case.exph is not None else None
+    exph_df = case.exph_expansions
     filling = filling_hydro_codes(case.hydro_plants, exph_df)
 
     storage: list[dict] = []
