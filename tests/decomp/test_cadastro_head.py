@@ -34,6 +34,7 @@ from novomodelo_bridge.core.productivity import apply_hydraulic_loss, mean_cota
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     OutOfHorizon,
+    StageLevelExclusion,
     _read_polynomial_overrides,
     build_effective_cadastro,
 )
@@ -507,13 +508,17 @@ def test_cotvol_dated_past_the_horizon_selects_nothing_and_stays_reported() -> N
 @pytest.mark.parametrize(
     ("vmin", "vmax", "vref", "cause"),
     [
-        (150.0, 150.0, 150.0, "degenerate cadastro range"),
-        (100.0, 200.0, 0.0, "missing reference volume"),
-        (100.0, 200.0, 250.0, "reference volume outside the cadastro range"),
+        (150.0, 150.0, 150.0, StageLevelExclusion.DEGENERATE_RANGE),
+        (100.0, 200.0, 0.0, StageLevelExclusion.NO_REFERENCE_VOLUME),
+        (100.0, 200.0, 250.0, StageLevelExclusion.REFERENCE_OUTSIDE_RANGE),
     ],
 )
 def test_dated_cotvol_failing_the_range_precondition_is_excluded_with_its_cause(
-    vmin: float, vmax: float, vref: float, cause: str, tipo_regulacao: str
+    vmin: float,
+    vmax: float,
+    vref: float,
+    cause: StageLevelExclusion,
+    tipo_regulacao: str,
 ) -> None:
     hidr = _hidr_frame(
         {1: _plant_row(vmin=vmin, vmax=vmax, tipo_regulacao=tipo_regulacao, vref=vref)}

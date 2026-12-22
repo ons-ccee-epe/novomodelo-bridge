@@ -51,7 +51,9 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     OutOfHorizon,
     ac_overrides_deferred_diagnostic,
+    monthly_reference_volumes,
     plant_stage_volumes,
+    stage_level_volumes,
 )
 from novomodelo_bridge.decomp.converters.fpha import fpha_config, volume_window_rule
 from novomodelo_bridge.decomp.converters.hydro import (
@@ -79,6 +81,7 @@ from novomodelo_bridge.decomp.pipeline import (
     _couple_diversion_channels,
     _diversion_channel_dropped_diagnostic,
     _diversion_channels,
+    _evaporation_volumes,
     _fpha_stage_models,
     _keep_soft_conflicts,
     _KeptConflict,
@@ -97,7 +100,11 @@ from novomodelo_bridge.decomp.scenarios import (
 )
 from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
 from novomodelo_bridge.novomodelo import schemas as novomodelo_schemas
-from novomodelo_bridge.novomodelo.case_writer import CaseWriter
+from novomodelo_bridge.novomodelo.case_writer import (
+    DEFAULT_FLOAT_DIGITS,
+    CaseWriter,
+    round_floats,
+)
 from tests.conftest import _FakeDadger, make_decomp_case
 from tests.decomp.conftest import flat_turbine_limits
 from tests.decomp.test_constraint_registers import (
@@ -567,6 +574,7 @@ class TestDecompCaseArtifacts:
             calendar=[],
             vazoes=cast("Vazoes", object()),
             effective=cast("EffectiveCadastro", object()),
+            stage_volumes={},
             fan_probabilities=[1.0],
             tx=0.1,
         )
@@ -613,6 +621,7 @@ class TestCVaRRiskMeasureDiagnostic:
             calendar=_calendar(),
             vazoes=cast("Vazoes", object()),
             effective=cast("EffectiveCadastro", object()),
+            stage_volumes={},
             fan_probabilities=[1.0],
             tx=0.1,
         )
@@ -3684,6 +3693,7 @@ def _stage_level_artifacts(
         calendar=calendar,
         vazoes=cast("Vazoes", object()),
         effective=effective,
+        stage_volumes=stage_level_volumes(effective, _DATED_ID_MAP.hydro_codes),
         fan_probabilities=[1.0],
         tx=0.1,
     )
@@ -3734,7 +3744,7 @@ class TestDatedCotvolStageModels:
         effective = _stage_level_effective()
         models = self._stage_models(_stage_level_artifacts(tmp_path, effective))
         volumes = [
-            volume.fitting_volume_hm3
+            volume.volume_hm3
             for volume in plant_stage_volumes(effective, _DATED_FPHA)
             if volume is not None
         ]
@@ -3755,7 +3765,7 @@ class TestDatedCotvolStageModels:
         ):
             assert volume is not None
             assert model["reference_volume"]["volume_hm3"] == pytest.approx(
-                volume.reference_volume_hm3, abs=1e-9
+                volume.volume_hm3, abs=1e-9
             )
 
     def test_a_cotvol_below_the_minimum_volume_cota_is_fit_on_the_prolonged_polynomial(
@@ -3854,7 +3864,7 @@ class TestDatedCotvolStageModels:
             "model": "constant_productivity",
             "productivity_mw_per_m3s": 0.0,
             "reference_volume": {
-                "volume_hm3": pytest.approx(stage.reference_volume_hm3, abs=1e-9)
+                "volume_hm3": pytest.approx(stage.volume_hm3, abs=1e-9)
             },
         }
         assert models[_UNDATED_FPHA][0] == {
@@ -3879,7 +3889,7 @@ class TestDatedCotvolStageModels:
             if m["hydro_id"] == _DATED_ID_MAP.hydro_id(_DATED_CONSTANT)
         ]
         volumes = [
-            volume.reference_volume_hm3
+            volume.volume_hm3
             for volume in plant_stage_volumes(artifacts.effective, _DATED_CONSTANT)
             if volume is not None
         ]
@@ -4000,12 +4010,37 @@ class TestDatedCotvolStageModels:
             == {}
         )
 
-    def test_an_unresolvable_cotvol_stops_the_conversion_naming_plant_and_stage(
-        self, tmp_path: Path
-    ) -> None:
-        effective = _stage_level_effective((float("nan"), *_STAGE_COTAS[1:]))
-        artifacts = _stage_level_artifacts(tmp_path, effective)
-        with pytest.raises(ValueError, match="plant 1, stage 0"):
-            self._stage_models(artifacts)
-        with pytest.raises(ValueError, match="plant 3, stage 0"):
-            _stage_level_constant_models(artifacts, set(self._FPHA_CODES))
+
+def _unrounded_evaporation_volumes(
+    artifacts: DecompCaseArtifacts,
+) -> dict[int, dict[int, float]]:
+    return {
+        code: monthly_reference_volumes(volumes, artifacts.calendar)
+        for code, volumes in artifacts.stage_volumes.items()
+    }
+
+
+@pytest.mark.parametrize("digits", [4, DEFAULT_FLOAT_DIGITS])
+def test_the_evaporation_volumes_are_rounded_as_the_case_json_is(
+    tmp_path: Path, digits: int
+) -> None:
+    """The rounded volume is what the JSON writer writes back unchanged, so
+    ``hydros.json`` and the geometry plateau rows hold one float."""
+    artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+    unrounded = _unrounded_evaporation_volumes(artifacts)
+
+    volumes = _evaporation_volumes(artifacts, digits)
+
+    assert volumes.keys() == {_DATED_FPHA, _DATED_CONSTANT}
+    assert volumes == round_floats(unrounded, digits)
+    assert round_floats(volumes, digits) == volumes
+
+
+def test_without_float_digits_the_evaporation_volumes_are_unrounded(
+    tmp_path: Path,
+) -> None:
+    artifacts = _stage_level_artifacts(tmp_path, _stage_level_effective())
+
+    assert _evaporation_volumes(artifacts, None) == _unrounded_evaporation_volumes(
+        artifacts
+    )

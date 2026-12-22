@@ -485,7 +485,7 @@ class TestCheckDecompDeckFindings:
         self, decomp_mini_deck: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "novomodelo_bridge.decomp.converters.cadastro.findings.plant_stage_volumes",
+            "novomodelo_bridge.decomp.converters.cadastro.stage_volume.plant_stage_volumes",
             MagicMock(side_effect=ValueError("plant 285, stage 3: boom")),
         )
 

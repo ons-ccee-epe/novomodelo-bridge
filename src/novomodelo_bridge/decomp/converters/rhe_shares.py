@@ -66,7 +66,10 @@ from novomodelo_bridge.novomodelo.scalar_parameters import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        EffectiveCadastro,
+        StageVolumes,
+    )
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
 _LOG = logging.getLogger(__name__)
@@ -379,6 +382,7 @@ def build_rhe_shares(
     id_map: DecompIdMap,
     hydro_to_ree: Mapping[int, int],
     ez_fractions: Mapping[int, float],
+    stage_volumes: StageVolumes,
 ) -> RheShares:
     """Every REE's RHE shares over its operated stored-energy reservoirs.
 
@@ -394,10 +398,7 @@ def build_rhe_shares(
     REE below no share.
 
     Raises:
-        FieldParseError: as
-            :func:`~novomodelo_bridge.decomp.converters.cadastro.declared_storage_range`.
-        ValueError: as :func:`energy_chain_next`, or as
-            :func:`~novomodelo_bridge.decomp.converters.cadastro.declared_storage_range`.
+        ValueError: as :func:`energy_chain_next`.
     """
     cascade = _EnergyCascade(effective, id_map, hydro_to_ree, ez_fractions)
     operated = set(id_map.operated_hydro_codes)
@@ -421,7 +422,9 @@ def build_rhe_shares(
     couplings: list[RheCoupling] = []
     for code in reservoirs:
         hydro_id = id_map.hydro_id(code)
-        min_storage, max_storage = declared_storage_range(effective, code)
+        min_storage, max_storage = declared_storage_range(
+            effective, code, stage_volumes
+        )
         useful = max_storage - min_storage
         coefficient = own[code]
         ree_code = hydro_to_ree[code]

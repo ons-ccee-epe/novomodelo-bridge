@@ -39,6 +39,7 @@ from novomodelo_bridge.decomp.converters.bounds import (
 )
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
+    stage_level_volumes,
     storage_envelope,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
@@ -111,7 +112,10 @@ def test_convert_storage_bounds_emits_one_contribution_per_stage_that_differs(
     stage 2 equals the envelope exactly and emits no contribution.
     """
     contributions = convert_storage_bounds(
-        _case(None, calendar), id_map, effective=effective
+        _case(None, calendar),
+        id_map,
+        effective=effective,
+        stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
     )
 
     assert [c.stage_id for c in contributions] == [0, 1]
@@ -131,7 +135,10 @@ def test_convert_storage_bounds_skips_a_dormant_plant(
 ) -> None:
     assert (
         convert_storage_bounds(
-            _case(None, calendar), dormant_id_map, effective=effective
+            _case(None, calendar),
+            dormant_id_map,
+            effective=effective,
+            stage_volumes=stage_level_volumes(effective, dormant_id_map.hydro_codes),
         )
         == []
     )
@@ -143,7 +150,10 @@ def test_convert_storage_bounds_no_stage_varying_volumes_emits_no_contributions(
 ) -> None:
     no_override = EffectiveCadastro(base=_hidr_frame(), n_stages=3, stage_varying={})
     contributions = convert_storage_bounds(
-        _case(None, calendar), id_map, effective=no_override
+        _case(None, calendar),
+        id_map,
+        effective=no_override,
+        stage_volumes=stage_level_volumes(no_override, id_map.hydro_codes),
     )
     assert contributions == []
 
@@ -194,8 +204,12 @@ _TWO_PLANT_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(
 def _stage_level_contributions(
     calendar: list[OperativeStage],
 ) -> list[bounds_accumulator.BoundContribution]:
+    effective = _stage_level_cadastro()
     return convert_storage_bounds(
-        _case(None, calendar), _TWO_PLANT_ID_MAP, effective=_stage_level_cadastro()
+        _case(None, calendar),
+        _TWO_PLANT_ID_MAP,
+        effective=effective,
+        stage_volumes=stage_level_volumes(effective, _TWO_PLANT_ID_MAP.hydro_codes),
     )
 
 
@@ -296,7 +310,12 @@ def _storage_rows(
     case = _case(None, calendar[: effective.n_stages])
     return [
         (c.stage_id, c.lower, c.upper, c.contributor)
-        for c in convert_storage_bounds(case, id_map, effective=effective)
+        for c in convert_storage_bounds(
+            case,
+            id_map,
+            effective=effective,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
+        )
     ]
 
 
@@ -326,7 +345,12 @@ def test_a_reservoir_with_only_a_cotvol_keeps_its_operating_storage_range(
 ) -> None:
     effective = _selected_reservoir(3, cotvol_m=307.0)
     rows = bounds_accumulator.resolve(
-        convert_storage_bounds(_case(None, calendar), id_map, effective=effective),
+        convert_storage_bounds(
+            _case(None, calendar),
+            id_map,
+            effective=effective,
+            stage_volumes=stage_level_volumes(effective, id_map.hydro_codes),
+        ),
         {stage.index: 1 for stage in calendar},
     )
     hydro = bounds_accumulator.build_bound_tables(rows).hydro.to_pylist()

@@ -4,8 +4,8 @@ plant whose ``AC`` registers set its level.
 ``plant_stage_volumes`` resolves a synthetic plant over four stages in two
 months, ``monthly_reference_volumes`` folds the stages into each month's
 evaporation reference volume as the case writer rounds it, and
-``sample_vha_curve`` builds the table from the stage points and those area
-plateaus, as ``hydro_geometry.parquet`` holds it. ``np.interp`` over the table
+``convert_hydro_geometry`` writes the table from the stage points and those
+area plateaus, as ``hydro_geometry.parquet`` holds it. ``np.interp`` over the table
 is novomodelo's piecewise-linear ``ForebayTable::height`` read. Pinned, on each
 side of the physical storage range: every stage point is an exact row that
 reads back its cota, its ``COTVOL`` cota within ``COTA_TOLERANCE_M``; no row
@@ -17,7 +17,7 @@ puts every point in closed form. Tier-1: no deck, no ``novomodelo``.
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pandas as pd
@@ -35,13 +35,16 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     monthly_reference_volumes,
     plant_stage_volumes,
 )
+from novomodelo_bridge.decomp.converters.fpha import convert_hydro_geometry
+from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
-from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS
+from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, round_floats
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 _CODE = 7
+_ID_MAP = DecompIdMap(bus_codes=(1,), bus_names=("SE",), hydro_codes=(_CODE,))
 _VC = (300.0, 0.02, 0.0, 0.0, 0.0)
 #: Area (km²) equal to the cota (m), rising with it.
 _CA = (0.0, 1.0, 0.0, 0.0, 0.0)
@@ -131,25 +134,29 @@ def _written_curve(
                 _VC if cota is None else (cota, 0.0, 0.0, 0.0, 0.0) for cota in cotvol_m
             )
         },
+        stage_level_codes=frozenset({_CODE}),
     )
 
     stage_volumes = plant_stage_volumes(effective, _CODE)
-    monthly = monthly_reference_volumes(
-        stage_volumes, _CALENDAR, float_digits=DEFAULT_FLOAT_DIGITS
+    monthly = cast(
+        "dict[int, float]",
+        round_floats(
+            monthly_reference_volumes(stage_volumes, _CALENDAR), DEFAULT_FLOAT_DIGITS
+        ),
     )
-    volumes, heights, areas = sample_vha_curve(
-        _VC,
-        _CA,
-        _VMIN,
-        _VMAX,
-        stage_points=[
-            (s.fitting_volume_hm3, s.forebay_cota_m)
-            for s in stage_volumes
-            if s is not None
-        ],
-        plateau_volumes=list(monthly.values()),
+    table = convert_hydro_geometry(
+        effective,
+        _ID_MAP,
+        stage_volumes={_CODE: stage_volumes},
+        evaporation_volumes={_CODE: monthly},
+    ).to_pandas()
+    return (
+        stage_volumes,
+        monthly,
+        table["volume_hm3"].tolist(),
+        table["height_m"].tolist(),
+        table["area_km2"].tolist(),
     )
-    return stage_volumes, monthly, volumes, heights, areas
 
 
 def _assert_reads_back(
@@ -162,9 +169,9 @@ def _assert_reads_back(
     for stage in stage_volumes:
         if stage is None:
             continue
-        row = volumes.index(stage.fitting_volume_hm3)
+        row = volumes.index(stage.volume_hm3)
         assert heights[row] == stage.forebay_cota_m
-        read_m = np.interp(stage.fitting_volume_hm3, volumes, heights)
+        read_m = np.interp(stage.volume_hm3, volumes, heights)
         assert read_m == pytest.approx(stage.forebay_cota_m, abs=_ROUNDING_M)
         if stage.cotvol_cota_m is not None:
             assert read_m == pytest.approx(stage.cotvol_cota_m, abs=COTA_TOLERANCE_M)
@@ -221,7 +228,7 @@ def test_a_level_that_changes_reads_back_at_each_stage() -> None:
         [None] * 4, [450.0, 650.0, 650.0, 650.0], "M"
     )
 
-    assert [None if s is None else s.fitting_volume_hm3 for s in stage_volumes] == [
+    assert [None if s is None else s.volume_hm3 for s in stage_volumes] == [
         450.0,
         650.0,
         650.0,
@@ -242,7 +249,7 @@ def test_a_coherent_ac_point_reads_back_next_to_a_sample() -> None:
     stage = stage_volumes[0]
     assert stage is not None
     assert stage.ac_point_out_of_order is False
-    assert stage.fitting_volume_hm3 == 500.9
+    assert stage.volume_hm3 == 500.9
     assert stage.conference_delta_m == pytest.approx(-0.004, abs=_ROUNDING_M)
     _assert_reads_back(stage_volumes, monthly, volumes, heights, areas)
 
@@ -257,6 +264,6 @@ def test_a_fallen_back_ac_point_reads_back_at_the_polynomial_volume() -> None:
     stage = stage_volumes[0]
     assert stage is not None
     assert stage.ac_point_out_of_order is True
-    assert stage.fitting_volume_hm3 == pytest.approx(525.0, abs=_ROUNDING_HM3)
+    assert stage.volume_hm3 == pytest.approx(525.0, abs=_ROUNDING_HM3)
     assert 500.0 not in volumes
     _assert_reads_back(stage_volumes, monthly, volumes, heights, areas)

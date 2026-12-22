@@ -17,6 +17,12 @@ from novomodelo_bridge.decomp.converters.cadastro.effective import (
     EffectiveCadastro as EffectiveCadastro,
 )
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
+    StageLevelExclusion as StageLevelExclusion,
+)
+from novomodelo_bridge.decomp.converters.cadastro.effective import (
+    base_polynomial as base_polynomial,
+)
+from novomodelo_bridge.decomp.converters.cadastro.effective import (
     build_effective_cadastro as build_effective_cadastro,
 )
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
@@ -98,6 +104,9 @@ from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
     StageVolume as StageVolume,
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    StageVolumes as StageVolumes,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
     declared_storage_range as declared_storage_range,
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
@@ -108,4 +117,7 @@ from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
     resolve_stage_volume as resolve_stage_volume,
+)
+from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
+    stage_level_volumes as stage_level_volumes,
 )

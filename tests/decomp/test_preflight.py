@@ -631,7 +631,7 @@ _STAGE_LEVEL_CODES = (
 )
 _STAGE_VOLUMES_LABEL = "AC level stage volumes resolvable"
 _STAGE_VOLUMES_RESOLVER = (
-    "novomodelo_bridge.decomp.converters.cadastro.findings.plant_stage_volumes"
+    "novomodelo_bridge.decomp.converters.cadastro.stage_volume.plant_stage_volumes"
 )
 
 

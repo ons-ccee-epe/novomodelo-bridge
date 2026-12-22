@@ -27,8 +27,7 @@ from novomodelo_bridge.decomp.converters.cadastro.overrides import (
 )
 from novomodelo_bridge.decomp.converters.cadastro.stage_volume import (
     COTA_TOLERANCE_M,
-    StageVolume,
-    plant_stage_volumes,
+    StageVolumes,
 )
 
 if TYPE_CHECKING:
@@ -141,29 +140,9 @@ def topology_varies_diagnostic(effective: EffectiveCadastro) -> Diagnostic | Non
     )
 
 
-def stage_level_volumes(
-    effective: EffectiveCadastro, hydro_codes: Collection[int]
-) -> dict[int, tuple[StageVolume | None, ...]]:
-    """:func:`plant_stage_volumes` of each converted plant in
-    ``effective.stage_level_codes``, by ascending code; a plant outside
-    *hydro_codes* is not converted, so it has none.
-
-    Raises:
-        FieldParseError: a plant's prolonged ``hidr.dat`` polynomial never
-            reaches a stage's ``COTVOL`` cota, stops short of a stage's ``AC``
-            level, or stops rising before a stage volume past the range.
-        ValueError: a stage's ``COTVOL`` cota or ``AC`` level is not finite,
-            or two stage points share a volume at different cotas.
-    """
-    return {
-        code: plant_stage_volumes(effective, code)
-        for code in sorted(effective.stage_level_codes & set(hydro_codes))
-    }
-
-
 def ac_point_out_of_order_diagnostic(
     effective: EffectiveCadastro,
-    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+    stage_volumes: StageVolumes,
 ) -> Diagnostic | None:
     """The ``decomp-ac-level-out-of-order`` WARNING, one row per run of
     consecutive stages of a plant whose ``AC`` point :func:`plant_stage_volumes`
@@ -171,7 +150,7 @@ def ac_point_out_of_order_diagnostic(
     VOLMIN`` level and fitting volume, or ``None`` when it refused none.
 
     The ``AC VOLMIN`` level comes from :meth:`EffectiveCadastro.value`: a
-    refused stage's ``fitting_volume_hm3`` is the polynomial's volume, not the
+    refused stage's ``volume_hm3`` is the polynomial's volume, not the
     level."""
     names = effective.plant_names()
     rows: list[list[object]] = []
@@ -182,7 +161,7 @@ def ac_point_out_of_order_diagnostic(
                 (
                     round(item[1].cotvol_cota_m, 3),
                     round(effective.value(code, "volume_minimo", item[0]), 3),
-                    round(item[1].fitting_volume_hm3, 3),
+                    round(item[1].volume_hm3, 3),
                 )
                 if item[1] is not None
                 and item[1].ac_point_out_of_order
@@ -233,7 +212,7 @@ def ac_point_out_of_order_diagnostic(
 
 def cotvol_level_conference_diagnostic(
     effective: EffectiveCadastro,
-    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+    stage_volumes: StageVolumes,
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-level-conference`` WARNING, or ``None`` when no
     stage of *stage_volumes* has a ``conference_delta_m`` beyond
@@ -291,18 +270,6 @@ def cotvol_level_conference_diagnostic(
     )
 
 
-#: The user text of each cause in ``EffectiveCadastro.stage_level_excluded``;
-#: indexed, never ``.get``, so a cause without text raises ``KeyError``
-#: instead of reaching the user raw.
-_EXCLUSION_CAUSES: dict[str, str] = {
-    "degenerate cadastro range": "hidr.dat minimum volume not below its maximum",
-    "missing reference volume": "no hidr.dat reference volume",
-    "reference volume outside the cadastro range": (
-        "hidr.dat reference volume outside its storage range"
-    ),
-}
-
-
 def _excluded_rows(
     effective: EffectiveCadastro, hydro_codes: Collection[int]
 ) -> list[tuple[int, str, str, list[int]]]:
@@ -331,7 +298,7 @@ def _excluded_rows(
                 )
             ):
                 changed.append(stage)
-        cause = _EXCLUSION_CAUSES[effective.stage_level_excluded[code]]
+        cause = effective.stage_level_excluded[code].value
         rows.append((code, names[code], cause, changed))
     return rows
 
@@ -419,7 +386,7 @@ def _held_storage(effective: EffectiveCadastro, code: int, stage: int) -> float 
 
 def cotvol_held_levels_diagnostic(
     effective: EffectiveCadastro,
-    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+    stage_volumes: StageVolumes,
 ) -> Diagnostic | None:
     """The ``decomp-ac-cotvol-held-levels`` INFO, one row per run of
     consecutive stages of a plant at the same level, volume and held storage,
@@ -440,7 +407,7 @@ def cotvol_held_levels_diagnostic(
                 if item[1] is None
                 else (
                     round(item[1].forebay_cota_m, 3),
-                    round(item[1].fitting_volume_hm3, 3),
+                    round(item[1].volume_hm3, 3),
                     _held_storage(effective, code, item[0]),
                 )
             ),
@@ -497,7 +464,7 @@ def cotvol_held_levels_diagnostic(
 
 def level_without_cotvol_diagnostic(
     effective: EffectiveCadastro,
-    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+    stage_volumes: StageVolumes,
 ) -> Diagnostic | None:
     """The ``decomp-ac-level-without-cotvol`` INFO, one row per run of
     consecutive ``"level"`` stages of a plant at the same level and forebay
@@ -512,7 +479,7 @@ def level_without_cotvol_diagnostic(
             enumerate(stage_volumes[code]),
             key=lambda item: (
                 (
-                    round(item[1].fitting_volume_hm3, 3),
+                    round(item[1].volume_hm3, 3),
                     round(item[1].forebay_cota_m, 3),
                 )
                 if item[1] is not None
@@ -520,7 +487,7 @@ def level_without_cotvol_diagnostic(
                 and (
                     reservoir
                     or floats_differ(
-                        item[1].fitting_volume_hm3,
+                        item[1].volume_hm3,
                         effective_storage_range(effective, code, item[0])[0],
                     )
                 )
@@ -572,7 +539,7 @@ _EXTENDED_SIDES: dict[Literal["below", "above"], tuple[str, str]] = {
 
 def curve_extended_diagnostic(
     effective: EffectiveCadastro,
-    stage_volumes: Mapping[int, Sequence[StageVolume | None]],
+    stage_volumes: StageVolumes,
 ) -> Diagnostic | None:
     """The ``decomp-ac-curve-extended`` INFO, one row per run of consecutive
     stages of a plant past the same side of its storage range at the same
@@ -589,7 +556,7 @@ def curve_extended_diagnostic(
                 (
                     item[1].extended_side,
                     round(item[1].forebay_cota_m, 3),
-                    round(item[1].fitting_volume_hm3, 3),
+                    round(item[1].volume_hm3, 3),
                 )
                 if item[1] is not None and item[1].extended_side is not None
                 else None
@@ -644,7 +611,9 @@ def curve_extended_diagnostic(
 
 
 def stage_level_findings(
-    effective: EffectiveCadastro, hydro_codes: Collection[int]
+    effective: EffectiveCadastro,
+    hydro_codes: Collection[int],
+    stage_volumes: StageVolumes,
 ) -> list[Diagnostic]:
     """The findings on the converted plants whose ``AC`` registers set their
     level, in this order: :func:`ac_point_out_of_order_diagnostic`,
@@ -653,17 +622,9 @@ def stage_level_findings(
     :func:`cotvol_fixed_level_diagnostic`,
     :func:`cotvol_held_levels_diagnostic`,
     :func:`level_without_cotvol_diagnostic`,
-    :func:`curve_extended_diagnostic`; those on
-    ``effective.stage_level_codes`` share one :func:`stage_level_volumes` pass.
-
-    Raises:
-        FieldParseError: a plant's prolonged ``hidr.dat`` polynomial never
-            reaches a stage's ``COTVOL`` cota, stops short of a stage's ``AC``
-            level, or stops rising before a stage volume past the range.
-        ValueError: a stage's ``COTVOL`` cota or ``AC`` level is not finite,
-            or two stage points share a volume at different cotas.
+    :func:`curve_extended_diagnostic`; *stage_volumes* is the
+    :func:`stage_level_volumes` of *hydro_codes*.
     """
-    stage_volumes = stage_level_volumes(effective, hydro_codes)
     findings = (
         ac_point_out_of_order_diagnostic(effective, stage_volumes),
         cotvol_level_conference_diagnostic(effective, stage_volumes),

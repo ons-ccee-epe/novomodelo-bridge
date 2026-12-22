@@ -30,10 +30,10 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     monthly_reference_volumes,
     plant_stage_volumes,
     resolve_stage_volume,
+    stage_level_volumes,
     storage_envelope,
 )
 from novomodelo_bridge.decomp.temporal import OperativeStage
-from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, round_floats
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -104,32 +104,31 @@ def test_a_cota_inside_the_range_resolves_on_the_polynomial() -> None:
     stage = resolve_stage_volume(310.0, _STEEP_VC, _VMIN, _VMAX)
     assert stage.rule == "cotvol"
     assert stage.extended_side is None
-    assert stage.fitting_volume_hm3 == pytest.approx(500.0, abs=1e-6)
-    assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
+    assert stage.volume_hm3 == pytest.approx(500.0, abs=1e-6)
     assert stage.forebay_cota_m == stage.cotvol_cota_m == 310.0
     assert stage.conference_delta_m is None
 
 
 def test_a_cota_below_the_range_resolves_on_the_prolonged_polynomial() -> None:
     stage = resolve_stage_volume(307.0, _STEEP_VC, _VMIN, _VMAX)
-    assert stage.fitting_volume_hm3 == pytest.approx(350.0, abs=1e-6)
+    assert stage.volume_hm3 == pytest.approx(350.0, abs=1e-6)
     assert stage.forebay_cota_m == 307.0
     assert stage.extended_side == "below"
 
     at_end = resolve_stage_volume(307.995, _STEEP_VC, _VMIN, _VMAX)
-    assert at_end.fitting_volume_hm3 == 400.0
+    assert at_end.volume_hm3 == 400.0
     assert at_end.forebay_cota_m == 307.995
     assert at_end.extended_side is None
 
 
 def test_a_cota_above_the_range_resolves_on_the_prolonged_polynomial() -> None:
     stage = resolve_stage_volume(313.0, _STEEP_VC, _VMIN, _VMAX)
-    assert stage.fitting_volume_hm3 == pytest.approx(650.0, abs=1e-6)
+    assert stage.volume_hm3 == pytest.approx(650.0, abs=1e-6)
     assert stage.forebay_cota_m == 313.0
     assert stage.extended_side == "above"
 
     at_end = resolve_stage_volume(312.005, _STEEP_VC, _VMIN, _VMAX)
-    assert at_end.fitting_volume_hm3 == 600.0
+    assert at_end.volume_hm3 == 600.0
     assert at_end.forebay_cota_m == 312.005
     assert at_end.extended_side is None
 
@@ -165,7 +164,7 @@ def test_an_ac_level_below_the_range_agrees_with_a_cotvol_below_it() -> None:
     )
     (stage,) = _resolved(effective)
     assert stage.rule == "cotvol-level"
-    assert stage.fitting_volume_hm3 == 1715.01
+    assert stage.volume_hm3 == 1715.01
     assert stage.forebay_cota_m == 95.32
     assert stage.extended_side == "below"
     assert stage.conference_delta_m is not None
@@ -185,8 +184,7 @@ def test_a_cotvol_with_a_single_ac_level_takes_the_ac_point() -> None:
     )
     (stage,) = _resolved(effective)
     assert stage.rule == "cotvol-level"
-    assert stage.fitting_volume_hm3 == 350.0
-    assert stage.reference_volume_hm3 == 350.0
+    assert stage.volume_hm3 == 350.0
     assert stage.forebay_cota_m == 307.0
     assert stage.cotvol_cota_m == 307.0
     assert stage.extended_side == "below"
@@ -206,7 +204,7 @@ def test_a_single_ac_level_alone_reads_the_base_polynomial() -> None:
     )
     (stage,) = _resolved(effective)
     assert stage.rule == "level"
-    assert stage.fitting_volume_hm3 == 650.0
+    assert stage.volume_hm3 == 650.0
     assert stage.forebay_cota_m == pytest.approx(313.0)
     assert stage.cotvol_cota_m is None
     assert stage.extended_side == "above"
@@ -225,7 +223,7 @@ def test_an_operating_range_or_a_replaced_curve_is_not_a_level() -> None:
     assert [stage.rule for stage in stages] == ["reference", "reference"]
     assert [stage.cotvol_cota_m for stage in stages] == [None, None]
     assert [stage.conference_delta_m for stage in stages] == [None, None]
-    assert [stage.fitting_volume_hm3 for stage in stages] == [650.0, 650.0]
+    assert [stage.volume_hm3 for stage in stages] == [650.0, 650.0]
     assert [stage.forebay_cota_m for stage in stages] == pytest.approx([86.5, 86.5])
 
 
@@ -244,7 +242,7 @@ def test_stages_before_a_cotvol_from_stage_2_take_the_floor_or_the_level() -> No
         "cotvol",
         "cotvol-level",
     ]
-    assert [stage.fitting_volume_hm3 for stage in stages] == pytest.approx(
+    assert [stage.volume_hm3 for stage in stages] == pytest.approx(
         [650.0, 800.0, 1000.0, 1100.0], abs=1e-6
     )
     assert [stage.forebay_cota_m for stage in stages] == pytest.approx(
@@ -324,8 +322,7 @@ def test_each_rule_reads_its_point_on_the_polynomial_past_either_end_of_the_rang
     (stage,) = _resolved(_single_rule_effective(rule, volume))
 
     assert stage.rule == rule
-    assert stage.fitting_volume_hm3 == pytest.approx(volume, abs=1e-6)
-    assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
+    assert stage.volume_hm3 == pytest.approx(volume, abs=1e-6)
     assert stage.forebay_cota_m == pytest.approx(cota, abs=1e-9)
     assert stage.extended_side == (None if side == "inside" else side)
     assert stage.cotvol_cota_m == (cota if rule in ("cotvol-level", "cotvol") else None)
@@ -439,7 +436,7 @@ def _ac_points(
 @pytest.mark.parametrize("cotvol_m", [310.004, 309.996], ids=["above", "below"])
 def test_a_coherent_ac_point_is_kept(cotvol_m: float) -> None:
     (stage,) = _ac_points([cotvol_m], [500.0])
-    assert stage.fitting_volume_hm3 == 500.0
+    assert stage.volume_hm3 == 500.0
     assert stage.forebay_cota_m == cotvol_m
     assert stage.ac_point_out_of_order is False
 
@@ -449,8 +446,7 @@ def test_an_incoherent_ac_point_that_breaks_the_order_falls_back_to_the_polynomi
 ):
     (stage,) = _ac_points([310.5], [500.0])
     assert stage.ac_point_out_of_order is True
-    assert stage.fitting_volume_hm3 == pytest.approx(525.0, abs=1e-6)
-    assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
+    assert stage.volume_hm3 == pytest.approx(525.0, abs=1e-6)
     assert stage.forebay_cota_m == 310.5
     assert stage.extended_side is None
     assert stage.rule == "cotvol-level"
@@ -460,7 +456,7 @@ def test_an_incoherent_ac_point_that_breaks_the_order_falls_back_to_the_polynomi
 def test_an_incoherent_ac_point_in_order_is_kept() -> None:
     (stage,) = _ac_points([310.012], [500.0])
     assert stage.ac_point_out_of_order is False
-    assert stage.fitting_volume_hm3 == 500.0
+    assert stage.volume_hm3 == 500.0
     assert stage.forebay_cota_m == 310.012
     assert stage.conference_delta_m is not None
     assert abs(stage.conference_delta_m) > 0.01
@@ -470,13 +466,13 @@ def test_a_second_ac_point_at_the_same_volume_falls_back() -> None:
     first, second = _ac_points([310.0, 310.008], [500.0, 500.0])
     assert first.ac_point_out_of_order is False
     assert second.ac_point_out_of_order is True
-    assert second.fitting_volume_hm3 == pytest.approx(500.4, abs=1e-6)
+    assert second.volume_hm3 == pytest.approx(500.4, abs=1e-6)
 
 
 def test_an_order_break_away_from_the_ac_point_does_not_reject_it() -> None:
     (stage,) = _ac_points([313.0], [650.0], ca=_DIPPING_CA)
     assert stage.ac_point_out_of_order is False
-    assert stage.fitting_volume_hm3 == 650.0
+    assert stage.volume_hm3 == 650.0
 
 
 @pytest.mark.parametrize(
@@ -506,7 +502,7 @@ def test_a_coherent_ac_point_out_of_order_with_a_kept_point_falls_back(
     assert ac_point.conference_delta_m is not None
     assert abs(ac_point.conference_delta_m) <= 0.01
     assert ac_point.ac_point_out_of_order is True
-    assert ac_point.fitting_volume_hm3 == pytest.approx(fallback_hm3, abs=1e-6)
+    assert ac_point.volume_hm3 == pytest.approx(fallback_hm3, abs=1e-6)
 
 
 def test_a_coherent_ac_point_that_drops_a_sample_is_kept() -> None:
@@ -524,14 +520,14 @@ def test_a_coherent_ac_point_that_drops_a_sample_is_kept() -> None:
     assert stage.conference_delta_m is not None
     assert abs(stage.conference_delta_m) <= 0.01
     assert stage.ac_point_out_of_order is False
-    assert stage.fitting_volume_hm3 == 500.8
+    assert stage.volume_hm3 == 500.8
     assert stage.forebay_cota_m == 310.024
 
 
 def test_an_incoherent_ac_point_repeated_across_stages_is_kept() -> None:
     stages = _ac_points([310.012, 310.012], [500.0, 500.0])
     assert [stage.ac_point_out_of_order for stage in stages] == [False, False]
-    assert [stage.fitting_volume_hm3 for stage in stages] == [500.0, 500.0]
+    assert [stage.volume_hm3 for stage in stages] == [500.0, 500.0]
     assert [stage.forebay_cota_m for stage in stages] == [310.012, 310.012]
 
 
@@ -540,7 +536,7 @@ def test_a_coherent_ac_point_where_the_area_falls_falls_back_to_the_polynomial()
 ):
     (stage,) = _ac_points([309.004], [450.0], ca=_DIPPING_CA)
     assert stage.ac_point_out_of_order is True
-    assert stage.fitting_volume_hm3 == pytest.approx(450.2, abs=1e-6)
+    assert stage.volume_hm3 == pytest.approx(450.2, abs=1e-6)
     assert stage.forebay_cota_m == 309.004
     assert stage.conference_delta_m == pytest.approx(-0.004)
 
@@ -556,8 +552,7 @@ def test_an_incoherent_ac_point_past_the_range_falls_back_on_the_prolonged_polyn
     (stage,) = _ac_points([cotvol_m], [level_hm3])
     assert stage.ac_point_out_of_order is True
     assert stage.rule == "cotvol-level"
-    assert stage.fitting_volume_hm3 == pytest.approx(fallback_hm3, abs=1e-6)
-    assert stage.reference_volume_hm3 == stage.fitting_volume_hm3
+    assert stage.volume_hm3 == pytest.approx(fallback_hm3, abs=1e-6)
     assert stage.forebay_cota_m == cotvol_m
     assert stage.extended_side == side
     assert stage.conference_delta_m == pytest.approx(
@@ -666,7 +661,7 @@ def test_an_order_break_inside_the_range_is_not_examined() -> None:
     )
     (stage,) = _resolved(effective)
     assert stage.rule == "cotvol"
-    assert stage.fitting_volume_hm3 == pytest.approx(500.0, abs=1e-6)
+    assert stage.volume_hm3 == pytest.approx(500.0, abs=1e-6)
     assert stage.extended_side is None
 
 
@@ -715,7 +710,7 @@ def test_a_level_past_the_search_limit_is_refused(level_hm3: float, reach: str) 
 def test_a_level_at_the_search_limit_resolves() -> None:
     (stage,) = _resolved(_single_rule_effective("level", 2600.0))
     assert stage.rule == "level"
-    assert stage.fitting_volume_hm3 == 2600.0
+    assert stage.volume_hm3 == 2600.0
     assert stage.extended_side == "above"
 
 
@@ -779,7 +774,9 @@ def test_a_runofriver_plant_declares_its_range_out_to_its_stage_volumes() -> Non
         [_constant(307.0)], vc=_STEEP_VC, vmin=_VMIN, vmax=_VMAX, stage_level=True
     )
 
-    assert declared_storage_range(effective, _CODE) == pytest.approx((350.0, 600.0))
+    assert declared_storage_range(
+        effective, _CODE, stage_level_volumes(effective, [_CODE])
+    ) == pytest.approx((350.0, 600.0))
 
 
 def test_a_runofriver_plant_declares_its_range_up_to_a_stage_volume_above_it() -> None:
@@ -787,7 +784,9 @@ def test_a_runofriver_plant_declares_its_range_up_to_a_stage_volume_above_it() -
         [_constant(313.0)], vc=_STEEP_VC, vmin=_VMIN, vmax=_VMAX, stage_level=True
     )
 
-    assert declared_storage_range(effective, _CODE) == pytest.approx((400.0, 650.0))
+    assert declared_storage_range(
+        effective, _CODE, stage_level_volumes(effective, [_CODE])
+    ) == pytest.approx((400.0, 650.0))
 
 
 @pytest.mark.parametrize(
@@ -811,7 +810,12 @@ def test_a_reservoir_held_at_one_level_declares_that_level(
         stage_level=True,
     )
 
-    assert declared_storage_range(effective, _CODE) == declared
+    assert (
+        declared_storage_range(
+            effective, _CODE, stage_level_volumes(effective, [_CODE])
+        )
+        == declared
+    )
 
 
 def test_a_reservoir_with_only_a_cotvol_keeps_its_operating_range_widened() -> None:
@@ -824,7 +828,9 @@ def test_a_reservoir_with_only_a_cotvol_keeps_its_operating_range_widened() -> N
         stage_level=True,
     )
 
-    assert declared_storage_range(effective, _CODE) == pytest.approx((350.0, 600.0))
+    assert declared_storage_range(
+        effective, _CODE, stage_level_volumes(effective, [_CODE])
+    ) == pytest.approx((350.0, 600.0))
 
 
 def test_a_reservoir_stage_without_a_rule_keeps_its_operating_range() -> None:
@@ -842,7 +848,9 @@ def test_a_reservoir_stage_without_a_rule_keeps_its_operating_range() -> None:
     )
 
     assert plant_stage_volumes(effective, _CODE)[0] is None
-    assert declared_storage_range(effective, _CODE) == (420.0, 650.0)
+    assert declared_storage_range(
+        effective, _CODE, stage_level_volumes(effective, [_CODE])
+    ) == (420.0, 650.0)
 
 
 @pytest.mark.parametrize("tipo_regulacao", ["D", "M"])
@@ -857,35 +865,18 @@ def test_a_plant_outside_the_selection_declares_its_storage_envelope(
         tipo_regulacao=tipo_regulacao,
     )
 
-    assert declared_storage_range(effective, _CODE) == storage_envelope(
-        effective, _CODE
-    )
-    assert declared_storage_range(effective, _CODE) == (
-        (500.0, 500.0) if tipo_regulacao == "D" else (_VMIN, _VMAX)
-    )
-
-
-@pytest.mark.parametrize("tipo_regulacao", ["D", "M"])
-def test_a_selected_plant_with_its_cadastro_minimum_above_the_maximum_is_named(
-    tipo_regulacao: str,
-) -> None:
-    effective = _effective(
-        [_constant(90.0)],
-        vmin=1200.0,
-        vmax=100.0,
-        tipo_regulacao=tipo_regulacao,
-        stage_level=True,
-    )
-
-    with pytest.raises(ValueError, match=rf"^plant {_CODE} \(PLANT\): .*volume_minimo"):
-        declared_storage_range(effective, _CODE)
+    assert declared_storage_range(
+        effective, _CODE, stage_level_volumes(effective, [_CODE])
+    ) == storage_envelope(effective, _CODE)
+    assert declared_storage_range(
+        effective, _CODE, stage_level_volumes(effective, [_CODE])
+    ) == ((500.0, 500.0) if tipo_regulacao == "D" else (_VMIN, _VMAX))
 
 
 def _stage_volume(volume_hm3: float) -> StageVolume:
     return StageVolume(
         rule="reference",
-        fitting_volume_hm3=volume_hm3,
-        reference_volume_hm3=volume_hm3,
+        volume_hm3=volume_hm3,
         forebay_cota_m=0.0,
         cotvol_cota_m=None,
         extended_side=None,
@@ -916,7 +907,6 @@ def test_the_stages_starting_in_a_month_weigh_by_their_hours() -> None:
     monthly = monthly_reference_volumes(
         [_stage_volume(100.0), _stage_volume(200.0)],
         _stages(date(2026, 3, 1), 168.0, 552.0),
-        float_digits=None,
     )
     assert monthly == {3: pytest.approx((168 * 100 + 552 * 200) / 720, abs=0.1)}
 
@@ -925,7 +915,6 @@ def test_a_stage_counts_only_in_the_month_it_starts_in() -> None:
     monthly = monthly_reference_volumes(
         [_stage_volume(100.0), _stage_volume(200.0)],
         _stages(date(2026, 10, 31), 168.0, 552.0),
-        float_digits=None,
     )
     assert monthly == {
         10: pytest.approx(100.0, abs=0.1),
@@ -937,7 +926,6 @@ def test_a_month_no_stage_starts_in_is_absent() -> None:
     monthly = monthly_reference_volumes(
         [_stage_volume(100.0), _stage_volume(200.0)],
         _stages(date(2026, 2, 21), 168.0, 168.0),
-        float_digits=None,
     )
     assert set(monthly) == {2}
     assert 1 not in monthly
@@ -947,7 +935,6 @@ def test_stages_without_a_rule_leave_their_month_out() -> None:
     monthly = monthly_reference_volumes(
         [None, None, _stage_volume(500.0), _stage_volume(500.0)],
         _stages(date(2026, 3, 18), 168.0, 168.0, 168.0, 168.0),
-        float_digits=None,
     )
     assert monthly == {4: 500.0}
 
@@ -956,15 +943,13 @@ def test_a_stage_without_a_rule_takes_no_hours_from_its_month() -> None:
     monthly = monthly_reference_volumes(
         [None, _stage_volume(200.0)],
         _stages(date(2026, 3, 1), 168.0, 552.0),
-        float_digits=None,
     )
     assert monthly == {3: 200.0}
 
 
-@pytest.mark.parametrize("digits", [None, 17, DEFAULT_FLOAT_DIGITS])
 @pytest.mark.parametrize("volume_hm3", [95.37, 214.08, 2244.02, 2236.88])
 def test_a_month_whose_stages_share_one_volume_reads_that_volume_exactly(
-    volume_hm3: float, digits: int | None
+    volume_hm3: float,
 ) -> None:
     """Three 168 h March stages at 95.37 hm³, the mini deck's P. ESTRELA level,
     average to 95.36999999999999 in floats, below the 95.37 hm³ minimum its
@@ -972,22 +957,8 @@ def test_a_month_whose_stages_share_one_volume_reads_that_volume_exactly(
     monthly = monthly_reference_volumes(
         [_stage_volume(volume_hm3)] * 3,
         _stages(date(2026, 3, 14), 168.0, 168.0, 168.0),
-        float_digits=digits,
     )
     assert monthly == {3: volume_hm3}
-
-
-@pytest.mark.parametrize("digits", [4, DEFAULT_FLOAT_DIGITS])
-def test_each_monthly_volume_is_rounded_as_the_case_json_is(digits: int) -> None:
-    """The rounded volume is what the JSON writer writes back unchanged."""
-    volumes = [_stage_volume(2244.0168996712086), _stage_volume(2236.8778056506017)]
-    calendar = _stages(date(2026, 3, 14), 168.0, 168.0)
-    unrounded = monthly_reference_volumes(volumes, calendar, float_digits=None)
-
-    monthly = monthly_reference_volumes(volumes, calendar, float_digits=digits)
-
-    assert monthly == {3: round_floats(unrounded[3], digits)}
-    assert round_floats(monthly, digits) == monthly
 
 
 @pytest.mark.parametrize(
@@ -1005,5 +976,4 @@ def test_an_inconsistent_calendar_is_refused(
         monthly_reference_volumes(
             [_stage_volume(v) for v in volumes],
             _stages(date(2026, 3, 1), *hours),
-            float_digits=None,
         )

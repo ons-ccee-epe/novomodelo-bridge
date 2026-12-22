@@ -5,8 +5,9 @@ The ``AC VOLMIN = VOLMAX`` level in force at a stage sets its volume and the
 ``AC COTVOL`` cota its forebay cota; a stage with only one of them takes the
 other from the base cadastro polynomial, prolonged past the physical storage
 range. Findings are :class:`StageVolume` fields, never emitted: the caller that
-sees every plant emits them. :func:`monthly_reference_volumes` folds the stage
-volumes into the plant's monthly evaporation reference volumes, and
+sees every plant emits them. :func:`stage_level_volumes` resolves every
+converted plant's stage volumes once, :func:`monthly_reference_volumes` folds
+them into the plant's monthly evaporation reference volumes, and
 :func:`declared_storage_range` widens the plant's declared storage range out to
 them.
 """
@@ -16,15 +17,15 @@ from __future__ import annotations
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal
 
 from novomodelo_bridge.core.diagnostics import format_stage_ranges
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.hydro_geometry import (
     BREAKPOINT_DEDUP_HM3,
-    EXTENSION_SEARCH_RANGES,
     VHA_CURVE_POINTS,
     CotaUnreachableError,
+    extension_reach,
     invert_cota_polynomial,
     order_breaks,
     sample_vha_curve,
@@ -34,14 +35,14 @@ from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.converters.cadastro.effective import (
     _ac_cotvol_cota,
     _ac_level_hm3,
+    base_polynomial,
     effective_storage_range,
     is_reservoir,
     storage_envelope,
 )
-from novomodelo_bridge.novomodelo.case_writer import round_floats
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Collection, Generator, Mapping, Sequence
 
     from novomodelo_bridge.decomp.converters.cadastro.effective import (
         EffectiveCadastro,
@@ -76,7 +77,8 @@ class StageVolume:
       stage's :func:`effective_storage_range` floor and the forebay cota the
       base polynomial's there.
 
-    ``fitting_volume_hm3`` and ``reference_volume_hm3`` are the same volume.
+    ``volume_hm3`` is both the FPHA fitting volume and the production model's
+    reference volume.
     ``cotvol_cota_m`` is the ``COTVOL`` cota, ``None`` without one.
     ``extended_side`` names the side of the physical storage range the volume
     lies past, ``None`` inside it. ``conference_delta_m``, set on a
@@ -88,13 +90,17 @@ class StageVolume:
     """
 
     rule: Literal["cotvol-level", "cotvol", "level", "reference"]
-    fitting_volume_hm3: float
-    reference_volume_hm3: float
+    volume_hm3: float
     forebay_cota_m: float
     cotvol_cota_m: float | None
     extended_side: Literal["below", "above"] | None
     conference_delta_m: float | None
     ac_point_out_of_order: bool
+
+
+#: Each converted plant of ``EffectiveCadastro.stage_level_codes`` to its
+#: :func:`plant_stage_volumes`, as :func:`stage_level_volumes` resolves them.
+type StageVolumes = Mapping[int, Sequence[StageVolume | None]]
 
 
 def _check_finite_cotvol_cota(cotvol_cota_m: float) -> None:
@@ -129,8 +135,7 @@ def _check_level_in_reach(
         raise ValueError(
             f"the AC VOLMIN/VOLMAX level is {level_hm3} hm³: no storage volume holds it"
         )
-    reach = EXTENSION_SEARCH_RANGES * (vmax - vmin)
-    floor, ceiling = max(vmin - reach, 0.0), vmax + reach
+    floor, ceiling = extension_reach(vmin, vmax)
     side = _extended_side(level_hm3, floor, ceiling)
     if side is None:
         return
@@ -173,8 +178,7 @@ def resolve_stage_volume(
         volume = invert_cota_polynomial(vc_coeffs, cotvol_cota_m, vmin, vmax)
     return StageVolume(
         rule="cotvol",
-        fitting_volume_hm3=volume,
-        reference_volume_hm3=volume,
+        volume_hm3=volume,
         forebay_cota_m=cotvol_cota_m,
         cotvol_cota_m=cotvol_cota_m,
         extended_side=_extended_side(volume, vmin, vmax),
@@ -211,7 +215,7 @@ def _ac_point_refused(
     vmin: float,
     vmax: float,
 ) -> bool:
-    volume, cota = stage_volume.fitting_volume_hm3, stage_volume.forebay_cota_m
+    volume, cota = stage_volume.volume_hm3, stage_volume.forebay_cota_m
     if any(v == volume and c != cota for v, c in accepted):
         return True
     volumes, heights, areas = sample_vha_curve(
@@ -288,7 +292,7 @@ def _check_extended_stretches(
         if not past:
             continue
         below = side == "below"
-        farthest = (min if below else max)(s.fitting_volume_hm3 for s in past.values())
+        farthest = (min if below else max)(s.volume_hm3 for s in past.values())
         volumes, heights, areas = sample_vha_curve(
             vc_coeffs,
             ca_coeffs,
@@ -309,11 +313,7 @@ def _check_extended_stretches(
         beyond = [
             stage
             for stage, s in past.items()
-            if (
-                s.fitting_volume_hm3 <= stops_at
-                if below
-                else s.fitting_volume_hm3 > stops_at
-            )
+            if (s.volume_hm3 <= stops_at if below else s.volume_hm3 > stops_at)
         ]
         rules = {past[stage].rule for stage in beyond}
         registers = " and ".join(
@@ -373,7 +373,7 @@ def plant_stage_volumes(
             f"plant {code}: the cadastro volume_minimo ({vmin} hm³) exceeds "
             f"volume_maximo ({vmax} hm³)"
         )
-    base_poly = tuple(float(base[f"a{i}_volume_cota"]) for i in range(5))
+    base_poly = base_polynomial(effective.base, code, "volume_cota")
     volume_minimo = effective.stage_varying.get((code, "volume_minimo"))
     volume_maximo = effective.stage_varying.get((code, "volume_maximo"))
 
@@ -389,8 +389,7 @@ def plant_stage_volumes(
                 _check_finite_cotvol_cota(cotvol_cota)
                 stage_volume = StageVolume(
                     rule="cotvol-level",
-                    fitting_volume_hm3=level,
-                    reference_volume_hm3=level,
+                    volume_hm3=level,
                     forebay_cota_m=cotvol_cota,
                     cotvol_cota_m=cotvol_cota,
                     extended_side=_extended_side(level, vmin, vmax),
@@ -411,8 +410,7 @@ def plant_stage_volumes(
                 )
                 stage_volume = StageVolume(
                     rule="level" if level is not None else "reference",
-                    fitting_volume_hm3=volume,
-                    reference_volume_hm3=volume,
+                    volume_hm3=volume,
                     forebay_cota_m=max(evaluate_cota(base_poly, volume), 0.0),
                     cotvol_cota_m=None,
                     extended_side=_extended_side(volume, vmin, vmax),
@@ -422,12 +420,12 @@ def plant_stage_volumes(
         stage_volumes.append(stage_volume)
 
     kept = [
-        (stage, s.fitting_volume_hm3, s.forebay_cota_m)
+        (stage, s.volume_hm3, s.forebay_cota_m)
         for stage, s in enumerate(stage_volumes)
         if s is not None and s.rule != "cotvol-level"
     ]
     _check_one_cota_per_volume(code, kept)
-    ca_base = tuple(float(base[f"a{i}_cota_area"]) for i in range(5))
+    ca_base = base_polynomial(effective.base, code, "cota_area")
     for stage, stage_volume in enumerate(stage_volumes):
         if stage_volume is None or stage_volume.rule != "cotvol-level":
             continue
@@ -438,15 +436,12 @@ def plant_stage_volumes(
                 fallback = resolve_stage_volume(cotvol_cota, base_poly, vmin, vmax)
             stage_volume = replace(
                 stage_volume,
-                fitting_volume_hm3=fallback.fitting_volume_hm3,
-                reference_volume_hm3=fallback.reference_volume_hm3,
+                volume_hm3=fallback.volume_hm3,
                 extended_side=fallback.extended_side,
                 ac_point_out_of_order=True,
             )
             stage_volumes[stage] = stage_volume
-        kept.append(
-            (stage, stage_volume.fitting_volume_hm3, stage_volume.forebay_cota_m)
-        )
+        kept.append((stage, stage_volume.volume_hm3, stage_volume.forebay_cota_m))
         _check_one_cota_per_volume(code, kept)
     _check_extended_stretches(
         effective, code, stage_volumes, base_poly, ca_base, vmin, vmax
@@ -457,22 +452,15 @@ def plant_stage_volumes(
 def monthly_reference_volumes(
     stage_volumes: Sequence[StageVolume | None],
     calendar: Sequence[OperativeStage],
-    *,
-    float_digits: int | None,
 ) -> dict[int, float]:
     """``{calendar month: evaporation reference volume (hm³)}``: the mean of
-    the ``reference_volume_hm3`` of the stages that start in the month,
+    the ``volume_hm3`` of the stages that start in the month,
     weighted by stage hours, since novomodelo reads a stage's evaporation from
     the month of its start date. A ``None`` stage counts in neither, so a
     month no other stage starts in is absent. The mean is held within those
     stages' volumes: in floats the mean of equal volumes can fall an ulp
     outside them, and past the range ``hydros.json`` declares novomodelo
     refuses the volume.
-
-    Each volume is rounded once, by :func:`round_floats` at *float_digits* as
-    the case writer rounds JSON floats (``None``: unrounded), so the
-    ``hydros.json`` value and a parquet row written from this same float stay
-    equal after the JSON is written.
 
     Raises:
         ValueError: *stage_volumes* and *calendar* differ in length, or the
@@ -490,7 +478,7 @@ def monthly_reference_volumes(
         if volume is None:
             continue
         month = stage.start_date.month
-        reference = volume.reference_volume_hm3
+        reference = volume.volume_hm3
         hours[month] = hours.get(month, 0.0) + stage.total_hours
         weighted[month] = weighted.get(month, 0.0) + stage.total_hours * reference
         low, high = spans.get(month, (reference, reference))
@@ -501,48 +489,50 @@ def monthly_reference_volumes(
             raise ValueError(f"the stages starting in month {month} last zero hours")
         low, high = spans[month]
         monthly[month] = min(max(weighted[month] / total_hours, low), high)
-    if float_digits is None:
-        return monthly
-    return cast("dict[int, float]", round_floats(monthly, float_digits))
+    return monthly
+
+
+def stage_level_volumes(
+    effective: EffectiveCadastro, hydro_codes: Collection[int]
+) -> dict[int, tuple[StageVolume | None, ...]]:
+    """:func:`plant_stage_volumes` of each converted plant in
+    ``effective.stage_level_codes``, by ascending code; a plant outside
+    *hydro_codes* is not converted, so it has none.
+
+    Raises:
+        FieldParseError: a plant's prolonged ``hidr.dat`` polynomial never
+            reaches a stage's ``COTVOL`` cota, stops short of a stage's ``AC``
+            level, or stops rising before a stage volume past the range.
+        ValueError: a stage's ``COTVOL`` cota or ``AC`` level is not finite,
+            or two stage points share a volume at different cotas.
+    """
+    return {
+        code: plant_stage_volumes(effective, code)
+        for code in sorted(effective.stage_level_codes & set(hydro_codes))
+    }
 
 
 def declared_storage_range(
-    effective: EffectiveCadastro, code: int
+    effective: EffectiveCadastro, code: int, stage_volumes: StageVolumes
 ) -> tuple[float, float]:
     """The ``(min, max)`` storage range (hm³) plant *code*'s ``hydros.json``
     ``reservoir`` block declares.
 
     A plant outside :attr:`EffectiveCadastro.stage_level_codes` declares its
     :func:`storage_envelope`. A selected plant declares, widened out to every
-    :func:`plant_stage_volumes` volume, its base ``(volume_minimo,
+    volume of its *stage_volumes* entry, its base ``(volume_minimo,
     volume_maximo)`` range when run-of-river, or its :func:`storage_envelope`
     when a reservoir (:func:`is_reservoir`): not the base range, whose
     useful volume the source model does not count while the reservoir is held
     at a level.
-
-    Raises:
-        FieldParseError: as :func:`plant_stage_volumes`.
-        ValueError: the base ``volume_minimo`` of a selected plant exceeds
-            ``volume_maximo``, or as :func:`plant_stage_volumes`.
     """
     if code not in effective.stage_level_codes:
         return storage_envelope(effective, code)
     base = effective.base.loc[code]
-    vmin = float(base["volume_minimo"])
-    vmax = float(base["volume_maximo"])
-    if not vmin <= vmax:
-        raise ValueError(
-            f"plant {code} ({effective.plant_names()[code]}): the cadastro "
-            f"volume_minimo ({vmin} hm³) exceeds volume_maximo ({vmax} hm³)"
-        )
     low, high = (
         storage_envelope(effective, code)
         if is_reservoir(effective, code)
-        else (vmin, vmax)
+        else (float(base["volume_minimo"]), float(base["volume_maximo"]))
     )
-    volumes = [
-        s.fitting_volume_hm3
-        for s in plant_stage_volumes(effective, code)
-        if s is not None
-    ]
+    volumes = [s.volume_hm3 for s in stage_volumes[code] if s is not None]
     return (min((low, *volumes)), max((high, *volumes)))

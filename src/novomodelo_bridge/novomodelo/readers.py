@@ -2012,18 +2012,13 @@ def stage_storage_floors(
     measures that plant's useful storage from its minimum.
 
     The criterion reads only the case, so it holds for any track. On the
-    DECOMP track
-    (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`)
-    it picks up the ``storage-lock`` at ``volume_referencia`` of a
-    run-of-river plant whose ``AC`` sets its level, and the
-    ``storage-envelope`` ``(X, X)`` of a reservoir that ``AC VOLMIN = VOLMAX``
-    holds on every stage at an X that changes, whose declared range is
-    ``[min X, max X]``; there the entity minimum as floor would count useful
-    storage the source model does not. A reservoir held at one X throughout
-    declares ``[X, X]`` and is left out: its entity minimum is already X. A
-    reservoir the ``AC`` holds on only part of the study measures from its
-    entity minimum, as in the ``HE``/``RHE`` stored-energy shares of
-    :mod:`~novomodelo_bridge.decomp.converters.rhe_shares`.
+    DECOMP track it picks up the plants whose ``AC`` holds their storage on
+    every stage
+    (:func:`~novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`),
+    where the entity minimum as floor would count useful storage the source
+    model does not. A plant the ``AC`` holds on only part of the study
+    measures from its entity minimum, as in the ``HE``/``RHE`` stored-energy
+    shares of :mod:`~novomodelo_bridge.decomp.converters.rhe_shares`.
     """
     storage_columns = ["min_storage_hm3", "max_storage_hm3"]
     if not stage_ids or not set(storage_columns) <= set(storage_bounds.columns):

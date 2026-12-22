@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from enum import StrEnum
+from typing import TYPE_CHECKING, Literal
 
 import pandas as pd
 from idecomp.decomp.modelos.dadger import (
@@ -54,9 +55,20 @@ EVAPORATION_MONTH_COLUMNS = (
 )
 
 
-def _base_cota_polynomial(base: pd.DataFrame, code: int) -> tuple[float, ...]:
-    """Plant *code*'s ``hidr`` ``a{0..4}_volume_cota`` coefficients, ``ordem 0..4``."""
-    return tuple(float(base.loc[code, f"a{i}_volume_cota"]) for i in range(5))
+def base_polynomial(
+    base: pd.DataFrame, code: int, family: Literal["volume_cota", "cota_area"]
+) -> tuple[float, ...]:
+    """Plant *code*'s ``hidr`` ``a{0..4}_<family>`` coefficients, ``ordem 0..4``."""
+    return tuple(float(base.loc[code, f"a{i}_{family}"]) for i in range(5))
+
+
+class StageLevelExclusion(StrEnum):
+    """Why a plant whose ``AC`` sets its level keeps the base treatment, in the
+    words its finding shows."""
+
+    DEGENERATE_RANGE = "hidr.dat minimum volume not below its maximum"
+    NO_REFERENCE_VOLUME = "no hidr.dat reference volume"
+    REFERENCE_OUTSIDE_RANGE = "hidr.dat reference volume outside its storage range"
 
 
 @dataclass(frozen=True)
@@ -94,7 +106,9 @@ class EffectiveCadastro:
         default_factory=dict
     )
     stage_level_codes: frozenset[int] = field(default_factory=frozenset)
-    stage_level_excluded: Mapping[int, str] = field(default_factory=dict)
+    stage_level_excluded: Mapping[int, StageLevelExclusion] = field(
+        default_factory=dict
+    )
     downstream_links: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     inflow_gauges: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     coupling_gauges: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
@@ -180,7 +194,7 @@ class EffectiveCadastro:
         every other accessor here follows.
         """
         if code not in self.cota_polynomials:
-            return _base_cota_polynomial(self.base, code)
+            return base_polynomial(self.base, code, "volume_cota")
         return self.cota_polynomials[code][stage_index]
 
     def downstream_plant(self, code: int, stage_index: int) -> int:
@@ -298,17 +312,12 @@ def storage_envelope(effective: EffectiveCadastro, code: int) -> tuple[float, fl
     base scalar. A run-of-river (``D``) plant's per-stage range is already
     the single-point collapse ``(vol_ref, vol_ref)`` at every stage, so its
     envelope collapses to that same point; every ``M``/``S`` plant is
-    unchanged. This is the envelope the entity ``reservoir`` block
-    declares as its default storage bounds
-    (:func:`~novomodelo_bridge.decomp.converters.cadastro.stage_volume.declared_storage_range`);
-    :func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds` emits a
-    per-stage override wherever a stage's effective bounds differ from it.
-    A plant in :attr:`EffectiveCadastro.stage_level_codes` declares it
-    widened out to its stage volumes when a reservoir, and its base
-    ``(volume_minimo, volume_maximo)`` range widened likewise when
-    run-of-river; that emitter holds a run-of-river one at
-    ``volume_referencia`` with a ``storage-lock`` contribution at every stage,
-    and a reservoir at each stage's effective range.
+    unchanged. Outside :attr:`EffectiveCadastro.stage_level_codes` this is
+    the range the entity ``reservoir`` block declares
+    (:func:`~novomodelo_bridge.decomp.converters.cadastro.stage_volume.declared_storage_range`),
+    and :func:`novomodelo_bridge.decomp.converters.bounds.convert_storage_bounds`
+    emits a per-stage override wherever a stage's effective bounds differ from
+    the declared range.
     """
     ranges = [
         effective_storage_range(effective, code, stage_index)
@@ -699,7 +708,7 @@ def _stage_level_selection(
     stage_varying: Mapping[tuple[int, str], tuple[float, ...]],
     cota_polynomials: Mapping[int, tuple[tuple[float, ...], ...]],
     n_stages: int,
-) -> tuple[frozenset[int], dict[int, str]]:
+) -> tuple[frozenset[int], dict[int, StageLevelExclusion]]:
     """The :class:`EffectiveCadastro` ``stage_level_codes`` and
     ``stage_level_excluded`` of the plants whose ``AC`` sets their level at
     some stage, read off the :class:`EffectiveCadastro` *stage_varying* and
@@ -710,8 +719,8 @@ def _stage_level_selection(
     """
     candidates: set[int] = set()
     for code, polynomials in cota_polynomials.items():
-        base_polynomial = _base_cota_polynomial(base, code)
-        if any(_ac_cotvol_cota(base_polynomial, p) is not None for p in polynomials):
+        base_cotas = base_polynomial(base, code, "volume_cota")
+        if any(_ac_cotvol_cota(base_cotas, p) is not None for p in polynomials):
             candidates.add(code)
     for (code, param), volume_minimo in stage_varying.items():
         volume_maximo = stage_varying.get((code, "volume_maximo"))
@@ -721,22 +730,22 @@ def _stage_level_selection(
         ):
             candidates.add(code)
     selected: set[int] = set()
-    excluded: dict[int, str] = {}
+    excluded: dict[int, StageLevelExclusion] = {}
     for code in sorted(candidates):
         row = base.loc[code]
         vmin = float(row["volume_minimo"])
         vmax = float(row["volume_maximo"])
         vol_ref = row.get("volume_referencia")
         if not vmin < vmax:
-            excluded[code] = "degenerate cadastro range"
+            excluded[code] = StageLevelExclusion.DEGENERATE_RANGE
         elif vol_ref is None or pd.isna(vol_ref) or vol_ref <= 0:
-            excluded[code] = "missing reference volume"
+            excluded[code] = StageLevelExclusion.NO_REFERENCE_VOLUME
         elif not (
             vmin - relative_tolerance(vmin)
             <= vol_ref
             <= vmax + relative_tolerance(vmax)
         ):
-            excluded[code] = "reference volume outside the cadastro range"
+            excluded[code] = StageLevelExclusion.REFERENCE_OUTSIDE_RANGE
         else:
             selected.add(code)
     return frozenset(selected), excluded
@@ -825,7 +834,7 @@ def build_effective_cadastro(
     cota_polynomials = _plant_series(
         hidr,
         overrides.cota,
-        lambda code: _base_cota_polynomial(hidr, code),
+        lambda code: base_polynomial(hidr, code, "volume_cota"),
         n_stages,
     )
     stage_level_codes, stage_level_excluded = _stage_level_selection(

@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
 
 import numpy as np
@@ -73,7 +73,11 @@ from novomodelo_bridge.decomp.fcf.coupling import (
 from novomodelo_bridge.decomp.fcf.importer import _patch_policy_boundary
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.decomp.pipeline import FcfInputs, convert_decomp_case
-from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseWriter
+from novomodelo_bridge.novomodelo.case_writer import (
+    DEFAULT_FLOAT_DIGITS,
+    CaseWriter,
+    round_floats,
+)
 from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_fpha_planes,
     read_novomodelo_hydro_block_operation,
@@ -450,10 +454,14 @@ def test_decomp_mini_deck_reads_back_each_ac_level_monthly_volume_unchanged(
         evaporation = hydros[decomp_mini_case.id_map.hydro_id(code)].get("evaporation")
         if evaporation is None:
             continue
-        monthly = monthly_reference_volumes(
-            plant_stage_volumes(effective, code),
-            decomp_mini_case.calendar,
-            float_digits=digits,
+        monthly = cast(
+            "dict[int, float]",
+            round_floats(
+                monthly_reference_volumes(
+                    plant_stage_volumes(effective, code), decomp_mini_case.calendar
+                ),
+                digits,
+            ),
         )
         written = evaporation["reference_volumes_hm3"]
         assert {month: written[month - 1] for month in monthly} == monthly
@@ -532,7 +540,7 @@ def test_decomp_mini_deck_geometry_rises_through_each_ac_level_stage_point(
         written = set(zip(volumes, heights, strict=True))
         for stage in plant_stage_volumes(effective, code):
             assert stage is not None, code
-            assert (stage.fitting_volume_hm3, stage.forebay_cota_m) in written, code
+            assert (stage.volume_hm3, stage.forebay_cota_m) in written, code
         checked.append(code)
     assert checked == [
         _PORTO_ESTRELA,
@@ -670,11 +678,11 @@ def test_decomp_mini_deck_fits_each_ac_level_plant_at_its_stage_volume(
             assert volume is not None
             assert entry["model"] == "fpha"
             assert entry["fpha_config"]["fitting_window"] == {
-                "volume_min_hm3": pytest.approx(volume.fitting_volume_hm3, abs=1e-9),
-                "volume_max_hm3": pytest.approx(volume.fitting_volume_hm3, abs=1e-9),
+                "volume_min_hm3": pytest.approx(volume.volume_hm3, abs=1e-9),
+                "volume_max_hm3": pytest.approx(volume.volume_hm3, abs=1e-9),
             }
             assert entry["reference_volume"] == {
-                "volume_hm3": pytest.approx(volume.reference_volume_hm3, abs=1e-9)
+                "volume_hm3": pytest.approx(volume.volume_hm3, abs=1e-9)
             }
     initial = converted_initial_volumes(decomp_mini_case, effective=effective)
     assert models[_JIRAU][0]["reference_volume"]["volume_hm3"] != pytest.approx(
@@ -1083,9 +1091,7 @@ def test_dated_cotvol_constant_productivity_stages_reference_the_stage_volume(
     assert models[_JIRAU][0] == {
         "model": "constant_productivity",
         "productivity_mw_per_m3s": 0.0,
-        "reference_volume": {
-            "volume_hm3": pytest.approx(jirau.reference_volume_hm3, abs=1e-9)
-        },
+        "reference_volume": {"volume_hm3": pytest.approx(jirau.volume_hm3, abs=1e-9)},
     }
     assert models[_JIRAU][1]["model"] == "fpha"
     assert _SANTO_ANTONIO in effective.stage_level_codes
@@ -1098,7 +1104,7 @@ def test_dated_cotvol_constant_productivity_stages_reference_the_stage_volume(
         assert entry == {
             "model": "constant_productivity",
             "reference_volume": {
-                "volume_hm3": pytest.approx(volume.reference_volume_hm3, abs=1e-9)
+                "volume_hm3": pytest.approx(volume.volume_hm3, abs=1e-9)
             },
         }
 

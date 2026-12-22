@@ -11,8 +11,7 @@ Pins ``stage_level_findings`` in three groups:
   a level without ``COTVOL``, and an excluded plant whose ``hidr.dat`` data
   keeps its ``COTVOL`` or ``AC VOLMIN = VOLMAX`` level from being followed;
 - a deck copy whose ``dadger.rv2`` carries one edit per finding: the findings'
-  fixed order, and the convert discovery phase (``_discover``) emitting every
-  one of them.
+  fixed order.
 
 Tier-1: no ``novomodelo``.
 """
@@ -29,18 +28,19 @@ from novomodelo_bridge.core.productivity import evaluate_cota
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
+    StageLevelExclusion,
     build_effective_cadastro,
     stage_level_findings,
+    stage_level_volumes,
 )
 from novomodelo_bridge.decomp.converters.cadastro.findings import (
     cotvol_not_followed_diagnostic,
 )
-from novomodelo_bridge.decomp.pipeline import _discover
 from tests.conftest import write_stage_level_findings_copy
 from tests.newave.conftest import assert_no_repo_internal_leaks
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Collection
 
 _ITUTINGA = 2
 _ESTREITO = 8
@@ -58,6 +58,14 @@ _HELD_LEVELS = "decomp-ac-cotvol-held-levels"
 _LEVEL_WITHOUT_COTVOL = "decomp-ac-level-without-cotvol"
 _CURVE_EXTENDED = "decomp-ac-curve-extended"
 _DEGENERATE_RANGE = "hidr.dat minimum volume not below its maximum"
+
+
+def _findings(
+    effective: EffectiveCadastro, hydro_codes: Collection[int]
+) -> list[dx.Diagnostic]:
+    return stage_level_findings(
+        effective, hydro_codes, stage_level_volumes(effective, hydro_codes)
+    )
 
 
 def _effective_cadastro(case: DecompCase) -> EffectiveCadastro:
@@ -83,9 +91,7 @@ def edited_case(tmp_path_factory: pytest.TempPathFactory) -> DecompCase:
 
 @pytest.fixture(scope="module")
 def edited_findings(edited_case: DecompCase) -> list[dx.Diagnostic]:
-    return stage_level_findings(
-        _effective_cadastro(edited_case), edited_case.id_map.hydro_codes
-    )
+    return _findings(_effective_cadastro(edited_case), edited_case.id_map.hydro_codes)
 
 
 def _finding(findings: list[dx.Diagnostic], code: str) -> dx.Diagnostic:
@@ -127,7 +133,10 @@ def _with_base_polynomial(
 
 
 def _with_excluded_levels(
-    effective: EffectiveCadastro, code: int, cause: str, levels_m: tuple[float, ...]
+    effective: EffectiveCadastro,
+    code: int,
+    cause: StageLevelExclusion,
+    levels_m: tuple[float, ...],
 ) -> EffectiveCadastro:
     """*effective* with plant *code* alone excluded for *cause* and its
     ``COTVOL`` level at *levels_m*, one constant polynomial per stage."""
@@ -142,7 +151,10 @@ def _with_excluded_levels(
 
 
 def _with_excluded_volmin_volmax(
-    effective: EffectiveCadastro, code: int, cause: str, levels_hm3: tuple[float, ...]
+    effective: EffectiveCadastro,
+    code: int,
+    cause: StageLevelExclusion,
+    levels_hm3: tuple[float, ...],
 ) -> EffectiveCadastro:
     """*effective* with plant *code* alone excluded for *cause* and its ``AC
     VOLMIN`` and ``VOLMAX`` both at *levels_hm3*, its ``COTVOL`` untouched."""
@@ -170,9 +182,10 @@ def _with_volmin_volmax(
 def test_a_level_past_the_range_is_an_extended_curve_row(
     mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
 ) -> None:
-    findings = stage_level_findings(mini_effective, hydro_codes)
+    findings = _findings(mini_effective, hydro_codes)
 
     finding = _finding(findings, _CURVE_EXTENDED)
+    assert [f.code for f in findings] == [_HELD_LEVELS, _CURVE_EXTENDED]
     assert findings[-1] is finding
     assert finding.severity is dx.Severity.INFO
     assert finding.title == "Volume-cota curves prolonged past the hidr.dat range (1)"
@@ -210,7 +223,7 @@ def test_a_cotvol_level_below_the_range_is_an_extended_curve_row(
 ) -> None:
     effective = _with_cotvol_level(mini_effective, _JIRAU, 3, 82.5)
 
-    findings = stage_level_findings(effective, hydro_codes)
+    findings = _findings(effective, hydro_codes)
 
     assert [finding.code for finding in findings] == [_HELD_LEVELS, _CURVE_EXTENDED]
     held = _finding(findings, _HELD_LEVELS)
@@ -233,7 +246,7 @@ def test_a_volmin_volmax_level_apart_from_cotvol_is_a_warning_row(
         mini_effective, _PORTO_ESTRELA, (95.0, 95.0, 95.0, 95.0)
     )
 
-    finding = _finding(stage_level_findings(effective, hydro_codes), _LEVEL_CONFERENCE)
+    finding = _finding(_findings(effective, hydro_codes), _LEVEL_CONFERENCE)
 
     assert finding.severity is dx.Severity.WARNING
     assert finding.table is not None
@@ -253,7 +266,7 @@ def test_a_refused_ac_point_is_not_a_conference_row(
         mini_effective, _BELO_MONTE, (2260.0, 2260.0, 2236.88, 2236.88)
     )
 
-    findings = stage_level_findings(effective, hydro_codes)
+    findings = _findings(effective, hydro_codes)
 
     assert _LEVEL_CONFERENCE not in {finding.code for finding in findings}
 
@@ -265,7 +278,7 @@ def test_an_ac_point_out_of_order_is_a_warning_row(
         mini_effective, _BELO_MONTE, (2260.0, 2260.0, 2236.88, 2236.88)
     )
 
-    finding = _finding(stage_level_findings(effective, hydro_codes), _OUT_OF_ORDER)
+    finding = _finding(_findings(effective, hydro_codes), _OUT_OF_ORDER)
 
     assert finding.severity is dx.Severity.WARNING
     assert finding.title == "AC levels left out of the volume-cota curve (1)"
@@ -292,14 +305,6 @@ def test_an_ac_point_out_of_order_is_a_warning_row(
     assert "dadger.rvN" in finding.remediation
 
 
-def test_the_unedited_mini_deck_has_no_ac_point_out_of_order(
-    mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
-) -> None:
-    findings = stage_level_findings(mini_effective, hydro_codes)
-
-    assert _OUT_OF_ORDER not in {finding.code for finding in findings}
-
-
 def test_the_conference_comes_before_the_held_levels_and_names_nothing_internal(
     mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
 ) -> None:
@@ -309,7 +314,7 @@ def test_the_conference_comes_before_the_held_levels_and_names_nothing_internal(
         (95.0, 95.0, 95.0, 95.0),
     )
 
-    findings = stage_level_findings(effective, hydro_codes)
+    findings = _findings(effective, hydro_codes)
 
     assert [finding.code for finding in findings] == [
         _LEVEL_CONFERENCE,
@@ -322,7 +327,7 @@ def test_the_conference_comes_before_the_held_levels_and_names_nothing_internal(
 def test_the_unedited_mini_deck_lists_each_level_its_plants_are_held_at(
     mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
 ) -> None:
-    finding = _finding(stage_level_findings(mini_effective, hydro_codes), _HELD_LEVELS)
+    finding = _finding(_findings(mini_effective, hydro_codes), _HELD_LEVELS)
 
     assert finding.severity is dx.Severity.INFO
     assert finding.title == "Forebay levels set by the AC registers (8)"
@@ -356,7 +361,7 @@ def test_a_stage_with_only_an_ac_level_is_held_at_the_base_cota_of_that_level(
     base_poly = _base_polynomial(mini_effective, _BELO_MONTE)
     effective = _with_base_polynomial(mini_effective, _BELO_MONTE, range(2, 4))
 
-    finding = _finding(stage_level_findings(effective, hydro_codes), _HELD_LEVELS)
+    finding = _finding(_findings(effective, hydro_codes), _HELD_LEVELS)
 
     assert finding.table is not None
     assert [list(row) for row in finding.table.rows if row[0] == _BELO_MONTE] == [
@@ -378,7 +383,7 @@ def test_a_level_without_cotvol_is_an_info_row(
     base_poly = _base_polynomial(mini_effective, _BELO_MONTE)
     effective = _with_base_polynomial(mini_effective, _BELO_MONTE, range(2, 4))
 
-    findings = stage_level_findings(effective, hydro_codes)
+    findings = _findings(effective, hydro_codes)
 
     finding = _finding(findings, _LEVEL_WITHOUT_COTVOL)
     assert [finding.code for finding in findings][-2:] == [
@@ -422,7 +427,7 @@ def test_a_run_of_river_level_at_its_reference_volume_is_not_listed(
         (*first_two, reference, reference),
     )
 
-    findings = stage_level_findings(effective, hydro_codes)
+    findings = _findings(effective, hydro_codes)
 
     assert _LEVEL_WITHOUT_COTVOL not in {finding.code for finding in findings}
 
@@ -433,9 +438,7 @@ def test_a_reservoir_level_without_cotvol_is_listed(
     base_poly = _base_polynomial(mini_effective, _PORTO_ESTRELA)
     effective = _with_base_polynomial(mini_effective, _PORTO_ESTRELA, range(4))
 
-    finding = _finding(
-        stage_level_findings(effective, hydro_codes), _LEVEL_WITHOUT_COTVOL
-    )
+    finding = _finding(_findings(effective, hydro_codes), _LEVEL_WITHOUT_COTVOL)
 
     assert finding.table is not None
     assert [list(row) for row in finding.table.rows] == [
@@ -468,7 +471,7 @@ def test_a_reservoir_stage_without_a_rule_is_in_no_row(
         },
     )
 
-    finding = _finding(stage_level_findings(effective, hydro_codes), _HELD_LEVELS)
+    finding = _finding(_findings(effective, hydro_codes), _HELD_LEVELS)
 
     assert finding.table is not None
     assert [list(row) for row in finding.table.rows if row[0] == _JIRAU] == [
@@ -479,7 +482,7 @@ def test_a_reservoir_stage_without_a_rule_is_in_no_row(
 def test_the_held_levels_notes_say_the_move_between_levels_is_not_checked(
     mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
 ) -> None:
-    finding = _finding(stage_level_findings(mini_effective, hydro_codes), _HELD_LEVELS)
+    finding = _finding(_findings(mini_effective, hydro_codes), _HELD_LEVELS)
 
     assert len(finding.notes) == 3
     assert (
@@ -493,7 +496,7 @@ def test_the_held_levels_notes_say_the_move_between_levels_is_not_checked(
 def test_no_converted_plant_means_no_stage_level_finding(
     mini_effective: EffectiveCadastro,
 ) -> None:
-    assert stage_level_findings(mini_effective, hydro_codes=()) == []
+    assert _findings(mini_effective, hydro_codes=()) == []
 
 
 def test_a_plant_not_converted_is_not_evaluated(
@@ -502,7 +505,7 @@ def test_a_plant_not_converted_is_not_evaluated(
     effective = _with_cotvol_level(mini_effective, _JIRAU, 3, 82.5)
     without_jirau = tuple(code for code in hydro_codes if code != _JIRAU)
 
-    finding = _finding(stage_level_findings(effective, without_jirau), _HELD_LEVELS)
+    finding = _finding(_findings(effective, without_jirau), _HELD_LEVELS)
 
     assert finding.table is not None
     assert _JIRAU not in {row[0] for row in finding.table.rows}
@@ -542,11 +545,11 @@ def test_an_excluded_level_without_cotvol_that_changes_is_a_warning_row(
     effective = _with_excluded_volmin_volmax(
         mini_effective,
         _ITUTINGA,
-        "degenerate cadastro range",
+        StageLevelExclusion.DEGENERATE_RANGE,
         (885.0, 885.0, 890.0, 890.0),
     )
 
-    findings = stage_level_findings(effective, hydro_codes)
+    findings = _findings(effective, hydro_codes)
 
     finding = _finding(findings, _NOT_FOLLOWED)
     assert finding.table is not None
@@ -560,10 +563,10 @@ def test_an_excluded_level_without_cotvol_on_every_stage_is_an_info_row(
     mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
 ) -> None:
     effective = _with_excluded_volmin_volmax(
-        mini_effective, _ITUTINGA, "degenerate cadastro range", (885.0,) * 4
+        mini_effective, _ITUTINGA, StageLevelExclusion.DEGENERATE_RANGE, (885.0,) * 4
     )
 
-    finding = _finding(stage_level_findings(effective, hydro_codes), _FIXED_LEVEL)
+    finding = _finding(_findings(effective, hydro_codes), _FIXED_LEVEL)
 
     assert finding.table is not None
     assert [list(row) for row in finding.table.rows] == [
@@ -590,7 +593,7 @@ def test_an_excluded_plant_lists_its_cause_only_when_converted(
     effective = _with_excluded_levels(
         mini_effective,
         _ITUTINGA,
-        "missing reference volume",
+        StageLevelExclusion.NO_REFERENCE_VOLUME,
         (885.0, 885.0, 886.0, 886.0),
     )
 
@@ -600,31 +603,3 @@ def test_an_excluded_plant_lists_its_cause_only_when_converted(
     assert finding.table is not None
     ((code, _, cause, stages),) = finding.table.rows
     assert (code, cause, stages) == (_ITUTINGA, "no hidr.dat reference volume", "2-3")
-
-
-def test_an_exclusion_cause_without_user_text_raises(
-    mini_effective: EffectiveCadastro, hydro_codes: tuple[int, ...]
-) -> None:
-    effective = _with_excluded_levels(
-        mini_effective, _ITUTINGA, "unknown cause", (885.0, 885.0, 886.0, 886.0)
-    )
-
-    with pytest.raises(KeyError, match="unknown cause"):
-        cotvol_not_followed_diagnostic(effective, hydro_codes)
-
-
-def test_discovering_a_deck_emits_every_stage_level_finding(tmp_path: Path) -> None:
-    deck = write_stage_level_findings_copy(tmp_path / "deck")
-
-    with dx.collect() as collected:
-        _discover(deck, boundary_fcf=False)
-
-    codes = {diagnostic.code for diagnostic in collected}
-    assert {
-        _OUT_OF_ORDER,
-        _NOT_FOLLOWED,
-        _FIXED_LEVEL,
-        _HELD_LEVELS,
-        _CURVE_EXTENDED,
-    } <= codes
-    assert_no_repo_internal_leaks(collected)

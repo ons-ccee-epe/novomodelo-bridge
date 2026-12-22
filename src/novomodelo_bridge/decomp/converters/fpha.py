@@ -16,10 +16,10 @@ constant-productivity path.
 **Fitting window.** Each stage is fit over the source model's volume window
 (:class:`VolumeWindowRule`): a band around the plant's ``UH`` initial volume,
 set by the ``FP`` records, clamped to the stage's storage range, and a single
-volume for a run-of-river plant. A plant whose ``AC`` sets its level, a
-``COTVOL`` or ``VOLMIN`` equal to ``VOLMAX``, is fit instead at the single
-volume of each stage that has one
-(:func:`~novomodelo_bridge.decomp.converters.cadastro.plant_stage_volumes`),
+volume for a run-of-river plant. A plant of
+:attr:`~novomodelo_bridge.decomp.converters.cadastro.EffectiveCadastro.stage_level_codes`
+is fit instead at the single volume of each stage that has one
+(:func:`~novomodelo_bridge.decomp.converters.cadastro.stage_level_volumes`),
 as the source model's planes for it carry no volume term.
 :func:`convert_hydro_geometry` samples the whole storage envelope, or, for such
 a plant, the base cadastro range prolonged out to its stage points, which holds
@@ -60,22 +60,23 @@ from novomodelo_bridge.core.tailrace import (
     spill_outside_tailrace_diagnostic,
 )
 from novomodelo_bridge.decomp.converters.cadastro import (
+    base_polynomial,
     effective_storage_range,
-    monthly_reference_volumes,
-    plant_stage_volumes,
     storage_envelope,
 )
 from novomodelo_bridge.decomp.converters.hydro.bounds import _rated_envelope
 from novomodelo_bridge.decomp.converters.hydro.entity import initial_volume_percentages
 from novomodelo_bridge.decomp.temporal import weekly_stage_count
-from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from novomodelo_bridge.decomp.case import DecompCase
-    from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        EffectiveCadastro,
+        StageVolumes,
+    )
     from novomodelo_bridge.decomp.id_map import DecompIdMap
     from novomodelo_bridge.decomp.temporal import OperativeStage
 
@@ -478,30 +479,28 @@ def mlt_absent_diagnostic(plant_count: int) -> Diagnostic:
 def _plant_vha_curve(
     effective: EffectiveCadastro,
     code: int,
-    calendar: Sequence[OperativeStage],
-    float_digits: int | None,
+    stage_volumes: StageVolumes,
+    evaporation_volumes: Mapping[int, Mapping[int, float]],
 ) -> tuple[list[float], list[float], list[float]] | None:
     """Plant *code*'s sampled ``(volumes, heights, areas)`` VHA curve as
     :func:`convert_hydro_geometry` writes it, ``None`` when its volume→cota
     polynomial is degenerate."""
     base = effective.base.loc[code]
-    ca_coeffs = [float(base[f"a{i}_cota_area"]) for i in range(5)]
+    ca_coeffs = base_polynomial(effective.base, code, "cota_area")
     if code not in effective.stage_level_codes:
         vc_coeffs = effective.cota_polynomial(code, 0)
         if all(c == 0.0 for c in vc_coeffs):
             return None
         vmin, vmax = storage_envelope(effective, code)
         return sample_vha_curve(vc_coeffs, ca_coeffs, vmin, vmax, VHA_CURVE_POINTS)
-    vc_base = [float(base[f"a{i}_volume_cota"]) for i in range(5)]
+    vc_base = base_polynomial(effective.base, code, "volume_cota")
     if all(c == 0.0 for c in vc_base):
         return None
-    stage_volumes = plant_stage_volumes(effective, code)
+    points = stage_volumes[code]
     # TRACKED NOVOMODELO-GAP (C58): novomodelo reads one evaporation reference
     # volume per month, so each month's volume gets a zero-slope area plateau;
     # the decomp-ac-cotvol-held-levels note says so.
-    monthly = monthly_reference_volumes(
-        stage_volumes, calendar, float_digits=float_digits
-    )
+    monthly = evaporation_volumes[code]
     # TRACKED NOVOMODELO-GAP (C57): novomodelo's hydro_geometry.parquet has no
     # stage axis, so a plant whose AC registers set its level gets one hidr.dat
     # curve with each stage's point, prolonged past the physical range where a
@@ -515,9 +514,7 @@ def _plant_vha_curve(
         float(base["volume_maximo"]),
         VHA_CURVE_POINTS,
         stage_points=[
-            (s.fitting_volume_hm3, s.forebay_cota_m)
-            for s in stage_volumes
-            if s is not None
+            (s.volume_hm3, s.forebay_cota_m) for s in points if s is not None
         ],
         plateau_volumes=list(monthly.values()),
     )
@@ -528,8 +525,8 @@ def convert_hydro_geometry(
     id_map: DecompIdMap,
     *,
     hydros: Sequence[Mapping[str, Any]] = (),
-    calendar: Sequence[OperativeStage] = (),
-    float_digits: int | None = DEFAULT_FLOAT_DIGITS,
+    stage_volumes: StageVolumes,
+    evaporation_volumes: Mapping[int, Mapping[int, float]],
 ) -> pa.Table:
     """Build ``system/hydro_geometry.parquet`` (volume→height→area VHA curves).
 
@@ -540,21 +537,21 @@ def convert_hydro_geometry(
     effective stage-0 (post-``AC COTVOL``) volume→cota polynomial over its
     :func:`storage_envelope`.
 
-    A plant in ``stage_level_codes``, whose ``AC`` registers set its level,
-    reads the base volume→cota polynomial over the base ``(volume_minimo,
-    volume_maximo)`` range, never over the range ``hydros.json`` declares for
-    it, which is a single volume for a reservoir held at one level. Each
-    :func:`plant_stage_volumes` point is an exact row at the stage's volume and
-    forebay cota, where novomodelo then reads that cota; past an end of the
-    range the polynomial is sampled at the same step out to the farthest point
-    on that side. Each :func:`monthly_reference_volumes` volume of *calendar*
-    starts an area plateau, where novomodelo's evaporation then reads a zero
-    area slope; a stage point on the plateau keeps its row, at the plateau's
-    area.
+    A plant of :attr:`EffectiveCadastro.stage_level_codes` reads the base
+    volume→cota polynomial over the base ``(volume_minimo, volume_maximo)``
+    range, never over the range ``hydros.json`` declares for it, which is a
+    single volume for a reservoir held at one level. Each point of its
+    *stage_volumes* entry is an exact row at the stage's volume and forebay
+    cota, where novomodelo then reads that cota; past an end of the range the
+    polynomial is sampled at the same step out to the farthest point on that
+    side. Each of its *evaporation_volumes* starts an area plateau, where
+    novomodelo's evaporation then reads a zero area slope; a stage point on the
+    plateau keeps its row, at the plateau's area.
 
-    *float_digits* must be the case writer's: the plateau holds only at the
-    very float ``hydros.json`` holds after the writer rounds it, and novomodelo
-    reads the area slope 1 ulp below a plateau off the real curve.
+    *evaporation_volumes* must be the mapping
+    :func:`~novomodelo_bridge.decomp.converters.hydro.convert_hydros` writes:
+    the plateau holds only at the very float ``hydros.json`` holds, and
+    novomodelo reads the area slope 1 ulp below a plateau off the real curve.
 
     Emitted for every converted plant with a non-degenerate cota polynomial (so
     any plant is a valid backwater reference for its upstream FPHA neighbour);
@@ -563,12 +560,6 @@ def convert_hydro_geometry(
     storage range the *hydros* entries of ``hydros.json`` declare: an end the
     curve stops short of gains a flat row (:func:`cover_storage_range`), and
     no row is removed, so every stage point stays a row.
-
-    Raises:
-        FieldParseError: the ``hidr.dat`` polynomials of a plant in
-            ``stage_level_codes`` do not sustain its stage points.
-        ValueError: such a plant's stage volumes cannot be resolved, or
-            *calendar* does not hold one entry per stage.
     """
     hydro_ids: list[int] = []
     volumes: list[float] = []
@@ -579,7 +570,7 @@ def convert_hydro_geometry(
     for code in id_map.hydro_codes:
         if code not in effective.base.index:
             continue
-        curve = _plant_vha_curve(effective, code, calendar, float_digits)
+        curve = _plant_vha_curve(effective, code, stage_volumes, evaporation_volumes)
         if curve is None:
             continue
         grid, plant_heights, plant_areas = curve

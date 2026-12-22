@@ -72,7 +72,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from novomodelo_bridge.decomp.case import DecompCase
-    from novomodelo_bridge.decomp.converters.cadastro import EffectiveCadastro
+    from novomodelo_bridge.decomp.converters.cadastro import (
+        EffectiveCadastro,
+        StageVolumes,
+    )
     from novomodelo_bridge.decomp.filling import DeckFilling
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
@@ -230,6 +233,7 @@ def convert_storage_bounds(
     id_map: DecompIdMap,
     *,
     effective: EffectiveCadastro,
+    stage_volumes: StageVolumes,
 ) -> list[BoundContribution]:
     """Per-stage storage contributions: declared-range overrides and storage locks.
 
@@ -250,38 +254,22 @@ def convert_storage_bounds(
     its operating range at any other stage. Storage is a stage-level axis
     (``block_eligible=False``), so no ``block_id`` is ever emitted here.
 
-    A run-of-river plant in ``stage_level_codes`` instead contributes a
-    ``storage-lock`` with both sides at ``volume_referencia`` at every stage,
-    whatever its declared range: the lock holds its storage, while the wide
-    declared range only bounds the FPHA fitting window.
-
-    Raises:
-        FieldParseError: as
-            :func:`~novomodelo_bridge.decomp.converters.cadastro.declared_storage_range`.
-        ValueError: as
-            :func:`~novomodelo_bridge.decomp.converters.cadastro.declared_storage_range`.
+    A run-of-river plant in ``stage_level_codes`` contributes its collapse
+    at ``volume_referencia`` at every stage as a ``storage-lock``: its
+    declared range is the base cadastro range widened out to its
+    *stage_volumes*, so the lock holds its storage while the wide declared
+    range only bounds the FPHA fitting window.
     """
     calendar = case.calendar
     contributions: list[BoundContribution] = []
     for code in id_map.operated_hydro_codes:
         hydro_id = id_map.hydro_id(code)
-        if code in effective.stage_level_codes and not is_reservoir(effective, code):
-            vol_ref = float(effective.base.loc[code, "volume_referencia"])
-            contributions.extend(
-                BoundContribution(
-                    family="hydro",
-                    entity_id=hydro_id,
-                    stage_id=stage_index,
-                    block_id=None,
-                    axis="storage",
-                    lower=vol_ref,
-                    upper=vol_ref,
-                    contributor="storage-lock",
-                )
-                for stage_index in range(len(calendar))
-            )
-            continue
-        env_min, env_max = declared_storage_range(effective, code)
+        contributor = (
+            "storage-lock"
+            if code in effective.stage_level_codes and not is_reservoir(effective, code)
+            else "storage-envelope"
+        )
+        env_min, env_max = declared_storage_range(effective, code, stage_volumes)
         for stage_index in range(len(calendar)):
             vmin, vmax = effective_storage_range(effective, code, stage_index)
             if not (floats_differ(vmin, env_min) or floats_differ(vmax, env_max)):
@@ -295,7 +283,7 @@ def convert_storage_bounds(
                     axis="storage",
                     lower=vmin,
                     upper=vmax,
-                    contributor="storage-envelope",
+                    contributor=contributor,
                 )
             )
 

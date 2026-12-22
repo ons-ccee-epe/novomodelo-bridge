@@ -33,6 +33,7 @@ from novomodelo_bridge.decomp.converters.bounds import convert_storage_bounds
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     effective_storage_range,
+    stage_level_volumes,
     storage_envelope,
 )
 from novomodelo_bridge.decomp.converters.hydro import (
@@ -43,7 +44,7 @@ from novomodelo_bridge.decomp.converters.hydro import (
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from novomodelo_bridge.decomp.temporal import OperativeStage
 from tests.conftest import make_decomp_case
-from tests.decomp.conftest import flat_turbine_limits
+from tests.decomp.conftest import flat_turbine_limits, stage_level_inputs
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -199,13 +200,19 @@ def test_d_plant_storage_collapses_to_vol_ref() -> None:
         _ID_MAP_SINGLE,
         effective=effective,
         turbine_limits=flat_turbine_limits(_ID_MAP_SINGLE, 2),
+        **stage_level_inputs(effective, _ID_MAP_SINGLE, case.calendar),
     )
     assert doc["hydros"][0]["reservoir"] == {
         "min_storage_hm3": 300.0,
         "max_storage_hm3": 300.0,
     }
 
-    contributions = convert_storage_bounds(case, _ID_MAP_SINGLE, effective=effective)
+    contributions = convert_storage_bounds(
+        case,
+        _ID_MAP_SINGLE,
+        effective=effective,
+        stage_volumes=stage_level_volumes(effective, _ID_MAP_SINGLE.hydro_codes),
+    )
     assert contributions == []
 
 
@@ -337,6 +344,7 @@ def test_collapse_diagnostic_counts_d_plants(caplog: pytest.LogCaptureFixture) -
             id_map,
             effective=effective,
             turbine_limits=flat_turbine_limits(id_map, 1),
+            **stage_level_inputs(effective, id_map, case.calendar),
         )
 
     assert (
@@ -366,14 +374,16 @@ def _convert_with_stage_level(
         hidr=hidr,
         calendar=_calendar(2),
     )
+    effective = dataclasses.replace(
+        _effective(hidr, n_stages=2, stage_level_codes=stage_level_codes),
+        cota_polynomials=cota_polynomials or {},
+    )
     doc = convert_hydros(
         case,
         id_map,
-        effective=dataclasses.replace(
-            _effective(hidr, n_stages=2, stage_level_codes=stage_level_codes),
-            cota_polynomials=cota_polynomials or {},
-        ),
+        effective=effective,
         turbine_limits=flat_turbine_limits(id_map, 2),
+        **stage_level_inputs(effective, id_map, case.calendar),
     )
     return {entry["name"]: entry for entry in doc["hydros"]}
 
@@ -433,7 +443,7 @@ def test_stage_level_plant_with_an_inverted_cadastro_range_is_refused() -> None:
         {1: _plant_row(vmin=500.0, vmax=100.0, vol_ref=300.0, tipo_regulacao="D")}
     )
 
-    with pytest.raises(ValueError, match=r"plant 1 \(PLANT\).*volume_minimo"):
+    with pytest.raises(ValueError, match=r"plant 1: .*volume_minimo"):
         _convert_with_stage_level(hidr, frozenset({1}))
 
 

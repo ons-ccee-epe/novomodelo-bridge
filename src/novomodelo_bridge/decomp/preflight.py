@@ -56,6 +56,7 @@ from novomodelo_bridge.decomp.converters.cadastro import (
     ac_register_table,
     ac_registers_present,
     stage_level_findings,
+    stage_level_volumes,
     topology_varies_diagnostic,
     unregulated_runofriver_codes,
 )
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
     from novomodelo_bridge.decomp.converters.cadastro import (
         CadastroResolutionReport,
         EffectiveCadastro,
+        StageVolumes,
     )
     from novomodelo_bridge.decomp.converters.electrical_constraints import (
         TranslationInputs,
@@ -617,6 +619,7 @@ def _translation_inputs(
     calendar: list[OperativeStage],
     *,
     effective: EffectiveCadastro,
+    stage_volumes: StageVolumes,
     census: ConstraintCensus,
     unit_group_buses: Mapping[int, Sequence[int]],
 ) -> TranslationInputs:
@@ -661,6 +664,7 @@ def _translation_inputs(
         census=census,
         contracts=contracts,
         effective=effective,
+        stage_volumes=stage_volumes,
         ande_bus_load=libs_electrical.ande_bus_load(case, id_map),
     )
     gnl_model = (
@@ -692,6 +696,7 @@ def _libs_electrical_translation(
     *,
     source: Path,
     effective: EffectiveCadastro,
+    stage_volumes: StageVolumes,
     census: ConstraintCensus,
     unit_group_buses: Mapping[int, Sequence[int]],
 ) -> tuple[list[CheckItem], list[Diagnostic]]:
@@ -711,6 +716,7 @@ def _libs_electrical_translation(
                 id_map,
                 calendar,
                 effective=effective,
+                stage_volumes=stage_volumes,
                 census=census,
                 unit_group_buses=unit_group_buses,
             )
@@ -894,19 +900,21 @@ def _canal_plant_floor_check(
 
 def _stage_level_checks(
     id_map: DecompIdMap, effective: EffectiveCadastro
-) -> tuple[list[CheckItem], list[Diagnostic]]:
+) -> tuple[list[CheckItem], list[Diagnostic], StageVolumes | None]:
     """The findings on the plants whose ``AC`` registers set their level that
-    ``convert decomp`` reports, from the same builder: a stage volume that
-    cannot be resolved fails the check with the text the conversion stops
-    with. No item otherwise."""
+    ``convert decomp`` reports, from the same builder, and their stage
+    volumes: a stage volume that cannot be resolved fails the check with the
+    text the conversion stops with, and leaves no stage volumes. No item
+    otherwise."""
     try:
-        findings = stage_level_findings(effective, id_map.hydro_codes)
+        stage_volumes = stage_level_volumes(effective, id_map.hydro_codes)
+        findings = stage_level_findings(effective, id_map.hydro_codes, stage_volumes)
     except (FieldParseError, ValueError) as exc:
         failed = CheckItem(
             label="AC level stage volumes resolvable", passed=False, detail=str(exc)
         )
-        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)]
-    return [], findings
+        return [failed], [diagnostic_from_exception(exc, context=_CONTEXT)], None
+    return [], findings, stage_volumes
 
 
 def _cadastro_and_constraint_checks(
@@ -935,6 +943,7 @@ def _cadastro_and_constraint_checks(
     plant_names: dict[int, str] = {}
     diversion_codes: frozenset[int] | None = None
     effective: EffectiveCadastro | None = None
+    stage_volumes: StageVolumes | None = None
     unit_group_buses: dict[int, tuple[int, ...]] | None = None
     try:
         hidr = read_hidr(files.hidr)
@@ -953,7 +962,7 @@ def _cadastro_and_constraint_checks(
         cov_checks, cov_diags = _ac_coverage(dadger, effective, cadastro_report)
         checks.extend(cov_checks)
         diagnostics.extend(cov_diags)
-        cota_checks, cota_diags = _stage_level_checks(id_map, effective)
+        cota_checks, cota_diags, stage_volumes = _stage_level_checks(id_map, effective)
         checks.extend(cota_checks)
         diagnostics.extend(cota_diags)
 
@@ -1029,6 +1038,7 @@ def _cadastro_and_constraint_checks(
         model is not None
         and source is not None
         and effective is not None
+        and stage_volumes is not None
         and unit_group_buses is not None
         and census is not None
         and not gnl_checks
@@ -1040,6 +1050,7 @@ def _cadastro_and_constraint_checks(
             model,
             source=source,
             effective=effective,
+            stage_volumes=stage_volumes,
             census=census,
             unit_group_buses=unit_group_buses,
         )
