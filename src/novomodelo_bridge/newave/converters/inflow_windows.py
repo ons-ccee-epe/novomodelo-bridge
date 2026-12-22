@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from inewave.config import MESES_DF
+from inewave.config import MESES_ABREV
 from inewave.newave import Dger, Vazoes
 
 from novomodelo_bridge.core.diagnostics import (
@@ -299,13 +299,7 @@ def _refuse_unreadable_months(
     id_map: NewaveIdMap,
     natural_by_posto: Mapping[int, np.ndarray],
 ) -> None:
-    """Refuse a month without a value at a posto the converted plants use.
-
-    Raises
-    ------
-    FieldParseError
-        Naming every such posto and its months.
-    """
+    """Refuse a month without a value at a posto the converted plants use."""
     used: set[int] = set()
     for code in id_map.all_hydro_codes:
         posto = cascade.posto_of.get(code)
@@ -313,18 +307,17 @@ def _refuse_unreadable_months(
             continue
         used.add(posto)
         used.update(cascade.posto_of[up] for up in cascade.upstream_of.get(code, ()))
-    unreadable = [
-        f"posto {posto} ({', '.join(months)})"
-        for posto in sorted(used & natural_by_posto.keys())
-        if not is_artificial_gauge(posto)
-        and (
-            months := [
-                name[:3].upper()
-                for name, value in zip(MESES_DF, natural_by_posto[posto])
-                if not np.isfinite(value)
-            ]
-        )
-    ]
+    unreadable: list[str] = []
+    for posto in sorted(used & natural_by_posto.keys()):
+        if is_artificial_gauge(posto):
+            continue
+        months = [
+            abbrev
+            for abbrev, value in zip(MESES_ABREV, natural_by_posto[posto])
+            if not np.isfinite(value)
+        ]
+        if months:
+            unreadable.append(f"posto {posto} ({', '.join(months)})")
     if unreadable:
         raise FieldParseError(
             "vazpast.dat has months whose inflow is blank or cannot be read, and "

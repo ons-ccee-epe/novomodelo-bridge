@@ -63,20 +63,22 @@ class CaseWriter:
         ------
         ValueError
             If *data* holds a NaN or an infinity, which JSON cannot represent.
-            No file is written.
+            No file is written, and a dry run raises the same way.
         """
         path = self.dst / relpath
         self.would_write.append(path)
-        if self.dry_run:
-            _LOG.debug("would write %s", path)
-            return
         payload = (
             data if self.float_digits is None else round_floats(data, self.float_digits)
         )
         try:
             text = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
         except ValueError as exc:
-            raise ValueError(f"{relpath}: {exc}") from exc
+            where = ", ".join(getattr(exc, "__notes__", ()))
+            suffix = f" ({where})" if where else ""
+            raise ValueError(f"{relpath}: {exc}{suffix}") from exc
+        if self.dry_run:
+            _LOG.debug("would write %s", path)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + "\n", encoding="utf-8")
 
