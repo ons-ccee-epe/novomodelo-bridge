@@ -92,25 +92,6 @@ def _existing_outputs(output_dir: Path, revision: str) -> list[str]:
     ]
 
 
-def _require_input_directories(command: str, args: ExportDessemArgs) -> None:
-    """Fail the command, exit 1, on the first of its input directories that is missing."""
-    checks: list[tuple[Path, Exception]] = [
-        (
-            args.decomp_dir,
-            SourceFileError(
-                f"DECOMP deck directory '{args.decomp_dir}' does not exist"
-            ),
-        ),
-        (
-            args.case_dir,
-            NovomodeloOutputError(f"case directory '{args.case_dir}' does not exist"),
-        ),
-    ]
-    for directory, error in checks:
-        if not directory.is_dir():
-            _fail(command, args, error, 1)
-
-
 @export_app.command("dessem")
 def _export_dessem(
     decomp_dir: Annotated[
@@ -211,7 +192,20 @@ def _export_dessem(
     )
 
     command = "export dessem"
-    _require_input_directories(command, args)
+    if not decomp_dir.is_dir():
+        _fail(
+            command,
+            args,
+            SourceFileError(f"DECOMP deck directory '{decomp_dir}' does not exist"),
+            1,
+        )
+    if not case_dir.is_dir():
+        _fail(
+            command,
+            args,
+            NovomodeloOutputError(f"case directory '{case_dir}' does not exist"),
+            1,
+        )
 
     # Broad by design, as around `run_export` below: the deck reader surfaces
     # idecomp's own parse errors, which must still reach the user as one
