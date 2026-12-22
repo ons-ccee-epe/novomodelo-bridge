@@ -149,7 +149,7 @@ def _operating_since(case: NewaveCase) -> dict[int, int]:
     machine's ``data_entrada_operacao`` (:func:`exph_first_operation_stage`), not
     from its filling. An ``NE`` plant with no machine entering the case is left out.
     """
-    exph_df = case.exph.expansoes if case.exph is not None else None
+    exph_df = case.exph_expansions
     since: dict[int, int] = {}
     for _, row in case.active_hydros.iterrows():
         code = int(row["codigo_usina"])

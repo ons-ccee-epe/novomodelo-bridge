@@ -184,6 +184,10 @@ links are cobre-bridge's.
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
   only from its first machine's entry; reconvert and rerun novomodelo.
+- **`convert newave` no longer converts the fictitious twin of a future plant in
+  `exph.dat`**, which duplicated its inflow, and links the real plant to the
+  twin's cascade, not to the sea. Results change; reconvert. A new warning
+  (`check newave` exits 1) lists twins whose real plant has only machines.
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for

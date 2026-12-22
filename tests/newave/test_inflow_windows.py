@@ -22,6 +22,7 @@ from novomodelo_bridge.core.inflow_windows import (
 )
 from novomodelo_bridge.newave.converters.inflow_windows import (
     INFLOW_HISTORY_WINDOW_SCHEMA,
+    _case_cascade,
     _inflow_cascade,
     _posto_count,
     _read_vazoes,
@@ -645,6 +646,53 @@ class TestInflowCascadeFillingAdmission:
         cascade = _inflow_cascade(confhd, filling_codes={309})
         assert 309 not in cascade.posto_of
         assert cascade.upstream_of == {}
+
+    @pytest.mark.parametrize(
+        ("filling", "posto_of", "upstream_of"),
+        [
+            pytest.param(
+                [493, 494], {493: 493, 494: 493, 169: 169}, {169: [494]}, id="both-fill"
+            ),
+            pytest.param([494], {169: 169}, {}, id="real-plant-has-units-only"),
+        ],
+    )
+    def test_filling_fictitious_plant_is_a_node_only_beside_an_admitted_plant(
+        self,
+        tmp_path: Path,
+        filling: list[int],
+        posto_of: dict[int, int],
+        upstream_of: dict[int, list[int]],
+    ) -> None:
+        """A node whose posto no converted plant carries takes that inflow out
+        of the case: the plant below subtracts it and nobody receives it."""
+        confhd = MagicMock()
+        confhd.usinas = pd.DataFrame(
+            [
+                _confhd_row(493, 493, 0, "NE"),
+                _confhd_row(494, 493, 169, "NE"),
+                _confhd_row(169, 169, 0, "EX"),
+            ]
+        )
+        hidr = MagicMock()
+        hidr.cadastro = pd.DataFrame(
+            {"produtibilidade_especifica": [0.01, 0.0, 0.01]}, index=[493, 494, 169]
+        )
+        exph = MagicMock()
+        exph.expansoes = pd.DataFrame(
+            {
+                "codigo_usina": [493, *filling],
+                "data_inicio_enchimento": pd.to_datetime(
+                    [None, *["2036-03-01"] * len(filling)]
+                ),
+            }
+        )
+
+        cascade = _case_cascade(
+            make_case(tmp_path, confhd=confhd, hidr=hidr, exph=exph)
+        )
+
+        assert cascade.posto_of == posto_of
+        assert cascade.upstream_of == upstream_of
 
 
 # ---------------------------------------------------------------------------

@@ -329,8 +329,7 @@ def _hydro_context(case: NewaveCase, id_map: NewaveIdMap) -> _HydroContext:
     # plants resolve to the filling plant; it also drives each filling plant's
     # FILLING contract (``_filling_phase``). Empty (byte-identical to the no-arg
     # call) when the case has no exph or no NE-with-filling plant.
-    exph = case.exph
-    exph_df = exph.expansoes if exph is not None else None
+    exph_df = case.exph_expansions
     filling_codes = filling_hydro_codes(confhd_df, exph_df)
 
     # Resolve the FICT-cascade for every real plant.  Provides the effective

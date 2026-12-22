@@ -609,6 +609,20 @@ The deck is a January RV0 with six weekly stages from 27 December and one stage 
 
 Captured with novomodelo 0.23.1 and the novomodelo-bridge development source that follows the 0.23.1 release, in December 2026. The solve took 805 s on 3 threads.
 
+### The NEWAVE deck of the PDE 2035 reference case, converted before and after the fictitious twins of future plants were left out
+
+The deck is the reference case EPE built for NEWAVE 30.0.4. Four of its future plants fill their dead volume in `exph.dat` beside a fictitious twin on the same posto that has a filling of its own: TELEM BORBA (56) and FIC TELEM B (316), MIRADOR (250) and FIC MIRADOR (293), FORMOSO (493) and FIC FORMOSO (494), APERTADOS (578) and FIC APERTADO (353). `convert newave` converts it into two new directories, once with the source before the change and once with the source after it, and the two cases are compared file by file. The check needs only the deck.
+
+| Check | Verified |
+| --- | --- |
+| Plants of the case | The case holds 168 hydros, against 172 before. The codes 293, 316, 353 and 494 are in no plant reference of its JSON files and in no `hydro_id` column of its parquet files. |
+| Cascade | FORMOSO drains to SOBRADINHO (169) and APERTADOS to ITAIPU (66), where both drained to the sea before. No other plant changes its downstream plant, and every downstream plant is in the case. |
+| Inflow history | `scenarios/inflow_history.parquet` equals the earlier one once the rows of the four plants are dropped from it. The mean inflows of the plants add up to 70848.1 m³/s, against 71695.5 before: the difference, 847.4 m³/s, is the inflow the four twins duplicated. |
+| Penalties | `penalties.json` is byte for byte the earlier one, and `constraints/penalty_overrides_hydro.parquet` equals the earlier one once the rows of the four plants are dropped from it. |
+| Findings | `fictitious-plants-excluded` lists 20 plants, the 16 of before and the four twins. `ne-filling-plant` lists 8, against 12 before, and none is fictitious. |
+
+Captured with the novomodelo-bridge development source that follows the 0.23.2 release, in December 2026.
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the
