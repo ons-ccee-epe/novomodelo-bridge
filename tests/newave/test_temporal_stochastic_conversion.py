@@ -721,7 +721,7 @@ class TestConvertConfig:
             result = convert_config(case)
 
         assert result["modeling"]["inflow_residual"] == {"distribution": "lognormal_3p"}
-        assert list(found) == []
+        assert found == []
 
     def test_deterministic_deck_omits_the_inflow_residual_without_a_finding(
         self, tmp_path
@@ -744,7 +744,7 @@ class TestConvertConfig:
             result = convert_config(case)
 
         assert "inflow_residual" not in result["modeling"]
-        assert list(found) == []
+        assert found == []
 
     def test_training_then_historical_final_simulation_selects_the_lognormal_inflow_residual(
         self, tmp_path
@@ -770,7 +770,7 @@ class TestConvertConfig:
         assert result["simulation"]["scenario_source"]["inflow"] == {
             "scheme": "historical"
         }
-        assert list(found) == []
+        assert found == []
 
     def test_simulation_only_run_on_the_history_omits_the_residual_without_a_finding(
         self, tmp_path
@@ -793,7 +793,7 @@ class TestConvertConfig:
             result = convert_config(case)
 
         assert "inflow_residual" not in result["modeling"]
-        assert list(found) == []
+        assert found == []
 
     def test_iteration_limit(self, tmp_path) -> None:
         dger = _make_dger_mock(num_max_iteracoes=200)
