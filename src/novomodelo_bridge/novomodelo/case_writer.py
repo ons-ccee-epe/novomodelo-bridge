@@ -32,6 +32,26 @@ def round_floats(value: object, digits: int) -> object:
     return value
 
 
+def _non_finite_path(value: object, path: str = "") -> str | None:
+    """The path of the first NaN or infinity in *value*, as ``hydros[0].x``, or
+    ``None`` when every float is finite."""
+    if isinstance(value, float):
+        return None if math.isfinite(value) else path
+    if isinstance(value, Mapping):
+        items = (
+            (f"{path}.{key}" if path else str(key), item) for key, item in value.items()
+        )
+    elif isinstance(value, list | tuple):
+        items = ((f"{path}[{index}]", item) for index, item in enumerate(value))
+    else:
+        return None
+    for sub, item in items:
+        found = _non_finite_path(item, sub)
+        if found is not None:
+            return found
+    return None
+
+
 class CaseWriter:
     """Writes case files under ``dst``, tracking ``dry_run``/``would_write``.
 
@@ -73,8 +93,8 @@ class CaseWriter:
         try:
             text = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
         except ValueError as exc:
-            where = ", ".join(getattr(exc, "__notes__", ()))
-            suffix = f" ({where})" if where else ""
+            where = _non_finite_path(payload)
+            suffix = f" at {where}" if where else ""
             raise ValueError(f"{relpath}: {exc}{suffix}") from exc
         if self.dry_run:
             _LOG.debug("would write %s", path)
