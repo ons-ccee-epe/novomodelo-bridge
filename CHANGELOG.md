@@ -14,6 +14,10 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+Pairs the bridge with the **novomodelo 0.24.1** release and pins
+`novomodelo-python` to it. Convert NEWAVE and DECOMP cases again and run
+novomodelo on them, as both releases change the results.
+
 ### Added
 
 - **`dashboard` writes `<name>_inflow_indicators.parquet` beside
