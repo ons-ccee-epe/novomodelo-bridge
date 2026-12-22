@@ -14,6 +14,12 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-22
+
+Pairs the bridge with the **novomodelo 0.24.1** release and pins
+`novomodelo-python` to it. Convert NEWAVE and DECOMP cases again and run
+novomodelo on them, as both releases change the results.
+
 ### Added
 
 - **`dashboard` writes `<name>_inflow_indicators.parquet` beside
@@ -51,24 +57,21 @@ links are cobre-bridge's.
 - **`convert decomp` and `convert newave` write a zero NCS block factor as
   `0.0`** in `scenarios/non_controllable_factors.json`, so a source idle in a
   block (solar in the light block) keeps its real zero there; it was written as
-  a tiny positive factor before. Reconvert such decks. The converted case needs
-  a novomodelo release that accepts a zero factor.
+  a tiny positive factor before. Reconvert such decks.
 
 #### NEWAVE
 
 - **`convert newave` writes the lognormal inflow noise for a deck that trains
   and then simulates the historical series**; it kept the normal noise and
-  warned (`par-residual-lognormal-unavailable`, now removed). Needs novomodelo
-  0.24.0. Reconvert such cases; results change.
+  warned (`par-residual-lognormal-unavailable`, now removed). Reconvert such
+  cases; results change.
 
 #### DECOMP
 
 - **BREAKING: `system/hydros.json` gives a plant whose `AC` sets its level a
-  storage range out to each stage's volume, below or above the `hidr.dat`
-  range**: a reservoir held by `AC VOLMIN = VOLMAX` takes the range of its
-  levels. Take a run-of-river plant's useful volume from the reference volume
-  `constraints/hydro_bounds.parquet` holds it at. novomodelo's stored energy
-  counts the storage above the declared minimum; DECOMP's does not.
+  storage range out to each stage's volume, past the `hidr.dat` range**. Take
+  a run-of-river plant's useful volume from the storage
+  `constraints/hydro_bounds.parquet` holds it at.
 - **BREAKING: `convert decomp` stops with `source-field-parse` when the
   `hidr.dat` volume-cota polynomial, prolonged past its range, does not reach
   an `AC` level.** Fix the `AC` or `hidr.dat` record; `check decomp` reports it.
@@ -108,6 +111,10 @@ links are cobre-bridge's.
   bands of a case with scenario probabilities as novomodelo does in
   `output/simulation/statistics/`.** The bands change, and no longer differ
   between two runs of the case. Rerun the command.
+- **`compare decomp` and `dashboard` measure the useful volume of a plant
+  the case holds on every stage from each stage's held storage.**
+  Results change for a reservoir whose `AC` holds it on every stage at a level
+  that changes over the horizon.
 - **`compare` and `dashboard` read runs of novomodelo 0.24.0 and of earlier
   releases,** and show the total inflow novomodelo writes from 0.24.0 on. In
   chronological stages they show the hours-weighted mean water value and the
@@ -118,10 +125,6 @@ links are cobre-bridge's.
 - **`compare newave`, `compare decomp` and `export dessem` pair the deck and
   the case by name,** so they read a case converted before or after ids took
   the deck's codes, with its own run output, and report the same results.
-- **`compare decomp` and `dashboard` measure the useful volume of a plant
-  whose storage the case holds on every stage from each stage's held value.**
-  Results change for a reservoir whose `AC` holds it on every stage at a level
-  that changes over the horizon.
 - **`dashboard` warns and goes on when an inflow file cannot be read**: an
   unreadable `scenarios/inflow_history.parquet` used to stop it with an error.
   So did `output/simulation/inflow_lags/`, `inflow_seasonal_stats.parquet` and
@@ -169,17 +172,34 @@ links are cobre-bridge's.
 
 ### Fixed
 
-- **`export dessem` priced a delivery already commanded before the study** in
-  each GNL plant's cuts, so a plant got 0.0 or a value 5% under DECOMP's. It
-  now prices the delivery decided in the first stage, so results change;
-  re-export. It refuses a policy with two such deliveries, or a later one.
+#### Both tracks
+
 - **`convert newave` and `convert decomp` hold a reservoir's area flat where
-  the `hidr.dat` polynomial makes it fall as the volume rises**. novomodelo
-  refused those cases. The `hydro-geometry-area-flattened` warning lists the
-  plants and the largest area change. A DECOMP plant whose `AC` level or `AC`
-  point lies past the `hidr.dat` range is held the same way: the fall does not
-  stop the conversion, and the `AC` point stays in the curve. Reconvert such
-  decks.
+  the `hidr.dat` polynomial makes it fall as the volume rises**, also past the
+  range at a DECOMP `AC` level. novomodelo refused those cases. The
+  `hydro-geometry-area-flattened` warning lists the plants. Reconvert them.
+
+#### NEWAVE
+
+- **`convert newave` computes the productivities that price the `penalid.dat`
+  penalties as NEWAVE's `pmo.dat` does**, for daily and weekly regulating
+  plants and for plants entering through `exph.dat`. Results change. Reconvert
+  and rerun novomodelo.
+- **`convert newave` no longer converts the fictitious twin of a future plant in
+  `exph.dat`**, which duplicated its inflow, and links the real plant to the
+  twin's cascade, not to the sea. Results change; reconvert. A new warning
+  lists twins whose real plant has only machines.
+- **`convert newave` reads the `vazpast.dat` values shifted one column to the
+  right**, which left the next month without an inflow. The bridge now requires
+  inewave 1.18.2 or newer; installing it into an existing environment upgrades
+  it. Reconvert such decks.
+- **`convert newave` refuses a `vazpast.dat` with a blank or unreadable month at
+  a posto the converted plants use** (`source-field-parse`), naming the posto
+  and the month. It wrote a `boundary_conditions.json` novomodelo could not
+  parse. Correct the listed months in the deck.
+
+#### DECOMP
+
 - **`convert decomp` and `check decomp` warn when the `FC` records of
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now
@@ -187,15 +207,9 @@ links are cobre-bridge's.
 - **`convert decomp` stopped with `unexpected-error` on a `cortesh.dat` that
   is not a NEWAVE cut header**, and `check decomp` gave a bare buffer-size
   message. Both now name the file in a `source-field-parse` error.
-- **`convert newave` computes the productivities that price the `penalid.dat`
-  penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
-  plants at their reference volume, and an `exph.dat` plant from the end of its
-  filling, or from its first machine when it has none; reconvert and rerun
-  novomodelo.
-- **`convert newave` no longer converts the fictitious twin of a future plant in
-  `exph.dat`**, which duplicated its inflow, and links the real plant to the
-  twin's cascade, not to the sea. Results change; reconvert. A new warning
-  (`check newave` exits 1) lists twins whose real plant has only machines.
+
+#### Compare and dashboard
+
 - **`dashboard` Stochastic Model tab showed a wrong inflow spread per bus and
   for the SIN, and a Synthetic correlation map of the fitted model, not the
   scenarios**. Both follow the case's seasons, with a map per side, none for
@@ -204,14 +218,13 @@ links are cobre-bridge's.
   their charts on a case without non-controllable sources**, thermals or
   hydros. They now show the generation of the sources the case has. Rerun
   `dashboard`.
-- **`convert newave` refuses a `vazpast.dat` with a blank or unreadable month at
-  a posto the converted plants use** (`source-field-parse`), naming the posto
-  and the month. It wrote a `boundary_conditions.json` novomodelo could not
-  parse. Correct the listed months in the deck.
-- **`convert newave` reads the `vazpast.dat` values shifted one column to the
-  right**, which left the next month without an inflow. The bridge now requires
-  inewave 1.18.2 or newer; installing it into an existing environment upgrades
-  it. Reconvert such decks.
+
+#### DESSEM export
+
+- **`export dessem` priced a delivery already commanded before the study** in
+  each GNL plant's cuts, so a plant got 0.0 or a value 5% under DECOMP's. It
+  now prices the delivery decided in the first stage, so results change;
+  re-export. It refuses a policy with two such deliveries, or a later one.
 
 ## [0.23.2] - 2026-12-09
 

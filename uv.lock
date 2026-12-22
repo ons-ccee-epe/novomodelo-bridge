@@ -265,7 +265,7 @@ wheels = [
 
 [[package]]
 name = "novomodelo-bridge"
-version = "0.23.2"
+version = "0.24.0"
 source = { editable = "." }
 dependencies = [
     { name = "cfinterface" },
@@ -295,7 +295,7 @@ requires-dist = [
     { name = "cfinterface", specifier = ">=1.10.4" },
     { name = "idecomp", specifier = ">=1.21.0" },
     { name = "inewave", specifier = ">=1.18.2" },
-    { name = "novomodelo-python", specifier = "==0.23.2" },
+    { name = "novomodelo-python", specifier = "==0.24.1" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pandas", specifier = ">=3.1.0" },
     { name = "plotly", specifier = ">=7.1.0" },
@@ -316,16 +316,16 @@ dev = [
 
 [[package]]
 name = "novomodelo-python"
-version = "0.23.2"
+version = "0.24.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0a/b0/56bc191843d0b9df45d70e286c1af38106968aa7bd326be2f248049d065e/novomodelo_python-0.23.2.tar.gz", hash = "sha256:d7c5fa191f835699039605476aaeb0e057514854781a2e24def50027dc6d1e4f", size = 12865538, upload-time = "2026-12-09T09:27:04.353Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/3f/eabd44ec021ee58c66fa654d0c522f0eb9a88857af786a1c0d49f0e9063e/novomodelo_python-0.24.1.tar.gz", hash = "sha256:6d43938d1677660a41e71376417c0f3e98f6707b5305a3f33b23972e295c3a15", size = 13373734, upload-time = "2026-12-22T13:09:29.814Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e8/32/8a9613ea992715add1581fc46e386bf0a62487195481485069121cc7c4d7/novomodelo_python-0.23.2-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:bc4c0d746b6018374b0f114ad269a7569052c95aea32f33c66daf2d5f86eaa0d", size = 9919841, upload-time = "2026-12-09T09:26:48.748Z" },
-    { url = "https://files.pythonhosted.org/packages/6f/b5/5ba447f7c2ad41bede97c014174aa87605aace4414d930d52f482362e323/novomodelo_python-0.23.2-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:12dadbb439e9a6b82a771117337a7a795e0b3bb6744c06ba8c55c406e5aa1579", size = 9112142, upload-time = "2026-12-09T09:26:51.113Z" },
-    { url = "https://files.pythonhosted.org/packages/6d/08/d08b467e239c0803acede2129bddf60c5908cf009e5229299de084c47346/novomodelo_python-0.23.2-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:584eec5dcacc767b2ed8198ac7fe9bc5800e165aa9290b174f5508475aac7bc6", size = 10141483, upload-time = "2026-12-09T09:26:53.728Z" },
-    { url = "https://files.pythonhosted.org/packages/29/b4/1012ca6bfde30b6dcc61b196fd56110781217f72a87f635806b5ebc87b58/novomodelo_python-0.23.2-cp312-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:74e6b17cdfd45b7e4fd0785b12faa2da8b77f79492247228fc00b6008208f4cc", size = 10811488, upload-time = "2026-12-09T09:26:56.091Z" },
-    { url = "https://files.pythonhosted.org/packages/51/52/1249499f419f8fb1c5372a70c66b90f664068b6aa81191fd16e1bac95ac4/novomodelo_python-0.23.2-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:15b99f3da6f4a17fde90ea67bfb727540f7104203f2e1030f9b62bc9a92b1136", size = 17163630, upload-time = "2026-12-09T09:26:58.685Z" },
-    { url = "https://files.pythonhosted.org/packages/0c/f1/fbd364a51cf116d521495769458c016eb1cee5103c021b7e0ee591a40ee3/novomodelo_python-0.23.2-cp312-abi3-win_amd64.whl", hash = "sha256:b8417c6e3b3e68a2f6fffbea9f7ce30b9850f0c707e889b4699733e3c53440a5", size = 9053654, upload-time = "2026-12-09T09:27:01.782Z" },
+    { url = "https://files.pythonhosted.org/packages/89/21/b0a6c5f5f9be3a97fc0600c707788911dd51b07da555f6ac88647941673f/novomodelo_python-0.24.1-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:58f413797334caf4614fde4846b18fbfb2f617261b6877d8758a2bc1ca0d4004", size = 10971369, upload-time = "2026-12-22T13:09:02.941Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/b0/c5ad0592ab4cdf367ad480df02e5095b2a4dbbc034e411eb64aebb8a0fe3/novomodelo_python-0.24.1-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:f934a084f0618dd12060119982167abd47d3bfbd35a58138a0e5b49f89e59c94", size = 10065598, upload-time = "2026-12-22T13:09:05.763Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/5f/03b6d81929609570e016b9862660a00a2ba2a2bd8fda52328b9c3c163c43/novomodelo_python-0.24.1-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:e9e0ce58a68e1bc6e72920978848094d63a2971311b630720741114221868e54", size = 11164158, upload-time = "2026-12-22T13:09:08.765Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/98/9009f56f5c8ba869382bdffecd54b5ac656391be8e0a170893447edbf91d/novomodelo_python-0.24.1-cp312-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:f75514545d4a268a0ebfe513c5b9b69ea7f9eebb82f58bc9582977600770e78f", size = 11915371, upload-time = "2026-12-22T13:09:11.898Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/56/da373e9860bc9932ab444bb4e9aaecdea3588f6a0467f7f509bdf2015744/novomodelo_python-0.24.1-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:047d146bc18e73fd58e9484b4f14f5b41357ece93b1f4962774c6896dd8dd932", size = 18308515, upload-time = "2026-12-22T13:09:15.014Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/16/807cf183ddaee849829854d7af6247cf7fa3ba9566df39ba15918f41b47e/novomodelo_python-0.24.1-cp312-abi3-win_amd64.whl", hash = "sha256:332ce55095032bd75581b61ffc8ab31305cd17e97ec8db0c625845fa1e49cb63", size = 10023871, upload-time = "2026-12-22T13:09:26.68Z" },
 ]
 
 [[package]]
