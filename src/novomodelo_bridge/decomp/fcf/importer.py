@@ -26,7 +26,6 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
 from idecomp.decomp import Vazoes
-from inewave.newave import Cortesh
 
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.policy_dates import hours_between, yyyymmdd_from_date
@@ -44,6 +43,7 @@ from novomodelo_bridge.decomp.fcf.bootstrap import (
 )
 from novomodelo_bridge.decomp.fcf.cortes import (
     cut_month,
+    load_cortesh,
     read_cortes,
     read_patamar_fractions,
     required_inflow_lag_depth,
@@ -76,6 +76,8 @@ from novomodelo_bridge.novomodelo.case_writer import DEFAULT_FLOAT_DIGITS, CaseW
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
+
+    from inewave.newave import Cortesh
 
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.converters.anticipated import GnlCommitmentModel
@@ -810,7 +812,7 @@ def import_boundary_fcf(
     writer = CaseWriter(case_dir, float_digits=float_digits)
 
     cortesh_file, cortes_file = cut_files
-    cortesh = Cortesh.read(str(cortesh_file))
+    cortesh = load_cortesh(cortesh_file)
     cuts = read_cortes(cortes_file, cortesh, boundary_stage=None)
     # `BoundaryCuts.boundary_stage` is typed `int`, but a single-stage export's
     # derived value inherits `numpy.int32` from `cortesh.ano_inicio_estudo`'s

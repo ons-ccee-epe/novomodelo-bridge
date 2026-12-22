@@ -24,6 +24,10 @@ links are cobre-bridge's.
   warm-up**, so a recent PMO now shows the simulated scenarios; the Stochastic
   Model tab gives where each comparison starts. A note says when the scenario
   scheme does not draw from the fitted model. Rerun `dashboard`.
+- **`export dessem` writes `infofcf.dat` and `ptoper.dat`** from the case's
+  simulation output, fixing each GNL plant's generation beyond and inside
+  DESSEM's horizon, and warns where it varies. Without a complete simulation
+  it writes `mapcut` and `cortdeco` alone; run novomodelo's simulation first.
 
 ### Changed
 
@@ -125,6 +129,19 @@ links are cobre-bridge's.
 
 #### DESSEM export
 
+- **BREAKING: `export dessem` refuses a deck with GNL plants and no
+  `cortesh.dat`**: its shares split the month after the study, 730.5 h as in
+  DECOMP, in `mapcut` register 9. ONS's DECOMP zip lacks the file: copy it
+  from the NEWAVE run whose cuts `FC NEWV21` names. Results change; re-export.
+- **BREAKING: `export dessem` needs `--force` for an output directory holding
+  `infofcf.dat` or `ptoper.dat`**, even alone, and then deletes it. A script
+  exporting into a directory with DECODESS's `infofcf.dat` now exits 1; export
+  to a new one.
+- **`export dessem` writes in `mapcut` register 10 the cost of the GNL
+  generation the study signals**, from `infofcf.dat`'s `GTERF`, in the first
+  and last stages. Results change; re-export.
+- **`export dessem` exports a single-stage case with GNL plants**, which it
+  refused before.
 - **`export dessem` writes in `export_manifest.json` a P17 that cites the
   storage `constraints/hydro_bounds.parquet` holds for a run-of-river plant
   at the pool stage.** The cuts it writes do not change.
@@ -138,13 +155,24 @@ links are cobre-bridge's.
   comparability** in `report.html` and `comparison.json`. An output whose
   `output/training/convergence.parquet` does not record how its upper bound was
   computed is now reported unreadable, and its final bounds count as missing.
+- **`export dessem` no longer warns of a GNL coefficient of exactly zero**
+  (`dessem-fcf-gnl-coefficient-zero`). The zero is normal in the first
+  iterations and is written unchanged. A script that filters on the code can
+  drop it.
 
 ### Fixed
 
+- **`export dessem` priced a delivery already commanded before the study** in
+  each GNL plant's cuts, so a plant got 0.0 or a value 5% under DECOMP's. It
+  now prices the delivery decided in the first stage, so results change;
+  re-export. It refuses a policy with two such deliveries, or a later one.
 - **`convert decomp` and `check decomp` warn when the `FC` records of
   `dadger.rvN` name missing cut files**: the case was converted without a
   boundary cost-to-go under a note that the deck has none. `check decomp` now
   exits 1 on such decks (`boundary-fcf-cut-files-missing`).
+- **`convert decomp` stopped with `unexpected-error` on a `cortesh.dat` that
+  is not a NEWAVE cut header**, and `check decomp` gave a bare buffer-size
+  message. Both now name the file in a `source-field-parse` error.
 - **`convert newave` computes the productivities that price the `penalid.dat`
   penalties as NEWAVE's `pmo.dat` does**: daily (D) and weekly (S) regulating
   plants at their reference volume, and a plant entering through `exph.dat`
