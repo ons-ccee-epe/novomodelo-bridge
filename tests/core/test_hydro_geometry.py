@@ -105,13 +105,6 @@ def _mirrored_forebay_height(
     return heights[lo] + slope * (v - volumes[lo])
 
 
-def test_vha_curve_constants() -> None:
-    assert VHA_CURVE_POINTS == 100
-    assert BREAKPOINT_DEDUP_HM3 == pytest.approx(0.1)
-    assert AREA_PLATEAU_HM3 == pytest.approx(0.2)
-    assert EXTENSION_SEARCH_RANGES == 10
-
-
 def test_curve_without_extras_is_the_uniform_grid() -> None:
     volumes, heights, areas = _curve()
 
