@@ -623,6 +623,12 @@ The deck is the reference case EPE built for NEWAVE 30.0.4. Four of its future p
 
 Captured with the novomodelo-bridge development source that follows the 0.23.2 release, in December 2026.
 
+### A full NEWAVE case whose `hidr.dat` cota-area polynomial makes a reservoir's area fall as the volume rises
+
+| Check | Verified |
+| --- | --- |
+| The held area against `novomodelo validate` | On the PDE 2035 case, the `hidr.dat` level-to-area polynomial of FORMOSO (493) has its minimum near level 506.1 m, above the plant's minimum level of 505.3 m, so the area falls from 259.24 to 258.93 km² before it grows, and novomodelo refused the converted case. Converted into a new directory by the bridge source that holds the area flat, together with the changes that leave out displaced filling twins and refuse unreadable `vazpast.dat` months, the case's `system/hydro_geometry.parquet` holds the area at the largest value reached at smaller volumes, and the `hydro-geometry-area-flattened` warning lists only FORMOSO, raised from 1432.09 to 1745.33 hm³ by at most 0.316 km² (0.12%). `novomodelo validate`, built from novomodelo `main` before its 0.24.0 release, reports 0 errors and 9 warnings. The solver was not run. Of 20 other local decks, the 12 that convert get no such warning. The other 8, all DECOMP decks, stopped on the zero NCS block factor that novomodelo 0.23.2 refuses, so the DECOMP side of the hold has no real-deck check yet. It is due once the novomodelo-python pin accepts that factor. It needs a novomodelo binary. Captured in December 2026. |
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

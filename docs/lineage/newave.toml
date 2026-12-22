@@ -2231,7 +2231,7 @@ summary = "Curva volume-cota-área amostrada por usina ativa: 100 pontos uniform
     { file = "hidr", item = "a0_cota_area … a4_cota_area" },
     { file = "modif", item = "COTAREA · coeficientes a0 a a4" },
   ]
-  how = "Área do espelho d'água (km²): polinômio cota-área (coeficientes sobrescritos pelo registro permanente `COTAREA` de `modif.dat`) avaliado na cota calculada, com valores negativos levados a 0."
+  how = "Área do espelho d'água (km²): polinômio cota-área (coeficientes sobrescritos pelo registro permanente `COTAREA` de `modif.dat`) avaliado na cota calculada, com valores negativos levados a 0. Onde a área diminui com o aumento do volume, o Novomodelo recusa a curva, e a área fica na maior já atingida em volumes menores (aviso `hydro-geometry-area-flattened`)."
 
 # ---------------------------------------------------------------------------
 # system/hydro_energy_productivity.parquet

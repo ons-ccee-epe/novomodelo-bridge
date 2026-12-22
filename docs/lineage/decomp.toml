@@ -2097,7 +2097,7 @@ summary = "Curva volume → cota → área amostrada em 100 pontos por usina con
     { file = "dadger", register = "AC", item = "VOLMIN" },
     { file = "dadger", register = "AC", item = "VOLMAX" },
   ]
-  how = "Área do reservatório pelo polinômio cota-área do `hidr.dat` avaliado na cota de cada ponto, truncada em 0. `AC COTARE` não é consumido. Num patamar de usina cujo `AC` fixa o nível (ver `volume_hm3`), todos os pontos levam a área da cota no volume V_r que o abre, também um ponto de estágio dentro do patamar ou a menos de 0,1 hm³ dele: a área não varia entre V_r e o último ponto do patamar, e o Novomodelo lê ali inclinação nula da área (ver `hydros[].evaporation.reference_volumes_hm3[]` de `system/hydros.json`)."
+  how = "Área do reservatório pelo polinômio cota-área do `hidr.dat` avaliado na cota de cada ponto, truncada em 0. Onde a área diminui com o aumento do volume, o Novomodelo recusa a curva, e a área fica na maior já atingida em volumes menores (aviso `hydro-geometry-area-flattened`). `AC COTARE` não é consumido. Num patamar de usina cujo `AC` fixa o nível (ver `volume_hm3`), todos os pontos levam a área da cota no volume V_r que o abre, também um ponto de estágio dentro do patamar ou a menos de 0,1 hm³ dele: a área não varia entre V_r e o último ponto do patamar, e o Novomodelo lê ali inclinação nula da área (ver `hydros[].evaporation.reference_volumes_hm3[]` de `system/hydros.json`)."
 
 [[output]]
 path = "system/hydro_energy_productivity.parquet"

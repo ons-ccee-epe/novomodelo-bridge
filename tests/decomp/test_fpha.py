@@ -653,6 +653,26 @@ def test_convert_hydro_geometry_covers_a_declared_minimum_below_the_envelope() -
     assert df["area_km2"].tolist() == pytest.approx([3.5, 3.5])
 
 
+def test_convert_hydro_geometry_holds_an_area_dip_flat_and_reports_it() -> None:
+    # A(h) = 10 + (h - 230)^2 over h = 220 + 0.2 (V - 100): back at 110 km² at
+    # 200 hm³.
+    eff = _effective({1: _plant_row(cota_area=(52910.0, -460.0, 1.0, 0.0, 0.0))})
+    with dx.collect() as collected:
+        df = convert_hydro_geometry(
+            eff, _id_map((1,)), stage_volumes={}, evaporation_volumes={}
+        ).to_pandas()
+
+    dip = df["volume_hm3"] < 200.0
+    assert df.loc[dip, "area_km2"].tolist() == pytest.approx([110.0] * dip.sum())
+    assert df.loc[~dip, "area_km2"].tolist() == pytest.approx(
+        (10.0 + (df.loc[~dip, "height_m"] - 230.0) ** 2).tolist()
+    )
+    [diagnostic] = collected
+    assert diagnostic.code == "hydro-geometry-area-flattened"
+    assert diagnostic.table is not None
+    assert [row[:2] for row in diagnostic.table.rows] == [[1, "PLANT"]]
+
+
 def test_convert_hydro_geometry_skips_degenerate_cota() -> None:
     eff = _effective({1: _plant_row(volume_cota=(0.0, 0.0, 0.0, 0.0, 0.0))})
     assert (
@@ -707,6 +727,7 @@ def _dated_effective(
     vc: tuple[float, ...] = _DATED_VC,
     vmin: float = _DATED_VMIN,
     vmax: float = _DATED_VMAX,
+    ca: tuple[float, ...] = _DATED_CA,
     levels: Sequence[float] = (),
 ) -> EffectiveCadastro:
     """Plant 1, run-of-river by default, its dated ``AC COTVOL`` holding each
@@ -716,7 +737,7 @@ def _dated_effective(
         vmin=vmin,
         vmax=vmax,
         volume_cota=vc,
-        cota_area=_DATED_CA,
+        cota_area=ca,
         tipo_regulacao=tipo_regulacao,
     )
     row["volume_referencia"] = 600.0
@@ -1010,6 +1031,9 @@ def test_a_plant_outside_the_stage_level_selection_keeps_its_previous_curve(
 # 350 hm³ and 313 m at 650 hm³.
 _STEEP_VC = (300.0, 0.02, 0.0, 0.0, 0.0)
 _STEEP_VMIN, _STEEP_VMAX = 400.0, 600.0
+# ``100 − (h − 312)²`` km²: rising up to 312 m, the cota at 600 hm³, and falling
+# past it.
+_STEEP_PEAKED_CA = (-97244.0, 624.0, -1.0, 0.0, 0.0)
 _MARCH = _CALENDAR[:3]
 #: Float noise in hm³ and m: the bisected ``COTVOL`` volume, and the monthly
 #: volume the case writer rounds.
@@ -1033,7 +1057,7 @@ def _steep_effective(
 
 
 def test_a_curve_extended_below_the_range_starts_at_the_stage_point() -> None:
-    volumes, heights, areas = _dated_curve(
+    volumes, heights, _ = _dated_curve(
         _steep_effective((307.0,) * len(_MARCH)),
         declared=(350.0, _STEEP_VMAX),
         calendar=_MARCH,
@@ -1050,12 +1074,12 @@ def test_a_curve_extended_below_the_range_starts_at_the_stage_point() -> None:
     assert [heights[i] for i in extended] == pytest.approx(
         [evaluate_cota(_STEEP_VC, volumes[i]) for i in extended], abs=_ROUNDING
     )
-    assert order_breaks(volumes, heights, areas) == []
+    assert order_breaks(volumes, heights) == []
 
 
 def test_a_curve_extended_above_the_range_reaches_the_stage_point() -> None:
     eff = _steep_effective((313.0,) * len(_MARCH))
-    volumes, heights, areas = _dated_curve(
+    volumes, heights, _ = _dated_curve(
         eff, declared=(_STEEP_VMIN, 650.0), calendar=_MARCH
     )
     stage = plant_stage_volumes(eff, 1)[0]
@@ -1074,22 +1098,57 @@ def test_a_curve_extended_above_the_range_reaches_the_stage_point() -> None:
     assert [heights[i] for i in extended] == pytest.approx(
         [evaluate_cota(_STEEP_VC, volumes[i]) for i in extended], abs=_ROUNDING
     )
-    assert order_breaks(volumes, heights, areas) == []
+    assert order_breaks(volumes, heights) == []
 
 
 def test_a_reservoir_held_above_the_range_keeps_the_cadastro_curve_under_its_point() -> (
     None
 ):
     eff = _steep_effective((313.0,) * len(_MARCH), "M", levels=(650.0,) * len(_MARCH))
-    volumes, heights, areas = _dated_curve(
-        eff, declared=(650.0, 650.0), calendar=_MARCH
-    )
+    volumes, heights, _ = _dated_curve(eff, declared=(650.0, 650.0), calendar=_MARCH)
 
     assert (650.0, 313.0) in zip(volumes, heights, strict=True)
     assert volumes[0] == _STEEP_VMIN
     assert len(volumes) > VHA_CURVE_POINTS
     assert any(_STEEP_VMAX < volume < 650.0 for volume in volumes)
-    assert order_breaks(volumes, heights, areas) == []
+    assert order_breaks(volumes, heights) == []
+
+
+def test_a_stage_point_past_the_range_where_the_area_falls_is_held_and_reported() -> (
+    None
+):
+    eff = _dated_effective(
+        (313.0,) * len(_MARCH),
+        vc=_STEEP_VC,
+        vmin=_STEEP_VMIN,
+        vmax=_STEEP_VMAX,
+        ca=_STEEP_PEAKED_CA,
+    )
+    stage = plant_stage_volumes(eff, 1)[0]
+
+    with dx.collect() as collected:
+        df = convert_hydro_geometry(
+            eff,
+            _id_map((1,)),
+            stage_volumes={1: plant_stage_volumes(eff, 1)},
+            evaporation_volumes={1: _monthly(eff, calendar=_MARCH)},
+        ).to_pandas()
+
+    assert stage is not None
+    assert stage.extended_side == "above"
+    assert (stage.volume_hm3, 313.0) in zip(
+        df["volume_hm3"], df["height_m"], strict=True
+    )
+    areas = df["area_km2"].tolist()
+    assert all(a <= b for a, b in zip(areas, areas[1:], strict=False))
+    assert areas[-1] == pytest.approx(100.0)
+    [diagnostic] = collected
+    assert diagnostic.code == "hydro-geometry-area-flattened"
+    assert diagnostic.table is not None
+    [[code, name, raised_from, raised_to, largest]] = diagnostic.table.rows
+    assert (code, name) == (1, "PLANT")
+    assert _STEEP_VMAX < cast("float", raised_from) < cast("float", raised_to)
+    assert largest == pytest.approx(1.0)
 
 
 def test_an_extended_stage_point_keeps_its_row_on_the_monthly_plateau() -> None:
@@ -1133,7 +1192,7 @@ def test_a_reservoir_level_that_changes_gets_a_row_and_a_plateau_per_month() -> 
         assert _mirrored_area_slope(volumes, areas, reference) == 0.0
     assert volumes[0] == 350.0
     assert volumes[-1] >= 650.0
-    assert order_breaks(volumes, heights, areas) == []
+    assert order_breaks(volumes, heights) == []
 
 
 # ---------------------------------------------------------------------------

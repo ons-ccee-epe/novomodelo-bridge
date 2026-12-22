@@ -184,7 +184,7 @@ def ac_point_out_of_order_diagnostic(
         summary=(
             "On the listed stages the listed plants declare AC VOLMIN equal to "
             "AC VOLMAX and an AC COTVOL whose point would break the ascending "
-            "order of the volume-cota or cota-area curve the case writes in "
+            "order of the volume-cota curve the case writes in "
             "system/hydro_geometry.parquet. The case leaves the point out and "
             "fits the FPHA at the volume where the hidr.dat polynomial reaches "
             "the AC COTVOL level, not at the AC VOLMIN level, so it fits the "
