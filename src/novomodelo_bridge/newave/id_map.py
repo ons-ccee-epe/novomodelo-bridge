@@ -23,7 +23,7 @@ from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.core.pandas_utils import is_na
 from novomodelo_bridge.core.repeated_codes import refuse_found_repeated_codes
 from novomodelo_bridge.newave.case import hydro_plant_table, thermal_plant_table
-from novomodelo_bridge.newave.plants import active_hydro_codes, displaced_fictitious
+from novomodelo_bridge.newave.plants import active_hydro_codes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -195,7 +195,7 @@ def _twin_not_converted_diagnostic(
             ],
             justify=["right", "left", "right", "left"],
         ),
-        remediation=("Give each listed real plant its own filling record in exph.dat."),
+        remediation="Give each listed real plant its own filling record in exph.dat.",
     )
 
 
@@ -206,12 +206,15 @@ def build_id_map_from_readers(
     ree_file: Ree,
     *,
     fictitious: AbstractSet[int],
+    displaced: Mapping[int, int],
     exph: Exph | None = None,
 ) -> NewaveIdMap:
     """Build the canonical :class:`NewaveIdMap` from already-parsed readers.
 
     :attr:`NewaveCase.id_map` calls this with the case's cached readers and its
     ``fictitious_codes``; the hydros are the existing plants minus *fictitious*.
+    *displaced* is the case's ``displaced_fictitious``, which this function only
+    reports.
 
     When *exph* (the case's ``Exph`` reader) is supplied, its ``expansoes`` table is
     threaded into :func:`plants.active_hydro_codes`, admitting the ``NE`` plants that
@@ -250,7 +253,6 @@ def build_id_map_from_readers(
             logger=_LOG,
         )
     exph_df = exph.expansoes if exph else None
-    displaced = displaced_fictitious(confhd_df, fictitious=fictitious, exph_df=exph_df)
     if displaced:
         emit(_twin_not_converted_diagnostic(confhd_df, displaced), logger=_LOG)
     hydro_codes = active_hydro_codes(confhd_df, fictitious=fictitious, exph_df=exph_df)

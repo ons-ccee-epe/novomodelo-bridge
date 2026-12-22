@@ -1293,7 +1293,7 @@ def convert_storage_bounds(
 
     confhd_codes = case.active_hydro_codes
 
-    exph_df = case.exph.expansoes if case.exph is not None else None
+    exph_df = case.exph_expansions
     filling_codes = filling_hydro_codes(case.hydro_plants, exph_df)
 
     # Extract temporal overrides — empty dict when MODIF.DAT is absent,

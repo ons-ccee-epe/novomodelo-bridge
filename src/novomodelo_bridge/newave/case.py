@@ -396,6 +396,11 @@ class NewaveCase:
         limits = self.sistema.limites_intercambio
         return None if limits is None else limits[limits["flag"] == 0]
 
+    @property
+    def exph_expansions(self) -> pd.DataFrame | None:
+        """The ``exph.dat`` expansions table, or ``None`` without an ``exph.dat``."""
+        return self.exph.expansoes if self.exph is not None else None
+
     @cached_property
     def fictitious_codes(self) -> frozenset[int]:
         """Fictitious hydro codes with pumping exemption applied.
@@ -410,7 +415,24 @@ class NewaveCase:
             self.hydro_plants,
             self.hidr.cadastro,
             pumping_related_codes=self.pumping_related_codes,
-            exph_df=self.exph.expansoes if self.exph is not None else None,
+            exph_df=self.exph_expansions,
+        )
+
+    @cached_property
+    def displaced_fictitious(self) -> dict[int, int]:
+        """Map each filling fictitious plant the case leaves out to the generating
+        plant that made it fictitious, which the case leaves out too
+        (:func:`plants.displaced_fictitious`).
+
+        The id map and the inflow cascade read this one value.
+        """
+        from novomodelo_bridge.newave.plants import displaced_fictitious
+
+        return displaced_fictitious(
+            self.hydro_plants,
+            self.hidr.cadastro,
+            fictitious=self.fictitious_codes,
+            exph_df=self.exph_expansions,
         )
 
     @property
@@ -431,7 +453,7 @@ class NewaveCase:
         return active_hydros(
             self.hydro_plants,
             fictitious=self.fictitious_codes,
-            exph_df=self.exph.expansoes if self.exph is not None else None,
+            exph_df=self.exph_expansions,
         )
 
     @property
@@ -442,7 +464,7 @@ class NewaveCase:
         return active_hydro_codes(
             self.hydro_plants,
             fictitious=self.fictitious_codes,
-            exph_df=self.exph.expansoes if self.exph is not None else None,
+            exph_df=self.exph_expansions,
         )
 
     @cached_property
@@ -456,10 +478,7 @@ class NewaveCase:
 
         declared = frozenset(int(code) for code in self.hydro_plants["codigo_usina"])
         left_out = declared - frozenset(self.active_hydro_codes)
-        return left_out - unit_only_ne_codes(
-            self.hydro_plants,
-            self.exph.expansoes if self.exph is not None else None,
-        )
+        return left_out - unit_only_ne_codes(self.hydro_plants, self.exph_expansions)
 
     @cached_property
     def id_map(self) -> NewaveIdMap:
@@ -480,4 +499,5 @@ class NewaveCase:
             self.ree,
             exph=self.exph,
             fictitious=self.fictitious_codes,
+            displaced=self.displaced_fictitious,
         )

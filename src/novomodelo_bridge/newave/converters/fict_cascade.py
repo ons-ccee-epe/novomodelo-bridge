@@ -103,7 +103,7 @@ class _CascadeTopology:
         confhd_df: pd.DataFrame,
         cadastro: pd.DataFrame,
         fictitious: AbstractSet[int],
-        filling_codes: set[int],
+        filling_codes: AbstractSet[int],
     ) -> _CascadeTopology:
         # Fictitious plants are out-of-LP accounting nodes that DO contribute ρ_eq
         # (zero in practice). They are tested before the candidates: a filling
@@ -269,7 +269,7 @@ def resolve_cascade(
     cadastro: pd.DataFrame,
     *,
     fictitious: AbstractSet[int],
-    filling_codes: set[int] | None = None,
+    filling_codes: AbstractSet[int] = frozenset(),
 ) -> dict[int, FictCascadeResolution]:
     """Resolve the effective cascade downstream of every real (existing) plant.
 
@@ -306,18 +306,13 @@ def resolve_cascade(
         Pre-computed set of ``NE``-with-filling plant codes (the single source
         of truth is :attr:`plants.filling_hydro_codes`).  Those not in
         *fictitious* are real novomodelo nodes: the walker stops at them and upstream
-        plants resolve their ``downstream_code`` to them.  Defaults to ``None``
-        (treated as the empty set), which preserves byte-identical output for
-        cases with no filling plant.
+        plants resolve their ``downstream_code`` to them.
 
     Returns
     -------
     dict[int, FictCascadeResolution]
         One entry per real existing plant in ``confhd_df``.
     """
-    if filling_codes is None:
-        filling_codes = set()
-
     topology = _CascadeTopology.classify(confhd_df, cadastro, fictitious, filling_codes)
     result: dict[int, FictCascadeResolution] = {
         code: topology.resolve(code) for code in topology.real_codes

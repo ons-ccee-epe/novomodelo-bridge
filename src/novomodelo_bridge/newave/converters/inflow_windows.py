@@ -235,12 +235,10 @@ def _case_cascade(case: NewaveCase) -> _InflowCascade:
     displaced (:func:`plants.displaced_fictitious`).
     """
     confhd_df = case.hydro_plants
-    exph_df = case.exph.expansoes if case.exph is not None else None
-    filling = plants.filling_hydro_codes(confhd_df, exph_df)
-    if filling:
-        filling -= plants.displaced_fictitious(
-            confhd_df, fictitious=case.fictitious_codes, exph_df=exph_df
-        ).keys()
+    filling = (
+        plants.filling_hydro_codes(confhd_df, case.exph_expansions)
+        - case.displaced_fictitious.keys()
+    )
     return _inflow_cascade(confhd_df, filling_codes=filling)
 
 
