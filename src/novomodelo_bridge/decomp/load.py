@@ -1,24 +1,25 @@
-"""Load conversion for DECOMP-like decks (``DP`` → stats + block factors).
+"""Load conversion for DECOMP-like decks (``DP`` → loads).
 
 The ``DP`` records carry the deterministic per-block demand per
-(subsystem, stage). Emission follows the deterministic load path:
-
-- ``load_seasonal_stats.parquet``: ``mean_mw`` = the energy-weighted stage
-  mean ``Σ_b MW_b·h_b / H`` with ``std_mw = 0.0``;
-- the block factors: ``factor_b = MW_b / mean_mw`` per block, kept
-  only for buses with load — a zero-mean bus (the fictitious subsystem,
-  the transhipment bus) gets its stats row and no factors entry.
+(subsystem, stage). A load takes, per stage, the energy-weighted mean
+``Σ_b MW_b·h_b / H`` and, for a non-zero mean, the block factors
+``MW_b / mean``.
 
 The emission invariant ``Σ_b factor_b·h_b = H`` (per bus, stage) holds by
 construction and is asserted anyway: a violation means the block data and
 the calendar disagree.
 
+Every bus of the id map has an own load, zero where ``DP`` gives no demand (the
+fictitious subsystem, the transhipment bus), as on the NEWAVE track for a
+submarket without a market. The zero loads must stay: the system demand terms of
+the electrical constraints read ``load_value`` of every bus of the submarket
+table (:func:`~novomodelo_bridge.core.electrical_translate.own_load_sum`).
+
 A bus's own load is its ``DP`` demand alone. Itaipu's ``RI`` register ANDE load
 is a load of its own on Itaipu's SE bus (:func:`additional_load_entry`), never
 summed into that demand, so *dp_loads* is the ``DP``-only mapping of
 :func:`dp_block_loads`. The transhipment (``IV``) bus is absent from ``DP`` by
-construction and carries no load of its own; it hosts only the 60 Hz Itaipu
-group's generation.
+construction and hosts only the 60 Hz Itaipu group's generation.
 """
 
 from __future__ import annotations
@@ -122,7 +123,7 @@ def convert_load_stats(
     id_map: DecompIdMap,
     dp_loads: Mapping[tuple[int, int], tuple[float, ...]],
 ) -> pa.Table:
-    """Build ``load_seasonal_stats`` rows: one per (bus, stage), ``std = 0``.
+    """Build the per-bus load table: one row per (bus, stage), ``std = 0``.
 
     Every bus in the id map gets a row for every stage; a bus absent from
     ``DP`` entirely (the transhipment bus, in practice) carries zero load.

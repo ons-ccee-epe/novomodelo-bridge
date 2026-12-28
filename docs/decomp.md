@@ -379,11 +379,14 @@ head-dependent production planes where the deck uses them.
 Each bus has a load of its own, with the bus's id and name, in
 `system/loads.json`. Its value per stage in `system/load_series.parquet` is the
 `DP` demand of the submarket in MW, weighted by the hours of the blocks, and 0
-for a bus without a `DP` row, such as the transshipment bus. Its blocks'
-shape is the factors of `system/load_block_factors.parquet`, written for the
-stages of a positive mean and rounded to `--json-float-digits` significant
-digits. The ANDE load is one more load of those files, named `ANDE`, with the
-same mean and factors computed over the MW per block of the `RI` register.
+for a bus `DP` gives no demand, such as the fictitious subsystem and the
+transshipment bus. Such a bus keeps its load, as a submarket without a market
+does in a NEWAVE case: `demanda_sin` and `val_demanda_sin` read the own load of
+every bus of the submarket table. Its blocks' shape is the factors of
+`system/load_block_factors.parquet`, written for the stages of a positive mean
+and rounded to `--json-float-digits` significant digits. The ANDE load is one
+more load of those files, named `ANDE`, with the same mean and factors computed
+over the MW per block of the `RI` register.
 
 A `UH` row with an initial volume is an operated plant. A row marked `NW`
 (`configuracao_newave`) is a plant that enters after the study: the case holds
