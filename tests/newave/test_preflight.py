@@ -32,6 +32,10 @@ from novomodelo_bridge.newave.converters.hydro import convert_hydros
 from novomodelo_bridge.newave.converters.hydro.productivity import (
     compute_prodt_sin_mean,
 )
+from novomodelo_bridge.newave.converters.stochastic import (
+    cadic_load_entries,
+    read_cadic_records,
+)
 from novomodelo_bridge.newave.files import NewaveFiles
 from novomodelo_bridge.newave.preflight import run_preflight
 from novomodelo_bridge.newave.switches import DgerSwitches
@@ -1086,4 +1090,135 @@ class TestCanalFloorCheck:
         result = run_preflight(newave_mini_deck)
 
         assert self._CODE not in {d.code for d in result.diagnostics}
+        assert self._LABEL not in [c.label for c in result.checks]
+
+
+class TestAdditionalLoadCheck:
+    """``check newave`` reads ``c_adic.dat`` and builds its loads as ``convert
+    newave`` does, writing nothing: it fails where the conversion refuses a
+    record."""
+
+    _LABEL = "c_adic.dat additional loads convertible"
+
+    @staticmethod
+    def _deck(
+        newave_mini_deck: Path, tmp_path: Path, *records: tuple[int, str, str]
+    ) -> Path:
+        """A copy of the mini deck with a c_adic.dat giving each
+        ``(subsystem, razão, MW)`` that MW in every month of 2027."""
+        deck = tmp_path / "deck"
+        shutil.copytree(newave_mini_deck, deck)
+        lines = [" XXX", "       XXXJAN."]
+        for subsystem, reason, value in records:
+            lines.append(f" {subsystem:>3} {'':<10}      {reason}")
+            lines.append("2027  " + f"{value:>8}" * 12)
+        lines.append(" 999")
+        (deck / "c_adic.dat").write_text("\n".join(lines) + "\n", encoding="latin-1")
+        return deck
+
+    @pytest.mark.parametrize(
+        ("records", "problem"),
+        [
+            pytest.param(
+                [(1, "EXPORTACAO ARG", "10.")], "has no load code", id="unknown-reason"
+            ),
+            pytest.param([(1, "ANDE", "-4.")], "negative value", id="negative-value"),
+            pytest.param(
+                [(1, "MMGD SE", "10."), (1, "MMGD BASE", "5.")],
+                "take the same load id",
+                id="two-reasons-one-id",
+            ),
+        ],
+    )
+    def test_a_record_convert_refuses_fails_with_the_refusal(
+        self,
+        newave_mini_deck: Path,
+        tmp_path: Path,
+        records: list[tuple[int, str, str]],
+        problem: str,
+    ) -> None:
+        deck = self._deck(newave_mini_deck, tmp_path, *records)
+        case = NewaveCase.from_directory(deck)
+        with pytest.raises(UnsupportedSourceError) as refused:
+            cadic_load_entries(case, case.id_map, read_cadic_records(case), [])
+        converted = diagnostic_from_exception(refused.value, context="Conversion")
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
+        [failed] = [c for c in result.checks if not c.passed]
+        assert (failed.label, failed.detail) == (self._LABEL, str(refused.value))
+        [checked] = [d for d in result.diagnostics if d.severity is Severity.ERROR]
+        assert (checked.code, checked.summary, checked.notes) == (
+            converted.code,
+            converted.summary,
+            converted.notes,
+        )
+        assert problem in checked.summary
+
+    def test_reasons_convert_converts_pass(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(
+            newave_mini_deck,
+            tmp_path,
+            (1, "ANDE", "10."),
+            (1, "CONS.ITAIPU", "18."),
+            (1, "MMGD SE", "5."),
+            (2, "MMGD SUL", "5."),
+        )
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.OK
+        assert all(check.passed for check in result.checks)
+
+    def test_a_deck_without_c_adic_adds_no_item(self, newave_mini_deck: Path) -> None:
+        result = run_preflight(newave_mini_deck)
+
+        assert result.verdict is PreflightVerdict.OK
+        assert self._LABEL not in [c.label for c in result.checks]
+
+    def test_a_file_switched_off_in_dger_is_not_checked(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(newave_mini_deck, tmp_path, (1, "EXPORTACAO ARG", "10."))
+        write_flag(deck / "dger.dat", "CONS. CARGA ADICIONAL", 21, 0)
+
+        result = run_preflight(deck)
+
+        assert result.verdict is PreflightVerdict.OK
+        assert "dger-switch-off" in [d.code for d in result.diagnostics]
+        assert self._LABEL not in [c.label for c in result.checks]
+
+    def test_an_unreadable_file_is_warned_as_convert_warns(
+        self,
+        newave_mini_deck: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def boom(_path: Path) -> None:
+            raise ValueError("bad record")
+
+        monkeypatch.setattr(
+            "novomodelo_bridge.newave.converters.stochastic.parse_cadical", boom
+        )
+        deck = self._deck(newave_mini_deck, tmp_path, (1, "ANDE", "10."))
+
+        result = run_preflight(deck)
+
+        assert [
+            d.code for d in result.diagnostics if d.severity is Severity.WARNING
+        ] == ["c-adic-unreadable"]
+        assert result.verdict is PreflightVerdict.WARNINGS
+        assert all(check.passed for check in result.checks)
+
+    def test_study_months_above_the_deck_skips_the_check(
+        self, newave_mini_deck: Path, tmp_path: Path
+    ) -> None:
+        deck = self._deck(newave_mini_deck, tmp_path, (1, "EXPORTACAO ARG", "10."))
+
+        result = run_preflight(deck, study_months=54)
+
+        assert result.verdict is PreflightVerdict.WILL_NOT_CONVERT
         assert self._LABEL not in [c.label for c in result.checks]

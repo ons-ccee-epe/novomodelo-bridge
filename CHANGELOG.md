@@ -38,10 +38,10 @@ entity.
 
 #### NEWAVE
 
-- **BREAKING: `convert newave` stops on a `c_adic.dat` reason it cannot write
-  as a load**: a name other than `ANDE`, `CONS.ITAIPU`, `BOA VISTA` or one
-  starting with `MMGD`, a negative value, or two names of a subsystem that take
-  one id, as two `MMGD` names do. Fix the deck.
+- **BREAKING: `convert newave` and `check newave` stop on a `c_adic.dat`
+  reason that cannot be a load**: a name other than `ANDE`, `CONS.ITAIPU`,
+  `BOA VISTA` or one starting with `MMGD`, a negative value, or two names of a
+  subsystem that take one id, as two `MMGD` names do. Fix the deck.
 - **`convert newave` writes the `demanda` and `val_demanda` terms of electrical
   constraints as the bus's own load**, the `sistema.dat` market without the
   `c_adic.dat` loads, and `demanda_sin` as the sum of those. Reconvert NEWAVE
@@ -57,6 +57,11 @@ entity.
   own**, named `ANDE`, on the bus of Itaipu's submarket; it added it to the
   bus's `DP` load. The demand terms of electrical constraints no longer
   subtract `@carga_ande`.
+
+#### Check
+
+- **`check newave` warns about a `c_adic.dat` it cannot read**
+  (`c-adic-unreadable`), as `convert newave` does, and exits 1.
 
 #### Compare and dashboard
 

@@ -265,22 +265,24 @@ the same output.
 - **Stochastic data.** Historical inflows (`vazoes.dat`, `vazpast.dat`) and
   the block factors of the non-controllable generation (`patamar.dat`) are
   written under `scenarios/`, stage-varying tables as Parquet.
-- **Load.** The loads are written to `system/loads.json`, their MW per stage
-  to `system/load_series.parquet` and their block factors from `patamar.dat`
-  to `system/load_block_factors.parquet`. Each submarket, a fictitious one
+- **Load.** The loads are written to `system/loads.json`, their MW per stage to
+  `system/load_series.parquet` and their block factors from `patamar.dat` to
+  `system/load_block_factors.parquet`. Each submarket, a fictitious one
   included, has a load of its own with the id and the name of its bus: the
-  market of `sistema.dat`, 0 for a submarket without one. When `dger.dat`
-  switches `c_adic.dat` on, each reason (`razão`) the file gives a submarket
-  is one more load on that submarket's bus, named as the reason, with the
-  reason's MW per stage and the bus's block factors. Its id is 100 times the
-  code of the reason plus the bus id; the code is 1 for `ANDE`, 2 for
-  `CONS.ITAIPU`, 3 for `BOA VISTA` and 4 for a name that starts with `MMGD`,
-  whatever its letter case. A reason outside that table, and two reasons of
-  one submarket that take the same id, such as two `MMGD` names, stop the
-  conversion with a `source-unsupported` error, and so does a negative value in
-  `c_adic.dat`. The deficit depth of a bus is a fraction of the load of the
-  whole bus, the market plus every additional load. `--json-float-digits`
-  rounds the block factors, as it rounds the floats of the JSON files.
+  market of `sistema.dat`, 0 for a submarket without one. Such a submarket
+  keeps its load because `demanda_sin` and `val_demanda_sin` read the own load
+  of every bus. When `dger.dat` switches `c_adic.dat` on, each reason (`razão`)
+  the file gives a submarket is one more load on that submarket's bus, named as
+  the reason, with the reason's MW per stage and the bus's block factors. Its
+  id is 100 times the code of the reason plus the bus id; the code is 1 for
+  `ANDE`, 2 for `CONS.ITAIPU`, 3 for `BOA VISTA` and 4 for a name that starts
+  with `MMGD`, whatever its letter case. A reason outside that table, and two
+  reasons of one submarket that take the same id, such as two `MMGD` names,
+  stop the conversion with a `source-unsupported` error, and so does a negative
+  value in `c_adic.dat`; `check newave` fails on each of them with the same
+  error. The deficit depth of a bus is a fraction of the load of the whole bus,
+  the market plus every additional load. `--json-float-digits` rounds the block
+  factors, as it rounds the floats of the JSON files.
 - **Inflow model fit years.** Novomodelo fits the inflow model on the years
   `confhd.dat` gives the plants (INIC.HIST to FIM HIST). It fits every plant
   on one window, so the converter refuses a deck whose converted plants give

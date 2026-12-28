@@ -13,9 +13,10 @@ and reusable by both the CLI command and, later, the ``--dry-run`` path. It read
 the contents of ``dger.dat``, of the deficit curves of ``sistema.dat`` and of
 the electrical-constraint file, and runs ``convert newave``'s electric-constraint
 step on a file that holds records, its flow-constraint step on a
-restricao-vazao.csv that ``dger.dat`` switches on, and its report of the canal
-plants with a minimum outflow on a modif.dat; the inputs those steps do not read
-are checked only at the discovery/structural level.
+restricao-vazao.csv that ``dger.dat`` switches on, its additional-load step on a
+c_adic.dat that ``dger.dat`` switches on, and its report of the canal plants with
+a minimum outflow on a modif.dat; the inputs those steps do not read are checked
+only at the discovery/structural level.
 
 The verdict is ``WILL_NOT_CONVERT`` if any check failed, else ``WARNINGS`` if any
 ``WARNING`` diagnostic was emitted, else ``OK``.
@@ -202,14 +203,27 @@ def _dger_advisories(
         if horizon_passed and case.files.modif is not None
         else ([], [])
     )
+    load_checks, load_diags = (
+        _additional_load_check(case)
+        if horizon_passed and case.files.c_adic is not None and switches.c_adic.on
+        else ([], [])
+    )
     return [
         *horizon_checks,
         *switch_checks,
         *electric_checks,
         *flow_checks,
         *canal_checks,
+        *load_checks,
     ], finalize_diagnostics(
-        [*horizon_diags, *switch_diags, *electric_diags, *flow_diags, *canal_diags]
+        [
+            *horizon_diags,
+            *switch_diags,
+            *electric_diags,
+            *flow_diags,
+            *canal_diags,
+            *load_diags,
+        ]
     )
 
 
@@ -389,6 +403,38 @@ def _canal_floor_check(
         )
         return [failed], [diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT)]
     return [], [] if finding is None else [finding]
+
+
+def _additional_load_check(
+    case: NewaveCase,
+) -> tuple[list[CheckItem], list[Diagnostic]]:
+    """The loads of ``c_adic.dat`` built as ``convert newave`` builds them,
+    writing nothing: the diagnostics the read raises, and a failed check with its
+    diagnostic for a record the conversion refuses. What building the id map
+    reports is left to the conversion."""
+    from novomodelo_bridge.newave.converters.stochastic import (
+        cadic_load_entries,
+        read_cadic_records,
+    )
+
+    found: list[Diagnostic] = []
+    try:
+        with collect():
+            id_map = case.id_map
+        with collect() as found:
+            # The block factors only shape the loads; no refusal reads them.
+            cadic_load_entries(case, id_map, read_cadic_records(case), ())
+    except Exception as exc:
+        failed = CheckItem(
+            label="c_adic.dat additional loads convertible",
+            passed=False,
+            detail=str(exc),
+        )
+        return [failed], [
+            *found,
+            diagnostic_from_exception(exc, context=_PREFLIGHT_CONTEXT),
+        ]
+    return [], found
 
 
 def _deficit_curve_check(case: NewaveCase) -> tuple[CheckItem, list[Diagnostic]]:
