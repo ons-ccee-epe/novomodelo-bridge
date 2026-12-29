@@ -14,6 +14,13 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Changed
+
+- **`convert decomp` no longer caps the non-controllable availability at 1** in
+  `scenarios/non_controllable_stats.parquet` and
+  `scenarios/external_ncs_scenarios.parquet`, so it can exceed 1 by
+  floating-point rounding. Results do not change.
+
 ## [0.24.0] - 2026-12-22
 
 Pairs the bridge with the **novomodelo 0.24.1** release and pins

@@ -25,7 +25,11 @@ from novomodelo_bridge.decomp.converters.ncs import (
     pq_block_generation,
 )
 from novomodelo_bridge.decomp.id_map import DecompIdMap
-from novomodelo_bridge.decomp.temporal import OperativeStage, build_operative_calendar
+from novomodelo_bridge.decomp.temporal import (
+    OperativeStage,
+    build_operative_calendar,
+    hours_weighted,
+)
 from tests.conftest import make_decomp_case
 
 _ID_MAP = DecompIdMap(
@@ -190,6 +194,30 @@ class TestStats:
         assert pch[2] == pytest.approx(stage2_mean / 1475.0)
 
         assert set(stats[stats["ncs_id"] == 2]["mean"]) == {0.0}
+
+    def test_a_mean_that_rounds_above_the_maximum_is_written_as_computed(self) -> None:
+        mw = 0.91
+        frame = pd.DataFrame(
+            [
+                {
+                    "codigo_submercado": 1,
+                    "estagio": 1,
+                    "nome": "FLAT",
+                    "geracao_1": mw,
+                    "geracao_2": mw,
+                    "geracao_3": mw,
+                }
+            ]
+        )
+
+        stats = convert_ncs_stats(_case(_StubDadger(frame)), _ID_MAP)
+
+        means = stats.column("mean").to_pylist()
+        assert means == [
+            hours_weighted((mw, mw, mw), stage) / mw for stage in _calendar()
+        ]
+        novomodelo_rounding_tolerance = 1e-9
+        assert all(1.0 < m <= 1.0 + novomodelo_rounding_tolerance for m in means)
 
 
 class TestFactors:

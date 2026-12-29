@@ -194,10 +194,7 @@ def convert_ncs_stats(
             mean_mw = hours_weighted(s.per_stage_blocks[stage.index], stage)
             ncs_ids.append(s.ncs_id)
             stage_ids.append(stage.index)
-            # TRACKED NOVOMODELO-GAP WORKAROUND (C2): the [0, 1] bound rejects
-            # 1 + ulp when the stage mean IS the maximum; clamp until the
-            # load-side check tolerates it.
-            means.append(0.0 if max_gen == 0.0 else min(mean_mw / max_gen, 1.0))
+            means.append(0.0 if max_gen == 0.0 else mean_mw / max_gen)
 
     return pa.table(
         {

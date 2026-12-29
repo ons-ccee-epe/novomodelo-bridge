@@ -160,6 +160,11 @@ _JIRAU, _SANTO_ANTONIO, _PIMENTAL = 285, 287, 314
 #: ``VOLMIN = VOLMAX``.
 _CACU = 311
 
+#: A mini-deck ``PQ`` line, and a series of 0.91 MW in every patamar, whose stage
+#: mean over its maximum rounds above 1 at the last stage.
+_PQ_ANCHOR = "PQ  SECO_UFVgd 1    4   810.75909.3310."
+_FLAT_PQ_LINE = "PQ  PLANA      1    1    0.91 0.91 0.91"
+
 
 def _deck_with_lines(
     deck: Path, tmp_path: Path, anchor: str, lines: tuple[str, ...]
@@ -417,6 +422,23 @@ def test_itaipu_50hz_generation_is_held_at_or_above_the_ande_load(
         for block_id, load in enumerate(loads)
     ]
     assert all(r["bound_upper"] is None for r in rows)
+
+
+def test_external_ncs_repeats_a_mean_that_rounds_above_one(
+    decomp_mini_deck: Path, tmp_path: Path
+) -> None:
+    deck = _deck_with_lines(decomp_mini_deck, tmp_path, _PQ_ANCHOR, (_FLAT_PQ_LINE,))
+    dst = tmp_path / "converted"
+
+    convert_decomp_case(deck, dst, force=True)
+
+    scenarios = dst / "scenarios"
+    stats = pq.read_table(scenarios / "non_controllable_stats.parquet").to_pandas()
+    external = pq.read_table(scenarios / "external_ncs_scenarios.parquet").to_pandas()
+    assert (stats["mean"] > 1.0).any()
+    rows = external.merge(stats, on=["stage_id", "ncs_id"])
+    assert len(rows) == len(external)
+    assert rows["availability_factor"].tolist() == rows["mean"].tolist()
 
 
 @pytest.mark.parametrize(

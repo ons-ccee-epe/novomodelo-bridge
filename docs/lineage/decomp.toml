@@ -2892,7 +2892,7 @@ summary = "Fração de disponibilidade por fonte não controlável (séries `PQ`
     { file = "dadger", register = "DP", item = "duracao" },
     { file = "renovaveis", item = "PEE-GER-PER-PAT-CEN · geracao" }, { file = "renovaveis", item = "PEE-GER-PER-PAT · geracao" },
   ]
-  how = "Média do estágio ponderada pelas horas dos patamares dividida pela maior geração da série em todo o horizonte (o `max_generation_mw` da fonte); estágios não declarados herdam o anterior e o estágio 1 é obrigatório. Limitada a 1.0 pela tolerância do novomodelo; série de máximo zero lê 0. A geração `PEE` é lida do valor modal entre cenários, com aviso se divergirem."
+  how = "Média do estágio ponderada pelas horas dos patamares dividida pela maior geração da série em todo o horizonte (o `max_generation_mw` da fonte); estágios não declarados herdam o anterior e o estágio 1 é obrigatório. Série de máximo zero lê 0. A geração `PEE` é lida do valor modal entre cenários, com aviso se divergirem."
 
   [[output.field]]
   path = "std"
