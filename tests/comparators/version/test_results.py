@@ -320,8 +320,8 @@ class TestEqualRuns:
         assert {
             (row.entity_name, row.newave_code, row.novomodelo_id) for row in hydro
         } == {
-            ("FURNAS", 0, 100),
-            ("ITAIPU", 1, 101),
+            ("FURNAS", 1, 100),
+            ("ITAIPU", 2, 101),
         }
 
     def test_no_finding_is_emitted(self, equal_runs: _Run) -> None:
@@ -396,10 +396,10 @@ class TestEqualRuns:
         render = equal_runs.dataset.render
 
         assert equal_runs.dataset.metadata["nw_hydro_names"] == {
-            0: "FURNAS",
-            1: "ITAIPU",
+            1: "FURNAS",
+            2: "ITAIPU",
         }
-        assert render.nw_bus_names == {0: "SUDESTE", 1: "SUL"}
+        assert render.nw_bus_names == {1: "SUDESTE", 2: "SUL"}
         assert set(render.novomodelo_hydro_meta) == {100, 101}
         assert set(render.novomodelo_bus_meta) == {100, 101}
         assert render.novomodelo_bus_meta[100] == {"name": "SUDESTE", "has_load": True}
@@ -467,7 +467,7 @@ class TestReport:
     ) -> None:
         outputs = [
             _build(tmp_path, name, id_offset=offset, fpha_planes=False)
-            for name, offset in (("baseline", 0), ("candidate", _CANDIDATE_OFFSET))
+            for name, offset in (("baseline", 1), ("candidate", _CANDIDATE_OFFSET))
         ]
         for output in outputs:
             drop_partition(output, "simulation")
@@ -485,7 +485,7 @@ class TestReport:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_constraint(baseline, constraint_id=0, hydro=0)
+        _write_constraint(baseline, constraint_id=0, hydro=1)
         _write_constraint(candidate, constraint_id=5, hydro=_CANDIDATE_OFFSET)
 
         run = _compare(baseline, candidate)
@@ -506,7 +506,7 @@ class TestReport:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_constraint(baseline, constraint_id=0, hydro=0)
+        _write_constraint(baseline, constraint_id=0, hydro=1)
         _write_constraint(
             candidate, constraint_id=5, hydro=_CANDIDATE_OFFSET, coefficient=2.0
         )
@@ -644,7 +644,7 @@ class TestUnusableEntityLists:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_constraint(baseline, constraint_id=0, hydro=0)
+        _write_constraint(baseline, constraint_id=0, hydro=1)
         _write_constraint(candidate, constraint_id=5, hydro=_CANDIDATE_OFFSET)
         (
             case_dir_for(candidate) / "constraints" / "generic_constraints.json"
@@ -874,7 +874,7 @@ class TestBoundsSections:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_case_bounds(baseline, entity_id=0)
+        _write_case_bounds(baseline, entity_id=1)
         _write_case_bounds(candidate, entity_id=_CANDIDATE_OFFSET)
 
         run = _compare(baseline, candidate)
@@ -888,7 +888,7 @@ class TestBoundsSections:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_case_bounds(baseline, entity_id=0)
+        _write_case_bounds(baseline, entity_id=1)
         _write_case_bounds(candidate, entity_id=_CANDIDATE_OFFSET)
 
         render = _compare(baseline, candidate).dataset.render
@@ -910,7 +910,7 @@ class TestBoundsSections:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_case_bounds(baseline, entity_id=0)
+        _write_case_bounds(baseline, entity_id=1)
         _write_case_bounds(
             candidate, entity_id=_CANDIDATE_OFFSET, withdrawal=(1.0, 3.0)
         )
@@ -940,7 +940,7 @@ class TestBoundsSections:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_case_bounds(baseline, entity_id=0)
+        _write_case_bounds(baseline, entity_id=1)
         _write_case_bounds(candidate, entity_id=_CANDIDATE_OFFSET)
 
         with_files = version_report_tabs(_compare(baseline, candidate).dataset)
@@ -955,7 +955,7 @@ class TestBoundsSections:
     ) -> None:
         baseline = _build(tmp_path, "baseline")
         candidate = _candidate(tmp_path)
-        _write_case_bounds(baseline, entity_id=0)
+        _write_case_bounds(baseline, entity_id=1)
 
         run = _compare(baseline, candidate)
 
@@ -1044,7 +1044,7 @@ class TestBoundsFrame:
     ) -> None:
         outputs = [
             _build(tmp_path, name, id_offset=offset)
-            for name, offset in (("baseline", 0), ("candidate", _CANDIDATE_OFFSET))
+            for name, offset in (("baseline", 1), ("candidate", _CANDIDATE_OFFSET))
         ]
         for output in outputs:
             drop_partition(output, "training/convergence.parquet")
@@ -1247,7 +1247,7 @@ class TestFindings:
             upper_bound_kind="exact",
             fpha_planes=False,
         )
-        _write_constraint(baseline, constraint_id=0, hydro=0)
+        _write_constraint(baseline, constraint_id=0, hydro=1)
         _write_constraint(
             candidate, constraint_id=5, hydro=_CANDIDATE_OFFSET, coefficient=2.0
         )

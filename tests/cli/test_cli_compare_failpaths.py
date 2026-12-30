@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from novomodelo_bridge.novomodelo.case_io import CONVERSION_MANIFEST_FILE
 from tests.conftest import (
     DECOMP_MINI_DECK,
     NEWAVE_MINI_DECK,
@@ -153,6 +154,20 @@ def _assert_refused_as_an_earlier_conversion(document: dict[str, Any]) -> None:
     ]
     assert "1 hydro id the case does not hold: [0]" in diagnostic["summary"]
     assert "run novomodelo on the case again" in diagnostic["summary"]
+
+
+def _assert_refused_as_numbered_by_position(document: dict[str, Any]) -> None:
+    assert document["status"] == "error"
+    [diagnostic] = [
+        d for d in document["diagnostics"] if d["code"] == "case-numbered-by-position"
+    ]
+    assert "Convert the deck again" in diagnostic["remediation"]
+
+
+def _record_bridge_version(output_dir: Path, version: str) -> None:
+    (output_dir.parent / CONVERSION_MANIFEST_FILE).write_text(
+        json.dumps({"bridge_version": version}), encoding="utf-8"
+    )
 
 
 class TestCompareNewaveMissingSourceCase:
@@ -526,7 +541,7 @@ class TestCompareDecompCaseIdentity:
         assert "ANOTHER-DECK-PLANT" in diagnostic["summary"]
         assert "the deck the case was converted from" in diagnostic["remediation"]
 
-    def test_case_numbered_by_position_instead_of_plant_code_is_compared(
+    def test_case_recorded_before_0_24_exits_2(
         self,
         decomp_mini_run: Path,
         converted_case: Path,
@@ -534,6 +549,29 @@ class TestCompareDecompCaseIdentity:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         output_dir = self._output_dir(converted_case, tmp_path)
+        _record_bridge_version(output_dir, "0.23.2")
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
+            self._never_built,
+        )
+
+        code, stdout, _ = _invoke_main(
+            ["compare", "decomp", str(decomp_mini_run), str(output_dir), "--json"],
+            monkeypatch,
+        )
+
+        assert code == 2
+        _assert_refused_as_numbered_by_position(json.loads(stdout))
+
+    def test_case_numbered_by_position_without_record_exits_2(
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = self._output_dir(converted_case, tmp_path)
+        (output_dir.parent / CONVERSION_MANIFEST_FILE).unlink(missing_ok=True)
 
         def _renumber_by_position(hydros: list[dict[str, Any]]) -> None:
             for position, hydro in enumerate(hydros):
@@ -543,7 +581,7 @@ class TestCompareDecompCaseIdentity:
         _write_run_hydros(output_dir, _case_hydro_ids(output_dir))
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
-            self._fake_dataset,
+            self._never_built,
         )
 
         code, stdout, _ = _invoke_main(
@@ -551,8 +589,8 @@ class TestCompareDecompCaseIdentity:
             monkeypatch,
         )
 
-        assert code == 0
-        assert json.loads(stdout)["status"] != "error"
+        assert code == 2
+        _assert_refused_as_numbered_by_position(json.loads(stdout))
 
     def test_run_output_of_an_earlier_conversion_exits_2(
         self,
@@ -649,7 +687,7 @@ class TestCompareDecompCaseIdentity:
         assert code == 2
         document = json.loads(stdout)
         assert document["command"] == "compare decomp"
-        _assert_refused_as_an_earlier_conversion(document)
+        _assert_refused_as_numbered_by_position(document)
 
     def test_output_without_a_case_holding_the_decks_hydros_is_compared(
         self, decomp_mini_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -743,7 +781,7 @@ class TestCompareNewaveCaseIdentity:
         assert "hydro plant names differ" in diagnostic["summary"]
         assert "ANOTHER-DECK-PLANT" in diagnostic["summary"]
 
-    def test_case_numbered_by_position_instead_of_plant_code_is_compared(
+    def test_case_recorded_before_0_24_exits_2(
         self,
         newave_mini_run: Path,
         converted_case: Path,
@@ -751,6 +789,24 @@ class TestCompareNewaveCaseIdentity:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         output_dir = self._output_dir(converted_case, tmp_path)
+        _record_bridge_version(output_dir, "0.23.2")
+
+        code, document = self._compare_json(
+            newave_mini_run, output_dir, monkeypatch, self._never_built
+        )
+
+        assert code == 2
+        _assert_refused_as_numbered_by_position(document)
+
+    def test_case_numbered_by_position_without_record_exits_2(
+        self,
+        newave_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = self._output_dir(converted_case, tmp_path)
+        (output_dir.parent / CONVERSION_MANIFEST_FILE).unlink(missing_ok=True)
 
         def _renumber_by_position(hydros: list[dict[str, Any]]) -> None:
             for position, hydro in enumerate(hydros):
@@ -760,14 +816,11 @@ class TestCompareNewaveCaseIdentity:
         _write_run_hydros(output_dir, _case_hydro_ids(output_dir))
 
         code, document = self._compare_json(
-            newave_mini_run, output_dir, monkeypatch, self._fake_dataset
+            newave_mini_run, output_dir, monkeypatch, self._never_built
         )
 
-        assert code == 0
-        assert document["status"] != "error"
-        assert not [
-            d for d in document["diagnostics"] if d["code"] == "case-deck-mismatch"
-        ]
+        assert code == 2
+        _assert_refused_as_numbered_by_position(document)
 
     def test_case_with_two_hydros_of_one_name_exits_2(
         self,
@@ -854,7 +907,7 @@ class TestCompareNewaveCaseIdentity:
 
         assert code == 2
         assert document["command"] == "compare newave"
-        _assert_refused_as_an_earlier_conversion(document)
+        _assert_refused_as_numbered_by_position(document)
 
     def test_output_without_a_case_holding_the_decks_hydros_is_compared(
         self,

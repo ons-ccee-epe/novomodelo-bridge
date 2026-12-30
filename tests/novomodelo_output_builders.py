@@ -371,7 +371,9 @@ class SolvedCaseSpec:
 
     By default an entity's id is ``id_offset`` plus its position in its tuple,
     so two specs with equal names and different offsets disagree on every id.
-    ``hydro_ids``, ``thermal_ids`` and ``bus_ids`` replace the ids of their
+    The default ``id_offset`` numbers from 1, as a deck's codes do;
+    ``id_offset=0`` gives the case converted before 0.24.0, numbered by position
+    from 0. ``hydro_ids``, ``thermal_ids`` and ``bus_ids`` replace the ids of their
     family with deck codes, one per entity, which a test whose case must pass a
     case check or pair with a deck by code needs. Every hydro sits on
     the first bus and every thermal on the last. From two hydros on, one
@@ -398,7 +400,7 @@ class SolvedCaseSpec:
     thermals: tuple[str, ...] = ("GAS_A",)
     buses: tuple[str, ...] = ("SUDESTE", "SUL")
     lines: tuple[tuple[str, str, str], ...] = (("SE-S", "SUDESTE", "SUL"),)
-    id_offset: int = 0
+    id_offset: int = 1
     hydro_ids: tuple[int, ...] | None = None
     thermal_ids: tuple[int, ...] | None = None
     bus_ids: tuple[int, ...] | None = None

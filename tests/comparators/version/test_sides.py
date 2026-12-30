@@ -18,10 +18,12 @@ from novomodelo_bridge.comparators.version.sides import (
 )
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.errors import (
+    CaseNumberedByPositionError,
     FieldParseError,
     NovomodeloOutputError,
     SourceFileError,
 )
+from novomodelo_bridge.novomodelo.case_io import CONVERSION_MANIFEST_FILE
 from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
@@ -264,6 +266,37 @@ class TestFailureOrder:
         corrupt_file(output, "training/convergence.parquet")
 
         with pytest.raises(NovomodeloReadError):
+            read_side(output, "baseline")
+
+    def test_a_case_numbered_by_position_is_refused_naming_the_side(
+        self, tmp_path: Path
+    ) -> None:
+        output = build_solved_case(tmp_path / "case", SolvedCaseSpec(id_offset=0))
+
+        with pytest.raises(
+            CaseNumberedByPositionError, match="the baseline run output"
+        ):
+            read_side(output, "baseline")
+
+    def test_a_case_recorded_as_numbered_by_code_is_read_despite_a_hydro_0(
+        self, tmp_path: Path
+    ) -> None:
+        output = build_solved_case(tmp_path / "case", SolvedCaseSpec(id_offset=0))
+        (output.parent / CONVERSION_MANIFEST_FILE).write_text(
+            '{"bridge_version": "0.24.0"}', encoding="utf-8"
+        )
+
+        inputs, _ = _read(output)
+
+        assert [h["id"] for h in inputs.hydros] == [0, 1]
+
+    def test_the_numbering_is_checked_before_the_run_outputs_hydro_ids(
+        self, tmp_path: Path
+    ) -> None:
+        output = build_solved_case(tmp_path / "case", SolvedCaseSpec(id_offset=0))
+        _write_system(output, "hydros.json", '{"hydros": [{"id": 0, "name": "F"}]}')
+
+        with pytest.raises(CaseNumberedByPositionError):
             read_side(output, "baseline")
 
 

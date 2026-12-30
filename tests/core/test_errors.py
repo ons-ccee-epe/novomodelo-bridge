@@ -8,6 +8,7 @@ from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import (
     BridgeError,
     CaseIdentityError,
+    CaseNumberedByPositionError,
     CorteshMissingError,
     EmissionCheckError,
     FieldParseError,
@@ -151,6 +152,18 @@ class TestDiagnosticFromException:
         )
         assert diag.remediation != parent.remediation
 
+    def test_case_numbered_by_position_has_its_own_code_and_remediation(
+        self,
+    ) -> None:
+        exc = CaseNumberedByPositionError("x")
+        diag = diagnostic_from_exception(exc, context="compare newave")
+        assert isinstance(exc, CaseIdentityError)
+        assert diag.code == "case-numbered-by-position"
+        assert diag.remediation == (
+            "Convert the deck again with this version of the bridge, run novomodelo "
+            "on the new case, then run this command again."
+        )
+
     def test_missing_cortesh_keeps_the_missing_source_code_with_its_own_remediation(
         self,
     ) -> None:
@@ -195,6 +208,7 @@ class TestDiagnosticFromException:
         CaseIdentityError,
         StaleRunOutputError,
         RepeatedEntityNameError,
+        CaseNumberedByPositionError,
         CorteshMissingError,
     ],
 )

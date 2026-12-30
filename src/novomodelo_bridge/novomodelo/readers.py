@@ -53,7 +53,11 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from novomodelo_bridge.core.case_identity import EntityNames, match_output_hydros
+from novomodelo_bridge.core.case_identity import (
+    EntityNames,
+    match_output_hydros,
+    refuse_positional_case,
+)
 from novomodelo_bridge.core.coupling_auxiliary import (
     COUPLING_AUXILIARY_ID_OFFSET,
     is_coupling_auxiliary,
@@ -79,6 +83,7 @@ from novomodelo_bridge.core.pandas_utils import as_int
 from novomodelo_bridge.core.tolerances import BIG_M, floats_differ
 from novomodelo_bridge.novomodelo.case_io import (
     case_dir_for,
+    read_conversion_bridge_version,
     resolve_hydro_productivities,
 )
 from novomodelo_bridge.novomodelo.constraint_expr import (
@@ -912,6 +917,38 @@ def read_novomodelo_output_hydro_ids(novomodelo_output_dir: Path) -> frozenset[i
     except (OSError, pl.exceptions.PolarsError) as exc:
         raise NovomodeloReadError(f"Failed to read parquets in {sim_dir}") from exc
     return frozenset(int(hydro_id) for hydro_id in ids["hydro_id"])
+
+
+def refuse_case_numbered_by_position(
+    novomodelo_output_dir: Path,
+    case_hydro_ids: Iterable[int] | None = None,
+    *,
+    output: str = "the run output",
+) -> None:
+    """Refuse a run output whose case numbers its plants by position
+    (:func:`~novomodelo_bridge.core.case_identity.refuse_positional_case`).
+
+    The version comes from the conversion manifest of the case directory, then
+    of the output directory. *case_hydro_ids* defaults to the plants of the
+    case's ``system/hydros.json`` (:func:`read_novomodelo_hydros`); when there is
+    none, the ids of the run's hydro results stand for them.
+
+    Raises:
+        CaseNumberedByPositionError: the case was converted before 0.24.0.
+        NovomodeloReadError: the run's hydro results are needed, are present and
+            cannot be read.
+    """
+    if case_hydro_ids is None:
+        case_hydro_ids = [
+            hydro["id"] for hydro in read_novomodelo_hydros(novomodelo_output_dir)
+        ]
+    hydro_ids = list(case_hydro_ids) or read_novomodelo_output_hydro_ids(
+        novomodelo_output_dir
+    )
+    version = read_conversion_bridge_version(case_dir_for(novomodelo_output_dir))
+    if version is None:
+        version = read_conversion_bridge_version(novomodelo_output_dir)
+    refuse_positional_case(version, hydro_ids, output=output)
 
 
 def refuse_stale_run_output(

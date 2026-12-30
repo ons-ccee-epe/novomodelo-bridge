@@ -8,7 +8,9 @@ Novomodelo output (:class:`~novomodelo_bridge.core.errors.NovomodeloOutputError`
 ``hydros.json`` then ``buses.json`` is absent or malformed (``SourceFileError``
 or :class:`~novomodelo_bridge.core.errors.FieldParseError`), the probe cannot
 read a present file
-(:class:`~novomodelo_bridge.novomodelo.readers.NovomodeloReadError`), the run
+(:class:`~novomodelo_bridge.novomodelo.readers.NovomodeloReadError`), the case
+numbers its plants by position
+(:class:`~novomodelo_bridge.core.errors.CaseNumberedByPositionError`), the run
 output holds a hydro id its case does not hold
 (:class:`~novomodelo_bridge.core.errors.StaleRunOutputError`).
 """
@@ -33,6 +35,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_required_entities,
     read_novomodelo_stage_risk_aversion,
     read_novomodelo_training_metadata,
+    refuse_case_numbered_by_position,
     refuse_stale_run_output,
 )
 
@@ -146,6 +149,9 @@ def read_side(output_dir: Path, side: str) -> SideInputs:
         )
         risk_aversion = read_novomodelo_stage_risk_aversion(output_dir)
         partitions = probe_output(output_dir)
+    refuse_case_numbered_by_position(
+        output_dir, [h["id"] for h in hydros], output=f"the {side} run output"
+    )
     refuse_stale_run_output(
         output_dir, [h["id"] for h in hydros], output=f"the {side} run output"
     )

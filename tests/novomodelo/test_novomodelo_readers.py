@@ -29,6 +29,7 @@ from novomodelo_bridge.cli.args import CompareArgs
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.errors import (
+    CaseNumberedByPositionError,
     FieldParseError,
     NovomodeloPartitionMissingError,
     SourceFileError,
@@ -99,12 +100,15 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_thermal_percentiles,
     read_novomodelo_thermals,
     read_novomodelo_training_metadata,
+    refuse_case_numbered_by_position,
     scan_simulation_entity,
     split_plant_row,
     stage_storage_floors,
 )
 from tests.conftest import finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
+    SolvedCaseSpec,
+    build_solved_case,
     to_stage_row_layout,
     write_corrupt_parquet,
     write_corrupt_sim_parquet,
@@ -975,6 +979,87 @@ class TestReadNovomodeloOutputHydroIds:
 
         with pytest.raises(NovomodeloReadError):
             read_novomodelo_output_hydro_ids(tmp_path / "output")
+
+
+class TestRefuseCaseNumberedByPosition:
+    @pytest.mark.parametrize(
+        ("spec", "manifests", "has_hydros_json", "refused"),
+        [
+            (SolvedCaseSpec(id_offset=0), {}, True, True),
+            (
+                SolvedCaseSpec(id_offset=0),
+                {"conversion_manifest.json": "0.24.0"},
+                True,
+                False,
+            ),
+            (
+                SolvedCaseSpec(id_offset=0),
+                {"output/conversion_manifest.json": "0.24.0"},
+                True,
+                False,
+            ),
+            (SolvedCaseSpec(hydro_ids=(6, 66)), {}, True, False),
+            (SolvedCaseSpec(id_offset=0), {}, False, True),
+            (
+                SolvedCaseSpec(),
+                {
+                    "conversion_manifest.json": "0.23.1",
+                    "output/conversion_manifest.json": "0.24.0",
+                },
+                True,
+                True,
+            ),
+        ],
+        ids=[
+            "id-0-without-manifest",
+            "manifest-of-the-case",
+            "manifest-of-the-output-alone",
+            "deck-codes-without-manifest",
+            "ids-of-the-output-without-system",
+            "case-manifest-before-the-output-one",
+        ],
+    )
+    def test_the_solved_case_is_judged_by_its_manifest_then_its_ids(
+        self,
+        tmp_path: Path,
+        spec: SolvedCaseSpec,
+        manifests: dict[str, str],
+        has_hydros_json: bool,
+        refused: bool,
+    ) -> None:
+        case_dir = tmp_path / "case"
+        output = build_solved_case(case_dir, spec)
+        for relative, version in manifests.items():
+            (case_dir / relative).write_text(
+                json.dumps({"bridge_version": version}), encoding="utf-8"
+            )
+        if not has_hydros_json:
+            (case_dir / "system" / "hydros.json").unlink()
+
+        if refused:
+            with pytest.raises(CaseNumberedByPositionError):
+                refuse_case_numbered_by_position(output)
+        else:
+            refuse_case_numbered_by_position(output)
+
+    def test_the_ids_the_caller_read_stand_for_the_case_ones(
+        self, tmp_path: Path
+    ) -> None:
+        output = build_solved_case(tmp_path / "case", SolvedCaseSpec(id_offset=0))
+
+        refuse_case_numbered_by_position(output, [6, 66])
+        with pytest.raises(
+            CaseNumberedByPositionError, match="the candidate run output"
+        ):
+            refuse_case_numbered_by_position(
+                output, [], output="the candidate run output"
+            )
+
+    def test_unreadable_hydro_results_raise(self, tmp_path: Path) -> None:
+        write_corrupt_sim_parquet(tmp_path / "output", "hydros")
+
+        with pytest.raises(NovomodeloReadError):
+            refuse_case_numbered_by_position(tmp_path / "output")
 
 
 class TestReadNovomodeloHydros:

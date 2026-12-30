@@ -12,9 +12,14 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
+from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.dashboard.data import load_hydro_metadata
-from novomodelo_bridge.novomodelo.case_io import resolve_hydro_productivities
+from novomodelo_bridge.novomodelo.case_io import (
+    read_conversion_bridge_version,
+    resolve_hydro_productivities,
+)
 from novomodelo_bridge.novomodelo.readers import read_novomodelo_hydro_metadata
 from tests.conftest import hydro_with_group
 
@@ -86,3 +91,36 @@ def test_dashboard_and_comparator_agree_on_productivity(tmp_path: Path) -> None:
         )
     assert dashboard[1]["productivity"] == 0.7
     assert comparator[1]["productivity_mw_per_m3s"] == 0.7
+
+
+class TestReadConversionBridgeVersion:
+    @pytest.mark.parametrize(
+        ("content", "version"),
+        [
+            ('{"bridge_version": "0.23.1"}', "0.23.1"),
+            (None, None),
+            ("{", None),
+            ("[]", None),
+            ('{"bridge_version": 24}', None),
+            ("[" * 100_000 + "]" * 100_000, None),
+        ],
+        ids=[
+            "recorded",
+            "absent",
+            "not-json",
+            "not-an-object",
+            "not-text",
+            "nested-too-deeply",
+        ],
+    )
+    def test_only_a_recorded_text_version_is_returned(
+        self, tmp_path: Path, content: str | None, version: str | None
+    ) -> None:
+        if content is not None:
+            path = tmp_path / "conversion_manifest.json"
+            path.write_text(content, encoding="utf-8")
+
+        with dx.collect() as found:
+            assert read_conversion_bridge_version(tmp_path) == version
+
+        assert found == []

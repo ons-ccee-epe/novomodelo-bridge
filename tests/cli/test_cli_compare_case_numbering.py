@@ -1,12 +1,10 @@
-"""``compare newave`` and ``compare decomp`` read a case converted before ids
-took the deck's codes as they read one converted after.
+"""``compare newave`` and ``compare decomp`` refuse a case converted before ids
+took the deck's codes, and read one converted after.
 
-Each test builds the same solved case twice from the mini deck's names: once
-numbered by deck code, once by position in ascending code order (the
-transhipment bus last), with every simulated value tied to the entity's
-position, not its id. The command runs on both, with nothing of the
-comparison patched but the source model's result tables, and the reports
-must agree entity by entity.
+Each module fixture builds the same solved case twice from the mini deck's
+names: once numbered by deck code, once by position in ascending code order (the
+transhipment bus last). The command runs on both, with nothing of the
+comparison patched but the source model's result tables.
 """
 
 from __future__ import annotations
@@ -37,16 +35,11 @@ if TYPE_CHECKING:
 
 _DECOMP_MINI_DECK = NEWAVE_MINI_DECK.parent / "decomp_mini"
 
-#: The families whose ids differ between the two numberings; a line keeps its
-#: position in both.
-_FAMILIES = ("hydro", "thermal", "bus")
-
 
 class _Run(NamedTuple):
     code: int
     envelope: dict[str, Any]
-    comparison: pl.DataFrame
-    summary: pl.DataFrame
+    comparison: Path
 
 
 class _Numbering(NamedTuple):
@@ -74,6 +67,7 @@ def _spec(
         hydro_ids=numbering.hydro if by_code else None,
         thermal_ids=numbering.thermal if by_code else None,
         bus_ids=numbering.bus if by_code else None,
+        id_offset=0,
         stages=stages,
         scenarios=1,
         start_month=start_month,
@@ -97,55 +91,23 @@ def _compare(command: str, deck: Path, output: Path) -> _Run:
     return _Run(
         result.exit_code,
         json.loads(result.stdout),
-        pl.read_parquet(out_dir / "comparison.parquet"),
-        pl.read_parquet(out_dir / "summary.parquet"),
+        out_dir / "comparison.parquet",
     )
 
 
-def _with_deck_codes(comparison: pl.DataFrame, numbering: _Numbering) -> pl.DataFrame:
-    """*comparison* of the case numbered by position, its ids turned into the
-    deck codes the case numbered by code gives the same entities."""
-    by_position = {
-        family: dict(enumerate(getattr(numbering, family))) for family in _FAMILIES
-    }
-    return comparison.with_columns(
-        pl.struct("entity_type", "entity_id")
-        .map_elements(
-            lambda row: by_position.get(row["entity_type"], {}).get(
-                row["entity_id"], row["entity_id"]
-            ),
-            return_dtype=comparison.schema["entity_id"],
-        )
-        .alias("entity_id")
-    )
-
-
-def _paired_rows(comparison: pl.DataFrame) -> set[tuple[str, str]]:
+def _paired_rows(comparison: Path) -> set[tuple[str, str]]:
     """The entities the report holds a source-model value for, which both
     tracks' reports label ``newave``."""
-    sources = comparison.filter(pl.col("source") == "newave")
+    sources = pl.read_parquet(comparison).filter(pl.col("source") == "newave")
     return set(sources.select("entity_type", "entity_name").unique().iter_rows())
 
 
-def _assert_same_report(
-    by_code: _Run, by_position: _Run, numbering: _Numbering
-) -> None:
-    assert (by_code.code, by_position.code) == (0, 0)
-    assert [(d["code"], d["summary"]) for d in by_position.envelope["diagnostics"]] == [
-        (d["code"], d["summary"]) for d in by_code.envelope["diagnostics"]
-    ]
-    assert by_position.summary.equals(by_code.summary)
-    assert not by_code.summary.is_empty()
-    assert by_position.comparison.height == by_code.comparison.height
-    assert _sorted(_with_deck_codes(by_position.comparison, numbering)).equals(
-        _sorted(by_code.comparison)
-    )
-
-
-def _sorted(comparison: pl.DataFrame) -> pl.DataFrame:
-    """*comparison* in one row order whatever the ids: a report lists its
-    entities by id, and the transhipment bus sorts apart in the two numberings."""
-    return comparison.sort(comparison.columns, nulls_last=True)
+def _assert_refused(run: _Run) -> None:
+    assert run.code == 2
+    assert run.envelope["status"] == "error"
+    codes = [d["code"] for d in run.envelope["diagnostics"]]
+    assert "case-numbered-by-position" in codes
+    assert not run.comparison.exists()
 
 
 # --- compare newave -----------------------------------------------------------
@@ -194,7 +156,6 @@ def _write_newave_results(deck: Path) -> None:
 class _Comparison(NamedTuple):
     by_code: _Run
     by_position: _Run
-    numbering: _Numbering
 
 
 @pytest.fixture(scope="module")
@@ -227,21 +188,20 @@ def newave_runs(tmp_path_factory: pytest.TempPathFactory) -> _Comparison:
             ),
         )
         runs[label] = _compare("newave", deck, output)
-    return _Comparison(runs["by_code"], runs["by_position"], numbering)
+    return _Comparison(runs["by_code"], runs["by_position"])
 
 
-def test_compare_newave_reads_a_case_numbered_by_position_as_one_numbered_by_code(
+def test_compare_newave_refuses_a_case_numbered_by_position(
     newave_runs: _Comparison,
 ) -> None:
-    _assert_same_report(
-        newave_runs.by_code, newave_runs.by_position, newave_runs.numbering
-    )
+    _assert_refused(newave_runs.by_position)
 
 
-def test_compare_newave_pairs_plants_subsystems_and_lines_by_name(
+def test_compare_newave_compares_a_case_numbered_by_code(
     newave_runs: _Comparison,
 ) -> None:
-    assert _paired_rows(newave_runs.by_position.comparison) >= {
+    assert newave_runs.by_code.code == 0
+    assert _paired_rows(newave_runs.by_code.comparison) >= {
         ("hydro", "FURNAS"),
         ("hydro", "ITAIPU"),
         ("hydro", "TUCURUI"),
@@ -359,21 +319,20 @@ def decomp_runs(tmp_path_factory: pytest.TempPathFactory) -> _Comparison:
                 ),
             )
             runs[label] = _compare("decomp", deck, output)
-    return _Comparison(runs["by_code"], runs["by_position"], numbering)
+    return _Comparison(runs["by_code"], runs["by_position"])
 
 
-def test_compare_decomp_reads_a_case_numbered_by_position_as_one_numbered_by_code(
+def test_compare_decomp_refuses_a_case_numbered_by_position(
     decomp_runs: _Comparison,
 ) -> None:
-    _assert_same_report(
-        decomp_runs.by_code, decomp_runs.by_position, decomp_runs.numbering
-    )
+    _assert_refused(decomp_runs.by_position)
 
 
-def test_compare_decomp_pairs_plants_subsystems_and_lines_by_name(
+def test_compare_decomp_compares_a_case_numbered_by_code(
     decomp_runs: _Comparison,
 ) -> None:
-    assert _paired_rows(decomp_runs.by_position.comparison) >= {
+    assert decomp_runs.by_code.code == 0
+    assert _paired_rows(decomp_runs.by_code.comparison) >= {
         ("hydro", "FURNAS"),
         ("hydro", "ITAIPU"),
         ("hydro", "TUCURUI"),

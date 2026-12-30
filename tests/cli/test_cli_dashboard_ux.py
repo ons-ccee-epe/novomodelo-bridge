@@ -519,7 +519,7 @@ class TestDashboardRunOutputOfAnotherConversion:
         assert document["status"] == "error"
         [error] = [d for d in document["diagnostics"] if d["severity"] == "error"]
         assert error["code"] == "case-deck-mismatch"
-        assert "2 hydro ids the case does not hold: [0, 1]" in error["summary"]
+        assert "2 hydro ids the case does not hold: [1, 2]" in error["summary"]
         assert "run novomodelo on the case again" in error["summary"]
         assert not (tmp_path / "d.html").exists()
 

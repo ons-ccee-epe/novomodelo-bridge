@@ -73,8 +73,9 @@ def _run_novomodelo_comparison(
     divergence never changes the exit code (0), and the ``--json`` status is
     decoupled from it. Only a failure to read the outputs does: a missing
     directory, an absent required file or a malformed entity list (1), and a
-    directory that is not an output, an unreadable file or a run output written
-    from an earlier conversion of its case (2).
+    directory that is not an output, an unreadable file, a case converted before
+    ids took the deck's codes or a run output written from an earlier conversion
+    of its case (2).
     """
     from novomodelo_bridge.comparators.export import MANIFEST_FILE
     from novomodelo_bridge.comparators.verdict import (
@@ -86,11 +87,11 @@ def _run_novomodelo_comparison(
     from novomodelo_bridge.comparators.version.results import build_version_dataset
     from novomodelo_bridge.core import diagnostics as dx
     from novomodelo_bridge.core.errors import (
+        CaseIdentityError,
         FieldParseError,
         NovomodeloOutputError,
         NovomodeloPartitionMissingError,
         SourceFileError,
-        StaleRunOutputError,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
@@ -115,7 +116,7 @@ def _run_novomodelo_comparison(
         except (
             NovomodeloOutputError,
             NovomodeloPartitionMissingError,
-            StaleRunOutputError,
+            CaseIdentityError,
         ) as exc:
             _fail("compare novomodelo", args, exc, 2, found_before=sink)
         except (SourceFileError, FieldParseError) as exc:

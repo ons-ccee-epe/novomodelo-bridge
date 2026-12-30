@@ -146,6 +146,10 @@ class StaleRunOutputError(CaseIdentityError):
     """A run output written from an earlier conversion of its case."""
 
 
+class CaseNumberedByPositionError(CaseIdentityError):
+    """A case converted before ids took the deck's codes."""
+
+
 class StudyMonthsError(BridgeError, ValueError):
     """The study months asked for exceed the deck's study months.
 
@@ -222,6 +226,11 @@ _TYPE_MAP: dict[type[BaseException], tuple[str, str | None]] = {
     StaleRunOutputError: (
         "case-deck-mismatch",
         "Run novomodelo on the case again, then run this command again.",
+    ),
+    CaseNumberedByPositionError: (
+        "case-numbered-by-position",
+        "Convert the deck again with this version of the bridge, run novomodelo on "
+        "the new case, then run this command again.",
     ),
     StudyMonthsError: (
         "study-months-out-of-range",

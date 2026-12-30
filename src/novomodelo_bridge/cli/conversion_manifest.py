@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, ClassVar
 import novomodelo_bridge
 from novomodelo_bridge.core.git import git_sha
 from novomodelo_bridge.core.provenance import ProvenanceManifest
+from novomodelo_bridge.novomodelo.case_io import CONVERSION_MANIFEST_FILE
 from novomodelo_bridge.novomodelo.compat import MIN_NOVOMODELO_VERSION
 from novomodelo_bridge.ui.console import print_status
 
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
 
 
 #: Basename of the manifest every successful conversion writes into the case.
-MANIFEST_FILE = "conversion_manifest.json"
+MANIFEST_FILE = CONVERSION_MANIFEST_FILE
 
 
 @dataclass

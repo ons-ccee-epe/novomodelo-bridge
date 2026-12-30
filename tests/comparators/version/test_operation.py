@@ -350,7 +350,7 @@ class TestSolvedCases:
             row.novomodelo_id - row.newave_code
             for row in run.rows
             if row.entity_type != "system_spillage"
-        } == {100}
+        } == {99}
         assert {
             (row.newave_code, row.novomodelo_id)
             for row in run.rows

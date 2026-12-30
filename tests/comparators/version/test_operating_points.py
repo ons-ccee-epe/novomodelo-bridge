@@ -386,8 +386,8 @@ class TestSplitAtPoints:
         assert candidate.columns == list(_POINT_SCHEMA)
 
 
-_FURNAS = AlignedPair("FURNAS", 0, 100)
-_ITAIPU = AlignedPair("ITAIPU", 1, 101)
+_FURNAS = AlignedPair("FURNAS", 1, 100)
+_ITAIPU = AlignedPair("ITAIPU", 2, 101)
 
 
 def _pairs(baseline: SideInputs, candidate: SideInputs) -> list[AlignedPair]:
@@ -475,9 +475,9 @@ class TestIdenticalCases:
         assert masked.columns == list(MASKED_HYDRO_SCHEMA)
         assert masked.height == 20
         assert masked["abs_diff"].to_list() == [0.0] * 20
-        assert set(masked["newave_code"].to_list()) == {0, 1}
+        assert set(masked["newave_code"].to_list()) == {1, 2}
         assert set(masked["novomodelo_id"].to_list()) == {100, 101}
-        assert (masked["novomodelo_id"] - masked["newave_code"]).to_list() == [100] * 20
+        assert (masked["novomodelo_id"] - masked["newave_code"]).to_list() == [99] * 20
         assert sorted(masked["entity_name"].unique().to_list()) == ["FURNAS", "ITAIPU"]
 
     def test_the_exact_function_frames_stay_typed_and_empty(
@@ -528,7 +528,7 @@ class TestPairing:
             & (pl.col("variable") == "generation_mw")
             & (pl.col("stage") == 0)
         ).row(0, named=True)
-        assert furnas["newave_code"] == 0
+        assert furnas["newave_code"] == 1
         assert furnas["novomodelo_id"] == 101
         assert furnas["newave_value"] == pytest.approx(410.0)
         assert furnas["novomodelo_value"] == pytest.approx(820.0)
@@ -652,7 +652,7 @@ class TestMissingPlanes:
     ) -> None:
         baseline, candidate = _case_sides(tmp_path)
         if missing == "baseline":
-            _drop_planes(baseline, 0)
+            _drop_planes(baseline, 1)
         else:
             _drop_planes(candidate, 100)
 

@@ -387,11 +387,10 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     ``compare newave`` is informational (a descriptive NEWAVE-vs-Novomodelo
     divergence report), so a divergence never changes the exit code (0). Only a
     failure to compare does, routed through :func:`_fail`: a source case that is
-    missing or refused (1), and a case converted from another deck or whose
-    entities cannot be paired with the deck's by name, a run output written
-    from an earlier conversion of the case or an unreadable Novomodelo output
-    (2). The deck and the case pair by name, so a case converted before ids
-    took the deck's codes is compared like one converted after.
+    missing or refused (1), and a case converted before ids took the deck's
+    codes, one converted from another deck or whose entities cannot be paired
+    with the deck's by name, a run output written from an earlier conversion of
+    the case or an unreadable Novomodelo output (2).
     """
     args = _resolve_compare_settings(args)
 
@@ -415,6 +414,7 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         NovomodeloReadError,
         read_novomodelo_case_names,
         read_novomodelo_lines,
+        refuse_case_numbered_by_position,
         refuse_stale_run_output,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
@@ -433,6 +433,9 @@ def _run_newave_comparison(args: CompareArgs) -> None:
             newave_dir, novomodelo_output_dir, command="compare newave", args=args
         )
         try:
+            refuse_case_numbered_by_position(
+                novomodelo_output_dir, output="the novomodelo run output"
+            )
             case_ids, case_hydro_ids = pair_with_case(
                 read_novomodelo_case_names(novomodelo_output_dir),
                 lambda: deck_entity_names(case),
@@ -535,12 +538,13 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     Informational like ``compare newave``: divergences never change the exit
     code (0) -- the command describes them rather than judging them. These
     failures stop it: a source deck that is missing, refused, or left no
-    results by its run (exit 1), and a case converted from another deck or
-    whose entities cannot be paired with the deck's by name, a run output
-    written from an earlier conversion of the case or an unreadable *existing*
-    output file (exit 2) -- reporting a match on data we could not read, or on
-    a different deck's plants, would be worse than stopping. The deck and the
-    case pair by name, as in ``compare newave``.
+    results by its run (exit 1), and a case converted before ids took the
+    deck's codes, one converted from another deck or whose entities cannot be
+    paired with the deck's by name, a run output written from an earlier
+    conversion of the case or an unreadable *existing* output file (exit 2) --
+    reporting a match on data we could not read, or on a different deck's
+    plants, would be worse than stopping. The deck and the case pair by name,
+    as in ``compare newave``.
     """
     from novomodelo_bridge.comparators.decomp.readers import require_run_results
     from novomodelo_bridge.comparators.decomp.results import build_decomp_dataset
@@ -563,6 +567,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
         read_novomodelo_case_names,
+        refuse_case_numbered_by_position,
         refuse_stale_run_output,
     )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
@@ -580,6 +585,9 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
 
     with dx.collect() as compare_diagnostics:
         try:
+            refuse_case_numbered_by_position(
+                args.novomodelo_output_dir, output="the novomodelo run output"
+            )
             case_ids, case_hydro_ids = pair_with_case(
                 read_novomodelo_case_names(args.novomodelo_output_dir),
                 lambda: deck_entity_names(decomp_case),

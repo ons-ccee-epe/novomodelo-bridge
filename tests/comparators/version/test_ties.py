@@ -2,7 +2,7 @@
 
 ``system/lines.json`` and ``system/hydros.json`` are rewritten with ``json.dumps``
 to set the exchange costs and the plants that share buses. The baseline is built
-with ``id_offset`` 100 and the candidate with 0, so a mark read with the wrong
+with ``id_offset`` 100 and the candidate with 1, so a mark read with the wrong
 side's ids misses. The mirrored view and the length invariant are read off the
 public shared functions, patched pass-through or faulty in the module under test.
 """
@@ -62,7 +62,7 @@ def _case(
     tmp_path: Path,
     side: str,
     *,
-    offset: int = 0,
+    offset: int = 1,
     buses: Sequence[str] = _BUSES,
     lines: _Lines = _TRIANGLE,
     costs: Sequence[float] | None = None,
@@ -273,7 +273,7 @@ class TestTiedLines:
         result, sink = _apply(baseline, candidate, rows)
 
         assert result == _tied(rows)
-        assert {row.novomodelo_id for row in result} == {0, 1, 2}
+        assert {row.novomodelo_id for row in result} == {1, 2, 3}
         assert {row.newave_code for row in result} == {100, 101, 102}
         assert _codes(sink) == ["line-routes-tied"]
         assert sink[0].summary.startswith("Baseline output: ")
@@ -326,7 +326,7 @@ class TestSharedPlantBuses:
                 "bus",
                 "SUDESTE+SUL",
                 _BASELINE_OFFSET,
-                0,
+                1,
                 stage,
                 "net_import_mw",
                 -outflow[stage].newave_value,
@@ -353,7 +353,7 @@ class TestSharedPlantBuses:
 
         group = result[len(rows) :]
         assert [(r.entity_name, r.newave_code, r.novomodelo_id) for r in group] == [
-            ("SUL+SUDESTE", 101, 0)
+            ("SUL+SUDESTE", 101, 1)
         ] * len(_STAGES)
 
     def test_bus_names_are_compared_through_the_alignment_key(
@@ -472,7 +472,7 @@ class TestSharedPlantBuses:
                 "bus",
                 "SUDESTE+SUL",
                 _BASELINE_OFFSET,
-                0,
+                1,
                 0,
                 "net_import_mw",
                 -outflow.newave_value,

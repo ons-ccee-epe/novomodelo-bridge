@@ -5,8 +5,10 @@ Both the dashboard (``dashboard/data.py``) and the comparator
 module holds the pieces they genuinely share, so a fix lands in one place
 instead of drifting between two near-copies.
 
-It owns the case-directory layout (:func:`case_dir_for`) and the
-hydro-productivity resolution (:func:`resolve_hydro_productivities`).
+It owns the case-directory layout (:func:`case_dir_for`), the
+hydro-productivity resolution (:func:`resolve_hydro_productivities`) and the
+conversion manifest's name and recorded version
+(:func:`read_conversion_bridge_version`).
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from pathlib import Path
 from novomodelo_bridge.core.diagnostics import emit, report_file_unreadable_diagnostic
 
 _LOG = logging.getLogger(__name__)
+
+CONVERSION_MANIFEST_FILE = "conversion_manifest.json"
 
 
 def case_dir_for(output_dir: Path) -> Path:
@@ -32,6 +36,19 @@ def case_dir_for(output_dir: Path) -> Path:
     This is the single home for that "``output`` sits under the case" contract.
     """
     return output_dir.parent
+
+
+def read_conversion_bridge_version(directory: Path) -> str | None:
+    """The ``bridge_version`` of *directory*'s conversion manifest; ``None`` when
+    there is no manifest, it cannot be used, or the field is not text."""
+    path = directory / CONVERSION_MANIFEST_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        # Not a finding: the caller then judges the case by its ids.
+        return None
+    version = data.get("bridge_version") if isinstance(data, dict) else None
+    return version if isinstance(version, str) else None
 
 
 def productivity_from_energy_parquet(case_dir: Path) -> dict[int, float]:

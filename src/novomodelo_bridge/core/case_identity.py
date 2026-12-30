@@ -4,15 +4,17 @@ entities.
 A conversion writes each entity's id and name from the deck: the id is the
 deck's code, and a case converted before ids took the deck's codes numbers its
 hydro plants, thermal plants and buses by position. A command that reads a
-deck and a case together therefore pairs them by name (:func:`name_key`), so
-it reads a case converted either way. A deck the case was not converted from
-shows as a different set of hydro plant names, or as a thermal plant or bus
-name the case lacks. Every command that reads a run
-output checks that it holds only the case's hydros.
+deck and a case together therefore pairs them by name (:func:`name_key`), and
+refuses a case numbered by position (:func:`refuse_positional_case`, code
+``case-numbered-by-position``). A deck the case was
+not converted from shows as a different set of hydro plant names, or as a
+thermal plant or bus name the case lacks. Every command that reads a run output
+checks that it holds only the case's hydros.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -21,9 +23,12 @@ from functools import cached_property
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.core.errors import (
     CaseIdentityError,
+    CaseNumberedByPositionError,
     RepeatedEntityNameError,
     StaleRunOutputError,
 )
+
+FIRST_VERSION_NUMBERED_BY_CODE = (0, 24)
 
 
 def name_key(name: str) -> str:
@@ -204,6 +209,37 @@ def _by_name(
         {name_key(name): entity_id for entity_id, name in deck.items()},
         {name_key(name): entity_id for entity_id, name in case.items()},
     )
+
+
+def refuse_positional_case(
+    bridge_version: str | None,
+    hydro_ids: Iterable[int],
+    *,
+    output: str = "the run output",
+) -> None:
+    """Refuse a case that numbers its plants by position, not by deck code.
+
+    The version that converted the case decides. Without a readable one
+    (``None``, or no leading ``major.minor``), a hydro id 0 does, since no deck
+    code is 0. *output* names the run output, as in :func:`match_output_hydros`.
+
+    Raises:
+        CaseNumberedByPositionError: the case was converted before 0.24.0.
+    """
+    recorded = re.match(r"^(\d+)\.(\d+)", bridge_version or "")
+    if recorded:
+        if (int(recorded[1]), int(recorded[2])) < FIRST_VERSION_NUMBERED_BY_CODE:
+            raise CaseNumberedByPositionError(
+                f"The case of {output} was converted by version {bridge_version} "
+                "of the bridge, before 0.24.0, so it numbers its plants by "
+                "position, not by plant code."
+            )
+    elif 0 in hydro_ids:
+        raise CaseNumberedByPositionError(
+            f"The case of {output} has no readable conversion record and holds a "
+            "hydro plant with id 0, so it was converted before 0.24.0 and numbers "
+            "its plants by position, not by plant code."
+        )
 
 
 def match_output_hydros(

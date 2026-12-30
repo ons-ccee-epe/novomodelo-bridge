@@ -62,7 +62,7 @@ _LHS_SCHEMA = pl.Schema(
 )
 _FILE_WARNING = "constraints/generic_constraints.json could not be read"
 _ECHO = "generic_constraints/rows.parquet"
-_BASELINE_OFFSET, _CANDIDATE_OFFSET = 0, 100
+_BASELINE_OFFSET, _CANDIDATE_OFFSET = 1, 100
 
 
 @dataclass(frozen=True)
@@ -204,7 +204,7 @@ class TestConstraintListUsable:
         assert sink == []
 
     def test_an_empty_list_is_usable_and_silent(self, tmp_path: Path) -> None:
-        side = _side(tmp_path, "baseline", (), offset=0)
+        side = _side(tmp_path, "baseline", (), offset=_BASELINE_OFFSET)
 
         usable, sink = _usable(side)
 

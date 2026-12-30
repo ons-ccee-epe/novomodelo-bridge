@@ -32,6 +32,7 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
 from novomodelo_bridge.core.errors import (
     BridgeError,
+    CaseNumberedByPositionError,
     FieldParseError,
     NovomodeloOutputError,
     NovomodeloPartitionMissingError,
@@ -39,6 +40,7 @@ from novomodelo_bridge.core.errors import (
     SourceFileError,
     StaleRunOutputError,
 )
+from novomodelo_bridge.novomodelo.case_io import CONVERSION_MANIFEST_FILE
 from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
 from tests.cli.conftest import _run_cli_subprocess
 from tests.novomodelo_output_builders import (
@@ -144,6 +146,11 @@ _FAILURES = [
         NovomodeloPartitionMissingError("partition missing"), 2, id="partition-missing"
     ),
     pytest.param(StaleRunOutputError("written earlier"), 2, id="stale-output"),
+    pytest.param(
+        CaseNumberedByPositionError("numbered by position"),
+        2,
+        id="numbered-by-position",
+    ),
 ]
 
 
@@ -674,6 +681,47 @@ class TestRunOutputOfAnotherConversion:
         assert returned == 0
         assert document["status"] == "ok"
         assert "case-deck-mismatch" not in _all_codes(document)
+
+
+class TestCaseNumberedByPosition:
+    @pytest.mark.parametrize(
+        ("positional", "other"),
+        [("baseline", "candidate"), ("candidate", "baseline")],
+    )
+    def test_a_side_whose_case_numbers_its_plants_by_position_is_refused_by_name(
+        self, positional: str, other: str, tmp_path: Path
+    ) -> None:
+        specs = {"baseline": _BASELINE_SPEC, "candidate": _CANDIDATE_SPEC}
+        specs[positional] = replace(specs[positional], id_offset=0)
+        baseline = build_solved_case(tmp_path / "first", specs["baseline"])
+        candidate = build_solved_case(tmp_path / "second", specs["candidate"])
+
+        returned, document = _invoke(baseline, candidate)
+
+        assert returned == 2
+        assert document["status"] == "error"
+        assert document["summary"] == {}
+        last = document["diagnostics"][-1]
+        assert last["code"] == "case-numbered-by-position"
+        assert positional in last["summary"]
+        assert other not in last["summary"]
+        assert "Convert the deck again" in last["remediation"]
+
+    def test_a_case_recorded_as_numbered_by_code_compares_despite_a_hydro_0(
+        self, tmp_path: Path
+    ) -> None:
+        baseline = build_solved_case(
+            tmp_path / "first", replace(_BASELINE_SPEC, id_offset=0)
+        )
+        (baseline.parent / CONVERSION_MANIFEST_FILE).write_text(
+            '{"bridge_version": "0.24.0"}', encoding="utf-8"
+        )
+        candidate = build_solved_case(tmp_path / "second", _CANDIDATE_SPEC)
+
+        returned, document = _invoke(baseline, candidate)
+
+        assert returned == 0
+        assert document["status"] == "ok"
 
 
 class TestSummaryAndStatus:

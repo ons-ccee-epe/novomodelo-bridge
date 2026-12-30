@@ -604,7 +604,7 @@ class TestSolvedCases:
     ) -> None:
         baseline, candidate = _case_sides(tmp_path)
         path = baseline.output_dir / _FPHA_FILE
-        pl.read_parquet(path).filter(pl.col("hydro_id") == 0).write_parquet(path)
+        pl.read_parquet(path).filter(pl.col("hydro_id") == 1).write_parquet(path)
 
         metrics, surface, spill = _compare(baseline, candidate)
 

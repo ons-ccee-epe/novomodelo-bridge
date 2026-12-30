@@ -1,9 +1,12 @@
 """Tests for :mod:`novomodelo_bridge.core.case_identity`: a deck and a case are
 paired by name, so a case numbered by deck code and one numbered by position
 both read; a case of another deck is refused, and so is a run output holding
-hydro ids its case does not hold."""
+hydro ids its case does not hold. The rule that refuses a case numbered by
+position takes the version that converted it, else a hydro id 0."""
 
 from __future__ import annotations
+
+import re
 
 import pytest
 
@@ -13,9 +16,11 @@ from novomodelo_bridge.core.case_identity import (
     match_output_hydros,
     name_key,
     pair_by_name,
+    refuse_positional_case,
 )
 from novomodelo_bridge.core.errors import (
     CaseIdentityError,
+    CaseNumberedByPositionError,
     RepeatedEntityNameError,
     diagnostic_from_exception,
 )
@@ -269,6 +274,63 @@ class TestCaseIdsLookups:
 
         assert (ids.hydro(66), ids.deck_hydro(66)) == (66, 66)
         assert (ids.bus(6), ids.deck_bus(6)) == (6, 6)
+
+
+class TestRefusePositionalCase:
+    @pytest.mark.parametrize(
+        ("bridge_version", "hydro_ids", "refusal"),
+        [
+            ("0.23.2", [6, 66], "version 0.23.2"),
+            ("0.23.9", [1, 2], "version 0.23.9"),
+            ("0.9.0", [1, 2], "version 0.9.0"),
+            ("0.24.0", [0, 1], None),
+            ("0.25.0", [0, 1], None),
+            ("1.0", [0, 1], None),
+            ("0.24.1.dev3+gabc", [0], None),
+            (None, [0, 1], "hydro plant with id 0"),
+            (None, [1, 2], None),
+            (None, [], None),
+            ("dev", [1, 2], None),
+            ("dev", [0], "hydro plant with id 0"),
+        ],
+    )
+    def test_the_version_decides_and_id_0_only_without_one(
+        self, bridge_version: str | None, hydro_ids: list[int], refusal: str | None
+    ) -> None:
+        if refusal is None:
+            refuse_positional_case(bridge_version, hydro_ids)
+        else:
+            with pytest.raises(CaseNumberedByPositionError, match=re.escape(refusal)):
+                refuse_positional_case(bridge_version, hydro_ids)
+
+    @pytest.mark.parametrize(
+        ("bridge_version", "message"),
+        [
+            (
+                "0.23.0",
+                "The case of the baseline run output was converted by version "
+                "0.23.0 of the bridge, before 0.24.0, so it numbers its plants by "
+                "position, not by plant code.",
+            ),
+            (
+                None,
+                "The case of the baseline run output has no readable conversion "
+                "record and holds a hydro plant with id 0, so it was converted "
+                "before 0.24.0 and numbers its plants by position, not by plant "
+                "code.",
+            ),
+        ],
+        ids=["by-version", "by-id-0"],
+    )
+    def test_the_refusal_says_how_the_case_was_told_apart(
+        self, bridge_version: str | None, message: str
+    ) -> None:
+        with pytest.raises(CaseNumberedByPositionError) as raised:
+            refuse_positional_case(
+                bridge_version, [0], output="the baseline run output"
+            )
+
+        assert str(raised.value) == message
 
 
 class TestMatchOutputHydros:

@@ -192,6 +192,15 @@ def test_training_duration_follows_the_iteration_count(tmp_path: Path) -> None:
     assert read_novomodelo_training_duration(output) == pytest.approx(3.0)
 
 
+def test_the_default_spec_numbers_its_hydros_from_one(tmp_path: Path) -> None:
+    build_solved_case(tmp_path / "case")
+
+    path = tmp_path / "case" / "system" / "hydros.json"
+    hydros = json.loads(path.read_text(encoding="utf-8"))["hydros"]
+
+    assert [h["id"] for h in hydros] == [1, 2]
+
+
 def test_id_offset_shifts_every_entity_id(tmp_path: Path) -> None:
     low = build_solved_case(tmp_path / "low", SolvedCaseSpec(id_offset=0))
     high = build_solved_case(tmp_path / "high", SolvedCaseSpec(id_offset=10))
@@ -461,7 +470,7 @@ def test_id_offset_moves_the_simulated_ids_but_not_the_values(tmp_path: Path) ->
         build_solved_case(tmp_path / "high", SolvedCaseSpec(id_offset=10))
     )
 
-    assert low["entity_id"].unique().sort().to_list() == [0, 1]
+    assert low["entity_id"].unique().sort().to_list() == [1, 2]
     assert high["entity_id"].unique().sort().to_list() == [10, 11]
     assert high.drop("entity_id").equals(low.drop("entity_id"))
 
