@@ -327,7 +327,7 @@ def test_build_fpha_comparison_run_of_river_collapses_volume_axis() -> None:
     assert row["n_v"] == 1
     # Volume axis collapses to a single point for run-of-river.
     assert surface.filter(pl.col("source") == "reference")["v_hm3"].n_unique() == 1
-    assert sorted(surface["source"].unique().to_list()) == ["reference", "novomodelo"]
+    assert sorted(surface["source"].unique().to_list()) == ["novomodelo", "reference"]
     assert not spill.is_empty()
 
 
