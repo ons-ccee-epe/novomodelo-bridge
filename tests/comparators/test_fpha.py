@@ -235,7 +235,7 @@ def test_fpha_metrics_schema_columns() -> None:
         "novomodelo_id",
         "plant_name",
         "stage",
-        "n_planes_newave",
+        "n_planes_reference",
         "n_planes_novomodelo",
         "n_v",
         "nmae",

@@ -164,12 +164,12 @@ class TestEnergyBalanceFrames:
     ) -> None:
         self._patch_source(monkeypatch)
 
-        nw_market, _nw_net_load, _nw_sin = _energy_balance_frames(
+        reference_market, _nw_net_load, _nw_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours=_MONTH_HOURS
         )
 
         tab_tokens = {nw_var for _, nw_var, _, _ in _BALANCE_VARS if nw_var}
-        emitted = set(nw_market["variable"].unique().to_list())
+        emitted = set(reference_market["variable"].unique().to_list())
         assert emitted, "fixture must exercise real GHTOT/GTERM/DEFT rows"
         assert emitted <= tab_tokens
         assert emitted == {"GHTOT", "GTERM", "DEFT"}
@@ -180,13 +180,13 @@ class TestEnergyBalanceFrames:
     ) -> None:
         self._patch_source(monkeypatch)
 
-        nw_market, _nw_net_load, _nw_sin = _energy_balance_frames(
+        reference_market, _nw_net_load, _nw_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours=_MONTH_HOURS
         )
 
         by_bus = {
-            (row["newave_code"], row["variable"]): row["value"]
-            for row in nw_market.iter_rows(named=True)
+            (row["reference_code"], row["variable"]): row["value"]
+            for row in reference_market.iter_rows(named=True)
         }
         # Submarket 1 -> novomodelo bus 0: hydro gen averaged over the two nodes
         # ((600+620)/2), GTERM = live (200) + anticipated (50).
@@ -203,27 +203,27 @@ class TestEnergyBalanceFrames:
     ) -> None:
         self._patch_source(monkeypatch)
 
-        nw_market, nw_net_load, nw_sin = _energy_balance_frames(
+        reference_market, reference_net_load, reference_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours=_MONTH_HOURS
         )
 
-        assert set(nw_market["stage"].unique().to_list()) == {1}
-        assert set(nw_net_load["stage"].unique().to_list()) == {1}
-        assert set(nw_sin["stage"].unique().to_list()) == {1}
+        assert set(reference_market["stage"].unique().to_list()) == {1}
+        assert set(reference_net_load["stage"].unique().to_list()) == {1}
+        assert set(reference_sin["stage"].unique().to_list()) == {1}
 
     def test_net_load_subtracts_wind_and_small_plants_from_demand(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         self._patch_source(monkeypatch)
 
-        _nw_market, nw_net_load, _nw_sin = _energy_balance_frames(
+        _nw_market, reference_net_load, _nw_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours=_MONTH_HOURS
         )
 
-        assert set(nw_net_load["variable"].unique().to_list()) == {"NET_LOAD"}
+        assert set(reference_net_load["variable"].unique().to_list()) == {"NET_LOAD"}
         by_bus = {
-            row["newave_code"]: row["value"]
-            for row in nw_net_load.iter_rows(named=True)
+            row["reference_code"]: row["value"]
+            for row in reference_net_load.iter_rows(named=True)
         }
         assert by_bus[0] == pytest.approx(1000.0 - 30.0 - 20.0)
         assert by_bus[1] == pytest.approx(500.0 - 10.0 - 5.0)
@@ -233,15 +233,17 @@ class TestEnergyBalanceFrames:
     ) -> None:
         self._patch_source(monkeypatch)
 
-        _nw_market, _nw_net_load, nw_sin = _energy_balance_frames(
+        _nw_market, _nw_net_load, reference_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours=_MONTH_HOURS
         )
 
-        by_var = {row["variable"]: row["value"] for row in nw_sin.iter_rows(named=True)}
+        by_var = {
+            row["variable"]: row["value"] for row in reference_sin.iter_rows(named=True)
+        }
         assert by_var["EARMF"] == pytest.approx(5000.0 + 2000.0)
         assert by_var["ENA"] == pytest.approx(1200.0 + 400.0)
         # The constant SIN placeholder, matching read_medias_sin's convention.
-        assert set(nw_sin["newave_code"].unique().to_list()) == {0}
+        assert set(reference_sin["reference_code"].unique().to_list()) == {0}
 
     def test_ena_is_converted_to_the_stage_mean_mw(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -251,11 +253,13 @@ class TestEnergyBalanceFrames:
         MWmes x 730.5 / 168. EARM stays in MWmes."""
         self._patch_source(monkeypatch)
 
-        _nw_market, _nw_net_load, nw_sin = _energy_balance_frames(
+        _nw_market, _nw_net_load, reference_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours={1: 168.0}
         )
 
-        by_var = {row["variable"]: row["value"] for row in nw_sin.iter_rows(named=True)}
+        by_var = {
+            row["variable"]: row["value"] for row in reference_sin.iter_rows(named=True)
+        }
         assert by_var["ENA"] == pytest.approx((1200.0 + 400.0) * 730.5 / 168.0)
         assert by_var["EARMF"] == pytest.approx(5000.0 + 2000.0)
 
@@ -264,11 +268,11 @@ class TestEnergyBalanceFrames:
     ) -> None:
         self._patch_source(monkeypatch)
 
-        _nw_market, _nw_net_load, nw_sin = _energy_balance_frames(
+        _nw_market, _nw_net_load, reference_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours={}
         )
 
-        assert set(nw_sin["variable"].to_list()) == {"EARMF"}
+        assert set(reference_sin["variable"].to_list()) == {"EARMF"}
 
     def test_extra_demand_adds_to_its_submarkets_net_load(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -278,7 +282,7 @@ class TestEnergyBalanceFrames:
         for a stage the source model does not print adds no row."""
         self._patch_source(monkeypatch)
 
-        _nw_market, nw_net_load, _nw_sin = _energy_balance_frames(
+        _nw_market, reference_net_load, _nw_sin = _energy_balance_frames(
             tmp_path,
             self._bus_codes(),
             stage_hours=_MONTH_HOURS,
@@ -286,8 +290,8 @@ class TestEnergyBalanceFrames:
         )
 
         by_key = {
-            (row["newave_code"], row["stage"]): row["value"]
-            for row in nw_net_load.iter_rows(named=True)
+            (row["reference_code"], row["stage"]): row["value"]
+            for row in reference_net_load.iter_rows(named=True)
         }
         assert by_key == {
             (0, 1): pytest.approx(1000.0 + 300.0 - 30.0 - 20.0),
@@ -301,18 +305,24 @@ class TestEnergyBalanceFrames:
         of its own -- ``bus_codes`` (``{code: id_map.bus_id(code) for code in
         id_map.bus_codes}``) only ever holds Novomodelo ids in
         ``range(len(bus_codes))``, one short of ``transhipment_bus_id`` -- so
-        it structurally cannot appear in ``newave_code``. Regression guard,
+        it structurally cannot appear in ``reference_code``. Regression guard,
         mirroring ``TestBusSideExcludesTranshipment``."""
         id_map = DecompIdMap(bus_codes=(1, 2), bus_names=("SUDESTE", "SUL"))
         bus_codes = {code: id_map.bus_id(code) for code in id_map.bus_codes}
         self._patch_source(monkeypatch)
 
-        nw_market, nw_net_load, _nw_sin = _energy_balance_frames(
+        reference_market, reference_net_load, _nw_sin = _energy_balance_frames(
             tmp_path, bus_codes, stage_hours=_MONTH_HOURS
         )
 
-        assert id_map.transhipment_bus_id not in nw_market["newave_code"].to_list()
-        assert id_map.transhipment_bus_id not in nw_net_load["newave_code"].to_list()
+        assert (
+            id_map.transhipment_bus_id
+            not in reference_market["reference_code"].to_list()
+        )
+        assert (
+            id_map.transhipment_bus_id
+            not in reference_net_load["reference_code"].to_list()
+        )
 
     def test_empty_source_returns_empty_typed_frames(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -322,13 +332,13 @@ class TestEnergyBalanceFrames:
             lambda *_args, **_kwargs: pl.DataFrame(),
         )
 
-        nw_market, nw_net_load, nw_sin = _energy_balance_frames(
+        reference_market, reference_net_load, reference_sin = _energy_balance_frames(
             tmp_path, self._bus_codes(), stage_hours=_MONTH_HOURS
         )
 
-        for frame in (nw_market, nw_net_load, nw_sin):
+        for frame in (reference_market, reference_net_load, reference_sin):
             assert frame.is_empty()
-            assert frame.columns == ["newave_code", "stage", "variable", "value"]
+            assert frame.columns == ["reference_code", "stage", "variable", "value"]
 
 
 def _bus_aggregates_fixture() -> pl.DataFrame:
@@ -399,11 +409,11 @@ class TestBuildDecompDatasetEnergyBalance:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         for key in (
-            "nw_market",
-            "nw_net_load",
+            "reference_market",
+            "reference_net_load",
             "bus_aggregates",
             "novomodelo_hydro_means",
-            "nw_sin",
+            "reference_sin",
         ):
             value = getattr(dataset.render, key)
             assert isinstance(value, pl.DataFrame)
@@ -411,7 +421,7 @@ class TestBuildDecompDatasetEnergyBalance:
         assert isinstance(dataset.render.novomodelo_bus_meta, dict)
         assert dataset.render.novomodelo_bus_meta
         # D-STAGE-OFFSET: fixed at 1 for DECOMP's 1-based estagio.
-        assert dataset.render.nw_offset == 1
+        assert dataset.render.reference_offset == 1
 
     def test_nw_market_tokens_are_all_consumed_by_the_tab(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -421,7 +431,7 @@ class TestBuildDecompDatasetEnergyBalance:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         tab_tokens = {nw_var for _, nw_var, _, _ in _BALANCE_VARS if nw_var}
-        emitted = set(dataset.render.nw_market["variable"].unique().to_list())
+        emitted = set(dataset.render.reference_market["variable"].unique().to_list())
         assert emitted
         assert emitted <= tab_tokens
 
@@ -432,9 +442,9 @@ class TestBuildDecompDatasetEnergyBalance:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        nw_sin = dataset.render.nw_sin
-        earmf = nw_sin.filter(pl.col("variable") == "EARMF")["value"].to_list()
-        ena = nw_sin.filter(pl.col("variable") == "ENA")["value"].to_list()
+        reference_sin = dataset.render.reference_sin
+        earmf = reference_sin.filter(pl.col("variable") == "EARMF")["value"].to_list()
+        ena = reference_sin.filter(pl.col("variable") == "ENA")["value"].to_list()
         assert earmf == pytest.approx([7000.0])
         assert ena == pytest.approx([1600.0])
 
@@ -443,13 +453,13 @@ class TestBuildDecompDatasetEnergyBalance:
     ) -> None:
         """DECOMP has no energy-excess quantity (see
         ``_energy_balance_frames``'s docstring): EXCESSO must never appear in
-        ``nw_market`` (no dead row), while the tab's Excess panel still
+        ``reference_market`` (no dead row), while the tab's Excess panel still
         renders using Novomodelo data alone."""
         self._patch(monkeypatch)
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        assert "EXCESSO" not in dataset.render.nw_market["variable"].to_list()
+        assert "EXCESSO" not in dataset.render.reference_market["variable"].to_list()
 
         html = build_comparison_report(dataset)
 

@@ -107,7 +107,7 @@ def test_theme_copper_accent_value() -> None:
 
 def test_theme_comparison_colors_keys() -> None:
     """COMPARISON_COLORS must contain 'novomodelo', 'newave', 'diff', 'match'."""
-    assert set(COMPARISON_COLORS.keys()) == {"novomodelo", "newave", "diff", "match"}
+    assert set(COMPARISON_COLORS.keys()) == {"novomodelo", "reference", "diff", "match"}
 
 
 def test_legend_defaults_orientation() -> None:
@@ -398,8 +398,8 @@ def test_comparators_backward_compat() -> None:
     from novomodelo_bridge.comparators.html_report import (
         COLOR_DIFF,
         COLOR_MATCH,
-        COLOR_NEWAVE,
         COLOR_NOVOMODELO,
+        COLOR_REFERENCE,
         CSS,
         JS,
         build_comparison_html,
@@ -413,7 +413,7 @@ def test_comparators_backward_compat() -> None:
     assert isinstance(CSS, str) and len(CSS) > 0
     assert isinstance(JS, str) and len(JS) > 0
     assert COLOR_NOVOMODELO == COMPARISON_COLORS["novomodelo"]
-    assert COLOR_NEWAVE == COMPARISON_COLORS["newave"]
+    assert COLOR_REFERENCE == COMPARISON_COLORS["reference"]
     assert COLOR_DIFF == COMPARISON_COLORS["diff"]
     assert COLOR_MATCH == COMPARISON_COLORS["match"]
     assert callable(wrap_chart)

@@ -13,8 +13,8 @@ import polars as pl
 from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core import agreement
@@ -421,7 +421,7 @@ def _build_interactive_detail_html(
             }}
             if (nw && nw.length > 0) {{
                 traces.push({{x: s, y: nw, name: '{reference_label}', type: 'scatter',
-                    mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}});
+                    mode: 'lines', line: {{color: '{COLOR_REFERENCE}', width: 2}}}});
             }}
             traces.push({{x: s, y: cb, name: '{names.candidate} Mean', type: 'scatter',
                 mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}});

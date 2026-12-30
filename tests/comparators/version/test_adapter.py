@@ -12,6 +12,7 @@ import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts import _COST_MAP, _resolve_cost_categories
+from novomodelo_bridge.comparators.dataset import VERSION_SOURCES
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.version.adapter import (
     PARCEL_OF_COST_COLUMN,
@@ -37,7 +38,7 @@ _BALANCE_VARIABLES = (
 _DECISION_BASIS_LABELS = ("TERMICA SEM GNL", "GNL COMANDADO")
 
 _SIN_SCHEMA = {"stage": pl.Int64, "variable": pl.Utf8, "value": pl.Float64}
-_BUS_SCHEMA = {"newave_code": pl.Int64, **_SIN_SCHEMA}
+_BUS_SCHEMA = {"reference_code": pl.Int64, **_SIN_SCHEMA}
 _SLACK_COLUMNS = (
     "water_withdrawal_violation_pos_m3s",
     "water_withdrawal_violation_neg_m3s",
@@ -151,8 +152,8 @@ class TestCosts:
 
         slots = _encode(BaselineFrames(cost_breakdown=breakdown))
 
-        assert slots["nw_costs"] == expected
-        assert set(slots["nw_costs"]) == set(PARCEL_OF_COST_COLUMN.values())
+        assert slots["reference_costs"] == expected
+        assert set(slots["reference_costs"]) == set(PARCEL_OF_COST_COLUMN.values())
 
     def test_the_thermal_columns_sum_under_the_delivery_basis_label(self) -> None:
         breakdown = {
@@ -162,9 +163,11 @@ class TestCosts:
             "deficit_cost": 3.0e3,
         }
 
-        nw_costs = _encode(BaselineFrames(cost_breakdown=breakdown))["nw_costs"]
+        reference_costs = _encode(BaselineFrames(cost_breakdown=breakdown))[
+            "reference_costs"
+        ]
 
-        assert nw_costs == {
+        assert reference_costs == {
             "GERACAO TERMICA": 6.0e6,
             "storage_violation_cost": 2.0e3,
             "DEFICIT": 3.0e3,
@@ -175,8 +178,10 @@ class TestCosts:
         breakdown["thermal_cost"] = 5.0e6
         breakdown["anticipated_thermal_cost"] = 1.0e6
 
-        nw_costs = _encode(BaselineFrames(cost_breakdown=breakdown))["nw_costs"]
-        categories = _resolve_cost_categories(nw_costs, breakdown)
+        reference_costs = _encode(BaselineFrames(cost_breakdown=breakdown))[
+            "reference_costs"
+        ]
+        categories = _resolve_cost_categories(reference_costs, breakdown)
 
         assert categories
         assert all(reference == candidate for _, reference, candidate, _ in categories)
@@ -186,18 +191,18 @@ class TestCosts:
         breakdown = {"thermal_cost": 5.0e6, "deficit_cost": 3.0e3}
         cleared = [column for column in _COST_COLUMNS if column != "deficit_cost"]
 
-        nw_costs = _encode(
+        reference_costs = _encode(
             BaselineFrames(cost_breakdown=breakdown), cost_columns=cleared
-        )["nw_costs"]
+        )["reference_costs"]
 
-        assert nw_costs == {"GERACAO TERMICA": 5.0e6}
+        assert reference_costs == {"GERACAO TERMICA": 5.0e6}
 
     def test_values_stay_in_reais(self) -> None:
-        nw_costs = _encode(BaselineFrames(cost_breakdown={"deficit_cost": 3.0e9}))[
-            "nw_costs"
-        ]
+        reference_costs = _encode(
+            BaselineFrames(cost_breakdown={"deficit_cost": 3.0e9})
+        )["reference_costs"]
 
-        assert nw_costs == {"DEFICIT": 3.0e9}
+        assert reference_costs == {"DEFICIT": 3.0e9}
 
     def test_a_cleared_column_without_a_parcel_raises_naming_it(self) -> None:
         frames = BaselineFrames(cost_breakdown={"thermal_cost": 1.0, "total_cost": 9.0})
@@ -208,7 +213,7 @@ class TestCosts:
     def test_a_column_without_a_parcel_that_is_not_cleared_is_left_out(self) -> None:
         frames = BaselineFrames(cost_breakdown={"thermal_cost": 1.0, "total_cost": 9.0})
 
-        assert _encode(frames)["nw_costs"] == {"GERACAO TERMICA": 1.0}
+        assert _encode(frames)["reference_costs"] == {"GERACAO TERMICA": 1.0}
 
 
 class TestSystemSeries:
@@ -228,9 +233,9 @@ class TestSystemSeries:
         )
 
     def test_each_variable_carries_its_unit(self) -> None:
-        nw_sin = _encode(self._frames())["nw_sin"]
+        reference_sin = _encode(self._frames())["reference_sin"]
 
-        series = _by_stage(nw_sin)
+        series = _by_stage(reference_sin)
         assert series[(1, "COPER")] == pytest.approx(2000.0)
         assert series[(1, "CUSTO_FUTURO")] == pytest.approx(4000.0)
         assert series[(1, "CTERM")] == pytest.approx(500.0)
@@ -240,12 +245,12 @@ class TestSystemSeries:
         assert len(series) == 5
 
     def test_the_frame_is_typed(self) -> None:
-        assert _encode(self._frames())["nw_sin"].schema == _SIN_SCHEMA
+        assert _encode(self._frames())["reference_sin"].schema == _SIN_SCHEMA
 
     def test_energy_sums_every_plant_whatever_the_pairs(self) -> None:
         pairs = [AlignedPair("One", 1, 101)]
 
-        series = _by_stage(_encode(self._frames(), pairs=pairs)["nw_sin"])
+        series = _by_stage(_encode(self._frames(), pairs=pairs)["reference_sin"])
 
         assert series[(1, "ENA")] == pytest.approx(120.0)
         assert series[(1, "EARMF")] == pytest.approx(4.0e6 / MEAN_MONTH_HOURS)
@@ -259,7 +264,7 @@ class TestSystemSeries:
             ),
         )
 
-        series = _by_stage(_encode(frames)["nw_sin"])
+        series = _by_stage(_encode(frames)["reference_sin"])
 
         assert series == {
             (0, "COPER"): pytest.approx(1.0),
@@ -281,7 +286,9 @@ class TestSystemSeries:
     ) -> None:
         cleared = [column for column in _COST_COLUMNS if column != not_cleared]
 
-        series = _by_stage(_encode(self._frames(), cost_columns=cleared)["nw_sin"])
+        series = _by_stage(
+            _encode(self._frames(), cost_columns=cleared)["reference_sin"]
+        )
 
         assert (1, variable) not in series
         assert len(series) == 4
@@ -291,7 +298,7 @@ class TestSystemSeries:
             stage_costs=_wide({"stage_id": [0, 1]}, immediate_cost=[1.0e6, None])
         )
 
-        series = _by_stage(_encode(frames)["nw_sin"])
+        series = _by_stage(_encode(frames)["reference_sin"])
 
         assert series == {(0, "COPER"): pytest.approx(1.0)}
 
@@ -304,7 +311,7 @@ class TestSystemSeries:
             ),
         )
 
-        series = _by_stage(_encode(frames)["nw_sin"])
+        series = _by_stage(_encode(frames)["reference_sin"])
 
         assert set(series) == {(1, "COPER"), (1, "EARMF")}
 
@@ -317,7 +324,7 @@ class TestSystemSeries:
             )
         )
 
-        series = _by_stage(_encode(frames)["nw_sin"])
+        series = _by_stage(_encode(frames)["reference_sin"])
 
         assert set(series) == {(1, "EARMF"), (1, "ENA")}
 
@@ -326,10 +333,10 @@ class TestSystemSeries:
             hydro_means=_wide({"entity_id": [1], "stage_id": [1]}, generation_mw=[1.0])
         )
 
-        nw_sin = _encode(frames)["nw_sin"]
+        reference_sin = _encode(frames)["reference_sin"]
 
-        assert nw_sin.is_empty()
-        assert nw_sin.schema == _SIN_SCHEMA
+        assert reference_sin.is_empty()
+        assert reference_sin.schema == _SIN_SCHEMA
 
 
 class TestBusSeries:
@@ -352,32 +359,32 @@ class TestBusSeries:
 
         slots = _encode(self._frames(), balance_variables=balance)
 
-        assert _by_bus(slots["nw_market"]) == [
+        assert _by_bus(slots["reference_market"]) == [
             (7, 0, "GHTOT", 400.0),
             (7, 0, "GTERM", 150.0),
             (7, 0, "DEFT", 0.0),
         ]
-        assert _by_bus(slots["nw_net_load"]) == [(7, 0, "NET_LOAD", 900.0)]
+        assert _by_bus(slots["reference_net_load"]) == [(7, 0, "NET_LOAD", 900.0)]
 
     def test_the_excess_variable_is_read_when_cleared(self) -> None:
-        market = _by_bus(_encode(self._frames())["nw_market"])
+        market = _by_bus(_encode(self._frames())["reference_market"])
 
         assert (7, 0, "EXCESSO", 12.0) in market
 
     def test_the_frames_are_typed(self) -> None:
         slots = _encode(self._frames())
 
-        assert slots["nw_market"].schema == _BUS_SCHEMA
-        assert slots["nw_net_load"].schema == _BUS_SCHEMA
+        assert slots["reference_market"].schema == _BUS_SCHEMA
+        assert slots["reference_net_load"].schema == _BUS_SCHEMA
 
     def test_a_variable_that_is_not_cleared_leaves_its_frame_empty_and_typed(
         self,
     ) -> None:
         slots = _encode(self._frames(), balance_variables=["net_load_mw"])
 
-        assert slots["nw_market"].is_empty()
-        assert slots["nw_market"].schema == _BUS_SCHEMA
-        assert _by_bus(slots["nw_net_load"]) == [(7, 0, "NET_LOAD", 900.0)]
+        assert slots["reference_market"].is_empty()
+        assert slots["reference_market"].schema == _BUS_SCHEMA
+        assert _by_bus(slots["reference_net_load"]) == [(7, 0, "NET_LOAD", 900.0)]
 
     def test_a_column_the_frame_lacks_builds_no_variable(self) -> None:
         frames = BaselineFrames(
@@ -388,8 +395,8 @@ class TestBusSeries:
 
         slots = _encode(frames)
 
-        assert _by_bus(slots["nw_market"]) == [(7, 0, "GTERM", 150.0)]
-        assert slots["nw_net_load"].is_empty()
+        assert _by_bus(slots["reference_market"]) == [(7, 0, "GTERM", 150.0)]
+        assert slots["reference_net_load"].is_empty()
 
     def test_a_null_value_builds_no_row_and_no_zero(self) -> None:
         frames = BaselineFrames(
@@ -399,7 +406,7 @@ class TestBusSeries:
             )
         )
 
-        assert _by_bus(_encode(frames)["nw_market"]) == [(8, 0, "GHTOT", 5.0)]
+        assert _by_bus(_encode(frames)["reference_market"]) == [(8, 0, "GHTOT", 5.0)]
 
 
 class TestNames:
@@ -411,8 +418,8 @@ class TestNames:
 
         slots = _encode(baseline=baseline)
 
-        assert slots["nw_hydro_names"] == {3: "Furnas", 4: "Itaipu"}
-        assert slots["nw_bus_names"] == {0: "SUDESTE"}
+        assert slots["reference_hydro_names"] == {3: "Furnas", 4: "Itaipu"}
+        assert slots["reference_bus_names"] == {0: "SUDESTE"}
 
 
 class TestHydroSlacks:
@@ -431,7 +438,7 @@ class TestHydroSlacks:
 
     def test_a_paired_plant_carries_the_candidate_id(self) -> None:
         slacks = _encode(self._frames(), pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
+            "reference_hydro_slacks"
         ]
 
         assert slacks.schema == _SLACK_SCHEMA
@@ -442,7 +449,7 @@ class TestHydroSlacks:
 
     def test_an_unpaired_plant_has_no_row(self) -> None:
         slacks = _encode(self._frames(), pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
+            "reference_hydro_slacks"
         ]
 
         assert 5 not in slacks["entity_id"].to_list()
@@ -450,13 +457,13 @@ class TestHydroSlacks:
     def test_each_plant_takes_its_own_pair(self) -> None:
         pairs = [AlignedPair("Furnas", 3, 103), AlignedPair("Itaipu", 5, 7)]
 
-        slacks = _encode(self._frames(), pairs=pairs)["nw_hydro_slacks"]
+        slacks = _encode(self._frames(), pairs=pairs)["reference_hydro_slacks"]
 
         assert slacks["entity_id"].to_list() == [103, 103, 7, 7]
         assert slacks["stage_id"].to_list() == [0, 1, 0, 1]
 
     def test_no_pair_leaves_the_frame_empty_and_typed(self) -> None:
-        slacks = _encode(self._frames())["nw_hydro_slacks"]
+        slacks = _encode(self._frames())["reference_hydro_slacks"]
 
         assert slacks.is_empty()
         assert slacks.schema == _SLACK_SCHEMA
@@ -470,7 +477,7 @@ class TestHydroSlacks:
         )
 
         slacks = _encode(frames, pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
+            "reference_hydro_slacks"
         ]
 
         assert slacks.rows() == [(103, 0, None, None, None, None)]
@@ -484,14 +491,16 @@ class TestHydroSlacks:
         )
 
         slacks = _encode(frames, pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
+            "reference_hydro_slacks"
         ]
 
         assert slacks.schema == _SLACK_SCHEMA
         assert slacks.rows() == [(103, 0, None, None, 0.5, None)]
 
     def test_an_empty_hydro_frame_gives_an_empty_typed_frame(self) -> None:
-        slacks = _encode(pairs=[AlignedPair("Furnas", 3, 103)])["nw_hydro_slacks"]
+        slacks = _encode(pairs=[AlignedPair("Furnas", 3, 103)])[
+            "reference_hydro_slacks"
+        ]
 
         assert slacks.is_empty()
         assert slacks.schema == _SLACK_SCHEMA
@@ -519,17 +528,17 @@ class TestTiming:
 
         slots = _encode(frames)
 
-        assert slots["nw_tim_iterations"].columns == [
+        assert slots["reference_tim_iterations"].columns == [
             "iteration",
             "total_seconds",
             "backward_seconds",
             "forward_seconds",
         ]
-        assert slots["nw_tim_iterations"].rows() == [
+        assert slots["reference_tim_iterations"].rows() == [
             (1, pytest.approx(0.3), pytest.approx(0.2), pytest.approx(0.1))
         ]
-        assert slots["nw_tim_iterations"].schema["iteration"] == pl.Int64
-        assert slots["nw_tim_stages"] == {"Calculo da Politica": 0.9}
+        assert slots["reference_tim_iterations"].schema["iteration"] == pl.Int64
+        assert slots["reference_tim_stages"] == {"Calculo da Politica": 0.9}
 
     @pytest.mark.parametrize("null_in", ["backward", "forward"])
     def test_a_null_split_column_drops_the_split_from_the_frame(
@@ -541,7 +550,7 @@ class TestTiming:
             iteration_timing=self._timing([300.0, 330.0], backward, forward)
         )
 
-        timing = _encode(frames)["nw_tim_iterations"]
+        timing = _encode(frames)["reference_tim_iterations"]
 
         assert timing.columns == ["iteration", "total_seconds"]
         assert timing["total_seconds"].to_list() == pytest.approx([0.3, 0.33])
@@ -553,7 +562,7 @@ class TestTiming:
             )
         )
 
-        timing = _encode(frames)["nw_tim_iterations"]
+        timing = _encode(frames)["reference_tim_iterations"]
 
         assert timing.columns == ["iteration", "total_seconds"]
 
@@ -564,7 +573,7 @@ class TestTiming:
             )
         )
 
-        timing = _encode(frames)["nw_tim_iterations"]
+        timing = _encode(frames)["reference_tim_iterations"]
 
         assert timing["iteration"].to_list() == [1, 3]
         assert timing["total_seconds"].to_list() == pytest.approx([0.3, 0.33])
@@ -575,7 +584,7 @@ class TestTiming:
             iteration_timing=self._timing([300.0, None], [200.0, None], [100.0, None])
         )
 
-        timing = _encode(frames)["nw_tim_iterations"]
+        timing = _encode(frames)["reference_tim_iterations"]
 
         assert timing.columns == [
             "iteration",
@@ -586,10 +595,12 @@ class TestTiming:
         assert timing["iteration"].to_list() == [1]
 
     def test_unknown_training_seconds_builds_no_stage_entry(self) -> None:
-        assert _encode(BaselineFrames(training_seconds=0.0))["nw_tim_stages"] == {}
+        assert (
+            _encode(BaselineFrames(training_seconds=0.0))["reference_tim_stages"] == {}
+        )
 
     def test_the_total_row_is_never_written(self) -> None:
-        stages = _encode(BaselineFrames(training_seconds=12.5))["nw_tim_stages"]
+        stages = _encode(BaselineFrames(training_seconds=12.5))["reference_tim_stages"]
 
         assert stages == {"Calculo da Politica": 12.5}
 
@@ -602,15 +613,15 @@ class TestEmptyBaseline:
 
         slots = _encode(baseline=baseline)
 
-        assert slots["nw_convergence"].is_empty()
-        assert slots["nw_costs"] == {}
-        assert slots["nw_tim_stages"] == {}
+        assert slots["reference_convergence"].is_empty()
+        assert slots["reference_costs"] == {}
+        assert slots["reference_tim_stages"] == {}
         for key, schema in (
-            ("nw_sin", _SIN_SCHEMA),
-            ("nw_market", _BUS_SCHEMA),
-            ("nw_net_load", _BUS_SCHEMA),
-            ("nw_hydro_slacks", _SLACK_SCHEMA),
-            ("nw_tim_iterations", _TIMING_SCHEMA),
+            ("reference_sin", _SIN_SCHEMA),
+            ("reference_market", _BUS_SCHEMA),
+            ("reference_net_load", _BUS_SCHEMA),
+            ("reference_hydro_slacks", _SLACK_SCHEMA),
+            ("reference_tim_iterations", _TIMING_SCHEMA),
         ):
             assert slots[key].is_empty(), key
             assert slots[key].schema == schema, key
@@ -622,8 +633,8 @@ class TestEmptyBaseline:
 
         slots = _encode(baseline=baseline)
 
-        assert slots["nw_hydro_names"] == {1: "Furnas"}
-        assert slots["nw_bus_names"] == {0: "SE"}
+        assert slots["reference_hydro_names"] == {1: "Furnas"}
+        assert slots["reference_bus_names"] == {0: "SE"}
 
 
 class TestSlots:
@@ -677,16 +688,18 @@ class TestSlots:
             baseline=baseline,
         )
 
-        dataset = build_results_dataset([], PercentileData(**slots), 1e-2)
+        dataset = build_results_dataset(
+            [], PercentileData(**slots), 1e-2, VERSION_SOURCES
+        )
 
         dataset.validate()
-        assert dataset.render.nw_costs == slots["nw_costs"]
-        assert dataset.render.nw_sin.height == 5
+        assert dataset.render.reference_costs == slots["reference_costs"]
+        assert dataset.render.reference_sin.height == 5
 
     def test_the_convergence_frame_passes_through_unchanged(self) -> None:
         frames = self._full_frames()
 
-        convergence = _encode(frames)["nw_convergence"]
+        convergence = _encode(frames)["reference_convergence"]
 
         assert convergence is frames.convergence
         assert convergence.columns == ["iteration", "lower_bound", "upper_bound"]

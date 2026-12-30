@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
 from tests.conftest import finished_run
 from tests.novomodelo_output_builders import write_minimal_hydros_json
@@ -57,11 +58,11 @@ class TestCompareDatasetWiring:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="ITAIPU",
-                newave_code=10,
+                reference_code=10,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=110.0,
                 abs_diff=10.0,
                 rel_diff=0.1,
@@ -97,7 +98,9 @@ class TestCompareDatasetWiring:
         # build it from the same fixture rows so the CLI path is exercised.
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.results.compare_results",
-            lambda **k: build_results_dataset(self._results(), PercentileData(), 1e-2),
+            lambda **k: build_results_dataset(
+                self._results(), PercentileData(), 1e-2, NEWAVE_SOURCES
+            ),
         )
 
     def test_compare_results_emits_artifacts(
@@ -408,11 +411,11 @@ class TestCompareJson:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="ITAIPU",
-                newave_code=10,
+                reference_code=10,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=novomodelo_value,
                 abs_diff=abs_diff,
                 rel_diff=rel_diff,
@@ -457,7 +460,7 @@ class TestCompareJson:
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.results.compare_results",
             lambda **k: build_results_dataset(
-                self._results(close=close), PercentileData(), 0.05
+                self._results(close=close), PercentileData(), 0.05, NEWAVE_SOURCES
             ),
         )
 
@@ -692,7 +695,7 @@ class TestCompareConfigEnvPrecedence:
 
         def _recorder(**kwargs: object) -> object:
             captured.update(kwargs)
-            return build_results_dataset([], PercentileData(), 1e-2)
+            return build_results_dataset([], PercentileData(), 1e-2, NEWAVE_SOURCES)
 
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.results.compare_results", _recorder

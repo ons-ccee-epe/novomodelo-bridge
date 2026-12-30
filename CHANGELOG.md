@@ -14,6 +14,25 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Added
+
+- **`compare novomodelo` writes the baseline's percentiles to
+  `comparison.parquet` and `comparison.csv`**, for the hydro plants, thermal
+  plants, buses and lines both runs hold; only the candidate had them.
+
+### Changed
+
+- **BREAKING: `comparison.parquet` and `comparison.csv` name each side for
+  its run.** The `source` column is `decomp` for DECOMP, and `baseline` and
+  `candidate` under `compare novomodelo`; all were `newave` and `novomodelo`.
+  Update scripts that filter on it.
+- **BREAKING: `comparison.parquet` and `comparison.csv` gain a `statistic`
+  column**, `mean`, `p10`, `p50` or `p90`, and `source` holds the side alone;
+  a percentile row had `source` `p10`, `p50` or `p90`. Update scripts.
+- **BREAKING: `top_divergences.json`, `comparison.json` and `metadata.json`
+  name the reference side `reference_*`**; they had `newave_value`,
+  `newave_code` and `nw_*` keys on every compare command. Update scripts.
+
 ## [0.24.0] - 2026-12-22
 
 Pairs the bridge with the **novomodelo 0.24.1** release and pins

@@ -44,7 +44,7 @@ from typer.testing import CliRunner, Result
 from novomodelo_bridge.comparators import report_builder
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts.costs import PairedCost
-from novomodelo_bridge.comparators.dataset import ComparisonDataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES, ComparisonDataset
 from novomodelo_bridge.comparators.html_report import (
     COMPARISON_TABS,
     build_comparison_html,
@@ -76,7 +76,9 @@ def _capture(func: Callable[..., None], *args: object, **kwargs: object) -> str:
 
 def _build_dataset() -> ComparisonDataset:
     """Build the same hermetic dataset used by test_chart_helpers's own golden test."""
-    return build_results_dataset(_report_fixture_results(), _report_fixture_pct(), 0.05)
+    return build_results_dataset(
+        _report_fixture_results(), _report_fixture_pct(), 0.05, NEWAVE_SOURCES
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -185,9 +187,9 @@ def test_overview_shows_the_bounds_net_of_penalties_after_convergence() -> None:
             "upper_bound": [60e9, 55e9],
         }
     )
-    dataset.render.nw_convergence = conv
+    dataset.render.reference_convergence = conv
     dataset.render.novomodelo_convergence = conv
-    dataset.render.nw_costs = {"FOLGA RESTRICOES": 5e9}
+    dataset.render.reference_costs = {"FOLGA RESTRICOES": 5e9}
     dataset.render.novomodelo_costs = {"generic_violation_cost": 1e9}
 
     overview = _extract_tab_content(build_comparison_report(dataset), "tab-overview")
@@ -329,17 +331,17 @@ def _one_row_results_dataset() -> ComparisonDataset:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
         ),
     ]
-    return build_results_dataset(results, PercentileData(), 1e-2)
+    return build_results_dataset(results, PercentileData(), 1e-2, NEWAVE_SOURCES)
 
 
 def _invoke_compare_newave(
@@ -461,11 +463,11 @@ class TestReportBuilderProductivityGateDecoupling:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="ALPHA",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="productivity_mw_per_m3s",
-                newave_value=0.78,
+                reference_value=0.78,
                 novomodelo_value=0.80,
                 abs_diff=0.02,
                 rel_diff=0.026,
@@ -474,7 +476,7 @@ class TestReportBuilderProductivityGateDecoupling:
         prod_detail = pl.DataFrame(
             {
                 "plant_name": ["ALPHA"],
-                "newave_code": [1],
+                "reference_code": [1],
                 "novomodelo_id": [0],
                 "nw_altura_min": [0.69],
                 "nw_altura_65": [0.81],
@@ -498,7 +500,7 @@ class TestReportBuilderProductivityGateDecoupling:
             schema=_PRODUCTIVITY_DETAIL_SCHEMA,
         )
         pct = PercentileData(productivity_detail=prod_detail)
-        return build_results_dataset(results, pct, 0.05)
+        return build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
 
     def test_both_populated_renders_all_three_sections_in_the_original_order(
         self,
@@ -527,7 +529,7 @@ class TestReportBuilderProductivityGateDecoupling:
 
         detail_only = self._both_frames_dataset()
         pct = PercentileData(productivity_detail=detail_only.render.productivity_detail)
-        dataset = build_results_dataset([], pct, 0.05)
+        dataset = build_results_dataset([], pct, 0.05, NEWAVE_SOURCES)
 
         html = build_comparison_report(dataset)
         productivity_tab = _extract_tab_content(html, "tab-productivity")
@@ -549,11 +551,11 @@ class TestReportBuilderReeSectionByteIdentityGuard:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="CAMARGOS",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=98.0,
                 abs_diff=2.0,
                 rel_diff=0.02,
@@ -561,17 +563,17 @@ class TestReportBuilderReeSectionByteIdentityGuard:
             ResultComparison(
                 entity_type="bus",
                 entity_name="SE",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="deficit_mw",
-                newave_value=0.0,
+                reference_value=0.0,
                 novomodelo_value=0.0,
                 abs_diff=0.0,
                 rel_diff=None,
             ),
         ]
-        dataset = build_results_dataset(results, PercentileData(), 0.05)
+        dataset = build_results_dataset(results, PercentileData(), 0.05, NEWAVE_SOURCES)
         assert dataset.tidy.filter(pl.col("entity_type") == "ree").is_empty()
 
         html = build_comparison_report(dataset)
@@ -591,11 +593,11 @@ class TestPlantExplorerPanels:
             ResultComparison(
                 entity_type=entity_type,
                 entity_name=name,
-                newave_code=code,
+                reference_code=code,
                 novomodelo_id=novomodelo_id,
                 stage=stage,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=99.0,
                 abs_diff=1.0,
                 rel_diff=0.01,
@@ -733,7 +735,7 @@ class TestPlantExplorerPanels:
             generation_mwh=[None] * 4,
         )
         dataset = build_results_dataset(
-            rows, PercentileData(novomodelo_thermal_means=means), 0.05
+            rows, PercentileData(novomodelo_thermal_means=means), 0.05, NEWAVE_SOURCES
         )
 
         tab = _extract_tab_content(
@@ -771,11 +773,11 @@ class TestPlantBoundLines:
             ResultComparison(
                 entity_type=entity_type,
                 entity_name=name,
-                newave_code=code,
+                reference_code=code,
                 novomodelo_id=novomodelo_id,
                 stage=stage,
                 variable=variable,
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=99.0,
                 abs_diff=1.0,
                 rel_diff=0.01,

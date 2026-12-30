@@ -1211,6 +1211,7 @@ def _fake_dataset(*, all_close: bool = False) -> ComparisonDataset:
                 "turbined_m3s",
             ],
             "source": ["newave", "novomodelo", "newave", "novomodelo"],
+            "statistic": ["mean", "mean", "mean", "mean"],
             "value": [100.0, 100.0, 100.0, 100.0 if all_close else 60.0],
         },
         schema=TIDY_SCHEMA,

@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 import polars as pl
 
+from novomodelo_bridge.comparators.dataset import DECOMP_SOURCES
 from novomodelo_bridge.comparators.decomp.operating_points import (
     compare_operating_points,
 )
@@ -405,7 +406,7 @@ def _result_comparisons(
     for row in joined.iter_rows(named=True):
         entity_id = int(row["entity_id"])
         stage = int(row["stage_id"])
-        newave_code = int(row["newave_code"])
+        reference_code = int(row["reference_code"])
         entity_name = names.get(entity_id, "")
         for var in applicable:
             nw_val = row[var.source_column]
@@ -419,11 +420,11 @@ def _result_comparisons(
                 ResultComparison(
                     entity_type=var.level,
                     entity_name=entity_name,
-                    newave_code=newave_code,
+                    reference_code=reference_code,
                     novomodelo_id=entity_id,
                     stage=stage,
                     variable=_CANONICAL_VARIABLE[(var.level, var.name)],
-                    newave_value=nw_value,
+                    reference_value=nw_value,
                     novomodelo_value=novomodelo_value,
                     abs_diff=abs_diff,
                     rel_diff=rel_diff,
@@ -451,16 +452,16 @@ def _hydro_productivity_results(
     for r in hydro_results:
         if r.entity_type != "hydro":
             continue
-        key = (r.newave_code, r.stage)
+        key = (r.reference_code, r.stage)
         if r.variable == "generation_mw":
             generation[key] = (
-                r.newave_value,
+                r.reference_value,
                 r.novomodelo_value,
                 r.novomodelo_id,
                 r.entity_name,
             )
         elif r.variable == "turbined_m3s":
-            turbined[key] = (r.newave_value, r.novomodelo_value)
+            turbined[key] = (r.reference_value, r.novomodelo_value)
 
     productivity: list[ResultComparison] = []
     for key, (nw_gen, cb_gen, novomodelo_id, name) in sorted(generation.items()):
@@ -478,11 +479,11 @@ def _hydro_productivity_results(
             ResultComparison(
                 entity_type="hydro",
                 entity_name=name,
-                newave_code=nw_code,
+                reference_code=nw_code,
                 novomodelo_id=novomodelo_id,
                 stage=stage,
                 variable="productivity_mw_per_m3s",
-                newave_value=nw_value,
+                reference_value=nw_value,
                 novomodelo_value=novomodelo_value,
                 abs_diff=abs_diff,
                 rel_diff=rel_diff,
@@ -498,7 +499,7 @@ def reconcile_kdollars_to_reais(value: float) -> float:
     `read_relato2_costs`) is in k$ (thousands of BRL), while novomodelo reports
     costs in R$. This helper is the single conversion site — readers stay in
     native k$, and callers convert once, explicitly. The Overview cost dict is
-    in R$ (this factor), ``nw_sin`` in 10⁶ R$ (a further ÷10⁶).
+    in R$ (this factor), ``reference_sin`` in 10⁶ R$ (a further ÷10⁶).
     """
     return value * 1e3
 
@@ -851,7 +852,7 @@ def _line_result_comparisons(
 ) -> tuple[list[ResultComparison], list[list[int]]]:
     """Join the aligned DECOMP line flow onto Novomodelo's per-line means.
 
-    ``newave_code`` is the placeholder ``0``, as on the SIN rows
+    ``reference_code`` is the placeholder ``0``, as on the SIN rows
     (:func:`_energy_balance_frames`): a line joins two subsystems, so no
     single source-model code fits. Returns ``([], [])`` without the
     interchange table, and ``([], unresolved)`` when the join yields no
@@ -894,11 +895,11 @@ def _line_result_comparisons(
             ResultComparison(
                 entity_type="line",
                 entity_name=names.get(line_id, f"line_{line_id}"),
-                newave_code=0,
+                reference_code=0,
                 novomodelo_id=line_id,
                 stage=int(row["stage_id"]),
                 variable="net_flow_mw",
-                newave_value=nw_value,
+                reference_value=nw_value,
                 novomodelo_value=novomodelo_value,
                 abs_diff=abs_diff,
                 rel_diff=rel_diff,
@@ -923,7 +924,7 @@ _NW_MARKET_COLUMNS: tuple[str, ...] = (
 def _empty_market_frame() -> pl.DataFrame:
     return pl.DataFrame(
         schema={
-            "newave_code": pl.Int64,
+            "reference_code": pl.Int64,
             "stage": pl.Int64,
             "variable": pl.Utf8,
             "value": pl.Float64,
@@ -939,9 +940,9 @@ def _energy_balance_frames(
     extra_demand: Mapping[tuple[int, int], float] | None = None,
     probabilities: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """The Energy Balance tab's DECOMP-side ``(nw_market, nw_net_load, nw_sin)``.
+    """The Energy Balance tab's DECOMP-side ``(reference_market, reference_net_load, reference_sin)``.
 
-    Each is a long ``newave_code``/``stage``/``variable``/``value`` frame
+    Each is a long ``reference_code``/``stage``/``variable``/``value`` frame
     :func:`~novomodelo_bridge.comparators.report_builder.build_energy_balance_tab`
     reads: ``GHTOT``/``GTERM``/``DEFT`` (``charts._BALANCE_VARS``),
     ``NET_LOAD`` and ``EARMF``/``ENA``. The tab's ``EXCESSO`` has no DECOMP
@@ -949,11 +950,11 @@ def _energy_balance_frames(
     carries an excess column), so it is omitted, not fabricated, and that
     panel shows Novomodelo alone.
 
-    ``newave_code`` is the **Novomodelo bus id** (via *bus_codes*,
+    ``reference_code`` is the **Novomodelo bus id** (via *bus_codes*,
     ``{codigo_submercado: novomodelo_bus_id}``), not ``codigo_submercado``:
-    ``build_energy_balance_tab`` joins on the bus id. ``nw_sin`` sums every
+    ``build_energy_balance_tab`` joins on the bus id. ``reference_sin`` sums every
     submarket. ``stage`` stays the 1-based ``estagio``, not rebased like
-    :func:`_map_entities`, to match the charts' ``nw_offset = 1``.
+    :func:`_map_entities`, to match the charts' ``reference_offset = 1``.
 
     *stage_hours* (``{estagio: hours}``) turns ``ena_MWmes``, energy over the
     stage, into the stage-mean MW the Novomodelo series is in. *extra_demand*
@@ -1009,9 +1010,9 @@ def _energy_balance_frames(
     mapped = aggregated.with_columns(
         pl.col("codigo_submercado")
         .map_elements(lambda c: bus_codes.get(int(c)), return_dtype=pl.Int64)
-        .alias("newave_code"),
+        .alias("reference_code"),
         pl.col("estagio").cast(pl.Int64).alias("stage"),
-    ).filter(pl.col("newave_code").is_not_null())
+    ).filter(pl.col("reference_code").is_not_null())
 
     # GTERM adds the anticipated thermal column: Novomodelo's ``thermal_gen_mw``
     # already includes anticipated GNL generation.
@@ -1030,23 +1031,23 @@ def _energy_balance_frames(
 
     if market_exprs and not mapped.is_empty():
         wide = mapped.select(
-            "newave_code",
+            "reference_code",
             "stage",
             *[expr.alias(name) for name, expr in market_exprs],
         )
-        nw_market = wide.unpivot(
+        reference_market = wide.unpivot(
             on=[name for name, _ in market_exprs],
-            index=["newave_code", "stage"],
+            index=["reference_code", "stage"],
             variable_name="variable",
             value_name="value",
         ).with_columns(pl.col("value").cast(pl.Float64))
     else:
-        nw_market = _empty_market_frame()
+        reference_market = _empty_market_frame()
 
     non_controllable = {"demanda_MW", "geracao_eolica_MW", "geracao_pequenas_usinas_MW"}
     if non_controllable <= present and not mapped.is_empty():
-        nw_net_load = mapped.select(
-            "newave_code",
+        reference_net_load = mapped.select(
+            "reference_code",
             "stage",
             pl.lit("NET_LOAD").alias("variable"),
             (
@@ -1058,10 +1059,10 @@ def _energy_balance_frames(
             .alias("value"),
         )
     else:
-        nw_net_load = _empty_market_frame()
+        reference_net_load = _empty_market_frame()
 
     # The transhipment bus has no ``codigo_submercado`` (``IA`` names it), so
-    # the sum excludes it with no filter; ``newave_code`` 0 is the SIN
+    # the sum excludes it with no filter; ``reference_code`` 0 is the SIN
     # placeholder, as in ``read_medias_sin``.
     system_energy = {"earm_final_MWmes", "ena_MWmes"}
     if system_energy <= present:
@@ -1079,26 +1080,26 @@ def _energy_balance_frames(
             .with_columns(pl.col("ENA") * MEAN_MONTH_HOURS / pl.col("_hours"))
             .drop("_hours")
         )
-        nw_sin = (
+        reference_sin = (
             sin_agg.unpivot(
                 on=["EARMF", "ENA"], index=["estagio"], variable_name="variable"
             )
             .drop_nulls("value")
             .with_columns(
-                pl.lit(0).cast(pl.Int64).alias("newave_code"),
+                pl.lit(0).cast(pl.Int64).alias("reference_code"),
                 pl.col("estagio").cast(pl.Int64).alias("stage"),
                 pl.col("value").cast(pl.Float64),
             )
-            .select("newave_code", "stage", "variable", "value")
+            .select("reference_code", "stage", "variable", "value")
             .sort("stage", "variable")
         )
     else:
-        nw_sin = _empty_market_frame()
+        reference_sin = _empty_market_frame()
 
-    return nw_market, nw_net_load, nw_sin
+    return reference_market, reference_net_load, reference_sin
 
 
-# --- Overview cost metadata (nw_costs / nw_sin cost rows) ---
+# --- Overview cost metadata (reference_costs / reference_sin cost rows) ---
 
 #: Parcels the report itemizes, with the contract balance; idecomp's
 #: ``violacao_turbinamento_*`` are the turbining parcels the report prints
@@ -1117,7 +1118,7 @@ _ITEMIZED_PARCELS: tuple[str, ...] = (
 #: Stage-cost parts priced here, nominal k$, beside the itemized parcels.
 _DERIVED_PARCELS: tuple[str, ...] = ("deficit", "folga")
 
-#: ``(display_label, source_columns...)`` for the ``nw_costs`` NPV dict, keyed
+#: ``(display_label, source_columns...)`` for the ``reference_costs`` NPV dict, keyed
 #: by the ``charts._COST_MAP`` source-model labels.
 _NW_COST_LABELS: tuple[tuple[str, ...], ...] = (
     ("DEFICIT", "deficit"),
@@ -1137,7 +1138,7 @@ _NW_COST_LABELS: tuple[tuple[str, ...], ...] = (
     ("FOLGA RESTRICOES", "folga"),
 )
 
-#: The thermal entry of ``nw_costs`` as the report prints it, GNL at delivery.
+#: The thermal entry of ``reference_costs`` as the report prints it, GNL at delivery.
 _DELIVERY_THERMAL_LABELS: tuple[tuple[str, ...], ...] = (
     ("GERACAO TERMICA", "geracao_termica"),
 )
@@ -1154,7 +1155,7 @@ _DECISION_THERMAL_LABELS: tuple[tuple[str, ...], ...] = (
 #: (``dec_oper_gnl``) and committed within it (``relgnl``).
 _GNL_PARCELS: tuple[str, ...] = ("gnl_entregue", "gnl_comandado")
 
-#: ``nw_sin`` variable token -> source column, for the per-stage cost rows
+#: ``reference_sin`` variable token -> source column, for the per-stage cost rows
 #: ``charts._extract_stage_cost_series`` reads. Matches MEDIAS-SIN's tokens on
 #: the newave side of ``compare newave``; nominal, like Novomodelo's per-stage
 #: costs, and with GNL at commitment, as Novomodelo books it.
@@ -1393,7 +1394,7 @@ def _stage_cost_rows(
 class _DecompCostFrames(NamedTuple):
     """DECOMP's side of the Overview costs (:func:`_cost_frames`)."""
 
-    nw_costs: dict[str, float]
+    reference_costs: dict[str, float]
     nw_sin_rows: pl.DataFrame
     #: Present value, R$, of the GNL generation delivered in the study, which
     #: the decision basis leaves out; ``None`` without the GNL reports.
@@ -1406,7 +1407,7 @@ def _cost_frames(
     *,
     gnl: bool = False,
 ) -> _DecompCostFrames:
-    """DECOMP-side Overview cost metadata: the NPV dict + ``nw_sin`` rows.
+    """DECOMP-side Overview cost metadata: the NPV dict + ``reference_sin`` rows.
 
     The cost rows are ``relato``'s and ``relato2``'s unioned
     (:func:`_union_relato_reports`), each stage's scenarios weighted by their
@@ -1415,18 +1416,18 @@ def _cost_frames(
     its deficit step by step, the deficit the report leaves inside the stage
     total (:func:`_stage_cost_rows`).
 
-    - **``nw_costs``** (R$): each parcel discounted by the row's ``pv``, the
+    - **``reference_costs``** (R$): each parcel discounted by the row's ``pv``, the
       per-stage expectations summed across stages, then
       :func:`reconcile_kdollars_to_reais` -- the present value
       :func:`novomodelo_readers.read_novomodelo_cost_breakdown` reports on the
       Novomodelo side. Categories below 0.01 R$ are excluded, mirroring
       ``newave_readers.read_pmo_cost_breakdown`` and Novomodelo's own floor.
-    - **``nw_sin`` rows** (10^6 R$): the nominal per-stage expectations as
+    - **``reference_sin`` rows** (10^6 R$): the nominal per-stage expectations as
       ``COPER``/``CUSTO_FUTURO``/``CTERM`` rows, ``stage`` kept 1-based (the
-      consuming charts subtract ``nw_offset``).
+      consuming charts subtract ``reference_offset``).
 
     On a deck with GNL plants (*gnl*) both are on DECOMP's decision basis
-    (:func:`_stage_cost_rows`): ``nw_costs`` splits the thermal cost into
+    (:func:`_stage_cost_rows`): ``reference_costs`` splits the thermal cost into
     ``TERMICA SEM GNL`` and ``GNL COMANDADO``, and ``COPER``/``CTERM`` move GNL
     to its commitment stage. Without GNL plants, or without either GNL
     report, the thermal cost is the report's ``GERACAO TERMICA``.
@@ -1461,11 +1462,11 @@ def _cost_frames(
     thermal_labels = (
         _DELIVERY_THERMAL_LABELS if gnl_costs is None else _DECISION_THERMAL_LABELS
     )
-    nw_costs: dict[str, float] = {}
+    reference_costs: dict[str, float] = {}
     for label, *columns in (*thermal_labels, *_NW_COST_LABELS):
         value = reconcile_kdollars_to_reais(sum(totals[c] for c in columns))
         if abs(value) > 0.01:
-            nw_costs[label] = value
+            reference_costs[label] = value
 
     export_minimum = reconcile_kdollars_to_reais(totals["contrato_exportacao_minimo"])
     if export_minimum > 0.01:
@@ -1504,11 +1505,11 @@ def _cost_frames(
             value_name="value",
         )
         .with_columns(
-            pl.lit(0).cast(pl.Int64).alias("newave_code"),
+            pl.lit(0).cast(pl.Int64).alias("reference_code"),
             pl.col("estagio").cast(pl.Int64).alias("stage"),
             (pl.col("value") * k_to_r6).cast(pl.Float64).alias("value"),
         )
-        .select("newave_code", "stage", "variable", "value")
+        .select("reference_code", "stage", "variable", "value")
         .sort("stage", "variable")
     )
 
@@ -1517,19 +1518,21 @@ def _cost_frames(
         if gnl_costs is None
         else reconcile_kdollars_to_reais(totals["gnl_entregue"])
     )
-    return _DecompCostFrames(nw_costs, nw_sin_rows, gnl_delivered)
+    return _DecompCostFrames(reference_costs, nw_sin_rows, gnl_delivered)
 
 
-def _union_cost_rows(nw_sin: pl.DataFrame, cost_rows: pl.DataFrame) -> pl.DataFrame:
-    """Add :func:`_cost_frames`'s cost rows beside ``nw_sin``'s EARM/ENA rows,
+def _union_cost_rows(
+    reference_sin: pl.DataFrame, cost_rows: pl.DataFrame
+) -> pl.DataFrame:
+    """Add :func:`_cost_frames`'s cost rows beside ``reference_sin``'s EARM/ENA rows,
     never over them. A columnless frame (the dataclass default
     ``pl.DataFrame()``) cannot be concatenated with a typed one, so it counts
     as nothing to add."""
-    if not nw_sin.columns:
+    if not reference_sin.columns:
         return cost_rows
     if not cost_rows.columns:
-        return nw_sin
-    return pl.concat([nw_sin, cost_rows], how="vertical", rechunk=True)
+        return reference_sin
+    return pl.concat([reference_sin, cost_rows], how="vertical", rechunk=True)
 
 
 # --- Performance tab timing metadata ---
@@ -1544,7 +1547,7 @@ _DECOMP_TIM_PHASE_MAP: dict[str, str] = {
 
 
 def _decomp_tim_stages(decomp_dir: Path) -> dict[str, float]:
-    """``nw_tim_stages``: DECOMP phase seconds under the
+    """``reference_tim_stages``: DECOMP phase seconds under the
     :data:`_DECOMP_TIM_PHASE_MAP` keys, ``0.0`` for a phase ``decomp.tim``
     lacks; ``{}`` without a readable ``decomp.tim``."""
     try:
@@ -1580,7 +1583,7 @@ _DECOMP_TIM_ITERATIONS_SCHEMA: dict[str, type[pl.DataType]] = {
 
 
 def _decomp_tim_iterations(decomp_dir: Path) -> pl.DataFrame:
-    """``nw_tim_iterations``: ``relato.convergencia``'s per-iteration seconds,
+    """``reference_tim_iterations``: ``relato.convergencia``'s per-iteration seconds,
     empty without a readable relato."""
     empty = pl.DataFrame(schema=_DECOMP_TIM_ITERATIONS_SCHEMA)
     try:
@@ -1622,7 +1625,7 @@ def _map_entities(
 ) -> tuple[pl.DataFrame, list[int]]:
     """Translate source codes to Novomodelo ids; report the codes with no mapping.
 
-    The source code stays as ``newave_code``, the shared field for the
+    The source code stays as ``reference_code``, the shared field for the
     reference model's code, not a NEWAVE one.
     """
     codes = {int(c) for c in frame[code_column].unique()}
@@ -1632,7 +1635,7 @@ def _map_entities(
             pl.col(code_column)
             .map_elements(lambda c: mapping.get(int(c)), return_dtype=pl.Int64)
             .alias("entity_id"),
-            pl.col(code_column).cast(pl.Int64).alias("newave_code"),
+            pl.col(code_column).cast(pl.Int64).alias("reference_code"),
             # Stage ids are 0-based in Novomodelo and 1-based in the source deck.
             (pl.col("estagio").cast(pl.Int64) - 1).alias("stage_id"),
         )
@@ -1763,9 +1766,9 @@ class _AlignedDecompFrames:
     bus_names: dict[int, str]
     unmapped: dict[str, list[int]]
     # Defaulted for fixtures that build this without the Energy Balance frames.
-    nw_market: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_market: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
 
 
 def _read_aligned_frames(
@@ -1808,7 +1811,7 @@ def _read_aligned_frames(
             )
             for stage_index, values in carga_ande.items()
         }
-    nw_market, nw_net_load, nw_sin = _energy_balance_frames(
+    reference_market, reference_net_load, reference_sin = _energy_balance_frames(
         decomp_dir,
         bus_codes,
         stage_hours={stage.index + 1: stage.total_hours for stage in calendar},
@@ -1850,9 +1853,9 @@ def _read_aligned_frames(
             "thermal": unmapped_thermal,
             "bus": unmapped_bus,
         },
-        nw_market=nw_market,
-        nw_net_load=nw_net_load,
-        nw_sin=nw_sin,
+        reference_market=reference_market,
+        reference_net_load=reference_net_load,
+        reference_sin=reference_sin,
     )
 
 
@@ -2005,7 +2008,7 @@ def _ree_result_comparisons(
 
     The DECOMP side is :func:`_decomp_ree_frame`, the Novomodelo side
     :func:`_novomodelo_ree_energies` with ENA over each stage's *stage_hours*
-    (one month without them). ``newave_code`` and ``novomodelo_id`` are both
+    (one month without them). ``reference_code`` and ``novomodelo_id`` are both
     the ``codigo_ree``: Novomodelo has no REE id of its own.
 
     A missing or unreadable membership table, ``dec_oper_ree`` table or deck
@@ -2081,11 +2084,11 @@ def _ree_result_comparisons(
                 ResultComparison(
                     entity_type="ree",
                     entity_name=names.get(ree_code, ""),
-                    newave_code=ree_code,
+                    reference_code=ree_code,
                     novomodelo_id=ree_code,
                     stage=int(row["stage_id"]),
                     variable=variable,
-                    newave_value=nw_value,
+                    reference_value=nw_value,
                     novomodelo_value=novomodelo_value,
                     abs_diff=abs_diff,
                     rel_diff=rel_diff,
@@ -2262,11 +2265,11 @@ def _evaporation_result_comparisons(
             ResultComparison(
                 entity_type="hydro",
                 entity_name=names.get(entity_id, ""),
-                newave_code=int(row["newave_code"]),
+                reference_code=int(row["reference_code"]),
                 novomodelo_id=entity_id,
                 stage=stage,
                 variable="evaporation_m3s",
-                newave_value=nw_value,
+                reference_value=nw_value,
                 novomodelo_value=novomodelo_value,
                 abs_diff=abs_diff,
                 rel_diff=rel_diff,
@@ -2719,12 +2722,12 @@ def _aligned_result_comparisons(
 class _OverviewCostFields(TypedDict):
     """The Overview tab's cost fields of
     :class:`~novomodelo_bridge.comparators.model.PercentileData`, plus the
-    ``nw_sin`` frame their per-stage rows are unioned onto."""
+    ``reference_sin`` frame their per-stage rows are unioned onto."""
 
-    nw_costs: dict[str, float]
+    reference_costs: dict[str, float]
     novomodelo_costs: dict[str, float]
     novomodelo_stage_costs: pl.DataFrame
-    nw_sin: pl.DataFrame
+    reference_sin: pl.DataFrame
     gnl_delivered: dict[str, float]
 
 
@@ -2733,12 +2736,12 @@ def _overview_cost_fields(
     id_map: DecompIdMap,
     decomp_dir: Path,
     novomodelo_output_dir: Path,
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
 ) -> _OverviewCostFields:
     """Both models' cost breakdowns and Novomodelo's per-stage costs.
 
     The DECOMP per-stage ``COPER``/``CUSTO_FUTURO``/``CTERM`` rows are unioned
-    onto *nw_sin*'s EARM/ENA rows via :func:`_union_cost_rows`. On a deck with
+    onto *reference_sin*'s EARM/ENA rows via :func:`_union_cost_rows`. On a deck with
     GNL plants, ``gnl_delivered`` holds each model's GNL delivered in the
     study, under ``reference`` and ``novomodelo``.
     """
@@ -2761,7 +2764,9 @@ def _overview_cost_fields(
         if id_map.bus_id(code) in by_bus
     }
     gnl = is_gnl_enabled(case.dadgnl)
-    nw_costs, nw_cost_rows, reference_gnl = _cost_frames(decomp_dir, by_code, gnl=gnl)
+    reference_costs, nw_cost_rows, reference_gnl = _cost_frames(
+        decomp_dir, by_code, gnl=gnl
+    )
     gnl_delivered: dict[str, float] = {}
     if reference_gnl is not None:
         gnl_delivered["reference"] = reference_gnl
@@ -2773,14 +2778,14 @@ def _overview_cost_fields(
             gnl_delivered["novomodelo"] = novomodelo_gnl
     return {
         "gnl_delivered": gnl_delivered,
-        "nw_costs": nw_costs,
+        "reference_costs": reference_costs,
         "novomodelo_costs": novomodelo_readers.read_novomodelo_cost_breakdown(
             novomodelo_output_dir
         ),
         "novomodelo_stage_costs": novomodelo_readers.read_novomodelo_stage_costs(
             novomodelo_output_dir
         ),
-        "nw_sin": _union_cost_rows(nw_sin, nw_cost_rows),
+        "reference_sin": _union_cost_rows(reference_sin, nw_cost_rows),
     }
 
 
@@ -2788,9 +2793,9 @@ class _PerformanceFields(TypedDict):
     """The Performance tab's timing fields of
     :class:`~novomodelo_bridge.comparators.model.PercentileData`."""
 
-    nw_tim_iterations: pl.DataFrame
-    nw_tim_stages: dict[str, float]
-    nw_max_stage: int | None
+    reference_tim_iterations: pl.DataFrame
+    reference_tim_stages: dict[str, float]
+    reference_max_stage: int | None
     novomodelo_training_seconds: float
     novomodelo_iteration_timing: pl.DataFrame
 
@@ -2801,10 +2806,10 @@ def _performance_fields(
     """Both models' wall-clock timings, with no fabricated DECOMP
     forward/backward split."""
     return {
-        "nw_tim_stages": _decomp_tim_stages(decomp_dir),
-        "nw_tim_iterations": _decomp_tim_iterations(decomp_dir),
+        "reference_tim_stages": _decomp_tim_stages(decomp_dir),
+        "reference_tim_iterations": _decomp_tim_iterations(decomp_dir),
         # Doubles as the Constraints tab's stage clamp.
-        "nw_max_stage": _decomp_max_stage(aligned),
+        "reference_max_stage": _decomp_max_stage(aligned),
         "novomodelo_training_seconds": (
             novomodelo_readers.read_novomodelo_training_duration(novomodelo_output_dir)
         ),
@@ -2820,7 +2825,7 @@ class _GenericConstraintFields(TypedDict):
 
     gc_constraints: list[dict]
     gc_bounds: pl.DataFrame
-    gc_lhs_newave: pl.DataFrame
+    gc_lhs_reference: pl.DataFrame
     gc_lhs_novomodelo: pl.DataFrame
 
 
@@ -2853,7 +2858,7 @@ def _generic_constraint_fields(
     return {
         "gc_constraints": gc_constraints,
         "gc_bounds": stage_bounds_novomodelo(gc_resolved, novomodelo_output_dir),
-        "gc_lhs_newave": gc_lhs_nw,
+        "gc_lhs_reference": gc_lhs_nw,
         "gc_lhs_novomodelo": gc_lhs_cb,
     }
 
@@ -2863,7 +2868,7 @@ class _VerbatimReadFields(TypedDict):
     passed through unchanged from a single reader each."""
 
     bus: pl.DataFrame
-    nw_convergence: pl.DataFrame
+    reference_convergence: pl.DataFrame
     novomodelo_convergence: pl.DataFrame
     bus_aggregates: pl.DataFrame
     novomodelo_bus_meta: dict[int, dict]
@@ -2886,7 +2891,7 @@ def _verbatim_read_fields(
         "bus": novomodelo_readers.read_novomodelo_bus_percentiles(
             novomodelo_output_dir
         ),
-        "nw_convergence": _decomp_convergence_frame(decomp_dir),
+        "reference_convergence": _decomp_convergence_frame(decomp_dir),
         "novomodelo_convergence": novomodelo_readers.read_novomodelo_convergence(
             novomodelo_output_dir
         ),
@@ -2971,7 +2976,7 @@ def build_decomp_dataset(
     results = merge_shared_plant_buses(results, novomodelo_output_dir)
 
     cost_fields = _overview_cost_fields(
-        case, id_map, decomp_dir, novomodelo_output_dir, aligned.nw_sin
+        case, id_map, decomp_dir, novomodelo_output_dir, aligned.reference_sin
     )
     performance_fields = _performance_fields(decomp_dir, novomodelo_output_dir, aligned)
     novomodelo_hydro_meta = _merge_hydro_bus_ids(
@@ -3014,19 +3019,19 @@ def build_decomp_dataset(
     )
 
     pct = PercentileData(
-        nw_bus_names=aligned.bus_names,
-        nw_hydro_names=aligned.hydro_names,
-        nw_market=aligned.nw_market,
-        nw_net_load=aligned.nw_net_load,
+        reference_bus_names=aligned.bus_names,
+        reference_hydro_names=aligned.hydro_names,
+        reference_market=aligned.reference_market,
+        reference_net_load=aligned.reference_net_load,
         # DECOMP's estagio is 1-based from the deck's first stage: fixed, not
         # derived from the data.
-        nw_offset=1,
+        reference_offset=1,
         line_bounds=line_bounds,
         line_meta=line_meta,
         novomodelo_hydro_meta=novomodelo_hydro_meta,
         # DECOMP has no withdrawal/evaporation-slack analog, so the slack charts
         # show Novomodelo alone.
-        nw_hydro_slacks=pl.DataFrame(),
+        reference_hydro_slacks=pl.DataFrame(),
         # DECOMP ships no pmo.dat, so the static productivity table has no
         # counterpart; realized productivity travels as ``results`` rows.
         productivity_detail=pl.DataFrame(),
@@ -3036,7 +3041,7 @@ def build_decomp_dataset(
         **operating_point_fields(operating_points),
         **constraint_fields,
     )
-    dataset = build_results_dataset(results, pct, tolerance)
+    dataset = build_results_dataset(results, pct, tolerance, DECOMP_SOURCES)
     unmapped: dict[str, list[int] | list[list[int]]] = {
         level: [int(code) for code in codes]
         for level, codes in aligned.unmapped.items()

@@ -23,7 +23,7 @@ import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts.names import ChartNames
-from novomodelo_bridge.comparators.dataset import ComparisonDataset
+from novomodelo_bridge.comparators.dataset import VERSION_SOURCES, ComparisonDataset
 from novomodelo_bridge.comparators.html_report import COMPARISON_TABS
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.report_builder import build_comparison_tabs
@@ -131,7 +131,7 @@ def _item(
 
 
 def _dataset_with(facts: VersionFacts) -> ComparisonDataset:
-    dataset = build_results_dataset([], PercentileData(), _TOLERANCE)
+    dataset = build_results_dataset([], PercentileData(), _TOLERANCE, VERSION_SOURCES)
     dataset.metadata[METADATA_KEY] = facts.to_dict()
     return dataset
 
@@ -266,7 +266,9 @@ class TestNotice:
             _tabs_of(_facts(unavailable=[_item("not-a-section")]))
 
     def test_a_dataset_without_a_facts_record_raises_type_error(self) -> None:
-        dataset = build_results_dataset([], PercentileData(), _TOLERANCE)
+        dataset = build_results_dataset(
+            [], PercentileData(), _TOLERANCE, VERSION_SOURCES
+        )
 
         with pytest.raises(TypeError):
             version_report_tabs(dataset)

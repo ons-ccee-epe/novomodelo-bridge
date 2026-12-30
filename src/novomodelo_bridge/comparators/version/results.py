@@ -2,8 +2,8 @@
 
 :func:`build_version_dataset` reads the two outputs, decides which sections both
 support and builds the judged rows and the render inputs of the sections that
-are available. The baseline fills the ``newave_*`` row fields and the ``nw_*``
-render slots, whichever two runs are compared; the candidate fills every other
+are available. The baseline fills the ``reference_*`` row fields and render
+slots, whichever two runs are compared; the candidate fills every other
 render input.
 
 Failures propagate in a fixed order that is part of the exit-code contract: the
@@ -23,7 +23,7 @@ from typing import Any, cast
 import polars as pl
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
-from novomodelo_bridge.comparators.dataset import ComparisonDataset
+from novomodelo_bridge.comparators.dataset import VERSION_SOURCES, ComparisonDataset
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.operating_points import (
     OperatingPointComparison,
@@ -77,6 +77,11 @@ from novomodelo_bridge.comparators.version.operation import (
     operation_rows,
     operation_variables,
     read_operation_frames,
+    reversed_line_ids,
+)
+from novomodelo_bridge.comparators.version.percentiles import (
+    in_candidate_direction,
+    on_candidate_ids,
 )
 from novomodelo_bridge.comparators.version.production import fpha_surface_comparison
 from novomodelo_bridge.comparators.version.requirements import (
@@ -253,6 +258,46 @@ def _bus_meta(
     }
 
 
+def _percentile_frames(
+    side: SideInputs, sections: Mapping[str, SectionAvailability]
+) -> dict[str, pl.DataFrame]:
+    """One side's percentile bands by entity type, each read only when its
+    section is available."""
+    output_dir = side.output_dir
+    frames: dict[str, pl.DataFrame] = {}
+    with side_tagged(side.side):
+        if sections[HYDRO].available:
+            frames["hydro"] = read_novomodelo_hydro_percentiles(output_dir)
+        if "generation_mw" in sections[THERMAL].variables:
+            frames["thermal"] = read_novomodelo_thermal_percentiles(output_dir)
+        if sections[BUS].variables:
+            frames["bus"] = read_novomodelo_bus_percentiles(
+                output_dir, include_net_import=sections[BUS_NET_IMPORT].available
+            )
+        if "net_flow_mw" in sections[LINE].variables:
+            frames["line"] = read_novomodelo_line_percentiles(output_dir)
+    return frames
+
+
+def _baseline_percentiles(
+    baseline: SideInputs,
+    candidate: SideInputs,
+    sections: Mapping[str, SectionAvailability],
+    alignments: Mapping[str, NameAlignment],
+) -> dict[str, pl.DataFrame]:
+    """The ``reference_*`` percentile fields: the baseline's bands of the paired
+    entities, on the candidate's ids and line directions."""
+    fields: dict[str, pl.DataFrame] = {}
+    for entity_type, frame in _percentile_frames(baseline, sections).items():
+        pairs = alignments[entity_type].pairs
+        if entity_type == "line":
+            frame = in_candidate_direction(
+                frame, reversed_line_ids(baseline, candidate, pairs)
+            )
+        fields[f"reference_{entity_type}"] = on_candidate_ids(frame, pairs)
+    return fields
+
+
 def _candidate_render(
     candidate: SideInputs,
     sections: Mapping[str, SectionAvailability],
@@ -267,6 +312,7 @@ def _candidate_render(
         "novomodelo_convergence": frames.convergence,
         "novomodelo_iteration_timing": frames.iteration_timing,
         "novomodelo_training_seconds": frames.training_seconds,
+        **_percentile_frames(candidate, sections),
     }
     hydro = sections[HYDRO].available
     thermal = "generation_mw" in sections[THERMAL].variables
@@ -283,22 +329,15 @@ def _candidate_render(
             )
         if hydro:
             fields["novomodelo_hydro_means"] = frames.hydro_means
-            fields["hydro"] = read_novomodelo_hydro_percentiles(output_dir)
         if thermal:
             fields["novomodelo_thermal_means"] = frames.thermal_means
-            fields["thermal"] = read_novomodelo_thermal_percentiles(output_dir)
         if hydro or thermal:
             bounds = read_novomodelo_plant_bounds(output_dir)
             if hydro:
                 fields["novomodelo_hydro_bounds"] = bounds.hydro
             if thermal:
                 fields["novomodelo_thermal_bounds"] = bounds.thermal
-        if sections[BUS].variables:
-            fields["bus"] = read_novomodelo_bus_percentiles(
-                output_dir, include_net_import=sections[BUS_NET_IMPORT].available
-            )
         if "net_flow_mw" in sections[LINE].variables:
-            fields["line"] = read_novomodelo_line_percentiles(output_dir)
             fields["line_meta"] = lines
         if sections[LINE_LIMITS].available:
             fields["line_bounds"] = read_novomodelo_stage_line_bounds(output_dir, lines)
@@ -315,7 +354,7 @@ def _constraint_fields(constraints: ConstraintComparison | None) -> dict[str, An
     return {
         "gc_constraints": constraints.gc_constraints,
         "gc_bounds": constraints.gc_bounds,
-        "gc_lhs_newave": constraints.gc_lhs_newave,
+        "gc_lhs_reference": constraints.gc_lhs_reference,
         "gc_lhs_novomodelo": constraints.gc_lhs_novomodelo,
     }
 
@@ -459,13 +498,14 @@ def build_version_dataset(
     percentiles = PercentileData(
         **slots,
         **_candidate_render(candidate, sections, candidate_frames),
+        **_baseline_percentiles(baseline, candidate, sections, alignments),
         **_constraint_fields(constraints),
         **_production(baseline, candidate, sections, alignments["hydro"], stages),
-        nw_offset=0,
-        nw_max_stage=max_stage,
+        reference_offset=0,
+        reference_max_stage=max_stage,
     )
 
-    dataset = build_results_dataset(rows, percentiles, tolerance)
+    dataset = build_results_dataset(rows, percentiles, tolerance, VERSION_SOURCES)
     dataset.metadata[METADATA_KEY] = build_facts(
         baseline,
         candidate,

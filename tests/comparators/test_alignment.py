@@ -154,12 +154,14 @@ class TestBuildEntityAlignment:
 
         alignment = build_entity_alignment(id_map, case, lines_json)
 
-        assert {(h.newave_code, h.novomodelo_id, h.name) for h in alignment.hydros} == {
+        assert {
+            (h.reference_code, h.novomodelo_id, h.name) for h in alignment.hydros
+        } == {
             (10, 10, "HYDRO A"),
             (20, 20, "HYDRO B"),
         }
         assert {
-            (t.newave_code, t.novomodelo_id, t.name) for t in alignment.thermals
+            (t.reference_code, t.novomodelo_id, t.name) for t in alignment.thermals
         } == {(100, 100, "THERM A")}
         assert len(alignment.lines) == 1
         line = alignment.lines[0]
@@ -221,5 +223,5 @@ class TestBuildEntityAlignment:
 
         alignment = build_entity_alignment(id_map, case, lines_json=[])
 
-        assert [h.newave_code for h in alignment.hydros] == [10]
-        assert [t.newave_code for t in alignment.thermals] == [100]
+        assert [h.reference_code for h in alignment.hydros] == [10]
+        assert [t.reference_code for t in alignment.thermals] == [100]

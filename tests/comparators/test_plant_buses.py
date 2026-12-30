@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
 from novomodelo_bridge.comparators.plant_buses import (
     SharedPlantGroup,
@@ -79,11 +80,11 @@ def _row(
         entity_name=_BUS_NAMES[entity_id]
         if entity_type == "bus"
         else f"line {entity_id}",
-        newave_code=entity_id + 1,
+        reference_code=entity_id + 1,
         novomodelo_id=entity_id,
         stage=stage,
         variable=variable,
-        newave_value=ref,
+        reference_value=ref,
         novomodelo_value=novomodelo,
         abs_diff=diff,
         rel_diff=diff / abs(ref) if ref else None,
@@ -141,8 +142,8 @@ class TestMergeSharedPlantBuses:
             ("bus", "SE+IV", "net_import_mw"),
         ]
         group = merged[-1]
-        assert (group.novomodelo_id, group.newave_code, group.stage) == (SE, 1, 0)
-        assert (group.newave_value, group.novomodelo_value) == (-600.0, -600.0)
+        assert (group.novomodelo_id, group.reference_code, group.stage) == (SE, 1, 0)
+        assert (group.reference_value, group.novomodelo_value) == (-600.0, -600.0)
         (warning,) = found
         assert (warning.code, warning.severity) == (
             "buses-share-plant",
@@ -156,7 +157,7 @@ class TestMergeSharedPlantBuses:
         with dx.collect():
             merged = merge_shared_plant_buses(_two_placements(), output)
 
-        dataset = build_results_dataset(merged, PercentileData(), 0.05)
+        dataset = build_results_dataset(merged, PercentileData(), 0.05, NEWAVE_SOURCES)
         verdict = build_compare_verdict(dataset)
 
         gaps = {row["variable"]: row["gap"] for row in dataset.summary.to_dicts()}
@@ -181,7 +182,7 @@ class TestMergeSharedPlantBuses:
 
         group = merged[-1]
         assert group.entity_name == "SE+IV"
-        assert (group.newave_value, group.novomodelo_value) == (-600.0, -600.0)
+        assert (group.reference_value, group.novomodelo_value) == (-600.0, -600.0)
         assert merged[0].variable == TIED_NET_FLOW
 
     def test_a_stage_missing_a_boundary_line_has_no_group_row(

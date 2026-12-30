@@ -8,8 +8,8 @@ from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.constraints import ResolvedBound
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.ui.html.plotly import facet_grid
@@ -18,7 +18,7 @@ from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
 def constraints_comparison_chart(
     constraints: list[dict],
-    lhs_newave: pl.DataFrame,
+    lhs_reference: pl.DataFrame,
     lhs_novomodelo: pl.DataFrame,
     bound_by_constraint: dict[int, dict[int, ResolvedBound]],
     reference_label: str = "NEWAVE",
@@ -38,7 +38,7 @@ def constraints_comparison_chart(
     ----------
     constraints:
         Constraint dicts loaded from ``generic_constraints.json``.
-    lhs_newave, lhs_novomodelo:
+    lhs_reference, lhs_novomodelo:
         DataFrames with columns ``constraint_id``, ``stage_id``,
         ``lhs_value``.
     bound_by_constraint:
@@ -59,8 +59,8 @@ def constraints_comparison_chart(
     # Index by id for fast lookup.
     nw_by_cid: dict[int, dict[int, float]] = {}
     cb_by_cid: dict[int, dict[int, float]] = {}
-    if not lhs_newave.is_empty():
-        for r in lhs_newave.iter_rows(named=True):
+    if not lhs_reference.is_empty():
+        for r in lhs_reference.iter_rows(named=True):
             nw_by_cid.setdefault(int(r["constraint_id"]), {})[int(r["stage_id"])] = (
                 float(r["lhs_value"])
             )
@@ -144,7 +144,7 @@ def constraints_comparison_chart(
                     "name": f"{reference_label} {names.constraint_lhs}",
                     "type": "scatter",
                     "mode": "lines",
-                    "line": {"color": COLOR_NEWAVE, "width": 2},
+                    "line": {"color": COLOR_REFERENCE, "width": 2},
                     "xaxis": xa,
                     "yaxis": ya,
                     "legendgroup": "nw",

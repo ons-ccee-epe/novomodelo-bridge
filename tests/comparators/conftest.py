@@ -82,7 +82,7 @@ def _aligned_fixture() -> _AlignedDecompFrames:
     source_hydro = pl.DataFrame(
         {
             "entity_id": [10, 20],
-            "newave_code": [10, 20],
+            "reference_code": [10, 20],
             "stage_id": [0, 0],
             "geracao_MW": [120.0, 60.0],
             "vazao_turbinada_m3s": [80.0, 40.0],
@@ -105,7 +105,7 @@ def _aligned_fixture() -> _AlignedDecompFrames:
     source_thermal = pl.DataFrame(
         {
             "entity_id": [5],
-            "newave_code": [5],
+            "reference_code": [5],
             "stage_id": [0],
             "geracao_MW": [30.0],
         }
@@ -116,7 +116,7 @@ def _aligned_fixture() -> _AlignedDecompFrames:
     source_bus = pl.DataFrame(
         {
             "entity_id": [1],
-            "newave_code": [1],
+            "reference_code": [1],
             "stage_id": [0],
             "deficit_MW": [0.0],
             "cmo": [45.0],
@@ -142,32 +142,35 @@ def _aligned_fixture() -> _AlignedDecompFrames:
 def _balance_fixture() -> _AlignedDecompFrames:
     """``_aligned_fixture`` extended with the Energy Balance
     reference frames, keyed to the same bus (novomodelo id 1, name "SE")."""
-    nw_market = pl.DataFrame(
+    reference_market = pl.DataFrame(
         {
-            "newave_code": [1, 1, 1],
+            "reference_code": [1, 1, 1],
             "stage": [1, 1, 1],
             "variable": ["GHTOT", "GTERM", "DEFT"],
             "value": [600.0, 250.0, 0.0],
         }
     )
-    nw_net_load = pl.DataFrame(
+    reference_net_load = pl.DataFrame(
         {
-            "newave_code": [1],
+            "reference_code": [1],
             "stage": [1],
             "variable": ["NET_LOAD"],
             "value": [950.0],
         }
     )
-    nw_sin = pl.DataFrame(
+    reference_sin = pl.DataFrame(
         {
-            "newave_code": [0, 0],
+            "reference_code": [0, 0],
             "stage": [1, 1],
             "variable": ["EARMF", "ENA"],
             "value": [7000.0, 1600.0],
         }
     )
     return dataclasses.replace(
-        _aligned_fixture(), nw_market=nw_market, nw_net_load=nw_net_load, nw_sin=nw_sin
+        _aligned_fixture(),
+        reference_market=reference_market,
+        reference_net_load=reference_net_load,
+        reference_sin=reference_sin,
     )
 
 

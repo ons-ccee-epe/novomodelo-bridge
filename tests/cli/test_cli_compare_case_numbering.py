@@ -121,9 +121,8 @@ def _with_deck_codes(comparison: pl.DataFrame, numbering: _Numbering) -> pl.Data
 
 
 def _paired_rows(comparison: pl.DataFrame) -> set[tuple[str, str]]:
-    """The entities the report holds a source-model value for, which both
-    tracks' reports label ``newave``."""
-    sources = comparison.filter(pl.col("source") == "newave")
+    """The entities the report holds a source-model value for."""
+    sources = comparison.filter(pl.col("source").is_in(["newave", "decomp"]))
     return set(sources.select("entity_type", "entity_name").unique().iter_rows())
 
 

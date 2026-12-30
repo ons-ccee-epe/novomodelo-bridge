@@ -43,10 +43,10 @@ _NEWAVE_KINDS = STORAGE_KINDS | frozenset(
 def evaluate_lhs_newave(
     resolved: ResolvedGenericConstraints,
     nw_hydro_df: pl.DataFrame,
-    nw_line_means: pl.DataFrame,
+    reference_line_means: pl.DataFrame,
     alignment: EntityAlignment,
     id_map: NewaveIdMap,
-    nw_offset: int,
+    reference_offset: int,
 ) -> pl.DataFrame:
     """Evaluate each constraint's LHS from the source model simulation outputs.
 
@@ -70,10 +70,10 @@ def evaluate_lhs_newave(
         The case's resolved generic constraints.
     nw_hydro_df:
         Output of :func:`novomodelo_bridge.comparators.newave.readers.read_medias_hydro`.
-        Columns ``newave_code`` (Int64), ``stage`` (Int64, 1-based as in
+        Columns ``reference_code`` (Int64), ``stage`` (Int64, 1-based as in
         MEDIAS — Sep-start studies use 9 for the first stage),
         ``variable`` (Utf8), ``value`` (Float64).
-    nw_line_means:
+    reference_line_means:
         Output of
         :func:`novomodelo_bridge.comparators.newave.readers.read_nwlistop_intercambio`.
         One row per directional pair × stage.  We map each Novomodelo line to
@@ -85,7 +85,7 @@ def evaluate_lhs_newave(
         newave_para) mappings and the ``reversed`` flag.
     id_map:
         Used to translate Novomodelo hydro IDs back to the source model plant codes.
-    nw_offset:
+    reference_offset:
         MEDIAS stage offset (e.g. 9 for a September-start study).  Used to convert the
         source model 1-based MEDIAS stages to Novomodelo 0-based.
 
@@ -112,13 +112,13 @@ def evaluate_lhs_newave(
     if not nw_hydro_df.is_empty():
         ghiduh = nw_hydro_df.filter(pl.col("variable") == "GHIDUH")
         for row in ghiduh.iter_rows(named=True):
-            nw_code = int(row["newave_code"])
+            nw_code = int(row["reference_code"])
             try:
                 novomodelo_id = id_map.hydro_id(nw_code)
             except KeyError:
                 # Skip plants that are not in the LP (e.g. FICT, NE/NC).
                 continue
-            stage_0based = int(row["stage"]) - nw_offset
+            stage_0based = int(row["stage"]) - reference_offset
             if stage_0based < 0:
                 continue
             hydro_gen[(novomodelo_id, stage_0based)] = float(row["value"])
@@ -128,12 +128,12 @@ def evaluate_lhs_newave(
     if not nw_hydro_df.is_empty():
         varmuh = nw_hydro_df.filter(pl.col("variable") == "VARMUH")
         for row in varmuh.iter_rows(named=True):
-            nw_code = int(row["newave_code"])
+            nw_code = int(row["reference_code"])
             try:
                 novomodelo_id = id_map.hydro_id(nw_code)
             except KeyError:
                 continue
-            stage_0based = int(row["stage"]) - nw_offset
+            stage_0based = int(row["stage"]) - reference_offset
             if stage_0based < 0:
                 continue
             hydro_storage[(novomodelo_id, stage_0based)] = float(row["value"])
@@ -144,12 +144,12 @@ def evaluate_lhs_newave(
     # construction.  NWLISTOP rows for the opposite (para, de) ordering carry the
     # opposite sign, so they are negated.
     line_flow: dict[tuple[int, int], float] = {}
-    if not nw_line_means.is_empty() and alignment.lines:
+    if not reference_line_means.is_empty() and alignment.lines:
         # Build (de, para, stage_0based) -> value for both directions.
         # NWLISTOP files are per (de, para) ordered pair; if our alignment
         # uses the opposite ordering we negate.
-        df = nw_line_means.with_columns(
-            (pl.col("stage") - nw_offset).cast(pl.Int64).alias("stage_0based")
+        df = reference_line_means.with_columns(
+            (pl.col("stage") - reference_offset).cast(pl.Int64).alias("stage_0based")
         ).filter(pl.col("stage_0based") >= 0)
         nw_by_pair: dict[tuple[int, int, int], float] = {}
         for row in df.iter_rows(named=True):

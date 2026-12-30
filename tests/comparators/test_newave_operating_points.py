@@ -68,7 +68,7 @@ def _blocks(
     return pl.DataFrame(
         [
             {
-                "newave_code": code,
+                "reference_code": code,
                 "stage": stage,
                 "scenario": 0,
                 "block": block,
@@ -93,7 +93,7 @@ def _storage() -> pl.DataFrame:
     return pl.DataFrame(
         [
             {
-                "newave_code": code,
+                "reference_code": code,
                 "stage": stage,
                 "scenario": 0,
                 "useful_storage_final_hm3": final[stage],
@@ -125,7 +125,7 @@ def _source_planes(case: NewaveCase, codes: tuple[int, ...]) -> pl.DataFrame:
     return pl.DataFrame(
         [
             {
-                "newave_code": code,
+                "reference_code": code,
                 "periodo": first + stage,
                 "plane_id": plane,
                 "fator_correcao": 1.0,
@@ -148,7 +148,7 @@ def _grid(case: NewaveCase, codes: tuple[int, ...]) -> pl.DataFrame:
     return pl.DataFrame(
         [
             {
-                "newave_code": code,
+                "reference_code": code,
                 "periodo": first + stage,
                 "v_min_hm3": float(cadastro.loc[code, "volume_minimo"]),
                 "v_max_hm3": float(cadastro.loc[code, "volume_maximo"]),

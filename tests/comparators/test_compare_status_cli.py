@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from novomodelo_bridge.cli import app
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.dataset import (
+    NEWAVE_SOURCES,
     SUMMARY_SCHEMA,
     TIDY_SCHEMA,
     ComparisonDataset,
@@ -32,21 +33,21 @@ def _newave_dataset(*, all_close: bool) -> ComparisonDataset:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=100.0 if all_close else 110.0,
             abs_diff=0.0 if all_close else 10.0,
             rel_diff=0.0 if all_close else 0.1,
         ),
     ]
-    return build_results_dataset(results, PercentileData(), 0.05)
+    return build_results_dataset(results, PercentileData(), 0.05, NEWAVE_SOURCES)
 
 
 def _empty_newave_dataset() -> ComparisonDataset:
-    return build_results_dataset([], PercentileData(), 0.05)
+    return build_results_dataset([], PercentileData(), 0.05, NEWAVE_SOURCES)
 
 
 def _decomp_dataset(*, all_close: bool) -> ComparisonDataset:
@@ -60,6 +61,7 @@ def _decomp_dataset(*, all_close: bool) -> ComparisonDataset:
             "block": [-1, -1],
             "variable": ["generation_mw", "generation_mw"],
             "source": ["newave", "novomodelo"],
+            "statistic": ["mean", "mean"],
             "value": [100.0, 100.0 if all_close else 110.0],
         },
         schema=TIDY_SCHEMA,

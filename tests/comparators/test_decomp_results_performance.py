@@ -162,7 +162,7 @@ class TestDecompConvergenceFrame:
 
 class TestBuildDecompDatasetConvergence:
     """The Overview tab's Convergence overlay
-    (``nw_convergence``/``novomodelo_convergence``) filled by
+    (``reference_convergence``/``novomodelo_convergence``) filled by
     ``build_decomp_dataset``."""
 
     def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,7 +184,7 @@ class TestBuildDecompDatasetConvergence:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        nw_conv = dataset.render.nw_convergence
+        nw_conv = dataset.render.reference_convergence
         assert nw_conv.columns == [
             "iteration",
             "lower_bound",
@@ -255,7 +255,7 @@ class TestBuildDecompDatasetConvergence:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        nw_conv = dataset.render.nw_convergence
+        nw_conv = dataset.render.reference_convergence
         assert nw_conv.is_empty()
         assert nw_conv.columns == [
             "iteration",
@@ -288,7 +288,7 @@ class TestBuildDecompDatasetConvergence:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
         html = build_comparison_report(dataset, reference_label="DECOMP")
 
-        assert dataset.render.nw_convergence["lower_bound"].null_count() == 1
+        assert dataset.render.reference_convergence["lower_bound"].null_count() == 1
         assert "DECOMP ZINF" in html
         assert "DECOMP ZSUP" in html
 
@@ -595,7 +595,7 @@ class TestPerformanceFwdBwdSplitChartColumnGuard:
 
 class TestBuildDecompDatasetPerformance:
     """The Performance tab's timing metadata
-    (``nw_tim_stages``/``nw_tim_iterations``/``nw_max_stage``/
+    (``reference_tim_stages``/``reference_tim_iterations``/``reference_max_stage``/
     ``novomodelo_training_seconds``/``novomodelo_iteration_timing``) filled by
     ``build_decomp_dataset``."""
 
@@ -634,7 +634,7 @@ class TestBuildDecompDatasetPerformance:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        assert dataset.render.nw_tim_stages == {
+        assert dataset.render.reference_tim_stages == {
             "Tempo Total": 141.0,
             "Calculo da Politica": 130.0,
         }
@@ -646,9 +646,9 @@ class TestBuildDecompDatasetPerformance:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        nw_tim_iterations = dataset.render.nw_tim_iterations
-        assert nw_tim_iterations.columns == ["iteration", "total_seconds"]
-        assert nw_tim_iterations["total_seconds"].to_list() == pytest.approx(
+        reference_tim_iterations = dataset.render.reference_tim_iterations
+        assert reference_tim_iterations.columns == ["iteration", "total_seconds"]
+        assert reference_tim_iterations["total_seconds"].to_list() == pytest.approx(
             [12.0, 15.0, 9.0]
         )
 
@@ -673,7 +673,7 @@ class TestBuildDecompDatasetPerformance:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         # ``_aligned_fixture``'s every level is single-stage, stage_id 0.
-        assert dataset.render.nw_max_stage == 0
+        assert dataset.render.reference_max_stage == 0
 
     def test_report_renders_metric_cards_and_time_per_iteration_section(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -690,14 +690,14 @@ class TestBuildDecompDatasetPerformance:
     def test_forward_backward_split_is_novomodelo_only_no_decomp_trace_no_crash(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """The crash-guard proof: a NON-EMPTY DECOMP ``nw_tim_iterations``
+        """The crash-guard proof: a NON-EMPTY DECOMP ``reference_tim_iterations``
         (``iteration``/``total_seconds`` only, per Caveat #2) must not raise
         ``ColumnNotFoundError`` inside ``build_comparison_report`` -- the
         "Forward / Backward Split" section renders with a Novomodelo trace and no
         DECOMP forward/backward trace."""
         self._patch(monkeypatch)
         dataset = build_decomp_dataset(tmp_path, tmp_path)
-        assert not dataset.render.nw_tim_iterations.is_empty()
+        assert not dataset.render.reference_tim_iterations.is_empty()
 
         html = build_comparison_report(dataset)  # must not raise
 
@@ -727,8 +727,8 @@ class TestBuildDecompDatasetPerformance:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)  # must not raise
 
-        assert dataset.render.nw_tim_stages == {}
-        assert dataset.render.nw_tim_iterations.is_empty()
+        assert dataset.render.reference_tim_stages == {}
+        assert dataset.render.reference_tim_iterations.is_empty()
 
         html = build_comparison_report(dataset)  # must not raise either
         assert "Plotly.newPlot" in html

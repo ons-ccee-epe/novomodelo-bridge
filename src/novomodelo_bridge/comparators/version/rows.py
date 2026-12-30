@@ -1,6 +1,6 @@
 """Paired stage rows of a version comparison.
 
-The baseline occupies the ``newave_*`` fields of ``ResultComparison`` and the
+The baseline occupies the ``reference_*`` fields of ``ResultComparison`` and the
 candidate the ``novomodelo_*`` fields, whichever two runs are compared; ``rel_diff``
 is relative to the baseline. Values are the readers' native-unit means, passed
 through unconverted and never taken from the encoded render slots, so two identical
@@ -34,11 +34,11 @@ def result_row(
     return ResultComparison(
         entity_type=entity_type,
         entity_name=name,
-        newave_code=baseline_id,
+        reference_code=baseline_id,
         novomodelo_id=candidate_id,
         stage=stage,
         variable=variable,
-        newave_value=baseline_value,
+        reference_value=baseline_value,
         novomodelo_value=candidate_value,
         abs_diff=abs_diff,
         rel_diff=rel_diff,

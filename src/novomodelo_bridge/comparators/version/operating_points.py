@@ -2,7 +2,7 @@
 plants and what each case's fitted planes make of the other's points.
 
 The baseline plays the source role of the shared operating-point analysis and the
-candidate the Novomodelo role, so every ``newave_*`` or ``source_*`` field holds
+candidate the Novomodelo role, so every ``reference_*`` or ``source_*`` field holds
 the baseline and every ``novomodelo_*`` field the candidate. The plant's exact
 production function is not available between two Novomodelo outputs, so the
 columns that need it (``rho_exact_*``, ``fit_error_*``) stay null and the fit

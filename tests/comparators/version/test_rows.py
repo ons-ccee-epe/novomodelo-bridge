@@ -49,11 +49,11 @@ class TestRowFields:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="Furnas",
-                newave_code=3,
+                reference_code=3,
                 novomodelo_id=7,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=90.0,
                 abs_diff=10.0,
                 rel_diff=0.1,
@@ -61,11 +61,11 @@ class TestRowFields:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="Furnas",
-                newave_code=3,
+                reference_code=3,
                 novomodelo_id=7,
                 stage=1,
                 variable="generation_mw",
-                newave_value=110.0,
+                reference_value=110.0,
                 novomodelo_value=110.0,
                 abs_diff=0.0,
                 rel_diff=0.0,
@@ -80,8 +80,8 @@ class TestRowFields:
             "thermal", baseline, candidate, [_FURNAS], ["generation_mw"], [0]
         )
 
-        assert (row.newave_value, row.novomodelo_value) == (100.0, 60.0)
-        assert (row.newave_code, row.novomodelo_id) == (3, 7)
+        assert (row.reference_value, row.novomodelo_value) == (100.0, 60.0)
+        assert (row.reference_code, row.novomodelo_id) == (3, 7)
         assert row.entity_type == "thermal"
         assert row.rel_diff == pytest.approx(0.4)
 
@@ -91,11 +91,11 @@ class TestRowFields:
         assert row == ResultComparison(
             entity_type="hydro",
             entity_name="Furnas",
-            newave_code=3,
+            reference_code=3,
             novomodelo_id=7,
             stage=2,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=60.0,
             abs_diff=40.0,
             rel_diff=0.4,
@@ -278,7 +278,7 @@ class TestOrderAndPairing:
             "hydro", baseline, candidate, [_FURNAS], ["spillage_m3s"], [0]
         )
 
-        assert [(row.variable, row.newave_value) for row in rows] == [
+        assert [(row.variable, row.reference_value) for row in rows] == [
             ("spillage_m3s", 1.0)
         ]
 

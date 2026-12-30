@@ -100,7 +100,7 @@ def compare_operating_points(
     naming the ``nwlistop.dat`` plant list.
     """
     names = {h.novomodelo_id: h.name for h in alignment.hydros}
-    code_to_novomodelo = {h.newave_code: h.novomodelo_id for h in alignment.hydros}
+    code_to_novomodelo = {h.reference_code: h.novomodelo_id for h in alignment.hydros}
     newave_dir = case.files.directory
     novomodelo_planes = novomodelo_readers.read_novomodelo_fpha_planes(
         novomodelo_output_dir
@@ -195,8 +195,8 @@ def _source_points(
     )
     points = (
         blocks.with_columns(
-            pl.col("newave_code").alias("code"),
-            pl.col("newave_code")
+            pl.col("reference_code").alias("code"),
+            pl.col("reference_code")
             .replace_strict(
                 dict(code_to_novomodelo), default=None, return_dtype=pl.Int64
             )
@@ -306,7 +306,7 @@ def _reservoir_storage(case: NewaveCase, cadastro: pd.DataFrame) -> pl.DataFrame
         orient="row",
     )
     return (
-        final.rename({"newave_code": "code"})
+        final.rename({"reference_code": "code"})
         .join(floors, on="code")
         .sort("code", "scenario", "stage")
         .select(
@@ -348,7 +348,7 @@ def _fpha_frames(
         for k, v in source_planes.with_columns(
             (pl.col("periodo") - first_month).alias("stage")
         )
-        .partition_by(["newave_code", "stage"], as_dict=True)
+        .partition_by(["reference_code", "stage"], as_dict=True)
         .items()
     }
     novomodelo_by_key = {
@@ -381,7 +381,7 @@ def _fpha_frames(
         return {}
 
     windows = {
-        (int(r["newave_code"]), int(r["periodo"]) - first_month): FitWindow(
+        (int(r["reference_code"]), int(r["periodo"]) - first_month): FitWindow(
             v_min_hm3=r["v_min_hm3"],
             v_max_hm3=r["v_max_hm3"],
             q_max_m3s=r["q_max_m3s"],

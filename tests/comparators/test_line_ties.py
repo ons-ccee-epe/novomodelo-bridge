@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.line_ties import find_tied_loops, mark_tied_lines
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
 from novomodelo_bridge.comparators.verdict import build_compare_verdict
@@ -135,11 +136,11 @@ def _row(
     return ResultComparison(
         entity_type=entity_type,
         entity_name=f"{entity_type} {entity_id}",
-        newave_code=entity_id,
+        reference_code=entity_id,
         novomodelo_id=entity_id,
         stage=0,
         variable=variable,
-        newave_value=ref,
+        reference_value=ref,
         novomodelo_value=novomodelo,
         abs_diff=diff,
         rel_diff=diff / abs(ref) if ref else None,
@@ -194,7 +195,7 @@ class TestMarkTiedLines:
         with dx.collect():
             marked = mark_tied_lines(_two_routings(), output)
 
-        dataset = build_results_dataset(marked, PercentileData(), 0.05)
+        dataset = build_results_dataset(marked, PercentileData(), 0.05, NEWAVE_SOURCES)
         verdict = build_compare_verdict(dataset)
 
         gaps = {row["variable"]: row["gap"] for row in dataset.summary.to_dicts()}

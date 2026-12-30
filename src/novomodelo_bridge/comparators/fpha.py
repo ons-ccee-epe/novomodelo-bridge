@@ -25,7 +25,7 @@ FPHA_METRICS_SCHEMA: dict[str, type[pl.DataType]] = {
     "novomodelo_id": pl.Int64,
     "plant_name": pl.Utf8,
     "stage": pl.Int64,
-    "n_planes_newave": pl.Int64,
+    "n_planes_reference": pl.Int64,
     "n_planes_novomodelo": pl.Int64,
     "n_v": pl.Int64,
     "nmae": pl.Float64,

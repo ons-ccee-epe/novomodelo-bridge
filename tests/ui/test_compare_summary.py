@@ -9,7 +9,7 @@ import pytest
 from rich.console import Console
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
-from novomodelo_bridge.comparators.dataset import ComparisonDataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES, ComparisonDataset
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
 from novomodelo_bridge.comparators.verdict import build_compare_verdict
 from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
@@ -38,17 +38,17 @@ def _dataset(record: ComparedHorizon | None) -> ComparisonDataset:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
         )
     ]
-    dataset = build_results_dataset(results, PercentileData(), 0.05)
+    dataset = build_results_dataset(results, PercentileData(), 0.05, NEWAVE_SOURCES)
     if record is not None:
         dataset.metadata[METADATA_KEY] = record.to_dict()
     return dataset

@@ -161,11 +161,11 @@ def merge_shared_plant_buses(
             index = group_of.get(r.novomodelo_id)
             if index is not None:
                 if r.novomodelo_id == groups[index].bus_ids[0]:
-                    lead_codes[index] = r.newave_code
+                    lead_codes[index] = r.reference_code
                 touched.add(index)
                 r = replace(r, variable=SHARED_PLANT_NET_IMPORT)
         elif r.entity_type == "line" and r.variable in _LINE_FLOWS:
-            flows[(r.novomodelo_id, r.stage)] = (r.newave_value, r.novomodelo_value)
+            flows[(r.novomodelo_id, r.stage)] = (r.reference_value, r.novomodelo_value)
             index = internal.get(r.novomodelo_id)
             if index is not None and r.variable == "net_flow_mw":
                 touched.add(index)
@@ -183,7 +183,7 @@ def merge_shared_plant_buses(
             boundary.get(index, {}),
             flows,
             name="+".join(bus_names.get(b, f"bus {b}") for b in group.bus_ids),
-            newave_code=lead_codes.get(index, 0),
+            reference_code=lead_codes.get(index, 0),
         )
         if rows:
             touched.add(index)
@@ -205,7 +205,7 @@ def _group_rows(
     flows: Mapping[tuple[int, int], tuple[float, float]],
     *,
     name: str,
-    newave_code: int,
+    reference_code: int,
 ) -> list[ResultComparison]:
     """The group's net import row at each stage where every line in *signs*
     (``+1`` into the group, ``-1`` out of it) has a row in *flows*."""
@@ -224,11 +224,11 @@ def _group_rows(
             ResultComparison(
                 entity_type="bus",
                 entity_name=name,
-                newave_code=newave_code,
+                reference_code=reference_code,
                 novomodelo_id=group.bus_ids[0],
                 stage=stage,
                 variable=_NET_IMPORT,
-                newave_value=reference,
+                reference_value=reference,
                 novomodelo_value=novomodelo,
                 abs_diff=abs_diff,
                 rel_diff=rel_diff,

@@ -20,6 +20,7 @@ import pyarrow as pa
 import pytest
 from plotly.offline import get_plotlyjs_version
 
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import (
     PercentileData,
     ResultComparison,
@@ -81,11 +82,11 @@ class TestResultsComparison:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=99.5,
                 abs_diff=0.5,
                 rel_diff=0.005,
@@ -93,11 +94,11 @@ class TestResultsComparison:
             ResultComparison(
                 entity_type="thermal",
                 entity_name="B",
-                newave_code=10,
+                reference_code=10,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=50.0,
+                reference_value=50.0,
                 novomodelo_value=50.1,
                 abs_diff=0.1,
                 rel_diff=0.002,
@@ -136,7 +137,7 @@ class TestReportFormatting:
             print_results_summary_from_dataset,
         )
 
-        dataset = build_results_dataset([], PercentileData(), 1e-2)
+        dataset = build_results_dataset([], PercentileData(), 1e-2, NEWAVE_SOURCES)
         print_results_summary_from_dataset(
             dataset,
             Path("/fake/nw"),
@@ -163,11 +164,11 @@ class TestReportFormatting:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="ITAIPU",
-                newave_code=10,
+                reference_code=10,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=110.0,
                 abs_diff=10.0,
                 rel_diff=0.1,
@@ -175,17 +176,17 @@ class TestReportFormatting:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="TUCURUI",
-                newave_code=20,
+                reference_code=20,
                 novomodelo_id=1,
                 stage=1,
                 variable="generation_mw",
-                newave_value=50.0,
+                reference_value=50.0,
                 novomodelo_value=40.0,
                 abs_diff=10.0,
                 rel_diff=0.2,
             ),
         ]
-        dataset = build_results_dataset(results, PercentileData(), 0.05)
+        dataset = build_results_dataset(results, PercentileData(), 0.05, NEWAVE_SOURCES)
         print_results_summary_from_dataset(
             dataset,
             Path("/nw"),
@@ -246,11 +247,11 @@ def _hydro_result(
     return ResultComparison(
         entity_type="hydro",
         entity_name=name,
-        newave_code=10,
+        reference_code=10,
         novomodelo_id=0,
         stage=0,
         variable=variable,
-        newave_value=ref,
+        reference_value=ref,
         novomodelo_value=novomodelo,
         abs_diff=abs(novomodelo - ref),
         rel_diff=abs(novomodelo - ref) / ref,
@@ -272,7 +273,9 @@ class TestAgreementTable:
             print_results_summary_from_dataset,
         )
 
-        dataset = build_results_dataset(results, pct or PercentileData(), 0.05)
+        dataset = build_results_dataset(
+            results, pct or PercentileData(), 0.05, NEWAVE_SOURCES
+        )
         spy = _MakeTableSpy()
         with patch("novomodelo_bridge.ui.compare_summary.make_table", side_effect=spy):
             print_results_summary_from_dataset(
@@ -630,11 +633,11 @@ class TestCompareVerdictExitCodes:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="ITAIPU",
-                newave_code=10,
+                reference_code=10,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=110.0,
                 abs_diff=10.0,
                 rel_diff=0.1,
@@ -642,7 +645,9 @@ class TestCompareVerdictExitCodes:
         ]
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.results.compare_results",
-            lambda **k: build_results_dataset(results, PercentileData(), 1e-2),
+            lambda **k: build_results_dataset(
+                results, PercentileData(), 1e-2, NEWAVE_SOURCES
+            ),
         )
         novomodelo_dir = tmp_path / "novomodelo"
         novomodelo_dir.mkdir()
@@ -679,17 +684,17 @@ def _fake_results_dataset() -> ComparisonDataset:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
         ),
     ]
-    return build_results_dataset(results, PercentileData(), 1e-2)
+    return build_results_dataset(results, PercentileData(), 1e-2, NEWAVE_SOURCES)
 
 
 def _fake_decomp_dataset() -> ComparisonDataset:
@@ -895,7 +900,7 @@ class TestHtmlReport:
         )
 
         pct = PercentileData()
-        dataset = build_results_dataset([], pct, 0.05)
+        dataset = build_results_dataset([], pct, 0.05, NEWAVE_SOURCES)
         html = build_comparison_report(dataset)
         assert "<!DOCTYPE html>" in html
         assert "Novomodelo vs NEWAVE" in html
@@ -911,18 +916,18 @@ class TestHtmlReport:
             ResultComparison(
                 entity_type="convergence",
                 entity_name="iter_1",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=1,
                 stage=1,
                 variable="lower_bound",
-                newave_value=1000.0,
+                reference_value=1000.0,
                 novomodelo_value=1001.0,
                 abs_diff=1.0,
                 rel_diff=0.001,
             ),
         ]
         pct = PercentileData()
-        dataset = build_results_dataset(results, pct, 0.05)
+        dataset = build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
         html = build_comparison_report(dataset)
         assert "<!DOCTYPE html>" in html
         assert "Convergence" in html
@@ -939,7 +944,7 @@ class TestCompareHydrosProductivity:
         # (turb==0, must be filtered out of the productivity comparison).
         nw_hydro = pl.DataFrame(
             {
-                "newave_code": [1, 1, 1, 1],
+                "reference_code": [1, 1, 1, 1],
                 "stage": [9, 9, 10, 10],
                 "variable": ["GHIDUH", "QTURUH", "GHIDUH", "QTURUH"],
                 "value": [30.0, 100.0, 0.0, 0.0],
@@ -963,7 +968,7 @@ class TestCompareHydrosProductivity:
         r = prod[0]
         assert r.entity_type == "hydro"
         assert r.stage == 0
-        assert r.newave_value == pytest.approx(0.3)  # 30 / 100
+        assert r.reference_value == pytest.approx(0.3)  # 30 / 100
         assert r.novomodelo_value == pytest.approx(0.33)  # 33 / 100
 
     def test_zero_turbined_stage_filtered_out(self) -> None:
@@ -979,7 +984,7 @@ def test_qincruh_is_compared_with_the_incremental_not_the_total_inflow() -> None
     from novomodelo_bridge.comparators.newave.results import _compare_hydros
 
     nw_hydro = pl.DataFrame(
-        {"newave_code": [1], "stage": [9], "variable": ["QINCRUH"], "value": [10.0]}
+        {"reference_code": [1], "stage": [9], "variable": ["QINCRUH"], "value": [10.0]}
     )
     novomodelo_hydro = pl.DataFrame(
         {
@@ -997,7 +1002,7 @@ def test_qincruh_is_compared_with_the_incremental_not_the_total_inflow() -> None
         {0: {"name": "TEST", "min_storage_hm3": 0.0}},
     )
 
-    assert (row.variable, row.newave_value, row.novomodelo_value) == (
+    assert (row.variable, row.reference_value, row.novomodelo_value) == (
         "incremental_inflow_m3s",
         10.0,
         10.0,
@@ -1009,11 +1014,11 @@ class TestOverviewCostCharts:
 
     @staticmethod
     def _data():
-        # nw_offset will be 0 (min stage == 0). Distinctive values so the
+        # reference_offset will be 0 (min stage == 0). Distinctive values so the
         # substring assertions can't false-match elsewhere in the plotly JSON.
-        nw_sin = pl.DataFrame(
+        reference_sin = pl.DataFrame(
             {
-                "newave_code": [0, 0, 0, 0],
+                "reference_code": [0, 0, 0, 0],
                 "stage": [0, 0, 1, 1],
                 "variable": ["COPER", "CTERM", "COPER", "CTERM"],
                 "value": [137.0, 100.0, 70.0, 95.0],  # 10⁶ R$
@@ -1029,12 +1034,12 @@ class TestOverviewCostCharts:
                 "thermal_cost_total": [110.0e6, 90.0e6],
             }
         )
-        return nw_sin, novomodelo
+        return reference_sin, novomodelo
 
     def test_thermal_cost_chart_plots_cterm(self) -> None:
         from novomodelo_bridge.comparators.charts import thermal_cost_chart
 
-        html = thermal_cost_chart(*self._data(), nw_offset=0)
+        html = thermal_cost_chart(*self._data(), reference_offset=0)
         assert "No CTERM" not in html
         assert "NEWAVE CTERM" in html
         assert "100.0" in html and "95.0" in html  # CTERM values
@@ -1043,7 +1048,7 @@ class TestOverviewCostCharts:
     def test_other_costs_chart_is_coper_minus_cterm(self) -> None:
         from novomodelo_bridge.comparators.charts import other_costs_chart
 
-        html = other_costs_chart(*self._data(), nw_offset=0)
+        html = other_costs_chart(*self._data(), reference_offset=0)
         assert "No COPER" not in html
         # The source model COPER − CTERM: 137−100 = 37, 70−95 = −25 (negative, like the
         # frozen-COPER post-study gap).
@@ -1057,9 +1062,9 @@ class TestOverviewCostCharts:
         """NEWAVE publishes months a shorter case does not have."""
         from novomodelo_bridge.comparators.charts import immediate_cost_chart
 
-        nw_sin = pl.DataFrame(
+        reference_sin = pl.DataFrame(
             {
-                "newave_code": [0, 0, 0],
+                "reference_code": [0, 0, 0],
                 "stage": [9, 10, 11],
                 "variable": ["COPER"] * 3,
                 "value": [1.0, 2.0, 3.0],
@@ -1069,7 +1074,7 @@ class TestOverviewCostCharts:
             {"stage_id": [0, 1], "immediate_cost": [1.0e6, 2.0e6]}
         )
 
-        html = immediate_cost_chart(nw_sin, stage_costs, 9)
+        html = immediate_cost_chart(reference_sin, stage_costs, 9)
 
         [(traces, _)] = plotly_payloads(html)
         assert [(t["name"], t["x"], t["y"]) for t in traces] == [
@@ -1130,9 +1135,9 @@ class TestOverviewCostCharts:
     def test_thermal_cost_chart_includes_anticipated_in_novomodelo_series(self) -> None:
         from novomodelo_bridge.comparators.charts import thermal_cost_chart
 
-        nw_sin = pl.DataFrame(
+        reference_sin = pl.DataFrame(
             {
-                "newave_code": [0],
+                "reference_code": [0],
                 "stage": [0],
                 "variable": ["CTERM"],
                 "value": [100.0],
@@ -1148,7 +1153,7 @@ class TestOverviewCostCharts:
                 "thermal_cost_total": [100.0e6],
             }
         )
-        html = thermal_cost_chart(nw_sin, novomodelo, nw_offset=0)
+        html = thermal_cost_chart(reference_sin, novomodelo, reference_offset=0)
         # Novomodelo series plots thermal_cost_total (90 + 10) = 100, not 90.
         assert "100.0" in html
         assert "anticipated" in html  # legend label
@@ -1164,7 +1169,7 @@ class TestOverviewCostCharts:
         # source model's separate parcelas must sum into the single "Generic
         # Constraints" row to compare against Novomodelo's aggregated
         # generic_violation_cost.
-        nw_costs = {
+        reference_costs = {
             "VIOLACAO CAR": 1.0e7,
             "VIOLACAO SAR": 2.0e7,
             "VIOL. RESTELETRICA": 3.0e7,
@@ -1183,7 +1188,9 @@ class TestOverviewCostCharts:
 
         cats = {
             label: (nw, cb)
-            for label, nw, cb, _ in _resolve_cost_categories(nw_costs, novomodelo_costs)
+            for label, nw, cb, _ in _resolve_cost_categories(
+                reference_costs, novomodelo_costs
+            )
         }
         # All 10 the source model parcelas land in one row, equal to Novomodelo's aggregate.
         assert cats["Generic Constraints"] == pytest.approx((5.5e8, 5.5e8))
@@ -1214,12 +1221,14 @@ class TestDecisionBasisThermalRows:
     _NOVOMODELO = {"thermal_cost": 9.0e9, "anticipated_thermal_cost": 1.0e9}
 
     @staticmethod
-    def _rows(nw_costs: dict[str, float], novomodelo: dict[str, float]) -> dict:
+    def _rows(reference_costs: dict[str, float], novomodelo: dict[str, float]) -> dict:
         from novomodelo_bridge.comparators.charts import _resolve_cost_categories
 
         return {
             label: (nw, cb)
-            for label, nw, cb, _ in _resolve_cost_categories(nw_costs, novomodelo)
+            for label, nw, cb, _ in _resolve_cost_categories(
+                reference_costs, novomodelo
+            )
         }
 
     def test_the_decision_basis_splits_the_thermal_row(self) -> None:
@@ -1244,18 +1253,20 @@ class TestDecisionBasisThermalRows:
             )
 
     @pytest.mark.parametrize(
-        "nw_costs",
+        "reference_costs",
         [
             {"TERMICA SEM GNL": 8.0e9, "GNL COMANDADO": 2.0e9, "DEFICIT": 1.0e9},
             {"GERACAO TERMICA": 10.0e9, "DEFICIT": 1.0e9},
         ],
     )
     def test_the_thermal_cost_sums_the_thermal_rows(
-        self, nw_costs: dict[str, float]
+        self, reference_costs: dict[str, float]
     ) -> None:
         from novomodelo_bridge.comparators.charts.costs import thermal_cost
 
-        thermal = thermal_cost(nw_costs, {**self._NOVOMODELO, "deficit_cost": 5.0e9})
+        thermal = thermal_cost(
+            reference_costs, {**self._NOVOMODELO, "deficit_cost": 5.0e9}
+        )
 
         assert (thermal.reference, thermal.novomodelo) == pytest.approx(
             (10.0e9, 10.0e9)
@@ -1491,7 +1502,7 @@ class TestEdgeCases:
         )
 
         pct = PercentileData()
-        dataset = build_results_dataset([], pct, 0.05)
+        dataset = build_results_dataset([], pct, 0.05, NEWAVE_SOURCES)
         html = build_comparison_report(dataset)
         assert "<!DOCTYPE html>" in html
 
@@ -1525,11 +1536,11 @@ class TestComparisonReportIntegration:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="PLANT_A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=1200.0,
+                reference_value=1200.0,
                 novomodelo_value=1195.0,
                 abs_diff=5.0,
                 rel_diff=0.004,
@@ -1537,11 +1548,11 @@ class TestComparisonReportIntegration:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="PLANT_A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=1,
                 variable="storage_final_hm3",
-                newave_value=4500.0,
+                reference_value=4500.0,
                 novomodelo_value=4510.0,
                 abs_diff=10.0,
                 rel_diff=0.002,
@@ -1549,11 +1560,11 @@ class TestComparisonReportIntegration:
             ResultComparison(
                 entity_type="thermal",
                 entity_name="GAS_A",
-                newave_code=10,
+                reference_code=10,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=300.0,
+                reference_value=300.0,
                 novomodelo_value=298.0,
                 abs_diff=2.0,
                 rel_diff=0.007,
@@ -1561,11 +1572,11 @@ class TestComparisonReportIntegration:
             ResultComparison(
                 entity_type="bus",
                 entity_name="SE",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="spot_price",
-                newave_value=150.0,
+                reference_value=150.0,
                 novomodelo_value=152.0,
                 abs_diff=2.0,
                 rel_diff=0.013,
@@ -1573,11 +1584,11 @@ class TestComparisonReportIntegration:
             ResultComparison(
                 entity_type="convergence",
                 entity_name="iteration_1",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=1,
                 stage=1,
                 variable="lower_bound",
-                newave_value=50000.0,
+                reference_value=50000.0,
                 novomodelo_value=50100.0,
                 abs_diff=100.0,
                 rel_diff=0.002,
@@ -1619,7 +1630,7 @@ class TestComparisonReportIntegration:
         results = self._make_results()
         pctiles = self._make_percentile_data()
 
-        dataset = build_results_dataset(results, pctiles, 0.05)
+        dataset = build_results_dataset(results, pctiles, 0.05, NEWAVE_SOURCES)
         html = build_comparison_report(dataset)
 
         assert "<!DOCTYPE html>" in html
@@ -1634,7 +1645,7 @@ class TestComparisonReportIntegration:
         results = self._make_results()
         pctiles = self._make_percentile_data()
 
-        dataset = build_results_dataset(results, pctiles, 0.05)
+        dataset = build_results_dataset(results, pctiles, 0.05, NEWAVE_SOURCES)
         html = build_comparison_report(dataset)
 
         assert "Plotly.newPlot" in html
@@ -1827,7 +1838,7 @@ class TestCompareResultsReturnsDataset:
             "novomodelo_bridge.comparators.newave.readers.read_medias_hydro",
             lambda *_a, **_k: pl.DataFrame(
                 {
-                    "newave_code": [1, 1],
+                    "reference_code": [1, 1],
                     "stage": [3, 4],
                     "variable": ["VTURB", "VTURB"],
                     "value": [1.0, 1.0],
@@ -2117,7 +2128,7 @@ class TestProductivityDetail:
         return pl.DataFrame(
             {
                 "plant_name": ["ALPHA", "BETA"],
-                "newave_code": [1, 2],
+                "reference_code": [1, 2],
                 "novomodelo_id": [0, 1],
                 "nw_altura_min": [0.69, None],
                 "nw_altura_65": [0.81, 0.40],
@@ -2153,7 +2164,7 @@ class TestProductivityDetail:
         from novomodelo_bridge.core.productivity import compute_productivity
 
         alignment = EntityAlignment(
-            hydros=[HydroEntity(newave_code=6, novomodelo_id=69, name="ALPHA")]
+            hydros=[HydroEntity(reference_code=6, novomodelo_id=69, name="ALPHA")]
         )
         nw_detail = pl.DataFrame(
             {
@@ -2230,7 +2241,7 @@ class TestProductivityDetail:
         )
 
         alignment = EntityAlignment(
-            hydros=[HydroEntity(newave_code=4, novomodelo_id=7, name="ROR")]
+            hydros=[HydroEntity(reference_code=4, novomodelo_id=7, name="ROR")]
         )
         cadastro = pd.DataFrame(
             {
@@ -2307,11 +2318,11 @@ class TestProductivityDetail:
                     ResultComparison(
                         entity_type="hydro",
                         entity_name=name,
-                        newave_code=code,
+                        reference_code=code,
                         novomodelo_id=cid,
                         stage=stage,
                         variable="productivity_mw_per_m3s",
-                        newave_value=nw,
+                        reference_value=nw,
                         novomodelo_value=cb,
                         abs_diff=abs(nw - cb),
                         rel_diff=abs(nw - cb) / nw,
@@ -2795,7 +2806,7 @@ class TestConstraintsChartShapeLabelFromBounds:
         from novomodelo_bridge.comparators.constraints import ResolvedBound
 
         constraints = [{"id": 0, "name": "VminOP_X"}]  # sense-free
-        lhs_newave = pl.DataFrame(
+        lhs_reference = pl.DataFrame(
             {"constraint_id": [0], "stage_id": [0], "lhs_value": [510.0]}
         )
         lhs_novomodelo = pl.DataFrame(
@@ -2804,7 +2815,7 @@ class TestConstraintsChartShapeLabelFromBounds:
         bound_by_constraint = {0: {0: ResolvedBound(500.0, ">=")}}
 
         html = constraints_comparison_chart(
-            constraints, lhs_newave, lhs_novomodelo, bound_by_constraint
+            constraints, lhs_reference, lhs_novomodelo, bound_by_constraint
         )
         # json_for_script escapes `>` as `>` before embedding in <script>.
         assert "VminOP_X (\\u003e=)" in html
@@ -2813,7 +2824,7 @@ class TestConstraintsChartShapeLabelFromBounds:
         from novomodelo_bridge.comparators.charts import constraints_comparison_chart
 
         constraints = [{"id": 0, "name": "RE_1"}]
-        lhs_newave = pl.DataFrame(
+        lhs_reference = pl.DataFrame(
             {"constraint_id": [0], "stage_id": [0], "lhs_value": [10.0]}
         )
         lhs_novomodelo = pl.DataFrame(
@@ -2825,5 +2836,7 @@ class TestConstraintsChartShapeLabelFromBounds:
         )
 
         # No bound entries for cid 0 -> the "<=" default is used.
-        html = constraints_comparison_chart(constraints, lhs_newave, lhs_novomodelo, {})
+        html = constraints_comparison_chart(
+            constraints, lhs_reference, lhs_novomodelo, {}
+        )
         assert "RE_1 (\\u003c=)" in html

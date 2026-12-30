@@ -17,8 +17,8 @@ from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.novomodelo.cost_categories import (
@@ -150,18 +150,18 @@ _NOVOMODELO_NON_COST_KEYS: frozenset[str] = AGGREGATE_COST_COLUMNS
 
 
 def _cost_map(
-    nw_costs: Mapping[str, float],
+    reference_costs: Mapping[str, float],
 ) -> list[tuple[str, list[str], list[str], str]]:
     """:data:`_COST_MAP`, with :data:`_DECISION_THERMAL_ROWS` in place of
-    ``Thermal`` when *nw_costs* reports the thermal cost on the decision basis.
+    ``Thermal`` when *reference_costs* reports the thermal cost on the decision basis.
 
     Raises:
-        ValueError: *nw_costs* reports the thermal cost on both bases.
+        ValueError: *reference_costs* reports the thermal cost on both bases.
     """
     decision = {k for _, keys, _, _ in _DECISION_THERMAL_ROWS for k in keys}
-    if decision.isdisjoint(nw_costs):
+    if decision.isdisjoint(reference_costs):
         return _COST_MAP
-    if not set(_SOURCE_PARCELS["Thermal"]).isdisjoint(nw_costs):
+    if not set(_SOURCE_PARCELS["Thermal"]).isdisjoint(reference_costs):
         raise ValueError(
             "the source costs report the thermal cost both as it is delivered "
             "and on the decision basis"
@@ -174,27 +174,27 @@ def _cost_map(
 
 
 def _resolve_cost_categories(
-    nw_costs: dict[str, float],
+    reference_costs: dict[str, float],
     novomodelo_costs: dict[str, float],
 ) -> list[tuple[str, float, float, str]]:
     """Resolve the source model/Novomodelo cost dicts into a sorted list of categories.
 
-    Each entry is ``(display_label, newave_sum, novomodelo_sum, color)``. Categories with
+    Each entry is ``(display_label, reference_sum, novomodelo_sum, color)``. Categories with
     both sides ≤ 0.01 R$ are filtered out. Mapped entries from :func:`_cost_map` come
     first (preserving its logical ordering); unmapped the source model/Novomodelo keys are
     appended at the end.
     """
-    cost_map = _cost_map(nw_costs)
+    cost_map = _cost_map(reference_costs)
     categories: list[tuple[str, float, float, str]] = []
     for display_label, nw_keys, cb_keys, color in cost_map:
-        nw_sum = sum(nw_costs.get(k, 0.0) for k in nw_keys)
+        nw_sum = sum(reference_costs.get(k, 0.0) for k in nw_keys)
         cb_sum = sum(novomodelo_costs.get(k, 0.0) for k in cb_keys)
         if abs(nw_sum) < 0.01 and abs(cb_sum) < 0.01:
             continue
         categories.append((display_label, nw_sum, cb_sum, color))
 
     mapped_nw = {k for _, nw_keys, _, _ in cost_map for k in nw_keys}
-    for k, v in sorted(nw_costs.items()):
+    for k, v in sorted(reference_costs.items()):
         if k not in mapped_nw and abs(v) > 0.01:
             categories.append((k.title(), v, 0.0, _COST_COLOR_DEFAULT))
 
@@ -211,7 +211,7 @@ def _resolve_cost_categories(
 
 
 def cost_breakdown_chart(
-    nw_costs: dict[str, float],
+    reference_costs: dict[str, float],
     novomodelo_costs: dict[str, float],
     reference_label: str = "NEWAVE",
     *,
@@ -225,10 +225,10 @@ def cost_breakdown_chart(
     :data:`_COST_MAP`. Y-axis is 10⁹ R$ for legibility on Brazilian-scale
     cases.
     """
-    if not nw_costs and not novomodelo_costs:
+    if not reference_costs and not novomodelo_costs:
         return "<p>No cost data available.</p>"
 
-    categories = _resolve_cost_categories(nw_costs, novomodelo_costs)
+    categories = _resolve_cost_categories(reference_costs, novomodelo_costs)
     if not categories:
         return "<p>No cost data available.</p>"
 
@@ -274,7 +274,7 @@ def cost_breakdown_chart(
 
 
 def cost_breakdown_table(
-    nw_costs: dict[str, float],
+    reference_costs: dict[str, float],
     novomodelo_costs: dict[str, float],
     reference_label: str = "NEWAVE",
     gnl_delivered: Mapping[str, float] | None = None,
@@ -292,10 +292,10 @@ def cost_breakdown_table(
     total for the GNL fuel delivered in the study, which neither total counts
     when both book GNL at its commitment.
     """
-    if not nw_costs and not novomodelo_costs:
+    if not reference_costs and not novomodelo_costs:
         return "<p>No cost data available.</p>"
 
-    categories = _resolve_cost_categories(nw_costs, novomodelo_costs)
+    categories = _resolve_cost_categories(reference_costs, novomodelo_costs)
     if not categories:
         return "<p>No cost data available.</p>"
 
@@ -413,7 +413,7 @@ def _final_lower_bound(conv: pl.DataFrame | None) -> float | None:
 def training_costs(
     nw_conv: pl.DataFrame | None,
     novomodelo_conv: pl.DataFrame | None,
-    nw_costs: dict[str, float] | None,
+    reference_costs: dict[str, float] | None,
     novomodelo_costs: dict[str, float] | None,
 ) -> tuple[PairedCost, ...]:
     """Each model's final lower bound and simulated mean cost.
@@ -422,7 +422,7 @@ def training_costs(
     :func:`cost_breakdown_table`; a row neither model reports is left out.
     """
     _, total_nw, total_cb, _, _ = analyze.cost_percent_deltas(
-        _resolve_cost_categories(nw_costs or {}, novomodelo_costs or {})
+        _resolve_cost_categories(reference_costs or {}, novomodelo_costs or {})
     )
     rows = (
         PairedCost(
@@ -432,7 +432,7 @@ def training_costs(
         ),
         PairedCost(
             "Simulated mean cost",
-            total_nw if nw_costs else None,
+            total_nw if reference_costs else None,
             total_cb if novomodelo_costs else None,
         ),
     )
@@ -442,13 +442,15 @@ def training_costs(
 
 
 def thermal_cost(
-    nw_costs: dict[str, float] | None,
+    reference_costs: dict[str, float] | None,
     novomodelo_costs: dict[str, float] | None,
 ) -> PairedCost:
     """Each model's thermal cost: the sum of its breakdown's thermal rows."""
     rows = [
         row
-        for row in _resolve_cost_categories(nw_costs or {}, novomodelo_costs or {})
+        for row in _resolve_cost_categories(
+            reference_costs or {}, novomodelo_costs or {}
+        )
         if row[0] in _THERMAL_LABELS
     ]
     return PairedCost(
@@ -459,7 +461,7 @@ def thermal_cost(
 def net_of_penalties_table(
     nw_conv: pl.DataFrame | None,
     novomodelo_conv: pl.DataFrame | None,
-    nw_costs: dict[str, float] | None,
+    reference_costs: dict[str, float] | None,
     novomodelo_costs: dict[str, float] | None,
     reference_label: str = "NEWAVE",
     *,
@@ -478,12 +480,12 @@ def net_of_penalties_table(
     if lower == (None, None):
         return ""
 
-    categories = _resolve_cost_categories(nw_costs or {}, novomodelo_costs or {})
+    categories = _resolve_cost_categories(reference_costs or {}, novomodelo_costs or {})
     counted = [c for c in categories if c[0] in _VIOLATION_CATEGORIES]
-    known = {label for label, *_ in _cost_map(nw_costs or {})}
+    known = {label for label, *_ in _cost_map(reference_costs or {})}
     unclassified = [label for label, *_ in categories if label not in known]
     penalties = (
-        sum(nw for _, nw, _, _ in counted) if nw_costs else None,
+        sum(nw for _, nw, _, _ in counted) if reference_costs else None,
         sum(cb for _, _, cb, _ in counted) if novomodelo_costs else None,
     )
     net = tuple(
@@ -542,9 +544,9 @@ def net_of_penalties_table(
 
 
 def _extract_stage_cost_series(
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
     novomodelo_stage_costs: pl.DataFrame,
-    nw_offset: int,
+    reference_offset: int,
     nw_variable: str,
     cb_column: str,
 ) -> tuple[list[int], dict[int, float], dict[int, float]]:
@@ -555,10 +557,12 @@ def _extract_stage_cost_series(
     (from the simulation costs parquet).
     """
     nw_by_stage: dict[int, float] = {}
-    if nw_sin is not None and not nw_sin.is_empty():
-        sub = nw_sin.filter(pl.col("variable") == nw_variable)
+    if reference_sin is not None and not reference_sin.is_empty():
+        sub = reference_sin.filter(pl.col("variable") == nw_variable)
         for row in sub.iter_rows(named=True):
-            nw_by_stage[int(row["stage"]) - nw_offset] = float(row["value"]) * 1e6
+            nw_by_stage[int(row["stage"]) - reference_offset] = (
+                float(row["value"]) * 1e6
+            )
 
     cb_by_stage: dict[int, float] = {}
     if novomodelo_stage_costs is not None and not novomodelo_stage_costs.is_empty():
@@ -573,9 +577,9 @@ def _extract_stage_cost_series(
 
 
 def _stage_cost_subplot(
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
     novomodelo_stage_costs: pl.DataFrame,
-    nw_offset: int,
+    reference_offset: int,
     *,
     nw_variable: str,
     cb_column: str,
@@ -588,7 +592,7 @@ def _stage_cost_subplot(
 ) -> str:
     """Render a single stage-cost line chart (one variable, both sides)."""
     stages, nw_by_stage, cb_by_stage = _extract_stage_cost_series(
-        nw_sin, novomodelo_stage_costs, nw_offset, nw_variable, cb_column
+        reference_sin, novomodelo_stage_costs, reference_offset, nw_variable, cb_column
     )
     if not stages:
         return f"<p>No {nw_variable} data available.</p>"
@@ -610,7 +614,7 @@ def _stage_cost_subplot(
                 "name": nw_label,
                 "type": "scatter",
                 "mode": "lines+markers",
-                "line": {"color": COLOR_NEWAVE},
+                "line": {"color": COLOR_REFERENCE},
                 "hovertemplate": (
                     f"stage %{{x}}<br>{nw_label}: %{{y:.2f}} 10⁶ R$<extra></extra>"
                 ),
@@ -641,9 +645,9 @@ def _stage_cost_subplot(
 
 
 def immediate_cost_chart(
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
     novomodelo_stage_costs: pl.DataFrame,
-    nw_offset: int = 0,
+    reference_offset: int = 0,
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
@@ -654,13 +658,13 @@ def immediate_cost_chart(
 
     The source model values come from MEDIAS-SIN in 10⁶ R$ (converted to R$ here by
     multiplying by 1e6).  Stage numbering on the source model side starts at the study's
-    first calendar month — *nw_offset* (the minimum stage in MEDIAS-SIN) is subtracted
+    first calendar month — *reference_offset* (the minimum stage in MEDIAS-SIN) is subtracted
     to align with Novomodelo's 0-based ``stage_id``.
     """
     return _stage_cost_subplot(
-        nw_sin,
+        reference_sin,
         novomodelo_stage_costs,
-        nw_offset,
+        reference_offset,
         nw_variable="COPER",
         cb_column="immediate_cost",
         heading="Immediate Cost",
@@ -673,9 +677,9 @@ def immediate_cost_chart(
 
 
 def future_cost_chart(
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
     novomodelo_stage_costs: pl.DataFrame,
-    nw_offset: int = 0,
+    reference_offset: int = 0,
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
@@ -684,9 +688,9 @@ def future_cost_chart(
     """Per-stage *future* cost: The source model ``CUSTO_FUTURO`` vs Novomodelo
     ``future_cost``."""
     return _stage_cost_subplot(
-        nw_sin,
+        reference_sin,
         novomodelo_stage_costs,
-        nw_offset,
+        reference_offset,
         nw_variable="CUSTO_FUTURO",
         cb_column="future_cost",
         heading="Future Cost",
@@ -699,9 +703,9 @@ def future_cost_chart(
 
 
 def thermal_cost_chart(
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
     novomodelo_stage_costs: pl.DataFrame,
-    nw_offset: int = 0,
+    reference_offset: int = 0,
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
@@ -718,9 +722,9 @@ def thermal_cost_chart(
     :func:`other_costs_chart`).
     """
     return _stage_cost_subplot(
-        nw_sin,
+        reference_sin,
         novomodelo_stage_costs,
-        nw_offset,
+        reference_offset,
         nw_variable="CTERM",
         cb_column="thermal_cost_total",
         heading="Thermal Cost",
@@ -733,9 +737,9 @@ def thermal_cost_chart(
 
 
 def other_costs_chart(
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
     novomodelo_stage_costs: pl.DataFrame,
-    nw_offset: int = 0,
+    reference_offset: int = 0,
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
@@ -752,10 +756,18 @@ def other_costs_chart(
     frozen-COPER gap explicitly.
     """
     _, nw_coper, cb_imm = _extract_stage_cost_series(
-        nw_sin, novomodelo_stage_costs, nw_offset, "COPER", "immediate_cost"
+        reference_sin,
+        novomodelo_stage_costs,
+        reference_offset,
+        "COPER",
+        "immediate_cost",
     )
     _, nw_cterm, cb_therm = _extract_stage_cost_series(
-        nw_sin, novomodelo_stage_costs, nw_offset, "CTERM", "thermal_cost_total"
+        reference_sin,
+        novomodelo_stage_costs,
+        reference_offset,
+        "CTERM",
+        "thermal_cost_total",
     )
 
     nw_other = {s: nw_coper[s] - nw_cterm[s] for s in nw_coper if s in nw_cterm}
@@ -777,7 +789,7 @@ def other_costs_chart(
                 "name": f"{reference_label} {names.non_thermal_cost}",
                 "type": "scatter",
                 "mode": "lines+markers",
-                "line": {"color": COLOR_NEWAVE},
+                "line": {"color": COLOR_REFERENCE},
                 "hovertemplate": (
                     f"stage %{{x}}<br>{reference_label} {names.non_thermal_cost}: "
                     "%{y:.2f} 10⁶ R$<extra></extra>"

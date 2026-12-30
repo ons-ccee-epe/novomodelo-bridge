@@ -15,8 +15,8 @@ import polars as pl
 from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.ui.html.document import (
     escape_text,
@@ -67,7 +67,7 @@ def fpha_metrics_table(
             f"<tr{tint}>"
             f'<td class="cb-cat">{escape_text(str(r["plant_name"]))}</td>'
             f"<td>{kind}</td>"
-            f"<td>{r['planes_nw']}/{r['planes_cb']}</td>"
+            f"<td>{r['planes_reference']}/{r['planes_cb']}</td>"
             f"<td>{_fmt(r['mean_nmae'])}%</td>"
             f"<td>{_fmt(worst)}%</td>"
             f"<td>{_fmt(r['mean_bias'])}%</td>"
@@ -164,7 +164,7 @@ def _fpha_widget_data(
         entry = plant["by_stage"].setdefault(str(int(stage)), {})
         entry["v"] = v_axis
         entry["q"] = q_axis
-        entry["znw" if source == "newave" else "zcb"] = z
+        entry["znw" if source == "reference" else "zcb"] = z
 
     for (cid, stage, source), sub in spill.partition_by(
         "novomodelo_id", "stage", "source", as_dict=True
@@ -176,7 +176,7 @@ def _fpha_widget_data(
         if entry is None:
             continue
         entry["ss"] = _round(sub["s_m3s"].to_list(), 1)
-        entry["spnw" if source == "newave" else "spcb"] = _round(
+        entry["spnw" if source == "reference" else "spcb"] = _round(
             sub["gh_mw"].to_list(), 2
         )
 
@@ -228,7 +228,7 @@ def fpha_detail_chart(
 
     js = f"""
     var fphaData = {data_json};
-    var fphaNw = '{COLOR_NEWAVE}';
+    var fphaNw = '{COLOR_REFERENCE}';
     var fphaCb = '{COLOR_NOVOMODELO}';
     function fphaShow(id, on) {{
         var el = document.getElementById(id);
@@ -622,7 +622,7 @@ def fpha_slice_chart(
         var f = d.fit, c = d.curves;
         var traces = [
             {{x: d.q, y: c.source_planes, name: '{ref} planes', mode: 'lines',
-                line: {{color: '{COLOR_NEWAVE}', width: 2}}}},
+                line: {{color: '{COLOR_REFERENCE}', width: 2}}}},
             {{x: d.q, y: c.novomodelo_planes, name: '{cand} planes', mode: 'lines',
                 line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}},
             {{x: d.q, y: c.exact, name: 'Exact', mode: 'lines',
@@ -632,7 +632,7 @@ def fpha_slice_chart(
             line: {{color: '{COLOR_NOVOMODELO}', width: 1.5, dash: 'dash'}}}});
         traces.push({{x: [f.source_q_m3s], y: [f.source_gh_mw],
             name: '{ref} mean point', mode: 'markers',
-            marker: {{color: '{COLOR_NEWAVE}', size: 11, symbol: 'circle'}}}});
+            marker: {{color: '{COLOR_REFERENCE}', size: 11, symbol: 'circle'}}}});
         if (f.novomodelo_q_m3s !== null) traces.push({{x: [f.novomodelo_q_m3s],
             y: [f.novomodelo_gh_mw], name: '{cand} mean point', mode: 'markers',
             marker: {{color: '{COLOR_NOVOMODELO}', size: 11, symbol: 'diamond'}}}});
@@ -650,7 +650,7 @@ def fpha_slice_chart(
         }};
         var gaps = [
             {{x: d.q, y: minus(c.source_planes), name: '{ref} planes − exact',
-                mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}},
+                mode: 'lines', line: {{color: '{COLOR_REFERENCE}', width: 2}}}},
             {{x: d.q, y: minus(c.novomodelo_planes), name: '{cand} planes − exact',
                 mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}}];
         Plotly.react('op-gap', gaps, {{

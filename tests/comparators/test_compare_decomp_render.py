@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from typer.testing import CliRunner
 
+from novomodelo_bridge.comparators.dataset import DECOMP_SOURCES
 from novomodelo_bridge.core.errors import FieldParseError
 from tests.conftest import _empty_fake_dataset, _fake_dataset, finished_run
 
@@ -37,11 +38,11 @@ def _two_variable_dataset() -> ComparisonDataset:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
@@ -49,17 +50,17 @@ def _two_variable_dataset() -> ComparisonDataset:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="turbined_m3s",
-            newave_value=200.0,
+            reference_value=200.0,
             novomodelo_value=180.0,
             abs_diff=20.0,
             rel_diff=0.1,
         ),
     ]
-    dataset = build_results_dataset(results, PercentileData(), 1e-2)
+    dataset = build_results_dataset(results, PercentileData(), 1e-2, DECOMP_SOURCES)
     dataset.metadata["unmapped"] = {"hydro": [], "thermal": [], "bus": []}
     return dataset
 

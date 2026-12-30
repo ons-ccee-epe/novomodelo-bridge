@@ -33,8 +33,32 @@ class SchemaError(ValueError):
     """
 
 
-#: Allowed values for the tidy ``source`` column.
-VALID_SOURCES: frozenset[str] = frozenset({"newave", "novomodelo", "p10", "p50", "p90"})
+@dataclass(frozen=True)
+class SourceLabels:
+    """The tidy ``source`` value of each side of one comparison."""
+
+    reference: str
+    candidate: str
+
+
+NEWAVE_SOURCES = SourceLabels(reference="newave", candidate="novomodelo")
+DECOMP_SOURCES = SourceLabels(reference="decomp", candidate="novomodelo")
+#: Both sides are Novomodelo runs, so neither is named for a model.
+VERSION_SOURCES = SourceLabels(reference="baseline", candidate="candidate")
+
+#: Allowed values for the tidy ``source`` column: the side a value comes from.
+VALID_SOURCES: frozenset[str] = frozenset(
+    label
+    for labels in (NEWAVE_SOURCES, DECOMP_SOURCES, VERSION_SOURCES)
+    for label in (labels.reference, labels.candidate)
+)
+
+#: The tidy ``statistic`` of a compared value: the mean across a side's
+#: scenarios, or its single value where the side has one.
+MEAN_STATISTIC: str = "mean"
+
+#: Allowed values for the tidy ``statistic`` column.
+VALID_STATISTICS: frozenset[str] = frozenset({MEAN_STATISTIC, "p10", "p50", "p90"})
 
 #: Ordered schema of the canonical tidy/long value frame. Every consumer
 #: relies on this exact column contract.
@@ -47,6 +71,7 @@ TIDY_SCHEMA: dict[str, type[pl.DataType]] = {
     "block": pl.Int64,
     "variable": pl.Utf8,
     "source": pl.Utf8,
+    "statistic": pl.Utf8,
     "value": pl.Float64,
 }
 
@@ -76,7 +101,7 @@ _RENDER_KEY: str = "__render__"
 #: key there is a silent lookup miss, not a type-checker nuisance, so
 #: :func:`_render_from_json` coerces them back to ``int`` explicitly.
 _INT_KEYED_RENDER_FIELDS: frozenset[str] = frozenset(
-    {"nw_bus_names", "novomodelo_bus_meta", "novomodelo_hydro_meta"}
+    {"reference_bus_names", "novomodelo_bus_meta", "novomodelo_hydro_meta"}
 )
 
 #: Ordered schema of the summary frame, one row per ``(entity_type, variable)``.
@@ -141,24 +166,24 @@ class RenderInputs:
     gc_bounds: pl.DataFrame = field(default_factory=pl.DataFrame)
     gc_constraints: list[dict] = field(default_factory=list)
     gc_lhs_novomodelo: pl.DataFrame = field(default_factory=pl.DataFrame)
-    gc_lhs_newave: pl.DataFrame = field(default_factory=pl.DataFrame)
+    gc_lhs_reference: pl.DataFrame = field(default_factory=pl.DataFrame)
     gnl_delivered: dict[str, float] = field(default_factory=dict)
     hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
     hydro_masked: pl.DataFrame = field(default_factory=pl.DataFrame)
     line: pl.DataFrame = field(default_factory=pl.DataFrame)
     line_bounds: pl.DataFrame = field(default_factory=pl.DataFrame)
     line_meta: list[dict] = field(default_factory=list)
-    nw_bus_names: dict[int, str] = field(default_factory=dict)
-    nw_convergence: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_costs: dict[str, float] = field(default_factory=dict)
-    nw_hydro_slacks: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_market: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_max_stage: int | None = None
-    nw_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_offset: int = 0
-    nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_tim_iterations: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_tim_stages: dict[str, float] = field(default_factory=dict)
+    reference_bus_names: dict[int, str] = field(default_factory=dict)
+    reference_convergence: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_costs: dict[str, float] = field(default_factory=dict)
+    reference_hydro_slacks: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_market: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_max_stage: int | None = None
+    reference_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_offset: int = 0
+    reference_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_tim_iterations: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_tim_stages: dict[str, float] = field(default_factory=dict)
     productivity_detail: pl.DataFrame = field(default_factory=pl.DataFrame)
     productivity_per_stage: pl.DataFrame = field(default_factory=pl.DataFrame)
     results: list[ResultComparison] = field(default_factory=list)
@@ -172,11 +197,11 @@ class ComparisonDataset:
 
     Attributes:
         tidy: The long value frame conforming to :data:`TIDY_SCHEMA`. One row per
-            (entity, stage, block, variable, source) observation.
+            (entity, stage, block, variable, source, statistic) observation.
         summary: Per-variable summary statistics conforming to
             :data:`SUMMARY_SCHEMA`.
         metadata: Side-table holding provenance carried verbatim
-            (``top_divergences``, ``footer_counts``, ``nw_hydro_names``,
+            (``top_divergences``, ``footer_counts``, ``reference_hydro_names``,
             ``tolerance``, and the DECOMP-track ``unmapped``); of these the
             HTML report reads only ``tolerance``.
         render: The typed non-tidy inputs the HTML report builder reads (see
@@ -211,8 +236,8 @@ class ComparisonDataset:
             SchemaError: If the ``tidy`` frame columns do not equal the ordered
                 :data:`TIDY_SCHEMA` keys, if any ``tidy`` or ``summary`` column
                 has a dtype differing from its schema, if any ``source`` value
-                (when the frame is non-empty) is outside :data:`VALID_SOURCES`,
-                or if the ``summary`` frame columns do not equal the ordered
+                is outside :data:`VALID_SOURCES` or any ``statistic`` value
+                outside :data:`VALID_STATISTICS`, or if the ``summary`` frame columns do not equal the ordered
                 :data:`SUMMARY_SCHEMA` keys.
         """
         expected_tidy = list(TIDY_SCHEMA)
@@ -222,13 +247,15 @@ class ComparisonDataset:
             raise SchemaError(msg)
         _check_dtypes(self.tidy, TIDY_SCHEMA, "tidy")
 
-        if self.tidy.height > 0:
-            seen = set(self.tidy["source"].unique().to_list())
-            invalid = seen - VALID_SOURCES
+        for column, allowed in (
+            ("source", VALID_SOURCES),
+            ("statistic", VALID_STATISTICS),
+        ):
+            invalid = set(self.tidy[column].unique().to_list()) - allowed
             if invalid:
                 msg = (
-                    f"tidy frame has invalid source values {sorted(invalid)}; "
-                    f"allowed sources are {sorted(VALID_SOURCES)}"
+                    f"tidy frame has invalid {column} values "
+                    f"{sorted(invalid, key=str)}; allowed values are {sorted(allowed)}"
                 )
                 raise SchemaError(msg)
 

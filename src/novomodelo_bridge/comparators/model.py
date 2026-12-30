@@ -21,19 +21,27 @@ class PercentileData:
     hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
     thermal: pl.DataFrame = field(default_factory=pl.DataFrame)
     bus: pl.DataFrame = field(default_factory=pl.DataFrame)
+    # --- Reference percentiles --- The reference side's counterparts of
+    # ``hydro``, ``thermal``, ``bus`` and ``line``, keyed by the candidate's
+    # entity ids. Filled only when the reference is a Novomodelo run; they
+    # reach the tidy frame and no chart.
+    reference_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_thermal: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_bus: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_line: pl.DataFrame = field(default_factory=pl.DataFrame)
     bus_aggregates: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_market: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_market: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_hydro_means: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_thermal_means: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_bus_meta: dict[int, dict] = field(default_factory=dict)
     novomodelo_hydro_meta: dict[int, dict] = field(default_factory=dict)
-    nw_bus_names: dict[int, str] = field(default_factory=dict)
-    nw_hydro_names: dict[int, str] = field(default_factory=dict)
-    nw_convergence: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_bus_names: dict[int, str] = field(default_factory=dict)
+    reference_hydro_names: dict[int, str] = field(default_factory=dict)
+    reference_convergence: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_convergence: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_costs: dict[str, float] = field(default_factory=dict)
+    reference_costs: dict[str, float] = field(default_factory=dict)
     novomodelo_costs: dict[str, float] = field(default_factory=dict)
     # GNL delivered in the study, R$ present value, under ``reference`` and
     # ``novomodelo``: outside both cost totals, which book GNL when committed.
@@ -42,8 +50,8 @@ class PercentileData:
     # scenarios, in R$.  Joined with MEDIAS-SIN's COPER/CUSTO_FUTURO
     # (after the 10⁶ R$ unit conversion) by the overview-tab chart.
     novomodelo_stage_costs: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_offset: int = 0
-    nw_max_stage: int | None = None
+    reference_offset: int = 0
+    reference_max_stage: int | None = None
 
     # --- line interchange --- Novomodelo per-(line_id, stage_id) p10/p50/p90 of
     # net_flow_mw across scenarios; bound table from constraints/line_bounds.parquet;
@@ -53,7 +61,7 @@ class PercentileData:
     line: pl.DataFrame = field(default_factory=pl.DataFrame)
     line_bounds: pl.DataFrame = field(default_factory=pl.DataFrame)
     line_meta: list[dict] = field(default_factory=list)
-    nw_line_means: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_line_means: pl.DataFrame = field(default_factory=pl.DataFrame)
 
     # --- Plant bounds --- One row per (entity_id, stage_id) of
     # ``read_novomodelo_plant_bounds``; a null cell is a side the stage leaves
@@ -68,7 +76,7 @@ class PercentileData:
     # model on Novomodelo-only withdrawal slack panels and by the Hydro Operation tab to
     # drive per-bus and SIN-total slack aggregates. Built by
     # :func:`_compute_nw_hydro_slacks`.
-    nw_hydro_slacks: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_hydro_slacks: pl.DataFrame = field(default_factory=pl.DataFrame)
 
     # --- system spillage in MWmes ---
     # Per-stage stage-mean MW of system spillage ``spillage_m3s × ρ_eq``,
@@ -81,21 +89,21 @@ class PercentileData:
     # ``newave.tim``. The source model stage labels (e.g. ``"Tempo Total"``, ``"Calculo
     # da Politica"``) → seconds. Novomodelo total training duration in seconds from
     # ``output/training/metadata.json``.
-    nw_tim_iterations: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_tim_stages: dict[str, float] = field(default_factory=dict)
+    reference_tim_iterations: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_tim_stages: dict[str, float] = field(default_factory=dict)
     novomodelo_training_seconds: float = 0.0
     novomodelo_iteration_timing: pl.DataFrame = field(default_factory=pl.DataFrame)
 
     # --- Generic constraints (RE, AGRINT, VminOP) — LHS comparison --- Constraint
     # definitions (sense-free) and per-(stage, block) bound table (nullable
     # ``bound_lower``/``bound_upper`` endpoints) read straight from the converted
-    # Novomodelo case. ``lhs_newave`` evaluates each constraint's LHS against the source
+    # Novomodelo case. ``lhs_reference`` evaluates each constraint's LHS against the source
     # model outputs (MEDIAS-USIH GHIDUH + int*.out interchanges) at stage_0based
     # granularity; ``lhs_novomodelo`` does the same against Novomodelo simulation parquets,
     # collapsed to mean across scenarios and blocks.
     gc_constraints: list[dict] = field(default_factory=list)
     gc_bounds: pl.DataFrame = field(default_factory=pl.DataFrame)
-    gc_lhs_newave: pl.DataFrame = field(default_factory=pl.DataFrame)
+    gc_lhs_reference: pl.DataFrame = field(default_factory=pl.DataFrame)
     gc_lhs_novomodelo: pl.DataFrame = field(default_factory=pl.DataFrame)
 
     # --- Productivity detail (Productivity tab) --- One row per aligned hydro carrying
@@ -133,14 +141,14 @@ class ResultComparison:
 
     entity_type: str  # "hydro", "thermal", "bus", "convergence", "productivity"
     entity_name: str
-    newave_code: int
+    reference_code: int
     novomodelo_id: int
     stage: int  # 0-indexed (Novomodelo convention)
     variable: str
-    newave_value: float
+    reference_value: float
     novomodelo_value: float
     abs_diff: float
-    rel_diff: float | None  # None when newave_value == 0
+    rel_diff: float | None  # None when reference_value == 0
 
 
 @dataclass
@@ -250,7 +258,7 @@ def build_results_summary(
 
     for key, group in var_groups.items():
         stats = ResultVariableStats(count=len(group))
-        stats.gap = gap((r.newave_value, r.novomodelo_value) for r in group)
+        stats.gap = gap((r.reference_value, r.novomodelo_value) for r in group)
         stats.band = band(stats.gap, tolerance)
 
         abs_diffs = [r.abs_diff for r in group]
@@ -263,18 +271,18 @@ def build_results_summary(
 
         # Bounded symmetric error (robust to near-zero references) and the
         # within-tolerance match rate.
-        smapes = [smape(r.newave_value, r.novomodelo_value) for r in group]
+        smapes = [smape(r.reference_value, r.novomodelo_value) for r in group]
         stats.mean_smape = sum(smapes) / len(smapes) if smapes else 0.0
         stats.max_smape = max(smapes) if smapes else 0.0
         n_within = sum(
             1
             for r in group
-            if _within_tolerance(r.newave_value, r.novomodelo_value, tolerance)
+            if _within_tolerance(r.reference_value, r.novomodelo_value, tolerance)
         )
         stats.within_tol_rate = n_within / len(group) if group else 0.0
 
         # Pearson correlation (None when undefined, e.g. a constant series).
-        nw_vals = [r.newave_value for r in group]
+        nw_vals = [r.reference_value for r in group]
         cb_vals = [r.novomodelo_value for r in group]
         if len(nw_vals) > 1:
             stats.correlation = _pearson(nw_vals, cb_vals)

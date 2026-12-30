@@ -8,8 +8,8 @@ import polars as pl
 
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
@@ -69,17 +69,17 @@ def convergence_chart(
         (
             _bounds(nw_conv, "lower_bound"),
             f"{reference_label} {names.lower_bound}",
-            {"color": COLOR_NEWAVE},
+            {"color": COLOR_REFERENCE},
         ),
         (
             _bounds(nw_conv, "upper_bound"),
             f"{reference_label} {names.upper_bound}",
-            {"color": COLOR_NEWAVE, "dash": "dash"},
+            {"color": COLOR_REFERENCE, "dash": "dash"},
         ),
         (
             source_best,
             f"{reference_label} {names.best_upper_bound}",
-            {"color": COLOR_NEWAVE, "dash": "dot"},
+            {"color": COLOR_REFERENCE, "dash": "dot"},
         ),
         (
             _bounds(novomodelo_conv, "lower_bound"),

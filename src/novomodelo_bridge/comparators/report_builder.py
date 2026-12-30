@@ -59,8 +59,8 @@ from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, Chart
 from novomodelo_bridge.comparators.charts.overview import study_horizon_parts
 from novomodelo_bridge.comparators.constraints import per_stage_bounds
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
     build_comparison_html,
     chart_grid,
     section_title,
@@ -131,7 +131,7 @@ def _results_summary_from_dataset(dataset: ComparisonDataset) -> ResultsSummary:
 
 
 def _ordered_real_buses(
-    bus_meta: dict[int, dict], nw_bus_names: dict[int, str]
+    bus_meta: dict[int, dict], reference_bus_names: dict[int, str]
 ) -> list[tuple[int, int, str]]:
     """The buses matched by name, as ``(source code, Novomodelo bus id, name)``.
 
@@ -142,7 +142,7 @@ def _ordered_real_buses(
         m["name"].strip().upper(): eid for eid, m in bus_meta.items()
     }
     matched: dict[int, tuple[int, str]] = {}
-    for nw_code, raw_name in nw_bus_names.items():
+    for nw_code, raw_name in reference_bus_names.items():
         nw_name = raw_name.strip().upper()
         cid = novomodelo_name_to_id.get(nw_name)
         if cid is not None:
@@ -158,12 +158,12 @@ def _ordered_real_buses(
 
 
 def build_energy_balance_tab(
-    nw_market: pl.DataFrame,
+    reference_market: pl.DataFrame,
     bus_agg: pl.DataFrame,
     bus_meta: dict[int, dict],
-    nw_bus_names: dict[int, str],
+    reference_bus_names: dict[int, str],
     *,
-    nw_net_load: pl.DataFrame | None = None,
+    reference_net_load: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
@@ -172,30 +172,32 @@ def build_energy_balance_tab(
 
     One 2x2 faceted chart per variable, with the source model mean + Novomodelo p10/p50/p90.
     """
-    if bus_agg.is_empty() and nw_market.is_empty():
+    if bus_agg.is_empty() and reference_market.is_empty():
         return "<p>No energy balance data available.</p>"
 
-    nw_offset = 0
-    if not nw_market.is_empty():
-        nw_offset = as_int(nw_market["stage"].min())
+    reference_offset = 0
+    if not reference_market.is_empty():
+        reference_offset = as_int(reference_market["stage"].min())
 
-    # Merge the source model net load into nw_market if available.
-    if nw_net_load is not None and not nw_net_load.is_empty():
-        nw_market = pl.concat([nw_market, nw_net_load], how="diagonal_relaxed")
-        if nw_offset == 0:
-            nw_offset = as_int(nw_net_load["stage"].min())
+    # Merge the source model net load into reference_market if available.
+    if reference_net_load is not None and not reference_net_load.is_empty():
+        reference_market = pl.concat(
+            [reference_market, reference_net_load], how="diagonal_relaxed"
+        )
+        if reference_offset == 0:
+            reference_offset = as_int(reference_net_load["stage"].min())
 
-    ordered_buses = _ordered_real_buses(bus_meta, nw_bus_names)
+    ordered_buses = _ordered_real_buses(bus_meta, reference_bus_names)
     if not ordered_buses:
         return "<p>No matching buses found.</p>"
 
     # Pre-index the source model data: {(nw_code, var_upper): {stage_0based: value}}
     nw_lookup: dict[tuple[int, str], dict[int, float]] = {}
-    for row in nw_market.iter_rows(named=True):
+    for row in reference_market.iter_rows(named=True):
         if row["value"] is None:
             continue
-        code = int(row["newave_code"])
-        stage = int(row["stage"]) - nw_offset
+        code = int(row["reference_code"])
+        stage = int(row["stage"]) - reference_offset
         var = str(row["variable"]).strip().upper()
         nw_lookup.setdefault((code, var), {})[stage] = float(row["value"])
 
@@ -215,9 +217,9 @@ def build_energy_balance_tab(
 
         # Check if Novomodelo has this variable.
         has_novomodelo = not bus_agg.is_empty() and p50_col in bus_agg.columns
-        has_newave = bool(nw_var)
+        has_reference = bool(nw_var)
 
-        if not has_novomodelo and not has_newave:
+        if not has_novomodelo and not has_reference:
             continue
 
         parts.append(section_title(display_label))
@@ -308,7 +310,7 @@ def build_energy_balance_tab(
                 )
 
             # The source model mean line.
-            if has_newave and nw_data:
+            if has_reference and nw_data:
                 nw_y = [nw_data.get(s, 0) for s in all_stages]
                 traces.append(
                     {
@@ -317,7 +319,7 @@ def build_energy_balance_tab(
                         "name": reference_label,
                         "type": "scatter",
                         "mode": "lines",
-                        "line": {"color": COLOR_NEWAVE, "width": 2},
+                        "line": {"color": COLOR_REFERENCE, "width": 2},
                         "xaxis": xa,
                         "yaxis": ya,
                         "legendgroup": "nw",
@@ -460,9 +462,9 @@ def _group_plant_results(
     for r in results:
         if r.entity_type != entity_type:
             continue
-        key = (r.entity_name, r.newave_code)
+        key = (r.entity_name, r.reference_code)
         plants.setdefault(key, {}).setdefault(r.variable, {})[r.stage] = (
-            r.newave_value,
+            r.reference_value,
             r.novomodelo_value,
         )
         novomodelo_ids[key] = r.novomodelo_id
@@ -561,7 +563,7 @@ def build_hydro_detail_tab(
     pct_df: pl.DataFrame | None = None,
     novomodelo_hydro: pl.DataFrame | None = None,
     novomodelo_hydro_bounds: pl.DataFrame | None = None,
-    nw_hydro_slacks: pl.DataFrame | None = None,
+    reference_hydro_slacks: pl.DataFrame | None = None,
     reference_label: str = "NEWAVE",
     masked_hydro: pl.DataFrame | None = None,
     tolerance: float = DEFAULT_TOLERANCE,
@@ -583,7 +585,7 @@ def build_hydro_detail_tab(
     the chart of the variable it bounds, with a gap at a stage where the side
     is unbounded.
 
-    When ``nw_hydro_slacks`` is supplied, the source model ``VIOL_POS_VRETIRUH`` /
+    When ``reference_hydro_slacks`` is supplied, the source model ``VIOL_POS_VRETIRUH`` /
     ``VIOL_NEG_VRETIRUH`` series (converted to m³/s) are rendered as a source-model line
     on the two withdrawal-slack panels alongside the existing Novomodelo Mean + p10/p90 band.
     The inflow-non-negativity slack stays Novomodelo-only because the source model has no
@@ -612,7 +614,9 @@ def build_hydro_detail_tab(
     novomodelo_only = _HYDRO_NOVOMODELO_ONLY_VARIABLES + added
     overlays = _HydroPlantOverlays(
         novomodelo_series=novomodelo_series,
-        nw_slacks=_index_by_entity_stage(nw_hydro_slacks, _NW_WITHDRAWAL_SLACK_VARS),
+        nw_slacks=_index_by_entity_stage(
+            reference_hydro_slacks, _NW_WITHDRAWAL_SLACK_VARS
+        ),
         bounds=_index_by_entity_stage(novomodelo_hydro_bounds),
     )
 
@@ -763,29 +767,29 @@ def _build_overview_tab(
     names: ChartNames,
     transition: ComparedHorizon | None,
 ) -> str:
-    nw_costs = dataset.render.nw_costs
+    reference_costs = dataset.render.reference_costs
     novomodelo_costs = dataset.render.novomodelo_costs
-    nw_sin = dataset.render.nw_sin
+    reference_sin = dataset.render.reference_sin
     novomodelo_stage_costs = dataset.render.novomodelo_stage_costs
-    nw_offset = dataset.render.nw_offset
-    nw_conv = dataset.render.nw_convergence
+    reference_offset = dataset.render.reference_offset
+    nw_conv = dataset.render.reference_convergence
     cb_conv = dataset.render.novomodelo_convergence
     parts = [
         *study_horizon_parts(transition, reference_label, names=names),
         overview_metrics(
-            summary, nw_costs, novomodelo_costs, reference_label, names=names
+            summary, reference_costs, novomodelo_costs, reference_label, names=names
         ),
         section_title("Cost Breakdown"),
         chart_grid(
             [
                 wrap_chart(
                     cost_breakdown_chart(
-                        nw_costs, novomodelo_costs, reference_label, names=names
+                        reference_costs, novomodelo_costs, reference_label, names=names
                     )
                 ),
                 wrap_chart(
                     cost_breakdown_table(
-                        nw_costs,
+                        reference_costs,
                         novomodelo_costs,
                         reference_label,
                         dataset.render.gnl_delivered,
@@ -802,9 +806,9 @@ def _build_overview_tab(
             [
                 wrap_chart(
                     immediate_cost_chart(
-                        nw_sin,
+                        reference_sin,
                         novomodelo_stage_costs,
-                        nw_offset,
+                        reference_offset,
                         reference_label,
                         names=names,
                         transition=transition,
@@ -812,9 +816,9 @@ def _build_overview_tab(
                 ),
                 wrap_chart(
                     future_cost_chart(
-                        nw_sin,
+                        reference_sin,
                         novomodelo_stage_costs,
-                        nw_offset,
+                        reference_offset,
                         reference_label,
                         names=names,
                         transition=transition,
@@ -829,9 +833,9 @@ def _build_overview_tab(
             [
                 wrap_chart(
                     thermal_cost_chart(
-                        nw_sin,
+                        reference_sin,
                         novomodelo_stage_costs,
-                        nw_offset,
+                        reference_offset,
                         reference_label,
                         names=names,
                         transition=transition,
@@ -839,9 +843,9 @@ def _build_overview_tab(
                 ),
                 wrap_chart(
                     other_costs_chart(
-                        nw_sin,
+                        reference_sin,
                         novomodelo_stage_costs,
-                        nw_offset,
+                        reference_offset,
                         reference_label,
                         names=names,
                         transition=transition,
@@ -855,7 +859,12 @@ def _build_overview_tab(
         ),
     ]
     net_table = net_of_penalties_table(
-        nw_conv, cb_conv, nw_costs, novomodelo_costs, reference_label, names=names
+        nw_conv,
+        cb_conv,
+        reference_costs,
+        novomodelo_costs,
+        reference_label,
+        names=names,
     )
     if net_table:
         parts.append(_full_width_chart(net_table))
@@ -928,8 +937,8 @@ def _system_energy_charts(
     # DECOMP also uses; ENA is already in MW (mean power) on both sides.
     novomodelo_hydro_means = dataset.render.novomodelo_hydro_means
     hydro_pct = dataset.render.hydro
-    nw_sin = dataset.render.nw_sin
-    nw_offset = dataset.render.nw_offset
+    reference_sin = dataset.render.reference_sin
+    reference_offset = dataset.render.reference_offset
     return [
         wrap_chart(
             novomodelo_aggregate_chart(
@@ -938,10 +947,10 @@ def _system_energy_charts(
                 earm_title,
                 "MWh",
                 hydro_pct,
-                nw_sin=nw_sin,
+                reference_sin=reference_sin,
                 nw_variable="EARMF",
                 nw_factor=MEAN_MONTH_HOURS,
-                nw_offset=nw_offset,
+                reference_offset=reference_offset,
                 matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
@@ -955,10 +964,10 @@ def _system_energy_charts(
                 ena_title,
                 "MW",
                 hydro_pct,
-                nw_sin=nw_sin,
+                reference_sin=reference_sin,
                 nw_variable="ENA",
                 nw_factor=1.0,
-                nw_offset=nw_offset,
+                reference_offset=reference_offset,
                 matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
@@ -976,11 +985,11 @@ def _build_balance_tab(
     transition: ComparedHorizon | None,
 ) -> str:
     balance_html = build_energy_balance_tab(
-        dataset.render.nw_market,
+        dataset.render.reference_market,
         dataset.render.bus_aggregates,
         dataset.render.novomodelo_bus_meta,
-        dataset.render.nw_bus_names,
-        nw_net_load=dataset.render.nw_net_load,
+        dataset.render.reference_bus_names,
+        reference_net_load=dataset.render.reference_net_load,
         reference_label=reference_label,
         names=names,
         transition=transition,
@@ -1081,9 +1090,9 @@ def _build_constraints_tab(
 ) -> str:
     # Both LHS sides and the bound are hours-weighted stage values (see
     # `evaluate_lhs_novomodelo` and `stage_bounds_novomodelo`).
-    gc_lhs_nw = dataset.render.gc_lhs_newave
+    gc_lhs_nw = dataset.render.gc_lhs_reference
     gc_lhs_cb = dataset.render.gc_lhs_novomodelo
-    gc_max_stage = dataset.render.nw_max_stage
+    gc_max_stage = dataset.render.reference_max_stage
     bound_lookup = per_stage_bounds(dataset.render.gc_bounds, max_stage=gc_max_stage)
     if gc_max_stage is not None:
         gc_lhs_nw = (
@@ -1129,7 +1138,7 @@ def _hydro_slack_sections(
     # source is passed as None — the chart still renders the Novomodelo Mean + p10/p90 band,
     # just without an overlaid the source model line.
     novomodelo_hydro_means = dataset.render.novomodelo_hydro_means
-    nw_hydro_slacks = dataset.render.nw_hydro_slacks
+    reference_hydro_slacks = dataset.render.reference_hydro_slacks
     hydro_pct = dataset.render.hydro
     # Withdrawal pos/neg are SWAPPED to follow the source model's sign convention; the
     # ``_NW_HYDRO_SLACK_VARS`` mapping in ``results.py`` is correspondingly swapped so
@@ -1143,13 +1152,13 @@ def _hydro_slack_sections(
         ("inflow_nonnegativity_slack_m3s", "Inflow Non-Negativity Slack (m³/s)", False),
     ]
     parts: list[str] = []
-    for var, slack_title, has_newave in slack_specs:
+    for var, slack_title, has_reference in slack_specs:
         parts.append(section_title(slack_title + " by Bus"))
         parts.append(
             _full_width_chart(
                 hydro_slack_per_bus_chart(
                     novomodelo_hydro_means,
-                    nw_hydro_slacks if has_newave else None,
+                    reference_hydro_slacks if has_reference else None,
                     var,
                     slack_title + " by Bus",
                     hydro_pct,
@@ -1168,7 +1177,7 @@ def _hydro_slack_sections(
         wrap_chart(
             hydro_slack_aggregate_chart(
                 novomodelo_hydro_means,
-                nw_hydro_slacks if has_newave else None,
+                reference_hydro_slacks if has_reference else None,
                 var,
                 slack_title,
                 hydro_pct,
@@ -1178,7 +1187,7 @@ def _hydro_slack_sections(
                 transition=transition,
             )
         )
-        for var, slack_title, has_newave in slack_specs
+        for var, slack_title, has_reference in slack_specs
     ]
     parts.append(chart_grid(slack_sin_charts))
     return parts
@@ -1480,12 +1489,12 @@ def _build_productivity_tab(
 def _build_performance_tab(
     dataset: ComparisonDataset, reference_label: str, *, names: ChartNames
 ) -> str:
-    nw_tim_iters = dataset.render.nw_tim_iterations
+    nw_tim_iters = dataset.render.reference_tim_iterations
     cb_conv_perf = dataset.render.novomodelo_iteration_timing
     return "\n".join(
         [
             performance_metric_cards(
-                dataset.render.nw_tim_stages,
+                dataset.render.reference_tim_stages,
                 dataset.render.novomodelo_training_seconds,
                 reference_label,
                 names=names,
@@ -1569,7 +1578,7 @@ def build_comparison_tabs(
             dataset.render.hydro,
             dataset.render.novomodelo_hydro_means,
             novomodelo_hydro_bounds=dataset.render.novomodelo_hydro_bounds,
-            nw_hydro_slacks=dataset.render.nw_hydro_slacks,
+            reference_hydro_slacks=dataset.render.reference_hydro_slacks,
             reference_label=reference_label,
             masked_hydro=dataset.render.hydro_masked,
             tolerance=tolerance,

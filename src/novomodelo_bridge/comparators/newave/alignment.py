@@ -32,7 +32,7 @@ _LOG = logging.getLogger(__name__)
 class HydroEntity:
     """Aligned hydro plant pair."""
 
-    newave_code: int
+    reference_code: int
     novomodelo_id: int
     name: str
 
@@ -41,7 +41,7 @@ class HydroEntity:
 class ThermalEntity:
     """Aligned thermal plant pair."""
 
-    newave_code: int
+    reference_code: int
     novomodelo_id: int
     name: str
 
@@ -158,7 +158,7 @@ def build_entity_alignment(
         name = hydro_names.get(nw_code, f"code_{nw_code}")
         alignment.hydros.append(
             HydroEntity(
-                newave_code=nw_code,
+                reference_code=nw_code,
                 novomodelo_id=novomodelo_id,
                 name=name,
             )
@@ -173,7 +173,7 @@ def build_entity_alignment(
         name = thermal_names.get(nw_code, f"code_{nw_code}")
         alignment.thermals.append(
             ThermalEntity(
-                newave_code=nw_code,
+                reference_code=nw_code,
                 novomodelo_id=novomodelo_id,
                 name=name,
             )

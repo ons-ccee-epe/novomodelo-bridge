@@ -31,6 +31,7 @@ import polars as pl
 
 from novomodelo_bridge.comparators import export
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
 from tests.golden_utils import assert_frame_golden, assert_json_golden
 
@@ -41,11 +42,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
@@ -53,11 +54,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="TUCURUI",
-            newave_code=20,
+            reference_code=20,
             novomodelo_id=1,
             stage=1,
             variable="generation_mw",
-            newave_value=50.0,
+            reference_value=50.0,
             novomodelo_value=40.0,
             abs_diff=10.0,
             rel_diff=0.2,
@@ -65,11 +66,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="thermal",
             entity_name="ANGRA",
-            newave_code=30,
+            reference_code=30,
             novomodelo_id=2,
             stage=0,
             variable="generation_mw",
-            newave_value=0.0,
+            reference_value=0.0,
             novomodelo_value=5.0,
             abs_diff=5.0,
             rel_diff=None,
@@ -89,10 +90,10 @@ def _make_percentiles() -> PercentileData:
                 "generation_mw_p90": [110.0, 55.0],
             }
         ),
-        nw_costs={"deficit": 1.0},
+        reference_costs={"deficit": 1.0},
         novomodelo_costs={"deficit": 2.0},
-        nw_bus_names={0: "SUDESTE"},
-        nw_hydro_names={0: "ITAIPU", 1: "TUCURUI"},
+        reference_bus_names={0: "SUDESTE"},
+        reference_hydro_names={0: "ITAIPU", 1: "TUCURUI"},
     )
 
 
@@ -100,7 +101,9 @@ _TIDY_SORT = ["entity_type", "entity_id", "stage", "variable", "source"]
 
 
 def test_golden_results_tidy() -> None:
-    dataset = build_results_dataset(_make_results(), _make_percentiles(), 1e-2)
+    dataset = build_results_dataset(
+        _make_results(), _make_percentiles(), 1e-2, NEWAVE_SOURCES
+    )
 
     actual = dataset.tidy.sort(_TIDY_SORT)
 
@@ -108,7 +111,9 @@ def test_golden_results_tidy() -> None:
 
 
 def test_golden_results_summary() -> None:
-    dataset = build_results_dataset(_make_results(), _make_percentiles(), 1e-2)
+    dataset = build_results_dataset(
+        _make_results(), _make_percentiles(), 1e-2, NEWAVE_SOURCES
+    )
 
     actual = dataset.summary.sort(["variable"])
 
@@ -116,7 +121,9 @@ def test_golden_results_summary() -> None:
 
 
 def test_golden_results_summary_json_on_disk(tmp_path: Path) -> None:
-    dataset = build_results_dataset(_make_results(), _make_percentiles(), 1e-2)
+    dataset = build_results_dataset(
+        _make_results(), _make_percentiles(), 1e-2, NEWAVE_SOURCES
+    )
 
     export.write_artifacts(
         dataset,

@@ -23,10 +23,10 @@ from novomodelo_bridge.comparators.version.sides import SideInputs, side_tagged
 def _mirrored(row: ResultComparison) -> ResultComparison:
     return replace(
         row,
-        newave_code=row.novomodelo_id,
-        novomodelo_id=row.newave_code,
-        newave_value=row.novomodelo_value,
-        novomodelo_value=row.newave_value,
+        reference_code=row.novomodelo_id,
+        novomodelo_id=row.reference_code,
+        reference_value=row.novomodelo_value,
+        novomodelo_value=row.reference_value,
     )
 
 
@@ -64,7 +64,7 @@ def apply_tie_marks(
     """*rows* with every line or bus row that ties in either case moved to its
     unjudged variable, then the group net-import rows both cases build.
 
-    *rows* carry the baseline's id in ``newave_code`` and the candidate's in
+    *rows* carry the baseline's id in ``reference_code`` and the candidate's in
     ``novomodelo_id``; only the side and directory of *baseline* and *candidate*
     are read. A group row is kept when both cases build one for the same bus names
     at the same stage, with the candidate's ids and values under the baseline's

@@ -13,6 +13,7 @@ from rich.console import Console
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts.overview import study_horizon_parts
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.report_builder import build_comparison_tabs
 from novomodelo_bridge.comparators.verdict import build_compare_verdict
 from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
@@ -58,7 +59,7 @@ def _closing(month: str) -> str:
 
 def _dataset(record: ComparedHorizon | None):
     dataset = build_results_dataset(
-        _report_fixture_results(), _report_fixture_pct(), 0.05
+        _report_fixture_results(), _report_fixture_pct(), 0.05, NEWAVE_SOURCES
     )
     if record is not None:
         dataset.metadata[METADATA_KEY] = record.to_dict()

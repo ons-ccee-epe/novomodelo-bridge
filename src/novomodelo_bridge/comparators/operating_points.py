@@ -155,11 +155,11 @@ TIE_SHARE_SCHEMA: dict[str, type[pl.DataType]] = {
 MASKED_HYDRO_SCHEMA: dict[str, type[pl.DataType]] = {
     "entity_type": pl.Utf8,
     "entity_name": pl.Utf8,
-    "newave_code": pl.Int64,
+    "reference_code": pl.Int64,
     "novomodelo_id": pl.Int64,
     "stage": pl.Int64,
     "variable": pl.Utf8,
-    "newave_value": pl.Float64,
+    "reference_value": pl.Float64,
     "novomodelo_value": pl.Float64,
     "abs_diff": pl.Float64,
     "rel_diff": pl.Float64,
@@ -571,7 +571,7 @@ def masked_hydro(
             "stage",
             "code",
             pl.lit(variable).alias("variable"),
-            pl.col(column).alias("newave_value"),
+            pl.col(column).alias("reference_value"),
             pl.col(f"{column}_novomodelo").alias("novomodelo_value"),
         )
         for variable, column in _MASKED_FLOWS.items()
@@ -585,7 +585,7 @@ def masked_hydro(
             "stage",
             "code",
             pl.lit("productivity_mw_per_m3s").alias("variable"),
-            (pl.col("gh_mw") / pl.col("q_m3s")).alias("newave_value"),
+            (pl.col("gh_mw") / pl.col("q_m3s")).alias("reference_value"),
             (pl.col("gh_mw_novomodelo") / pl.col("q_m3s_novomodelo")).alias(
                 "novomodelo_value"
             ),
@@ -593,20 +593,20 @@ def masked_hydro(
     )
     return (
         pl.concat(long)
-        .drop_nulls(["newave_value", "novomodelo_value"])
+        .drop_nulls(["reference_value", "novomodelo_value"])
         .with_columns(
             pl.lit("hydro").alias("entity_type"),
             pl.col("novomodelo_id")
             .replace_strict(dict(names), default="", return_dtype=pl.Utf8)
             .alias("entity_name"),
-            pl.col("code").alias("newave_code"),
-            (pl.col("newave_value") - pl.col("novomodelo_value"))
+            pl.col("code").alias("reference_code"),
+            (pl.col("reference_value") - pl.col("novomodelo_value"))
             .abs()
             .alias("abs_diff"),
         )
         .with_columns(
-            pl.when(pl.col("newave_value").abs() > 1e-10)
-            .then(pl.col("abs_diff") / pl.col("newave_value").abs())
+            pl.when(pl.col("reference_value").abs() > 1e-10)
+            .then(pl.col("abs_diff") / pl.col("reference_value").abs())
             .otherwise(None)
             .alias("rel_diff")
         )

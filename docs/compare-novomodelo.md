@@ -266,7 +266,7 @@ chooses them:
 | File | Written when | Holds |
 |------|--------------|-------|
 | `comparison.json` | Every run, whatever `--format` selects | The provenance of the run, described below |
-| `comparison.parquet` | `parquet` (default) | The compared values in long form, one row per entity, stage, block, variable and source |
+| `comparison.parquet` | `parquet` (default) | The compared values in long form, one row per entity, stage, block, variable, source and statistic |
 | `summary.parquet` | `parquet` (default) | One row per variable: its gap, band and difference statistics |
 | `metadata.json` | `parquet` (default) | The facts of the comparison, the convergence bounds of both runs and the data behind the report's charts |
 | `summary.json` | `json` (default) | The rows of `summary.parquet` as records |
@@ -274,6 +274,15 @@ chooses them:
 | `comparison.csv` | `csv` | The content of `comparison.parquet` |
 | `summary.csv` | `csv` | The content of `summary.parquet` |
 | `report.html` | `html` | The multi-tab report |
+
+In `comparison.parquet` and `comparison.csv` the `source` column names the run
+a value comes from, `baseline` or `candidate`, and the `statistic` column says
+what the value is: `mean` for the compared value, and `p10`, `p50` or `p90` for
+the percentiles across the run's scenarios. Both runs have percentile rows for
+hydro plants, thermal plants, buses and lines. The baseline's are filed under
+the candidate's entity ids and line directions, as the compared values are, so
+an entity found in one output only has none. The report draws the candidate's
+percentile band alone.
 
 `comparison.json` records the command and the tolerance, both directories as
 typed, each run's version, label, upper-bound kind and optimality gap, the
@@ -370,14 +379,13 @@ not found or a warning that a file could not be read. Each starts with
 3. **A null realized flow is read as 0.** A null evaporation or water
    withdrawal flow, or a null violation slack on either, reads as 0, as in
    `compare newave`.
-4. **The data files name the baseline after the source models.** The report
-   uses Novomodelo's names on both sides, but in the data files the baseline
-   fills the columns and rows named for the source model, `newave_value`,
-   `newave_code` and the source `newave`, and the candidate fills the
-   `novomodelo_*` ones. In `metadata.json` the baseline's costs are keyed by the
-   cost-parcel names of the source models, except Storage Bounds, Inflow
-   Penalty and Pumping, which carry the Novomodelo cost column names
-   `storage_violation_cost`, `inflow_penalty_cost` and `pumping_cost`.
+4. **`top_divergences.json` and `metadata.json` name the two runs as the
+   other compare commands do.** The baseline fills the `reference_*` keys,
+   such as `reference_value`, and the candidate the `novomodelo_*` ones. In
+   `metadata.json` the baseline's costs are keyed by the cost-parcel names of
+   the source models, except Storage Bounds, Inflow Penalty and Pumping, which
+   carry the Novomodelo cost column names `storage_violation_cost`,
+   `inflow_penalty_cost` and `pumping_cost`.
 
 ## See also
 

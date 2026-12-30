@@ -161,7 +161,7 @@ class TestReencoding:
 
         metrics, _, _ = _frames(baseline, candidate)
 
-        assert metrics["n_planes_newave"].to_list() == [3]
+        assert metrics["n_planes_reference"].to_list() == [3]
         assert metrics["n_planes_novomodelo"].to_list() == [2]
 
 
@@ -177,8 +177,8 @@ class TestOutputFrames:
             assert frame["novomodelo_id"].unique().to_list() == [7]
             assert frame["plant_name"].unique().to_list() == ["Furnas"]
             assert sorted(frame["source"].unique().to_list()) == [
-                "newave",
                 "novomodelo",
+                "reference",
             ]
 
     def test_the_frames_keep_the_shared_schemas(self) -> None:
@@ -518,7 +518,7 @@ class TestSolvedCases:
 
         assert metrics.height == 4
         assert set(metrics["novomodelo_id"].to_list()) == {100, 101}
-        assert metrics["n_planes_newave"].to_list() == [2] * 4
+        assert metrics["n_planes_reference"].to_list() == [2] * 4
         assert metrics["n_planes_novomodelo"].to_list() == [2] * 4
         assert metrics["n_v"].to_list() == [5] * 4
         assert metrics["max_abs_dev"].to_list() == [0.0] * 4

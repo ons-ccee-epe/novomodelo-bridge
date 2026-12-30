@@ -86,7 +86,7 @@ def test_read_fpha_planes_renames_and_types(
     out = read_fpha_planes(tmp_path)
     assert out is not None
     assert out.columns == [
-        "newave_code",
+        "reference_code",
         "periodo",
         "plane_id",
         "fator_correcao",
@@ -96,7 +96,7 @@ def test_read_fpha_planes_renames_and_types(
         "gamma_s",
         "gamma_lat",
     ]
-    assert out.schema["newave_code"] == pl.Int64
+    assert out.schema["reference_code"] == pl.Int64
     assert out.schema["gamma_q"] == pl.Float64
     assert out["gamma_0"].to_list() == [0.0, 2.5]
 
@@ -178,7 +178,7 @@ def _nw_planes(rows: list[dict[str, Any]]) -> pl.DataFrame:
     return pl.DataFrame(
         rows,
         schema={
-            "newave_code": pl.Int64,
+            "reference_code": pl.Int64,
             "periodo": pl.Int64,
             "plane_id": pl.Int64,
             "fator_correcao": pl.Float64,
@@ -195,7 +195,7 @@ def _nw_grid(rows: list[dict[str, Any]]) -> pl.DataFrame:
     return pl.DataFrame(
         rows,
         schema={
-            "newave_code": pl.Int64,
+            "reference_code": pl.Int64,
             "periodo": pl.Int64,
             "v_min_hm3": pl.Float64,
             "v_max_hm3": pl.Float64,
@@ -233,7 +233,7 @@ _METRIC_COLUMNS = [
     "novomodelo_id",
     "plant_name",
     "stage",
-    "n_planes_newave",
+    "n_planes_reference",
     "n_planes_novomodelo",
     "n_v",
     "nmae",
@@ -273,7 +273,7 @@ def test_build_fpha_comparison_run_of_river_collapses_volume_axis() -> None:
     nw = _nw_planes(
         [
             {
-                "newave_code": 10,
+                "reference_code": 10,
                 "periodo": 9,
                 "plane_id": 1,
                 "fator_correcao": 1.0,
@@ -288,7 +288,7 @@ def test_build_fpha_comparison_run_of_river_collapses_volume_axis() -> None:
     grid = _nw_grid(
         [
             {
-                "newave_code": 10,
+                "reference_code": 10,
                 "periodo": 9,
                 "v_min_hm3": 100.0,
                 "v_max_hm3": 100.0,
@@ -326,8 +326,8 @@ def test_build_fpha_comparison_run_of_river_collapses_volume_axis() -> None:
     assert row["nmae"] == pytest.approx(0.0, abs=1e-9)
     assert row["n_v"] == 1
     # Volume axis collapses to a single point for run-of-river.
-    assert surface.filter(pl.col("source") == "newave")["v_hm3"].n_unique() == 1
-    assert sorted(surface["source"].unique().to_list()) == ["newave", "novomodelo"]
+    assert surface.filter(pl.col("source") == "reference")["v_hm3"].n_unique() == 1
+    assert sorted(surface["source"].unique().to_list()) == ["reference", "novomodelo"]
     assert not spill.is_empty()
 
 
@@ -338,7 +338,7 @@ def test_build_fpha_comparison_reconciles_useful_vs_absolute_volume() -> None:
     nw = _nw_planes(
         [
             {
-                "newave_code": 20,
+                "reference_code": 20,
                 "periodo": 9,
                 "plane_id": 1,
                 "fator_correcao": 1.0,
@@ -353,7 +353,7 @@ def test_build_fpha_comparison_reconciles_useful_vs_absolute_volume() -> None:
     grid = _nw_grid(
         [
             {
-                "newave_code": 20,
+                "reference_code": 20,
                 "periodo": 9,
                 "v_min_hm3": 10.0,
                 "v_max_hm3": 110.0,
@@ -398,7 +398,7 @@ def test_build_fpha_comparison_skips_plant_absent_on_one_side() -> None:
     nw = _nw_planes(
         [
             {
-                "newave_code": 10,
+                "reference_code": 10,
                 "periodo": 9,
                 "plane_id": 1,
                 "fator_correcao": 1.0,
@@ -413,7 +413,7 @@ def test_build_fpha_comparison_skips_plant_absent_on_one_side() -> None:
     grid = _nw_grid(
         [
             {
-                "newave_code": 10,
+                "reference_code": 10,
                 "periodo": 9,
                 "v_min_hm3": 100.0,
                 "v_max_hm3": 100.0,
@@ -493,7 +493,7 @@ def test_fpha_metrics_table_sorts_and_tints_worst() -> None:
             "novomodelo_id": [0, 1],
             "plant_name": ["GOOD", "BADPLANT"],
             "stage": [0, 0],
-            "n_planes_newave": [4, 11],
+            "n_planes_reference": [4, 11],
             "n_planes_novomodelo": [3, 6],
             "n_v": [1, 5],
             "nmae": [0.001, 0.12],
@@ -518,7 +518,7 @@ def _fpha_metrics(nmae: list[float]) -> pl.DataFrame:
             "novomodelo_id": list(range(n)),
             "plant_name": [f"P{i}" for i in range(n)],
             "stage": [0] * n,
-            "n_planes_newave": [4] * n,
+            "n_planes_reference": [4] * n,
             "n_planes_novomodelo": [4] * n,
             "n_v": [1] * n,
             "nmae": nmae,
@@ -583,7 +583,7 @@ def test_fpha_detail_chart_reservoir_embeds_3d_surfaces() -> None:
                 "stage": 0,
                 "v_hm3": 10.0,
                 "q_m3s": 0.0,
-                "source": "newave",
+                "source": "reference",
                 "gh_mw": 0.0,
             },
             {
@@ -592,7 +592,7 @@ def test_fpha_detail_chart_reservoir_embeds_3d_surfaces() -> None:
                 "stage": 0,
                 "v_hm3": 10.0,
                 "q_m3s": 5.0,
-                "source": "newave",
+                "source": "reference",
                 "gh_mw": 2.5,
             },
             {
@@ -601,7 +601,7 @@ def test_fpha_detail_chart_reservoir_embeds_3d_surfaces() -> None:
                 "stage": 0,
                 "v_hm3": 20.0,
                 "q_m3s": 0.0,
-                "source": "newave",
+                "source": "reference",
                 "gh_mw": 1.0,
             },
             {
@@ -610,7 +610,7 @@ def test_fpha_detail_chart_reservoir_embeds_3d_surfaces() -> None:
                 "stage": 0,
                 "v_hm3": 20.0,
                 "q_m3s": 5.0,
-                "source": "newave",
+                "source": "reference",
                 "gh_mw": 3.5,
             },
             {
@@ -658,7 +658,7 @@ def test_fpha_detail_chart_reservoir_embeds_3d_surfaces() -> None:
                 "plant_name": "RES",
                 "stage": 0,
                 "s_m3s": 0.0,
-                "source": "newave",
+                "source": "reference",
                 "gh_mw": 3.5,
             },
             {
@@ -666,7 +666,7 @@ def test_fpha_detail_chart_reservoir_embeds_3d_surfaces() -> None:
                 "plant_name": "RES",
                 "stage": 0,
                 "s_m3s": 10.0,
-                "source": "newave",
+                "source": "reference",
                 "gh_mw": 3.0,
             },
             {

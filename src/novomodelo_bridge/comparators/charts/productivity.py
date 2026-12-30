@@ -158,9 +158,9 @@ def productivity_per_stage_chart(
     plants: dict[tuple[str, int], dict[int, tuple[float, float]]] = {}
     novomodelo_ids: dict[tuple[str, int], int] = {}
     for row in per_stage.iter_rows(named=True):
-        key = (row["plant_name"], row["newave_code"])
+        key = (row["plant_name"], row["reference_code"])
         plants.setdefault(key, {})[row["stage"]] = (
-            row["newave_value"],
+            row["reference_value"],
             row["novomodelo_value"],
         )
         novomodelo_ids[key] = row["novomodelo_id"]

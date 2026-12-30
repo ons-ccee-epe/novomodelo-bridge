@@ -218,15 +218,15 @@ class TestReeResultComparisons:
         ena = by_variable["ena_mwmes"]
         assert ena.entity_type == "ree"
         assert ena.entity_name == "SUDESTE"
-        assert ena.newave_code == 100
+        assert ena.reference_code == 100
         assert ena.novomodelo_id == 100
         assert ena.stage == 0
-        assert ena.newave_value == pytest.approx(145.0)
+        assert ena.reference_value == pytest.approx(145.0)
         assert ena.novomodelo_value == pytest.approx(150.0)
         assert ena.abs_diff == pytest.approx(5.0)
 
         earm = by_variable["earm_final_mwmes"]
-        assert earm.newave_value == pytest.approx(1010.0)
+        assert earm.reference_value == pytest.approx(1010.0)
         assert earm.novomodelo_value == pytest.approx(1000.0)
 
     def test_stage_hours_scale_ena_to_the_mean_month(
@@ -419,7 +419,7 @@ class TestBuildDecompDatasetRee:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """``tidy`` has ``entity_type=="ree"`` rows for ``ena_mwmes`` and
-        ``earm_final_mwmes``, with ``source`` in {"newave", "novomodelo"}."""
+        ``earm_final_mwmes``, with ``source`` in {"decomp", "novomodelo"}."""
         _patch_aligned_frames(monkeypatch, _aligned_fixture())
         _patch_shared_case(monkeypatch, id_map=_ree_id_map())
         _patch_ree_sources(monkeypatch)
@@ -431,7 +431,7 @@ class TestBuildDecompDatasetRee:
             "ena_mwmes",
             "earm_final_mwmes",
         }
-        assert set(ree_rows["source"].unique().to_list()) == {"newave", "novomodelo"}
+        assert set(ree_rows["source"].unique().to_list()) == {"decomp", "novomodelo"}
         assert _unmapped_codes(dataset, "ree") == []
 
     def test_report_ree_section_present_for_decomp_dataset(
@@ -462,11 +462,11 @@ class TestReeEnergyChart:
             ResultComparison(
                 entity_type="ree",
                 entity_name="SUDESTE",
-                newave_code=100,
+                reference_code=100,
                 novomodelo_id=100,
                 stage=0,
                 variable="ena_mwmes",
-                newave_value=145.0,
+                reference_value=145.0,
                 novomodelo_value=150.0,
                 abs_diff=5.0,
                 rel_diff=5.0 / 145.0,
@@ -474,11 +474,11 @@ class TestReeEnergyChart:
             ResultComparison(
                 entity_type="ree",
                 entity_name="SUL",
-                newave_code=200,
+                reference_code=200,
                 novomodelo_id=200,
                 stage=0,
                 variable="ena_mwmes",
-                newave_value=50.0,
+                reference_value=50.0,
                 novomodelo_value=48.0,
                 abs_diff=2.0,
                 rel_diff=2.0 / 50.0,

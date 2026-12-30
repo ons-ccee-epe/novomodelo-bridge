@@ -1,9 +1,9 @@
 """Encoding of a Novomodelo baseline into the reference slots of the report.
 
-The charts read the reference side of a comparison from the ``nw_*`` fields of
+The charts read the reference side of a comparison from the ``reference_*`` fields of
 ``PercentileData`` in the source models' units and vocabulary. This module is the
 one place that encodes a Novomodelo baseline into them, each unit conversion
-stated once: ``nw_costs`` stays in R$, the cost series of ``nw_sin`` are in 10^6 R$,
+stated once: ``reference_costs`` stays in R$, the cost series of ``reference_sin`` are in 10^6 R$,
 its ``EARMF`` in MWmes and ``ENA`` in MW, the bus series in MW and the timings in
 seconds. The slots are chart inputs only; the verdict rows are built from the
 readers' native values and never read them. Nothing here reads a file or emits a
@@ -28,7 +28,7 @@ from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
 # baseline on that row. Both thermal columns take the delivery-basis label: the
 # decision-basis labels make `charts.costs._cost_map` raise when both bases are
 # present. The three labels spelled like a column are the Novomodelo-only
-# components; they are keys of ``nw_costs`` in the persisted dataset, so one
+# components; they are keys of ``reference_costs`` in the persisted dataset, so one
 # renamed orphans every dataset already written.
 PARCEL_OF_COST_COLUMN: Mapping[str, str] = MappingProxyType(
     {
@@ -59,7 +59,7 @@ PARCEL_OF_COST_COLUMN: Mapping[str, str] = MappingProxyType(
 _REAIS_PER_MILLION = 1.0e6
 _MS_PER_SECOND = 1000.0
 
-# `nw_sin` variable to (cleared cost variable that admits it, stage-cost column).
+# `reference_sin` variable to (cleared cost variable that admits it, stage-cost column).
 _STAGE_COST_VARIABLES = {
     "COPER": ("immediate_cost", "immediate_cost"),
     "CUSTO_FUTURO": ("future_cost", "future_cost"),
@@ -71,7 +71,7 @@ STAGE_COST_GATES: dict[str, str] = {
     column: admitted_by for admitted_by, column in _STAGE_COST_VARIABLES.values()
 }
 
-# `nw_market` and `nw_net_load` variable to the cleared balance variable it carries.
+# `reference_market` and `reference_net_load` variable to the cleared balance variable it carries.
 _MARKET_VARIABLES = {
     "GHTOT": "hydro_gen_mw",
     "GTERM": "thermal_gen_mw",
@@ -81,7 +81,7 @@ _MARKET_VARIABLES = {
 _NET_LOAD_VARIABLES = {"NET_LOAD": "net_load_mw"}
 
 _STAGE_KEYS = {"stage_id": "stage"}
-_BUS_KEYS = {"bus_id": "newave_code", "stage_id": "stage"}
+_BUS_KEYS = {"bus_id": "reference_code", "stage_id": "stage"}
 
 _SLACK_COLUMNS = (
     "water_withdrawal_violation_pos_m3s",
@@ -137,16 +137,16 @@ class BaselineFrames:
 class BaselineSlots(TypedDict):
     """The reference slots of ``PercentileData`` that a baseline fills."""
 
-    nw_convergence: pl.DataFrame
-    nw_costs: dict[str, float]
-    nw_sin: pl.DataFrame
-    nw_market: pl.DataFrame
-    nw_net_load: pl.DataFrame
-    nw_bus_names: dict[int, str]
-    nw_hydro_names: dict[int, str]
-    nw_hydro_slacks: pl.DataFrame
-    nw_tim_iterations: pl.DataFrame
-    nw_tim_stages: dict[str, float]
+    reference_convergence: pl.DataFrame
+    reference_costs: dict[str, float]
+    reference_sin: pl.DataFrame
+    reference_market: pl.DataFrame
+    reference_net_load: pl.DataFrame
+    reference_bus_names: dict[int, str]
+    reference_hydro_names: dict[int, str]
+    reference_hydro_slacks: pl.DataFrame
+    reference_tim_iterations: pl.DataFrame
+    reference_tim_stages: dict[str, float]
 
 
 def _long_frame(
@@ -323,7 +323,7 @@ def encode_baseline(
     Args:
         frames: What the baseline's readers returned.
         baseline: Read for its ``hydros`` and ``buses`` name maps only.
-        hydro_pairs: The hydro alignment; ``nw_hydro_slacks`` keeps the paired
+        hydro_pairs: The hydro alignment; ``reference_hydro_slacks`` keeps the paired
             plants and carries each one's candidate id as ``entity_id``.
         cost_columns: Cleared variables of the ``costs`` section; a cost column,
             ``immediate_cost`` or ``future_cost`` outside it fills no slot.
@@ -334,18 +334,20 @@ def encode_baseline(
             in :data:`PARCEL_OF_COST_COLUMN`; the message names it.
     """
     return {
-        "nw_convergence": frames.convergence,
-        "nw_costs": _costs(frames.cost_breakdown, cost_columns),
-        "nw_sin": _system_series(frames.stage_costs, frames.hydro_means, cost_columns),
-        "nw_market": _bus_series(
+        "reference_convergence": frames.convergence,
+        "reference_costs": _costs(frames.cost_breakdown, cost_columns),
+        "reference_sin": _system_series(
+            frames.stage_costs, frames.hydro_means, cost_columns
+        ),
+        "reference_market": _bus_series(
             frames.bus_aggregates, _MARKET_VARIABLES, balance_variables
         ),
-        "nw_net_load": _bus_series(
+        "reference_net_load": _bus_series(
             frames.bus_aggregates, _NET_LOAD_VARIABLES, balance_variables
         ),
-        "nw_bus_names": _names(baseline.buses),
-        "nw_hydro_names": _names(baseline.hydros),
-        "nw_hydro_slacks": _hydro_slacks(frames.hydro_means, hydro_pairs),
-        "nw_tim_iterations": _iteration_timing(frames.iteration_timing),
-        "nw_tim_stages": _stage_timing(frames.training_seconds),
+        "reference_bus_names": _names(baseline.buses),
+        "reference_hydro_names": _names(baseline.hydros),
+        "reference_hydro_slacks": _hydro_slacks(frames.hydro_means, hydro_pairs),
+        "reference_tim_iterations": _iteration_timing(frames.iteration_timing),
+        "reference_tim_stages": _stage_timing(frames.training_seconds),
     }

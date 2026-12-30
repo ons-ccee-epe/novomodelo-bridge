@@ -568,7 +568,7 @@ def _folded_source_planes(
         planes.join(keep, on=["code", "stage"])
         .join(lateral, on=["code", "stage"], how="left")
         .select(
-            pl.col("code").alias("newave_code"),
+            pl.col("code").alias("reference_code"),
             pl.col("estagio").alias("periodo"),
             (
                 pl.col("gamma_0")
@@ -588,11 +588,11 @@ def _source_grid(
     """The source model's fit windows in the shared surface comparison's shape."""
     offsets = pl.DataFrame(
         [(code, h.volume_floor_hm3) for code, h in hydraulics.items()],
-        schema={"newave_code": pl.Int64, "volume_offset_hm3": pl.Float64},
+        schema={"reference_code": pl.Int64, "volume_offset_hm3": pl.Float64},
         orient="row",
     )
     return eco.select(
-        pl.col("codigo_usina").alias("newave_code"),
+        pl.col("codigo_usina").alias("reference_code"),
         pl.col("estagio").alias("periodo"),
         pl.col("volume_armazenado_minimo").alias("v_min_hm3"),
         pl.col("volume_armazenado_maximo").alias("v_max_hm3"),
@@ -600,4 +600,4 @@ def _source_grid(
         pl.col("vazao_turbinada_maxima").alias("q_max_m3s"),
         pl.col("numero_pontos_volume_armazenado").cast(pl.Int64).alias("n_v"),
         pl.col("numero_pontos_vazao_turbinada").cast(pl.Int64).alias("n_q"),
-    ).join(offsets, on="newave_code")
+    ).join(offsets, on="reference_code")

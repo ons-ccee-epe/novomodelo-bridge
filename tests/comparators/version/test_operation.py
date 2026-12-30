@@ -347,12 +347,12 @@ class TestSolvedCases:
         assert run.rows
         assert {row.abs_diff for row in run.rows} == {0.0}
         assert {
-            row.novomodelo_id - row.newave_code
+            row.novomodelo_id - row.reference_code
             for row in run.rows
             if row.entity_type != "system_spillage"
         } == {100}
         assert {
-            (row.newave_code, row.novomodelo_id)
+            (row.reference_code, row.novomodelo_id)
             for row in run.rows
             if row.entity_type == "system_spillage"
         } == {(0, 0)}
@@ -416,10 +416,10 @@ class TestSolvedCases:
             ("SE-S", 0),
             ("SE-S", 1),
         ]
-        assert [row.newave_value for row in rows] == pytest.approx(
+        assert [row.reference_value for row in rows] == pytest.approx(
             [-row.novomodelo_value for row in rows]
         )
-        assert all(row.newave_value < 0 < row.novomodelo_value for row in rows)
+        assert all(row.reference_value < 0 < row.novomodelo_value for row in rows)
 
     @pytest.mark.parametrize(
         ("field", "entity_type"), [("thermals", "thermal"), ("lines", "line")]
@@ -525,7 +525,7 @@ class TestSolvedCases:
         assert run.baseline_frames["hydro"]["withdrawal_m3s"].to_list() == [0.0] * 4
         withdrawal = [r for r in run.rows if r.variable == "withdrawal_m3s"]
         assert len(withdrawal) == 4
-        assert {(r.newave_value, r.novomodelo_value) for r in withdrawal} == {
+        assert {(r.reference_value, r.novomodelo_value) for r in withdrawal} == {
             (0.0, 0.0)
         }
 
@@ -854,7 +854,7 @@ class TestOperationRows:
         )
 
         assert [
-            (r.stage, r.newave_value, r.novomodelo_value, r.abs_diff, r.rel_diff)
+            (r.stage, r.reference_value, r.novomodelo_value, r.abs_diff, r.rel_diff)
             for r in rows
         ] == [(0, 10.0, 0.0, 10.0, 1.0), (1, 8.0, 0.0, 8.0, 1.0)]
 
@@ -892,7 +892,7 @@ class TestOperationRows:
         )
 
         assert [
-            (r.entity_type, r.entity_name, r.newave_code, r.novomodelo_id, r.stage)
+            (r.entity_type, r.entity_name, r.reference_code, r.novomodelo_id, r.stage)
             for r in rows
         ] == [
             ("system_spillage", "SIN", 0, 0, 0),
@@ -1052,7 +1052,7 @@ class TestLineDirection:
             baseline, candidate, [300.0], [-300.0], [AlignedPair("L0", 0, 10)]
         )
 
-        assert (row.newave_value, row.novomodelo_value) == (baseline_value, -300.0)
+        assert (row.reference_value, row.novomodelo_value) == (baseline_value, -300.0)
 
     def test_an_exchanged_line_agrees_with_the_candidate(self) -> None:
         baseline = _side("baseline", lines=[_SE_S])
@@ -1062,7 +1062,7 @@ class TestLineDirection:
             baseline, candidate, [300.0], [-300.0], [AlignedPair("L0", 0, 10)]
         )
 
-        assert (row.newave_value, row.novomodelo_value, row.abs_diff) == (
+        assert (row.reference_value, row.novomodelo_value, row.abs_diff) == (
             -300.0,
             -300.0,
             0.0,
@@ -1078,7 +1078,7 @@ class TestLineDirection:
             baseline, candidate, [300.0], [-300.0], [AlignedPair("L0", 0, 10)]
         )
 
-        assert row.newave_value == -300.0
+        assert row.reference_value == -300.0
 
     def test_the_negation_follows_the_pair_and_leaves_the_other_lines_and_the_candidate(
         self,
@@ -1099,7 +1099,9 @@ class TestLineDirection:
             (0,),
         )
 
-        assert [(r.entity_name, r.newave_value, r.novomodelo_value) for r in rows] == [
+        assert [
+            (r.entity_name, r.reference_value, r.novomodelo_value) for r in rows
+        ] == [
             ("L0", 300.0, 300.0),
             ("L1", -50.0, -50.0),
         ]
@@ -1119,7 +1121,7 @@ class TestLineDirection:
             [AlignedPair("L0", 0, 10)],
         )
 
-        assert [(row.stage, row.newave_value) for row in rows] == [
+        assert [(row.stage, row.reference_value) for row in rows] == [
             (0, -300.0),
             (2, 0.0),
         ]

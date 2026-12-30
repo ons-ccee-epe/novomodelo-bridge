@@ -11,8 +11,8 @@ from novomodelo_bridge.comparators.charts._shared import (
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
@@ -47,7 +47,7 @@ def thermal_generation_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
             },
             {
                 "x": stages,

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
-from novomodelo_bridge.comparators.dataset import ComparisonDataset
+from novomodelo_bridge.comparators.dataset import VERSION_SOURCES, ComparisonDataset
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.version.alignment import NameAlignment
 from novomodelo_bridge.comparators.version.availability import Unavailable
@@ -93,7 +93,7 @@ def _facts(bounds: BoundsComparison | None = None) -> VersionFacts:
 
 
 def _dataset_with(facts: VersionFacts) -> ComparisonDataset:
-    dataset = build_results_dataset([], PercentileData(), 0.05)
+    dataset = build_results_dataset([], PercentileData(), 0.05, VERSION_SOURCES)
     dataset.metadata[METADATA_KEY] = facts.to_dict()
     return dataset
 
@@ -331,13 +331,13 @@ class TestDatasetMetadata:
         assert dataset.metadata[METADATA_KEY] == stored
 
     def test_facts_of_raises_type_error_when_the_key_is_absent(self) -> None:
-        dataset = build_results_dataset([], PercentileData(), 0.05)
+        dataset = build_results_dataset([], PercentileData(), 0.05, VERSION_SOURCES)
 
         with pytest.raises(TypeError, match="'version_comparison' must be a dict"):
             facts_of(dataset)
 
     def test_facts_of_raises_type_error_when_the_value_is_not_a_dict(self) -> None:
-        dataset = build_results_dataset([], PercentileData(), 0.05)
+        dataset = build_results_dataset([], PercentileData(), 0.05, VERSION_SOURCES)
         dataset.metadata[METADATA_KEY] = ["not", "a", "dict"]
 
         with pytest.raises(TypeError, match="must be a dict, got list"):

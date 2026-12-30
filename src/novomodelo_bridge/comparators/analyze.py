@@ -23,10 +23,12 @@ import numpy as np
 import polars as pl
 
 from novomodelo_bridge.comparators.dataset import (
+    MEAN_STATISTIC,
     SUMMARY_SCHEMA,
     TIDY_SCHEMA,
     ComparisonDataset,
     RenderInputs,
+    SourceLabels,
 )
 from novomodelo_bridge.comparators.fpha import (
     FPHA_METRICS_SCHEMA,
@@ -63,8 +65,8 @@ _LOG = logging.getLogger(__name__)
 #: Sentinel for tidy integer columns that do not apply to results rows.
 _SENTINEL: int = -1
 
-#: Percentile column suffix -> tidy ``source`` literal.
-_PCT_SUFFIX_TO_SOURCE: dict[str, str] = {
+#: Percentile column suffix -> tidy ``statistic`` literal.
+_PCT_SUFFIX_TO_STATISTIC: dict[str, str] = {
     "_p10": "p10",
     "_p50": "p50",
     "_p90": "p90",
@@ -84,56 +86,79 @@ class _FilterableFrame(Protocol):
     def filter(self, *predicates: pl.Expr) -> pl.DataFrame: ...
 
 
-def tidy_from_results(results: Sequence[ResultComparison]) -> pl.DataFrame:
-    """Map ``ResultComparison`` rows into tidy ``newave``/``novomodelo`` value rows.
+def tidy_from_results(
+    results: Sequence[ResultComparison], sources: SourceLabels
+) -> pl.DataFrame:
+    """Map ``ResultComparison`` rows into tidy value rows, two per input row.
 
-    Each input row yields exactly two tidy rows: one ``source="newave"`` with
-    ``value = r.newave_value`` and one ``source="novomodelo"`` with
-    ``value = r.novomodelo_value``. Both carry ``entity_id = r.novomodelo_id``,
-    ``entity_name = r.entity_name``, ``stage = r.stage``,
-    ``variable = r.variable``, and the sentinels ``bus = -1`` / ``block = -1``.
-
-    Args:
-        results: The result comparisons to map; consumed verbatim.
+    One row carries ``r.reference_value`` under ``sources.reference`` and one
+    ``r.novomodelo_value`` under ``sources.candidate``, both with the
+    ``mean`` statistic, ``entity_id = r.novomodelo_id`` and the sentinels
+    ``bus = -1`` / ``block = -1``.
 
     Returns:
         A frame conforming exactly (columns, order, dtypes) to
         :data:`TIDY_SCHEMA`, with ``2 * len(results)`` rows.
     """
-    return _tidy_newave_novomodelo_pair(results)
+    if not results:
+        return pl.DataFrame(schema=TIDY_SCHEMA)
+
+    n = len(results)
+    sentinel = [_SENTINEL] * n
+    shared = {
+        "entity_type": [r.entity_type for r in results],
+        "entity_id": [r.novomodelo_id for r in results],
+        "entity_name": [r.entity_name for r in results],
+        "bus": sentinel,
+        "stage": [r.stage for r in results],
+        "block": sentinel,
+        "variable": [r.variable for r in results],
+        "statistic": [MEAN_STATISTIC] * n,
+    }
+    sides = [
+        pl.DataFrame({**shared, "source": [source] * n, "value": values})
+        for source, values in (
+            (sources.reference, [r.reference_value for r in results]),
+            (sources.candidate, [r.novomodelo_value for r in results]),
+        )
+    ]
+    return _conform(pl.concat(sides, how="vertical"))
 
 
-def tidy_percentiles_from_percentile_data(pct: PercentileData) -> pl.DataFrame:
-    """Map ``PercentileData`` percentile frames into tidy ``p10``/``p50``/``p90`` rows.
+def tidy_percentiles_from_percentile_data(
+    pct: PercentileData, sources: SourceLabels
+) -> pl.DataFrame:
+    """Map the percentile frames of ``pct`` into tidy ``p10``/``p50``/``p90`` rows.
 
-    Scans ``pct.hydro``, ``pct.thermal``, ``pct.bus`` and ``pct.line``. For each
+    Scans the candidate's ``pct.hydro``, ``pct.thermal``, ``pct.bus`` and
+    ``pct.line`` and the reference's ``pct.reference_*`` counterparts. For each
     non-empty frame it detects ``{var}_p10``/``{var}_p50``/``{var}_p90`` column
-    triplets and unpivots them into long rows, mapping the suffix to the tidy
-    ``source`` (``p10``/``p50``/``p90``), ``entity_id`` from the frame's
-    ``entity_id`` column, ``stage`` from ``stage_id``, ``variable`` from the
-    stripped column stem, ``entity_name = ""``, ``bus = -1``, ``block = -1`` and
-    ``entity_type`` per source frame.
+    triplets and unpivots them into long rows: the suffix becomes the tidy
+    ``statistic``, the frame's side the ``source``, ``entity_id`` and ``stage``
+    come from ``entity_id`` and ``stage_id``, ``variable`` is the stripped
+    column stem, ``entity_name = ""``, ``bus = -1`` and ``block = -1``.
 
     A frame missing the ``entity_id`` or ``stage_id`` column contributes no rows
     (it is logged at DEBUG and skipped — never raises). Empty frames are skipped.
-
-    Args:
-        pct: The percentile data; its frames are read but not mutated.
 
     Returns:
         A frame conforming exactly to :data:`TIDY_SCHEMA` (empty when no
         percentile triplet is found).
     """
-    frames_by_type: list[tuple[str, pl.DataFrame]] = [
-        ("hydro", pct.hydro),
-        ("thermal", pct.thermal),
-        ("bus", pct.bus),
-        ("line", pct.line),
+    frames: list[tuple[str, str, pl.DataFrame]] = [
+        ("hydro", sources.reference, pct.reference_hydro),
+        ("thermal", sources.reference, pct.reference_thermal),
+        ("bus", sources.reference, pct.reference_bus),
+        ("line", sources.reference, pct.reference_line),
+        ("hydro", sources.candidate, pct.hydro),
+        ("thermal", sources.candidate, pct.thermal),
+        ("bus", sources.candidate, pct.bus),
+        ("line", sources.candidate, pct.line),
     ]
 
     parts: list[pl.DataFrame] = []
-    for entity_type, frame in frames_by_type:
-        part = _tidy_one_percentile_frame(entity_type, frame)
+    for entity_type, source, frame in frames:
+        part = _tidy_one_percentile_frame(entity_type, source, frame)
         if part is not None and part.height > 0:
             parts.append(part)
 
@@ -146,6 +171,7 @@ def tidy_percentiles_from_percentile_data(pct: PercentileData) -> pl.DataFrame:
 def tidy_results_dataset(
     results: Sequence[ResultComparison],
     pct: PercentileData,
+    sources: SourceLabels,
 ) -> pl.DataFrame:
     """Build the full tidy frame for the results subcommand.
 
@@ -155,16 +181,9 @@ def tidy_results_dataset(
     variable *results* carry under one of
     :data:`~novomodelo_bridge.core.agreement.UNJUDGED_VARIANTS` take that
     variant too.
-
-    Args:
-        results: The result comparisons (``newave``/``novomodelo`` rows).
-        pct: The percentile data (``p10``/``p50``/``p90`` rows).
-
-    Returns:
-        A frame conforming exactly to :data:`TIDY_SCHEMA`.
     """
-    result_rows = tidy_from_results(results)
-    pct_rows = tidy_percentiles_from_percentile_data(pct)
+    result_rows = tidy_from_results(results, sources)
+    pct_rows = tidy_percentiles_from_percentile_data(pct, sources)
     for judged, variants in agreement.UNJUDGED_VARIANTS.items():
         for variant in variants:
             moved = sorted(
@@ -297,7 +316,7 @@ def top_divergences_from_results(
 
     Returns:
         A list of at most ``n`` dicts, each with keys ``entity_type``,
-        ``entity_name``, ``novomodelo_id``, ``stage``, ``variable``, ``newave_value``,
+        ``entity_name``, ``novomodelo_id``, ``stage``, ``variable``, ``reference_value``,
         ``novomodelo_value``, ``abs_diff``, ``rel_diff``. Empty ``results`` yields
         ``[]``.
     """
@@ -316,7 +335,7 @@ def top_divergences_from_results(
             "novomodelo_id": r.novomodelo_id,
             "stage": r.stage,
             "variable": r.variable,
-            "newave_value": r.newave_value,
+            "reference_value": r.reference_value,
             "novomodelo_value": r.novomodelo_value,
             "abs_diff": r.abs_diff,
             "rel_diff": r.rel_diff,
@@ -360,6 +379,7 @@ def build_results_dataset(
     results: Sequence[ResultComparison],
     pct: PercentileData,
     tolerance: float,
+    sources: SourceLabels,
 ) -> ComparisonDataset:
     """Assemble the full canonical dataset for the results subcommand.
 
@@ -376,49 +396,50 @@ def build_results_dataset(
     surface. Validates before returning.
 
     Args:
-        results: The result comparisons (``newave``/``novomodelo`` rows + summary).
+        results: The result comparisons (the ``mean`` rows + summary).
         pct: The percentile data (``p10``/``p50``/``p90`` rows + carry-over).
         tolerance: Relative tolerance forwarded to the summary builder.
+        sources: The tidy ``source`` label of each side.
 
     Returns:
         A validated :class:`ComparisonDataset` whose ``metadata`` holds
         ``top_divergences`` and ``footer_counts`` (the ``total`` /
         ``by_entity_type`` needed to render the console footer
-        byte-identically) plus ``nw_hydro_names`` and the ``tolerance`` the
+        byte-identically) plus ``reference_hydro_names`` and the ``tolerance`` the
         summary bands were judged with, and whose ``render`` holds
-        every report-facing input (``nw_costs``, ``novomodelo_costs``,
-        ``nw_bus_names`` among them).
+        every report-facing input (``reference_costs``, ``novomodelo_costs``,
+        ``reference_bus_names`` among them).
 
     Raises:
         SchemaError: If the assembled dataset fails :meth:`validate`.
     """
-    tidy = tidy_results_dataset(results, pct)
+    tidy = tidy_results_dataset(results, pct, sources)
     summary = summary_frame_from_results(results, tolerance, pct.hydro_masked)
     metadata: dict[str, object] = {
         "top_divergences": top_divergences_from_results(results),
         "footer_counts": results_footer_counts(results),
-        "nw_hydro_names": pct.nw_hydro_names,
+        "reference_hydro_names": pct.reference_hydro_names,
         "tolerance": tolerance,
     }
     render = RenderInputs(
         # Raw comparison rows, threaded for the chart functions that still
         # take ``list[ResultComparison]`` directly.
         results=list(results),
-        nw_costs=pct.nw_costs,
+        reference_costs=pct.reference_costs,
         novomodelo_costs=pct.novomodelo_costs,
         gnl_delivered=pct.gnl_delivered,
-        nw_bus_names=pct.nw_bus_names,
+        reference_bus_names=pct.reference_bus_names,
         # --- Overview/System/Energy-Balance/Network tab inputs ---
-        nw_sin=pct.nw_sin,
+        reference_sin=pct.reference_sin,
         novomodelo_stage_costs=pct.novomodelo_stage_costs,
-        nw_offset=pct.nw_offset,
-        nw_convergence=pct.nw_convergence,
+        reference_offset=pct.reference_offset,
+        reference_convergence=pct.reference_convergence,
         novomodelo_convergence=pct.novomodelo_convergence,
         bus=pct.bus,
-        nw_market=pct.nw_market,
+        reference_market=pct.reference_market,
         bus_aggregates=pct.bus_aggregates,
         novomodelo_bus_meta=pct.novomodelo_bus_meta,
-        nw_net_load=pct.nw_net_load,
+        reference_net_load=pct.reference_net_load,
         novomodelo_hydro_means=pct.novomodelo_hydro_means,
         hydro=pct.hydro,
         line=pct.line,
@@ -426,7 +447,7 @@ def build_results_dataset(
         line_meta=pct.line_meta,
         # --- Hydro Operation / Hydro Details tab inputs ---
         novomodelo_hydro_meta=pct.novomodelo_hydro_meta,
-        nw_hydro_slacks=pct.nw_hydro_slacks,
+        reference_hydro_slacks=pct.reference_hydro_slacks,
         novomodelo_hydro_bounds=pct.novomodelo_hydro_bounds,
         # --- Thermal Operation / Thermal Details / Productivity ---
         thermal=pct.thermal,
@@ -455,11 +476,11 @@ def build_results_dataset(
         # --- Constraints / Performance tab inputs ---
         gc_constraints=pct.gc_constraints,
         gc_bounds=pct.gc_bounds,
-        gc_lhs_newave=pct.gc_lhs_newave,
+        gc_lhs_reference=pct.gc_lhs_reference,
         gc_lhs_novomodelo=pct.gc_lhs_novomodelo,
-        nw_max_stage=pct.nw_max_stage,
-        nw_tim_iterations=pct.nw_tim_iterations,
-        nw_tim_stages=pct.nw_tim_stages,
+        reference_max_stage=pct.reference_max_stage,
+        reference_tim_iterations=pct.reference_tim_iterations,
+        reference_tim_stages=pct.reference_tim_stages,
         novomodelo_training_seconds=pct.novomodelo_training_seconds,
         novomodelo_iteration_timing=pct.novomodelo_iteration_timing,
     )
@@ -553,7 +574,7 @@ def per_stage_sum_from_results(
     ``variable`` is non-empty they must also match ``variable`` (the
     system/hydro case), and when ``variable == ""`` every variable of that
     entity type is included (the ``thermal_generation_chart`` case, which keys
-    only on entity type). Each surviving row adds ``newave_value`` /
+    only on entity type). Each surviving row adds ``reference_value`` /
     ``novomodelo_value`` into its stage bucket (both starting at ``0.0``).
 
     Args:
@@ -565,7 +586,7 @@ def per_stage_sum_from_results(
 
     Returns:
         ``(nw_by_stage, cb_by_stage, matched_ids)`` where the first two map
-        ``stage`` to the summed ``newave_value`` / ``novomodelo_value`` and
+        ``stage`` to the summed ``reference_value`` / ``novomodelo_value`` and
         ``matched_ids`` is the set of ``novomodelo_id`` over the filtered rows.
         Empty when no row matches.
     """
@@ -578,7 +599,7 @@ def per_stage_sum_from_results(
     nw_by_stage: dict[int, float] = {}
     cb_by_stage: dict[int, float] = {}
     for r in filtered:
-        nw_by_stage[r.stage] = nw_by_stage.get(r.stage, 0.0) + r.newave_value
+        nw_by_stage[r.stage] = nw_by_stage.get(r.stage, 0.0) + r.reference_value
         cb_by_stage[r.stage] = cb_by_stage.get(r.stage, 0.0) + r.novomodelo_value
 
     matched_ids = {r.novomodelo_id for r in filtered}
@@ -781,7 +802,7 @@ def per_bus_sums_from_results(
     including genuinely multi-bus plants, are skipped and diagnosed there),
     the bus name is resolved via ``bus_meta[bus_id]["name"]`` (fallback
     ``str(bus_id)``) and upper-cased, and the fictitious buses ``NOFICT1/2/3``
-    are dropped. Surviving rows accumulate ``newave_value`` / ``novomodelo_value``
+    are dropped. Surviving rows accumulate ``reference_value`` / ``novomodelo_value``
     into their ``(bus, stage)`` bucket and add ``novomodelo_id`` to the bus's id
     set.
 
@@ -816,7 +837,7 @@ def per_bus_sums_from_results(
         per_bus_nw.setdefault(bus_name, {})
         per_bus_cb.setdefault(bus_name, {})
         per_bus_nw[bus_name][r.stage] = (
-            per_bus_nw[bus_name].get(r.stage, 0.0) + r.newave_value
+            per_bus_nw[bus_name].get(r.stage, 0.0) + r.reference_value
         )
         per_bus_cb[bus_name][r.stage] = (
             per_bus_cb[bus_name].get(r.stage, 0.0) + r.novomodelo_value
@@ -1008,13 +1029,13 @@ def plant_percentile_arrays(
     return arrays
 
 
-def novomodelo_sum_and_newave_sin(
+def novomodelo_sum_and_reference_sin(
     novomodelo_hydro: pl.DataFrame,
     variable: str,
-    nw_sin: pl.DataFrame | None,
+    reference_sin: pl.DataFrame | None,
     nw_variable: str | None,
     nw_factor: float,
-    nw_offset: int,
+    reference_offset: int,
     matched_ids: set[int] | None = None,
 ) -> tuple[dict[int, float], dict[int, float]]:
     """Roll a Novomodelo per-hydro variable and a source-model-SIN long frame to per-stage
@@ -1024,29 +1045,29 @@ def novomodelo_sum_and_newave_sin(
     Novomodelo side sums ``variable`` across (optionally ``matched_ids``-filtered) plants per
     ``stage_id`` — delegated to :func:`per_stage_sum_from_frame` so the
     grouping/sort/filter semantics stay identical. The source model side folds the long
-    ``nw_sin`` frame into a per-stage total: rows are filtered to
+    ``reference_sin`` frame into a per-stage total: rows are filtered to
     ``variable.strip().upper() == nw_variable``, then each surviving row adds ``value *
-    nw_factor`` into bucket ``stage - nw_offset``, skipping rows whose ``stage`` or
+    nw_factor`` into bucket ``stage - reference_offset``, skipping rows whose ``stage`` or
     ``value`` is ``None``. Never raises.
 
     Args:
         novomodelo_hydro: Per-hydro Novomodelo means with ``entity_id``, ``stage_id`` and
             the ``variable`` column.
         variable: The column to sum on the Novomodelo side.
-        nw_sin: Long-format the source model SIN frame with ``stage``, ``variable`` and
+        reference_sin: Long-format the source model SIN frame with ``stage``, ``variable`` and
             ``value`` columns, or ``None``.
-        nw_variable: The (already upper-cased) variable to keep in ``nw_sin``, or
+        nw_variable: The (already upper-cased) variable to keep in ``reference_sin``, or
             ``None`` to skip the source model side entirely.
         nw_factor: Multiplicative factor applied to each source-model value (unit
             alignment).
-        nw_offset: Subtracted from each source-model ``stage`` to align with the Novomodelo
+        reference_offset: Subtracted from each source-model ``stage`` to align with the Novomodelo
             ``stage_id`` axis.
         matched_ids: Optional Novomodelo entity filter forwarded to the Novomodelo sum.
 
     Returns:
         ``(novomodelo_by_stage, nw_by_stage)``. ``novomodelo_by_stage`` is empty when
         ``novomodelo_hydro`` is empty or ``variable`` is absent; ``nw_by_stage`` is
-        empty when ``nw_sin``/``nw_variable`` is missing or ``nw_sin`` is empty.
+        empty when ``reference_sin``/``nw_variable`` is missing or ``reference_sin`` is empty.
     """
     if novomodelo_hydro.is_empty() or variable not in novomodelo_hydro.columns:
         return {}, {}
@@ -1056,8 +1077,12 @@ def novomodelo_sum_and_newave_sin(
     )
 
     nw_by_stage: dict[int, float] = {}
-    if nw_sin is not None and nw_variable is not None and not nw_sin.is_empty():
-        sin_df = nw_sin.filter(
+    if (
+        reference_sin is not None
+        and nw_variable is not None
+        and not reference_sin.is_empty()
+    ):
+        sin_df = reference_sin.filter(
             pl.col("variable").str.strip_chars().str.to_uppercase() == nw_variable
         )
         for r in sin_df.iter_rows(named=True):
@@ -1065,7 +1090,7 @@ def novomodelo_sum_and_newave_sin(
             val = r.get("value")
             if stage_raw is None or val is None:
                 continue
-            s = int(stage_raw) - nw_offset
+            s = int(stage_raw) - reference_offset
             nw_by_stage[s] = nw_by_stage.get(s, 0.0) + float(val) * nw_factor
 
     return novomodelo_by_stage, nw_by_stage
@@ -1132,7 +1157,7 @@ def spillage_lookups(
     Pure numeric core of ``charts.system_spillage_energy_chart``. The source
     model lookup is keyed by each
     ``system_spillage`` row's ``variable`` (e.g. ``VERTOT``/``VERTcont``/ ``VERTfio``)
-    then ``stage`` to ``newave_value``. The Novomodelo lookup maps the ``novomodelo_spill_energy``
+    then ``stage`` to ``reference_value``. The Novomodelo lookup maps the ``novomodelo_spill_energy``
     frame's ``total_mw``/``reservoir_mw``/``rorov_mw`` columns per ``stage_id`` under
     the keys ``spill_energy_total_mw`` / ``spill_energy_reservoir_mw`` /
     ``spill_energy_rorov_mw``. Never raises.
@@ -1152,7 +1177,7 @@ def spillage_lookups(
 
     nw_lookup: dict[str, dict[int, float]] = {}
     for r in nw_rows:
-        nw_lookup.setdefault(r.variable, {})[r.stage] = r.newave_value
+        nw_lookup.setdefault(r.variable, {})[r.stage] = r.reference_value
 
     cb_lookup: dict[str, dict[int, float]] = {}
     if not novomodelo_spill_energy.is_empty():
@@ -1180,9 +1205,9 @@ class PlantGaps:
     has no compared point.
     """
 
-    #: ``(entity_name, newave_code, variable)`` → gap.
+    #: ``(entity_name, reference_code, variable)`` → gap.
     by_plant: dict[tuple[str, int, str], float | None]
-    #: ``(entity_name, newave_code)``, largest gap on any variable first.
+    #: ``(entity_name, reference_code)``, largest gap on any variable first.
     plants: list[tuple[str, int]]
     #: ``variable`` → gap over every plant's points pooled.
     totals: dict[str, float | None]
@@ -1204,8 +1229,8 @@ def plant_gaps(
     pairs: dict[tuple[str, int, str], list[tuple[float, float]]] = {}
     for r in results:
         if r.entity_type == entity_type and r.variable in keys:
-            pairs.setdefault((r.entity_name, r.newave_code, r.variable), []).append(
-                (r.newave_value, r.novomodelo_value)
+            pairs.setdefault((r.entity_name, r.reference_code, r.variable), []).append(
+                (r.reference_value, r.novomodelo_value)
             )
     plant_references: dict[str, list[float]] = {}
     for (_, _, variable), points in pairs.items():
@@ -1262,12 +1287,14 @@ def with_masked_hydro_rows(
 
 def _tidy_one_percentile_frame(
     entity_type: str,
+    source: str,
     frame: pl.DataFrame,
 ) -> pl.DataFrame | None:
     """Unpivot one percentile frame into tidy rows, or ``None`` if not usable.
 
     Args:
         entity_type: The tidy ``entity_type`` literal for every emitted row.
+        source: The tidy ``source`` literal for every emitted row.
         frame: A ``PercentileData`` percentile frame.
 
     Returns:
@@ -1290,7 +1317,7 @@ def _tidy_one_percentile_frame(
     pct_columns = [
         col
         for col in frame.columns
-        if any(col.endswith(suffix) for suffix in _PCT_SUFFIX_TO_SOURCE)
+        if any(col.endswith(suffix) for suffix in _PCT_SUFFIX_TO_STATISTIC)
     ]
     if not pct_columns:
         _LOG.debug(
@@ -1306,12 +1333,14 @@ def _tidy_one_percentile_frame(
         value_name="value",
     )
 
-    # Split each "{var}_pNN" column name into its variable stem and source.
-    source_expr = pl.lit(None, dtype=pl.Utf8)
+    # Split each "{var}_pNN" column name into its variable stem and statistic.
+    statistic_expr = pl.lit(None, dtype=pl.Utf8)
     variable_expr = pl.lit(None, dtype=pl.Utf8)
-    for suffix, source in _PCT_SUFFIX_TO_SOURCE.items():
+    for suffix, statistic in _PCT_SUFFIX_TO_STATISTIC.items():
         is_suffix = pl.col("pct_column").str.ends_with(suffix)
-        source_expr = pl.when(is_suffix).then(pl.lit(source)).otherwise(source_expr)
+        statistic_expr = (
+            pl.when(is_suffix).then(pl.lit(statistic)).otherwise(statistic_expr)
+        )
         variable_expr = (
             pl.when(is_suffix)
             .then(
@@ -1330,53 +1359,12 @@ def _tidy_one_percentile_frame(
         pl.col(_PCT_STAGE_COL).cast(pl.Int64).alias("stage"),
         pl.lit(_SENTINEL, dtype=pl.Int64).alias("block"),
         variable_expr.alias("variable"),
-        source_expr.alias("source"),
+        pl.lit(source).alias("source"),
+        statistic_expr.alias("statistic"),
         pl.col("value").cast(pl.Float64).alias("value"),
     )
 
     return _conform(tidy)
-
-
-def _tidy_newave_novomodelo_pair(
-    results: Sequence[ResultComparison],
-) -> pl.DataFrame:
-    """Emit the two ``newave``/``novomodelo`` tidy rows per comparison.
-
-    Used by :func:`tidy_from_results`. Returns a 0-row frame for empty input.
-    """
-    if not results:
-        return pl.DataFrame(schema=TIDY_SCHEMA)
-
-    n = len(results)
-    sentinel = [_SENTINEL] * n
-    shared = {
-        "entity_type": [r.entity_type for r in results],
-        "entity_id": [r.novomodelo_id for r in results],
-        "entity_name": [r.entity_name for r in results],
-        "bus": sentinel,
-        "stage": [r.stage for r in results],
-        "block": sentinel,
-        "variable": [r.variable for r in results],
-    }
-
-    newave = pl.DataFrame(
-        {
-            **shared,
-            "source": ["newave"] * n,
-            "value": [r.newave_value for r in results],
-        },
-        schema=TIDY_SCHEMA,
-    )
-    novomodelo = pl.DataFrame(
-        {
-            **shared,
-            "source": ["novomodelo"] * n,
-            "value": [r.novomodelo_value for r in results],
-        },
-        schema=TIDY_SCHEMA,
-    )
-
-    return _conform(pl.concat([newave, novomodelo], how="vertical"))
 
 
 def _conform(frame: pl.DataFrame) -> pl.DataFrame:
@@ -1442,14 +1430,14 @@ class _FphaPairSamples:
     novomodelo_id: int
     stage: int
     n_v: int
-    n_planes_newave: int
+    n_planes_reference: int
     n_planes_novomodelo: int
     v_hm3: np.ndarray
     q_m3s: np.ndarray
-    gh_newave: np.ndarray
+    gh_reference: np.ndarray
     gh_novomodelo: np.ndarray
     s_m3s: np.ndarray
-    spill_gh_newave: np.ndarray
+    spill_gh_reference: np.ndarray
     spill_gh_novomodelo: np.ndarray
 
 
@@ -1500,14 +1488,14 @@ def _sample_fpha_pair(
         novomodelo_id=novomodelo_id,
         stage=stage,
         n_v=n_v,
-        n_planes_newave=nw_sub.height,
+        n_planes_reference=nw_sub.height,
         n_planes_novomodelo=cb_sub.height,
         v_hm3=vv,
         q_m3s=qq,
-        gh_newave=nw_gh,
+        gh_reference=nw_gh,
         gh_novomodelo=cb_gh,
         s_m3s=s_axis,
-        spill_gh_newave=nw_sp,
+        spill_gh_reference=nw_sp,
         spill_gh_novomodelo=cb_sp,
     )
 
@@ -1516,16 +1504,16 @@ def _fpha_metric_row(pair: _FphaPairSamples, plant_name: str) -> dict[str, objec
     """One :data:`~novomodelo_bridge.comparators.fpha.FPHA_METRICS_SCHEMA` row."""
     # Fidelity metrics, normalized to the plant's max generation (the corner
     # value v_max/q_max, which the grid includes as its last point).
-    gh_max_nw = float(pair.gh_newave[-1, -1])
+    gh_max_nw = float(pair.gh_reference[-1, -1])
     gh_max_cb = float(pair.gh_novomodelo[-1, -1])
-    diff = pair.gh_novomodelo - pair.gh_newave
+    diff = pair.gh_novomodelo - pair.gh_reference
     denom = abs(gh_max_nw)
     scaled = denom > 1e-9
     return {
         "novomodelo_id": pair.novomodelo_id,
         "plant_name": plant_name,
         "stage": pair.stage,
-        "n_planes_newave": pair.n_planes_newave,
+        "n_planes_reference": pair.n_planes_reference,
         "n_planes_novomodelo": pair.n_planes_novomodelo,
         "n_v": pair.n_v,
         "nmae": float(np.mean(np.abs(diff)) / denom) if scaled else None,
@@ -1561,7 +1549,7 @@ def _fpha_surface_frame(
     return (
         pl.concat(
             [
-                _stack([p.gh_newave.reshape(-1) for p in pairs], "newave"),
+                _stack([p.gh_reference.reshape(-1) for p in pairs], "reference"),
                 _stack([p.gh_novomodelo.reshape(-1) for p in pairs], "novomodelo"),
             ]
         )
@@ -1597,7 +1585,7 @@ def _fpha_spill_frame(
     return (
         pl.concat(
             [
-                _stack([p.spill_gh_newave for p in pairs], "newave"),
+                _stack([p.spill_gh_reference for p in pairs], "reference"),
                 _stack([p.spill_gh_novomodelo for p in pairs], "novomodelo"),
             ]
         )
@@ -1668,8 +1656,8 @@ def build_fpha_comparison(
     periods = sorted({int(p) for p in nw_planes.get_column("periodo").to_list()})
     stage_of = {p: i for i, p in enumerate(periods)}
 
-    nw_lookup = _partition_by_pair(nw_planes, "newave_code", "periodo")
-    grid_lookup = _partition_by_pair(nw_grid, "newave_code", "periodo")
+    nw_lookup = _partition_by_pair(nw_planes, "reference_code", "periodo")
+    grid_lookup = _partition_by_pair(nw_grid, "reference_code", "periodo")
     cb_lookup = _partition_by_pair(cb_planes, "hydro_id", "stage_id")
 
     pairs: list[_FphaPairSamples] = []
@@ -1725,7 +1713,7 @@ def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
 
     Returns:
         One row per ``novomodelo_id`` with columns ``plant_name``, ``n_v``,
-        ``planes_nw``, ``planes_cb``, ``mean_nmae``, ``worst_nmae``,
+        ``planes_reference``, ``planes_cb``, ``mean_nmae``, ``worst_nmae``,
         ``mean_bias``, ``ghr_min``, ``ghr_max``, sorted by ``worst_nmae``
         descending (nulls last).
     """
@@ -1734,7 +1722,7 @@ def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
         .agg(
             pl.col("plant_name").first().alias("plant_name"),
             pl.col("n_v").first().alias("n_v"),
-            pl.col("n_planes_newave").max().alias("planes_nw"),
+            pl.col("n_planes_reference").max().alias("planes_reference"),
             pl.col("n_planes_novomodelo").max().alias("planes_cb"),
             (pl.col("nmae").mean() * 100.0).alias("mean_nmae"),
             (pl.col("nmae").max() * 100.0).alias("worst_nmae"),
@@ -1752,7 +1740,7 @@ def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
 
 _PRODUCTIVITY_DETAIL_SCHEMA: dict[str, type[pl.DataType]] = {
     "plant_name": pl.Utf8,
-    "newave_code": pl.Int64,
+    "reference_code": pl.Int64,
     "novomodelo_id": pl.Int64,
     # The source model pmo.dat head-dependent productivities (FPHA).
     "nw_altura_min": pl.Float64,
@@ -1861,12 +1849,12 @@ def build_productivity_detail(
     for hydro in alignment.hydros:
         nw_prod = nw_by_name.get(hydro.name.strip().upper(), {})
         cb = novomodelo_prod_detail.get(hydro.novomodelo_id, {})
-        cb_point, cb_equiv, cb_acc = _cb_static(hydro.newave_code)
-        nw_vmin, nw_vmax = _nw_reservoir_bounds(hydro.newave_code)
+        cb_point, cb_equiv, cb_acc = _cb_static(hydro.reference_code)
+        nw_vmin, nw_vmax = _nw_reservoir_bounds(hydro.reference_code)
         rows.append(
             {
                 "plant_name": hydro.name,
-                "newave_code": hydro.newave_code,
+                "reference_code": hydro.reference_code,
                 "novomodelo_id": hydro.novomodelo_id,
                 "nw_altura_min": nw_prod.get("altura_min"),
                 "nw_altura_65": nw_prod.get("altura_65"),
@@ -1874,10 +1862,10 @@ def build_productivity_detail(
                 "nw_equivalent": nw_prod.get("equivalent"),
                 "nw_accumulated_earm": nw_prod.get("accumulated_earm"),
                 "nw_specific_productivity": _cad_float(
-                    hydro.newave_code, "produtibilidade_especifica"
+                    hydro.reference_code, "produtibilidade_especifica"
                 ),
-                "nw_tailwater_m": _cad_float(hydro.newave_code, "canal_fuga_medio"),
-                "nw_losses_m": _cad_float(hydro.newave_code, "perdas"),
+                "nw_tailwater_m": _cad_float(hydro.reference_code, "canal_fuga_medio"),
+                "nw_losses_m": _cad_float(hydro.reference_code, "perdas"),
                 "nw_vmin_hm3": nw_vmin,
                 "nw_vmax_hm3": nw_vmax,
                 "cb_point": cb_point,
@@ -1900,10 +1888,10 @@ def build_productivity_detail(
 #: the per-stage productivity chart.
 _PRODUCTIVITY_PER_STAGE_SCHEMA: dict[str, type[pl.DataType]] = {
     "plant_name": pl.Utf8,
-    "newave_code": pl.Int64,
+    "reference_code": pl.Int64,
     "novomodelo_id": pl.Int64,
     "stage": pl.Int64,
-    "newave_value": pl.Float64,
+    "reference_value": pl.Float64,
     "novomodelo_value": pl.Float64,
 }
 
@@ -1927,10 +1915,10 @@ def productivity_per_stage_frame(results: Sequence[ResultComparison]) -> pl.Data
     rows = [
         {
             "plant_name": r.entity_name,
-            "newave_code": r.newave_code,
+            "reference_code": r.reference_code,
             "novomodelo_id": r.novomodelo_id,
             "stage": r.stage,
-            "newave_value": r.newave_value,
+            "reference_value": r.reference_value,
             "novomodelo_value": r.novomodelo_value,
         }
         for r in results
@@ -1985,7 +1973,7 @@ def cost_percent_deltas(
     """Per-category Δ/Δ% rows (worst-``|Δ|``-first) plus the totals row.
 
     Pure numeric core of ``charts.costs.cost_breakdown_table``. *categories* is
-    the ``(label, newave_sum, novomodelo_sum, color)`` list from
+    the ``(label, reference_sum, novomodelo_sum, color)`` list from
     ``charts.costs._resolve_cost_categories``. Each row's ``pct`` — and the
     totals row's ``total_pct`` — is ``None`` where the source-model
     denominator's magnitude is ``<= 0.01`` (division would be undefined).

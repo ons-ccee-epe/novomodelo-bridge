@@ -6,15 +6,15 @@ import polars as pl
 
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.ui.html.plotly import facet_grid
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
 
 def performance_metric_cards(
-    nw_tim_stages: dict[str, float],
+    reference_tim_stages: dict[str, float],
     novomodelo_training_seconds: float,
     reference_label: str = "NEWAVE",
     *,
@@ -24,8 +24,8 @@ def performance_metric_cards(
     from novomodelo_bridge.comparators.html_report import metric_card, metrics_grid
     from novomodelo_bridge.ui.theme import COMPARISON_COLORS
 
-    nw_total = float(nw_tim_stages.get("Tempo Total", 0.0))
-    nw_policy = float(nw_tim_stages.get("Calculo da Politica", 0.0))
+    nw_total = float(reference_tim_stages.get("Tempo Total", 0.0))
+    nw_policy = float(reference_tim_stages.get("Calculo da Politica", 0.0))
     cb_total = float(novomodelo_training_seconds)
     speedup = (nw_policy / cb_total) if cb_total > 1e-6 else float("nan")
 
@@ -45,12 +45,12 @@ def performance_metric_cards(
         metric_card(
             _fmt_dur(nw_total),
             f"{reference_label} Total Wall-Clock",
-            color=COMPARISON_COLORS.get("newave"),
+            color=COMPARISON_COLORS.get("reference"),
         ),
         metric_card(
             _fmt_dur(nw_policy),
             f"{reference_label} {names.training}",
-            color=COMPARISON_COLORS.get("newave"),
+            color=COMPARISON_COLORS.get("reference"),
         ),
         metric_card(
             _fmt_dur(cb_total),
@@ -68,7 +68,7 @@ def performance_metric_cards(
 
 
 def performance_iteration_chart(
-    nw_tim_iterations: pl.DataFrame,
+    reference_tim_iterations: pl.DataFrame,
     novomodelo_convergence: pl.DataFrame,
     reference_label: str = "NEWAVE",
     *,
@@ -82,7 +82,7 @@ def performance_iteration_chart(
     sensible max for the chart but show the raw value in the tooltip via a textual
     hover.
     """
-    has_nw = not nw_tim_iterations.is_empty()
+    has_nw = not reference_tim_iterations.is_empty()
     has_cb = (
         not novomodelo_convergence.is_empty()
         and "iteration" in novomodelo_convergence.columns
@@ -95,8 +95,8 @@ def performance_iteration_chart(
     all_seconds: list[float] = []
 
     if has_nw:
-        it_col = nw_tim_iterations["iteration"].to_list()
-        tot = nw_tim_iterations["total_seconds"].to_list()
+        it_col = reference_tim_iterations["iteration"].to_list()
+        tot = reference_tim_iterations["total_seconds"].to_list()
         all_seconds.extend([v for v in tot if v < 1e5])  # exclude clock-init garbage
         traces.append(
             {
@@ -105,7 +105,7 @@ def performance_iteration_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines+markers",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
                 "marker": {"size": 5},
             }
         )
@@ -156,7 +156,7 @@ def performance_iteration_chart(
 
 
 def performance_fwd_bwd_split_chart(
-    nw_tim_iterations: pl.DataFrame,
+    reference_tim_iterations: pl.DataFrame,
     novomodelo_convergence: pl.DataFrame,
     reference_label: str = "NEWAVE",
     *,
@@ -168,17 +168,17 @@ def performance_fwd_bwd_split_chart(
     forward stacked bars in seconds), bottom panel = Novomodelo (same but
     converted from ms).
 
-    ``nw_tim_iterations`` renders its panel only when it actually carries the
+    ``reference_tim_iterations`` renders its panel only when it actually carries the
     ``forward_seconds``/``backward_seconds`` columns this chart stacks -- a
     source with no forward/backward pass structure (e.g. DECOMP's nested
     Benders over an explicit tree) fills only ``iteration``/``total_seconds``
     and must never fabricate a split, so a non-empty-but-columnless frame
     degrades to "no source panel" here rather than raising.
     """
-    has_nw = not nw_tim_iterations.is_empty() and {
+    has_nw = not reference_tim_iterations.is_empty() and {
         "forward_seconds",
         "backward_seconds",
-    }.issubset(nw_tim_iterations.columns)
+    }.issubset(reference_tim_iterations.columns)
     has_cb = (
         not novomodelo_convergence.is_empty()
         and "iteration" in novomodelo_convergence.columns
@@ -192,9 +192,9 @@ def performance_fwd_bwd_split_chart(
     panels: list[tuple[str, list[int], list[float], list[float]]] = []
     all_secs: list[float] = []
     if has_nw:
-        it = nw_tim_iterations["iteration"].to_list()
-        bw = nw_tim_iterations["backward_seconds"].to_list()
-        fw = nw_tim_iterations["forward_seconds"].to_list()
+        it = reference_tim_iterations["iteration"].to_list()
+        bw = reference_tim_iterations["backward_seconds"].to_list()
+        fw = reference_tim_iterations["forward_seconds"].to_list()
         # Clip clock-init garbage on iter 1 so the chart auto-scales to the
         # real range. The raw value remains in the parsed DataFrame.
         bw_clipped = [v if v < 1e5 else 0.0 for v in bw]

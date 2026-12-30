@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from tests.conftest import (
     DECOMP_MINI_DECK,
     NEWAVE_MINI_DECK,
@@ -100,17 +101,17 @@ def _fake_results_dataset() -> ComparisonDataset:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=100.0,
             abs_diff=0.0,
             rel_diff=0.0,
         ),
     ]
-    return build_results_dataset(results, PercentileData(), 1e-2)
+    return build_results_dataset(results, PercentileData(), 1e-2, NEWAVE_SOURCES)
 
 
 def _fake_decomp_dataset() -> ComparisonDataset:

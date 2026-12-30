@@ -75,7 +75,7 @@ class ConstraintComparison:
         alignment: The constraints of the two sides, aligned by name.
         gc_constraints: The candidate's declared constraints.
         gc_bounds: The candidate's hours-weighted stage bounds.
-        gc_lhs_newave: The baseline's left-hand side under the paired
+        gc_lhs_reference: The baseline's left-hand side under the paired
             candidate's constraint ids; unpaired constraints have no row. The
             field is named for the render slot the baseline occupies.
         gc_lhs_novomodelo: The candidate's left-hand side.
@@ -85,7 +85,7 @@ class ConstraintComparison:
     alignment: NameAlignment
     gc_constraints: list[dict]
     gc_bounds: pl.DataFrame
-    gc_lhs_newave: pl.DataFrame
+    gc_lhs_reference: pl.DataFrame
     gc_lhs_novomodelo: pl.DataFrame
     differing: tuple[DifferingConstraint, ...]
 
@@ -273,7 +273,7 @@ def compare_generic_constraints(
         alignment=alignment,
         gc_constraints=candidate_resolved.constraints,
         gc_bounds=candidate_bounds,
-        gc_lhs_newave=baseline_lhs.with_columns(
+        gc_lhs_reference=baseline_lhs.with_columns(
             pl.col("constraint_id").replace_strict(
                 candidate_id, default=None, return_dtype=pl.Int32
             )

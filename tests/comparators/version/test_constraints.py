@@ -380,10 +380,10 @@ class TestCompareGenericConstraints:
         assert result.alignment.entity_type == "generic_constraint"
         assert [c["id"] for c in result.gc_constraints] == [5, 6]
         assert [c["name"] for c in result.gc_constraints] == ["RE_1", "VMINOP_1"]
-        assert _ids(result.gc_lhs_newave) == [5, 6]
+        assert _ids(result.gc_lhs_reference) == [5, 6]
         assert result.gc_lhs_novomodelo.height == 4
-        assert_frame_equal(result.gc_lhs_newave, result.gc_lhs_novomodelo)
-        assert result.gc_lhs_newave.schema == _LHS_SCHEMA
+        assert_frame_equal(result.gc_lhs_reference, result.gc_lhs_novomodelo)
+        assert result.gc_lhs_reference.schema == _LHS_SCHEMA
         assert result.differing == ()
         assert sink == []
 
@@ -410,7 +410,7 @@ class TestCompareGenericConstraints:
 
         result, _ = _compare(baseline, candidate)
 
-        assert _ids(result.gc_lhs_newave) == [3, 7]
+        assert _ids(result.gc_lhs_reference) == [3, 7]
         by_name = {p.name: p.candidate_id for p in result.alignment.pairs}
         assert by_name == {"RE_1": 3, "VMINOP_1": 7}
         assert result.differing == ()
@@ -448,7 +448,7 @@ class TestCompareGenericConstraints:
         assert result.differing == ()
         assert result.alignment.only_in_baseline == ("ONLY_HERE",)
         assert result.alignment.only_in_candidate == ()
-        assert _ids(result.gc_lhs_newave) == [5, 6]
+        assert _ids(result.gc_lhs_reference) == [5, 6]
 
     def test_the_lhs_frames_are_not_restricted_to_the_common_stages(
         self, tmp_path: Path
@@ -457,7 +457,7 @@ class TestCompareGenericConstraints:
 
         result, _ = _compare(baseline, candidate, stages=(0,))
 
-        assert sorted(result.gc_lhs_newave["stage_id"].unique().to_list()) == [0, 1]
+        assert sorted(result.gc_lhs_reference["stage_id"].unique().to_list()) == [0, 1]
         assert sorted(result.gc_lhs_novomodelo["stage_id"].unique().to_list()) == [0, 1]
 
     def test_an_unpaired_baseline_constraint_leaves_the_rekeyed_frame(
@@ -477,8 +477,8 @@ class TestCompareGenericConstraints:
             1,
             2,
         ]
-        assert _ids(result.gc_lhs_newave) == [5, 6]
-        assert result.gc_lhs_newave.height == 4
+        assert _ids(result.gc_lhs_reference) == [5, 6]
+        assert result.gc_lhs_reference.height == 4
         assert result.alignment.only_in_baseline == ("ONLY_HERE",)
 
     def test_a_candidate_only_constraint_is_listed_and_keeps_its_frames(
@@ -492,7 +492,7 @@ class TestCompareGenericConstraints:
 
         assert result.alignment.only_in_candidate == ("NEW_ONE",)
         assert _ids(result.gc_lhs_novomodelo) == [5, 6, 9]
-        assert _ids(result.gc_lhs_newave) == [5, 6]
+        assert _ids(result.gc_lhs_reference) == [5, 6]
         assert [c["name"] for c in result.gc_constraints] == [
             "RE_1",
             "VMINOP_1",
@@ -513,7 +513,7 @@ class TestCompareGenericConstraints:
         [duplicate] = result.alignment.duplicates
         assert duplicate.name_key == "RE_1"
         assert duplicate.baseline_names == ("RE_1", "re_1")
-        assert _ids(result.gc_lhs_newave) == [6]
+        assert _ids(result.gc_lhs_reference) == [6]
         assert result.differing == ()
 
     def test_a_case_without_constraints_on_both_sides_gives_empty_frames(
@@ -526,8 +526,8 @@ class TestCompareGenericConstraints:
         assert result.alignment.pairs == ()
         assert result.gc_constraints == []
         assert result.gc_bounds.is_empty()
-        assert result.gc_lhs_newave.is_empty()
-        assert result.gc_lhs_newave.schema == _LHS_SCHEMA
+        assert result.gc_lhs_reference.is_empty()
+        assert result.gc_lhs_reference.schema == _LHS_SCHEMA
         assert result.gc_lhs_novomodelo.is_empty()
         assert result.gc_lhs_novomodelo.schema == _LHS_SCHEMA
         assert result.differing == ()
@@ -542,7 +542,7 @@ class TestCompareGenericConstraints:
         result, sink = _compare(baseline, candidate)
 
         assert result.alignment.pairs == ()
-        assert result.gc_lhs_newave.is_empty()
+        assert result.gc_lhs_reference.is_empty()
         assert result.differing == ()
         assert sink == []
 
@@ -554,8 +554,8 @@ class TestCompareGenericConstraints:
         result, _ = _compare(baseline, candidate)
 
         assert result.alignment.only_in_candidate == ("RE_1", "VMINOP_1")
-        assert result.gc_lhs_newave.is_empty()
-        assert result.gc_lhs_newave.schema == _LHS_SCHEMA
+        assert result.gc_lhs_reference.is_empty()
+        assert result.gc_lhs_reference.schema == _LHS_SCHEMA
         assert _ids(result.gc_lhs_novomodelo) == [5, 6]
 
     def test_a_hydro_without_a_pair_makes_the_term_differ(self, tmp_path: Path) -> None:

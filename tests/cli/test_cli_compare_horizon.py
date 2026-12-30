@@ -15,6 +15,7 @@ import pytest
 
 from novomodelo_bridge.cli.compare import compared_newave_case
 from novomodelo_bridge.cli.conversion_manifest import MANIFEST_FILE, ConversionManifest
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.newave.case import NewaveCase
@@ -446,7 +447,7 @@ def _compare_newave_json(
 
     def compare_results(**kwargs: NewaveCase) -> object:
         compared.append(kwargs["case"])
-        return build_results_dataset([], PercentileData(), 0.05)
+        return build_results_dataset([], PercentileData(), 0.05, NEWAVE_SOURCES)
 
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
@@ -517,7 +518,7 @@ def _deck_hydros() -> tuple[tuple[str, ...], tuple[int, ...]]:
     entities = build_entity_alignment(case.id_map, case, []).hydros
     return (
         tuple(entity.name for entity in entities),
-        tuple(entity.newave_code for entity in entities),
+        tuple(entity.reference_code for entity in entities),
     )
 
 

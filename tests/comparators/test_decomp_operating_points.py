@@ -897,7 +897,7 @@ class TestTies:
             (pl.col("novomodelo_id") == camargos)
             & (pl.col("variable") == "turbined_m3s")
         )
-        assert masked["newave_value"].to_list() == [pytest.approx(162.83)]
+        assert masked["reference_value"].to_list() == [pytest.approx(162.83)]
 
     def test_zero_water_value_or_spot_price_is_a_novomodelo_tie(
         self,

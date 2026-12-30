@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, TypedDict
 import pandas as pd
 import polars as pl
 
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
@@ -52,7 +53,7 @@ _LOG = logging.getLogger(__name__)
 def _make_result(
     entity_type: str,
     entity_name: str,
-    newave_code: int,
+    reference_code: int,
     novomodelo_id: int,
     stage: int,
     variable: str,
@@ -64,11 +65,11 @@ def _make_result(
     return ResultComparison(
         entity_type=entity_type,
         entity_name=entity_name,
-        newave_code=newave_code,
+        reference_code=reference_code,
         novomodelo_id=novomodelo_id,
         stage=stage,
         variable=variable,
-        newave_value=nw_value,
+        reference_value=nw_value,
         novomodelo_value=novomodelo_value,
         abs_diff=abs_diff,
         rel_diff=rel_diff,
@@ -191,7 +192,7 @@ def _compute_nw_hydro_slacks(
         col = _NW_HYDRO_SLACK_VARS.get(var_raw)
         if col is None:
             continue
-        code = int(row["newave_code"])
+        code = int(row["reference_code"])
         cid = nw_code_to_novomodelo_id.get(code)
         if cid is None:
             continue
@@ -259,7 +260,7 @@ def _compare_hydros(
     for row in nw_hydro.iter_rows(named=True):
         if row["value"] is None:
             continue
-        code = int(row["newave_code"])
+        code = int(row["reference_code"])
         if code not in matched:
             continue
         stage = int(row["stage"]) - offset
@@ -288,7 +289,7 @@ def _compare_hydros(
             "VIOL_NEG_VRETIRUH",
         ):
             continue
-        code = int(row["newave_code"])
+        code = int(row["reference_code"])
         if code not in matched:
             continue
         stage = int(row["stage"]) - offset
@@ -431,7 +432,7 @@ def _compare_thermals(
             continue
         if str(row["variable"]).strip().upper() != _THERMAL_GENERATION_VAR:
             continue
-        code = int(row["newave_code"])
+        code = int(row["reference_code"])
         if code not in matched:
             continue
         stage = int(row["stage"]) - offset
@@ -469,7 +470,7 @@ def _compare_thermals(
 
 
 def _nwlistop_net_import(nw_intercambio: pl.DataFrame) -> pl.DataFrame:
-    """Each subsystem's net import per stage (``newave_code``, ``stage``,
+    """Each subsystem's net import per stage (``reference_code``, ``stage``,
     ``value``), from :func:`read_nwlistop_intercambio`'s pairs: the flow in
     from every pair less the flow out.
 
@@ -477,18 +478,18 @@ def _nwlistop_net_import(nw_intercambio: pl.DataFrame) -> pl.DataFrame:
     first to the second.
     """
     inflow = nw_intercambio.select(
-        pl.col("to_submarket_code").alias("newave_code"), "stage", "value"
+        pl.col("to_submarket_code").alias("reference_code"), "stage", "value"
     )
     outflow = nw_intercambio.select(
-        pl.col("from_submarket_code").alias("newave_code"),
+        pl.col("from_submarket_code").alias("reference_code"),
         "stage",
         -pl.col("value"),
     )
     return (
         pl.concat([inflow, outflow])
-        .group_by("newave_code", "stage")
+        .group_by("reference_code", "stage")
         .agg(pl.col("value").sum())
-        .sort("newave_code", "stage")
+        .sort("reference_code", "stage")
     )
 
 
@@ -524,7 +525,7 @@ def _compare_buses(
     for row in nw_system.iter_rows(named=True):
         if row["value"] is None:
             continue
-        code = int(row["newave_code"])
+        code = int(row["reference_code"])
         if code not in matched:
             continue
         stage = int(row["stage"]) - offset
@@ -532,7 +533,7 @@ def _compare_buses(
         mapped = _SYSTEM_VAR_MAP.get(var, var.lower())
         nw_lookup[(code, stage, mapped)] = float(row["value"])
     for row in nw_net_import.iter_rows(named=True):
-        code = int(row["newave_code"])
+        code = int(row["reference_code"])
         if code in matched:
             stage = int(row["stage"]) - offset
             nw_lookup[(code, stage, "net_import_mw")] = float(row["value"])
@@ -618,7 +619,7 @@ def _compare_lines(
     nw_intercambio: pl.DataFrame,
     novomodelo_line: pl.DataFrame,
     alignment: EntityAlignment,
-    nw_offset: int,
+    reference_offset: int,
 ) -> list[ResultComparison]:
     """Compare the source model intercâmbio to Novomodelo net line flow.
 
@@ -629,7 +630,7 @@ def _compare_lines(
 
     Pre-study int*.out stages (the source model writes all absolute calendar months,
     including those before the study horizon) are filtered out by passing the
-    MEDIAS-derived ``nw_offset`` — these rows would otherwise misalign with Novomodelo's
+    MEDIAS-derived ``reference_offset`` — these rows would otherwise misalign with Novomodelo's
     ``stage_id`` numbering, which starts at the first study month.
     """
     results: list[ResultComparison] = []
@@ -651,7 +652,7 @@ def _compare_lines(
         if match is None:
             continue
         novomodelo_line_id, _name = match
-        stage_0based = int(row["stage"]) - nw_offset
+        stage_0based = int(row["stage"]) - reference_offset
         if stage_0based < 0:
             continue
         nw_lookup[(novomodelo_line_id, stage_0based)] = float(row["value"])
@@ -702,7 +703,7 @@ _SYSTEM_SPILLAGE_VAR_MAP: dict[str, str] = {
 
 
 def _compare_system_spillage(
-    nw_sin: pl.DataFrame,
+    reference_sin: pl.DataFrame,
     novomodelo_spill_energy: pl.DataFrame,
 ) -> list[ResultComparison]:
     """Compare system spillage in MWmes between the source model SIN and Novomodelo.
@@ -713,14 +714,14 @@ def _compare_system_spillage(
     stage-mean MW per category.
     """
     results: list[ResultComparison] = []
-    if nw_sin.is_empty() or novomodelo_spill_energy.is_empty():
+    if reference_sin.is_empty() or novomodelo_spill_energy.is_empty():
         return results
 
-    offset = _nw_stage_offset(nw_sin)
+    offset = _nw_stage_offset(reference_sin)
 
     # The source model side: (stage_0based, mapped_var) -> value.
     nw_lookup: dict[tuple[int, str], float] = {}
-    for row in nw_sin.iter_rows(named=True):
+    for row in reference_sin.iter_rows(named=True):
         if row["value"] is None:
             continue
         var = str(row["variable"]).strip().upper()
@@ -767,9 +768,9 @@ def _compare_system_spillage(
 class _EntityMetadata:
     """Both sides' entity names plus Novomodelo's per-entity metadata."""
 
-    nw_hydro_names: dict[int, str]
+    reference_hydro_names: dict[int, str]
     nw_thermal_names: dict[int, str]
-    nw_bus_names: dict[int, str]
+    reference_bus_names: dict[int, str]
     novomodelo_hydro_meta: dict[int, dict]
     novomodelo_thermal_meta: dict[int, dict]
     novomodelo_bus_meta: dict[int, dict]
@@ -787,7 +788,9 @@ def _read_entity_metadata(
         read_novomodelo_thermal_metadata,
     )
 
-    nw_hydro_names, nw_thermal_names, nw_bus_names = read_reference_names(case)
+    reference_hydro_names, nw_thermal_names, reference_bus_names = read_reference_names(
+        case
+    )
     novomodelo_hydro_meta = read_novomodelo_hydro_metadata(novomodelo_output_dir)
     # ``read_novomodelo_hydro_metadata`` carries plant physics only;
     # merge in the plant->bus *label* from the hydro_bus_generation
@@ -802,9 +805,9 @@ def _read_entity_metadata(
             # JSON-serialized metadata side-table, which rejects a frozenset.
             novomodelo_hydro_meta[hid]["bus_ids"] = sorted(bus_ids)
     return _EntityMetadata(
-        nw_hydro_names=nw_hydro_names,
+        reference_hydro_names=reference_hydro_names,
         nw_thermal_names=nw_thermal_names,
-        nw_bus_names=nw_bus_names,
+        reference_bus_names=reference_bus_names,
         novomodelo_hydro_meta=novomodelo_hydro_meta,
         novomodelo_thermal_meta=read_novomodelo_thermal_metadata(novomodelo_output_dir),
         novomodelo_bus_meta=read_novomodelo_bus_metadata(novomodelo_output_dir),
@@ -847,14 +850,14 @@ def _nw_stage_range(nw_hydro: pl.DataFrame) -> tuple[int, int | None]:
     """
     if nw_hydro.is_empty():
         return 0, None
-    nw_offset = _nw_stage_offset(nw_hydro)
+    reference_offset = _nw_stage_offset(nw_hydro)
     nw_max_stage_1based: int | None = None
     stages_col = nw_hydro["stage"].drop_nulls()
     if not stages_col.is_empty():
         max_val = stages_col.max()
         if max_val is not None:
             nw_max_stage_1based = as_int(max_val)
-    return nw_offset, nw_max_stage_1based
+    return reference_offset, nw_max_stage_1based
 
 
 @dataclass(frozen=True)
@@ -862,17 +865,17 @@ class _MediasComparison:
     """The MEDIAS/nwlistop side of a run: its result rows, frames and stage range.
 
     The defaults are the state without source-model result files: no rows,
-    empty frames, ``nw_offset = 0`` and no known last stage.
+    empty frames, ``reference_offset = 0`` and no known last stage.
     """
 
     results: list[ResultComparison] = field(default_factory=list)
     nw_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_thermal: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_hydro_slacks: pl.DataFrame = field(default_factory=pl.DataFrame)
+    reference_hydro_slacks: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_intercambio: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_line: pl.DataFrame = field(default_factory=pl.DataFrame)
-    nw_offset: int = 0
+    reference_offset: int = 0
     nw_max_stage_1based: int | None = None
 
     @property
@@ -883,7 +886,7 @@ class _MediasComparison:
         # source model start-month offset.
         if self.nw_max_stage_1based is None:
             return None
-        return self.nw_max_stage_1based - self.nw_offset
+        return self.nw_max_stage_1based - self.reference_offset
 
 
 def _compare_medias(
@@ -909,19 +912,19 @@ def _compare_medias(
 
     nw_hydro = read_medias_hydro(source_dir)
     novomodelo_hydro = _novomodelo_hydro(novomodelo_output_dir)
-    nw_offset, nw_max_stage_1based = _nw_stage_range(nw_hydro)
+    reference_offset, nw_max_stage_1based = _nw_stage_range(nw_hydro)
     if not nw_hydro.is_empty() and not novomodelo_hydro.is_empty():
         _LOG.info("Comparing hydro results...")
         results.extend(
             _compare_hydros(
                 nw_hydro,
                 novomodelo_hydro,
-                entities.nw_hydro_names,
+                entities.reference_hydro_names,
                 entities.novomodelo_hydro_meta,
             )
         )
-    nw_hydro_slacks = _compute_nw_hydro_slacks(
-        nw_hydro, entities.nw_hydro_names, entities.novomodelo_hydro_meta
+    reference_hydro_slacks = _compute_nw_hydro_slacks(
+        nw_hydro, entities.reference_hydro_names, entities.novomodelo_hydro_meta
     )
 
     nw_thermal = read_medias_thermal(source_dir)
@@ -946,13 +949,13 @@ def _compare_medias(
             _compare_buses(
                 nw_system,
                 novomodelo_bus,
-                entities.nw_bus_names,
+                entities.reference_bus_names,
                 entities.novomodelo_bus_meta,
                 _nwlistop_net_import(nw_intercambio),
             )
         )
 
-    # nw_offset is the MEDIAS-derived study-start offset (e.g., 9 for a
+    # reference_offset is the MEDIAS-derived study-start offset (e.g., 9 for a
     # September-start study). int*.out files emit absolute the source model stages
     # including pre-study calendar months with all-zero values, so we reuse this
     # offset to filter them out and align the remainder with Novomodelo's 0-based
@@ -962,7 +965,9 @@ def _compare_medias(
         _LOG.info("Comparing line interchange...")
         results.extend(
             mark_tied_lines(
-                _compare_lines(nw_intercambio, novomodelo_line, alignment, nw_offset),
+                _compare_lines(
+                    nw_intercambio, novomodelo_line, alignment, reference_offset
+                ),
                 novomodelo_output_dir,
             )
         )
@@ -972,10 +977,10 @@ def _compare_medias(
         nw_hydro=nw_hydro,
         novomodelo_hydro=novomodelo_hydro,
         novomodelo_thermal=novomodelo_thermal,
-        nw_hydro_slacks=nw_hydro_slacks,
+        reference_hydro_slacks=reference_hydro_slacks,
         nw_intercambio=nw_intercambio,
         novomodelo_line=novomodelo_line,
-        nw_offset=nw_offset,
+        reference_offset=reference_offset,
         nw_max_stage_1based=nw_max_stage_1based,
     )
 
@@ -1071,7 +1076,7 @@ class _OverviewCostFields(TypedDict):
     """The Overview tab's cost fields of
     :class:`~novomodelo_bridge.comparators.model.PercentileData`."""
 
-    nw_costs: dict[str, float]
+    reference_costs: dict[str, float]
     novomodelo_costs: dict[str, float]
     novomodelo_stage_costs: pl.DataFrame
 
@@ -1094,7 +1099,7 @@ def _overview_cost_fields(
         "Reading cost breakdowns (NEWAVE max stage_0based=%s)...", nw_max_stage_0based
     )
     return {
-        "nw_costs": read_pmo_cost_breakdown(newave_dir),
+        "reference_costs": read_pmo_cost_breakdown(newave_dir),
         "novomodelo_costs": read_novomodelo_cost_breakdown(
             novomodelo_output_dir, max_stage_id=nw_max_stage_0based
         ),
@@ -1107,9 +1112,9 @@ def _overview_cost_fields(
 def _energy_balance_frames(
     case: NewaveCase,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Return the Energy Balance tab's ``(nw_market, nw_net_load, nw_sin)`` frames.
+    """Return the Energy Balance tab's ``(reference_market, reference_net_load, reference_sin)`` frames.
 
-    ``nw_net_load`` is the source model's deterministic net load (load - NCS
+    ``reference_net_load`` is the source model's deterministic net load (load - NCS
     from sistema.dat); the MEDIAS frames stay empty without result files.
     """
     from novomodelo_bridge.comparators.newave.readers import (
@@ -1119,21 +1124,21 @@ def _energy_balance_frames(
     )
 
     source_dir = case.files.directory
-    nw_market = pl.DataFrame()
-    nw_sin = pl.DataFrame()
+    reference_market = pl.DataFrame()
+    reference_sin = pl.DataFrame()
     if source_dir.is_dir():
-        nw_market = read_medias_market(source_dir)
-        nw_sin = read_medias_sin(source_dir)
-    nw_net_load = read_newave_net_load(case.files)
-    return nw_market, nw_net_load, nw_sin
+        reference_market = read_medias_market(source_dir)
+        reference_sin = read_medias_sin(source_dir)
+    reference_net_load = read_newave_net_load(case.files)
+    return reference_market, reference_net_load, reference_sin
 
 
 class _PerformanceFields(TypedDict):
     """The Performance tab's timing fields of
     :class:`~novomodelo_bridge.comparators.model.PercentileData`."""
 
-    nw_tim_iterations: pl.DataFrame
-    nw_tim_stages: dict[str, float]
+    reference_tim_iterations: pl.DataFrame
+    reference_tim_stages: dict[str, float]
     novomodelo_training_seconds: float
     novomodelo_iteration_timing: pl.DataFrame
 
@@ -1152,8 +1157,8 @@ def _performance_fields(
     )
 
     return {
-        "nw_tim_iterations": read_newave_tim_iterations(newave_dir),
-        "nw_tim_stages": read_newave_tim_stages(newave_dir),
+        "reference_tim_iterations": read_newave_tim_iterations(newave_dir),
+        "reference_tim_stages": read_newave_tim_stages(newave_dir),
         "novomodelo_training_seconds": read_novomodelo_training_duration(
             novomodelo_output_dir
         ),
@@ -1169,7 +1174,7 @@ class _GenericConstraintFields(TypedDict):
 
     gc_constraints: list[dict]
     gc_bounds: pl.DataFrame
-    gc_lhs_newave: pl.DataFrame
+    gc_lhs_reference: pl.DataFrame
     gc_lhs_novomodelo: pl.DataFrame
 
 
@@ -1212,7 +1217,7 @@ def _generic_constraint_fields(
             medias.nw_intercambio,
             alignment,
             id_map,
-            medias.nw_offset,
+            medias.reference_offset,
         )
         gc_lhs_cb = evaluate_lhs_novomodelo(gc_resolved, novomodelo_output_dir)
     else:
@@ -1221,7 +1226,7 @@ def _generic_constraint_fields(
     return {
         "gc_constraints": gc_constraints,
         "gc_bounds": stage_bounds_novomodelo(gc_resolved, novomodelo_output_dir),
-        "gc_lhs_newave": gc_lhs_nw,
+        "gc_lhs_reference": gc_lhs_nw,
         "gc_lhs_novomodelo": gc_lhs_cb,
     }
 
@@ -1325,11 +1330,11 @@ def compare_results(
         case.files.directory, novomodelo_output_dir, max_stage
     )
     plant_bounds = read_novomodelo_plant_bounds(novomodelo_output_dir)
-    nw_hydro_slacks = _clamp_to_stage(medias.nw_hydro_slacks, max_stage)
+    reference_hydro_slacks = _clamp_to_stage(medias.reference_hydro_slacks, max_stage)
 
     _LOG.info("Computing bus-level aggregates...")
     bus_aggregates = read_novomodelo_bus_aggregates(novomodelo_output_dir)
-    nw_market, nw_net_load, nw_sin = _energy_balance_frames(case)
+    reference_market, reference_net_load, reference_sin = _energy_balance_frames(case)
 
     _LOG.info("Computing Novomodelo percentile statistics...")
     hydro_pct = read_novomodelo_hydro_percentiles(novomodelo_output_dir)
@@ -1348,39 +1353,39 @@ def compare_results(
     novomodelo_spill_energy = _clamp_to_stage(
         read_novomodelo_spillage_energy(novomodelo_output_dir), max_stage
     )
-    if not nw_sin.is_empty() and not novomodelo_spill_energy.is_empty():
+    if not reference_sin.is_empty() and not novomodelo_spill_energy.is_empty():
         _LOG.info("Comparing system spillage energy...")
-        results.extend(_compare_system_spillage(nw_sin, novomodelo_spill_energy))
+        results.extend(_compare_system_spillage(reference_sin, novomodelo_spill_energy))
 
     pctiles = PercentileData(
         hydro=_truncate_to_stage(hydro_pct, max_stage),
         thermal=_truncate_to_stage(thermal_pct, max_stage),
         bus=_truncate_to_stage(bus_pct, max_stage),
         bus_aggregates=_truncate_to_stage(bus_aggregates, max_stage),
-        nw_convergence=nw_conv,
+        reference_convergence=nw_conv,
         novomodelo_convergence=novomodelo_conv,
-        nw_market=nw_market,
-        nw_net_load=nw_net_load,
-        nw_sin=nw_sin,
+        reference_market=reference_market,
+        reference_net_load=reference_net_load,
+        reference_sin=reference_sin,
         novomodelo_hydro_means=_truncate_to_stage(medias.novomodelo_hydro, max_stage),
         novomodelo_thermal_means=_truncate_to_stage(
             medias.novomodelo_thermal, max_stage
         ),
         novomodelo_bus_meta=entities.novomodelo_bus_meta,
         novomodelo_hydro_meta=entities.novomodelo_hydro_meta,
-        nw_bus_names=entities.nw_bus_names,
-        nw_hydro_names=entities.nw_hydro_names,
+        reference_bus_names=entities.reference_bus_names,
+        reference_hydro_names=entities.reference_hydro_names,
         **cost_fields,
         novomodelo_hydro_bounds=_clamp_to_stage(plant_bounds.hydro, max_stage),
         novomodelo_thermal_bounds=_clamp_to_stage(plant_bounds.thermal, max_stage),
-        nw_hydro_slacks=nw_hydro_slacks,
-        nw_offset=medias.nw_offset,
-        nw_max_stage=max_stage,
+        reference_hydro_slacks=reference_hydro_slacks,
+        reference_offset=medias.reference_offset,
+        reference_max_stage=max_stage,
         novomodelo_spillage_energy=novomodelo_spill_energy,
         line=_truncate_to_stage(line_pct, max_stage),
         line_bounds=line_bounds,
         line_meta=line_meta,
-        nw_line_means=medias.nw_intercambio,
+        reference_line_means=medias.nw_intercambio,
         **performance_fields,
         **constraint_fields,
         productivity_detail=productivity_detail,
@@ -1388,6 +1393,6 @@ def compare_results(
     )
 
     _LOG.info("Results comparison: %d total comparisons", len(results))
-    dataset = build_results_dataset(results, pctiles, tolerance)
+    dataset = build_results_dataset(results, pctiles, tolerance, NEWAVE_SOURCES)
     dataset.metadata[METADATA_KEY] = study_horizon_record(case).to_dict()
     return dataset

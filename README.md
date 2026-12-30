@@ -136,6 +136,12 @@ over the summed reference values, and labels it close up to `--tolerance` (5%
 by default), far beyond four times it, and moderate in between. `-v` adds a
 legend under the table and the comparison notes in full; `comparison.json`
 keeps every note.
+`comparison.parquet` holds one row per entity, stage, variable, `source` and
+`statistic`. `source` names the side a value comes from: `newave` or `decomp`
+for the source model and `novomodelo` for the case. `statistic` is `mean` for
+the compared value and `p10`, `p50` or `p90` for the percentiles across
+Novomodelo's scenarios. `top_divergences.json` gives the source model's value as
+`reference_value`.
 `compare` is informational: differences between the two models never change the
 exit code, and the report is where you judge them.
 

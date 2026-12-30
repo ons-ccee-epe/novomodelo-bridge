@@ -274,7 +274,7 @@ class TestTiedLines:
 
         assert result == _tied(rows)
         assert {row.novomodelo_id for row in result} == {0, 1, 2}
-        assert {row.newave_code for row in result} == {100, 101, 102}
+        assert {row.reference_code for row in result} == {100, 101, 102}
         assert _codes(sink) == ["line-routes-tied"]
         assert sink[0].summary.startswith("Baseline output: ")
 
@@ -329,7 +329,7 @@ class TestSharedPlantBuses:
                 0,
                 stage,
                 "net_import_mw",
-                -outflow[stage].newave_value,
+                -outflow[stage].reference_value,
                 -outflow[stage].novomodelo_value,
             )
             for stage in _STAGES
@@ -352,7 +352,7 @@ class TestSharedPlantBuses:
         result, _ = _apply(baseline, candidate, rows)
 
         group = result[len(rows) :]
-        assert [(r.entity_name, r.newave_code, r.novomodelo_id) for r in group] == [
+        assert [(r.entity_name, r.reference_code, r.novomodelo_id) for r in group] == [
             ("SUL+SUDESTE", 101, 0)
         ] * len(_STAGES)
 
@@ -475,7 +475,7 @@ class TestSharedPlantBuses:
                 0,
                 0,
                 "net_import_mw",
-                -outflow.newave_value,
+                -outflow.reference_value,
                 -outflow.novomodelo_value,
             )
         ]
@@ -547,13 +547,13 @@ class TestMirroredView:
         assert (given_dir, mirrored_dir) == (candidate, baseline)
         assert given == rows
         for row, mirror in zip(rows, mirrored, strict=True):
-            assert (mirror.newave_code, mirror.novomodelo_id) == (
+            assert (mirror.reference_code, mirror.novomodelo_id) == (
                 row.novomodelo_id,
-                row.newave_code,
+                row.reference_code,
             )
-            assert (mirror.newave_value, mirror.novomodelo_value) == (
+            assert (mirror.reference_value, mirror.novomodelo_value) == (
                 row.novomodelo_value,
-                row.newave_value,
+                row.reference_value,
             )
             assert (
                 mirror.entity_type,

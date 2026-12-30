@@ -16,8 +16,8 @@ from novomodelo_bridge.comparators.charts._shared import (
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
@@ -32,10 +32,10 @@ def novomodelo_aggregate_chart(
     unit: str,
     pct_df: pl.DataFrame | None = None,
     *,
-    nw_sin: pl.DataFrame | None = None,
+    reference_sin: pl.DataFrame | None = None,
     nw_variable: str | None = None,
     nw_factor: float = 1.0,
-    nw_offset: int = 0,
+    reference_offset: int = 0,
     matched_ids: set[int] | None = None,
     reference_label: str = "NEWAVE",
     names: ChartNames = SOURCE_MODEL_NAMES,
@@ -45,7 +45,7 @@ def novomodelo_aggregate_chart(
 
     Sums *variable* across all (or matched) hydros per stage to produce a system-total
     mean line.  Adds a p10-p90 band from ``pct_df`` and an optional the source model
-    SIN-level line from ``nw_sin`` (multiplied by ``nw_factor`` for unit conversion).
+    SIN-level line from ``reference_sin`` (multiplied by ``nw_factor`` for unit conversion).
 
     Parameters
     ----------
@@ -58,15 +58,15 @@ def novomodelo_aggregate_chart(
         Chart title and y-axis unit label.
     pct_df:
         Per-hydro Novomodelo percentiles for the same variable.
-    nw_sin:
-        Long-format the source model SIN DataFrame (``newave_code``, ``stage``,
+    reference_sin:
+        Long-format the source model SIN DataFrame (``reference_code``, ``stage``,
         ``variable``, ``value``) — typically read by ``read_medias_sin``.
     nw_variable:
-        Variable name to filter in ``nw_sin`` (e.g. ``"EARMF"``).
+        Variable name to filter in ``reference_sin`` (e.g. ``"EARMF"``).
     nw_factor:
         Multiplicative factor applied to the source model values for unit alignment
         (e.g. ``730`` to convert MWmes → MWh).
-    nw_offset:
+    reference_offset:
         Subtracted from the source model ``stage`` to align with Novomodelo ``stage_id`` (the
         source model columns are numbered from the study start month).
     matched_ids:
@@ -77,13 +77,13 @@ def novomodelo_aggregate_chart(
     if novomodelo_hydro.is_empty() or variable not in novomodelo_hydro.columns:
         return f"<p>No {variable} data available.</p>"
 
-    novomodelo_by_stage, nw_by_stage = analyze.novomodelo_sum_and_newave_sin(
+    novomodelo_by_stage, nw_by_stage = analyze.novomodelo_sum_and_reference_sin(
         novomodelo_hydro,
         variable,
-        nw_sin,
+        reference_sin,
         nw_variable,
         nw_factor,
-        nw_offset,
+        reference_offset,
         matched_ids,
     )
 
@@ -100,7 +100,7 @@ def novomodelo_aggregate_chart(
                 "name": f"{reference_label} {names.system_total}",
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
             }
         )
     traces.append(
@@ -240,7 +240,7 @@ def hydro_per_bus_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
                 "xaxis": xa,
                 "yaxis": ya,
                 "legendgroup": "nw",
@@ -302,7 +302,7 @@ def hydro_aggregate_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
             },
             {
                 "x": stages,
@@ -358,7 +358,7 @@ def hydro_slack_aggregate_chart(
     instead of ``ResultComparison`` rows — the four hydro slacks (water-withdrawal
     pos/neg + evaporation pos/neg) plus the Novomodelo-only inflow non-negativity slack don't
     go through the comparison pipeline, so the chart machinery has to consume Novomodelo's
-    ``novomodelo_hydro_means`` columns and the source model ``nw_hydro_slacks`` frame (or
+    ``novomodelo_hydro_means`` columns and the source model ``reference_hydro_slacks`` frame (or
     ``None`` for slacks without a source-model counterpart) directly.
     """
     novomodelo_by_stage = _hydro_per_stage_sum(novomodelo_hydro, variable, matched_ids)
@@ -378,7 +378,7 @@ def hydro_slack_aggregate_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
             }
         )
     traces.append(
@@ -516,7 +516,7 @@ def hydro_slack_per_bus_chart(
                     "name": reference_label,
                     "type": "scatter",
                     "mode": "lines",
-                    "line": {"color": COLOR_NEWAVE, "width": 2},
+                    "line": {"color": COLOR_REFERENCE, "width": 2},
                     "xaxis": xa,
                     "yaxis": ya,
                     "legendgroup": "nw",

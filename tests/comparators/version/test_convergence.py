@@ -394,8 +394,8 @@ class TestComparableRows:
             ("final_bounds", "final_lower_bound"),
             ("final_bounds", "final_bound_ratio"),
         ]
-        assert (rows[0].newave_value, rows[0].novomodelo_value) == (1000.0, 1000.0)
-        assert rows[1].newave_value == pytest.approx(1.005)
+        assert (rows[0].reference_value, rows[0].novomodelo_value) == (1000.0, 1000.0)
+        assert rows[1].reference_value == pytest.approx(1.005)
         assert rows[1].novomodelo_value == pytest.approx(1.008)
 
     def test_row_identity_is_the_training_entity_at_id_and_stage_zero(self) -> None:
@@ -403,7 +403,7 @@ class TestComparableRows:
 
         for row in final_bound_rows(_compare(baseline, candidate)):
             assert row.entity_name == "Training"
-            assert (row.newave_code, row.novomodelo_id, row.stage) == (0, 0, 0)
+            assert (row.reference_code, row.novomodelo_id, row.stage) == (0, 0, 0)
 
     def test_the_baseline_fills_the_newave_fields_and_diffs_follow_result_diff(
         self,
@@ -412,7 +412,7 @@ class TestComparableRows:
 
         lower, ratio = final_bound_rows(result)
 
-        assert (lower.newave_value, lower.novomodelo_value) == (1000.0, 1100.0)
+        assert (lower.reference_value, lower.novomodelo_value) == (1000.0, 1100.0)
         assert lower.abs_diff == pytest.approx(100.0)
         assert lower.rel_diff == pytest.approx(0.1)
         assert ratio.abs_diff == pytest.approx(abs(1108.0 / 1100.0 - 1005.0 / 1000.0))
@@ -434,7 +434,7 @@ class TestComparableRows:
         assert result.baseline == FinalBounds(5, 1000.0, 1010.0, "statistical")
         assert result.candidate == FinalBounds(3, 995.0, 1005.0, "statistical")
         assert result.comparability == "comparable"
-        assert final_bound_rows(result)[0].newave_value == 1000.0
+        assert final_bound_rows(result)[0].reference_value == 1000.0
         assert final_bound_rows(result)[0].novomodelo_value == 995.0
 
     def test_identical_exact_runs_have_zero_gaps_and_a_zero_ratio_diff(self) -> None:
@@ -652,9 +652,9 @@ class TestPairedConvergenceRows:
             (
                 r.variable,
                 r.stage,
-                r.newave_code,
+                r.reference_code,
                 r.novomodelo_id,
-                r.newave_value,
+                r.reference_value,
                 r.novomodelo_value,
             )
             for r in rows

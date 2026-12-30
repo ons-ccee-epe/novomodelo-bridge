@@ -35,6 +35,7 @@ from novomodelo_bridge.comparators.charts import (
 )
 from novomodelo_bridge.comparators.charts._shared import mark_transition
 from novomodelo_bridge.comparators.charts.names import ChartNames
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
 from novomodelo_bridge.comparators.report_builder import (
     build_comparison_tabs,
@@ -152,9 +153,9 @@ def test_the_label_follows_the_chart_names():
 
 
 def _cost_frames() -> tuple[pl.DataFrame, pl.DataFrame]:
-    nw_sin = pl.DataFrame(
+    reference_sin = pl.DataFrame(
         {
-            "newave_code": [0, 0, 0, 0],
+            "reference_code": [0, 0, 0, 0],
             "stage": [0, 0, 1, 1],
             "variable": ["COPER", "CTERM", "COPER", "CTERM"],
             "value": [137.0, 100.0, 70.0, 95.0],
@@ -170,31 +171,31 @@ def _cost_frames() -> tuple[pl.DataFrame, pl.DataFrame]:
             "thermal_cost_total": [110.0e6, 90.0e6],
         }
     )
-    return nw_sin, novomodelo
+    return reference_sin, novomodelo
 
 
 def _row(
     entity_type: str,
     entity_name: str,
-    newave_code: int,
+    reference_code: int,
     novomodelo_id: int,
     stage: int,
     variable: str,
-    newave_value: float,
+    reference_value: float,
     novomodelo_value: float,
 ) -> ResultComparison:
-    abs_diff = abs(newave_value - novomodelo_value)
+    abs_diff = abs(reference_value - novomodelo_value)
     return ResultComparison(
         entity_type,
         entity_name,
-        newave_code,
+        reference_code,
         novomodelo_id,
         stage,
         variable,
-        newave_value,
+        reference_value,
         novomodelo_value,
         abs_diff,
-        abs_diff / abs(newave_value),
+        abs_diff / abs(reference_value),
     )
 
 
@@ -208,18 +209,20 @@ _REPORT_ROWS = [
 _PER_STAGE_PRODUCTIVITY = pl.DataFrame(
     {
         "plant_name": ["PLANT_A", "PLANT_A"],
-        "newave_code": [1, 1],
+        "reference_code": [1, 1],
         "novomodelo_id": [0, 0],
         "stage": [0, 1],
-        "newave_value": [0.9, 0.91],
+        "reference_value": [0.9, 0.91],
         "novomodelo_value": [0.89, 0.9],
     }
 )
 
 
 def _report_tabs(record: ComparedHorizon | None) -> dict[str, str]:
-    dataset = build_results_dataset(_REPORT_ROWS, PercentileData(), 0.05)
-    dataset.render.nw_sin, dataset.render.novomodelo_stage_costs = _cost_frames()
+    dataset = build_results_dataset(
+        _REPORT_ROWS, PercentileData(), 0.05, NEWAVE_SOURCES
+    )
+    dataset.render.reference_sin, dataset.render.novomodelo_stage_costs = _cost_frames()
     dataset.render.productivity_per_stage = _PER_STAGE_PRODUCTIVITY
     if record is not None:
         dataset.metadata[METADATA_KEY] = record.to_dict()

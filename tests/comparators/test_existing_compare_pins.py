@@ -32,7 +32,7 @@ from novomodelo_bridge.comparators.charts.costs import (
     net_of_penalties_table,
     training_costs,
 )
-from novomodelo_bridge.comparators.dataset import ComparisonDataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES, ComparisonDataset
 from novomodelo_bridge.comparators.export import write_artifacts
 from novomodelo_bridge.comparators.manifest import ComparisonManifest
 from novomodelo_bridge.comparators.newave.results import (
@@ -275,7 +275,9 @@ _VARIABLE_LABEL_PREFIX = [
 
 
 def _dataset() -> ComparisonDataset:
-    return build_results_dataset(_report_fixture_results(), _report_fixture_pct(), 0.05)
+    return build_results_dataset(
+        _report_fixture_results(), _report_fixture_pct(), 0.05, NEWAVE_SOURCES
+    )
 
 
 def _convergence() -> pl.DataFrame:
@@ -359,7 +361,7 @@ def test_report_html_decomp_label_sha256() -> None:
 def test_incremental_inflow_is_compared_with_qincruh() -> None:
     nw_hydro = pl.DataFrame(
         {
-            "newave_code": [1],
+            "reference_code": [1],
             "stage": [1],
             "variable": ["QINCRUH"],
             "value": [600.0],

@@ -52,7 +52,7 @@ from tests.conftest import make_decomp_case
 
 def _relato_costs_frame() -> pl.DataFrame:
     """Two stages, two scenarios each -- known k$ values that pin the exact
-    NPV dict and per-stage ``nw_sin`` magnitudes ``_cost_frames`` must produce.
+    NPV dict and per-stage ``reference_sin`` magnitudes ``_cost_frames`` must produce.
 
     Per-stage means (across ``cenario``): stage 1 -> geracao_termica=120,
     custo_presente=600, custo_futuro=2200; stage 2 -> geracao_termica=100,
@@ -144,7 +144,7 @@ def _one_curve(cost: float) -> BusDeficitCurve:
 
 class TestCostFrames:
     """``_cost_frames`` -- the DECOMP-side NPV dict (R$) + the
-    per-stage ``nw_sin`` cost rows (10^6 R$), reconciled from native k$."""
+    per-stage ``reference_sin`` cost rows (10^6 R$), reconciled from native k$."""
 
     def _patch(
         self,
@@ -167,19 +167,19 @@ class TestCostFrames:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """The TOP RISK guard, pinned in one place: a known k$ input
-        must land at the correct magnitude on BOTH the ``nw_costs`` dict (R$,
-        x1e3) and the ``nw_sin`` CTERM per-stage rows (10^6 R$, /1e3).
+        must land at the correct magnitude on BOTH the ``reference_costs`` dict (R$,
+        x1e3) and the ``reference_sin`` CTERM per-stage rows (10^6 R$, /1e3).
         ``geracao_termica`` aggregates to 220.0 k$ NPV (120 + 100 stage
         means), so the dict must read 220_000.0 R$; each stage's CTERM row
         must read that stage's mean k$ /1e3."""
         self._patch(monkeypatch)
 
-        nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        reference_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert nw_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
+        assert reference_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
         cterm = {
             row["stage"]: row["value"]
-            for row in nw_sin.filter(pl.col("variable") == "CTERM").iter_rows(
+            for row in reference_sin.filter(pl.col("variable") == "CTERM").iter_rows(
                 named=True
             )
         }
@@ -197,11 +197,11 @@ class TestCostFrames:
             lambda *_args, **_kwargs: _relato2_costs_frame(),  # fan stage 3
         )
 
-        nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        reference_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
         cterm = {
             row["stage"]: row["value"]
-            for row in nw_sin.filter(pl.col("variable") == "CTERM").iter_rows(
+            for row in reference_sin.filter(pl.col("variable") == "CTERM").iter_rows(
                 named=True
             )
         }
@@ -213,7 +213,7 @@ class TestCostFrames:
         assert cterm[3] == pytest.approx(0.8)
         # NPV thermal includes the fan stage at its present value:
         # (120 + 100 + 0.9 * 800) k$ x1e3.
-        assert nw_costs["GERACAO TERMICA"] == pytest.approx(940_000.0)
+        assert reference_costs["GERACAO TERMICA"] == pytest.approx(940_000.0)
 
     def test_absent_relato2_leaves_only_relato_stages(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -222,9 +222,11 @@ class TestCostFrames:
         the cost frames cover exactly relato's weeks."""
         self._patch(monkeypatch)
 
-        _nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        _nw_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
-        stages = set(nw_sin.filter(pl.col("variable") == "CTERM")["stage"].to_list())
+        stages = set(
+            reference_sin.filter(pl.col("variable") == "CTERM")["stage"].to_list()
+        )
         assert stages == {1, 2}
 
     def test_all_cost_map_categories_are_populated_with_known_magnitudes(
@@ -232,22 +234,22 @@ class TestCostFrames:
     ) -> None:
         self._patch(monkeypatch)
 
-        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
+        reference_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert nw_costs["INTERCAMBIO"] == pytest.approx(8_000.0)
-        assert nw_costs["VERTIMENTO"] == pytest.approx(12_000.0)
-        assert nw_costs["TURBINAMENTO UHE"] == pytest.approx(6_000.0)
-        assert nw_costs["VIOLACAO DESVIO"] == pytest.approx(16_000.0)
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
-        assert "DEFICIT" not in nw_costs
-        assert "CONTRATOS" not in nw_costs
+        assert reference_costs["INTERCAMBIO"] == pytest.approx(8_000.0)
+        assert reference_costs["VERTIMENTO"] == pytest.approx(12_000.0)
+        assert reference_costs["TURBINAMENTO UHE"] == pytest.approx(6_000.0)
+        assert reference_costs["VIOLACAO DESVIO"] == pytest.approx(16_000.0)
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
+        assert "DEFICIT" not in reference_costs
+        assert "CONTRATOS" not in reference_costs
 
     def test_parcels_are_discounted_by_the_stage_present_value_factor(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """The report's parcels are nominal; only its stage total has a
         present-value line. Stage 2's factor is 0.5 here, so its parcels count
-        half in the NPV dict while its ``nw_sin`` rows stay nominal."""
+        half in the NPV dict while its ``reference_sin`` rows stay nominal."""
         relato = _relato_costs_frame().with_columns(
             pl.when(pl.col("estagio") == 2)
             .then(pl.col("custo_presente") / 2.0)
@@ -256,15 +258,15 @@ class TestCostFrames:
         )
         self._patch(monkeypatch, relato=relato)
 
-        nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        reference_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
         # (120 + 0.5 * 100) k$ x1e3.
-        assert nw_costs["GERACAO TERMICA"] == pytest.approx(170_000.0)
+        assert reference_costs["GERACAO TERMICA"] == pytest.approx(170_000.0)
         # (455 + 0.5 * 283) k$ x1e3.
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(596_500.0)
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(596_500.0)
         coper = {
             row["stage"]: row["value"]
-            for row in nw_sin.filter(pl.col("variable") == "COPER").iter_rows(
+            for row in reference_sin.filter(pl.col("variable") == "COPER").iter_rows(
                 named=True
             )
         }
@@ -285,14 +287,14 @@ class TestCostFrames:
         )
         self._patch(monkeypatch, sist=sist)
 
-        nw_costs, _nw_sin, _gnl = _cost_frames(
+        reference_costs, _nw_sin, _gnl = _cost_frames(
             tmp_path, {1: _one_curve(1000.0), 2: _one_curve(2000.0)}
         )
 
         # (10 * 5 + 2 * 10) MWh x 1000 $/MWh = 70 k$ in scenario 1 of stage 1,
         # 35 k$ as the stage expectation.
-        assert nw_costs["DEFICIT"] == pytest.approx(35_000.0)
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(703_000.0)
+        assert reference_costs["DEFICIT"] == pytest.approx(35_000.0)
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(703_000.0)
 
     def test_the_deficit_fills_the_curves_in_cost_order(self) -> None:
         assert _deficit_step_cost((1000.0,), (None,), 7.0) == pytest.approx(7000.0)
@@ -311,11 +313,11 @@ class TestCostFrames:
         self._patch(monkeypatch, sist=sist)
         two_curves = BusDeficitCurve(0, (1000.0, 3000.0), (((4.0, None), (4.0, None)),))
 
-        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: two_curves})
+        reference_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: two_curves})
 
         # Block 1: (4 x 1000 + 6 x 3000) $/h x 5 h = 110 k$; block 2: 2 MW x
         # 1000 $/MWh x 10 h = 20 k$; 130 k$ in scenario 1, 65 k$ expected.
-        assert nw_costs["DEFICIT"] == pytest.approx(65_000.0)
+        assert reference_costs["DEFICIT"] == pytest.approx(65_000.0)
 
     def test_the_deficit_is_priced_when_the_block_number_is_read_as_a_float(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -330,9 +332,9 @@ class TestCostFrames:
         self._patch(monkeypatch, sist=sist)
         two_curves = BusDeficitCurve(0, (1000.0, 3000.0), (((4.0, None), (4.0, None)),))
 
-        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: two_curves})
+        reference_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: two_curves})
 
-        assert nw_costs["DEFICIT"] == pytest.approx(65_000.0)
+        assert reference_costs["DEFICIT"] == pytest.approx(65_000.0)
 
     def test_a_deficit_outside_the_calendar_leaves_the_slack_with_one_finding(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -341,10 +343,12 @@ class TestCostFrames:
         self._patch(monkeypatch, sist=sist)
 
         with dx.collect() as collected:
-            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: _one_curve(1000.0)})
+            reference_costs, _nw_sin, _gnl = _cost_frames(
+                tmp_path, {1: _one_curve(1000.0)}
+            )
 
-        assert "DEFICIT" not in nw_costs
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
+        assert "DEFICIT" not in reference_costs
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
         [diag] = collected
         assert diag.code == "report-file-unreadable"
         assert "subsystem 1 a deficit at estagio 1, patamar 3" in " ".join(diag.notes)
@@ -370,10 +374,12 @@ class TestCostFrames:
         self._patch(monkeypatch, sist=sist)
 
         with dx.collect() as collected:
-            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: _one_curve(1000.0)})
+            reference_costs, _nw_sin, _gnl = _cost_frames(
+                tmp_path, {1: _one_curve(1000.0)}
+            )
 
-        assert "DEFICIT" not in nw_costs
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
+        assert "DEFICIT" not in reference_costs
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
         [diag] = [d for d in collected if d.code == "decomp-deficit-unpriced"]
         assert diag.severity is dx.Severity.WARNING
         assert diag.title == "Deficit in subsystems without a CD cost (1)"
@@ -423,10 +429,10 @@ class TestCostFrames:
         self._patch(monkeypatch, relato=relato)
 
         with dx.collect() as collected:
-            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
+            reference_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert nw_costs["CONTRATOS"] == pytest.approx(term * 1e3)
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
+        assert reference_costs["CONTRATOS"] == pytest.approx(term * 1e3)
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
         convention = [
             d for d in collected if d.code == "decomp-export-contract-cost-convention"
         ]
@@ -447,28 +453,28 @@ class TestCostFrames:
         )
         self._patch(monkeypatch, relato=relato)
 
-        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
+        reference_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert "FOLGA RESTRICOES" not in nw_costs
+        assert "FOLGA RESTRICOES" not in reference_costs
 
     def test_coper_and_custo_futuro_rows_match_the_stage_means(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         self._patch(monkeypatch)
 
-        _nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        _nw_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
         coper = {
             row["stage"]: row["value"]
-            for row in nw_sin.filter(pl.col("variable") == "COPER").iter_rows(
+            for row in reference_sin.filter(pl.col("variable") == "COPER").iter_rows(
                 named=True
             )
         }
         custo_futuro = {
             row["stage"]: row["value"]
-            for row in nw_sin.filter(pl.col("variable") == "CUSTO_FUTURO").iter_rows(
-                named=True
-            )
+            for row in reference_sin.filter(
+                pl.col("variable") == "CUSTO_FUTURO"
+            ).iter_rows(named=True)
         }
         assert coper == pytest.approx({1: 0.6, 2: 0.4})
         assert custo_futuro == pytest.approx({1: 2.2, 2: 1.2})
@@ -481,7 +487,7 @@ class TestCostFrames:
         thermal rows."""
         self._patch(monkeypatch)
 
-        nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
+        reference_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {})
 
         known_labels = {
             label
@@ -496,8 +502,8 @@ class TestCostFrames:
             for _, nw_keys, _, _ in (*_COST_MAP, *_DECISION_THERMAL_ROWS)
             for k in nw_keys
         }
-        assert nw_costs  # the fixture must exercise real categories
-        assert set(nw_costs) <= known_labels
+        assert reference_costs  # the fixture must exercise real categories
+        assert set(reference_costs) <= known_labels
         assert known_labels <= mapped_cost_map_keys
 
     def test_every_nw_sin_variable_is_a_chart_consumed_token(
@@ -505,9 +511,9 @@ class TestCostFrames:
     ) -> None:
         self._patch(monkeypatch)
 
-        _nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        _nw_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert set(nw_sin["variable"].unique().to_list()) <= {
+        assert set(reference_sin["variable"].unique().to_list()) <= {
             "COPER",
             "CUSTO_FUTURO",
             "CTERM",
@@ -518,9 +524,9 @@ class TestCostFrames:
     ) -> None:
         self._patch(monkeypatch)
 
-        _nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        _nw_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert set(nw_sin["stage"].unique().to_list()) == {1, 2}
+        assert set(reference_sin["stage"].unique().to_list()) == {1, 2}
 
     def test_missing_relato_is_noted_and_leaves_both_frames_empty(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -540,10 +546,10 @@ class TestCostFrames:
         )
 
         with dx.collect() as collected:
-            nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+            reference_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert nw_costs == {}
-        assert nw_sin.is_empty()
+        assert reference_costs == {}
+        assert reference_sin.is_empty()
         [diag] = collected
         assert (diag.code, diag.severity, diag.title) == (
             "report-file-missing",
@@ -565,10 +571,10 @@ class TestCostFrames:
         )
 
         with dx.collect() as collected:
-            nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+            reference_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
-        assert nw_costs == {}
-        assert nw_sin.is_empty()
+        assert reference_costs == {}
+        assert reference_sin.is_empty()
         [diag] = collected
         assert (diag.code, diag.severity, diag.title) == (
             "report-file-unreadable",
@@ -601,11 +607,13 @@ class TestCostFrames:
         )
 
         with dx.collect() as collected:
-            nw_costs, _nw_sin, _gnl = _cost_frames(tmp_path, {1: _one_curve(1000.0)})
+            reference_costs, _nw_sin, _gnl = _cost_frames(
+                tmp_path, {1: _one_curve(1000.0)}
+            )
 
-        assert "DEFICIT" not in nw_costs
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
-        assert nw_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
+        assert "DEFICIT" not in reference_costs
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
+        assert reference_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
         assert [(d.code, d.title.split()[0]) for d in collected] == [
             (code, "dec_oper_sist.csv")
         ]
@@ -695,8 +703,8 @@ class TestCostFramesDecisionBasis:
         monkeypatch.setattr(f"{results}.read_relgnl_operation", _relgnl)
 
     @staticmethod
-    def _stage_values(nw_sin: pl.DataFrame, variable: str) -> dict[int, float]:
-        rows = nw_sin.filter(pl.col("variable") == variable)
+    def _stage_values(reference_sin: pl.DataFrame, variable: str) -> dict[int, float]:
+        rows = reference_sin.filter(pl.col("variable") == variable)
         return dict(zip(rows["stage"].to_list(), rows["value"].to_list(), strict=True))
 
     def test_splits_the_thermal_cost_and_discounts_each_part(
@@ -712,11 +720,11 @@ class TestCostFramesDecisionBasis:
         )
         self._patch(monkeypatch, relato=relato, relgnl=_relgnl_frame())
 
-        nw_costs, _nw_sin, gnl_delivered = _cost_frames(tmp_path, {}, gnl=True)
+        reference_costs, _nw_sin, gnl_delivered = _cost_frames(tmp_path, {}, gnl=True)
 
-        assert "GERACAO TERMICA" not in nw_costs
-        assert nw_costs["TERMICA SEM GNL"] == pytest.approx(130_000.0)
-        assert nw_costs["GNL COMANDADO"] == pytest.approx(45_000.0)
+        assert "GERACAO TERMICA" not in reference_costs
+        assert reference_costs["TERMICA SEM GNL"] == pytest.approx(130_000.0)
+        assert reference_costs["GNL COMANDADO"] == pytest.approx(45_000.0)
         assert gnl_delivered == pytest.approx(40_000.0)
 
     def test_stage_costs_book_gnl_at_commitment(
@@ -726,17 +734,17 @@ class TestCostFramesDecisionBasis:
         400 - 20 + 40; CTERM moves the same, so COPER - CTERM does not."""
         self._patch(monkeypatch, relgnl=_relgnl_frame())
 
-        nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {}, gnl=True)
+        reference_costs, reference_sin, _gnl = _cost_frames(tmp_path, {}, gnl=True)
 
-        assert self._stage_values(nw_sin, "COPER") == {
+        assert self._stage_values(reference_sin, "COPER") == {
             1: pytest.approx(0.595),
             2: pytest.approx(0.42),
         }
-        assert self._stage_values(nw_sin, "CTERM") == {
+        assert self._stage_values(reference_sin, "CTERM") == {
             1: pytest.approx(0.115),
             2: pytest.approx(0.12),
         }
-        assert nw_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
+        assert reference_costs["FOLGA RESTRICOES"] == pytest.approx(738_000.0)
 
     def test_a_deck_without_gnl_plants_keeps_the_report_thermal_cost(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -744,12 +752,12 @@ class TestCostFramesDecisionBasis:
         self._patch(monkeypatch, relgnl=_relgnl_frame())
 
         with dx.collect() as collected:
-            nw_costs, nw_sin, gnl_delivered = _cost_frames(tmp_path, {})
+            reference_costs, reference_sin, gnl_delivered = _cost_frames(tmp_path, {})
 
-        assert nw_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
-        assert {"TERMICA SEM GNL", "GNL COMANDADO"}.isdisjoint(nw_costs)
+        assert reference_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
+        assert {"TERMICA SEM GNL", "GNL COMANDADO"}.isdisjoint(reference_costs)
         assert gnl_delivered is None
-        assert self._stage_values(nw_sin, "COPER") == {
+        assert self._stage_values(reference_sin, "COPER") == {
             1: pytest.approx(0.6),
             2: pytest.approx(0.4),
         }
@@ -761,11 +769,13 @@ class TestCostFramesDecisionBasis:
         self._patch(monkeypatch)
 
         with dx.collect() as collected:
-            nw_costs, nw_sin, gnl_delivered = _cost_frames(tmp_path, {}, gnl=True)
+            reference_costs, reference_sin, gnl_delivered = _cost_frames(
+                tmp_path, {}, gnl=True
+            )
 
-        assert nw_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
+        assert reference_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
         assert gnl_delivered is None
-        assert self._stage_values(nw_sin, "CTERM") == {
+        assert self._stage_values(reference_sin, "CTERM") == {
             1: pytest.approx(0.12),
             2: pytest.approx(0.1),
         }
@@ -922,10 +932,10 @@ class TestScenarioProbabilities:
 
         with dx.collect() as collected:
             probabilities = _scenario_probabilities(tmp_path)
-            _nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+            _nw_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
 
         assert set(probabilities["estagio"].to_list()) == {1, 2}
-        assert set(nw_sin["stage"].to_list()) == {1, 2}
+        assert set(reference_sin["stage"].to_list()) == {1, 2}
         assert len(collected) == 2
         [finding] = dx.finalize_diagnostics(collected)
         assert (finding.code, finding.title) == (code, title)
@@ -998,7 +1008,7 @@ def test_a_partial_relato_costs_only_the_sections_of_its_missing_tables(
     monkeypatch.setattr(Relato, "read", staticmethod(lambda _path: report))
 
     with dx.collect() as collected:
-        nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
+        reference_costs, reference_sin, _gnl = _cost_frames(tmp_path, {})
         probabilities = _scenario_probabilities(tmp_path)
         convergence = _decomp_convergence_frame(tmp_path)
         ree, _ = _ree_result_comparisons(
@@ -1008,8 +1018,8 @@ def test_a_partial_relato_costs_only_the_sections_of_its_missing_tables(
             tmp_path,
         )
 
-    assert nw_costs == {}
-    assert nw_sin.is_empty()
+    assert reference_costs == {}
+    assert reference_sin.is_empty()
     assert probabilities.is_empty()
     assert ree == []
     assert convergence["iteration"].to_list() == [1, 2, 3]
@@ -1166,13 +1176,13 @@ class TestScenarioWeightingIntegration:
 
 
 class TestUnionCostRows:
-    """``_union_cost_rows`` -- additive union onto ``nw_sin``,
+    """``_union_cost_rows`` -- additive union onto ``reference_sin``,
     defensive against the dataclass-default columnless ``pl.DataFrame()``."""
 
     def _typed(self, variable: str, value: float) -> pl.DataFrame:
         return pl.DataFrame(
             {
-                "newave_code": [0],
+                "reference_code": [0],
                 "stage": [1],
                 "variable": [variable],
                 "value": [value],
@@ -1220,7 +1230,7 @@ def _novomodelo_stage_costs_fixture() -> pl.DataFrame:
 
 
 class TestBuildDecompDatasetCosts:
-    """Overview cost metadata (nw_costs/novomodelo_costs/nw_sin cost
+    """Overview cost metadata (reference_costs/novomodelo_costs/reference_sin cost
     rows/novomodelo_stage_costs) filled by ``build_decomp_dataset``."""
 
     def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1253,7 +1263,7 @@ class TestBuildDecompDatasetCosts:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        variables = set(dataset.render.nw_sin["variable"].unique().to_list())
+        variables = set(dataset.render.reference_sin["variable"].unique().to_list())
         assert {"EARMF", "ENA"} <= variables
         assert {"COPER", "CUSTO_FUTURO", "CTERM"} <= variables
 
@@ -1264,14 +1274,16 @@ class TestBuildDecompDatasetCosts:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        assert dataset.render.nw_costs["GERACAO TERMICA"] == pytest.approx(220_000.0)
+        assert dataset.render.reference_costs["GERACAO TERMICA"] == pytest.approx(
+            220_000.0
+        )
         assert dataset.render.novomodelo_costs["thermal_cost"] == pytest.approx(
             200_000.0
         )
         stage_costs = dataset.render.novomodelo_stage_costs
         assert isinstance(stage_costs, pl.DataFrame)
         assert not stage_costs.is_empty()
-        assert dataset.render.nw_offset == 1
+        assert dataset.render.reference_offset == 1
 
     def test_a_gnl_deck_carries_both_models_delivered_gnl(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1299,7 +1311,9 @@ class TestBuildDecompDatasetCosts:
             "reference": pytest.approx(50_000.0),
             "novomodelo": pytest.approx(48_000.0),
         }
-        assert dataset.render.nw_costs["TERMICA SEM GNL"] == pytest.approx(170_000.0)
+        assert dataset.render.reference_costs["TERMICA SEM GNL"] == pytest.approx(
+            170_000.0
+        )
         html = build_comparison_report(dataset)
         assert "GNL delivered in the study" in html
         assert "GNL committed in study" in html
@@ -1362,7 +1376,9 @@ class TestBuildDecompDatasetCosts:
             pl.DataFrame(),
         )
 
-        assert fields["nw_costs"]["DEFICIT"] == pytest.approx(14_248_733.221, rel=1e-9)
+        assert fields["reference_costs"]["DEFICIT"] == pytest.approx(
+            14_248_733.221, rel=1e-9
+        )
 
     def test_a_deck_the_cd_reader_refuses_stops_the_build(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -14,8 +14,8 @@ from novomodelo_bridge.comparators.charts._shared import (
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_IMPORT
@@ -54,7 +54,7 @@ def system_comparison_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
             },
             {
                 "x": stages,
@@ -110,7 +110,7 @@ def ree_energy_chart(
             "name": reference_label,
             "type": "scatter",
             "mode": "lines",
-            "line": {"color": COLOR_NEWAVE, "width": 2},
+            "line": {"color": COLOR_REFERENCE, "width": 2},
         },
         {
             "x": stages,
@@ -213,7 +213,7 @@ def system_per_bus_chart(
 
         rows_sorted = sorted(rows_list, key=lambda r: r.stage)
         stages = [r.stage for r in rows_sorted]
-        nw = [r.newave_value for r in rows_sorted]
+        nw = [r.reference_value for r in rows_sorted]
         cb = [r.novomodelo_value for r in rows_sorted]
 
         # P10-P90 band for this bus.
@@ -246,7 +246,7 @@ def system_per_bus_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
                 "xaxis": xa,
                 "yaxis": ya,
                 "legendgroup": "nw",

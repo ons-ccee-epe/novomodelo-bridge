@@ -13,7 +13,7 @@ from novomodelo_bridge.comparators.analyze import (
     bus_groups_and_pct,
     cost_percent_deltas,
     fpha_metric_summary,
-    novomodelo_sum_and_newave_sin,
+    novomodelo_sum_and_reference_sin,
     per_bus_band_from_pct,
     per_bus_sums_from_frame,
     per_bus_sums_from_results,
@@ -32,9 +32,13 @@ from novomodelo_bridge.comparators.analyze import (
     with_masked_hydro_rows,
 )
 from novomodelo_bridge.comparators.dataset import (
+    DECOMP_SOURCES,
+    NEWAVE_SOURCES,
     SUMMARY_SCHEMA,
     TIDY_SCHEMA,
+    VERSION_SOURCES,
     ComparisonDataset,
+    SourceLabels,
 )
 from novomodelo_bridge.comparators.model import (
     PercentileData,
@@ -55,11 +59,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
@@ -67,11 +71,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="TUCURUI",
-            newave_code=20,
+            reference_code=20,
             novomodelo_id=1,
             stage=1,
             variable="generation_mw",
-            newave_value=50.0,
+            reference_value=50.0,
             novomodelo_value=40.0,
             abs_diff=10.0,
             rel_diff=0.2,
@@ -79,11 +83,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="thermal",
             entity_name="ANGRA",
-            newave_code=30,
+            reference_code=30,
             novomodelo_id=2,
             stage=0,
             variable="generation_mw",
-            newave_value=0.0,
+            reference_value=0.0,
             novomodelo_value=5.0,
             abs_diff=5.0,
             rel_diff=None,
@@ -98,14 +102,28 @@ def _empty_summary() -> pl.DataFrame:
 def test_tidy_from_results_row_count_and_sources() -> None:
     results = _make_results()
 
-    out = tidy_from_results(results)
+    out = tidy_from_results(results, NEWAVE_SOURCES)
 
     assert out.height == 2 * len(results)
     assert set(out["source"].unique().to_list()) == {"newave", "novomodelo"}
+    assert out["statistic"].unique().to_list() == ["mean"]
+
+
+@pytest.mark.parametrize(
+    "sources", [NEWAVE_SOURCES, DECOMP_SOURCES, VERSION_SOURCES], ids=str
+)
+def test_tidy_from_results_names_each_side_as_the_track_does(
+    sources: SourceLabels,
+) -> None:
+    out = tidy_from_results(_make_results(), sources)
+
+    first = out.filter(pl.col("entity_id") == 0).sort("value")
+    assert first["value"].to_list() == [100.0, 110.0]
+    assert first["source"].to_list() == [sources.reference, sources.candidate]
 
 
 def test_tidy_from_results_schema_conforms() -> None:
-    out = tidy_from_results(_make_results())
+    out = tidy_from_results(_make_results(), NEWAVE_SOURCES)
 
     assert list(out.columns) == list(TIDY_SCHEMA)
     expected = {name: dtype() for name, dtype in TIDY_SCHEMA.items()}
@@ -113,7 +131,7 @@ def test_tidy_from_results_schema_conforms() -> None:
 
 
 def test_tidy_from_results_values_and_sentinels() -> None:
-    out = tidy_from_results(_make_results())
+    out = tidy_from_results(_make_results(), NEWAVE_SOURCES)
 
     newave_row = out.filter((pl.col("entity_id") == 0) & (pl.col("source") == "newave"))
     assert newave_row["value"].to_list() == [100.0]
@@ -126,7 +144,7 @@ def test_tidy_from_results_values_and_sentinels() -> None:
 
 
 def test_tidy_from_results_empty_returns_schema_frame() -> None:
-    out = tidy_from_results([])
+    out = tidy_from_results([], NEWAVE_SOURCES)
 
     assert out.height == 0
     assert list(out.columns) == list(TIDY_SCHEMA)
@@ -145,17 +163,52 @@ def test_tidy_percentiles_unpivots_triplets() -> None:
         )
     )
 
-    out = tidy_percentiles_from_percentile_data(pct)
+    out = tidy_percentiles_from_percentile_data(pct, NEWAVE_SOURCES)
 
     assert out.height == 6
-    assert set(out["source"].unique().to_list()) == {"p10", "p50", "p90"}
+    assert set(out["statistic"].unique().to_list()) == {"p10", "p50", "p90"}
+    assert out["source"].unique().to_list() == ["novomodelo"]
     assert out["variable"].unique().to_list() == ["generation_mw"]
     assert out["entity_type"].unique().to_list() == ["hydro"]
     assert out["entity_name"].unique().to_list() == [""]
     assert out["bus"].unique().to_list() == [-1]
     assert out["block"].unique().to_list() == [-1]
-    p50 = out.filter((pl.col("entity_id") == 0) & (pl.col("source") == "p50"))
+    p50 = out.filter((pl.col("entity_id") == 0) & (pl.col("statistic") == "p50"))
     assert p50["value"].to_list() == [100.0]
+
+
+def test_tidy_percentiles_file_the_reference_bands_under_the_reference_source() -> None:
+    def band(p50: float) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "entity_id": [0],
+                "stage_id": [0],
+                "generation_mw_p10": [p50 - 1.0],
+                "generation_mw_p50": [p50],
+                "generation_mw_p90": [p50 + 1.0],
+            }
+        )
+
+    pct = PercentileData(
+        hydro=band(100.0),
+        thermal=band(10.0),
+        reference_hydro=band(200.0),
+        reference_thermal=band(20.0),
+    )
+
+    out = tidy_percentiles_from_percentile_data(pct, VERSION_SOURCES)
+
+    medians = out.filter(pl.col("statistic") == "p50")
+    assert {
+        (row["source"], row["entity_type"]): row["value"]
+        for row in medians.iter_rows(named=True)
+    } == {
+        ("baseline", "hydro"): 200.0,
+        ("baseline", "thermal"): 20.0,
+        ("candidate", "hydro"): 100.0,
+        ("candidate", "thermal"): 10.0,
+    }
+    assert out.height == 12
 
 
 def test_tidy_percentiles_multiple_entity_types() -> None:
@@ -180,14 +233,14 @@ def test_tidy_percentiles_multiple_entity_types() -> None:
         ),
     )
 
-    out = tidy_percentiles_from_percentile_data(pct)
+    out = tidy_percentiles_from_percentile_data(pct, NEWAVE_SOURCES)
 
     assert set(out["entity_type"].unique().to_list()) == {"hydro", "thermal"}
     assert out.height == 6
 
 
 def test_tidy_percentiles_empty_returns_schema_frame() -> None:
-    out = tidy_percentiles_from_percentile_data(PercentileData())
+    out = tidy_percentiles_from_percentile_data(PercentileData(), NEWAVE_SOURCES)
 
     assert out.height == 0
     assert list(out.columns) == list(TIDY_SCHEMA)
@@ -207,7 +260,7 @@ def test_tidy_percentiles_missing_identifier_skipped() -> None:
         )
     )
 
-    out = tidy_percentiles_from_percentile_data(pct)
+    out = tidy_percentiles_from_percentile_data(pct, NEWAVE_SOURCES)
 
     assert out.height == 0
     assert list(out.columns) == list(TIDY_SCHEMA)
@@ -226,7 +279,7 @@ def test_tidy_results_dataset_validates() -> None:
         )
     )
 
-    tidy = tidy_results_dataset(_make_results(), pct)
+    tidy = tidy_results_dataset(_make_results(), pct, NEWAVE_SOURCES)
     dataset = ComparisonDataset(tidy=tidy, summary=_empty_summary(), metadata={})
 
     dataset.validate()
@@ -238,11 +291,11 @@ def test_tidy_results_dataset_moves_a_tied_line_band_with_its_rows() -> None:
         return ResultComparison(
             entity_type="line",
             entity_name=f"L{line_id}",
-            newave_code=line_id,
+            reference_code=line_id,
             novomodelo_id=line_id,
             stage=0,
             variable=variable,
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=90.0,
             abs_diff=10.0,
             rel_diff=0.1,
@@ -261,11 +314,13 @@ def test_tidy_results_dataset_moves_a_tied_line_band_with_its_rows() -> None:
     )
 
     tidy = tidy_results_dataset(
-        [line_row(0, "net_flow_mw"), line_row(1, agreement.TIED_NET_FLOW)], pct
+        [line_row(0, "net_flow_mw"), line_row(1, agreement.TIED_NET_FLOW)],
+        pct,
+        NEWAVE_SOURCES,
     )
 
     variables = (
-        tidy.filter(pl.col("source") == "p50")
+        tidy.filter(pl.col("statistic") == "p50")
         .sort("entity_id")
         .select("entity_id", "variable")
         .rows()
@@ -278,11 +333,11 @@ def test_tidy_results_dataset_moves_a_shared_plant_bus_band_with_its_rows() -> N
         return ResultComparison(
             entity_type="bus",
             entity_name=name,
-            newave_code=bus_id + 1,
+            reference_code=bus_id + 1,
             novomodelo_id=bus_id,
             stage=0,
             variable=variable,
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=90.0,
             abs_diff=10.0,
             rel_diff=0.1,
@@ -308,10 +363,11 @@ def test_tidy_results_dataset_moves_a_shared_plant_bus_band_with_its_rows() -> N
             bus_row("S", 1, "net_import_mw"),
         ],
         pct,
+        NEWAVE_SOURCES,
     )
 
     variables = (
-        tidy.filter(pl.col("source") == "p50")
+        tidy.filter(pl.col("statistic") == "p50")
         .sort("entity_id", "variable")
         .select("entity_id", "variable")
         .rows()
@@ -325,7 +381,7 @@ def test_tidy_results_dataset_moves_a_shared_plant_bus_band_with_its_rows() -> N
 
 
 def test_tidy_results_dataset_empty_inputs_validate() -> None:
-    tidy = tidy_results_dataset([], PercentileData())
+    tidy = tidy_results_dataset([], PercentileData(), NEWAVE_SOURCES)
     dataset = ComparisonDataset(tidy=tidy, summary=_empty_summary(), metadata={})
 
     dataset.validate()
@@ -337,11 +393,11 @@ def _make_many_results(n: int) -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name=f"PLANT_{i:03d}",
-            newave_code=i,
+            reference_code=i,
             novomodelo_id=i,
             stage=i % 4,
             variable="generation_mw",
-            newave_value=float(i),
+            reference_value=float(i),
             novomodelo_value=float(i) + float(i),
             abs_diff=float(i),
             rel_diff=None if i == 0 else 1.0,
@@ -389,7 +445,7 @@ def test_top_divergences_sorted_and_truncated() -> None:
         "novomodelo_id",
         "stage",
         "variable",
-        "newave_value",
+        "reference_value",
         "novomodelo_value",
         "abs_diff",
         "rel_diff",
@@ -429,27 +485,27 @@ def test_build_results_dataset_validates_and_carries_metadata() -> None:
                 "generation_mw_p90": [110.0, 55.0],
             }
         ),
-        nw_costs={"deficit": 1.0},
+        reference_costs={"deficit": 1.0},
         novomodelo_costs={"deficit": 2.0},
-        nw_bus_names={0: "SUDESTE"},
-        nw_hydro_names={0: "ITAIPU", 1: "TUCURUI"},
+        reference_bus_names={0: "SUDESTE"},
+        reference_hydro_names={0: "ITAIPU", 1: "TUCURUI"},
     )
 
-    dataset = build_results_dataset(results, pct, 1e-2)
+    dataset = build_results_dataset(results, pct, 1e-2, NEWAVE_SOURCES)
 
     dataset.validate()
     top_divergences = dataset.metadata["top_divergences"]
     assert isinstance(top_divergences, list)
     assert len(top_divergences) == len(results)
-    assert dataset.render.nw_costs == {"deficit": 1.0}
+    assert dataset.render.reference_costs == {"deficit": 1.0}
     assert dataset.render.novomodelo_costs == {"deficit": 2.0}
-    assert dataset.render.nw_bus_names == {0: "SUDESTE"}
-    assert dataset.metadata["nw_hydro_names"] == {0: "ITAIPU", 1: "TUCURUI"}
+    assert dataset.render.reference_bus_names == {0: "SUDESTE"}
+    assert dataset.metadata["reference_hydro_names"] == {0: "ITAIPU", 1: "TUCURUI"}
     assert dataset.tidy.height == 2 * len(results) + 6
 
 
 def test_build_results_dataset_empty_inputs_validate() -> None:
-    dataset = build_results_dataset([], PercentileData(), 1e-2)
+    dataset = build_results_dataset([], PercentileData(), 1e-2, NEWAVE_SOURCES)
 
     dataset.validate()
     assert dataset.tidy.height == 0
@@ -461,14 +517,14 @@ def test_build_results_dataset_populates_render_inputs() -> None:
     results = _make_results()
     pct = PercentileData(
         thermal=pl.DataFrame({"entity_id": [0], "stage_id": [0]}),
-        nw_max_stage=12,
+        reference_max_stage=12,
         novomodelo_training_seconds=3.5,
     )
 
-    dataset = build_results_dataset(results, pct, 1e-2)
+    dataset = build_results_dataset(results, pct, 1e-2, NEWAVE_SOURCES)
 
     assert dataset.render.results == list(results)
-    assert dataset.render.nw_max_stage == 12
+    assert dataset.render.reference_max_stage == 12
     assert dataset.render.novomodelo_training_seconds == 3.5
     assert isinstance(dataset.render.thermal, pl.DataFrame)
     assert isinstance(dataset.render.gc_constraints, list)
@@ -491,10 +547,10 @@ def test_metadata_json_holds_only_provenance_at_top_level(tmp_path: Path) -> Non
     pct = PercentileData(
         hydro=pl.DataFrame({"entity_id": [0], "stage_id": [0]}),
         thermal=pl.DataFrame({"entity_id": [0], "stage_id": [0]}),
-        nw_costs={"deficit": 1.0},
-        nw_max_stage=5,
+        reference_costs={"deficit": 1.0},
+        reference_max_stage=5,
     )
-    dataset = build_results_dataset(results, pct, 1e-2)
+    dataset = build_results_dataset(results, pct, 1e-2, NEWAVE_SOURCES)
 
     paths = dataset.to_dir(tmp_path)
     metadata_path = paths[2]
@@ -507,7 +563,7 @@ def test_metadata_json_holds_only_provenance_at_top_level(tmp_path: Path) -> Non
     # Genuine provenance keys survive at the top level.
     assert "top_divergences" in written
     assert "footer_counts" in written
-    assert "nw_hydro_names" in written
+    assert "reference_hydro_names" in written
 
 
 def test_render_inputs_fields_match_report_builder_consumption() -> None:
@@ -552,7 +608,7 @@ def test_results_footer_counts_match_results_summary() -> None:
 def test_build_results_dataset_carries_footer_counts() -> None:
     results = _make_results()
 
-    dataset = build_results_dataset(results, PercentileData(), 1e-2)
+    dataset = build_results_dataset(results, PercentileData(), 1e-2, NEWAVE_SOURCES)
 
     summary = build_results_summary(results, 1e-2)
     footer = dataset.metadata["footer_counts"]
@@ -570,11 +626,11 @@ def _band_result(stage: int, novomodelo_id: int, var: str) -> ResultComparison:
     return ResultComparison(
         entity_type="hydro",
         entity_name=f"H{novomodelo_id}",
-        newave_code=novomodelo_id + 10,
+        reference_code=novomodelo_id + 10,
         novomodelo_id=novomodelo_id,
         stage=stage,
         variable=var,
-        newave_value=float(stage * 100 + novomodelo_id),
+        reference_value=float(stage * 100 + novomodelo_id),
         novomodelo_value=float(stage * 100 + novomodelo_id) - 5.0,
         abs_diff=5.0,
         rel_diff=None,
@@ -656,18 +712,18 @@ def test_per_stage_sum_from_results_filters_entity_type_and_variable() -> None:
         ResultComparison(
             entity_type="thermal",
             entity_name="T",
-            newave_code=99,
+            reference_code=99,
             novomodelo_id=99,
             stage=1,
             variable="storage_final_hm3",
-            newave_value=1000.0,
+            reference_value=1000.0,
             novomodelo_value=1.0,
             abs_diff=999.0,
             rel_diff=None,
         ),
     ]
     nw, cb, matched = per_stage_sum_from_results(results, "hydro", "storage_final_hm3")
-    # newave_value = stage*100 + novomodelo_id; novomodelo_value = that - 5.
+    # reference_value = stage*100 + novomodelo_id; novomodelo_value = that - 5.
     # stage 1: entities 0,1 -> 100 + 101 = 201; stage 2: entity 0 -> 200.
     assert nw == {1: 100.0 + 101.0, 2: 200.0}
     assert cb == {1: 95.0 + 96.0, 2: 195.0}
@@ -679,11 +735,11 @@ def test_per_stage_sum_from_results_empty_variable_matches_all() -> None:
         ResultComparison(
             entity_type="thermal",
             entity_name="T1",
-            newave_code=21,
+            reference_code=21,
             novomodelo_id=5,
             stage=1,
             variable="generation_mw",
-            newave_value=50.0,
+            reference_value=50.0,
             novomodelo_value=45.0,
             abs_diff=5.0,
             rel_diff=None,
@@ -691,11 +747,11 @@ def test_per_stage_sum_from_results_empty_variable_matches_all() -> None:
         ResultComparison(
             entity_type="thermal",
             entity_name="T2",
-            newave_code=22,
+            reference_code=22,
             novomodelo_id=6,
             stage=1,
             variable="commitment",  # different variable, same type -> still kept
-            newave_value=1.0,
+            reference_value=1.0,
             novomodelo_value=1.0,
             abs_diff=0.0,
             rel_diff=None,
@@ -765,11 +821,11 @@ def _hydro_row(
     return ResultComparison(
         entity_type=entity_type,
         entity_name=f"H{novomodelo_id}",
-        newave_code=novomodelo_id + 10,
+        reference_code=novomodelo_id + 10,
         novomodelo_id=novomodelo_id,
         stage=stage,
         variable=variable,
-        newave_value=nw,
+        reference_value=nw,
         novomodelo_value=cb,
         abs_diff=abs(nw - cb),
         rel_diff=None,
@@ -1175,11 +1231,11 @@ def _bus_rc(
     return ResultComparison(
         entity_type="bus",
         entity_name=name,
-        newave_code=novomodelo_id + 10,
+        reference_code=novomodelo_id + 10,
         novomodelo_id=novomodelo_id,
         stage=stage,
         variable=variable,
-        newave_value=float(stage * 10 + novomodelo_id),
+        reference_value=float(stage * 10 + novomodelo_id),
         novomodelo_value=float(stage * 10 + novomodelo_id) - 1.0,
         abs_diff=1.0,
         rel_diff=None,
@@ -1190,11 +1246,11 @@ def _spill_rc(stage: int, variable: str, nw: float) -> ResultComparison:
     return ResultComparison(
         entity_type="system_spillage",
         entity_name="SIN",
-        newave_code=0,
+        reference_code=0,
         novomodelo_id=0,
         stage=stage,
         variable=variable,
-        newave_value=nw,
+        reference_value=nw,
         novomodelo_value=nw - 1.0,
         abs_diff=1.0,
         rel_diff=None,
@@ -1209,17 +1265,23 @@ def test_novomodelo_sum_and_newave_sin_sums_both_sides() -> None:
             "stored_energy_final_mwh": [900.0, 1900.0, 1000.0, 2000.0],
         }
     )
-    nw_sin = pl.DataFrame(
+    reference_sin = pl.DataFrame(
         {
-            "newave_code": [0, 0],
+            "reference_code": [0, 0],
             "stage": [2, 3],
             "variable": ["EARMF", "EARMF"],
             "value": [3.0, 4.0],
         }
     )
 
-    novomodelo_by_stage, nw_by_stage = novomodelo_sum_and_newave_sin(
-        novomodelo_hydro, "stored_energy_final_mwh", nw_sin, "EARMF", 730.0, 1, None
+    novomodelo_by_stage, nw_by_stage = novomodelo_sum_and_reference_sin(
+        novomodelo_hydro,
+        "stored_energy_final_mwh",
+        reference_sin,
+        "EARMF",
+        730.0,
+        1,
+        None,
     )
 
     assert novomodelo_by_stage == {1: 2800.0, 2: 3000.0}
@@ -1229,7 +1291,7 @@ def test_novomodelo_sum_and_newave_sin_sums_both_sides() -> None:
 
 def test_novomodelo_sum_and_newave_sin_applies_factor_and_offset() -> None:
     novomodelo_hydro = pl.DataFrame({"entity_id": [0], "stage_id": [5], "v": [10.0]})
-    nw_sin = pl.DataFrame(
+    reference_sin = pl.DataFrame(
         {
             "stage": [10, 11, None, 12],
             "variable": [" earmf ", "EARMF", "EARMF", "OTHER"],
@@ -1237,8 +1299,8 @@ def test_novomodelo_sum_and_newave_sin_applies_factor_and_offset() -> None:
         }
     )
 
-    novomodelo_by_stage, nw_by_stage = novomodelo_sum_and_newave_sin(
-        novomodelo_hydro, "v", nw_sin, "EARMF", 2.0, 3, None
+    novomodelo_by_stage, nw_by_stage = novomodelo_sum_and_reference_sin(
+        novomodelo_hydro, "v", reference_sin, "EARMF", 2.0, 3, None
     )
 
     assert novomodelo_by_stage == {5: 10.0}
@@ -1250,18 +1312,18 @@ def test_novomodelo_sum_and_newave_sin_applies_factor_and_offset() -> None:
 
 def test_novomodelo_sum_and_newave_sin_empty_returns_empty() -> None:
     empty = pl.DataFrame(schema={"entity_id": pl.Int64, "stage_id": pl.Int64})
-    assert novomodelo_sum_and_newave_sin(empty, "v", None, None, 1.0, 0, None) == (
+    assert novomodelo_sum_and_reference_sin(empty, "v", None, None, 1.0, 0, None) == (
         {},
         {},
     )
 
     novomodelo_hydro = pl.DataFrame({"entity_id": [0], "stage_id": [1], "v": [5.0]})
     # Missing variable column -> ({}, {}).
-    assert novomodelo_sum_and_newave_sin(
+    assert novomodelo_sum_and_reference_sin(
         novomodelo_hydro, "absent", None, None, 1.0, 0, None
     ) == ({}, {})
-    # No nw_sin -> only Novomodelo side populated.
-    cb, nw = novomodelo_sum_and_newave_sin(
+    # No reference_sin -> only Novomodelo side populated.
+    cb, nw = novomodelo_sum_and_reference_sin(
         novomodelo_hydro, "v", None, "EARMF", 1.0, 0, None
     )
     assert cb == {1: 5.0}
@@ -1407,7 +1469,7 @@ class TestCompareVerdict:
     """Tests for ``build_compare_verdict`` reading only ``dataset.summary``."""
 
     def test_empty_dataset_compares_nothing(self) -> None:
-        dataset = build_results_dataset([], PercentileData(), 0.05)
+        dataset = build_results_dataset([], PercentileData(), 0.05, NEWAVE_SOURCES)
 
         verdict = build_compare_verdict(dataset)
 
@@ -1508,11 +1570,11 @@ def _plant_result(
     return ResultComparison(
         entity_type=entity_type,
         entity_name=name,
-        newave_code=code,
+        reference_code=code,
         novomodelo_id=code,
         stage=stage,
         variable=var,
-        newave_value=reference,
+        reference_value=reference,
         novomodelo_value=novomodelo,
         abs_diff=abs(novomodelo - reference),
         rel_diff=None,
@@ -1641,7 +1703,7 @@ def test_fpha_metric_summary_aggregates_per_plant_and_sorts_worst_first() -> Non
             "novomodelo_id": [0, 0, 1],
             "plant_name": ["ITAIPU", "ITAIPU", "TUCURUI"],
             "stage": [0, 1, 0],
-            "n_planes_newave": [3, 5, 2],
+            "n_planes_reference": [3, 5, 2],
             "n_planes_novomodelo": [4, 6, 2],
             "n_v": [1, 1, 3],
             "nmae": [0.02, 0.04, 0.10],
@@ -1656,7 +1718,7 @@ def test_fpha_metric_summary_aggregates_per_plant_and_sorts_worst_first() -> Non
 
     itaipu = rows[0]
     assert itaipu["plant_name"] == "ITAIPU"
-    assert itaipu["planes_nw"] == 5
+    assert itaipu["planes_reference"] == 5
     assert itaipu["planes_cb"] == 6
     assert itaipu["mean_nmae"] == pytest.approx(3.0)
     assert itaipu["worst_nmae"] == pytest.approx(4.0)
@@ -1715,11 +1777,11 @@ def _masked_generation(novomodelo_id: int, stage: int, value: float) -> pl.DataF
         {
             "entity_type": ["hydro"],
             "entity_name": ["ITAIPU"],
-            "newave_code": [10],
+            "reference_code": [10],
             "novomodelo_id": [novomodelo_id],
             "stage": [stage],
             "variable": ["generation_mw"],
-            "newave_value": [value],
+            "reference_value": [value],
             "novomodelo_value": [value],
             "abs_diff": [0.0],
             "rel_diff": [0.0],
@@ -1733,7 +1795,9 @@ def test_with_masked_hydro_rows_replaces_each_masked_variable() -> None:
     rows = with_masked_hydro_rows(_make_results(), _masked_generation(0, 0, 95.0))
 
     hydro = [r for r in rows if r.entity_type == "hydro"]
-    assert [(r.novomodelo_id, r.stage, r.newave_value) for r in hydro] == [(0, 0, 95.0)]
+    assert [(r.novomodelo_id, r.stage, r.reference_value) for r in hydro] == [
+        (0, 0, 95.0)
+    ]
     assert [r.entity_name for r in rows if r.entity_type == "thermal"] == ["ANGRA"]
 
 
@@ -1748,11 +1812,11 @@ def test_summary_frame_gives_the_gap_without_ties_to_each_masked_variable() -> N
     storage = ResultComparison(
         entity_type="hydro",
         entity_name="ITAIPU",
-        newave_code=10,
+        reference_code=10,
         novomodelo_id=0,
         stage=0,
         variable="storage_hm3",
-        newave_value=100.0,
+        reference_value=100.0,
         novomodelo_value=120.0,
         abs_diff=20.0,
         rel_diff=0.2,

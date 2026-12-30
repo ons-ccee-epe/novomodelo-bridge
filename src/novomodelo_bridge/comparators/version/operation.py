@@ -167,20 +167,15 @@ def _line_ends(side: SideInputs) -> dict[int, tuple[str | None, str | None]]:
     }
 
 
-def _baseline_line_frame(
-    baseline: SideInputs,
-    candidate: SideInputs,
-    frame: pl.DataFrame,
-    pairs: Sequence[AlignedPair],
-) -> pl.DataFrame:
-    """*frame* with ``net_flow_mw`` negated on each line the candidate runs the
-    other way round.
+def reversed_line_ids(
+    baseline: SideInputs, candidate: SideInputs, pairs: Sequence[AlignedPair]
+) -> list[int]:
+    """Baseline ids of the paired lines the candidate runs the other way round.
 
     ``net_flow_mw`` is positive from the source bus to the target bus. A pair
     whose ends, by bus name, are exchanged between the cases reports the same
-    flow with the opposite sign, so the baseline follows the candidate's
-    direction. Pairs whose ends are not both known on both sides, or are not
-    each other's reverse, keep the flow as read.
+    flow with the opposite sign. Pairs whose ends are not both known on both
+    sides, or are not each other's reverse, are left out.
     """
     baseline_ends = _line_ends(baseline)
     candidate_ends = _line_ends(candidate)
@@ -194,6 +189,18 @@ def _baseline_line_frame(
             and candidate_ends[pair.candidate_id] == (target, source)
         ):
             reversed_ids.append(pair.baseline_id)
+    return reversed_ids
+
+
+def _baseline_line_frame(
+    baseline: SideInputs,
+    candidate: SideInputs,
+    frame: pl.DataFrame,
+    pairs: Sequence[AlignedPair],
+) -> pl.DataFrame:
+    """*frame* with ``net_flow_mw`` negated on each line of
+    :func:`reversed_line_ids`, so the baseline follows the candidate's direction."""
+    reversed_ids = reversed_line_ids(baseline, candidate, pairs)
     return frame.with_columns(
         pl.when(pl.col("entity_id").is_in(reversed_ids))
         .then(-pl.col("net_flow_mw"))

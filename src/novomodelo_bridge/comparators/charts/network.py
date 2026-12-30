@@ -11,8 +11,8 @@ from novomodelo_bridge.comparators.charts._shared import (
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_FLOW, TIED_NET_FLOW
@@ -112,7 +112,7 @@ def line_summary_chart(
         layout[ya_key] = {"domain": panel.y_domain, "title": title, "anchor": xa}
 
         stages = [r.stage for r in rows_list]
-        nw = [r.newave_value for r in rows_list]
+        nw = [r.reference_value for r in rows_list]
         cb = [r.novomodelo_value for r in rows_list]
 
         # P10-P90 band.
@@ -195,7 +195,7 @@ def line_summary_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
                 "xaxis": xa,
                 "yaxis": ya,
                 "legendgroup": "nw",

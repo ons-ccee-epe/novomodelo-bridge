@@ -10,6 +10,7 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.comparators.newave.alignment import EntityAlignment, LineEntity
 from novomodelo_bridge.comparators.newave.results import (
@@ -24,9 +25,9 @@ from novomodelo_bridge.comparators.newave.results import (
 
 class TestCompareSystemSpillage:
     def test_emits_three_variables_per_stage(self) -> None:
-        nw_sin = pl.DataFrame(
+        reference_sin = pl.DataFrame(
             {
-                "newave_code": [0, 0, 0],
+                "reference_code": [0, 0, 0],
                 "stage": [9, 9, 9],
                 "variable": ["VERTOT", "VERTcont", "VERTfio"],
                 "value": [1000.0, 800.0, 200.0],
@@ -40,7 +41,7 @@ class TestCompareSystemSpillage:
                 "rorov_mw": [150.0],
             }
         )
-        out = _compare_system_spillage(nw_sin, novomodelo_spill)
+        out = _compare_system_spillage(reference_sin, novomodelo_spill)
         variables = {r.variable for r in out}
         assert variables == {
             "spill_energy_total_mw",
@@ -50,14 +51,14 @@ class TestCompareSystemSpillage:
         assert all(r.entity_type == "system_spillage" for r in out)
         assert all(r.stage == 0 for r in out)
         total = next(r for r in out if r.variable == "spill_energy_total_mw")
-        assert total.newave_value == 1000.0
+        assert total.reference_value == 1000.0
         assert total.novomodelo_value == 950.0
         assert total.abs_diff == pytest.approx(50.0)
 
     def test_empty_inputs_return_no_rows(self) -> None:
         empty_sin = pl.DataFrame(
             schema={
-                "newave_code": pl.Int64,
+                "reference_code": pl.Int64,
                 "stage": pl.Int64,
                 "variable": pl.Utf8,
                 "value": pl.Float64,
@@ -111,7 +112,9 @@ class TestCompareLines:
                 ),
             ],
         )
-        out = _compare_lines(nw_intercambio, novomodelo_line, alignment, nw_offset=9)
+        out = _compare_lines(
+            nw_intercambio, novomodelo_line, alignment, reference_offset=9
+        )
         assert len(out) == 2
         assert all(r.entity_type == "line" for r in out)
         assert all(r.variable == "net_flow_mw" for r in out)
@@ -120,7 +123,7 @@ class TestCompareLines:
         # The (2 → 1) the source model row should NOT match since the alignment only
         # contains (1 → 2) — directional match per the design. Confirm by checking
         # newave values come from the (1 → 2) rows only.
-        nw_vals = {r.stage: r.newave_value for r in out}
+        nw_vals = {r.stage: r.reference_value for r in out}
         assert nw_vals[0] == 100.0
         assert nw_vals[1] == -50.0
 
@@ -157,10 +160,12 @@ class TestCompareLines:
                 ),
             ],
         )
-        out = _compare_lines(nw_intercambio, novomodelo_line, alignment, nw_offset=9)
+        out = _compare_lines(
+            nw_intercambio, novomodelo_line, alignment, reference_offset=9
+        )
         assert len(out) == 1
         assert out[0].stage == 0
-        assert out[0].newave_value == 100.0
+        assert out[0].reference_value == 100.0
 
 
 # ---------------------------------------------------------------------------
@@ -180,11 +185,11 @@ class TestHtmlReportNewSections:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="PLANT_A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="evaporation_m3s",
-                newave_value=5.0,
+                reference_value=5.0,
                 novomodelo_value=4.8,
                 abs_diff=0.2,
                 rel_diff=0.04,
@@ -192,11 +197,11 @@ class TestHtmlReportNewSections:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="PLANT_A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="total_inflow_m3s",
-                newave_value=200.0,
+                reference_value=200.0,
                 novomodelo_value=195.0,
                 abs_diff=5.0,
                 rel_diff=0.025,
@@ -204,11 +209,11 @@ class TestHtmlReportNewSections:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="PLANT_A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="outflow_m3s",
-                newave_value=180.0,
+                reference_value=180.0,
                 novomodelo_value=178.0,
                 abs_diff=2.0,
                 rel_diff=0.011,
@@ -216,11 +221,11 @@ class TestHtmlReportNewSections:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="PLANT_A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="withdrawal_m3s",
-                newave_value=10.0,
+                reference_value=10.0,
                 novomodelo_value=10.0,
                 abs_diff=0.0,
                 rel_diff=0.0,
@@ -228,11 +233,11 @@ class TestHtmlReportNewSections:
             ResultComparison(
                 entity_type="line",
                 entity_name="SE-S",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="net_flow_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=99.0,
                 abs_diff=1.0,
                 rel_diff=0.01,
@@ -240,11 +245,11 @@ class TestHtmlReportNewSections:
             ResultComparison(
                 entity_type="system_spillage",
                 entity_name="SIN",
-                newave_code=0,
+                reference_code=0,
                 novomodelo_id=0,
                 stage=0,
                 variable="spill_energy_total_mw",
-                newave_value=1000.0,
+                reference_value=1000.0,
                 novomodelo_value=950.0,
                 abs_diff=50.0,
                 rel_diff=0.05,
@@ -270,7 +275,7 @@ class TestHtmlReportNewSections:
             ],
             line_bounds=pl.DataFrame(),
         )
-        dataset = build_results_dataset(results, pctiles, 0.05)
+        dataset = build_results_dataset(results, pctiles, 0.05, NEWAVE_SOURCES)
         html = build_comparison_report(dataset)
         # New tab registered
         assert "tab-network" in html

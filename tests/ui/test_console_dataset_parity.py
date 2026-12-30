@@ -36,6 +36,7 @@ import polars as pl
 from rich.console import Console
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import (
     PercentileData,
     ResultComparison,
@@ -78,11 +79,11 @@ def _make_single_point_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="lonely_var",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
@@ -97,11 +98,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=110.0,
             abs_diff=10.0,
             rel_diff=0.1,
@@ -109,11 +110,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="TUCURUI",
-            newave_code=20,
+            reference_code=20,
             novomodelo_id=1,
             stage=1,
             variable="generation_mw",
-            newave_value=50.0,
+            reference_value=50.0,
             novomodelo_value=40.0,
             abs_diff=10.0,
             rel_diff=0.2,
@@ -121,11 +122,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="thermal",
             entity_name="ANGRA",
-            newave_code=30,
+            reference_code=30,
             novomodelo_id=2,
             stage=0,
             variable="generation_mw",
-            newave_value=0.0,
+            reference_value=0.0,
             novomodelo_value=5.0,
             abs_diff=5.0,
             rel_diff=None,
@@ -133,11 +134,11 @@ def _make_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="ITAIPU",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="water_value_per_hm3",
-            newave_value=100.0,
+            reference_value=100.0,
             novomodelo_value=900.0,
             abs_diff=800.0,
             rel_diff=8.0,
@@ -157,10 +158,10 @@ def _one_hydro_pct() -> PercentileData:
                 "generation_mw_p90": [110.0, 55.0],
             }
         ),
-        nw_costs={"deficit": 1.0},
+        reference_costs={"deficit": 1.0},
         novomodelo_costs={"deficit": 2.0},
-        nw_bus_names={0: "SUDESTE"},
-        nw_hydro_names={0: "ITAIPU", 1: "TUCURUI"},
+        reference_bus_names={0: "SUDESTE"},
+        reference_hydro_names={0: "ITAIPU", 1: "TUCURUI"},
     )
 
 
@@ -265,7 +266,9 @@ def _operation_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
 
 
 def test_results_table_cells_equal_dataset_summary() -> None:
-    dataset = build_results_dataset(_make_results(), _one_hydro_pct(), _RESULTS_TOL)
+    dataset = build_results_dataset(
+        _make_results(), _one_hydro_pct(), _RESULTS_TOL, NEWAVE_SOURCES
+    )
     text = _capture(
         print_results_summary_from_dataset,
         dataset,
@@ -291,7 +294,9 @@ def test_results_table_cells_equal_dataset_summary() -> None:
 
 
 def test_results_footer_equals_dataset_footer_counts() -> None:
-    dataset = build_results_dataset(_make_results(), _one_hydro_pct(), _RESULTS_TOL)
+    dataset = build_results_dataset(
+        _make_results(), _one_hydro_pct(), _RESULTS_TOL, NEWAVE_SOURCES
+    )
     text = _capture(
         print_results_summary_from_dataset,
         dataset,
@@ -311,7 +316,7 @@ def test_results_footer_equals_dataset_footer_counts() -> None:
 def test_results_correlation_none_renders_dash_from_dataset() -> None:
     # Arrange: a single-data-point variable -> dataset.summary.correlation is None.
     dataset = build_results_dataset(
-        _make_single_point_results(), PercentileData(), _RESULTS_TOL
+        _make_single_point_results(), PercentileData(), _RESULTS_TOL, NEWAVE_SOURCES
     )
     summary_rows = {row["variable"]: row for row in dataset.summary.to_dicts()}
     row = summary_rows["lonely_var"]
@@ -345,7 +350,9 @@ def test_results_correlation_none_renders_dash_from_dataset() -> None:
 
 
 def _summary_text(**labels: Any) -> str:
-    dataset = build_results_dataset(_make_results(), _one_hydro_pct(), _RESULTS_TOL)
+    dataset = build_results_dataset(
+        _make_results(), _one_hydro_pct(), _RESULTS_TOL, NEWAVE_SOURCES
+    )
     buffer = io.StringIO()
     console = Console(file=buffer, width=120, color_system=None, force_terminal=False)
     print_results_summary_from_dataset(

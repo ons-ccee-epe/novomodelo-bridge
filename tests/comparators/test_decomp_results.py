@@ -308,11 +308,11 @@ class TestMapEntities:
 
     def test_keeps_the_original_code_as_newave_code(self) -> None:
         """``build_decomp_dataset`` needs the reference code back to fill
-        ``ResultComparison.newave_code`` -- ``_map_entities`` must not drop it
+        ``ResultComparison.reference_code`` -- ``_map_entities`` must not drop it
         once it has been used to derive ``entity_id``."""
         frame = pl.DataFrame({"estagio": [1, 2], "codigo_usina": [10, 10]})
         mapped, _unmapped = _map_entities(frame, "codigo_usina", {10: 4})
-        assert mapped["newave_code"].to_list() == [10, 10]
+        assert mapped["reference_code"].to_list() == [10, 10]
 
 
 class TestResultComparisons:
@@ -323,7 +323,7 @@ class TestResultComparisons:
         source = pl.DataFrame(
             {
                 "entity_id": [0, 1],
-                "newave_code": [10, 11],
+                "reference_code": [10, 11],
                 "stage_id": [0, 0],
                 "geracao_MW": [100.0, 50.0],
             }
@@ -346,15 +346,15 @@ class TestResultComparisons:
         )
         assert {r.variable for r in results} == {"generation_mw"}
         by_id = {r.novomodelo_id: r for r in results}
-        assert by_id[0].newave_code == 10
+        assert by_id[0].reference_code == 10
         assert by_id[0].entity_name == "A"
         assert by_id[0].entity_type == "hydro"
         assert by_id[0].stage == 0
-        assert by_id[0].newave_value == 100.0
+        assert by_id[0].reference_value == 100.0
         assert by_id[0].novomodelo_value == 90.0
         assert by_id[0].abs_diff == pytest.approx(10.0)
         assert by_id[0].rel_diff == pytest.approx(0.1)
-        assert by_id[1].newave_code == 11
+        assert by_id[1].reference_code == 11
         assert by_id[1].abs_diff == pytest.approx(0.0)
 
     def test_variables_missing_on_either_side_are_skipped(self) -> None:
@@ -367,7 +367,7 @@ class TestResultComparisons:
         source = pl.DataFrame(
             {
                 "entity_id": [0],
-                "newave_code": [10],
+                "reference_code": [10],
                 "stage_id": [0],
                 "geracao_MW": [1.0],
             }
@@ -383,7 +383,7 @@ class TestResultComparisons:
         source = pl.DataFrame(
             {
                 "entity_id": [0, 3],
-                "newave_code": [1, 11],
+                "reference_code": [1, 11],
                 "stage_id": [0, 0],
                 "intercambio_liquido_MW": [-1500.0, 0.0],
             }
@@ -396,7 +396,7 @@ class TestResultComparisons:
             source, novomodelo, _BUS_VARIABLES, names={0: "SE", 3: "FC"}
         )
 
-        assert [(r.entity_name, r.variable, r.newave_value) for r in results] == [
+        assert [(r.entity_name, r.variable, r.reference_value) for r in results] == [
             ("SE", "net_import_mw", -1500.0)
         ]
 
@@ -444,7 +444,7 @@ class TestBuildDecompDataset:
             "productivity_mw_per_m3s",
         }
 
-    def test_tidy_sources_are_newave_and_novomodelo_only(
+    def test_tidy_sources_are_decomp_and_novomodelo_only(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         _patch_aligned_frames(monkeypatch, _aligned_fixture())
@@ -452,7 +452,7 @@ class TestBuildDecompDataset:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         assert set(dataset.tidy["source"].unique().to_list()) == {
-            "newave",
+            "decomp",
             "novomodelo",
         }
 
@@ -493,7 +493,9 @@ class TestBuildDecompDataset:
             "evaporation": [],
         }
         thermal_codes = {
-            r.newave_code for r in dataset.render.results if r.entity_type == "thermal"
+            r.reference_code
+            for r in dataset.render.results
+            if r.entity_type == "thermal"
         }
         assert 86 not in thermal_codes
         assert 224 not in thermal_codes
@@ -835,12 +837,12 @@ class TestBuildDecompDatasetSingleParse:
             "ena_mwmes",
             "earm_final_mwmes",
         }
-        assert set(ree_rows["source"].unique().to_list()) == {"newave", "novomodelo"}
+        assert set(ree_rows["source"].unique().to_list()) == {"decomp", "novomodelo"}
 
         # Constraints tab DECOMP-side LHS, derived via the shared case's
         # dadger/id_map (TestBuildDecompDatasetConstraints).
         assert dataset.render.gc_constraints == constraints
-        nw_row = dataset.render.gc_lhs_newave.row(0, named=True)
+        nw_row = dataset.render.gc_lhs_reference.row(0, named=True)
         assert nw_row["constraint_id"] == 0
         assert nw_row["stage_id"] == 0
         # valor_MW (stage-average MW) over the stage's hours, in MWh.
@@ -1188,7 +1190,7 @@ class TestBuildDecompDatasetWithoutSourceOutput:
         [relato] = [d for d in notes if d.title == "relato.rvN not found"]
         assert relato.severity is dx.Severity.INFO
         assert "cost breakdown" in relato.summary
-        assert dataset.render.nw_costs == {}
+        assert dataset.render.reference_costs == {}
         assert dataset.render.results == []
 
     @pytest.mark.parametrize("missing", sorted(_PRESENT_OPERATION_TABLES))

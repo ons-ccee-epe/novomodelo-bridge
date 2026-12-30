@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.newave.results import (
     _compare_buses,
@@ -22,7 +23,7 @@ class TestCompareThermals:
     def test_compares_the_total_generation_whatever_the_row_order(self) -> None:
         nw_thermal = pl.DataFrame(
             {
-                "newave_code": [1, 1, 1],
+                "reference_code": [1, 1, 1],
                 "stage": [9, 9, 9],
                 "variable": ["GTERMTOT", "GTERM", "GTMIN"],
                 "value": [626.3, 116.48, 509.82],
@@ -36,7 +37,7 @@ class TestCompareThermals:
             nw_thermal, novomodelo_thermal, {1: "ANGRA 1"}, {0: {"name": "ANGRA 1"}}
         )
 
-        assert [(r.stage, r.newave_value) for r in results] == [
+        assert [(r.stage, r.reference_value) for r in results] == [
             (0, pytest.approx(626.3))
         ]
 
@@ -44,7 +45,7 @@ class TestCompareThermals:
         """NEWAVE publishes months a shorter case does not have."""
         nw_thermal = pl.DataFrame(
             {
-                "newave_code": [1, 1, 1],
+                "reference_code": [1, 1, 1],
                 "stage": [9, 10, 11],
                 "variable": ["GTERMTOT"] * 3,
                 "value": [100.0, 110.0, 120.0],
@@ -59,7 +60,7 @@ class TestCompareThermals:
         )
 
         assert [r.stage for r in results] == [0, 1]
-        dataset = build_results_dataset(results, PercentileData(), 0.05)
+        dataset = build_results_dataset(results, PercentileData(), 0.05, NEWAVE_SOURCES)
         assert footer_counts(dataset.metadata) == (2, {"thermal": 2})
 
 
@@ -98,7 +99,7 @@ class TestCompareBusesNetImport:
     ) -> None:
         nw_system = pl.DataFrame(
             {
-                "newave_code": [1, 1, 11, 11],
+                "reference_code": [1, 1, 11, 11],
                 "stage": [3, 4, 3, 4],
                 "variable": ["CMO"] * 4,
                 "value": [100.0, 110.0, 0.0, 0.0],
@@ -106,7 +107,7 @@ class TestCompareBusesNetImport:
         )
         nw_net_import = pl.DataFrame(
             {
-                "newave_code": [1, 1, 11, 11],
+                "reference_code": [1, 1, 11, 11],
                 "stage": [3, 4, 3, 4],
                 "value": [-200.0, -150.0, 50.0, 40.0],
             }
@@ -130,7 +131,7 @@ class TestCompareBusesNetImport:
         )
 
         assert [
-            (r.entity_name, r.stage, r.newave_value, r.novomodelo_value)
+            (r.entity_name, r.stage, r.reference_value, r.novomodelo_value)
             for r in results
             if r.variable == "net_import_mw"
         ] == [("SUDESTE", 0, -200.0, -190.0), ("SUDESTE", 1, -150.0, -150.0)]

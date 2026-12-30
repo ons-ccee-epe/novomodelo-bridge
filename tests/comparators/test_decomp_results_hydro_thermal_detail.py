@@ -156,7 +156,7 @@ class TestMergeHydroBusIds:
 class TestBuildDecompDatasetHydroDetail:
     """The Hydro Operation + Hydro Plant Details tabs' remaining
     ``PercentileData`` fields (``hydro``, ``novomodelo_hydro_meta``, the plant
-    bounds, ``nw_hydro_slacks``)."""
+    bounds, ``reference_hydro_slacks``)."""
 
     def test_hydro_percentiles_populate_metadata_when_present(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -245,8 +245,8 @@ class TestBuildDecompDatasetHydroDetail:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        nw_hydro_slacks = dataset.render.nw_hydro_slacks
-        assert nw_hydro_slacks is None or nw_hydro_slacks.is_empty()
+        reference_hydro_slacks = dataset.render.reference_hydro_slacks
+        assert reference_hydro_slacks is None or reference_hydro_slacks.is_empty()
 
     def test_hydro_operation_and_detail_tabs_render_with_metadata_present(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -289,9 +289,9 @@ class TestBuildDecompDatasetHydroDetail:
         assert 'id="tab-hydro-detail"' in html
 
     def test_sin_slack_charts_render_novomodelo_only_no_newave_trace(self) -> None:
-        """``nw_hydro_slacks`` empty (or ``None``) -> the SIN-total slack
+        """``reference_hydro_slacks`` empty (or ``None``) -> the SIN-total slack
         chart renders the Novomodelo Mean trace with no ``NEWAVE`` trace -- the
-        documented ``has_newave=False`` degrade path -- exercised directly
+        documented ``has_reference=False`` degrade path -- exercised directly
         on the shared, unmodified chart function."""
         novomodelo_hydro = pl.DataFrame(
             {
@@ -408,7 +408,7 @@ class TestBuildDecompDatasetThermalDetail:
         thermal_rows = dataset.tidy.filter(pl.col("entity_type") == "thermal")
         assert not thermal_rows.is_empty()
         assert set(thermal_rows["variable"].to_list()) == {"generation_mw"}
-        assert set(thermal_rows["source"].to_list()) == {"newave", "novomodelo"}
+        assert set(thermal_rows["source"].to_list()) == {"decomp", "novomodelo"}
 
     def test_thermal_operation_and_detail_tabs_render_with_metadata_present(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -115,7 +115,7 @@ class _MediasFile(Protocol):
 type _MediasReader = Callable[[str], _MediasFile]
 
 _MEDIAS_SCHEMA: dict[str, type[pl.DataType]] = {
-    "newave_code": pl.Int64,
+    "reference_code": pl.Int64,
     "stage": pl.Int64,
     "variable": pl.Utf8,
     "value": pl.Float64,
@@ -131,7 +131,7 @@ def _read_medias(
 ) -> pl.DataFrame:
     """One ``MEDIAS-*.CSV`` file in long format, one row per number it prints.
 
-    Returns ``newave_code`` (the file's entity code, 0 without one), ``stage``,
+    Returns ``reference_code`` (the file's entity code, 0 without one), ``stage``,
     ``variable`` and ``value``. ``stage`` is the file's own stage number, which
     counts months from January of the study's first year, not from the study
     start. A value printed as ``-`` has no row. *effect* says what the report
@@ -165,7 +165,7 @@ def _read_medias(
     return (
         pl.from_pandas(long)
         .select(
-            code.cast(pl.Int64).alias("newave_code"),
+            code.cast(pl.Int64).alias("reference_code"),
             pl.col("indice_mes").cast(pl.Int64).alias("stage"),
             pl.col("variable").cast(pl.Utf8),
             pl.col("value").cast(pl.Float64),
@@ -218,7 +218,7 @@ def read_medias_market(case_dir: Path) -> pl.DataFrame:
 
 
 def read_medias_sin(case_dir: Path) -> pl.DataFrame:
-    """Read MEDIAS-SIN.CSV (system interconnected aggregate), ``newave_code`` 0.
+    """Read MEDIAS-SIN.CSV (system interconnected aggregate), ``reference_code`` 0.
 
     Useful variables include ``EARMF`` (stored energy final, MWmes), ``ENA``
     (natural energy inflow, MWmes) and ``EARMFP`` (percentage of max storage).
@@ -544,7 +544,7 @@ def read_newave_net_load_nwlistop(newave_dir: Path) -> pl.DataFrame:
     """
     empty = pl.DataFrame(
         schema={
-            "newave_code": pl.Int64,
+            "reference_code": pl.Int64,
             "stage": pl.Int64,
             "variable": pl.Utf8,
             "value": pl.Float64,
@@ -596,9 +596,9 @@ def read_newave_net_load_nwlistop(newave_dir: Path) -> pl.DataFrame:
         return empty
     return pl.DataFrame(
         rows,
-        schema=["newave_code", "stage", "variable", "value"],
+        schema=["reference_code", "stage", "variable", "value"],
         orient="row",
-    ).cast({"newave_code": pl.Int64, "stage": pl.Int64, "value": pl.Float64})
+    ).cast({"reference_code": pl.Int64, "stage": pl.Int64, "value": pl.Float64})
 
 
 def read_newave_net_load(files: NewaveFiles) -> pl.DataFrame:
@@ -610,10 +610,10 @@ def read_newave_net_load(files: NewaveFiles) -> pl.DataFrame:
     Itaipu, ANDE, MMGD, etc.) is added so the newave load is comparable to
     novomodelo's simulation output, which already includes C_ADIC.
 
-    Returns a DataFrame compatible with the ``nw_market`` schema used in
+    Returns a DataFrame compatible with the ``reference_market`` schema used in
     the energy balance charts:
 
-    - ``newave_code`` (Int64): The source model submarket code
+    - ``reference_code`` (Int64): The source model submarket code
     - ``stage`` (Int64): stage number (aligned with MEDIAS column naming)
     - ``variable`` (Utf8): always ``"NET_LOAD"``
     - ``value`` (Float64): net load in MW·med
@@ -628,7 +628,7 @@ def read_newave_net_load(files: NewaveFiles) -> pl.DataFrame:
 
     empty = pl.DataFrame(
         schema={
-            "newave_code": pl.Int64,
+            "reference_code": pl.Int64,
             "stage": pl.Int64,
             "variable": pl.Utf8,
             "value": pl.Float64,
@@ -727,11 +727,11 @@ def read_newave_net_load(files: NewaveFiles) -> pl.DataFrame:
     merged["stage"] = merged["data"].map(stage_map)
 
     result = pl.from_pandas(merged[["codigo_submercado", "stage", "net_load"]]).rename(
-        {"codigo_submercado": "newave_code", "net_load": "value"}
+        {"codigo_submercado": "reference_code", "net_load": "value"}
     )
     result = result.with_columns(pl.lit("NET_LOAD").alias("variable"))
     result = result.cast(
-        {"newave_code": pl.Int64, "stage": pl.Int64, "value": pl.Float64}
+        {"reference_code": pl.Int64, "stage": pl.Int64, "value": pl.Float64}
     )
 
     return result
@@ -867,7 +867,7 @@ def _find_fpha_report(newave_dir: Path, filename: str) -> Path | None:
 #: ``GH <= fator_correcao * (gamma_0 + gamma_v * useful_volume + gamma_q *
 #: turbined + gamma_s * spilled + gamma_lat * lateral)``, one plane per row.
 _FPHA_PLANE_COLUMNS: dict[str, str] = {
-    "codigo_usina": "newave_code",
+    "codigo_usina": "reference_code",
     "periodo": "periodo",
     "indice_corte": "plane_id",
     "fator_correcao": "fator_correcao",
@@ -879,7 +879,7 @@ _FPHA_PLANE_COLUMNS: dict[str, str] = {
 }
 
 _FPHA_PLANE_SCHEMA: dict[str, type[pl.DataType]] = {
-    "newave_code": pl.Int64,
+    "reference_code": pl.Int64,
     "periodo": pl.Int64,
     "plane_id": pl.Int64,
     "fator_correcao": pl.Float64,
@@ -933,7 +933,7 @@ def read_fpha_planes(newave_dir: Path) -> pl.DataFrame | None:
 #: descriptive fitting-grid name. The grid defines, per plant/period, the
 #: volume/turbined domain (and point counts) over which the planes were fitted.
 _FPHA_GRID_COLUMNS: dict[str, str] = {
-    "codigo_usina": "newave_code",
+    "codigo_usina": "reference_code",
     "periodo": "periodo",
     "volume_armazenado_minimo": "v_min_hm3",
     "volume_armazenado_maximo": "v_max_hm3",
@@ -947,7 +947,7 @@ _FPHA_GRID_COLUMNS: dict[str, str] = {
 }
 
 _FPHA_GRID_SCHEMA: dict[str, type[pl.DataType]] = {
-    "newave_code": pl.Int64,
+    "reference_code": pl.Int64,
     "periodo": pl.Int64,
     "v_min_hm3": pl.Float64,
     "v_max_hm3": pl.Float64,
@@ -1085,13 +1085,13 @@ def read_nwlistop_hydro_blocks(
     operating point, MWmes), per block and series. A block's MWmes is its
     mean MW times its share of the month.
 
-    Returns columns ``newave_code``, ``stage``, ``scenario``, ``block`` (keyed
+    Returns columns ``reference_code``, ``stage``, ``scenario``, ``block`` (keyed
     as :func:`_read_nwlistop_table`), ``generation_mwmes``, ``turbined_m3s``,
     ``spillage_m3s`` and ``exact_generation_mwmes`` (null without the
     ``gh_fphexat`` table). Empty when no plant has a ``ghiduh`` table.
     """
     schema: dict[str, type[pl.DataType]] = {
-        "newave_code": pl.Int64,
+        "reference_code": pl.Int64,
         "stage": pl.Int64,
         "scenario": pl.Int64,
         "block": pl.Int64,
@@ -1127,7 +1127,7 @@ def read_nwlistop_hydro_blocks(
                 else plant.join(table, on=_NWLISTOP_KEYS, how="full", coalesce=True)
             )
         if plant is not None:
-            plants.append(plant.with_columns(pl.lit(code).alias("newave_code")))
+            plants.append(plant.with_columns(pl.lit(code).alias("reference_code")))
     _emit_unreadable_tables(
         failures,
         "Plant operation tables",
@@ -1144,7 +1144,7 @@ def read_nwlistop_hydro_blocks(
         )
         .select(list(schema))
         .cast(pl.Schema(schema))
-        .sort("newave_code", *_NWLISTOP_KEYS)
+        .sort("reference_code", *_NWLISTOP_KEYS)
     )
 
 
@@ -1156,12 +1156,12 @@ def read_nwlistop_hydro_storage(
     nwlistop writes the table for each listed plant that has a reservoir, per
     stage and series, in hm³ above the plant's minimum storage.
 
-    Returns columns ``newave_code``, ``stage``, ``scenario`` (keyed as
+    Returns columns ``reference_code``, ``stage``, ``scenario`` (keyed as
     :func:`_read_nwlistop_table`) and ``useful_storage_final_hm3``; empty
     without the tables.
     """
     schema: dict[str, type[pl.DataType]] = {
-        "newave_code": pl.Int64,
+        "reference_code": pl.Int64,
         "stage": pl.Int64,
         "scenario": pl.Int64,
         "useful_storage_final_hm3": pl.Float64,
@@ -1169,7 +1169,7 @@ def read_nwlistop_hydro_storage(
     return _read_numbered_tables(
         newave_dir,
         "varmuh",
-        "newave_code",
+        "reference_code",
         "useful_storage_final_hm3",
         schema,
         start_year,

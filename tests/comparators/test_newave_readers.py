@@ -61,10 +61,10 @@ class TestMediasHydro:
     def test_parses_ghiduh_and_varmuh_per_plant_stage(self) -> None:
         df = read_medias_hydro(_FIXTURE_DIR)
         assert not df.is_empty()
-        assert set(df["newave_code"].unique().to_list()) == {10, 20}
+        assert set(df["reference_code"].unique().to_list()) == {10, 20}
         assert set(df["variable"].unique().to_list()) == {"GHIDUH", "VARMUH"}
         row = df.filter(
-            (pl.col("newave_code") == 10)
+            (pl.col("reference_code") == 10)
             & (pl.col("stage") == 9)
             & (pl.col("variable") == "GHIDUH")
         )
@@ -110,7 +110,7 @@ class TestMediasHydro:
 class TestMediasThermal:
     def test_parses_the_generation_variables_per_plant_stage(self) -> None:
         df = read_medias_thermal(_FIXTURE_DIR)
-        assert df["newave_code"].unique().to_list() == [1]
+        assert df["reference_code"].unique().to_list() == [1]
         assert set(df["variable"].unique().to_list()) == {"GTMIN", "GTERM", "GTERMTOT"}
 
     def test_degrades_to_empty_frame_on_missing_file(self, tmp_path: Path) -> None:
@@ -138,7 +138,7 @@ class TestMediasMarket:
 
         df = read_medias_market(tmp_path)
 
-        assert df["newave_code"].unique().to_list() == [1]
+        assert df["reference_code"].unique().to_list() == [1]
 
     def test_degrades_to_empty_frame_on_missing_file(self, tmp_path: Path) -> None:
         with dx.collect() as collected:
@@ -153,7 +153,7 @@ class TestMediasSin:
     def test_parses_earmf_and_ena(self) -> None:
         df = read_medias_sin(_FIXTURE_DIR)
         assert not df.is_empty()
-        assert df["newave_code"].unique().to_list() == [0]
+        assert df["reference_code"].unique().to_list() == [0]
         assert set(df["variable"].unique().to_list()) == {"EARMF", "ENA"}
 
     def test_degrades_to_empty_frame_on_missing_file(self, tmp_path: Path) -> None:
@@ -328,7 +328,7 @@ class TestNewaveNetLoadNwlistop:
     def test_parses_mercl_file_full_horizon(self) -> None:
         df = read_newave_net_load_nwlistop(_FIXTURE_DIR)
         assert not df.is_empty()
-        assert df["newave_code"].unique().to_list() == [1]
+        assert df["reference_code"].unique().to_list() == [1]
         assert df["variable"].unique().to_list() == ["NET_LOAD"]
         assert df.height == 12
 
@@ -422,8 +422,8 @@ class TestFphaPlanes:
     def test_parses_production_hyperplane_coefficients(self) -> None:
         df = read_fpha_planes(_FIXTURE_DIR)
         assert df is not None
-        assert set(df["newave_code"].to_list()) == {4, 20}
-        row = df.filter(pl.col("newave_code") == 4).row(0, named=True)
+        assert set(df["reference_code"].to_list()) == {4, 20}
+        row = df.filter(pl.col("reference_code") == 4).row(0, named=True)
         assert row["gamma_q"] == 0.35607775
 
     def test_degrades_to_none_on_missing_report(self, tmp_path: Path) -> None:
@@ -434,8 +434,8 @@ class TestFphaGrid:
     def test_parses_fitting_grid_domain(self) -> None:
         df = read_fpha_grid(_FIXTURE_DIR)
         assert df is not None
-        assert set(df["newave_code"].to_list()) == {4, 20}
-        row = df.filter(pl.col("newave_code") == 4).row(0, named=True)
+        assert set(df["reference_code"].to_list()) == {4, 20}
+        row = df.filter(pl.col("reference_code") == 4).row(0, named=True)
         assert row["v_min_hm3"] == 265.9
         assert row["gh_max_mw"] == 180.0
 
@@ -452,7 +452,7 @@ class TestNwlistopHydroBlocks:
     def test_keys_each_block_from_the_study_start(self) -> None:
         df = read_nwlistop_hydro_blocks(_PLANT_TABLES, 2024, 9)
 
-        assert set(df["newave_code"]) == {6}
+        assert set(df["reference_code"]) == {6}
         assert (df["stage"].min(), df["stage"].max()) == (0, 15)
         assert set(df["block"]) == {0, 1, 2}
         assert set(df["scenario"]) == {0}

@@ -9,23 +9,28 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.comparators.dataset import (
+    DECOMP_SOURCES,
+    NEWAVE_SOURCES,
     SUMMARY_SCHEMA,
     TIDY_SCHEMA,
     VALID_SOURCES,
+    VERSION_SOURCES,
     ComparisonDataset,
     RenderInputs,
     SchemaError,
+    SourceLabels,
     _metadata_from_json,
     _metadata_to_json,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
+from novomodelo_bridge.comparators.version.labels import SIDES
 from tests.golden_utils import _strip_chart_id
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _one_row_tidy(source: str) -> pl.DataFrame:
+def _one_row_tidy(source: str, statistic: str = "mean") -> pl.DataFrame:
     """Build a single-row tidy frame matching ``TIDY_SCHEMA`` with given source."""
     return pl.DataFrame(
         {
@@ -37,6 +42,7 @@ def _one_row_tidy(source: str) -> pl.DataFrame:
             "block": [0],
             "variable": ["generation_mw"],
             "source": [source],
+            "statistic": [statistic],
             "value": [123.0],
         },
         schema=TIDY_SCHEMA,
@@ -58,6 +64,35 @@ def test_validate_rejects_unknown_source() -> None:
         dataset.validate()
 
 
+def test_validate_rejects_a_percentile_in_the_source_column() -> None:
+    dataset = ComparisonDataset(
+        tidy=_one_row_tidy("p10"),
+        summary=pl.DataFrame(schema=SUMMARY_SCHEMA),
+    )
+    with pytest.raises(SchemaError, match="invalid source values .*p10"):
+        dataset.validate()
+
+
+def test_validate_rejects_unknown_statistic() -> None:
+    dataset = ComparisonDataset(
+        tidy=_one_row_tidy("decomp", "median"),
+        summary=pl.DataFrame(schema=SUMMARY_SCHEMA),
+    )
+    with pytest.raises(SchemaError, match="invalid statistic values .*median"):
+        dataset.validate()
+
+
+@pytest.mark.parametrize("source", ["newave", "decomp", "baseline", "candidate"])
+@pytest.mark.parametrize("statistic", ["mean", "p10", "p50", "p90"])
+def test_validate_accepts_every_side_with_every_statistic(
+    source: str, statistic: str
+) -> None:
+    ComparisonDataset(
+        tidy=_one_row_tidy(source, statistic),
+        summary=pl.DataFrame(schema=SUMMARY_SCHEMA),
+    ).validate()
+
+
 def test_validate_rejects_missing_column() -> None:
     """A tidy frame missing the ``block`` column is rejected, naming ``block``."""
     tidy = _one_row_tidy("newave").drop("block")
@@ -70,7 +105,7 @@ def test_validate_rejects_missing_column() -> None:
 
 
 def test_tidy_schema_columns_order() -> None:
-    """The tidy schema declares the documented 9-column order exactly."""
+    """The tidy schema declares the documented column order exactly."""
     assert list(TIDY_SCHEMA) == [
         "entity_type",
         "entity_id",
@@ -80,13 +115,22 @@ def test_tidy_schema_columns_order() -> None:
         "block",
         "variable",
         "source",
+        "statistic",
         "value",
     ]
 
 
 def test_valid_sources_membership() -> None:
-    """VALID_SOURCES holds exactly the documented literal source labels."""
-    assert VALID_SOURCES == frozenset({"newave", "novomodelo", "p10", "p50", "p90"})
+    """VALID_SOURCES holds exactly the side labels of the three compare commands."""
+    assert VALID_SOURCES == frozenset(
+        {"newave", "decomp", "baseline", "candidate", "novomodelo"}
+    )
+
+
+def test_each_track_names_its_own_reference() -> None:
+    assert NEWAVE_SOURCES == SourceLabels("newave", "novomodelo")
+    assert DECOMP_SOURCES == SourceLabels("decomp", "novomodelo")
+    assert VERSION_SOURCES == SourceLabels(*SIDES)
 
 
 def test_empty_dataset_has_typed_frames() -> None:
@@ -281,11 +325,11 @@ def _make_result_comparison() -> ResultComparison:
     return ResultComparison(
         entity_type="hydro",
         entity_name="ITAIPU",
-        newave_code=10,
+        reference_code=10,
         novomodelo_id=0,
         stage=0,
         variable="generation_mw",
-        newave_value=100.0,
+        reference_value=100.0,
         novomodelo_value=110.0,
         abs_diff=10.0,
         rel_diff=0.1,
@@ -298,16 +342,16 @@ def _populated_render() -> RenderInputs:
     ``results`` object-graph list."""
     return RenderInputs(
         results=[_make_result_comparison()],
-        nw_costs={"deficit": 1.0},
+        reference_costs={"deficit": 1.0},
         novomodelo_costs={"deficit": 2.0},
-        nw_bus_names={0: "SUDESTE"},
+        reference_bus_names={0: "SUDESTE"},
         novomodelo_bus_meta={0: {"name": "SUDESTE"}},
         novomodelo_hydro_meta={0: {"name": "ITAIPU", "bus_ids": [0]}},
         bus=pl.DataFrame({"entity_id": [0], "stage_id": [0]}),
         line_bounds=pl.DataFrame({"line_id": [0], "max_flow_mw": [100.0]}),
         gc_constraints=[{"id": 1, "name": "c1"}],
-        nw_offset=1,
-        nw_max_stage=5,
+        reference_offset=1,
+        reference_max_stage=5,
         novomodelo_training_seconds=2.5,
     )
 
@@ -330,7 +374,7 @@ def test_roundtrip_render_frame_fields_preserve_type_and_values(
 
 
 def test_roundtrip_render_int_keyed_dicts_restore_int_keys(tmp_path: Path) -> None:
-    """``nw_bus_names``/``novomodelo_bus_meta``/``novomodelo_hydro_meta`` keep ``int`` keys.
+    """``reference_bus_names``/``novomodelo_bus_meta``/``novomodelo_hydro_meta`` keep ``int`` keys.
 
     Unlike a generic ``metadata`` dict (whose non-string-key coercion on
     round-trip is accepted, see
@@ -346,7 +390,7 @@ def test_roundtrip_render_int_keyed_dicts_restore_int_keys(tmp_path: Path) -> No
     )
     reloaded = ComparisonDataset.from_dir(dataset.to_dir(tmp_path)[0].parent)
 
-    assert reloaded.render.nw_bus_names == {0: "SUDESTE"}
+    assert reloaded.render.reference_bus_names == {0: "SUDESTE"}
     assert reloaded.render.novomodelo_bus_meta == {0: {"name": "SUDESTE"}}
     assert reloaded.render.novomodelo_hydro_meta == {
         0: {"name": "ITAIPU", "bus_ids": [0]}
@@ -377,11 +421,11 @@ def test_roundtrip_render_scalars_and_list_fields(tmp_path: Path) -> None:
     )
     reloaded = ComparisonDataset.from_dir(dataset.to_dir(tmp_path)[0].parent)
 
-    assert reloaded.render.nw_costs == {"deficit": 1.0}
+    assert reloaded.render.reference_costs == {"deficit": 1.0}
     assert reloaded.render.novomodelo_costs == {"deficit": 2.0}
     assert reloaded.render.gc_constraints == [{"id": 1, "name": "c1"}]
-    assert reloaded.render.nw_offset == 1
-    assert reloaded.render.nw_max_stage == 5
+    assert reloaded.render.reference_offset == 1
+    assert reloaded.render.reference_max_stage == 5
     assert reloaded.render.novomodelo_training_seconds == 2.5
 
 

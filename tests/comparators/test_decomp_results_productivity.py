@@ -52,11 +52,11 @@ class TestHydroProductivityResults:
             ResultComparison(
                 entity_type="hydro",
                 entity_name=name,
-                newave_code=code,
+                reference_code=code,
                 novomodelo_id=novomodelo_id,
                 stage=stage,
                 variable="generation_mw",
-                newave_value=nw_gen,
+                reference_value=nw_gen,
                 novomodelo_value=cb_gen,
                 abs_diff=abs(nw_gen - cb_gen),
                 rel_diff=None,
@@ -64,11 +64,11 @@ class TestHydroProductivityResults:
             ResultComparison(
                 entity_type="hydro",
                 entity_name=name,
-                newave_code=code,
+                reference_code=code,
                 novomodelo_id=novomodelo_id,
                 stage=stage,
                 variable="turbined_m3s",
-                newave_value=nw_turb,
+                reference_value=nw_turb,
                 novomodelo_value=cb_turb,
                 abs_diff=abs(nw_turb - cb_turb),
                 rel_diff=None,
@@ -76,7 +76,7 @@ class TestHydroProductivityResults:
         ]
 
     def test_ratio_math(self) -> None:
-        """geracao_MW=100, vazao_turbinada_m3s=50 -> newave_value 2.0."""
+        """geracao_MW=100, vazao_turbinada_m3s=50 -> reference_value 2.0."""
         rows = self._hydro_pair(nw_gen=100.0, nw_turb=50.0, cb_gen=90.0, cb_turb=45.0)
 
         productivity = _hydro_productivity_results(rows)
@@ -85,11 +85,11 @@ class TestHydroProductivityResults:
         row = productivity[0]
         assert row.entity_type == "hydro"
         assert row.variable == "productivity_mw_per_m3s"
-        assert row.newave_value == pytest.approx(2.0)
+        assert row.reference_value == pytest.approx(2.0)
         assert row.novomodelo_value == pytest.approx(2.0)
 
     def test_zero_guard_drops_the_row_when_source_turbined_is_zero(self) -> None:
-        """vazao_turbinada_m3s=0 -> no non-null newave_value -- the row
+        """vazao_turbinada_m3s=0 -> no non-null reference_value -- the row
         is DROPPED entirely (never null-kept)."""
         rows = self._hydro_pair(nw_gen=100.0, nw_turb=0.0, cb_gen=90.0, cb_turb=45.0)
 
@@ -122,11 +122,11 @@ class TestHydroProductivityResults:
             ResultComparison(
                 entity_type="hydro",
                 entity_name="ALPHA",
-                newave_code=10,
+                reference_code=10,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=90.0,
                 abs_diff=10.0,
                 rel_diff=0.1,
@@ -140,11 +140,11 @@ class TestHydroProductivityResults:
             ResultComparison(
                 entity_type="thermal",
                 entity_name="GAS_A",
-                newave_code=1,
+                reference_code=1,
                 novomodelo_id=0,
                 stage=0,
                 variable="generation_mw",
-                newave_value=100.0,
+                reference_value=100.0,
                 novomodelo_value=90.0,
                 abs_diff=10.0,
                 rel_diff=0.1,
@@ -176,7 +176,7 @@ class TestHydroProductivityResults:
 
         productivity = _hydro_productivity_results(rows)
 
-        assert [(r.newave_code, r.stage) for r in productivity] == [(10, 0), (20, 1)]
+        assert [(r.reference_code, r.stage) for r in productivity] == [(10, 0), (20, 1)]
 
 
 def _productivity_aligned_fixture() -> _AlignedDecompFrames:
@@ -186,7 +186,7 @@ def _productivity_aligned_fixture() -> _AlignedDecompFrames:
     source_hydro = pl.DataFrame(
         {
             "entity_id": [0, 1],
-            "newave_code": [10, 20],
+            "reference_code": [10, 20],
             "stage_id": [0, 0],
             "geracao_MW": [100.0, 60.0],
             "vazao_turbinada_m3s": [50.0, 0.0],
@@ -231,25 +231,25 @@ class TestBuildDecompDatasetProductivity:
         assert isinstance(per_stage, pl.DataFrame)
         assert set(per_stage.columns) == {
             "plant_name",
-            "newave_code",
+            "reference_code",
             "novomodelo_id",
             "stage",
-            "newave_value",
+            "reference_value",
             "novomodelo_value",
         }
 
     def test_ratio_math_matches_dec_oper_usih_generation_over_turbined(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """geracao_MW=100, vazao_turbinada_m3s=50 -> newave_value 2.0,
+        """geracao_MW=100, vazao_turbinada_m3s=50 -> reference_value 2.0,
         end to end from ``build_decomp_dataset``."""
         _patch_aligned_frames(monkeypatch, _productivity_aligned_fixture())
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         per_stage = dataset.render.productivity_per_stage
-        alpha = per_stage.filter(pl.col("newave_code") == 10)
-        assert alpha["newave_value"].to_list() == [pytest.approx(2.0)]
+        alpha = per_stage.filter(pl.col("reference_code") == 10)
+        assert alpha["reference_value"].to_list() == [pytest.approx(2.0)]
         assert alpha["novomodelo_value"].to_list() == [pytest.approx(2.1)]
 
     def test_zero_turbined_plant_emits_no_non_null_newave_value(
@@ -263,8 +263,8 @@ class TestBuildDecompDatasetProductivity:
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         per_stage = dataset.render.productivity_per_stage
-        assert per_stage.filter(pl.col("newave_code") == 20).is_empty()
-        assert per_stage["newave_value"].null_count() == 0
+        assert per_stage.filter(pl.col("reference_code") == 20).is_empty()
+        assert per_stage["reference_value"].null_count() == 0
 
     def test_productivity_detail_stays_empty_no_pmo_fabrication(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

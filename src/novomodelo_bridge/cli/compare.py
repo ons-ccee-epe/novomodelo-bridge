@@ -374,9 +374,9 @@ def _training_costs(dataset: ComparisonDataset) -> tuple[PairedCost, ...]:
 
     render = dataset.render
     return training_costs(
-        render.nw_convergence,
+        render.reference_convergence,
         render.novomodelo_convergence,
-        render.nw_costs,
+        render.reference_costs,
         render.novomodelo_costs,
     )
 

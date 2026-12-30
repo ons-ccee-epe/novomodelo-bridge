@@ -67,7 +67,7 @@ def study_horizon_parts(
 
 def overview_metrics(
     summary: ResultsSummary,
-    nw_costs: dict[str, float] | None = None,
+    reference_costs: dict[str, float] | None = None,
     novomodelo_costs: dict[str, float] | None = None,
     reference_label: str = "NEWAVE",
     *,
@@ -87,7 +87,7 @@ def overview_metrics(
     )
     from novomodelo_bridge.ui.theme import COMPARISON_COLORS
 
-    thermal = thermal_cost(nw_costs, novomodelo_costs)
+    thermal = thermal_cost(reference_costs, novomodelo_costs)
     nw_thermal = thermal.reference or 0.0
     cb_thermal = thermal.novomodelo or 0.0
     diff = cb_thermal - nw_thermal
@@ -112,7 +112,7 @@ def overview_metrics(
         metric_card(
             _bn(nw_thermal),
             f"{reference_label} Thermal Cost (10⁹ R$, NPV)",
-            color=COMPARISON_COLORS.get("newave"),
+            color=COMPARISON_COLORS.get("reference"),
         ),
         metric_card(
             _bn(cb_thermal),

@@ -78,7 +78,7 @@ BUS_COLORS: list[str] = ["#4A90B8", "#F5A623", "#4A8B6F", "#DC4C4C", "#B87333"]
 
 COMPARISON_COLORS: dict[str, str] = {
     "novomodelo": "#4A90B8",
-    "newave": "#F5A623",
+    "reference": "#F5A623",
     "diff": "#DC4C4C",
     "match": "#4A8B6F",
 }

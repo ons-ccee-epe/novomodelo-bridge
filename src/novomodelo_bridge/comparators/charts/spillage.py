@@ -7,8 +7,8 @@ import polars as pl
 from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
-    COLOR_NEWAVE,
     COLOR_NOVOMODELO,
+    COLOR_REFERENCE,
 )
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.ui.html.plotly import LEGEND_DEFAULTS as _LEGEND
@@ -90,7 +90,7 @@ def system_spillage_energy_chart(
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
+                "line": {"color": COLOR_REFERENCE, "width": 2},
                 "xaxis": xa,
                 "yaxis": ya,
                 "legendgroup": "nw",

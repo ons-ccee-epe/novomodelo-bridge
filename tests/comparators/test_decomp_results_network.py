@@ -510,12 +510,12 @@ class TestLineResultComparisons:
         assert row.novomodelo_id == 0
         assert row.stage == 0
         assert row.variable == "net_flow_mw"
-        assert row.newave_value == 250.0
+        assert row.reference_value == 250.0
         assert row.novomodelo_value == 240.0
         # D-SOURCE-TOKEN-adjacent: no single source code covers a line that
         # may be a shared leg of more than one corridor -- see the module
         # docstring.
-        assert row.newave_code == 0
+        assert row.reference_code == 0
 
     def test_unresolved_corridors_surface_even_with_no_novomodelo_line_output(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -610,7 +610,7 @@ class TestBuildDecompDatasetNetwork:
         line_rows = dataset.tidy.filter(pl.col("entity_type") == "line")
         assert not line_rows.is_empty()
         assert set(line_rows["variable"].unique().to_list()) == {"net_flow_mw"}
-        assert set(line_rows["source"].unique().to_list()) <= {"newave", "novomodelo"}
+        assert set(line_rows["source"].unique().to_list()) <= {"decomp", "novomodelo"}
         assert "net_flow_mw" in dataset.summary["variable"].to_list()
 
     def test_line_percentiles_populate_metadata_when_present(

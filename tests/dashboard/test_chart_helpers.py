@@ -18,6 +18,7 @@ import pytest
 
 from novomodelo_bridge.comparators import charts as _cmp_charts
 from novomodelo_bridge.comparators import report_builder
+from novomodelo_bridge.comparators.dataset import NEWAVE_SOURCES
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
 from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_FLOW, TIED_NET_FLOW
 from novomodelo_bridge.dashboard.chart_helpers import (
@@ -854,11 +855,11 @@ def _rc(
     return ResultComparison(
         entity_type=entity_type,
         entity_name=name,
-        newave_code=novomodelo_id + 10,
+        reference_code=novomodelo_id + 10,
         novomodelo_id=novomodelo_id,
         stage=stage,
         variable=variable,
-        newave_value=nw,
+        reference_value=nw,
         novomodelo_value=cb,
         abs_diff=abs_diff,
         rel_diff=rel,
@@ -1265,7 +1266,7 @@ def test_build_thermal_detail_tab_html_matches_golden(
 # The Novomodelo-sum + source-model-SIN fold (novomodelo_aggregate_chart), the
 # per-bus grouping + per-eid percentile lookup (system_per_bus_chart) and the
 # spillage nw/cb lookups (system_spillage_energy_chart), all from the analyze layer
-# (novomodelo_sum_and_newave_sin / bus_groups_and_pct / spillage_lookups), rendered
+# (novomodelo_sum_and_reference_sin / bus_groups_and_pct / spillage_lookups), rendered
 # on the fixtures below and compared to their golden files; the random chart-<hex>
 # div id is normalised away by _strip_chart_id.
 # ---------------------------------------------------------------------------
@@ -1299,7 +1300,7 @@ def agg_nw_sin() -> pl.DataFrame:
     # The middle row exercises the strip()/upper() filter on " earmf ".
     return pl.DataFrame(
         {
-            "newave_code": [0, 0, 0],
+            "reference_code": [0, 0, 0],
             "stage": [2, 3, 4],
             "variable": ["EARMF", " earmf ", "EARMF"],
             "value": [3.0, 4.0, 5.0],
@@ -1318,10 +1319,10 @@ def test_novomodelo_aggregate_chart_html_matches_golden(
         "Stored Energy SIN",
         "MWh",
         agg_pct,
-        nw_sin=agg_nw_sin,
+        reference_sin=agg_nw_sin,
         nw_variable="EARMF",
         nw_factor=730.0,
-        nw_offset=1,
+        reference_offset=1,
         matched_ids=None,
     )
     assert_html_golden(html, "novomodelo_aggregate_chart.html")
@@ -1412,11 +1413,11 @@ def _report_fixture_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="PLANT_A",
-            newave_code=1,
+            reference_code=1,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=1200.0,
+            reference_value=1200.0,
             novomodelo_value=1195.0,
             abs_diff=5.0,
             rel_diff=0.004,
@@ -1424,11 +1425,11 @@ def _report_fixture_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="hydro",
             entity_name="PLANT_A",
-            newave_code=1,
+            reference_code=1,
             novomodelo_id=0,
             stage=1,
             variable="storage_final_hm3",
-            newave_value=4500.0,
+            reference_value=4500.0,
             novomodelo_value=4510.0,
             abs_diff=10.0,
             rel_diff=0.002,
@@ -1436,11 +1437,11 @@ def _report_fixture_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="thermal",
             entity_name="GAS_A",
-            newave_code=10,
+            reference_code=10,
             novomodelo_id=0,
             stage=0,
             variable="generation_mw",
-            newave_value=300.0,
+            reference_value=300.0,
             novomodelo_value=298.0,
             abs_diff=2.0,
             rel_diff=0.007,
@@ -1448,11 +1449,11 @@ def _report_fixture_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="bus",
             entity_name="SE",
-            newave_code=1,
+            reference_code=1,
             novomodelo_id=0,
             stage=0,
             variable="spot_price",
-            newave_value=150.0,
+            reference_value=150.0,
             novomodelo_value=152.0,
             abs_diff=2.0,
             rel_diff=0.013,
@@ -1460,11 +1461,11 @@ def _report_fixture_results() -> list[ResultComparison]:
         ResultComparison(
             entity_type="convergence",
             entity_name="iteration_1",
-            newave_code=1,
+            reference_code=1,
             novomodelo_id=1,
             stage=1,
             variable="lower_bound",
-            newave_value=50000.0,
+            reference_value=50000.0,
             novomodelo_value=50100.0,
             abs_diff=100.0,
             rel_diff=0.002,
@@ -1506,7 +1507,7 @@ def test_build_comparison_report_dataset_golden() -> None:
     results = _report_fixture_results()
     pct = _report_fixture_pct()
 
-    dataset = build_results_dataset(results, pct, 0.05)
+    dataset = build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
     html = build_comparison_report(dataset)
 
     assert_html_golden(html, "build_comparison_report_full.html")
@@ -1552,7 +1553,7 @@ def test_report_tab_matches_golden(tab_id: str, golden_name: str) -> None:
     results = _report_fixture_results()
     pct = _report_fixture_pct()
 
-    dataset = build_results_dataset(results, pct, 0.05)
+    dataset = build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
     html = build_comparison_report(dataset)
     content = _extract_tab_content(html, tab_id)
 
@@ -1585,7 +1586,7 @@ def test_report_hydro_tab_matches_golden(tab_id: str, golden_name: str) -> None:
     results = _report_fixture_results()
     pct = _report_fixture_pct()
 
-    dataset = build_results_dataset(results, pct, 0.05)
+    dataset = build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
     html = build_comparison_report(dataset)
     content = _extract_tab_content(html, tab_id)
 
@@ -1621,7 +1622,7 @@ def test_report_thermal_productivity_tab_matches_golden(
     results = _report_fixture_results()
     pct = _report_fixture_pct()
 
-    dataset = build_results_dataset(results, pct, 0.05)
+    dataset = build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
     html = build_comparison_report(dataset)
     content = _extract_tab_content(html, tab_id)
 
@@ -1633,8 +1634,8 @@ def test_report_thermal_productivity_tab_matches_golden(
 #
 # Both ``build_comparison_report`` tabs read their frame/list/int/float/dict args
 # from ``dataset.metadata`` named keys (``gc_constraints`` / ``gc_bounds`` /
-# ``gc_lhs_newave`` / ``gc_lhs_novomodelo`` / ``nw_max_stage`` / ``nw_tim_iterations``
-# / ``nw_tim_stages`` / ``novomodelo_training_seconds`` / ``novomodelo_iteration_timing``);
+# ``gc_lhs_reference`` / ``gc_lhs_novomodelo`` / ``reference_max_stage`` / ``reference_tim_iterations``
+# / ``reference_tim_stages`` / ``novomodelo_training_seconds`` / ``novomodelo_iteration_timing``);
 # rendered on the ``_constraints_perf_fixture_pct`` fixture below, each is compared
 # to its golden file. The random ``chart-<hex>`` div id is normalised by
 # ``_strip_chart_id``.
@@ -1665,7 +1666,7 @@ def _constraints_perf_fixture_pct() -> PercentileData:
             "bound_upper": pl.Float64,
         },
     )
-    gc_lhs_newave = pl.DataFrame(
+    gc_lhs_reference = pl.DataFrame(
         {
             "constraint_id": [0, 0, 1, 1],
             "stage_id": [0, 1, 0, 1],
@@ -1679,7 +1680,7 @@ def _constraints_perf_fixture_pct() -> PercentileData:
             "lhs_value": [508.0, 523.0, 304.0, 311.0],
         }
     )
-    nw_tim_iterations = pl.DataFrame(
+    reference_tim_iterations = pl.DataFrame(
         {
             "iteration": [1, 2, 3],
             "forward_seconds": [10.0, 9.0, 8.5],
@@ -1698,11 +1699,11 @@ def _constraints_perf_fixture_pct() -> PercentileData:
     return PercentileData(
         gc_constraints=gc_constraints,
         gc_bounds=gc_bounds,
-        gc_lhs_newave=gc_lhs_newave,
+        gc_lhs_reference=gc_lhs_reference,
         gc_lhs_novomodelo=gc_lhs_novomodelo,
-        nw_max_stage=1,
-        nw_tim_iterations=nw_tim_iterations,
-        nw_tim_stages={"Tempo Total": 120.0, "Calculo da Politica": 90.0},
+        reference_max_stage=1,
+        reference_tim_iterations=reference_tim_iterations,
+        reference_tim_stages={"Tempo Total": 120.0, "Calculo da Politica": 90.0},
         novomodelo_training_seconds=72.0,
         novomodelo_iteration_timing=novomodelo_iteration_timing,
     )
@@ -1725,7 +1726,7 @@ def test_report_constraints_performance_tab_matches_golden(
     results = _report_fixture_results()
     pct = _constraints_perf_fixture_pct()
 
-    dataset = build_results_dataset(results, pct, 0.05)
+    dataset = build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
     html = build_comparison_report(dataset)
     content = _extract_tab_content(html, tab_id)
 
@@ -1742,7 +1743,7 @@ def test_report_productivity_tab_empty_detail_renders_fallback() -> None:
     pct = _report_fixture_pct()
     assert pct.productivity_detail.is_empty()
 
-    dataset = build_results_dataset(results, pct, 0.05)
+    dataset = build_results_dataset(results, pct, 0.05, NEWAVE_SOURCES)
     html = build_comparison_report(dataset)
     content = _extract_tab_content(html, "tab-productivity")
 
@@ -1755,7 +1756,7 @@ def test_build_comparison_report_empty_dataset_has_all_tabs() -> None:
     from novomodelo_bridge.comparators.html_report import COMPARISON_TABS
     from novomodelo_bridge.comparators.report_builder import build_comparison_report
 
-    dataset = build_results_dataset([], PercentileData(), 0.05)
+    dataset = build_results_dataset([], PercentileData(), 0.05, NEWAVE_SOURCES)
     html = build_comparison_report(dataset)
 
     for tab_id, _ in COMPARISON_TABS:

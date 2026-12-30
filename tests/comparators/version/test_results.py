@@ -318,11 +318,41 @@ class TestEqualRuns:
         ]
 
         assert {
-            (row.entity_name, row.newave_code, row.novomodelo_id) for row in hydro
+            (row.entity_name, row.reference_code, row.novomodelo_id) for row in hydro
         } == {
             ("FURNAS", 0, 100),
             ("ITAIPU", 1, 101),
         }
+
+    def test_the_data_rows_name_the_two_runs_baseline_and_candidate(
+        self, equal_runs: _Run
+    ) -> None:
+        tidy = equal_runs.dataset.tidy
+
+        assert set(tidy["source"].unique()) == {"baseline", "candidate"}
+        assert set(tidy["statistic"].unique()) == {"mean", "p10", "p50", "p90"}
+
+    def test_both_runs_have_percentile_bands_on_the_candidate_ids(
+        self, equal_runs: _Run
+    ) -> None:
+        bands = equal_runs.dataset.tidy.filter(pl.col("statistic") != "mean")
+        keys = [c for c in bands.columns if c != "source"]
+
+        baseline, candidate = (
+            bands.filter(pl.col("source") == side).drop("source").sort(keys)
+            for side in ("baseline", "candidate")
+        )
+
+        assert set(baseline["entity_type"].unique()) == {
+            "hydro",
+            "thermal",
+            "bus",
+            "line",
+        }
+        assert baseline.equals(candidate)
+        assert set(
+            baseline.filter(pl.col("entity_type") == "hydro")["entity_id"].unique()
+        ) == {100, 101}
 
     def test_no_finding_is_emitted(self, equal_runs: _Run) -> None:
         findings = [code for code in _codes(equal_runs.sink) if code in _FINDING_CODES]
@@ -395,11 +425,11 @@ class TestEqualRuns:
     ) -> None:
         render = equal_runs.dataset.render
 
-        assert equal_runs.dataset.metadata["nw_hydro_names"] == {
+        assert equal_runs.dataset.metadata["reference_hydro_names"] == {
             0: "FURNAS",
             1: "ITAIPU",
         }
-        assert render.nw_bus_names == {0: "SUDESTE", 1: "SUL"}
+        assert render.reference_bus_names == {0: "SUDESTE", 1: "SUL"}
         assert set(render.novomodelo_hydro_meta) == {100, 101}
         assert set(render.novomodelo_bus_meta) == {100, 101}
         assert render.novomodelo_bus_meta[100] == {"name": "SUDESTE", "has_load": True}
@@ -414,21 +444,21 @@ class TestEqualRuns:
     ) -> None:
         render = equal_runs.dataset.render
 
-        assert render.nw_offset == 0
-        assert render.nw_max_stage == 1
+        assert render.reference_offset == 0
+        assert render.reference_max_stage == 1
 
     def test_the_baseline_encodes_into_its_slots_in_the_reference_vocabulary(
         self, equal_runs: _Run
     ) -> None:
         render = equal_runs.dataset.render
 
-        assert not render.nw_convergence.is_empty()
-        assert not render.nw_sin.is_empty()
-        assert not render.nw_market.is_empty()
-        assert "GERACAO TERMICA" in render.nw_costs
-        assert not render.nw_hydro_slacks.is_empty()
-        assert not render.nw_tim_iterations.is_empty()
-        assert render.nw_tim_stages
+        assert not render.reference_convergence.is_empty()
+        assert not render.reference_sin.is_empty()
+        assert not render.reference_market.is_empty()
+        assert "GERACAO TERMICA" in render.reference_costs
+        assert not render.reference_hydro_slacks.is_empty()
+        assert not render.reference_tim_iterations.is_empty()
+        assert render.reference_tim_stages
 
     def test_the_candidate_costs_and_stage_costs_are_read(
         self, equal_runs: _Run
@@ -495,7 +525,7 @@ class TestReport:
             item["section"] for item in facts.unavailable
         }
         assert [c["name"] for c in run.dataset.render.gc_constraints] == ["RE_1"]
-        assert set(run.dataset.render.gc_lhs_newave["constraint_id"]) == {5}
+        assert set(run.dataset.render.gc_lhs_reference["constraint_id"]) == {5}
         assert set(run.dataset.render.gc_lhs_novomodelo["constraint_id"]) == {5}
         assert "generic-constraint-differs" not in _codes(run.sink)
         tabs = build_comparison_tabs(run.dataset, facts.baseline_label)
@@ -754,7 +784,9 @@ class TestRenderInputsOfUnavailableSections:
         stage_costs = render.novomodelo_stage_costs
         for column in ("immediate_cost", "future_cost", "thermal_cost_total"):
             assert stage_costs[column].null_count() == 0
-        assert {"COPER", "CUSTO_FUTURO", "CTERM"} <= set(render.nw_sin["variable"])
+        assert {"COPER", "CUSTO_FUTURO", "CTERM"} <= set(
+            render.reference_sin["variable"]
+        )
 
     def test_a_section_that_is_unavailable_keeps_its_default_inputs(
         self, baseline_output: Path, tmp_path: Path
@@ -767,10 +799,10 @@ class TestRenderInputsOfUnavailableSections:
 
         render = run.dataset.render
         assert render.novomodelo_costs == {}
-        assert render.nw_costs == {}
+        assert render.reference_costs == {}
         assert render.novomodelo_stage_costs.is_empty()
         assert render.bus_aggregates.is_empty()
-        assert render.nw_market.is_empty()
+        assert render.reference_market.is_empty()
         assert render.line_bounds.is_empty()
         assert "bus_ids" not in render.novomodelo_hydro_meta[_CANDIDATE_OFFSET]
 
@@ -808,7 +840,7 @@ class TestRenderInputsOfUnavailableSections:
 
         assert "hydro" not in _entity_types(run.dataset)
         assert set(run.dataset.render.novomodelo_hydro_means["entity_id"]) == {100, 101}
-        assert not run.dataset.render.nw_hydro_slacks.is_empty()
+        assert not run.dataset.render.reference_hydro_slacks.is_empty()
 
     def test_the_masked_hydro_rows_are_dropped_when_the_hydro_section_is_unavailable(
         self, baseline_output: Path, tmp_path: Path
@@ -925,12 +957,12 @@ class TestBoundsSections:
         }
         assert set(rows) == {0, 1}
         assert (
-            rows[0].newave_value,
+            rows[0].reference_value,
             rows[0].novomodelo_value,
             rows[0].abs_diff,
         ) == (1.0, 1.0, 0.0)
         assert (
-            rows[1].newave_value,
+            rows[1].reference_value,
             rows[1].novomodelo_value,
             rows[1].abs_diff,
         ) == (2.0, 3.0, 1.0)
@@ -1145,7 +1177,7 @@ class TestEntitiesAndStages:
             if row.entity_type == "hydro"
         }
         assert stages == {0, 1}
-        assert run.dataset.render.nw_max_stage == 1
+        assert run.dataset.render.reference_max_stage == 1
 
     def test_a_side_without_stages_has_no_operation_row_and_reports_the_stage_sets(
         self, baseline_output: Path, tmp_path: Path
@@ -1160,7 +1192,7 @@ class TestEntitiesAndStages:
             [0, "baseline"],
             [1, "baseline"],
         ]
-        assert run.dataset.render.nw_max_stage is None
+        assert run.dataset.render.reference_max_stage is None
 
 
 class TestFailureOrder:

@@ -603,7 +603,7 @@ class TestGenericConstraintLhsDecomp:
 
 
 class TestBuildDecompDatasetConstraints:
-    """Fills ``gc_constraints``/``gc_bounds``/``gc_lhs_newave``/
+    """Fills ``gc_constraints``/``gc_bounds``/``gc_lhs_reference``/
     ``gc_lhs_novomodelo`` -- the novomodelo-side pieces reused verbatim from
     `constraints`, the DECOMP-side LHS newly derived."""
 
@@ -617,7 +617,7 @@ class TestBuildDecompDatasetConstraints:
         dataset = build_decomp_dataset(case_dir, output_dir)
 
         assert dataset.render.gc_constraints == []
-        assert dataset.render.gc_lhs_newave.is_empty()
+        assert dataset.render.gc_lhs_reference.is_empty()
         assert dataset.render.gc_lhs_novomodelo.is_empty()
         html = build_comparison_report(dataset)  # must not raise
         constraints_tab = _extract_tab_content(html, "tab-constraints")
@@ -679,7 +679,7 @@ class TestBuildDecompDatasetConstraints:
 
         assert dataset.render.gc_constraints == constraints
         assert dataset.render.gc_bounds.height == 1
-        nw_row = dataset.render.gc_lhs_newave.row(0, named=True)
+        nw_row = dataset.render.gc_lhs_reference.row(0, named=True)
         assert nw_row["constraint_id"] == 0
         assert nw_row["stage_id"] == 0
         assert nw_row["lhs_value"] == pytest.approx(2951.58 * MEAN_MONTH_HOURS)

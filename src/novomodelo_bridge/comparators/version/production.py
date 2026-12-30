@@ -5,7 +5,7 @@ Both cases' hyperplanes are evaluated on one grid by the shared
 A Novomodelo baseline has neither, so its planes are re-encoded into the source
 shape without loss and the grid is the intersection of the two cases' storage
 and turbined-flow ranges. The frames keep the shared schemas, with ``source``
-``newave`` for the baseline and ``novomodelo`` for the candidate, as the charts read
+``reference`` for the baseline and ``novomodelo`` for the candidate, as the charts read
 them. Plants that are not compared (fitted on one side only, unpaired, outside the
 ranges or the stages) leave no row and no Diagnostic; reader Diagnostics reach the
 enclosing sink tagged with the side.
@@ -30,7 +30,7 @@ _VOLUME_NODES = 5
 _FLOW_NODES = 5
 
 _GRID_SCHEMA: dict[str, type[pl.DataType]] = {
-    "newave_code": pl.Int64,
+    "reference_code": pl.Int64,
     "periodo": pl.Int64,
     "v_min_hm3": pl.Float64,
     "v_max_hm3": pl.Float64,
@@ -80,7 +80,7 @@ def _as_reference_planes(ranked: pl.DataFrame) -> pl.DataFrame:
     """Novomodelo planes in the source shape: ``kappa`` scales the intercept only,
     so it folds into ``gamma_0`` and the correction factor is one."""
     return ranked.select(
-        pl.col("hydro_id").cast(pl.Int64).alias("newave_code"),
+        pl.col("hydro_id").cast(pl.Int64).alias("reference_code"),
         pl.col("stage_id").alias("periodo"),
         (pl.col("gamma_0") * pl.col("kappa")).alias("gamma_0"),
         "gamma_v",
@@ -116,7 +116,7 @@ def _grid(
             continue
         rows.extend(
             {
-                "newave_code": pair.baseline_id,
+                "reference_code": pair.baseline_id,
                 "periodo": rank,
                 "v_min_hm3": v_min,
                 "v_max_hm3": v_max,

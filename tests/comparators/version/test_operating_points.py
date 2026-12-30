@@ -17,6 +17,7 @@ import polars as pl
 import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.dataset import VERSION_SOURCES
 from novomodelo_bridge.comparators.fpha import FPHA_SPLIT_SCHEMA
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.operating_points import (
@@ -475,9 +476,11 @@ class TestIdenticalCases:
         assert masked.columns == list(MASKED_HYDRO_SCHEMA)
         assert masked.height == 20
         assert masked["abs_diff"].to_list() == [0.0] * 20
-        assert set(masked["newave_code"].to_list()) == {0, 1}
+        assert set(masked["reference_code"].to_list()) == {0, 1}
         assert set(masked["novomodelo_id"].to_list()) == {100, 101}
-        assert (masked["novomodelo_id"] - masked["newave_code"]).to_list() == [100] * 20
+        assert (masked["novomodelo_id"] - masked["reference_code"]).to_list() == [
+            100
+        ] * 20
         assert sorted(masked["entity_name"].unique().to_list()) == ["FURNAS", "ITAIPU"]
 
     def test_the_exact_function_frames_stay_typed_and_empty(
@@ -528,9 +531,9 @@ class TestPairing:
             & (pl.col("variable") == "generation_mw")
             & (pl.col("stage") == 0)
         ).row(0, named=True)
-        assert furnas["newave_code"] == 0
+        assert furnas["reference_code"] == 0
         assert furnas["novomodelo_id"] == 101
-        assert furnas["newave_value"] == pytest.approx(410.0)
+        assert furnas["reference_value"] == pytest.approx(410.0)
         assert furnas["novomodelo_value"] == pytest.approx(820.0)
 
     def test_each_plant_is_set_against_the_planes_of_its_own_id(
@@ -778,7 +781,10 @@ class TestReport:
         comparison = _compare(baseline, candidate)
 
         dataset = build_results_dataset(
-            [], PercentileData(**operating_point_fields(comparison)), 0.05
+            [],
+            PercentileData(**operating_point_fields(comparison)),
+            0.05,
+            VERSION_SOURCES,
         )
         tabs = build_comparison_tabs(dataset)
 
@@ -791,7 +797,10 @@ class TestReport:
         comparison = _compare(baseline, candidate, stages=[])
 
         dataset = build_results_dataset(
-            [], PercentileData(**operating_point_fields(comparison)), 0.05
+            [],
+            PercentileData(**operating_point_fields(comparison)),
+            0.05,
+            VERSION_SOURCES,
         )
         tabs = build_comparison_tabs(dataset)
 

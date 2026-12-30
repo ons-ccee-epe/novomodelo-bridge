@@ -36,11 +36,11 @@ def _result(
     return ResultComparison(
         entity_type="hydro",
         entity_name=name,
-        newave_code=code,
+        reference_code=code,
         novomodelo_id=code,
         stage=stage,
         variable=variable,
-        newave_value=ref,
+        reference_value=ref,
         novomodelo_value=novomodelo,
         abs_diff=abs(novomodelo - ref),
         rel_diff=abs(novomodelo - ref) / ref if ref else None,

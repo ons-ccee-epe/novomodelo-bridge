@@ -230,12 +230,12 @@ class TestEvaporationResultComparisons:
             assert r.variable == "evaporation_m3s"
 
         # Plant 10: scenario-mean 1.2 hm³ over a 168h stage.
-        assert by_id[10].newave_code == 10
-        assert by_id[10].newave_value == pytest.approx(_hm3_to_m3s(1.2, 168.0))
+        assert by_id[10].reference_code == 10
+        assert by_id[10].reference_value == pytest.approx(_hm3_to_m3s(1.2, 168.0))
         assert by_id[10].novomodelo_value == pytest.approx(2.5)
         # Plant 20: scenario-mean 2.2 hm³ over the same stage.
-        assert by_id[20].newave_code == 20
-        assert by_id[20].newave_value == pytest.approx(_hm3_to_m3s(2.2, 168.0))
+        assert by_id[20].reference_code == 20
+        assert by_id[20].reference_value == pytest.approx(_hm3_to_m3s(2.2, 168.0))
         assert by_id[20].novomodelo_value == pytest.approx(3.0)
 
     def test_plant_present_only_on_novomodelo_side_excluded_and_counted(
@@ -447,7 +447,7 @@ class TestBuildDecompDatasetEvaporation:
     ) -> None:
         """``tidy`` has ``entity_type=="hydro"``/
         ``variable=="evaporation_m3s"`` rows with ``source`` in
-        {"newave", "novomodelo"}, and ``dataset.summary`` includes the
+        {"decomp", "novomodelo"}, and ``dataset.summary`` includes the
         ``evaporation_m3s`` variable."""
         _patch_aligned_frames(monkeypatch, _evap_aligned_fixture())
         _patch_shared_case(monkeypatch, id_map=_ree_id_map())
@@ -459,7 +459,7 @@ class TestBuildDecompDatasetEvaporation:
             (pl.col("entity_type") == "hydro")
             & (pl.col("variable") == "evaporation_m3s")
         )
-        assert set(evap_rows["source"].unique().to_list()) == {"newave", "novomodelo"}
+        assert set(evap_rows["source"].unique().to_list()) == {"decomp", "novomodelo"}
         assert evap_rows.height == 4  # 2 plants * 2 sources
         assert _unmapped_codes(dataset, "evaporation") == []
 
