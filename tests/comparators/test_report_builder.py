@@ -32,8 +32,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import polars as pl
@@ -43,24 +45,32 @@ from typer.testing import CliRunner, Result
 
 from novomodelo_bridge.comparators import report_builder
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.charts._shared import one_sided_plant_table
 from novomodelo_bridge.comparators.charts.costs import PairedCost
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
 from novomodelo_bridge.comparators.html_report import (
     COMPARISON_TABS,
     build_comparison_html,
 )
-from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
+from novomodelo_bridge.comparators.model import (
+    PercentileData,
+    ResultComparison,
+    SideValue,
+)
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
 from novomodelo_bridge.comparators.verdict import CompareVerdict, build_compare_verdict
 from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 from tests import golden_utils
 from tests.comparators.conftest import _extract_tab_content
-from tests.conftest import finished_run
+from tests.conftest import finished_run, plotly_payloads
 from tests.dashboard.test_chart_helpers import (
     _report_fixture_pct,
     _report_fixture_results,
 )
 from tests.golden_utils import assert_html_golden
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.comparators.code_alignment import Side
 
 _NW_DIR = Path("/fake/nw")
 _NOVOMODELO_DIR = Path("/fake/novomodelo")
@@ -934,3 +944,400 @@ class TestPlantBoundLines:
         assert "LP gen_max" not in hydro
         assert "LP gen_max" not in thermal
         assert "generation_mw_max_cb" not in self._plant_data(hydro, "hydro")["1_ALPHA"]
+
+
+class TestOneSidedAggregates:
+    """The SIN aggregates add the values of the entities only one side has to
+    the trace of that side."""
+
+    _ONE_SIDED = (
+        SideValue("hydro", 7, "NOVA", 0, "generation_mw", "reference", 5.0, bus=1),
+        SideValue("hydro", 9, "OUTRA", 0, "generation_mw", "compared", 2.0, bus=1),
+        SideValue("thermal", 30, "T NOVA", 0, "generation_mw", "reference", 40.0),
+        SideValue("thermal", 31, "T OUTRA", 0, "generation_mw", "compared", 3.0),
+        SideValue("bus", 8, "NORTE", 0, "deficit_mw", "reference", 6.0),
+        SideValue("bus", 9, "SUL", 0, "deficit_mw", "compared", 1.0),
+    )
+
+    @staticmethod
+    def _results() -> list[ResultComparison]:
+        rows = [
+            ("hydro", "ALPHA", 1, "generation_mw", 10.0, 11.0),
+            ("thermal", "GAS_A", 10, "generation_mw", 100.0, 101.0),
+            ("bus", "SUDESTE", 1, "deficit_mw", 20.0, 21.0),
+        ]
+        return [
+            ResultComparison(
+                entity_type=entity_type,
+                entity_name=name,
+                newave_code=code,
+                novomodelo_id=code,
+                stage=0,
+                variable=variable,
+                newave_value=reference,
+                novomodelo_value=compared,
+                abs_diff=1.0,
+                rel_diff=0.1,
+            )
+            for entity_type, name, code, variable, reference, compared in rows
+        ]
+
+    @pytest.mark.parametrize(
+        ("tab", "title", "reference", "compared"),
+        [
+            ("tab-hydro", "Hydro Generation (MW)", 15.0, 13.0),
+            ("tab-thermal", "Thermal Generation", 140.0, 104.0),
+            ("tab-system", "Deficit", 26.0, 22.0),
+        ],
+    )
+    def test_an_aggregate_chart_adds_each_one_sided_value_to_its_side(
+        self, tab: str, title: str, reference: float, compared: float
+    ) -> None:
+        dataset = build_results_dataset(
+            self._results(), PercentileData(), 0.05, one_sided=self._ONE_SIDED
+        )
+
+        html = report_builder.build_comparison_tabs(dataset)[tab]
+
+        traces = next(
+            traces
+            for traces, layout in plotly_payloads(html)
+            if layout.get("title", {}).get("text") == title
+        )
+        drawn = {trace["name"]: trace["y"] for trace in traces}
+        assert drawn == {"NEWAVE": [reference], "Novomodelo Mean": [compared]}
+
+    @pytest.mark.parametrize(
+        ("title", "reference", "compared"),
+        [
+            ("Hydro Generation by Bus (MW)", 15.0, 13.0),
+            ("Withdrawal Slack Pos (m³/s) by Bus", 7.0, 3.0),
+        ],
+    )
+    def test_a_per_bus_chart_counts_each_one_sided_value_once_on_its_side(
+        self, title: str, reference: float, compared: float
+    ) -> None:
+        slack = "water_withdrawal_violation_neg_m3s"
+        pct = PercentileData(
+            novomodelo_hydro_meta={1: {"bus_ids": {1}}, 9: {"bus_ids": {1}}},
+            novomodelo_bus_meta={1: {"name": "SUDESTE", "has_load": True}},
+            novomodelo_hydro_means=pl.DataFrame(
+                {"entity_id": [1, 9], "stage_id": [0, 0], slack: [1.0, 2.0]}
+            ),
+            nw_hydro_slacks=pl.DataFrame(
+                {"entity_id": [1], "stage_id": [0], slack: [3.0]}
+            ),
+        )
+        slack_values = (
+            SideValue("hydro", 7, "NOVA", 0, slack, "reference", 4.0, bus=1),
+            SideValue("hydro", 9, "OUTRA", 0, slack, "compared", 2.0, bus=1),
+        )
+        dataset = build_results_dataset(
+            self._results(), pct, 0.05, one_sided=self._ONE_SIDED + slack_values
+        )
+
+        html = report_builder.build_comparison_tabs(dataset)["tab-hydro"]
+
+        traces = next(
+            traces
+            for traces, layout in plotly_payloads(html)
+            if layout.get("title", {}).get("text") == title
+        )
+        drawn = {trace["name"]: trace["y"] for trace in traces}
+        assert drawn == {"NEWAVE": [reference], "Novomodelo Mean": [compared]}
+
+
+class TestOneSidedPlantSelector:
+    """A plant only one side has joins the dropdown of its detail tab, under
+    that side's group, with that side's series only."""
+
+    @staticmethod
+    def _pairs(entity_type: str) -> list[ResultComparison]:
+        return [
+            ResultComparison(
+                entity_type=entity_type,
+                entity_name=name,
+                newave_code=code,
+                novomodelo_id=code,
+                stage=0,
+                variable="generation_mw",
+                newave_value=100.0,
+                novomodelo_value=99.0,
+                abs_diff=1.0,
+                rel_diff=0.01,
+            )
+            for name, code in (("ZULU", 1), ("ALPHA", 2))
+        ]
+
+    @staticmethod
+    def _lone(
+        code: int,
+        side: Side,
+        *,
+        name: str = "NOVA",
+        entity_type: str = "hydro",
+    ) -> list[SideValue]:
+        return [
+            SideValue(
+                entity_type, code, name, stage, "generation_mw", side, 5.0 + stage
+            )
+            for stage in (1, 0)
+        ]
+
+    @staticmethod
+    def _groups(html: str) -> dict[str, list[str]]:
+        return {
+            label: re.findall(r"<option [^>]*>(.*?)</option>", body)
+            for label, body in re.findall(
+                r'<optgroup label="(.*?)">(.*?)</optgroup>', html
+            )
+        }
+
+    @staticmethod
+    def _plant_data(html: str, prefix: str) -> dict[str, dict]:
+        marker = f"var {prefix}Data = "
+        data, _ = json.JSONDecoder().raw_decode(
+            html[html.index(marker) + len(marker) :]
+        )
+        return data
+
+    def _hydro_tab(self, one_sided: Sequence[SideValue]) -> str:
+        return report_builder.build_hydro_detail_tab(
+            self._pairs("hydro"), one_sided=one_sided
+        )
+
+    def test_a_reference_only_plant_is_listed_in_the_reference_group(self) -> None:
+        html = self._hydro_tab(self._lone(7, "reference"))
+
+        assert self._groups(html) == {
+            "Only in NEWAVE": ["NOVA (7) - only in NEWAVE"],
+        }
+        assert re.findall(r"<option [^>]*>(.*?)</option>", html) == [
+            "ALPHA (2)",
+            "ZULU (1)",
+            "NOVA (7) - only in NEWAVE",
+        ]
+
+    def test_a_reference_only_plant_carries_the_reference_series_alone(self) -> None:
+        data = self._plant_data(self._hydro_tab(self._lone(7, "reference")), "hydro")
+
+        lone = data["7_NOVA"]
+        assert (lone["side"], lone["novomodelo_id"]) == ("reference", -1)
+        assert lone["generation_mw_stages"] == [0, 1]
+        assert lone["generation_mw_nw"] == [5.0, 6.0]
+        assert lone["generation_mw_cb"] == []
+        assert "side" not in data["1_ZULU"]
+        assert "side" not in data["2_ALPHA"]
+
+    def test_a_reference_only_plant_takes_nothing_from_the_case(self) -> None:
+        case_frame = pl.DataFrame(
+            {
+                "entity_id": [7],
+                "stage_id": [0],
+                "stored_energy_final_mwh": [3.0],
+                "generation_mw_p10": [1.0],
+                "generation_mw_p90": [2.0],
+            }
+        )
+        bounds = pl.DataFrame(
+            {"entity_id": [7], "stage_id": [0], "max_generation_mw": [9.0]}
+        )
+
+        html = report_builder.build_hydro_detail_tab(
+            self._pairs("hydro"),
+            case_frame,
+            case_frame,
+            novomodelo_hydro_bounds=bounds,
+            one_sided=self._lone(7, "reference"),
+        )
+
+        lone = self._plant_data(html, "hydro")["7_NOVA"]
+        assert lone["stored_energy_final_mwh_cb"] == []
+        assert not [key for key in lone if "_p10" in key or "_bound_" in key]
+
+    def test_a_compared_only_plant_takes_the_case_series_bounds_and_band(
+        self,
+    ) -> None:
+        pct = pl.DataFrame(
+            {
+                "entity_id": [300, 300],
+                "stage_id": [0, 1],
+                "generation_mw_p10": [4.0, 5.0],
+                "generation_mw_p90": [6.0, 7.0],
+            }
+        )
+        means = pl.DataFrame(
+            {
+                "entity_id": [300, 300],
+                "stage_id": [0, 1],
+                "generation_cost": [10.0, 11.0],
+            }
+        )
+        bounds = pl.DataFrame(
+            {
+                "entity_id": [300, 300],
+                "stage_id": [0, 1],
+                "max_generation_mw": [50.0, 50.0],
+            }
+        )
+
+        html = report_builder.build_thermal_detail_tab(
+            self._pairs("thermal"),
+            pct,
+            novomodelo_thermal=means,
+            novomodelo_thermal_bounds=bounds,
+            one_sided=self._lone(300, "compared", entity_type="thermal"),
+        )
+
+        lone = self._plant_data(html, "thermal")["300_NOVA"]
+        assert (lone["side"], lone["novomodelo_id"]) == ("compared", 300)
+        assert lone["generation_mw_nw"] == []
+        assert lone["generation_mw_cb"] == [5.0, 6.0]
+        assert lone["generation_mw_p10"] == [4.0, 5.0]
+        assert lone["generation_mw_bound_max"] == [50.0, 50.0]
+        assert lone["generation_cost_cb"] == [10.0, 11.0]
+        assert self._groups(html) == {
+            "Only in Novomodelo": ["NOVA (300) - only in Novomodelo"],
+        }
+
+    def test_each_group_is_ordered_by_code(self) -> None:
+        html = self._hydro_tab(
+            self._lone(9, "reference", name="ANA")
+            + self._lone(4, "reference", name="ZECA")
+        )
+
+        assert self._groups(html)["Only in NEWAVE"] == [
+            "ZECA (4) - only in NEWAVE",
+            "ANA (9) - only in NEWAVE",
+        ]
+
+    def test_a_tab_with_no_pair_lists_the_one_sided_plants(self) -> None:
+        html = report_builder.build_thermal_detail_tab(
+            [], one_sided=self._lone(300, "compared", entity_type="thermal")
+        )
+
+        assert "300_NOVA" in self._plant_data(html, "thermal")
+
+    def test_another_entity_type_leaves_the_tab_unchanged(self) -> None:
+        thermal = self._lone(300, "compared", entity_type="thermal")
+
+        assert self._hydro_tab(thermal) == self._hydro_tab(())
+
+    def test_a_tab_without_one_sided_plants_has_neither_group_nor_note(
+        self,
+    ) -> None:
+        html = self._hydro_tab(())
+
+        assert "<optgroup" not in html
+        assert "d.side" not in html
+
+    def test_selecting_a_one_sided_plant_says_it_has_no_comparison(self) -> None:
+        html = self._hydro_tab(self._lone(7, "reference"))
+
+        marker = "d.side ? "
+        notes, _ = json.JSONDecoder().raw_decode(
+            html[html.index(marker) + len(marker) :]
+        )
+        assert notes == {
+            "reference": "<span>Only in NEWAVE: shown without comparison</span>"
+        }
+        assert "[d.side] : '<span>Code: ' + d.code + '</span>';" in html
+
+    def test_a_plant_name_cannot_add_markup_to_the_dropdown(self) -> None:
+        html = self._hydro_tab(self._lone(7, "reference", name="<img src=x>"))
+
+        assert "<img" not in html
+        assert "&lt;img src=x&gt; (7) - only in NEWAVE" in html
+
+    def test_a_code_both_paired_and_one_sided_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="hydro 2 is both paired and on one side"):
+            self._hydro_tab(self._lone(2, "reference"))
+
+    def test_the_report_tabs_list_the_one_sided_plants_of_the_dataset(self) -> None:
+        dataset = build_results_dataset(
+            self._pairs("hydro") + self._pairs("thermal"),
+            PercentileData(),
+            0.05,
+            one_sided=self._lone(7, "reference")
+            + self._lone(300, "compared", entity_type="thermal"),
+        )
+
+        tabs = report_builder.build_comparison_tabs(dataset)
+
+        assert list(self._groups(tabs["tab-hydro-detail"])) == ["Only in NEWAVE"]
+        assert list(self._groups(tabs["tab-thermal-detail"])) == ["Only in Novomodelo"]
+
+
+class TestOneSidedPlantTable:
+    """The plants only one side has are listed under the gap table, which keeps
+    the pairs alone."""
+
+    _SELECTOR = TestOneSidedPlantSelector
+
+    def test_rows_go_reference_first_and_open_the_plant(self) -> None:
+        html = one_sided_plant_table(
+            [(300, "T NOVA", "compared"), (7, "NOVA", "reference")],
+            "hydro",
+            "hydro",
+            "NEWAVE",
+        )
+
+        assert 'id="hydro-one-sided" data-prefix="hydro">' in html
+        assert re.findall(r"<th [^>]*>(.*?)</th>", html) == [
+            "Type",
+            "Code",
+            "Name",
+            "Side",
+        ]
+        rows = re.findall(r"<tr class=\"gap-row\" (.*?)</tr>", html)
+        assert [re.findall(r"<td [^>]*>(.*?)</td>", row) for row in rows] == [
+            ["Hydro", "7", "NOVA", "Only in NEWAVE"],
+            ["Hydro", "300", "T NOVA", "Only in Novomodelo"],
+        ]
+        assert re.findall(r'data-plant="(.*?)"', html) == ["7_NOVA", "300_T NOVA"]
+        assert html.count('onclick="gapTableOpen(this)"') == 2
+        assert "<script>" not in html
+
+    def test_no_plant_gives_no_table(self) -> None:
+        assert one_sided_plant_table([], "hydro", "hydro") == ""
+
+    def test_a_name_is_escaped(self) -> None:
+        html = one_sided_plant_table([(7, 'A<B"', "reference")], "hydro", "hydro")
+
+        assert 'data-plant="7_A&lt;B&quot;"' in html
+        assert "A<B" not in html
+
+    def test_the_table_sits_between_the_gap_table_and_the_dropdown(self) -> None:
+        html = report_builder.build_hydro_detail_tab(
+            self._SELECTOR._pairs("hydro"),
+            one_sided=self._SELECTOR._lone(7, "reference"),
+        )
+
+        gap_table = html.index('class="cost-breakdown-table gap-table" data-prefix')
+        one_sided = html.index('id="hydro-one-sided"')
+        assert gap_table < one_sided < html.index('id="hydro-select"')
+        assert 'data-plant="7_NOVA"' not in html[gap_table:one_sided]
+        assert html.count("function gapTableOpen") == 1
+
+    def test_a_tab_with_no_pair_defines_the_row_click(self) -> None:
+        html = report_builder.build_thermal_detail_tab(
+            [],
+            one_sided=self._SELECTOR._lone(300, "compared", entity_type="thermal"),
+        )
+
+        assert 'id="thermal-one-sided"' in html
+        assert html.count("function gapTableOpen") == 1
+        assert "No thermal data available." not in html
+
+    def test_the_overview_says_it_before_the_first_metric_card(self) -> None:
+        dataset = build_results_dataset(
+            self._SELECTOR._pairs("hydro"),
+            PercentileData(),
+            0.05,
+            one_sided=self._SELECTOR._lone(7, "reference"),
+        )
+
+        html = report_builder.build_comparison_tabs(dataset)["tab-overview"]
+
+        sentence = "1 hydro plant appears on one side only"
+        assert html.index(sentence) < html.index('class="metric-card"')

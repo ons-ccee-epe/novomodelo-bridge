@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -18,7 +20,7 @@ from novomodelo_bridge.comparators.dataset import (
     _metadata_from_json,
     _metadata_to_json,
 )
-from novomodelo_bridge.comparators.model import ResultComparison
+from novomodelo_bridge.comparators.model import ResultComparison, SideValue
 from tests.golden_utils import _strip_chart_id
 
 if TYPE_CHECKING:
@@ -434,3 +436,84 @@ def test_render_round_trip_reproduces_report_byte_identically(tmp_path: Path) ->
     html_after = build_comparison_report(reloaded)
 
     assert _strip_chart_id(html_after) == _strip_chart_id(html_before)
+
+
+# -------------------------------------------------------------------
+# one-sided values
+# -------------------------------------------------------------------
+
+
+_ONE_SIDED = SideValue(
+    "hydro", 3, "CAMARGOS", 0, "storage_hm3", "reference", 12.5, bus=1
+)
+
+
+def _write_one_sided(out_dir: Path, one_sided: list[SideValue]) -> Path:
+    """Write a dataset carrying *one_sided* and return its ``metadata.json``."""
+    return ComparisonDataset(
+        tidy=_one_row_tidy("newave"),
+        summary=_small_summary(),
+        render=RenderInputs(one_sided=one_sided),
+    ).to_dir(out_dir)[2]
+
+
+class TestOneSidedRoundTrip:
+    def test_one_sided_survives_to_dir_and_from_dir(self, tmp_path: Path) -> None:
+        one_sided = [
+            _ONE_SIDED,
+            SideValue("bus", 5, "SUDESTE", 0, "spot_price", "compared", 1.0),
+        ]
+        metadata_path = _write_one_sided(tmp_path, one_sided)
+
+        reloaded = ComparisonDataset.from_dir(tmp_path)
+
+        assert reloaded.render.one_sided == one_sided
+        written = json.loads(metadata_path.read_text(encoding="utf-8"))
+        assert written["__render__"]["one_sided"] == [asdict(v) for v in one_sided]
+
+    def test_a_metadata_json_without_the_key_reads_as_empty(
+        self, tmp_path: Path
+    ) -> None:
+        metadata_path = _write_one_sided(tmp_path, [])
+        written = json.loads(metadata_path.read_text(encoding="utf-8"))
+        del written["__render__"]["one_sided"]
+        metadata_path.write_text(json.dumps(written), encoding="utf-8")
+
+        assert ComparisonDataset.from_dir(tmp_path).render.one_sided == []
+
+    @pytest.mark.parametrize(
+        ("payload", "message"),
+        [
+            ({}, "render key 'one_sided' must be a list, got dict"),
+            (
+                [{**asdict(_ONE_SIDED), "side": "both"}],
+                "render key 'one_sided' has a malformed record",
+            ),
+            (["CAMARGOS"], "render key 'one_sided' has a malformed record"),
+            (
+                [{"entity_type": "hydro"}],
+                "render key 'one_sided' has a malformed record",
+            ),
+            (
+                [{**asdict(_ONE_SIDED), "gap": 0.0}],
+                "render key 'one_sided' has a malformed record",
+            ),
+        ],
+        ids=[
+            "not-a-list",
+            "unknown-side",
+            "not-a-dict",
+            "missing-field",
+            "extra-field",
+        ],
+    )
+    def test_a_malformed_payload_is_refused(
+        self, tmp_path: Path, payload: object, message: str
+    ) -> None:
+        metadata_path = _write_one_sided(tmp_path, [])
+        written = json.loads(metadata_path.read_text(encoding="utf-8"))
+        written["__render__"]["one_sided"] = payload
+        metadata_path.write_text(json.dumps(written), encoding="utf-8")
+
+        with pytest.raises(TypeError, match=message):
+            ComparisonDataset.from_dir(tmp_path)

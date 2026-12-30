@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Sequence
+
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
-from novomodelo_bridge.comparators.model import ResultsSummary
+from novomodelo_bridge.comparators.model import ResultsSummary, SideValue
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon, month_label
 from novomodelo_bridge.core.diagnostics import counted
-from novomodelo_bridge.ui.html.document import NOTE_STYLE, escape_text, section_title
+from novomodelo_bridge.ui.html.document import (
+    NOTE_STYLE,
+    escape_text,
+    section_title,
+    tab_link,
+)
 
 
 def study_horizon_parts(
@@ -62,6 +70,45 @@ def study_horizon_parts(
     return [
         section_title("Study horizon"),
         *(f'<p style="{NOTE_STYLE}">{escape_text(text)}</p>' for text in texts),
+    ]
+
+
+#: entity_type -> (noun, plural, tab id, link text), in the order they are named.
+_ONE_SIDED_KINDS = {
+    "hydro": (
+        "hydro plant",
+        "hydro plants",
+        "tab-hydro-detail",
+        "Hydro plants on one side only",
+    ),
+    "thermal": (
+        "thermal plant",
+        "thermal plants",
+        "tab-thermal-detail",
+        "Thermal plants on one side only",
+    ),
+    "bus": ("bus", "buses", "tab-system", "Buses on one side only"),
+    "line": ("line", "lines", "tab-network", "Lines on one side only"),
+}
+
+
+def one_sided_overview_parts(one_sided: Sequence[SideValue]) -> list[str]:
+    """The sentence counting the entities only one side has and a link to each
+    of their tabs; empty with none."""
+    entities = {(v.entity_type, v.entity_id) for v in one_sided}
+    counts = Counter(entity_type for entity_type, _ in entities)
+    present = [kind for kind in _ONE_SIDED_KINDS if counts[kind]]
+    if not present:
+        return []
+    terms = [counted(counts[kind], *_ONE_SIDED_KINDS[kind][:2]) for kind in present]
+    listed = " and ".join(
+        [", ".join(terms[:-1]), terms[-1]] if len(terms) > 1 else terms
+    )
+    verb = "appears" if sum(counts[kind] for kind in present) == 1 else "appear"
+    return [
+        f'<p style="{NOTE_STYLE}">{listed} {verb} on one side only '
+        "(not covered by the verdict).</p>",
+        *(tab_link(*_ONE_SIDED_KINDS[kind][2:]) for kind in present),
     ]
 
 

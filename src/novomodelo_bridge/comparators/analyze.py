@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 import numpy as np
 import polars as pl
 
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.dataset import (
     SUMMARY_SCHEMA,
     TIDY_SCHEMA,
@@ -55,13 +56,18 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
-    from novomodelo_bridge.comparators.model import PercentileData
+    from novomodelo_bridge.comparators.code_alignment import Side
+    from novomodelo_bridge.comparators.model import PercentileData, SideValue
     from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
 
 _LOG = logging.getLogger(__name__)
 
 #: Sentinel for tidy integer columns that do not apply to results rows.
 _SENTINEL: int = -1
+
+#: Tidy ``source`` of a one-sided value; the reference side is ``newave`` on
+#: every track.
+_SIDE_SOURCE: dict[Side, str] = {REFERENCE: "newave", COMPARED: "novomodelo"}
 
 #: Percentile column suffix -> tidy ``source`` literal.
 _PCT_SUFFIX_TO_SOURCE: dict[str, str] = {
@@ -143,22 +149,49 @@ def tidy_percentiles_from_percentile_data(pct: PercentileData) -> pl.DataFrame:
     return _conform(pl.concat(parts, how="vertical"))
 
 
+def tidy_from_one_sided(one_sided: Sequence[SideValue]) -> pl.DataFrame:
+    """One tidy row per value, under the ``source`` of the side that has it.
+
+    ``bus`` takes the sentinel as the results rows do, not ``SideValue.bus``.
+    """
+    sentinel = [_SENTINEL] * len(one_sided)
+    return _conform(
+        pl.DataFrame(
+            {
+                "entity_type": [v.entity_type for v in one_sided],
+                "entity_id": [v.entity_id for v in one_sided],
+                "entity_name": [v.entity_name for v in one_sided],
+                "bus": sentinel,
+                "stage": [v.stage for v in one_sided],
+                "block": sentinel,
+                "variable": [v.variable for v in one_sided],
+                "source": [_SIDE_SOURCE[v.side] for v in one_sided],
+                "value": [v.value for v in one_sided],
+            },
+            schema=TIDY_SCHEMA,
+        )
+    )
+
+
 def tidy_results_dataset(
     results: Sequence[ResultComparison],
     pct: PercentileData,
+    one_sided: Sequence[SideValue] = (),
 ) -> pl.DataFrame:
     """Build the full tidy frame for the results subcommand.
 
-    Vertically concatenates :func:`tidy_from_results` and
-    :func:`tidy_percentiles_from_percentile_data` into a single frame conforming
-    exactly to :data:`TIDY_SCHEMA`. The percentile rows of an entity whose
-    variable *results* carry under one of
+    Vertically concatenates :func:`tidy_from_results`,
+    :func:`tidy_percentiles_from_percentile_data` and
+    :func:`tidy_from_one_sided` into a single frame conforming exactly to
+    :data:`TIDY_SCHEMA`. The percentile rows of an entity whose variable
+    *results* carry under one of
     :data:`~novomodelo_bridge.core.agreement.UNJUDGED_VARIANTS` take that
     variant too.
 
     Args:
         results: The result comparisons (``newave``/``novomodelo`` rows).
         pct: The percentile data (``p10``/``p50``/``p90`` rows).
+        one_sided: The values of the entities only one side has.
 
     Returns:
         A frame conforming exactly to :data:`TIDY_SCHEMA`.
@@ -187,7 +220,8 @@ def tidy_results_dataset(
                 .otherwise(pl.col("variable"))
                 .alias("variable")
             )
-    return _conform(pl.concat([result_rows, pct_rows], how="vertical"))
+    one_sided_rows = tidy_from_one_sided(one_sided)
+    return _conform(pl.concat([result_rows, pct_rows, one_sided_rows], how="vertical"))
 
 
 def summary_frame_from_results(
@@ -360,6 +394,8 @@ def build_results_dataset(
     results: Sequence[ResultComparison],
     pct: PercentileData,
     tolerance: float,
+    *,
+    one_sided: Sequence[SideValue] = (),
 ) -> ComparisonDataset:
     """Assemble the full canonical dataset for the results subcommand.
 
@@ -379,6 +415,9 @@ def build_results_dataset(
         results: The result comparisons (``newave``/``novomodelo`` rows + summary).
         pct: The percentile data (``p10``/``p50``/``p90`` rows + carry-over).
         tolerance: Relative tolerance forwarded to the summary builder.
+        one_sided: The values of the entities only one side has. They reach the
+            tidy frame and ``render``; the summary and ``metadata`` are computed
+            from *results* alone.
 
     Returns:
         A validated :class:`ComparisonDataset` whose ``metadata`` holds
@@ -390,9 +429,19 @@ def build_results_dataset(
         ``nw_bus_names`` among them).
 
     Raises:
+        ValueError: If an ``(entity_type, id)`` is in both *results* and
+            *one_sided*.
         SchemaError: If the assembled dataset fails :meth:`validate`.
     """
-    tidy = tidy_results_dataset(results, pct)
+    paired = {(r.entity_type, r.novomodelo_id) for r in results}
+    for value in one_sided:
+        if (value.entity_type, value.entity_id) in paired:
+            msg = (
+                f"{value.entity_type} {value.entity_id} is both paired and on one side"
+            )
+            raise ValueError(msg)
+
+    tidy = tidy_results_dataset(results, pct, one_sided)
     summary = summary_frame_from_results(results, tolerance, pct.hydro_masked)
     metadata: dict[str, object] = {
         "top_divergences": top_divergences_from_results(results),
@@ -404,6 +453,7 @@ def build_results_dataset(
         # Raw comparison rows, threaded for the chart functions that still
         # take ``list[ResultComparison]`` directly.
         results=list(results),
+        one_sided=list(one_sided),
         nw_costs=pct.nw_costs,
         novomodelo_costs=pct.novomodelo_costs,
         gnl_delivered=pct.gnl_delivered,
@@ -494,13 +544,12 @@ def aggregate_percentile_band(
     pct_df: pl.DataFrame | None,
     variable: str,
     stages: list[int],
-    entity_ids: set[int] | None = None,
 ) -> tuple[list[float], list[float]]:
     """Sum ``{variable}_p10``/``{variable}_p90`` per stage into aligned lists.
 
     Pure numeric core of ``charts._aggregate_percentile_traces``: it produces the
     two per-stage envelope lists (p10, p90) the chart draws as a band, but emits
-    no traces. Percentiles are summed across (optionally filtered) entities per
+    no traces. Percentiles are summed across every entity of the frame per
     ``stage_id``, then read back aligned to the explicit ``stages`` axis with the
     default-to-zero semantics (a stage absent from the aggregate yields
     ``0.0``, never a ``KeyError``).
@@ -510,8 +559,6 @@ def aggregate_percentile_band(
             and ``{var}_p10``/``{var}_p90`` columns, or ``None``.
         variable: The variable stem whose ``_p10``/``_p90`` columns are summed.
         stages: The explicit, caller-sorted stage axis the lists align to.
-        entity_ids: Optional entity filter; when given, only rows whose
-            ``entity_id`` is in this set contribute to the sums.
 
     Returns:
         A ``(p10, p90)`` tuple of per-stage float lists, each ``len(stages)``
@@ -526,13 +573,7 @@ def aggregate_percentile_band(
     if p10_col not in pct_df.columns or p90_col not in pct_df.columns:
         return [], []
 
-    filtered = pct_df
-    if entity_ids is not None:
-        filtered = pct_df.filter(pl.col("entity_id").is_in(list(entity_ids)))
-
-    agg = filtered.group_by("stage_id").agg(
-        pl.col(p10_col).sum(), pl.col(p90_col).sum()
-    )
+    agg = pct_df.group_by("stage_id").agg(pl.col(p10_col).sum(), pl.col(p90_col).sum())
     lookup = {int(r["stage_id"]): r for r in agg.iter_rows(named=True)}
 
     p10 = [float(lookup.get(s, {}).get(p10_col, 0)) for s in stages]
@@ -544,55 +585,47 @@ def per_stage_sum_from_results(
     results: Sequence[ResultComparison],
     entity_type: str,
     variable: str,
-) -> tuple[dict[int, float], dict[int, float], set[int]]:
-    """Sum the source model/Novomodelo values per stage for one entity type (and variable).
+    one_sided: Sequence[SideValue] = (),
+) -> tuple[dict[int, float], dict[int, float]]:
+    """Sum every entity of each side per stage, for one entity type (and variable).
 
-    Pure numeric core of the inline per-stage accumulation loop repeated in
-    ``charts.system_comparison_chart`` / ``hydro_aggregate_chart`` /
-    ``thermal_generation_chart``. Rows are filtered to ``entity_type``; when
-    ``variable`` is non-empty they must also match ``variable`` (the
-    system/hydro case), and when ``variable == ""`` every variable of that
-    entity type is included (the ``thermal_generation_chart`` case, which keys
-    only on entity type). Each surviving row adds ``newave_value`` /
-    ``novomodelo_value`` into its stage bucket (both starting at ``0.0``).
+    A pair in ``results`` adds to both sides, a value in ``one_sided`` to the
+    side that has it.
 
     Args:
-        results: The comparison rows; consumed verbatim (read-only).
+        results: The comparison rows.
         entity_type: The ``entity_type`` to keep (e.g. ``"hydro"``,
             ``"thermal"``, ``"bus"``).
         variable: The ``variable`` to keep, or ``""`` to match every variable
             of the entity type.
+        one_sided: The values of the entities only one side has.
 
     Returns:
-        ``(nw_by_stage, cb_by_stage, matched_ids)`` where the first two map
-        ``stage`` to the summed ``newave_value`` / ``novomodelo_value`` and
-        ``matched_ids`` is the set of ``novomodelo_id`` over the filtered rows.
-        Empty when no row matches.
+        ``(nw_by_stage, cb_by_stage)``, the reference sums first. Empty when
+        nothing matches.
     """
-    filtered = [
-        r
-        for r in results
-        if r.entity_type == entity_type and (variable == "" or r.variable == variable)
-    ]
-
     nw_by_stage: dict[int, float] = {}
     cb_by_stage: dict[int, float] = {}
-    for r in filtered:
-        nw_by_stage[r.stage] = nw_by_stage.get(r.stage, 0.0) + r.newave_value
-        cb_by_stage[r.stage] = cb_by_stage.get(r.stage, 0.0) + r.novomodelo_value
+    for r in results:
+        if r.entity_type == entity_type and variable in ("", r.variable):
+            nw_by_stage[r.stage] = nw_by_stage.get(r.stage, 0.0) + r.newave_value
+            cb_by_stage[r.stage] = cb_by_stage.get(r.stage, 0.0) + r.novomodelo_value
 
-    matched_ids = {r.novomodelo_id for r in filtered}
-    return nw_by_stage, cb_by_stage, matched_ids
+    by_side = {REFERENCE: nw_by_stage, COMPARED: cb_by_stage}
+    for v in one_sided:
+        if v.entity_type == entity_type and variable in ("", v.variable):
+            sums = by_side[v.side]
+            sums[v.stage] = sums.get(v.stage, 0.0) + v.value
+    return nw_by_stage, cb_by_stage
 
 
 def per_stage_sum_from_frame(
     df: pl.DataFrame | None,
     variable: str,
-    matched_ids: set[int] | None = None,
 ) -> dict[int, float]:
-    """Sum ``variable`` across (matched) entities per ``stage_id``.
+    """Sum ``variable`` across every entity per ``stage_id``.
 
-    Pure numeric core of ``charts._hydro_per_stage_sum``: it collapses a
+    Pure numeric core of the frame-sourced aggregate charts: it collapses a
     per-``(entity_id, stage_id)`` frame into a per-stage SIN total. Returns an
     empty dict when the frame is missing/empty or the column is absent — never
     raises.
@@ -601,8 +634,6 @@ def per_stage_sum_from_frame(
         df: A per-entity frame with ``entity_id``, ``stage_id`` and the
             ``variable`` column, or ``None``.
         variable: The column to sum.
-        matched_ids: Optional entity filter; when given, only rows whose
-            ``entity_id`` is in this set contribute.
 
     Returns:
         A ``{stage_id: sum}`` dict (sorted by ``stage_id``). Empty when ``df``
@@ -610,13 +641,8 @@ def per_stage_sum_from_frame(
     """
     if df is None or df.is_empty() or variable not in df.columns:
         return {}
-    filtered = df
-    if matched_ids is not None:
-        filtered = df.filter(pl.col("entity_id").is_in(list(matched_ids)))
     agg = (
-        filtered.group_by("stage_id")
-        .agg(pl.col(variable).sum().alias("v"))
-        .sort("stage_id")
+        df.group_by("stage_id").agg(pl.col(variable).sum().alias("v")).sort("stage_id")
     )
     return {int(r["stage_id"]): float(r["v"]) for r in agg.iter_rows(named=True)}
 
@@ -770,6 +796,7 @@ def per_bus_sums_from_results(
     variable: str,
     hydro_meta: dict[int, dict[str, object]],
     bus_meta: dict[int, dict[str, object]],
+    one_sided: Sequence[SideValue] = (),
 ) -> dict[str, dict[str, object]]:
     """Roll hydro ``ResultComparison`` rows up to per-(bus, stage) sums.
 
@@ -793,6 +820,9 @@ def per_bus_sums_from_results(
             :func:`_bus_name_lookups`).
         bus_meta: Per-bus metadata carrying ``name`` and ``has_load``;
             read-only.
+        one_sided: The values of the plants only one side has. Each adds to
+            its own side at ``SideValue.bus``, not at a ``hydro_meta`` bus,
+            which only the compared side has; one with no bus is left out.
 
     Returns:
         A dict keyed by upper-cased ``bus_name``; each value is a dict with
@@ -801,13 +831,34 @@ def per_bus_sums_from_results(
     """
     bus_id_to_name, hydro_to_bus = _bus_name_lookups(hydro_meta, bus_meta)
 
+    # (bus, plant, stage, reference value, compared value)
+    rows = [
+        (
+            hydro_to_bus.get(r.novomodelo_id),
+            r.novomodelo_id,
+            r.stage,
+            r.newave_value,
+            r.novomodelo_value,
+        )
+        for r in results
+        if r.entity_type == "hydro" and r.variable == variable
+    ]
+    rows += [
+        (
+            v.bus,
+            v.entity_id,
+            v.stage,
+            v.value if v.side == REFERENCE else 0.0,
+            v.value if v.side == COMPARED else 0.0,
+        )
+        for v in one_sided
+        if v.entity_type == "hydro" and v.variable == variable
+    ]
+
     per_bus_nw: dict[str, dict[int, float]] = {}
     per_bus_cb: dict[str, dict[int, float]] = {}
     per_bus_ids: dict[str, set[int]] = {}
-    for r in results:
-        if r.entity_type != "hydro" or r.variable != variable:
-            continue
-        bus_id = hydro_to_bus.get(r.novomodelo_id)
+    for bus_id, entity_id, stage, reference, compared in rows:
         if bus_id is None:
             continue
         bus_name = bus_id_to_name.get(bus_id, str(bus_id)).upper()
@@ -815,13 +866,9 @@ def per_bus_sums_from_results(
             continue
         per_bus_nw.setdefault(bus_name, {})
         per_bus_cb.setdefault(bus_name, {})
-        per_bus_nw[bus_name][r.stage] = (
-            per_bus_nw[bus_name].get(r.stage, 0.0) + r.newave_value
-        )
-        per_bus_cb[bus_name][r.stage] = (
-            per_bus_cb[bus_name].get(r.stage, 0.0) + r.novomodelo_value
-        )
-        per_bus_ids.setdefault(bus_name, set()).add(r.novomodelo_id)
+        per_bus_nw[bus_name][stage] = per_bus_nw[bus_name].get(stage, 0.0) + reference
+        per_bus_cb[bus_name][stage] = per_bus_cb[bus_name].get(stage, 0.0) + compared
+        per_bus_ids.setdefault(bus_name, set()).add(entity_id)
 
     return {
         bus_name: {
@@ -836,60 +883,72 @@ def per_bus_sums_from_results(
 def per_bus_sums_from_frame(
     df: pl.DataFrame | None,
     variable: str,
-    matched_ids: set[int] | None,
     hydro_meta: dict[int, dict[str, object]],
     bus_meta: dict[int, dict[str, object]],
+    one_sided: Sequence[SideValue] = (),
 ) -> dict[str, dict[str, object]]:
     """Roll a per-(entity_id, stage_id) frame up to per-(bus, stage) sums.
 
     Pure numeric core of the ``_per_bus_from_frame`` closure in
     ``charts.hydro_slack_per_bus_chart``. Used for the
     slack variables that are sourced from per-entity frames rather than
-    ``ResultComparison`` rows. Rows are optionally filtered to ``matched_ids``,
-    each entity is mapped to its owning bus (same resolution / fictitious-skip
-    as :func:`per_bus_sums_from_results`), and the ``variable`` value is summed
-    per ``(bus, stage)``. Rows whose ``variable`` value is ``None`` contribute
-    nothing.
+    ``ResultComparison`` rows. Each entity is mapped to its owning bus (same
+    resolution / fictitious-skip as :func:`per_bus_sums_from_results`), and the
+    ``variable`` value is summed per ``(bus, stage)``. Rows whose ``variable``
+    value is ``None`` contribute nothing.
 
     Args:
         df: A per-entity frame with ``entity_id``, ``stage_id`` and the
             ``variable`` column, or ``None``.
         variable: The column to sum.
-        matched_ids: Optional entity filter; when given, only rows whose
-            ``entity_id`` is in this set contribute.
         hydro_meta: Per-plant metadata; read-only. The bus label, when
             present, lives under the ``"bus_ids"`` key (see
             :func:`_bus_name_lookups`).
         bus_meta: Per-bus metadata carrying ``name`` and ``has_load``;
             read-only.
+        one_sided: The one-sided values of the side *df* holds. One with a bus
+            replaces that plant's row of *df* for that stage, so a plant in
+            both counts once, at ``SideValue.bus``.
 
     Returns:
         A dict keyed by upper-cased ``bus_name``; each value is a dict with
         ``"sum"`` (``dict[int, float]`` per stage) and ``"ids"`` (``set[int]``).
-        Empty when ``df`` is ``None``/empty, ``variable`` is absent, or no row
-        maps to a non-fictitious bus.
+        Empty when ``df`` is ``None``, ``variable`` is absent, or no row maps to
+        a non-fictitious bus.
     """
-    if df is None or df.is_empty() or variable not in df.columns:
+    if df is None or variable not in df.columns:
+        return {}
+    own_bus = [
+        v
+        for v in one_sided
+        if v.entity_type == "hydro" and v.variable == variable and v.bus is not None
+    ]
+    if df.is_empty() and not own_bus:
         return {}
 
     bus_id_to_name, hydro_to_bus = _bus_name_lookups(hydro_meta, bus_meta)
 
-    frame = df
-    if matched_ids is not None:
-        frame = df.filter(pl.col("entity_id").is_in(list(matched_ids)))
+    replaced = {(v.entity_id, v.stage) for v in own_bus}
+    rows = [
+        (
+            hydro_to_bus.get(int(row["entity_id"])),
+            int(row["entity_id"]),
+            int(row["stage_id"]),
+            row[variable],
+        )
+        for row in df.iter_rows(named=True)
+        if (int(row["entity_id"]), int(row["stage_id"])) not in replaced
+    ]
+    rows += [(v.bus, v.entity_id, v.stage, v.value) for v in own_bus]
 
     per_bus_sum: dict[str, dict[int, float]] = {}
     per_bus_ids: dict[str, set[int]] = {}
-    for row in frame.iter_rows(named=True):
-        eid = int(row["entity_id"])
-        bus_id = hydro_to_bus.get(eid)
+    for bus_id, eid, sid, val in rows:
         if bus_id is None:
             continue
         bus_name = bus_id_to_name.get(bus_id, str(bus_id)).upper()
         if bus_name in _FICTITIOUS_BUSES:
             continue
-        sid = int(row["stage_id"])
-        val = row.get(variable)
         if val is None:
             continue
         per_bus_sum.setdefault(bus_name, {})
@@ -1015,15 +1074,14 @@ def novomodelo_sum_and_newave_sin(
     nw_variable: str | None,
     nw_factor: float,
     nw_offset: int,
-    matched_ids: set[int] | None = None,
 ) -> tuple[dict[int, float], dict[int, float]]:
     """Roll a Novomodelo per-hydro variable and a source-model-SIN long frame to per-stage
     totals.
 
     Pure numeric core of ``charts.novomodelo_aggregate_chart``. The
-    Novomodelo side sums ``variable`` across (optionally ``matched_ids``-filtered) plants per
+    Novomodelo side sums ``variable`` across every plant per
     ``stage_id`` — delegated to :func:`per_stage_sum_from_frame` so the
-    grouping/sort/filter semantics stay identical. The source model side folds the long
+    grouping/sort semantics stay identical. The source model side folds the long
     ``nw_sin`` frame into a per-stage total: rows are filtered to
     ``variable.strip().upper() == nw_variable``, then each surviving row adds ``value *
     nw_factor`` into bucket ``stage - nw_offset``, skipping rows whose ``stage`` or
@@ -1041,7 +1099,6 @@ def novomodelo_sum_and_newave_sin(
             alignment).
         nw_offset: Subtracted from each source-model ``stage`` to align with the Novomodelo
             ``stage_id`` axis.
-        matched_ids: Optional Novomodelo entity filter forwarded to the Novomodelo sum.
 
     Returns:
         ``(novomodelo_by_stage, nw_by_stage)``. ``novomodelo_by_stage`` is empty when
@@ -1051,9 +1108,7 @@ def novomodelo_sum_and_newave_sin(
     if novomodelo_hydro.is_empty() or variable not in novomodelo_hydro.columns:
         return {}, {}
 
-    novomodelo_by_stage = per_stage_sum_from_frame(
-        novomodelo_hydro, variable, matched_ids
-    )
+    novomodelo_by_stage = per_stage_sum_from_frame(novomodelo_hydro, variable)
 
     nw_by_stage: dict[int, float] = {}
     if nw_sin is not None and nw_variable is not None and not nw_sin.is_empty():
@@ -1727,8 +1782,9 @@ def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
         One row per ``novomodelo_id`` with columns ``plant_name``, ``n_v``,
         ``planes_nw``, ``planes_cb``, ``mean_nmae``, ``worst_nmae``,
         ``mean_bias``, ``ghr_min``, ``ghr_max``, sorted by ``worst_nmae``
-        descending (nulls last).
+        descending (nulls last), and ``side`` when *metrics* has it.
     """
+    side = [pl.col("side").first().alias("side")] if "side" in metrics.columns else []
     return (
         metrics.group_by("novomodelo_id")
         .agg(
@@ -1741,6 +1797,7 @@ def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
             (pl.col("bias").mean() * 100.0).alias("mean_bias"),
             pl.col("gh_max_ratio").min().alias("ghr_min"),
             pl.col("gh_max_ratio").max().alias("ghr_max"),
+            *side,
         )
         .sort("worst_nmae", descending=True, nulls_last=True)
     )

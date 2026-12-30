@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import polars as pl
 
 from novomodelo_bridge.comparators.charts._shared import (
@@ -10,11 +12,12 @@ from novomodelo_bridge.comparators.charts._shared import (
     mark_transition,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE, Side
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
-from novomodelo_bridge.comparators.model import ResultComparison
+from novomodelo_bridge.comparators.model import ResultComparison, SideValue
 from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_FLOW, TIED_NET_FLOW
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
@@ -31,23 +34,34 @@ def line_summary_chart(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
     """Per-line small-multiples comparing the source model vs Novomodelo net flow.
 
     One panel per aligned line. Each panel shows the Novomodelo P10–P90 band, Novomodelo median,
     and the source model mean, plus dashed upper/lower capacity bounds (direct /
     −reverse). A line on a tied loop is labelled a tied route, and a line
-    between buses that share a hydro plant is labelled as such.
+    between buses that share a hydro plant is labelled as such. A line only one
+    side has gets a panel after the aligned ones, with that side's series alone.
+
+    Raises:
+        ValueError: a line id is both in *results* and in *one_sided*.
     """
     line_data = [r for r in results if r.entity_type == "line"]
-    if not line_data:
+    lone: dict[tuple[Side, int], list[SideValue]] = {}
+    for v in one_sided:
+        if v.entity_type == "line" and v.variable == "net_flow_mw":
+            lone.setdefault((v.side, v.entity_id), []).append(v)
+    if not line_data and not lone:
         return "<p>No line interchange data available.</p>"
 
     # Group by novomodelo_id.
     by_line: dict[int, list[ResultComparison]] = {}
     for r in line_data:
         by_line.setdefault(r.novomodelo_id, []).append(r)
-    ordered_ids = sorted(by_line.keys())
+    for _, lid in lone:
+        if lid in by_line:
+            raise ValueError(f"line {lid} is both paired and on one side")
 
     # Build per-line p10/p90 lookups from percentile data.
     pct_by_lid: dict[int, dict[int, dict]] = {}
@@ -77,20 +91,55 @@ def line_summary_chart(
                 float(row.get("reverse_mw", 0.0) or 0.0),
             )
 
+    # (line id, title, stages, reference series, compared series, has bounds)
+    lines: list[
+        tuple[int, str, list[int], list[float] | None, list[float] | None, bool]
+    ] = []
+    for lid in sorted(by_line):
+        rows_list = sorted(by_line[lid], key=lambda r: r.stage)
+        title = rows_list[0].entity_name
+        if rows_list[0].variable == TIED_NET_FLOW:
+            title = f"{title} (tied route)"
+        elif rows_list[0].variable == SHARED_PLANT_NET_FLOW:
+            title = f"{title} (shares a plant)"
+        lines.append(
+            (
+                lid,
+                title,
+                [r.stage for r in rows_list],
+                [r.newave_value for r in rows_list],
+                [r.novomodelo_value for r in rows_list],
+                True,
+            )
+        )
+    for side, lid in sorted(lone, key=lambda k: (k[0] != REFERENCE, k[1])):
+        values = sorted(lone[side, lid], key=lambda v: v.stage)
+        label = reference_label if side == REFERENCE else names.candidate
+        series = [v.value for v in values]
+        lines.append(
+            (
+                lid,
+                f"{values[0].entity_name} (only in {label})",
+                [v.stage for v in values],
+                series if side == REFERENCE else None,
+                series if side == COMPARED else None,
+                side == COMPARED and lid in static_caps,
+            )
+        )
+
     ncols = 2
-    nrows = (len(ordered_ids) + ncols - 1) // ncols
+    nrows = (len(lines) + ncols - 1) // ncols
     # Distribute panels evenly across the [0, 1] y-domain with a
     # constant gap between rows. The previous fixed-stride formula
     # produced negative y-domains for nrows ≥ 3 (rendering the bottom
     # rows outside the chart area) which made bottom panels disappear.
-    panels = facet_grid(len(ordered_ids), ncols=2)
+    panels = facet_grid(len(lines), ncols=2)
 
     traces: list[dict] = []
     layout: dict = {"title": "Net Line Flow (MW)"}
     first = True
 
-    for idx, lid in enumerate(ordered_ids):
-        rows_list = sorted(by_line[lid], key=lambda r: r.stage)
+    for idx, (lid, title, stages, nw, cb, capped) in enumerate(lines):
         panel = panels[idx]
         row_i = panel.row
         ax_idx = idx + 1
@@ -104,19 +153,10 @@ def line_summary_chart(
             "title": "Stage" if row_i == nrows - 1 else "",
             "anchor": ya,
         }
-        title = rows_list[0].entity_name if rows_list else f"line {lid}"
-        if rows_list and rows_list[0].variable == TIED_NET_FLOW:
-            title = f"{title} (tied route)"
-        elif rows_list and rows_list[0].variable == SHARED_PLANT_NET_FLOW:
-            title = f"{title} (shares a plant)"
         layout[ya_key] = {"domain": panel.y_domain, "title": title, "anchor": xa}
 
-        stages = [r.stage for r in rows_list]
-        nw = [r.newave_value for r in rows_list]
-        cb = [r.novomodelo_value for r in rows_list]
-
         # P10-P90 band.
-        line_pct_map = pct_by_lid.get(lid, {})
+        line_pct_map = pct_by_lid.get(lid, {}) if cb is not None else {}
         if line_pct_map:
             p10 = [
                 float(line_pct_map.get(s, {}).get("net_flow_mw_p10", 0) or 0)
@@ -150,7 +190,7 @@ def line_summary_chart(
         d_static, r_static = static_caps.get(lid, (0.0, 0.0))
         finite_upper: list[tuple[int, float]] = []
         finite_lower: list[tuple[int, float]] = []
-        for s in stages:
+        for s in stages if capped else ():
             d_cap, r_cap = stage_caps.get(lid, {}).get(s, (d_static, r_static))
             if not is_effectively_infinite(d_cap):
                 finite_upper.append((s, d_cap))
@@ -188,36 +228,45 @@ def line_summary_chart(
             )
 
         # The source model + Novomodelo mean.
-        traces.append(
-            {
-                "x": stages,
-                "y": nw,
-                "name": reference_label,
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
-                "xaxis": xa,
-                "yaxis": ya,
-                "legendgroup": "nw",
-                "showlegend": first,
-            }
-        )
-        traces.append(
-            {
-                "x": stages,
-                "y": cb,
-                "name": f"{names.candidate} Mean",
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NOVOMODELO, "width": 2},
-                "xaxis": xa,
-                "yaxis": ya,
-                "legendgroup": "cb",
-                "showlegend": first,
-            }
-        )
+        if nw is not None:
+            traces.append(
+                {
+                    "x": stages,
+                    "y": nw,
+                    "name": reference_label,
+                    "type": "scatter",
+                    "mode": "lines",
+                    "line": {"color": COLOR_NEWAVE, "width": 2},
+                    "xaxis": xa,
+                    "yaxis": ya,
+                    "legendgroup": "nw",
+                    "showlegend": first,
+                }
+            )
+        if cb is not None:
+            traces.append(
+                {
+                    "x": stages,
+                    "y": cb,
+                    "name": f"{names.candidate} Mean",
+                    "type": "scatter",
+                    "mode": "lines",
+                    "line": {"color": COLOR_NOVOMODELO, "width": 2},
+                    "xaxis": xa,
+                    "yaxis": ya,
+                    "legendgroup": "cb",
+                    "showlegend": first,
+                }
+            )
 
         first = False
+
+    # A one-sided panel lacks a side, so the first panel cannot hold the legend.
+    if lone:
+        listed: set[str] = set()
+        for trace in traces:
+            trace["showlegend"] = trace["legendgroup"] not in listed
+            listed.add(trace["legendgroup"])
 
     mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=max(nrows * 300 + 80, 360))

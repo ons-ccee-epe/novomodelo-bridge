@@ -63,6 +63,21 @@ def wrap_chart(html: str) -> str:
     )
 
 
+def tab_link(tab_id: str, text: str) -> str:
+    """Deep link that switches to *tab_id* and activates its nav button.
+
+    The button is found by the tab id in the ``onclick`` that ``build_html``
+    gives it, never by position: which tabs render varies with the case.
+    """
+    return (
+        '<p style="font-size:0.8rem;margin-top:0.25rem;">'
+        f'<a href="#" onclick="showTab(\'{tab_id}\','
+        f" document.querySelector('nav button[onclick*={tab_id}]'));"
+        f'return false;">{text} \u2192</a>'
+        "</p>"
+    )
+
+
 def folded_table(summary: str, shown: str, full: str, full_label: str) -> str:
     """A one-line *summary*, then *shown* (the rows that need a look, or
     ``""``), then the *full* table folded under *full_label*; *summary* and

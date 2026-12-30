@@ -33,14 +33,25 @@ from novomodelo_bridge.comparators.charts import (
     thermal_cost_chart,
     thermal_generation_chart,
 )
-from novomodelo_bridge.comparators.charts._shared import mark_transition
+from novomodelo_bridge.comparators.charts._shared import (
+    _build_interactive_detail_html,
+    mark_transition,
+)
 from novomodelo_bridge.comparators.charts.names import ChartNames
-from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
+from novomodelo_bridge.comparators.charts.system import one_sided_bus_table
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE, Side
+from novomodelo_bridge.comparators.html_report import COLOR_NEWAVE
+from novomodelo_bridge.comparators.model import (
+    PercentileData,
+    ResultComparison,
+    SideValue,
+)
 from novomodelo_bridge.comparators.report_builder import (
     build_comparison_tabs,
     build_hydro_detail_tab,
     build_thermal_detail_tab,
 )
+from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_IMPORT
 from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
 from novomodelo_bridge.ui.theme import TRANSITION_LINE_COLOR
 from tests.conftest import (
@@ -550,3 +561,396 @@ def test_the_unreported_stage_chart_stays_out_of_the_report():
         if isinstance(call, ast.Call) and _callee_name(call) in _UNREPORTED_STAGE_CHARTS
     ]
     assert callers == []
+
+
+class TestDetailSeriesGuards:
+    """The detail-chart script draws no trace, and no legend entry, for a side
+    a plant has no values on."""
+
+    @staticmethod
+    def _script() -> str:
+        return _build_interactive_detail_html(
+            {"1": {"name": "ALPHA", "code": 1}},
+            [("generation_mw", "Generation (MW)"), ("spillage_m3s", "Spillage")],
+            "hydro",
+            "Plant",
+            transition=None,
+        )
+
+    @pytest.mark.parametrize("series", ["nw", "cb"])
+    def test_a_side_is_pushed_only_when_it_has_values(self, series: str) -> None:
+        script = self._script()
+        push = rf"traces\.push\(\{{x: s, y: {series},"
+        guard = rf"if \({series} && {series}\.length > 0\) \{{\s*"
+
+        assert len(re.findall(push, script)) == 2
+        assert len(re.findall(guard + push, script)) == 2
+
+
+def _lone(
+    entity_type: str,
+    code: int,
+    name: str,
+    side: Side,
+    variable: str,
+    values: tuple[float, ...] = (7.0,),
+) -> list[SideValue]:
+    return [
+        SideValue(entity_type, code, name, stage, variable, side, value)
+        for stage, value in enumerate(values)
+    ]
+
+
+def _panels(html: str) -> list[tuple[str, list[dict[str, Any]]]]:
+    """The ``(title, traces)`` of each panel of the one figure in *html*."""
+    [(traces, layout)] = plotly_payloads(html)
+    suffixes = sorted(
+        (int(match[1] or 1), match[1])
+        for key in layout
+        if (match := re.fullmatch(r"yaxis(\d*)", key))
+    )
+    return [
+        (
+            layout[f"yaxis{suffix}"]["title"]["text"],
+            [trace for trace in traces if trace["yaxis"] == f"y{suffix}"],
+        )
+        for _, suffix in suffixes
+    ]
+
+
+def _assert_each_legend_entry_is_listed_once(html: str) -> None:
+    [(traces, _)] = plotly_payloads(html)
+    listed = [t["legendgroup"] for t in traces if t["showlegend"]]
+    assert sorted(listed) == sorted({t["legendgroup"] for t in traces})
+
+
+def _band_frame(
+    variable: str, entity_ids: tuple[int, ...], stages: int = 1
+) -> pl.DataFrame:
+    return pl.DataFrame(
+        [
+            {
+                "entity_id": entity_id,
+                "stage_id": stage,
+                f"{variable}_p10": 1.0,
+                f"{variable}_p90": 9.0,
+            }
+            for entity_id in entity_ids
+            for stage in range(stages)
+        ]
+    )
+
+
+_PAIRED_LINES = [
+    _row("line", "L1", 10, 0, 0, "net_flow_mw", 100.0, 95.0),
+    _row("line", "L2", 11, 1, 0, "net_flow_mw", -50.0, -48.0),
+]
+
+
+class TestLineSummaryOneSided:
+    """A line only one side has gets its own panel with that side's series."""
+
+    @staticmethod
+    def _html(
+        results: list[ResultComparison],
+        one_sided: list[SideValue],
+        *,
+        pct: pl.DataFrame | None = None,
+        meta: list[dict] | None = None,
+    ) -> str:
+        return line_summary_chart(results, pct, None, meta or [], one_sided=one_sided)
+
+    def test_a_reference_only_line_takes_the_panel_after_the_paired_ones(self) -> None:
+        values = (1.0, 2.0, 3.0)
+        lone = _lone("line", 40, "SE-NOVA", REFERENCE, "net_flow_mw", values)
+
+        panels = _panels(
+            self._html(
+                _PAIRED_LINES,
+                lone,
+                pct=_band_frame("net_flow_mw", (40,), 3),
+                meta=[{"id": 40, "capacity": {"direct_mw": 5, "reverse_mw": 5}}],
+            )
+        )
+
+        assert [title for title, _ in panels] == [
+            "L1",
+            "L2",
+            "SE-NOVA (only in NEWAVE)",
+        ]
+        [trace] = panels[2][1]
+        assert trace["line"]["color"] == COLOR_NEWAVE
+        assert trace["y"] == list(values)
+
+    def test_a_compared_only_line_takes_the_band_mean_and_bounds(self) -> None:
+        lone = _lone("line", 41, "NOVA", COMPARED, "net_flow_mw", (7.0, 8.0))
+
+        panels = _panels(
+            self._html(
+                _PAIRED_LINES,
+                lone,
+                pct=_band_frame("net_flow_mw", (41,), 2),
+                meta=[{"id": 41, "capacity": {"direct_mw": 100, "reverse_mw": 50}}],
+            )
+        )
+
+        title, traces = panels[2]
+        assert title == "NOVA (only in Novomodelo)"
+        assert [t["name"] for t in traces] == [
+            "Novomodelo P10–P90",
+            "Upper bound",
+            "Lower bound",
+            "Novomodelo Mean",
+        ]
+        assert traces[1]["y"] == [100.0, 100.0]
+        assert traces[2]["y"] == [-50.0, -50.0]
+        assert traces[3]["y"] == [7.0, 8.0]
+
+    def test_a_compared_only_line_without_a_capacity_has_no_bounds(self) -> None:
+        lone = _lone("line", 41, "NOVA", COMPARED, "net_flow_mw")
+
+        [(_, traces)] = _panels(self._html([], lone))
+
+        assert [t["name"] for t in traces] == ["Novomodelo Mean"]
+
+    def test_lone_panels_go_reference_first_then_by_id(self) -> None:
+        lone = [
+            *_lone("line", 41, "C41", COMPARED, "net_flow_mw"),
+            *_lone("line", 44, "R44", REFERENCE, "net_flow_mw"),
+            *_lone("line", 40, "R40", REFERENCE, "net_flow_mw"),
+        ]
+
+        panels = _panels(self._html([], lone))
+
+        assert [title for title, _ in panels] == [
+            "R40 (only in NEWAVE)",
+            "R44 (only in NEWAVE)",
+            "C41 (only in Novomodelo)",
+        ]
+
+    @pytest.mark.parametrize(
+        ("entity_type", "variable"),
+        [("line", "exchange_mw"), ("bus", "net_flow_mw")],
+    )
+    def test_only_net_flow_values_of_lines_get_a_panel(
+        self, entity_type: str, variable: str
+    ) -> None:
+        html = self._html([], _lone(entity_type, 40, "X", REFERENCE, variable))
+
+        assert html == "<p>No line interchange data available.</p>"
+
+    @pytest.mark.parametrize("paired", [[], _PAIRED_LINES], ids=["alone", "paired"])
+    def test_each_legend_entry_is_listed_once(
+        self, paired: list[ResultComparison]
+    ) -> None:
+        lone = [
+            *_lone("line", 40, "R", REFERENCE, "net_flow_mw"),
+            *_lone("line", 41, "C", COMPARED, "net_flow_mw"),
+        ]
+
+        html = self._html(
+            paired,
+            lone,
+            pct=_band_frame("net_flow_mw", (0, 1, 41)),
+            meta=[{"id": 41, "capacity": {"direct_mw": 100, "reverse_mw": 50}}],
+        )
+
+        _assert_each_legend_entry_is_listed_once(html)
+
+    def test_a_line_both_paired_and_one_sided_is_refused(self) -> None:
+        paired = [_row("line", "L", 10, 40, 0, "net_flow_mw", 1.0, 1.0)]
+        lone = _lone("line", 40, "L", REFERENCE, "net_flow_mw")
+
+        with pytest.raises(ValueError, match="line 40 is both paired and on one side"):
+            self._html(paired, lone)
+
+    def test_a_line_name_cannot_add_markup_to_the_page(self) -> None:
+        name = '<b>A & "B"</b>'
+
+        html = self._html([], _lone("line", 40, name, REFERENCE, "net_flow_mw"))
+
+        assert "<b>" not in html
+        assert [title for title, _ in _panels(html)] == [f"{name} (only in NEWAVE)"]
+
+
+def _bus_rows(
+    *buses: tuple[str, int], variable: str = "spot_price"
+) -> list[ResultComparison]:
+    return [
+        _row("bus", name, novomodelo_id + 1, novomodelo_id, 0, variable, 10.0, 11.0)
+        for name, novomodelo_id in buses
+    ]
+
+
+_THREE_SUBMARKETS = (("SUDESTE", 10), ("SUL", 11), ("NORDESTE", 12))
+
+
+class TestSystemPerBusOneSided:
+    """A bus only one side has takes its submarket's panel when its name stands
+    for that bus alone."""
+
+    @staticmethod
+    def _html(
+        results: list[ResultComparison],
+        one_sided: list[SideValue],
+        *,
+        variable: str = "spot_price",
+    ) -> str:
+        return system_per_bus_chart(
+            results,
+            variable,
+            "By Bus",
+            _band_frame(variable, (3, 10, 11, 12)),
+            one_sided=one_sided,
+        )
+
+    def test_a_compared_only_bus_takes_its_submarket_panel(self) -> None:
+        lone = _lone("bus", 3, "Norte", COMPARED, "spot_price")
+
+        panels = _panels(self._html(_bus_rows(*_THREE_SUBMARKETS), lone))
+
+        assert len(panels) == 4
+        title, traces = panels[3]
+        assert title == "NORTE (only in Novomodelo)"
+        assert [t["name"] for t in traces] == ["Novomodelo P10–P90", "Novomodelo Mean"]
+        assert traces[1]["y"] == [7.0]
+
+    def test_a_reference_only_bus_has_its_series_alone_and_no_band(self) -> None:
+        lone = _lone("bus", 3, "SUDESTE", REFERENCE, "spot_price")
+
+        html = self._html(_bus_rows(("SUL", 11)), lone)
+
+        panels = _panels(html)
+        assert [title for title, _ in panels] == ["SUDESTE (only in NEWAVE)", "SUL"]
+        [trace] = panels[0][1]
+        assert trace["line"]["color"] == COLOR_NEWAVE
+        assert trace["y"] == [7.0]
+        _assert_each_legend_entry_is_listed_once(html)
+
+    def test_lone_buses_alone_draw_the_chart_with_one_legend_entry_each(self) -> None:
+        lone = [
+            *_lone("bus", 3, "SUDESTE", REFERENCE, "spot_price"),
+            *_lone("bus", 10, "SUL", COMPARED, "spot_price"),
+            *_lone("bus", 11, "NORTE", COMPARED, "spot_price"),
+        ]
+
+        html = self._html([], lone)
+
+        assert [title for title, _ in _panels(html)] == [
+            "SUDESTE (only in NEWAVE)",
+            "SUL (only in Novomodelo)",
+            "NORTE (only in Novomodelo)",
+        ]
+        _assert_each_legend_entry_is_listed_once(html)
+
+    @pytest.mark.parametrize("name", ["FC", "SUL"], ids=["no-submarket", "paired-name"])
+    def test_a_lone_bus_without_a_free_submarket_gets_no_panel(self, name: str) -> None:
+        lone = _lone("bus", 9, name, COMPARED, "spot_price", (555.0,))
+
+        panels = _panels(self._html(_bus_rows(*_THREE_SUBMARKETS), lone))
+
+        assert [title for title, _ in panels] == ["SUDESTE", "SUL", "NORDESTE"]
+        assert all(555.0 not in t["y"] for _, traces in panels for t in traces)
+
+    @pytest.mark.parametrize(
+        ("first_side", "first_variable"),
+        [
+            (REFERENCE, "spot_price"),
+            (COMPARED, "spot_price"),
+            (REFERENCE, "net_import_mw"),
+        ],
+        ids=["renumbered", "same-side", "other-chart-variable"],
+    )
+    def test_two_lone_buses_with_one_name_get_no_panel(
+        self, first_side: Side, first_variable: str
+    ) -> None:
+        lone = [
+            *_lone("bus", 1, "SUDESTE", first_side, first_variable, (111.0,)),
+            *_lone("bus", 5, "Sudeste", COMPARED, "spot_price", (555.0,)),
+        ]
+        paired = _bus_rows(("SUL", 11), ("NORDESTE", 12), ("NORTE", 3))
+
+        panels = _panels(self._html(paired, lone))
+
+        assert [title for title, _ in panels] == ["SUL", "NORDESTE", "NORTE"]
+        assert all(
+            value not in t["y"]
+            for _, traces in panels
+            for t in traces
+            for value in (111.0, 555.0)
+        )
+
+    def test_a_value_of_another_variable_gets_no_panel(self) -> None:
+        lone = _lone("bus", 3, "NORTE", COMPARED, "net_import_mw")
+
+        panels = _panels(self._html(_bus_rows(("SUL", 11)), lone))
+
+        assert [title for title, _ in panels] == ["SUL"]
+
+    def test_a_value_of_a_variant_of_the_variable_gets_a_panel(self) -> None:
+        lone = _lone("bus", 3, "NORTE", COMPARED, SHARED_PLANT_NET_IMPORT)
+        paired = _bus_rows(("SUL", 11), variable="net_import_mw")
+
+        panels = _panels(self._html(paired, lone, variable="net_import_mw"))
+
+        assert [title for title, _ in panels] == ["SUL", "NORTE (only in Novomodelo)"]
+
+
+class TestOneSidedBusTable:
+    """The buses only one side has are listed whether or not they have a panel."""
+
+    def test_no_bus_gives_no_table(self) -> None:
+        assert one_sided_bus_table([]) == ""
+
+    def test_rows_go_reference_first_then_by_code_without_a_click(self) -> None:
+        html = one_sided_bus_table(
+            [(5, "B", COMPARED), (7, "C", REFERENCE), (2, "A", REFERENCE)]
+        )
+
+        assert re.findall(r'<td class="cb-num">(\d+)</td>', html) == ["2", "7", "5"]
+        assert html.count("Only in NEWAVE") == 2
+        assert html.count("Only in Novomodelo") == 1
+        assert "onclick" not in html
+
+    def test_a_name_is_escaped(self) -> None:
+        html = one_sided_bus_table([(1, '<b>A & "B"</b>', REFERENCE)])
+
+        assert "&lt;b&gt;A &amp; &quot;B&quot;&lt;/b&gt;" in html
+        assert "<b>" not in html
+
+    @staticmethod
+    def _tabs(one_sided: list[SideValue]) -> dict[str, str]:
+        rows = _bus_rows(("SUL", 11))
+        dataset = build_results_dataset(
+            rows, PercentileData(), 0.05, one_sided=one_sided
+        )
+        return build_comparison_tabs(dataset)
+
+    def test_the_report_lists_each_lone_bus_once_and_draws_lone_lines(self) -> None:
+        tabs = self._tabs(
+            [
+                *_lone("bus", 5, "SUDESTE", COMPARED, "spot_price", (1.0, 2.0)),
+                *_lone("bus", 1, "SUDESTE", REFERENCE, "spot_price", (1.0, 2.0)),
+                *_lone("bus", 4, "NORTE", COMPARED, "net_import_mw"),
+                *_lone("line", 40, "SE-NOVA", REFERENCE, "net_flow_mw"),
+            ]
+        )
+
+        system = tabs["tab-system"]
+        table = system[system.index('id="system-one-sided"') :]
+        assert re.findall(
+            r'<td class="cb-num">(\d+)</td><td class="cb-cat">(\w+)</td>'
+            r'<td class="cb-cat">([^<]+)</td>',
+            table,
+        ) == [
+            ("1", "SUDESTE", "Only in NEWAVE"),
+            ("4", "NORTE", "Only in Novomodelo"),
+            ("5", "SUDESTE", "Only in Novomodelo"),
+        ]
+        assert "Plotly.newPlot(" not in table
+        assert [title for title, _ in _panels(tabs["tab-network"])] == [
+            "SE-NOVA (only in NEWAVE)"
+        ]
+
+    def test_a_report_without_lone_buses_has_no_table(self) -> None:
+        assert "system-one-sided" not in self._tabs([])["tab-system"]

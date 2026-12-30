@@ -36,6 +36,7 @@ from novomodelo_bridge.ui.html.document import (
     metric_card,
     metrics_grid,
     section_title,
+    tab_link,
     wrap_chart,
 )
 from novomodelo_bridge.ui.html.plotly import (
@@ -409,21 +410,6 @@ def _quick_look_cell(chart_html: str, deep_link_html: str) -> str:
     return f"<div>{chart_html}{deep_link_html}</div>"
 
 
-def _tab_link(tab_id: str, text: str) -> str:
-    """Deep link that switches to *tab_id* and activates its nav button.
-
-    The button is found by the tab id in the ``onclick`` that ``build_html``
-    gives it, never by position: which tabs render varies with the case.
-    """
-    return (
-        '<p style="font-size:0.8rem;margin-top:0.25rem;">'
-        f'<a href="#" onclick="showTab(\'{tab_id}\','
-        f" document.querySelector('nav button[onclick*={tab_id}]'));"
-        f'return false;">{text} \u2192</a>'
-        "</p>"
-    )
-
-
 def _training_quick_look_cell(conv: pd.DataFrame) -> str:
     """Training-convergence mini chart with its deep link."""
     training_fig = _chart_training_mini(conv)
@@ -435,7 +421,7 @@ def _training_quick_look_cell(conv: pd.DataFrame) -> str:
         "v2-training-mini-chart",
         height=280,
     )
-    return _quick_look_cell(chart, _tab_link(training.TAB_ID, "Full training analysis"))
+    return _quick_look_cell(chart, tab_link(training.TAB_ID, "Full training analysis"))
 
 
 def _render_quick_look_charts(
@@ -455,7 +441,7 @@ def _render_quick_look_charts(
             height=280,
         )
         gen_cell = _quick_look_cell(
-            chart, _tab_link(energy_balance.TAB_ID, "Energy balance details")
+            chart, tab_link(energy_balance.TAB_ID, "Energy balance details")
         )
     cells.append(gen_cell)
 

@@ -2409,6 +2409,153 @@ class TestProductivityDetail:
         assert "ALPHA" in html and "BETA" in html
 
 
+class TestProductivityBlocksOneSided:
+    """A plant only one side has is listed with that side's values and stays
+    out of the count of matching plants."""
+
+    @staticmethod
+    def _pairs() -> pl.DataFrame:
+        alpha = TestProductivityDetail._detail_df().filter(
+            pl.col("plant_name") == "ALPHA"
+        )
+        return pl.concat([alpha, alpha.with_columns(plant_name=pl.lit("GAMMA"))])
+
+    @classmethod
+    def _with_lone(
+        cls, side: str, *, name: str = "DELTA", pairs: pl.DataFrame | None = None
+    ) -> pl.DataFrame:
+        absent = "nw_" if side == "compared" else "cb_"
+        paired = cls._pairs() if pairs is None else pairs
+        lone = (
+            cls._pairs()
+            .head(1)
+            .with_columns(plant_name=pl.lit(name))
+            .with_columns(
+                pl.lit(None, pl.Float64).alias(column)
+                for column in cls._pairs().columns
+                if column.startswith(absent)
+            )
+        )
+        return pl.concat(
+            [
+                paired.with_columns(side=pl.lit(None, pl.Utf8)),
+                lone.with_columns(side=pl.lit(side)),
+            ]
+        )
+
+    @staticmethod
+    def _body_rows(html: str) -> list[str]:
+        return re.findall(r"<tr>.*?</tr>", html.split("<tbody>")[-1])
+
+    def test_the_absent_side_cell_names_that_side(self) -> None:
+        from novomodelo_bridge.comparators.charts._shared import missing_side_cell
+
+        assert missing_side_cell("NEWAVE") == (
+            '<td class="cb-num" title="Not in NEWAVE" aria-label="Not in NEWAVE">—</td>'
+        )
+
+    @pytest.mark.parametrize(
+        ("side", "absent"), [("compared", "NEWAVE"), ("reference", "Novomodelo")]
+    )
+    def test_a_lone_plant_is_listed_last_and_not_counted(
+        self, side: str, absent: str
+    ) -> None:
+        from novomodelo_bridge.comparators.charts import productivity_blocks_table
+
+        html = productivity_blocks_table(self._with_lone(side))
+
+        assert (
+            "All 2 plants match NEWAVE on every building block. 1 plant on one side "
+            "only is listed in the full table."
+        ) in html
+        assert "<summary>All 3 plants</summary>" in html
+        rows = self._body_rows(html)
+        assert [row.count(f'title="Not in {absent}"') for row in rows] == [0, 0, 10]
+        assert "DELTA" in rows[2]
+        assert "A dash is a value the plant does not have" in html
+
+    def test_lone_plants_are_listed_by_name_and_left_out_of_the_differing(
+        self,
+    ) -> None:
+        from novomodelo_bridge.comparators.charts import productivity_blocks_table
+
+        lone = self._with_lone(
+            "compared", name="ZULU", pairs=TestProductivityDetail._detail_df()
+        )
+        df = pl.concat([lone, lone.tail(1).with_columns(plant_name=pl.lit("ALFA"))])
+
+        html = productivity_blocks_table(df)
+
+        shown, full = html.split('<details class="fold">')
+        assert (
+            "1 of 2 plants match NEWAVE on every building block; the one that "
+            "differs is listed below. 2 plants on one side only are listed in the "
+            "full table."
+        ) in shown
+        assert "ZULU" not in shown and "ALFA" not in shown
+        assert "A dash is" not in shown
+        names = [
+            re.findall(r'<td class="cb-cat">([^<]*)</td>', row)
+            for row in self._body_rows(full)
+        ]
+        assert names == [["ALPHA"], ["BETA"], ["ALFA"], ["ZULU"]]
+
+    def test_no_matching_pair_still_lists_the_lone_plant(self) -> None:
+        from novomodelo_bridge.comparators.charts import productivity_blocks_table
+
+        pairs = self._pairs().with_columns(cb_vmax_hm3=pl.lit(1.0))
+
+        html = productivity_blocks_table(self._with_lone("compared", pairs=pairs))
+
+        assert (
+            "None of the 2 plants matches NEWAVE on every building block. 1 plant "
+            "on one side only is listed in the full table."
+        ) in html
+        assert len(self._body_rows(html)) == 3
+
+    def test_no_paired_plant_shows_the_full_table_without_a_count(self) -> None:
+        from novomodelo_bridge.comparators.charts import productivity_blocks_table
+
+        html = productivity_blocks_table(self._with_lone("compared").tail(1))
+
+        assert html.startswith("<table")
+        assert "fold-summary" not in html
+        assert "DELTA" in html
+
+    def test_a_frame_with_no_lone_plant_has_no_dash_note(self) -> None:
+        from novomodelo_bridge.comparators.charts import productivity_blocks_table
+
+        plain = productivity_blocks_table(self._pairs())
+        with_side = productivity_blocks_table(
+            self._pairs().with_columns(side=pl.lit(None, pl.Utf8))
+        )
+
+        assert with_side == plain
+        assert plain.startswith(
+            '<p class="fold-summary">All 2 plants match NEWAVE on every building '
+            'block.</p><details class="fold"><summary>All 2 plants</summary>'
+        )
+        assert "Not in" not in plain and "A dash is" not in plain
+
+    def test_a_null_value_of_the_plant_s_own_side_is_a_plain_dash(self) -> None:
+        from novomodelo_bridge.comparators.charts import productivity_blocks_table
+
+        df = self._with_lone("compared").with_columns(
+            cb_losses_m=pl.when(pl.col("plant_name") != "DELTA").then("cb_losses_m")
+        )
+
+        lone = self._body_rows(productivity_blocks_table(df))[2]
+
+        assert lone.count('title="Not in NEWAVE"') == 10
+        assert re.findall(r'<td class="[^"]*">—</td>', lone) != []
+
+    def test_an_unknown_side_is_refused(self) -> None:
+        from novomodelo_bridge.comparators.charts import productivity_blocks_table
+
+        with pytest.raises(ValueError, match="unknown side 'both'"):
+            productivity_blocks_table(self._with_lone("both"))
+
+
 class TestEvaluateLhsNovomodelo:
     """Regression cover for evaluate_lhs_novomodelo's simulation-scan paths.
 

@@ -13,11 +13,18 @@ from typing import TypedDict, cast
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
+from novomodelo_bridge.comparators.charts._shared import (
+    _ONE_SIDED_CAPTION_NOTE,
+    _absent_side_label,
+    missing_side_cell,
+)
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
+from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.ui.html.document import (
     escape_text,
     folded_table,
@@ -47,6 +54,9 @@ def fpha_metrics_table(
     within it leads, the plants beyond it follow, and the full table is folded
     below (shown unfolded when no plant is within it). Reuses the
     ``cost-breakdown-table`` styling.
+
+    A row with a ``side`` is a plant only that side has: it is left out of the
+    count and listed last in the full table.
     """
     if metrics.is_empty():
         return "<p>No production-function (FPHA) data available.</p>"
@@ -60,19 +70,27 @@ def fpha_metrics_table(
         return r["worst_nmae"] is not None and r["worst_nmae"] > _FPHA_NMAE_LIMIT
 
     def _row(r: dict) -> str:
+        side = r.get("side")
+        absent = _absent_side_label(side, reference_label, names)
         worst = r["worst_nmae"]
         tint = ' style="background:#FEF3C7"' if _beyond(r) else ""
         kind = "reservoir" if (r["n_v"] or 0) > 1 else "run-of-river"
+        if absent is None:
+            values = (
+                f"<td>{r['planes_nw']}/{r['planes_cb']}</td>"
+                f"<td>{_fmt(r['mean_nmae'])}%</td>"
+                f"<td>{_fmt(worst)}%</td>"
+                f"<td>{_fmt(r['mean_bias'])}%</td>"
+                f"<td>{_fmt(r['ghr_min'], 3)}–{_fmt(r['ghr_max'], 3)}</td>"
+            )
+        else:
+            nw = "—" if side == COMPARED or r["planes_nw"] is None else r["planes_nw"]
+            cb = "—" if side == REFERENCE or r["planes_cb"] is None else r["planes_cb"]
+            values = f"<td>{nw}/{cb}</td>" + missing_side_cell(absent, "") * 4
         return (
             f"<tr{tint}>"
             f'<td class="cb-cat">{escape_text(str(r["plant_name"]))}</td>'
-            f"<td>{kind}</td>"
-            f"<td>{r['planes_nw']}/{r['planes_cb']}</td>"
-            f"<td>{_fmt(r['mean_nmae'])}%</td>"
-            f"<td>{_fmt(worst)}%</td>"
-            f"<td>{_fmt(r['mean_bias'])}%</td>"
-            f"<td>{_fmt(r['ghr_min'], 3)}–{_fmt(r['ghr_max'], 3)}</td>"
-            f"</tr>"
+            f"<td>{kind}</td>{values}</tr>"
         )
 
     head = (
@@ -83,31 +101,46 @@ def fpha_metrics_table(
         "</tr></thead>"
     )
     caption = (
-        f"<caption>Fitted production surface — {names.candidate} vs {reference_label} "
+        f"Fitted production surface — {names.candidate} vs {reference_label} "
         '<span class="cb-caption-note">— NMAE / bias as % of each plant\'s '
         f"max generation; GHmax ratio = {names.candidate} / {reference_label} at the max "
-        "V/Q corner</span></caption>"
+        "V/Q corner</span>"
     )
 
     def _table(rows: list[dict]) -> str:
+        lone = any(r.get("side") is not None for r in rows)
         return (
             '<table class="cost-breakdown-table fpha-table">'
-            + caption
+            + f"<caption>{caption}{_ONE_SIDED_CAPTION_NOTE if lone else ''}</caption>"
             + head
             + "<tbody>"
             + "".join(_row(r) for r in rows)
             + "</tbody></table>"
         )
 
-    rows = list(agg.iter_rows(named=True))
+    all_rows = list(agg.iter_rows(named=True))
+    rows = [r for r in all_rows if r.get("side") is None]
+    lone = sorted(
+        (r for r in all_rows if r.get("side") is not None),
+        key=lambda r: str(r["plant_name"]),
+    )
+    full = rows + lone
     beyond = [r for r in rows if _beyond(r)]
     total = len(rows)
     within = total - len(beyond)
     limit = f"{_FPHA_NMAE_LIMIT:g}%"
+    if not total:
+        return _table(full)
+    lone_note = (
+        f" {counted(len(lone), 'plant')} on one side only "
+        f"{'is' if len(lone) == 1 else 'are'} listed in the full table."
+        if lone
+        else ""
+    )
     if not within:
         return (
             f'<p class="fold-summary">No plant fits {reference_label}\'s surface '
-            f"within {limit} NMAE at every stage.</p>" + _table(rows)
+            f"within {limit} NMAE at every stage.{lone_note}</p>" + _table(full)
         )
     summary = (
         f"{'All' if not beyond else f'{within} of'} {total} plants fit "
@@ -120,7 +153,10 @@ def fpha_metrics_table(
     else:
         summary += "."
     return folded_table(
-        summary, _table(beyond) if beyond else "", _table(rows), f"All {total} plants"
+        summary + lone_note,
+        _table(beyond) if beyond else "",
+        _table(full),
+        f"All {len(full)} plants",
     )
 
 
@@ -373,6 +409,9 @@ def fpha_split_table(
     operating-point parts, each surface's error against the exact production
     function at the source model's points, and the weight share of tie points
     left out. Largest gap in MW first.
+
+    A row with a ``side`` is a plant only that side has, which shows that side's
+    values alone.
     """
     if split.is_empty():
         return "<p>No operating-point comparison available.</p>"
@@ -381,23 +420,38 @@ def fpha_split_table(
             (pl.col("rho_novomodelo") - pl.col("rho_source")) * pl.col("q_source_m3s")
         ).alias("_gap_mw")
     ).sort(pl.col("_gap_mw").abs(), descending=True, nulls_last=True)
-    rows_html = [
-        "<tr>"
-        f'<td class="cb-cat">{escape_text(str(r["plant_name"] or r["novomodelo_id"]))}</td>'
-        f'<td class="cb-num">{r["stage"]}</td>'
-        f'<td class="cb-num">{_num(r["gh_source_mw"], 1)}</td>'
-        f'<td class="cb-num">{_num(r["rho_source"])}</td>'
-        f'<td class="cb-num">{_num(r["rho_novomodelo"])}</td>'
-        f'<td class="cb-num">{_pct(r["d_total"])}</td>'
-        f'<td class="cb-num">{_num(r["_gap_mw"], 1)}</td>'
-        f'<td class="cb-num">{_pct(r["d_model"])}</td>'
-        f'<td class="cb-num">{_pct(r["d_operating_point"])}</td>'
-        f'<td class="cb-num">{_pct(r["fit_error_source"])}</td>'
-        f'<td class="cb-num">{_pct(r["fit_error_novomodelo"])}</td>'
-        f'<td class="cb-num">{_num(r["tie_share"] * 100.0, 1)}%</td>'
-        "</tr>"
-        for r in ordered.iter_rows(named=True)
-    ]
+
+    def _row(r: dict) -> str:
+        side = r.get("side")
+        absent = _absent_side_label(side, reference_label, names)
+        # Each value with the side that has it alone, None when it needs both.
+        values = (
+            (REFERENCE, _num(r["gh_source_mw"], 1)),
+            (REFERENCE, _num(r["rho_source"])),
+            (COMPARED, _num(r["rho_novomodelo"])),
+            (None, _pct(r["d_total"])),
+            (None, _num(r["_gap_mw"], 1)),
+            (None, _pct(r["d_model"])),
+            (None, _pct(r["d_operating_point"])),
+            (REFERENCE, _pct(r["fit_error_source"])),
+            (COMPARED, _pct(r["fit_error_novomodelo"])),
+            (None, "" if absent else f"{_num(r['tie_share'] * 100.0, 1)}%"),
+        )
+        cells = "".join(
+            missing_side_cell(absent)
+            if absent and owner != side
+            else f'<td class="cb-num">{text}</td>'
+            for owner, text in values
+        )
+        return (
+            "<tr>"
+            f'<td class="cb-cat">{escape_text(str(r["plant_name"] or r["novomodelo_id"]))}</td>'
+            f'<td class="cb-num">{r["stage"]}</td>{cells}</tr>'
+        )
+
+    rows = list(ordered.iter_rows(named=True))
+    lone = any(r.get("side") is not None for r in rows)
+    rows_html = [_row(r) for r in rows]
     head = (
         "<thead><tr>"
         '<th class="cb-cat">Plant</th><th class="cb-num">Stage</th>'
@@ -421,7 +475,7 @@ def fpha_split_table(
         " points. The percentages of a plant that barely generates mostly "
         f"reflect the rounding of {reference_label}'s printed generation. Tie "
         "points are left out (Ties = their weight share).</span>"
-        "</caption>"
+        f"{_ONE_SIDED_CAPTION_NOTE if lone else ''}</caption>"
     )
     return (
         '<div class="fpha-scroll"><table class="cost-breakdown-table fpha-table">'

@@ -19,10 +19,10 @@ from typing import TYPE_CHECKING, cast
 import polars as pl
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
-    from novomodelo_bridge.comparators.model import ResultComparison
+    from novomodelo_bridge.comparators.model import ResultComparison, SideValue
 
 
 class SchemaError(ValueError):
@@ -115,8 +115,12 @@ class RenderInputs:
     those keys, so a reference input keyed otherwise renders the "No data"
     fallback without an error.
 
-    ``results`` is typed under ``TYPE_CHECKING`` so this module stays a leaf:
-    it never imports ``results.py`` at runtime (see the module docstring).
+    ``one_sided`` holds the values of the entities only one side has, which
+    are in neither ``results`` nor the summary.
+
+    ``results`` and ``one_sided`` are typed under ``TYPE_CHECKING`` so this
+    module stays a leaf: it never imports ``results.py`` at runtime (see the
+    module docstring).
     """
 
     bus: pl.DataFrame = field(default_factory=pl.DataFrame)
@@ -159,6 +163,7 @@ class RenderInputs:
     nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_tim_iterations: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_tim_stages: dict[str, float] = field(default_factory=dict)
+    one_sided: list[SideValue] = field(default_factory=list)
     productivity_detail: pl.DataFrame = field(default_factory=pl.DataFrame)
     productivity_per_stage: pl.DataFrame = field(default_factory=pl.DataFrame)
     results: list[ResultComparison] = field(default_factory=list)
@@ -256,8 +261,8 @@ class ComparisonDataset:
         values pass through; ``pl.DataFrame`` values are wrapped as
         ``{"__frame__": "polars", "records": [...]}``; any other value raises
         :class:`TypeError` naming its key. ``render``'s
-        frame fields serialize the same way; its ``results`` field serializes
-        as a list of :func:`dataclasses.asdict` records (see
+        frame fields serialize the same way; its ``results`` and ``one_sided``
+        fields serialize as lists of :func:`dataclasses.asdict` records (see
         :func:`_render_to_json`).
 
         Note:
@@ -439,11 +444,10 @@ def _render_to_json(render: RenderInputs) -> dict[str, object]:
     """Build the JSON-serializable view of a :class:`RenderInputs`.
 
     Reuses :func:`_metadata_to_json`'s frame-wrapping for every ``pl``
-    frame field. The one field that is neither JSON-native nor a frame
-    (``results``, a ``list[ResultComparison]``) is flattened via
-    :func:`dataclasses.asdict` first — ``ResultComparison`` is a flat frozen
-    dataclass of JSON-native scalars, so no bespoke object serializer is
-    needed.
+    frame field. The two record lists (``results`` and ``one_sided``) are
+    neither JSON-native nor frames, so each record is flattened via
+    :func:`dataclasses.asdict` first — both record types are flat frozen
+    dataclasses of JSON-native scalars.
 
     Args:
         render: The render-input side-table to serialize.
@@ -455,7 +459,7 @@ def _render_to_json(render: RenderInputs) -> dict[str, object]:
     raw: dict[str, object] = {}
     for render_field in fields(RenderInputs):
         value = getattr(render, render_field.name)
-        if render_field.name == "results":
+        if render_field.name in ("results", "one_sided"):
             raw[render_field.name] = [asdict(r) for r in value]
         else:
             raw[render_field.name] = value
@@ -468,9 +472,9 @@ def _render_from_json(view: Mapping[str, object]) -> RenderInputs:
     Inverse of :func:`_render_to_json`: reuses :func:`_metadata_from_json` to
     rebuild every frame field, restores ``int`` keys on the three
     :data:`_INT_KEYED_RENDER_FIELDS` dicts (JSON stringified them), then
-    reconstructs ``results`` as ``[ResultComparison(**record) for record in
-    ...]``. The import is local to keep this module a leaf (see the module
-    docstring).
+    reconstructs the ``results`` and ``one_sided`` records. A view without one
+    of those two keys yields an empty list for it. The import is local to keep
+    this module a leaf (see the module docstring).
 
     Args:
         view: The JSON-deserialized render view.
@@ -479,9 +483,9 @@ def _render_from_json(view: Mapping[str, object]) -> RenderInputs:
         The reconstructed :class:`RenderInputs`.
 
     Raises:
-        TypeError: If ``results`` (or one of its records) is malformed, or a
-            wrapped frame entry declares an unknown frame type; the message
-            names the offending key.
+        TypeError: If ``results`` or ``one_sided`` (or one of their records) is
+            malformed, or a wrapped frame entry declares an unknown frame type;
+            the message names the offending key.
     """
     from novomodelo_bridge.comparators.model import ResultComparison
 
@@ -493,32 +497,53 @@ def _render_from_json(view: Mapping[str, object]) -> RenderInputs:
             str_keyed = cast("dict[str, object]", value)
             raw[key] = {int(k): v for k, v in str_keyed.items()}
 
-    results_raw = raw.get("results", [])
-    if not isinstance(results_raw, list):
-        type_name = type(results_raw).__name__
-        msg = f"render key 'results' must be a list, got {type_name}"
-        raise TypeError(msg)
-
-    results: list[ResultComparison] = []
-    for record in results_raw:
-        if not isinstance(record, dict):
-            type_name = type(record).__name__
-            msg = f"render key 'results' record must be a dict, got {type_name}"
-            raise TypeError(msg)
-        try:
-            # record is dict[str, object]; ty can't narrow each value to its
-            # field's tighter type without a per-field cast.
-            results.append(
-                ResultComparison(**cast("dict[str, object]", record))  # ty: ignore[invalid-argument-type]
-            )
-        except TypeError as exc:
-            msg = f"render key 'results' has a malformed record: {exc}"
-            raise TypeError(msg) from exc
-    raw["results"] = results
+    raw["results"] = _records(raw, "results", ResultComparison)
+    raw["one_sided"] = _records(raw, "one_sided", _side_value)
 
     # raw is dict[str, object]; ty can't narrow each value to its field's
     # tighter type without a per-field cast.
     return RenderInputs(**raw)  # ty: ignore[invalid-argument-type]
+
+
+def _records[T](
+    raw: Mapping[str, object], key: str, build: Callable[..., T]
+) -> list[T]:
+    """The records listed under render *key*, each passed to *build* as keywords.
+
+    Raises:
+        TypeError: If the value is not a list, or a record is not a dict or is
+            refused by *build* with a ``TypeError``.
+    """
+    records = raw.get(key, [])
+    if not isinstance(records, list):
+        type_name = type(records).__name__
+        msg = f"render key {key!r} must be a list, got {type_name}"
+        raise TypeError(msg)
+
+    built: list[T] = []
+    for record in records:
+        try:
+            if not isinstance(record, dict):
+                type_name = type(record).__name__
+                msg = f"a record must be a dict, got {type_name}"
+                raise TypeError(msg)
+            built.append(build(**record))
+        except TypeError as exc:
+            msg = f"render key {key!r} has a malformed record: {exc}"
+            raise TypeError(msg) from exc
+    return built
+
+
+def _side_value(**record: object) -> SideValue:
+    from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
+    from novomodelo_bridge.comparators.model import SideValue
+
+    # record values are object; ty can't narrow each one to its field's type.
+    value = SideValue(**record)  # ty: ignore[invalid-argument-type]
+    if value.side not in (REFERENCE, COMPARED):
+        msg = f"side must be {REFERENCE!r} or {COMPARED!r}, got {value.side!r}"
+        raise TypeError(msg)
+    return value
 
 
 def _build_polars_frame(records: list[object], columns: dict) -> pl.DataFrame:

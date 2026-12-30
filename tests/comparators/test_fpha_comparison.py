@@ -819,3 +819,158 @@ def test_fpha_slice_chart_embeds_each_plant_with_fit_inputs() -> None:
     assert "No operating-point comparison" in fpha_slice_chart(
         slices.clear(), fit_inputs, _split_frame([])
     )
+
+
+def _one_sided_metrics() -> pl.DataFrame:
+    """Two paired plants and one the reference alone has, with 12 planes."""
+    paired = _fpha_metrics([0.01, 0.12])
+    lone = pl.DataFrame(
+        {
+            "novomodelo_id": [7],
+            "plant_name": ["LONE"],
+            "stage": [0],
+            "n_planes_newave": [12],
+            "n_planes_novomodelo": [None],
+            "n_v": [1],
+            "nmae": [None],
+            "bias": [None],
+            "max_abs_dev": [None],
+            "gh_max_ratio": [None],
+        },
+        schema=paired.schema,
+    )
+    return pl.concat(
+        [
+            paired.with_columns(side=pl.lit(None, pl.Utf8)),
+            lone.with_columns(side=pl.lit("reference")),
+        ]
+    )
+
+
+def test_fpha_metrics_table_one_sided_plant_is_listed_last_and_not_counted() -> None:
+    from novomodelo_bridge.comparators.analyze import fpha_metric_summary
+    from novomodelo_bridge.comparators.charts import fpha_metrics_table
+
+    metrics = _one_sided_metrics()
+    summary = fpha_metric_summary(metrics)
+    assert summary.filter(pl.col("plant_name") == "LONE")["side"].to_list() == [
+        "reference"
+    ]
+
+    html = fpha_metrics_table(metrics)
+
+    shown, full = html.split('<details class="fold">')
+    assert (
+        "1 of 2 plants fit NEWAVE's surface within 5% NMAE at every stage; the one "
+        "beyond it is listed below. 1 plant on one side only is listed in the full "
+        "table."
+    ) in shown
+    assert "LONE" not in shown and "A dash is" not in shown
+    assert "<summary>All 3 plants</summary>" in full
+    assert "A dash is a value the plant does not have" in full
+    lone_row = full[full.index("LONE") :]
+    assert "<td>12/—</td>" in lone_row
+    assert lone_row.count('title="Not in Novomodelo"') == 4
+    assert html.count("Not in Novomodelo") == 8  # title and aria-label of each
+
+
+def test_fpha_metrics_table_one_sided_plants_alone_have_no_count() -> None:
+    from novomodelo_bridge.comparators.charts import fpha_metrics_table
+
+    html = fpha_metrics_table(_one_sided_metrics().tail(1))
+
+    assert html.startswith("<table")
+    assert "fold-summary" not in html
+    assert "LONE" in html
+
+
+def test_fpha_metrics_table_without_a_lone_plant_has_no_side() -> None:
+    from novomodelo_bridge.comparators.analyze import fpha_metric_summary
+    from novomodelo_bridge.comparators.charts import fpha_metrics_table
+
+    metrics = _fpha_metrics([0.01, 0.12])
+
+    assert fpha_metric_summary(metrics).columns == [
+        "novomodelo_id",
+        "plant_name",
+        "n_v",
+        "planes_nw",
+        "planes_cb",
+        "mean_nmae",
+        "worst_nmae",
+        "mean_bias",
+        "ghr_min",
+        "ghr_max",
+    ]
+    html = fpha_metrics_table(metrics)
+    assert fpha_metrics_table(metrics.with_columns(side=pl.lit(None, pl.Utf8))) == html
+    assert "Not in" not in html and "A dash is" not in html
+
+
+def _sided_split(*sides: str | None) -> pl.DataFrame:
+    """One split row per side given; a lone row holds its own side's values."""
+    own = {
+        "reference": {"gh_source_mw": 120.0, "rho_source": 0.75},
+        "compared": {"rho_novomodelo": 0.65},
+    }
+    fit = {"reference": "fit_error_source", "compared": "fit_error_novomodelo"}
+    paired = {
+        "tie_share": 0.0,
+        "q_source_m3s": 10.0,
+        "gh_source_mw": 9.0,
+        "rho_source": 0.9,
+        "rho_novomodelo": 0.8,
+        "d_total": -0.1,
+    }
+    return _split_frame(
+        [
+            {"novomodelo_id": i, "plant_name": f"P{i}", "stage": 0}
+            | (paired if side is None else {**own[side], fit[side]: 0.02})
+            for i, side in enumerate(sides)
+        ]
+    ).with_columns(side=pl.Series("side", list(sides), dtype=pl.Utf8))
+
+
+@pytest.mark.parametrize(
+    ("side", "absent", "missing", "shown"),
+    [
+        ("reference", "Novomodelo", 7, [">120.0<", ">0.750<", ">+2.00%<"]),
+        ("compared", "NEWAVE", 8, [">0.650<", ">+2.00%<"]),
+    ],
+)
+def test_fpha_split_table_one_sided_row_shows_its_values_alone(
+    side: str, absent: str, missing: int, shown: list[str]
+) -> None:
+    from novomodelo_bridge.comparators.charts import fpha_split_table
+
+    html = fpha_split_table(_sided_split(None, side))
+
+    rows = html.split("<tbody>")[1].split("</tr>")
+    assert "P0" in rows[0] and "Not in" not in rows[0]
+    assert rows[1].count(f'title="Not in {absent}"') == missing
+    assert all(value in rows[1] for value in shown)
+    assert "A dash is a value the plant does not have" in html
+
+
+def test_fpha_split_table_one_sided_note_needs_a_lone_row() -> None:
+    from novomodelo_bridge.comparators.charts import fpha_split_table
+
+    split = _sided_split(None)
+
+    html = fpha_split_table(split)
+
+    assert html == fpha_split_table(split.drop("side"))
+    assert "Not in" not in html and "A dash is" not in html
+
+
+@pytest.mark.parametrize("table", ["fpha_metrics_table", "fpha_split_table"])
+def test_fpha_tables_refuse_an_unknown_side(table: str) -> None:
+    from novomodelo_bridge.comparators import charts
+
+    frames = {
+        "fpha_metrics_table": _fpha_metrics([0.01]),
+        "fpha_split_table": _sided_split(None),
+    }
+
+    with pytest.raises(ValueError, match="unknown side 'both'"):
+        getattr(charts, table)(frames[table].with_columns(side=pl.lit("both")))

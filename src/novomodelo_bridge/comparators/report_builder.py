@@ -49,14 +49,21 @@ from novomodelo_bridge.comparators.charts import (
 from novomodelo_bridge.comparators.charts._shared import (
     _BAND_FILL,
     _BAND_LINE,
+    _GAP_TABLE_JS,
     _REAL_SUBMARKET_ORDER,
     _build_interactive_detail_html,
     _enrich_with_percentiles,
     _plant_gap_table,
     mark_transition,
+    one_sided_plant_table,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
-from novomodelo_bridge.comparators.charts.overview import study_horizon_parts
+from novomodelo_bridge.comparators.charts.overview import (
+    one_sided_overview_parts,
+    study_horizon_parts,
+)
+from novomodelo_bridge.comparators.charts.system import one_sided_bus_table
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.constraints import per_stage_bounds
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
@@ -70,6 +77,7 @@ from novomodelo_bridge.comparators.model import (
     ResultComparison,
     ResultsSummary,
     ResultVariableStats,
+    SideValue,
 )
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE, Band
 from novomodelo_bridge.core.compared_horizon import (
@@ -86,8 +94,9 @@ from novomodelo_bridge.novomodelo.plant_bounds import (
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
+    from novomodelo_bridge.comparators.code_alignment import Side
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
 
 
@@ -400,6 +409,9 @@ _NW_WITHDRAWAL_SLACK_VARS = (
 type _PlantKey = tuple[str, int]
 type _PlantComparisons = dict[str, dict[int, tuple[float, float]]]
 type _EntityStageIndex = dict[int, dict[str, dict[int, float]]]
+# (code, name, side) of a plant only one side has, and its variable -> stage -> value.
+type _SideKey = tuple[int, str, Side]
+type _SideValues = dict[str, dict[int, float]]
 
 
 @dataclass(frozen=True)
@@ -556,6 +568,79 @@ def _hydro_plant_entry(
     return entry
 
 
+def _one_sided_plants(
+    one_sided: Sequence[SideValue],
+    entity_type: str,
+    paired_codes: Collection[int],
+) -> dict[_SideKey, _SideValues]:
+    plants: dict[_SideKey, _SideValues] = {}
+    for v in one_sided:
+        if v.entity_type != entity_type:
+            continue
+        if v.entity_id in paired_codes:
+            msg = f"{entity_type} {v.entity_id} is both paired and on one side"
+            raise ValueError(msg)
+        by_variable = plants.setdefault((v.entity_id, v.entity_name, v.side), {})
+        by_variable.setdefault(v.variable, {})[v.stage] = v.value
+    return plants
+
+
+def _one_sided_series(
+    values: _SideValues, variables: list[tuple[str, str]], side: Side
+) -> dict[str, list]:
+    present, absent = ("nw", "cb") if side == REFERENCE else ("cb", "nw")
+    series: dict[str, list] = {}
+    for var_key, _var_label in variables:
+        stage_data = values.get(var_key, {})
+        stages = sorted(stage_data)
+        series[f"{var_key}_stages"] = stages
+        series[f"{var_key}_{present}"] = [stage_data[s] for s in stages]
+        series[f"{var_key}_{absent}"] = []
+    return series
+
+
+def _one_sided_entries(
+    plants: dict[_SideKey, _SideValues],
+    variables: list[tuple[str, str]],
+    novomodelo_only: list[tuple[str, str]],
+    novomodelo_series: _EntityStageIndex,
+    bounds: _EntityStageIndex,
+    bound_columns: Mapping[str, tuple[str, str]],
+) -> dict[str, dict]:
+    """The ``js_plants`` entries of the plants only one side has.
+
+    The case's own series and bounds reach a compared-side plant only: a
+    reference-side plant has no id in the case, so its ``novomodelo_id`` is -1.
+    """
+    entries: dict[str, dict] = {}
+    for (code, name, side), values in sorted(plants.items()):
+        novomodelo_id = code if side == COMPARED else -1
+        entry: dict = {
+            "name": name,
+            "code": code,
+            "novomodelo_id": novomodelo_id,
+            "side": side,
+        }
+        entry.update(_one_sided_series(values, variables, side))
+        entry.update(
+            _novomodelo_only_series(
+                novomodelo_only, novomodelo_series.get(novomodelo_id, {}), {}
+            )
+        )
+        entry.update(_bound_lines(entry, bounds.get(novomodelo_id, {}), bound_columns))
+        entries[f"{code}_{name}"] = entry
+    return entries
+
+
+def _plant_tables(gap_table: str, one_sided_table: str) -> str:
+    """The tables above a detail tab's dropdown. The gap table carries the
+    row-click script; without one it is added for the one-sided table."""
+    if one_sided_table and not gap_table:
+        one_sided_table += f"<script>{_GAP_TABLE_JS}</script>"
+    tables = gap_table + one_sided_table
+    return f'<div style="margin-bottom:32px">{tables}</div>' if tables else ""
+
+
 def build_hydro_detail_tab(
     results: list[ResultComparison],
     pct_df: pl.DataFrame | None = None,
@@ -568,6 +653,7 @@ def build_hydro_detail_tab(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
     """Build interactive per-plant hydro detail with JS dropdown.
 
@@ -599,9 +685,13 @@ def build_hydro_detail_tab(
     variables it carries from it (averaged over the points that are not ties)
     and says so in its caption; the charts keep every point. *tolerance* sets
     the bands of that table.
+
+    Each hydro plant of *one_sided* joins the dropdown with its own side's
+    series and stays out of the gap table.
     """
     plants, novomodelo_ids = _group_plant_results(results, "hydro")
-    if not plants:
+    lone = _one_sided_plants(one_sided, "hydro", novomodelo_ids.values())
+    if not plants and not lone:
         return "<p>No hydro data available.</p>"
 
     novomodelo_series = _index_by_entity_stage(
@@ -623,6 +713,16 @@ def build_hydro_detail_tab(
         js_plants[f"{nw_code}_{name}"] = _hydro_plant_entry(
             name, nw_code, cid, var_data, overlays, hydro_vars, novomodelo_only
         )
+    js_plants.update(
+        _one_sided_entries(
+            lone,
+            hydro_vars,
+            novomodelo_only,
+            overlays.novomodelo_series,
+            overlays.bounds,
+            HYDRO_BOUND_COLUMNS,
+        )
+    )
 
     all_vars = hydro_vars + novomodelo_only
     _enrich_with_percentiles(js_plants, all_vars, pct_df)
@@ -662,9 +762,10 @@ def build_hydro_detail_tab(
         transition=transition,
         optional=frozenset(key for key, _ in added),
     )
-    if summary_table:
-        summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
-    return summary_table + detail_html
+    lone_table = one_sided_plant_table(
+        list(lone), "hydro", "hydro", reference_label, names=names
+    )
+    return _plant_tables(summary_table, lone_table) + detail_html
 
 
 def build_thermal_detail_tab(
@@ -677,6 +778,7 @@ def build_thermal_detail_tab(
     transition: ComparedHorizon | None = None,
     novomodelo_thermal: pl.DataFrame | None = None,
     novomodelo_thermal_bounds: pl.DataFrame | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
     """Build interactive per-plant thermal detail with JS dropdown; *tolerance*
     sets the bands of its per-plant gap table, which keeps Generation only.
@@ -691,9 +793,13 @@ def build_thermal_detail_tab(
     source-model line. Each is drawn only when *novomodelo_thermal* has a
     non-null value of it for some plant, and a plant without one has the chart
     cleared.
+
+    Each thermal plant of *one_sided* joins the dropdown with its own side's
+    series and stays out of the gap table.
     """
     plants, novomodelo_ids = _group_plant_results(results, "thermal")
-    if not plants:
+    lone = _one_sided_plants(one_sided, "thermal", novomodelo_ids.values())
+    if not plants and not lone:
         return "<p>No thermal data available.</p>"
 
     thermal_vars = [("generation_mw", "Generation (MW)")]
@@ -723,6 +829,16 @@ def build_thermal_detail_tab(
             )
         )
         js_plants[pid] = entry
+    js_plants.update(
+        _one_sided_entries(
+            lone,
+            thermal_vars,
+            added,
+            novomodelo_series,
+            bounds,
+            THERMAL_BOUND_COLUMNS,
+        )
+    )
 
     detail_vars = thermal_vars + added
     _enrich_with_percentiles(js_plants, detail_vars, pct_df)
@@ -746,9 +862,10 @@ def build_thermal_detail_tab(
         transition=transition,
         optional=frozenset(key for key, _ in added),
     )
-    if summary_table:
-        summary_table = f'<div style="margin-bottom:32px">{summary_table}</div>'
-    return summary_table + detail_html
+    lone_table = one_sided_plant_table(
+        list(lone), "thermal", "thermal", reference_label, names=names
+    )
+    return _plant_tables(summary_table, lone_table) + detail_html
 
 
 def _full_width_chart(chart_html: str) -> str:
@@ -772,6 +889,7 @@ def _build_overview_tab(
     cb_conv = dataset.render.novomodelo_convergence
     parts = [
         *study_horizon_parts(transition, reference_label, names=names),
+        *one_sided_overview_parts(dataset.render.one_sided),
         overview_metrics(
             summary, nw_costs, novomodelo_costs, reference_label, names=names
         ),
@@ -871,6 +989,12 @@ def _build_system_tab(
 ) -> str:
     results = dataset.render.results
     bus_pct = dataset.render.bus
+    lone_buses = {
+        (v.entity_id, v.entity_name, v.side)
+        for v in dataset.render.one_sided
+        if v.entity_type == "bus"
+    }
+    bus_table = one_sided_bus_table(list(lone_buses), reference_label, names=names)
     return "\n".join(
         [
             section_title("Spot Price by Bus"),
@@ -883,6 +1007,7 @@ def _build_system_tab(
                     reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             ),
             section_title("Deficit"),
@@ -895,6 +1020,7 @@ def _build_system_tab(
                     reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             ),
             section_title("Net Import by Bus"),
@@ -907,8 +1033,10 @@ def _build_system_tab(
                     reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             ),
+            *([bus_table] if bus_table else []),
         ]
     )
 
@@ -917,7 +1045,6 @@ def _system_energy_charts(
     dataset: ComparisonDataset,
     earm_title: str,
     ena_title: str,
-    matched_ids: set[int] | None,
     reference_label: str,
     *,
     names: ChartNames,
@@ -942,7 +1069,6 @@ def _system_energy_charts(
                 nw_variable="EARMF",
                 nw_factor=MEAN_MONTH_HOURS,
                 nw_offset=nw_offset,
-                matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
                 transition=transition,
@@ -959,7 +1085,6 @@ def _system_energy_charts(
                 nw_variable="ENA",
                 nw_factor=1.0,
                 nw_offset=nw_offset,
-                matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
                 transition=transition,
@@ -1000,7 +1125,6 @@ def _build_balance_tab(
                     "System Stored Energy" + names.tag(names.stored_energy_code),
                     "System Natural Inflow Energy"
                     + names.tag(names.inflow_energy_code),
-                    None,
                     reference_label,
                     names=names,
                     transition=transition,
@@ -1066,6 +1190,7 @@ def _build_network_tab(
                     reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             ),
         ]
@@ -1116,7 +1241,6 @@ def _build_constraints_tab(
 
 def _hydro_slack_sections(
     dataset: ComparisonDataset,
-    matched_ids: set[int] | None,
     reference_label: str,
     *,
     names: ChartNames,
@@ -1155,10 +1279,10 @@ def _hydro_slack_sections(
                     hydro_pct,
                     dataset.render.novomodelo_hydro_meta,
                     dataset.render.novomodelo_bus_meta,
-                    matched_ids=matched_ids,
                     reference_label=reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             )
         )
@@ -1172,7 +1296,6 @@ def _hydro_slack_sections(
                 var,
                 slack_title,
                 hydro_pct,
-                matched_ids=matched_ids,
                 reference_label=reference_label,
                 names=names,
                 transition=transition,
@@ -1193,7 +1316,6 @@ def _build_hydro_operation_tab(
 ) -> str:
     results = dataset.render.results
     hydro_pct = dataset.render.hydro
-    matched_ids = {r.novomodelo_id for r in results if r.entity_type == "hydro"} or None
 
     hydro_parts: list[str] = []
     for var, title in [
@@ -1217,6 +1339,7 @@ def _build_hydro_operation_tab(
                     reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             )
         )
@@ -1228,7 +1351,6 @@ def _build_hydro_operation_tab(
                 dataset,
                 "Stored Energy" + names.tag(names.stored_energy_code),
                 "Natural Inflow Energy" + names.tag(names.inflow_energy_code),
-                matched_ids,
                 reference_label,
                 names=names,
                 transition=transition,
@@ -1260,6 +1382,7 @@ def _build_hydro_operation_tab(
                     reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             )
         )
@@ -1268,7 +1391,6 @@ def _build_hydro_operation_tab(
     hydro_parts.extend(
         _hydro_slack_sections(
             dataset,
-            matched_ids,
             reference_label,
             names=names,
             transition=transition,
@@ -1294,6 +1416,7 @@ def _build_thermal_operation_tab(
                     reference_label,
                     names=names,
                     transition=transition,
+                    one_sided=dataset.render.one_sided,
                 )
             ),
         ]
@@ -1575,6 +1698,7 @@ def build_comparison_tabs(
             tolerance=tolerance,
             names=names,
             transition=transition,
+            one_sided=dataset.render.one_sided,
         ),
         "tab-thermal": _build_thermal_operation_tab(
             dataset, reference_label, names=names, transition=transition
@@ -1588,6 +1712,7 @@ def build_comparison_tabs(
             transition=transition,
             novomodelo_thermal=dataset.render.novomodelo_thermal_means,
             novomodelo_thermal_bounds=dataset.render.novomodelo_thermal_bounds,
+            one_sided=dataset.render.one_sided,
         ),
         "tab-productivity": _build_productivity_tab(
             dataset, reference_label, names=names, transition=transition

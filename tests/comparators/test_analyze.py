@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from novomodelo_bridge.comparators.analyze import (
     aggregate_percentile_band,
@@ -25,6 +27,7 @@ from novomodelo_bridge.comparators.analyze import (
     results_footer_counts,
     spillage_lookups,
     summary_frame_from_results,
+    tidy_from_one_sided,
     tidy_from_results,
     tidy_percentiles_from_percentile_data,
     tidy_results_dataset,
@@ -39,6 +42,7 @@ from novomodelo_bridge.comparators.dataset import (
 from novomodelo_bridge.comparators.model import (
     PercentileData,
     ResultComparison,
+    SideValue,
     build_results_summary,
 )
 from novomodelo_bridge.comparators.verdict import (
@@ -48,6 +52,9 @@ from novomodelo_bridge.comparators.verdict import (
 from novomodelo_bridge.core import agreement
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.pandas_utils import as_float
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.comparators.code_alignment import Side
 
 
 def _make_results() -> list[ResultComparison]:
@@ -590,7 +597,7 @@ def test_aggregate_percentile_band_sums_across_entities() -> None:
             "storage_final_hm3_p90": [100.0, 200.0, 105.0, 205.0],
         }
     )
-    p10, p90 = aggregate_percentile_band(pct, "storage_final_hm3", [1, 2], None)
+    p10, p90 = aggregate_percentile_band(pct, "storage_final_hm3", [1, 2])
     assert p10 == [240.0, 250.0]
     assert p90 == [300.0, 310.0]
 
@@ -604,16 +611,13 @@ def test_aggregate_percentile_band_missing_column_returns_empty() -> None:
             "storage_final_hm3_p90": [100.0, 200.0],
         }
     )
-    assert aggregate_percentile_band(pct, "storage_final_hm3", [1], None) == ([], [])
+    assert aggregate_percentile_band(pct, "storage_final_hm3", [1]) == ([], [])
 
 
 def test_aggregate_percentile_band_none_returns_empty() -> None:
-    assert aggregate_percentile_band(None, "storage_final_hm3", [1, 2], None) == (
-        [],
-        [],
-    )
+    assert aggregate_percentile_band(None, "storage_final_hm3", [1, 2]) == ([], [])
     empty = pl.DataFrame()
-    assert aggregate_percentile_band(empty, "storage_final_hm3", [1], None) == ([], [])
+    assert aggregate_percentile_band(empty, "storage_final_hm3", [1]) == ([], [])
 
 
 def test_aggregate_percentile_band_missing_stage_defaults_to_zero() -> None:
@@ -626,12 +630,12 @@ def test_aggregate_percentile_band_missing_stage_defaults_to_zero() -> None:
         }
     )
     # stage 3 is absent from the frame -> 0.0, not a KeyError.
-    p10, p90 = aggregate_percentile_band(pct, "v", [1, 3], None)
+    p10, p90 = aggregate_percentile_band(pct, "v", [1, 3])
     assert p10 == [10.0, 0.0]
     assert p90 == [20.0, 0.0]
 
 
-def test_aggregate_percentile_band_filters_entity_ids() -> None:
+def test_aggregate_percentile_band_sums_every_entity() -> None:
     pct = pl.DataFrame(
         {
             "entity_id": [0, 1],
@@ -640,10 +644,9 @@ def test_aggregate_percentile_band_filters_entity_ids() -> None:
             "v_p90": [100.0, 200.0],
         }
     )
-    # keep only entity 1.
-    p10, p90 = aggregate_percentile_band(pct, "v", [1], {1})
-    assert p10 == [160.0]
-    assert p90 == [200.0]
+    p10, p90 = aggregate_percentile_band(pct, "v", [1])
+    assert p10 == [240.0]
+    assert p90 == [300.0]
 
 
 def test_per_stage_sum_from_results_filters_entity_type_and_variable() -> None:
@@ -666,12 +669,11 @@ def test_per_stage_sum_from_results_filters_entity_type_and_variable() -> None:
             rel_diff=None,
         ),
     ]
-    nw, cb, matched = per_stage_sum_from_results(results, "hydro", "storage_final_hm3")
+    nw, cb = per_stage_sum_from_results(results, "hydro", "storage_final_hm3")
     # newave_value = stage*100 + novomodelo_id; novomodelo_value = that - 5.
     # stage 1: entities 0,1 -> 100 + 101 = 201; stage 2: entity 0 -> 200.
     assert nw == {1: 100.0 + 101.0, 2: 200.0}
     assert cb == {1: 95.0 + 96.0, 2: 195.0}
-    assert matched == {0, 1}
 
 
 def test_per_stage_sum_from_results_empty_variable_matches_all() -> None:
@@ -701,18 +703,69 @@ def test_per_stage_sum_from_results_empty_variable_matches_all() -> None:
             rel_diff=None,
         ),
     ]
-    nw, cb, matched = per_stage_sum_from_results(results, "thermal", "")
+    nw, cb = per_stage_sum_from_results(results, "thermal", "")
     assert nw == {1: 51.0}
     assert cb == {1: 46.0}
-    assert matched == {5, 6}
 
 
 def test_per_stage_sum_from_results_no_match_returns_empty() -> None:
     results = [_band_result(stage=1, novomodelo_id=0, var="v")]
-    nw, cb, matched = per_stage_sum_from_results(results, "bus", "v")
+    nw, cb = per_stage_sum_from_results(results, "bus", "v")
     assert nw == {}
     assert cb == {}
-    assert matched == set()
+
+
+def _one_sided_value(
+    side: Side,
+    code: int,
+    value: float,
+    *,
+    entity_type: str = "hydro",
+    variable: str = "generation_mw",
+    bus: int | None = None,
+    stage: int = 0,
+) -> SideValue:
+    return SideValue(
+        entity_type, code, f"H{code}", stage, variable, side, value, bus=bus
+    )
+
+
+def test_per_stage_sum_from_results_adds_each_one_sided_value_to_its_side() -> None:
+    results = [_hydro_row(1, 0, "generation_mw", 10.0, 11.0)]
+    one_sided = [
+        _one_sided_value("reference", 3, 5.0),
+        _one_sided_value("compared", 7, 2.0),
+    ]
+
+    sums = per_stage_sum_from_results(results, "hydro", "generation_mw", one_sided)
+
+    assert sums == ({0: 15.0}, {0: 13.0})
+
+
+def test_per_stage_sum_from_results_filters_one_sided_as_it_filters_pairs() -> None:
+    results = [_hydro_row(1, 0, "generation_mw", 10.0, 11.0)]
+    one_sided = [
+        _one_sided_value("reference", 3, 5.0, variable="spillage_m3s"),
+        _one_sided_value("compared", 7, 2.0, entity_type="thermal"),
+    ]
+
+    assert per_stage_sum_from_results(results, "hydro", "generation_mw", one_sided) == (
+        {0: 10.0},
+        {0: 11.0},
+    )
+    assert per_stage_sum_from_results(results, "hydro", "", one_sided) == (
+        {0: 15.0},
+        {0: 11.0},
+    )
+
+
+def test_per_stage_sum_from_results_sums_one_sided_values_without_any_pair() -> None:
+    one_sided = [_one_sided_value("compared", 7, 2.0, stage=4)]
+
+    assert per_stage_sum_from_results([], "hydro", "generation_mw", one_sided) == (
+        {},
+        {4: 2.0},
+    )
 
 
 def test_per_stage_sum_from_frame_sums_each_stage_in_order() -> None:
@@ -723,13 +776,13 @@ def test_per_stage_sum_from_frame_sums_each_stage_in_order() -> None:
             "turbined_m3s": [10.0, 20.0, 30.0, 40.0],
         }
     )
-    out = per_stage_sum_from_frame(df, "turbined_m3s", None)
+    out = per_stage_sum_from_frame(df, "turbined_m3s")
     # sorted by stage_id.
     assert list(out.keys()) == [1, 2]
     assert out == {1: 70.0, 2: 30.0}
 
 
-def test_per_stage_sum_from_frame_filters_matched_ids() -> None:
+def test_per_stage_sum_from_frame_sums_every_entity() -> None:
     df = pl.DataFrame(
         {
             "entity_id": [0, 1],
@@ -737,15 +790,15 @@ def test_per_stage_sum_from_frame_filters_matched_ids() -> None:
             "turbined_m3s": [30.0, 40.0],
         }
     )
-    assert per_stage_sum_from_frame(df, "turbined_m3s", {1}) == {1: 40.0}
+    assert per_stage_sum_from_frame(df, "turbined_m3s") == {1: 70.0}
 
 
 def test_per_stage_sum_from_frame_empty_returns_empty() -> None:
-    assert per_stage_sum_from_frame(None, "turbined_m3s", None) == {}
-    assert per_stage_sum_from_frame(pl.DataFrame(), "turbined_m3s", None) == {}
+    assert per_stage_sum_from_frame(None, "turbined_m3s") == {}
+    assert per_stage_sum_from_frame(pl.DataFrame(), "turbined_m3s") == {}
     # frame present but column absent.
     df = pl.DataFrame({"entity_id": [0], "stage_id": [1], "other": [1.0]})
-    assert per_stage_sum_from_frame(df, "turbined_m3s", None) == {}
+    assert per_stage_sum_from_frame(df, "turbined_m3s") == {}
 
 
 # ---------------------------------------------------------------------------
@@ -921,7 +974,7 @@ def test_per_bus_sums_from_frame_buckets_and_skips_fictitious() -> None:
     }
 
     out = per_bus_sums_from_frame(
-        df, "water_withdrawal_violation_pos_m3s", {0, 1, 2}, hydro_meta, bus_meta
+        df, "water_withdrawal_violation_pos_m3s", hydro_meta, bus_meta
     )
 
     assert set(out) == {"SUDESTE"}
@@ -949,7 +1002,7 @@ def test_per_bus_sums_from_frame_excludes_multi_bus_plant() -> None:
 
     with dx.collect() as collected:
         out = per_bus_sums_from_frame(
-            df, "water_withdrawal_violation_pos_m3s", {0, 9}, hydro_meta, bus_meta
+            df, "water_withdrawal_violation_pos_m3s", hydro_meta, bus_meta
         )
 
     assert out["SUDESTE"]["sum"] == {1: 5.0}
@@ -961,9 +1014,9 @@ def test_per_bus_sums_from_frame_excludes_multi_bus_plant() -> None:
 def test_per_bus_sums_from_frame_empty_or_missing_column_returns_empty() -> None:
     hydro_meta: dict[int, dict[str, object]] = {0: {"bus_ids": {100}}}
     bus_meta: dict[int, dict[str, object]] = {100: {"name": "SUDESTE"}}
-    assert per_bus_sums_from_frame(None, "v", None, hydro_meta, bus_meta) == {}
+    assert per_bus_sums_from_frame(None, "v", hydro_meta, bus_meta) == {}
     df = pl.DataFrame({"entity_id": [0], "stage_id": [1], "other": [1.0]})
-    assert per_bus_sums_from_frame(df, "v", None, hydro_meta, bus_meta) == {}
+    assert per_bus_sums_from_frame(df, "v", hydro_meta, bus_meta) == {}
 
 
 def test_per_bus_sums_from_results_empty_hydro_meta_diagnoses_map_empty() -> None:
@@ -1017,6 +1070,147 @@ def test_per_bus_sums_from_results_dedupes_repeated_ambiguity_diagnostic() -> No
             results, "storage_final_hm3", other_hydro_meta, bus_meta
         )
     assert any(d.code == "hydro-multi-bus-ambiguous" for d in collected_other)
+
+
+class TestPerBusOneSided:
+    _VAR = "water_withdrawal_violation_pos_m3s"
+    _HYDRO_META: dict[int, dict[str, object]] = {
+        1: {"bus_ids": {1}},
+        7: {"bus_ids": {1}},
+    }
+    _BUS_META: dict[int, dict[str, object]] = {
+        1: {"name": "SUDESTE", "has_load": True},
+        2: {"name": "Sul", "has_load": True},
+        9: {"name": "NOFICT1", "has_load": False},
+    }
+
+    def _frame(self, *entity_ids: int) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "entity_id": list(entity_ids),
+                "stage_id": [0] * len(entity_ids),
+                self._VAR: [10.0 * e for e in entity_ids],
+            }
+        )
+
+    def test_a_reference_only_plant_adds_to_the_reference_at_its_own_bus(
+        self,
+    ) -> None:
+        out = per_bus_sums_from_results(
+            [_hydro_row(1, 0, "generation_mw", 10.0, 11.0)],
+            "generation_mw",
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("reference", 3, 5.0, bus=1)],
+        )
+
+        assert out == {
+            "SUDESTE": {"nw": {0: 15.0}, "cb": {0: 11.0}, "ids": {1, 3}},
+        }
+
+    def test_a_compared_only_plant_adds_to_the_compared_side_at_its_own_bus(
+        self,
+    ) -> None:
+        out = per_bus_sums_from_results(
+            [],
+            "generation_mw",
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("compared", 4, 2.0, bus=2)],
+        )
+
+        assert out == {"SUL": {"nw": {0: 0.0}, "cb": {0: 2.0}, "ids": {4}}}
+
+    @pytest.mark.parametrize("bus", [None, 9])
+    def test_a_plant_with_no_real_bus_reaches_none(self, bus: int | None) -> None:
+        out = per_bus_sums_from_results(
+            [],
+            "generation_mw",
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("reference", 3, 5.0, bus=bus)],
+        )
+
+        assert out == {}
+
+    def test_a_bus_outside_the_metadata_is_named_by_its_code(self) -> None:
+        out = per_bus_sums_from_results(
+            [],
+            "generation_mw",
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("reference", 3, 5.0, bus=42)],
+        )
+
+        assert list(out) == ["42"]
+
+    def test_only_hydro_values_of_the_variable_are_added(self) -> None:
+        out = per_bus_sums_from_results(
+            [],
+            "generation_mw",
+            self._HYDRO_META,
+            self._BUS_META,
+            [
+                _one_sided_value("reference", 3, 5.0, bus=1, entity_type="thermal"),
+                _one_sided_value("reference", 4, 6.0, bus=1, variable="spillage_m3s"),
+            ],
+        )
+
+        assert out == {}
+
+    def test_the_frame_sum_takes_every_entity_of_the_frame(self) -> None:
+        out = per_bus_sums_from_frame(
+            self._frame(1, 7), self._VAR, self._HYDRO_META, self._BUS_META
+        )
+
+        assert out == {"SUDESTE": {"sum": {0: 80.0}, "ids": {1, 7}}}
+
+    def test_a_plant_in_the_frame_and_one_sided_counts_once(self) -> None:
+        out = per_bus_sums_from_frame(
+            self._frame(1, 7),
+            self._VAR,
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("compared", 7, 70.0, variable=self._VAR, bus=2)],
+        )
+
+        assert out == {
+            "SUDESTE": {"sum": {0: 10.0}, "ids": {1}},
+            "SUL": {"sum": {0: 70.0}, "ids": {7}},
+        }
+
+    def test_a_one_sided_plant_absent_from_the_frame_is_added_to_it(self) -> None:
+        out = per_bus_sums_from_frame(
+            self._frame(1),
+            self._VAR,
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("reference", 3, 5.0, variable=self._VAR, bus=1)],
+        )
+
+        assert out == {"SUDESTE": {"sum": {0: 15.0}, "ids": {1, 3}}}
+
+    def test_one_sided_values_are_summed_when_the_frame_has_no_row(self) -> None:
+        out = per_bus_sums_from_frame(
+            self._frame(1).clear(),
+            self._VAR,
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("reference", 3, 5.0, variable=self._VAR, bus=1)],
+        )
+
+        assert out == {"SUDESTE": {"sum": {0: 5.0}, "ids": {3}}}
+
+    def test_a_one_sided_value_without_a_bus_leaves_the_frame_row(self) -> None:
+        out = per_bus_sums_from_frame(
+            self._frame(7),
+            self._VAR,
+            self._HYDRO_META,
+            self._BUS_META,
+            [_one_sided_value("compared", 7, 70.0, variable=self._VAR)],
+        )
+
+        assert out == {"SUDESTE": {"sum": {0: 70.0}, "ids": {7}}}
 
 
 def test_per_bus_band_from_pct_sums_across_bus_ids() -> None:
@@ -1219,7 +1413,7 @@ def test_novomodelo_sum_and_newave_sin_sums_both_sides() -> None:
     )
 
     novomodelo_by_stage, nw_by_stage = novomodelo_sum_and_newave_sin(
-        novomodelo_hydro, "stored_energy_final_mwh", nw_sin, "EARMF", 730.0, 1, None
+        novomodelo_hydro, "stored_energy_final_mwh", nw_sin, "EARMF", 730.0, 1
     )
 
     assert novomodelo_by_stage == {1: 2800.0, 2: 3000.0}
@@ -1238,7 +1432,7 @@ def test_novomodelo_sum_and_newave_sin_applies_factor_and_offset() -> None:
     )
 
     novomodelo_by_stage, nw_by_stage = novomodelo_sum_and_newave_sin(
-        novomodelo_hydro, "v", nw_sin, "EARMF", 2.0, 3, None
+        novomodelo_hydro, "v", nw_sin, "EARMF", 2.0, 3
     )
 
     assert novomodelo_by_stage == {5: 10.0}
@@ -1250,7 +1444,7 @@ def test_novomodelo_sum_and_newave_sin_applies_factor_and_offset() -> None:
 
 def test_novomodelo_sum_and_newave_sin_empty_returns_empty() -> None:
     empty = pl.DataFrame(schema={"entity_id": pl.Int64, "stage_id": pl.Int64})
-    assert novomodelo_sum_and_newave_sin(empty, "v", None, None, 1.0, 0, None) == (
+    assert novomodelo_sum_and_newave_sin(empty, "v", None, None, 1.0, 0) == (
         {},
         {},
     )
@@ -1258,12 +1452,10 @@ def test_novomodelo_sum_and_newave_sin_empty_returns_empty() -> None:
     novomodelo_hydro = pl.DataFrame({"entity_id": [0], "stage_id": [1], "v": [5.0]})
     # Missing variable column -> ({}, {}).
     assert novomodelo_sum_and_newave_sin(
-        novomodelo_hydro, "absent", None, None, 1.0, 0, None
+        novomodelo_hydro, "absent", None, None, 1.0, 0
     ) == ({}, {})
     # No nw_sin -> only Novomodelo side populated.
-    cb, nw = novomodelo_sum_and_newave_sin(
-        novomodelo_hydro, "v", None, "EARMF", 1.0, 0, None
-    )
+    cb, nw = novomodelo_sum_and_newave_sin(novomodelo_hydro, "v", None, "EARMF", 1.0, 0)
     assert cb == {1: 5.0}
     assert nw == {}
 
@@ -1771,3 +1963,114 @@ def test_summary_frame_gives_the_gap_without_ties_to_each_masked_variable() -> N
         ("hydro", "storage_hm3"): (pytest.approx(0.2), None),
         ("thermal", "generation_mw"): (None, None),
     }
+
+
+# -------------------------------------------------------------------
+# one-sided values
+# -------------------------------------------------------------------
+
+
+def _paired_hydro(code: int) -> list[ResultComparison]:
+    return [
+        ResultComparison(
+            entity_type="hydro",
+            entity_name="ITAIPU",
+            newave_code=code,
+            novomodelo_id=code,
+            stage=stage,
+            variable="storage_hm3",
+            newave_value=100.0,
+            novomodelo_value=110.0,
+            abs_diff=10.0,
+            rel_diff=0.1,
+        )
+        for stage in (0, 1)
+    ]
+
+
+def _paired_hydro_pct() -> PercentileData:
+    return PercentileData(
+        hydro=pl.DataFrame(
+            {
+                "entity_id": [1, 1],
+                "stage_id": [0, 1],
+                "storage_hm3_p10": [90.0, 91.0],
+                "storage_hm3_p50": [100.0, 101.0],
+                "storage_hm3_p90": [110.0, 111.0],
+            }
+        )
+    )
+
+
+_CAMARGOS = SideValue(
+    "hydro", 3, "CAMARGOS", 0, "storage_hm3", "reference", 12.5, bus=1
+)
+
+
+class TestOneSidedTidy:
+    def test_a_one_sided_value_adds_one_row_next_to_the_pairs(self) -> None:
+        results, pct = _paired_hydro(1), _paired_hydro_pct()
+
+        dataset = build_results_dataset(results, pct, 0.05, one_sided=[_CAMARGOS])
+
+        assert dataset.tidy.filter(pl.col("entity_id") == 3).rows() == [
+            ("hydro", 3, "CAMARGOS", -1, 0, -1, "storage_hm3", "newave", 12.5)
+        ]
+        assert_frame_equal(
+            dataset.tidy.filter(pl.col("entity_id") != 3),
+            build_results_dataset(results, pct, 0.05).tidy,
+        )
+        assert dataset.render.one_sided == [_CAMARGOS]
+
+    def test_a_compared_side_value_is_written_under_the_novomodelo_source(
+        self,
+    ) -> None:
+        value = SideValue("thermal", 7, "ANGRA", 2, "generation_mw", "compared", 5.0)
+
+        tidy = tidy_from_one_sided([value])
+
+        assert tidy.rows() == [
+            ("thermal", 7, "ANGRA", -1, 2, -1, "generation_mw", "novomodelo", 5.0)
+        ]
+
+    def test_summary_divergences_and_counts_read_only_the_pairs(self) -> None:
+        results, pct = _paired_hydro(1), _paired_hydro_pct()
+
+        one_sided = build_results_dataset(results, pct, 0.05, one_sided=[_CAMARGOS])
+        paired_only = build_results_dataset(results, pct, 0.05)
+
+        assert_frame_equal(one_sided.summary, paired_only.summary)
+        for key in ("top_divergences", "footer_counts"):
+            assert one_sided.metadata[key] == paired_only.metadata[key]
+
+    def test_no_one_sided_values_add_no_rows(self) -> None:
+        results, pct = _paired_hydro(1), _paired_hydro_pct()
+
+        empty = tidy_from_one_sided([])
+
+        assert empty.height == 0
+        assert dict(empty.schema) == {n: dtype() for n, dtype in TIDY_SCHEMA.items()}
+        assert_frame_equal(
+            tidy_results_dataset(results, pct, []),
+            pl.concat(
+                [
+                    tidy_from_results(results),
+                    tidy_percentiles_from_percentile_data(pct),
+                ]
+            ),
+        )
+
+    def test_an_entity_both_paired_and_on_one_side_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="hydro 3 is both paired and on one side"):
+            build_results_dataset(
+                _paired_hydro(3), PercentileData(), 0.05, one_sided=[_CAMARGOS]
+            )
+
+    def test_the_same_code_under_another_entity_type_is_not_refused(self) -> None:
+        thermal = SideValue("thermal", 1, "ANGRA", 0, "generation_mw", "compared", 5.0)
+
+        dataset = build_results_dataset(
+            _paired_hydro(1), PercentileData(), 0.05, one_sided=[thermal]
+        )
+
+        assert dataset.render.one_sided == [thermal]

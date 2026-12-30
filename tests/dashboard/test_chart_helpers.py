@@ -18,6 +18,7 @@ import pytest
 
 from novomodelo_bridge.comparators import charts as _cmp_charts
 from novomodelo_bridge.comparators import report_builder
+from novomodelo_bridge.comparators.charts._shared import _aggregate_percentile_traces
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
 from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_FLOW, TIED_NET_FLOW
 from novomodelo_bridge.dashboard.chart_helpers import (
@@ -939,6 +940,21 @@ def test_hydro_aggregate_chart_html_matches_golden(
     assert_html_golden(html, "hydro_aggregate_chart.html")
 
 
+def test_the_aggregate_percentile_band_sums_every_entity_of_the_frame() -> None:
+    pct = pl.DataFrame(
+        {
+            "entity_id": [1, 3, 7],
+            "stage_id": [0, 0, 0],
+            "generation_mw_p10": [1.0, 2.0, 4.0],
+            "generation_mw_p90": [10.0, 20.0, 40.0],
+        }
+    )
+
+    band, p10, p90 = _aggregate_percentile_traces(pct, "generation_mw", [0])
+
+    assert (p10["y"], p90["y"], band["y"]) == ([7.0], [70.0], [70.0, 7.0])
+
+
 def test_system_comparison_chart_html_matches_golden(
     parity_results: list[ResultComparison],
     bus_pct: pl.DataFrame,
@@ -1097,7 +1113,6 @@ def test_hydro_slack_per_bus_chart_html_matches_golden(
         slack_pct,
         per_bus_hydro_meta,
         per_bus_bus_meta,
-        {0, 1, 2},
     )
     assert_html_golden(html, "hydro_slack_per_bus_chart.html")
 
@@ -1165,7 +1180,6 @@ def test_hydro_slack_per_bus_chart_excludes_multi_bus_plant(
         None,
         two_bus_hydro_meta,
         two_bus_bus_meta,
-        {0, 9},
     )
     assert "SUDESTE" in html
     assert "SUL" not in html
@@ -1322,7 +1336,6 @@ def test_novomodelo_aggregate_chart_html_matches_golden(
         nw_variable="EARMF",
         nw_factor=730.0,
         nw_offset=1,
-        matched_ids=None,
     )
     assert_html_golden(html, "novomodelo_aggregate_chart.html")
 

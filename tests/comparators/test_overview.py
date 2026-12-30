@@ -1,5 +1,5 @@
-"""The Overview tab's study-horizon note: which options it states, in what order, and
-that it reads like the console."""
+"""The Overview tab's notes: the study-horizon note (which options it states, in what
+order, and that it reads like the console) and the one-sided entities line."""
 
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ import pytest
 from rich.console import Console
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
-from novomodelo_bridge.comparators.charts.overview import study_horizon_parts
+from novomodelo_bridge.comparators.charts.overview import (
+    one_sided_overview_parts,
+    study_horizon_parts,
+)
+from novomodelo_bridge.comparators.model import SideValue
 from novomodelo_bridge.comparators.report_builder import build_comparison_tabs
 from novomodelo_bridge.comparators.verdict import build_compare_verdict
 from novomodelo_bridge.core.compared_horizon import METADATA_KEY, ComparedHorizon
@@ -63,6 +67,52 @@ def _dataset(record: ComparedHorizon | None):
     if record is not None:
         dataset.metadata[METADATA_KEY] = record.to_dict()
     return dataset
+
+
+def _values(*entities: tuple[str, int]) -> list[SideValue]:
+    return [
+        SideValue(entity_type, code, f"E{code}", stage, "v", "reference", 1.0)
+        for entity_type, code in entities
+        for stage in (0, 1)
+    ]
+
+
+def _linked_tabs(links: list[str]) -> list[str]:
+    return [re.findall(r"showTab\('([a-z-]+)'", link)[0] for link in links]
+
+
+@pytest.mark.parametrize(
+    ("entities", "sentence", "tabs"),
+    [
+        (
+            [("hydro", 1), ("hydro", 2), ("hydro", 3), ("bus", 9)],
+            "3 hydro plants and 1 bus appear",
+            ["tab-hydro-detail", "tab-system"],
+        ),
+        (
+            [("thermal", 4)],
+            "1 thermal plant appears",
+            ["tab-thermal-detail"],
+        ),
+        (
+            [("line", 0), ("bus", 8), ("bus", 9), ("thermal", 4), ("hydro", 1)],
+            "1 hydro plant, 1 thermal plant, 2 buses and 1 line appear",
+            ["tab-hydro-detail", "tab-thermal-detail", "tab-system", "tab-network"],
+        ),
+    ],
+)
+def test_the_one_sided_line_counts_each_entity_and_links_its_tab(
+    entities: list[tuple[str, int]], sentence: str, tabs: list[str]
+) -> None:
+    line, *links = one_sided_overview_parts(_values(*entities))
+
+    assert line == _p(f"{sentence} on one side only (not covered by the verdict).")
+    assert _linked_tabs(links) == tabs
+
+
+def test_no_one_sided_entity_adds_no_line() -> None:
+    assert one_sided_overview_parts([]) == []
+    assert one_sided_overview_parts(_values(("generic_constraint", 1))) == []
 
 
 def test_no_record_adds_no_section() -> None:

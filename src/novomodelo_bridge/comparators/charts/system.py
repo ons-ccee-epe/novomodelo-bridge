@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
@@ -13,14 +15,19 @@ from novomodelo_bridge.comparators.charts._shared import (
     mark_transition,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE, Side
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
-from novomodelo_bridge.comparators.model import ResultComparison
-from novomodelo_bridge.core.agreement import SHARED_PLANT_NET_IMPORT
+from novomodelo_bridge.comparators.model import ResultComparison, SideValue
+from novomodelo_bridge.core.agreement import (
+    SHARED_PLANT_NET_IMPORT,
+    UNJUDGED_VARIANTS,
+)
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.core.pandas_utils import as_float
+from novomodelo_bridge.ui.html.document import escape_attr, escape_text
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
 
@@ -33,19 +40,18 @@ def system_comparison_chart(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
-    """Line chart comparing a system variable by stage with p10-p90 band."""
-    bus_data = [r for r in results if r.entity_type == "bus" and r.variable == variable]
-    if not bus_data:
+    """Line chart of a system variable, summed over every bus of each side by
+    stage, with the p10-p90 band."""
+    nw_by_stage, cb_by_stage = analyze.per_stage_sum_from_results(
+        results, "bus", variable, one_sided
+    )
+    if not nw_by_stage and not cb_by_stage:
         return f"<p>No {variable} data available.</p>"
 
-    nw_by_stage, cb_by_stage, matched_ids = analyze.per_stage_sum_from_results(
-        results, "bus", variable
-    )
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
-    traces = _aggregate_percentile_traces(
-        pct_df, variable, stages, matched_ids, names=names
-    )
+    traces = _aggregate_percentile_traces(pct_df, variable, stages, names=names)
     traces.extend(
         [
             {
@@ -99,7 +105,7 @@ def ree_energy_chart(
     if not ree_data:
         return f"<p>No {variable} data available.</p>"
 
-    nw_by_stage, cb_by_stage, _matched_ids = analyze.per_stage_sum_from_results(
+    nw_by_stage, cb_by_stage = analyze.per_stage_sum_from_results(
         results, "ree", variable
     )
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
@@ -150,22 +156,34 @@ def system_per_bus_chart(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
     """2x2 faceted per-bus chart with p10-p90 bands.
 
     Restricted to the real submarket buses (:data:`_REAL_SUBMARKET_ORDER`) so
     the grid is a clean 2x2 — fictitious/transhipment nodes are never faceted.
     A bus sharing a hydro plant with another bus is drawn from its own row,
-    labelled as such; the group's row is not faceted.
+    labelled as such; the group's row is not faceted. A bus only one side has
+    takes its name's panel, with that side's series alone, when no other bus
+    has the name.
     """
     buses, pct_by_eid = analyze.bus_groups_and_pct(results, variable, pct_df)
-    if not buses:
-        return f"<p>No {variable} data available.</p>"
     p10_col = f"{variable}_p10"
     p90_col = f"{variable}_p90"
 
+    bus_values = [v for v in one_sided if v.entity_type == "bus"]
+    holders: dict[str, set[tuple[Side, int]]] = {}
+    for v in bus_values:
+        holders.setdefault(v.entity_name.upper(), set()).add((v.side, v.entity_id))
+    shown = {variable, *UNJUDGED_VARIANTS.get(variable, ())}
+    lone: dict[str, list[SideValue]] = {}
+    for v in bus_values:
+        name = v.entity_name.upper()
+        if v.variable in shown and name not in buses and len(holders[name]) == 1:
+            lone.setdefault(name, []).append(v)
+
     # Real submarkets only, fixed order for a clean 2x2 (fictitious buses excluded).
-    ordered = [b for b in _REAL_SUBMARKET_ORDER if b in buses]
+    ordered = [b for b in _REAL_SUBMARKET_ORDER if b in buses or b in lone]
     if not ordered:
         return f"<p>No {variable} data available.</p>"
 
@@ -178,7 +196,6 @@ def system_per_bus_chart(
     first = True
 
     for idx, bus_name in enumerate(ordered):
-        rows_list = buses[bus_name]
         row_i = idx // ncols
         col_i = idx % ncols
         ax_idx = idx + 1
@@ -201,24 +218,37 @@ def system_per_bus_chart(
             "title": "Stage" if row_i == nrows - 1 else "",
             "anchor": ya,
         }
+        nw: list[float] | None
+        cb: list[float] | None
+        if bus_name in lone:
+            values = sorted(lone[bus_name], key=lambda v: v.stage)
+            side = values[0].side
+            label = reference_label if side == REFERENCE else names.candidate
+            title_text = f"{bus_name} (only in {label})"
+            stages = [v.stage for v in values]
+            series = [v.value for v in values]
+            nw = series if side == REFERENCE else None
+            cb = series if side == COMPARED else None
+            band_id = values[0].entity_id if side == COMPARED else None
+        else:
+            rows_sorted = sorted(buses[bus_name], key=lambda r: r.stage)
+            title_text = (
+                f"{bus_name} (shares a plant)"
+                if rows_sorted[0].variable == SHARED_PLANT_NET_IMPORT
+                else bus_name
+            )
+            stages = [r.stage for r in rows_sorted]
+            nw = [r.newave_value for r in rows_sorted]
+            cb = [r.novomodelo_value for r in rows_sorted]
+            band_id = rows_sorted[0].novomodelo_id
         layout[ya_key] = {
             "domain": [round(y0, 3), round(y1, 3)],
-            "title": (
-                f"{bus_name} (shares a plant)"
-                if rows_list and rows_list[0].variable == SHARED_PLANT_NET_IMPORT
-                else bus_name
-            ),
+            "title": title_text,
             "anchor": xa,
         }
 
-        rows_sorted = sorted(rows_list, key=lambda r: r.stage)
-        stages = [r.stage for r in rows_sorted]
-        nw = [r.newave_value for r in rows_sorted]
-        cb = [r.novomodelo_value for r in rows_sorted]
-
         # P10-P90 band for this bus.
-        novomodelo_id = rows_sorted[0].novomodelo_id if rows_sorted else None
-        bus_pct = pct_by_eid.get(novomodelo_id, {}) if novomodelo_id is not None else {}
+        bus_pct = pct_by_eid.get(band_id, {}) if band_id is not None else {}
         if bus_pct:
             p10 = [as_float(bus_pct.get(s, {}).get(p10_col, 0) or 0) for s in stages]
             p90 = [as_float(bus_pct.get(s, {}).get(p90_col, 0) or 0) for s in stages]
@@ -239,35 +269,76 @@ def system_per_bus_chart(
                 }
             )
 
-        traces.append(
-            {
-                "x": stages,
-                "y": nw,
-                "name": reference_label,
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
-                "xaxis": xa,
-                "yaxis": ya,
-                "legendgroup": "nw",
-                "showlegend": first,
-            }
-        )
-        traces.append(
-            {
-                "x": stages,
-                "y": cb,
-                "name": f"{names.candidate} Mean",
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NOVOMODELO, "width": 2},
-                "xaxis": xa,
-                "yaxis": ya,
-                "legendgroup": "cb",
-                "showlegend": first,
-            }
-        )
+        if nw is not None:
+            traces.append(
+                {
+                    "x": stages,
+                    "y": nw,
+                    "name": reference_label,
+                    "type": "scatter",
+                    "mode": "lines",
+                    "line": {"color": COLOR_NEWAVE, "width": 2},
+                    "xaxis": xa,
+                    "yaxis": ya,
+                    "legendgroup": "nw",
+                    "showlegend": first,
+                }
+            )
+        if cb is not None:
+            traces.append(
+                {
+                    "x": stages,
+                    "y": cb,
+                    "name": f"{names.candidate} Mean",
+                    "type": "scatter",
+                    "mode": "lines",
+                    "line": {"color": COLOR_NOVOMODELO, "width": 2},
+                    "xaxis": xa,
+                    "yaxis": ya,
+                    "legendgroup": "cb",
+                    "showlegend": first,
+                }
+            )
         first = False
+
+    # A one-sided panel lacks a side, so the first panel cannot hold the legend.
+    if lone:
+        listed: set[str] = set()
+        for trace in traces:
+            trace["showlegend"] = trace["legendgroup"] not in listed
+            listed.add(trace["legendgroup"])
 
     mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=nrows * 300 + 80)
+
+
+def one_sided_bus_table(
+    buses: Sequence[tuple[int, str, Side]],
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> str:
+    """Table of the ``(code, name, side)`` buses only one side has, ``""`` with
+    none.
+    """
+    if not buses:
+        return ""
+    only_in = {
+        REFERENCE: escape_text(f"Only in {reference_label}"),
+        COMPARED: escape_text(f"Only in {names.candidate}"),
+    }
+    rows = "".join(
+        f'<tr><td class="cb-num">{code}</td>'
+        f'<td class="cb-cat">{escape_attr(name)}</td>'
+        f'<td class="cb-cat">{only_in[side]}</td></tr>'
+        for code, name, side in sorted(buses, key=lambda b: (b[2] != REFERENCE, b[0]))
+    )
+    return (
+        '<table class="cost-breakdown-table one-sided-table" id="system-one-sided">'
+        "<caption>Buses on one side only"
+        ' <span class="cb-caption-note">— shown without comparison and left out '
+        "of the verdict</span></caption>"
+        '<thead><tr><th class="cb-num">Code</th><th class="cb-cat">Name</th>'
+        '<th class="cb-cat">Side</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table>"
+    )

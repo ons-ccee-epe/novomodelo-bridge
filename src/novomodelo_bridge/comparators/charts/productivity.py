@@ -5,10 +5,17 @@ from __future__ import annotations
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
-from novomodelo_bridge.comparators.charts._shared import _build_interactive_detail_html
+from novomodelo_bridge.comparators.charts._shared import (
+    _ONE_SIDED_CAPTION_NOTE,
+    _absent_side_label,
+    _build_interactive_detail_html,
+    missing_side_cell,
+)
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.html_report import COLOR_NOVOMODELO
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
+from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.ui.html.document import escape_text, folded_table
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
@@ -219,6 +226,9 @@ def productivity_blocks_table(
     left border, so the 2-by-2 (3-by-3 with Δ%) pairing is visually unmistakable. Δ% =
     (Novomodelo − the source model)/the source model (blank when the source model ≈ 0); cells
     with ``|Δ%| > 1%`` are highlighted. Reuses the ``cost-breakdown-table`` styling.
+
+    A row with a ``side`` is a plant only that side has: it is left out of the
+    count and listed last in the full table.
     """
     if df.is_empty():
         return "<p>No productivity data available.</p>"
@@ -278,29 +288,34 @@ def productivity_blocks_table(
     head = f"<thead><tr>{''.join(top_cells)}</tr><tr>{''.join(sub_cells)}</tr></thead>"
 
     def _body_row(row: dict) -> str:
+        side = row.get("side")
+        absent = _absent_side_label(side, reference_label, names)
         cells = [f'<td class="cb-cat">{escape_text(row["plant_name"])}</td>']
         for idx, (_, nw_col, cb_col, decimals) in enumerate(groups):
             nw_v = row.get(nw_col)
             cb_v = row.get(cb_col)
             pct = _prod_blocks_pct(nw_v, cb_v)
             highlight = "cb-diff-pos" if (pct is not None and abs(pct) > 1.0) else ""
-            cells.append(
-                f'<td class="{_cls(idx, sub_index=0)}">{_fmt(nw_v, decimals)}</td>'
-            )
-            cells.append(
-                f'<td class="{_cls(idx, sub_index=1)}">{_fmt(cb_v, decimals)}</td>'
-            )
-            cells.append(
-                f'<td class="{_cls(idx, sub_index=2, extra=highlight)}">'
-                f"{_fmt_pct(pct)}</td>"
-            )
+            for sub_index, extra, text, lacking in (
+                (0, "", _fmt(nw_v, decimals), side == COMPARED),
+                (1, "", _fmt(cb_v, decimals), side == REFERENCE),
+                (2, highlight, _fmt_pct(pct), absent is not None),
+            ):
+                css = _cls(idx, sub_index=sub_index, extra=extra)
+                cells.append(
+                    missing_side_cell(absent, css)
+                    if absent and lacking
+                    else f'<td class="{css}">{text}</td>'
+                )
         return "<tr>" + "".join(cells) + "</tr>"
 
     def _table(rows: list[dict], title: str) -> str:
+        lone = any(row.get("side") is not None for row in rows)
         caption = (
             f"<caption>{title} "
             '<span class="cb-caption-note">— columns are grouped per metric: '
-            f"{reference_label} vs {names.candidate} vs Δ%</span></caption>"
+            f"{reference_label} vs {names.candidate} vs Δ%</span>"
+            f"{_ONE_SIDED_CAPTION_NOTE if lone else ''}</caption>"
         )
         return (
             '<table class="cost-breakdown-table prod-blocks-table">'
@@ -311,15 +326,29 @@ def productivity_blocks_table(
             + "</tbody></table>"
         )
 
-    rows = list(df.iter_rows(named=True))
+    all_rows = list(df.iter_rows(named=True))
+    rows = [row for row in all_rows if row.get("side") is None]
+    lone = sorted(
+        (row for row in all_rows if row.get("side") is not None),
+        key=lambda row: row["plant_name"],
+    )
+    full = rows + lone
     differing = [row for row in rows if not _matches(row)]
     total = len(rows)
     matching = total - len(differing)
+    if not total:
+        return _table(full, "Productivity Building Blocks")
+    lone_note = (
+        f" {counted(len(lone), 'plant')} on one side only "
+        f"{'is' if len(lone) == 1 else 'are'} listed in the full table."
+        if lone
+        else ""
+    )
     if not matching:
         return (
             f'<p class="fold-summary">None of the {total} plants matches '
-            f"{reference_label} on every building block.</p>"
-            + _table(rows, "Productivity Building Blocks")
+            f"{reference_label} on every building block.{lone_note}</p>"
+            + _table(full, "Productivity Building Blocks")
         )
     if differing:
         rest = (
@@ -336,8 +365,8 @@ def productivity_blocks_table(
         summary = f"All {total} plants match {reference_label} on every building block."
         shown = ""
     return folded_table(
-        summary,
+        summary + lone_note,
         shown,
-        _table(rows, "Productivity Building Blocks"),
-        f"All {total} plants",
+        _table(full, "Productivity Building Blocks"),
+        f"All {len(full)} plants",
     )

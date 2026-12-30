@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import cast
 
 import polars as pl
@@ -15,11 +16,12 @@ from novomodelo_bridge.comparators.charts._shared import (
     mark_transition,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
-from novomodelo_bridge.comparators.model import ResultComparison
+from novomodelo_bridge.comparators.model import ResultComparison, SideValue
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.ui.html.plotly import facet_grid
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
@@ -36,14 +38,13 @@ def novomodelo_aggregate_chart(
     nw_variable: str | None = None,
     nw_factor: float = 1.0,
     nw_offset: int = 0,
-    matched_ids: set[int] | None = None,
     reference_label: str = "NEWAVE",
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
 ) -> str:
     """System-aggregate chart for a Novomodelo per-hydro variable.
 
-    Sums *variable* across all (or matched) hydros per stage to produce a system-total
+    Sums *variable* across every hydro per stage to produce a system-total
     mean line.  Adds a p10-p90 band from ``pct_df`` and an optional the source model
     SIN-level line from ``nw_sin`` (multiplied by ``nw_factor`` for unit conversion).
 
@@ -69,10 +70,6 @@ def novomodelo_aggregate_chart(
     nw_offset:
         Subtracted from the source model ``stage`` to align with Novomodelo ``stage_id`` (the
         source model columns are numbered from the study start month).
-    matched_ids:
-        Optional subset of Novomodelo hydro IDs to include — keeps the
-        aggregate consistent with comparisons that only cover matched
-        plants.
     """
     if novomodelo_hydro.is_empty() or variable not in novomodelo_hydro.columns:
         return f"<p>No {variable} data available.</p>"
@@ -84,14 +81,11 @@ def novomodelo_aggregate_chart(
         nw_variable,
         nw_factor,
         nw_offset,
-        matched_ids,
     )
 
     stages = sorted(set(novomodelo_by_stage) | set(nw_by_stage))
 
-    traces = _aggregate_percentile_traces(
-        pct_df, variable, stages, matched_ids, names=names
-    )
+    traces = _aggregate_percentile_traces(pct_df, variable, stages, names=names)
     if nw_by_stage:
         traces.append(
             {
@@ -135,6 +129,7 @@ def hydro_per_bus_chart(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
     """Per-bus faceted hydro comparison for *variable*.
 
@@ -148,15 +143,17 @@ def hydro_per_bus_chart(
     Returns a short ``<p>`` fallback when the variable is absent on
     both sides or no plants can be mapped to buses.
     """
-    hydro_data = [
-        r for r in results if r.entity_type == "hydro" and r.variable == variable
-    ]
-    if not hydro_data:
+    if not any(
+        r.entity_type == "hydro" and r.variable == variable
+        for r in (*results, *one_sided)
+    ):
         return f"<p>No hydro {variable} data.</p>"
 
     # Per-(bus, stage) the source model/Novomodelo sums (analyze owns the roll-up; the
     # bus-name resolution and NOFICT skip live there).
-    per_bus = analyze.per_bus_sums_from_results(results, variable, hydro_meta, bus_meta)
+    per_bus = analyze.per_bus_sums_from_results(
+        results, variable, hydro_meta, bus_meta, one_sided
+    )
     per_bus_nw: dict[str, dict[int, float]] = {
         bus_name: cast("dict[int, float]", agg["nw"])
         for bus_name, agg in per_bus.items()
@@ -276,23 +273,20 @@ def hydro_aggregate_chart(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
-    """Aggregate hydro comparison by stage with optional p10-p90 band."""
-    hydro_data = [
-        r for r in results if r.entity_type == "hydro" and r.variable == variable
-    ]
-    if not hydro_data:
+    """*variable* summed over every hydro plant of each side by stage, with the
+    optional p10-p90 band."""
+    nw_by_stage, cb_by_stage = analyze.per_stage_sum_from_results(
+        results, "hydro", variable, one_sided
+    )
+    if not nw_by_stage and not cb_by_stage:
         return f"<p>No hydro {variable} data.</p>"
 
-    nw_by_stage, cb_by_stage, matched_ids = analyze.per_stage_sum_from_results(
-        results, "hydro", variable
-    )
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
 
     # Band traces first (rendered behind the lines).
-    traces = _aggregate_percentile_traces(
-        pct_df, variable, stages, matched_ids, names=names
-    )
+    traces = _aggregate_percentile_traces(pct_df, variable, stages, names=names)
 
     traces.extend(
         [
@@ -325,27 +319,12 @@ def hydro_aggregate_chart(
     return _plotly_div(traces, layout)
 
 
-def _hydro_per_stage_sum(
-    df: pl.DataFrame | None,
-    variable: str,
-    matched_ids: set[int] | None,
-) -> dict[int, float]:
-    """Sum *variable* across (matched) hydros per ``stage_id``.
-
-    Returns an empty dict when the frame is missing/empty or the column is
-    absent.  Used by the slack-aggregate / slack-per-bus chart helpers to
-    collapse per-(entity_id, stage_id) frames into a per-stage SIN total.
-    """
-    return analyze.per_stage_sum_from_frame(df, variable, matched_ids)
-
-
 def hydro_slack_aggregate_chart(
     novomodelo_hydro: pl.DataFrame,
     nw_slacks: pl.DataFrame | None,
     variable: str,
     title: str,
     pct_df: pl.DataFrame | None = None,
-    matched_ids: set[int] | None = None,
     unit: str = "m³/s",
     reference_label: str = "NEWAVE",
     *,
@@ -361,15 +340,13 @@ def hydro_slack_aggregate_chart(
     ``novomodelo_hydro_means`` columns and the source model ``nw_hydro_slacks`` frame (or
     ``None`` for slacks without a source-model counterpart) directly.
     """
-    novomodelo_by_stage = _hydro_per_stage_sum(novomodelo_hydro, variable, matched_ids)
-    nw_by_stage = _hydro_per_stage_sum(nw_slacks, variable, matched_ids)
+    novomodelo_by_stage = analyze.per_stage_sum_from_frame(novomodelo_hydro, variable)
+    nw_by_stage = analyze.per_stage_sum_from_frame(nw_slacks, variable)
     if not novomodelo_by_stage and not nw_by_stage:
         return f"<p>No {variable} data available.</p>"
 
     stages = sorted(set(novomodelo_by_stage) | set(nw_by_stage))
-    traces = _aggregate_percentile_traces(
-        pct_df, variable, stages, matched_ids, names=names
-    )
+    traces = _aggregate_percentile_traces(pct_df, variable, stages, names=names)
     if nw_by_stage:
         traces.append(
             {
@@ -409,11 +386,11 @@ def hydro_slack_per_bus_chart(
     pct_df: pl.DataFrame | None,
     hydro_meta: dict[int, dict],
     bus_meta: dict[int, dict],
-    matched_ids: set[int] | None = None,
     reference_label: str = "NEWAVE",
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
     """Per-bus faceted slack chart from per-(entity_id, stage_id) frames.
 
@@ -432,10 +409,18 @@ def hydro_slack_per_bus_chart(
     # bus-name resolution / NOFICT skip). The band's bus ids come from the
     # Novomodelo frame.
     cb_agg = analyze.per_bus_sums_from_frame(
-        novomodelo_hydro, variable, matched_ids, hydro_meta, bus_meta
+        novomodelo_hydro,
+        variable,
+        hydro_meta,
+        bus_meta,
+        [v for v in one_sided if v.side == COMPARED],
     )
     nw_agg = analyze.per_bus_sums_from_frame(
-        nw_slacks, variable, matched_ids, hydro_meta, bus_meta
+        nw_slacks,
+        variable,
+        hydro_meta,
+        bus_meta,
+        [v for v in one_sided if v.side == REFERENCE],
     )
     per_bus_cb = {
         bus_name: cast("dict[int, float]", a["sum"]) for bus_name, a in cb_agg.items()

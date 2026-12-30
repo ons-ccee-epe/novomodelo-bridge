@@ -6,12 +6,13 @@ module without risking a cycle.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
@@ -28,8 +29,19 @@ from novomodelo_bridge.ui.html.plotly import LEGEND_DEFAULTS as _LEGEND
 from novomodelo_bridge.ui.html.plotly import MARGIN_DEFAULTS as _MARGIN
 from novomodelo_bridge.ui.theme import BAND_FILL, BAND_LINE, TRANSITION_LINE_COLOR
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from novomodelo_bridge.comparators.code_alignment import Side
+
 _BAND_FILL = BAND_FILL
 _BAND_LINE = BAND_LINE
+
+#: The caption note of a table that has a row of a plant only one side has.
+_ONE_SIDED_CAPTION_NOTE = (
+    ' <span class="cb-caption-note">A dash is a value the plant does not have '
+    "because only one side has the plant; hover it to see which.</span>"
+)
 
 
 def _x_axis_suffixes(layout: dict) -> list[str]:
@@ -121,16 +133,12 @@ def _aggregate_percentile_traces(
     pct_df: pl.DataFrame | None,
     variable: str,
     stages: list[int],
-    entity_ids: set[int] | None = None,
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
 ) -> list[dict]:
     """Build p10-p90 band + p10/p90 line traces from aggregate percentiles.
 
-    Sums percentiles across matched entities per stage (aggregate view). When
-    *entity_ids* is provided, only those entities are included — this keeps the band
-    consistent with the mean line which only covers entities matched between the source
-    model and Novomodelo.
+    Sums the percentiles of every entity of the frame per stage (aggregate view).
     """
     # No band when the percentile frame is missing/empty or lacks the variable's
     # p10/p90 columns. Empty ``stages`` is not such a case — it still yields
@@ -144,7 +152,7 @@ def _aggregate_percentile_traces(
     ):
         return []
 
-    p10, p90 = analyze.aggregate_percentile_band(pct_df, variable, stages, entity_ids)
+    p10, p90 = analyze.aggregate_percentile_band(pct_df, variable, stages)
 
     return [
         {
@@ -246,6 +254,31 @@ function gapTableOpen(row) {
 """
 
 
+def missing_side_cell(side_label: str, css_class: str = "cb-num") -> str:
+    """A table cell for a value that *side_label*, which lacks the plant, would hold."""
+    title = escape_attr(f"Not in {side_label}")
+    return f'<td class="{css_class}" title="{title}" aria-label="{title}">—</td>'
+
+
+def _absent_side_label(
+    side: str | None, reference_label: str, names: ChartNames
+) -> str | None:
+    """The label of the side a row's plant lacks, ``None`` for a paired row.
+
+    *side* is the side that has the plant.
+
+    Raises:
+        ValueError: *side* is neither ``None`` nor a side.
+    """
+    if side is None:
+        return None
+    if side == REFERENCE:
+        return names.candidate
+    if side == COMPARED:
+        return reference_label
+    raise ValueError(f"unknown side {side!r}")
+
+
 def _gap_cell(value: float | None, present: bool, tolerance: float) -> str:
     if not present:
         return '<td class="cb-num" data-gap="-1">—</td>'
@@ -328,6 +361,47 @@ def _plant_gap_table(
     )
 
 
+def one_sided_plant_table(
+    plants: Sequence[tuple[int, str, Side]],
+    entity_type: str,
+    prefix: str,
+    reference_label: str = "NEWAVE",
+    *,
+    names: ChartNames = SOURCE_MODEL_NAMES,
+) -> str:
+    """Table of the ``(code, name, side)`` plants only one side has, ``""`` with
+    none. A row click opens the plant in the ``{prefix}-select`` charts through
+    ``gapTableOpen``, which the caller's page must define.
+    """
+    if not plants:
+        return ""
+    group = "Hydro" if entity_type == "hydro" else "Thermal"
+    only_in = {
+        REFERENCE: escape_text(f"Only in {reference_label}"),
+        COMPARED: escape_text(f"Only in {names.candidate}"),
+    }
+    rows = "".join(
+        f'<tr class="gap-row" data-plant="{escape_attr(f"{code}_{name}")}" '
+        'tabindex="0" onclick="gapTableOpen(this)" '
+        "onkeydown=\"if (event.key === 'Enter') gapTableOpen(this)\">"
+        f'<td class="cb-cat">{group}</td><td class="cb-num">{code}</td>'
+        f'<td class="cb-cat">{escape_text(name)}</td>'
+        f'<td class="cb-cat">{only_in[side]}</td></tr>'
+        for code, name, side in sorted(plants, key=lambda p: (p[2] != REFERENCE, p[0]))
+    )
+    return (
+        '<div class="gap-scroll">'
+        '<table class="cost-breakdown-table gap-table one-sided-table" '
+        f'id="{prefix}-one-sided" data-prefix="{prefix}">'
+        f"<caption>{group} plants on one side only"
+        ' <span class="cb-caption-note">— shown without comparison and left out '
+        "of the verdict; click a plant to open its charts</span></caption>"
+        '<thead><tr><th class="cb-cat">Type</th><th class="cb-num">Code</th>'
+        '<th class="cb-cat">Name</th><th class="cb-cat">Side</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table></div>"
+    )
+
+
 def _build_interactive_detail_html(
     js_plants: dict[str, dict],
     variables: list[tuple[str, str]],
@@ -342,7 +416,9 @@ def _build_interactive_detail_html(
     """Build the HTML/JS for interactive per-plant detail charts.
 
     *transition* marks a shortened study's end on every chart. A variable in
-    *optional* has its chart cleared for a plant with no stage of it.
+    *optional* has its chart cleared for a plant with no stage of it. A plant
+    with a ``side`` key is one only that side has: it is listed by code in the
+    side's option group, after the other plants.
     """
     data_json = json_for_script(js_plants)
     marks: dict[str, Any] = {}
@@ -368,9 +444,35 @@ def _build_interactive_detail_html(
     # Build option list sorted by name.
     options: list[str] = []
     for pid, entry in sorted(js_plants.items(), key=lambda x: x[1]["name"]):
+        if "side" in entry:
+            continue
         name = entry["name"]
         code = entry["code"]
         options.append(f'<option value="{pid}">{name} ({code})</option>')
+
+    side_notes: dict[str, str] = {}
+    for side, side_label in ((REFERENCE, reference_label), (COMPARED, names.candidate)):
+        lone = sorted(
+            (item for item in js_plants.items() if item[1].get("side") == side),
+            key=lambda x: x[1]["code"],
+        )
+        if not lone:
+            continue
+        group = escape_attr(f"Only in {side_label}")
+        suffix = escape_text(f"only in {side_label}")
+        options.append(f'<optgroup label="{group}">')
+        options.extend(
+            f'<option value="{escape_attr(pid)}">{escape_text(entry["name"])} '
+            f"({entry['code']}) - {suffix}</option>"
+            for pid, entry in lone
+        )
+        options.append("</optgroup>")
+        side_notes[side] = (
+            f"<span>Only in {escape_text(side_label)}: shown without comparison</span>"
+        )
+    info_js = "'<span>Code: ' + d.code + '</span>'"
+    if side_notes:
+        info_js = f"d.side ? {json_for_script(side_notes)}[d.side] : {info_js}"
 
     # JS to update charts on selection (with optional p10/p90 bands).
     update_calls: list[str] = []
@@ -423,8 +525,10 @@ def _build_interactive_detail_html(
                 traces.push({{x: s, y: nw, name: '{reference_label}', type: 'scatter',
                     mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}});
             }}
-            traces.push({{x: s, y: cb, name: '{names.candidate} Mean', type: 'scatter',
-                mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}});
+            if (cb && cb.length > 0) {{
+                traces.push({{x: s, y: cb, name: '{names.candidate} Mean', type: 'scatter',
+                    mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}});
+            }}
             // Plant bounds, null at a stage where the side is unbounded.
             // Rendered in a muted grey so they sit behind the comparison
             // traces without competing for attention.  ``connectgaps:false``
@@ -461,7 +565,7 @@ def _build_interactive_detail_html(
         var d = {prefix}Data[pid];
         if (!d) return;
         document.getElementById('{prefix}-info').innerHTML =
-            '<span>Code: ' + d.code + '</span>';
+            {info_js};
         {"".join(update_calls)}
     }}
     document.addEventListener('DOMContentLoaded', function() {{

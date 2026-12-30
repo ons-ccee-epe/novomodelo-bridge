@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import polars as pl
 
+from novomodelo_bridge.comparators.code_alignment import Side
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE, Band, band, gap
 
 
@@ -141,6 +142,24 @@ class ResultComparison:
     novomodelo_value: float
     abs_diff: float
     rel_diff: float | None  # None when newave_value == 0
+
+
+@dataclass(frozen=True)
+class SideValue:
+    """The value of an entity that only one side has.
+
+    ``entity_id`` is the entity's code, ``side`` is the side that has it, and
+    ``bus`` is the code of its bus on that side, ``None`` where none applies.
+    """
+
+    entity_type: str
+    entity_id: int
+    entity_name: str
+    stage: int  # 0-indexed (Novomodelo convention)
+    variable: str
+    side: Side
+    value: float
+    bus: int | None = None
 
 
 @dataclass

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
@@ -14,7 +16,7 @@ from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
     COLOR_NOVOMODELO,
 )
-from novomodelo_bridge.comparators.model import ResultComparison
+from novomodelo_bridge.comparators.model import ResultComparison, SideValue
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
@@ -26,19 +28,17 @@ def thermal_generation_chart(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
-    """Aggregate thermal generation comparison by stage."""
-    thermal_data = [r for r in results if r.entity_type == "thermal"]
-    if not thermal_data:
+    """Generation of every thermal plant of each side, summed by stage."""
+    nw_by_stage, cb_by_stage = analyze.per_stage_sum_from_results(
+        results, "thermal", "", one_sided
+    )
+    if not nw_by_stage and not cb_by_stage:
         return "<p>No thermal generation data.</p>"
 
-    nw_by_stage, cb_by_stage, matched_ids = analyze.per_stage_sum_from_results(
-        results, "thermal", ""
-    )
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
-    traces = _aggregate_percentile_traces(
-        pct_df, "generation_mw", stages, matched_ids, names=names
-    )
+    traces = _aggregate_percentile_traces(pct_df, "generation_mw", stages, names=names)
     traces.extend(
         [
             {
