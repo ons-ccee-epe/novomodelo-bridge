@@ -554,7 +554,7 @@ def _slice_widget_data(
             str(curve): [round(float(g), 2) for g in group["gh_mw"].to_list()]
             for (curve,), group in sub.partition_by("curve", as_dict=True).items()
         }
-        q_axis = sub.filter(pl.col("curve") == "exact")["q_m3s"].to_list()
+        q_axis = sub.filter(pl.col("curve") == sub["curve"][0])["q_m3s"].to_list()
         plant = plants.setdefault(
             str(key[0]), {"name": str(fit["plant_name"] or key[0]), "byStage": {}}
         )
@@ -588,8 +588,10 @@ def fpha_slice_chart(
     storage and spill (dashed). Markers place both models' mean operating
     points, and a second panel draws each model's planes minus the exact
     function. A table beside it lists each model's fit inputs, the head
-    components at its mean point, and the split values. Consumes the
-    operating-point comparison's slice, fit-input and split frames.
+    components at its mean point, and the split values. A plant only one model
+    has draws that model's planes and mean point alone, without the second
+    panel. Consumes the operating-point comparison's slice, fit-input and split
+    frames.
     """
     if slices.is_empty() or fit_inputs.is_empty():
         return "<p>No operating-point comparison available.</p>"
@@ -638,7 +640,7 @@ def fpha_slice_chart(
                 opFmt(f.novomodelo_q_stage_max_m3s, 1)),
             opRow('Spill fit maximum (m³/s)', '—', opFmt(f.novomodelo_spill_fit_max_m3s, 1)),
             opRow('Fit grid (V × Q) / planes', (f.source_grid || '—') + ' / ' +
-                f.n_planes_source, '— / ' + f.n_planes_novomodelo),
+                opFmt(f.n_planes_source, 0), '— / ' + opFmt(f.n_planes_novomodelo, 0)),
             opRow('Generation fit maximum (MW)', opFmt(f.source_gh_max_mw, 1), '—')];
         [['Mean storage (hm³)', 'v_hm3', 1], ['Mean turbined (m³/s)', 'q_m3s', 1],
          ['Mean spill (m³/s)', 's_m3s', 1], ['Mean generation (MW)', 'gh_mw', 1],
@@ -660,7 +662,8 @@ def fpha_slice_chart(
         rows.push(opRow('Gap: total / model / operating point', '',
             opPct(s.d_total) + ' / ' + opPct(s.d_model) + ' / ' +
             opPct(s.d_operating_point)));
-        rows.push(opRow('Tie share', opFmt(100 * (s.tie_share || 0), 1) + '%', ''));
+        rows.push(opRow('Tie share', s.tie_share === null ? '—' :
+            opFmt(100 * (s.tie_share || 0), 1) + '%', ''));
         rows.push(opRow('Exact vs {ref} printed FPH, max (MW)',
             opFmt(f.exact_check_max_mw, 2), ''));
         return '<table class="cost-breakdown-table fpha-table"><thead><tr>' +
@@ -674,46 +677,56 @@ def fpha_slice_chart(
         var d = p.byStage[document.getElementById('op-stage').value];
         if (!d) return;
         var f = d.fit, c = d.curves;
-        var traces = [
-            {{x: d.q, y: c.source_planes, name: '{ref} planes', mode: 'lines',
-                line: {{color: '{COLOR_NEWAVE}', width: 2}}}},
-            {{x: d.q, y: c.novomodelo_planes, name: '{cand} planes', mode: 'lines',
-                line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}},
-            {{x: d.q, y: c.exact, name: 'Exact', mode: 'lines',
-                line: {{color: '#374151', width: 1.5, dash: 'dot'}}}}];
-        if (c.novomodelo_planes_own) traces.push({{x: d.q, y: c.novomodelo_planes_own,
-            name: "{cand} planes at {cand}'s point", mode: 'lines',
-            line: {{color: '{COLOR_NOVOMODELO}', width: 1.5, dash: 'dash'}}}});
-        traces.push({{x: [f.source_q_m3s], y: [f.source_gh_mw],
-            name: '{ref} mean point', mode: 'markers',
-            marker: {{color: '{COLOR_NEWAVE}', size: 11, symbol: 'circle'}}}});
-        if (f.novomodelo_q_m3s !== null) traces.push({{x: [f.novomodelo_q_m3s],
-            y: [f.novomodelo_gh_mw], name: '{cand} mean point', mode: 'markers',
-            marker: {{color: '{COLOR_NOVOMODELO}', size: 11, symbol: 'diamond'}}}});
+        var traces = [];
+        var curve = function(y, name, color, width, dash) {{
+            if (y) traces.push({{x: d.q, y: y, name: name, mode: 'lines',
+                line: {{color: color, width: width, dash: dash}}}});
+        }};
+        curve(c.source_planes, '{ref} planes', '{COLOR_NEWAVE}', 2);
+        curve(c.novomodelo_planes, '{cand} planes', '{COLOR_NOVOMODELO}', 2);
+        curve(c.exact, 'Exact', '#374151', 1.5, 'dot');
+        curve(c.novomodelo_planes_own, "{cand} planes at {cand}'s point",
+            '{COLOR_NOVOMODELO}', 1.5, 'dash');
+        var point = function(q, gh, name, color, symbol) {{
+            if (q !== null && q !== undefined) traces.push({{x: [q], y: [gh],
+                name: name, mode: 'markers',
+                marker: {{color: color, size: 11, symbol: symbol}}}});
+        }};
+        point(f.source_q_m3s, f.source_gh_mw, '{ref} mean point',
+            '{COLOR_NEWAVE}', 'circle');
+        point(f.novomodelo_q_m3s, f.novomodelo_gh_mw, '{cand} mean point',
+            '{COLOR_NOVOMODELO}', 'diamond');
         var legend = {json_for_script(_LEGEND)};
         var margin = {json_for_script(_MARGIN)};
+        var at = c.source_planes ? '{ref}' : '{cand}';
         Plotly.react('op-slice', traces, {{
-            title: 'GH vs turbined flow at the {ref} mean storage and spill',
+            title: 'GH vs turbined flow at the ' + at + ' mean storage and spill',
             xaxis: {{title: 'Turbined (m³/s)', automargin: true}},
             yaxis: {{title: 'GH (MW)'}},
             hovermode: 'x unified', template: 'plotly_white', height: 460,
             legend: legend, margin: margin}},
             {{responsive: true}});
-        var minus = function(curve) {{
-            return curve.map(function(g, i) {{ return g - c.exact[i]; }});
-        }};
-        var gaps = [
-            {{x: d.q, y: minus(c.source_planes), name: '{ref} planes − exact',
-                mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}},
-            {{x: d.q, y: minus(c.novomodelo_planes), name: '{cand} planes − exact',
-                mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}}];
-        Plotly.react('op-gap', gaps, {{
-            title: 'Planes − exact at the {ref} mean storage and spill (MW)',
-            xaxis: {{title: 'Turbined (m³/s)', automargin: true}},
-            yaxis: {{title: 'ΔGH (MW)'}},
-            hovermode: 'x unified', template: 'plotly_white', height: 340,
-            legend: legend, margin: margin}},
-            {{responsive: true}});
+        var gapPanel = document.getElementById('op-gap');
+        gapPanel.style.display = c.exact ? '' : 'none';
+        if (c.exact) {{
+            var minus = function(values) {{
+                return values.map(function(g, i) {{ return g - c.exact[i]; }});
+            }};
+            var gaps = [
+                {{x: d.q, y: minus(c.source_planes), name: '{ref} planes − exact',
+                    mode: 'lines', line: {{color: '{COLOR_NEWAVE}', width: 2}}}},
+                {{x: d.q, y: minus(c.novomodelo_planes), name: '{cand} planes − exact',
+                    mode: 'lines', line: {{color: '{COLOR_NOVOMODELO}', width: 2}}}}];
+            Plotly.react('op-gap', gaps, {{
+                title: 'Planes − exact at the {ref} mean storage and spill (MW)',
+                xaxis: {{title: 'Turbined (m³/s)', automargin: true}},
+                yaxis: {{title: 'ΔGH (MW)'}},
+                hovermode: 'x unified', template: 'plotly_white', height: 340,
+                legend: legend, margin: margin}},
+                {{responsive: true}});
+        }} else {{
+            Plotly.purge(gapPanel);
+        }}
         document.getElementById('op-table').innerHTML = opTable(f, d.split);
     }}
     document.addEventListener('DOMContentLoaded', function() {{

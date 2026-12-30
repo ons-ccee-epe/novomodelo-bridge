@@ -4,7 +4,8 @@ took the deck's codes, and read one converted after.
 Each module fixture builds the same solved case twice from the mini deck's
 names: once numbered by deck code, once by position in ascending code order (the
 transhipment bus last). The command runs on both, with nothing of the
-comparison patched but the source model's result tables.
+comparison patched but the source model's result tables. ``compare newave`` also
+runs on a case whose entities differ from the deck's.
 """
 
 from __future__ import annotations
@@ -27,7 +28,13 @@ from novomodelo_bridge.decomp.case_identity import (
     deck_entity_names as decomp_deck_names,
 )
 from novomodelo_bridge.newave.case import NewaveCase
-from tests.conftest import NEWAVE_MINI_DECK, finished_run_copy
+from tests._asymmetric_case import (
+    AsymmetricScenario,
+    asymmetric_scenario,
+    solved_case_spec,
+)
+from tests.comparators.conftest import _extract_tab_content
+from tests.conftest import NEWAVE_MINI_DECK, finished_run_copy, plotly_payloads
 from tests.novomodelo_output_builders import SolvedCaseSpec, build_solved_case
 
 if TYPE_CHECKING:
@@ -74,7 +81,7 @@ def _spec(
     )
 
 
-def _compare(command: str, deck: Path, output: Path) -> _Run:
+def _compare(command: str, deck: Path, output: Path, *options: str) -> _Run:
     out_dir = output.parent / "artifacts"
     result = CliRunner().invoke(
         app,
@@ -86,6 +93,7 @@ def _compare(command: str, deck: Path, output: Path) -> _Run:
             "--json",
             "--out-dir",
             str(out_dir),
+            *options,
         ],
     )
     return _Run(
@@ -115,15 +123,23 @@ def _assert_refused(run: _Run) -> None:
 _NEWAVE_LINES = ((1, 2), (1, 3), (1, 4), (1, 11), (3, 11), (4, 11))
 
 
-def _write_newave_results(deck: Path) -> None:
+_NEWAVE_HYDROS = ((6, 300.0), (66, 9000.0), (275, 6000.0))
+
+
+def _write_newave_results(
+    deck: Path, hydros: tuple[tuple[int, float], ...] = _NEWAVE_HYDROS
+) -> None:
     """MEDIAS tables for a few plants and subsystems of the mini deck, and the
-    SUDESTE to SUL interchange, from the study's first month (August)."""
+    SUDESTE to SUL interchange, from the study's first month (August).
+
+    *hydros* holds ``(plant code, generation in MWmed)``.
+    """
     header = "{0},VAR,       8,       9,      10\n"
     (deck / "MEDIAS-USIH.CSV").write_text(
         header.format("USIH_ext")
         + "".join(
             f"{code:8d},{var},{base:8.1f},{base + 1:8.1f},{base + 2:8.1f}\n"
-            for code, generation in ((6, 300.0), (66, 9000.0), (275, 6000.0))
+            for code, generation in hydros
             for var, base in (("GHIDUH", generation), ("VARMUH", generation / 10))
         ),
         encoding="utf-8",
@@ -211,6 +227,104 @@ def test_compare_newave_compares_a_case_numbered_by_code(
         ("bus", "NORTE"),
         ("line", "1_2"),
     }
+
+
+# --- compare newave, sides that differ ----------------------------------------
+
+_KINDS = {"hydros": "hydro", "thermals": "thermal", "buses": "bus"}
+
+
+class _Asymmetric(NamedTuple):
+    scenario: AsymmetricScenario
+    run: _Run
+
+
+@pytest.fixture(scope="module")
+def newave_asymmetric(tmp_path_factory: pytest.TempPathFactory) -> _Asymmetric:
+    root = tmp_path_factory.mktemp("newave_asymmetric")
+    case = NewaveCase.from_directory(NEWAVE_MINI_DECK)
+    scenario = asymmetric_scenario(newave_deck_names(case))
+    removed = min(scenario.only_in_reference["hydros"])
+    deck = root / "deck"
+    shutil.copytree(NEWAVE_MINI_DECK, deck)
+    _write_newave_results(deck, ((removed, 500.0), *_NEWAVE_HYDROS))
+    output = build_solved_case(
+        root / "case",
+        solved_case_spec(
+            scenario.compared,
+            tuple((f"{a}_{b}", a, b) for a, b in _NEWAVE_LINES),
+            stages=NewaveCase.from_directory(deck).horizon.total_stages,
+            scenarios=1,
+            start_month="2026-08",
+        ),
+    )
+    run = _compare("newave", deck, output, "--format", "html,parquet")
+    return _Asymmetric(scenario, run)
+
+
+def _table_rows(run: _Run, code: str) -> list[list[Any]]:
+    [diagnostic] = [d for d in run.envelope["diagnostics"] if d["code"] == code]
+    return diagnostic["table"]["rows"]
+
+
+def test_compare_newave_lists_the_entities_only_one_side_has(
+    newave_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = newave_asymmetric
+    assert run.code == 0
+
+    rows = _table_rows(run, "entity-one-sided")
+
+    assert {(row[0], row[2], row[3]) for row in rows if row[2] != "line"} == {
+        (code, kind, side)
+        for side, codes in (
+            ("NEWAVE", scenario.only_in_reference),
+            ("Novomodelo", scenario.only_in_compared),
+        )
+        for family, kind in _KINDS.items()
+        for code in codes[family]
+    }
+    assert {(row[1], row[3]) for row in rows if row[2] == "line"} == {
+        (name, "NEWAVE") for name in ("1_2", "1_3", "1_4", "1_11")
+    }
+
+
+def test_compare_newave_pairs_by_code_under_the_decks_names(
+    newave_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = newave_asymmetric
+
+    renamed = _table_rows(run, "entity-renamed")
+
+    assert {(row[0], row[2]) for row in renamed} == {
+        (code, kind)
+        for family, kind in _KINDS.items()
+        for code in scenario.renamed[family]
+    }
+    removed = scenario.reference.hydros[min(scenario.only_in_reference["hydros"])]
+    sources = pl.read_parquet(run.comparison).filter(
+        (pl.col("entity_type") == "hydro") & (pl.col("entity_name") == removed)
+    )["source"]
+    assert sources.unique().to_list() == ["newave"]
+
+
+def test_compare_newave_gives_energy_balance_panels_to_paired_submarkets_only(
+    newave_asymmetric: _Asymmetric,
+) -> None:
+    report = newave_asymmetric.run.comparison.with_name("report.html")
+    tab = _extract_tab_content(report.read_text(encoding="utf-8"), "tab-balance")
+
+    titles = {
+        axis["title"]["text"]
+        for _, layout in plotly_payloads(tab)
+        for key, axis in layout.items()
+        if key.startswith("yaxis") and "title" in axis
+    }
+
+    # SUDESTE is out of the case and SUL has another code there; NORDESTE is
+    # only renamed.
+    assert titles & {"SUDESTE", "SUL", "NORDESTE", "NORTE"} == {"NORDESTE", "NORTE"}
+    assert "NORDESTE RENAMED" not in titles
 
 
 # --- compare decomp -----------------------------------------------------------

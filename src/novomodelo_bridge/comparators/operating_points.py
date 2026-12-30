@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, TypedDict
 import numpy as np
 import polars as pl
 
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.fpha import (
     FPHA_METRICS_SCHEMA,
     FPHA_SPILL_SCHEMA,
@@ -53,6 +54,7 @@ from novomodelo_bridge.comparators.fpha import (
     FPHA_SURFACE_SCHEMA,
     dense_grid,
     novomodelo_plane_arrays,
+    one_sided_productivity_split,
     productivity_split,
 )
 from novomodelo_bridge.core.productivity import (
@@ -67,6 +69,7 @@ from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
+    from typing import Any
 
 _LOG = logging.getLogger(__name__)
 
@@ -79,6 +82,12 @@ _TURBINED_EPS: float = 1.0e-6
 
 _SLICE_POINTS = 25
 
+#: ``(split, fit_inputs, slices)``.
+ProductivityFrames = tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]
+
+#: The values of a mean operating point, weighted over every point.
+_POINT_MEANS = ("v_hm3", "q_m3s", "s_m3s", "case_s_eff_m3s", "gh_mw")
+
 #: Per-(plant, stage) fit inputs, and each model's mean operating point
 #: (weighted over every point) with the head components there.
 #: Novomodelo fits turbined flow up to the config's ``turbined_fit_max_m3s``, else
@@ -89,6 +98,7 @@ _SLICE_POINTS = 25
 #: ``exact_check_max_mw`` is the largest gap between the exact production
 #: function and the source model's own printed exact production at its printed
 #: points; null when the run did not print it.
+#: A plant only one model has leaves the other model's columns null.
 FPHA_FIT_INPUTS_SCHEMA: dict[str, type[pl.DataType]] = {
     "novomodelo_id": pl.Int64,
     "plant_name": pl.Utf8,
@@ -134,7 +144,8 @@ FPHA_FIT_INPUTS_SCHEMA: dict[str, type[pl.DataType]] = {
 #: ``novomodelo_planes`` and ``exact`` are taken at the source model's mean
 #: storage, spill and lateral flow (``novomodelo_planes`` at the effective
 #: spill); ``novomodelo_planes_own`` at Novomodelo's own mean storage and
-#: effective spill.
+#: effective spill. A plant only one model has holds that model's planes
+#: curve alone (``source_planes`` or ``novomodelo_planes_own``).
 FPHA_SLICE_SCHEMA: dict[str, type[pl.DataType]] = {
     "novomodelo_id": pl.Int64,
     "stage": pl.Int64,
@@ -947,29 +958,69 @@ def with_envelopes(
     for (code, novomodelo_id, stage), group in points.partition_by(
         ["code", "novomodelo_id", "stage"], as_dict=True
     ).items():
-        v = group.get_column("v_hm3").to_numpy()
-        q = group.get_column("q_m3s").to_numpy()
-        s = group.get_column("s_m3s").to_numpy()
-        s_eff = group.get_column("case_s_eff_m3s").to_numpy()
-        lateral = group.get_column("lateral_m3s").to_numpy()
-        source_mw = source_envelope(
-            model.planes[(code, stage)],
-            v - model.hydraulics[code].volume_floor_hm3,
-            q,
-            s,
-            lateral,
-        )
         novomodelo_mw = dense_grid(
             *novomodelo_plane_arrays(novomodelo_planes[(novomodelo_id, stage)]),
-            v,
-            q,
-            s_eff,
+            group.get_column("v_hm3").to_numpy(),
+            group.get_column("q_m3s").to_numpy(),
+            group.get_column("case_s_eff_m3s").to_numpy(),
         )
         parts.append(
             group.with_columns(
-                pl.Series("source_planes_mw", source_mw, dtype=pl.Float64),
+                pl.Series(
+                    "source_planes_mw",
+                    _source_mw(group, model, code, stage),
+                    dtype=pl.Float64,
+                ),
                 pl.Series("novomodelo_planes_mw", novomodelo_mw, dtype=pl.Float64),
             )
+        )
+    return pl.concat(parts)
+
+
+def _source_mw(
+    group: pl.DataFrame, model: SourceProductionModel, code: int, stage: int
+) -> np.ndarray:
+    """The source planes' generation at each of *group*'s evaluated points."""
+    return source_envelope(
+        model.planes[(code, stage)],
+        group.get_column("v_hm3").to_numpy() - model.hydraulics[code].volume_floor_hm3,
+        group.get_column("q_m3s").to_numpy(),
+        group.get_column("s_m3s").to_numpy(),
+        group.get_column("lateral_m3s").to_numpy(),
+    )
+
+
+def evaluate_source_model(
+    points: pl.DataFrame, model: SourceProductionModel
+) -> pl.DataFrame:
+    """The source points of the pairs *model* covers, evaluated from the source
+    model alone: ``exact_mw``, ``source_planes_mw`` and each worthless point a
+    tie.
+
+    The other plants' rows in *points* supply the lateral flow, the gauge flow
+    and the downstream storage.
+    """
+    evaluated = evaluate_points(
+        points.with_columns(
+            pl.col("s_m3s").alias("case_s_eff_m3s"), pl.col("worthless").alias("tie")
+        ),
+        model,
+    )
+    parts = [
+        group.with_columns(
+            pl.Series(
+                "source_planes_mw",
+                _source_mw(group, model, code, stage),
+                dtype=pl.Float64,
+            )
+        )
+        for (code, stage), group in evaluated.partition_by(
+            ["code", "stage"], as_dict=True
+        ).items()
+    ]
+    if not parts:
+        return evaluated.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("source_planes_mw")
         )
     return pl.concat(parts)
 
@@ -1004,23 +1055,19 @@ def productivity_frames(
     novomodelo_output_dir: Path,
     exact_check: Mapping[tuple[int, int], float],
     names: Mapping[int, str],
-) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+) -> ProductivityFrames:
     """``(split, fit_inputs, slices)`` from the source points with their
     envelopes (:func:`with_envelopes`) and Novomodelo's evaluated points.
 
     *exact_check* maps ``(code, stage)`` to ``exact_check_max_mw``.
     """
-    split = (
-        productivity_split(source_eval, novomodelo_eval)
-        .with_columns(
-            pl.col("novomodelo_id")
-            .replace_strict(dict(names), default=None, return_dtype=pl.Utf8)
-            .alias("plant_name")
-        )
-        .select(list(FPHA_SPLIT_SCHEMA))
+    split = _named(productivity_split(source_eval, novomodelo_eval), names).select(
+        list(FPHA_SPLIT_SCHEMA)
     )
-    means = _mean_points(source_eval, "source").join(
-        _mean_points(novomodelo_eval, "novomodelo").drop("code"),
+    means = _mean_points(source_eval, "source", *_tailrace_means("source")).join(
+        _mean_points(
+            novomodelo_eval, "novomodelo", *_tailrace_means("novomodelo")
+        ).drop("code"),
         on=["novomodelo_id", "stage"],
         how="left",
     )
@@ -1030,27 +1077,297 @@ def productivity_frames(
     return split, fit_inputs, slices
 
 
-def _mean_points(points: pl.DataFrame, prefix: str) -> pl.DataFrame:
-    """Each (plant, stage)'s weighted mean operating point over every point."""
+def source_only_frames(
+    source_eval: pl.DataFrame,
+    model: SourceProductionModel,
+    exact_check: Mapping[tuple[int, int], float],
+    names: Mapping[int, str],
+) -> ProductivityFrames:
+    """The frames of the plants only the source model has, from their own
+    evaluated points (:func:`evaluate_source_model`); ``names`` is keyed by the
+    ids those points carry. The split rows have ``side`` ``"reference"``.
+    """
+    split = _named(one_sided_productivity_split(source_eval, REFERENCE), names)
+    rows: list[dict[str, object]] = []
+    curves: list[tuple[int, int, str, float, float]] = []
+    means = _mean_points(source_eval, "source", *_tailrace_means("source"))
+    for m in means.sort("novomodelo_id", "stage").iter_rows(named=True):
+        code, novomodelo_id, stage = (
+            int(m["code"]),
+            int(m["novomodelo_id"]),
+            int(m["stage"]),
+        )
+        hyd, phys = model.hydraulics[code], model.physics[(code, stage)]
+        source_columns = _source_fit_columns(model, code, stage, exact_check)
+        rows.append(
+            {
+                "novomodelo_id": novomodelo_id,
+                "plant_name": names.get(novomodelo_id),
+                "stage": stage,
+                **source_columns,
+                **_side_columns("source", m, _mean_head(hyd, phys, m, "source"), phys),
+            }
+        )
+        q_axis = _q_axis(source_columns["source_q_max_m3s"], m["source_q_peak_m3s"])
+        sweeps = {"source_planes": _source_sweep(model, code, stage, m, q_axis)}
+        curves.extend(_curve_rows(novomodelo_id, stage, q_axis, sweeps))
+    return split, *_fit_and_slice_frames(rows, curves)
+
+
+def novomodelo_only_frames(
+    points: pl.DataFrame,
+    novomodelo_planes: Mapping[tuple[int, int], pl.DataFrame],
+    novomodelo_output_dir: Path,
+    names: Mapping[int, str],
+) -> ProductivityFrames:
+    """The frames of the plants only Novomodelo has, from their own points and
+    planes; ``names`` is keyed by their novomodelo ids. The split rows have
+    ``side`` ``"compared"``.
+
+    *points* is the whole frame of :func:`novomodelo_points`, so that a declared
+    influencer of another plant reaches the effective spill.
+    """
+    fitted = pl.DataFrame(
+        list(novomodelo_planes),
+        schema={"novomodelo_id": pl.Int64, "stage": pl.Int64},
+        orient="row",
+    )
+    own = (
+        with_case_lateral(points, case_tailrace_flows(novomodelo_output_dir))
+        .filter(pl.col("novomodelo_id").is_in(list(names)))
+        .join(fitted, on=["novomodelo_id", "stage"], how="semi")
+        .with_columns(pl.col("worthless").alias("tie"))
+    )
+    split = _named(one_sided_productivity_split(own, COMPARED), names)
+    fit_columns = _novomodelo_fit_columns(novomodelo_output_dir)
+    rows: list[dict[str, object]] = []
+    curves: list[tuple[int, int, str, float, float]] = []
+    means = _mean_points(own, "novomodelo")
+    for m in means.sort("novomodelo_id", "stage").iter_rows(named=True):
+        novomodelo_id, stage = int(m["novomodelo_id"]), int(m["stage"])
+        planes = novomodelo_planes[(novomodelo_id, stage)]
+        fit = fit_columns(novomodelo_id, stage)
+        rows.append(
+            {
+                "novomodelo_id": novomodelo_id,
+                "plant_name": names.get(novomodelo_id),
+                "stage": stage,
+                **fit,
+                "n_planes_novomodelo": planes.height,
+                **_side_columns("novomodelo", m, None, None),
+            }
+        )
+        q_axis = _q_axis(fit["novomodelo_q_max_m3s"], m["novomodelo_q_peak_m3s"])
+        sweeps = {"novomodelo_planes_own": _own_sweep(planes, m, q_axis)}
+        curves.extend(_curve_rows(novomodelo_id, stage, q_axis, sweeps))
+    return split, *_fit_and_slice_frames(rows, curves)
+
+
+def joined_frames(*parts: ProductivityFrames) -> dict[str, pl.DataFrame]:
+    """The split, fit-input and slice frames of *parts* in one, an empty part
+    left out; only the split rows of a lone plant carry ``side``."""
+    kept = [part for part in parts if not part[0].is_empty()]
+    if not kept:
+        return {}
+    split, fit_inputs, slices = (
+        pl.concat(frames, how="diagonal") for frames in zip(*kept, strict=True)
+    )
+    return {"split": split, "fit_inputs": fit_inputs, "slices": slices}
+
+
+def _named(split: pl.DataFrame, names: Mapping[int, str]) -> pl.DataFrame:
+    return split.with_columns(
+        pl.col("novomodelo_id")
+        .replace_strict(dict(names), default=None, return_dtype=pl.Utf8)
+        .alias("plant_name")
+    )
+
+
+def _mean_points(points: pl.DataFrame, prefix: str, *extra: pl.Expr) -> pl.DataFrame:
+    """Each (plant, stage)'s weighted mean operating point over every point,
+    plus the *extra* aggregations."""
     return points.group_by("novomodelo_id", "stage").agg(
         pl.col("code").first(),
-        *[
-            weighted_mean(c).alias(f"{prefix}_{c}")
-            for c in (
-                "v_hm3",
-                "q_m3s",
-                "s_m3s",
-                "case_s_eff_m3s",
-                "gh_mw",
-                "lateral_m3s",
-                "gauge_m3s",
-            )
-        ],
+        *[weighted_mean(c).alias(f"{prefix}_{c}") for c in _POINT_MEANS],
+        pl.col("q_m3s").max().alias(f"{prefix}_q_peak_m3s"),
+        *extra,
+    )
+
+
+def _tailrace_means(prefix: str) -> tuple[pl.Expr, ...]:
+    """The tailrace context of the mean operating point of evaluated points."""
+    return (
+        weighted_mean("lateral_m3s").alias(f"{prefix}_lateral_m3s"),
+        weighted_mean("gauge_m3s").alias(f"{prefix}_gauge_m3s"),
         (
             (pl.col("weight") * pl.col("downstream_level_m")).sum()
             / pl.col("weight").filter(pl.col("downstream_level_m").is_not_null()).sum()
         ).alias(f"{prefix}_downstream_level_m"),
-        pl.col("q_m3s").max().alias(f"{prefix}_q_peak_m3s"),
+    )
+
+
+def _downstream_level_of(means: Mapping[str, Any], prefix: str) -> float | None:
+    level = means.get(f"{prefix}_downstream_level_m")
+    return None if level is None or math.isnan(level) else level
+
+
+def _mean_head(
+    hydraulics: Hydraulics,
+    physics: StagePhysics,
+    means: Mapping[str, Any],
+    prefix: str,
+    q: float | None = None,
+) -> Head:
+    """The exact head and generation at *prefix*'s mean point, at *q* when given."""
+    return head(
+        hydraulics,
+        physics,
+        v=means[f"{prefix}_v_hm3"],
+        q=means[f"{prefix}_q_m3s"] if q is None else q,
+        s=means[f"{prefix}_s_m3s"],
+        lateral_m3s=means[f"{prefix}_lateral_m3s"],
+        gauge_m3s=means[f"{prefix}_gauge_m3s"],
+        downstream_level_m=_downstream_level_of(means, prefix),
+    )
+
+
+def _side_columns(
+    prefix: str,
+    means: Mapping[str, Any],
+    point_head: Head | None,
+    physics: StagePhysics | None,
+) -> dict[str, object]:
+    """The fit-input columns of *prefix*'s mean operating point; the head
+    components need *point_head* and *physics*."""
+    columns: dict[str, object] = {
+        f"{prefix}_{name}": means[f"{prefix}_{name}"]
+        for name in ("v_hm3", "q_m3s", "s_m3s", "gh_mw")
+    }
+    lateral = means.get(f"{prefix}_lateral_m3s")
+    columns[f"{prefix}_lateral_m3s"] = (
+        None if lateral is None else lateral + means[f"{prefix}_gauge_m3s"]
+    )
+    columns[f"{prefix}_downstream_level_m"] = _downstream_level_of(means, prefix)
+    if point_head is not None and physics is not None:
+        columns |= {
+            f"{prefix}_forebay_m": point_head.forebay_m,
+            f"{prefix}_tailrace_m": point_head.tailrace_m,
+            f"{prefix}_loss_m": point_head.forebay_m
+            - point_head.tailrace_m
+            - point_head.net_head_m,
+            f"{prefix}_net_head_m": point_head.net_head_m,
+            f"{prefix}_rho_exact": physics.rho_esp * point_head.net_head_m,
+        }
+    return columns
+
+
+_NO_WINDOW = FitWindow(None, None, None, None, None)
+
+
+def _source_fit_columns(
+    model: SourceProductionModel,
+    code: int,
+    stage: int,
+    exact_check: Mapping[tuple[int, int], float],
+) -> dict[str, Any]:
+    window = model.windows.get((code, stage), _NO_WINDOW)
+    return {
+        "source_v_min_hm3": window.v_min_hm3,
+        "source_v_max_hm3": window.v_max_hm3,
+        "source_q_max_m3s": window.q_max_m3s,
+        "source_grid": window.grid,
+        "n_planes_source": model.planes[(code, stage)].height,
+        "source_gh_max_mw": window.gh_max_mw,
+        "exact_check_max_mw": exact_check.get((code, stage)),
+    }
+
+
+def _novomodelo_fit_columns(
+    novomodelo_output_dir: Path,
+) -> Callable[[int, int], dict[str, Any]]:
+    """``(novomodelo_id, stage)`` to Novomodelo's fit inputs there."""
+    windows = {
+        (int(r["hydro_id"]), int(r["stage_id"])): r
+        for r in novomodelo_readers.read_novomodelo_fpha_fit_config(
+            novomodelo_output_dir
+        ).iter_rows(named=True)
+    }
+    static_q_max, stage_q_max = _novomodelo_turbined_limits(novomodelo_output_dir)
+
+    def _columns(novomodelo_id: int, stage: int) -> dict[str, Any]:
+        window = windows.get((novomodelo_id, stage), {})
+        static_limit = static_q_max.get(novomodelo_id)
+        fit_q_max = window.get("turbined_fit_max_m3s")
+        return {
+            "novomodelo_v_min_hm3": window.get("volume_min_hm3"),
+            "novomodelo_v_max_hm3": window.get("volume_max_hm3"),
+            "novomodelo_q_max_m3s": static_limit if fit_q_max is None else fit_q_max,
+            "novomodelo_q_stage_max_m3s": stage_q_max.get(
+                (novomodelo_id, stage), static_limit
+            ),
+            "novomodelo_spill_fit_max_m3s": window.get("spillage_fit_max_m3s"),
+        }
+
+    return _columns
+
+
+def _q_axis(*limits: float | None) -> np.ndarray:
+    """The slice chart's turbined-flow sweep, up to the largest of *limits*."""
+    top = max(float(limit) for limit in limits if limit is not None)
+    return np.linspace(0.0, top, _SLICE_POINTS)
+
+
+def _source_sweep(
+    model: SourceProductionModel,
+    code: int,
+    stage: int,
+    means: Mapping[str, Any],
+    q_axis: np.ndarray,
+) -> np.ndarray:
+    """The source planes along *q_axis* at the source's mean storage, spill and
+    lateral flow."""
+    return source_envelope(
+        model.planes[(code, stage)],
+        np.full_like(q_axis, means["source_v_hm3"])
+        - model.hydraulics[code].volume_floor_hm3,
+        q_axis,
+        np.full_like(q_axis, means["source_s_m3s"]),
+        np.full_like(q_axis, means["source_lateral_m3s"]),
+    )
+
+
+def _own_sweep(
+    planes: pl.DataFrame, means: Mapping[str, Any], q_axis: np.ndarray
+) -> np.ndarray:
+    """Novomodelo's planes along *q_axis* at its own mean storage and effective
+    spill."""
+    return dense_grid(
+        *novomodelo_plane_arrays(planes),
+        np.full_like(q_axis, means["novomodelo_v_hm3"]),
+        q_axis,
+        np.full_like(q_axis, means["novomodelo_case_s_eff_m3s"]),
+    )
+
+
+def _curve_rows(
+    novomodelo_id: int,
+    stage: int,
+    q_axis: np.ndarray,
+    sweeps: Mapping[str, np.ndarray],
+) -> list[tuple[int, int, str, float, float]]:
+    return [
+        (novomodelo_id, stage, curve, float(q), float(g))
+        for curve, gh in sweeps.items()
+        for q, g in zip(q_axis, gh, strict=True)
+    ]
+
+
+def _fit_and_slice_frames(
+    rows: list[dict[str, object]], curves: list[tuple[int, int, str, float, float]]
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    return (
+        pl.DataFrame(rows, schema=FPHA_FIT_INPUTS_SCHEMA),
+        pl.DataFrame(curves, schema=FPHA_SLICE_SCHEMA, orient="row"),
     )
 
 
@@ -1062,15 +1379,7 @@ def _fit_inputs_and_slices(
     exact_check: Mapping[tuple[int, int], float],
     names: Mapping[int, str],
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    novomodelo_windows = {
-        (int(r["hydro_id"]), int(r["stage_id"])): r
-        for r in novomodelo_readers.read_novomodelo_fpha_fit_config(
-            novomodelo_output_dir
-        ).iter_rows(named=True)
-    }
-    static_q_max, stage_q_max = _novomodelo_turbined_limits(novomodelo_output_dir)
-    no_window = FitWindow(None, None, None, None, None)
-
+    fit_columns = _novomodelo_fit_columns(novomodelo_output_dir)
     rows: list[dict[str, object]] = []
     curves: list[tuple[int, int, str, float, float]] = []
     for m in means.sort("novomodelo_id", "stage").iter_rows(named=True):
@@ -1080,134 +1389,53 @@ def _fit_inputs_and_slices(
             int(m["stage"]),
         )
         hyd, phys = model.hydraulics[code], model.physics[(code, stage)]
-        window = model.windows.get((code, stage), no_window)
-        novomodelo_window = novomodelo_windows.get((novomodelo_id, stage), {})
-        source_planes = model.planes[(code, stage)]
         novomodelo_planes = novomodelo_planes_by_key[(novomodelo_id, stage)]
-        static_limit = static_q_max.get(novomodelo_id)
-        fit_q_max = novomodelo_window.get("turbined_fit_max_m3s")
-        novomodelo_q_max = static_limit if fit_q_max is None else fit_q_max
-        novomodelo_q_stage_max = stage_q_max.get((novomodelo_id, stage), static_limit)
-
-        def _at_mean(prefix: str, q: float | None = None) -> Head:
-            level = m[f"{prefix}_downstream_level_m"]
-            return head(
-                hyd,
-                phys,
-                v=m[f"{prefix}_v_hm3"],
-                q=m[f"{prefix}_q_m3s"] if q is None else q,
-                s=m[f"{prefix}_s_m3s"],
-                lateral_m3s=m[f"{prefix}_lateral_m3s"],
-                gauge_m3s=m[f"{prefix}_gauge_m3s"],
-                downstream_level_m=None
-                if level is None or math.isnan(level)
-                else level,
-            )
-
-        heads = {"source": _at_mean("source")}
-        if m["novomodelo_v_hm3"] is not None:
-            heads["novomodelo"] = _at_mean("novomodelo")
-        row: dict[str, object] = {
-            "novomodelo_id": novomodelo_id,
-            "plant_name": names.get(novomodelo_id),
-            "stage": stage,
-            "source_v_min_hm3": window.v_min_hm3,
-            "source_v_max_hm3": window.v_max_hm3,
-            "novomodelo_v_min_hm3": novomodelo_window.get("volume_min_hm3"),
-            "novomodelo_v_max_hm3": novomodelo_window.get("volume_max_hm3"),
-            "source_q_max_m3s": window.q_max_m3s,
-            "novomodelo_q_max_m3s": novomodelo_q_max,
-            "novomodelo_q_stage_max_m3s": novomodelo_q_stage_max,
-            "novomodelo_spill_fit_max_m3s": novomodelo_window.get(
-                "spillage_fit_max_m3s"
-            ),
-            "source_grid": window.grid,
-            "n_planes_source": source_planes.height,
-            "n_planes_novomodelo": novomodelo_planes.height,
-            "source_gh_max_mw": window.gh_max_mw,
-            "exact_check_max_mw": exact_check.get((code, stage)),
-        }
-        for prefix in ("source", "novomodelo"):
-            point_head = heads.get(prefix)
-            row[f"{prefix}_v_hm3"] = m[f"{prefix}_v_hm3"]
-            row[f"{prefix}_q_m3s"] = m[f"{prefix}_q_m3s"]
-            row[f"{prefix}_s_m3s"] = m[f"{prefix}_s_m3s"]
-            row[f"{prefix}_gh_mw"] = m[f"{prefix}_gh_mw"]
-            row[f"{prefix}_lateral_m3s"] = (
-                None
-                if m[f"{prefix}_lateral_m3s"] is None
-                else m[f"{prefix}_lateral_m3s"] + m[f"{prefix}_gauge_m3s"]
-            )
-            level = m[f"{prefix}_downstream_level_m"]
-            row[f"{prefix}_downstream_level_m"] = (
-                None if level is None or math.isnan(level) else level
-            )
-            row[f"{prefix}_forebay_m"] = (
-                None if point_head is None else point_head.forebay_m
-            )
-            row[f"{prefix}_tailrace_m"] = (
-                None if point_head is None else point_head.tailrace_m
-            )
-            row[f"{prefix}_loss_m"] = (
-                None
-                if point_head is None
-                else point_head.forebay_m
-                - point_head.tailrace_m
-                - point_head.net_head_m
-            )
-            row[f"{prefix}_net_head_m"] = (
-                None if point_head is None else point_head.net_head_m
-            )
-            row[f"{prefix}_rho_exact"] = (
-                None if point_head is None else phys.rho_esp * point_head.net_head_m
-            )
-        rows.append(row)
-
-        q_top = max(
-            float(v)
-            for v in (
-                window.q_max_m3s,
-                novomodelo_q_max,
-                m["source_q_peak_m3s"],
-                m["novomodelo_q_peak_m3s"],
-            )
-            if v is not None
+        source_columns = _source_fit_columns(model, code, stage, exact_check)
+        novomodelo_columns = fit_columns(novomodelo_id, stage)
+        novomodelo_head = (
+            None
+            if m["novomodelo_v_hm3"] is None
+            else _mean_head(hyd, phys, m, "novomodelo")
         )
-        q_axis = np.linspace(0.0, q_top, _SLICE_POINTS)
-        v_src = np.full_like(q_axis, m["source_v_hm3"])
-        s_src = np.full_like(q_axis, m["source_s_m3s"])
-        s_eff_src = np.full_like(q_axis, m["source_case_s_eff_m3s"])
+        rows.append(
+            {
+                "novomodelo_id": novomodelo_id,
+                "plant_name": names.get(novomodelo_id),
+                "stage": stage,
+                **source_columns,
+                **novomodelo_columns,
+                "n_planes_novomodelo": novomodelo_planes.height,
+                **_side_columns("source", m, _mean_head(hyd, phys, m, "source"), phys),
+                **_side_columns("novomodelo", m, novomodelo_head, phys),
+            }
+        )
+
+        q_axis = _q_axis(
+            source_columns["source_q_max_m3s"],
+            novomodelo_columns["novomodelo_q_max_m3s"],
+            m["source_q_peak_m3s"],
+            m["novomodelo_q_peak_m3s"],
+        )
         sweeps = {
-            "source_planes": source_envelope(
-                source_planes,
-                v_src - hyd.volume_floor_hm3,
-                q_axis,
-                s_src,
-                np.full_like(q_axis, m["source_lateral_m3s"]),
-            ),
+            "source_planes": _source_sweep(model, code, stage, m, q_axis),
             "novomodelo_planes": dense_grid(
-                *novomodelo_plane_arrays(novomodelo_planes), v_src, q_axis, s_eff_src
+                *novomodelo_plane_arrays(novomodelo_planes),
+                np.full_like(q_axis, m["source_v_hm3"]),
+                q_axis,
+                np.full_like(q_axis, m["source_case_s_eff_m3s"]),
             ),
             "exact": np.array(
-                [_at_mean("source", float(q)).generation_mw for q in q_axis]
+                [
+                    _mean_head(hyd, phys, m, "source", float(q)).generation_mw
+                    for q in q_axis
+                ]
             ),
         }
         if m["novomodelo_v_hm3"] is not None:
-            sweeps["novomodelo_planes_own"] = dense_grid(
-                *novomodelo_plane_arrays(novomodelo_planes),
-                np.full_like(q_axis, m["novomodelo_v_hm3"]),
-                q_axis,
-                np.full_like(q_axis, m["novomodelo_case_s_eff_m3s"]),
-            )
-        for curve, gh in sweeps.items():
-            curves.extend(
-                (novomodelo_id, stage, curve, float(q), float(g))
-                for q, g in zip(q_axis, gh, strict=True)
-            )
+            sweeps["novomodelo_planes_own"] = _own_sweep(novomodelo_planes, m, q_axis)
+        curves.extend(_curve_rows(novomodelo_id, stage, q_axis, sweeps))
 
-    fit_inputs = pl.DataFrame(rows, schema=FPHA_FIT_INPUTS_SCHEMA)
-    slices = pl.DataFrame(curves, schema=FPHA_SLICE_SCHEMA, orient="row")
-    return fit_inputs, slices
+    return _fit_and_slice_frames(rows, curves)
 
 
 def _novomodelo_turbined_limits(

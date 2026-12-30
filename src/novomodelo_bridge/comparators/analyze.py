@@ -56,9 +56,8 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
-    from novomodelo_bridge.comparators.code_alignment import Side
+    from novomodelo_bridge.comparators.code_alignment import Alignment, Side
     from novomodelo_bridge.comparators.model import PercentileData, SideValue
-    from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
 
 _LOG = logging.getLogger(__name__)
 
@@ -1767,6 +1766,35 @@ def build_fpha_comparison(
     return metrics, surface, spill
 
 
+def one_sided_fpha_metrics(
+    plane_counts: Mapping[tuple[int, int], int],
+    names: Mapping[int, str],
+    side: Side,
+) -> pl.DataFrame:
+    """:data:`~novomodelo_bridge.comparators.fpha.FPHA_METRICS_SCHEMA` rows, plus
+    ``side``, for the plants only *side* has: nothing to measure them against,
+    so only their plane counts are filled.
+
+    Args:
+        plane_counts: Fitted planes by ``(plant code, stage)`` on *side*.
+        names: Plant name by code.
+    """
+    count = "n_planes_newave" if side == REFERENCE else "n_planes_novomodelo"
+    return pl.DataFrame(
+        [
+            {
+                "novomodelo_id": code,
+                "plant_name": names[code],
+                "stage": stage,
+                count: planes,
+                "side": side,
+            }
+            for (code, stage), planes in sorted(plane_counts.items())
+        ],
+        schema={**FPHA_METRICS_SCHEMA, "side": pl.Utf8},
+    )
+
+
 def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
     """Aggregate per-(plant, stage) FPHA metrics into one row per plant.
 
@@ -1836,11 +1864,13 @@ _PRODUCTIVITY_DETAIL_SCHEMA: dict[str, type[pl.DataType]] = {
     "cb_losses_m": pl.Float64,
     "cb_vmin_hm3": pl.Float64,
     "cb_vmax_hm3": pl.Float64,
+    # The side of a plant only one side has; null for a pair.
+    "side": pl.Utf8,
 }
 
 
 def build_productivity_detail(
-    alignment: EntityAlignment,
+    hydros: Alignment,
     nw_prod_detail: pl.DataFrame,
     nw_cadastro: pd.DataFrame,
     novomodelo_prod_detail: dict[int, dict],
@@ -1848,19 +1878,23 @@ def build_productivity_detail(
 ) -> pl.DataFrame:
     """Assemble the per-plant static productivity comparison frame.
 
-    One row per aligned hydro pair (``alignment.hydros``). The source model side carries
-    the pmo.dat head-dependent productivities (matched by plant name) and the HIDR
-    cadastro building blocks (matched by the source model code). The novomodelo-bridge side
-    carries the *static* productivities the converter computes from those same inputs —
-    ``cb_point`` from :func:`compute_productivity`, ``cb_equivalent`` from
-    :func:`stored_energy_productivity`, ``cb_accumulated`` from the cascade accumulated
-    map — plus the building blocks written into ``system/hydros.json``
-    (``novomodelo_prod_detail``). Matching pmo and novomodelo-bridge columns should land on ``y =
-    x`` (validating the conversion), since both are derived from the same the source
+    One row per hydro plant of *hydros*. The source model side carries the
+    pmo.dat head-dependent productivities (matched by the deck's plant name) and
+    the HIDR cadastro building blocks (matched by code). The novomodelo-bridge
+    side carries the *static* productivities the converter computes from those
+    same inputs — ``cb_point`` from :func:`compute_productivity`,
+    ``cb_equivalent`` from :func:`stored_energy_productivity`,
+    ``cb_accumulated`` from the cascade accumulated map — plus the building
+    blocks written into ``system/hydros.json`` (``novomodelo_prod_detail``).
+    Matching pmo and novomodelo-bridge columns should land on ``y = x``
+    (validating the conversion), since both are derived from the same source
     model inputs.
 
-    Returns an empty frame (with the full schema) when there are no aligned
-    hydros.
+    A plant only one side has fills that side's columns: the computed
+    productivities are conversions of the deck's plant, so a plant only the case
+    has keeps none of them.
+
+    Returns an empty frame (with the full schema) when there are no hydros.
     """
     from novomodelo_bridge.core.productivity import (
         compute_productivity,
@@ -1914,39 +1948,67 @@ def build_productivity_detail(
         acc = cb_accumulated.get(code)
         return point, equiv, (float(acc) if acc is not None else None)
 
+    def _identity(code: int, name: str, side: Side | None) -> dict[str, object]:
+        return {
+            "plant_name": name,
+            "newave_code": code,
+            "novomodelo_id": code,
+            "side": side,
+        }
+
+    def _nw_columns(code: int, name: str) -> dict[str, object]:
+        nw_prod = nw_by_name.get(name.strip().upper(), {})
+        nw_vmin, nw_vmax = _nw_reservoir_bounds(code)
+        return {
+            "nw_altura_min": nw_prod.get("altura_min"),
+            "nw_altura_65": nw_prod.get("altura_65"),
+            "nw_altura_max": nw_prod.get("altura_max"),
+            "nw_equivalent": nw_prod.get("equivalent"),
+            "nw_accumulated_earm": nw_prod.get("accumulated_earm"),
+            "nw_specific_productivity": _cad_float(code, "produtibilidade_especifica"),
+            "nw_tailwater_m": _cad_float(code, "canal_fuga_medio"),
+            "nw_losses_m": _cad_float(code, "perdas"),
+            "nw_vmin_hm3": nw_vmin,
+            "nw_vmax_hm3": nw_vmax,
+        }
+
+    def _converted_columns(code: int) -> dict[str, object]:
+        cb = novomodelo_prod_detail.get(code, {})
+        return {
+            "cb_specific_productivity": cb.get("specific_productivity"),
+            "cb_tailwater_m": cb.get("tailwater_m"),
+            "cb_losses_m": cb.get("losses_m"),
+            "cb_vmin_hm3": cb.get("vmin_hm3"),
+            "cb_vmax_hm3": cb.get("vmax_hm3"),
+        }
+
     rows: list[dict] = []
-    for hydro in alignment.hydros:
-        nw_prod = nw_by_name.get(hydro.name.strip().upper(), {})
-        cb = novomodelo_prod_detail.get(hydro.novomodelo_id, {})
-        cb_point, cb_equiv, cb_acc = _cb_static(hydro.newave_code)
-        nw_vmin, nw_vmax = _nw_reservoir_bounds(hydro.newave_code)
+    for pair in hydros.pairs:
+        cb_point, cb_equiv, cb_acc = _cb_static(pair.code)
         rows.append(
             {
-                "plant_name": hydro.name,
-                "newave_code": hydro.newave_code,
-                "novomodelo_id": hydro.novomodelo_id,
-                "nw_altura_min": nw_prod.get("altura_min"),
-                "nw_altura_65": nw_prod.get("altura_65"),
-                "nw_altura_max": nw_prod.get("altura_max"),
-                "nw_equivalent": nw_prod.get("equivalent"),
-                "nw_accumulated_earm": nw_prod.get("accumulated_earm"),
-                "nw_specific_productivity": _cad_float(
-                    hydro.newave_code, "produtibilidade_especifica"
-                ),
-                "nw_tailwater_m": _cad_float(hydro.newave_code, "canal_fuga_medio"),
-                "nw_losses_m": _cad_float(hydro.newave_code, "perdas"),
-                "nw_vmin_hm3": nw_vmin,
-                "nw_vmax_hm3": nw_vmax,
+                **_identity(pair.code, pair.label, None),
+                **_nw_columns(pair.code, pair.reference.name),
                 "cb_point": cb_point,
                 "cb_equivalent": cb_equiv,
                 "cb_accumulated": cb_acc,
-                "cb_specific_productivity": cb.get("specific_productivity"),
-                "cb_tailwater_m": cb.get("tailwater_m"),
-                "cb_losses_m": cb.get("losses_m"),
-                "cb_vmin_hm3": cb.get("vmin_hm3"),
-                "cb_vmax_hm3": cb.get("vmax_hm3"),
+                **_converted_columns(pair.code),
             }
         )
+    rows.extend(
+        {
+            **_identity(plant.code, plant.name, REFERENCE),
+            **_nw_columns(plant.code, plant.name),
+        }
+        for plant in hydros.only_in_reference
+    )
+    rows.extend(
+        {
+            **_identity(plant.code, plant.name, COMPARED),
+            **_converted_columns(plant.code),
+        }
+        for plant in hydros.only_in_compared
+    )
 
     if not rows:
         return pl.DataFrame(schema=_PRODUCTIVITY_DETAIL_SCHEMA)

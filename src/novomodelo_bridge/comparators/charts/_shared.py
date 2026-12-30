@@ -30,7 +30,7 @@ from novomodelo_bridge.ui.html.plotly import MARGIN_DEFAULTS as _MARGIN
 from novomodelo_bridge.ui.theme import BAND_FILL, BAND_LINE, TRANSITION_LINE_COLOR
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from novomodelo_bridge.comparators.code_alignment import Side
 
@@ -191,6 +191,34 @@ def _aggregate_percentile_traces(
             "showlegend": False,
         },
     ]
+
+
+def side_line(
+    stages: Sequence[int], by_stage: Mapping[int, float], name: str, color: str
+) -> list[dict]:
+    """One side's mean line over *stages*, or no trace when the side has no value;
+    a stage it has no value at is a gap."""
+    if not by_stage:
+        return []
+    return [
+        {
+            "x": stages,
+            "y": [by_stage.get(s) for s in stages],
+            "name": name,
+            "type": "scatter",
+            "mode": "lines",
+            "line": {"color": color, "width": 2},
+        }
+    ]
+
+
+def show_each_legend_group_once(traces: Sequence[dict]) -> None:
+    """Show each legend group on its first trace only, for facets where no one
+    panel holds every series."""
+    listed: set[str] = set()
+    for trace in traces:
+        trace["showlegend"] = trace["legendgroup"] not in listed
+        listed.add(trace["legendgroup"])
 
 
 def _enrich_with_percentiles(

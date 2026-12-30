@@ -14,6 +14,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _REAL_SUBMARKET_ORDER,
     _aggregate_percentile_traces,
     mark_transition,
+    side_line,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
@@ -143,10 +144,17 @@ def hydro_per_bus_chart(
     Returns a short ``<p>`` fallback when the variable is absent on
     both sides or no plants can be mapped to buses.
     """
-    if not any(
-        r.entity_type == "hydro" and r.variable == variable
-        for r in (*results, *one_sided)
-    ):
+    paired = any(r.entity_type == "hydro" and r.variable == variable for r in results)
+    sides = (
+        {REFERENCE, COMPARED}
+        if paired
+        else {
+            v.side
+            for v in one_sided
+            if v.entity_type == "hydro" and v.variable == variable
+        }
+    )
+    if not sides:
         return f"<p>No hydro {variable} data.</p>"
 
     # Per-(bus, stage) the source model/Novomodelo sums (analyze owns the roll-up; the
@@ -230,34 +238,36 @@ def hydro_per_bus_chart(
                 }
             )
 
-        traces.append(
-            {
-                "x": stages,
-                "y": nw,
-                "name": reference_label,
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
-                "xaxis": xa,
-                "yaxis": ya,
-                "legendgroup": "nw",
-                "showlegend": first,
-            }
-        )
-        traces.append(
-            {
-                "x": stages,
-                "y": cb,
-                "name": f"{names.candidate} Mean",
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NOVOMODELO, "width": 2},
-                "xaxis": xa,
-                "yaxis": ya,
-                "legendgroup": "cb",
-                "showlegend": first,
-            }
-        )
+        if REFERENCE in sides:
+            traces.append(
+                {
+                    "x": stages,
+                    "y": nw,
+                    "name": reference_label,
+                    "type": "scatter",
+                    "mode": "lines",
+                    "line": {"color": COLOR_NEWAVE, "width": 2},
+                    "xaxis": xa,
+                    "yaxis": ya,
+                    "legendgroup": "nw",
+                    "showlegend": first,
+                }
+            )
+        if COMPARED in sides:
+            traces.append(
+                {
+                    "x": stages,
+                    "y": cb,
+                    "name": f"{names.candidate} Mean",
+                    "type": "scatter",
+                    "mode": "lines",
+                    "line": {"color": COLOR_NOVOMODELO, "width": 2},
+                    "xaxis": xa,
+                    "yaxis": ya,
+                    "legendgroup": "cb",
+                    "showlegend": first,
+                }
+            )
         first = False
 
     mark_transition(layout, transition, names=names)
@@ -288,25 +298,9 @@ def hydro_aggregate_chart(
     # Band traces first (rendered behind the lines).
     traces = _aggregate_percentile_traces(pct_df, variable, stages, names=names)
 
+    traces.extend(side_line(stages, nw_by_stage, reference_label, COLOR_NEWAVE))
     traces.extend(
-        [
-            {
-                "x": stages,
-                "y": [nw_by_stage.get(s, 0) for s in stages],
-                "name": reference_label,
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
-            },
-            {
-                "x": stages,
-                "y": [cb_by_stage.get(s, 0) for s in stages],
-                "name": f"{names.candidate} Mean",
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NOVOMODELO, "width": 2},
-            },
-        ]
+        side_line(stages, cb_by_stage, f"{names.candidate} Mean", COLOR_NOVOMODELO)
     )
 
     layout = {

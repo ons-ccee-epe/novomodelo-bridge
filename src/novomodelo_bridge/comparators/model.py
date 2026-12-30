@@ -50,7 +50,7 @@ class PercentileData:
     # net_flow_mw across scenarios; bound table from constraints/line_bounds.parquet;
     # metadata list straight from system/lines.json["lines"]. The source model side:
     # mean interchange per (line_id, stage_0based) read from int*.out NWLISTOP files and
-    # aligned via EntityAlignment.lines.
+    # paired as ``code_alignment.LineAlignment`` says.
     line: pl.DataFrame = field(default_factory=pl.DataFrame)
     line_bounds: pl.DataFrame = field(default_factory=pl.DataFrame)
     line_meta: list[dict] = field(default_factory=list)

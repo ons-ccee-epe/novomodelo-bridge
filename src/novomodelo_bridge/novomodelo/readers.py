@@ -896,27 +896,34 @@ def without_coupling_auxiliaries(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 
 def read_novomodelo_output_hydro_ids(novomodelo_output_dir: Path) -> frozenset[int]:
-    """The hydro ids of the run's ``simulation/hydros/`` partition, coupling
-    auxiliary plants left out; empty for a run that wrote no hydro results,
-    such as one stopped before its first scenario, whose directory novomodelo
-    creates empty (as ``probe_simulation_entity`` treats it).
+    """:func:`read_novomodelo_output_ids` of the run's hydro results."""
+    return read_novomodelo_output_ids(novomodelo_output_dir, "hydros", "hydro_id")
 
-    Reads the ``hydro_id`` column alone.
+
+def read_novomodelo_output_ids(
+    novomodelo_output_dir: Path, entity: str, id_column: str
+) -> frozenset[int]:
+    """The ids in *id_column* of the run's ``simulation/<entity>/`` partition,
+    coupling auxiliary plants left out; empty for a run that wrote no results
+    of *entity*, such as one stopped before its first scenario, whose directory
+    novomodelo creates empty (as ``probe_simulation_entity`` treats it).
+
+    Reads the *id_column* column alone.
 
     Raises:
         NovomodeloReadError: the partition is present but cannot be read.
     """
-    sim_dir = novomodelo_output_dir / "simulation" / "hydros"
+    sim_dir = novomodelo_output_dir / "simulation" / entity
     if next(sim_dir.rglob("*.parquet"), None) is None:
         return frozenset()
-    lf = scan_simulation_entity(novomodelo_output_dir, "hydros")
-    if lf is None or "hydro_id" not in lf.collect_schema():
+    lf = scan_simulation_entity(novomodelo_output_dir, entity)
+    if lf is None or id_column not in lf.collect_schema():
         return frozenset()
     try:
-        ids = lf.select("hydro_id").unique().collect(engine="streaming")
+        ids = lf.select(id_column).unique().collect(engine="streaming")
     except (OSError, pl.exceptions.PolarsError) as exc:
         raise NovomodeloReadError(f"Failed to read parquets in {sim_dir}") from exc
-    return frozenset(int(hydro_id) for hydro_id in ids["hydro_id"])
+    return frozenset(int(entity_id) for entity_id in ids[id_column])
 
 
 def refuse_case_numbered_by_position(

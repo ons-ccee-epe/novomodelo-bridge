@@ -1,26 +1,40 @@
 """Branch coverage for ``comparators.newave.alignment``.
 
-``read_reference_names`` and ``build_entity_alignment`` are exercised
-directly against a synthetic ``NewaveCase`` (built via the conftest
-``make_case`` helper, no file I/O) and a hand-built ``NewaveIdMap`` /
-``lines_json`` list -- no new fixture files are needed for this module.
+``read_reference_names`` is exercised against a synthetic ``NewaveCase`` (built
+via the conftest ``make_case`` helper, no file I/O); ``align_case_entities`` and
+``plants_left_out`` against the mini deck.
 """
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
 
+from novomodelo_bridge.comparators.alignment_findings import TWIN_WARNING_REASON
 from novomodelo_bridge.comparators.newave.alignment import (
-    build_entity_alignment,
+    NewaveAlignment,
+    align_case_entities,
+    deck_entity_names,
+    plants_left_out,
     read_reference_names,
 )
-from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.errors import FieldParseError
-from novomodelo_bridge.newave.id_map import NewaveIdMap
-from tests.conftest import make_case
+from novomodelo_bridge.newave.case import NewaveCase
+from tests._asymmetric_case import (
+    FAMILIES,
+    AsymmetricScenario,
+    asymmetric_scenario,
+    solved_case_spec,
+)
+from tests.conftest import NEWAVE_MINI_DECK, make_case
+from tests.novomodelo_output_builders import build_solved_case
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.comparators.code_alignment import Alignment
 
 
 def _confhd_usinas() -> pd.DataFrame:
@@ -60,35 +74,6 @@ class _FakeConft:
 class _FakeSistema:
     def __init__(self, custo_deficit: pd.DataFrame | None) -> None:
         self.custo_deficit = custo_deficit
-
-
-class _KeyErrorIdMap(NewaveIdMap):
-    """``NewaveIdMap`` whose enumeration and lookup disagree, to hit
-    ``build_entity_alignment``'s defensive KeyError-skip.
-
-    The real ``all_hydro_codes``/``all_thermal_codes`` are drawn from the exact
-    dict ``hydro_id``/``thermal_id`` look up, so that lookup can never raise for
-    a code the real class itself enumerated; overriding the lookups exercises
-    the skip branch directly.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(
-            subsystem_ids=[], hydro_codes=[10, 999], thermal_codes=[100, 888]
-        )
-
-    def hydro_id(self, newave_hydro_code: int) -> int:
-        if newave_hydro_code == 999:
-            raise KeyError(newave_hydro_code)
-        return 0
-
-    def thermal_id(self, newave_thermal_code: int) -> int:
-        if newave_thermal_code == 888:
-            raise KeyError(newave_thermal_code)
-        return 0
-
-    def bus_id(self, newave_subsystem_id: int) -> int:
-        raise KeyError(newave_subsystem_id)
 
 
 class TestReadReferenceNames:
@@ -139,87 +124,130 @@ class TestReadReferenceNames:
         assert err.value.path == "sistema.dat"
 
 
-class TestBuildEntityAlignment:
-    def test_aligns_hydros_thermals_and_lines(self, tmp_path: Path) -> None:
-        id_map = NewaveIdMap(
-            subsystem_ids=[1, 2], hydro_codes=[10, 20], thermal_codes=[100]
-        )
-        case = make_case(
-            tmp_path,
-            confhd=_FakeConfhd(_confhd_usinas()),
-            conft=_FakeConft(_conft_usinas()),
-            sistema=_FakeSistema(_custo_deficit([(1, "SUDESTE"), (2, "SUL")])),
-        )
-        lines_json = [{"id": 0, "source_bus_id": 1, "target_bus_id": 2, "name": "L1"}]
+_DECK_LINES = (("3_4", 3, 4), ("4_11", 4, 11))
 
-        alignment = build_entity_alignment(id_map, case, lines_json)
 
-        assert {(h.newave_code, h.novomodelo_id, h.name) for h in alignment.hydros} == {
-            (10, 10, "HYDRO A"),
-            (20, 20, "HYDRO B"),
-        }
-        assert {
-            (t.newave_code, t.novomodelo_id, t.name) for t in alignment.thermals
-        } == {(100, 100, "THERM A")}
-        assert len(alignment.lines) == 1
-        line = alignment.lines[0]
-        assert line.novomodelo_line_id == 0
-        assert line.newave_de == 1
-        assert line.newave_para == 2
+@pytest.fixture(scope="module")
+def deck_case() -> NewaveCase:
+    return NewaveCase.from_directory(NEWAVE_MINI_DECK)
 
-    def test_unnamed_entity_falls_back_to_code_label(self, tmp_path: Path) -> None:
-        """A hydro/thermal code absent from the source model names dict still
-        gets an alignment entry, labelled ``code_<n>`` rather than skipped."""
-        id_map = NewaveIdMap(subsystem_ids=[1], hydro_codes=[30], thermal_codes=[200])
-        case = make_case(
-            tmp_path,
-            confhd=_FakeConfhd(pd.DataFrame({"codigo_usina": [], "nome_usina": []})),
-            conft=_FakeConft(pd.DataFrame({"codigo_usina": [], "nome_usina": []})),
-            sistema=_FakeSistema(None),
-        )
 
-        alignment = build_entity_alignment(id_map, case, lines_json=[])
+def _built(
+    case: NewaveCase,
+    case_dir: Path,
+    *,
+    drop: tuple[str, ...] = (),
+    lines: tuple[tuple[str, int, int], ...] = _DECK_LINES,
+) -> tuple[AsymmetricScenario, NewaveAlignment]:
+    scenario = asymmetric_scenario(deck_entity_names(case))
+    output = build_solved_case(case_dir, solved_case_spec(scenario.compared, lines))
+    for directory in drop:
+        shutil.rmtree(case_dir / directory)
+    return scenario, align_case_entities(case, output)
 
-        assert alignment.hydros[0].name == "code_30"
-        assert alignment.thermals[0].name == "code_200"
 
-    def test_line_with_unmapped_bus_is_skipped_and_reported(
-        self, tmp_path: Path
+def _families(aligned: NewaveAlignment) -> dict[str, Alignment]:
+    return dict(
+        zip(FAMILIES, (aligned.hydros, aligned.thermals, aligned.buses), strict=True)
+    )
+
+
+class TestAlignCaseEntities:
+    def test_each_family_pairs_by_code_and_keeps_the_rest_one_sided(
+        self, deck_case: NewaveCase, tmp_path: Path
     ) -> None:
-        id_map = NewaveIdMap(subsystem_ids=[1, 2], hydro_codes=[10], thermal_codes=[])
-        case = make_case(
+        scenario, aligned = _built(deck_case, tmp_path)
+
+        for family, alignment in _families(aligned).items():
+            assert {e.code for e in alignment.only_in_reference} == (
+                scenario.only_in_reference[family]
+            )
+            assert {e.code for e in alignment.only_in_compared} == (
+                scenario.only_in_compared[family]
+            )
+            assert {r.code for r in alignment.renamed} == scenario.renamed[family]
+
+    def test_each_pair_carries_the_bus_of_its_own_side(
+        self, deck_case: NewaveCase, tmp_path: Path
+    ) -> None:
+        scenario, aligned = _built(deck_case, tmp_path)
+
+        hydros = {pair.code: pair for pair in aligned.hydros.pairs}
+        thermals = {pair.code: pair for pair in aligned.thermals.pairs}
+        first_bus, last_bus = (f(scenario.compared.buses) for f in (min, max))
+        # TUCURUI is in the north submarket, ANGRA 2 in the south-east one; the
+        # built case puts every hydro on its first bus and thermal on its last.
+        assert (hydros[275].reference.bus, hydros[275].compared.bus) == (4, first_bus)
+        assert (thermals[13].reference.bus, thermals[13].compared.bus) == (1, last_bus)
+
+    def test_a_line_pairs_by_its_paired_buses_in_either_direction(
+        self, deck_case: NewaveCase, tmp_path: Path
+    ) -> None:
+        # The case removes bus 1 and renumbers bus 2 to 13. The deck numbers its
+        # lines (1,2) 0, (1,3) 1, (1,4) 2, (1,11) 3, (3,11) 4 and (4,11) 5.
+        _, aligned = _built(
+            deck_case,
             tmp_path,
-            confhd=_FakeConfhd(_confhd_usinas()),
-            conft=_FakeConft(pd.DataFrame({"codigo_usina": [], "nome_usina": []})),
-            sistema=_FakeSistema(None),
+            lines=(("3_11", 3, 11), ("11_4", 11, 4), ("3_13", 3, 13)),
         )
-        lines_json = [
-            {"id": 0, "source_bus_id": 1, "target_bus_id": 2, "name": "MAPPED"},
-            # bus 99 is not registered in id_map -> unmapped, skipped.
-            {"id": 1, "source_bus_id": 1, "target_bus_id": 99, "name": "UNMAPPED"},
-        ]
 
-        with dx.collect() as collected:
-            alignment = build_entity_alignment(id_map, case, lines_json)
+        lines = aligned.lines
+        assert [
+            (p.reference.code, p.compared.code, p.reversed) for p in lines.pairs
+        ] == [(4, 1, False), (5, 2, True)]
+        assert [line.code for line in lines.only_in_reference] == [0, 1, 2, 3]
+        assert [line.name for line in lines.only_in_compared] == ["3_13"]
 
-        assert [line.name for line in alignment.lines] == ["MAPPED"]
-        [diag] = collected
-        assert diag.code == "line-bus-unmapped"
-        assert diag.severity is dx.Severity.WARNING
-        assert diag.title == "Lines to buses with no NEWAVE submarket (1)"
-        assert diag.table is not None
-        assert diag.table.rows == [[1, "UNMAPPED", 1, 99]]
+    def test_output_without_system_takes_the_ids_of_the_run(
+        self, deck_case: NewaveCase, tmp_path: Path
+    ) -> None:
+        scenario, aligned = _built(deck_case, tmp_path, drop=("system",))
 
-    def test_hydro_and_thermal_keyerror_skip_branches(self, tmp_path: Path) -> None:
-        id_map = _KeyErrorIdMap()
-        case = make_case(
+        for family, alignment in _families(aligned).items():
+            compared = [p.compared for p in alignment.pairs]
+            compared += alignment.only_in_compared
+            assert {e.code for e in compared} == set(getattr(scenario.compared, family))
+            assert {e.name for e in compared} == {""}
+            assert alignment.renamed == ()
+
+    def test_output_without_bus_generation_leaves_hydro_buses_unknown(
+        self, deck_case: NewaveCase, tmp_path: Path
+    ) -> None:
+        _, aligned = _built(
+            deck_case,
             tmp_path,
-            confhd=_FakeConfhd(_confhd_usinas()),
-            conft=_FakeConft(_conft_usinas()),
-            sistema=_FakeSistema(None),
+            drop=("system", "output/simulation/hydro_bus_generation"),
         )
 
-        alignment = build_entity_alignment(id_map, case, lines_json=[])
+        hydros = [p.compared for p in aligned.hydros.pairs]
+        assert hydros
+        assert {e.bus for e in (*hydros, *aligned.hydros.only_in_compared)} == {None}
 
-        assert [h.newave_code for h in alignment.hydros] == [10]
-        assert [t.newave_code for t in alignment.thermals] == [100]
+
+class TestPlantsLeftOut:
+    def test_the_mini_deck_leaves_out_its_fictitious_plants(
+        self, deck_case: NewaveCase
+    ) -> None:
+        plants = plants_left_out(deck_case)
+
+        assert [p.code for p in plants] == [
+            291, 292, 294, 295, 298, 302, 303, 306, 308, 319,
+        ]  # fmt: skip
+        assert {p.entity_type for p in plants} == {"hydro"}
+        assert {p.reason for p in plants} == {
+            "fictitious plant: it generates nothing and shares a real plant's posto"
+        }
+        assert dict((p.code, p.name) for p in plants)[319] == "FICT.MAUA"
+
+    def test_a_displaced_twin_points_at_the_twin_warning(
+        self, deck_case: NewaveCase, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            NewaveCase, "displaced_fictitious", property(lambda _self: {319: 260})
+        )
+
+        reasons = {p.code: p.reason for p in plants_left_out(deck_case)}
+
+        assert reasons[319] == reasons[260] == TWIN_WARNING_REASON
+        assert len(reasons) == 11
+        assert reasons[308] != TWIN_WARNING_REASON

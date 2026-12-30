@@ -24,10 +24,13 @@ from novomodelo_bridge.comparators.operating_points import (
     StagePhysics,
     case_tailrace_flows,
     evaluate_points,
+    evaluate_source_model,
     head,
+    novomodelo_only_frames,
     novomodelo_points,
     operating_point_fields,
     source_envelope,
+    source_only_frames,
     window_gh_max,
     with_case_lateral,
     with_envelopes,
@@ -589,3 +592,93 @@ class TestEnvelopeSpill:
         planes = result.get_column("novomodelo_planes_mw").to_numpy()
         assert np.array_equal(planes, self._planes_at(result, "case_s_eff_m3s"))
         assert not np.array_equal(planes, self._planes_at(result, "s_m3s"))
+
+
+def _lone_points() -> pl.DataFrame:
+    return _case_points().with_columns(
+        weight=pl.lit(1.0), gh_mw=pl.lit(50.0), worthless=pl.lit(False)
+    )
+
+
+class TestOneSidedFrames:
+    def test_a_plant_only_the_source_model_has_leaves_novomodelo_columns_null(
+        self,
+    ) -> None:
+        model = SourceProductionModel(
+            planes={(1, 0): TestEnvelopeSpill._SOURCE_PLANES},
+            windows={},
+            hydraulics={1: _hydraulics(spill_in_tailrace=False)},
+            physics={(1, 0): _PHYSICS},
+            downstream={(1, 0): None},
+            cota=lambda _code, _stage: _PHYSICS.cota,
+        )
+
+        split, fit_inputs, slices = source_only_frames(
+            evaluate_source_model(_lone_points(), model), model, {}, {1: "LONE"}
+        )
+
+        [row] = split.iter_rows(named=True)
+        assert (row["novomodelo_id"], row["plant_name"], row["side"]) == (
+            1,
+            "LONE",
+            "reference",
+        )
+        for column in ("gh_source_mw", "rho_source", "fit_error_source"):
+            assert row[column] is not None, column
+        for column in (
+            "rho_novomodelo",
+            "rho_novomodelo_planes_at_source",
+            "rho_exact_at_novomodelo",
+            "d_total",
+            "d_model",
+            "d_operating_point",
+            "fit_error_novomodelo",
+        ):
+            assert row[column] is None, column
+        [fit] = fit_inputs.iter_rows(named=True)
+        assert fit["source_net_head_m"] is not None
+        assert fit["n_planes_novomodelo"] is None
+        assert {
+            value
+            for name, value in fit.items()
+            if name.startswith("novomodelo_") and name != "novomodelo_id"
+        } == {None}
+        assert set(slices["curve"]) == {"source_planes"}
+
+    def test_a_plant_only_novomodelo_has_has_no_source_value_or_fit_error(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        for name, value in (
+            ("read_novomodelo_hydros", []),
+            ("read_novomodelo_fpha_fit_config", pl.DataFrame()),
+            ("read_novomodelo_hydro_metadata", {}),
+            ("read_novomodelo_hydro_per_stage_bounds", pl.DataFrame()),
+        ):
+            monkeypatch.setattr(novomodelo_readers, name, lambda _d, value=value: value)
+
+        split, fit_inputs, slices = novomodelo_only_frames(
+            _lone_points(),
+            {(1, 0): TestEnvelopeSpill._NOVOMODELO_PLANES},
+            tmp_path,
+            {1: "LONE"},
+        )
+
+        [row] = split.iter_rows(named=True)
+        assert (row["novomodelo_id"], row["side"]) == (1, "compared")
+        assert row["rho_novomodelo"] is not None
+        for column in (
+            "tie_share",
+            "q_source_m3s",
+            "gh_source_mw",
+            "rho_source",
+            "fit_error_source",
+            "fit_error_novomodelo",
+        ):
+            assert row[column] is None, column
+        [fit] = fit_inputs.iter_rows(named=True)
+        assert fit["novomodelo_v_hm3"] == pytest.approx(60.0)
+        assert fit["n_planes_novomodelo"] == 2
+        assert {value for name, value in fit.items() if name.startswith("source_")} == {
+            None
+        }
+        assert set(slices["curve"]) == {"novomodelo_planes_own"}

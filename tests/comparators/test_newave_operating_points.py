@@ -13,8 +13,9 @@ from typing import TypedDict, Unpack
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
-from novomodelo_bridge.comparators.newave.alignment import EntityAlignment, HydroEntity
+from novomodelo_bridge.comparators.code_alignment import CodedEntity, align_by_code
 from novomodelo_bridge.comparators.newave.operating_points import (
     compare_operating_points,
 )
@@ -31,7 +32,6 @@ from novomodelo_bridge.newave.converters.temporal import block_fractions
 _DECK = Path(__file__).resolve().parents[1] / "decks" / "newave_mini"
 _MODULE = "novomodelo_bridge.comparators.newave.operating_points"
 _FUNIL_GRANDE, _FURNAS, _M_DE_MORAES = 4, 6, 7
-_NOVOMODELO_ID = {_FUNIL_GRANDE: 10, _FURNAS: 11, _M_DE_MORAES: 12}
 _FINAL_USEFUL = {_FURNAS: (12000.0, 11000.0)}
 _STAGES = (0, 1)
 
@@ -170,7 +170,7 @@ def _novomodelo_planes(codes: tuple[int, ...]) -> pl.DataFrame:
     return pl.DataFrame(
         [
             {
-                "hydro_id": _NOVOMODELO_ID[code],
+                "hydro_id": code,
                 "stage_id": stage,
                 "gamma_0": gamma_0,
                 "gamma_v": 0.01,
@@ -193,7 +193,7 @@ def _novomodelo_blocks(case: NewaveCase, codes: tuple[int, ...]) -> pl.DataFrame
                 "scenario_id": 0,
                 "stage_id": stage,
                 "block_id": block,
-                "hydro_id": _NOVOMODELO_ID[code],
+                "hydro_id": code,
                 "hours": fractions[stage][block]
                 * month_hours(
                     case.horizon.start_year, case.horizon.start_month + stage
@@ -234,6 +234,10 @@ def _compare(
     case: NewaveCase,
     runs: _Runs,
     codes: tuple[int, ...] = (_FURNAS,),
+    *,
+    deck_only: tuple[int, ...] = (),
+    case_only: tuple[int, ...] = (),
+    novomodelo_codes: tuple[int, ...] | None = None,
 ):
     source = {
         "read_nwlistop_hydro_blocks": runs.blocks,
@@ -242,14 +246,17 @@ def _compare(
     }
     for name, value in source.items():
         monkeypatch.setattr(f"{_MODULE}.{name}", lambda *_a, value=value: value)
+    deck_codes, case_codes = codes + deck_only, codes + case_only
     monkeypatch.setattr(
-        f"{_MODULE}.read_fpha_planes", lambda _d: _source_planes(case, codes)
+        f"{_MODULE}.read_fpha_planes", lambda _d: _source_planes(case, deck_codes)
     )
-    monkeypatch.setattr(f"{_MODULE}.read_fpha_grid", lambda _d: _grid(case, codes))
-    hydro_ids = tuple(_NOVOMODELO_ID[c] for c in codes)
+    monkeypatch.setattr(f"{_MODULE}.read_fpha_grid", lambda _d: _grid(case, deck_codes))
+    hydro_ids = case_codes
     novomodelo = {
         "read_novomodelo_fpha_planes": runs.novomodelo_planes,
-        "read_novomodelo_hydro_block_operation": _novomodelo_blocks(case, codes),
+        "read_novomodelo_hydro_block_operation": _novomodelo_blocks(
+            case, codes if novomodelo_codes is None else novomodelo_codes
+        ),
         "read_novomodelo_bus_block_prices": pl.DataFrame(
             [
                 {
@@ -274,15 +281,17 @@ def _compare(
         monkeypatch.setattr(
             f"{_MODULE}.novomodelo_readers.{name}", lambda _d, value=value: value
         )
-    alignment = EntityAlignment(
-        hydros=[HydroEntity(c, _NOVOMODELO_ID[c], f"P{c}") for c in codes]
+    hydros = align_by_code(
+        "hydro",
+        [CodedEntity(c, f"P{c}") for c in deck_codes],
+        [CodedEntity(c, f"P{c}") for c in case_codes],
     )
-    return compare_operating_points(case, alignment, tmp_path / "novomodelo")
+    return compare_operating_points(case, hydros, tmp_path / "novomodelo")
 
 
 def _fit_row(fit_inputs: pl.DataFrame, code: int, stage: int) -> dict[str, object]:
     return fit_inputs.filter(
-        (pl.col("novomodelo_id") == _NOVOMODELO_ID[code]) & (pl.col("stage") == stage)
+        (pl.col("novomodelo_id") == code) & (pl.col("stage") == stage)
     ).row(0, named=True)
 
 
@@ -312,6 +321,118 @@ class TestComparisonInputs:
         [note] = [d for d in collected if d.code == "nwlistop-plant-tables-missing"]
         assert note.severity is dx.Severity.INFO
         assert "nwlistop.dat" in note.summary
+
+
+class TestOneSidedPlants:
+    def test_a_plant_only_one_side_has_keeps_its_plane_counts(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: NewaveCase
+    ) -> None:
+        runs = dataclasses.replace(
+            _runs(case),
+            novomodelo_planes=_novomodelo_planes((_FURNAS, _M_DE_MORAES)),
+        )
+
+        result = _compare(
+            monkeypatch,
+            tmp_path,
+            case,
+            runs,
+            deck_only=(_FUNIL_GRANDE,),
+            case_only=(_M_DE_MORAES,),
+        )
+
+        lone = result.metrics.filter(pl.col("side").is_not_null()).select(
+            "novomodelo_id",
+            "stage",
+            "n_planes_newave",
+            "n_planes_novomodelo",
+            "nmae",
+            "side",
+        )
+        assert lone.rows() == [
+            (_FUNIL_GRANDE, 0, 2, None, None, "reference"),
+            (_FUNIL_GRANDE, 1, 2, None, None, "reference"),
+            (_M_DE_MORAES, 0, None, 2, None, "compared"),
+            (_M_DE_MORAES, 1, None, 2, None, "compared"),
+        ]
+        paired = result.metrics.filter(pl.col("side").is_null())
+        assert set(paired["novomodelo_id"]) == {_FURNAS}
+        for frame in (result.surface, result.spill, result.split, result.slices):
+            assert set(frame["novomodelo_id"]) == {_FURNAS}
+
+    def test_a_plant_only_one_side_has_gets_its_own_points_and_planes(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: NewaveCase
+    ) -> None:
+        pairs_only = _compare(monkeypatch, tmp_path, case, _runs(case))
+        runs = dataclasses.replace(
+            _runs(case, (_FURNAS, _FUNIL_GRANDE)),
+            novomodelo_planes=_novomodelo_planes((_FURNAS, _M_DE_MORAES)),
+        )
+
+        result = _compare(
+            monkeypatch,
+            tmp_path,
+            case,
+            runs,
+            deck_only=(_FUNIL_GRANDE,),
+            case_only=(_M_DE_MORAES,),
+            novomodelo_codes=(_FURNAS, _M_DE_MORAES),
+        )
+
+        split = {
+            (r["novomodelo_id"], r["stage"]): r
+            for r in result.split.iter_rows(named=True)
+        }
+        assert {key: r["side"] for key, r in split.items()} == {
+            (_FURNAS, 0): None,
+            (_FURNAS, 1): None,
+            (_FUNIL_GRANDE, 0): "reference",
+            (_FUNIL_GRANDE, 1): "reference",
+            (_M_DE_MORAES, 0): "compared",
+            (_M_DE_MORAES, 1): "compared",
+        }
+        reference = split[(_FUNIL_GRANDE, 0)]
+        assert reference["plant_name"] == f"P{_FUNIL_GRANDE}"
+        assert reference["rho_source"] == pytest.approx(0.6)
+        assert reference["rho_novomodelo"] is None
+        compared = split[(_M_DE_MORAES, 0)]
+        assert compared["rho_novomodelo"] == pytest.approx(290.0 / 480.0)
+        assert compared["rho_source"] is None
+        assert compared["fit_error_novomodelo"] is None
+        curves = {
+            key: set(group["curve"])
+            for (key,), group in result.slices.partition_by(
+                "novomodelo_id", as_dict=True
+            ).items()
+        }
+        assert curves[_FUNIL_GRANDE] == {"source_planes"}
+        assert curves[_M_DE_MORAES] == {"novomodelo_planes_own"}
+        assert_frame_equal(
+            result.split.filter(pl.col("side").is_null()).drop("side"),
+            pairs_only.split,
+        )
+        for name in ("fit_inputs", "slices"):
+            assert_frame_equal(
+                getattr(result, name).filter(pl.col("novomodelo_id") == _FURNAS),
+                getattr(pairs_only, name),
+            )
+        assert set(result.masked_hydro["novomodelo_id"]) == {_FURNAS}
+
+    def test_a_plant_only_the_deck_has_is_drawn_without_any_pair(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: NewaveCase
+    ) -> None:
+        result = _compare(
+            monkeypatch,
+            tmp_path,
+            case,
+            _runs(case, (_FUNIL_GRANDE,)),
+            codes=(),
+            deck_only=(_FUNIL_GRANDE,),
+        )
+
+        assert result.split["side"].to_list() == ["reference", "reference"]
+        assert result.tie_share.is_empty()
+        assert result.masked_hydro.is_empty()
 
 
 class TestSourceModelConventions:
@@ -355,7 +476,7 @@ class TestSourceModelConventions:
         with caplog.at_level(logging.INFO, logger=_MODULE):
             result = _compare(monkeypatch, tmp_path, case, _runs(case, codes), codes)
 
-        assert set(result.split["novomodelo_id"]) == {_NOVOMODELO_ID[_FURNAS]}
+        assert set(result.split["novomodelo_id"]) == {_FURNAS}
         assert f"[{_M_DE_MORAES}]" in caplog.text
 
     def test_generation_is_read_in_mw_from_each_block_share_of_the_month(

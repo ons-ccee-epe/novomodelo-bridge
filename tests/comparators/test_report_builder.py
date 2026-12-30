@@ -62,7 +62,7 @@ from novomodelo_bridge.comparators.verdict import CompareVerdict, build_compare_
 from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 from tests import golden_utils
 from tests.comparators.conftest import _extract_tab_content
-from tests.conftest import finished_run, plotly_payloads
+from tests.conftest import empty_newave_alignment, finished_run, plotly_payloads
 from tests.dashboard.test_chart_helpers import (
     _report_fixture_pct,
     _report_fixture_results,
@@ -307,12 +307,7 @@ def test_print_results_summary_decomp_label_keeps_newave_dir_param_name() -> Non
 
 
 def _patch_compare_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch the shared NEWAVE case/alignment loaders for the CLI.
-
-    ``read_novomodelo_lines`` is left unpatched: its consumer
-    (``build_entity_alignment``) is mocked above, and the empty ``tmp_path``
-    novomodelo dir yields ``[]`` from the real reader anyway.
-    """
+    """Patch the shared NEWAVE case/alignment loaders for the CLI."""
     from tests.conftest import make_nw_files
 
     # ``.files`` must be a real ``NewaveFiles`` dataclass (not a further
@@ -328,8 +323,8 @@ def _patch_compare_context(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
     monkeypatch.setattr(
-        "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-        lambda *a, **k: MagicMock(),
+        "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+        lambda *_a: empty_newave_alignment(),
     )
 
 
@@ -504,6 +499,7 @@ class TestReportBuilderProductivityGateDecoupling:
                 "cb_losses_m": [0.8],
                 "cb_vmin_hm3": [100.0],
                 "cb_vmax_hm3": [500.0],
+                "side": [None],
             },
             schema=_PRODUCTIVITY_DETAIL_SCHEMA,
         )
@@ -1045,6 +1041,45 @@ class TestOneSidedAggregates:
         )
         drawn = {trace["name"]: trace["y"] for trace in traces}
         assert drawn == {"NEWAVE": [reference], "Novomodelo Mean": [compared]}
+
+    @pytest.mark.parametrize(
+        ("tab", "title"),
+        [
+            ("tab-hydro", "Hydro Generation (MW)"),
+            ("tab-hydro", "Hydro Generation by Bus (MW)"),
+            ("tab-thermal", "Thermal Generation"),
+            ("tab-system", "Deficit"),
+        ],
+    )
+    def test_a_side_without_values_draws_no_line(self, tab: str, title: str) -> None:
+        pct = PercentileData(novomodelo_bus_meta={1: {"name": "SUDESTE"}})
+        compared_only = [v for v in self._ONE_SIDED if v.side == "compared"]
+        dataset = build_results_dataset([], pct, 0.05, one_sided=compared_only)
+
+        html = report_builder.build_comparison_tabs(dataset)[tab]
+
+        traces = next(
+            traces
+            for traces, layout in plotly_payloads(html)
+            if layout.get("title", {}).get("text") == title
+        )
+        assert [trace["name"] for trace in traces] == ["Novomodelo Mean"]
+
+    def test_a_stage_one_side_has_no_value_at_is_a_gap(self) -> None:
+        values = (
+            SideValue("thermal", 30, "T NOVA", 0, "generation_mw", "reference", 4.0),
+            SideValue("thermal", 31, "T OUTRA", 0, "generation_mw", "compared", 3.0),
+            SideValue("thermal", 31, "T OUTRA", 1, "generation_mw", "compared", 2.0),
+        )
+        dataset = build_results_dataset([], PercentileData(), 0.05, one_sided=values)
+
+        html = report_builder.build_comparison_tabs(dataset)["tab-thermal"]
+
+        traces, _ = plotly_payloads(html)[0]
+        assert {trace["name"]: trace["y"] for trace in traces} == {
+            "NEWAVE": [4.0, None],
+            "Novomodelo Mean": [3.0, 2.0],
+        }
 
 
 class TestOneSidedPlantSelector:

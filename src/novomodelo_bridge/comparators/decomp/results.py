@@ -637,7 +637,7 @@ def _bus_side(
 # - ``system/lines.json`` keys endpoints ``source_bus_id``/``target_bus_id``,
 #   not ``from_bus``/``to_bus`` (``convert_lines`` on both tracks).
 # - ``net_flow_mw`` is positive in the line's own ``source_bus_id ->
-#   target_bus_id`` direction (``comparators/newave/alignment.py``'s ``LineEntity``).
+#   target_bus_id`` direction (``comparators/code_alignment.py``'s ``LineEnds``).
 # - ``dec_oper_interc`` (``idecomp`` 1.14) names its corridor endpoints
 #   ``codigo_submercado_de``/``codigo_submercado_para`` (not
 #   ``submercado_de``/``submercado_para``). The transhipment node has no ``SB``

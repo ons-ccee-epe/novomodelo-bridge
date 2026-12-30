@@ -20,6 +20,11 @@ import pyarrow as pa
 import pytest
 from plotly.offline import get_plotlyjs_version
 
+from novomodelo_bridge.comparators.code_alignment import (
+    Alignment,
+    CodedEntity,
+    align_by_code,
+)
 from novomodelo_bridge.comparators.model import (
     PercentileData,
     ResultComparison,
@@ -29,7 +34,12 @@ from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.compared_horizon import ComparedHorizon, compared_horizon_of
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
 from novomodelo_bridge.newave.horizon import StudyHorizon
-from tests.conftest import finished_run, generic_constraint_echo, plotly_payloads
+from tests.conftest import (
+    empty_newave_alignment,
+    finished_run,
+    generic_constraint_echo,
+    plotly_payloads,
+)
 from tests.novomodelo_output_builders import write_minimal_hydros_json
 
 if TYPE_CHECKING:
@@ -39,7 +49,6 @@ if TYPE_CHECKING:
     from rich.table import Table
 
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
-    from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
     from novomodelo_bridge.core.diagnostics import Diagnostic
 
 _LOG = logging.getLogger(__name__)
@@ -612,12 +621,8 @@ class TestCompareVerdictExitCodes:
             ),
         )
         monkeypatch.setattr(
-            "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-            lambda *a, **k: MagicMock(),
-        )
-        monkeypatch.setattr(
-            "novomodelo_bridge.novomodelo.readers.read_novomodelo_lines",
-            lambda _dir: [],
+            "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+            lambda *_a: empty_newave_alignment(),
         )
 
     def test_verdict_results_exit_zero_stdout(
@@ -947,15 +952,21 @@ class TestCompareHydrosProductivity:
         )
         novomodelo_hydro = pl.DataFrame(
             {
-                "entity_id": [0, 0],
+                "entity_id": [1, 1],
                 "stage_id": [0, 1],
                 "generation_mw": [33.0, 0.0],
                 "turbined_m3s": [100.0, 0.0],
             }
         )
-        nw_names = {1: "TEST"}
-        novomodelo_meta = {0: {"name": "TEST", "min_storage_hm3": 0.0}}
-        return _compare_hydros(nw_hydro, novomodelo_hydro, nw_names, novomodelo_meta)
+        hydros = [CodedEntity(1, "TEST")]
+        results, _ = _compare_hydros(
+            nw_hydro,
+            novomodelo_hydro,
+            align_by_code("hydro", hydros, hydros),
+            {1: {"name": "TEST", "min_storage_hm3": 0.0}},
+            {},
+        )
+        return results
 
     def test_productivity_emitted_with_ratio_value(self) -> None:
         prod = [r for r in self._run() if r.variable == "productivity_mw_per_m3s"]
@@ -983,18 +994,20 @@ def test_qincruh_is_compared_with_the_incremental_not_the_total_inflow() -> None
     )
     novomodelo_hydro = pl.DataFrame(
         {
-            "entity_id": [0],
+            "entity_id": [1],
             "stage_id": [0],
             "inflow_m3s": [40.0],
             "incremental_inflow_m3s": [10.0],
         }
     )
 
-    [row] = _compare_hydros(
+    hydros = [CodedEntity(1, "TEST")]
+    [row], _ = _compare_hydros(
         nw_hydro,
         novomodelo_hydro,
-        {1: "TEST"},
-        {0: {"name": "TEST", "min_storage_hm3": 0.0}},
+        align_by_code("hydro", hydros, hydros),
+        {1: {"name": "TEST", "min_storage_hm3": 0.0}},
+        {},
     )
 
     assert (row.variable, row.newave_value, row.novomodelo_value) == (
@@ -1673,14 +1686,24 @@ class TestCompareResultsReturnsDataset:
 
         # The source-model MEDIAS / nwlistop readers return empty (no result
         # files in the case dir); the MEDIAS block still runs (no saidas/ gate).
+        medias_schema = {
+            "newave_code": pl.Int64,
+            "stage": pl.Int64,
+            "variable": pl.Utf8,
+            "value": pl.Float64,
+        }
         for name in (
             "read_medias_hydro",
             "read_medias_thermal",
             "read_medias_market",
             "read_medias_sin",
-            "read_nwlistop_intercambio",
         ):
-            monkeypatch.setattr(nr + name, lambda *a, **k: empty_pl())
+            monkeypatch.setattr(
+                nr + name, lambda *a, **k: pl.DataFrame(schema=medias_schema)
+            )
+        monkeypatch.setattr(
+            nr + "read_nwlistop_intercambio", lambda *a, **k: empty_pl()
+        )
 
         # Frame-returning Novomodelo readers.
         for name in (
@@ -1766,8 +1789,7 @@ class TestCompareResultsReturnsDataset:
 
         out = compare_results(
             case=case,
-            id_map=MagicMock(),
-            alignment=MagicMock(),
+            aligned=empty_newave_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )
@@ -1840,8 +1862,7 @@ class TestCompareResultsReturnsDataset:
 
         out = compare_results(
             case=case,
-            id_map=MagicMock(),
-            alignment=MagicMock(),
+            aligned=empty_newave_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )
@@ -1892,7 +1913,7 @@ class TestCompareResultsReturnsDataset:
         real_detail = analyze.build_productivity_detail
 
         def _detail(
-            alignment: EntityAlignment,
+            hydros: Alignment,
             nw_prod_detail: pl.DataFrame,
             nw_cadastro: pd.DataFrame,
             novomodelo_prod_detail: dict[int, dict],
@@ -1900,7 +1921,7 @@ class TestCompareResultsReturnsDataset:
         ) -> pl.DataFrame:
             seen["accumulated"] = cb_accumulated
             return real_detail(
-                alignment,
+                hydros,
                 nw_prod_detail,
                 nw_cadastro,
                 novomodelo_prod_detail,
@@ -1916,8 +1937,7 @@ class TestCompareResultsReturnsDataset:
 
         compare_results(
             case=case,
-            id_map=MagicMock(),
-            alignment=MagicMock(),
+            aligned=empty_newave_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )
@@ -1953,8 +1973,7 @@ class TestCompareResultsReturnsDataset:
         with dx.collect() as collected:
             compare_results(
                 case=case,
-                id_map=MagicMock(),
-                alignment=MagicMock(),
+                aligned=empty_newave_alignment(),
                 novomodelo_output_dir=tmp_path,
                 tolerance=0.05,
             )
@@ -1987,7 +2006,14 @@ class TestCompareResultsReturnsDataset:
         # MEDIAS stages 1 and 2 are the 1-based labels of stages 0 and 1.
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.readers.read_medias_hydro",
-            lambda *_a, **_k: pl.DataFrame({"stage": [1, 2]}),
+            lambda *_a, **_k: pl.DataFrame(
+                {
+                    "newave_code": [1, 1],
+                    "stage": [1, 2],
+                    "variable": ["GHIDUH"] * 2,
+                    "value": [0.0, 0.0],
+                }
+            ),
         )
         case = MagicMock()
         case.files.directory = tmp_path
@@ -1995,8 +2021,7 @@ class TestCompareResultsReturnsDataset:
 
         dataset = compare_results(
             case=case,
-            id_map=MagicMock(),
-            alignment=MagicMock(),
+            aligned=empty_newave_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )
@@ -2137,6 +2162,7 @@ class TestProductivityDetail:
                 "cb_losses_m": [0.8, 0.0],
                 "cb_vmin_hm3": [100.0, 0.0],
                 "cb_vmax_hm3": [500.0, 0.0],
+                "side": [None, None],
             },
             schema=_PRODUCTIVITY_DETAIL_SCHEMA,
         )
@@ -2146,14 +2172,10 @@ class TestProductivityDetail:
         import pandas as pd
 
         from novomodelo_bridge.comparators.analyze import build_productivity_detail
-        from novomodelo_bridge.comparators.newave.alignment import (
-            EntityAlignment,
-            HydroEntity,
-        )
         from novomodelo_bridge.core.productivity import compute_productivity
 
-        alignment = EntityAlignment(
-            hydros=[HydroEntity(newave_code=6, novomodelo_id=69, name="ALPHA")]
+        hydros = align_by_code(
+            "hydro", [CodedEntity(6, "ALPHA")], [CodedEntity(6, "ALPHA")]
         )
         nw_detail = pl.DataFrame(
             {
@@ -2188,7 +2210,7 @@ class TestProductivityDetail:
             index=pd.Index([6], name="codigo_usina"),
         )
         novomodelo_detail = {
-            69: {
+            6: {
                 "name": "ALPHA",
                 "specific_productivity": 0.009,
                 "tailwater_m": 200.0,
@@ -2199,10 +2221,11 @@ class TestProductivityDetail:
         }
         cb_accumulated = {6: 12.34}
         df = build_productivity_detail(
-            alignment, nw_detail, cadastro, novomodelo_detail, cb_accumulated
+            hydros, nw_detail, cadastro, novomodelo_detail, cb_accumulated
         )
         assert df.height == 1
         row = df.row(0, named=True)
+        assert row["side"] is None
         # The source model pmo side carried through.
         assert row["nw_altura_65"] == pytest.approx(0.813)
         assert row["nw_equivalent"] == pytest.approx(0.7865)
@@ -2218,19 +2241,58 @@ class TestProductivityDetail:
         # Building blocks from system/hydros.json.
         assert row["cb_tailwater_m"] == pytest.approx(200.0)
 
+    def test_a_plant_only_one_side_has_fills_that_sides_columns(self) -> None:
+        import pandas as pd
+
+        from novomodelo_bridge.comparators.analyze import build_productivity_detail
+
+        hydros = align_by_code(
+            "hydro",
+            [CodedEntity(6, "ALPHA"), CodedEntity(66, "BETA")],
+            [CodedEntity(6, "ALPHA"), CodedEntity(302, "GAMMA")],
+        )
+        cadastro = pd.DataFrame(
+            {
+                "tipo_regulacao": ["M", "M"],
+                "volume_minimo": [100.0, 40.0],
+                "volume_maximo": [500.0, 90.0],
+            },
+            index=pd.Index([6, 66], name="codigo_usina"),
+        )
+        converted = {
+            6: {"vmin_hm3": 100.0},
+            302: {"vmin_hm3": 7.0},
+        }
+
+        df = build_productivity_detail(
+            hydros,
+            pl.DataFrame({"plant_name": ["ALPHA"], "altura_min": [0.69]}),
+            cadastro,
+            converted,
+            {6: 1.5, 66: 2.5},
+        )
+
+        rows = {row["newave_code"]: row for row in df.iter_rows(named=True)}
+        assert [(c, r["plant_name"], r["side"]) for c, r in rows.items()] == [
+            (6, "ALPHA", None),
+            (66, "BETA", "reference"),
+            (302, "GAMMA", "compared"),
+        ]
+        assert (rows[6]["nw_altura_min"], rows[6]["cb_accumulated"]) == (0.69, 1.5)
+        assert rows[66]["nw_vmin_hm3"] == 40.0
+        assert [rows[66][c] for c in rows[66] if c.startswith("cb_")] == [None] * 8
+        assert rows[302]["cb_vmin_hm3"] == 7.0
+        assert [rows[302][c] for c in rows[302] if c.startswith("nw_")] == [None] * 10
+
     def test_build_detail_run_of_river_uses_volume_referencia(self) -> None:
         """Daily-regulation ('D') plants compare against volume_referencia, not
         the dead-storage volume_minimo/maximo the converter freezes them off."""
         import pandas as pd
 
         from novomodelo_bridge.comparators.analyze import build_productivity_detail
-        from novomodelo_bridge.comparators.newave.alignment import (
-            EntityAlignment,
-            HydroEntity,
-        )
 
-        alignment = EntityAlignment(
-            hydros=[HydroEntity(newave_code=4, novomodelo_id=7, name="ROR")]
+        hydros = align_by_code(
+            "hydro", [CodedEntity(4, "ROR")], [CodedEntity(4, "ROR")]
         )
         cadastro = pd.DataFrame(
             {
@@ -2241,9 +2303,9 @@ class TestProductivityDetail:
             },
             index=pd.Index([4], name="codigo_usina"),
         )
-        novomodelo_detail = {7: {"name": "ROR", "vmin_hm3": 265.9, "vmax_hm3": 265.9}}
+        novomodelo_detail = {4: {"name": "ROR", "vmin_hm3": 265.9, "vmax_hm3": 265.9}}
         df = build_productivity_detail(
-            alignment,
+            hydros,
             pl.DataFrame({"plant_name": ["ROR"]}),
             cadastro,
             novomodelo_detail,

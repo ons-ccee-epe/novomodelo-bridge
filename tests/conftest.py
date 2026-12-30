@@ -42,11 +42,13 @@ import pyarrow.parquet as pq
 import pytest
 from idecomp.decomp import Vazoes
 
+from novomodelo_bridge.comparators.code_alignment import align_by_code, align_lines
 from novomodelo_bridge.comparators.dataset import (
     SUMMARY_SCHEMA,
     TIDY_SCHEMA,
     ComparisonDataset,
 )
+from novomodelo_bridge.comparators.newave.alignment import NewaveAlignment
 from novomodelo_bridge.core.hydro_units import build_mirror_unit_group
 from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.case import DecompCase
@@ -348,6 +350,17 @@ def finished_run(directory: Path, track: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / _UNREAD_RUN_TABLE[track]).touch()
     return directory
+
+
+def empty_newave_alignment() -> NewaveAlignment:
+    """An alignment with no entity on either side."""
+    nothing = align_by_code("none", [], [])
+    return NewaveAlignment(
+        hydros=nothing,
+        thermals=nothing,
+        buses=nothing,
+        lines=align_lines([], [], nothing),
+    )
 
 
 def finished_run_copy(deck: Path, destination: Path, track: str) -> Path:

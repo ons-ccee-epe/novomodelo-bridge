@@ -9,10 +9,24 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
+from typer.testing import CliRunner
 
+from novomodelo_bridge.cli import app
+from novomodelo_bridge.comparators.alignment_findings import TWIN_WARNING_REASON
+from novomodelo_bridge.comparators.newave.alignment import deck_entity_names
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
-from tests.conftest import finished_run
-from tests.novomodelo_output_builders import write_minimal_hydros_json
+from novomodelo_bridge.newave.case import NewaveCase
+from tests._asymmetric_case import solved_case_spec
+from tests.conftest import (
+    NEWAVE_MINI_DECK,
+    empty_newave_alignment,
+    finished_run,
+    finished_run_copy,
+)
+from tests.novomodelo_output_builders import (
+    build_solved_case,
+    write_minimal_hydros_json,
+)
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.model import ResultComparison
@@ -86,12 +100,8 @@ class TestCompareDatasetWiring:
             ),
         )
         monkeypatch.setattr(
-            "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-            lambda *a, **k: MagicMock(),
-        )
-        monkeypatch.setattr(
-            "novomodelo_bridge.novomodelo.readers.read_novomodelo_lines",
-            lambda _dir: [],
+            "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+            lambda *_a: empty_newave_alignment(),
         )
         # ``compare_results`` now returns the canonical ``ComparisonDataset``;
         # build it from the same fixture rows so the CLI path is exercised.
@@ -420,7 +430,7 @@ class TestCompareJson:
         ]
 
     def _patch_common(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Patch the shared context loaders (case, alignment, lines.json)."""
+        """Patch the shared context loaders (case and alignment)."""
         from tests.conftest import make_nw_files
 
         # ``.files`` must be a real ``NewaveFiles`` dataclass (not a further
@@ -436,12 +446,8 @@ class TestCompareJson:
             ),
         )
         monkeypatch.setattr(
-            "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-            lambda *a, **k: MagicMock(),
-        )
-        monkeypatch.setattr(
-            "novomodelo_bridge.novomodelo.readers.read_novomodelo_lines",
-            lambda _dir: [],
+            "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+            lambda *_a: empty_newave_alignment(),
         )
 
     def _patch_results(
@@ -673,12 +679,8 @@ class TestCompareConfigEnvPrecedence:
             ),
         )
         monkeypatch.setattr(
-            "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-            lambda *a, **k: MagicMock(),
-        )
-        monkeypatch.setattr(
-            "novomodelo_bridge.novomodelo.readers.read_novomodelo_lines",
-            lambda _dir: [],
+            "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+            lambda *_a: empty_newave_alignment(),
         )
 
     def _capture_results_tolerance(
@@ -860,3 +862,77 @@ class TestCompareConfigEnvPrecedence:
         assert captured["tolerance"] == DEFAULT_TOLERANCE
         assert "novomodelo-bridge.toml" in stderr
         assert "novomodelo-bridge.toml" not in stdout
+
+
+_FICTITIOUS_CODES = [291, 292, 294, 295, 298, 302, 303, 306, 308, 319]
+_MINI_DECK_LINES = tuple(
+    (f"{a}_{b}", a, b) for a, b in ((1, 2), (1, 3), (1, 4), (1, 11), (3, 11), (4, 11))
+)
+
+
+class TestPlantsNotConverted:
+    """``compare newave`` on the mini deck against a case numbered by deck code."""
+
+    @staticmethod
+    def _diagnostics(tmp_path: Path) -> dict[str, dict]:
+        deck = finished_run_copy(NEWAVE_MINI_DECK, tmp_path / "deck", "newave")
+        case = NewaveCase.from_directory(deck)
+        output = build_solved_case(
+            tmp_path / "case",
+            solved_case_spec(
+                deck_entity_names(case),
+                _MINI_DECK_LINES,
+                stages=case.horizon.total_stages,
+                scenarios=1,
+                start_month="2026-08",
+            ),
+        )
+        result = CliRunner().invoke(
+            app,
+            ["compare", "newave", str(deck), str(output), "--json"]
+            + ["--out-dir", str(tmp_path / "artifacts")],
+        )
+        assert result.exit_code == 0, result.stdout
+        return {d["code"]: d for d in json.loads(result.stdout)["diagnostics"]}
+
+    def test_the_left_out_plants_replace_the_fictitious_note(
+        self, tmp_path: Path
+    ) -> None:
+        found = self._diagnostics(tmp_path)
+
+        rows = found["plants-not-converted"]["table"]["rows"]
+        assert [row[0] for row in rows] == _FICTITIOUS_CODES
+        assert "fictitious-plants-excluded" not in found
+        assert "fictitious-plant-twin-not-converted" not in found
+
+    def test_the_fictitious_twin_warning_is_kept_and_pointed_to(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            NewaveCase, "displaced_fictitious", property(lambda _self: {319: 260})
+        )
+
+        found = self._diagnostics(tmp_path)
+
+        twin = found["fictitious-plant-twin-not-converted"]
+        assert twin["severity"] == "warning"
+        [row] = twin["table"]["rows"]
+        assert row[:3] == [319, "FICT.MAUA", 260] and row[3]
+        reasons = {
+            row[0]: row[-1] for row in found["plants-not-converted"]["table"]["rows"]
+        }
+        assert reasons[319] == reasons[260] == TWIN_WARNING_REASON
+        assert TWIN_WARNING_REASON not in {reasons[code] for code in (291, 308)}
+        assert "fictitious-plants-excluded" not in found
+
+
+def test_convert_newave_still_notes_the_fictitious_plants(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        app,
+        ["convert", "newave", str(NEWAVE_MINI_DECK), str(tmp_path / "out")]
+        + ["--json", "--dry-run"],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    codes = {d["code"] for d in json.loads(result.stdout)["diagnostics"]}
+    assert "fictitious-plants-excluded" in codes

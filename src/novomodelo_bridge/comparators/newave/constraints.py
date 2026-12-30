@@ -18,11 +18,10 @@ the user can see whether a binding constraint matches across the two solvers.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import polars as pl
 
-from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
+from novomodelo_bridge.comparators.code_alignment import Alignment, LineAlignment
+from novomodelo_bridge.comparators.newave.results import newave_line_flows
 from novomodelo_bridge.novomodelo.constraint_expr import (
     STORAGE_KINDS,
     USEFUL_VOLUME_KINDS,
@@ -30,29 +29,40 @@ from novomodelo_bridge.novomodelo.constraint_expr import (
     unsupported_constraint_ids,
 )
 
-if TYPE_CHECKING:
-    from novomodelo_bridge.newave.id_map import NewaveIdMap
-
+_LINE_KINDS = frozenset({"line_direct", "line_reverse", "line_exchange"})
 
 #: The term kinds the source model's stage outputs can value.
-_NEWAVE_KINDS = STORAGE_KINDS | frozenset(
-    {"hydro_generation", "line_direct", "line_reverse", "line_exchange"}
-)
+_NEWAVE_KINDS = STORAGE_KINDS | _LINE_KINDS | frozenset({"hydro_generation"})
+
+
+def _study_values(
+    nw_hydro_df: pl.DataFrame, variable: str, nw_offset: int
+) -> dict[tuple[int, int], float]:
+    """One MEDIAS variable by ``(plant code, 0-based stage)``, pre-study left out."""
+    if nw_hydro_df.is_empty():
+        return {}
+    values: dict[tuple[int, int], float] = {}
+    for row in nw_hydro_df.filter(pl.col("variable") == variable).iter_rows(named=True):
+        stage = int(row["stage"]) - nw_offset
+        if stage >= 0:
+            values[(int(row["newave_code"]), stage)] = float(row["value"])
+    return values
 
 
 def evaluate_lhs_newave(
     resolved: ResolvedGenericConstraints,
     nw_hydro_df: pl.DataFrame,
     nw_line_means: pl.DataFrame,
-    alignment: EntityAlignment,
-    id_map: NewaveIdMap,
+    hydros: Alignment,
+    lines: LineAlignment,
     nw_offset: int,
 ) -> pl.DataFrame:
     """Evaluate each constraint's LHS from the source model simulation outputs.
 
-    The constraint terms reference Novomodelo entity IDs. We translate via ``id_map``
-    (hydro Novomodelo id → the source model code) and ``alignment.lines`` (Novomodelo line id →
-    the source model submarket pair) before looking values up in the source model data.
+    The constraint terms reference case entity ids. A hydro term reads the deck
+    plant whose code is that id, and a line term reads the deck line paired with
+    the case line, signed in the case line's direction. A term on a hydro or
+    line the deck lacks is left out of the sum.
 
     The source model outputs are stage-level (block-collapsed) — MEDIAS values are
     monthly means and ``int*.out`` ``TOTAL`` rows already average over blocks weighted
@@ -76,15 +86,11 @@ def evaluate_lhs_newave(
     nw_line_means:
         Output of
         :func:`novomodelo_bridge.comparators.newave.readers.read_nwlistop_intercambio`.
-        One row per directional pair × stage.  We map each Novomodelo line to
-        the matching directional row via the alignment's ``newave_de`` /
-        ``newave_para`` fields (respecting the ``reversed`` flag for
-        sign).
-    alignment:
-        Pre-built entity alignment.  Provides Novomodelo-line → (newave_de,
-        newave_para) mappings and the ``reversed`` flag.
-    id_map:
-        Used to translate Novomodelo hydro IDs back to the source model plant codes.
+        One row per directional pair × stage.
+    hydros:
+        The hydro plants of both sides; names the ones the deck lacks.
+    lines:
+        The lines of both sides.
     nw_offset:
         MEDIAS stage offset (e.g. 9 for a September-start study).  Used to convert the
         source model 1-based MEDIAS stages to Novomodelo 0-based.
@@ -94,8 +100,9 @@ def evaluate_lhs_newave(
     polars.DataFrame
         Columns: ``constraint_id`` (Int32), ``stage_id`` (Int32, 0-based),
         ``lhs_value`` (Float64).  One row per (constraint, stage) pair that has at least
-        one resolvable term.  Stages with missing variables produce no row (rather than
-        a zero); this avoids misrepresenting "no source-model data" as "LHS = 0".
+        one term on a deck entity.  A stage missing the value of such a term produces
+        no row (rather than a zero); this avoids misrepresenting "no source-model
+        data" as "LHS = 0".
     """
     schema = {
         "constraint_id": pl.Int32,
@@ -107,71 +114,22 @@ def evaluate_lhs_newave(
     if terms.is_empty():
         return pl.DataFrame(schema=schema)
 
-    # --- Build hydro generation lookup: (novomodelo_hydro_id, stage_0based) -> MW
-    hydro_gen: dict[tuple[int, int], float] = {}
-    if not nw_hydro_df.is_empty():
-        ghiduh = nw_hydro_df.filter(pl.col("variable") == "GHIDUH")
-        for row in ghiduh.iter_rows(named=True):
-            nw_code = int(row["newave_code"])
-            try:
-                novomodelo_id = id_map.hydro_id(nw_code)
-            except KeyError:
-                # Skip plants that are not in the LP (e.g. FICT, NE/NC).
-                continue
-            stage_0based = int(row["stage"]) - nw_offset
-            if stage_0based < 0:
-                continue
-            hydro_gen[(novomodelo_id, stage_0based)] = float(row["value"])
+    hydro_gen = _study_values(nw_hydro_df, "GHIDUH", nw_offset)
+    hydro_storage = _study_values(nw_hydro_df, "VARMUH", nw_offset)
 
-    # --- Build hydro storage lookup: (novomodelo_hydro_id, stage_0based) -> hm3
-    hydro_storage: dict[tuple[int, int], float] = {}
-    if not nw_hydro_df.is_empty():
-        varmuh = nw_hydro_df.filter(pl.col("variable") == "VARMUH")
-        for row in varmuh.iter_rows(named=True):
-            nw_code = int(row["newave_code"])
-            try:
-                novomodelo_id = id_map.hydro_id(nw_code)
-            except KeyError:
-                continue
-            stage_0based = int(row["stage"]) - nw_offset
-            if stage_0based < 0:
-                continue
-            hydro_storage[(novomodelo_id, stage_0based)] = float(row["value"])
+    pair_of = {pair.reference.code: pair for pair in lines.pairs}
+    deck_flows = newave_line_flows(
+        nw_line_means, [pair.reference for pair in lines.pairs], nw_offset
+    )
+    line_flow = {
+        (pair_of[code].compared.code, stage): -value
+        if pair_of[code].reversed
+        else value
+        for (code, stage), value in deck_flows.items()
+    }
 
-    # --- Build line exchange lookup: (novomodelo_line_id, stage_0based) -> MW Aligned via
-    # EntityAlignment.lines: each Novomodelo line records the source model directional pair
-    # (newave_de → newave_para), which matches the Novomodelo (source, target) orientation by
-    # construction.  NWLISTOP rows for the opposite (para, de) ordering carry the
-    # opposite sign, so they are negated.
-    line_flow: dict[tuple[int, int], float] = {}
-    if not nw_line_means.is_empty() and alignment.lines:
-        # Build (de, para, stage_0based) -> value for both directions.
-        # NWLISTOP files are per (de, para) ordered pair; if our alignment
-        # uses the opposite ordering we negate.
-        df = nw_line_means.with_columns(
-            (pl.col("stage") - nw_offset).cast(pl.Int64).alias("stage_0based")
-        ).filter(pl.col("stage_0based") >= 0)
-        nw_by_pair: dict[tuple[int, int, int], float] = {}
-        for row in df.iter_rows(named=True):
-            key = (
-                int(row["from_submarket_code"]),
-                int(row["to_submarket_code"]),
-                int(row["stage_0based"]),
-            )
-            nw_by_pair[key] = float(row["value"])
-        for line in alignment.lines:
-            de = line.newave_de
-            para = line.newave_para
-            if de is None or para is None:
-                continue
-            for (de_k, para_k, s), val in nw_by_pair.items():
-                if de_k == de and para_k == para:
-                    line_flow[(line.novomodelo_line_id, s)] = val
-                elif de_k == para and para_k == de:
-                    # Reversed-ordering NWLISTOP row supplies the opposite sign
-                    # of what our alignment expects.  Only fill if the
-                    # canonical-direction row hasn't already populated this slot.
-                    line_flow.setdefault((line.novomodelo_line_id, s), -val)
+    lacking_hydros = {plant.code for plant in hydros.only_in_compared}
+    paired_lines = {pair.compared.code for pair in lines.pairs}
 
     # --- Per-(constraint, stage) LHS evaluation ---
     # The source model outputs are stage-level, so a per-block row's terms are
@@ -185,11 +143,15 @@ def evaluate_lhs_newave(
     for (cid, stage), group in stage_terms.group_by(
         ["constraint_id", "stage_id"], maintain_order=True
     ):
-        lhs = 0.0
-        complete = True
+        contributions: list[float] = []
         for term in group.iter_rows(named=True):
             vtype = term["variable_kind"]
             eid = int(term["entity_id"])
+            if vtype in _LINE_KINDS:
+                if eid not in paired_lines:
+                    continue
+            elif eid in lacking_hydros:
+                continue
             if vtype in USEFUL_VOLUME_KINDS:
                 val = hydro_storage.get((eid, stage))
             elif vtype in ("hydro_storage", "hydro_storage_final"):
@@ -215,11 +177,17 @@ def evaluate_lhs_newave(
             else:  # line_exchange (signed net flow)
                 val = line_flow.get((eid, stage))
             if val is None:
-                complete = False
                 break
-            lhs += float(term["coefficient"]) * val
-        if complete:
-            rows.append({"constraint_id": cid, "stage_id": stage, "lhs_value": lhs})
+            contributions.append(float(term["coefficient"]) * val)
+        else:
+            if contributions:
+                rows.append(
+                    {
+                        "constraint_id": cid,
+                        "stage_id": stage,
+                        "lhs_value": sum(contributions),
+                    }
+                )
 
     if not rows:
         return pl.DataFrame(schema=schema)

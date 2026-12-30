@@ -10,6 +10,7 @@ from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts._shared import (
     _aggregate_percentile_traces,
     mark_transition,
+    side_line,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.html_report import (
@@ -39,25 +40,9 @@ def thermal_generation_chart(
 
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
     traces = _aggregate_percentile_traces(pct_df, "generation_mw", stages, names=names)
+    traces.extend(side_line(stages, nw_by_stage, reference_label, COLOR_NEWAVE))
     traces.extend(
-        [
-            {
-                "x": stages,
-                "y": [nw_by_stage.get(s, 0) for s in stages],
-                "name": reference_label,
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
-            },
-            {
-                "x": stages,
-                "y": [cb_by_stage.get(s, 0) for s in stages],
-                "name": f"{names.candidate} Mean",
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NOVOMODELO, "width": 2},
-            },
-        ]
+        side_line(stages, cb_by_stage, f"{names.candidate} Mean", COLOR_NOVOMODELO)
     )
 
     layout = {

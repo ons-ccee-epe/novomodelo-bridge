@@ -13,6 +13,8 @@ from novomodelo_bridge.comparators.charts._shared import (
     _REAL_SUBMARKET_ORDER,
     _aggregate_percentile_traces,
     mark_transition,
+    show_each_legend_group_once,
+    side_line,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE, Side
@@ -52,25 +54,9 @@ def system_comparison_chart(
 
     stages = sorted(set(nw_by_stage) | set(cb_by_stage))
     traces = _aggregate_percentile_traces(pct_df, variable, stages, names=names)
+    traces.extend(side_line(stages, nw_by_stage, reference_label, COLOR_NEWAVE))
     traces.extend(
-        [
-            {
-                "x": stages,
-                "y": [nw_by_stage.get(s, 0) for s in stages],
-                "name": reference_label,
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NEWAVE, "width": 2},
-            },
-            {
-                "x": stages,
-                "y": [cb_by_stage.get(s, 0) for s in stages],
-                "name": f"{names.candidate} Mean",
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NOVOMODELO, "width": 2},
-            },
-        ]
+        side_line(stages, cb_by_stage, f"{names.candidate} Mean", COLOR_NOVOMODELO)
     )
 
     layout = {
@@ -301,12 +287,8 @@ def system_per_bus_chart(
             )
         first = False
 
-    # A one-sided panel lacks a side, so the first panel cannot hold the legend.
     if lone:
-        listed: set[str] = set()
-        for trace in traces:
-            trace["showlegend"] = trace["legendgroup"] not in listed
-            listed.add(trace["legendgroup"])
+        show_each_legend_group_once(traces)
 
     mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=nrows * 300 + 80)

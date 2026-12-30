@@ -23,6 +23,7 @@ import json
 import logging
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -33,6 +34,7 @@ from novomodelo_bridge.novomodelo.case_io import CONVERSION_MANIFEST_FILE
 from tests.conftest import (
     DECOMP_MINI_DECK,
     NEWAVE_MINI_DECK,
+    empty_newave_alignment,
     finished_run,
     finished_run_copy,
     make_nw_files,
@@ -70,7 +72,7 @@ def _invoke_main(
 
 
 def _patch_compare_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch the shared NEWAVE case/alignment/lines.json loaders."""
+    """Patch the shared NEWAVE case/alignment loaders."""
     # ``.files`` must be a real ``NewaveFiles`` dataclass (not a further
     # MagicMock attribute) — ``hash_input_files`` reflects over it via
     # ``dataclasses.fields``, which raises on a non-dataclass. The paths
@@ -84,11 +86,8 @@ def _patch_compare_context(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
     monkeypatch.setattr(
-        "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-        lambda *a, **k: MagicMock(),
-    )
-    monkeypatch.setattr(
-        "novomodelo_bridge.novomodelo.readers.read_novomodelo_lines", lambda _dir: []
+        "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+        lambda *_a: empty_newave_alignment(),
     )
 
 
@@ -145,6 +144,11 @@ def _edit_case_hydros(output_dir: Path, edit: Any) -> None:
     document = json.loads(hydros_path.read_text(encoding="utf-8"))
     edit(document["hydros"])
     hydros_path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _table_rows(document: dict[str, Any], code: str) -> list[list[Any]]:
+    [diagnostic] = [d for d in document["diagnostics"] if d["code"] == code]
+    return diagnostic["table"]["rows"]
 
 
 def _assert_refused_as_an_earlier_conversion(document: dict[str, Any]) -> None:
@@ -712,9 +716,9 @@ class TestCompareDecompCaseIdentity:
 
 
 class TestCompareNewaveCaseIdentity:
-    """``compare newave`` pairs the deck and the case by name, and refuses a
-    case whose hydro names are not the deck's (exit 2) before it builds any
-    comparison."""
+    """``compare newave`` pairs the deck and the case by code, and refuses a case
+    numbered by position or a run output of an earlier conversion (exit 2) before
+    it builds any comparison."""
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -754,7 +758,7 @@ class TestCompareNewaveCaseIdentity:
         )
         return code, json.loads(stdout)
 
-    def test_case_with_a_renamed_hydro_exits_2(
+    def test_case_with_a_renamed_hydro_is_compared_and_noted(
         self,
         newave_mini_run: Path,
         converted_case: Path,
@@ -762,6 +766,7 @@ class TestCompareNewaveCaseIdentity:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         output_dir = self._output_dir(converted_case, tmp_path)
+        renamed = _case_hydro_ids(output_dir)[0]
 
         def _rename(hydros: list[dict[str, Any]]) -> None:
             hydros[0]["name"] = "ANOTHER-DECK-PLANT"
@@ -769,17 +774,12 @@ class TestCompareNewaveCaseIdentity:
         _edit_case_hydros(output_dir, _rename)
 
         code, document = self._compare_json(
-            newave_mini_run, output_dir, monkeypatch, self._never_built
+            newave_mini_run, output_dir, monkeypatch, self._fake_dataset
         )
 
-        assert code == 2
-        assert document["command"] == "compare newave"
-        assert document["status"] == "error"
-        [diagnostic] = [
-            d for d in document["diagnostics"] if d["code"] == "case-deck-mismatch"
-        ]
-        assert "hydro plant names differ" in diagnostic["summary"]
-        assert "ANOTHER-DECK-PLANT" in diagnostic["summary"]
+        assert code == 0
+        [row] = _table_rows(document, "entity-renamed")
+        assert (row[0], row[2], row[3]) == (renamed, "hydro", "ANOTHER-DECK-PLANT")
 
     def test_case_recorded_before_0_24_exits_2(
         self,
@@ -822,7 +822,7 @@ class TestCompareNewaveCaseIdentity:
         assert code == 2
         _assert_refused_as_numbered_by_position(document)
 
-    def test_case_with_two_hydros_of_one_name_exits_2(
+    def test_case_with_two_hydros_of_one_name_is_compared(
         self,
         newave_mini_run: Path,
         converted_case: Path,
@@ -837,17 +837,12 @@ class TestCompareNewaveCaseIdentity:
         _edit_case_hydros(output_dir, _repeat_a_name)
 
         code, document = self._compare_json(
-            newave_mini_run, output_dir, monkeypatch, self._never_built
+            newave_mini_run, output_dir, monkeypatch, self._fake_dataset
         )
 
-        assert code == 2
-        [diagnostic] = [
-            d for d in document["diagnostics"] if d["code"] == "case-deck-mismatch"
-        ]
-        assert (
-            "the case gives one name to more than one hydro plant"
-            in diagnostic["summary"]
-        )
+        assert code == 0
+        [row] = _table_rows(document, "entity-renamed")
+        assert row[0] == _case_hydro_ids(output_dir)[1]
 
     def test_run_output_of_an_earlier_conversion_exits_2(
         self,
@@ -925,6 +920,48 @@ class TestCompareNewaveCaseIdentity:
 
         assert code == 0
         assert document["status"] != "error"
+
+    def test_output_without_a_case_notes_a_hydro_only_the_run_has(
+        self,
+        newave_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = tmp_path / "output"
+        _write_run_hydros(
+            output_dir, [*_case_hydro_ids(converted_case / "output"), 999]
+        )
+
+        code, document = self._compare_json(
+            newave_mini_run, output_dir, monkeypatch, self._fake_dataset
+        )
+
+        assert code == 0
+        rows = _table_rows(document, "entity-one-sided")
+        assert [row for row in rows if row[3] == "Novomodelo"] == [
+            [999, "999", "hydro", "Novomodelo"]
+        ]
+
+    def test_run_output_holding_a_hydro_the_case_lacks_exits_2(
+        self,
+        newave_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = self._output_dir(converted_case, tmp_path)
+        _write_run_hydros(output_dir, [*_case_hydro_ids(output_dir), 999])
+
+        code, document = self._compare_json(
+            newave_mini_run, output_dir, monkeypatch, self._never_built
+        )
+
+        assert code == 2
+        [diagnostic] = [
+            d for d in document["diagnostics"] if d["code"] == "case-deck-mismatch"
+        ]
+        assert "[999]" in diagnostic["summary"]
 
     def test_output_without_a_case_or_hydro_results_is_compared(
         self,
@@ -1155,30 +1192,24 @@ class TestCompareNewaveSetupFindings:
     def test_json_failure_keeps_the_alignment_warning(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from novomodelo_bridge.core.diagnostics import Diagnostic, Severity, emit
+        from novomodelo_bridge.comparators.code_alignment import (
+            CodedEntity,
+            align_by_code,
+        )
         from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
 
         _patch_compare_context(monkeypatch)
 
-        def _align_with_a_warning(*_args: object, **_kwargs: object) -> object:
-            emit(
-                Diagnostic(
-                    code="line-bus-unmapped",
-                    severity=Severity.WARNING,
-                    category="Compare data",
-                    title="Lines to buses with no NEWAVE submarket (1)",
-                    summary="A line ends at an unmatched bus.",
-                ),
-                logger=_LOG,
-            )
-            return MagicMock()
+        def _align_with_a_lone_plant(*_args: object) -> object:
+            lone = align_by_code("hydro", [CodedEntity(7, "LONE")], [])
+            return replace(empty_newave_alignment(), hydros=lone)
 
         def _raise_read_error(*_args: object, **_kwargs: object) -> object:
             raise NovomodeloReadError("bad parquet partition")
 
         monkeypatch.setattr(
-            "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-            _align_with_a_warning,
+            "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+            _align_with_a_lone_plant,
         )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.results.compare_results",
@@ -1201,7 +1232,7 @@ class TestCompareNewaveSetupFindings:
         assert code == 2
         document = json.loads(stdout)
         assert [(d["code"], d["severity"]) for d in document["diagnostics"]] == [
-            ("line-bus-unmapped", "warning"),
+            ("entity-one-sided", "warning"),
             ("novomodelo-output-unreadable", "error"),
         ]
 

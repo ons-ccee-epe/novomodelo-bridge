@@ -1,82 +1,47 @@
-"""Entity alignment between the source model codes and Novomodelo IDs.
-
-Builds aligned entity pairs for hydros, thermals, and exchange lines from a
-NewaveIdMap that answers the compared case's ids (paired by name through
-:func:`deck_entity_names`), plus the parsed ``NewaveCase`` for human-readable
-names.
-"""
+"""The deck's entities paired with a converted case's: hydros, thermals and buses
+by code, lines by the buses at their ends."""
 
 from __future__ import annotations
 
-import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from novomodelo_bridge.core.case_identity import EntityNames
-from novomodelo_bridge.core.diagnostics import (
-    Diagnostic,
-    DiagnosticTable,
-    Severity,
-    emit,
+from novomodelo_bridge.comparators.alignment_findings import (
+    TWIN_WARNING_REASON,
+    NotConverted,
 )
+from novomodelo_bridge.comparators.code_alignment import (
+    Alignment,
+    CodedEntity,
+    LineAlignment,
+    LineEnds,
+    align_by_code,
+    align_lines,
+)
+from novomodelo_bridge.core.case_identity import EntityNames
+from novomodelo_bridge.core.errors import NovomodeloPartitionMissingError
+from novomodelo_bridge.core.pandas_utils import require_frame
+from novomodelo_bridge.newave.converters.network import line_ids
 from novomodelo_bridge.newave.id_map import deficit_block_codes
+from novomodelo_bridge.newave.plants import unit_only_ne_codes
+from novomodelo_bridge.novomodelo.readers import (
+    read_novomodelo_case_names,
+    read_novomodelo_hydro_bus_labels,
+    read_novomodelo_lines,
+    read_novomodelo_output_ids,
+    read_novomodelo_thermals,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+    from pathlib import Path
+
     from novomodelo_bridge.newave.case import NewaveCase
-    from novomodelo_bridge.newave.id_map import NewaveIdMap
 
-_LOG = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class HydroEntity:
-    """Aligned hydro plant pair."""
-
-    newave_code: int
-    novomodelo_id: int
-    name: str
-
-
-@dataclass(frozen=True)
-class ThermalEntity:
-    """Aligned thermal plant pair."""
-
-    newave_code: int
-    novomodelo_id: int
-    name: str
-
-
-@dataclass(frozen=True)
-class LineEntity:
-    """Aligned exchange line pair.
-
-    The source model models exchange as bidirectional flow between subsystem pairs.
-    Novomodelo models each normalized pair as a single line where positive flow goes from
-    source_bus to target_bus.
-
-    ``newave_de`` / ``newave_para`` are the source model subsystem codes of the Novomodelo
-    line's ``source_bus_id`` / ``target_bus_id``, so the Novomodelo orientation ``(source,
-    target)`` always corresponds to the source model ``(de, para)`` by construction.
-    The source model result files (NWLISTOP) may list a pair in either ``(de, para)`` or
-    ``(para, de)`` order; that file-ordering is handled where the rows are read
-    (sign-flipped on the reverse-ordered match), not here.
-    """
-
-    novomodelo_line_id: int
-    name: str
-    source_bus_id: int
-    target_bus_id: int
-    newave_de: int
-    newave_para: int
-
-
-@dataclass
-class EntityAlignment:
-    """Complete entity alignment between the source model and Novomodelo."""
-
-    hydros: list[HydroEntity] = field(default_factory=list)
-    thermals: list[ThermalEntity] = field(default_factory=list)
-    lines: list[LineEntity] = field(default_factory=list)
+_FICTITIOUS_REASON = (
+    "fictitious plant: it generates nothing and shares a real plant's posto"
+)
+_UNITS_ONLY_REASON = "future plant whose exph.dat adds units but no filling schedule"
 
 
 def read_reference_names(
@@ -129,110 +94,176 @@ def deck_entity_names(case: NewaveCase) -> EntityNames:
     )
 
 
-def build_entity_alignment(
-    id_map: NewaveIdMap,
-    case: NewaveCase,
-    lines_json: list[dict],
-) -> EntityAlignment:
-    """Build entity alignment from the ID map and the parsed the source model case.
-
-    Parameters
-    ----------
-    id_map:
-        The NewaveIdMap of the deck, paired with the compared case.
-    case:
-        Parsed the source model case.
-    lines_json:
-        The ``lines`` list from the converted Novomodelo ``lines.json``.
-    """
-    hydro_names, thermal_names, subsystem_names = read_reference_names(case)
-
-    alignment = EntityAlignment()
-
-    for nw_code in id_map.all_hydro_codes:
-        try:
-            novomodelo_id = id_map.hydro_id(nw_code)
-        except KeyError:
-            continue
-
-        name = hydro_names.get(nw_code, f"code_{nw_code}")
-        alignment.hydros.append(
-            HydroEntity(
-                newave_code=nw_code,
-                novomodelo_id=novomodelo_id,
-                name=name,
-            )
-        )
-
-    for nw_code in id_map.all_thermal_codes:
-        try:
-            novomodelo_id = id_map.thermal_id(nw_code)
-        except KeyError:
-            continue
-
-        name = thermal_names.get(nw_code, f"code_{nw_code}")
-        alignment.thermals.append(
-            ThermalEntity(
-                newave_code=nw_code,
-                novomodelo_id=novomodelo_id,
-                name=name,
-            )
-        )
-
-    bus_id_to_nw: dict[int, int] = {}
-    for nw_code in id_map.all_bus_ids:
-        bus_id_to_nw[id_map.bus_id(nw_code)] = nw_code
-
-    unmapped: list[list[object]] = []
-    for line in lines_json:
-        line_id = int(line["id"])
-        src_bus = int(line["source_bus_id"])
-        tgt_bus = int(line["target_bus_id"])
-        line_name = line["name"]
-
-        nw_de = bus_id_to_nw.get(src_bus)
-        nw_para = bus_id_to_nw.get(tgt_bus)
-        if nw_de is None or nw_para is None:
-            unmapped.append([line_id, line_name, src_bus, tgt_bus])
-            continue
-
-        alignment.lines.append(
-            LineEntity(
-                novomodelo_line_id=line_id,
-                name=line_name,
-                source_bus_id=src_bus,
-                target_bus_id=tgt_bus,
-                newave_de=nw_de,
-                newave_para=nw_para,
-            )
-        )
-
-    if unmapped:
-        emit(
-            Diagnostic(
-                code="line-bus-unmapped",
-                severity=Severity.WARNING,
-                category="Compare data",
-                title=f"Lines to buses with no NEWAVE submarket ({len(unmapped)})",
-                summary=(
-                    "Each listed line of the case ends at a bus that matches "
-                    "no NEWAVE submarket, so the comparison leaves the line "
-                    "out."
-                ),
-                table=DiagnosticTable(
-                    columns=["Line ID", "Name", "Source bus ID", "Target bus ID"],
-                    rows=unmapped,
-                    justify=["right", "left", "right", "right"],
-                ),
-            ),
-            logger=_LOG,
-        )
-
-    _LOG.debug(
-        "Alignment: %d hydros, %d thermals, %d lines",
-        len(alignment.hydros),
-        len(alignment.thermals),
-        len(alignment.lines),
+def plants_left_out(case: NewaveCase) -> tuple[NotConverted, ...]:
+    """The plants of the deck that the case leaves out although they run in the
+    source model or share a posto with one that does: the fictitious plants, the
+    real plants they displace and the future plants that only get units. ``NC``
+    plants and ``NE`` plants without an exph.dat row are idle in both."""
+    reasons = dict.fromkeys(
+        unit_only_ne_codes(case.hydro_plants, case.exph_expansions),
+        _UNITS_ONLY_REASON,
+    )
+    reasons |= dict.fromkeys(case.fictitious_codes, _FICTITIOUS_REASON)
+    displaced = case.displaced_fictitious
+    reasons |= dict.fromkeys((*displaced, *displaced.values()), TWIN_WARNING_REASON)
+    hydro_names, _, _ = read_reference_names(case)
+    return tuple(
+        NotConverted("hydro", code, hydro_names.get(code, ""), reason)
+        for code, reason in sorted(reasons.items())
     )
 
-    return alignment
+
+@dataclass(frozen=True)
+class NewaveAlignment:
+    """The deck's entities (reference) and the case's (compared), paired by code."""
+
+    hydros: Alignment
+    thermals: Alignment
+    buses: Alignment
+    lines: LineAlignment
+
+
+def line_entity_ids(lines: LineAlignment) -> dict[LineEnds, int]:
+    """The id the report gives each line: the case's for a pair or a line only
+    the case has, and one past the case's ids for a line only the deck has.
+
+    The deck numbers its lines on its own, so its ids can repeat the case's.
+    """
+    case_lines = [*(pair.compared for pair in lines.pairs), *lines.only_in_compared]
+    first_free = max((line.code for line in case_lines), default=-1) + 1
+    return {
+        **{pair.reference: pair.compared.code for pair in lines.pairs},
+        **{line: line.code for line in lines.only_in_compared},
+        **{line: first_free + k for k, line in enumerate(lines.only_in_reference)},
+    }
+
+
+def plant_submarkets(case: NewaveCase) -> dict[int, int]:
+    """``{plant code: submarket code}`` through each plant's ``confhd`` REE."""
+    rees = require_frame(case.ree.rees, "REE table in ree.dat")
+    ree_submarket = {
+        int(code): int(submarket)
+        for code, submarket in zip(rees["codigo"], rees["submercado"], strict=True)
+    }
+    plants = case.hydro_plants
+    return {
+        int(code): ree_submarket[int(ree)]
+        for code, ree in zip(plants["codigo_usina"], plants["ree"], strict=True)
+        if int(ree) in ree_submarket
+    }
+
+
+def align_case_entities(
+    case: NewaveCase, novomodelo_output_dir: Path
+) -> NewaveAlignment:
+    """Pair the hydros, thermals and buses the conversion takes from the deck with
+    those of the compared case, by code, each with the bus its own side gives it,
+    and the lines by the buses at their ends."""
+    deck_hydros, deck_thermals, deck_buses = _deck_entities(case)
+    hydros, thermals, buses = _case_entities(novomodelo_output_dir)
+    aligned_buses = align_by_code("bus", deck_buses, buses)
+    return NewaveAlignment(
+        hydros=align_by_code("hydro", deck_hydros, hydros),
+        thermals=align_by_code("thermal", deck_thermals, thermals),
+        buses=aligned_buses,
+        lines=align_lines(
+            _deck_lines(case), _case_lines(novomodelo_output_dir), aligned_buses
+        ),
+    )
+
+
+def _deck_lines(case: NewaveCase) -> list[LineEnds]:
+    return [
+        LineEnds(line_id, f"{source}_{target}", source, target)
+        for (source, target), line_id in line_ids(case).items()
+    ]
+
+
+def _case_lines(novomodelo_output_dir: Path) -> list[LineEnds]:
+    return [
+        LineEnds(line["id"], line["name"], line["source_bus_id"], line["target_bus_id"])
+        for line in read_novomodelo_lines(novomodelo_output_dir)
+    ]
+
+
+def _deck_entities(
+    case: NewaveCase,
+) -> tuple[list[CodedEntity], list[CodedEntity], list[CodedEntity]]:
+    id_map = case.id_map
+    hydro_names, thermal_names, subsystem_names = read_reference_names(case)
+    hydro_buses = plant_submarkets(case)
+    thermal_buses = {
+        int(row["codigo_usina"]): int(row["submercado"])
+        for _, row in case.thermal_plants.iterrows()
+    }
+    return (
+        [
+            CodedEntity(code, hydro_names.get(code, ""), hydro_buses.get(code))
+            for code in id_map.all_hydro_codes
+        ],
+        [
+            CodedEntity(code, thermal_names.get(code, ""), thermal_buses.get(code))
+            for code in id_map.all_thermal_codes
+        ],
+        [
+            CodedEntity(code, subsystem_names.get(code, ""))
+            for code in id_map.all_bus_ids
+        ],
+    )
+
+
+def _case_entities(
+    novomodelo_output_dir: Path,
+) -> tuple[list[CodedEntity], list[CodedEntity], list[CodedEntity]]:
+    """The case's ``system/`` entities; without them, the ids the run wrote
+    results for, unnamed."""
+    names = read_novomodelo_case_names(novomodelo_output_dir)
+    thermal_buses: dict[int, int] = {}
+    if names is None:
+        names = EntityNames(
+            *(
+                dict.fromkeys(
+                    read_novomodelo_output_ids(novomodelo_output_dir, entity, column),
+                    "",
+                )
+                for entity, column in (
+                    ("hydros", "hydro_id"),
+                    ("thermals", "thermal_id"),
+                    ("buses", "bus_id"),
+                )
+            )
+        )
+    else:
+        thermal_buses = {
+            thermal["id"]: thermal["bus_id"]
+            for thermal in read_novomodelo_thermals(novomodelo_output_dir)
+            if "bus_id" in thermal
+        }
+    hydro_buses = _case_hydro_buses(novomodelo_output_dir, names.hydros)
+    return (
+        [CodedEntity(i, name, hydro_buses.get(i)) for i, name in names.hydros.items()],
+        [
+            CodedEntity(i, name, thermal_buses.get(i))
+            for i, name in names.thermals.items()
+        ],
+        [CodedEntity(i, name) for i, name in names.buses.items()],
+    )
+
+
+def _case_hydro_buses(
+    novomodelo_output_dir: Path, hydro_ids: Collection[int]
+) -> dict[int, int]:
+    """The bus of each hydro the run dispatched on one bus only."""
+    if not hydro_ids:
+        return {}
+    try:
+        labels = read_novomodelo_hydro_bus_labels(novomodelo_output_dir)
+    except NovomodeloPartitionMissingError:
+        # ``compare_results`` reads the same partition and refuses the run when
+        # it is missing; the alignment leaves the buses unknown.
+        return {}
+    return {
+        hydro_id: next(iter(buses))
+        for hydro_id, buses in labels.items()
+        if len(buses) == 1
+    }

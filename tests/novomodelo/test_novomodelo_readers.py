@@ -82,6 +82,7 @@ from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_network_lines,
     read_novomodelo_non_controllable_sources,
     read_novomodelo_output_hydro_ids,
+    read_novomodelo_output_ids,
     read_novomodelo_past_defluences,
     read_novomodelo_productivity_detail,
     read_novomodelo_pumping_stations,
@@ -105,7 +106,7 @@ from novomodelo_bridge.novomodelo.readers import (
     split_plant_row,
     stage_storage_floors,
 )
-from tests.conftest import finished_run, hydro_with_group
+from tests.conftest import empty_newave_alignment, finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
@@ -258,16 +259,12 @@ class TestCliExitCodeTwoOnNovomodeloReadError:
 
         with (
             patch(
-                "novomodelo_bridge.novomodelo.readers.read_novomodelo_lines",
-                return_value=[],
-            ),
-            patch(
                 "novomodelo_bridge.newave.case.NewaveCase.from_directory",
                 return_value=MagicMock(),
             ),
             patch(
-                "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-                return_value=object(),
+                "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+                return_value=empty_newave_alignment(),
             ),
             patch(
                 "novomodelo_bridge.comparators.newave.results.compare_results",
@@ -979,6 +976,36 @@ class TestReadNovomodeloOutputHydroIds:
 
         with pytest.raises(NovomodeloReadError):
             read_novomodelo_output_hydro_ids(tmp_path / "output")
+
+
+class TestReadNovomodeloOutputIds:
+    @pytest.mark.parametrize(
+        ("entity", "id_column"), [("thermals", "thermal_id"), ("buses", "bus_id")]
+    )
+    def test_ids_of_every_scenario(
+        self, tmp_path: Path, entity: str, id_column: str
+    ) -> None:
+        output = tmp_path / "output"
+        for scenario, ids in enumerate([(3, 7), (7,)]):
+            write_sim_entity_partition(
+                output,
+                entity,
+                scenario,
+                [{"stage_id": 0, id_column: entity_id} for entity_id in ids],
+            )
+
+        assert read_novomodelo_output_ids(output, entity, id_column) == frozenset(
+            {3, 7}
+        )
+
+    def test_empty_partition_directory_has_none(self, tmp_path: Path) -> None:
+        (tmp_path / "output" / "simulation" / "thermals").mkdir(parents=True)
+
+        found = read_novomodelo_output_ids(
+            tmp_path / "output", "thermals", "thermal_id"
+        )
+
+        assert found == frozenset()
 
 
 class TestRefuseCaseNumberedByPosition:

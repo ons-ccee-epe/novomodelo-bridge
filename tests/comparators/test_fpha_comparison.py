@@ -8,6 +8,8 @@ the FPHA charts, the operating-point views among them.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +19,8 @@ import polars as pl
 import pytest
 
 from novomodelo_bridge.comparators.analyze import build_fpha_comparison
-from novomodelo_bridge.comparators.fpha import dense_grid
+from novomodelo_bridge.comparators.code_alignment import Side
+from novomodelo_bridge.comparators.fpha import FPHA_METRICS_SCHEMA, dense_grid
 from novomodelo_bridge.comparators.newave.readers import (
     read_fpha_grid,
     read_fpha_planes,
@@ -821,6 +824,55 @@ def test_fpha_slice_chart_embeds_each_plant_with_fit_inputs() -> None:
     )
 
 
+def test_fpha_slice_chart_draws_a_plant_only_one_side_has_as_one_series() -> None:
+    from novomodelo_bridge.comparators.charts import fpha_slice_chart
+    from novomodelo_bridge.comparators.operating_points import (
+        FPHA_FIT_INPUTS_SCHEMA,
+        FPHA_SLICE_SCHEMA,
+    )
+
+    curve_of = {
+        1: ("source_planes", "source"),
+        2: ("novomodelo_planes_own", "novomodelo"),
+    }
+    slices = pl.DataFrame(
+        [
+            (cid, 0, curve, q, q * 0.5)
+            for cid, (curve, _) in curve_of.items()
+            for q in (0.0, 50.0, 100.0)
+        ],
+        schema=FPHA_SLICE_SCHEMA,
+        orient="row",
+    )
+    fit_inputs = pl.DataFrame(
+        [
+            {
+                "novomodelo_id": cid,
+                "plant_name": f"LONE{cid}",
+                "stage": 0,
+                f"{prefix}_q_m3s": 40.0,
+                f"{prefix}_gh_mw": 20.0,
+            }
+            for cid, (_, prefix) in curve_of.items()
+        ],
+        schema=FPHA_FIT_INPUTS_SCHEMA,
+    )
+
+    html = fpha_slice_chart(slices, fit_inputs, _split_frame([]))
+
+    match = re.search(r"var opData = (\{.*\});\n", html)
+    assert match is not None
+    data = json.loads(match.group(1))
+    drawn = {cid: plant["byStage"]["0"] for cid, plant in data.items()}
+    assert {cid: d["curves"] for cid, d in drawn.items()} == {
+        "1": {"source_planes": [0.0, 25.0, 50.0]},
+        "2": {"novomodelo_planes_own": [0.0, 25.0, 50.0]},
+    }
+    assert [d["q"] for d in drawn.values()] == [[0.0, 50.0, 100.0]] * 2
+    assert drawn["1"]["fit"]["novomodelo_q_m3s"] is None
+    assert drawn["2"]["fit"]["source_q_m3s"] is None
+
+
 def _one_sided_metrics() -> pl.DataFrame:
     """Two paired plants and one the reference alone has, with 12 planes."""
     paired = _fpha_metrics([0.01, 0.12])
@@ -905,6 +957,43 @@ def test_fpha_metrics_table_without_a_lone_plant_has_no_side() -> None:
     html = fpha_metrics_table(metrics)
     assert fpha_metrics_table(metrics.with_columns(side=pl.lit(None, pl.Utf8))) == html
     assert "Not in" not in html and "A dash is" not in html
+
+
+@pytest.mark.parametrize(
+    ("side", "filled", "empty"),
+    [
+        ("reference", "n_planes_newave", "n_planes_novomodelo"),
+        ("compared", "n_planes_novomodelo", "n_planes_newave"),
+    ],
+)
+def test_one_sided_fpha_metrics_fill_only_that_sides_plane_count(
+    side: Side, filled: str, empty: str
+) -> None:
+    from novomodelo_bridge.comparators.analyze import (
+        fpha_metric_summary,
+        one_sided_fpha_metrics,
+    )
+
+    metrics = one_sided_fpha_metrics({(66, 1): 3, (66, 0): 12}, {66: "LONE"}, side)
+
+    assert metrics.columns == [*FPHA_METRICS_SCHEMA, "side"]
+    assert metrics.select("novomodelo_id", "plant_name", "stage", filled).rows() == [
+        (66, "LONE", 0, 12),
+        (66, "LONE", 1, 3),
+    ]
+    for column in (empty, "n_v", "nmae", "bias", "max_abs_dev", "gh_max_ratio"):
+        assert metrics[column].null_count() == 2
+    assert metrics["side"].to_list() == [side, side]
+    assert fpha_metric_summary(metrics)["side"].to_list() == [side]
+
+
+def test_one_sided_fpha_metrics_without_a_fitted_plane_have_no_row() -> None:
+    from novomodelo_bridge.comparators.analyze import one_sided_fpha_metrics
+
+    metrics = one_sided_fpha_metrics({}, {66: "LONE"}, "reference")
+
+    assert metrics.is_empty()
+    assert metrics.columns == [*FPHA_METRICS_SCHEMA, "side"]
 
 
 def _sided_split(*sides: str | None) -> pl.DataFrame:

@@ -15,8 +15,15 @@ each model operates.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import polars as pl
+
+from novomodelo_bridge.comparators.code_alignment import REFERENCE
+
+if TYPE_CHECKING:
+    from novomodelo_bridge.comparators.code_alignment import Side
 
 #: Output schema of the per-(plant, stage) FPHA fidelity metrics frame (the
 #: comparison conclusion: how close Novomodelo's fitted surface is to the source
@@ -153,6 +160,40 @@ FPHA_SPLIT_SCHEMA: dict[str, type[pl.DataType]] = {
 _SPLIT_TURBINED_EPS: float = 1.0e-6
 
 
+def _untied_rho(column: str) -> pl.Expr:
+    q = (pl.col("weight") * pl.col("q_m3s")).filter(~pl.col("tie")).sum()
+    g = (pl.col("weight") * pl.col(column)).filter(~pl.col("tie")).sum()
+    return pl.when(q > _SPLIT_TURBINED_EPS).then(g / q).otherwise(None)
+
+
+def _untied_mean(column: str) -> pl.Expr:
+    w = pl.col("weight").filter(~pl.col("tie")).sum()
+    total = (pl.col("weight") * pl.col(column)).filter(~pl.col("tie")).sum()
+    return pl.when(w > 0.0).then(total / w).otherwise(None)
+
+
+def _gap(numerator: str, denominator: str) -> pl.Expr:
+    return (
+        pl.when(pl.col(denominator) > 0.0)
+        .then(pl.col(numerator) / pl.col(denominator) - 1.0)
+        .otherwise(None)
+    )
+
+
+def _source_aggregations() -> tuple[pl.Expr, ...]:
+    """The split values that the source model's points give alone."""
+    return (
+        (pl.col("weight").filter(pl.col("tie")).sum() / pl.col("weight").sum()).alias(
+            "tie_share"
+        ),
+        _untied_mean("q_m3s").alias("q_source_m3s"),
+        _untied_mean("gh_mw").alias("gh_source_mw"),
+        _untied_rho("gh_mw").alias("rho_source"),
+        _untied_rho("source_planes_mw").alias("rho_source_planes_at_source"),
+        _untied_rho("exact_mw").alias("rho_exact_at_source"),
+    )
+
+
 def productivity_split(
     source_points: pl.DataFrame, novomodelo_points: pl.DataFrame
 ) -> pl.DataFrame:
@@ -178,39 +219,14 @@ def productivity_split(
     turbined flow and generation over the others. A productivity whose points
     turbine nothing is null.
     """
-
-    def _rho(column: str) -> pl.Expr:
-        q = (pl.col("weight") * pl.col("q_m3s")).filter(~pl.col("tie")).sum()
-        g = (pl.col("weight") * pl.col(column)).filter(~pl.col("tie")).sum()
-        return pl.when(q > _SPLIT_TURBINED_EPS).then(g / q).otherwise(None)
-
-    def _untied_mean(column: str) -> pl.Expr:
-        w = pl.col("weight").filter(~pl.col("tie")).sum()
-        total = (pl.col("weight") * pl.col(column)).filter(~pl.col("tie")).sum()
-        return pl.when(w > 0.0).then(total / w).otherwise(None)
-
-    def _gap(numerator: str, denominator: str) -> pl.Expr:
-        return (
-            pl.when(pl.col(denominator) > 0.0)
-            .then(pl.col(numerator) / pl.col(denominator) - 1.0)
-            .otherwise(None)
-        )
-
     keys = ["novomodelo_id", "stage"]
     source = source_points.group_by(keys).agg(
-        (pl.col("weight").filter(pl.col("tie")).sum() / pl.col("weight").sum()).alias(
-            "tie_share"
-        ),
-        _untied_mean("q_m3s").alias("q_source_m3s"),
-        _untied_mean("gh_mw").alias("gh_source_mw"),
-        _rho("gh_mw").alias("rho_source"),
-        _rho("novomodelo_planes_mw").alias("rho_novomodelo_planes_at_source"),
-        _rho("source_planes_mw").alias("rho_source_planes_at_source"),
-        _rho("exact_mw").alias("rho_exact_at_source"),
+        *_source_aggregations(),
+        _untied_rho("novomodelo_planes_mw").alias("rho_novomodelo_planes_at_source"),
     )
     novomodelo = novomodelo_points.group_by(keys).agg(
-        _rho("gh_mw").alias("rho_novomodelo"),
-        _rho("exact_mw").alias("rho_exact_at_novomodelo"),
+        _untied_rho("gh_mw").alias("rho_novomodelo"),
+        _untied_rho("exact_mw").alias("rho_exact_at_novomodelo"),
     )
     return (
         source.join(novomodelo, on=keys, how="left")
@@ -231,4 +247,29 @@ def productivity_split(
         .select(list(FPHA_SPLIT_SCHEMA))
         .cast(pl.Schema(FPHA_SPLIT_SCHEMA))
         .sort(keys)
+    )
+
+
+def one_sided_productivity_split(points: pl.DataFrame, side: Side) -> pl.DataFrame:
+    """:func:`productivity_split` rows, plus ``side``, of the plants only *side*
+    has, from their own *points*; every value that needs the other model is null.
+
+    Reference points carry ``source_planes_mw`` and ``exact_mw``; compared
+    points give only ``rho_novomodelo``.
+    """
+    groups = points.group_by("novomodelo_id", "stage")
+    if side == REFERENCE:
+        split = groups.agg(*_source_aggregations()).with_columns(
+            _gap("rho_source_planes_at_source", "rho_exact_at_source").alias(
+                "fit_error_source"
+            )
+        )
+    else:
+        split = groups.agg(_untied_rho("gh_mw").alias("rho_novomodelo"))
+    return (
+        pl.concat(
+            [pl.DataFrame(schema=FPHA_SPLIT_SCHEMA), split], how="diagonal_relaxed"
+        )
+        .with_columns(pl.lit(side).alias("side"))
+        .sort("novomodelo_id", "stage")
     )

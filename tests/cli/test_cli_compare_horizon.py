@@ -9,7 +9,7 @@ import io
 import json
 import sys
 from typing import TYPE_CHECKING, Any, NamedTuple
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -21,6 +21,7 @@ from novomodelo_bridge.newave.case import NewaveCase
 from tests.cli.conftest import _run_cli_subprocess
 from tests.conftest import (
     NEWAVE_MINI_DECK,
+    empty_newave_alignment,
     finished_run_copy,
     stage_chart_payloads,
     study_end_lines,
@@ -449,12 +450,8 @@ def _compare_newave_json(
         return build_results_dataset([], PercentileData(), 0.05)
 
     monkeypatch.setattr(
-        "novomodelo_bridge.comparators.newave.alignment.build_entity_alignment",
-        lambda *_a, **_k: MagicMock(),
-    )
-    monkeypatch.setattr(
-        "novomodelo_bridge.novomodelo.readers.read_novomodelo_lines",
-        lambda _dir: [],
+        "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
+        lambda *_a: empty_newave_alignment(),
     )
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.newave.results.compare_results",
@@ -511,14 +508,12 @@ def test_compare_newave_json_reports_a_non_object_manifest_in_one_envelope(
 
 def _deck_hydros() -> tuple[tuple[str, ...], tuple[int, ...]]:
     """The names and plant codes of the hydros the mini deck converts."""
-    from novomodelo_bridge.comparators.newave.alignment import build_entity_alignment
+    from novomodelo_bridge.comparators.newave.alignment import read_reference_names
 
     case = NewaveCase.from_directory(NEWAVE_MINI_DECK)
-    entities = build_entity_alignment(case.id_map, case, []).hydros
-    return (
-        tuple(entity.name for entity in entities),
-        tuple(entity.newave_code for entity in entities),
-    )
+    names, _, _ = read_reference_names(case)
+    codes = case.id_map.all_hydro_codes
+    return tuple(names[code] for code in codes), tuple(codes)
 
 
 def _spec(stages: int) -> SolvedCaseSpec:

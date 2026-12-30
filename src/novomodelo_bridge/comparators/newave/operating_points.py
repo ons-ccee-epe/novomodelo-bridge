@@ -32,7 +32,16 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from novomodelo_bridge.comparators.analyze import build_fpha_comparison
+from novomodelo_bridge.comparators.analyze import (
+    build_fpha_comparison,
+    one_sided_fpha_metrics,
+)
+from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
+    Alignment,
+)
+from novomodelo_bridge.comparators.newave.alignment import plant_submarkets
 from novomodelo_bridge.comparators.newave.readers import (
     read_fpha_grid,
     read_fpha_planes,
@@ -46,13 +55,18 @@ from novomodelo_bridge.comparators.operating_points import (
     FitWindow,
     Hydraulics,
     OperatingPointComparison,
+    ProductivityFrames,
     SourceProductionModel,
     StagePhysics,
     evaluate_both_models,
+    evaluate_source_model,
     flag_ties,
+    joined_frames,
     masked_hydro,
+    novomodelo_only_frames,
     novomodelo_points,
     productivity_frames,
+    source_only_frames,
     tie_share,
     window_gh_max,
 )
@@ -62,7 +76,6 @@ from novomodelo_bridge.core.pandas_utils import (
     as_frame_or_empty,
     as_int,
     is_na,
-    require_frame,
 )
 from novomodelo_bridge.core.tailrace import (
     TailraceFamily,
@@ -79,28 +92,30 @@ from novomodelo_bridge.newave.horizon import stage_dates_for
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
     from pathlib import Path
 
     import pandas as pd
 
-    from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
     from novomodelo_bridge.newave.case import NewaveCase
 
 _LOG = logging.getLogger(__name__)
 
 
 def compare_operating_points(
-    case: NewaveCase, alignment: EntityAlignment, novomodelo_output_dir: Path
+    case: NewaveCase, hydros: Alignment, novomodelo_output_dir: Path
 ) -> OperatingPointComparison:
     """Compare both models' FPHA surfaces and, from the nwlistop plant
     tables, their per-block operating points.
 
-    Without the plant tables only the surface frames are filled, with a note
-    naming the ``nwlistop.dat`` plant list.
+    A plant only one side has keeps that side's plane counts in the metrics
+    and gets its own rows in the split, fit-input and slice frames; the
+    surfaces, tie shares and masked values hold the pairs. Without the plant
+    tables only the surface frames are filled, with a note naming the
+    ``nwlistop.dat`` plant list.
     """
-    names = {h.novomodelo_id: h.name for h in alignment.hydros}
-    code_to_novomodelo = {h.newave_code: h.novomodelo_id for h in alignment.hydros}
+    names = {pair.code: pair.label for pair in hydros.pairs}
+    code_to_novomodelo = {pair.code: pair.code for pair in hydros.pairs}
     newave_dir = case.files.directory
     novomodelo_planes = novomodelo_readers.read_novomodelo_fpha_planes(
         novomodelo_output_dir
@@ -113,7 +128,14 @@ def compare_operating_points(
     metrics, surface, spill = build_fpha_comparison(
         source_planes, grid, novomodelo_planes, code_to_novomodelo, names
     )
-    surfaces = {"metrics": metrics, "surface": surface, "spill": spill}
+    one_sided = _one_sided_metrics(
+        hydros, source_planes, novomodelo_planes, case.horizon.start_month
+    )
+    surfaces = {
+        "metrics": pl.concat([metrics, *one_sided], how="diagonal"),
+        "surface": surface,
+        "spill": spill,
+    }
 
     horizon = case.horizon
     blocks = read_nwlistop_hydro_blocks(
@@ -138,31 +160,149 @@ def compare_operating_points(
         )
         return OperatingPointComparison(**surfaces)
 
-    cadastro = read_cadastro(case)
-    source = _source_points(case, cadastro, blocks, code_to_novomodelo)
-    novomodelo = novomodelo_points(
-        novomodelo_output_dir, {c: k for k, c in code_to_novomodelo.items()}
-    )
-    if source.is_empty() or novomodelo.is_empty():
-        return OperatingPointComparison(**surfaces)
-    source, novomodelo = flag_ties(source, novomodelo)
     return OperatingPointComparison(
         **surfaces,
-        **_fpha_frames(
+        **_point_frames(
             case,
-            cadastro,
-            source,
-            novomodelo,
+            hydros,
+            blocks,
             source_planes,
             grid,
             novomodelo_planes,
-            code_to_novomodelo,
             novomodelo_output_dir,
-            names,
         ),
-        tie_share=tie_share(source, novomodelo),
-        masked_hydro=masked_hydro(source, novomodelo, names),
     )
+
+
+def _point_frames(
+    case: NewaveCase,
+    hydros: Alignment,
+    blocks: pl.DataFrame,
+    source_planes: pl.DataFrame,
+    grid: pl.DataFrame,
+    novomodelo_planes: pl.DataFrame,
+    novomodelo_output_dir: Path,
+) -> dict[str, pl.DataFrame]:
+    """The pairs' operating-point frames, with each lone plant's own rows in the
+    split, fit-input and slice frames."""
+    paired = {pair.code: pair.label for pair in hydros.pairs}
+    reference_only = {plant.code: plant.name for plant in hydros.only_in_reference}
+    compared_only = {plant.code: plant.name for plant in hydros.only_in_compared}
+    cadastro = read_cadastro(case)
+    source = _source_points(
+        case, cadastro, blocks, {c: c for c in (*paired, *reference_only)}
+    )
+    novomodelo = novomodelo_points(
+        novomodelo_output_dir, {c: c for c in (*paired, *compared_only)}
+    )
+    source_by_key = {
+        (int(k[0]), int(k[1])): v.select(list(PLANE_SCHEMA))
+        for k, v in source_planes.with_columns(
+            (pl.col("periodo") - case.horizon.start_month).alias("stage")
+        )
+        .partition_by(["newave_code", "stage"], as_dict=True)
+        .items()
+    }
+    novomodelo_by_key = {
+        (int(k[0]), int(k[1])): v
+        for k, v in novomodelo_planes.partition_by(
+            ["hydro_id", "stage_id"], as_dict=True
+        ).items()
+    }
+
+    frames: dict[str, pl.DataFrame] = {}
+    parts: list[ProductivityFrames] = []
+    paired_source = _points_of(source, paired)
+    paired_novomodelo = _points_of(novomodelo, paired)
+    if not paired_source.is_empty() and not paired_novomodelo.is_empty():
+        paired_source, paired_novomodelo = flag_ties(paired_source, paired_novomodelo)
+        frames = {
+            "tie_share": tie_share(paired_source, paired_novomodelo),
+            "masked_hydro": masked_hydro(paired_source, paired_novomodelo, paired),
+        }
+        keys = {k for k in source_by_key if k[0] in paired and k in novomodelo_by_key}
+        model = _source_model(case, cadastro, paired_source, source_by_key, grid, keys)
+        if model is not None:
+            source_eval, novomodelo_eval = evaluate_both_models(
+                paired_source,
+                paired_novomodelo,
+                model,
+                novomodelo_by_key,
+                novomodelo_output_dir,
+            )
+            parts.append(
+                productivity_frames(
+                    source_eval,
+                    novomodelo_eval,
+                    model,
+                    novomodelo_by_key,
+                    novomodelo_output_dir,
+                    _exact_check(source_eval),
+                    paired,
+                )
+            )
+    if not _points_of(source, reference_only).is_empty():
+        keys = {k for k in source_by_key if k[0] in reference_only}
+        model = _source_model(case, cadastro, source, source_by_key, grid, keys)
+        if model is not None:
+            source_eval = evaluate_source_model(source, model)
+            parts.append(
+                source_only_frames(
+                    source_eval, model, _exact_check(source_eval), reference_only
+                )
+            )
+    if not _points_of(novomodelo, compared_only).is_empty():
+        parts.append(
+            novomodelo_only_frames(
+                novomodelo, novomodelo_by_key, novomodelo_output_dir, compared_only
+            )
+        )
+    return {**frames, **joined_frames(*parts)}
+
+
+def _points_of(points: pl.DataFrame, codes: Collection[int]) -> pl.DataFrame:
+    """*points* of the plants in *codes*; an empty point frame has no columns."""
+    if points.is_empty():
+        return points
+    return points.filter(pl.col("code").is_in(list(codes)))
+
+
+def _one_sided_metrics(
+    hydros: Alignment,
+    source_planes: pl.DataFrame,
+    novomodelo_planes: pl.DataFrame,
+    first_month: int,
+) -> list[pl.DataFrame]:
+    """The metric rows of the plants only one side has, from that side's planes."""
+    sides = (
+        (
+            REFERENCE,
+            hydros.only_in_reference,
+            source_planes.select(
+                pl.col("newave_code").alias("code"),
+                (pl.col("periodo") - first_month).alias("stage"),
+            ),
+        ),
+        (
+            COMPARED,
+            hydros.only_in_compared,
+            novomodelo_planes.select(
+                pl.col("hydro_id").alias("code"), pl.col("stage_id").alias("stage")
+            ),
+        ),
+    )
+    frames = []
+    for side, plants, planes in sides:
+        names = {plant.code: plant.name for plant in plants}
+        counts = {
+            (int(code), int(stage)): int(count)
+            for code, stage, count in planes.filter(pl.col("code").is_in(list(names)))
+            .group_by("code", "stage")
+            .len()
+            .iter_rows()
+        }
+        frames.append(one_sided_fpha_metrics(counts, names, side))
+    return frames
 
 
 def _source_points(
@@ -229,9 +369,7 @@ def _source_points(
                 pl.col("v_hm3"),
             ).alias("v_hm3"),
             pl.col("code")
-            .replace_strict(
-                _plant_submarkets(case), default=None, return_dtype=pl.Int64
-            )
+            .replace_strict(plant_submarkets(case), default=None, return_dtype=pl.Int64)
             .alias("submarket_code"),
         )
         .join(cmo, on=["submarket_code", "stage", "scenario", "block"], how="left")
@@ -260,21 +398,6 @@ def _source_points(
             (pl.col("cmo").abs() < ZERO_PRICE).fill_null(False).alias("worthless"),
         )
     )
-
-
-def _plant_submarkets(case: NewaveCase) -> dict[int, int]:
-    """``{plant code: submarket code}`` through each plant's ``confhd`` REE."""
-    rees = require_frame(case.ree.rees, "REE table in ree.dat")
-    ree_submarket = {
-        int(code): int(submarket)
-        for code, submarket in zip(rees["codigo"], rees["submercado"], strict=True)
-    }
-    plants = case.hydro_plants
-    return {
-        int(code): ree_submarket[int(ree)]
-        for code, ree in zip(plants["codigo_usina"], plants["ree"], strict=True)
-        if int(ree) in ree_submarket
-    }
 
 
 def _reservoir_storage(case: NewaveCase, cadastro: pd.DataFrame) -> pl.DataFrame:
@@ -328,43 +451,19 @@ def _reservoir_storage(case: NewaveCase, cadastro: pd.DataFrame) -> pl.DataFrame
     )
 
 
-def _fpha_frames(
+def _source_model(
     case: NewaveCase,
     cadastro: pd.DataFrame,
     source: pl.DataFrame,
-    novomodelo: pl.DataFrame,
-    source_planes: pl.DataFrame,
+    source_by_key: Mapping[tuple[int, int], pl.DataFrame],
     grid: pl.DataFrame,
-    novomodelo_planes: pl.DataFrame,
-    code_to_novomodelo: Mapping[int, int],
-    novomodelo_output_dir: Path,
-    names: Mapping[int, str],
-) -> dict[str, pl.DataFrame]:
-    """The split, fit-input and slice frames over the (plant, stage) pairs
-    both models fitted; empty when there are none."""
+    keys: set[tuple[int, int]],
+) -> SourceProductionModel | None:
+    """The source model's production model at those of *keys* that ``hidr.dat``,
+    the ``varmuh`` storage and a tailrace curve cover; ``None`` for none."""
     first_month = case.horizon.start_month
-    source_by_key = {
-        (int(k[0]), int(k[1])): v.select(list(PLANE_SCHEMA))
-        for k, v in source_planes.with_columns(
-            (pl.col("periodo") - first_month).alias("stage")
-        )
-        .partition_by(["newave_code", "stage"], as_dict=True)
-        .items()
-    }
-    novomodelo_by_key = {
-        (int(k[0]), int(k[1])): v
-        for k, v in novomodelo_planes.partition_by(
-            ["hydro_id", "stage_id"], as_dict=True
-        ).items()
-    }
-    pairs = {
-        (code, stage)
-        for code, stage in source_by_key
-        if code in code_to_novomodelo
-        and code in cadastro.index
-        and (code_to_novomodelo[code], stage) in novomodelo_by_key
-    }
-    fitted = {code for code, _ in pairs}
+    keys = {(code, stage) for code, stage in keys if code in cadastro.index}
+    fitted = {code for code, _ in keys}
     unstored = sorted(
         fitted
         & set(source.filter(pl.col("v_hm3").is_null()).get_column("code").to_list())
@@ -376,9 +475,9 @@ def _fpha_frames(
             unstored,
         )
     hydraulics = _plant_hydraulics(case, cadastro, fitted - set(unstored))
-    pairs = {(code, stage) for code, stage in pairs if code in hydraulics}
-    if not pairs:
-        return {}
+    keys = {(code, stage) for code, stage in keys if code in hydraulics}
+    if not keys:
+        return None
 
     windows = {
         (int(r["newave_code"]), int(r["periodo"]) - first_month): FitWindow(
@@ -394,8 +493,8 @@ def _fpha_frames(
         as_int(code): tuple(float(hreg[f"a{i}_volume_cota"]) for i in range(5))
         for code, hreg in cadastro.iterrows()
     }
-    model = SourceProductionModel(
-        planes={key: source_by_key[key] for key in pairs},
+    return SourceProductionModel(
+        planes={key: source_by_key[key] for key in keys},
         windows=windows,
         hydraulics=hydraulics,
         physics={
@@ -405,26 +504,11 @@ def _fpha_frames(
                 losses=float(cadastro.loc[code, "perdas"] or 0.0),
                 max_generation_mw=window_gh_max(windows, code, stage),
             )
-            for code, stage in pairs
+            for code, stage in keys
         },
-        downstream={
-            (code, stage): _downstream(cadastro, code) for code, stage in pairs
-        },
+        downstream={(code, stage): _downstream(cadastro, code) for code, stage in keys},
         cota=lambda code, _stage: cota[code],
     )
-    source_eval, novomodelo_eval = evaluate_both_models(
-        source, novomodelo, model, novomodelo_by_key, novomodelo_output_dir
-    )
-    split, fit_inputs, slices = productivity_frames(
-        source_eval,
-        novomodelo_eval,
-        model,
-        novomodelo_by_key,
-        novomodelo_output_dir,
-        _exact_check(source_eval),
-        names,
-    )
-    return {"split": split, "fit_inputs": fit_inputs, "slices": slices}
 
 
 def _downstream(cadastro: pd.DataFrame, code: int) -> int | None:

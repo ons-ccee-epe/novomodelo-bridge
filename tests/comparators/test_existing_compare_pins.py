@@ -32,6 +32,7 @@ from novomodelo_bridge.comparators.charts.costs import (
     net_of_penalties_table,
     training_costs,
 )
+from novomodelo_bridge.comparators.code_alignment import CodedEntity, align_by_code
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
 from novomodelo_bridge.comparators.export import write_artifacts
 from novomodelo_bridge.comparators.manifest import ComparisonManifest
@@ -367,22 +368,50 @@ def test_incremental_inflow_is_compared_with_qincruh() -> None:
     )
     novomodelo_hydro = pl.DataFrame(
         {
-            "entity_id": [0],
+            "entity_id": [1],
             "stage_id": [0],
             "total_inflow_m3s": [5100.0],
             "incremental_inflow_m3s": [600.0],
         }
     )
+    hydros = [CodedEntity(1, "TEST")]
 
-    results = _compare_hydros(
+    results, _ = _compare_hydros(
         nw_hydro,
         novomodelo_hydro,
-        {1: "TEST"},
-        {0: {"name": "TEST", "min_storage_hm3": 0.0}},
+        align_by_code("hydro", hydros, hydros),
+        {1: {"name": "TEST", "min_storage_hm3": 0.0}},
+        {},
     )
 
     assert [(r.variable, r.novomodelo_value) for r in results] == [
         ("incremental_inflow_m3s", 600.0)
+    ]
+
+
+def test_the_storage_of_a_plant_only_newave_has_is_useful_storage_plus_minimum() -> (
+    None
+):
+    nw_hydro = pl.DataFrame(
+        {
+            "newave_code": [66],
+            "stage": [1],
+            "variable": ["VARMUH"],
+            "value": [100.0],
+        }
+    )
+
+    results, one_sided = _compare_hydros(
+        nw_hydro,
+        pl.DataFrame(),
+        align_by_code("hydro", [CodedEntity(66, "ITAIPU")], []),
+        {},
+        {66: 50.0},
+    )
+
+    assert results == []
+    assert [(v.entity_id, v.variable, v.value, v.side) for v in one_sided] == [
+        (66, "storage_final_hm3", 150.0, "reference")
     ]
 
 

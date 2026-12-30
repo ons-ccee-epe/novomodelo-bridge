@@ -192,6 +192,10 @@ def _load_compare_context(
     reuses its cached readers) on the horizon the converted case was made
     with.
 
+    The fictitious-plant note of the id maps built here is left out: compare
+    lists those plants with the others the case leaves out
+    (``plants-not-converted``).
+
     Exits the process with code 1 via :func:`_fail` (a rendered diagnostic, or
     under ``--json`` a verdict envelope) if the source model case is missing
     (``FileNotFoundError`` from ``NewaveCase.from_directory``), holds no
@@ -199,17 +203,25 @@ def _load_compare_context(
     or is refused (a ``BridgeError`` raised while the id-map parses the deck).
     """
     from novomodelo_bridge.comparators.newave.readers import require_run_results
+    from novomodelo_bridge.core import diagnostics as dx
     from novomodelo_bridge.core.errors import BridgeError
     from novomodelo_bridge.newave.case import NewaveCase
+    from novomodelo_bridge.newave.id_map import FICTITIOUS_PLANTS_EXCLUDED
 
-    try:
-        case = NewaveCase.from_directory(newave_dir)
-        require_run_results(newave_dir)
-        case.id_map  # build the id map here, so a deck it refuses exits 1
-    except (FileNotFoundError, BridgeError) as exc:
-        _fail(command, args, exc, 1)
+    with dx.collect() as deck_findings:
+        try:
+            case = NewaveCase.from_directory(newave_dir)
+            require_run_results(newave_dir)
+            case.id_map  # build the id map here, so a deck it refuses exits 1
+        except (FileNotFoundError, BridgeError) as exc:
+            _fail(command, args, exc, 1)
+        case = compared_newave_case(case, novomodelo_output_dir)
+        case.id_map  # a rebuilt case's id map reports its findings here too
 
-    return compared_newave_case(case, novomodelo_output_dir)
+    for finding in deck_findings:
+        if finding.code != FICTITIOUS_PLANTS_EXCLUDED:
+            dx.emit(finding, logger=_LOG)
+    return case
 
 
 def _resolve_compare_formats(command: str, args: CompareArgs) -> set[str]:
@@ -388,16 +400,20 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     divergence report), so a divergence never changes the exit code (0). Only a
     failure to compare does, routed through :func:`_fail`: a source case that is
     missing or refused (1), and a case converted before ids took the deck's
-    codes, one converted from another deck or whose entities cannot be paired
-    with the deck's by name, a run output written from an earlier conversion of
-    the case or an unreadable Novomodelo output (2).
+    codes, a run output written from an earlier conversion of the case or an
+    unreadable Novomodelo output (2).
     """
     args = _resolve_compare_settings(args)
 
+    from novomodelo_bridge.comparators.alignment_findings import (
+        one_sided_entities,
+        plants_not_converted,
+        renamed_entities,
+    )
     from novomodelo_bridge.comparators.export import MANIFEST_FILE
     from novomodelo_bridge.comparators.newave.alignment import (
-        build_entity_alignment,
-        deck_entity_names,
+        align_case_entities,
+        plants_left_out,
     )
     from novomodelo_bridge.comparators.newave.results import compare_results
     from novomodelo_bridge.comparators.verdict import (
@@ -405,15 +421,12 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.case_identity import pair_with_case
     from novomodelo_bridge.core.errors import (
         CaseIdentityError,
         NovomodeloPartitionMissingError,
     )
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
-        read_novomodelo_case_names,
-        read_novomodelo_lines,
         refuse_case_numbered_by_position,
         refuse_stale_run_output,
     )
@@ -432,25 +445,23 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         case = _load_compare_context(
             newave_dir, novomodelo_output_dir, command="compare newave", args=args
         )
+        left_out = plants_not_converted(plants_left_out(case), "NEWAVE")
+        if left_out is not None:
+            dx.emit(left_out, logger=_LOG)
         try:
             refuse_case_numbered_by_position(
                 novomodelo_output_dir, output="the novomodelo run output"
             )
-            case_ids, case_hydro_ids = pair_with_case(
-                read_novomodelo_case_names(novomodelo_output_dir),
-                lambda: deck_entity_names(case),
-            )
-            id_map = case.id_map.with_case_ids(case_ids)
-            alignment = build_entity_alignment(
-                id_map, case, read_novomodelo_lines(novomodelo_output_dir)
-            )
-            refuse_stale_run_output(
-                novomodelo_output_dir,
-                case_hydro_ids,
-                deck_hydro_ids=lambda: [
-                    entity.novomodelo_id for entity in alignment.hydros
-                ],
-            )
+            refuse_stale_run_output(novomodelo_output_dir)
+            aligned = align_case_entities(case, novomodelo_output_dir)
+            entities = [aligned.hydros, aligned.thermals, aligned.buses]
+            sides = ("NEWAVE", "Novomodelo")
+            for finding in (
+                one_sided_entities(entities, sides, aligned.lines),
+                renamed_entities(entities, sides),
+            ):
+                if finding is not None:
+                    dx.emit(finding, logger=_LOG)
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,
@@ -459,8 +470,7 @@ def _run_newave_comparison(args: CompareArgs) -> None:
             ):
                 dataset = compare_results(
                     case=case,
-                    id_map=id_map,
-                    alignment=alignment,
+                    aligned=aligned,
                     novomodelo_output_dir=novomodelo_output_dir,
                     tolerance=tolerance,
                 )

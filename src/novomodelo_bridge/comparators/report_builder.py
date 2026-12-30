@@ -1525,6 +1525,11 @@ def _operating_point_sections(
         )
     fpha_slices = dataset.render.fpha_slices
     if not fpha_slices.is_empty():
+        lone_note = (
+            " A plant only one side has shows that side's planes and mean point alone."
+            if "side" in fpha_split.columns and fpha_split["side"].is_not_null().any()
+            else ""
+        )
         parts.append(section_title("Production function at the operating point"))
         parts.append(
             '<p style="color:#64748B;margin:-8px 0 12px">Generation against'
@@ -1534,7 +1539,8 @@ def _operating_point_sections(
             f" {names.candidate}'s planes at {names.candidate}'s own mean"
             " storage and spill (dashed); below, each model's planes minus the exact"
             " function. The table lists each model's fit inputs and the head"
-            " components at its mean operating point. Pick a plant and stage.</p>"
+            " components at its mean operating point. Pick a plant and stage."
+            f"{lone_note}</p>"
         )
         parts.append(
             fpha_slice_chart(

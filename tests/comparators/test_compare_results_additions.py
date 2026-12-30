@@ -10,8 +10,15 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
-from novomodelo_bridge.comparators.model import ResultComparison
-from novomodelo_bridge.comparators.newave.alignment import EntityAlignment, LineEntity
+from novomodelo_bridge.comparators.code_alignment import (
+    CodedEntity,
+    LineAlignment,
+    LineEnds,
+    align_by_code,
+    align_lines,
+)
+from novomodelo_bridge.comparators.model import ResultComparison, SideValue
+from novomodelo_bridge.comparators.newave.alignment import line_entity_ids
 from novomodelo_bridge.comparators.newave.results import (
     _compare_lines,
     _compare_system_spillage,
@@ -79,88 +86,118 @@ class TestCompareSystemSpillage:
 # ---------------------------------------------------------------------------
 
 
+def _interchange(*rows: tuple[int, int, int, float]) -> pl.DataFrame:
+    """``(from, to, stage, value)`` rows of the NWLISTOP interchange files."""
+    return pl.DataFrame(
+        [list(row) for row in rows],
+        schema={
+            "from_submarket_code": pl.Int64,
+            "to_submarket_code": pl.Int64,
+            "stage": pl.Int64,
+            "value": pl.Float64,
+        },
+        orient="row",
+    )
+
+
+def _line_means(*rows: tuple[int, int, float]) -> pl.DataFrame:
+    return pl.DataFrame(
+        [list(row) for row in rows],
+        schema={
+            "entity_id": pl.Int64,
+            "stage_id": pl.Int64,
+            "net_flow_mw": pl.Float64,
+        },
+        orient="row",
+    )
+
+
+def _lines(deck: list[LineEnds], case: list[LineEnds]) -> LineAlignment:
+    buses = [CodedEntity(code, "") for code in (1, 2, 3)]
+    return align_lines(deck, case, align_by_code("bus", buses, buses))
+
+
+_DECK_1_2 = LineEnds(0, "1_2", 1, 2)
+
+
 class TestCompareLines:
-    def test_directional_pair_match_emits_rows(self) -> None:
-        nw_intercambio = pl.DataFrame(
-            {
-                "from_submarket_code": [1, 1, 2],
-                "to_submarket_code": [2, 2, 1],
-                "from_name": ["SE", "SE", "S"],
-                "to_name": ["S", "S", "SE"],
-                "stage": [9, 10, 9],
-                "variable": ["INTERC", "INTERC", "INTERC"],
-                "value": [100.0, -50.0, 25.0],
-            }
+    def test_a_pair_is_compared_in_the_case_direction(self) -> None:
+        out, one_sided = _compare_lines(
+            _interchange((1, 2, 9, 100.0), (1, 2, 10, -50.0)),
+            _line_means((0, 0, 99.5), (0, 1, -48.0)),
+            _lines([_DECK_1_2], [LineEnds(0, "1_2", 1, 2)]),
+            nw_offset=9,
         )
-        novomodelo_line = pl.DataFrame(
-            {
-                "entity_id": [0, 0],
-                "stage_id": [0, 1],
-                "net_flow_mw": [99.5, -48.0],
-            }
+
+        assert one_sided == []
+        assert [
+            (r.entity_type, r.variable, r.stage, r.newave_value, r.novomodelo_value)
+            for r in out
+        ] == [
+            ("line", "net_flow_mw", 0, 100.0, 99.5),
+            ("line", "net_flow_mw", 1, -50.0, -48.0),
+        ]
+
+    def test_a_line_the_case_stores_reversed_negates_the_newave_flow(self) -> None:
+        out, _ = _compare_lines(
+            _interchange((1, 2, 9, 100.0)),
+            _line_means((7, 0, -99.0)),
+            _lines([_DECK_1_2], [LineEnds(7, "2_1", 2, 1)]),
+            nw_offset=9,
         )
-        alignment = EntityAlignment(
-            lines=[
-                LineEntity(
-                    novomodelo_line_id=0,
-                    name="SE-S",
-                    source_bus_id=0,
-                    target_bus_id=1,
-                    newave_de=1,
-                    newave_para=2,
-                ),
-            ],
+
+        assert [
+            (r.entity_name, r.newave_code, r.novomodelo_id, r.newave_value) for r in out
+        ] == [("1_2", 1, 7, -100.0)]
+
+    def test_a_file_written_from_the_target_bus_is_negated(self) -> None:
+        out, _ = _compare_lines(
+            _interchange((2, 1, 9, 100.0)),
+            _line_means((0, 0, -99.0)),
+            _lines([_DECK_1_2], [LineEnds(0, "1_2", 1, 2)]),
+            nw_offset=9,
         )
-        out = _compare_lines(nw_intercambio, novomodelo_line, alignment, nw_offset=9)
-        assert len(out) == 2
-        assert all(r.entity_type == "line" for r in out)
-        assert all(r.variable == "net_flow_mw" for r in out)
-        stages = sorted(r.stage for r in out)
-        assert stages == [0, 1]
-        # The (2 → 1) the source model row should NOT match since the alignment only
-        # contains (1 → 2) — directional match per the design. Confirm by checking
-        # newave values come from the (1 → 2) rows only.
-        nw_vals = {r.stage: r.newave_value for r in out}
-        assert nw_vals[0] == 100.0
-        assert nw_vals[1] == -50.0
+
+        assert [r.newave_value for r in out] == [-100.0]
 
     def test_pre_study_stages_filtered_via_offset(self) -> None:
         # int*.out emits Jan-Aug pre-study with zero values; offset = 9
         # must shift them to stage_0based < 0 so they are dropped.
-        nw_intercambio = pl.DataFrame(
-            {
-                "from_submarket_code": [1, 1, 1],
-                "to_submarket_code": [2, 2, 2],
-                "from_name": ["SE", "SE", "SE"],
-                "to_name": ["S", "S", "S"],
-                "stage": [1, 8, 9],
-                "variable": ["INTERC", "INTERC", "INTERC"],
-                "value": [0.0, 0.0, 100.0],
-            }
+        out, _ = _compare_lines(
+            _interchange((1, 2, 1, 0.0), (1, 2, 8, 0.0), (1, 2, 9, 100.0)),
+            _line_means((0, 0, 99.0)),
+            _lines([_DECK_1_2], [LineEnds(0, "1_2", 1, 2)]),
+            nw_offset=9,
         )
-        novomodelo_line = pl.DataFrame(
-            {
-                "entity_id": [0],
-                "stage_id": [0],
-                "net_flow_mw": [99.0],
-            }
+
+        assert [(r.stage, r.newave_value) for r in out] == [(0, 100.0)]
+
+    def test_a_line_only_one_side_has_keeps_its_own_flow(self) -> None:
+        lines = _lines(
+            [LineEnds(0, "1_3", 1, 3), LineEnds(1, "1_2", 1, 2)],
+            [LineEnds(0, "1_2", 1, 2), LineEnds(1, "2_3", 2, 3)],
         )
-        alignment = EntityAlignment(
-            lines=[
-                LineEntity(
-                    novomodelo_line_id=0,
-                    name="SE-S",
-                    source_bus_id=0,
-                    target_bus_id=1,
-                    newave_de=1,
-                    newave_para=2,
-                ),
-            ],
+        results, one_sided = _compare_lines(
+            _interchange((1, 2, 9, 100.0), (1, 3, 9, 30.0)),
+            _line_means((0, 0, 99.0), (1, 0, 20.0)),
+            lines,
+            nw_offset=9,
         )
-        out = _compare_lines(nw_intercambio, novomodelo_line, alignment, nw_offset=9)
-        assert len(out) == 1
-        assert out[0].stage == 0
-        assert out[0].newave_value == 100.0
+
+        assert sorted(line_entity_ids(lines).values()) == [0, 1, 2]
+        assert [(r.entity_name, r.novomodelo_id) for r in results] == [("1_2", 0)]
+        assert one_sided == [
+            SideValue("line", 2, "1_3", 0, "net_flow_mw", "reference", 30.0),
+            SideValue("line", 1, "2_3", 0, "net_flow_mw", "compared", 20.0),
+        ]
+
+        from novomodelo_bridge.comparators.analyze import build_results_dataset
+        from novomodelo_bridge.comparators.model import PercentileData
+
+        dataset = build_results_dataset(
+            results, PercentileData(), 1e-2, one_sided=one_sided
+        )
+        assert dataset is not None
 
 
 # ---------------------------------------------------------------------------

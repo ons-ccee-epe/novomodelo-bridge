@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from novomodelo_bridge.core.case_identity import CaseIds
 from novomodelo_bridge.core.coupling_auxiliary import refuse_auxiliary_range_codes
@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     from inewave.newave import Confhd, Conft, Exph, Ree, Sistema
 
 _LOG = logging.getLogger(__name__)
+
+#: The note on the fictitious plants an id map leaves out.
+FICTITIOUS_PLANTS_EXCLUDED: Final = "fictitious-plants-excluded"
 
 
 class NewaveIdMap:
@@ -234,7 +237,7 @@ def build_id_map_from_readers(
         )
         emit(
             Diagnostic(
-                code="fictitious-plants-excluded",
+                code=FICTITIOUS_PLANTS_EXCLUDED,
                 severity=Severity.INFO,
                 category="Entity exclusion",
                 title=f"Fictitious plants left out ({len(rows)})",

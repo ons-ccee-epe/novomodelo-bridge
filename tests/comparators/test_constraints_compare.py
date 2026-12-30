@@ -19,17 +19,27 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import (
+    Alignment,
+    CodedEntity,
+    LineAlignment,
+    LineEnds,
+    align_by_code,
+    align_lines,
+)
 from novomodelo_bridge.comparators.constraints import (
     _resolve_bound,
     evaluate_lhs_novomodelo,
     per_stage_bounds,
     stage_bounds_novomodelo,
 )
-from novomodelo_bridge.comparators.newave.alignment import EntityAlignment
 from novomodelo_bridge.comparators.newave.constraints import evaluate_lhs_newave
 from novomodelo_bridge.comparators.newave.readers import read_medias_hydro
 from novomodelo_bridge.core import diagnostics as dx
-from novomodelo_bridge.newave.id_map import NewaveIdMap
+from novomodelo_bridge.novomodelo.constraint_expr import (
+    TERMS_SCHEMA,
+    ResolvedGenericConstraints,
+)
 from novomodelo_bridge.novomodelo.readers import (
     read_novomodelo_generic_constraints,
     read_novomodelo_resolved_generic_constraints,
@@ -66,9 +76,17 @@ _EMPTY_LINE_MEANS = pl.DataFrame(
 )
 
 
-def _id_map() -> NewaveIdMap:
-    # A hydro's novomodelo id is its deck code: 10 -> 10, 20 -> 20.
-    return NewaveIdMap(subsystem_ids=[1], hydro_codes=[10, 20], thermal_codes=[])
+def _hydros(
+    deck: tuple[int, ...] = (10, 20), case: tuple[int, ...] = (10, 20)
+) -> Alignment:
+    return align_by_code(
+        "hydro",
+        [CodedEntity(code, f"H{code}") for code in deck],
+        [CodedEntity(code, f"H{code}") for code in case],
+    )
+
+
+_NO_LINES = LineAlignment((), (), ())
 
 
 def _write_case(
@@ -369,14 +387,20 @@ class TestPerStageBounds:
 
 
 class TestEvaluateLhsNewave:
-    def _lhs(self, tmp_path: Path) -> dict[tuple[int, int], float]:
+    def _lhs(
+        self,
+        tmp_path: Path,
+        *,
+        hydros: Alignment | None = None,
+        medias: pl.DataFrame | None = None,
+    ) -> dict[tuple[int, int], float]:
         resolved = read_novomodelo_resolved_generic_constraints(*_write_case(tmp_path))
         lhs = evaluate_lhs_newave(
             resolved,
-            read_medias_hydro(_NEWAVE_DIR),
+            read_medias_hydro(_NEWAVE_DIR) if medias is None else medias,
             _EMPTY_LINE_MEANS,
-            EntityAlignment(),
-            _id_map(),
+            _hydros() if hydros is None else hydros,
+            _NO_LINES,
             1,
         )
         return {
@@ -398,6 +422,73 @@ class TestEvaluateLhsNewave:
         assert rows[(_VMINOP_ID, 0)] == pytest.approx(2.0 * 40.0)
         assert rows[(_VMINOP_ID, 1)] == pytest.approx(2.5 * 42.0)
 
+    def test_a_term_on_a_hydro_the_deck_lacks_is_left_out(self, tmp_path: Path) -> None:
+        medias = read_medias_hydro(_NEWAVE_DIR).filter(pl.col("newave_code") == 10)
+
+        rows = self._lhs(tmp_path, hydros=_hydros(deck=(10,)), medias=medias)
+
+        assert rows[(_NON_VMINOP_ID, 0)] == 100.0
+        assert rows[(_NON_VMINOP_ID, 1)] == 102.0
+
+    def test_a_deck_hydro_without_a_value_leaves_the_stage_out(
+        self, tmp_path: Path
+    ) -> None:
+        medias = read_medias_hydro(_NEWAVE_DIR).filter(pl.col("newave_code") == 10)
+
+        rows = self._lhs(tmp_path, medias=medias)
+
+        assert sorted({constraint for constraint, _ in rows}) == [_VMINOP_ID]
+
+    def test_a_constraint_only_on_hydros_the_deck_lacks_has_no_row(
+        self, tmp_path: Path
+    ) -> None:
+        assert self._lhs(tmp_path, hydros=_hydros(deck=())) == {}
+
+    def test_a_line_term_reads_the_deck_line_in_the_case_direction(self) -> None:
+        buses = align_by_code(
+            "bus",
+            [CodedEntity(1, "A"), CodedEntity(2, "B")],
+            [CodedEntity(1, "A"), CodedEntity(2, "B"), CodedEntity(3, "C")],
+        )
+        lines = align_lines(
+            [LineEnds(0, "1_2", 1, 2)],
+            [LineEnds(7, "2_1", 2, 1), LineEnds(8, "1_3", 1, 3)],
+            buses,
+        )
+        terms = pl.DataFrame(
+            [
+                {
+                    "constraint_id": 0,
+                    "stage_id": 0,
+                    "block_id": 0,
+                    "term_index": index,
+                    "variable_kind": "line_exchange",
+                    "entity_id": line_id,
+                    "term_block_id": 0,
+                    "bus_id": None,
+                    "coefficient": 2.0,
+                }
+                for index, line_id in enumerate((7, 8))
+            ],
+            schema=TERMS_SCHEMA,
+        )
+        means = pl.DataFrame(
+            [(1, 2, "A", "B", 1, "net_flow_mw", 100.0)],
+            schema=_EMPTY_LINE_MEANS.schema,
+            orient="row",
+        )
+
+        lhs = evaluate_lhs_newave(
+            ResolvedGenericConstraints([], terms, pl.DataFrame(), {}),
+            pl.DataFrame(),
+            means,
+            _hydros(),
+            lines,
+            1,
+        )
+
+        assert lhs.rows() == [(0, 0, -200.0)]
+
     def test_degrades_to_empty_frame_without_echo(self, tmp_path: Path) -> None:
         shutil.copytree(_NOVOMODELO_INPUT_DIR / "constraints", tmp_path / "constraints")
         resolved = read_novomodelo_resolved_generic_constraints(
@@ -407,8 +498,8 @@ class TestEvaluateLhsNewave:
             resolved,
             read_medias_hydro(_NEWAVE_DIR),
             _EMPTY_LINE_MEANS,
-            EntityAlignment(),
-            _id_map(),
+            _hydros(),
+            _NO_LINES,
             1,
         )
         assert lhs.is_empty()
